@@ -366,7 +366,7 @@ export struct ImeHeaderBar {
   private headerHeight(): number { return this.panel === '候选' ? PREEDIT_HEIGHT : HEADER_HEIGHT }
   @LocalStorageProp('preedit') @Watch('compositionChanged') draft: string = ''
   @LocalStorageProp('preeditCandidates') inlinePreedit: boolean = false
-  @LocalStorageProp('draftCursor') cursor: number = -1
+  @LocalStorageProp('draftCursor') @Watch('cursorChanged') cursor: number = -1
   @LocalStorageProp('actorActive') live: boolean = false
   @LocalStorageProp('actorRows') rows: LiveRow[] = []
   @LocalStorageProp('candidates') words: string[] = []
@@ -463,16 +463,25 @@ export struct ImeHeaderBar {
   }
   private compositionChanged(): void {
     if (!this.draft && this.panel === '候选') this.panel = ''
-    // HM-T1: a new composition only resets the scroll. Measured per-character
-    // advances MUST be kept: ForEach reuses the same Text nodes/keys for the
-    // unchanged prefix, so clearing charWidths left every reused glyph on the
-    // guessed 8/4.5vp fallback and the caret + tap boundaries drifted off the
-    // real glyph edges.
-    if (this.mapFor !== this.draft && this.pillScroll !== 0) {
+    this.tappedBoundary = -1
+    if (!this.draft) {
+      this.editing = false
+      this.pillViewport = 0
       this.pillScroll = 0
-      this.pinyinScroller.scrollTo({ xOffset: 0, yOffset: 0 })
+      return
     }
     this.followCaret()
+  }
+  private cursorChanged(): void {
+    if (this.draft) this.followCaret()
+  }
+  @State private editing: boolean = false
+  @State private tappedBoundary: number = -1
+  private editHeight(): number {
+    if (this.inlinePill()) return CANDIDATE_HEIGHT
+    // Only borrow the gap above the centred strip, never the strip itself.
+    if (this.editing && this.raiseHeight > 0) return this.raiseHeight + (HEADER_HEIGHT - CANDIDATE_HEIGHT) / 2
+    return PREEDIT_HEIGHT
   }
   private hasCandidates(): boolean {
     if (this.live) return this.rows.length > 0
@@ -485,7 +494,7 @@ export struct ImeHeaderBar {
   // Display text with ' separators (never spaces) plus the caret translation
   // between the raw preedit and the display string. Cached per draft.
   private displayMap(): PinyinDisplayMap {
-    if (this.mapFor !== this.draft) {
+    if (!this.mapCache || this.mapFor !== this.draft) {
       this.mapFor = this.draft
       this.mapCache = pinyinDisplayMap(this.draft)
     }
@@ -495,19 +504,10 @@ export struct ImeHeaderBar {
     const count = Array.from(this.draft).length
     const raw = this.cursor < 0 ? count : Math.min(this.cursor, count)
     const map = this.displayMap()
+    // A synthetic apostrophe has two visual sides but only one raw boundary.
+    if (this.tappedBoundary >= 0 && map.displayToRaw[this.tappedBoundary] === raw) return this.tappedBoundary
     return raw >= 0 && raw < map.rawToDisplay.length ? map.rawToDisplay[raw] : Array.from(map.display).length
   }
-  // HM-R1: per-character hit mapping without per-character layout boxes.
-  // The old bar gave every display char a fixed 12vp Text cell — far wider
-  // than a 13vp Latin glyph — plus a '│' Text inside the caret cell, so the
-  // spacing ballooned and, whenever the legacy encoding-index caret was
-  // fed through the raw map, a vertical bar appeared in many cells at once.
-  // Now: ONE natural-width Text (tight kerning), ONE absolute caret Rect
-  // overlay positioned from measured prefix widths, and tap-to-move uses
-  // the same measured boundaries (nearest boundary wins), so the caret can
-  // never be drawn twice and taps land where the glyphs actually render.
-  // HM-T1: @State so measured advances actually re-render the caret Rect and
-  // resize the pill/Scroll to the real glyph widths.
   @State private charWidths: number[] = []
   @State private pillViewport: number = 0
   private measureChar(ch: string, index: number, area: Area): void {
@@ -516,7 +516,7 @@ export struct ImeHeaderBar {
     const chars = Array.from(this.displayMap().display)
     if (index < 0 || index >= chars.length || chars[index] !== ch) return
     const previous = this.charWidths[index]
-    if (previous !== undefined && Math.abs(previous - w) < 0.5) return
+    if (previous !== undefined && Math.abs(previous - w) < 0.01) return
     // Reassign a copy: ArkUI V1 observes the whole-array assignment reliably.
     const next: number[] = this.charWidths.slice()
     next[index] = w
@@ -527,27 +527,19 @@ export struct ImeHeaderBar {
     // Includes the 1.5vp padding on each side of the glyph box.
     return ch === "'" ? 7.5 : 11
   }
-  private atEnd(): boolean {
-    return this.cursor < 0 || this.caretAt() === Array.from(this.displayMap().display).length
-  }
-  private caretX(): number {
-    const caret = this.caretAt()
+  private boundaries(): number[] {
     const chars = Array.from(this.displayMap().display)
-    let x = 0
-    for (let i = 0; i < caret && i < chars.length; i++) {
-      const measured = this.charWidths[i]
-      x += measured !== undefined && measured > 0 ? measured : this.charAdvance(chars[i])
-    }
-    return x
-  }
-  private contentWidth(): number {
-    const chars = Array.from(this.displayMap().display)
-    let x = 0
+    const bounds: number[] = [2] // leading caret gutter in the scroll content
     for (let i = 0; i < chars.length; i++) {
       const measured = this.charWidths[i]
-      x += measured !== undefined && measured > 0 ? measured : this.charAdvance(chars[i])
+      bounds.push(bounds[i] + (measured > 0 ? measured : this.charAdvance(chars[i])))
     }
-    return x
+    return bounds
+  }
+  private caretX(): number { return this.boundaries()[this.caretAt()] }
+  private contentWidth(): number {
+    const bounds = this.boundaries()
+    return bounds[bounds.length - 1] + 3
   }
   private pillDownX: number = -1
   private pillDownY: number = -1
@@ -555,24 +547,15 @@ export struct ImeHeaderBar {
     const first = e.changedTouches[0]
     if (!first) return
     if (e.type === TouchType.Down) { this.pillDownX = first.x; this.pillDownY = first.y; return }
-    if (e.type === TouchType.Cancel) { this.pillDownX = -1; return }
-    if (e.type !== TouchType.Up) return
-    // A scroll drag that ends on the bar is navigation, not a caret tap.
-    if (this.pillDownX >= 0 && (Math.abs(first.x - this.pillDownX) > 10 || Math.abs(first.y - this.pillDownY) > 10)) { this.pillDownX = -1; return }
-    this.pillDownX = -1
-    const p = first
-    // first.x is relative to the Scroll viewport (the component that binds
-    // onTouch); adding the current scroll offset converts it to the same
-    // content coordinate system caretX()/bounds are measured in.
-    const x = p.x + this.pillScroll
-    const chars = Array.from(this.displayMap().display)
-    const bounds: number[] = [0]
-    let acc = 0
-    for (let i = 0; i < chars.length; i++) {
-      const measured = this.charWidths[i]
-      acc += measured !== undefined && measured > 0 ? measured : this.charAdvance(chars[i])
-      bounds.push(acc)
+    if (this.pillDownX < 0) return
+    if (e.type === TouchType.Cancel || Math.abs(first.x - this.pillDownX) > 10 || Math.abs(first.y - this.pillDownY) > 10) {
+      this.pillDownX = -1
+      return
     }
+    if (e.type !== TouchType.Up) return
+    this.pillDownX = -1
+    const x = first.x + this.pinyinScroller.currentOffset().xOffset
+    const bounds = this.boundaries()
     let best = 0
     let bestDist = Number.MAX_VALUE
     for (let i = 0; i < bounds.length; i++) {
@@ -581,84 +564,62 @@ export struct ImeHeaderBar {
     }
     const map = this.displayMap()
     const raw = best >= 0 && best < map.displayToRaw.length ? map.displayToRaw[best] : Array.from(this.draft).length
+    this.tappedBoundary = best
+    this.editing = true
     session.movePreeditCursor(raw)
-    this.followCaret()
   }
   private followCaret(): void {
-    const viewport = this.pillViewport > 0 ? this.pillViewport : this.pillWidth()
+    if (!this.draft || !this.pillViewport || (this.panel && this.panel !== '候选')) return
+    const viewport = this.pillViewport
     const caret = this.caretX()
     let target = this.pillScroll
     if (caret < target + 2) target = Math.max(0, caret - 4)
     else if (caret > target + viewport - 6) target = caret - Math.max(12, viewport - 48)
-    const maxScroll = Math.max(0, this.contentWidth() + 5 - viewport)
+    const maxScroll = Math.max(0, this.contentWidth() - viewport)
     target = Math.max(0, Math.min(maxScroll, target))
     if (Math.abs(target - this.pillScroll) < 1) return
-    this.pillScroll = target
     this.pinyinScroller.scrollTo({ xOffset: target, yOffset: 0 })
-  }
-  private caretOnScreen(): boolean {
-    const x = this.caretX() - this.pillScroll
-    const viewport = this.pillViewport > 0 ? this.pillViewport : this.pillWidth()
-    return x >= 0 && x <= viewport
   }
   private pinyinScroller: Scroller = new Scroller()
   @Builder pinyinBar() {
-    Row({ space: 4 }) {
-      Stack({ alignContent: Alignment.TopStart }) {
-        Scroll(this.pinyinScroller) {
-          Row() {
-            ForEach(Array.from(this.displayMap().display), (ch: string, index: number) => {
-              Text(ch).fontSize('13vp')
-                .fontColor(ch === "'" ? ImeTheme.secondary : ImeTheme.label)
-                .maxLines(1)
-                // Keep a clear 3vp gutter between glyph boxes so the 1.6vp
-                // caret, centred on a character boundary, never overlaps ink.
-                .padding({ left: 1.5, right: 1.5 })
-                .onAreaChange((_previous: Area, current: Area) => this.measureChar(ch, index, current))
-                .accessibilityText(`拼音字符 ${index + 1}`)
-            }, (ch: string, index: number) => `pc:${index}:${ch}`)
-            // Lay out the trailing caret in the row, after the actual last glyph.
-            // Reserve the same gutter when editing inside the composition.
-            Rect().width(1.6).height(PREEDIT_HEIGHT - 4).margin({ left: 1.4, right: 2 })
-              .fill(ImeTheme.accent).opacity(this.atEnd() ? 1 : 0)
-              .hitTestBehavior(HitTestMode.None).accessibilityLevel('no')
-          }.height(PREEDIT_HEIGHT)
-        }.scrollable(ScrollDirection.Horizontal).scrollBar(BarState.Off).align(Alignment.Start)
-          .width(this.pillWidth()).height(PREEDIT_HEIGHT)
-          .hitTestBehavior(HitTestMode.Default)
-          // QA: 手动横滚必须实时同步 pillScroll，否则 caret Rect（caretX-pillScroll）
-          // 与 pillTouch 的 `p.x+pillScroll` 点击映射都停留在旧偏移，出现错位。
-          // onDidScroll 在用户滚动与 scrollTo 后都触发；赋值后 followCaret 的
-          // |target-pillScroll|<1 守卫避免反向 scrollTo 死循环。
-          .onDidScroll(() => { this.pillScroll = this.pinyinScroller.currentOffset().xOffset })
+    Scroll(this.pinyinScroller) {
+      Stack({ alignContent: Alignment.Start }) {
+        Row() {
+          ForEach(Array.from(this.displayMap().display), (ch: string, index: number) => {
+            Text(ch).fontSize('13vp')
+              .fontColor(ch === "'" ? ImeTheme.secondary : ImeTheme.label)
+              .maxLines(1).padding({ left: 1.5, right: 1.5 })
+              .onAreaChange((_previous: Area, current: Area) => this.measureChar(ch, index, current))
+              .accessibilityText(`拼音字符 ${index + 1}`)
+          }, (ch: string, index: number) => `pc:${index}:${ch}`)
+        }.padding({ left: 2, right: 3 }).height(this.editHeight())
           .onAreaChange((_previous: Area, current: Area) => {
-            const w = Number(current.width)
-            if (Number.isFinite(w) && w > 0 && Math.abs(w - this.pillViewport) > 0.5) {
-              this.pillViewport = w
-              this.followCaret()
-            }
+            if (current.width !== _previous.width) this.followCaret()
           })
-          .onTouch((e: TouchEvent) => this.pillTouch(e))
-        Rect().width(1.6).height(PREEDIT_HEIGHT - 4)
-          .fill(ImeTheme.accent)
-          .position({ x: this.caretX() - this.pillScroll - 0.8, y: 2 })
-          .opacity(!this.atEnd() && this.caretOnScreen() ? 1 : 0)
-          .hitTestBehavior(HitTestMode.None)
-          .accessibilityText('拼音光标')
-      }.width(this.pillWidth()).height(PREEDIT_HEIGHT)
-      Text('✕').fontSize(11).fontColor(ImeTheme.secondary).width(22).height(PREEDIT_HEIGHT)
-        .textAlign(TextAlign.Center).onClick(() => session.clearPreedit(this.draft))
-        .accessibilityText('清除编码')
-    }.alignItems(VerticalAlign.Center)
+        // Keep the only caret inside the scroll content so it moves with the ink.
+        Rect().width(1.6).height(Math.min(22, this.editHeight() - 4))
+          .fill(ImeTheme.accent).offset({ x: this.caretX() - 0.8 })
+          .hitTestBehavior(HitTestMode.None).accessibilityText('拼音光标')
+      }
+    }.scrollable(ScrollDirection.Horizontal).scrollBar(BarState.Off).align(Alignment.Start)
+      .width(this.pillWidth()).height(this.editHeight())
+      .onDidScroll(() => { this.pillScroll = this.pinyinScroller.currentOffset().xOffset })
+      .onAreaChange((_previous: Area, current: Area) => {
+        const w = Number(current.width)
+        if (Number.isFinite(w) && w > 0 && Math.abs(w - this.pillViewport) > 0.5) {
+          this.pillViewport = w
+          this.followCaret()
+        }
+      })
+      .onTouch((e: TouchEvent) => this.pillTouch(e))
   }
   @State private headerWidth: number = 0
   private inlinePill(): boolean {
     return this.inlinePreedit && this.draft.length > 0 && !this.panel && !this.otp && this.headerWidth >= 320 && this.hasCandidates()
   }
   private pillWidth(): number {
-    const text = this.contentWidth()
-    const available = this.inlinePill() ? this.headerWidth * 0.35 - 42 : this.headerWidth > 0 ? Math.max(48, this.headerWidth - 46) : 320
-    return Math.min(320, available, Math.max(48, (text > 0 ? text : Array.from(this.displayMap().display).length * 8) + 8))
+    if (!this.inlinePill()) return this.headerWidth > 0 ? Math.max(1, this.headerWidth - 8) : 320
+    return Math.min(320, this.headerWidth * 0.35 - 12, Math.max(48, this.contentWidth() + 8))
   }
   @Builder otpChip() {
     // 验证码一键条：候选栏首位，点按逐字上屏并自动消费（见 InputSession.useOtpSuggestion）。
@@ -708,7 +669,7 @@ export struct ImeHeaderBar {
                 .onClick(() => { this.panel = '候选' })
             }
           }.height(CANDIDATE_HEIGHT).width('100%')
-            .padding({ left: this.inlinePill() ? this.pillWidth() + 42 : 0 })
+            .padding({ left: this.inlinePill() ? this.pillWidth() + 12 : 0 })
         } else if (!this.panel && (this.hasCandidates() || this.otp)) {
           // Candidates own the row: the brand icon (Android updateControls)
           // is hidden so every horizontal vp goes to the strip.
@@ -757,24 +718,18 @@ export struct ImeHeaderBar {
       }.height(this.headerHeight()).width('100%').justifyContent(FlexAlign.Center)
         .position({ x: 0, y: this.raiseHeight })
       if (this.draft && (!this.panel || this.panel === '候选')) {
-        // HM-T1: clean floating capsule — no grey drop shadow band below it
-        // and no grey outline; the elevated surface alone separates the pill
-        // from the keyboard ground.
         Row() {
           this.pinyinBar()
-        }.position({ x: 4, y: this.inlinePill() ? this.raiseHeight + (HEADER_HEIGHT - CANDIDATE_HEIGHT) / 2 : 0 })
-          .width(this.pillWidth() + 38).height(this.inlinePill() ? CANDIDATE_HEIGHT : PREEDIT_HEIGHT)
-          .padding({ left: 6, right: 4 })
-          .backgroundColor(ImeTheme.elevated).borderRadius(9)
-          // Default (not Block) so the scroll/caret and the right ✕ receive
-          // taps; Default still shields the header/candidates behind the pill.
-          .hitTestBehavior(HitTestMode.Default)
+        }.position({ x: 4, y: this.inlinePill() ? this.raiseHeight + (HEADER_HEIGHT - CANDIDATE_HEIGHT) / 2 :
+          (this.editing ? 0 : Math.max(0, this.raiseHeight - PREEDIT_HEIGHT)) })
+          .width(this.pillWidth()).height(this.editHeight())
+          .backgroundColor(Color.Transparent).hitTestBehavior(HitTestMode.Default)
       }
       // Invisible full-height swipe strip above the header row: owns the
       // header PanGesture so candidate taps/scrolls underneath are never
       // intercepted by gesture arbitration.
-      Row().width('100%').height(this.panel === '候选' ? 0 : HEADER_HEIGHT)
-        .position({ x: 0, y: this.raiseHeight })
+      Row().width('100%').height(this.panel === '候选' ? 0 : (this.editing ? CANDIDATE_HEIGHT : HEADER_HEIGHT))
+        .position({ x: 0, y: this.raiseHeight + (this.editing ? (HEADER_HEIGHT - CANDIDATE_HEIGHT) / 2 : 0) })
         .hitTestBehavior(this.inlinePill() ? HitTestMode.None : HitTestMode.Transparent)
         .gesture(PanGesture({ direction: PanDirection.All, distance: 40 })
           .onActionEnd((event: GestureEvent) => {

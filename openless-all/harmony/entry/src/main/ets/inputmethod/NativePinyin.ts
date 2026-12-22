@@ -1,5 +1,6 @@
 // Mirrors the editor FIFO's state contract without running the Rime decoder.
-interface NativeRow { id: string; text: string; consume_end: number; }
+interface SelectionRow { text: string; consume_end: number; }
+interface NativeRow extends SelectionRow { id: string; }
 interface Reply { status: string | null; generation: string; revision: string; candidates: NativeRow[]; }
 interface Event { event: string; reply?: Reply; }
 interface Response { events: Event[]; request: string; }
@@ -33,12 +34,52 @@ function displayRun(run: string, complete: (part: string) => boolean): string {
   for (let i = 0; i < run.length; i = next[i]) parts.push(run.slice(i, next[i]));
   return parts.join(' ');
 }
+// Older dictionaries may fill the entire completion pool with phrases. Only
+// use local rows after a successful lookup with no surviving single character.
+const INITIAL_WORDS: string[] = (
+  'a啊 a阿 ai爱 an安 an按 ao奥 bu不 ba吧 ba把 bei被 bi比 ben本 cai才 cong从 ci次 chu出 cheng成 ci此 ' +
+  'de的 dao到 dou都 dui对 da大 duo多 e饿 e额 e恶 er儿 er二 er而 fa发 fen分 fei非 fang放 fan反 fang方 ' +
+  'ge个 gei给 guo过 geng更 gao高 gang刚 hao好 he和 hai还 hui会 hen很 hou后 jiu就 jia家 jian见 jin进 jiang将 jin今 ' +
+  'kan看 ke可 kou口 kai开 kuai快 kong空 le了 lai来 li里 liang两 lao老 la啦 ma吗 mei没 men们 me么 mai买 mei每 ' +
+  'ni你 na那 neng能 ne呢 nian年 na哪 o哦 o噢 ou欧 ou偶 ou呕 ou藕 pao跑 pa怕 ping平 pai拍 peng朋 pian片 ' +
+  'qu去 qing请 qi起 qian前 qi其 qian钱 ren人 rang让 ru如 ri日 ran然 re热 shi是 shuo说 shang上 shi时 shei谁 suo所 ' +
+  'ta他 ta她 tian天 tai太 ting听 tong同 wo我 wei为 wen问 wu无 wan完 wai外 xia下 xiang想 xian现 xin新 xian先 xiao小 ' +
+  'you有 yi一 ye也 yao要 yong用 yi以 zai在 zhe这 zhong中 zhi只 zai再 zhen真'
+).split(' ');
+export function initialWords(raw: string): string[] {
+  if (!/^[a-z]$/.test(raw)) return [];
+  return INITIAL_WORDS.filter((entry: string): boolean => entry.startsWith(raw))
+    .map((entry: string): string => entry.slice(-1));
+}
+
+// Keep the original objects: a display index is neither an actor id nor a
+// consumption boundary. Explicit splits and mixed/initial spellings stay intact.
+export function spellingRows<T>(raw: string, rows: T[], text: (row: T) => string,
+  complete: (part: string) => boolean): T[] {
+  if (!/^[a-z]+$/.test(raw)) return rows;
+  const single = raw.length === 1;
+  const syllable = single || complete(raw) || /^(zh|ch|sh)$/.test(raw);
+  const parts = syllable ? [raw] : displayRun(raw, complete).split(' ');
+  const expected = syllable ? 1 : parts.every(complete) ? parts.length : raw.length;
+  const primary: T[] = [];
+  const secondary: T[] = [];
+  for (const row of rows) {
+    const size = Array.from(text(row)).length;
+    if (single && size !== 1) continue;
+    // Even a pure initials query cannot justify more Han characters than keys.
+    if (size > raw.length && /^[\u3400-\u9fff]+$/.test(text(row))) continue;
+    if (size > expected) secondary.push(row);
+    else primary.push(row);
+  }
+  return primary.concat(secondary);
+}
+
 export class NativePinyin {
   private sequence: number = 1; // enter_editor owns request 1
   private revision: number = 0;
   private raw: string = '';
-  private reply?: Reply;
-  private pending?: NativeRow;
+  private choices: SelectionRow[] = [];
+  private pending?: SelectionRow;
   private context: string = '';
   private dispatch: (frame: string) => Promise<string>;
   private session: string;
@@ -52,10 +93,9 @@ export class NativePinyin {
     this.learning = learning;
   }
   private snapshot(): PinyinState {
-    const rows = this.reply?.candidates || [];
     const display = this.raw.split("'").map((run: string): string => displayRun(run, this.complete)).join("'");
     return { ok: true, session: this.session, revision: this.revision, input: this.raw, preedit: display,
-      candidates: this.pending ? [] : rows.map((r: NativeRow): string => r.text),
+      candidates: this.pending ? [] : this.choices.map((r: SelectionRow): string => r.text),
       commit: this.pending?.text || '', page: 0, hasNext: false };
   }
   private async replace(raw: string): Promise<PinyinState> {
@@ -80,10 +120,12 @@ export class NativePinyin {
         }
         seen.add(row.id);
       }
+      reply.candidates = spellingRows(raw, reply.candidates, (row: NativeRow): string => row.text, this.complete);
     }
     if (String(this.sequence) !== request) throw new Error('原生候选已过期');
     this.raw = raw;
-    this.reply = reply;
+    this.choices = reply && reply.candidates.length ? reply.candidates :
+      initialWords(raw).map((text: string): SelectionRow => ({ text: text, consume_end: 1 }));
     this.revision++;
     return this.snapshot();
   }
@@ -98,7 +140,7 @@ export class NativePinyin {
       // Drop the confirmed prefix before any further I/O: a failed second query
       // must never cause the editor to insert the same text again.
       this.raw = this.raw.slice(row.consume_end).replace(/^'+/, '');
-      this.reply = undefined;
+      this.choices = [];
       this.revision++;
       try { return await this.replace(this.raw); } catch (_) { return this.snapshot(); }
     }
@@ -113,15 +155,15 @@ export class NativePinyin {
     if (operation === 'select_absolute') {
       const parts = argument.split('@');
       if (parts.length !== 2 || !decimal(parts[0]) || parts[1] !== String(this.revision)) throw new Error('候选已更新');
-      this.pending = this.reply?.candidates[Number(parts[0])];
+      this.pending = this.choices[Number(parts[0])];
       if (!this.pending) throw new Error('候选不存在');
     } else if (operation === 'external') {
       const prefix = String(this.revision) + '@';
       if (!argument.startsWith(prefix) || argument.length <= prefix.length) throw new Error('外部候选已更新');
-      this.pending = { id: '0', text: argument.slice(prefix.length), consume_end: this.raw.length };
+      this.pending = { text: argument.slice(prefix.length), consume_end: this.raw.length };
     } else if (operation === 'confirm') {
       if (!this.raw) return this.snapshot();
-      this.pending = this.reply?.candidates[0] || { id: '0', text: this.raw, consume_end: this.raw.length };
+      this.pending = this.choices[0] || { text: this.raw, consume_end: this.raw.length };
     } else throw new Error('不支持的原生输入命令');
     return this.snapshot();
   }

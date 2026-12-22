@@ -20,7 +20,7 @@ import { IME_TOOL_ORDER, IME_TOOLBAR_DEFAULT, IME_TOOLBAR_SLOTS, imeToolKnown, i
 import { ImeOcrBlock, imeOcrReadiness, recognizePhotoFile } from './ImePhotoOcr';
 import { panelLayout } from './PanelLayout';
 import { maybeSyncContactsVocabulary } from './ContactsVocabSync';
-import { pinyinSyllables } from './PinyinSyllables';
+import { pinyinSyllables, pinyinComplete } from './PinyinSyllables';
 
 import nativeHost from 'libopenless_harmony.so';
 import { ImeLiveController, LiveRow, LivePoint, LiveProConfig, LiveSnippet, LiveStudio, LiveHistory } from '../imeactor/ImeLiveController';
@@ -331,6 +331,7 @@ class InputSession {
             if (imeStorage.get<string>('status') !== hint) imeStorage.setOrCreate('status',hint);
           });
         },()=>{if(this.live===controller){this.stopLive();this.resetCandidates();}},imeStorage.get<boolean>('actorLearning')===true&&HarmonyContactNames.names(context).length===0,imeStorage.get<boolean>('actorCalibration')===true,imeStorage.get<boolean>('chinese')!==true,this.actorProConfig(),(state:LiveStudio)=>{if(this.live===controller)imeStorage.setOrCreate('actorStudio',state);},(handle:string,frame:string):Promise<string>=>{const context=this.context;if(!context)return Promise.reject(new Error('IME context unavailable'));return nativeHost.invokeAsync('ime_translate',JSON.stringify({handle,frame,dataDir:context.filesDir+'/openless',cacheDir:context.cacheDir+'/openless'}));},(before:string):Promise<string[]>=>{const local=this.localLane();return local?local.predict(before,(prefix:string)=>decoder.predict(prefix)):decoder.predict(before);},(handle:string,frame:string):Promise<string>=>nativeHost.invokeAsync('ime_ai',JSON.stringify({handle,frame,dataDir:context.filesDir+'/openless',cacheDir:context.cacheDir+'/openless'})),():LiveHistory[]=>{const now=Date.now();return (this.clipboard?.list()||[]).filter((r:ClipboardEntry)=>r.usedAt>0&&r.usedAt<=now).slice(0,20).map((r:ClipboardEntry):LiveHistory=>({text:r.text,age_ms:now-r.usedAt,pinned:r.pinned}));},()=>{this.writerOwner.quarantine();imeStorage.setOrCreate('actorBlocked',true);},(strokes:LivePoint[][]):Promise<string[]>=>this.inkReader(strokes));
+      controller.pinyinComplete = pinyinComplete;
       this.live=controller;this.livePort=port;this.liveDecoder=decoder;imeStorage.setOrCreate('actorActive',true);
       controller.doubleSpaceEnabled=imeStorage.get<boolean>('doubleSpace')===true;
       controller.autoSpaceLetters=imeStorage.get<boolean>('autoSpaceLetters')===true;
@@ -1361,7 +1362,8 @@ class InputSession {
     this.presentation.offer(() => {
       if (lease !== this.candidateLease) return;
       if (!this.exposedCandidates.length) this.exposedHandles = [];
-      const words = this.localWords();
+      const words = this.localWords().filter((word: string): boolean =>
+        !this.rimeSession.startsWith('native:') || this.encoding.length !== 1 || Array.from(word).length === 1);
       const incoming: CandidateHandle[] = rows.concat(words.filter((word: string) => !rows.includes(word))).map((text: string, index: number): CandidateHandle => {
         const external = index >= this.localCandidates.length;
         const source = index >= rows.length ? 'vocabulary' : external ? 'cloud' : 'rime';
@@ -2507,6 +2509,7 @@ class InputSession {
     }
     if (!this.live && imeStorage.get<boolean>('chinese')) {
       const cursor = this.preeditCursor();
+      if (cursor === 0 && this.encoding.length > 0) return;
       if (cursor > 0 && cursor < this.encoding.length) {
         if (repeat && (!this.deleteHeld || this.repeatPending)) return;
         this.playKeySound('function');

@@ -264,7 +264,9 @@ struct InputMethodPanel {
   private raiseHeight(): number {
     // Borrow the native window's existing transparent reserve, never key space.
     if (!this.fixed() || this.raisedPanel || this.panel || (this.keyboard === '手写' && this.zh && this.inkWords.length > 0)) return 0
-    return PREEDIT_HEIGHT
+    // The fixed body already excludes the full tail (8vp + preedit).
+    // Reuse it for hit testing without resizing the native window.
+    return this.tail()
   }
   private surfaceHeight(): number {
     const content = this.body() + HEADER_HEIGHT + this.bottomBand() + this.cardSlot()

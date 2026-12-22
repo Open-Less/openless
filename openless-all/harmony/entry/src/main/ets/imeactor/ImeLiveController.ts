@@ -1,6 +1,7 @@
 // Platform-independent live integration coordinator. Native grants stay between this model and
 // editor port, never in candidate UI events. All calls/decoder work are async, finite FIFO.
 import { draftBoundary, draftStep } from '../inputmethod/FrontendPolicy';
+import { spellingRows } from '../inputmethod/NativePinyin';
 export interface LiveScope { session: string; generation: string; revision: string; }
 export interface LiveToken { session: string; transaction: string; attempt: string; }
 export interface LiveSpan { start: number; end: number; }
@@ -36,6 +37,21 @@ interface WireResponse { events: WireEvent[]; }
 interface Outer { ok: boolean; error?: string; handle?: string; response?: string; write?: LiveGrant; }
 export interface LivePoint { x: number; y: number; }
 export class ImeLiveController {
+  pinyinComplete: (part: string) => boolean = () => false;
+  private spellingSnapshot?: RenderSnapshot;
+  private fullSpelling(): boolean {
+    return !this.english && !this.literalDraft && !this.proConfig.t9 && (this.proConfig.scheme || 'full') === 'full';
+  }
+  // The actor merges expanded queries and reranks them. Page the same ordered
+  // snapshot for touch and space; never renumber candidates after sorting.
+  private snapshotPage(s: RenderSnapshot, page: number): LiveRow[] {
+    const rows: LiveRow[] = s.candidates.slice(page * 6, page * 6 + 6)
+      .map(c => ({ id: c.id, text: c.text, revision: s.revision }));
+    if (!s.raw.text && !rows.length) return [];
+    const original: LiveRow = { id: '0', text: s.raw.text, revision: s.revision };
+    if (s.preferred === '0') rows.unshift(original); else rows.push(original);
+    return this.pageRows(rows, page, Math.ceil(s.candidates.length / 6));
+  }
   private tail: Promise<void> = Promise.resolve();
   private pending: number = 0;
   private closed: boolean = false;
@@ -183,7 +199,22 @@ export class ImeLiveController {
   adopt(row: LiveRow, prediction: boolean = false): void {if(this.blocked)return;const focus=this.focus;this.enqueue(async()=>{
     if(row.revision!==this.revision||(prediction&&this.raw))return;const snapshot=await this.capture();if(this.knownDocumentRevision&&this.knownDocumentRevision!==snapshot.state.document_revision){this.raw='';this.samples=[];await this.refresh(snapshot);await this.predict();return;}this.samples=[];this.literalDraft=true;this.raw=row.text;await this.refresh(snapshot);await this.command({command:'lock_and_commit',revision:this.revision,candidate:'0',learning:null});await this.drain(focus);
   });}
-  showPage(page:number):void{if(this.blocked)return;this.enqueue(async()=>{const response=await this.command({command:'candidate_page',revision:this.revision,page},false,false);const event=response.events.find(e=>e.event==='candidate_page');if(!event)return;const rows:LiveRow[]=(event.candidates||[]).map(c=>({id:c.id,text:c.text,revision:this.revision}));if(event.preferred==='0')rows.unshift({id:'0',text:this.raw,revision:this.revision});else rows.push({id:'0',text:this.raw,revision:this.revision});this.rows=this.pageRows(rows,page,event.pages||1);this.render(this.raw,this.rows,`候选第 ${page+1} 页`);});}
+  showPage(page:number):void{if(this.blocked)return;const revision=this.revision;this.enqueue(async()=>{
+    if (revision !== this.revision || !Number.isInteger(page) || page < 0) return;
+    const snapshot = this.spellingSnapshot;
+    if (snapshot) {
+      if (snapshot.revision !== revision || snapshot.raw.text !== this.raw || page * 6 >= snapshot.candidates.length) return;
+      this.rows = this.snapshotPage(snapshot, page);
+    } else {
+      const response=await this.command({command:'candidate_page',revision:this.revision,page},false,false);
+      const event=response.events.find(e=>e.event==='candidate_page');if(!event)return;
+      const rows:LiveRow[]=(event.candidates||[]).map(c=>({id:c.id,text:c.text,revision:this.revision}));
+      const original:LiveRow={id:'0',text:this.raw,revision:this.revision};
+      if(event.preferred==='0')rows.unshift(original);else rows.push(original);
+      this.rows=this.pageRows(rows,page,event.pages||1);
+    }
+    this.render(this.raw,this.rows,`候选第 ${page+1} 页`);
+  });}
   private pageRows(rows:LiveRow[],page:number,pages:number):LiveRow[]{if(page>0)rows.push({id:`page:${page-1}`,text:'‹ 上一页',revision:this.revision});if(page+1<pages)rows.push({id:`page:${page+1}`,text:'下一页 ›',revision:this.revision});return rows;}
   candidateAction(row:LiveRow,action:string):void{if(this.blocked||row.id==='0'||row.id.includes(':'))return;this.sequence++;this.enqueue(async()=>{if(row.revision!==this.revision)return;await this.call('state',JSON.stringify((await this.capture()).state));await this.command({command:'candidate_action',revision:row.revision,candidate:row.id,action},true);});}
   offerSuggestions(text:string):void{if(this.blocked||text.length>4096)return;this.enqueue(async()=>{
@@ -485,8 +516,17 @@ export class ImeLiveController {
     for(const event of response.events){if(event.event==='state'){
       if(event.scope)this.scope=event.scope;if(event.phase==='outcome_unknown')this.blocked=true;
       if(event.snapshot){const s=event.snapshot;this.revision=s.revision;this.raw=s.raw.text;if(!this.raw)this.draftCursor=-1;
-        const original:LiveRow={id:'0',text:this.raw,revision:this.revision};const rows=s.candidates.map(c=>({id:c.id,text:c.text,revision:this.revision}));
-        if(s.preferred==='0')rows.unshift(original);else rows.push(original);if(paint){this.rows=(!this.raw&&s.candidates.length===0)?[]:s.candidates.length>6?this.pageRows(s.preferred==='0'?[original].concat(rows.filter(r=>r.id!=='0').slice(0,6)):rows.filter(r=>r.id!=='0').slice(0,6).concat([original]),0,Math.ceil(s.candidates.length/6)):rows;if(!this.blocked)this.render(this.raw,this.rows,'事务候选');}
+        if (paint) {
+          this.spellingSnapshot = undefined;
+          if (this.fullSpelling() && /^[a-z]+$/.test(this.raw)) {
+            const ordered = spellingRows(this.raw, s.candidates, (c: Candidate): string => c.text, this.pinyinComplete);
+            if (ordered.length !== s.candidates.length || ordered.some((c, i) => c !== s.candidates[i])) {
+              this.spellingSnapshot = { raw: s.raw, preferred: s.preferred, revision: s.revision, candidates: ordered };
+            }
+          }
+          this.rows = this.snapshotPage(this.spellingSnapshot || s, 0);
+          if(!this.blocked)this.render(this.raw,this.rows,'事务候选');
+        }
       }
     }}
     if(!tolerate&&response.events.some(e=>e.event==='rejected'))throw Error('core_rejected');return response;

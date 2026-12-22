@@ -3,6 +3,8 @@ import nativeHost from 'libopenless_harmony.so';
 import { enterCandidateEditor, initializeRime, rimeRequest, rimeSessionGeneration, RimeState } from '../inputmethod/RimeClient';
 import { HarmonyContactNames } from './HarmonyContactNames';
 import { contactCompletions } from './ImeLocalContacts';
+import { initialWords, spellingRows } from '../inputmethod/NativePinyin';
+import { pinyinComplete } from '../inputmethod/PinyinSyllables';
 
 interface DecodeJob { raw: string; resolve: (rows: string[]) => void; }
 interface QueryBody { raw: string; context: string; scheme: string; }
@@ -114,11 +116,14 @@ export class HarmonyImeLiveDecoder {
       if (!reply || reply.status !== null || !decimalId(reply.generation) || !decimalId(reply.revision) ||
         !Array.isArray(reply.candidates)) return [];
       const candidates: string[] = [];
-      for (const candidate of reply.candidates.slice(0, 16)) {
+      const ordered = spellingRows(raw, reply.candidates.filter((row: NativeTextCandidate): boolean =>
+        !!row && typeof row.text === 'string' && row.text.length > 0), (row: NativeTextCandidate): string => row.text, pinyinComplete);
+      for (const candidate of ordered.slice(0, 16)) {
         if (candidate && typeof candidate.text === 'string' && candidate.text.length > 0 && !candidates.includes(candidate.text)) {
           candidates.push(candidate.text);
         }
       }
+      if (raw.length === 1) return candidates.length ? candidates : initialWords(raw);
       return contactCompletions(raw, candidates, HarmonyContactNames.names(this.context));
     } catch (_) {
       // A native error is terminal for this query. There is no Rime fallback.
