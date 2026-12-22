@@ -8,6 +8,7 @@ import json
 import os
 from pathlib import Path
 import shutil
+import stat
 import subprocess
 import sys
 import tarfile
@@ -58,23 +59,29 @@ ARCHIVE_SHA256 = {
 }
 
 
-def fetch(name, url):
+def fetch(name, url, inventory=None):
     # Android/Harmony may build concurrently against the same external source cache.
     import fcntl
     lock = CACHE / 'locks' / (name + '.lock')
     lock.parent.mkdir(parents=True, exist_ok=True)
     with lock.open('w') as stream:
         fcntl.flock(stream, fcntl.LOCK_EX)
-        return fetch_locked(name, url)
+        return fetch_locked(name, url, inventory)
 
 
-def source_matches_archive(dest, archive):
+def tree_mismatch(dest, relative, reason):
+    print(f'Source tree mismatch {dest.name}/{relative}: {reason}', flush=True)
+    return False
+
+
+def source_matches_archive(dest, archive, inventory=None):
     """Bind every reused byte/path to the verified archive, not a cached manifest."""
     if not dest.is_dir() or dest.is_symlink():
-        return False
+        return tree_mismatch(dest, '.', 'expected directory')
     expected = {}
     with tarfile.open(archive) as tar:
-        for member in tar.getmembers():
+        # Read in archive order; getmembers() first would decompress Boost twice.
+        for member in tar:
             parts = Path(member.name).parts
             if not parts or Path(member.name).is_absolute() or '..' in parts:
                 raise RuntimeError('Unsafe archive path: ' + member.name)
@@ -86,26 +93,58 @@ def source_matches_archive(dest, archive):
                     raise RuntimeError('Invalid archive entry: ' + member.name)
                 with tar.extractfile(member) as stream:
                     expected[relative] = hashlib.file_digest(stream, 'sha256').hexdigest()
+    if not tree_matches(dest, expected):
+        return False
+    if inventory is not None:
+        inventory.update(expected)
+    return True
+
+
+def tree_matches(dest, expected, *, isolated=False, plugin=None):
+    if dest.is_symlink() or (dest.exists() and not dest.is_dir()):
+        return tree_mismatch(dest, '.', 'expected directory')
+    if not dest.exists():  # normal cold build
+        return False
     actual = set()
     for path in dest.rglob('*'):
-        if path.is_symlink() or not (path.is_file() or path.is_dir()):
-            return False
-        if path.is_file():
-            relative = path.relative_to(dest)
-            actual.add(relative)
-            if relative not in expected:
-                return False
-            with path.open('rb') as stream:
-                if hashlib.file_digest(stream, 'sha256').hexdigest() != expected[relative]:
-                    return False
-    return actual == set(expected)
+        relative = path.relative_to(dest)
+        info = path.lstat()
+        if stat.S_ISLNK(info.st_mode):
+            if plugin and path == dest / 'plugins/octagram' and path.readlink() == plugin:
+                continue
+            return tree_mismatch(dest, relative, 'unexpected symlink')
+        if stat.S_ISDIR(info.st_mode):
+            if relative in expected:
+                return tree_mismatch(dest, relative, 'expected file, found directory')
+            continue
+        if not stat.S_ISREG(info.st_mode):
+            return tree_mismatch(dest, relative, 'unexpected file type')
+        if relative not in expected:
+            return tree_mismatch(dest, relative, 'unexpected file')
+        if isolated and info.st_nlink != 1:
+            return tree_mismatch(dest, relative, 'unexpected hard link')
+        actual.add(relative)
+        with path.open('rb') as stream:
+            if hashlib.file_digest(stream, 'sha256').hexdigest() != expected[relative]:
+                return tree_mismatch(dest, relative, 'SHA-256 mismatch')
+    if len(actual) != len(expected):
+        missing = next(path for path in expected if path not in actual)
+        return tree_mismatch(dest, missing, 'missing file')
+    return True
 
 
-def fetch_locked(name, url):
+def fetch_locked(name, url, inventory=None):
     dest = CACHE / 'sources' / name
     archive = CACHE / 'downloads' / (name + '.tar.gz')
-    required = tuple(dest / path for path in REQUIRED_FILES.get(name, ()))
-    complete = lambda: dest.exists() and all(path.is_file() for path in required)
+    def complete():
+        if not dest.exists():
+            return False
+        for relative in REQUIRED_FILES.get(name, ()):
+            path = dest / relative
+            if not path.is_file():
+                return tree_mismatch(dest, relative, 'expected file' if path.exists() else 'missing file')
+        return True
+
     digest = ARCHIVE_SHA256[name]
     if digest and archive.is_file():
         with archive.open('rb') as stream:
@@ -123,7 +162,7 @@ def fetch_locked(name, url):
                     temporary.unlink()
                     raise RuntimeError('Rime archive SHA-256 mismatch: ' + name)
         temporary.rename(archive)
-    if complete() and source_matches_archive(dest, archive):
+    if complete() and source_matches_archive(dest, archive, inventory):
         return dest
     if dest.is_symlink():
         dest.unlink()
@@ -152,26 +191,48 @@ def fetch_locked(name, url):
         raise RuntimeError('Unexpected archive structure: ' + name)
     roots[0].rename(dest)
     unpack.rmdir()
-    if not complete() or not source_matches_archive(dest, archive):
+    if not complete() or not source_matches_archive(dest, archive, inventory):
         print('Repair incomplete ' + name, flush=True)
         shutil.rmtree(dest)
         archive.unlink(missing_ok=True)
         raise RuntimeError('Incomplete Rime source archive: ' + name)
     return dest
 
-def patch_octagram(source):
-    """Trusted deterministic compatibility patch, applied only to a build-local copy."""
-    octagram_cc = source / 'src/octagram.cc'
-    original = octagram_cc.read_text()
+def patch_octagram(original):
     if 'language.empty() || !GetDb(language)' not in original:
         needle = '  return new Octagram(config, this);'
         if original.count(needle) != 1:
             raise RuntimeError('Unexpected pinned octagram source; cannot apply fallback guard')
-        guarded = original.replace(needle,
+        return original.replace(needle,
             '  string language;\n'
             '  if (!config || !config->GetString("grammar/language", &language) ||\n'
             '      language.empty() || !GetDb(language)) return nullptr;\n' + needle)
-        octagram_cc.write_text(guarded)
+    return original
+
+
+def patch_boost(original):
+    if '&& !defined(__OHOS__)' in original:
+        return original
+    needle = 'defined(BOOST_HAS_PTHREADS) && !defined(__ANDROID__)'
+    return original.replace(needle, needle + ' && !defined(__OHOS__)')
+
+
+def verified_work_source(original, working, inventory, patch=None, plugin=None):
+    """Reuse only an exact copy of this run's verified inputs plus local patches."""
+    if patch:
+        relative, transform = patch
+        patched = transform((original / relative).read_text()).encode()
+        inventory[Path(relative)] = hashlib.sha256(patched).hexdigest()
+    if tree_matches(working, inventory, isolated=True, plugin=plugin):
+        return working
+    if working.is_symlink() or working.is_file():
+        working.unlink()
+    elif working.exists():
+        shutil.rmtree(working)
+    shutil.copytree(original, working)
+    if patch:
+        (working / relative).write_bytes(patched)
+    return working
 
 
 def run(*args):
@@ -341,35 +402,26 @@ def main():
         cross = ['-DCMAKE_TOOLCHAIN_FILE=' + str(Path(opts.ndk) / 'build/cmake/android.toolchain.cmake'),
                  '-DANDROID_ABI=' + opts.abi, '-DANDROID_PLATFORM=android-24', '-DANDROID_STL=c++_shared']
     CACHE.mkdir(parents=True, exist_ok=True)
+    inventories = {name: {} for name in ('rime', 'octagram', 'boost')}
     with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
-        futures = {name: pool.submit(fetch, name + '-' + ref, f'https://codeload.github.com/{repo}/tar.gz/{ref}')
+        futures = {name: pool.submit(fetch, name + '-' + ref, f'https://codeload.github.com/{repo}/tar.gz/{ref}',
+                                     inventories.get(name))
                    for name, (repo, ref) in SOURCES.items()}
-        boost_future = pool.submit(fetch, 'boost-1.85.0', 'https://archives.boost.io/release/1.85.0/source/boost_1_85_0.tar.bz2')
+        boost_future = pool.submit(fetch, 'boost-1.85.0', 'https://archives.boost.io/release/1.85.0/source/boost_1_85_0.tar.bz2',
+                                   inventories['boost'])
         src = {name: future.result() for name, future in futures.items()}
         boost = boost_future.result()
-    # Never patch the shared, archive-verified source cache. Per-platform/ABI
-    # working trees are recreated, including removal of added files from old builds.
-    # Otherwise the next verifier could repair a tree while another build uses it.
+    # Preserve mtimes for incremental builds without trusting any cached manifest.
     work_sources = root / 'verified-work-sources'
-    for name in ('rime', 'octagram', 'boost'):
-        original = boost if name == 'boost' else src[name]
-        working = work_sources / name
-        if working.is_symlink():
-            working.unlink()
-        elif working.exists():
-            shutil.rmtree(working)
-        shutil.copytree(original, working)
-        if name == 'boost':
-            boost = working
-        else:
-            src[name] = working
-    compatibility = boost / 'boost/core/detail/sp_thread_sleep.hpp'
-    code = compatibility.read_text()
-    if '&& !defined(__OHOS__)' not in code:
-        code = code.replace('defined(BOOST_HAS_PTHREADS) && !defined(__ANDROID__)',
-                            'defined(BOOST_HAS_PTHREADS) && !defined(__ANDROID__) && !defined(__OHOS__)')
-    if compatibility.read_text() != code:
-        compatibility.write_text(code)
+    if work_sources.is_symlink():
+        raise RuntimeError('Refusing linked work source directory: ' + str(work_sources))
+    src['octagram'] = verified_work_source(src['octagram'], work_sources / 'octagram',
+        inventories['octagram'], ('src/octagram.cc', patch_octagram))
+    src['rime'] = verified_work_source(src['rime'], work_sources / 'rime',
+        inventories['rime'], plugin=src['octagram'])
+    boost = verified_work_source(boost, work_sources / 'boost', inventories['boost'],
+        ('boost/core/detail/sp_thread_sleep.hpp', patch_boost))
+    del inventories
     prefix = root / 'install'
     (prefix / 'lib').mkdir(parents=True, exist_ok=True)
     (prefix / 'include').mkdir(exist_ok=True)
@@ -422,7 +474,6 @@ def main():
     import fcntl
     with (CACHE / 'locks/octagram-integration.lock').open('w') as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
-        patch_octagram(src['octagram'])
         plugin = src['rime'] / 'plugins/octagram'
         if plugin.is_symlink() and plugin.resolve() != src['octagram'].resolve():
             plugin.unlink()

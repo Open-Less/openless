@@ -3,7 +3,7 @@ import { raisedExtensionHeight } from '../../inputmethod/PanelLayout'
 import { ImeTheme } from '../../inputmethod/ImeTheme'
 import { ImeToolIcon } from './ImeToolIcon'
 import { ImeMetrics } from './ImeMetrics'
-import { imeTool, imeToolLabel } from '../../inputmethod/ImeTools'
+import { IME_TOOLBAR_SLOTS, imeTool, imeToolLabel } from '../../inputmethod/ImeTools'
 import { pinyinBoundaries, pinyinRemainder } from '../../inputmethod/PinyinSyllables'
 import { pinyinDisplayMap, PinyinDisplayMap } from '../../inputmethod/PanelPresentation'
 import { CANDIDATE_HEIGHT, HEADER_HEIGHT, PREEDIT_HEIGHT } from '../../inputmethod/KeyboardMetrics'
@@ -142,34 +142,58 @@ struct Candidates {
   private wide(text: string): boolean {
     return this.trackWidth > 0 && this.natural(text) > this.cell() - 4
   }
-  @Builder chip(text: string, i: number) {
-    Text(text).fontSize(`${this.fontVp()}vp`).fontColor(i === 0 ? ImeTheme.accent : ImeTheme.label)
+  // A page is exactly one viewport wide. Keep the original candidate indices
+  // across page boundaries so selection still targets the displayed revision.
+  private chipWidth(item: CandidateItem): number {
+    const width = Math.ceil(this.natural(item.text)) + (item.index === 0 ? 14 : 6)
+    return Math.min(this.trackWidth, Math.max(42, width))
+  }
+  private stripPages(): CandidateItem[][] {
+    const pages: CandidateItem[][] = []
+    if (this.trackWidth <= 0) return pages
+    let page: CandidateItem[] = []
+    let used = 0
+    for (const item of this.visibleLabels()) {
+      const width = this.chipWidth(item)
+      if (page.length > 0 && used + 2 + width > this.trackWidth) {
+        pages.push(page)
+        page = []
+        used = 0
+      }
+      used += (page.length > 0 ? 2 : 0) + width
+      page.push(item)
+    }
+    if (page.length > 0) pages.push(page)
+    return pages
+  }
+  @Builder chip(item: CandidateItem) {
+    Text(item.text).fontSize(`${this.fontVp()}vp`).fontColor(item.index === 0 ? ImeTheme.blue : ImeTheme.label)
       .textAlign(TextAlign.Center)
-      .onClick(() => this.choose(i, text))
-      .onTouch((e: TouchEvent) => this.touch(e, i, text))
-      .height(34).constraintSize({ minWidth: 42 }).padding({ left: 12, right: 12 })
+      .onClick(() => this.choose(item.index, item.text))
+      .onTouch((e: TouchEvent) => this.touch(e, item.index, item.text))
+      .height(34).width(this.chipWidth(item)).padding({ left: 10, right: 10 })
       .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
-      .backgroundColor($r('app.color.ime_candidate_chip')).borderRadius(10)
+      .backgroundColor(item.index === 0 ? ImeTheme.elevated : Color.Transparent).borderRadius(8)
   }
   @Builder items() {
     ForEach(this.visibleLabels(), (item: CandidateItem) => {
       if (this.expanded) {
         if (this.wide(item.text)) {
           // A long sentence owns its whole row: no ellipsis, wraps onto as many lines as needed.
-          Text(item.text).fontSize(`${this.fontVp()}vp`).fontColor(item.index === 0 ? ImeTheme.accent : ImeTheme.label)
+          Text(item.text).fontSize(`${this.fontVp()}vp`).fontColor(item.index === 0 ? ImeTheme.blue : ImeTheme.label)
+            .backgroundColor(item.index === 0 ? ImeTheme.elevated : Color.Transparent).borderRadius(8)
             .textAlign(TextAlign.Center).onClick(() => this.choose(item.index, item.text))
             .onTouch((e: TouchEvent) => this.touch(e, item.index, item.text))
             .width('100%').constraintSize({ minHeight: 46 })
             .padding({ left: 5, right: 5, top: 6, bottom: 6 })
         } else {
-          Text(item.text).fontSize(`${this.fontVp()}vp`).fontColor(item.index === 0 ? ImeTheme.accent : ImeTheme.label)
+          Text(item.text).fontSize(`${this.fontVp()}vp`).fontColor(item.index === 0 ? ImeTheme.blue : ImeTheme.label)
+            .backgroundColor(item.index === 0 ? ImeTheme.elevated : Color.Transparent).borderRadius(8)
             .textAlign(TextAlign.Center).onClick(() => this.choose(item.index, item.text))
             .onTouch((e: TouchEvent) => this.touch(e, item.index, item.text))
             .width(this.cell()).height(46).padding({ left: 5, right: 5 })
             .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
         }
-      } else {
-        this.chip(item.text, item.index)
       }
     }, (item: CandidateItem) => `${item.index}:${item.text}`)
   }
@@ -178,9 +202,17 @@ struct Candidates {
       if (this.expanded) {
         Flex({ wrap: FlexWrap.Wrap, alignItems: ItemAlign.Center }) { this.items() }.width('100%')
       } else {
-        Row({ space: 2 }) { this.items() }.height('100%')
+        Row() {
+          ForEach(this.stripPages(), (page: CandidateItem[]) => {
+            Row({ space: 2 }) {
+              ForEach(page, (item: CandidateItem) => { this.chip(item) },
+                (item: CandidateItem) => `${item.index}:${item.text}`)
+            }.width(this.trackWidth).height('100%')
+          }, (page: CandidateItem[]) => JSON.stringify(page))
+        }.height('100%')
       }
     }.scrollable(this.expanded ? ScrollDirection.Vertical : ScrollDirection.Horizontal)
+    .enablePaging(!this.expanded)
     .align(Alignment.TopStart).scrollBar(BarState.Off).width('100%').height('100%')
     .onAreaChange((_previous: Area, current: Area) => { this.trackWidth = Number(current.width) })
     .onReachEnd(() => { if (!this.live) session.loadMoreCandidates() })
@@ -393,9 +425,9 @@ export struct ImeHeaderBar {
   // The four pinned slots come from InputSession (Android ImeToolbarConfig):
   // the user edits them in 定制工具栏 instead of them being hardcoded here.
   @LocalStorageProp('toolbarActions') slots: string[] = []
-  private slotAt(index: number): string {
-    const id = this.slots[index]
-    return id ? id : ''
+  private visibleSlots(): string[] {
+    // Keep empty positions in the editor, not in the displayed toolbar.
+    return this.slots.slice(0, IME_TOOLBAR_SLOTS).filter((id: string) => id.length > 0)
   }
   // HM-S3: only highlight a slot whose tool actually owns a panel that is
   // open. Action tools (settings / language / system ...) carry panel = '',
@@ -492,6 +524,9 @@ export struct ImeHeaderBar {
     // Includes the 1.5vp padding on each side of the glyph box.
     return ch === "'" ? 7.5 : 11
   }
+  private atEnd(): boolean {
+    return this.cursor < 0 || this.caretAt() === Array.from(this.displayMap().display).length
+  }
   private caretX(): number {
     const caret = this.caretAt()
     const chars = Array.from(this.displayMap().display)
@@ -552,7 +587,7 @@ export struct ImeHeaderBar {
     let target = this.pillScroll
     if (caret < target + 2) target = Math.max(0, caret - 4)
     else if (caret > target + viewport - 6) target = caret - Math.max(12, viewport - 48)
-    const maxScroll = Math.max(0, this.contentWidth() - viewport)
+    const maxScroll = Math.max(0, this.contentWidth() + 5 - viewport)
     target = Math.max(0, Math.min(maxScroll, target))
     if (Math.abs(target - this.pillScroll) < 1) return
     this.pillScroll = target
@@ -579,8 +614,13 @@ export struct ImeHeaderBar {
                 .onAreaChange((_previous: Area, current: Area) => this.measureChar(ch, index, current))
                 .accessibilityText(`拼音字符 ${index + 1}`)
             }, (ch: string, index: number) => `pc:${index}:${ch}`)
+            // Lay out the trailing caret in the row, after the actual last glyph.
+            // Reserve the same gutter when editing inside the composition.
+            Rect().width(1.6).height(PREEDIT_HEIGHT - 4).margin({ left: 1.4, right: 2 })
+              .fill(ImeTheme.accent).opacity(this.atEnd() ? 1 : 0)
+              .hitTestBehavior(HitTestMode.None).accessibilityLevel('no')
           }.height(PREEDIT_HEIGHT)
-        }.scrollable(ScrollDirection.Horizontal).scrollBar(BarState.Off)
+        }.scrollable(ScrollDirection.Horizontal).scrollBar(BarState.Off).align(Alignment.Start)
           .width(this.pillWidth()).height(PREEDIT_HEIGHT)
           .hitTestBehavior(HitTestMode.Default)
           // QA: 手动横滚必须实时同步 pillScroll，否则 caret Rect（caretX-pillScroll）
@@ -599,7 +639,7 @@ export struct ImeHeaderBar {
         Rect().width(1.6).height(PREEDIT_HEIGHT - 4)
           .fill(ImeTheme.accent)
           .position({ x: this.caretX() - this.pillScroll - 0.8, y: 2 })
-          .opacity(this.caretOnScreen() ? 1 : 0)
+          .opacity(!this.atEnd() && this.caretOnScreen() ? 1 : 0)
           .hitTestBehavior(HitTestMode.None)
           .accessibilityText('拼音光标')
       }.width(this.pillWidth()).height(PREEDIT_HEIGHT)
@@ -650,8 +690,16 @@ export struct ImeHeaderBar {
           Row() {
             if (!this.hasCandidates()) this.brandSlot(38)
             Column() { Candidates({ panel: $panel }) }.layoutWeight(1).height(CANDIDATE_HEIGHT)
-            Text('⌄').fontSize(22).width(44).height(CANDIDATE_HEIGHT).textAlign(TextAlign.Center)
-              .onClick(() => { this.panel = '候选' })
+            if (this.hasCandidates()) {
+              Divider().vertical(true).height(22).color(ImeTheme.separator)
+              Stack({ alignContent: Alignment.Center }) {
+                Path().width(24).height(24)
+                  .commands(scaleHeaderPathCommands('M9 5 L16 12 L9 19', this.getUIContext().vp2px(1)))
+                  .stroke(ImeTheme.secondary).strokeWidth(2).strokeLineCap(LineCapStyle.Round)
+                  .strokeLineJoin(LineJoinStyle.Round).fill(Color.Transparent)
+              }.width(44).height(CANDIDATE_HEIGHT).accessibilityText('展开候选')
+                .onClick(() => { this.panel = '候选' })
+            }
           }.height(CANDIDATE_HEIGHT).width('100%')
         } else if (!this.panel && (this.hasCandidates() || this.otp)) {
           // Candidates own the row: the brand icon (Android updateControls)
@@ -661,45 +709,25 @@ export struct ImeHeaderBar {
             Column() { Candidates({ panel: $panel }) }.layoutWeight(1).height(CANDIDATE_HEIGHT)
           }.height(CANDIDATE_HEIGHT).width('100%')
         } else {
-          // Android onMeasure: 68-unit side padding, 36dp caps, slots start
-          // 22 units after the brand. Collapsed, the pinned four sit left of
-          // the hide key; expanded only the brand slot (now a chevron) and
-          // the hide key stay, the four slots do not show at the same time.
+          // Only pinned tools share the space between the two fixed buttons.
           Row() {
             this.brandSlot(38)
-            // HM-Q4: the four pinned slots are evenly spread across the
-            // free band between the brand slot and the hide key instead of
-            // clustering at the left (the old fixed space:18 Row left a
-            // dead gap before the hide key). Each cell takes layoutWeight(1)
-            // and centres its 38vp round slot, so the four centres sit at
-            // 1/8, 3/8, 5/8, 7/8 of the band. Expanded (工具) the cells stay
-            // empty and the hide key stays hidden, as before.
-            Row() {
-              ForEach([0, 1, 2, 3], (index: number) => {
-                Stack({ alignContent: Alignment.Center }) {
-                  // HM-R4: clipboard page hides the four pinned slots.
-                  if (this.panel !== '工具' && this.panel !== '剪贴板') {
-                    // HM-S3: transparent slot (no white disc) and nothing at all
-                    // for an empty slot; the glyph is enlarged to 28vp so the
-                    // four tools read clearly without the round backing.
-                    if (this.slotAt(index)) {
-                      Stack({ alignContent: Alignment.Center }) {
-                        ImeToolIcon({ glyph: this.slotAt(index), iconSize: ImeMetrics.TOOLBAR_ICON,
-                          accent: this.slotAccent(this.slotAt(index)) })
-                      }.width(38).height(38).backgroundColor(Color.Transparent)
-                        .accessibilityText(imeToolLabel(this.slotAt(index)))
-                        .onClick(() => { if (this.slotAt(index)) this.runSlot(this.slotAt(index)) })
-                    }
-                  }
-                }.layoutWeight(1).height(38)
-              }, (index: number) => `pinned${index}`)
-            }.margin({ left: 14 }).layoutWeight(1)
             // HM-Fix-3: while the tool panel is expanded its brand slot already
             // shows the collapse chevron, so the rightmost hide-keyboard
             // arrow is hidden rather than showing two down arrows at once.
             // HM-R4: clipboard page also hides the hide-keyboard button —
             // only the left back button remains in the top bar.
             if (this.panel !== '工具' && this.panel !== '剪贴板') {
+              Row() {
+                ForEach(this.visibleSlots(), (id: string) => {
+                  Stack({ alignContent: Alignment.Center }) {
+                    Stack({ alignContent: Alignment.Center }) {
+                      ImeToolIcon({ glyph: id, iconSize: ImeMetrics.TOOLBAR_ICON, accent: this.slotAccent(id) })
+                    }.width(38).height(38).accessibilityText(imeToolLabel(id))
+                      .onClick(() => this.runSlot(id))
+                  }.layoutWeight(1).height(38)
+                }, (id: string, index: number) => `pinned:${index}:${id}`)
+              }.layoutWeight(1)
               Stack({ alignContent: Alignment.Center }) {
                 // HM-Q4: drawn 30vp chevron (was 26vp), centred in the 38vp
                 // slot like brand(). Ink centred on 15.0 as in brand().

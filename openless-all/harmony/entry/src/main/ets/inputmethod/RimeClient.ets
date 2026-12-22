@@ -1,24 +1,12 @@
+import { pinyinComplete } from './PinyinSyllables';
+import { NativePinyin, PinyinState } from './NativePinyin';
 import { resourceManager } from '@kit.LocalizationKit';
 import { fileIo as fs } from '@kit.CoreFileKit';
 import nativeHost from 'libopenless_harmony.so';
 import { util } from '@kit.ArkTS';
 import { FUZZY_PATCH_SCHEMAS, fuzzyCustomYaml } from './ImeFuzzyPinyin';
 
-export interface RimeState {
-  ok: boolean;
-  error?: string;
-  session: string;
-  revision: number;
-  input: string;
-  preedit: string;
-  candidates: string[];
-  comments?: string[];
-  commit: string;
-  page: number;
-  hasNext: boolean;
-  candidateOffset?: number;
-  candidateHasNext?: boolean;
-}
+export type RimeState = PinyinState;
 /** Existence check that also works where `fs.accessSync` throws 13900002 (ENOENT) instead of
  * returning false; a throw here used to abort `initializeRime` on every fresh install. */
 function exists(path: string): boolean {
@@ -223,7 +211,51 @@ export function refreshPublicDictionary(filesDir: string, cacheDir: string, forc
   return publicRefresh;
 }
 
+interface EnterCommand { command: string; editor: string; field: string; allow_learning: boolean; target: string; }
+interface ActorReply { ok: boolean; handle?: string; response?: string; }
+interface ActorEvent { event: string; }
+interface ActorFrame { request: string; events: ActorEvent[]; }
+export async function enterCandidateEditor(handle: string, learning: boolean): Promise<void> {
+  const command: EnterCommand = {
+    command: 'enter_editor', editor: '1', field: 'normal', allow_learning: learning, target: 'uncertain'
+  };
+  const frame = JSON.stringify({version: 1, request: '1', command: command});
+  const outer: ActorReply = JSON.parse(await nativeHost.imeCandidateDispatchJson(handle, frame)) as ActorReply;
+  if (!outer.ok || !outer.response) throw new Error('原生输入框初始化失败');
+  const reply: ActorFrame = JSON.parse(outer.response) as ActorFrame;
+  if (reply.request !== '1' || reply.events.some((e: ActorEvent): boolean => e.event === 'rejected')) {
+    throw new Error('原生输入框不可用');
+  }
+}
+const pinyinSessions: Map<string, NativePinyin> = new Map<string, NativePinyin>();
+export async function createNativePinyin(dir: string, learning: boolean): Promise<RimeState> {
+  const config = JSON.stringify({ dataset: '11', replica: '92', native_asset_dir: dir });
+  const created: ActorReply = JSON.parse(await nativeHost.imeCandidateCreate(config)) as ActorReply;
+  if (!created.ok || !created.handle) throw new Error('原生拼音初始化失败');
+  const handle: string = created.handle;
+  try { await enterCandidateEditor(handle, learning); }
+  catch (error) {
+    await nativeHost.imeCandidateDestroy(handle).catch((): string => '');
+    throw new Error((error as Error).message || '原生输入框初始化失败');
+  }
+  const session = 'native:' + handle;
+  const decoder = new NativePinyin(session, (frame: string): Promise<string> =>
+    nativeHost.imeCandidateDispatchJson(handle, frame), learning, pinyinComplete);
+  pinyinSessions.set(session, decoder);
+  return decoder.request('state');
+}
+
 export async function rimeRequest(operation: string, session: string = '', argument: string = ''): Promise<RimeState> {
+  if (session.startsWith('native:')) {
+    const decoder = pinyinSessions.get(session);
+    if (!decoder) throw new Error('原生拼音会话已结束');
+    if (operation === 'destroy') {
+      pinyinSessions.delete(session);
+      await nativeHost.imeCandidateDestroy(session.slice(7));
+      return decoder.request('state');
+    }
+    return decoder.request(operation, argument);
+  }
   if (operation !== 'redeploy' && operation !== 'initialize') {
     // Never race a fuzzy-patch write/redeploy: otherwise `create` can mint a
     // session that the concurrently queued `redeploy` destroys immediately,
@@ -254,10 +286,11 @@ export function prepareNativeLexicon(filesDir: string, resources: resourceManage
 async function copyNativeLexicon(filesDir: string, resources: resourceManager.ResourceManager): Promise<string> {
   const dir = filesDir + '/ime-native-assets-v1';
   if (!exists(dir)) fs.mkdirSync(dir);
-  for (const name of ['zh.tsv', 'en.tsv', 'emoji_word.txt', 'emoji_category.txt', 'rime-emoji-LICENSE', 'rime-emoji-AUTHORS']) {
+  const required = ['base.olx', 'characters.olx', 'english.olx', 'native-olx-sources.json'];
+  for (const name of required.concat(['zh.tsv', 'en.tsv', 'emoji_word.txt', 'emoji_category.txt', 'rime-emoji-LICENSE', 'rime-emoji-AUTHORS'])) {
     let bytes: Uint8Array;
-    try { bytes = await resources.getRawFileContent('rime/' + name); }
-    catch (error) { if (name === 'zh.tsv' || name === 'en.tsv') throw new Error((error as Error).message || 'IME asset unavailable'); continue; }
+    try { bytes = await resources.getRawFileContent((required.includes(name) ? 'native-ime/' : 'rime/') + name); }
+    catch (error) { if (required.includes(name)) throw new Error((error as Error).message || 'IME asset unavailable'); continue; }
     const file = await fs.open(dir + '/' + name + '.tmp', fs.OpenMode.CREATE | fs.OpenMode.WRITE_ONLY | fs.OpenMode.TRUNC);
     try {
       let offset = 0;

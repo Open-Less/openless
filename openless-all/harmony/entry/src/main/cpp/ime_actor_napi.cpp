@@ -11,12 +11,15 @@ extern "C" char* openless_ime_actor_dispatch_json(const char*, const char*);
 extern "C" char* openless_ime_actor_destroy(const char*);
 extern "C" void openless_free(char*);
 extern "C" char* openless_ime_actor_live_call(const char*, const char*, const char*);
+extern "C" char* openless_ime_candidate_create(const char*);
+extern "C" char* openless_ime_candidate_dispatch_json(const char*, const char*);
+extern "C" char* openless_ime_candidate_destroy(const char*);
 
 namespace {
 constexpr size_t FRAME_LIMIT = 16 * 1024 * 1024;
 std::atomic<unsigned> pending{0};
 std::atomic<unsigned> pending_destroy{0}; // preview + live registries, at most 16 each
-enum class Operation { Create, Dispatch, Destroy, Live };
+enum class Operation { Create, Dispatch, Destroy, Live, CandidateCreate, CandidateDispatch, CandidateDestroy };
 struct Call {
     Operation operation;
     std::atomic<unsigned>* budget = nullptr;
@@ -44,6 +47,9 @@ void Execute(napi_env, void* data) {
         case Operation::Dispatch: call->response = openless_ime_actor_dispatch_json(call->first.c_str(), call->second.c_str()); break;
         case Operation::Destroy: call->response = openless_ime_actor_destroy(call->first.c_str()); break;
         case Operation::Live: call->response = openless_ime_actor_live_call(call->first.c_str(), call->second.c_str(), call->third.c_str()); break;
+        case Operation::CandidateCreate: call->response = openless_ime_candidate_create(call->first.c_str()); break;
+        case Operation::CandidateDispatch: call->response = openless_ime_candidate_dispatch_json(call->first.c_str(), call->second.c_str()); break;
+        case Operation::CandidateDestroy: call->response = openless_ime_candidate_destroy(call->first.c_str()); break;
     }
 }
 void Reject(napi_env env, napi_deferred deferred) {
@@ -63,13 +69,17 @@ void Complete(napi_env env, napi_status status, void* data) {
 }
 napi_value Start(napi_env env, napi_callback_info info, Operation operation) {
     size_t argc = 3; napi_value args[3] = {};
+    const bool create = operation == Operation::Create || operation == Operation::CandidateCreate;
+    const bool dispatch = operation == Operation::Dispatch || operation == Operation::CandidateDispatch;
+    const bool destroy = operation == Operation::Destroy || operation == Operation::CandidateDestroy;
+    const bool live = operation == Operation::Live;
     if (napi_get_cb_info(env, info, &argc, args, nullptr, nullptr) != napi_ok ||
-        argc != (operation == Operation::Live ? 3u : operation == Operation::Dispatch ? 2u : 1u)) {
+        argc != (live ? 3u : dispatch ? 2u : 1u)) {
         napi_throw_type_error(env, nullptr, "ime_actor_argument_count"); return nullptr;
     }
     std::string liveOperation;
-    if (operation == Operation::Live && !ReadBounded(env,args[0],16,liveOperation)) { napi_throw_type_error(env,nullptr,"ime_actor_argument_invalid"); return nullptr; }
-    const bool cleanup = operation == Operation::Destroy || (operation == Operation::Live && liveOperation == "destroy");
+    if (live && !ReadBounded(env,args[0],16,liveOperation)) { napi_throw_type_error(env,nullptr,"ime_actor_argument_invalid"); return nullptr; }
+    const bool cleanup = destroy || (live && liveOperation == "destroy");
     auto& budget = cleanup ? pending_destroy : pending;
     const unsigned limit = cleanup ? 32 : 64;
     if (budget.fetch_add(1) >= limit) {
@@ -78,9 +88,9 @@ napi_value Start(napi_env env, napi_callback_info info, Operation operation) {
     std::unique_ptr<Call> call(new Call());
     call->budget = &budget;
     call->operation = operation;
-    if (!ReadBounded(env, args[0], operation == Operation::Create ? 256 : 20, call->first) ||
-        (operation == Operation::Dispatch && !ReadBounded(env, args[1], FRAME_LIMIT, call->second)) ||
-        (operation == Operation::Live && (!ReadBounded(env,args[1],20,call->second) || !ReadBounded(env,args[2],liveOperation == "create" ? 256 : FRAME_LIMIT,call->third)))) {
+    if (!ReadBounded(env, args[0], create ? (operation == Operation::CandidateCreate ? 4096 : 256) : 20, call->first) ||
+        (dispatch && !ReadBounded(env, args[1], FRAME_LIMIT, call->second)) ||
+        (live && (!ReadBounded(env,args[1],20,call->second) || !ReadBounded(env,args[2],liveOperation == "create" ? 256 : FRAME_LIMIT,call->third)))) {
         napi_throw_type_error(env, nullptr, "ime_actor_argument_invalid"); return nullptr;
     }
     napi_value promise = nullptr, name = nullptr;
@@ -99,6 +109,9 @@ napi_value Create(napi_env env, napi_callback_info info) { return Start(env, inf
 napi_value Dispatch(napi_env env, napi_callback_info info) { return Start(env, info, Operation::Dispatch); }
 napi_value Destroy(napi_env env, napi_callback_info info) { return Start(env, info, Operation::Destroy); }
 napi_value Live(napi_env env, napi_callback_info info) { return Start(env, info, Operation::Live); }
+napi_value CandidateCreate(napi_env env, napi_callback_info info) { return Start(env, info, Operation::CandidateCreate); }
+napi_value CandidateDispatch(napi_env env, napi_callback_info info) { return Start(env, info, Operation::CandidateDispatch); }
+napi_value CandidateDestroy(napi_env env, napi_callback_info info) { return Start(env, info, Operation::CandidateDestroy); }
 } // namespace
 
 void RegisterImeActors(napi_env env, napi_value exports) {
@@ -106,7 +119,10 @@ void RegisterImeActors(napi_env env, napi_value exports) {
         {"imeActorCreate", nullptr, Create, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"imeActorDispatchJson", nullptr, Dispatch, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"imeActorDestroy", nullptr, Destroy, nullptr, nullptr, nullptr, napi_default, nullptr},
-        {"imeActorLiveCall", nullptr, Live, nullptr, nullptr, nullptr, napi_default, nullptr}
+        {"imeActorLiveCall", nullptr, Live, nullptr, nullptr, nullptr, napi_default, nullptr},
+        {"imeCandidateCreate", nullptr, CandidateCreate, nullptr, nullptr, nullptr, napi_default, nullptr},
+        {"imeCandidateDispatchJson", nullptr, CandidateDispatch, nullptr, nullptr, nullptr, napi_default, nullptr},
+        {"imeCandidateDestroy", nullptr, CandidateDestroy, nullptr, nullptr, nullptr, napi_default, nullptr}
     };
-    napi_define_properties(env, exports, 4, props);
+    napi_define_properties(env, exports, 7, props);
 }

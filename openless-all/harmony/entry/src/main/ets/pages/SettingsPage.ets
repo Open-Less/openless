@@ -1277,7 +1277,7 @@ export struct SettingsPage {
   /** L1 search returns category entry points, never inline setting controls. */
   private navEntries(): SettingsDestination[] {
     const entries: SettingsDestination[] = Nav.settingsItems().filter((item: SettingsDestination) =>
-      !['settings-keyboard', 'settings-ime-assist', 'settings-installation'].includes(item.id));
+      !['settings-ime-assist', 'settings-installation'].includes(item.id));
     const needle: string = this.query.trim().toLowerCase();
     return entries.filter((entry: SettingsDestination) => entry.section.length > 0 &&
       Nav.available(entry.id, this.isWide()) && this.matchesDestination(entry, needle));

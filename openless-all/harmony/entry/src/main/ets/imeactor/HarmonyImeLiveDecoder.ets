@@ -1,72 +1,215 @@
 import { InputMethodExtensionContext } from '@kit.IMEKit';
-import { initializeRime, rimeRequest, rimeSessionGeneration, RimeState } from '../inputmethod/RimeClient';
+import nativeHost from 'libopenless_harmony.so';
+import { enterCandidateEditor, initializeRime, rimeRequest, rimeSessionGeneration, RimeState } from '../inputmethod/RimeClient';
 import { HarmonyContactNames } from './HarmonyContactNames';
 import { contactCompletions } from './ImeLocalContacts';
-class DecodeJob {
-  raw: string;
-  resolve: (rows: string[]) => void;
-  constructor(raw: string, resolve: (rows: string[]) => void) {this.raw=raw;this.resolve=resolve;}
+
+interface DecodeJob { raw: string; resolve: (rows: string[]) => void; }
+interface QueryBody { raw: string; context: string; scheme: string; }
+interface QueryCommand { command: string; request: QueryBody; }
+interface CandidateOuter { ok: boolean; error?: string; handle?: string; response?: string; }
+interface NativeTextCandidate { id: string; text: string; consume_end: number; }
+interface NativeTextCandidateReply {
+  status: 'native_unavailable' | 'native_unsupported' | null;
+  generation: string;
+  revision: string;
+  candidates: NativeTextCandidate[];
 }
+interface NativeCandidateEvent { event: string; reply?: NativeTextCandidateReply; }
+interface NativeCandidateResponse { events?: NativeCandidateEvent[]; }
+
+function decimalId(value: string): boolean { return /^(0|[1-9][0-9]*)$/.test(value); }
+
 export class HarmonyImeLiveDecoder {
   private pending?: DecodeJob;
   private running: boolean = false;
   private closed: boolean = false;
-  private session: string = '';
-  private sessionGeneration: number = -1;
+  private rimeSession: string = '';
+  private rimeGeneration: number = -1;
+  private candidateHandle: string = '';
+  private candidateCreate?: Promise<string>;
+  private candidateRequest: number = 1;
   private context: InputMethodExtensionContext;
+  private nativeAssetDir: string;
   private pinyin: boolean;
-  private hints: Map<string,string> = new Map<string,string>();
-  label(raw:string,text:string):string { const code=this.hints.get(raw+'|'+text);return this.isWubi&&code?text+' '+code:text; }
+  private hints: Map<string, string> = new Map<string, string>();
   private scheme: string;
   private isWubi: boolean;
-  constructor(context: InputMethodExtensionContext, pinyin: boolean = true, scheme: string = 'full') {this.context=context;this.pinyin=pinyin;this.scheme=scheme;this.isWubi=scheme==='wubi86'||scheme==='wubi98';}
+
+  label(raw: string, text: string): string {
+    const code = this.hints.get(raw + '|' + text);
+    return this.isWubi && code ? text + ' ' + code : text;
+  }
+
+  constructor(context: InputMethodExtensionContext, pinyin: boolean = true, scheme: string = 'full', nativeAssetDir: string = '') {
+    this.context = context;
+    this.nativeAssetDir = nativeAssetDir;
+    this.pinyin = pinyin;
+    this.scheme = scheme;
+    this.isWubi = scheme === 'wubi86' || scheme === 'wubi98';
+  }
+
   decode(raw: string): Promise<string[]> {
-    if(!this.pinyin||this.closed||!/^[a-z'][a-z']{0,127}$/.test(raw)||(this.isWubi&&!/^[a-z]{1,4}$/.test(raw)))return Promise.resolve([]);
-    return new Promise<string[]>((resolve:(rows:string[])=>void)=>{
-      this.pending?.resolve([]);this.pending=new DecodeJob(raw,resolve);this.run();
+    if (!this.pinyin || this.closed || !/^[a-z'][a-z']{0,127}$/.test(raw) ||
+      (this.isWubi && !/^[a-z]{1,4}$/.test(raw))) return Promise.resolve([]);
+    return new Promise<string[]>((resolve: (rows: string[]) => void): void => {
+      this.pending?.resolve([]);
+      this.pending = { raw: raw, resolve: resolve };
+      this.run();
     });
   }
-  async predict(before:string):Promise<string[]>{
-    if(this.closed||!before)return [];
-    try{await initializeRime(this.context.filesDir,this.context.resourceManager,'rime-user',this.context.cacheDir);if(this.closed)return [];const result=await rimeRequest('predict','',Array.from(before).slice(-8).join(''));return result.candidates.filter((text:string)=>text.length>0).slice(0,16);}catch(_){return [];}
+
+  async predict(before: string): Promise<string[]> {
+    if (this.closed || !before) return [];
+    try {
+      await initializeRime(this.context.filesDir, this.context.resourceManager, 'rime-user', this.context.cacheDir);
+      if (this.closed) return [];
+      const result = await rimeRequest('predict', '', Array.from(before).slice(-8).join(''));
+      return result.candidates.filter((text: string): boolean => text.length > 0).slice(0, 16);
+    } catch (_) { return []; }
   }
-  private async run():Promise<void>{
-    if(this.running)return;this.running=true;
-    try{while(this.pending&&!this.closed){const job=this.pending;this.pending=undefined;
-      try{
-        await initializeRime(this.context.filesDir,this.context.resourceManager,'rime-user',this.context.cacheDir);
-        const generation=rimeSessionGeneration();
-        if(this.session&&this.sessionGeneration!==generation){
-          const stale=this.session;this.session='';this.sessionGeneration=-1;
-          await rimeRequest('destroy',stale).catch(()=>{});
-        }
-        if(!this.session){
-          this.session=(await rimeRequest(this.isWubi?'create_wubi':'create_exact','',this.isWubi?this.scheme:'')).session;
-          this.sessionGeneration=rimeSessionGeneration();
-        }
-        const initial=await this.replay(job.raw);
-        const valid:string[]=[];
-        const codes:Map<string,string>=new Map<string,string>();
-        if(initial)for(let i=0;i<Math.min(initial.candidates.length,16);i++){
-          const fresh=await this.replay(job.raw);if(!fresh)break;
-          const label=initial.candidates[i];if(fresh.candidates[i]!==label)continue;
-          let chosen=await rimeRequest('select_absolute',this.session,String(i)+'@'+String(fresh.revision));
-          const segmented=chosen.commit.length===0&&chosen.input.length>0;
-          if(segmented)chosen=await rimeRequest('confirm',this.session,'');
-          const committed=chosen.commit;
-          if(committed.length>0&&chosen.input.length===0&&(!segmented||/^[\u3400-\u9fff]+$/.test(committed))){
-            if(!valid.includes(committed))valid.push(committed);
-            if(this.isWubi)codes.set(job.raw+'|'+committed,initial.comments?.[i]||'〔'+job.raw+'〕');
-          }
-        }
-        this.hints=codes;job.resolve(contactCompletions(job.raw,valid,HarmonyContactNames.names(this.context)));
-      }catch(_){const session=this.session;this.session='';this.sessionGeneration=-1;if(session)await rimeRequest('destroy',session).catch(()=>{});job.resolve([]);}
-    }}finally{this.running=false;if(this.closed&&this.session){const session=this.session;this.session='';this.sessionGeneration=-1;rimeRequest('destroy',session).catch(()=>{});}if(this.pending&&!this.closed)this.run();}
+
+  private async createCandidateActor(): Promise<string> {
+    if (this.closed || !this.nativeAssetDir) return '';
+    const config = JSON.stringify({ dataset: '11', replica: '92', native_asset_dir: this.nativeAssetDir });
+    const outer: CandidateOuter = JSON.parse(await nativeHost.imeCandidateCreate(config)) as CandidateOuter;
+    if (!outer.ok || !outer.handle) return '';
+    if (this.closed) {
+      await nativeHost.imeCandidateDestroy(outer.handle).catch((): string => '');
+      return '';
+    }
+    try { await enterCandidateEditor(outer.handle, false); }
+    catch (_) {
+      await nativeHost.imeCandidateDestroy(outer.handle).catch((): string => '');
+      return '';
+    }
+    this.candidateHandle = outer.handle;
+    return outer.handle;
   }
-  private async replay(raw:string):Promise<RimeState|undefined>{
-    await rimeRequest('clear',this.session);
-    for(let i=0;i<raw.length;i++){if(this.closed||this.pending)return undefined;if((await rimeRequest('key',this.session,String(raw.charCodeAt(i)))).commit)return undefined;}
-    return rimeRequest('candidates',this.session);
+
+  private async ensureCandidateActor(): Promise<string> {
+    if (this.closed) return '';
+    if (this.candidateHandle) return this.candidateHandle;
+    if (!this.candidateCreate) {
+      this.candidateCreate = this.createCandidateActor().finally((): void => { this.candidateCreate = undefined; });
+    }
+    return this.candidateCreate;
   }
-  close():void{this.closed=true;this.pending?.resolve([]);this.pending=undefined;if(!this.running&&this.session){const session=this.session;this.session='';this.sessionGeneration=-1;rimeRequest('destroy',session).catch(()=>{});}}
+
+  private async decodeNative(raw: string): Promise<string[]> {
+    try {
+      const handle = await this.ensureCandidateActor();
+      if (!handle || this.closed || this.candidateRequest >= Number.MAX_SAFE_INTEGER) return [];
+      const query: QueryCommand = { command: 'text_candidates', request: { raw: raw, context: '', scheme: 'full' } };
+      const frame = JSON.stringify({
+        version: 1,
+        request: String(++this.candidateRequest),
+        command: query
+      });
+      const outer: CandidateOuter = JSON.parse(await nativeHost.imeCandidateDispatchJson(handle, frame)) as CandidateOuter;
+      if (!outer.ok || !outer.response || this.closed) return [];
+      const response: NativeCandidateResponse = JSON.parse(outer.response) as NativeCandidateResponse;
+      const event = (response.events || []).find((row: NativeCandidateEvent): boolean => row.event === 'text_candidates');
+      const reply = event?.reply;
+      if (!reply || reply.status !== null || !decimalId(reply.generation) || !decimalId(reply.revision) ||
+        !Array.isArray(reply.candidates)) return [];
+      const candidates: string[] = [];
+      for (const candidate of reply.candidates.slice(0, 16)) {
+        if (candidate && typeof candidate.text === 'string' && candidate.text.length > 0 && !candidates.includes(candidate.text)) {
+          candidates.push(candidate.text);
+        }
+      }
+      return contactCompletions(raw, candidates, HarmonyContactNames.names(this.context));
+    } catch (_) {
+      // A native error is terminal for this query. There is no Rime fallback.
+      return [];
+    }
+  }
+
+  private async decodeWubi(raw: string): Promise<string[]> {
+    try {
+      await initializeRime(this.context.filesDir, this.context.resourceManager, 'rime-user', this.context.cacheDir);
+      const generation = rimeSessionGeneration();
+      if (this.rimeSession && this.rimeGeneration !== generation) {
+        const stale = this.rimeSession;
+        this.rimeSession = '';
+        this.rimeGeneration = -1;
+        await rimeRequest('destroy', stale).catch((): undefined => undefined);
+      }
+      if (!this.rimeSession) {
+        this.rimeSession = (await rimeRequest('create_wubi', '', this.scheme)).session;
+        this.rimeGeneration = rimeSessionGeneration();
+      }
+      const initial = await this.replay(raw);
+      const valid: string[] = [];
+      const codes: Map<string, string> = new Map<string, string>();
+      if (initial) for (let i = 0; i < Math.min(initial.candidates.length, 16); i++) {
+        const fresh = await this.replay(raw);
+        if (!fresh) break;
+        const label = initial.candidates[i];
+        if (fresh.candidates[i] !== label) continue;
+        let chosen = await rimeRequest('select_absolute', this.rimeSession, String(i) + '@' + String(fresh.revision));
+        const segmented = chosen.commit.length === 0 && chosen.input.length > 0;
+        if (segmented) chosen = await rimeRequest('confirm', this.rimeSession, '');
+        const committed = chosen.commit;
+        if (committed.length > 0 && chosen.input.length === 0 && (!segmented || /^[\u3400-\u9fff]+$/.test(committed))) {
+          if (!valid.includes(committed)) valid.push(committed);
+          codes.set(raw + '|' + committed, initial.comments?.[i] || '〔' + raw + '〕');
+        }
+      }
+      this.hints = codes;
+      return contactCompletions(raw, valid, HarmonyContactNames.names(this.context));
+    } catch (_) {
+      const session = this.rimeSession;
+      this.rimeSession = '';
+      this.rimeGeneration = -1;
+      if (session) await rimeRequest('destroy', session).catch((): undefined => undefined);
+      return [];
+    }
+  }
+
+  private async run(): Promise<void> {
+    if (this.running) return;
+    this.running = true;
+    try {
+      while (this.pending && !this.closed) {
+        const job = this.pending;
+        this.pending = undefined;
+        const rows = this.isWubi ? await this.decodeWubi(job.raw) : await this.decodeNative(job.raw);
+        job.resolve(this.closed ? [] : rows);
+      }
+    } finally {
+      this.running = false;
+      if (this.closed) await this.closeNativeResources();
+      if (this.pending && !this.closed) this.run();
+    }
+  }
+
+  private async replay(raw: string): Promise<RimeState | undefined> {
+    await rimeRequest('clear', this.rimeSession);
+    for (let i = 0; i < raw.length; i++) {
+      if (this.closed || this.pending) return undefined;
+      if ((await rimeRequest('key', this.rimeSession, String(raw.charCodeAt(i)))).commit) return undefined;
+    }
+    return rimeRequest('candidates', this.rimeSession);
+  }
+
+  private async closeNativeResources(): Promise<void> {
+    const handle = this.candidateHandle;
+    this.candidateHandle = '';
+    if (handle) await nativeHost.imeCandidateDestroy(handle).catch((): string => '');
+    if (this.rimeSession) {
+      const session = this.rimeSession;
+      this.rimeSession = '';
+      this.rimeGeneration = -1;
+      await rimeRequest('destroy', session).catch((): undefined => undefined);
+    }
+  }
+
+  close(): void {
+    this.closed = true;
+    this.pending?.resolve([]);
+    this.pending = undefined;
+    if (!this.running) this.closeNativeResources().catch((): void => {});
+  }
 }

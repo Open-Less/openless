@@ -158,6 +158,8 @@ if (libs / host_library.name).read_bytes() != host_library.read_bytes():
     raise SystemExit('staged Rust host differs from the freshly built library')
 
 PY
+# Supply a prepared OLX directory or a trusted OpenLess Android package.
+python3 "$SCRIPT_DIR/stage-native-ime.py" "${OPENLESS_HARMONY_NATIVE_IME:-$CACHE_ROOT/ime-assets/native-ime}" "$BUILD_PROJECT"
 python3 "$SCRIPT_DIR/stage-offline-model.py" "$BUILD_PROJECT" "$CACHE_ROOT"
 cd "$BUILD_PROJECT"
 # ohpm keeps its cache under $OHPM_HOME (default ~/.ohpm). The CLI's `--cache`

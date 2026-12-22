@@ -4,7 +4,7 @@ import { inputMethodEngine, InputMethodExtensionContext } from '@kit.IMEKit';
 import { BusinessError } from '@kit.BasicServicesKit';
 import { CandidateHandle, sameStrings, PresentationBatch, candidateContentKey, candidateAuthorized, actorSlotKey, ClipboardSuggestion, containsOtp, extractOtpCode, structuredClipboard, tunedFeedbackDuration, feedbackGain, clipboardNeedsPreview } from './FrontendPolicy';
 import { vibrator } from '@kit.SensorServiceKit';
-import { initializeRime, prepareNativeLexicon, rimeRequest, RimeState, cloudCandidates, refreshPublicDictionary, PublicDictionaryInfo, scheduleApplyFuzzyPinyin } from './RimeClient';
+import { initializeRime, createNativePinyin, prepareNativeLexicon, rimeRequest, RimeState, cloudCandidates, refreshPublicDictionary, PublicDictionaryInfo, scheduleApplyFuzzyPinyin } from './RimeClient';
 import { FUZZY_GROUP_IDS, applyFuzzyGroup, fuzzyGroupsFromMask, normalizeFuzzyMask, parseFuzzyGroups, serializeFuzzyGroups } from './ImeFuzzyPinyin';
 import { ImeVocabulary } from '../data/ImeVocabulary';
 import { preferences } from '@kit.ArkData';
@@ -285,7 +285,7 @@ class InputSession {
       // evidence provider is installed; refuse transaction replacement, not fabricated proof.
       try{if(!port.readNow()){imeStorage.setOrCreate('status','编辑器未提供富文本/组合区证明，事务替换不可用');return;}}catch(_){return;}
       this.cloudEpoch++;clearTimeout(this.cloudTimer);this.cloudChoices=[];this.queueEpoch++;
-      const decoder=new HarmonyImeLiveDecoder(context,imeStorage.get<boolean>('chinese')===true,this.actorProConfig().scheme||'full');
+      const decoder=new HarmonyImeLiveDecoder(context,imeStorage.get<boolean>('chinese')===true,this.actorProConfig().scheme||'full',assetDir);
       const controller=new ImeLiveController((op:string,h:string,p:string)=>nativeHost.imeActorLiveCall(op,h,p),port,(raw:string)=>decoder.decode(raw),
         (raw:string,rows:LiveRow[],hint:string)=>{
           if(this.live!==controller||generation!==this.generation)return;
@@ -1081,7 +1081,7 @@ class InputSession {
     });
   }
   private applyFuzzyOnQueue(generation:number,queueEpoch:number):void{
-    if(!this.fuzzyGroupsLoaded||!this.context)return;
+    if(!this.fuzzyGroupsLoaded||!this.context||this.rimeSession.startsWith('native:'))return;
     const context=this.context;
     const groups=this.activeFuzzyGroups.slice();
     const revision=++this.fuzzyAppliedRevision;
@@ -1901,7 +1901,7 @@ class InputSession {
           this.activeFuzzyGroups = typeof fuzzyGroupsRaw === 'string' && fuzzyGroupsRaw.length > 0
             ? stored : (legacyMask !== undefined ? fuzzyGroupsFromMask(legacyMask) : []);
           this.fuzzyGroupsLoaded = true;
-          if (this.rimeSession) this.applyFuzzyOnQueue(generation, this.queueEpoch);
+          if (this.rimeSession && !this.rimeSession.startsWith('native:')) this.applyFuzzyOnQueue(generation, this.queueEpoch);
         }
         imeStorage.setOrCreate('actorCalibration',actorCalibration===true);
         const mode=typeof letterMode==='string'&&['NormalTap','Glide','OverlayHandwriting','SwipeCursor'].includes(letterMode)?letterMode:(actorGlide===true?'Glide':'NormalTap');
@@ -1966,7 +1966,7 @@ class InputSession {
       console.warn('[OpenLess IME] editor attributes unavailable code=' + error.code);
       imeStorage.setOrCreate('password', false);
       imeStorage.setOrCreate('chinese', true);
-      this.prepareRime(context, generation, false);
+      imeStorage.setOrCreate('status', '未能确认输入框属性，已暂停中文联想');
     });
   }
 
@@ -1986,19 +1986,9 @@ class InputSession {
     const epoch = this.queueEpoch;
     this.queue = this.queue.then(async (): Promise<void> => {
       if (generation !== this.generation || epoch !== this.queueEpoch) return;
-      await initializeRime(context.filesDir, context.resourceManager, 'rime-user', context.cacheDir);
+      const dir = await prepareNativeLexicon(context.filesDir, context.resourceManager);
       if (generation !== this.generation || epoch !== this.queueEpoch) return;
-      // Apply the persisted fuzzy patch before minting the session so
-      // `select_schema` deploys it. A session created before the
-      // settings snapshot landed applies the legacy-mask groups (or
-      // skips when nothing is known) rather than clearing the patch.
-      if (this.fuzzyGroupsLoaded) {
-        scheduleApplyFuzzyPinyin(context.filesDir, this.activeFuzzyGroups.slice());
-      } else if (this.fuzzyLegacyMask !== undefined) {
-        scheduleApplyFuzzyPinyin(context.filesDir, fuzzyGroupsFromMask(this.fuzzyLegacyMask));
-      }
-      if (generation !== this.generation || epoch !== this.queueEpoch) return;
-      const state = await rimeRequest('create', '', learning ? 'learning' : 'private');
+      const state = await createNativePinyin(dir, learning && this.fullAccess() && !this.privacyRestricted());
       if (generation !== this.generation || epoch !== this.queueEpoch) { await rimeRequest('destroy', state.session); return; }
       this.rimeSession = state.session;
       imeStorage.setOrCreate('rimeReady', true);
@@ -2449,7 +2439,7 @@ class InputSession {
 
   bindingVersion(): number { return this.generation; }
   frontendAvailability(): string {
-    const path = this.live ? '本地事务实验路径' : imeStorage.get<boolean>('rimeReady') ? '基础 Rime' : '引擎准备中';
+    const path = this.live ? '本地事务实验路径' : imeStorage.get<boolean>('rimeReady') ? 'OpenLess 原生拼音' : '引擎准备中';
     const restricted = !this.fullAccess() || !imeStorage.get<boolean>('editorVerified') || imeStorage.get<boolean>('password');
     return '当前路径：' + path + (restricted ? '；当前字段禁用智能剪贴板/个人历史' : '；智能剪贴板需系统粘贴授权') +
       '。未知消费范围保持未知；未协商的新引擎能力不自动启用。';
@@ -2616,7 +2606,7 @@ class InputSession {
     imeStorage.setOrCreate('hasNext', hasNext);
     imeStorage.setOrCreate('pendingCommit', !!state.commit);
     imeStorage.setOrCreate('commitNeedsConfirmation', false);
-    imeStorage.setOrCreate('status', 'Rime 拼音');
+    imeStorage.setOrCreate('status', 'OpenLess 原生拼音');
     this.scheduleCloud();
   }
   // Fetch the NEXT candidate batch (exactly one bounded expanded page, at
@@ -3580,13 +3570,15 @@ class InputSession {
           throw new Error('文字写入未确认，请重试或取消待提交');
         }
         if (this.client !== client || this.generation !== generation || epoch !== this.queueEpoch) return;
-        if (!grant && (operation === 'space' || operation === 'select_absolute')) {
-          const dir = this.vocabularyDir();
-          if (dir) this.vocabulary.remember(dir, state.commit, typedCode);
-        }
+        const confirmedText = state.commit;
         state = await rimeRequest('ack', this.rimeSession);
         if (generation !== this.generation || client !== this.client || epoch !== this.queueEpoch) return;
         this.publish(state);
+        if (!grant && !this.privacyRestricted() && (operation === 'space' || operation === 'select_absolute')) {
+          const dir = this.vocabularyDir();
+          const consumed = typedCode.slice(0, typedCode.length - state.input.length).replace(/'+$/, '');
+          if (dir && consumed) this.vocabulary.remember(dir, confirmedText, consumed);
+        }
         if (grant && !this.grantValid(grant)) return;
       }
       if (operation === 'literal' && !delimiter && argument) {
@@ -4325,7 +4317,8 @@ class InputSession {
   settings(): void {
     this.cancelVoice();
     if (!this.requireFullAccess('应用设置')) return;
-    this.context?.startAbility({ bundleName: 'openless.hm.com', abilityName: 'EntryAbility' })
+    this.context?.startAbility({ bundleName: 'openless.hm.com', abilityName: 'EntryAbility',
+      parameters: { route: 'settings-keyboard' } })
       .catch(() => { imeStorage.setOrCreate('status', '无法打开设置'); });
   }
 }

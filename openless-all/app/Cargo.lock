@@ -2485,6 +2485,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "cf8baf1c55e62ffcace7a9f06f4bd9cd3f0c4beb022d3b367256b91b87513d98"
 
 [[package]]
+name = "memmap2"
+version = "0.9.12"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6b0ca1155a9ecc25aa12e8313a119f32edf0255fea2f44839c4ac0a12b2ac157"
+dependencies = [
+ "libc",
+]
+
+[[package]]
 name = "memoffset"
 version = "0.9.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2498,7 +2507,19 @@ name = "micyou-dsp"
 version = "0.1.0"
 dependencies = [
  "log",
- "micyou-infer",
+ "micyou-infer 0.1.0",
+ "nnnoiseless",
+ "rustfft",
+ "serde",
+]
+
+[[package]]
+name = "micyou-dsp"
+version = "0.1.0"
+source = "git+https://github.com/aeoform/openless.git?rev=e4dbf87461bc761f24b7513ca434c244f66d0e92#e4dbf87461bc761f24b7513ca434c244f66d0e92"
+dependencies = [
+ "log",
+ "micyou-infer 0.1.0 (git+https://github.com/aeoform/openless.git?rev=e4dbf87461bc761f24b7513ca434c244f66d0e92)",
  "nnnoiseless",
  "rustfft",
  "serde",
@@ -2507,6 +2528,11 @@ dependencies = [
 [[package]]
 name = "micyou-infer"
 version = "0.1.0"
+
+[[package]]
+name = "micyou-infer"
+version = "0.1.0"
+source = "git+https://github.com/aeoform/openless.git?rev=e4dbf87461bc761f24b7513ca434c244f66d0e92#e4dbf87461bc761f24b7513ca434c244f66d0e92"
 
 [[package]]
 name = "mime"
@@ -2988,7 +3014,7 @@ dependencies = [
  "chrono",
  "futures-util",
  "libc",
- "openless-core",
+ "openless-core 0.1.0",
  "parking_lot",
  "serde",
  "serde_json",
@@ -3002,7 +3028,7 @@ dependencies = [
 name = "openless-capsule"
 version = "0.1.0"
 dependencies = [
- "openless-core",
+ "openless-core 0.1.0",
  "parking_lot",
 ]
 
@@ -3028,12 +3054,12 @@ dependencies = [
  "log",
  "lopdf",
  "md-5 0.11.0",
- "micyou-dsp",
+ "micyou-dsp 0.1.0",
  "num-bigint",
  "num-rational",
  "num-traits",
  "once_cell",
- "openless-core",
+ "openless-core 0.1.0",
  "parking_lot",
  "rand 0.8.8",
  "rcgen",
@@ -3063,17 +3089,76 @@ dependencies = [
 ]
 
 [[package]]
+name = "openless-core"
+version = "0.1.0"
+source = "git+https://github.com/aeoform/openless.git?rev=e4dbf87461bc761f24b7513ca434c244f66d0e92#e4dbf87461bc761f24b7513ca434c244f66d0e92"
+dependencies = [
+ "anyhow",
+ "argon2",
+ "base64 0.23.1",
+ "bzip2",
+ "chacha20poly1305",
+ "chrono",
+ "ferrous-opencc",
+ "futures-util",
+ "getrandom 0.4.3",
+ "hex",
+ "hmac 0.13.0",
+ "jsonwebtoken",
+ "local-ip-address",
+ "log",
+ "md-5 0.11.0",
+ "memmap2",
+ "micyou-dsp 0.1.0 (git+https://github.com/aeoform/openless.git?rev=e4dbf87461bc761f24b7513ca434c244f66d0e92)",
+ "num-bigint",
+ "num-rational",
+ "num-traits",
+ "once_cell",
+ "openless-ime-engine",
+ "parking_lot",
+ "regex",
+ "reqwest",
+ "rhai",
+ "ring",
+ "roxmltree",
+ "rusqlite",
+ "rustls",
+ "serde",
+ "serde_json",
+ "sha1 0.11.0",
+ "sha2 0.11.1",
+ "spake2",
+ "tar",
+ "thiserror 2.0.21",
+ "tokio",
+ "tokio-rustls",
+ "tokio-tungstenite 0.30.0",
+ "unicode-normalization",
+ "unicode-segmentation",
+ "url",
+ "uuid",
+ "zeroize",
+ "zip",
+]
+
+[[package]]
 name = "openless-harmony-host"
 version = "0.1.0"
 dependencies = [
  "base64 0.22.1",
  "futures-util",
  "log",
- "openless-core",
+ "openless-core 0.1.0",
+ "openless-core 0.1.0 (git+https://github.com/aeoform/openless.git?rev=e4dbf87461bc761f24b7513ca434c244f66d0e92)",
  "serde",
  "serde_json",
  "tokio",
 ]
+
+[[package]]
+name = "openless-ime-engine"
+version = "0.1.0"
+source = "git+https://github.com/aeoform/openless.git?rev=e4dbf87461bc761f24b7513ca434c244f66d0e92#e4dbf87461bc761f24b7513ca434c244f66d0e92"
 
 [[package]]
 name = "openless-linux-host"
@@ -3096,7 +3181,7 @@ dependencies = [
  "local-ip-address",
  "log",
  "oo7",
- "openless-core",
+ "openless-core 0.1.0",
  "parking_lot",
  "rcgen",
  "reqwest",
@@ -3130,7 +3215,7 @@ dependencies = [
  "libc",
  "log",
  "openless-ask-host",
- "openless-core",
+ "openless-core 0.1.0",
  "openless-linux-host",
  "parking_lot",
  "serde",

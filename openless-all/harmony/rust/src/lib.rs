@@ -5,6 +5,7 @@ mod credentials;
 mod encrypted_sync;
 mod history;
 pub mod ime_actor;
+mod native_candidate_filesystem;
 mod omni_channels;
 #[path = "../../../app/shared/remote_tls/mobile_host.rs"]
 mod remote_microphone;

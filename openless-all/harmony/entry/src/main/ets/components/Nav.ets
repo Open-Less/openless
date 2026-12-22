@@ -107,7 +107,7 @@ export class Nav {
   }
 
   static available(id: string, wide: boolean): boolean {
-    return !wide || (id !== 'settings-keyboard' && id !== 'settings-installation' && !id.startsWith('settings-ime-'));
+    return !wide || (id !== 'settings-installation' && !id.startsWith('settings-ime-'));
   }
 
   // An explicit deep link may display the keyboard detail on a wide window.

@@ -349,21 +349,27 @@ export struct ImeToolIcon {
   @Prop foreground: string = ''
 
   build() {
-    Path()
-      .width(this.iconSize)
-      .height(this.iconSize)
-      // Path.commands is px, so convert the vp box before generating the fitted,
-      // geometrically centred path (component width/height stay vp).
-      .commands(scaleGlyphCommands(imeToolGlyph(this.glyph), this.getUIContext().vp2px(this.iconSize)))
-      // HM-X4: default ink is the theme's secondary gray (not near-black label),
-      // explicit foreground and the accent highlight keep their precedence.
-      .stroke(this.foreground ? this.foreground : (this.accent ? ImeTheme.accent : ImeTheme.secondary))
-      // HM-X4: a constant ~1.5vp stroke reads light at every icon size instead
-      // of thickening into a black blob with the old proportional width.
-      .strokeWidth(STROKE_WIDTH)
-      .strokeLineCap(LineCapStyle.Round)
-      .strokeLineJoin(LineJoinStyle.Round)
-      .fill(Color.Transparent)
-      .accessibilityLevel('no')
+    if (this.glyph === 'settings') {
+      SymbolGlyph($r('sys.symbol.gearshape')).fontSize(`${this.iconSize}vp`)
+        .fontColor([this.foreground ? this.foreground : (this.accent ? ImeTheme.accent : ImeTheme.secondary)])
+        .accessibilityLevel('no')
+    } else {
+      Path()
+        .width(this.iconSize)
+        .height(this.iconSize)
+        // Path.commands is px, so convert the vp box before generating the fitted,
+        // geometrically centred path (component width/height stay vp).
+        .commands(scaleGlyphCommands(imeToolGlyph(this.glyph), this.getUIContext().vp2px(this.iconSize)))
+        // HM-X4: default ink is the theme's secondary gray (not near-black label),
+        // explicit foreground and the accent highlight keep their precedence.
+        .stroke(this.foreground ? this.foreground : (this.accent ? ImeTheme.accent : ImeTheme.secondary))
+        // HM-X4: a constant ~1.5vp stroke reads light at every icon size instead
+        // of thickening into a black blob with the old proportional width.
+        .strokeWidth(STROKE_WIDTH)
+        .strokeLineCap(LineCapStyle.Round)
+        .strokeLineJoin(LineJoinStyle.Round)
+        .fill(Color.Transparent)
+        .accessibilityLevel('no')
+    }
   }
 }

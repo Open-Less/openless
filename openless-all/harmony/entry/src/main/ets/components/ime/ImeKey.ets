@@ -17,8 +17,6 @@ const IME_FONT: string = 'HarmonyOS Sans'
 const SPACE_PATH_BOX_W: number = 76
 const SPACE_PATH_BOX_H: number = 26
 const SPACE_PATH_COMMANDS: string = 'M6 6 V14 A6 6 0 0 0 12 20 H64 A6 6 0 0 0 70 14 V6'
-const ENTER_PATH_COMMANDS: string = 'M36 3.5 V16.5 A6.5 6.5 0 0 1 29.5 23 H4 M11.5 15.5 L4 23 L11.5 30.5'
-const DELETE_PATH_COMMANDS: string = 'M12.5 2 H37.5 V28 H12.5 L2.5 15 Z M21 9.5 L30 20.5 M30 9.5 L21 20.5'
 
 function pathNumber(value: number): string {
   const rounded: number = Math.round(value * 100) / 100
@@ -256,13 +254,10 @@ export struct ImeKey {
   // 回车/确认键: plain (non-green) cap with the enter arrow glyph, never the
   // word "返回". The green cap belongs to the return-to-main-keyboard key.
   @Prop enterGlyph: boolean = false
+  @LocalStorageProp('enterLabel') actionLabel: string = '换行'
   // Stroke panel keys are flat, wider-radius caps (ImeActionButton), not keycaps.
   @Prop flat: boolean = false
   @Prop radius: number = ImeMetrics.RADIUS
-  // HM-X3: Xiaoyi-style letter caps — painted slightly shorter vertically
-  // (92% of the row, centred by the untouched full-height hit box), so the
-  // letter rows need not align strictly with the bigger command keys.
-  @Prop compactCap: boolean = false
   // The numeric layer's return-to-main-keyboard key carries the green accent
   // cap (HM-Fix-3); the enter key beside it stays a plain cap.
   @Prop numericEnter: boolean = false
@@ -340,7 +335,7 @@ export struct ImeKey {
     if (this.pressed || this.flat) return { radius: 0, color: Color.Transparent, offsetX: 0, offsetY: 0 }
     const tint: ResourceColor = this.color === '#1CC58E' || this.numericEnter ? $r('app.color.ime_enter_shadow') :
       this.color === '#FCFDFD' ? ImeTheme.shadow : $r('app.color.ime_function_shadow')
-    return { radius: this.numeric ? 1.5 : 3, type: ShadowType.COLOR, color: tint, offsetX: 0, offsetY: this.numeric ? 0.5 : 1 }
+    return { radius: this.numeric ? 1.5 : 1, type: ShadowType.COLOR, color: tint, offsetX: 0, offsetY: this.numeric ? 0.5 : 1 }
   }
 
   private capStroke(): ResourceColor {
@@ -349,19 +344,14 @@ export struct ImeKey {
     return this.function() ? $r('app.color.ime_function_stroke') : ImeTheme.stroke
   }
 
-  // HM-W2: shave half a vp off the corner radius so the caps feel tighter.
-  private capRadius(): number { return Math.max(4, this.radius - 0.5) }
+  private capRadius(): number { return Math.max(4, this.radius) }
 
   // Effective primary-glyph size: the call site's labelSize scaled by the
   // keyboard height. minFontSize in the faces below stays a hard floor.
-  // HM-Q2: drawn enter/delete glyph scale — the keyboard-height scale with
-  // a floor, so the enlarged glyphs never shrink away on a short keyboard.
-  // glyphScale 0 (legacy call sites with no height) keeps the design size.
-  private glyphScaleOf(): number {
-    const base: number = this.glyphScale > 0 ? ImeMetrics.glyphScaleFor(this.glyphScale * ImeMetrics.DESIGN_KEY_HEIGHT) : 1
-    // HM-X3: Xiaoyi-style larger delete/enter icons (+18%) so the two command
-    // keys read clearly bigger than the letter caps.
-    return base * 1.18
+  // Limit the ink, not the touch area, on tall tablet keyboards.
+  private commandSize(): number {
+    const scale: number = this.glyphScale > 0 ? this.glyphScale : 1
+    return Math.max(18, Math.min(26, Math.round(23 * scale)))
   }
   private glyphSize(): number {
     const base: number = this.glyphScale > 0 ? ImeMetrics.scaled(this.labelSize, this.glyphScale * ImeMetrics.DESIGN_KEY_HEIGHT) : this.labelSize
@@ -371,7 +361,12 @@ export struct ImeKey {
     // size (was 6%).
     return Math.round(base * 0.9 * 10) / 10
   }
+  private compactHint(): boolean {
+    return !!this.code && !this.legend && ((this.glyphScale > 0 && this.glyphScale < 0.85) ||
+      (this.keyWidth > 0 && this.keyWidth < 34))
+  }
   private hintSize(): number {
+    if (this.compactHint()) return 10
     return this.glyphScale > 0 ? ImeMetrics.hintFor(this.labelSize, this.glyphScale * ImeMetrics.DESIGN_KEY_HEIGHT) : ImeMetrics.HINT
   }
   private hintInset(): number {
@@ -641,11 +636,8 @@ export struct ImeKey {
     return ImeTheme.secondary
   }
 
-  // HM-Q1: the top-right swipe hint uses its own paler ink (ime_hint_secondary)
-  // instead of the shared secondary, so it reads softer/smaller without
-  // lightening every other secondary label (中/英 counterpart, mic, ...).
-  private hintInk(): ResourceColor {
-    return ImeTheme.hintSecondary
+  private centeredHint(): boolean {
+    return !!this.code && !this.legend && (this.compactHint() || this.glyphScale >= 0.85)
   }
   @State deleteSteps: number = -1
   private dragging: boolean = false
@@ -809,9 +801,10 @@ export struct ImeKey {
         if (this.sliding) {
           Text('◀ 移动光标 ▶').fontSize('12vp').fontFamily(IME_FONT).maxLines(1).fontColor(ImeTheme.accent)
         } else {
-          // HM-X2: mic glyph enlarged from 20vp to 24vp (scaled) so the
-          // space bar's primary symbol stays clear on device.
-          SymbolGlyph($r('sys.symbol.mic')).fontSize(`${this.glyphScale > 0 ? ImeMetrics.scaled(24, this.glyphScale * ImeMetrics.DESIGN_KEY_HEIGHT) : 24}vp`).fontColor([this.secondaryInk()])
+          Column({ space: 2 }) {
+            SymbolGlyph($r('sys.symbol.mic')).fontSize(`${this.commandSize() - 2}vp`).fontColor([this.secondaryInk()])
+            Row().width(28).height(2).borderRadius(1).backgroundColor(this.secondaryInk())
+          }.alignItems(HorizontalAlign.Center).hitTestBehavior(HitTestMode.None)
         }
       }.width('100%').height('100%')
     } else if (this.label === '空格') {
@@ -828,38 +821,16 @@ export struct ImeKey {
           .strokeLineJoin(LineJoinStyle.Round)
           .fill(Color.Transparent)
       }.width('100%').height('100%')
-    } else if (this.enterGlyph) {
-      // Standard enter arrow (↵), drawn, not text: down the right side, then
-      // a leftward turn with an arrowhead pointing left at the foot.
-      // HM-Q2: really enlarged and height-scaled. The Path viewBox is
-      // ENTER_GLYPH_W x ENTER_GLYPH_H (31x24vp at scale 1, scaled by the
-      // keyboard height with a 0.85 floor) and the old 26x20 box / 26x18
-      // delete box are gone — labelSize never sized these drawn glyphs.
-      // HM-R5: explicit centre alignment so the glyph is strictly centred
-      // in the cap both axes (not dependent on the outer Stack default).
+    } else if (this.enterGlyph || this.label === '⌫') {
       Stack({ alignContent: Alignment.Center }) {
-        // HM-X2: 40x34 base viewBox (was 31x24) with commands scaled into
-        // the height-driven box, so the arrow fills ~70-75% of the cap.
-        Path().width(ImeMetrics.ENTER_GLYPH_W * this.glyphScaleOf()).height(ImeMetrics.ENTER_GLYPH_H * this.glyphScaleOf())
-          .commands(scalePathCommands(ENTER_PATH_COMMANDS, this.getUIContext().vp2px(this.glyphScaleOf())))
-          .stroke(this.ink()).strokeWidth(2.8 * this.glyphScaleOf()).strokeLineCap(LineCapStyle.Round)
-          .strokeLineJoin(LineJoinStyle.Round)
-          .fill(Color.Transparent)
-      }.width('100%').height('100%')
-    } else if (this.label === '⌫') {
-      // ImeTypingPanel.drawBackspaceIcon: outline arrow with an X, never a font glyph.
-      // HM-Q2: viewBox DELETE_GLYPH_W x DELETE_GLYPH_H (31x22vp at scale 1),
-      // height-scaled with the same 0.85 floor as the enter glyph.
-      // HM-R5: explicit centre alignment so the delete icon is strictly
-      // centred in the cap both axes (the bare Path previously relied on
-      // the host Stack's default alignment).
-      Stack({ alignContent: Alignment.Center }) {
-        // HM-X2: 40x30 base viewBox (was 31x22), scaled commands so the
-        // delete icon stays bold on every keyboard height.
-        Path().width(ImeMetrics.DELETE_GLYPH_W * this.glyphScaleOf()).height(ImeMetrics.DELETE_GLYPH_H * this.glyphScaleOf())
-          .commands(scalePathCommands(DELETE_PATH_COMMANDS, this.getUIContext().vp2px(this.glyphScaleOf())))
-          .stroke(this.ink()).strokeWidth(2.6 * this.glyphScaleOf()).fill(Color.Transparent)
-      }.width('100%').height('100%')
+        if (!this.enterGlyph) {
+          SymbolGlyph($r('sys.symbol.delete_left')).fontSize(`${this.commandSize()}vp`).fontColor([this.ink()])
+        } else if (this.actionLabel === '搜索') {
+          SymbolGlyph($r('sys.symbol.magnifyingglass')).fontSize(`${this.commandSize()}vp`).fontColor([this.ink()])
+        } else {
+          SymbolGlyph($r('sys.symbol.return_down_left')).fontSize(`${this.commandSize()}vp`).fontColor([this.ink()])
+        }
+      }.width('100%').height('100%').accessibilityLevel('no')
     } else if (this.punctuation) {
       // HM-Q1: real font ink, never a drawn glyph. Both ，/, and 。/. share
       // ONE fixed-width box (punctuationBox), ONE pinned font size (no
@@ -887,21 +858,16 @@ export struct ImeKey {
           Text(this.label).fontSize(`${this.glyphSize()}vp`).fontFamily(IME_FONT).fontColor(this.ink()).maxLines(1).textAlign(TextAlign.Center)
             .lineHeight(this.glyphSize() * 1.2)
             .minFontSize(this.glyphScale > 0 ? `${Math.max(9, this.glyphSize() * 0.55)}vp` : '9vp').maxFontSize(`${this.glyphSize()}vp`).width('100%')
-            .translate({ y: this.showSecondary() ? 2.2 : 0 })
+            .translate({ y: this.showSecondary() ? (this.compactHint() ? 5 : this.centeredHint() ? 4 * this.glyphScale : 2.2) : 0 })
         }.width('100%').height('100%')
         if (this.showSecondary()) {
-          // HM-Q1: swipe-up hint pulled in from the right edge (inset now
-          // 9vp scaled, clear of the corner radius), sized at ~0.46x the
-          // primary glyph (~9.2vp on a 20vp letter), and painted in the
-          // paler hint ink. The min font floor matches hintSize()'s own
-          // 8.5vp floor so the auto-shrink can never kick in differently.
           Text(this.hintText()).fontSize(`${this.hintSize()}vp`).fontFamily(IME_FONT).maxLines(1)
-            .minFontSize(`${Math.max(10.5, this.hintSize() * 0.8)}vp`).maxFontSize(`${this.hintSize()}vp`)
-            .fontColor(this.hintInk())
-            .textAlign(TextAlign.End)
-            .position({ x: '100%', y: 0 })
-            .translate({ x: '-100%', y: this.hintInset() })
-            .padding({ right: this.hintInset() })
+            .minFontSize(`${this.compactHint() ? 9 : Math.max(10.5, this.hintSize() * 0.8)}vp`).maxFontSize(`${this.hintSize()}vp`)
+            .fontColor(this.centeredHint() ? ImeTheme.secondary : ImeTheme.hintSecondary)
+            .textAlign(this.centeredHint() ? TextAlign.Center : TextAlign.End)
+            .position({ x: this.centeredHint() ? '50%' : '100%', y: 0 })
+            .translate({ x: this.centeredHint() ? '-50%' : '-100%', y: this.compactHint() ? 0 : this.centeredHint() ? 2 : this.hintInset() })
+            .padding({ right: this.centeredHint() ? 0 : this.hintInset() })
             .constraintSize({ maxWidth: '62%' })
         }
       }.width('100%').height('100%')
@@ -941,7 +907,7 @@ export struct ImeKey {
       // rather than as a separate bar glued under the glyph.
       Stack() {
         this.face()
-      }.width('100%').height(this.compactCap ? '92%' : '100%').borderRadius(this.capRadius()).backgroundColor(this.cap())
+      }.width('100%').height('100%').borderRadius(this.capRadius()).backgroundColor(this.cap())
       .border({ width: this.flat ? 0 : 0.5, color: this.capStroke() })
       .shadow(this.capShadowOptions())
       .translate({ y: this.pressed && !this.flat ? 1 : 0 })
@@ -994,7 +960,7 @@ export struct ImeKey {
     // is clip(false) whenever the panel is '') so it paints over the
     // rows above instead of being cut by the bottom row.
     .zIndex(this.modeOpen && this.overlayFailed ? 100 : 0)
-    .accessibilityText(this.enterGlyph ? '回车' : this.modeTap ? '键盘模式，点击切换键盘模式' : this.language ?
+    .accessibilityText(this.enterGlyph ? this.actionLabel : this.label === '⌫' ? '退格' : this.modeTap ? '键盘模式，点击切换键盘模式' : this.language ?
       `${this.label}，切换语言` : this.label)
     .onAreaChange((previous: Area, current: Area) => this.measure(current))
     .onTouch((e: TouchEvent) => this.touch(e))
@@ -1055,13 +1021,9 @@ export struct ImeBottomRow {
         tap: () => session.insertSymbol(this.zh ? '。' : '.') })
       ImeKey({ label: '123', labelSize: ImeMetrics.FUNCTION, color: '#BEC1C6', weight: 1.25, glyphScale: this.keyScale(),
         tap: () => { this.panel = '数字' } })
-      // HM-S1: the 26-key main keyboard's enter cap is green again
-      // (ImeTheme.accent via '#1CC58E'), carrying the drawn arrow glyph,
-      // never a word (never "返回"). The host enterLabel only drives
-      // accessibility text.
-      // HM-X3: Xiaoyi-style bigger enter cap (weight 1.6 -> 1.9).
+      // Same neutral command cap as the split keyboard.
       ImeKey({ label: '↵', labelSize: ImeMetrics.ENTER, weight: 1.9, glyphScale: this.keyScale(), enterGlyph: true,
-        color: '#1CC58E',
+        color: '#BEC1C6',
         tap: () => session.enter() })
     }.width('100%').height(this.h)
   }

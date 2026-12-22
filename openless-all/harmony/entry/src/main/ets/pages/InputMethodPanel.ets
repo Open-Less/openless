@@ -12,7 +12,7 @@ import { ImeT9Keyboard } from '../components/ime/ImeT9Keyboard'
 import { ImeSymbolKeyboard, ImeSymbolBar } from '../components/ime/ImeSymbolKeyboard'
 import { ImeEmojiPanel } from '../components/ime/ImeEmojiPanel'
 import { ImeFunctionPanels, ImeKeyboardResizeOverlay, ImeVoice, AssistantPanel, RemoteComputerPanel } from '../components/ime/ImeFunctionPanels'
-import { panelLayout, BOTTOM_SAFE_INSET_VP, raisedExtensionHeight } from '../inputmethod/PanelLayout'
+import { panelLayout, BOTTOM_SAFE_INSET_VP, FLOAT_HANDLE_VP, raisedExtensionHeight } from '../inputmethod/PanelLayout'
 import { HEADER_HEIGHT, CANDIDATE_HEIGHT, PREEDIT_HEIGHT } from '../inputmethod/KeyboardMetrics'
 import { imeStorage, inputSession } from '../inputmethod/InputSession'
 
@@ -47,6 +47,7 @@ struct InputMethodPanel {
   // 按键真实上移而不是被压缩；悬浮形态为 0（整窗以距底锚定）。
   @LocalStorageProp('keyboardBottomOffset') bottomOff: number = 0
   @LocalStorageProp('keyboardLayout') mode: string = 'standard'
+  @LocalStorageProp('keyboardWidth') keyboardWidth: number = 0
   @LocalStorageProp('numberRowEnabled') @Watch('resize') digits: boolean = true
   @LocalStorageProp('showNumberRow') fits: boolean = true
   @LocalStorageProp('chinese') @Watch('onKeyboardChange') zh: boolean = true
@@ -59,7 +60,7 @@ struct InputMethodPanel {
   @State toolbarDraftSlots: string[] = []
   @State toolbarDraftTools: string[] = []
   // HM-Fix-6 悬浮窗拖动移位：按住顶部工具栏拖动整窗（PanelLayout.beginMove/drag/endMove 持久化 x/y）。
-  private moveActive: boolean = false
+  private movePointer: number = -1
   private moveDownX: number = 0
   private moveDownY: number = 0
 
@@ -239,11 +240,15 @@ struct InputMethodPanel {
     }
   }
   private fixed(): boolean { return this.mode !== 'floating' && this.mode !== 'voice' }
-  private sidePad(): number { return this.fixed() ? Math.max(0, this.sideInset) : 0 }
-  private tail(): number { return 8 + (this.fixed() ? this.inset + PREEDIT_HEIGHT : 0) }
+  private sidePad(): number {
+    if (!this.fixed()) return 0
+    const wide = this.keyboardWidth + this.leftInset + this.rightInset >= 588
+    return Math.max(wide ? 19 : 0, this.sideInset)
+  }
+  private tail(): number { return 8 + (this.fixed() ? PREEDIT_HEIGHT : FLOAT_HANDLE_VP) }
   private bottomBand(): number {
     if (!this.fixed()) return 0
-    return this.previewBottom >= 0 ? this.previewBottom : this.bottomOff
+    return this.inset + (this.previewBottom >= 0 ? this.previewBottom : this.bottomOff)
   }
   private body(): number {
     if (this.fixed() && this.previewBody >= 0) return this.previewBody
@@ -259,12 +264,7 @@ struct InputMethodPanel {
   }
   private surfaceHeight(): number {
     const content = this.body() + HEADER_HEIGHT + this.bottomBand() + this.cardSlot()
-    // HM-X6: the fixed form is bottom-anchored inside the native window (outer
-    // Stack alignContent BottomStart). Returning the content height WITHOUT
-    // tail() moves the old dead strip under the last row to the top as the
-    // reserved pill/raise band, so bottomOffset 0 makes the keys sit truly
-    // flush with the screen bottom (and the resize overlay's bottom handle
-    // reaches the screen edge). Floating keeps its rounded bottom margin.
+    // The safe area is a real spacer below the keys, not a top margin.
     return this.fixed() ? content : content + this.tail()
   }
   private clearPreview(): void {
@@ -287,9 +287,8 @@ struct InputMethodPanel {
     })
   }
   private numbers(): boolean {
-    // PanelLayout's 240vp threshold includes transient extension space.
     // A card or drag reserve must not create an extra key row.
-    const available = this.body() + HEADER_HEIGHT + 8 - (this.fixed() ? 0 : PREEDIT_HEIGHT + 30)
+    const available = this.body() + HEADER_HEIGHT + 8 - (this.fixed() ? 0 : PREEDIT_HEIGHT + 30 - FLOAT_HANDLE_VP)
     return this.digits && available >= 240 && (this.previewBody >= 0 || this.fits)
   }
   // HM-Fix-7: the emoji page grows by the reserved bottom band so its
@@ -339,13 +338,8 @@ struct InputMethodPanel {
         Text('✕').fontSize('16vp').fontColor(ImeTheme.label)
       }.width(38).height(38).borderRadius(19).backgroundColor(ImeTheme.key)
         .accessibilityText('取消工具栏编辑').onClick(() => this.cancelToolbarEdit())
-      // HM-R4: the four slot cells use the SAME geometry as the normal
-      // header (ImeHeaderBar: padding 12 + brand 38 + margin-left 14 +
-      // 4 layoutWeight(1) cells + hide key 38), so edit-state icons land
-      // on the exact horizontal positions they will occupy after
-      // confirming. The ✕/✓ 38vp end buttons therefore stand in for the
-      // brand/hide-key 38vp slots (was 36vp, which shifted every centre
-      // ~1vp right).
+      // Keep all four positions in edit mode. The normal header distributes
+      // only occupied positions between the same two 38vp end buttons.
       Row() {
         ForEach([0, 1, 2, 3], (index: number) => {
           Stack({ alignContent: Alignment.Center }) {
@@ -359,7 +353,7 @@ struct InputMethodPanel {
             }
           }.layoutWeight(1).height(38)
         }, (index: number) => `draft-cell-${index}-${index < this.toolbarDraftSlots.length ? this.toolbarDraftSlots[index] : 'empty'}`)
-      }.margin({ left: 14 }).layoutWeight(1)
+      }.layoutWeight(1)
       Stack({ alignContent: Alignment.Center }) {
         Text('✓').fontSize('16vp').fontColor(Color.White)
       }.width(38).height(38).borderRadius(19).backgroundColor(ImeTheme.accent)
@@ -376,12 +370,12 @@ struct InputMethodPanel {
       Scroll() {
         Row({ space: 2 }) {
           ForEach(this.inkWords, (word: string, index: number) => {
-            Text(word).fontSize('18vp').fontColor(index === 0 ? ImeTheme.accent : ImeTheme.label)
+            Text(word).fontSize('18vp').fontColor(index === 0 ? ImeTheme.blue : ImeTheme.label)
               .textAlign(TextAlign.Center).maxLines(1)
               .textOverflow({ overflow: TextOverflow.Ellipsis })
               .height(34).constraintSize({ minWidth: 42 })
               .padding({ left: 12, right: 12 })
-              .backgroundColor($r('app.color.ime_candidate_chip')).borderRadius(10)
+              .backgroundColor(index === 0 ? ImeTheme.elevated : Color.Transparent).borderRadius(8)
               .accessibilityText('手写候选 ' + word)
               .onClick(() => session.replaceInk(word))
           }, (word: string, index: number) => `ink:${index}:${word}`)
@@ -399,7 +393,7 @@ struct InputMethodPanel {
     Column({ space: 3 }) {
       Image(icon).width(22).height(22).objectFit(ImageFit.Contain)
       Text(label).fontSize(11).fontColor(ImeTheme.label).textAlign(TextAlign.Center).maxLines(1)
-    }.width(46).constraintSize({ minHeight: 58 }).padding({ top: 9, bottom: 9 })
+    }.width(Math.min(92, this.oneHandBlank())).constraintSize({ minHeight: 54 }).padding({ top: 6, bottom: 6 })
       .justifyContent(FlexAlign.Center).alignItems(HorizontalAlign.Center)
       // HM-R5: no white pill on the blank band — fully transparent so the
       // buttons melt into the panel ground (icon + label only).
@@ -412,13 +406,16 @@ struct InputMethodPanel {
     // it to the blank edge). 切换另一侧手经 InputSession 落盘 actorLeftHand
     // 并实时互换左右内边距；退出单手切回 standard 标准形态并落盘——此前
     // 留白侧没有任何出口，进了单手只能去设置页改形态。
-    Column({ space: 12 }) {
+    Column() {
+      if (this.body() >= 180) {
+        this.oneHandRailButton($r('app.media.ime_keyboard'), '编辑键盘', () => { this.panel = '键盘大小' })
+      }
       this.oneHandRailButton($r('app.media.ime_switch'), this.leftHand ? '切到右手' : '切到左手',
         () => session.setActorLeftHand(!this.leftHand))
-      this.oneHandRailButton($r('app.media.ime_standard'), '退出单手',
+      this.oneHandRailButton($r('app.media.ime_standard'), '全键盘',
         () => session.exitOneHand())
-    }.width(this.oneHandBlank()).height('100%')
-      .justifyContent(FlexAlign.Center).alignItems(HorizontalAlign.Center)
+    }.width(this.oneHandBlank()).height(this.body()).margin({ bottom: this.bottomBand() })
+      .justifyContent(FlexAlign.SpaceAround).alignItems(HorizontalAlign.Center)
       .hitTestBehavior(HitTestMode.Transparent)
   }
   private floatMoveTouch(e: TouchEvent): void {
@@ -428,30 +425,39 @@ struct InputMethodPanel {
     // displayX/displayY 是应用屏幕坐标系（单位 vp —— SDK TouchObject
     // 文档明确标注），原生窗口随 moveTo 移动不会漂移。切勿再除以 density：
     // 那会把位移缩小 density 倍（HM 复核修复）。
-    if (this.mode !== 'floating' || this.panel === '键盘大小') { if (this.moveActive) { this.moveActive = false; panelLayout.endMove() } return }
-    const touch: TouchObject[] = e.touches
-    if (e.type === TouchType.Down && touch.length > 0) {
-      // 只有在工具栏带内按下才接管；带下方（键盘区）仍走正常输入。
-      const yLocal: number = touch[0].y
-      if (yLocal > 54 + 18) return
-      this.moveActive = true
-      this.moveDownX = touch[0].displayX
-      this.moveDownY = touch[0].displayY
+    if (this.mode !== 'floating' || this.panel === '键盘大小' || e.type === TouchType.Cancel) {
+      if (this.movePointer >= 0) panelLayout.endMove()
+      this.movePointer = -1
+      return
+    }
+    const touch = e.changedTouches[0]
+    if (!touch) return
+    if (e.type === TouchType.Down && e.touches.length === 1) {
+      this.movePointer = touch.id
+      this.moveDownX = touch.displayX
+      this.moveDownY = touch.displayY
       panelLayout.beginMove()
       return
     }
-    if (!this.moveActive) return
-    if (e.type === TouchType.Move && touch.length > 0) {
-      const cx: number = touch[0].displayX
-      const cy: number = touch[0].displayY
-      // PanelLayout.drag 吃 vp 位移（内部按 density/room 换算成 0..1 分数并钳制）。
-      panelLayout.drag(cx - this.moveDownX, cy - this.moveDownY)
-      return
-    }
-    if (e.type === TouchType.Up || e.type === TouchType.Cancel) {
-      this.moveActive = false
+    if (this.movePointer !== touch.id) return
+    if (e.type === TouchType.Move) {
+      panelLayout.drag(touch.displayX - this.moveDownX, touch.displayY - this.moveDownY)
+    } else if (e.type === TouchType.Up) {
+      this.movePointer = -1
       panelLayout.endMove()
     }
+  }
+  @Builder floatingControls() {
+    Row() {
+      Text('恢复至全屏').fontSize('13vp').fontColor(ImeTheme.label).height('100%').layoutWeight(1)
+        .textAlign(TextAlign.Center).onClick(() => { this.panel = ''; panelLayout.select('standard') })
+      Stack({ alignContent: Alignment.Center }) {
+        Row().width(48).height(4).borderRadius(2).backgroundColor(ImeTheme.secondary)
+      }.layoutWeight(1).height('100%').accessibilityText('拖动悬浮键盘')
+        .onTouch((e: TouchEvent) => this.floatMoveTouch(e))
+      Text('调整大小').fontSize('13vp').fontColor(ImeTheme.label).height('100%').layoutWeight(1)
+        .textAlign(TextAlign.Center).onClick(() => { this.panel = this.panel === '键盘大小' ? '' : '键盘大小' })
+    }.height(FLOAT_HANDLE_VP).width('100%')
   }
   build() {
     // HM-Q4: the root Column keeps every existing modifier; the one-hand
@@ -464,6 +470,7 @@ struct InputMethodPanel {
       if (this.mode === 'voice') {
         ImeVoice({ panel: $panel, compact: true })
       } else {
+        if (this.mode === 'floating') this.floatingControls()
         if (this.raisedPanel) {
           Column() {
             if (this.raisedPanel === '输入到电脑') {
@@ -531,7 +538,7 @@ struct InputMethodPanel {
     // keeps the narrowed keyboard at the chosen edge; the base 5vp is the
     // ordinary content margin in every other form.
     .padding({ left: 5 + this.leftInset + this.sidePad(), right: 5 + this.rightInset + this.sidePad() })
-    .onTouch((e: TouchEvent) => { this.floatMoveTouch(e); this.rootTouch(e) })
+    .onTouch((e: TouchEvent) => this.rootTouch(e))
     // The pinyin pill floats up into the reserved raise band at the very top
     // of the panel (PanelLayout sized the window for it), so keys and the
     // candidate strip keep their exact positions with or without a draft.
@@ -544,7 +551,7 @@ struct InputMethodPanel {
     .shadow(this.mode === 'floating' ? { radius: 24, color: ImeTheme.shadow, offsetY: 6, offsetX: 0 } : { radius: 0, color: Color.Transparent, offsetY: 0, offsetX: 0 })
     if (this.showOneHandRail()) this.oneHandRail()
     }.width('100%').height('100%')
-    .backgroundColor(this.mode === 'voice' ? Color.Transparent : ImeTheme.keyboard)
+    .backgroundColor(this.fixed() ? ImeTheme.keyboard : Color.Transparent)
     .clip(true)
   }
 }
