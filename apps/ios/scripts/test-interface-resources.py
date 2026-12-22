@@ -10,9 +10,9 @@ STRING = re.compile(r'"(?:\\.|[^"\\])*"')
 HAN = re.compile(r'[\u3400-\u9fff]')
 
 
-def read_strings(language):
+def read_strings(language, table='Localizable'):
     result = {}
-    path = IOS / 'Resources' / f'{language}.lproj' / 'Localizable.strings'
+    path = IOS / 'Resources' / f'{language}.lproj' / f'{table}.strings'
     for number, line in enumerate(path.read_text().splitlines(), 1):
         if not line.strip() or line.startswith('//'):
             continue
@@ -31,26 +31,29 @@ class InterfaceResourceTests(unittest.TestCase):
     def setUpClass(cls):
         cls.zh = read_strings('zh-Hans')
         cls.en = read_strings('en')
-        cls.inventory = json.loads((IOS / 'Resources/LocalizationSources.json').read_text())['entries']
 
-    def test_resource_and_inventory_keys_match(self):
-        self.assertEqual(self.zh.keys(), self.en.keys())
-        self.assertEqual(self.zh.keys(), self.inventory.keys())
-        self.assertGreater(len(self.zh), 500)
+    def test_translations_match_across_locales(self):
+        permissions = {'NSMicrophoneUsageDescription', 'NSSpeechRecognitionUsageDescription'}
+        for table, zh, en in [
+            ('Localizable', self.zh, self.en),
+            ('InfoPlist', read_strings('zh-Hans', 'InfoPlist'), read_strings('en', 'InfoPlist')),
+        ]:
+            if table == 'InfoPlist':
+                self.assertFalse(permissions - zh.keys())
+            self.assertFalse(zh.keys() ^ en.keys(), f'{table} keys differ between locales')
+            placeholders = re.compile(r'%(?:\d+\$)?(?:lld|ld|d|@|[.\d]*f)')
+            for key in zh:
+                with self.subTest(table=table, key=key):
+                    self.assertTrue(zh[key].strip())
+                    self.assertTrue(en[key].strip())
+                    self.assertFalse(HAN.search(en[key]))
+                    self.assertEqual(placeholders.findall(zh[key]), placeholders.findall(en[key]))
 
-    def test_translations_are_nonempty_and_english_is_not_a_chinese_placeholder(self):
-        for key in self.zh:
-            with self.subTest(key=key):
-                self.assertTrue(self.zh[key].strip())
-                self.assertTrue(self.en[key].strip())
-                self.assertFalse(HAN.search(self.en[key]))
-
-    def test_format_placeholders_match_and_have_helpers(self):
+    def test_format_keys_have_helpers(self):
         helper = (IOS / 'Packages/OpenLessShared/Sources/OpenLessShared/InterfaceLocalizer.swift').read_text()
         for key in self.zh:
             if key.startswith('interface.'):
                 with self.subTest(key=key):
-                    self.assertEqual(re.findall(r'%(?:ld|@)', self.zh[key]), re.findall(r'%(?:ld|@)', self.en[key]))
                     self.assertIn(f'"{key}"', helper)
 
     def test_current_chinese_static_literals_have_resources(self):
@@ -66,29 +69,24 @@ class InterfaceResourceTests(unittest.TestCase):
                     if HAN.search(token) and '\\(' not in token:
                         key = json.loads(token)
                         with self.subTest(source=f'{path.relative_to(IOS)}:{number}', key=key):
-                            self.assertIn(key, self.zh)
+                            self.assertTrue(key in self.zh, 'Missing iOS translation')
 
     def test_desktop_translations_have_traceable_sources(self):
-        prefix = 'shared/locales/{zh-CN,en}.json:'
+        shared = json.loads((IOS / 'Resources/SharedLocaleKeys.json').read_text())
         catalogs = {
             lang: json.loads((IOS.parents[1] / 'shared/locales' / f'{lang}.json').read_text())
             for lang in ('zh-CN', 'en')
         }
-        verified = 0
-        for entry in self.inventory.values():
-            source = entry['translationSource']
-            self.assertFalse(source.startswith('app/'), source)
-            if not source.startswith(prefix):
-                continue
+        self.assertGreaterEqual(len(shared), 60)
+        for key, source in shared.items():
+            self.assertTrue(key in self.zh, f'Unknown iOS key for {source}')
             for language, catalog in catalogs.items():
                 with self.subTest(source=source, language=language):
                     value = catalog
-                    for part in source[len(prefix):].split('.'):
+                    for part in source.split('.'):
                         value = value[part]
                     self.assertIsInstance(value, str)
                     self.assertTrue(value.strip())
-            verified += 1
-        self.assertGreaterEqual(verified, 60)
 
 
 if __name__ == '__main__':

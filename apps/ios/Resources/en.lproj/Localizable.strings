@@ -37,8 +37,6 @@
 "Apple 系统语音" = "Apple System Speech";
 "Core" = "Core";
 "Core 已保存配置；未验证云服务、模型或权限。" = "Core saved the configuration. Cloud services, models and permissions have not been verified.";
-"Core 已保存，但刷新失败；请刷新后再操作。\n" = "Core saved, but refresh failed. Refresh before continuing.\n";
-"Core 已取消待处理会话；已完成的登录不会撤销。可刷新确认账户状态。" = "Core cancelled the pending session. Completed sign-in is not undone; refresh to confirm account status.";
 "Core 已完成本次登录并保存凭据。仅核实了 GitHub 显示名；同步仍不可用。" = "Core completed this sign-in and saved credentials. Only the GitHub display name was verified; sync remains unavailable.";
 "Core 来源分类" = "Core source classification";
 "导入目录暂时不可用，请重试。" = "The import folder is unavailable. Try again.";
@@ -134,8 +132,6 @@
 "下一组 ›" = "Next group ›";
 "下一页" = "Next page";
 "下一项" = "Next";
-"下拉刷新以加载风格市场内容。" = "Pull to refresh to load Style Market.";
-"下拉刷新重新获取风格市场列表" = "Pull down to refresh Style Market";
 "下移" = "Move down";
 "下移 %@" = "Move %@ down";
 "下载 %lld · 喜欢 %lld" = "%lld downloads · %lld likes";
@@ -178,7 +174,6 @@
 "云" = "Cloud";
 "云同步已锁定" = "Cloud sync is locked";
 "云端与本机存在差异，请先审阅恢复与冲突合并。" = "Local and cloud data differ. Review restore and conflict merge first.";
-"云端同步结果待确认，请刷新或重试同步。" = "Cloud sync result is unconfirmed. Refresh or retry sync.";
 "云端备份" = "Cloud Backup";
 "云端备份内容" = "Cloud Backup Contents";
 "云端备份待解锁" = "Cloud backup locked";
@@ -188,7 +183,6 @@
 "云端待恢复" = "Cloud restore available";
 "云端待恢复 · 点击查看" = "Cloud backup ready · Tap to review";
 "云端恢复预览" = "Cloud Restore Preview";
-"云端或本机状态已更新，请刷新状态后重试。" = "Cloud or local state changed. Refresh status and try again.";
 "云端数据已同步" = "Cloud data synced";
 "云端替换本机" = "Replace local with cloud";
 "云端结果待确认" = "Cloud result unconfirmed";
@@ -386,20 +380,6 @@
 "删除词条？" = "Delete entry?";
 "删除这条记录及其录音？" = "Delete this record and its recording?";
 "删除风格" = "Delete Style";
-"刷新" = "Refresh";
-"刷新失败，当前显示缓存内容" = "Refresh failed. Showing cached items";
-"刷新失败，当前显示缓存内容。" = "Refresh failed. Showing cached results.";
-"刷新失败，请稍后重试。" = "Refresh failed. Please try again later.";
-"刷新本地账户状态" = "Refresh local account status";
-"刷新本地配置" = "Refresh local configuration";
-"刷新概览" = "Refresh overview";
-"刷新状态" = "Refresh status";
-"刷新诊断" = "Refresh diagnostics";
-"刷新详情" = "Refresh details";
-"刷新账户状态" = "Refresh account status";
-"刷新账户验证" = "Refresh Account Verification";
-"刷新配置" = "Refresh Settings";
-"刷新风格市场" = "Refresh Style Market";
 "前往" = "Go";
 "前往 系统设置 > 通用 > 键盘 > 添加新键盘" = "Go to Settings > General > Keyboard > Add New Keyboard";
 "前往 系统设置 > 通用 > 键盘 > 添加新键盘，选择 OpenLess，然后打开「允许完全访问」。" = "Go to Settings > General > Keyboard > Add New Keyboard, select OpenLess, and enable Allow Full Access.";
@@ -468,7 +448,6 @@
 "取消录音" = "Cancel recording";
 "取消所选文件" = "Cancel selected file";
 "取消显示结果" = "Cancel displaying results";
-"取消未确认，轮询保持暂停。请重试取消或刷新账户状态。" = "Cancellation is unconfirmed; polling remains paused. Retry cancellation or refresh account status.";
 "取消登录" = "Cancel sign-in";
 "取消置顶" = "Unpin";
 "取消翻译选择" = "Cancel translation selection";
@@ -520,12 +499,9 @@
 "同步服务器地址" = "Sync Server URL";
 "同步未启用" = "Sync is off";
 "同步未完成" = "Sync incomplete";
-"同步状态异常，请刷新或检查网络" = "Refresh sync status or check your connection";
 "同步状态需要处理" = "Sync Needs Attention";
-"同步至键盘" = "Sync to keyboard";
 "同步范围（8 类白名单）" = "Sync Scope (8-Category Whitelist)";
 "同步范围：历史记录、词典与预设纠错、风格及 API 密钥（不含本地录音与设备偏好）" = "Syncs history, dictionary, presets, corrections, styles, and API keys (excludes local audio and device preferences).";
-"同步账户已变更，请刷新状态后再试。" = "The sync account changed. Refresh status and try again.";
 "同步需要关注" = "Sync Needs Attention";
 "同步需要处理" = "Sync needs attention";
 "名称" = "Name";
@@ -762,8 +738,6 @@
 "已删除记录" = "Record deleted";
 "已删除词条" = "Entry deleted";
 "已删除风格" = "Style Deleted";
-"已刷新云端备份状态" = "Cloud backup status refreshed";
-"已刷新历史记录" = "History Refreshed";
 "已加密保存" = "Saved in Keychain";
 "已取消" = "Cancelled";
 "已取消显示结果。Core 请求返回前，请等待；这不会中止底层网络传输。" = "Displaying results was cancelled. Wait for the Core request to return; this does not abort the underlying network transfer.";
@@ -795,7 +769,6 @@
 "已完成重新润色" = "Text polished again";
 "已导入" = "Imported";
 "已导入风格包" = "Style pack imported";
-"已导入，但刷新失败；请勿重复导入，请先刷新。\n" = "Imported, but refresh failed. Do not import again; refresh first.\n";
 "已导入，可在详情中选择使用" = "Imported. Choose it in the style details.";
 "已导入；未自动启用后处理或激活风格。" = "Imported without automatically enabling post-processing or activating the style.";
 "已就绪" = "Ready";
@@ -812,7 +785,6 @@
 "已断开自建同步连接，本地数据已保留。" = "Disconnected from custom sync server. Local data was kept.";
 "已暂停自动云同步" = "Automatic cloud sync paused";
 "已更新词条" = "Entry updated";
-"已检测到登录凭据 · 请联网刷新验证" = "Credentials detected · Connect to verify";
 "已添加" = "Added";
 "已添加全部可选语言" = "All available languages added";
 "已添加到风格库" = "Added to Styles";
@@ -1118,7 +1090,6 @@
 "操作未完成，请查看详情" = "Could not complete the action. View details.";
 "操作未完成，请稍后重试。" = "Could not finish. Try again later.";
 "操作未完成，请重试。" = "The operation did not finish. Try again.";
-"操作未能完成，请刷新状态后重试。" = "Could not complete the operation. Refresh status and try again.";
 "操作状态" = "Operation status";
 "操作结果" = "Action result";
 "支持 OpenAI Realtime、通义千问 Realtime 等原生实时音频协议" = "Supports native realtime audio protocols including OpenAI Realtime and Qwen Realtime";
@@ -1172,7 +1143,6 @@
 "无法唤起 OpenLess 处理语音" = "Unable to wake OpenLess for voice processing";
 "无法安装风格" = "Couldn’t install the style";
 "无法开始录音" = "Cannot start recording";
-"无法开始登录或 Core 返回了不受信任的登录信息。请刷新后重试。" = "Cannot start sign-in, or Core returned untrusted sign-in information. Refresh and try again.";
 "无法挂载麦克风采集通道，请重试。" = "Failed to attach microphone input. Please retry.";
 "无法播放此录音" = "Can’t play this recording";
 "无法播放这段录音，请检查文件是否仍然存在。" = "Cannot play this recording. Check that the file still exists.";
@@ -1182,7 +1152,6 @@
 "无法读取模型配置" = "Could not load model settings";
 "无法读取此文件，请重新选择文件。" = "Cannot read this file. Select the file again.";
 "无法读取语音增强设置" = "Could not load voice enhancement settings";
-"无法读取账户状态。请稍后刷新；未验证任何云服务。" = "Cannot read account status. Refresh later; no cloud service has been verified.";
 "无法读取键盘录音请求，请稍后重试。" = "Unable to read the keyboard recording request. Try again.";
 "无法读取音频设置，请重试。" = "Unable to read audio settings. Please retry.";
 "无法读取风格市场" = "Unable to load Style Market";
@@ -1251,7 +1220,6 @@
 "暂无风格" = "No Styles Yet";
 "暂无风格包" = "No styles yet";
 "暂时无法加载风格市场" = "Unable to load Style Market";
-"暂时无法读取风格，请刷新重试。" = "Could not load styles. Refresh to try again.";
 "暂时无法连接同步服务器，请检查网络后重试。" = "Unable to reach the sync server. Check your connection and try again.";
 "暂时无法连接语音，请重试。" = "Could not connect to voice. Try again.";
 "暂时未能完成，请检查设置后重试。" = "Could not finish. Check your settings and try again.";
@@ -1409,8 +1377,6 @@
 "正在准备麦克风" = "Preparing microphone";
 "正在创建加密备份…" = "Creating encrypted backup…";
 "正在删除云端备份…" = "Deleting cloud backup…";
-"正在刷新…" = "Refreshing…";
-"正在刷新云端备份状态…" = "Refreshing cloud backup status…";
 "正在加载…" = "Loading...";
 "正在加载更多…" = "Loading more…";
 "正在取消待处理会话…" = "Cancelling pending session…";
@@ -1592,7 +1558,6 @@
 "火山引擎" = "Volcengine";
 "点击 OpenLess 键盘 → 允许完全访问" = "Tap OpenLess Keyboard -> Allow Full Access";
 "点击下方输入区并切换至 OpenLess 键盘测试打字与语音输入。" = "Tap the field below and switch to OpenLess to test typing and dictation.";
-"点击刷新读取已安装风格。" = "Tap Refresh to read installed styles.";
 "点击右上角加号，添加常用人名或术语。" = "Tap the plus button to add names or terms.";
 "点击右上角粘贴按钮保存当前剪贴板" = "Tap the top-right paste button to save current clipboard text";
 "点击右下角加号，添加常用人名或术语。" = "Tap the plus button at the bottom right to add common names or terms.";
@@ -1651,7 +1616,6 @@
 "登录后可跨设备端到端加密同步词典与风格" = "Sign in to sync dictionary and styles with E2EE across devices.";
 "登录并开启词典与风格加密同步" = "Sign in to enable E2EE cloud sync";
 "登录检查失败，已暂停轮询。" = "Sign-in check failed; polling paused.";
-"登录检查失败，已暂停轮询。凭据是否保存尚未确认；请刷新状态后重试或取消。" = "Sign-in check failed; polling is paused. Credential saving is unconfirmed. Refresh status, then retry or cancel.";
 "登录检查已暂停。" = "Sign-in checks are paused.";
 "登录检查已暂停。返回此页并回到前台、结束其他操作后才会继续；错误后需主动重试。" = "Sign-in checks are paused. They resume only when this page is visible, the app is active and other operations have finished. Retry manually after an error.";
 "登录检查间隔至少 %lld 秒。" = "Sign-in checks are at least %lld seconds apart.";
@@ -1696,11 +1660,9 @@
 "移除此风格" = "Remove style";
 "移除此风格？" = "Remove this style?";
 "移除目标语言？" = "Remove target language?";
-"稍后可下拉刷新查看最新风格。" = "Pull down later to check for new styles.";
 "空格" = "Space";
 "空格键长按" = "Spacebar Long Press";
 "空格，按住说话" = "Space, hold to speak";
-"立即同步" = "Sync Now";
 "立即查看" = "View Now";
 "立即激活" = "Activate";
 "端到端加密与本地存储" = "E2EE & Local Storage";
@@ -1751,7 +1713,6 @@
 "繁体中文" = "Traditional Chinese";
 "繁體中文" = "Traditional Chinese";
 "纠正建议" = "Correction suggestion";
-"纠正建议已变更或无法保存，请刷新后重试。" = "The correction suggestion has changed or could not be saved. Refresh and try again.";
 "纠错规则" = "Correction Rules";
 "纯净灰白" = "Plain Gray";
 "结束" = "To";
@@ -1892,19 +1853,16 @@
 "词典与统计" = "Dictionary and statistics";
 "词典中已存在相同词条" = "This entry already exists";
 "词典中已存在相同词条。" = "This entry already exists in the dictionary.";
-"词典共享暂不可用，请刷新后重试。" = "Dictionary sharing is temporarily unavailable. Refresh and try again.";
 "词典和独立活动统计不会被清空。此操作不可撤销。" = "The dictionary and separate activity statistics will not be cleared. This cannot be undone.";
 "词典支持新增、编辑、启用、删除和确认建议。已确认并启用的词条可用于识别上下文，并在允许完全访问后共享给中文输入词典。" = "Add, edit, enable or delete dictionary entries and confirm suggestions. Confirmed, enabled entries can provide recognition context and, with Full Access, be shared with the Chinese input dictionary.";
 "词典支持新增、编辑、启用和删除常用词。共享 Core 会将启用词条纳入识别上下文，具体支持程度取决于提供商；Rime 学习词典和云同步还在接入。" = "Add, edit, enable and delete common terms in the dictionary. Shared Core includes enabled entries in recognition context where the provider supports it. Rime learning dictionary and cloud sync integration are still in progress.";
 "词典暂时无法更新，请重试。" = "Could not update the dictionary. Try again.";
-"词典确认状态不可用，请刷新后重试。" = "Dictionary confirmation status is unavailable. Refresh and try again.";
 "词典管理与键盘候选共享" = "Dictionary management shared with keyboard candidates";
 "词典自动记忆与手动词条" = "Learned & Manual Dictionary Entries";
 "词典菜单" = "Dictionary menu";
 "词条" = "Entry";
 "词条不能包含换行。" = "Entries cannot contain line breaks.";
 "词条不能超过 512 字节，请缩短后再试。" = "Entries must not exceed 512 bytes. Shorten the entry and try again.";
-"词条可能已保存，请刷新后确认键盘词典状态。" = "The entry may have been saved. Refresh to confirm the keyboard dictionary status.";
 "词条无效，请检查长度和内容。" = "Invalid entry. Check its length and characters.";
 "词条来源" = "Vocabulary source";
 "词条详情" = "Entry details";
@@ -1912,7 +1870,6 @@
 "试用" = "Trial";
 "试用 OpenLess 键盘" = "Try OpenLess Keyboard";
 "试用键盘" = "Try the keyboard";
-"试试其他关键词或下拉刷新。" = "Try another keyword or pull to refresh.";
 "试试其他搜索词。" = "Try another search query.";
 "试试其他来源或搜索词。" = "Try another source or search term.";
 "试试搜索“键盘”“识别”或“外观”。" = "Try searching for \"keyboard\", \"speech\", or \"appearance\".";
@@ -1967,7 +1924,6 @@
 "语音转写" = "Transcription";
 "语音输入" = "Voice Input";
 "语音连接已中断，请在 OpenLess 中检查。" = "The speech connection was interrupted. Check in OpenLess.";
-"语音配置尚未就绪，请在主应用刷新后重试。" = "Voice configuration is not ready. Refresh it in OpenLess and try again.";
 "语音配置已变更，请重新选择。" = "Speech configuration has changed. Select again.";
 "语音采集与保活" = "Voice Capture & Keep-Alive";
 "语音采集引擎准备超时，请重试。" = "Voice capture engine timed out. Please retry.";
@@ -2004,7 +1960,6 @@
 "请先结束当前录音或任务后再试。" = "Finish the current recording or task before retrying.";
 "请先结束录音、识别或提供商请求。" = "Finish the recording, recognition or provider request first.";
 "请先输入同步密码解锁云同步。" = "Enter your sync password to unlock cloud sync first.";
-"请先返回刷新配置。" = "Go back and refresh the configuration first.";
 "请先选择 ASR 提供商。" = "Select an ASR provider first.";
 "请先选择输入框。" = "Select an input field first.";
 "请先配置全模态提供商和模型。" = "Configure a multimodal provider and model first.";
@@ -2154,7 +2109,6 @@
 "退出开发者模式" = "Exit Developer Mode";
 "退出开发者模式？" = "Leave developer mode?";
 "退出当前账户？" = "Sign out of current account?";
-"退出未确认，可能未能保存凭据变更。请刷新状态后重试；本地数据未要求删除。" = "Sign-out is unconfirmed; credential changes may not have been saved. Refresh status and retry. No local data deletion was requested.";
 "退出登录" = "Sign Out";
 "退出登录？" = "Sign Out?";
 "退出账户" = "Sign out";
@@ -2190,7 +2144,6 @@
 "部分词条未能同步" = "Some entries failed to sync";
 "配置不等于服务验证。模型可用性与账户权限未验证；推荐模型不授予访问权限。" = "Configuration does not verify the service. Model availability and account permissions are unverified; recommended models do not grant access.";
 "配置允许尝试翻译；服务、模型和权限尚需实际验证。" = "The configuration allows a translation attempt. The service, model and permissions still need verification.";
-"配置可能部分保存，请核对刷新后的状态。\n" = "Some settings may have been saved. Check the refreshed state.\n";
 "配置已保存，但设为当前启用失败。" = "Saved, but failed to set as active.";
 "配置提供商" = "Configure provider";
 "配置正在更新，请稍后重试。" = "Configuration is being updated. Try again later.";
@@ -2353,7 +2306,6 @@
 "首次启用或后台会话过期时，键盘会短暂打开 OpenLess 并自动返回；其余情况直接在键盘内录音。" = "On first use, or when the background session has expired, the keyboard briefly opens OpenLess and returns automatically. Otherwise you record right in the keyboard.";
 "首次启用需要打开 OpenLess，随后会自动返回" = "First-time setup opens OpenLess, then returns automatically.";
 "首次离开主应用时建立 PiP 保活；待机时不会采集麦克风。" = "PiP keep-alive is established when you first leave the app. The microphone is not captured while idle.";
-"验证待刷新" = "Verification Pending";
 "验证未通过，请检查已保存的配置。" = "Verification failed. Check the saved configuration.";
 "验证通过" = "Check passed";
 "高度" = "Height";
@@ -2506,3 +2458,23 @@
 "当前有语音任务进行中，请稍后再试" = "A voice task is currently in progress. Please try again shortly.";
 "未能重新处理，录音仍已保留" = "Could not process again. Your recording is still kept.";
 "录音已过期或不可用" = "Recording expired or unavailable";
+"主应用未运行，原文已保留。可直接插入原文，或打开主应用后重试。" = "OpenLess isn’t running. Your transcript was saved. Insert it now or open OpenLess and try again.";
+"云端同步结果待确认，请重试同步。" = "Sync is unconfirmed. Try syncing again.";
+"云端或本机状态已更新，请稍后重试。" = "Cloud or local data changed. Try again in a moment.";
+"原文已保留，请在历史中重试" = "Transcript saved. Try again in History.";
+"同步账户已变更，请稍后重试。" = "The sync account changed. Try again in a moment.";
+"后台处理时间已到，原文已保留" = "Background time expired. Transcript saved.";
+"后台处理时间已到，录音已保留，可在历史中重试" = "Background time expired. Recording saved. Try again in History.";
+"后台处理时间已到，请重试" = "Background time expired. Try again.";
+"完成选择" = "Done";
+"已启用 · 自动同步" = "Enabled · Automatic sync";
+"已重新润色" = "Polished again";
+"操作未能完成，请稍后重试。" = "Couldn’t complete the action. Try again in a moment.";
+"无法通知主应用，请重试" = "Couldn’t reach OpenLess. Try again.";
+"暂时无法读取原文，请重试" = "Couldn’t read the transcript. Try again.";
+"正在同步变更…" = "Syncing changes…";
+"正在获取可用模型…" = "Loading available models…";
+"清除来源筛选" = "Clear source filter";
+"词典管理" = "Manage dictionary";
+"试试其他关键词。" = "Try a different keyword.";
+"重试获取模型" = "Retry loading models";
