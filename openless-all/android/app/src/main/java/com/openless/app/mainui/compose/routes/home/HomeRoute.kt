@@ -15,11 +15,14 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.layout.layout
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -71,6 +74,7 @@ fun HomeRoute(
     onScrollPositionChanged: (ScrollPositionPx) -> Unit = {},
     modifier: Modifier = Modifier,
     reserveDockClearance: Boolean = true,
+    shortcutOwner: Any? = Unit,
 ) {
     val tokens = OpenLessTheme.tokens
     val scroll = rememberScrollState(initialScrollPosition.value)
@@ -91,8 +95,10 @@ fun HomeRoute(
         ) {
             HomePosters()
             HomeAvailability(state, onIntent)
-            HomeStatistics(state, onIntent, onShortcut)
-            HomeShortcutGrid(onShortcut)
+            HomeStatistics(state, onIntent, onShortcut, shortcutOwner)
+            // Both clickable and ButtonCore dispatch through mutable callbacks. Retained
+            // actions must keep their old nodes, not follow a new foreground binding.
+            key(shortcutOwner) { HomeShortcutGrid(onShortcut) }
             if (reserveDockClearance) Spacer(modifier = Modifier.height(tokens.spacing.dockClearance))
         }
     }
@@ -145,6 +151,7 @@ private fun HomeStatistics(
     state: OverviewUiState,
     onIntent: (OverviewIntent) -> Unit,
     onShortcut: (OverviewShortcutDestination) -> Unit,
+    shortcutOwner: Any?,
 ) {
     when (val statistics = overviewStatisticsState(state)) {
         OverviewStatisticsState.Loading -> OpenLessStatisticsCard(
@@ -153,13 +160,30 @@ private fun HomeStatistics(
             modifier = Modifier.testTag(HomeRouteSemantics.STATISTICS_CARD),
         )
         is OverviewStatisticsState.Error -> HomeStatisticsUnavailable(statistics, onIntent)
-        OverviewStatisticsState.FirstUse -> OpenLessEmptyState(
-            title = "还没有输入数据",
-            iconName = "chart-column",
-            actionLabel = "开始使用",
-            onAction = rememberFirstUseAction(onShortcut),
-            modifier = Modifier.testTag(HomeRouteSemantics.STATISTICS_EMPTY),
-        )
+        OverviewStatisticsState.FirstUse -> {
+            // The fork grows from zero on entry. Keep the measured space across a
+            // button rebind so a transient smaller scroll range cannot clamp HOME.
+            val space = remember(LocalDensity.current, OpenLessTheme.tokens.typography) {
+                var width = -1
+                var height = 0
+                Modifier.layout { measurable, constraints ->
+                    val child = measurable.measure(constraints)
+                    if (width != constraints.maxWidth) height = 0
+                    width = constraints.maxWidth
+                    height = maxOf(height, child.height).coerceAtMost(constraints.maxHeight)
+                    layout(child.width, height) { child.place(0, 0) }
+                }
+            }
+            key(shortcutOwner) {
+                OpenLessEmptyState(
+                    title = "还没有输入数据",
+                    iconName = "chart-column",
+                    actionLabel = "开始使用",
+                    onAction = rememberFirstUseAction(onShortcut),
+                    modifier = space.testTag(HomeRouteSemantics.STATISTICS_EMPTY),
+                )
+            }
+        }
         is OverviewStatisticsState.Loaded -> OpenLessStatisticsCard(
             statistics = homeStatisticsColumns(statistics.statistics.records),
             onClick = { onIntent(OverviewIntent.OpenHistory) },

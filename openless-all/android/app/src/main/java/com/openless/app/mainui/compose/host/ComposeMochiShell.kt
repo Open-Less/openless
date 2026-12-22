@@ -357,6 +357,10 @@ internal fun forwardPrimaryIntent(
     onIntent(intent)
 }
 
+private fun interactiveHome(state: ComposeHostState, primary: Boolean) =
+    primary && state.primaryNavigation.route.id == PrimaryRouteId.HOME &&
+        !state.primaryNavigation.fabMenuOpen && state.bridge.lifecycle != LifecycleState.DISPOSED
+
 // Bind only while this HOME is in front. A retained source can outlive a push,
 // and the same saveable slot can be empty again after Back.
 @Composable
@@ -365,9 +369,7 @@ internal fun rememberHomeShortcut(
     primary: Boolean,
     slot: MutableState<SettingsEntry?>,
 ): (OverviewShortcutDestination) -> Unit {
-    if (!primary || state.primaryNavigation.route.id != PrimaryRouteId.HOME ||
-        state.primaryNavigation.fabMenuOpen || state.bridge.lifecycle == LifecycleState.DISPOSED
-    ) return {}
+    if (!interactiveHome(state, primary)) return {}
 
     // A stopped adapter can coexist with a visible recovery UI. Invalidate its
     // previous callbacks without requiring backend readiness for local navigation.
@@ -448,11 +450,15 @@ private fun PrimaryContent(
                 when (ComposeHostRouteRegistry.registrationFor(state.bridge.route)?.id) {
                     // Back to Home carries the last style section, not a new Home page.
                     PrimaryRouteId.HOME -> key(state.bridge.route) {
+                        // Keep the mutable slot in the shell. The same foreground key after
+                        // Back preserves focus paths, with a distinct (null) key while covered.
+                        val owner = remember(preferencesState, state.bridge.lifecycle) { Any() }
                         HomeRoute(
                             reserveDockClearance = false,
                             state = overviewUiStateForHost(state, primary),
                             onIntent = { value -> onIntent(ComposeHostIntent.Overview(value)) },
                             onShortcut = rememberHomeShortcut(state, primary, preferencesState),
+                            shortcutOwner = owner.takeIf { interactiveHome(state, primary) },
                             initialScrollPosition = scrollPositionForRoute(state.bridge),
                             onScrollPositionChanged = { position ->
                                 onIntent(ComposeHostIntent.Bridge(scrollPositionRestoreIntent(state.bridge, position)))

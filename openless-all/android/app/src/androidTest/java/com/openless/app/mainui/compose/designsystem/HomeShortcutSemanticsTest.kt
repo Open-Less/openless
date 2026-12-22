@@ -190,6 +190,69 @@ class HomeShortcutSemanticsTest {
     }
 
     @Test
+    fun retainedSemanticsCannotOpenSettingsAfterBackButFreshActionsCan() {
+        val home = ComposeHostState(
+            bridge = Issue14UiState(lifecycle = LifecycleState.STARTED),
+            history = HistoryUiState(listPhase = HistoryListPhase.Empty),
+        )
+        val host = mutableStateOf(home)
+        rule.setContent { ComposeMochiShell(host.value, {}) }
+        val start = rule.onNodeWithText("开始使用")
+        val typing = rule.onNodeWithTag(HomeRouteSemantics.shortcut(OverviewShortcutDestination.TypingPrefs))
+        val back = rule.onNodeWithTag(NAVIGATION_BACK)
+        val root = rule.onNodeWithTag(HomeRouteSemantics.ROOT).fetchSemanticsNode().id
+        fun capture(node: SemanticsNodeInteraction) =
+            requireNotNull(node.fetchSemanticsNode().config[SemanticsActions.OnClick].action)
+        val staleStart = capture(start)
+        val staleCards = OverviewShortcutDestination.entries.map {
+            capture(rule.onNodeWithTag(HomeRouteSemantics.shortcut(it)))
+        }
+        typing.performScrollTo()
+        val y = typing.fetchSemanticsNode().positionInRoot.y
+        typing.performSemanticsAction(SemanticsActions.OnClick)
+        rule.onNodeWithText("当前版本尚未提供打字设置。", useUnmergedTree = true).assertExists()
+        back.performClick()
+        back.assertDoesNotExist()
+        assertEquals(y, typing.fetchSemanticsNode().positionInRoot.y, .5f)
+        for (stale in listOf(staleStart) + staleCards) {
+            rule.runOnIdle { stale() }
+            back.assertDoesNotExist()
+            assertEquals(root, rule.onNodeWithTag(HomeRouteSemantics.ROOT).fetchSemanticsNode().id)
+            start.assertHasClickAction()
+        }
+        start.performSemanticsAction(SemanticsActions.OnClick)
+        rule.onNodeWithText("当前版本尚未提供添加键盘步骤。", useUnmergedTree = true).assertExists()
+        back.performClick()
+        back.assertDoesNotExist()
+        val beforeFab = capture(start)
+        rule.runOnIdle { host.value = home.copy(primaryNavigation = home.primaryNavigation.copy(fabMenuOpen = true)) }
+        rule.runOnIdle { host.value = home }
+        rule.runOnIdle { beforeFab() }
+        back.assertDoesNotExist()
+        val beforeReplacement = capture(start)
+        val beforeSlot = capture(typing)
+        rule.runOnIdle { host.value = home.copy(bridge = home.bridge.copy(section = "other")) }
+        rule.runOnIdle { beforeReplacement(); beforeSlot() }
+        back.assertDoesNotExist()
+        val firstUse = capture(start)
+        val card = capture(typing)
+        val cardId = typing.fetchSemanticsNode().id
+        val empty = rule.runOnIdle { host.value }
+        rule.runOnIdle { host.value = empty.copy(history = HistoryUiState()) }
+        start.assertDoesNotExist()
+        rule.runOnIdle { host.value = empty }
+        start.assertHasClickAction()
+        assertEquals(cardId, typing.fetchSemanticsNode().id)
+        rule.runOnIdle { firstUse() }
+        back.assertDoesNotExist()
+        rule.runOnIdle { card() }
+        rule.onNodeWithText("当前版本尚未提供打字设置。", useUnmergedTree = true).assertExists()
+        back.performClick()
+        typing.performSemanticsAction(SemanticsActions.OnClick)
+        rule.onNodeWithText("当前版本尚未提供打字设置。", useUnmergedTree = true).assertExists()
+    }
+
+    @Test
     fun retainedCallbacksCannotBorrowAReopenedForegroundOrANewSlot() {
         val host = ComposeHostState(bridge = Issue14UiState(lifecycle = LifecycleState.STARTED))
         val projected = mutableStateOf(host)
