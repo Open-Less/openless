@@ -44,18 +44,18 @@ fn linux_capability_state(
     if matches!(id, "atspi" | "cursorContext" | "editObservation") {
         return if data["text"]["enabled"] == true {
             (
-                "desktop.linuxTargetNotReady",
+                "desktop.linuxStatusNoEditor",
                 "desktop.linuxTargetNotReadyHint",
             )
         } else if data["text"]["enabled"] == false {
-            ("desktop.linuxStatusUnavailable", "desktop.linuxChannelDisabledHint")
+            ("desktop.linuxStatusNotConnected", "desktop.linuxChannelDisabledHint")
         } else {
-            ("desktop.linuxStatusUnknown", "desktop.linuxCapabilityNotReady")
+            ("desktop.linuxStatusNotConnected", "desktop.linuxCapabilityProbeFailedHint")
         };
     }
     if capability["discoverable"] == false {
         (
-            "desktop.linuxStatusUnavailable",
+            "desktop.linuxStatusUnsupported",
             "desktop.linuxCapabilityUnavailable",
         )
     } else if capability["authorized"] == false
@@ -64,15 +64,22 @@ fn linux_capability_state(
             "remoteDesktopKeyboard" | "syntheticCtrlV" | "globalShortcuts"
         )
     {
-        (
-            "desktop.linuxStatusAuthorization",
-            "desktop.linuxAuthorizationRequired",
-        )
+        // A missing discoverability fact means the probe did not succeed;
+        // that is neither a denial nor a success.
+        if capability["discoverable"].is_null()
+            || matches!(capability["probeState"].as_str(), Some("failed" | "unknown"))
+        {
+            ("desktop.linuxStatusNotConnected", "desktop.linuxCapabilityProbeFailedHint")
+        } else {
+            (
+                "desktop.linuxStatusAuthorization",
+                "desktop.linuxAuthorizationRequired",
+            )
+        }
+    } else if capability["available"].is_null() || capability["discoverable"].is_null() {
+        ("desktop.linuxStatusNotConnected", "desktop.linuxCapabilityProbeFailedHint")
     } else {
-        (
-            "desktop.linuxStatusUnknown",
-            "desktop.linuxCapabilityNotReady",
-        )
+        ("desktop.linuxStatusNotConnected", "desktop.linuxCapabilityNotReady")
     }
 }
 
@@ -80,9 +87,53 @@ fn linux_capability_state(
 fn linux_backend_state(entry: &serde_json::Value) -> (&'static str, &'static str) {
     match entry["probeState"].as_str() {
         Some("detected") => ("desktop.linuxStatusDetected", "desktop.linuxStatusDetectedHint"),
-        Some("unavailable") => ("desktop.linuxStatusUnavailable", "desktop.linuxCapabilityUnavailable"),
+        Some("unavailable") => ("desktop.linuxStatusUnsupported", "desktop.linuxCapabilityUnavailable"),
         Some("verified") if entry["available"] == true => ("desktop.linuxStatusAvailable", "desktop.linuxCapabilityReady"),
-        _ => ("desktop.linuxStatusUnknown", "desktop.linuxCapabilityNotReady"),
+        // Unverified, failed or missing probes are not a denial either.
+        _ => ("desktop.linuxStatusNotConnected", "desktop.linuxCapabilityProbeFailedHint"),
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn linux_channel_status(id: &str, data: &serde_json::Value) -> &'static str {
+    let section = &data[id];
+    if section.is_null() {
+        return "settings.permissions.checking";
+    }
+    if id == "x11" {
+        return match section["enabled"].as_bool() {
+            Some(true) => "desktop.linuxStatusAvailable",
+            Some(false) => "desktop.linuxStatusUnsupported",
+            None => "desktop.linuxStatusNotConnected",
+        };
+    }
+    let active = section[if id == "ibus" { "registered" } else { "enabled" }] == true;
+    if active {
+        if id == "ibus" && section["selected"] != true {
+            return "desktop.linuxStatusNotConnected";
+        }
+        if id == "portal" && section["restoreTokenStored"] != true {
+            return "desktop.portalTemporary";
+        }
+        return "desktop.linuxStatusAvailable";
+    }
+    if matches!(id, "portal" | "global") {
+        let cap = &data["capabilities"][if id == "portal" {
+            "remoteDesktopKeyboard"
+        } else {
+            "globalShortcuts"
+        }];
+        if cap["discoverable"] == false {
+            "desktop.linuxStatusUnsupported"
+        } else if cap["discoverable"].is_null()
+            || matches!(cap["probeState"].as_str(), Some("failed" | "unknown"))
+        {
+            "desktop.linuxStatusNotConnected"
+        } else {
+            "desktop.linuxStatusAuthorization"
+        }
+    } else {
+        "desktop.linuxStatusNotConnected"
     }
 }
 
@@ -801,6 +852,13 @@ impl Workspace {
             } else {
                 "enabled"
             }] == true;
+            let channel_available = {
+                let title = linux_channel_status(id, data);
+                matches!(
+                    title,
+                    "desktop.linuxStatusAvailable" | "desktop.portalTemporary"
+                )
+            };
             let backend = match id {
                 "text" => "atspi",
                 "ibus" => "ibusEngine",
@@ -808,48 +866,21 @@ impl Workspace {
                 "global" => "globalShortcuts",
                 _ => "x11",
             };
-            let title = if id == "x11" {
-                match data[id]["enabled"].as_bool() {
-                    Some(true) => "desktop.linuxStatusAvailable",
-                    Some(false) => "desktop.linuxStatusUnavailable",
-                    None => "desktop.linuxStatusUnknown",
-                }
-            } else if data[id].is_null() {
-                "settings.permissions.checking"
-            } else if !active && matches!(id, "portal" | "global") {
-                if data["capabilities"][backend]["discoverable"] == false {
-                    "desktop.linuxStatusUnavailable"
-                } else {
-                    "desktop.linuxStatusAuthorization"
-                }
-            } else if !active {
-                "settings.channels.disabled"
-            } else if id == "ibus" && data[id]["selected"] != true {
-                "desktop.ibusWait"
-            } else if id == "portal" && data[id]["restoreTokenStored"] != true {
-                "desktop.portalTemporary"
-            } else {
-                "settings.channels.enabled"
-            };
-            let button = if active {
-                "settings.shortcuts.disable"
-            } else if id == "portal" || id == "global" {
-                "settings.permissions.grant"
-            } else {
-                "settings.shortcuts.enable"
-            };
+            let title = linux_channel_status(id, data);
             let row_controls = row()
                 .gap(dp(7.))
                 .when(recommended == backend, |d| {
                     d.child(p.badge(self.t("desktop.linuxRecommended")))
                 })
-                .child(self.status_badge(SharedString::from(format!("linux-status-{id}")), self.t(title), active))
-                .when(!(id == "portal" && active) && id != "x11", |d| {
-                    d.child(p.button(id, self.t(button)).when_else(
+                .child(self.status_badge(SharedString::from(format!("linux-status-{id}")), self.t(title), channel_available))
+                // Granting/enabling happens at application startup; this
+                // page only reports state and offers refresh/revoke.
+                .when(matches!(id, "global" | "text" | "ibus") && active, |d| {
+                    d.child(p.button(id, self.t("settings.shortcuts.disable")).when_else(
                         !state.updating,
                         |d| {
                             d.on_press(self.click(cx, move |s, _, cx| {
-                                s.update_linux_input(Some((id, !active)), cx)
+                                s.update_linux_input(Some((id, false)), cx)
                             }))
                         },
                         |d| d.opacity(0.5),
@@ -877,7 +908,6 @@ impl Workspace {
         }
         if let Some(capabilities) = data["capabilities"].as_object() {
             for (id, capability) in capabilities {
-                let available = capability["available"] == true;
                 let Some(title) = linux_capability_title(id) else {
                     continue;
                 };
@@ -891,7 +921,11 @@ impl Workspace {
                             capability["connection"].as_str().unwrap_or_default(),
                         ))
                     ),
-                    self.status_badge(SharedString::from(format!("linux-capability-{id}")), self.t(badge), available),
+                    self.status_badge(
+                        SharedString::from(format!("linux-capability-{id}")),
+                        self.t(badge),
+                        badge == "desktop.linuxStatusAvailable",
+                    ),
                 ));
             }
         }

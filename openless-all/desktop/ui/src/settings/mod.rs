@@ -135,10 +135,6 @@ impl Workspace {
         if (section == "cloudServices" || id == "customSyncServer") && !self.setup_open() {
             self.refresh_cloud(cx);
         }
-        #[cfg(target_os = "linux")]
-        if page.id == "textInput" {
-            self.update_linux_input(None, cx);
-        }
         if section == "privacy" {
             self.check_permissions(cx);
             self.check_network(cx);
