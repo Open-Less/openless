@@ -12135,6 +12135,7 @@ fn ensure_active_session(state: &MutableState, session_id: SessionId) -> Result<
 #[cfg(test)]
 mod tests {
     use crate::host_profiles::HostProfileFactories as _;
+    use crate::testing::TestDataDir;
     include!("document_permission_tests.rs");
     include!("range_identity_tests.rs");
     include!("recording_overlap_tests.rs");
@@ -12834,31 +12835,6 @@ mod tests {
         .unwrap()
         .is_none());
         assert!(backend.pending_corrections().is_empty());
-    }
-
-    struct TestDataDir {
-        path: std::path::PathBuf,
-    }
-
-    impl TestDataDir {
-        fn new(label: &str) -> Self {
-            Self {
-                path: std::env::temp_dir().join(format!(
-                    "openless-core-{label}-{}",
-                    uuid::Uuid::new_v4().simple()
-                )),
-            }
-        }
-
-        fn path(&self) -> &std::path::Path {
-            &self.path
-        }
-    }
-
-    impl Drop for TestDataDir {
-        fn drop(&mut self) {
-            let _ = crate::fs_ops::remove_dir_all(&self.path);
-        }
     }
 
     struct TestBackend {
@@ -16316,12 +16292,10 @@ mod tests {
             asr_configured: true,
             ..CredentialsStatus::default()
         });
+        let dir = TestDataDir::new("credentials");
         let backend = OpenLessBackend::new(
             BackendConfig {
-                data_dir: std::env::temp_dir().join(format!(
-                    "openless-core-credentials-{}",
-                    uuid::Uuid::new_v4().simple()
-                )),
+                data_dir: dir.path().to_path_buf(),
                 ..BackendConfig::default()
             },
             BackendDependencies {
@@ -16386,12 +16360,10 @@ mod tests {
     #[tokio::test]
     async fn provider_channel_facade_owns_mutations_and_active_selection() {
         let credential_store = Arc::new(crate::credentials::InMemoryCredentialStore::default());
+        let dir = TestDataDir::new("provider-channels");
         let backend = OpenLessBackend::new(
             BackendConfig {
-                data_dir: std::env::temp_dir().join(format!(
-                    "openless-core-provider-channels-{}",
-                    uuid::Uuid::new_v4().simple()
-                )),
+                data_dir: dir.path().to_path_buf(),
                 ..BackendConfig::default()
             },
             BackendDependencies {
@@ -16498,10 +16470,10 @@ mod tests {
     async fn llm_protocol_mutations_reset_protocol_overrides_and_invalidate_tests() {
         use crate::credentials::{CredentialNamespace, InMemoryCredentialStore, SecretValue};
         use crate::llm_protocol::*;
+        let dir = TestDataDir::new("protocol");
         let backend = OpenLessBackend::new(
             BackendConfig {
-                data_dir: std::env::temp_dir()
-                    .join(format!("openless-protocol-{}", uuid::Uuid::new_v4())),
+                data_dir: dir.path().to_path_buf(),
                 ..BackendConfig::default()
             },
             BackendDependencies {

@@ -817,8 +817,8 @@ mod tests {
 
     #[test]
     fn rejects_invalid_identifiers_without_inventing_token_semantics() {
-        let dir = std::env::temp_dir().join(format!("openless-usage-{}", Uuid::new_v4()));
-        let ledger = UsageLedger::open(dir.join("usage.json")).unwrap();
+        let dir = crate::testing::TestDataDir::new("usage");
+        let ledger = UsageLedger::open(dir.path().join("usage.json")).unwrap();
         let mut event = record();
         event.model = Some("https://example.invalid/?key=secret".into());
         assert!(ledger.append(ledger.generation(), event).is_err());

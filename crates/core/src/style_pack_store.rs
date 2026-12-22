@@ -1329,11 +1329,8 @@ mod tests {
 
     #[test]
     fn lifecycle_preserves_builtin_invariants_and_normalizes_imports() {
-        let path = std::env::temp_dir().join(format!(
-            "openless-core-style-packs-{}.json",
-            uuid::Uuid::new_v4().simple()
-        ));
-        let store = StylePackStore::at_path(path.clone()).unwrap();
+        let dir = crate::testing::TestDataDir::new("style-packs");
+        let store = StylePackStore::at_path(dir.path().join("style-packs.json")).unwrap();
         assert_eq!(store.list().unwrap().len(), 5);
         let mut imported = StylePack {
             id: "Builtin.Custom Pack".to_string(),
@@ -1354,7 +1351,6 @@ mod tests {
                 .code,
             BackendErrorCode::InvalidArgument
         );
-        let _ = crate::fs_ops::remove_file(path);
     }
 
     #[test]

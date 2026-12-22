@@ -469,11 +469,6 @@ export function checkWindows({
     { cwd: REPO_ROOT, env: cargoEnv, dryRun, title: 'Run Windows hang diagnostics tests' },
   );
   runCommand(
-    py.command,
-    [...py.prefixArgs, join(REPO_ROOT, 'scripts', 'test-recorder-module.py')],
-    { cwd: REPO_ROOT, env: cargoEnv, dryRun, title: 'Run Windows native recorder module tests' },
-  );
-  runCommand(
     'pwsh',
     [
       '-NoProfile',

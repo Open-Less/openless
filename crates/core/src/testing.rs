@@ -28,6 +28,32 @@ use crate::provider_transport::{
 use crate::shared_types::PlatformCapabilities;
 use crate::types::{PermissionSnapshot, PermissionState, PolishDelta, SessionId, TranscriptDelta};
 
+/// Own the complete fixture, including any SQLite or journal files created
+/// beside a legacy JSON path. Declare this before opening the stores.
+#[cfg(test)]
+pub(crate) struct TestDataDir(std::path::PathBuf);
+
+#[cfg(test)]
+impl TestDataDir {
+    pub(crate) fn new(label: &str) -> Self {
+        Self(std::env::temp_dir().join(format!(
+            "openless-core-{label}-{}",
+            uuid::Uuid::new_v4().simple()
+        )))
+    }
+
+    pub(crate) fn path(&self) -> &std::path::Path {
+        &self.0
+    }
+}
+
+#[cfg(test)]
+impl Drop for TestDataDir {
+    fn drop(&mut self) {
+        let _ = crate::fs_ops::remove_dir_all(&self.0);
+    }
+}
+
 #[cfg(test)]
 pub(crate) async fn spawn_omni_stream_server(
     replies: Vec<String>,

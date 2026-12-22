@@ -472,11 +472,8 @@ mod tests {
 
     #[test]
     fn store_round_trips_mutations_and_keeps_remove_idempotent() {
-        let path = std::env::temp_dir().join(format!(
-            "openless-core-correction-{}.json",
-            uuid::Uuid::new_v4().simple()
-        ));
-        let store = CorrectionRuleStore::at_path(path.clone());
+        let dir = crate::testing::TestDataDir::new("correction");
+        let store = CorrectionRuleStore::at_path(dir.path().join("correction.json"));
         let rule = store.add(" {num}粒 ".into(), " {num}例 ".into()).unwrap();
         assert_eq!(rule.pattern, "{num}粒");
         assert_eq!(store.list().unwrap(), vec![rule.clone()]);
@@ -486,7 +483,5 @@ mod tests {
         store.remove(&rule.id).unwrap();
         store.remove(&rule.id).unwrap();
         assert!(store.list().unwrap().is_empty());
-
-        let _ = crate::fs_ops::remove_file(path);
     }
 }

@@ -831,7 +831,7 @@ mod tests {
     use crate::style_packs::{
         BUILTIN_STYLE_PACK_FORMAL_ID, BUILTIN_STYLE_PACK_LIGHT_ID, BUILTIN_STYLE_PACK_RAW_ID,
     };
-    use crate::testing::{FixtureTextPolisher, FixtureTranscriptionEngine};
+    use crate::testing::{FixtureTextPolisher, FixtureTranscriptionEngine, TestDataDir};
     use crate::CredentialsStatus;
     use crate::TokioTaskSpawner;
 
@@ -839,32 +839,30 @@ mod tests {
         polisher: Arc<dyn TextPolisher>,
         transcription: Arc<dyn TranscriptionEngine>,
         credential_store: Arc<dyn CredentialStore>,
-    ) -> (AuxiliaryService, std::path::PathBuf) {
-        let dictionary_path = std::env::temp_dir().join(format!(
-            "openless-core-auxiliary-{}.json",
-            uuid::Uuid::new_v4()
-        ));
+    ) -> (TestDataDir, AuxiliaryService) {
+        let dir = TestDataDir::new("auxiliary");
+        let dictionary_path = dir.path().join("dictionary.json");
         (
+            dir,
             AuxiliaryService::new(
                 Arc::new(crate::BackendConfig::default()),
                 Arc::new(PreferencesStore::in_memory(
                     &crate::PlatformProfile::portable(),
                 )),
                 Arc::new(StylePackStore::in_memory()),
-                Arc::new(DictionaryStore::at_path(dictionary_path.clone())),
+                Arc::new(DictionaryStore::at_path(dictionary_path)),
                 credential_store,
                 polisher,
                 transcription,
                 Arc::new(TokioTaskSpawner),
             ),
-            dictionary_path,
         )
     }
 
     fn service(
         polisher: Arc<dyn TextPolisher>,
         transcription: Arc<dyn TranscriptionEngine>,
-    ) -> (AuxiliaryService, std::path::PathBuf) {
+    ) -> (TestDataDir, AuxiliaryService) {
         service_with_credentials(
             polisher,
             transcription,
@@ -927,7 +925,7 @@ mod tests {
 
     #[tokio::test]
     async fn untouched_builtin_raw_repolish_is_a_true_passthrough() {
-        let (service, path) = service(
+        let (_dir, service) = service(
             Arc::new(FixtureTextPolisher::successful("must not be used")),
             Arc::new(FixtureTranscriptionEngine::successful("unused", 0)),
         );
@@ -942,12 +940,11 @@ mod tests {
             .unwrap();
 
         assert_eq!(result, "原样输出");
-        let _ = crate::fs_ops::remove_file(path);
     }
 
     #[tokio::test]
     async fn repolish_uses_the_explicit_style_without_changing_active_preferences() {
-        let (service, path) = service(
+        let (_dir, service) = service(
             Arc::new(FixtureTextPolisher::successful("指定风格结果")),
             Arc::new(FixtureTranscriptionEngine::successful("unused", 0)),
         );
@@ -964,20 +961,18 @@ mod tests {
 
         assert_eq!(result, "指定风格结果");
         assert_eq!(service.preferences.get().active_style_pack_id, before);
-        let _ = crate::fs_ops::remove_file(path);
     }
 
     #[tokio::test]
     async fn long_recording_history_retranscription_uses_all_pcm_and_canonical_duration() {
         let transcription = Arc::new(FixtureTranscriptionEngine::successful("recovered", 125));
-        let (mut service, path) = service(
+        let (dir, mut service) = service(
             Arc::new(FixtureTextPolisher::successful("unused")),
             transcription.clone(),
         );
-        let preferences_path = path.with_extension("preferences.json");
         service.preferences = Arc::new(
             PreferencesStore::open(
-                preferences_path.clone(),
+                dir.path().join("preferences.json"),
                 &crate::PlatformProfile::portable(),
             )
             .unwrap(),
@@ -993,14 +988,12 @@ mod tests {
         assert_eq!(transcription.pcm(), pcm);
         assert_eq!(result.duration_ms, 301_000);
         assert_eq!(result.text, ["recovered"; 6].join("\n"));
-        let _ = crate::fs_ops::remove_file(preferences_path);
-        let _ = crate::fs_ops::remove_file(path);
     }
 
     #[tokio::test]
     async fn long_recording_history_repolish_sends_every_character_without_envelope_truncation() {
         let polisher = Arc::new(FixtureTextPolisher::successful("completed part"));
-        let (service, path) = service(
+        let (_dir, service) = service(
             polisher.clone(),
             Arc::new(FixtureTranscriptionEngine::successful("unused", 0)),
         );
@@ -1019,7 +1012,6 @@ mod tests {
             .iter()
             .all(|input| input.chars().count() <= 4_000));
         assert!(!result.is_empty());
-        let _ = crate::fs_ops::remove_file(path);
     }
 
     #[test]
@@ -1053,7 +1045,7 @@ mod tests {
     /// dictation, silently changing what the user gets back.
     #[tokio::test]
     async fn omni_retranscription_replays_the_recorded_front_app_in_the_prompt() {
-        let (service, path) = service(
+        let (_dir, service) = service(
             Arc::new(FixtureTextPolisher::successful("unused")),
             Arc::new(FixtureTranscriptionEngine::successful("unused", 0)),
         );
@@ -1087,13 +1079,12 @@ mod tests {
             with_sys.contains("Safari") || with_user.contains("Safari"),
             "the replay must polish for the app the original dictation targeted"
         );
-        let _ = crate::fs_ops::remove_file(path);
     }
 
     #[tokio::test]
     async fn retranscription_feeds_pcm_and_returns_the_frozen_provider_label() {
         let transcription = Arc::new(FixtureTranscriptionEngine::successful("重转文本", 125));
-        let (service, path) = service(
+        let (_dir, service) = service(
             Arc::new(FixtureTextPolisher::successful("unused")),
             transcription.clone(),
         );
@@ -1110,12 +1101,11 @@ mod tests {
         assert_eq!(result.asr.provider, expected_provider);
         assert_eq!(transcription.pcm(), pcm);
         assert_eq!(transcription.cancel_count(), 0);
-        let _ = crate::fs_ops::remove_file(path);
     }
 
     #[tokio::test]
     async fn retranscription_does_not_resolve_llm_or_omni_credentials() {
-        let (service, path) = service_with_credentials(
+        let (_dir, service) = service_with_credentials(
             Arc::new(FixtureTextPolisher::successful("unused")),
             Arc::new(FixtureTranscriptionEngine::successful("仅 ASR", 80)),
             Arc::new(AsrOnlyCredentialStore),
@@ -1124,13 +1114,12 @@ mod tests {
         let result = service.retranscribe_pcm(vec![1, 0]).await.unwrap();
 
         assert_eq!(result.text, "仅 ASR");
-        let _ = crate::fs_ops::remove_file(path);
     }
 
     #[tokio::test]
     async fn malformed_pcm_is_rejected_before_starting_an_adapter() {
         let transcription = Arc::new(FixtureTranscriptionEngine::successful("unused", 0));
-        let (service, path) = service(
+        let (_dir, service) = service(
             Arc::new(FixtureTextPolisher::successful("unused")),
             transcription.clone(),
         );
@@ -1139,7 +1128,6 @@ mod tests {
 
         assert_eq!(failure.error.code, BackendErrorCode::InvalidArgument);
         assert!(transcription.pcm().is_empty());
-        let _ = crate::fs_ops::remove_file(path);
     }
 
     #[tokio::test]
@@ -1190,14 +1178,13 @@ mod tests {
         }
 
         let transcription = Arc::new(FixtureTranscriptionEngine::successful("chunk text", 500));
-        let (mut service, path) = service(
+        let (dir, mut service) = service(
             Arc::new(FixtureTextPolisher::successful("unused")),
             transcription.clone(),
         );
-        let preferences_path = path.with_extension("ranged-preferences.json");
         service.preferences = Arc::new(
             PreferencesStore::open(
-                preferences_path.clone(),
+                dir.path().join("preferences.json"),
                 &crate::PlatformProfile::portable(),
             )
             .unwrap(),
@@ -1234,8 +1221,6 @@ mod tests {
         assert_eq!(transcription.pcm(), pcm);
         assert_eq!(result.duration_ms, 301_000);
         assert_eq!(result.text, ["chunk text"; 6].join("\n"));
-        let _ = crate::fs_ops::remove_file(preferences_path);
-        let _ = crate::fs_ops::remove_file(path);
     }
 
     struct InMemoryRecordingArchive {
@@ -1331,7 +1316,7 @@ mod tests {
             )
             .await
             .unwrap();
-        let (service, path) = service_with_credentials(
+        let (_dir, service) = service_with_credentials(
             Arc::new(FixtureTextPolisher::successful("unused")),
             Arc::new(FixtureTranscriptionEngine::successful("unused", 0)),
             credentials,
@@ -1364,7 +1349,6 @@ mod tests {
             request_body.to_string().contains("Safari"),
             "omni retranscription must include recorded front_app in request payload: {request_body}"
         );
-        let _ = crate::fs_ops::remove_file(path);
     }
 
     #[tokio::test]
@@ -1403,15 +1387,14 @@ mod tests {
             .await
             .unwrap();
 
-        let (mut service, path) = service_with_credentials(
+        let (dir, mut service) = service_with_credentials(
             Arc::new(FixtureTextPolisher::successful("unused")),
             Arc::new(FixtureTranscriptionEngine::successful("unused", 0)),
             credentials.clone(),
         );
-        let preferences_path = path.with_extension("omni-channel-preferences.json");
         service.preferences = Arc::new(
             PreferencesStore::open(
-                preferences_path.clone(),
+                dir.path().join("preferences.json"),
                 &crate::PlatformProfile::portable(),
             )
             .unwrap(),
@@ -1466,13 +1449,11 @@ mod tests {
             fallback_removed.omni.model.as_deref(),
             Some("active-gemini-model")
         );
-        let _ = crate::fs_ops::remove_file(preferences_path);
-        let _ = crate::fs_ops::remove_file(path);
     }
 
     #[tokio::test]
     async fn retranscription_falls_back_when_recorded_style_pack_was_deleted() {
-        let (service, path) = service(
+        let (_dir, service) = service(
             Arc::new(FixtureTextPolisher::successful("unused")),
             Arc::new(FixtureTranscriptionEngine::successful("recovered text", 50)),
         );
@@ -1496,12 +1477,11 @@ mod tests {
             .unwrap();
         let expected_active = service.preferences.get().active_style_pack_id;
         assert_eq!(omni_context.polish.style_pack_id, expected_active);
-        let _ = crate::fs_ops::remove_file(path);
     }
 
     #[tokio::test]
     async fn omni_translation_replay_rejects_a_cleared_target_instead_of_plain_dictation() {
-        let (service, path) = service(
+        let (_dir, service) = service(
             Arc::new(FixtureTextPolisher::successful("unused")),
             Arc::new(FixtureTranscriptionEngine::successful("unused", 0)),
         );
@@ -1511,7 +1491,6 @@ mod tests {
             .await
             .unwrap_err();
         assert_eq!(error.code, BackendErrorCode::InvalidArgument);
-        let _ = crate::fs_ops::remove_file(path);
     }
 
     #[tokio::test]
@@ -1538,15 +1517,14 @@ mod tests {
             &endpoint,
         )
         .await;
-        let (mut service, path) = service_with_credentials(
+        let (dir, mut service) = service_with_credentials(
             Arc::new(FixtureTextPolisher::successful("unused")),
             Arc::new(FixtureTranscriptionEngine::successful("unused", 0)),
             credentials,
         );
-        let preferences_path = path.with_extension("omni-translation-preferences.json");
         service.preferences = Arc::new(
             PreferencesStore::open(
-                preferences_path.clone(),
+                dir.path().join("preferences.json"),
                 &crate::PlatformProfile::portable(),
             )
             .unwrap(),
@@ -1600,8 +1578,6 @@ mod tests {
         };
         assert_eq!(result.text, expected("Text "));
         assert_eq!(result.source_text, Some(expected("原文")));
-        let _ = crate::fs_ops::remove_file(preferences_path);
-        let _ = crate::fs_ops::remove_file(path);
     }
 
     #[test]
@@ -1624,7 +1600,7 @@ mod tests {
             BackendErrorCode::Platform,
             "native request timed out: nativeTranscribeFinish",
         )));
-        let (service, path) = service(
+        let (_dir, service) = service(
             Arc::new(FixtureTextPolisher::successful("unused")),
             transcription.clone(),
         );
@@ -1653,7 +1629,6 @@ mod tests {
             .unwrap_err();
         assert_eq!(archive_failure.error.code, BackendErrorCode::Platform);
         assert_eq!(transcription.cancel_count(), 2);
-        let _ = crate::fs_ops::remove_file(path);
     }
 
     #[tokio::test]
@@ -1720,7 +1695,7 @@ mod tests {
             cancelled: Arc::clone(&cancelled),
             cancels: Arc::clone(&cancels),
         });
-        let (service, path) = service(
+        let (_dir, service) = service(
             Arc::new(FixtureTextPolisher::successful("unused")),
             engine,
         );
@@ -1736,6 +1711,5 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(cancels.load(Ordering::Acquire), 1);
-        let _ = crate::fs_ops::remove_file(path);
     }
 }

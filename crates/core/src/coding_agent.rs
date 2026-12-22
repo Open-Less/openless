@@ -1930,12 +1930,9 @@ mod tests {
     async fn console_requires_device_opt_in_and_revocation_cancels_only_the_current_test() {
         use crate::domains::CodingAgentApi;
         let process = Arc::new(CancelAwareProcess);
-        let path = std::env::temp_dir().join(format!(
-            "openless-testing-console-{}.json",
-            uuid::Uuid::new_v4()
-        ));
+        let dir = crate::testing::TestDataDir::new("testing-console");
         let preferences = Arc::new(crate::PreferencesStore::fallback(
-            path.clone(),
+            dir.path().join("preferences.json"),
             &crate::PlatformProfile::portable(),
         ));
         let events = BackendEventPublisher::new(Arc::new(crate::events::EventBus::new(32)));
@@ -2020,7 +2017,6 @@ mod tests {
             replacement.await.unwrap_err().code,
             BackendErrorCode::Cancelled
         );
-        let _ = crate::fs_ops::remove_file(path);
     }
 
     struct ScriptedProcess(Vec<ProcessOutputLine>, Result<ProcessExit, BackendError>);

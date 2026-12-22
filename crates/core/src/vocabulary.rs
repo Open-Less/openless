@@ -766,17 +766,10 @@ mod tests {
         crate::fs_ops::remove_dir_all(dir).unwrap();
     }
 
-    fn temp_store() -> (DictionaryStore, PathBuf) {
-        let path = std::env::temp_dir().join(format!(
-            "openless-core-vocab-{}.json",
-            uuid::Uuid::new_v4().simple()
-        ));
-        (DictionaryStore::at_path(path.clone()), path)
-    }
-
     #[test]
     fn manual_entries_lead_learned_entries_and_learning_deduplicates() {
-        let (store, path) = temp_store();
+        let dir = crate::testing::TestDataDir::new("vocab");
+        let store = DictionaryStore::at_path(dir.path().join("dictionary.json"));
         store.add("手动一".into(), None).unwrap();
         assert!(store
             .add_if_absent("学来的".into(), Some("自动收集".into()))
@@ -794,12 +787,12 @@ mod tests {
             .map(|entry| entry.phrase)
             .collect::<Vec<_>>();
         assert_eq!(phrases, vec!["手动二", "手动一", "学来的"]);
-        let _ = crate::fs_ops::remove_file(path);
     }
 
     #[test]
     fn records_hits_only_for_enabled_entries() {
-        let (store, path) = temp_store();
+        let dir = crate::testing::TestDataDir::new("vocab");
+        let store = DictionaryStore::at_path(dir.path().join("dictionary.json"));
         let enabled = store.add("Codex".into(), None).unwrap();
         let disabled = store.add("Rust".into(), None).unwrap();
         store.set_enabled(&disabled.id, false).unwrap();
@@ -821,7 +814,6 @@ mod tests {
                 .hits,
             0
         );
-        let _ = crate::fs_ops::remove_file(path);
     }
 
     #[test]
