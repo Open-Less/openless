@@ -4,16 +4,15 @@ import kotlin.math.abs
 
 /** Pure, replayable owner of ALL key semantics. Timers have no independent commit authority. */
 internal class ImeTouchArbiter(private val autoAckRepeat: Boolean = true, private val emit: (Effect) -> Unit) {
-    enum class State { PRESSED, SWIPE, POPUP, CURSOR, DELETE_PREVIEW, DELETE_CLEAR, REPEAT, VOICE, SUPPRESSED }
+    enum class State { PRESSED, SWIPE, POPUP, CURSOR, DELETE_PREVIEW, DELETE_APPROACH, DELETE_CLEAR, REPEAT, VOICE, SUPPRESSED }
+    enum class ClearHit { OUTSIDE, BELOW, INSIDE }
     enum class Kind { TEXT, SPACE, DELETE, FUNCTION }
     data class Behavior(val kind: Kind, val secondary: Boolean = false, val popup: Boolean = false,
         val cursor: Boolean = false, val voice: Boolean = false, val cancelOnKeyExit: Boolean = false,
         /** Popup keys that tolerate drift before the hold fires (merged language key only). */
         val lenientHold: Boolean = false)
     data class Policy(val slop: Float, val swipe: Float, val cursorEnter: Float, val deleteEnter: Float,
-        val clearEnter: Float, val step: Float, val holdMs: Long, val repeatMs: Long, val swipeDelay: Long = 0,
-        /** Maximum upward travel accepted by the clear-all gesture. */
-        val clearMax: Float = Float.POSITIVE_INFINITY)
+        val clearEnter: Float, val step: Float, val holdMs: Long, val repeatMs: Long, val swipeDelay: Long = 0)
     enum class Action { PRESS, RELEASE, TAP, SECONDARY, POPUP, CHOICE, CURSOR, DELETE_PREVIEW, DELETE_FINISH,
         DELETE_CANCEL, DELETE_ONE, CLEAR_PREVIEW, CLEAR, VOICE_START, VOICE_END, FEEDBACK }
     data class Effect(val pointer: Int, val token: Long, val action: Action, val value: Int = 0)
@@ -54,11 +53,8 @@ internal class ImeTouchArbiter(private val autoAckRepeat: Boolean = true, privat
         sessions[pointer] = s
         if (s.state != State.SUPPRESSED) { effect(s, Action.PRESS); feedback(s, "down") }
     }
-    private fun Session.inClearZone(x: Float, y: Float): Boolean {
-        val rise = this.y - y
-        return rise > policy.clearEnter && rise <= policy.clearMax && rise > abs(x - this.x) * 1.3f
-    }
-    fun move(pointer: Int, x: Float, y: Float, at: Long, inside: Boolean = true, choice: Int = 0, sameKey: Boolean = true) {
+    fun move(pointer: Int, x: Float, y: Float, at: Long, inside: Boolean = true, choice: Int = 0,
+        sameKey: Boolean = true, clearHit: ClearHit = ClearHit.OUTSIDE) {
         val s = sessions[pointer] ?: return
         if (s.state == State.SUPPRESSED) return
         if (s.behavior.cancelOnKeyExit && !sameKey) { suppress(s); return }
@@ -66,18 +62,13 @@ internal class ImeTouchArbiter(private val autoAckRepeat: Boolean = true, privat
         if(!s.behavior.lenientHold && (abs(dx) > p.slop || abs(dy) > p.slop)) s.exceededHoldBudget = true
         if (!inside && s.state != State.POPUP && s.state != State.VOICE) { suppress(s); return }
         when (s.state) {
-            State.DELETE_CLEAR -> if (!s.inClearZone(x, y)) { suppress(s); return }
+            State.DELETE_CLEAR -> if (s.multi || clearHit != ClearHit.INSIDE) { suppress(s); return }
             State.PRESSED -> if (!s.multi) {
                 when {
-                    s.behavior.kind == Kind.DELETE && -dy > p.clearMax && -dy > abs(dx) * 1.3f -> {
-                        suppress(s); return
-                    }
-                    s.behavior.kind == Kind.DELETE && s.inClearZone(x, y) -> {
-                        s.state = State.DELETE_CLEAR; effect(s, Action.CLEAR_PREVIEW); feedback(s, "clear")
-                    }
                     s.behavior.kind == Kind.DELETE && -dx >= p.deleteEnter && -dx > abs(dy) * 1.3f -> {
                         s.state = State.DELETE_PREVIEW; feedback(s, "delete")
                     }
+                    s.behavior.kind == Kind.DELETE && -dy > p.slop -> { suppress(s); return }
                     s.behavior.cursor && abs(dx) > p.cursorEnter && abs(dx) > abs(dy) * 1.2f -> {
                         s.state = State.CURSOR; s.lastX = x; feedback(s, "cursor")
                     }
@@ -96,7 +87,18 @@ internal class ImeTouchArbiter(private val autoAckRepeat: Boolean = true, privat
                 val steps = (s.remainder/step).toInt()
                 if (steps != 0) { s.remainder -= steps*step; effect(s, Action.CURSOR, steps) }
             }
-            State.REPEAT -> if (-dx > p.deleteEnter || -dy > p.clearEnter) suppress(s)
+            // Only a fired hold can approach the visible target. Stop repeats while
+            // crossing the gap; once outside, no later sample can re-arm this press.
+            State.REPEAT, State.DELETE_APPROACH -> when {
+                s.multi -> { suppress(s); return }
+                s.state == State.REPEAT && abs(dx) <= p.slop && abs(dy) <= p.slop -> Unit
+                dy >= 0f || clearHit == ClearHit.OUTSIDE -> { suppress(s); return }
+                clearHit == ClearHit.INSIDE -> {
+                    s.state = State.DELETE_CLEAR; effect(s, Action.CLEAR_PREVIEW); feedback(s, "clear")
+                }
+                abs(dx) > maxOf(p.slop, -dy) -> { suppress(s); return }
+                else -> s.state = State.DELETE_APPROACH
+            }
             State.VOICE -> effect(s, Action.CHOICE, if (-dy > p.clearEnter) 1 else 0)
             else -> Unit
         }
@@ -136,7 +138,7 @@ internal class ImeTouchArbiter(private val autoAckRepeat: Boolean = true, privat
     fun acknowledgeRepeat(pointer: Int,token: Long,ordinal: Int) {
         sessions[pointer]?.takeIf { it.token==token && it.repeatOrdinal==ordinal }?.repeatPending=false
     }
-    fun up(pointer: Int, validRelease: Boolean = true, releaseX: Float? = null, releaseY: Float? = null) {
+    fun up(pointer: Int, validRelease: Boolean = true, clearHit: ClearHit = ClearHit.OUTSIDE) {
         val s = sessions.remove(pointer) ?: return
         if (sessions.isEmpty()) multiCycle = false
         // Remove BEFORE callbacks: page changes and cancellation cannot re-enter this terminal action.
@@ -145,7 +147,7 @@ internal class ImeTouchArbiter(private val autoAckRepeat: Boolean = true, privat
             State.SWIPE -> if (validRelease && s.swipeActive) effect(s, Action.SECONDARY)
             State.POPUP -> if (s.choice >= 0) effect(s, Action.CHOICE, s.choice + 1_000)
             State.DELETE_PREVIEW -> if(!validRelease || s.deleteRecalled) effect(s, Action.DELETE_CANCEL) else effect(s, Action.DELETE_FINISH, s.steps)
-            State.DELETE_CLEAR -> if (validRelease && s.inClearZone(releaseX ?: s.lastX, releaseY ?: s.lastY)) effect(s, Action.CLEAR)
+            State.DELETE_CLEAR -> if (validRelease && !s.multi && clearHit == ClearHit.INSIDE) effect(s, Action.CLEAR)
             State.VOICE -> effect(s, Action.VOICE_END)
             else -> Unit
         }

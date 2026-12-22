@@ -117,7 +117,7 @@ class ImeGesturesModesReplayTest {
             var time=10L
             fun touch(id:String,action:Int,dx:Float=0f,dy:Float=0f){val key=panel.findViewWithTag<View>("ime-key-$id");val r=Rect(0,0,key.width,key.height);panel.offsetDescendantRectToMyCoords(key,r);time+=10;val e=MotionEvent.obtain(10,time,action,r.exactCenterX()+dx,r.exactCenterY()+dy,0);panel.dispatchTouchEvent(e);e.recycle()}
             touch("backspace",MotionEvent.ACTION_DOWN);touch("backspace",MotionEvent.ACTION_MOVE,dy=-70f);assertEquals(0,clears);touch("backspace",MotionEvent.ACTION_CANCEL,dy=-70f);assertEquals(0,clears)
-            touch("backspace",MotionEvent.ACTION_DOWN);touch("backspace",MotionEvent.ACTION_MOVE,dy=-70f);touch("backspace",MotionEvent.ACTION_UP,dy=-70f);assertEquals(1,clears);assertTrue(actions.isEmpty())
+            touch("backspace",MotionEvent.ACTION_DOWN);touch("backspace",MotionEvent.ACTION_MOVE,dy=-70f);touch("backspace",MotionEvent.ACTION_UP,dy=-70f);assertEquals(0,clears);assertTrue(actions.isEmpty())
             touch("letters_r1_c1",MotionEvent.ACTION_DOWN);prefs.edit().putString("ime_letter_gesture_mode","SwipeCursor").commit();shadowOf(Looper.getMainLooper()).idle();touch("letters_r1_c1",MotionEvent.ACTION_UP);assertTrue(actions.isEmpty())
         }finally{activity.pause().stop().destroy()}
     }
@@ -126,7 +126,7 @@ class ImeGesturesModesReplayTest {
         panel.measure(View.MeasureSpec.makeMeasureSpec(1080,View.MeasureSpec.EXACTLY),View.MeasureSpec.makeMeasureSpec(900,View.MeasureSpec.EXACTLY))
         panel.layout(0,0,1080,900)
     }
-    @Test fun t9DeleteReleaseClearsOnceAndCancelDoesNotDelete(){
+    @Test fun t9ShortSwipeAndCancelNeverClearOrDelete(){
         val activity=Robolectric.buildActivity(Activity::class.java).setup()
         try{
             val c=activity.get();var clears=0;val actions=mutableListOf<ImeKeyAction>()
@@ -134,7 +134,7 @@ class ImeGesturesModesReplayTest {
             c.setContentView(panel);panel.setExperimentalT9(true,emptyList());layoutT9(panel);val delete=panel.findViewWithTag<View>("ime-t9-delete")
             fun touch(action:Int,y:Float){val event=MotionEvent.obtain(10,20,action,20f,y,0);delete.dispatchTouchEvent(event);event.recycle()}
             touch(MotionEvent.ACTION_DOWN,30f);touch(MotionEvent.ACTION_MOVE,-40f);assertEquals(0,clears);touch(MotionEvent.ACTION_CANCEL,-40f);assertEquals(0,clears);assertTrue(actions.isEmpty())
-            touch(MotionEvent.ACTION_DOWN,30f);touch(MotionEvent.ACTION_UP,-40f);assertEquals(1,clears);assertTrue(actions.isEmpty())
+            touch(MotionEvent.ACTION_DOWN,30f);touch(MotionEvent.ACTION_UP,-40f);assertEquals(0,clears);assertTrue(actions.isEmpty())
         }finally{activity.pause().stop().destroy()}
     }
     @Test fun t9FarOutsideSurfaceUpCannotClearOrTap() {

@@ -115,8 +115,8 @@ private fun HomeAvailability(state: OverviewUiState, onIntent: (OverviewIntent) 
     ) {
         val warning = tokens.typography.footnote.copy(color = tokens.colors.error)
         if (startup != null) {
-            val message = overviewErrorDisplay(startup.message, "请稍后再试。")
-            BasicText("暂时无法加载概览：$message", style = warning)
+            val message = overviewErrorDisplay(startup.message, "数据服务不可用。")
+            BasicText("无法加载概览：$message", style = warning)
             homeStartupRetryIntent(startup)?.let { retry ->
                 OpenLessSemanticButton(
                     label = "重新加载概览",

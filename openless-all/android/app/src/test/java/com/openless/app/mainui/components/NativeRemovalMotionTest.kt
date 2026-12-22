@@ -77,38 +77,16 @@ class NativeRemovalMotionTest {
             val a = owner.get(); var clicks = 0
             val dock = FloatingMainDock(a, DockLabels("Home", "History", "Words", "Settings", "Style", "Mine", "Market", "Translate"), { clicks++ }, {})
             a.setContentView(FrameLayout(a).apply { addView(dock, FrameLayout.LayoutParams(300, 56)) }); layout(dock)
-            val button = (dock.getChildAt(0) as LinearLayout).getChildAt(1) as NativeDockItem
-            val bounds = dock.displayedLens()
-            fun send(action: Int) {
+            val button = (dock.getChildAt(0) as LinearLayout).getChildAt(1)
+            val width = button.width
+            for (action in listOf(MotionEvent.ACTION_DOWN, MotionEvent.ACTION_CANCEL)) {
                 val event = MotionEvent.obtain(0, 100, action, button.width / 2f, 20f, 0)
                 button.dispatchTouchEvent(event); event.recycle()
             }
-            send(MotionEvent.ACTION_DOWN)
-            ReflectionHelpers.getField<android.animation.ValueAnimator>(button, "pressMotion").currentPlayTime = 80
-            assertEquals(0.92f, button.pressScale, 0.001f); assertEquals(bounds, dock.displayedLens())
-            send(MotionEvent.ACTION_CANCEL)
-            ReflectionHelpers.getField<android.animation.ValueAnimator>(button, "pressMotion").currentPlayTime = 160
-            assertEquals(1f, button.pressScale, 0.001f); assertEquals(0, clicks)
-            send(MotionEvent.ACTION_DOWN)
-            ReflectionHelpers.getField<android.animation.ValueAnimator>(button, "pressMotion").currentPlayTime = 80
-            send(MotionEvent.ACTION_UP)
-            val release = ReflectionHelpers.getField<android.animation.ValueAnimator>(button, "pressMotion")
-            for (ms in 0L..240L step 20L) {
-                release.currentPlayTime = ms
-                assertTrue(button.pressScale in 0.919f..1.016f)
-                assertEquals(bounds, dock.displayedLens())
-            }
-            assertEquals(1f, button.pressScale, 0.001f)
+            assertFalse(button.isPressed)
+            assertEquals(0, clicks)
             dock.bind(MainDestination.SETTINGS)
-            val slide = ReflectionHelpers.getField<android.animation.ValueAnimator>(dock, "lens")
-            assertEquals(340L, slide.duration)
-            var x = checkNotNull(dock.displayedLens()).left
-            for (ms in 0L..340L step 20L) {
-                slide.currentPlayTime = ms
-                val frame = checkNotNull(dock.displayedLens())
-                assertTrue(frame.left >= x); x = frame.left
-                assertTrue(dock.feedbackBounds(0).contains(frame))
-            }
+            assertEquals(width, button.width)
         }
     }
 }

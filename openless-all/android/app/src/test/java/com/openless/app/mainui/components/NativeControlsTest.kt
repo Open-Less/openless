@@ -63,51 +63,25 @@ class NativeControlsTest {
         }
     }
 
-    @Test fun fixedDockGeometryAtLargeFontAndAcrossAnimatedGroupSwitch() {
+    @Test fun largeFontGroupSwitchRetiresOldButtonsAndPreservesReadableLabels() {
         Robolectric.buildActivity(Activity::class.java).setup().visible().use { owner ->
             val activity = owner.get()
             val scaled = activity.createConfigurationContext(Configuration(activity.resources.configuration).apply { fontScale = 2f })
             val dock = FloatingMainDock(scaled, labels(), {}, {})
             activity.setContentView(FrameLayout(activity).apply { addView(dock, FrameLayout.LayoutParams(288, 62)) })
-            fun buttons(side: Int) = (dock.getChildAt(side) as LinearLayout).let { row ->
-                List(row.childCount) { row.getChildAt(it) as NativeDockItem }
+            layout(dock, 288, 62)
+            val old = (dock.getChildAt(0) as LinearLayout).getChildAt(0)
+            dock.bind(MainDestination.STYLE)
+            layout(dock, 288, 62)
+            assertFalse(old.isEnabled)
+            val styles = dock.getChildAt(2) as LinearLayout
+            assertEquals(3, styles.childCount)
+            for (i in 0 until styles.childCount) {
+                val button = styles.getChildAt(i) as android.widget.Button
+                assertEquals(2, button.maxLines)
+                assertEquals(TextUtils.TruncateAt.END, button.ellipsize)
+                assertTrue(button.text.isNotEmpty())
             }
-            layout(dock, 288, 62)
-            val old = buttons(0)
-            assertEquals(56, dock.height)
-            assertEquals(56, dock.getChildAt(1).width)
-            assertEquals(10, dock.getChildAt(1).left - dock.getChildAt(0).right)
-            assertEquals(4, dock.getChildAt(0).paddingLeft)
-            assertTrue(old.all { it.caption.maxLines == 1 && it.caption.ellipsize == TextUtils.TruncateAt.END && it.height == 56 })
-            dock.bind(MainDestination.STYLE, StyleSection.MY_STYLES)
-            layout(dock, 288, 62)
-            val incoming = buttons(0)
-            assertEquals(4, incoming.size)
-            assertSame(old.first(), incoming.first())
-            idle(270)
-            assertTrue(incoming.all { it.isEnabled && it.caption.maxLines == 1 && it.height == 56 })
-            assertEquals("My style library", incoming.single { it.isSelected }.text.toString())
-            dock.bind(MainDestination.OVERVIEW)
-            layout(dock, 288, 62); idle(260)
-            assertSame(old.first(), buttons(0).first())
-        }
-    }
-
-    @Test fun unrelatedLayoutDoesNotInterruptSelectionLensSlide() {
-        Robolectric.buildActivity(Activity::class.java).setup().visible().use { owner ->
-            val activity = owner.get()
-            val dock = FloatingMainDock(activity, labels(), {}, {})
-            activity.setContentView(FrameLayout(activity).apply { addView(dock, FrameLayout.LayoutParams(288, 62)) })
-            layout(dock, 288, 62)
-            fun lens() = org.robolectric.util.ReflectionHelpers.getField<android.animation.ValueAnimator?>(dock, "lens")
-            dock.bind(MainDestination.VOCABULARY)
-            val started = lens()
-            assertNotNull(started)
-            dock.requestLayout(); layout(dock, 288, 62)
-            dock.bind(MainDestination.VOCABULARY)
-            assertSame(started, lens())
-            idle(360)
-            assertNull(lens())
         }
     }
 

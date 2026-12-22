@@ -106,7 +106,7 @@ class ImeDeviceRefinementTest {
             val key=panel.findViewWithTag<View>("ime-key-backspace")
             event(panel,key,MotionEvent.ACTION_DOWN);event(panel,key,MotionEvent.ACTION_MOVE,-105f);event(panel,key,MotionEvent.ACTION_UP,-105f)
             assertTrue(changes.first().first>1);assertTrue(changes.last().second);assertTrue(actions.isEmpty())
-            event(panel,key,MotionEvent.ACTION_DOWN);event(panel,key,MotionEvent.ACTION_MOVE,dy=-75f);event(panel,key,MotionEvent.ACTION_UP,dy=-75f);assertEquals(1,clear)
+            event(panel,key,MotionEvent.ACTION_DOWN);event(panel,key,MotionEvent.ACTION_MOVE,dy=-75f);event(panel,key,MotionEvent.ACTION_UP,dy=-75f);assertEquals(0,clear)
             val space=panel.findViewWithTag<View>("ime-key-space")
             event(panel,space,MotionEvent.ACTION_DOWN);event(panel,space,MotionEvent.ACTION_MOVE,40f);event(panel,space,MotionEvent.ACTION_MOVE,80f);event(panel,space,MotionEvent.ACTION_MOVE,-35f);event(panel,space,MotionEvent.ACTION_UP,-35f)
             assertTrue(moves.any{it>0});assertTrue(moves.any{it<0});assertTrue(actions.isEmpty())

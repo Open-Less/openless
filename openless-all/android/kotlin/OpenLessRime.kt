@@ -30,16 +30,15 @@ internal object OpenLessRime {
         }
     }
 
-    /** Copy only packaged native lexicons, without initializing Rime or fetching updates. */
+    /** Stage packaged native lexicons and models without starting the legacy decoder. */
     @Synchronized fun prepareNativeLexicon(context: Context) {
         val nativeAssets = File(context.filesDir, "ime-native-assets-v1")
         check(nativeAssets.mkdirs() || nativeAssets.isDirectory)
-        for (name in listOf("base.olx", "characters.olx", "english.olx", "manifest.json", "native-olx-sources.json")) {
-            if (name !in (context.assets.list("native-ime")?.toSet() ?: emptySet())) continue
-            val target = File(nativeAssets, name)
-            val temporary = File(nativeAssets, "$name.tmp")
-            context.assets.open("native-ime/$name").use { input -> temporary.outputStream().use { input.copyTo(it) } }
-            check(temporary.renameTo(target) || target.isFile) { "Failed to stage native IME asset: $name" }
+        @Suppress("DEPRECATION")
+        val updated = context.packageManager.getPackageInfo(context.packageName, 0).lastUpdateTime
+        val bundled = checkNotNull(context.assets.list("native-ime")).toSet()
+        NativeImeAssets.stage(nativeAssets, "$updated:${context.applicationInfo.sourceDir}", bundled, BuildConfig.DEBUG) { name ->
+            context.assets.open("native-ime/$name")
         }
         val directory = nativeAssets
         val optional = listOf("emoji_word.txt", "emoji_category.txt", "rime-emoji-LICENSE", "rime-emoji-AUTHORS")

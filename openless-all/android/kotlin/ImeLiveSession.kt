@@ -31,6 +31,28 @@ interface ImeLivePort {
 }
 data class ImeDecodedPage(val whole: List<String>, val partial: Map<String, String>, val next: Int?)
 
+/** Native full-pinyin queries bypass the Rime menu. Supply display boundaries only;
+ * the actor, cursor, and candidate handles continue to use the unmodified draft. */
+internal fun nativePinyinPreedit(draft: String): String? {
+    val selected = draft.takeWhile(::isPinyinHan)
+    val spelling = draft.drop(selected.length)
+    if (spelling.length !in 2..129 || spelling.any { it !in 'a'..'z' && it != '\'' }) return null
+    fun segment(run: String): String {
+        val whole = ImePinyinPrior.segmented(run, 129)
+        if (' ' in whole || ImePinyinPrior.complete(run)) return whole
+        // A backspace or a new initial can leave the last syllable unfinished.
+        // Keep the preceding boundaries while the user finishes that syllable.
+        for (n in 1..minOf(5, run.length - 1)) {
+            val tail = run.takeLast(n)
+            if (ImePinyinPrior.after(tail).isEmpty()) continue
+            val prefix = ImePinyinPrior.segmented(run.dropLast(n))
+            if (' ' in prefix || ImePinyinPrior.complete(prefix)) return "$prefix $tail"
+        }
+        return run
+    }
+    return selected + spelling.split('\'').joinToString("'", transform = ::segment)
+}
+
 interface ImeLiveDecoder {
     fun nextOffset(raw: String): Int? = null
     fun decodePage(raw: String, offset: Int, single: Boolean): CompletableFuture<ImeDecodedPage> =
@@ -145,7 +167,10 @@ class ImeLiveSession(
     private fun render(draft: String, rows: List<ImeLiveRow>, hint: String, candidateEvent: Long? = null) {
         synchronized(rendererLock) {
             if (candidateEvent != null && candidateEvent != epoch.get()) return
-            val formatted = if (draft.isEmpty()) null else t9Spelling(draft, rows) ?: decoder.formattedSpelling(draft)
+            val formatted = if (draft.isEmpty()) null else t9Spelling(draft, rows)
+                ?: decoder.formattedSpelling(draft)?.takeUnless { it.isBlank() }
+                ?: if (!english && !literalDraft && !toolEditor && !t9Enabled &&
+                    initialPro.optString("scheme", "full") == "full") nativePinyinPreedit(draft) else null
             rendered=RenderState(draft,rows.toList(),hint,candidateEvent,formatted)
             presentationSequence++
             renderSink(draft,rows,hint)
@@ -667,7 +692,13 @@ class ImeLiveSession(
         val dualSemicolon = (value == ";" || value == "；") && semicolonMode && !literalDraft &&
             raw.length % 2 == 1 && raw.all { it in 'a'..'z' || it == ';' }
         val text = if (dualSemicolon) ";" else if (value == "。" && formulaDraft(raw)) "." else value
-        if (!toolEditor && !translationEnabled && !dualSemicolon && text.length == 1 &&
+        // The composing 分词 key emits an apostrophe. Treat it as a draft boundary,
+        // not as punctuation that accepts the current top candidate (xi → 习).
+        val separator = text == "'" && !english && !literalDraft && !literalDecimal &&
+            raw.isNotEmpty() && ImePinyinRecall.isSpelling(raw) &&
+            (raw.last().isLetter() || raw.endsWith("'"))
+        if (separator && raw.endsWith("'")) { query(event); return }
+        if (!toolEditor && !translationEnabled && !dualSemicolon && !separator && text.length == 1 &&
             text[0] in ",.。，:;?!？！：；()[]{}（）【】\"'" && !formulaDraft(raw + text)) {
             punctuationNow(text, literalDecimal = literalDecimal)
             return

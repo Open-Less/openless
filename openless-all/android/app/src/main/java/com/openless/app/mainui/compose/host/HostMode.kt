@@ -12,6 +12,6 @@ object HostModeResolver {
     fun resolve(intent: Intent?, debuggable: Boolean): HostMode = when {
         intent?.getBooleanExtra(EXTRA_FORCE_VIEWS, false) == true -> HostMode.VIEWS
         debuggable && intent?.getBooleanExtra(EXTRA_COMPOSE_CANDIDATE, false) == true -> HostMode.COMPOSE
-        else -> HostMode.COMPOSE
+        else -> HostMode.VIEWS
     }
 }

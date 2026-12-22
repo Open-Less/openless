@@ -5431,8 +5431,10 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
                 super.onMeasure(widthMeasureSpec, MeasureSpec.makeMeasureSpec(height, MeasureSpec.EXACTLY))
                 return
             }
-            val preferredPanel = panelHeightPx(context) + extensionHeight +
-                ((context as? OpenLessImeService)?.typingPanel?.preeditHeadroomPx ?: 0)
+            val basePanel = panelHeightPx(context)
+            val typing = ime?.typingPanel
+            val preferredPanel = basePanel + extensionHeight + (typing?.preeditHeadroomPx ?: 0) +
+                (typing?.numberRowExtraPx(basePanel) ?: 0)
             val floating = context.getSharedPreferences("openless_ime_ui", MODE_PRIVATE)
                 .getString("ime_keyboard_form", "Normal") == "Floating"
             val preferredRaise = if (floating) 0 else raiseHeightPx(context)

@@ -1405,7 +1405,6 @@ internal class ImeTypingPanel(
         lateinit var arbiter: ImeTouchArbiter
         arbiter=ImeTouchArbiter(false) { effect ->
             when(effect.action) {
-                ImeTouchArbiter.Action.PRESS -> showClearHint(false)
                 ImeTouchArbiter.Action.TAP -> view.performClick()
                 ImeTouchArbiter.Action.DELETE_ONE -> {
                     // A held delete while composing removes the whole spelling in
@@ -1416,6 +1415,7 @@ internal class ImeTypingPanel(
                         onClearPreedit()
                         arbiter.cancel()
                     } else {
+                        if (effect.value == 1) showClearHint(false)
                         echoBackspace()
                         val permit=repeatPermit
                         uiTrace.record(ImeUiTrace.Event.REPEAT_PENDING, 1)
@@ -1428,7 +1428,11 @@ internal class ImeTypingPanel(
                 ImeTouchArbiter.Action.DELETE_PREVIEW -> { showDeleteCount(effect.value); onDeleteGesture(effect.value,false,false) }
                 ImeTouchArbiter.Action.DELETE_FINISH -> { hideDeleteCount(); onDeleteGesture(effect.value,true,false) }
                 ImeTouchArbiter.Action.DELETE_CANCEL -> { hideDeleteCount(); onDeleteGesture(0,true,true) }
-                ImeTouchArbiter.Action.CLEAR_PREVIEW -> showClearPreview()
+                ImeTouchArbiter.Action.CLEAR_PREVIEW -> {
+                    repeatPermit.set(false)
+                    clearLease = acquireClearField()
+                    showClearPreview()
+                }
                 ImeTouchArbiter.Action.CLEAR -> clearLease?.invoke()
                 ImeTouchArbiter.Action.FEEDBACK -> onFeedback()
                 ImeTouchArbiter.Action.RELEASE -> { repeatPermit.set(false); clearLease=null; hideClearPreview() }
@@ -1450,11 +1454,10 @@ internal class ImeTypingPanel(
                     cancelGesture();if(listening||processing||physicalPointerCount>1)return@setOnTouchListener true
                     activePointerId=event.getPointerId(0);t9DeleteActive=true
                     repeatPermit=java.util.concurrent.atomic.AtomicBoolean(true)
-                    clearLease=acquireClearField()
                     timerOffset=android.os.SystemClock.uptimeMillis()-event.eventTime
                     arbiter.down(activePointerId,ImeTouchArbiter.Behavior(ImeTouchArbiter.Kind.DELETE),
                         ImeTouchArbiter.Policy(ViewConfiguration.get(context).scaledTouchSlop.toFloat(),dpf(26f),dpf(18f),dpf(20f),dpf(30f),dpf(20f),
-                            uxPrefs.getInt("ime_hold_delay",500).coerceIn(200,1000).toLong(),policy.repeatIntervalMs, clearMax=dpf(96f)),event.x,event.y,event.eventTime)
+                            uxPrefs.getInt("ime_hold_delay",500).coerceIn(200,1000).toLong(),policy.repeatIntervalMs),event.x,event.y,event.eventTime)
                     handler.postDelayed(pulse,16);view.parent?.requestDisallowInterceptTouchEvent(true)
                 }
                 MotionEvent.ACTION_POINTER_DOWN,MotionEvent.ACTION_CANCEL->cancelGesture()
@@ -1467,12 +1470,14 @@ internal class ImeTypingPanel(
                     fun inside(x: Float,y: Float) = x+point[0]-origin[0] >= 0 &&
                         x+point[0]-origin[0] < body.width && y+point[1]-origin[1] >= -dp(96) &&
                         y+point[1]-origin[1] < body.height
-                    for (h in 0 until event.historySize) arbiter.move(activePointerId,event.getHistoricalX(index,h),
-                        event.getHistoricalY(index,h),event.getHistoricalEventTime(h),inside(event.getHistoricalX(index,h),event.getHistoricalY(index,h)))
-                    arbiter.move(activePointerId,event.getX(index),event.getY(index),event.eventTime,inside(event.getX(index),event.getY(index)))
+                    fun move(x: Float, y: Float, time: Long) = arbiter.move(activePointerId, x, y, time,
+                        inside(x, y), clearHit = clearHit(view, x, y))
+                    for (h in 0 until event.historySize) move(event.getHistoricalX(index,h),
+                        event.getHistoricalY(index,h),event.getHistoricalEventTime(h))
+                    move(event.getX(index),event.getY(index),event.eventTime)
                     if (event.actionMasked == MotionEvent.ACTION_UP) {
                         val x = event.getX(index); val y = event.getY(index)
-                        arbiter.up(activePointerId, inside(x, y), x, y)
+                        arbiter.up(activePointerId, inside(x, y), clearHit(view, x, y))
                         finish()
                     }
                 }
@@ -1621,6 +1626,13 @@ internal class ImeTypingPanel(
     private val uxPrefs = context.getSharedPreferences("openless_ime_ui",Context.MODE_PRIVATE)
     // The shell measures this layer independently of the keyboard body.
     internal val preeditHeadroomPx get() = if (shellManaged) 0 else dp(52)
+    // The old five-row grid was 90 + 628 design units. Grow only its number
+    // row to 156, keeping the existing toolbar, letter and function-key sizes.
+    internal fun numberRowExtraPx(panelHeight: Int): Int {
+        if (t9Panel.visibility == VISIBLE || localMode == "handwriting" ||
+            lastLayout?.firstOrNull()?.firstOrNull()?.id?.startsWith("top_number_") != true) return 0
+        return ((panelHeight - dp(54)).coerceAtLeast(0) * 66f / 718f + .5f).toInt()
+    }
     internal val preeditHeadroom: FrameLayout = object : FrameLayout(context) {
         override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
             if (preeditBar.visibility == VISIBLE) measurePill(widthMeasureSpec)
@@ -2117,6 +2129,23 @@ internal class ImeTypingPanel(
     }
 
     private var clearPreviewActive = false
+    private val visibleHint = android.graphics.Rect()
+    private val sourcePosition = IntArray(2)
+    private val hintPosition = IntArray(2)
+    private fun clearHit(source: View, x: Float, y: Float): ImeTouchArbiter.ClearHit {
+        if (clearHintBar.visibility != VISIBLE || !clearHintBar.isShown || clearHintBar.alpha <= 0f ||
+            !clearHintBar.getLocalVisibleRect(visibleHint)) return ImeTouchArbiter.ClearHit.OUTSIDE
+        source.getLocationInWindow(sourcePosition)
+        clearHintBar.getLocationInWindow(hintPosition)
+        val localX = x + sourcePosition[0] - hintPosition[0]
+        val localY = y + sourcePosition[1] - hintPosition[1]
+        return when {
+            !localX.isFinite() || !localY.isFinite() || localX < visibleHint.left || localX >= visibleHint.right ||
+                localY < visibleHint.top -> ImeTouchArbiter.ClearHit.OUTSIDE
+            localY >= visibleHint.bottom -> ImeTouchArbiter.ClearHit.BELOW
+            else -> ImeTouchArbiter.ClearHit.INSIDE
+        }
+    }
     private fun findDeleteKey(view: View): View? {
         if (view.visibility != VISIBLE) return null
         if (view is KeyCapView && view.spec.action == ImeKeyAction.Backspace) return view
@@ -2138,7 +2167,9 @@ internal class ImeTypingPanel(
         if (body.width <= 0 || body.height <= 0) return
         val w = view.layoutParams?.width?.takeIf { it > 0 } ?: dp(96)
         val h = view.layoutParams?.height?.takeIf { it > 0 } ?: dp(26)
-        val key = findDeleteKey(body)
+        // T9 sits above the still-mounted QWERTY grid. Anchor to the view
+        // that owns this stream rather than the first backspace in tree order.
+        val key = if (t9DeleteActive) t9Panel.findViewWithTag<View>("ime-t9-delete") else findDeleteKey(body)
         val (kx, ky) = if (key != null) offsetInBody(key) else
             (body.width - w - dp(8)).toFloat() to dp(8).toFloat()
         val kw = key?.width ?: w
@@ -2915,6 +2946,8 @@ internal class ImeTypingPanel(
             if (lastFaces == faces && lastBlocked == blocked) return
             lastFaces = faces
             lastBlocked = blocked
+            // A background-only slot would also cover the numeric rail drawn by the grid.
+            slot.visibility = if (faces.isEmpty()) INVISIBLE else VISIBLE
             slot.render(ImeControlContent.Keys(faces, !blocked) { spec ->
                 if (!blocked && captures.isEmpty()) keyById[spec.id]?.takeIf { keys[it] == spec }?.performClick()
             })
@@ -2976,7 +3009,8 @@ internal class ImeTypingPanel(
             var visualActive = false
             /** Long-press on the merged language key popped the mode popup. */
             var popupOpened = false
-            val clearLease = if(spec.action == ImeKeyAction.Backspace) acquireClearField() else null
+            val startedWithPreedit = spec.action == ImeKeyAction.Backspace && !candidatePreedit.isNullOrEmpty()
+            var clearLease: (() -> Unit)? = null
             @Volatile var repeatValid = true
             var path = if (currentLayer == ImeKeyboardLayer.LETTERS && key.letter in 'a'..'z' && preferGlide() &&
                 ImeLetterGestureMode.read(uxPrefs) == ImeLetterGestureMode.Glide && collectLetterTrace()) ImeGlideBuffer() else null
@@ -3070,7 +3104,7 @@ internal class ImeTypingPanel(
             val key = capture.key
             val spec = capture.spec
             when (effect.action) {
-                ImeTouchArbiter.Action.PRESS -> { capture.visualActive=true; visualOwner=capture; pressed = key; key.isPressed = true; showPreview(key); echoPressedLetter(spec); if (spec.action == ImeKeyAction.Backspace) { echoBackspace(); showClearHint(false) } }
+                ImeTouchArbiter.Action.PRESS -> { capture.visualActive=true; visualOwner=capture; pressed = key; key.isPressed = true; showPreview(key); echoPressedLetter(spec); if (spec.action == ImeKeyAction.Backspace) echoBackspace() }
                 ImeTouchArbiter.Action.FEEDBACK -> onSemanticFeedback(if (spec.action is ImeKeyAction.Text) ImeFeedbackIntent.TAP else ImeFeedbackIntent.FUNCTION)
                 ImeTouchArbiter.Action.TAP -> {
                     ImeFrameTrace.mark("OL.ime.arbitrated")
@@ -3119,6 +3153,14 @@ internal class ImeTypingPanel(
                 ImeTouchArbiter.Action.DELETE_FINISH -> { hideDeleteCount(); onDeleteGesture(effect.value,true,false) }
                 ImeTouchArbiter.Action.DELETE_CANCEL -> { hideDeleteCount(); onDeleteGesture(0,true,true) }
                 ImeTouchArbiter.Action.DELETE_ONE -> {
+                    // The press echo may already have hidden the final composing letter.
+                    // Never let a hold begun on a spelling continue into committed text.
+                    if (capture.startedWithPreedit || !candidatePreedit.isNullOrEmpty()) {
+                        arbiter.cancel()
+                        onClearPreedit()
+                        return
+                    }
+                    if (effect.value == 1) showClearHint(false)
                     echoBackspace()
                     uiTrace.record(ImeUiTrace.Event.REPEAT_PENDING, 1)
                     onRepeatDelete({capture.repeatValid}) {
@@ -3126,7 +3168,12 @@ internal class ImeTypingPanel(
                         handler.post { arbiter.acknowledgeRepeat(effect.pointer,effect.token,effect.value) }
                     }
                 }
-                ImeTouchArbiter.Action.CLEAR_PREVIEW -> showClearPreview()
+                ImeTouchArbiter.Action.CLEAR_PREVIEW -> {
+                    // Repeats change the editor revision. Snapshot only once they stop.
+                    capture.repeatValid = false
+                    capture.clearLease = acquireClearField()
+                    showClearPreview()
+                }
                 ImeTouchArbiter.Action.CLEAR -> capture.clearLease?.invoke()
                 ImeTouchArbiter.Action.VOICE_START -> {
                     capture.voiceRejected = !beginVoiceSlide(capture.y)
@@ -3154,7 +3201,13 @@ internal class ImeTypingPanel(
         init {
             clipChildren = false
             clipToPadding = false
+            setChildrenDrawingOrderEnabled(controls != null)
         }
+
+        // setKeys appends the full-grid, opaque Compose surface after the indexed caps.
+        // Paint it first so native function keys and code hints remain visible above it.
+        override fun getChildDrawingOrder(childCount: Int, drawingPosition: Int): Int =
+            if (drawingPosition == 0) childCount - 1 else drawingPosition - 1
 
         fun refreshKeyVisuals() {
             publishKeys()
@@ -3269,8 +3322,8 @@ internal class ImeTypingPanel(
         private fun isNumeric() = rows.flatten().any { it.id == "number_0" }
         private fun rowDesignHeights(): List<Int> = when {
             rows.size == 4 -> listOf(156, 158, 158, 156)
-            rows.size == 5 && rows.firstOrNull()?.all { it.id.startsWith("top_number_") } == true ->
-                listOf(90, 156, 158, 158, 156)
+            rows.size == 5 && rows.first().firstOrNull()?.id?.startsWith("top_number_") == true ->
+                listOf(156, 156, 158, 158, 156)
             else -> List(rows.size) { 156 }
         }
         private fun edgeInset(w: Int) = maxOf(dp(5),w/24).coerceAtMost(w/8)
@@ -3296,7 +3349,10 @@ internal class ImeTypingPanel(
             val usableWidth = width - 2*edgeInset(width) - if(split)width/7 else 0
             var index = 0
             rows.forEachIndexed { rowIndex, row ->
-                val keyHeight = ImeKeyGeometry.rowHeight(heights.take(rowIndex).sum(), heights[rowIndex], verticalScale).coerceAtLeast(1)
+                // Use the same pixel rounding for the number row and Q-P.
+                val start = if (rowIndex == 0 && row.firstOrNull()?.id?.startsWith("top_number_") == true)
+                    heights.first() else heights.take(rowIndex).sum()
+                val keyHeight = ImeKeyGeometry.rowHeight(start, heights[rowIndex], verticalScale).coerceAtLeast(1)
                 val gap = horizontalGap(width)
                 if (split) {
                     val splitIndex = row.size / 2
@@ -3489,6 +3545,9 @@ internal class ImeTypingPanel(
                     if(capture != null) {
                         val x = event.getX(i); val y = event.getY(i)
                         updateVoicePointer(event)
+                        if (capture.spec.action == ImeKeyAction.Backspace) for (h in 0 until event.historySize) {
+                            movePointer(id, event.getHistoricalX(i, h), event.getHistoricalY(i, h), event.getHistoricalEventTime(h))
+                        }
                         movePointer(id,x,y,event.eventTime)
                         val state = arbiter.session(id)?.state
                         val inside = x >= 0 && x < width && y >= -dp(96) && y < height
@@ -3496,7 +3555,7 @@ internal class ImeTypingPanel(
                         arbiter.up(id, inside && if (glide) y >= 0 else (
                             state == ImeTouchArbiter.State.DELETE_CLEAR || state == ImeTouchArbiter.State.DELETE_PREVIEW ||
                                 capture.spec.action is ImeKeyAction.Text || capture.spec.action == ImeKeyAction.Language ||
-                                hit(x,y) === capture.key), releaseX = x, releaseY = y)
+                                hit(x,y) === capture.key), clearHit = clearHit(this, x, y))
                     } else arbiter.up(id, false)
                 }
             }
@@ -3605,7 +3664,8 @@ internal class ImeTypingPanel(
                 ImeLetterTouchPolicy.selection(x,choiceBubble.x,choiceBubble.width.toFloat()/choices.size,choices.size) else -1
             // A bounded upper gesture corridor permits top-row up-swipes; never nearest-key clamp.
             arbiter.move(id,x,y,time,x >= 0 && x < width && y >= -dp(96) && y < height,selection,
-                sameKey = !capture.spec.id.startsWith("number_") || hit(x,y) === capture.key)
+                sameKey = !capture.spec.id.startsWith("number_") || hit(x,y) === capture.key,
+                clearHit = clearHit(this, x, y))
             val session = arbiter.session(id) ?: return
             if(session.state == ImeTouchArbiter.State.CURSOR) {
                 capture.key.cursorSlideActive=true;capture.key.invalidate();preview.visibility=INVISIBLE
@@ -3669,8 +3729,7 @@ internal class ImeTypingPanel(
                 maxOf(touchSlop*1.4f,dpf(if (letter) 23f else 18f)),dpf(20f),if (kind == ImeTouchArbiter.Kind.DELETE) dpf(30f) else dpf(48f),if (kind == ImeTouchArbiter.Kind.DELETE) dpf(20f) else dpf(14f),
                 if (kind == ImeTouchArbiter.Kind.SPACE) spaceVoiceHoldMs(uxPrefs) else holdDelay(),
                 this@ImeTypingPanel.policy.repeatIntervalMs,
-                uxPrefs.getInt("ime_swipe_delay",0).coerceIn(0,300).toLong(),
-                clearMax = if (kind == ImeTouchArbiter.Kind.DELETE) dpf(96f) else Float.POSITIVE_INFINITY)
+                uxPrefs.getInt("ime_swipe_delay",0).coerceIn(0,300).toLong())
             arbiter.down(pointerId,behavior,policy,x,y,time,physicalMulti=physicalPointerCount>1)
             parent?.requestDisallowInterceptTouchEvent(true)
             handler.removeCallbacks(pulse); handler.postDelayed(pulse,16)

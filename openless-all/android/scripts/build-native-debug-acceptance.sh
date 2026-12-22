@@ -35,8 +35,24 @@ for tool in "$JAVA_HOME/bin/javac" "$ndk_bin/llvm-strip" "$build_tools/apksigner
 done
 command -v rime_deployer >/dev/null
 command -v cargo >/dev/null
-mkdir -p "$OPENLESS_CACHE_ROOT/agent/scratch"
-work="$(mktemp -d "$OPENLESS_CACHE_ROOT/agent/scratch/android-debug-acceptance.XXXXXXXX")"
+# Reuse Gradle intermediates per checkout. Keep mutable staging and logs per run.
+checkout_id="$(printf '%s' "$ANDROID_ROOT" | sha256sum | cut -c1-16)"
+build_root="$OPENLESS_CACHE_ROOT/android-native/acceptance-$checkout_id"
+mkdir -p "$OPENLESS_CACHE_ROOT/agent/scratch" "$build_root"
+exec 9>"$build_root/build.lock"
+flock -n 9 || { echo 'Acceptance build already running for this checkout' >&2; exit 1; }
+scratch="$(realpath -e "$OPENLESS_CACHE_ROOT/agent/scratch")"
+work="$(mktemp -d "$scratch/android-debug-acceptance.XXXXXXXX")"
+cleanup_staging() {
+  local name dir
+  [[ "$work" == "$scratch"/android-debug-acceptance.???????? ]] || return 1
+  for name in stage sherpa rime-user; do
+    dir="$work/$name"
+    [[ -d "$dir" && "$(realpath -e -- "$dir")" == "$dir" ]] || continue
+    rm -rf -- "$dir"
+  done
+}
+trap cleanup_staging EXIT
 # All native copies and stripping live here, never in shared source/dependency caches.
 stage="$work/stage"
 libs="$stage/jniLibs/arm64-v8a"
@@ -91,8 +107,8 @@ done
   -PopenlessLocalDebugAcceptance=I_ACCEPT_INCOMPLETE_NATIVE_DEBUG \
   -Dorg.gradle.jvmargs="-Xmx4g -XX:MaxMetaspaceSize=1g -Dfile.encoding=UTF-8" \
   -PopenlessNativeStage="$stage" -PopenlessAbis=arm64-v8a \
-  -PopenlessBuildRoot="$work/gradle" > "$work/gradle-debug.log" 2>&1
-apk="$work/gradle/app/outputs/apk/debug/app-debug.apk"
+  -PopenlessBuildRoot="$build_root/gradle" > "$work/gradle-debug.log" 2>&1
+apk="$build_root/gradle/app/outputs/apk/debug/app-debug.apk"
 [[ -s "$apk" ]]
 "$build_tools/apksigner" verify --verbose --print-certs "$apk" > "$work/signature.txt"
 "$build_tools/zipalign" -c -P 16 -v 4 "$apk" > "$work/zipalign.txt"

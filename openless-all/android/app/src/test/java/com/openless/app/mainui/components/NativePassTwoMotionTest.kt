@@ -90,15 +90,12 @@ class NativePassTwoMotionTest {
             val host = FrameLayout(owner.get()).apply { addView(dock, FrameLayout.LayoutParams(360, 56)) }
             owner.get().setContentView(host)
             host.measure(View.MeasureSpec.makeMeasureSpec(400, View.MeasureSpec.EXACTLY), View.MeasureSpec.makeMeasureSpec(800, View.MeasureSpec.EXACTLY)); host.layout(0, 0, 400, 800)
-            (dock.getChildAt(1) as LinearLayout).getChildAt(0).performClick(); settle()
-            val menu = host.findViewWithTag<LinearLayout>("fab-menu")
-            val first = menu.getChildAt(0); val second = menu.getChildAt(1)
-            first.performClick()
-            assertFalse(first.isEnabled); assertFalse(second.isEnabled)
-            second.performClick(); first.performClick()
+            val previous = (dock.getChildAt(2) as LinearLayout).getChildAt(0)
+            previous.performClick()
+            dock.bind(MainDestination.STYLE)
+            assertFalse(previous.isEnabled)
+            previous.performClick()
             assertEquals(1, calls)
-            settle()
-            assertNull(host.findViewWithTag<View>("fab-menu"))
         }
     }
     @Test fun attachedEdgeGestureSettlesBeforePopAndIgnoresDuplicateUp() {

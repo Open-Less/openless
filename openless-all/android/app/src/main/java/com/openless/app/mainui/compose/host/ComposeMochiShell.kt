@@ -21,9 +21,11 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.MutableState
+import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.SaveableStateHolder
 import androidx.compose.runtime.saveable.Saver
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -110,6 +112,8 @@ fun ComposeMochiShell(
     onIntent: (ComposeHostIntent) -> Unit,
     modifier: Modifier = Modifier,
     lightCanvas: OpenLessLightCanvas = OpenLessTheme.tokens.appearance.lightCanvas,
+    openKeyboardSettings: (() -> Unit)? = null,
+    enableKeyboard: (() -> Unit)? = null,
 ) {
     // Share the page's visibility decision with the sibling chrome, not its transform.
     val words = rememberPageEntry(state, WordEntry.entries)
@@ -133,7 +137,8 @@ fun ComposeMochiShell(
     ) {
         OpenLessPageLayer(transparent = !wordPage) {
             ShellStage {
-                ComposeMochiShellContent(state, onIntent, words, preferences, about, primary, detail)
+                ComposeMochiShellContent(state, onIntent, words, preferences, about, primary, detail,
+                    openKeyboardSettings, enableKeyboard)
             }
         }
     }
@@ -213,6 +218,8 @@ private fun ComposeMochiShellContent(
     aboutState: MutableState<SettingsRowDestination?>,
     primary: Boolean,
     detail: Boolean,
+    openKeyboardSettings: (() -> Unit)?,
+    enableKeyboard: (() -> Unit)?,
 ) {
     val modifier = Modifier.fillMaxSize().safeDrawingPadding()
     // A terminal host only accepts ReturnToViews. A restored sheet or FAB must not trap focus.
@@ -224,6 +231,7 @@ private fun ComposeMochiShellContent(
     }
     var words by wordState
     var preferences by preferencesState
+    val latestPreferences by rememberUpdatedState(preferencesState)
     val section = preferences
     val info = aboutState.value
     val entry = words
@@ -249,9 +257,18 @@ private fun ComposeMochiShellContent(
                 Box(sourceModifier) {
                     if (primary) PrimaryBack(state, onIntent)
                     val interactive = primary && !state.primaryNavigation.fabMenuOpen
-                    PrimaryContent(source, { if (interactive) onIntent(it) }, primary, detail,
+                    PrimaryContent(source, { if (interactive) forwardPrimaryIntent(it, latestPreferences, onIntent) }, primary, detail,
                         { if (interactive) aboutState.value = it },
-                        { if (interactive) words = it }, { if (interactive) preferences = it }, wordList)
+                        { if (interactive) words = it }, { entry ->
+                            if (interactive) {
+                                val launch = when (entry) {
+                                    SettingsEntry.Keyboard, SettingsEntry.Typing -> openKeyboardSettings
+                                    SettingsEntry.Installation -> enableKeyboard
+                                    else -> null
+                                }
+                                if (launch == null) preferences = entry else launch()
+                            }
+                        }, wordList)
                 }
             }
         },
@@ -337,6 +354,19 @@ private fun ComposeMochiShellContent(
     }
 }
 
+// A Home shortcut covers the source without changing the host route. Read its live slot
+// at release, even if the shortcut opened before the shell could recompose.
+internal fun forwardPrimaryIntent(
+    intent: ComposeHostIntent,
+    preferences: State<SettingsEntry?>,
+    onIntent: (ComposeHostIntent) -> Unit,
+) {
+    if (intent is ComposeHostIntent.Overview && intent.value == OverviewIntent.RetryStartup &&
+        preferences.value != null
+    ) return
+    onIntent(intent)
+}
+
 @Composable
 private fun PrimaryContent(
     state: ComposeHostState,
@@ -407,7 +437,7 @@ private fun PrimaryContent(
                     PrimaryRouteId.HOME -> key(state.bridge.route) {
                         HomeRoute(
                             reserveDockClearance = false,
-                            state = overviewUiStateForHost(state.bridge, state.history),
+                            state = overviewUiStateForHost(state, primary),
                             onIntent = { value -> onIntent(ComposeHostIntent.Overview(value)) },
                             onShortcut = { destination -> openSettings(settingsEntryForShortcut(destination)) },
                             initialScrollPosition = scrollPositionForRoute(state.bridge),
@@ -578,11 +608,7 @@ private fun ComposeHostChrome(
             .padding(horizontal = tokens.spacing.page, vertical = if (secondary) tokens.spacing.page else 0.dp),
         verticalArrangement = Arrangement.spacedBy(tokens.spacing.card),
     ) {
-        if (state.hostError != null || state.migrationNotice != null || state.bridge.error != null) {
-            HostRecovery(state, onIntent)
-        } else if (state.connectionNotice != null || state.recoveryClosed) {
-            HostRecovery(state, onIntent)
-        } else return@Column
+        HostRecovery(state, onIntent)
         OpenLessSemanticButton(
             label = MainUiCopy().text("返回原界面", "Return to original interface"),
             state = OpenLessComponentState(),

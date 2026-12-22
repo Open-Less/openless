@@ -55,38 +55,49 @@ class ImeTouchArbiterTest {
     @Test fun cancelledPreviewOnlyReleasesLease(){down(kind=ImeTouchArbiter.Kind.DELETE);arbiter.move(7,40f,100f,10);arbiter.cancel();arbiter.up(7);assertEquals(1,actions(ImeTouchArbiter.Action.DELETE_CANCEL).size);assertTrue(actions(ImeTouchArbiter.Action.DELETE_FINISH).isEmpty())}
     @Test fun repeatCannotTurnIntoClearOrDragDelete(){down(kind=ImeTouchArbiter.Kind.DELETE);arbiter.tick(501);arbiter.move(7,20f,0f,520);arbiter.tick(2000);arbiter.up(7);assertEquals(1,actions(ImeTouchArbiter.Action.DELETE_ONE).size);assertTrue(actions(ImeTouchArbiter.Action.CLEAR).isEmpty());assertTrue(actions(ImeTouchArbiter.Action.DELETE_FINISH).isEmpty())}
     @Test fun slowRepeatDoesNotAccumulateBurst(){down(kind=ImeTouchArbiter.Kind.DELETE);arbiter.tick(501);arbiter.tick(5000);assertEquals(2,actions(ImeTouchArbiter.Action.DELETE_ONE).size)}
-    @Test fun clearOnlyOnRelease(){down(kind=ImeTouchArbiter.Kind.DELETE);arbiter.move(7,100f,0f,10);assertTrue(actions(ImeTouchArbiter.Action.CLEAR).isEmpty());arbiter.up(7);assertEquals(1,actions(ImeTouchArbiter.Action.CLEAR).size)}
+    @Test fun clearOnlyOnRelease(){
+        armClear()
+        assertTrue(actions(ImeTouchArbiter.Action.CLEAR).isEmpty())
+        arbiter.up(7, clearHit = ImeTouchArbiter.ClearHit.INSIDE)
+        assertEquals(1,actions(ImeTouchArbiter.Action.CLEAR).size)
+    }
     private fun armClear() {
         down(kind = ImeTouchArbiter.Kind.DELETE)
-        arbiter.move(7, 100f, 0f, 10)
+        arbiter.tick(501)
+        assertEquals(1, actions(ImeTouchArbiter.Action.DELETE_ONE).size)
+        effects.clear()
+        arbiter.move(7, 100f, 80f, 520, clearHit = ImeTouchArbiter.ClearHit.BELOW)
+        arbiter.tick(650)
+        assertTrue(actions(ImeTouchArbiter.Action.DELETE_ONE).isEmpty())
+        arbiter.move(7, 100f, 0f, 660, clearHit = ImeTouchArbiter.ClearHit.INSIDE)
         assertEquals(ImeTouchArbiter.State.DELETE_CLEAR, arbiter.session(7)?.state)
     }
     private fun assertNoDelete() {
         assertTrue(effects.none { it.action in setOf(ImeTouchArbiter.Action.CLEAR, ImeTouchArbiter.Action.TAP,
             ImeTouchArbiter.Action.DELETE_ONE, ImeTouchArbiter.Action.DELETE_FINISH) })
     }
-    @Test fun clearGestureHasBoundedUpwardRegion() {
-        val bounded = ImeTouchArbiter.Policy(8f,26f,18f,38f,48f,14f,500,40,clearMax = 96f)
-        val owner = ImeTouchArbiter { effects.add(it) }
-        owner.down(7, ImeTouchArbiter.Behavior(ImeTouchArbiter.Kind.DELETE), bounded, 100f, 100f, 0)
-        owner.move(7, 100f, 0f, 10)
-        assertEquals(ImeTouchArbiter.State.SUPPRESSED, owner.session(7)?.state)
-        owner.up(7)
+    @Test fun shortUpSwipeNeverArmsEvenWithAStaleTarget() {
+        down(kind = ImeTouchArbiter.Kind.DELETE)
+        arbiter.move(7, 100f, 0f, 10, clearHit = ImeTouchArbiter.ClearHit.INSIDE)
+        assertEquals(ImeTouchArbiter.State.SUPPRESSED, arbiter.session(7)?.state)
+        arbiter.up(7, clearHit = ImeTouchArbiter.ClearHit.INSIDE)
+        assertTrue(actions(ImeTouchArbiter.Action.CLEAR_PREVIEW).isEmpty())
         assertNoDelete()
     }
 
     @Test fun clearReturnsToKey() {
-        armClear(); arbiter.move(7, 100f, 100f, 20)
+        armClear(); arbiter.move(7, 100f, 100f, 670, clearHit = ImeTouchArbiter.ClearHit.BELOW)
         assertEquals(ImeTouchArbiter.State.SUPPRESSED, arbiter.session(7)?.state)
         arbiter.up(7); assertNoDelete()
     }
     @Test fun clearTurnsLeftWhileStillAboveThreshold() {
-        armClear(); arbiter.move(7, 0f, 40f, 20)
+        armClear(); arbiter.move(7, 0f, 40f, 670)
         assertEquals(ImeTouchArbiter.State.SUPPRESSED, arbiter.session(7)?.state)
-        arbiter.up(7); assertNoDelete()
+        arbiter.move(7, 100f, 0f, 680, clearHit = ImeTouchArbiter.ClearHit.INSIDE)
+        arbiter.up(7, clearHit = ImeTouchArbiter.ClearHit.INSIDE); assertNoDelete()
     }
     @Test fun clearChecksFinalCoordinatesEvenWithoutMove() {
-        armClear(); arbiter.up(7, true, 100f, 52f); assertNoDelete()
+        armClear(); arbiter.up(7, true, ImeTouchArbiter.ClearHit.OUTSIDE); assertNoDelete()
     }
     @Test fun cancelArmedClearIsZeroWrite() {
         armClear(); arbiter.cancel(); arbiter.up(7); assertNoDelete()

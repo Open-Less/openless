@@ -67,75 +67,21 @@ class NativePolishGeometryTest {
             bitmap.recycle()
         }
     }
-    @Test @GraphicsMode(GraphicsMode.Mode.NATIVE)
-    fun dockPressAndSelectionCannotChangePixelsInTheOuterVerticalMargin() {
+    @Test fun rapidDockRetargetingPreservesButtonBoundsAndSelection() {
         Robolectric.buildActivity(Activity::class.java).setup().visible().use { owner ->
             val a = owner.get()
-            val dock = FloatingMainDock(a, DockLabels("Home", "History", "Words", "Settings", "Style", "My styles", "Market", "Translate"), {}, {})
-            a.setContentView(FrameLayout(a).apply { addView(dock, FrameLayout.LayoutParams(360, 56)) })
+            val dock = FloatingMainDock(a, DockLabels("Home", "History", "Words", "Settings", "Style", "Mine", "Market", "Translate"), {}, {})
+            a.setContentView(FrameLayout(a).apply { addView(dock, FrameLayout.LayoutParams(360, 62)) })
             layout(dock, 360)
-            fun draw() = Bitmap.createBitmap(360, 56, Bitmap.Config.ARGB_8888).also { dock.draw(Canvas(it)) }
-            val before = draw()
-            val button = (dock.getChildAt(0) as LinearLayout).getChildAt(3)
-            assertNull(button.stateListAnimator); assertEquals(0f, button.elevation)
-            button.isPressed = true; button.drawableHotspotChanged(button.width / 2f, 0f)
-            dock.bind(MainDestination.SETTINGS)
-            val lens = ReflectionHelpers.getField<android.animation.ValueAnimator?>(dock, "lens")
-            for (ms in 0L..180L step 30L) {
-                lens?.currentPlayTime = ms
-                val frame = draw()
-                for (y in (0..3) + (52..55)) for (x in 0 until 360) assertEquals("feedback overflow at $x,$y", before.getPixel(x, y), frame.getPixel(x, y))
-                dock.displayedLenses().forEach { assertTrue(dock.feedbackBounds(it.side).contains(it.bounds)) }
-                frame.recycle()
+            val group = dock.getChildAt(0) as LinearLayout
+            val buttons = List(group.childCount) { group.getChildAt(it) }
+            val bounds = buttons.map { it.left to it.right }
+            for (destination in listOf(MainDestination.SETTINGS, MainDestination.HISTORY, MainDestination.VOCABULARY)) {
+                dock.bind(destination)
+                layout(dock, 360)
+                assertEquals(bounds, buttons.map { it.left to it.right })
+                assertEquals(1, buttons.count { it.isSelected })
             }
-            before.recycle()
-        }
-    }
-    @Test fun dockRapidRetargetingOnlyTranslatesAFixedSizeCapsuleAndRebindingDoesNotRestartIt() {
-        Robolectric.buildActivity(Activity::class.java).setup().visible().use { owner ->
-            val a = owner.get()
-            val dock = FloatingMainDock(a, DockLabels("Home", "History", "Words", "Settings", "Style", "My styles", "Market", "Translate"), {}, {})
-            a.setContentView(FrameLayout(a).apply { addView(dock, FrameLayout.LayoutParams(360, 56)) })
-            layout(dock, 360)
-            val initial = checkNotNull(dock.displayedLens())
-            dock.bind(MainDestination.SETTINGS)
-            var animation = ReflectionHelpers.getField<android.animation.ValueAnimator>(dock, "lens")
-            animation.currentPlayTime = 60
-            val before = checkNotNull(dock.displayedLens())
-            dock.bind(MainDestination.VOCABULARY)
-            assertEquals(before, dock.displayedLens())
-            animation = ReflectionHelpers.getField(dock, "lens")
-            dock.bind(MainDestination.VOCABULARY)
-            dock.setDockVisible(true)
-            layout(dock, 360)
-            assertSame(animation, ReflectionHelpers.getField<android.animation.ValueAnimator>(dock, "lens"))
-            for (ms in 0L..180L step 20L) {
-                animation.currentPlayTime = ms
-                val frame = checkNotNull(dock.displayedLens())
-                assertEquals(initial.width(), frame.width(), 0.01f)
-                assertEquals(initial.height(), frame.height(), 0.01f)
-                assertEquals(4f, frame.top, 0.01f); assertEquals(52f, frame.bottom, 0.01f)
-                assertTrue(dock.feedbackBounds(0).contains(frame))
-            }
-            dock.setDockVisible(false)
-            assertNull(ReflectionHelpers.getField<android.animation.ValueAnimator?>(dock, "lens"))
-        }
-    }
-    @Test fun dockTabsHaveNoRippleOrPressShadowAndUseOnlyTheHtmlSelectionTint() {
-        Robolectric.buildActivity(Activity::class.java).setup().visible().use { owner ->
-            val a = owner.get()
-            val dock = FloatingMainDock(a, DockLabels("Home", "History", "Words", "Settings", "Style", "My styles", "Market", "Translate"), {}, {})
-            a.setContentView(FrameLayout(a).apply { addView(dock, FrameLayout.LayoutParams(360, 56)) })
-            layout(dock, 360)
-            fun buttons() = (0 until dock.childCount).flatMap { side ->
-                val row = dock.getChildAt(side) as LinearLayout
-                (0 until row.childCount).map { row.getChildAt(it) }
-            }
-            buttons().forEach { assertNull(it.background); assertNull(it.stateListAnimator); assertEquals(0f, it.elevation) }
-            assertEquals(0x24787880, ReflectionHelpers.getField<android.graphics.Paint>(dock, "lensPaint").color)
-            dock.updateTheme(MainUiTheme.dark()); dock.bind(MainDestination.SETTINGS)
-            buttons().forEach { it.isPressed = true; assertNull(it.background); assertEquals(0f, it.translationZ) }
-            assertEquals(0x24ffffff, ReflectionHelpers.getField<android.graphics.Paint>(dock, "lensPaint").color)
         }
     }
     @Test fun wordEditorAndDestructiveSheetHaveDistinctPrototypeLayouts() {

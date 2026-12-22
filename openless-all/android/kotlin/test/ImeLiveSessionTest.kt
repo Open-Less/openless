@@ -9,6 +9,43 @@ import java.util.concurrent.CompletableFuture
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit
 
+class NativePinyinPreeditTest {
+    @Test fun nativeDraftKeepsBoundariesDuringTypingAndBackspace() {
+        assertEquals("ni hao", nativePinyinPreedit("nihao"))
+        assertEquals("ni ha", nativePinyinPreedit("niha"))
+        assertEquals("ni h", nativePinyinPreedit("nih"))
+        assertEquals("ni", nativePinyinPreedit("ni"))
+        assertEquals("wo xiang qu bei jing", nativePinyinPreedit("woxiangqubeijing"))
+        assertEquals("ni hao sh", nativePinyinPreedit("nihaosh"))
+        assertNull(nativePinyinPreedit(""))
+        assertNull(nativePinyinPreedit("64426"))
+    }
+
+    @Test fun typedBoundariesAndConsumedPrefixKeepTheirRawOffsets() {
+        assertEquals("xian", nativePinyinPreedit("xian"))
+        assertEquals("xi'an", nativePinyinPreedit("xi'an"))
+        assertEquals("xi'", nativePinyinPreedit("xi'"))
+        val raw = "你好xi'annihao"
+        val preedit = nativePinyinPreedit(raw)
+        assertEquals("你好xi'an ni hao", preedit)
+        val display = ImePinyinDisplay.from(raw, preedit)
+        assertEquals("你好xi'an'ni'hao", display.text)
+        for (i in 0..raw.length) assertEquals(i, display.hit(display.caret(i)))
+    }
+
+    @Test fun continuousNativeTypingAndDeletionPreserveLettersOnEveryFrame() {
+        val raw = "nihaoshijie".repeat(10)
+        for (size in (1..raw.length) + (raw.length downTo 0)) {
+            val draft = raw.take(size)
+            val display = ImePinyinDisplay.from(draft, nativePinyinPreedit(draft))
+            assertEquals(draft, display.text.replace("'", ""))
+            if (size >= 5) assertTrue(display.text.startsWith("ni'hao"))
+            assertEquals(size, display.hit(display.text.length))
+        }
+        assertEquals(List(10) { "ni hao shi jie" }.joinToString(" "), nativePinyinPreedit(raw))
+    }
+}
+
 /** Requires host JNI cdylib via IME_LIVE_JNI_LIBRARY; otherwise standard Gradle tests skip it.
  * Uses the REAL Rust registry/controller/mailbox, not a fake JSON server. Editor is deterministic.
  */
@@ -25,6 +62,7 @@ class ImeLiveSessionTest {
             h.model.input("nihao")
             val rows = h.settledView { it.second.any { row -> row.text == "你好" } }.second
             assertTrue("native route must bypass Rime decoding", h.decoded.isEmpty())
+            assertEquals("ni hao", h.model.presentedSpelling)
             val row = rows.first { it.text == "你好" }
             h.model.choose(row)
             h.await { h.editor.writes == 1 && it.first.isEmpty() }
@@ -317,6 +355,22 @@ class ImeLiveSessionTest {
             assertEquals("你好，置顶问候",h.editor.text);h.model.backspace();h.await{it.first=="nihao"};assertEquals("",h.editor.text)
         }finally{h.model.close()}
     }
+    @Test fun composingSeparatorDoesNotAcceptThePreviousCandidate() {
+        val h = Harness(pinyinRecall = { when (it) {
+            "xi" -> listOf("习")
+            "xi'an" -> listOf("西安")
+            else -> emptyList()
+        } })
+        try {
+            h.model.input("xi")
+            h.await { it.second.any { row -> row.text == "习" } }
+            h.model.input("'")
+            h.model.input("an")
+            h.await { it.first == "xi'an" && it.second.any { row -> row.text == "西安" } }
+            assertEquals(0, h.editor.writes)
+        } finally { h.model.close() }
+    }
+
     @Test fun proMicrosoftSemicolonIsSecondCodeKeyNotPunctuation(){
         val h=Harness(pro="{\"scheme\":\"microsoft\"}");try{
             h.model.input("n");h.model.input(";");val row=h.await{it.first=="n;"&&it.second.any{r->r.text=="宁"}}.second.first{it.text=="宁"}
