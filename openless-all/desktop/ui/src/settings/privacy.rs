@@ -930,7 +930,7 @@ impl Workspace {
 
 #[cfg(all(test, target_os = "linux"))]
 mod linux_backend_status_tests {
-    use super::{linux_backend_state, linux_capability_state, linux_capability_title, linux_connection_hint};
+    use super::{linux_backend_state, linux_capability_state, linux_capability_title, linux_channel_status, linux_connection_hint};
     use serde_json::json;
 
     #[test]
@@ -968,9 +968,10 @@ mod linux_backend_status_tests {
         }
         keys.extend([
             "desktop.linuxStatusAvailable",
-            "desktop.linuxStatusUnavailable",
-            "desktop.linuxStatusUnknown",
+            "desktop.linuxStatusUnsupported",
             "desktop.linuxStatusAuthorization",
+            "desktop.linuxStatusNotConnected",
+            "desktop.linuxStatusNoEditor",
             "desktop.linuxStatusDetected",
             "desktop.linuxStatusDetectedHint",
             "desktop.linuxInsertionSent",
@@ -978,6 +979,7 @@ mod linux_backend_status_tests {
             "desktop.linuxCapabilityReady",
             "desktop.linuxCapabilityUnavailable",
             "desktop.linuxCapabilityNotReady",
+            "desktop.linuxCapabilityProbeFailedHint",
             "desktop.linuxMoveUp",
             "desktop.linuxMoveDown",
         ]);
@@ -993,45 +995,87 @@ mod linux_backend_status_tests {
     }
 
     #[test]
-    fn passive_states_never_imply_a_user_toggle() {
-        for (state, badge) in [("detected", "desktop.linuxStatusDetected"), ("unavailable", "desktop.linuxStatusUnavailable"), ("unknown", "desktop.linuxStatusUnknown")] {
-            assert_eq!(linux_backend_state(&json!({"probeState":state,"selected":true})).0, badge);
+    fn passive_states_never_imply_a_user_toggle_or_success() {
+        for (state, badge) in [
+            ("detected", "desktop.linuxStatusDetected"),
+            ("unavailable", "desktop.linuxStatusUnsupported"),
+            ("unknown", "desktop.linuxStatusNotConnected"),
+            ("failed", "desktop.linuxStatusNotConnected"),
+            ("authorization-required", "desktop.linuxStatusNotConnected"),
+        ] {
+            assert_eq!(
+                linux_backend_state(&json!({"probeState":state,"selected":true})).0,
+                badge
+            );
         }
         for (cap, badge) in [
-            (json!({"available":null}), "desktop.linuxStatusUnknown"),
-            (json!({"available":false,"discoverable":false}), "desktop.linuxStatusUnavailable"),
-            (json!({"available":true}), "desktop.linuxStatusAvailable"),
+            (json!({"available":null}), "desktop.linuxStatusNotConnected"),
+            (json!({"available":false,"discoverable":false}), "desktop.linuxStatusUnsupported"),
+            (json!({"available":true,"probeState":"verified"}), "desktop.linuxStatusAvailable"),
+            (json!({"available":false,"discoverable":true,"authorized":false,"probeState":"unavailable"}), "desktop.linuxStatusNotConnected"),
         ] {
             assert_eq!(linux_capability_state("nativeClipboard", &cap, &json!({})).0, badge);
         }
-        assert_eq!(linux_capability_state("globalShortcuts", &json!({"authorized":false}), &json!({})).0, "desktop.linuxStatusAuthorization");
+        // Explicit denial requires a successful discoverability probe:
+        // authorized=false with no discovery fact is a failed probe.
+        assert_eq!(linux_capability_state("globalShortcuts", &json!({"authorized":false,"discoverable":true}), &json!({})).0, "desktop.linuxStatusAuthorization");
+        assert_eq!(linux_capability_state("globalShortcuts", &json!({"authorized":false}), &json!({})).0, "desktop.linuxStatusNotConnected");
     }
 
     #[test]
-    fn enabled_atspi_without_target_does_not_request_authorization() {
+    fn failed_probe_is_neither_denied_nor_granted() {
+        let cap = json!({"available":null,"discoverable":null,"authorized":null,"probeState":"failed"});
+        let (badge, hint) = linux_capability_state("globalShortcuts", &cap, &json!({}));
+        assert_eq!(badge, "desktop.linuxStatusNotConnected");
+        assert_eq!(hint, "desktop.linuxCapabilityProbeFailedHint");
+    }
+
+    #[test]
+    fn enabled_atspi_without_target_reports_no_editor() {
         let data = json!({"text": {"enabled": true, "targetAvailable": false}});
         let capability = json!({"available": false, "authorized": false, "discoverable": false});
         for id in ["atspi", "cursorContext", "editObservation"] {
             assert_eq!(
                 linux_capability_state(id, &capability, &data),
                 (
-                    "desktop.linuxTargetNotReady",
+                    "desktop.linuxStatusNoEditor",
                     "desktop.linuxTargetNotReadyHint"
                 )
             );
         }
+        assert_eq!(
+            linux_capability_state("atspi", &capability, &json!({"text":{"enabled":false}})).0,
+            "desktop.linuxStatusNotConnected"
+        );
+        assert_eq!(
+            linux_capability_state("atspi", &capability, &json!({})).0,
+            "desktop.linuxStatusNotConnected"
+        );
     }
 
     #[test]
     fn disabled_atspi_and_unauthorized_portal_have_distinct_instructions() {
-        let capability = json!({"available": false, "authorized": false});
+        let capability = json!({"available": false, "authorized": false, "discoverable": true});
         assert_eq!(
-            linux_capability_state("atspi", &capability, &json!({"text":{"enabled":false}})).1,
-            "desktop.linuxChannelDisabledHint"
+            linux_capability_state("atspi", &capability, &json!({"text":{"enabled":false}})),
+            ("desktop.linuxStatusNotConnected", "desktop.linuxChannelDisabledHint")
         );
         assert_eq!(
-            linux_capability_state("remoteDesktopKeyboard", &capability, &json!({})).1,
-            "desktop.linuxAuthorizationRequired"
+            linux_capability_state("remoteDesktopKeyboard", &capability, &json!({})),
+            ("desktop.linuxStatusAuthorization", "desktop.linuxAuthorizationRequired")
         );
+    }
+
+    #[test]
+    fn channel_status_distinguishes_five_states_without_probe_success() {
+        assert_eq!(linux_channel_status("x11", &json!({"x11":{"enabled":true}})), "desktop.linuxStatusAvailable");
+        assert_eq!(linux_channel_status("x11", &json!({"x11":{"enabled":false}})), "desktop.linuxStatusUnsupported");
+        assert_eq!(linux_channel_status("x11", &json!({"x11":{}})), "desktop.linuxStatusNotConnected");
+        assert_eq!(linux_channel_status("portal", &json!({"portal":{"enabled":false},"capabilities":{"remoteDesktopKeyboard":{"discoverable":false}}})), "desktop.linuxStatusUnsupported");
+        assert_eq!(linux_channel_status("portal", &json!({"portal":{"enabled":false}})), "desktop.linuxStatusNotConnected");
+        assert_eq!(linux_channel_status("portal", &json!({"portal":{"enabled":false},"capabilities":{"remoteDesktopKeyboard":{"discoverable":true}}})), "desktop.linuxStatusAuthorization");
+        assert_eq!(linux_channel_status("portal", &json!({"portal":{"enabled":true,"restoreTokenStored":true}})), "desktop.linuxStatusAvailable");
+        assert_eq!(linux_channel_status("text", &json!({"text":{"enabled":false}})), "desktop.linuxStatusNotConnected");
+        assert_eq!(linux_channel_status("ibus", &json!({"ibus":{"registered":true,"selected":false}})), "desktop.linuxStatusNotConnected");
     }
 }
