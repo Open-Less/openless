@@ -4,6 +4,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.openless.app.mainui.compose.assembly.shellAccessibility
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
@@ -84,6 +85,45 @@ class OpenLessDesignSystemTest {
         assertEquals(280, sky.motion.backdropMillis)
         assertEquals(220, sky.motion.skyMillis)
         assertEquals(110, sky.motion.skyExitMillis)
+    }
+
+    @Test
+    fun shellMotionFollowsEachSampleWithoutFeedingTheLastProjectionBack() {
+        val normal = OpenLessMochiAdapter.tokens()
+        val forced = OpenLessMochiAdapter.tokens(OpenLessAppearance(
+            accessibility = OpenLessAccessibilityPreferences(reduceMotion = true),
+        ))
+        fun sample(parent: OpenLessTokens, systemReduced: Boolean, expected: Boolean) {
+            val preferences = shellAccessibility(parent, systemReduced)
+            assertEquals(parent.appearance.accessibility.copy(reduceMotion = expected), preferences)
+            val appearance = parent.appearance.copy(accessibility = preferences)
+            val body = OpenLessMochiAdapter.tokens(appearance)
+            val floating = OpenLessMochiAdapter.tokens(appearance, backdropAvailable = true)
+            assertEquals(body.motion, floating.motion)
+            assertEquals(expected, body.motion.reduced)
+            assertEquals(if (expected) 0 else 280, body.motion.backdropMillis)
+            assertEquals(if (expected) 0 else 340, floating.motion.panelMillis)
+            assertFalse(body.glass.enabled)
+            assertTrue(floating.glass.enabled)
+        }
+
+        sample(normal, true, true) // Cold start at zero scale.
+        sample(normal, false, false)
+        sample(normal, true, true)
+        sample(normal, false, false)
+
+        sample(forced, false, true)
+        sample(forced, true, true)
+        sample(forced, false, true)
+        sample(normal, false, false) // Release while enabled.
+        sample(forced, true, true)
+        sample(normal, true, true) // Release while still at zero.
+        sample(normal, false, false)
+
+        val otherFlags = OpenLessAccessibilityPreferences(reduceTransparency = true, forcedColors = true, flatDark = true)
+        val parent = OpenLessMochiAdapter.tokens(OpenLessAppearance(accessibility = otherFlags))
+        assertEquals(otherFlags.copy(reduceMotion = true), shellAccessibility(parent, true))
+        assertEquals(otherFlags, shellAccessibility(parent, false))
     }
 
     @Test

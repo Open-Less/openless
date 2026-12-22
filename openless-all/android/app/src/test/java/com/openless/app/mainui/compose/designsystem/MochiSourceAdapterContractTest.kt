@@ -121,6 +121,38 @@ class MochiSourceAdapterContractTest {
     }
 
     @Test
+    fun shellReadsMotionBeforeItsOwnThemeAndPassesTheResultToBothCanvasLayers() {
+        fun String.function(name: String) = replace("\r\n", "\n")
+            .substringAfter("fun $name(", "").substringBefore("\n}")
+        val shell = compose.resolve("host/ComposeMochiShell.kt").readText().function("ComposeMochiShell")
+        shell.requireParts("OpenLessCanvas(\n        appearance = shellAppearance(state.settings, lightCanvas),")
+        val beforeCanvas = shell.substringBefore("OpenLessCanvas(")
+        assertFalse(beforeCanvas.contains("OpenLessTheme(") || beforeCanvas.contains("CompositionLocalProvider("))
+
+        val appearance = compose.resolve("assembly/PrimaryAssembly.kt").readText().function("shellAppearance")
+        appearance.requireParts("val inherited = OpenLessTheme.tokens", "val systemReduced = currentReducedMotion()",
+            "return OpenLessAppearance(", "accessibility = shellAccessibility(inherited, systemReduced),")
+        assertFalse(appearance.contains("ValueAnimator") || appearance.contains("remember") ||
+            appearance.contains("CompositionLocalProvider(") || appearance.contains("OpenLessTheme("))
+
+        val bridge = adapter.resolve("OpenLessMochi.kt").readText()
+        bridge.requireParts("import ui.feice.mochi.anim.mochiReduceMotion",
+            "fun currentMochiReduceMotion(): Boolean = mochiReduceMotion()")
+        api.requireParts("import com.openless.app.mainui.compose.designsystem.mochi.currentMochiReduceMotion",
+            "fun currentReducedMotion(): Boolean = currentMochiReduceMotion()")
+        val canvas = design.resolve("OpenLessCanvas.kt").readText().function("OpenLessCanvas")
+        canvas.requireParts("val tokens = remember(appearance, available) {",
+            "OpenLessMochiAdapter.tokens(appearance, backdropAvailable = available)",
+            "val body = remember(appearance) { OpenLessMochiAdapter.tokens(appearance) }",
+            "OpenLessTheme(tokens)", "LocalOpenLessTokens provides body")
+        api.substringAfter("object OpenLessTheme {", "").function("invoke")
+            .requireParts("MochiRoot(", "reducedMotion = tokens.motion.reduced,")
+        val provider = bridge.function("MochiRoot")
+        provider.requireParts("CompositionLocalProvider(", "LocalMochiReduceMotion provides if (reducedMotion) true else null,")
+        assertFalse(provider.contains("mochiReduceMotion()") || provider.contains("currentMochiReduceMotion()"))
+    }
+
+    @Test
     fun persistentSceneRecordsOnlyTheBackgroundAndPageBeforeFloatingChrome() {
         val shell = compose.resolve("host/ComposeMochiShell.kt").readText()
         val rootCall = shell.substringAfter("fun ComposeMochiShell(").substringBefore("fun ComposeHostFallbackNotice(")
