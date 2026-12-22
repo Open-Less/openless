@@ -1,6 +1,5 @@
 package com.openless.app
 
-import android.animation.ValueAnimator
 import android.content.Context
 import android.view.MotionEvent
 import android.view.ViewConfiguration
@@ -22,6 +21,7 @@ import com.openless.app.mainui.compose.designsystem.OpenLessAppearance
 import com.openless.app.mainui.compose.designsystem.OpenLessMochiAdapter
 import com.openless.app.mainui.compose.designsystem.OpenLessOverlayControl
 import com.openless.app.mainui.compose.designsystem.OpenLessTheme
+import com.openless.app.mainui.compose.designsystem.currentReducedMotion
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.MainScope
 import kotlinx.coroutines.cancel
@@ -135,6 +135,7 @@ internal class ComposeOverlayBall(context: Context) : OverlayBallWindow(context)
         life.currentState = Lifecycle.State.CREATED
         face.setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnDetachedFromWindow)
         face.setContent {
+            val reduced = currentReducedMotion()
             val binding = buttonBinding
             val snapshot = binding.snapshot
             val zh = LocalConfiguration.current.locales[0].language == "zh"
@@ -149,7 +150,7 @@ internal class ComposeOverlayBall(context: Context) : OverlayBallWindow(context)
                 else -> t("按住录音，无障碍点击查看滑动手势", "Hold to record, accessibility click for swipe guide")
             }
             val appearance = OpenLessAppearance(dark = isSystemInDarkTheme(),
-                accessibility = OpenLessAccessibilityPreferences(reduceMotion = !ValueAnimator.areAnimatorsEnabled()))
+                accessibility = OpenLessAccessibilityPreferences(reduceMotion = reduced))
             OpenLessTheme(OpenLessMochiAdapter.tokens(appearance, backdropAvailable = false)) {
                 OpenLessOverlayControl(
                     label = label, symbol = glyph, expanded = snapshot.expanded,
