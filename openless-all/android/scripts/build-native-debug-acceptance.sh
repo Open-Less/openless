@@ -47,7 +47,7 @@ if [[ -n "${OPENLESS_NATIVE_IME_STAGE:-}" ]]; then
   mkdir -p "$stage/generatedAssets/native-ime"
   cp -a "$OPENLESS_NATIVE_IME_STAGE/". "$stage/generatedAssets/native-ime/"
 fi
-, but verify and extract fresh copies even when cached .so files exist.
+# Reuse the pinned archive contract, but verify and extract fresh copies even when cached .so files exist.
 IFS=$'\t' read -r archive_name archive_size archive_hash < <(node --input-type=module - "$ANDROID_ROOT/scripts/sherpa-onnx-android.mjs" <<'JS'
 import { pathToFileURL } from 'node:url';
 const { SHERPA_ONNX_ANDROID_ARCHIVE: a } = await import(pathToFileURL(process.argv[2]));
