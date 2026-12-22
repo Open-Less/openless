@@ -24,15 +24,18 @@ fn external_replay() {
     let load = |var: &str, file: &str| {
         fs::read(std::path::Path::new(&env::var(var).unwrap()).join(file)).unwrap()
     };
-    let mut d = Dictionary::new(
+    let packs = || {
         ["base.olx", "characters.olx", "english.olx"]
             .map(|file| {
                 let b = load("IME_PACKS", file);
                 let hash = Sha256::digest(&b).into();
                 Pack::load(b, hash).unwrap()
             })
-            .into(),
-    );
+            .into()
+    };
+    let ranked = env::var_os("IME_QUERY_RANKED").is_some();
+    let mut engine = ranked.then(|| NativeImeEngine::new(FULL, packs()).unwrap());
+    let mut d = Dictionary::new(if ranked { vec![] } else { packs() });
     let file = env::var("IME_MODEL").unwrap();
     let bytes = fs::read(&file).unwrap();
     let key = ResourceKey {
@@ -44,10 +47,15 @@ fn external_replay() {
     let model = Arc::new(CompactLm::parse(Arc::new(ResourceOwner::owned(key, bytes))).unwrap());
     // Match mobile's default single character model without treating it as
     // a word model. Keep existing replay scripts' combined mode available.
-    d.set_models(rank::Models {
+    let models = rank::Models {
         chars: Some(model.clone()),
         words: env::var_os("IME_CHAR_ONLY").is_none().then_some(model),
-    });
+    };
+    if let Some(engine) = &mut engine {
+        engine.set_models(models);
+    } else {
+        d.set_models(models);
+    }
     for row in fs::read_to_string(env::var("IME_CASES").unwrap())
         .unwrap()
         .lines()
@@ -59,9 +67,26 @@ fn external_replay() {
         let (_, stamp) = reserve(&mut session(raw), &d, FULL);
         let req = request(raw, stamp);
         let start = Instant::now();
-        let reply = decode(&req, &d, &mut Default::default());
+        let reply = if let Some(engine) = &mut engine {
+            engine
+                .query_ranked(
+                    &mut session(raw),
+                    &[],
+                    &|_, _| 0,
+                    openless_ime_engine::protocol::FieldKind::Normal,
+                )
+                .map(|(_, reply)| reply)
+        } else {
+            decode(&req, &d, &mut Default::default())
+        };
         let us = start.elapsed().as_micros();
         let choices = reply.map(|r| r.choices).unwrap_or_default();
+        if env::var_os("IME_SHOW_FIVE").is_some() {
+            println!(
+                "five\t{id}\t{:?}",
+                choices.iter().take(5).map(|c| &c.text).collect::<Vec<_>>()
+            );
+        }
         let rank = choices
             .iter()
             .position(|c| c.bytes.end == raw.len() && c.text == expected)
@@ -825,6 +850,40 @@ fn mixed_initials_compose_with_full_syllables_across_word_boundaries() {
         assert_eq!(first.bytes, 0..raw.len());
         assert!(!first.completion);
     }
+}
+
+#[test]
+fn explicit_acronym_boundaries_do_not_steal_lowercase_pinyin() {
+    let d = Dictionary::new(vec![
+        fixture(
+            Kind::Pinyin,
+            &[
+                ("ai", "爱", 1),
+                ("ni", "你", 500),
+                ("ai ni", "爱你", 200_000),
+            ],
+        ),
+        fixture(Kind::English, &[("ai", "AI", 999_999)]),
+    ]);
+    for (raw, expected) in [
+        ("ai", "爱"),
+        ("aini", "爱你"),
+        ("AiNi", "爱你"),
+        ("AI", "AI"),
+        ("AIni", "AI你"),
+    ] {
+        assert_eq!(top(&d, raw, FULL), expected, "{raw}");
+    }
+    assert!(query(&d, "ai", FULL).choices.iter().any(|c| c.text == "AI"));
+}
+
+#[test]
+fn full_transposition_scores_homophones_before_truncation() {
+    let words: Vec<_> = (0..48).map(|i| format!("甲{i}")).collect();
+    let mut rows: Vec<_> = words.iter().map(|w| ("zheng", w.as_str(), 1)).collect();
+    rows.push(("zheng", "高频字", 500_000));
+    let d = Dictionary::new(vec![fixture(Kind::Pinyin, &rows)]);
+    assert_eq!(top(&d, "zhneg", FULL), "高频字");
 }
 
 #[test]

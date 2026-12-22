@@ -187,6 +187,7 @@ impl NativeImeEngine {
             ranking::{rank_candidates, RankingContext},
         };
         let (ticket, mut reply) = self.query(tx, touches, personal)?;
+        let native_first = reply.choices.first().map(|c| c.id);
         let offset = |i| reply.raw[..i].chars().count() as u32;
         let context = RankingContext::new(offset(reply.raw.len())).with_field_kind(field);
         let pool = reply
@@ -213,6 +214,37 @@ impl NativeImeEngine {
             .candidates()
             .filter_map(|c| choices.remove(&c.id.0))
             .collect();
+        // The generic ranker sees a sum of negative per-token log scores,
+        // but not whether the path was a prediction or covered every key.
+        // Only restore an already safety-filtered winner; never synthesize
+        // candidates or replace the original transaction IDs / byte ranges.
+        if self.mode == Mode::Keys(Scheme::Full)
+            && field == openless_ime_engine::protocol::FieldKind::Normal
+            && touches.is_empty()
+        {
+            if let Some(pos) = reply
+                .choices
+                .iter()
+                .position(|c| Some(c.id) == native_first)
+            {
+                if pos > 0
+                    && prefer_complete(
+                        &self.dictionary,
+                        &reply.raw,
+                        &reply.choices[pos],
+                        &reply.choices[0],
+                    )
+                {
+                    let policy = tx.policy();
+                    let learned = policy.permits(DataUse::Learning)
+                        && policy.permits(DataUse::Context)
+                        && personal(tx.context().map_or("", |c| c.0), &reply.choices[0].text) > 0;
+                    if !learned {
+                        reply.choices[..=pos].rotate_right(1);
+                    }
+                }
+            }
+        }
         Ok((ticket, reply))
     }
 
@@ -308,6 +340,66 @@ impl NativeImeEngine {
         reply.publish(tx, ticket, current)
     }
 }
+fn prefer_complete(lex: &impl Lexicon, raw: &str, full: &Choice, leader: &Choice) -> bool {
+    if full.completion
+        || full.bytes.end != raw.len()
+        || (!leader.completion && leader.bytes.end == raw.len())
+        || matches!(full.source, Kind::Cjk | Kind::Literal)
+    {
+        return false;
+    }
+    // One trailing key repeat can accidentally spell an extra vowel. Keep
+    // the stronger prefix instead of forcing a spurious final syllable.
+    if leader.bytes.end + 1 == raw.len()
+        && raw.len() >= 2
+        && raw.as_bytes()[raw.len() - 1] == raw.as_bytes()[raw.len() - 2]
+        && !leader.completion
+    {
+        return false;
+    }
+    // An explicitly cased name is strong evidence only if preserved verbatim.
+    let explicit = raw.bytes().any(|b| b.is_ascii_uppercase())
+        && raw
+            .split(|c: char| !c.is_ascii_uppercase())
+            .filter(|s| !s.is_empty())
+            .all(|s| full.text.contains(s));
+    let gap = leader.score.saturating_sub(full.score);
+    if explicit {
+        return gap <= 1_600;
+    }
+    if !raw.bytes().all(|b| b.is_ascii_lowercase() || b == b'\'')
+        || !full
+            .text
+            .chars()
+            .all(|c| ('\u{3400}'..='\u{9fff}').contains(&c))
+    {
+        return false;
+    }
+    if phonetic::legally_segmented(raw.as_bytes()) {
+        // Limit the allowance to one ordinary missing token per two Han
+        // characters. Weak concatenations still lose to strong prefixes.
+        let len = full.text.chars().count() as i64;
+        return gap <= 1_400 * ((len + 1) / 2).min(3) && full.score >= -1_400 * len;
+    }
+    // A short, otherwise illegal run must have a one-swap syllable repair,
+    // not merely an initials path, before it can displace a prefix.
+    if !(4..=6).contains(&raw.len()) || full.text.chars().count() != 1 || gap > 1_200 {
+        return false;
+    }
+    let mut letters = raw.as_bytes().to_vec();
+    (1..letters.len()).any(|i| {
+        letters.swap(i - 1, i);
+        let matches = lex.packs().filter(|p| p.kind == Kind::Pinyin).any(|pack| {
+            letters
+                .iter()
+                .try_fold(pack.root(), |node, &b| node.child(b))
+                .is_some_and(|node| node.postings().any(|(word, _)| word == full.text))
+        });
+        letters.swap(i - 1, i);
+        matches
+    })
+}
+
 impl Reply {
     pub fn choices(&self) -> &[Choice] {
         &self.choices
@@ -317,6 +409,72 @@ impl Reply {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn full_span_requires_evidence_and_retains_identity() {
+        use super::super::tests::fixture;
+        let d = lexicon::Dictionary::new(vec![fixture(Kind::Pinyin, &[("zheng", "正", 10)])]);
+        let mut full = Choice {
+            id: CandidateId(19),
+            text: "正".into(),
+            bytes: 0..5,
+            source: Kind::Pinyin,
+            score: -1500,
+            completion: false,
+        };
+        let prefix = Choice {
+            id: CandidateId(3),
+            text: "着呢".into(),
+            bytes: 0..4,
+            score: -800,
+            ..full.clone()
+        };
+        assert!(prefer_complete(&d, "zhneg", &full, &prefix));
+        full.text = "真".into();
+        assert!(!prefer_complete(&d, "zhneg", &full, &prefix));
+        full.text = "你好".into();
+        assert!(prefer_complete(&d, "nihao", &full, &prefix));
+        assert!(!prefer_complete(&d, "nihoo", &full, &prefix));
+        full.score = -4000;
+        assert!(!prefer_complete(&d, "nihao", &full, &prefix));
+        assert_eq!(prefix.bytes, 0..4);
+        assert_eq!(full.id, CandidateId(19));
+    }
+
+    #[test]
+    fn transaction_keeps_learned_prefix_and_original_consume_ranges() {
+        let pack = super::super::tests::fixture(
+            Kind::Pinyin,
+            &[("ni", "你", 1_000_000), ("ni hao", "你好", 10_000)],
+        );
+        let mut engine = NativeImeEngine::new(Mode::Keys(Scheme::Full), vec![pack]).unwrap();
+        engine.set_models(Models::default());
+        for (boost, expected) in [(0, "你好"), (600, "你")] {
+            let mut tx = ImeTransaction::new(SessionId(17));
+            tx.enter_editor(
+                PrivacyPolicy {
+                    field: FieldKind::Normal,
+                    allow_personalization: true,
+                },
+                Target::Verified,
+            )
+            .unwrap();
+            tx.refresh(0..0, "nihao", "", " ").unwrap();
+            let (ticket, reply) = engine
+                .query_ranked(
+                    &mut tx,
+                    &[],
+                    &|_, word| if word == "你" { boost } else { 0 },
+                    openless_ime_engine::protocol::FieldKind::Normal,
+                )
+                .unwrap();
+            assert_eq!(reply.choices[0].text, expected);
+            let partial = reply.choices.iter().find(|c| c.text == "你").unwrap();
+            assert_eq!(partial.bytes, 0..2);
+            assert_eq!(partial.id, CandidateId(2));
+            engine.publish(&mut tx, ticket, reply).unwrap();
+        }
+    }
 
     #[test]
     fn candidate_only_generation_uses_dictionary_generation_and_preserves_editor_scope() {

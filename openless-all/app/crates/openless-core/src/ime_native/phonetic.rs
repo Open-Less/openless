@@ -134,12 +134,34 @@ fn mixed_initial(raw: &[u8]) -> Option<&str> {
 
 const NAME_SPAN: usize = 16;
 const TAIL_LIMIT: usize = 16;
+const TRANSPOSE_COST: i64 = -350;
+
+// Only an entire, conventionally capitalized acronym marks a boundary.
+// Do not split title case (AiNi) or a longer uppercase sequence (NIHAO).
+fn acronym_start(raw: &[u8], start: usize) -> bool {
+    if !raw[start].is_ascii_uppercase() || (start > 0 && raw[start - 1].is_ascii_uppercase()) {
+        return false;
+    }
+    let len = raw[start..]
+        .iter()
+        .take(NAME_SPAN + 1)
+        .take_while(|b| b.is_ascii_uppercase())
+        .count();
+    if !(2..=NAME_SPAN).contains(&len) {
+        return false;
+    }
+    let run = &raw[start..start + len];
+    let Ok(text) = std::str::from_utf8(run) else {
+        return false;
+    };
+    crate::ime_joint::english::canonical(&text.to_ascii_lowercase()) == Some(text)
+}
 
 /// A valid orthographic segmentation disables destructive correction for the
 /// whole query.  In particular `xian` must retain both `xian` and `xi'an`,
 /// while edits are reserved for genuinely unsegmentable input. An apostrophe
 /// is an explicit boundary, so it never makes a readable string illegible.
-fn legally_segmented(raw: &[u8]) -> bool {
+pub(super) fn legally_segmented(raw: &[u8]) -> bool {
     let mut ok = vec![false; raw.len() + 1];
     ok[0] = true;
     for i in 0..raw.len() {
@@ -274,6 +296,7 @@ pub(super) fn scan(req: &Request<'_>, lex: &impl Lexicon, start: usize) -> (Vec<
         }
     }
     let mut tails = Vec::new();
+    let mut swaps = Vec::new();
     let mut floor = 0;
     for pack in lex.packs() {
         let source = pack.kind;
@@ -394,6 +417,31 @@ pub(super) fn scan(req: &Request<'_>, lex: &impl Lexicon, start: usize) -> (Vec<
                 // Inspect at most 32 homophones per approximate state, never
                 // limiting the exact channel with the correction budget.
                 if correction {
+                    // For a complete transposed spelling the character table's
+                    // counts are all one. Truncating by posting order before LM
+                    // scoring loses even the most common characters. Keep a
+                    // bounded pool for the whole word, never a partial edit.
+                    if !repair_forbidden
+                        && start == 0
+                        && at == raw.len()
+                        && at >= 4
+                        && touch == Some(TRANSPOSE_COST)
+                        && !fuzzy
+                    {
+                        swaps.extend(node.postings().take(256).map(|(word, frequency)| Edge {
+                            first_end: 0,
+                            initials: 0,
+                            end: at,
+                            word: word.into(),
+                            source,
+                            frequency,
+                            touch,
+                            completion: false,
+                            tier: INITIAL,
+                            spatial: false,
+                        }));
+                        continue;
+                    }
                     // The standalone nasal final en is shorter than the usual edit floor.
                     if at - start >= 3 || (&raw[start..at] == b"em" && node.ends_in_n()) {
                         corrected.extend(
@@ -688,7 +736,7 @@ pub(super) fn scan(req: &Request<'_>, lex: &impl Lexicon, start: usize) -> (Vec<
                     .filter(|b| b.is_ascii_lowercase() && **b != key)
                 {
                     if let Some(next) = node.child(b).and_then(|n| n.child(key)) {
-                        push(next, at + 2, -350);
+                        push(next, at + 2, TRANSPOSE_COST);
                     }
                 }
                 for &near in ime_pro::key_slips(key) {
@@ -787,8 +835,44 @@ pub(super) fn scan(req: &Request<'_>, lex: &impl Lexicon, start: usize) -> (Vec<
         }
     }
     result.extend(tails);
+    if !swaps.is_empty() {
+        // A direct transposition may compete with initial-only expansions
+        // but still cannot displace an exact spelling. Retain its edit cost.
+        let score = lex.models().lexical_prior();
+        swaps.sort_by_cached_key(|e| std::cmp::Reverse(score(e)));
+        swaps.truncate(8);
+        result.extend(swaps);
+    }
+    let full = mode == Mode::Keys(Scheme::Full);
+    let acronym = if full
+        && raw[start..]
+            .iter()
+            .take(NAME_SPAN)
+            .any(u8::is_ascii_uppercase)
+    {
+        read = read.max(start + 2 * NAME_SPAN);
+        (start..(start + NAME_SPAN).min(raw.len())).find(|&i| acronym_start(raw, i))
+    } else {
+        None
+    };
+    let ambiguous = full
+        && start == 0
+        && crate::ime_joint::english::ambiguous(req.raw)
+        && result.iter().any(|e| {
+            e.source == Kind::Pinyin
+                && e.end == raw.len()
+                && !e.completion
+                && e.touch.is_none()
+                && e.initials == 0
+        });
     for edge in result.iter_mut() {
         classify(edge);
+        if edge.tier == EXACT
+            && ((ambiguous && edge.source == Kind::English)
+                || (edge.source == Kind::Pinyin && acronym.is_some_and(|i| i < edge.end)))
+        {
+            edge.tier = INITIAL;
+        }
     }
     result.sort_unstable_by_key(|e| (e.end, e.completion, e.tier, std::cmp::Reverse(e.frequency)));
     (result, read)
