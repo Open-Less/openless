@@ -18,6 +18,9 @@ import androidx.compose.ui.test.SemanticsNodeInteraction
 import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertHasClickAction
 import androidx.compose.ui.test.click
+import androidx.compose.ui.test.hasAnyAncestor
+import androidx.compose.ui.test.hasTestTag
+import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
@@ -43,6 +46,7 @@ import com.openless.app.mainui.compose.routes.home.rememberFirstUseAction
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import org.junit.Assume.assumeFalse
 import org.junit.Rule
 import org.junit.Test
 
@@ -87,6 +91,58 @@ class HomeShortcutSemanticsTest {
         rule.runOnIdle { assertTrue(clicks.isEmpty()) }
         button.performTouchInput { click() }
         rule.runOnIdle { assertEquals(listOf("voice"), clicks) }
+    }
+
+    @Test
+    fun successfulTouchKeepsThePressedFaceReleasingUnderTheSettingsPush() {
+        val host = ComposeHostState(bridge = Issue14UiState(lifecycle = LifecycleState.STARTED))
+        var reduced = false
+        rule.setContent {
+            val systemReduced = currentReducedMotion()
+            SideEffect { reduced = systemReduced }
+            ComposeMochiShell(host, {})
+        }
+        assumeFalse(rule.runOnIdle { reduced })
+        val tag = HomeRouteSemantics.shortcut(OverviewShortcutDestination.TypingPrefs)
+        val card = rule.onNodeWithTag(tag).performScrollTo()
+        val stale = requireNotNull(card.fetchSemanticsNode().config[SemanticsActions.OnClick].action)
+        // The pushed page repeats the title. Measure only the transformed text under HOME's mask.
+        val label = rule.onNode(hasAnyAncestor(hasTestTag(tag)) and hasText("打字设置"), useUnmergedTree = true)
+        val id = label.fetchSemanticsNode().id
+        fun width(): Float = label.fetchSemanticsNode().let {
+            assertEquals(id, it.id)
+            it.boundsInRoot.width
+        }
+        val rest = width()
+        val neighbor = labelBounds("添加键盘").width
+        val back = rule.onNodeWithTag(NAVIGATION_BACK)
+        val clock = rule.mainClock
+        clock.autoAdvance = false
+        try {
+            card.performTouchInput { down(center) }
+            clock.advanceTimeBy(288L)
+            val held = width()
+            assertEquals(rest * .96f, held, .1f)
+            card.performTouchInput { up() }
+            clock.advanceTimeBy(64L)
+            card.assertDoesNotExist() // masked from the merged tree, but still placed during push
+            val entering = back.fetchSemanticsNode().positionInRoot.x
+            val releasing = width()
+            assertTrue(held < releasing && releasing < rest)
+            clock.advanceTimeBy(128L)
+            assertTrue(back.fetchSemanticsNode().positionInRoot.x < entering)
+            assertTrue(width() > rest)
+            assertEquals(neighbor, labelBounds("添加键盘").width, .1f)
+        } finally {
+            clock.autoAdvance = true
+        }
+        rule.onNodeWithText("当前版本尚未提供打字设置。", useUnmergedTree = true).assertExists()
+        back.performClick()
+        assertEquals(rest, width(), .1f)
+        rule.runOnIdle { stale() }
+        back.assertDoesNotExist()
+        card.performSemanticsAction(SemanticsActions.OnClick)
+        rule.onNodeWithText("当前版本尚未提供打字设置。", useUnmergedTree = true).assertExists()
     }
 
     @Test
@@ -238,12 +294,17 @@ class HomeShortcutSemanticsTest {
         back.assertDoesNotExist()
         val beforeFabButton = start.fetchSemanticsNode().id
         val beforeFab = capture(start)
+        val beforeFabCard = capture(typing)
         rule.runOnIdle { host.value = home.copy(primaryNavigation = home.primaryNavigation.copy(fabMenuOpen = true)) }
         start.assertDoesNotExist()
         assertEquals(titleId, title.fetchSemanticsNode().id)
         rule.runOnIdle { host.value = home }
         assertOnlyActionRebound(beforeFabButton)
-        rule.runOnIdle { beforeFab() }
+        rule.runOnIdle { beforeFab(); beforeFabCard() }
+        back.assertDoesNotExist()
+        typing.performSemanticsAction(SemanticsActions.OnClick)
+        rule.onNodeWithText("当前版本尚未提供打字设置。", useUnmergedTree = true).assertExists()
+        back.performClick()
         back.assertDoesNotExist()
         start.performSemanticsAction(SemanticsActions.OnClick)
         rule.onNodeWithText("当前版本尚未提供添加键盘步骤。", useUnmergedTree = true).assertExists()

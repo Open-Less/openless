@@ -94,9 +94,7 @@ fun HomeRoute(
             HomePosters()
             HomeAvailability(state, onIntent)
             HomeStatistics(state, onIntent, onShortcut, shortcutOwner)
-            // Both clickable and ButtonCore dispatch through mutable callbacks. Retained
-            // actions must keep their old nodes, not follow a new foreground binding.
-            key(shortcutOwner) { HomeShortcutGrid(onShortcut) }
+            HomeShortcutGrid(onShortcut, shortcutOwner)
             if (reserveDockClearance) Spacer(modifier = Modifier.height(tokens.spacing.dockClearance))
         }
     }
@@ -215,7 +213,7 @@ private fun HomeStatisticsUnavailable(
 
 /** P01 settings group: four independent shortcut cards in a two-column grid. */
 @Composable
-private fun HomeShortcutGrid(onShortcut: (OverviewShortcutDestination) -> Unit) {
+private fun HomeShortcutGrid(onShortcut: (OverviewShortcutDestination) -> Unit, shortcutOwner: Any?) {
     val tokens = OpenLessTheme.tokens
     Column(
         Modifier.fillMaxWidth().testTag(HomeRouteSemantics.SHORTCUTS),
@@ -236,6 +234,7 @@ private fun HomeShortcutGrid(onShortcut: (OverviewShortcutDestination) -> Unit) 
             ) {
                 row.forEach { destination ->
                     OpenLessHomeShortcutCard(
+                        actionKey = shortcutOwner,
                         label = homeShortcutLabel(destination),
                         icon = { tint -> OpenLessGlyph(homeShortcutIcon(destination), 24.dp, tint) },
                         onClick = { onShortcut(destination) },

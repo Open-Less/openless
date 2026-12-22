@@ -133,7 +133,7 @@ class HomeRouteContractTest {
             "overviewStatisticsState(state)",
             "onIntent(OverviewIntent.OpenHistory)",
             "onShortcut(OverviewShortcutDestination.Installation)",
-            "actionKey = shortcutOwner",
+            "HomeShortcutGrid(onShortcut, shortcutOwner)",
             "onAction = key(shortcutOwner) { rememberFirstUseAction(onShortcut) }",
             "OpenLessStatisticsCard(",
             "OpenLessHomeShortcutCard(",
@@ -141,6 +141,11 @@ class HomeRouteContractTest {
             "OverviewShortcutDestination.entries.chunked(2)",
             "HomeRouteSemantics.shortcut(destination)",
         ).forEach { assertTrue("HomeRoute is missing $it", route.contains(it)) }
+        // Neither binding may satisfy the other one's foreground ownership contract.
+        val empty = route.substringAfter("OverviewStatisticsState.FirstUse ->").substringBefore("is OverviewStatisticsState.Loaded")
+        val shortcut = route.substringAfter("OpenLessHomeShortcutCard(").substringBefore("onClick = { onShortcut(destination) }")
+        assertTrue(empty.contains("actionKey = shortcutOwner"))
+        assertTrue(shortcut.contains("actionKey = shortcutOwner"))
 
         val shell = root.resolve("host/ComposeMochiShell.kt").readText()
         assertFalse(shell.contains("OverviewShortcuts("))

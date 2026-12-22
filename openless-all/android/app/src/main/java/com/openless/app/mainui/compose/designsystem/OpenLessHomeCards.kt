@@ -22,6 +22,7 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.movableContentOf
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -280,6 +281,15 @@ fun OpenLessHomeShortcutCard(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
     icon: @Composable (Color) -> Unit = {},
+) = OpenLessHomeShortcutCard(Unit, label, onClick, modifier, icon)
+
+@Composable
+internal fun OpenLessHomeShortcutCard(
+    actionKey: Any?,
+    label: String,
+    onClick: () -> Unit,
+    modifier: Modifier,
+    icon: @Composable (Color) -> Unit,
 ) {
     val tokens = OpenLessTheme.tokens
     val interactions = remember { MutableInteractionSource() }
@@ -289,26 +299,20 @@ fun OpenLessHomeShortcutCard(
         animationSpec = if (pressed) ShortcutPress else ShortcutRelease,
         label = "home shortcut press",
     )
-    Box(
-        modifier
-            .clickable(
-                interactionSource = interactions,
-                indication = null,
-                role = Role.Button,
-                onClick = onClick,
-            )
-            // Transform the card and indication together, not the focus or touch target.
-            .graphicsLayer {
-                val amount = compression?.value ?: 0f
-                scaleX = 1f - .04f * amount
-                scaleY = 1f - .055f * amount
-                translationY = 1.dp.toPx() * amount
-                shape = tokens.shapes.card
-                clip = true
-            }
-            .indication(interactions, LocalIndication.current),
-    ) {
-        HomeListCard(Modifier.fillMaxWidth()) {
+    // Move the same face between input nodes. The source still draws during the push.
+    val face = remember { movableContentOf<@Composable () -> Unit> { it() } }
+    val visual = Modifier.fillMaxWidth()
+        .graphicsLayer {
+            val amount = compression?.value ?: 0f
+            scaleX = 1f - .04f * amount
+            scaleY = 1f - .055f * amount
+            translationY = 1.dp.toPx() * amount
+            shape = tokens.shapes.card
+            clip = true
+        }
+        .indication(interactions, LocalIndication.current)
+    val content: @Composable () -> Unit = {
+        HomeListCard(visual) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -327,6 +331,18 @@ fun OpenLessHomeShortcutCard(
                 }
             }
         }
+    }
+    // A captured semantics action reads its clickable node's latest callback. Never
+    // update that node in place with the next foreground's authority.
+    key(actionKey) {
+        Box(
+            modifier.clickable(
+                interactionSource = interactions,
+                indication = null,
+                role = Role.Button,
+                onClick = onClick,
+            ),
+        ) { face(content) }
     }
 }
 
