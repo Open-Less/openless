@@ -1194,6 +1194,19 @@ impl<E: HostExecutor> HostBridge<E> {
         }
         let engine = ime_native::NativeImeEngine::new(self.controller.native_engine.mode, packs)
             .map_err(|_| invalid())?;
+        #[cfg(any(target_os = "android", test))]
+        let engine = {
+            let mut engine = engine;
+            match crate::ime_compact_lm::staged_android_chars(dir) {
+                Ok(Some(chars)) => {
+                    engine.set_models(ime_native::Models { chars: Some(chars), words: None });
+                    log::info!("native IME: R5 debug character LM active, word evidence off");
+                }
+                Ok(None) => {}
+                Err(error) => log::warn!("native IME: optional character LM skipped: {error}"),
+            }
+            engine
+        };
         // Publish the complete verified generation together. The verified character pack
         // supplies CJK recall without adding an unverified reading-table side channel.
         self.controller.native_engine = engine;

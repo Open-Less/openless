@@ -233,6 +233,21 @@ mod span_tests {
     }
 
     #[test]
+    fn first_syllable_bonus_does_not_reward_extra_word_splits() {
+        // The phrase narrowly beats the two singletons on their lexical priors.
+        // Both begin with zhong, so a boundary preference must not reverse it.
+        let d = Dictionary::new(vec![fixture(
+            Kind::Pinyin,
+            &[
+                ("zhong guo", "中国", 2_300),
+                ("zhong", "种", 1_000_000),
+                ("guo", "过", 1_000_000),
+            ],
+        )]);
+        assert_eq!(query(&d, "zhongguo", FULL).choices[0].text, "中国");
+    }
+
+    #[test]
     fn long_nine_keeps_tier_then_score() {
         let rows = vec![
             row(9, "甲乙丙", 1, 99),
@@ -535,8 +550,7 @@ pub(super) fn search(req: &Request<'_>, lex: &impl Lexicon, cache: &mut Cache) -
                 continue;
             }
         }
-        let mut floor = i64::MIN;
-        let floor_tier = phonetic::FUZZY;
+        let mut beam_tail = None;
         let mut best = [[i64::MIN; 22]; phonetic::FUZZY as usize + 1];
         edges.retain(|(at, edge, _)| {
             if prefixes[*at].is_empty() {
@@ -581,7 +595,14 @@ pub(super) fn search(req: &Request<'_>, lex: &impl Lexicon, cache: &mut Cache) -
                 if path.edited && edge.touch.is_some() {
                     continue;
                 }
-                let base = path.score + prior + eos + rank::l1(req, last, edge);
+                // A first-syllable boundary is evidence once per composition,
+                // not once per token. Include it in the model's upper bound.
+                let boundary_bonus = if at == 0 {
+                    edge.first_end.saturating_sub(2) as i64 * 10
+                } else {
+                    0
+                };
+                let base = path.score + prior + eos + rank::l1(req, last, edge) + boundary_bonus;
                 let edited = path.edited || edge.touch.is_some();
                 let languages = path.languages | if edge.source == Kind::English { 1 } else { 2 };
                 let first_end = if at == 0 {
@@ -594,17 +615,20 @@ pub(super) fn search(req: &Request<'_>, lex: &impl Lexicon, cache: &mut Cache) -
                 let class = channel(languages, edited, edge.completion, first_end);
                 let tier = path.tier.max(edge.tier);
                 let winner = &mut best[usize::from(tier)][class];
-                // Never compare a clean prefix against an abbreviation's floor.
-                let threshold = if tier < floor_tier { i64::MIN } else { floor };
+                let completion = edge.completion && (edge.end != n || n <= 8);
                 // A relative beam on intermediate states limits very unlikely
                 // segmentations while retaining a winner per channel. The last
                 // beam has no relative cutoff so rare direct hits stay pageable.
                 let cutoff = if end < n {
-                    threshold.min(*winner).max(winner.saturating_sub(relative))
+                    winner.saturating_sub(relative)
                 } else {
-                    threshold.min(*winner)
+                    i64::MIN
                 };
-                if base + upper < cutoff {
+                // Match prune's primary key. Once a full beam survives dedup,
+                // strictly worse paths cannot enter it. Keep ties for diversity.
+                let outside_beam =
+                    |score| beam_tail.is_some_and(|tail| (tier, completion, Reverse(score)) > tail);
+                if base + upper < cutoff || (end == n && outside_beam(base + upper)) {
                     continue;
                 }
                 // Different surfaces with identical LM histories have the same
@@ -617,12 +641,14 @@ pub(super) fn search(req: &Request<'_>, lex: &impl Lexicon, cache: &mut Cache) -
                     valid |= bit;
                 }
                 let (delta, history) = memo[path.state];
-                let score =
-                    base + delta + i64::try_from(first_end.saturating_sub(2)).unwrap_or(0) * 10;
+                let score = base + delta;
                 if score < cutoff {
                     continue;
                 }
                 *winner = (*winner).max(score);
+                if outside_beam(score) {
+                    continue;
+                }
                 let mut text = String::with_capacity(path.text.len() + edge.word.len());
                 text.push_str(&path.text);
                 text.push_str(&edge.word);
@@ -636,15 +662,15 @@ pub(super) fn search(req: &Request<'_>, lex: &impl Lexicon, cache: &mut Cache) -
                     first_end,
                     edited,
                     languages,
-                    completion: edge.completion && (edge.end != n || n <= 8),
+                    completion,
                     tier,
                     spatial: path.spatial || edge.spatial,
                 });
-                if target.len() >= cap + 12 || (target.len() == cap && floor == i64::MIN) {
+                if target.len() >= cap + 12 || (target.len() == cap && beam_tail.is_none()) {
                     prune(target, cap);
-                    if target.len() == cap && target.iter().all(|p| !p.completion) {
-                        floor = target.iter().map(|p| p.score).min().unwrap();
-                    }
+                    beam_tail = target
+                        .get(cap - 1)
+                        .map(|p| (p.tier, p.completion, Reverse(p.score)));
                 }
             }
         }

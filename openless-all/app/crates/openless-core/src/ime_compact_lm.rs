@@ -391,6 +391,39 @@ fn load_model(
     }))
 }
 
+/// Android stages this exact manifest only for BuildConfig.DEBUG (the JNI
+/// library itself is optimized). Never publish a debug model to other actors.
+/// Native word evidence is off by default: don't parse a second unused table.
+#[cfg(any(target_os = "android", test))]
+pub(crate) fn staged_android_chars(
+    dir: &std::path::Path,
+) -> Result<Option<Arc<CompactLm>>, String> {
+    const MANIFEST_SHA256: &str =
+        "9d84a0aff2f6cef4e2ed65149567e350bb0910a17441f4584933e7062621200c";
+    let file = match crate::fs_ops::open_file(&dir.join("native-lm-manifest.json")) {
+        Ok(file) => file,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e.to_string()),
+    };
+    let mut bytes = Vec::new();
+    file.take(16 * 1024)
+        .read_to_end(&mut bytes)
+        .map_err(|e| e.to_string())?;
+    if hex::encode(Sha256::digest(&bytes)) != MANIFEST_SHA256 {
+        return Err("unexpected Android debug LM manifest".into());
+    }
+    let manifest: serde_json::Value = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
+    let hash = manifest["models"]["chars"]["sha256"]
+        .as_str()
+        .ok_or_else(invalid)?;
+    let registry = crate::ime_resources::shared_registry();
+    let ticket = registry
+        .optional_ticket(true, 200, false, true)
+        .ok_or_else(|| "compact LM disabled under memory pressure".to_string())?;
+    let chars = load_model(registry, ticket, &dir.join("char-3gram.olzhng1"), hash)?;
+    registry.publish_optional(ticket, || Ok(Some(chars)))
+}
+
 const MAX_MODEL_BYTES: u64 = 64 * 1024 * 1024;
 
 pub fn snapshot() -> Option<Arc<CompactLm>> {
@@ -715,6 +748,28 @@ pub(crate) mod tests {
             })
             .is_err());
         assert!(!published);
+    }
+
+    #[test]
+    fn android_chars_absent_or_untrusted_manifest_is_not_loaded() {
+        let dir = std::env::temp_dir().join(format!("openless-lm-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir(&dir).unwrap();
+        assert!(staged_android_chars(&dir).unwrap().is_none());
+        std::fs::write(dir.join("native-lm-manifest.json"), b"{}").unwrap();
+        assert!(staged_android_chars(&dir).is_err());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    #[ignore = "requires local Android R5 debug assets"]
+    fn android_chars_real_r5_is_actor_local() {
+        let _test_lock = active_test_lock();
+        let _restore = ActiveRestore(snapshot_active());
+        *active_guard() = None;
+        let dir = std::path::PathBuf::from(std::env::var_os("OPENLESS_R5_DIR").unwrap());
+        let chars = staged_android_chars(&dir).unwrap().unwrap();
+        assert!(chars.ids.contains_key("你") && chars.ids.contains_key("好"));
+        assert!(snapshot_active().is_none());
     }
 
     #[test]
