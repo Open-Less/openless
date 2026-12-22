@@ -1,6 +1,35 @@
 // This presentation contract runs without opening a GPUI window or desktop session.
 const CARDS: &str = include_str!("../src/capsule/cards.rs");
 const CORE: &str = include_str!("../../../app/crates/openless-core/src/api.rs");
+const CAPSULE: &str = include_str!("../src/capsule/mod.rs");
+
+#[test]
+fn recording_meter_handle_loss_recreates_capsule_without_focus() {
+    let meter = CAPSULE
+        .split("fn set_meter(&mut self, level: f32, cx: &mut Context<Self>) {")
+        .nth(1)
+        .unwrap()
+        .split("\n    fn present_capsule")
+        .next()
+        .unwrap();
+
+    let detects_invalid_handle = meter
+        .find(".update(cx, |panel, _, cx| panel.request_level(cx))\n                    .is_ok()")
+        .unwrap();
+    let recreates_when_empty = meter.find("overlay.windows.is_empty()").unwrap();
+    let recreate_call = meter.find("overlay.show((*frame).clone()").unwrap();
+    assert!(detects_invalid_handle < recreates_when_empty);
+    assert!(recreates_when_empty < recreate_call);
+
+    let creation = CAPSULE
+        .split("let options = WindowOptions {")
+        .nth(1)
+        .unwrap()
+        .split("};")
+        .next()
+        .unwrap();
+    assert!(creation.contains("focus: false"));
+}
 
 #[test]
 fn linux_insert_fallback_returns_before_storing_text_or_showing_copy_card() {
