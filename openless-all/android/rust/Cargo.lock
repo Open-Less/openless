@@ -1583,7 +1583,7 @@ dependencies = [
 [[package]]
 name = "micyou-dsp"
 version = "0.1.0"
-source = "git+https://github.com/aeoform/openless.git?rev=373edcf1bbb3a70aae4cca61d9123ad3056fde35#373edcf1bbb3a70aae4cca61d9123ad3056fde35"
+source = "git+https://github.com/aeoform/openless.git?rev=40cf814e40271f892c9567ef648a20c640bc47f0#40cf814e40271f892c9567ef648a20c640bc47f0"
 dependencies = [
  "log",
  "micyou-infer",
@@ -1595,7 +1595,7 @@ dependencies = [
 [[package]]
 name = "micyou-infer"
 version = "0.1.0"
-source = "git+https://github.com/aeoform/openless.git?rev=373edcf1bbb3a70aae4cca61d9123ad3056fde35#373edcf1bbb3a70aae4cca61d9123ad3056fde35"
+source = "git+https://github.com/aeoform/openless.git?rev=40cf814e40271f892c9567ef648a20c640bc47f0#40cf814e40271f892c9567ef648a20c640bc47f0"
 
 [[package]]
 name = "mime"
@@ -1820,7 +1820,7 @@ dependencies = [
 [[package]]
 name = "openless-core"
 version = "0.1.0"
-source = "git+https://github.com/aeoform/openless.git?rev=373edcf1bbb3a70aae4cca61d9123ad3056fde35#373edcf1bbb3a70aae4cca61d9123ad3056fde35"
+source = "git+https://github.com/aeoform/openless.git?rev=40cf814e40271f892c9567ef648a20c640bc47f0#40cf814e40271f892c9567ef648a20c640bc47f0"
 dependencies = [
  "anyhow",
  "argon2",
@@ -1873,7 +1873,7 @@ dependencies = [
 [[package]]
 name = "openless-ime-engine"
 version = "0.1.0"
-source = "git+https://github.com/aeoform/openless.git?rev=373edcf1bbb3a70aae4cca61d9123ad3056fde35#373edcf1bbb3a70aae4cca61d9123ad3056fde35"
+source = "git+https://github.com/aeoform/openless.git?rev=40cf814e40271f892c9567ef648a20c640bc47f0#40cf814e40271f892c9567ef648a20c640bc47f0"
 
 [[package]]
 name = "p256"

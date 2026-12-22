@@ -50,14 +50,52 @@ class NativePinyinPreeditTest {
  * Uses the REAL Rust registry/controller/mailbox, not a fake JSON server. Editor is deterministic.
  */
 class ImeLiveSessionTest {
-    @Test fun validatedNativePackPublishesThroughActorAndCommitsOnce() {
+    private fun greetingPack(): ByteArray {
         val pool = "nihao".toByteArray() + byteArrayOf(0) +
             java.nio.ByteBuffer.allocate(4).order(java.nio.ByteOrder.LITTLE_ENDIAN).putInt(900).array() +
             "你好".toByteArray()
-        val pack = "OLX1".toByteArray() + byteArrayOf(0) +
+        return "OLX1".toByteArray() + byteArrayOf(0) +
             java.nio.ByteBuffer.allocate(12).order(java.nio.ByteOrder.LITTLE_ENDIAN)
                 .putInt(1).putInt(0).putInt(pool.size).array() + pool
-        val h = Harness(nativePack = pack)
+    }
+
+    @Test fun blockedNativeReplyShowsSegmentedDraftAndCannotRearmOldRows() {
+        val entered = CompletableFuture<Unit>()
+        val release = CompletableFuture<Unit>()
+        val h = Harness(nativePack = greetingPack(), afterNativeQuery = {
+            if (entered.complete(Unit)) release.get(10, TimeUnit.SECONDS)
+        })
+        try {
+            h.model.input("nihao")
+            entered.get(5, TimeUnit.SECONDS)
+            h.await { it.first == "nihao" && it.second.isEmpty() }
+            assertEquals("ni hao", h.model.presentedSpelling)
+            val pending = h.model.presentationSequence
+            h.model.input("m")
+            assertFalse(h.model.canPresent(pending))
+            release.complete(Unit)
+            h.await {
+                assertFalse(it.first == "nihao" && it.second.isNotEmpty())
+                it.first == "nihaom"
+            }
+            assertTrue(h.decoded.isEmpty())
+            assertEquals(0, h.editor.writes)
+        } finally { release.complete(Unit); h.model.close() }
+    }
+
+    @Test fun fullRecallPublishesContextOrderAfterPrefixProbe() {
+        val published = CompletableFuture<List<String>>()
+        val h = Harness(editor = FakeEditor().apply { text = "前"; caret = 1 },
+            pinyinRecall = { if (it == "nihao") listOf("你好", "拟好") else emptyList() },
+            contextRank = { rows -> rows.sortedBy { it != "拟好" } }, published = published)
+        try {
+            h.model.input("nihao")
+            assertEquals("拟好", published.get(5, TimeUnit.SECONDS).first())
+        } finally { h.model.close() }
+    }
+
+    @Test fun validatedNativePackPublishesThroughActorAndCommitsOnce() {
+        val h = Harness(nativePack = greetingPack())
         try {
             h.model.input("nihao")
             val rows = h.settledView { it.second.any { row -> row.text == "你好" } }.second
@@ -664,7 +702,9 @@ class ImeLiveSessionTest {
     }
     internal class Harness(val editor:FakeEditor=FakeEditor(), english:Boolean=false, pro:String="{}",cloud:((String,String)->String)?=null, calibration:Boolean=false,ai:((String,String)->String)?=null,history:()->org.json.JSONArray={org.json.JSONArray()},personalization:Boolean=true, owner:ImeWriterOwner=ImeWriterOwner(), fault:String="", decodeGate:CompletableFuture<List<String>>?=null,onExit:()->Unit={},preserve:(String,String)->Unit={_,_->},predictions:Boolean=true,
         partial: (String) -> Map<String, String> = { emptyMap() },
-        hostScene: String? = null, pinyinRecall: ((String) -> List<String>)? = null, nativePack: ByteArray? = null) {
+        hostScene: String? = null, pinyinRecall: ((String) -> List<String>)? = null, nativePack: ByteArray? = null,
+        afterNativeQuery: () -> Unit = {}, contextRank: (List<String>) -> List<String> = { it },
+        published: CompletableFuture<List<String>>? = null) {
         val scenes = java.util.Collections.synchronizedList(mutableListOf<String>())
         val studioViews=LinkedBlockingQueue<ImeStudioState>()
         fun awaitStudio(predicate:(ImeStudioState)->Boolean):ImeStudioState{var last:ImeStudioState?=null;val until=System.nanoTime()+TimeUnit.SECONDS.toNanos(5);while(System.nanoTime()<until){val state=studioViews.poll(100,TimeUnit.MILLISECONDS)?:continue;last=state;if(predicate(state))return state};error("studio timeout; last=$last")}
@@ -698,6 +738,10 @@ class ImeLiveSessionTest {
             }
             if(op=="dispatch") {
                 val body=JSONObject(payload).getJSONObject("command")
+                if (published != null && body.optString("command") == "publish_pro") {
+                    val rows = body.getJSONArray("results").getJSONArray(0)
+                    published.complete(List(rows.length()) { rows.getString(it) })
+                }
                 if(body.optString("command")=="native_glide_decode") assertFalse(body.has("dictionary"))
                 if(body.optString("command")=="predict_next") assertTrue((body.optJSONArray("dictionary")?.length()?:0)<=16)
                 if(body.optString("command")=="calibrate_touch") calibrated.add(body.getString("intended_key"))
@@ -705,18 +749,20 @@ class ImeLiveSessionTest {
                 if(body.optString("command")=="configure_scene") scenes.add(body.getString("scene"))
             }
             OpenLessNative.nativeImeActorLiveCall(op,handle,payload).also { reply ->
+                if (op == "dispatch" && payload.contains("query_native_candidates")) afterNativeQuery()
                 if (op == "dispatch" && payload.contains("calibrate_touch") && reply.contains("touch_calibrated")) acceptedCalibration.incrementAndGet()
             }
         },editor,object:ImeLiveDecoder{
             override val predictionsEnabled = predictions
             override fun recordPair(previous: String, word: String) { pairs.add(previous to word) }
-            override val fullPinyinRecall = pinyinRecall != null
+            override val fullPinyinRecall = pinyinRecall != null || nativePack != null
+            override fun rankContext(context: String, rows: List<String>) = contextRank(rows)
             override fun partialChoices(raw: String) = partial(raw)
             // Deterministic native predictor fixture, NOT a production dictionary.
             override fun predict(before:String)=CompletableFuture.completedFuture(if (!predictions) emptyList() else when(before){"你好"->listOf("世界");"hello "->listOf("world");else->emptyList()})
             override fun decode(raw:String):CompletableFuture<List<String>> {decoded.add(raw);pinyinRecall?.let { return CompletableFuture.completedFuture(it(raw)) };return decodeGate?:CompletableFuture.completedFuture(if(!english&&raw in listOf("nihao","ni'hao"))listOf("你好")else if(raw=="zong")listOf("总")else if(raw=="zhong")listOf("中")else if(raw=="hanyu")listOf("汉语")else if(raw=="ning")listOf("宁")else if(raw=="wqiy")listOf("你")else if(raw=="zhang")listOf("张","张三")else if(!english&&raw=="hello")listOf("喝咯")else if(raw=="page")(1..12).map{"候选$it"}else emptyList())}
             override fun localT9Words(digits:String):List<String> = when(digits){"64426"->listOf("你好");"64"->listOf("你");else->emptyList()}
-        },{raw,rows,hint->hints.offer(hint);views.offer(Pair(raw,rows))},onExit,hostScene=hostScene,learning=personalization,calibration=calibration,english=english,proConfig=pro,studio={studioViews.offer(it)},cloudTranslate=cloud,cloudAi=ai,clipboardHistory=history,writerOwner=owner,preserveDraft=preserve,requireNativeFullPinyin=false)
+        },{raw,rows,hint->hints.offer(hint);views.offer(Pair(raw,rows))},onExit,hostScene=hostScene,learning=personalization,calibration=calibration,english=english,proConfig=pro,studio={studioViews.offer(it)},cloudTranslate=cloud,cloudAi=ai,clipboardHistory=history,writerOwner=owner,preserveDraft=preserve,requireNativeFullPinyin=nativePack != null)
         private val lexicon = java.nio.file.Files.createTempDirectory("ime-live-lexicon").toFile().apply {
             nativePack?.let { resolve("base.olx").writeBytes(it) }
             resolve("zh.tsv").writeText("nihao\t你好\t100\nzhongguo\t中国\t90\njisuanji\t计算机\t80\nshurufa\t输入法\t70\ngongzuo\t工作\t60\n")

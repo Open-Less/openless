@@ -16,7 +16,7 @@ data class ImeLiveSnapshot(val state: JSONObject, val before: String, val after:
 }
 data class ImeLiveReceipt(val outcome: String, val snapshot: ImeLiveSnapshot?, val replaced: String)
 data class ImeLiveRow(val id: String, val text: String, val revision: String, val handwriting: Boolean = false)
-data class ImeStudioState(val raw:String,val source:String,val target:String,val preview:String?,val status:String,val ink:List<List<Pair<Float,Float>>>,val aiSource:String="",val aiPreview:String="",val aiStatus:String="",val aiSelection:Boolean=false,val aiBusy:Boolean=false)
+data class ImeStudioState(val raw:String,val source:String,val target:String,val preview:String?,val status:String,val ink:List<List<Pair<Float,Float>>>,val aiSource:String="",val aiPreview:String="",val aiStatus:String="",val aiSelection:Boolean=false,val aiBusy:Boolean=false,val cursor:Int = -1)
 interface ImeLivePort {
     fun previewTranslation(text: String): CompletableFuture<Boolean> = CompletableFuture.completedFuture(false)
     fun clearTranslation(): CompletableFuture<Unit> = CompletableFuture.completedFuture(Unit)
@@ -393,7 +393,7 @@ class ImeLiveSession(
     private var targetLanguage="en"
     private var ink:List<List<Pair<Float,Float>> > = emptyList()
     private var committedInk:List<List<Pair<Float,Float>> > = emptyList()
-    private fun paintStudio(){studio(ImeStudioState(raw,sourceLanguage,targetLanguage,translationPreview,translationStatus,ink,aiSource,aiPreview,aiStatus,aiSelection,aiBusy))}
+    private fun paintStudio(){studio(ImeStudioState(raw,sourceLanguage,targetLanguage,translationPreview,translationStatus,ink,aiSource,aiPreview,aiStatus,aiSelection,aiBusy,draftCursor))}
     /** Explicit extension editor edits are drafts, never host writes. */
     fun editToolSource(text: String) {
         if (blocked || text.codePointCount(0, text.length) > 1024) return
@@ -417,7 +417,19 @@ class ImeLiveSession(
         }
     }
     fun previewToolTranslation() { if(!blocked && translationEnabled) enqueue { refresh(capture()); queueTranslation() } }
-    fun selectTranslationTarget(code: String) { if(code !in listOf("zh","en","ja","ko")) return; if(!blocked) enqueue { targetLanguage=code; refresh(capture()); queueTranslation() } }
+    private var targetInitialized = false
+    fun selectTranslationTarget(code: String, initial: Boolean = false) {
+        if (blocked || code !in listOf("zh", "en", "ja", "ko")) return
+        enqueue {
+            // The settings lookup may finish after a tap or a renderer reattach.
+            if (initial && (targetInitialized || raw.isNotEmpty())) return@enqueue
+            targetInitialized = true
+            if (code == targetLanguage) { paintStudio(); return@enqueue }
+            targetLanguage = code
+            sendTranslationWhenReady = false
+            refresh(capture()); queueTranslation()
+        }
+    }
     fun cycleTranslationLanguage(source:Boolean){if(blocked)return;enqueue{val values=listOf("zh","en","ja","ko");if(source)sourceLanguage=values[(values.indexOf(sourceLanguage)+1)%4]else targetLanguage=values[(values.indexOf(targetLanguage)+1)%4];queueTranslation()}}
     fun cancelTranslation(){sendTranslationWhenReady=false;port.clearTranslation();translationPaused=true;translationGeneration.incrementAndGet();translationJob?.cancel(false);translationPreview=null;translationTicket="";translationStatus="已取消，原文保留";paintStudio();enqueue{command(JSONObject().put("command","cancel_translation"),paint=false)}}
     fun commitTranslation(){if(blocked)return;enqueue{if(translationPreview==null)return@enqueue;if(toolEditor){ val preview=translationPreview ?: return@enqueue; val snapshot=capture(); if(snapshot.state.getString("document_revision")!=knownDocumentRevision){translationPreview=null;translationTicket="";translationStatus="输入框已变化，未发送";paintStudio();return@enqueue}; if(port.previewTranslation(preview).get(800,TimeUnit.MILLISECONDS) && port.finishTranslation().get(800,TimeUnit.MILLISECONDS)){raw="";lastRows=emptyList();translationPreview=null;translationTicket="";translationStatus="已发送";invalidate();translationGeneration.incrementAndGet();translationJob?.cancel(false);refresh(capture());render(raw,lastRows,"");paintStudio()}else{translationStatus="输入框已变化，未发送";paintStudio()};return@enqueue };pushState(capture());val result=command(JSONObject().put("command","commit_translation").put("ticket",translationTicket),tolerate=true);if(events(result).none{it.optString("event")=="rejected"})drain(focus.get())}}
@@ -1495,11 +1507,30 @@ class ImeLiveSession(
             } }
             return
         }
-        if (requireNativeFullPinyin && !english && !literalDraft && !toolEditor &&
+        if (requireNativeFullPinyin && handle.isNotEmpty() && !english && !literalDraft && !toolEditor &&
             initialPro.optString("scheme", "full") == "full" && !t9Enabled &&
             ImePinyinRecall.isSpelling(source)) {
-            command(JSONObject().put("command", "query_native_candidates")
-                .put("scope", scope).put("revision", revision), tolerate = true, candidateEvent = event)
+            // Dispatch owns the serial actor. Only the display deadline may run
+            // alongside it; never issue another native command or arm a row here.
+            val sequence = presentationSequence
+            val preview = try {
+                translationTimer.schedule({
+                    synchronized(rendererLock) {
+                        if (!closed.get() && !blocked && event == epoch.get() &&
+                            sequence == presentationSequence && rendered.draft != source) {
+                            render(source, emptyList(), "", event)
+                        }
+                    }
+                }, 48, TimeUnit.MILLISECONDS)
+            } catch (e: java.util.concurrent.RejectedExecutionException) {
+                if (closed.get()) return else throw e
+            }
+            try {
+                if (event == epoch.get() && !closed.get()) command(JSONObject().put("command", "query_native_candidates")
+                    .put("scope", scope).put("revision", revision), tolerate = true, candidateEvent = event)
+            } finally {
+                preview.cancel(false)
+            }
             return
         }
         val plan=command(JSONObject().put("command","plan_pro").put("scope",scope).put("input",source).put("english",english||literalDraft),paint=false)
@@ -1567,7 +1598,7 @@ class ImeLiveSession(
             if (!androidFull) CompletableFuture.completedFuture(ranked to null)
             else ImePinyinRecall.fallback(source, ranked, { !closed.get() && event == epoch.get() }) { prefix ->
                 decodeCurrent(event) { decoder.decodePrefix(prefix) }
-            }.thenApply { rows to it }
+            }.thenApply { ranked to it }
         }.whenComplete { resultRows,error ->
             if(closed.get()||event!=epoch.get()||error!=null)return@whenComplete
             val (rows, prefix) = resultRows
