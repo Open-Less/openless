@@ -544,6 +544,7 @@ pub(crate) fn key_slips(key: u8) -> &'static [u8] {
 /// budget grows by one repair per extra syllable beyond the seventh,
 /// capped at 8, and at least the first seven syllables of context always
 /// stay reachable even when a late tail is unfixable.
+#[cfg(test)]
 fn neighbour_budget(input: &str, all: &[&str]) -> usize {
     // Count syllables by DP over the static table (a typo early in the input
     // must not stop the count there); apostrophe-separated parts are counted
@@ -578,6 +579,7 @@ fn neighbour_budget(input: &str, all: &[&str]) -> usize {
     }
 }
 
+#[cfg(test)]
 pub(crate) fn neighbor_queries(policy: PrivacyPolicy, input: &str) -> Vec<String> {
     if let Some(text) = nasal_query(policy, input) {
         return vec![text];
@@ -660,6 +662,7 @@ pub(crate) fn neighbor_queries(policy: PrivacyPolicy, input: &str) -> Vec<String
     out
 }
 
+#[cfg(test)]
 fn nasal_query(policy: PrivacyPolicy, input: &str) -> Option<String> {
     if input.len() > 128 || !input.bytes().all(|b| b.is_ascii_lowercase() || b == b'\'') {
         return None;

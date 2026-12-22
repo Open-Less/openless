@@ -400,7 +400,7 @@ pub(crate) fn staged_android_chars(
 ) -> Result<Option<Arc<CompactLm>>, String> {
     const MANIFEST_SHA256: &str =
         "9d84a0aff2f6cef4e2ed65149567e350bb0910a17441f4584933e7062621200c";
-    let file = match crate::fs_ops::open_file(&dir.join("native-lm-manifest.json")) {
+    let file = match crate::fs_ops::open_file(dir.join("native-lm-manifest.json")) {
         Ok(file) => file,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(e) => return Err(e.to_string()),

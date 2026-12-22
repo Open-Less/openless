@@ -5952,6 +5952,7 @@ dependencies = [
  "hex",
  "hmac 0.13.0",
  "jsonwebtoken",
+ "local-ip-address",
  "log",
  "md-5 0.11.0",
  "memmap2",
@@ -5960,10 +5961,12 @@ dependencies = [
  "num-rational",
  "num-traits",
  "once_cell",
+ "openless-ime-engine",
  "parking_lot",
  "regex",
  "reqwest",
  "rhai",
+ "ring",
  "roxmltree 0.21.3",
  "rusqlite",
  "rustls",
@@ -6075,6 +6078,10 @@ dependencies = [
  "uuid",
  "x509-parser",
 ]
+
+[[package]]
+name = "openless-ime-engine"
+version = "0.1.0"
 
 [[package]]
 name = "openless-ui"
