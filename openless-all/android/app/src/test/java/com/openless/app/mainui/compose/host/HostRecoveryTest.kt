@@ -46,6 +46,40 @@ class HostRecoveryTest {
         assertEquals(null, state.copy(bridge = bridge.copy(connection = ConnectionState.READY, error = null)).connectionNotice)
     }
 
+    @Test fun recoveryObservesMotionInsideTheSharedCompositionAboveItsOwnTheme() {
+        val root = generateSequence(File(System.getProperty("user.dir")).absoluteFile) { it.parentFile }
+            .first { it.resolve("app/build.gradle.kts").isFile }
+        val source = root.resolve("app/src/main/java/com/openless/app/NativeRecoveryUi.kt").readLines()
+        assertTrue("import com.openless.app.mainui.compose.designsystem.currentReducedMotion" in source)
+
+        // Bound each check to one top-level function. A read in another window cannot fix this root.
+        fun body(signature: String): List<String> {
+            val start = source.indices.single { source[it].startsWith(signature) }
+            val end = (start + 1 until source.size).first { source[it] == "}" }
+            return source.subList(start + 1, end).map { it.trim() }.filter { it.isNotEmpty() }
+        }
+
+        // A binding-time snapshot or a read under the theme's true override masks recovery from zero.
+        assertEquals(
+            listOf(
+                "setContent {",
+                "val preferences = OpenLessAccessibilityPreferences(reduceMotion = currentReducedMotion())",
+                "val appearance = OpenLessAppearance(dark = isSystemInDarkTheme(), accessibility = preferences)",
+                "OpenLessTheme(OpenLessMochiAdapter.tokens(appearance), content)",
+                "}",
+            ),
+            body("private fun ComposeView.setRecoveryContent(content: @Composable () -> Unit) {"),
+        )
+        val mounted = listOf("setRecoveryContent {", "val tokens = OpenLessTheme.tokens")
+        assertEquals(mounted, body("internal fun ComposeView.bindStartup(").take(mounted.size))
+        val dialog = body("internal fun permissionExplanation(")
+        val dialogMount = listOf(
+            "val view = ComposeView(dialog.context).apply {",
+            "setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed)",
+        ) + mounted
+        assertTrue(dialogMount in dialog.windowed(dialogMount.size))
+    }
+
     @Test fun explanationsAreOptionalAndCannotReplayRecording() {
         val root = generateSequence(File(System.getProperty("user.dir")).absoluteFile) { it.parentFile }
             .first { it.resolve("app/build.gradle.kts").isFile }
