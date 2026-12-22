@@ -920,6 +920,34 @@ fn statistical_models_resolve_homophones_and_invalidate_tickets() {
 }
 
 #[test]
+fn native_generate_text_full_pinyin_correction_regressions() {
+    let rows = [
+        ("ni", "你", 20),
+        ("hao", "好", 40),
+        ("ni hao", "你好", 500),
+        ("zheng", "正", 300),
+        ("zhong", "中", 200),
+        ("guo", "国", 200),
+        ("zhong guo", "中国", 500),
+        ("xian", "先", 100),
+        ("xi an", "西安", 90),
+    ];
+    let mut engine = NativeImeEngine::new(FULL, vec![fixture(Kind::Pinyin, &rows)]).unwrap();
+    let policy = PrivacyPolicy { field: FieldKind::Normal, allow_personalization: true };
+    let cases = [
+        ("nihao", "你好", "correct input leads"),
+        ("niha", "你好", "missing final letter"),
+        ("zhemg", "正", "adjacent transposition"),
+        ("zhongguo", "中国", "missing apostrophe preserves phrase"),
+        ("xian", "先", "legal segmentation keeps prefix ambiguity"),
+    ];
+    for (raw, expected, case) in cases {
+        let reply = engine.generate_text(raw, "", Scope { session_id: SessionId(51), editor_generation: 1, context_revision: 1 }, policy).unwrap();
+        assert_eq!(reply.choices.first().map(|c| c.text.as_str()), Some(expected), "{case}: {raw}");
+    }
+}
+
+#[test]
 fn production_engine_reserves_and_rejects_replaced_resources() {
     let mut engine =
         NativeImeEngine::new(FULL, vec![fixture(Kind::Pinyin, &[("ni", "你", 20)])]).unwrap();
