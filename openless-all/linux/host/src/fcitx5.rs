@@ -805,6 +805,43 @@ fn unknown_write(error: impl std::fmt::Display) -> BackendError {
 }
 
 #[cfg(target_os = "linux")]
+fn remote_target_allowed(program: &str) -> bool {
+    let name = program.trim().to_ascii_lowercase();
+    !name.is_empty() && !crate::host_context::is_sensitive_program(&name)
+        && !["ghostty", "ptyxis", "rio-term", "tabby", "terminology", "cosmic-term", "warp-terminal"]
+            .iter().any(|term| name.contains(term))
+        && !matches!(name.rsplit('/').next(), Some("rio" | "warp" | "xterm" | "eterm" | "mlterm" | "rxvt"))
+}
+
+#[cfg(all(test, target_os = "linux"))]
+#[test]
+fn remote_text_rejects_sensitive_and_unknown_targets() {
+    for name in ["", "  ", "KeePassXC", "org.gnome.Terminal", "com.mitchellh.ghostty", "ptyxis", "/usr/bin/st"] {
+        assert!(!remote_target_allowed(name));
+    }
+    assert!(remote_target_allowed("gedit"));
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) fn commit_remote_text(text: &str, authorized: impl FnOnce() -> bool) -> Result<(), &'static str> {
+    // Never use the general fallback path: no clipboard, synthetic keys or retargeting.
+    let lease = FcitxTargetLease::new(openless_core::SessionId::new());
+    let capture = send_bool_message_with_timeout("CaptureFocusedDictationTarget",
+        |message| message.append1(lease.ticket.clone()), Duration::from_millis(150));
+    if !matches!(capture, Ok(true)) { return Err("target-unavailable"); }
+    let program = send_string_message("DictationTargetProgram", |message| message.append1(lease.ticket.clone()))
+        .map_err(|_| "target-unavailable")?;
+    if !remote_target_allowed(&program)
+        || focused_input_program().as_deref() != Some(program.as_str()) {
+        return Err("target-unavailable");
+    }
+    if !authorized() { return Err("not-authorized"); }
+    commit_dictation_target(&lease.ticket, text).map_err(|error| {
+        if error.is_target_unavailable() { "target-unavailable" } else { "outcome-unknown" }
+    })
+}
+
+#[cfg(target_os = "linux")]
 fn commit_dictation_target(ticket: &str, text: &str) -> Result<(), BackendError> {
     match send_bool_message("CommitDictationTarget", |message| {
         message.append2(ticket, text)

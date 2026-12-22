@@ -1585,6 +1585,10 @@ pub trait RemoteInputApi: Send + Sync {
     fn connection_active(&self, _connection_id: SessionId) -> bool {
         false
     }
+    /// Check the current insertion preference and stream ownership before a direct write.
+    fn remote_text_allowed(&self, _connection_id: SessionId) -> bool {
+        false
+    }
     /// Paired devices for the settings UI. The default (hosts/core stubs
     /// without a device registry) reports an empty list rather than failing,
     /// so older hosts degrade to "no devices" instead of an error banner.

@@ -290,6 +290,7 @@ impl LinuxRemoteServerHandle {
 #[cfg(target_os = "linux")]
 struct WebState {
     backend: Arc<openless_core::OpenLessBackend>,
+    commits: RemoteCommits,
     cert_der: Vec<u8>,
     connections_shutdown: tokio::sync::watch::Receiver<bool>,
 }
@@ -738,6 +739,7 @@ async fn start_server(
     let (connections_shutdown, receiver) = tokio::sync::watch::channel(false);
     let state = Arc::new(WebState {
         backend,
+        commits: RemoteCommits::default(),
         cert_der,
         connections_shutdown: receiver.clone(),
     });
@@ -798,8 +800,10 @@ async fn start_server(
 async fn websocket_session(mut socket: WebSocket, state: Arc<WebState>, peer: IpAddr) {
     let connection_id = SessionId::new();
     let mut initial_shutdown=state.connections_shutdown.clone();
+    let text_requested;
     let auth = match bounded_handshake(socket.recv(),&mut initial_shutdown,Duration::from_secs(15)).await {
         Some(Some(Ok(Message::Text(text)))) => {
+            text_requested = requests_text(&text);
             state
                 .backend
                 .services()
@@ -821,9 +825,11 @@ async fn websocket_session(mut socket: WebSocket, state: Arc<WebState>, peer: Ip
         openless_core::RemoteAuthResult::Locked => (false, Some("locked")),
         openless_core::RemoteAuthResult::Revoked => (false, Some("revoked")),
     };
+    let text_enabled = ok && text_requested && state.backend.services().remote_input.remote_text_allowed(connection_id);
     let _ = socket
         .send(json_message(serde_json::json!({
             "type": "auth",
+            "commit_text": text_enabled,
             "ok": ok,
             "reason": reason,
         })))
@@ -859,6 +865,20 @@ async fn websocket_session(mut socket: WebSocket, state: Arc<WebState>, peer: Ip
                         }
                     }
                     Some(Ok(Message::Text(text))) => {
+                        if let Ok(value) = serde_json::from_str::<serde_json::Value>(&text) {
+                            if value["type"] == "commit_text" {
+                                let remote = state.backend.services().remote_input.clone();
+                                let allowed = text_enabled && remote_session.is_none() && pending_stop.is_none()
+                                    && remote.remote_text_allowed(connection_id);
+                                let reply = state.commits.submit(peer, allowed, &value, |body| async move {
+                                    tokio::task::spawn_blocking(move || {
+                                        crate::fcitx5::commit_remote_text(&body, || remote.remote_text_allowed(connection_id))
+                                    }).await.unwrap_or(Err("outcome-unknown"))
+                                }).await;
+                                if socket.send(json_message(reply)).await.is_err() { break; }
+                                continue;
+                            }
+                        }
                         let previous_session = remote_session;
                         if let Some(reply) = apply_control(
                             &text,
@@ -961,6 +981,50 @@ async fn websocket_session(mut socket: WebSocket, state: Arc<WebState>, peer: Ip
 #[cfg(target_os = "linux")]
 fn json_message(value: serde_json::Value) -> Message {
     Message::Text(value.to_string().into())
+}
+
+#[cfg(target_os = "linux")]
+fn requests_text(text: &str) -> bool {
+    serde_json::from_str::<serde_json::Value>(text)
+        .is_ok_and(|v| v["type"] == "hello" && v["commit_text"] == true)
+}
+
+// Remember reservations across reconnects, never bodies or credentials. Reserve before
+// the write (including unknown outcomes); fail closed rather than evict recent IDs.
+#[cfg(target_os = "linux")]
+#[derive(Default)]
+struct RemoteCommits(std::sync::Mutex<std::collections::HashMap<(IpAddr, String), Instant>>);
+
+#[cfg(target_os = "linux")]
+impl RemoteCommits {
+    fn reserve(&self, peer: IpAddr, id: &str) -> Result<(), &'static str> {
+        let mut seen = self.0.lock().map_err(|_| "busy")?;
+        seen.retain(|_, at| at.elapsed() < Duration::from_secs(600));
+        let key = (peer, id.to_owned());
+        if seen.contains_key(&key) { return Err("duplicate"); }
+        if seen.len() >= 4096 { return Err("busy"); }
+        seen.insert(key, Instant::now());
+        Ok(())
+    }
+
+    async fn submit<F: std::future::Future<Output = Result<(), &'static str>>>(
+        &self, peer: IpAddr, allowed: bool, request: &serde_json::Value,
+        write: impl FnOnce(String) -> F,
+    ) -> serde_json::Value {
+        let id = request["id"].as_str().filter(|s| (1..=64).contains(&s.len())
+            && s.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_')));
+        let body = request["text"].as_str().filter(|s| s.len() <= 4096 && !s.trim().is_empty()
+            && !s.chars().any(|c| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}')));
+        let result = match (allowed, id, body) {
+            (false, _, _) => Err("not-authorized"),
+            (true, Some(id), Some(body)) => match self.reserve(peer, id) {
+                Ok(()) => write(body.to_owned()).await,
+                Err(reason) => Err(reason),
+            },
+            _ => Err("invalid-request"),
+        };
+        serde_json::json!({"type":"commit_text_ack", "id":id, "ok":result.is_ok(), "reason":result.err()})
+    }
 }
 
 #[cfg(target_os = "linux")]
@@ -1193,6 +1257,56 @@ mod tests {
             .await
             .unwrap();
         (backend, connection, data_dir)
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn remote_text_requires_opt_in_and_current_authority() {
+        assert!(!requests_text(r#"{"type":"hello"}"#));
+        assert!(!requests_text(r#"{"type":"hello","commit_text":"true"}"#));
+        assert!(requests_text(r#"{"type":"hello","commit_text":true}"#));
+        let (backend, connection, _dir) = connected_remote_fixture(Arc::new(
+            openless_core::testing::RecordingRemoteInputRuntime::default(),
+        )).await;
+        let remote = &backend.services().remote_input;
+        assert!(!remote.remote_text_allowed(SessionId::new()));
+        assert!(remote.remote_text_allowed(connection));
+        remote.set_insert(connection, false).await.unwrap();
+        assert!(!remote.remote_text_allowed(connection));
+        remote.set_insert(connection, true).await.unwrap();
+        let stream = remote.start_stream(connection).await.unwrap();
+        assert!(!remote.remote_text_allowed(connection));
+        remote.cancel_stream(connection, stream).await.unwrap();
+        assert!(remote.remote_text_allowed(connection));
+        let device = remote.paired_devices().await.unwrap().remove(0);
+        remote.revoke_paired_device(&device.id).await.unwrap();
+        assert!(!remote.remote_text_allowed(connection));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn remote_text_ack_only_after_commit_and_no_replay() {
+        let commits = RemoteCommits::default();
+        let peer = IpAddr::V4(Ipv4Addr::LOCALHOST);
+        let req = serde_json::json!({"type":"commit_text","id":"a-1","text":"测试"});
+        let never = |_: String| async { panic!("unexpected write") };
+        assert_eq!(commits.submit(peer, false, &req, never).await["ok"], false);
+        for bad in ["", "  ", "x\n", "x\r", "a\t", "x\0", "x\u{2028}", &"界".repeat(1366)] {
+            let mut invalid = req.clone();
+            invalid["text"] = bad.into();
+            assert_eq!(commits.submit(peer, true, &invalid, never).await["reason"], "invalid-request");
+        }
+        let ack = commits.submit(peer, true, &req, |body| async move {
+            assert_eq!(body, "测试");
+            Ok(())
+        }).await;
+        assert_eq!(ack, serde_json::json!({"type":"commit_text_ack","id":"a-1","ok":true,"reason":null}));
+        assert_eq!(commits.submit(peer, true, &req, never).await["reason"], "duplicate");
+        let mut failed = req.clone();
+        failed["id"] = "b".into();
+        let ack = commits.submit(peer, true, &failed, |_| async { Err("outcome-unknown") }).await;
+        assert_eq!(ack["ok"], false);
+        assert_eq!(commits.submit(peer, true, &failed, never).await["reason"], "duplicate");
     }
 
     #[cfg(target_os = "linux")]

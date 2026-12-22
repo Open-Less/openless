@@ -810,6 +810,13 @@ impl RemoteInputApi for RemoteInputService {
         state.running && state.connections.contains_key(&connection_id)
     }
 
+    fn remote_text_allowed(&self, connection_id: SessionId) -> bool {
+        let state = self.state.lock().expect("remote input state lock poisoned");
+        state.running && state.connections.get(&connection_id).is_some_and(|connection| {
+            connection.insert_text && connection.stream.is_none()
+        })
+    }
+
     fn paired_devices(
         &self,
     ) -> BoxFuture<'static, Result<Vec<RemotePairedDevice>, BackendError>> {
