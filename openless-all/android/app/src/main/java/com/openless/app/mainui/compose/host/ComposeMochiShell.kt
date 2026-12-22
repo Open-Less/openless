@@ -20,11 +20,13 @@ import androidx.compose.foundation.text.BasicText
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.SaveableStateHolder
 import androidx.compose.runtime.saveable.Saver
@@ -45,6 +47,7 @@ import com.openless.app.mainui.components.DockLabels
 import com.openless.app.mainui.compose.assembly.*
 import com.openless.app.mainui.compose.bridge.ConnectionState
 import com.openless.app.mainui.compose.bridge.Issue14UiIntent
+import com.openless.app.mainui.compose.bridge.LifecycleState
 import com.openless.app.mainui.compose.components.dock.DockRootPage
 import com.openless.app.mainui.compose.components.dock.GlobalDockAndFab
 import com.openless.app.mainui.compose.designsystem.PrimaryDockLayout
@@ -68,6 +71,7 @@ import com.openless.app.mainui.compose.navigation.ScrollPositionPx
 import com.openless.app.mainui.compose.navigation.reducePrimaryNavigation
 import com.openless.app.mainui.compose.navigation.toFabRouteOrNull
 import com.openless.app.mainui.compose.overview.OverviewIntent
+import com.openless.app.mainui.compose.overview.OverviewShortcutDestination
 import com.openless.app.mainui.compose.routes.home.HomeRoute
 import com.openless.app.mainui.compose.routes.settings.SettingsRoute
 import com.openless.app.mainui.compose.routes.settings.SettingsRouteLoad
@@ -253,7 +257,7 @@ private fun ComposeMochiShellContent(
                     if (primary) PrimaryBack(state, onIntent)
                     val interactive = primary && !state.primaryNavigation.fabMenuOpen
                     PrimaryContent(source, { if (interactive) forwardPrimaryIntent(it, latestPreferences, onIntent) }, primary, detail,
-                        { if (interactive) aboutState.value = it },
+                        preferencesState, { if (interactive) aboutState.value = it },
                         { if (interactive) words = it }, { if (interactive) preferences = it }, wordList)
                 }
             }
@@ -353,12 +357,35 @@ internal fun forwardPrimaryIntent(
     onIntent(intent)
 }
 
+// Bind only while this HOME is in front. A retained source can outlive a push,
+// and the same saveable slot can be empty again after Back.
+@Composable
+internal fun rememberHomeShortcut(
+    state: ComposeHostState,
+    primary: Boolean,
+    slot: MutableState<SettingsEntry?>,
+): (OverviewShortcutDestination) -> Unit {
+    if (!primary || state.primaryNavigation.route.id != PrimaryRouteId.HOME ||
+        state.primaryNavigation.fabMenuOpen || state.bridge.lifecycle == LifecycleState.DISPOSED
+    ) return {}
+
+    // A stopped adapter can coexist with a visible recovery UI. Invalidate its
+    // previous callbacks without requiring backend readiness for local navigation.
+    val current = remember(slot, state.bridge.lifecycle) { mutableStateOf(true) }
+    DisposableEffect(current) { onDispose { current.value = false } }
+    return { destination ->
+        // UI callbacks can arrive in one turn, before primary is recomputed.
+        if (current.value && slot.value == null) slot.value = settingsEntryForShortcut(destination)
+    }
+}
+
 @Composable
 private fun PrimaryContent(
     state: ComposeHostState,
     onIntent: (ComposeHostIntent) -> Unit,
     primary: Boolean,
     detail: Boolean,
+    preferencesState: MutableState<SettingsEntry?>,
     openAbout: (SettingsRowDestination) -> Unit,
     openWords: (WordEntry) -> Unit,
     openSettings: (SettingsEntry) -> Unit,
@@ -425,7 +452,7 @@ private fun PrimaryContent(
                             reserveDockClearance = false,
                             state = overviewUiStateForHost(state, primary),
                             onIntent = { value -> onIntent(ComposeHostIntent.Overview(value)) },
-                            onShortcut = { destination -> openSettings(settingsEntryForShortcut(destination)) },
+                            onShortcut = rememberHomeShortcut(state, primary, preferencesState),
                             initialScrollPosition = scrollPositionForRoute(state.bridge),
                             onScrollPositionChanged = { position ->
                                 onIntent(ComposeHostIntent.Bridge(scrollPositionRestoreIntent(state.bridge, position)))

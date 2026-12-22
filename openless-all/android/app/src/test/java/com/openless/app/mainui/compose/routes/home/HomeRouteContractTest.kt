@@ -133,6 +133,7 @@ class HomeRouteContractTest {
             "overviewStatisticsState(state)",
             "onIntent(OverviewIntent.OpenHistory)",
             "onShortcut(OverviewShortcutDestination.Installation)",
+            "onAction = rememberFirstUseAction(onShortcut)",
             "OpenLessStatisticsCard(",
             "OpenLessHomeShortcutCard(",
             "OpenLessEmptyState(",
@@ -142,7 +143,9 @@ class HomeRouteContractTest {
 
         val shell = root.resolve("host/ComposeMochiShell.kt").readText()
         assertFalse(shell.contains("OverviewShortcuts("))
-        assertTrue(shell.contains("onShortcut = { destination -> openSettings(settingsEntryForShortcut(destination)) }"))
+        val home = shell.substringAfter("PrimaryRouteId.HOME -> key(").substringBefore("PrimaryRouteId.HISTORY -> key(")
+        assertTrue(home.contains("onShortcut = rememberHomeShortcut(state, primary, preferencesState)"))
+        assertTrue(shell.contains("slot.value = settingsEntryForShortcut(destination)"))
 
         val links = root.resolve("assembly/SettingsLinks.kt").readText()
         assertTrue(links.contains("fun settingsEntryForShortcut(destination: OverviewShortcutDestination): SettingsEntry"))

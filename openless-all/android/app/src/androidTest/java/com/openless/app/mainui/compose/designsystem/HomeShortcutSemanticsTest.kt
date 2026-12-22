@@ -6,6 +6,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
@@ -13,6 +14,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.SemanticsNodeInteraction
 import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertHasClickAction
 import androidx.compose.ui.test.click
@@ -20,15 +22,26 @@ import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
+import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.unit.dp
+import com.openless.app.mainui.compose.assembly.SettingsEntry
+import com.openless.app.mainui.compose.bridge.Issue14UiState
+import com.openless.app.mainui.compose.bridge.LifecycleState
+import com.openless.app.mainui.compose.history.HistoryListPhase
+import com.openless.app.mainui.compose.history.HistoryUiState
+import com.openless.app.mainui.compose.host.ComposeHostState
+import com.openless.app.mainui.compose.host.ComposeMochiShell
+import com.openless.app.mainui.compose.host.rememberHomeShortcut
 import com.openless.app.mainui.compose.overview.OverviewShortcutDestination
 import com.openless.app.mainui.compose.overview.OverviewUiState
 import com.openless.app.mainui.compose.routes.home.HomeRoute
 import com.openless.app.mainui.compose.routes.home.HomeRouteSemantics
+import com.openless.app.mainui.compose.routes.home.rememberFirstUseAction
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -141,6 +154,149 @@ class HomeShortcutSemanticsTest {
         rule.mainClock.advanceTimeBy(192L)
         assertEquals(rest, labelBounds("添加键盘"))
         rule.runOnIdle { assertEquals(1, clicks) }
+    }
+
+    @Test
+    fun shellKeepsTheFirstDestinationUntilBackAcrossCardAndFirstUseActions() {
+        val host = ComposeHostState(
+            bridge = Issue14UiState(lifecycle = LifecycleState.STARTED),
+            history = HistoryUiState(listPhase = HistoryListPhase.Empty),
+        )
+        rule.setContent { ComposeMochiShell(host, {}) }
+        val typing = rule.onNodeWithTag(HomeRouteSemantics.shortcut(OverviewShortcutDestination.TypingPrefs))
+        val add = rule.onNodeWithTag(HomeRouteSemantics.shortcut(OverviewShortcutDestination.Installation))
+        val start = rule.onNodeWithText("开始使用")
+        fun action(node: SemanticsNodeInteraction) =
+            requireNotNull(node.assertHasClickAction().fetchSemanticsNode().config[SemanticsActions.OnClick].action)
+
+        fun submit(first: SemanticsNodeInteraction, second: SemanticsNodeInteraction, expected: String) {
+            // Resolve the non-lazy nodes before the UI turn. No idle wait or frame between deliveries.
+            val a = action(first)
+            val b = action(second)
+            rule.runOnIdle {
+                assertTrue(a())
+                assertTrue(b())
+            }
+            rule.onNodeWithText(expected, useUnmergedTree = true).assertExists()
+            rule.onNodeWithTag(NAVIGATION_BACK).performClick()
+            rule.onNodeWithTag(NAVIGATION_BACK).assertDoesNotExist()
+            typing.assertHasClickAction()
+        }
+
+        submit(typing, add, "当前版本尚未提供打字设置。")
+        submit(add, typing, "当前版本尚未提供添加键盘步骤。")
+        submit(start, typing, "当前版本尚未提供添加键盘步骤。")
+        submit(typing, start, "当前版本尚未提供打字设置。")
+    }
+
+    @Test
+    fun retainedCallbacksCannotBorrowAReopenedForegroundOrANewSlot() {
+        val host = ComposeHostState(bridge = Issue14UiState(lifecycle = LifecycleState.STARTED))
+        val projected = mutableStateOf(host)
+        val mounted = mutableStateOf(true)
+        val original = mutableStateOf<SettingsEntry?>(null)
+        val owner = mutableStateOf(original)
+        lateinit var click: (OverviewShortcutDestination) -> Unit
+        rule.setContent {
+            if (mounted.value) {
+                val slot = owner.value
+                val bound = rememberHomeShortcut(projected.value, slot.value == null, slot)
+                SideEffect { click = bound }
+            }
+        }
+        val voice = OverviewShortcutDestination.SpeechMethod
+        val keyboard = OverviewShortcutDestination.KeyboardPrefs
+        val old = rule.runOnIdle { click }
+        rule.runOnIdle {
+            old(voice)
+            assertEquals(SettingsEntry.Voice, original.value)
+            old(keyboard)
+            assertEquals(SettingsEntry.Voice, original.value)
+        }
+        rule.runOnIdle { original.value = null }
+        val returned = rule.runOnIdle {
+            old(keyboard)
+            assertNull(original.value)
+            click
+        }
+        rule.runOnIdle { projected.value = host.copy(primaryNavigation = host.primaryNavigation.copy(fabMenuOpen = true)) }
+        val covered = rule.runOnIdle {
+            returned(voice)
+            click(keyboard)
+            assertNull(original.value)
+            click
+        }
+        rule.runOnIdle { projected.value = host }
+        val reopened = rule.runOnIdle {
+            returned(voice)
+            covered(keyboard)
+            assertNull(original.value)
+            click
+        }
+        val replacement = mutableStateOf<SettingsEntry?>(null)
+        rule.runOnIdle { owner.value = replacement }
+        val beforeRemoval = rule.runOnIdle {
+            reopened(voice)
+            assertNull(original.value)
+            assertNull(replacement.value)
+            click
+        }
+        rule.runOnIdle { mounted.value = false }
+        rule.runOnIdle { mounted.value = true }
+        val remounted = rule.runOnIdle {
+            beforeRemoval(voice)
+            assertNull(replacement.value)
+            click
+        }
+        rule.runOnIdle { projected.value = host.copy(bridge = host.bridge.copy(lifecycle = LifecycleState.DISPOSED)) }
+        rule.runOnIdle {
+            remounted(voice)
+            click(voice)
+            assertNull(replacement.value)
+            // A recoverable startup failure stops the adapter, not the foreground UI.
+            projected.value = ComposeHostState(hostError = "startup")
+        }
+        rule.runOnIdle {
+            remounted(voice)
+            click(keyboard)
+            assertEquals(SettingsEntry.Keyboard, replacement.value)
+        }
+    }
+
+    @Test
+    fun leavingFirstUseRevokesOnlyItsButtonEvenWhenZeroReturns() {
+        val host = ComposeHostState(bridge = Issue14UiState(lifecycle = LifecycleState.STARTED))
+        val slot = mutableStateOf<SettingsEntry?>(null)
+        val firstUse = mutableStateOf(true)
+        lateinit var start: () -> Unit
+        lateinit var card: (OverviewShortcutDestination) -> Unit
+        rule.setContent {
+            val bound = rememberHomeShortcut(host, slot.value == null, slot)
+            SideEffect { card = bound }
+            if (firstUse.value) {
+                val action = rememberFirstUseAction(bound)
+                SideEffect { start = action }
+            }
+        }
+        val stale = rule.runOnIdle { start }
+        rule.runOnIdle { firstUse.value = false }
+        rule.runOnIdle {
+            stale()
+            assertNull(slot.value)
+            firstUse.value = true
+        }
+        rule.runOnIdle {
+            stale()
+            assertNull(slot.value)
+            start()
+            card(OverviewShortcutDestination.SpeechMethod)
+            assertEquals(SettingsEntry.Installation, slot.value)
+        }
+        rule.runOnIdle { slot.value = null; firstUse.value = false }
+        rule.runOnIdle {
+            card(OverviewShortcutDestination.Installation)
+            assertEquals(SettingsEntry.Installation, slot.value)
+        }
     }
 
     @Test

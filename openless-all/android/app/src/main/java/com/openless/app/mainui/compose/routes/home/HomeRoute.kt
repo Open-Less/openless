@@ -12,8 +12,11 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Modifier
@@ -154,7 +157,7 @@ private fun HomeStatistics(
             title = "还没有输入数据",
             iconName = "chart-column",
             actionLabel = "开始使用",
-            onAction = { onShortcut(OverviewShortcutDestination.Installation) },
+            onAction = rememberFirstUseAction(onShortcut),
             modifier = Modifier.testTag(HomeRouteSemantics.STATISTICS_EMPTY),
         )
         is OverviewStatisticsState.Loaded -> OpenLessStatisticsCard(
@@ -163,6 +166,14 @@ private fun HomeStatistics(
             modifier = Modifier.testTag(HomeRouteSemantics.STATISTICS_CARD),
         )
     }
+}
+
+// The grid's Installation action remains valid when the empty state disappears.
+@Composable
+internal fun rememberFirstUseAction(onShortcut: (OverviewShortcutDestination) -> Unit): () -> Unit {
+    val current = remember { mutableStateOf(true) }
+    DisposableEffect(current) { onDispose { current.value = false } }
+    return { if (current.value) onShortcut(OverviewShortcutDestination.Installation) }
 }
 
 private fun homeStatisticsColumns(records: Long?, loading: Boolean = false): List<OpenLessStatistic> = listOf(
