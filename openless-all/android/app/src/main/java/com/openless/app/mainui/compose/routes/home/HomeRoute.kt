@@ -21,8 +21,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.layout.layout
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -160,30 +158,14 @@ private fun HomeStatistics(
             modifier = Modifier.testTag(HomeRouteSemantics.STATISTICS_CARD),
         )
         is OverviewStatisticsState.Error -> HomeStatisticsUnavailable(statistics, onIntent)
-        OverviewStatisticsState.FirstUse -> {
-            // The fork grows from zero on entry. Keep the measured space across a
-            // button rebind so a transient smaller scroll range cannot clamp HOME.
-            val space = remember(LocalDensity.current, OpenLessTheme.tokens.typography) {
-                var width = -1
-                var height = 0
-                Modifier.layout { measurable, constraints ->
-                    val child = measurable.measure(constraints)
-                    if (width != constraints.maxWidth) height = 0
-                    width = constraints.maxWidth
-                    height = maxOf(height, child.height).coerceAtMost(constraints.maxHeight)
-                    layout(child.width, height) { child.place(0, 0) }
-                }
-            }
-            key(shortcutOwner) {
-                OpenLessEmptyState(
-                    title = "还没有输入数据",
-                    iconName = "chart-column",
-                    actionLabel = "开始使用",
-                    onAction = rememberFirstUseAction(onShortcut),
-                    modifier = space.testTag(HomeRouteSemantics.STATISTICS_EMPTY),
-                )
-            }
-        }
+        OverviewStatisticsState.FirstUse -> OpenLessEmptyState(
+            title = "还没有输入数据",
+            iconName = "chart-column",
+            actionLabel = "开始使用",
+            actionKey = shortcutOwner,
+            onAction = key(shortcutOwner) { rememberFirstUseAction(onShortcut) },
+            modifier = Modifier.testTag(HomeRouteSemantics.STATISTICS_EMPTY),
+        )
         is OverviewStatisticsState.Loaded -> OpenLessStatisticsCard(
             statistics = homeStatisticsColumns(statistics.statistics.records),
             onClick = { onIntent(OverviewIntent.OpenHistory) },

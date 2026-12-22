@@ -21,6 +21,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -346,6 +347,7 @@ fun OpenLessEmptyState(
     message: String? = null,
     iconName: String? = null,
     actionLabel: String? = null,
+    actionKey: Any? = Unit,
     onAction: (() -> Unit)? = null,
 ) {
     val tokens = OpenLessTheme.tokens
@@ -353,7 +355,8 @@ fun OpenLessEmptyState(
         { OpenLessGlyph(name, 28.dp, tokens.colors.contentSecondary) }
     }
     val actionSlot: (@Composable () -> Unit)? = if (actionLabel != null && onAction != null) {
-        { OpenLessSemanticButton(label = actionLabel, onClick = onAction) }
+        // Isolate ButtonCore's updated callback without restarting the empty state's entrance.
+        { key(actionKey) { OpenLessSemanticButton(label = actionLabel, onClick = onAction) } }
     } else {
         null
     }

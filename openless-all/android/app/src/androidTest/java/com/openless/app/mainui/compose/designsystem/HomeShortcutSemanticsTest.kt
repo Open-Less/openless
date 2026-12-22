@@ -201,8 +201,19 @@ class HomeShortcutSemanticsTest {
         val typing = rule.onNodeWithTag(HomeRouteSemantics.shortcut(OverviewShortcutDestination.TypingPrefs))
         val back = rule.onNodeWithTag(NAVIGATION_BACK)
         val root = rule.onNodeWithTag(HomeRouteSemantics.ROOT).fetchSemanticsNode().id
+        val emptyCard = rule.onNodeWithTag(HomeRouteSemantics.STATISTICS_EMPTY, useUnmergedTree = true)
+        val title = rule.onNodeWithText("还没有输入数据", useUnmergedTree = true)
+        val emptyId = emptyCard.fetchSemanticsNode().id
+        val titleId = title.fetchSemanticsNode().id
+        fun assertOnlyActionRebound(previousButton: Int) {
+            // The title is inside the fork's entrance, not just the card's outer modifier.
+            assertEquals(emptyId, emptyCard.fetchSemanticsNode().id)
+            assertEquals(titleId, title.fetchSemanticsNode().id)
+            assertTrue(previousButton != start.assertHasClickAction().fetchSemanticsNode().id)
+        }
         fun capture(node: SemanticsNodeInteraction) =
             requireNotNull(node.fetchSemanticsNode().config[SemanticsActions.OnClick].action)
+        val initialButton = start.fetchSemanticsNode().id
         val staleStart = capture(start)
         val staleCards = OverviewShortcutDestination.entries.map {
             capture(rule.onNodeWithTag(HomeRouteSemantics.shortcut(it)))
@@ -213,6 +224,7 @@ class HomeShortcutSemanticsTest {
         rule.onNodeWithText("当前版本尚未提供打字设置。", useUnmergedTree = true).assertExists()
         back.performClick()
         back.assertDoesNotExist()
+        assertOnlyActionRebound(initialButton)
         assertEquals(y, typing.fetchSemanticsNode().positionInRoot.y, .5f)
         for (stale in listOf(staleStart) + staleCards) {
             rule.runOnIdle { stale() }
@@ -224,10 +236,18 @@ class HomeShortcutSemanticsTest {
         rule.onNodeWithText("当前版本尚未提供添加键盘步骤。", useUnmergedTree = true).assertExists()
         back.performClick()
         back.assertDoesNotExist()
+        val beforeFabButton = start.fetchSemanticsNode().id
         val beforeFab = capture(start)
         rule.runOnIdle { host.value = home.copy(primaryNavigation = home.primaryNavigation.copy(fabMenuOpen = true)) }
+        start.assertDoesNotExist()
+        assertEquals(titleId, title.fetchSemanticsNode().id)
         rule.runOnIdle { host.value = home }
+        assertOnlyActionRebound(beforeFabButton)
         rule.runOnIdle { beforeFab() }
+        back.assertDoesNotExist()
+        start.performSemanticsAction(SemanticsActions.OnClick)
+        rule.onNodeWithText("当前版本尚未提供添加键盘步骤。", useUnmergedTree = true).assertExists()
+        back.performClick()
         back.assertDoesNotExist()
         val beforeReplacement = capture(start)
         val beforeSlot = capture(typing)
