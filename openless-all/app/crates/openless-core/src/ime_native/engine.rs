@@ -178,7 +178,7 @@ impl NativeImeEngine {
     /// below an initial. This is also needed when the phrase beam is already full.
     fn short_readings(&self, reply: &mut Reply) -> HashSet<u64> {
         let raw = reply.raw.as_str();
-        let mut preferred = HashSet::new();
+        let preferred = HashSet::new();
         if self.mode != Mode::Keys(Scheme::Full)
             || raw.is_empty()
             || raw.len() > 6
@@ -236,10 +236,26 @@ impl NativeImeEngine {
             return preferred;
         }
         singles.sort_unstable_by_key(|&(weight, text)| (std::cmp::Reverse(weight), text));
+        Self::reserve_readings(
+            reply,
+            singles.into_iter().map(|(w, text)| (w - 2000, text)),
+            !exact,
+            8,
+        )
+    }
+
+    fn reserve_readings<'a>(
+        reply: &mut Reply,
+        hits: impl Iterator<Item = (i64, &'a str)>,
+        completion: bool,
+        limit: usize,
+    ) -> HashSet<u64> {
+        let raw = &reply.raw;
+        let mut preferred = HashSet::new();
         let mut next = reply.choices.iter().map(|c| c.id.0).max().unwrap_or(0);
         let mut seen = HashSet::new();
         let mut rows = Vec::new();
-        for (weight, text) in singles {
+        for (score, text) in hits {
             if !seen.insert(text) {
                 continue;
             }
@@ -256,25 +272,98 @@ impl NativeImeEngine {
                     text: text.into(),
                     bytes: 0..raw.len(),
                     source: Kind::Pinyin,
-                    score: weight - 2000,
-                    completion: !exact,
+                    score,
+                    completion,
                 }
             };
-            row.score = row.score.max(weight - 2000);
+            row.score = row.score.max(score);
             preferred.insert(row.id.0);
             rows.push(row);
-            if rows.len() == 8 {
+            if rows.len() == limit {
                 break;
             }
         }
         // A lone key is not evidence for a multi-character expansion. For
         // ambiguous spellings like xian keep 西安 accessible after the singles.
-        if raw.len() > 1 {
+        if raw.len() > 1 || rows.is_empty() {
             rows.append(&mut reply.choices);
         }
         rows.truncate(lattice::MAX_CHOICES);
         reply.choices = rows;
         preferred
+    }
+
+    // Reserve whole dictionary matches before the generic ranker compares
+    // their scores to cheaper partial paths. Never override a full spelling.
+    fn abbreviated_words(&self, reply: &mut Reply) -> HashSet<u64> {
+        let raw = reply.raw.as_str();
+        if self.mode != Mode::Keys(Scheme::Full)
+            || !(2..=16).contains(&raw.len())
+            // Two bare initials have no spelling evidence to disambiguate
+            // their bucket: let the existing character LM decide that case.
+            || (raw.len() == 2 && self.dictionary.models().chars.is_some())
+            || !raw.bytes().all(|b| b.is_ascii_lowercase())
+            || reading_budget(raw) == Some(1)
+        {
+            return HashSet::new();
+        }
+        let mut stack = vec![(raw, Vec::<&str>::new())];
+        let mut hits = Vec::new();
+        let mut probes = 0;
+        let mut visits = 0;
+        while let Some((tail, parts)) = stack.pop() {
+            visits += 1;
+            if visits > 128 || probes >= 24 {
+                break;
+            }
+            if tail.is_empty() {
+                if parts
+                    .iter()
+                    .all(|p| crate::ime_pro::syllables().contains(p))
+                {
+                    return HashSet::new();
+                }
+                probes += 1;
+                for pack in self.dictionary.packs().filter(|p| p.kind == Kind::Pinyin) {
+                    for (text, count) in pack.mixed(&parts) {
+                        let score = (100.0 * f64::from(count).ln()) as i64 - 2000;
+                        hits.push((parts.len(), std::cmp::Reverse(score), text));
+                    }
+                }
+            } else if parts.len() < 8 {
+                for n in 1..=tail.len().min(6) {
+                    let part = &tail[..n];
+                    if n > 1 && !crate::ime_pro::syllables().contains(&part) {
+                        continue;
+                    }
+                    let mut next = parts.clone();
+                    next.push(part);
+                    stack.push((&tail[n..], next));
+                }
+            }
+        }
+        hits.sort_unstable();
+        // The character model is strongest on short, ambiguous greetings.
+        // Don't replace an already recalled two-syllable phrase with the
+        // highest-frequency homophone. Longer codes still need whole-word
+        // retrieval; a short prefix there is not a complete answer.
+        if self.dictionary.models().chars.is_some()
+            && hits.first().is_some_and(|h| h.0 == 2)
+            && reply
+                .choices
+                .iter()
+                .take(5)
+                .any(|c| c.bytes.end == raw.len() && hits.iter().any(|h| h.0 == 2 && h.2 == c.text))
+        {
+            return HashSet::new();
+        }
+        Self::reserve_readings(
+            reply,
+            hits.into_iter()
+                .map(|(_, std::cmp::Reverse(score), text)| (score, text)),
+            false,
+            10,
+        )
     }
 
     /// New pipeline: score the native lattice, then apply engine safety and ranking.
@@ -293,7 +382,12 @@ impl NativeImeEngine {
         let (ticket, mut reply) = self.query(tx, touches, personal)?;
         let preferred =
             if touches.is_empty() && field == openless_ime_engine::protocol::FieldKind::Normal {
-                self.short_readings(&mut reply)
+                let singles = self.short_readings(&mut reply);
+                if singles.is_empty() {
+                    self.abbreviated_words(&mut reply)
+                } else {
+                    singles
+                }
             } else {
                 HashSet::new()
             };
@@ -597,6 +691,9 @@ mod tests {
                 ("li jie", "理解", 500_000),
                 ("li an", "立案", 999_999),
                 ("ni hao", "你好", 500_000),
+                ("chong dian shi", "充电时", 6000),
+                ("chong dian shi", "充电式", 5805),
+                ("cheng du shi", "成都市", 30000),
             ],
         );
         let readings = fixture(
@@ -620,6 +717,13 @@ mod tests {
             ("lian", "连"),
             ("li'an", "立案"),
             ("nihao", "你好"),
+            ("nh", "你好"),
+            ("nhao", "你好"),
+            ("nih", "你好"),
+            ("chongdianshi", "充电时"),
+            ("chongdians", "充电时"),
+            ("cdshi", "成都市"),
+            ("cds", "成都市"),
         ] {
             let mut tx = ImeTransaction::new(SessionId(8));
             tx.enter_editor(
@@ -641,6 +745,12 @@ mod tests {
                 .unwrap();
             assert_eq!(reply.choices[0].text, expected, "{raw}");
             assert_eq!(reply.choices[0].bytes, 0..raw.len());
+            if matches!(raw, "cdshi" | "cds") {
+                assert!(reply
+                    .choices
+                    .iter()
+                    .any(|c| c.text == "充电时" && c.bytes == (0..raw.len())));
+            }
             if raw == "l" {
                 assert!(reply.choices.iter().all(|c| c.text.chars().count() == 1));
             }

@@ -137,7 +137,7 @@ impl Pack {
                     .by_ref()
                     .take(8)
                     .fold(0u64, |v, s| v * 32 + u64::from(s[0] - b'a' + 1));
-                if code >= 1024 && parts.next().is_none() {
+                if code >= 32 && parts.next().is_none() {
                     index.push((code << 24) | i as u64);
                 }
             }
@@ -168,6 +168,36 @@ impl Pack {
             std::str::from_utf8(&row[n + 5..]).unwrap(),
             number(&row[n + 1..]) as u32,
         )
+    }
+    /// Match an initials bucket against the full syllables the user supplied.
+    /// Filter before taking the page: the top entries for `zg` need not start
+    /// with `zhong`, nor be the best entries for `zguo`.
+    pub(super) fn mixed<'a, 'b: 'a>(
+        &'b self,
+        parts: &'a [&str],
+    ) -> impl Iterator<Item = (&'b str, u32)> + 'a {
+        let code = parts.iter().fold(0u64, |v, part| {
+            v * 32 + u64::from(part.as_bytes()[0] - b'a' + 1)
+        });
+        let lo = self.initials.partition_point(|&x| x >> 24 < code);
+        self.initials[lo..]
+            .iter()
+            .take_while(move |&&x| x >> 24 == code)
+            .take(512)
+            .filter_map(move |&x| {
+                let i = (x & ROW_MASK) as usize;
+                let mut syllables = self.row(i).split(|b| *b == 0).next()?.split(|b| *b == b' ');
+                if !parts.iter().all(|part| {
+                    syllables
+                        .next()
+                        .is_some_and(|s| part.len() == 1 || part.as_bytes() == s)
+                }) {
+                    return None;
+                }
+                let entry = self.entry(i);
+                (entry.0.chars().count() == parts.len()).then_some(entry)
+            })
+            .take(16)
     }
     pub(super) fn abbreviated(&self, code: u64) -> impl Iterator<Item = (&str, u32)> {
         let lo = self.initials.partition_point(|&x| x >> 24 < code);
