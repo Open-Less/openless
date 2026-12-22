@@ -399,8 +399,9 @@ class NativeMainActivityTest {
     @Test fun capabilityFailureStaysOnStartupErrorInsteadOfTreatingRunningBackendAsReady() {
         host.failCapabilities = true
         val activity = start()
-        // The connecting panel is rebound after the capability check. Advance the paused
-        // frame clock so Compose publishes the replacement semantics before inspecting it.
+        // Flush the capability result before advancing Robolectric's paused frame clock;
+        // otherwise Compose can still expose the initial connecting panel to this test.
+        androidx.compose.runtime.snapshots.Snapshot.sendApplyNotifications()
         mainLooper().idleFor(32, java.util.concurrent.TimeUnit.MILLISECONDS)
         layout(activity)
         // The default Views host embeds a Compose startup/recovery panel.
