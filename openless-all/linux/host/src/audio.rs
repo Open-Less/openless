@@ -853,7 +853,7 @@ struct LinuxActiveRecording {
     runtime_error: Arc<std::sync::Mutex<Option<BackendError>>>,
     archive: Option<Arc<LinuxRecordingArchive>>,
     mute: Option<crate::audio_mute::AudioMuteGuard>,
-    _media: Option<crate::mpris::MediaLease>,
+    media: Option<crate::mpris::MediaLease>,
     reference: Option<ReferenceCapture>,
     processor: Option<AudioProcessingWorker>,
 }
@@ -864,6 +864,7 @@ impl Drop for LinuxActiveRecording {
         if let Some(thread) = &self.thread {
             thread.thread().unpark();
         }
+        self.media.take();
         self.mute.take();
         drop(self.reference.take());
     }
@@ -889,6 +890,7 @@ impl ActiveRecording for LinuxActiveRecording {
         if let Some(thread) = &self.thread {
             thread.thread().unpark();
         }
+        self.media.take();
         let mute = self.mute.take();
         Box::pin(async move {
             let thread = self.thread.take();
@@ -1127,9 +1129,9 @@ fn start_linux_recording(
                     }
                 }
             });
-            let media = crate::mpris::MediaLease::start(&stop);
+            let media = crate::mpris::MediaLease::start(&stop, mute_during_recording, mute.is_some());
             Ok(Box::new(LinuxActiveRecording {
-                _media: media,
+                media,
                 stop,
                 thread: Some(thread),
                 runtime_error,
