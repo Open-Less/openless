@@ -1,6 +1,5 @@
 package com.openless.app.mainui.compose.assembly
 
-import android.animation.ValueAnimator
 import androidx.activity.findViewTreeOnBackPressedDispatcherOwner
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.tween
@@ -41,6 +40,8 @@ internal fun shellAppearance(
     lightCanvas: OpenLessLightCanvas,
 ): OpenLessAppearance {
     val inherited = OpenLessTheme.tokens
+    // Observe above the canvas theme: its own true override would mask system recovery.
+    val systemReduced = currentReducedMotion()
     val dark = when (settings.draft?.theme ?: (settings.load as? SettingsRouteLoad.Ready)?.snapshot?.theme) {
         SettingsRouteTheme.LIGHT -> false
         SettingsRouteTheme.DARK -> true
@@ -49,12 +50,15 @@ internal fun shellAppearance(
     return OpenLessAppearance(
         dark = dark,
         lightCanvas = lightCanvas,
-        accessibility = inherited.appearance.accessibility.copy(
-            reduceMotion = inherited.motion.reduced || !ValueAnimator.areAnimatorsEnabled(),
-            reduceTransparency = inherited.motion.reducedTransparency,
-        ),
+        accessibility = shellAccessibility(inherited, systemReduced),
     )
 }
+
+internal fun shellAccessibility(inherited: OpenLessTokens, systemReduced: Boolean) =
+    inherited.appearance.accessibility.copy(
+        reduceMotion = inherited.motion.reduced || systemReduced,
+        reduceTransparency = inherited.motion.reducedTransparency,
+    )
 
 @Composable
 internal fun PrimaryBack(state: ComposeHostState, send: (ComposeHostIntent) -> Unit) {
