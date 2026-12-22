@@ -102,6 +102,19 @@ internal fun KeyboardPreferencesScreen(onBack: () -> Unit, onOpen: (NativeSettin
                 val computer = t("连接电脑", "Connect to computer")
                 OpenLessNavigationRow(computer, computer, Modifier.fillMaxWidth(), t("配对与输入到电脑", "Pair and send text"), onClick = onComputer)
             }
+            if (section != Destination.Hardware) Group(t("验证码", "Verification codes")) {
+                val label = t("短信验证码提示", "SMS code suggestions")
+                OpenLessNavigationRow(label, label, Modifier.fillMaxWidth().testTag("keyboard.smsConsent"),
+                    t("仅提示新短信中的验证码，点击填入", "New messages only. Tap a code to fill it.")) {
+                    val granted = context.checkSelfPermission(android.Manifest.permission.RECEIVE_SMS) == android.content.pm.PackageManager.PERMISSION_GRANTED
+                    val intent = if (granted) android.content.Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                        android.net.Uri.parse("package:${context.packageName}"))
+                    else android.content.Intent(context, com.openless.app.ImeSmsConsentActivity::class.java)
+                    runCatching { context.startActivity(intent) }.onFailure {
+                        Toast.makeText(context, t("暂时无法打开短信授权", "Can't open SMS permissions"), Toast.LENGTH_SHORT).show()
+                    }
+                }
+            }
             if (section != Destination.Hardware) Group(t("英文输入", "English input")) {
                 option(KeyboardOption.Suggestions, t("英文单词提示", "Word suggestions"))
                 Divider()

@@ -841,6 +841,35 @@ class ImeLiveSession(
         else refresh(current)
     }
 
+    // Cached whole rows have no actor handle. Re-publish only the selected
+    // spelling and require a fresh, exact, full-consumption authorization.
+    private fun authorizeTail(row: ImeLiveRow, event: Long, focused: Long): ImeLiveRow? {
+        val source = raw
+        fun current() = !closed.get() && !blocked && event == epoch.get() && focused == focus.get() && source == raw
+        if (!current() || row !in lastRows || row.revision != revision) return null
+        val plan = command(JSONObject().put("command", "plan_host_candidates").put("scope", scope)
+            .put("input", source).put("english", false), paint = false, tolerate = true)
+        val ticket = events(plan).firstOrNull { it.optString("event") == "pro_planned" } ?: return null
+        if (!current() || !ticket.optBoolean("host_tail_allowed")) return null
+        val queries = ticket.getJSONArray("queries")
+        val lane = (0 until queries.length()).firstOrNull { queries.getString(it) == source } ?: return null
+        val results = JSONArray()
+        repeat(queries.length()) { results.put(if (it == lane) JSONArray().put(row.text) else JSONArray()) }
+        val reply = command(JSONObject().put("command", "publish_pro").put("ticket", ticket.getString("ticket"))
+            .put("results", results).put("clock", candidateClock()), paint = false, tolerate = true)
+        val updates = events(reply)
+        if (!current() || updates.any { it.optString("event") == "rejected" }) return null
+        val snapshot = updates.lastOrNull { it.optString("event") == "state" }?.optJSONObject("snapshot") ?: return null
+        if (snapshot.optString("revision") != revision) return null
+        val list = snapshot.getJSONArray("candidates")
+        for (i in 0 until list.length()) {
+            val item = list.getJSONObject(i)
+            if (item.getString("text") == row.text && item.optInt("consume_end") == source.length)
+                return ImeLiveRow(item.getString("id"), row.text, revision)
+        }
+        return null
+    }
+
     fun choose(row: ImeLiveRow) {
         if (blocked) return
         lastSpaceAt=0
@@ -894,7 +923,11 @@ class ImeLiveSession(
             samples.clear()
             if (event != focus.get() || closed.get()) return@enqueue
             if (row.id == "0" && learning && ink.isEmpty()) command(JSONObject().put("command", "capture_rejection").put("revision", row.revision).put("chosen", "0"), tolerate = true)
-            val response = command(JSONObject().put("command", "lock_and_commit").put("revision", row.revision).put("candidate", row.id)
+            val authorized = if (!row.id.startsWith("tail:")) row else authorizeTail(row, selectionEpoch, event) ?: run {
+                if (selectionEpoch == epoch.get() && event == focus.get() && !blocked && !closed.get()) query(selectionEpoch)
+                return@enqueue
+            }
+            val response = command(JSONObject().put("command", "lock_and_commit").put("revision", authorized.revision).put("candidate", authorized.id)
                 .put("learning", if (learning) JSONObject().put("kind", "frequent_word") else JSONObject.NULL), tolerate = true)
             if (events(response).any { it.optString("event") == "rejected" }) { render(raw,lastRows,"候选已更新，请重新选择"); return@enqueue }
             drain(event, afterCommit = {
@@ -999,10 +1032,11 @@ class ImeLiveSession(
     // Drain absolute native ranges, then a separate first-syllable menu even when
     // the whole input produced good phrases (unlike the no-hit fallback).
     private fun remainingRanges(spelling: String, overflow: List<String> = emptyList()): List<DecodeRange> = buildList {
-        if (!fullPinyinStrip(spelling) || spelling.any { it !in 'a'..'z' && it != '\'' }) return@buildList
-        // Older actors accept only 16 results. Never send an oversized frame,
-        // but retain the verified primary rows that did not fit that frame.
+        if (spelling.any { it !in 'a'..'z' && it != '\'' }) return@buildList
+        // The actor applies length quotas even inside the 16-row wire limit.
+        // Cache only missing primary rows, ahead of the next native offset.
         overflow.chunked(32).forEach { add(DecodeRange(spelling, 0, cached = it)) }
+        if (!fullPinyinStrip(spelling)) return@buildList
         decoder.nextOffset(spelling)?.let { add(DecodeRange(spelling, it)) }
         val first = ImePinyinRecall.leading(spelling) ?: return@buildList
         val tail = ImePinyinRecall.remainder(spelling, first) ?: return@buildList
@@ -1038,7 +1072,10 @@ class ImeLiveSession(
                 entries[row] = Segment(source, tail)
                 append.add(row)
             }
-            page.whole.forEach { add(it, range.tail) }
+            if (range.cached != null) {
+                for (label in page.whole) if (known.add(label))
+                    append.add(ImeLiveRow("tail:${lastRows.size + append.size}", label, revision))
+            } else page.whole.forEach { add(it, range.tail) }
             if (!range.single && range.tail.isEmpty() && range.spelling == source.dropWhile(::isPinyinHan))
                 page.partial.forEach { (label, tail) -> add(label, tail) }
             segments = entries
@@ -1303,7 +1340,7 @@ class ImeLiveSession(
             if (knownDocumentRevision.isNotEmpty() && knownDocumentRevision != snapshot.state.getString("document_revision")) { raw="";samples.clear();refresh(snapshot);predict(snapshot);return@enqueue }
             samples.clear(); literalDraft=true; raw = row.text; refresh(snapshot)
             command(JSONObject().put("command", "lock_and_commit").put("revision", revision).put("candidate", "0").put("learning", JSONObject.NULL))
-            drain(event)
+            drain(event, glideCommit = row.id == "glide")
         }
     }
     fun confirm() {
@@ -1598,7 +1635,7 @@ class ImeLiveSession(
             // reordering on the decode lane from a cached context string: no editor
             // read, no extra actor hop, and the row set is never changed.
             val ranked = withContextRank(rows, primary)
-            if (!androidFull) CompletableFuture.completedFuture(ranked to null)
+            if (!fullPinyinStrip(source)) CompletableFuture.completedFuture(ranked to null)
             else ImePinyinRecall.fallback(source, ranked, { !closed.get() && event == epoch.get() }) { prefix ->
                 decodeCurrent(event) { decoder.decodePrefix(prefix) }
             }.thenApply { ranked to it }
@@ -1612,7 +1649,7 @@ class ImeLiveSession(
                 // a main-thread round trip in front of every candidate page.
                 if (publishedState.isEmpty()) pushState(captureDraft().wireState)
                 if (event != epoch.get()) return@enqueue
-                val clock=java.util.GregorianCalendar();val date=JSONObject().put("year",clock.get(java.util.Calendar.YEAR)).put("month",clock.get(java.util.Calendar.MONTH)+1).put("day",clock.get(java.util.Calendar.DAY_OF_MONTH)).put("hour",clock.get(java.util.Calendar.HOUR_OF_DAY)).put("minute",clock.get(java.util.Calendar.MINUTE))
+                val date = candidateClock()
                 // PR #1544 consumes the ticket before rejecting any query over
                 // 16 rows. One common spelling must not lose its entire menu.
                 val result = JSONArray()
@@ -1620,15 +1657,24 @@ class ImeLiveSession(
                 // verified rows; publishing more would only reintroduce per-keystroke
                 // verification cost. Remaining rows page by absolute native offset.
                 val wireLimit = if (androidFullProtocol) ImeLiveRimeDecoder.FIRST_SCREEN_CANDIDATES else 16
-                rows.forEach { result.put(JSONArray(it.take(wireLimit))) }
+                val legacyPrefix = prefix?.takeUnless { androidFull }
+                rows.forEachIndexed { i, values ->
+                    result.put(JSONArray(if (legacyPrefix == null) values.take(wireLimit)
+                        else if (i == fallbackLane) legacyPrefix.characters else emptyList()))
+                }
                 val publish = JSONObject().put("command","publish_pro").put("ticket",ticket).put("results",result).put("clock",date)
                 if (androidFull) publish.put("android_full", true)
-                if (prefix != null) publish.put("prefix", JSONObject().put("consume_end", prefix.consumeEnd)
+                if (androidFull && prefix != null) publish.put("prefix", JSONObject().put("consume_end", prefix.consumeEnd)
                     .put("characters", JSONArray(prefix.characters)))
                 val partial = if (fullPinyinStrip(source)) decoder.partialChoices(source).toMutableMap() else mutableMapOf()
                 // A correction can also be the native prefix of the typo (你好 + o).
                 // A verified whole row must consume the original input, not adopt that stale tail.
-                if (primary != null) partial.keys.removeAll(rows[primary].toSet())
+                if (primary != null && partial.isNotEmpty()) {
+                    // A slow correction probe may expire after an alternate lane already
+                    // verified the full phrase. Do not reattach the primary lane's suffix.
+                    for (lane in rows) partial.keys.removeAll(lane.take(wireLimit).toSet())
+                    partial.keys.removeAll(rows[primary].toSet())
+                }
                 if (prefix != null) prefix.characters.forEach { partial[it] = source.drop(prefix.consumeEnd) }
                 if (t9Enabled) {
                     val byWord = mutableMapOf<String, String>()
@@ -1640,8 +1686,12 @@ class ImeLiveSession(
                     }
                     readings = source to byWord
                 }
-                val overflow = if (primary != null && fullPinyinStrip(source)) rows[primary].drop(wireLimit) else emptyList()
-                command(publish, tolerate = true, candidateEvent = event, partial = partial, overflow = overflow)
+                val overflow = if (primary != null && planned.optBoolean("host_tail_allowed") && prefix == null &&
+                    !english && !t9Enabled && !literalDraft && !toolEditor && initialPro.optString("scheme", "full") == "full")
+                    rows[primary].filter { it.isNotEmpty() && it != source && it.length <= 4096 && it !in partial }.distinct()
+                else emptyList()
+                command(publish, tolerate = true, candidateEvent = event, partial = partial, overflow = overflow,
+                    prefixOnly = legacyPrefix != null, allowRanges = planned.optBoolean("host_tail_allowed"))
                 // Ordinary (non-literal) nine-key taps must never degrade to a
                 // bare digit string: if the host/Rime lanes returned no Han,
                 // fall back to the local nine-key dictionary (exact code, then
@@ -1659,7 +1709,7 @@ class ImeLiveSession(
             }
         }
     }
-    private fun drain(event: Long, valid: () -> Boolean = { true }, toolResult: String? = null, afterCommit: (() -> Unit)? = null) {
+    private fun drain(event: Long, valid: () -> Boolean = { true }, toolResult: String? = null, glideCommit: Boolean = false, afterCommit: (() -> Unit)? = null) {
         val grant = call("take", "").optJSONObject("write") ?: return
         var receipt: ImeLiveReceipt? = null
         try {
@@ -1749,8 +1799,8 @@ class ImeLiveSession(
                 .put("document_revision", snapshot.state.getString("document_revision")).put("selection", snapshot.state.getJSONObject("selection")).put("replaced_text", receipt.replaced), tolerate = true)
             undoArmed = events(armed).any { it.optString("event") == "undo_armed" }
             lastRows = emptyList(); render(raw, lastRows, "已上屏；紧接退格可恢复编辑")
-            // Replacing a selection reserves the next backspace for exact undo.
-            if (raw.isEmpty() && receipt.replaced.isEmpty()) predict(snapshot)
+            // Selection replacements and glide corrections reserve backspace for exact undo.
+            if (raw.isEmpty() && receipt.replaced.isEmpty() && !glideCommit) predict(snapshot)
         }
         paintStudio()
     }
@@ -1844,9 +1894,16 @@ class ImeLiveSession(
 
     private fun visibleTypingRow(row: ImeLiveRow) = !fullPinyinStrip(raw) || ImePinyinRecall.showCandidate(raw, row.text)
 
+    private fun candidateClock(): JSONObject {
+        val clock = java.util.GregorianCalendar()
+        return JSONObject().put("year", clock.get(java.util.Calendar.YEAR)).put("month", clock.get(java.util.Calendar.MONTH) + 1)
+            .put("day", clock.get(java.util.Calendar.DAY_OF_MONTH)).put("hour", clock.get(java.util.Calendar.HOUR_OF_DAY))
+            .put("minute", clock.get(java.util.Calendar.MINUTE))
+    }
+
     private fun command(command: JSONObject, tolerate: Boolean = false, paint: Boolean = true, revoked: Boolean = false,
                         candidateEvent: Long? = null, partial: Map<String, String> = emptyMap(),
-                        overflow: List<String> = emptyList()): JSONObject {
+                        overflow: List<String> = emptyList(), prefixOnly: Boolean = false, allowRanges: Boolean = false): JSONObject {
         if (closed.get() && !revoked) error("closed")
         check(request < Long.MAX_VALUE)
         val frame = JSONObject().put("version", 1).put("request", (++request).toString()).put("command", command)
@@ -1868,8 +1925,10 @@ class ImeLiveSession(
                     val original = ImeLiveRow("0", raw, revision)
                     if (snapshot.getString("preferred") == "0") rows.add(0, original) else rows.add(original)
                     if (paint) {
-                        val ranges = if (candidateEvent != null && command.optString("command") == "publish_pro" &&
-                            responseEvents.none { it.optString("event") == "rejected" }) remainingRanges(raw, overflow) else emptyList()
+                        val published = if (overflow.isEmpty() && !prefixOnly) emptySet() else
+                            (0 until candidates.length()).mapTo(hashSetOf()) { candidates.getJSONObject(it).getString("text") }
+                        val ranges = if (allowRanges && candidateEvent != null && command.optString("command") == "publish_pro" &&
+                            responseEvents.none { it.optString("event") == "rejected" }) remainingRanges(raw, overflow.filterNot { it in published }) else emptyList()
                         candidatePage = when {
                             candidates.length() > 6 -> CandidatePage(revision, candidateEvent ?: epoch.get(), focus.get(), 1, ranges)
                             candidateEvent != null && ranges.isNotEmpty() -> CandidatePage(revision, candidateEvent, focus.get(), 0, ranges)
@@ -1888,8 +1947,9 @@ class ImeLiveSession(
                         // first would briefly arm a host commit for a local edit.
                         if (partial.isNotEmpty() && candidateEvent == epoch.get() &&
                             responseEvents.none { it.optString("event") == "rejected" }) {
-                            val local = segmentRows(raw, partial, emptyList())
-                            lastRows = lastRows.filterNot { it.text in partial } + local
+                            val choices = if (prefixOnly) partial.filterKeys { it in published } else partial
+                            val local = segmentRows(raw, choices, emptyList())
+                            lastRows = if (prefixOnly) local else lastRows.filterNot { it.text in partial } + local
                         }
                         // Retire old commit handles immediately. Only the display snapshot
                         // survives until publish_pro supplies the new menu and spelling.

@@ -473,13 +473,20 @@ class ImeLiveSessionTest {
         }finally{h.model.close()}
     }
     @Test fun ordinaryT9TapsFallBackToLongestPrefixHanWhenExactCodeHasNoWord(){
-        // 644269 has no exact word in the fixture dictionary; the longest
-        // matching prefix 64 (你) must be offered instead of digits only.
+        // Both 64426 (你好) and 64 (你) match. Prefer the longer prefix.
         val h=Harness(pro="{\"t9\":true}", predictions=false);try{
             h.model.input("644269")
+            val longer = h.settledView { it.first == "644269" && it.second.isNotEmpty() }.second
+            assertEquals("你好", longer.first().text)
+            assertEquals(0, h.editor.writes)
+        }finally{h.model.close()}
+    }
+    @Test fun ordinaryT9FallsBackToSingleSyllableWhenNoLongerPrefixMatches(){
+        val h=Harness(pro="{\"t9\":true}", predictions=false);try{
+            h.model.input("649999")
             val rows=h.settledView{it.second.any{r->r.text=="你"}}.second
             assertTrue("prefix Han fallback must be offered", rows.any{r->r.text=="你"})
-            assertFalse("pure digit string must not be the only candidate", rows.any{r->r.text=="644269"})
+            assertFalse("pure digit string must not be the only candidate", rows.any{r->r.text=="649999"})
             assertEquals(0,h.editor.writes)
             h.model.choose(rows.first{r->r.text=="你"});h.settledView{h.editor.writes==1};assertEquals("你",h.editor.text)
         }finally{h.model.close()}
@@ -1444,7 +1451,7 @@ class ImeLiveSessionTest {
             h.model.input("hello");h.await{it.first=="hello"};h.model.space()
             val next=h.await{it.second.any{r->r.id=="prediction"&&r.text=="world"}}
             assertEquals("hello ",h.editor.text);assertEquals(1,h.editor.writes)
-            h.model.choosePrediction(next.second.first{it.id=="prediction"});h.await{h.editor.writes==2&&it.first.isEmpty()}
+            h.model.choosePrediction(next.second.single{it.id=="prediction"&&it.text=="world"});h.await{h.editor.writes==2&&it.first.isEmpty()}
             assertEquals("hello world",h.editor.text)
         }finally{h.model.close()}
     }

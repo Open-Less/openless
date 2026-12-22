@@ -228,9 +228,15 @@ internal class ImeFlexShell(context: Context, private val content: View) : ViewG
         controls.voice.visibility = if (voiceMode) VISIBLE else GONE
         controls.rail.measure(MeasureSpec.makeMeasureSpec(cw, MeasureSpec.EXACTLY), MeasureSpec.makeMeasureSpec(railHeight, MeasureSpec.EXACTLY))
         applyOpacity()
-        val maxHeight = (safeFrame.height - if (floating) railReserve else overhang).coerceAtLeast(1)
         val typingPanel = content.findTypingPanel()
         val extension = typingPanel?.toolExtensionHeightPx ?: 0
+        // Raised editors own the space above the keys. On short displays give up
+        // unused spelling headroom before compressing the keyboard itself.
+        val maxHeight = (safeFrame.height - when {
+            floating -> railReserve
+            extension > 0 -> 0
+            else -> overhang
+        }).coerceAtLeast(1)
         val chosenHeight = resizeBounds?.height() ?: if (floatingHeight > 0) dp(floatingHeight) + extension else 0
         val heightSpec = if (floating && chosenHeight > 0) MeasureSpec.makeMeasureSpec(chosenHeight.coerceIn(minOf(dp(260)+extension, maxHeight), minOf(dp(520)+extension, maxHeight)), MeasureSpec.EXACTLY) else MeasureSpec.makeMeasureSpec(0, MeasureSpec.UNSPECIFIED)
         if (hardware) {
@@ -257,12 +263,16 @@ internal class ImeFlexShell(context: Context, private val content: View) : ViewG
             if (content.measuredHeight > maxHeight) content.measure(MeasureSpec.makeMeasureSpec(cw, MeasureSpec.EXACTLY), MeasureSpec.makeMeasureSpec(maxHeight, MeasureSpec.EXACTLY))
             visualWidth = content.measuredWidth; visualHeight = content.measuredHeight
         }
+        if (!floating && extension > 0) overhang = minOf(overhang, (safeFrame.height - visualHeight).coerceAtLeast(0))
         layer?.measure(MeasureSpec.makeMeasureSpec(cw, MeasureSpec.EXACTLY), MeasureSpec.makeMeasureSpec(overhang, MeasureSpec.EXACTLY))
         // Never resize the window on editor entry, drag or exit. The unused
         // envelope is transparent, outside touchBounds and outside app insets.
         val bodyBudget = if (!hardware && !floating) {
             val maximum = dp(OpenLessImeService.MAX_KEYBOARD_HEIGHT_DP)
-            maximum + dp(OpenLessImeService.MAX_KEYBOARD_RAISE_DP) + (typingPanel?.numberRowExtraPx(maximum) ?: 0)
+            // A wrap-content IME must already have room for the raised editor.
+            // Otherwise opening it grows the window and moves the inset boundary.
+            maximum + dp(OpenLessImeService.MAX_KEYBOARD_RAISE_DP) + (typingPanel?.numberRowExtraPx(maximum) ?: 0) +
+                dp(maxOf(ImeToolEditor.HEIGHT_DP, ImeTypingPanel.COMPUTER_EXTENSION_HEIGHT_DP))
         } else visualHeight
         val h = resolveSize(if (floating || hardware) available else maxOf(bodyBudget, visualHeight) + overhang + safeFrame.top + bottomInset, heightMeasureSpec)
         standaloneEditor?.measure(MeasureSpec.makeMeasureSpec(visualWidth, MeasureSpec.EXACTLY),

@@ -306,7 +306,8 @@ class ImeNextWordPredictionTest {
                 rankedWith.add(context)
                 return rows.reversed()
             }
-        }, { _, rows, _ -> frames.offer(rows); rendered.add(rows) }, {}, contextEnabled = contextEnabled)
+        }, { _, rows, _ -> frames.offer(rows); rendered.add(rows) }, {}, contextEnabled = contextEnabled,
+            requireNativeFullPinyin = false) // This actor double exercises the host decoder's prediction and rank callbacks.
 
         init {
             model.start("{}")

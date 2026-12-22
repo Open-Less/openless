@@ -57,6 +57,7 @@ class ImeResizeToolbarPolishTest {
             assertEquals(0, grid.left); assertEquals(body.width, grid.right)
         }
     }
+    @Config(qualifiers = "w1080dp-h1600dp-mdpi")
     @Test fun mountedStripDoesNotMoveMainKeyboardOrChangeTheNumberRowBudget() {
         val service = Robolectric.buildService(OpenLessImeService::class.java).get()
         prefs(service).edit().clear().putBoolean("ime_number_row", true).apply()
@@ -78,6 +79,23 @@ class ImeResizeToolbarPolishTest {
             layout(root)
             assertEquals(top, shell.touchBounds().top)
         }
+    }
+    @Test fun constrainedStripReclaimsTransparentSpaceBeforeCompressingTheKeys() {
+        val service = Robolectric.buildService(OpenLessImeService::class.java).get()
+        prefs(service).edit().clear().putBoolean("ime_number_row", true).apply()
+        service.inputMode = OpenLessImeService.InputMode.ENGLISH
+        val root = service.onCreateInputView()
+        layout(root, h = 422)
+        val shell = root.findViewWithTag<ImeFlexShell>("ime-flex-shell")
+        val panel = requireNotNull(shell.mountedTypingPanel)
+        val before = shell.mainKeyboardTop()
+        val strip = ImeTypingPanel::class.java.getDeclaredField("aiPanelFrame").apply { isAccessible = true }.get(panel) as View
+        strip.layoutParams.height = (ImeToolEditor.HEIGHT_DP * service.resources.displayMetrics.density).toInt()
+        strip.visibility = View.VISIBLE
+        layout(root, h = 422)
+        assertEquals(maxOf(before, strip.height), shell.mainKeyboardTop())
+        assertEquals((before - strip.height).coerceAtLeast(0), shell.touchBounds().top)
+        assertEquals(shell.height, shell.touchBounds().bottom)
     }
     @Test fun resizeRouteKeepsNonTypingRendererAndInputMode() {
         val service = Robolectric.buildService(OpenLessImeService::class.java).get()

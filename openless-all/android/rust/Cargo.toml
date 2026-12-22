@@ -13,10 +13,10 @@ name = "openless_lib"
 crate-type = ["cdylib", "rlib"]
 
 [dev-dependencies]
-openless-core = { git = "https://github.com/aeoform/openless.git", rev = "26567e9ed7ec6bf368d956303deaeaa1d4a71f0b", features = ["test-filesystem"] }
+openless-core = { git = "https://github.com/aeoform/openless.git", rev = "b8bed55377ab09b28e8680e75135760ee7b8ea06", features = ["test-filesystem"] }
 
 [dependencies]
-openless-core = { git = "https://github.com/aeoform/openless.git", rev = "26567e9ed7ec6bf368d956303deaeaa1d4a71f0b" }
+openless-core = { git = "https://github.com/aeoform/openless.git", rev = "b8bed55377ab09b28e8680e75135760ee7b8ea06" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tokio = { version = "1", features = ["rt-multi-thread", "sync", "time", "net", "macros"] }
