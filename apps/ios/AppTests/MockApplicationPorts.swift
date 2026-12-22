@@ -281,6 +281,7 @@ final class MockNativeSpeechPort: NativeSpeechPort {
 final class MockStagedAudioPort: StagedAudioPort {
   var files: [String: URL] = [:]
   var removedURLs: [URL] = []
+  var persistedRecords: [PersistedStagedAudioRecord] = []
   var didRemove: (() -> Void)?
 
   func resolveStagedAudioURL(filename: String) -> URL? {
@@ -289,7 +290,61 @@ final class MockStagedAudioPort: StagedAudioPort {
 
   func removeStagedAudio(at url: URL) {
     removedURLs.append(url)
+    files = files.filter { $0.value != url }
     didRemove?()
+  }
+
+  func loadRecoverableStagedAudios() throws -> [PersistedStagedAudioRecord] {
+    persistedRecords
+  }
+
+  func saveRecoverableStagedAudios(_ records: [PersistedStagedAudioRecord]) throws {
+    persistedRecords = records
+  }
+}
+
+@MainActor
+final class MockBackgroundProcessingPort: BackgroundProcessingPort {
+  private struct Entry {
+    let onExpiration: (@MainActor @Sendable () -> Void)?
+  }
+
+  private var activeOrder: [UUID] = []
+  private var activeTasks: [UUID: Entry] = [:]
+  var beginCount = 0
+  var endCount = 0
+  var endAllCount = 0
+
+  var activeCount: Int { activeTasks.count }
+
+  func begin(onExpiration: (@MainActor @Sendable () -> Void)? = nil) -> @MainActor () -> Void {
+    let token = UUID()
+    beginCount += 1
+    activeOrder.append(token)
+    activeTasks[token] = Entry(onExpiration: onExpiration)
+    return { [weak self] in
+      guard let self, self.activeTasks.removeValue(forKey: token) != nil else { return }
+      self.activeOrder.removeAll { $0 == token }
+      self.endCount += 1
+    }
+  }
+
+  func expireOldest() {
+    guard let token = activeOrder.first,
+          let entry = activeTasks.removeValue(forKey: token)
+    else {
+      return
+    }
+    activeOrder.removeFirst()
+    entry.onExpiration?()
+    endCount += 1
+  }
+
+  func endAll() {
+    endAllCount += 1
+    endCount += activeTasks.count
+    activeTasks.removeAll()
+    activeOrder.removeAll()
   }
 }
 

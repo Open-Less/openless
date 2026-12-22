@@ -263,6 +263,7 @@ public final class StreamingStagedAudioWriter: @unchecked Sendable {
 /// under `<appGroup>/voice-audio/<sessionID>.pcm`.
 public enum StreamingStagedAudio: Sendable {
   public static let directoryName = "voice-audio"
+  public static let retention: TimeInterval = 3600
   public static let minimumBytes = 3_200 // 100 ms at 16 kHz Int16 Mono
   public static let maximumBytes = SharedContract.maxRecordingSeconds * 32_000
 
@@ -284,8 +285,11 @@ public enum StreamingStagedAudio: Sendable {
 
   /// Validates a single-component `.pcm` or `.wav` filename to block path traversal across processes.
   public static func fileURL(in containerURL: URL, filename: String) -> URL? {
-    guard !filename.isEmpty,
-          filename.count <= 128,
+    guard filename.count <= 128,
+          filename.first != ".",
+          !filename.contains("\0"),
+          !filename.contains(where: \.isNewline),
+          !filename.dropLast(4).trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
           filename.hasSuffix(".pcm") || filename.hasSuffix(".wav"),
           !filename.contains("/"),
           !filename.contains("\\"),
@@ -373,33 +377,31 @@ public enum StreamingStagedAudio: Sendable {
   @discardableResult
   public static func cleanupExpired(
     in containerURL: URL,
-    olderThan maxAge: TimeInterval = 3600,
+    olderThan maxAge: TimeInterval = retention,
     now: Date = Date()
   ) -> Int {
     let dir = directoryURL(in: containerURL)
-    guard let contents = try? FileManager.default.contentsOfDirectory(
-      at: dir,
-      includingPropertiesForKeys: [.contentModificationDateKey],
-      options: [.skipsHiddenFiles]
-    ) else {
-      return 0
-    }
+    let fm = FileManager.default
+    guard (try? fm.attributesOfItem(atPath: dir.path)[.type]) as? FileAttributeType == .typeDirectory,
+          let contents = try? fm.contentsOfDirectory(
+            at: dir, includingPropertiesForKeys: [.contentModificationDateKey, .isRegularFileKey, .isSymbolicLinkKey],
+            options: [.skipsHiddenFiles]
+          ) else { return 0 }
 
     var removedCount = 0
     for item in contents {
       let name = item.lastPathComponent
-      guard name.hasSuffix(".pcm") || name.hasSuffix(".pcm.part")
-        || name.hasSuffix(".wav") || name.hasSuffix(".wav.part")
-      else { continue }
-      let values = try? item.resourceValues(forKeys: [.contentModificationDateKey])
-      let modified = values?.contentModificationDate ?? .distantPast
-      if now.timeIntervalSince(modified) > maxAge {
-        do {
-          try FileManager.default.removeItem(at: item)
-          removedCount += 1
-        } catch {
-          continue
-        }
+      let filename = name.hasSuffix(".part") ? String(name.dropLast(5)) : name
+      guard UUID(uuidString: String(filename.dropLast(4))) != nil,
+            fileURL(in: containerURL, filename: filename) != nil,
+            let values = try? item.resourceValues(forKeys: [.contentModificationDateKey, .isRegularFileKey, .isSymbolicLinkKey]),
+            values.isRegularFile == true, values.isSymbolicLink == false,
+            let modified = values.contentModificationDate, now.timeIntervalSince(modified) > maxAge else { continue }
+      do {
+        try fm.removeItem(at: item)
+        removedCount += 1
+      } catch {
+        continue
       }
     }
     return removedCount

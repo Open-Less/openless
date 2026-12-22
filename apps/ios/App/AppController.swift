@@ -8,20 +8,25 @@ import UIKit
 /// All business orchestration lives inside the 4 single-responsibility UseCases.
 @MainActor
 final class AppController: ObservableObject {
+  enum DeveloperModeUpdateResult: Equatable {
+    case updated(Bool)
+    case unchanged
+    case busy
+  }
+
   static let shared = AppController()
 
   private static let developerModeKey = "ol.ios.developerMode"
+  private static let defaultDeveloperMode = false
 
-  @Published private(set) var runtimeID = UUID()
-  @Published private(set) var restarting = false
   @Published private(set) var developerMode: Bool
+  @Published private(set) var isUpdatingDeveloperMode = false
 
   let interfacePreferences: AppInterfacePreferences
-  private(set) var services: ApplicationServices
+  let services: ApplicationServices
 
-  private var memoryWarningToken: NSObjectProtocol?
-  private var terminateToken: NSObjectProtocol?
-  private var bootstrapped = false
+  private nonisolated(unsafe) var memoryWarningToken: NSObjectProtocol?
+  private nonisolated(unsafe) var terminateToken: NSObjectProtocol?
 
   var voice: VoiceSessionUseCase { services.voice }
   var providers: ProviderConfigUseCase { services.providers }
@@ -30,14 +35,30 @@ final class AppController: ObservableObject {
   var permissions: IOSPermissionStore { services.permissions }
   var audioSession: AudioSessionCoordinator { services.audioSession }
 
-  init() {
-    let devMode: Bool
-    if let stored = UserDefaults.standard.object(forKey: Self.developerModeKey) as? Bool {
-      devMode = stored
-    } else {
-      devMode = true
-      UserDefaults.standard.set(true, forKey: Self.developerModeKey)
+  /// True while a dictation/auxiliary session, audio capture, local model preparation/download,
+  /// provider mutation/test, or account/sync transaction is active.
+  var hasActiveBusinessOperation: Bool {
+    services.voice.phase.isBusy
+      || services.voice.activeSessionID != nil
+      || services.voice.activeAuxiliarySessionID != nil
+      || services.voice.isPreparingEngine
+      || services.voice.senseVoiceModelStatus.isDownloading
+      || services.audioSession.activeRole == .recording
+      || services.providers.isMutating
+      || services.providers.isTestingChannel
+      || services.account.busy
+      || services.account.flow != nil
+  }
+
+  static func resolvedDeveloperMode(from defaults: UserDefaults = .standard) -> Bool {
+    guard defaults.object(forKey: developerModeKey) != nil else {
+      return defaultDeveloperMode
     }
+    return defaults.bool(forKey: developerModeKey)
+  }
+
+  init() {
+    let devMode = Self.resolvedDeveloperMode()
     self.developerMode = devMode
     self.interfacePreferences = AppInterfacePreferences()
     self.services = ApplicationServices(developerMode: devMode)
@@ -67,9 +88,16 @@ final class AppController: ObservableObject {
     }
   }
 
+  deinit {
+    if let memoryWarningToken {
+      NotificationCenter.default.removeObserver(memoryWarningToken)
+    }
+    if let terminateToken {
+      NotificationCenter.default.removeObserver(terminateToken)
+    }
+  }
+
   func bootstrap() async {
-    guard !bootstrapped else { return }
-    bootstrapped = true
     await services.bootstrap()
   }
 
@@ -92,11 +120,24 @@ final class AppController: ObservableObject {
     services.handleVoiceDeepLink(url)
   }
 
-  func setDeveloperMode(_ enabled: Bool) async {
-    guard enabled != developerMode, !restarting else { return }
-    developerMode = enabled
+  @discardableResult
+  func setDeveloperMode(_ enabled: Bool) async -> DeveloperModeUpdateResult {
+    guard !isUpdatingDeveloperMode else { return .busy }
+    guard enabled != developerMode else { return .unchanged }
+    guard !hasActiveBusinessOperation else { return .busy }
+
+    isUpdatingDeveloperMode = true
+    defer { isUpdatingDeveloperMode = false }
+
+    // Rust CoreHost opens the single unified Keychain vault (`primary_v2`) and does not gate
+    // runtime commands on `developer_mode`, so switching stays in-process without rebuilding
+    // `ApplicationServices`, `CoreBridge`, PiP, or audio resources.
     UserDefaults.standard.set(enabled, forKey: Self.developerModeKey)
-    await services.providers.refresh()
+    developerMode = enabled
+    if enabled {
+      await services.providers.refresh()
+    }
+    return .updated(enabled)
   }
 
   private func wireInterfaceSync() {

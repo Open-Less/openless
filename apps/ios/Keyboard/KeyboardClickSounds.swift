@@ -1,11 +1,6 @@
 import OpenLessShared
 import UIKit
 
-/// Enables the system keyboard input click sound only while this keyboard view is visible.
-final class KeyboardAudioInputView: UIInputView, UIInputViewAudioFeedback {
-  nonisolated var enableInputClicksWhenVisible: Bool { true }
-}
-
 /// Manages system key click sounds and configurable haptic feedback in the keyboard extension.
 /// Respects both system mute switch (via `UIDevice.current.playInputClick`) and user preferences.
 @MainActor

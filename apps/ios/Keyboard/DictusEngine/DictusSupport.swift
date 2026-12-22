@@ -48,7 +48,7 @@ extension UIView {
   }
 
   var shouldUseiPadLayout: Bool {
-    DictusDeviceContext.current.shouldUseIPadLayout(traitCollection: self.traitCollection)
+    traitCollection.userInterfaceIdiom == .pad && traitCollection.horizontalSizeClass == .regular
   }
 }
 
@@ -79,62 +79,6 @@ nonisolated enum KeyCaseTransform: Sendable {
       } else {
         result.append(character)
       }
-    }
-    return result
-  }
-}
-
-// MARK: - KeyPlaneSlot Calculation (Exact Apple/Dictus Hit & Cap Rects)
-
-nonisolated struct KeyPlaneSlot: Equatable, Sendable {
-  let hit: CGRect
-  let cap: CGRect
-}
-
-extension KeyPlaneGeometry {
-  nonisolated func computeSlots(rows: [[CGFloat]], width: CGFloat, height: CGFloat) -> [[KeyPlaneSlot]]? {
-    guard rows.count == 4, height > 0, width > 2 * sideInset else { return nil }
-    let baseRequired = CGFloat(rows.count - 1) * rowPitch + keyHeight + bottomInset
-    let verticalScale = baseRequired > 0 ? (height / baseRequired) : 1.0
-    let scaledKeyHeight = keyHeight * verticalScale
-    let scaledRowPitch = rowPitch * verticalScale
-    let scaledBottomInset = bottomInset * verticalScale
-    let rowGap = max(0, scaledRowPitch - scaledKeyHeight)
-
-    let last = rows.count - 1
-    var result: [[KeyPlaneSlot]] = []
-    for (r, units) in rows.enumerated() {
-      let capBottom = height - scaledBottomInset - CGFloat(last - r) * scaledRowPitch
-      let capTop = capBottom - scaledKeyHeight
-      let hitTop = r == 0 ? 0 : capTop - rowGap / 2
-      let hitBottom = r == last ? height : capBottom + rowGap / 2
-
-      let totalUnits = units.reduce(0, +)
-      guard totalUnits > 0 else { return nil }
-      let slotsStart = sideInset - Self.keyGap / 2
-      let unitWidth = (width - 2 * slotsStart) / totalUnits
-      var x = slotsStart
-      var rowSlots: [KeyPlaneSlot] = []
-      for (i, unit) in units.enumerated() {
-        let slotWidth = unit * unitWidth
-        let cap = CGRect(
-          x: x + Self.keyGap / 2,
-          y: capTop,
-          width: max(1, slotWidth - Self.keyGap),
-          height: max(1, scaledKeyHeight)
-        )
-        let hitLeft = i == 0 ? 0 : x
-        let hitRight = i == units.count - 1 ? width : x + slotWidth
-        let hit = CGRect(
-          x: hitLeft,
-          y: hitTop,
-          width: max(1, hitRight - hitLeft),
-          height: max(1, hitBottom - hitTop)
-        )
-        rowSlots.append(KeyPlaneSlot(hit: hit, cap: cap))
-        x += slotWidth
-      }
-      result.append(rowSlots)
     }
     return result
   }

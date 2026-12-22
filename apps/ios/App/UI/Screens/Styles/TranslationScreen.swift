@@ -12,6 +12,8 @@ struct TranslationScreen: View {
   @State private var swipedLanguage: String?
   @State private var addButtonPulse = 0
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
+  @Environment(\.adaptiveWindow) private var adaptiveWindow
+  @Environment(\.scenePhase) private var scenePhase
 
   private var config: StyleTranslationConfiguration {
     content.translationState.value ?? StyleTranslationConfiguration()
@@ -47,9 +49,12 @@ struct TranslationScreen: View {
   }
 
   var body: some View {
-    ZStack(alignment: .bottom) {
-      ScrollView {
+    ScrollView {
+      AdaptivePaneContainer(maxReadableWidth: 680) {
         VStack(alignment: .leading, spacing: AppDesign.Space.section) {
+          if adaptiveWindow.usesSideRail {
+            railHeaderRow
+          }
           DelayedSkeletonContainer(
             isLoading: content.translationState.isLoading,
             hasContent: content.translationState.value != nil
@@ -58,144 +63,162 @@ struct TranslationScreen: View {
           } content: {
             VStack(alignment: .leading, spacing: AppDesign.Space.section) {
               // Native Menu for Default Target Output Language
-            VStack(alignment: .leading, spacing: 0) {
-              FlatSectionHeader(title: "目标语言")
-              FlatGroupContainer {
-                HStack {
-                  Text("目标语言")
-                    .font(.body)
-                    .foregroundStyle(AppDesign.ink)
-                  Spacer()
-                  Menu {
-                    ForEach(config.orderedTargets, id: \.self) { lang in
-                      Button {
-                        setDefault(lang)
-                      } label: {
-                        if lang == config.targetLanguage {
-                          Label(languageDisplayName(lang), systemImage: "checkmark")
-                        } else {
-                          Text(languageDisplayName(lang))
+              VStack(alignment: .leading, spacing: 0) {
+                FlatSectionHeader(title: "目标语言")
+                FlatGroupContainer {
+                  HStack {
+                    Text("目标语言")
+                      .font(.body)
+                      .foregroundStyle(AppDesign.ink)
+                    Spacer()
+                    Menu {
+                      ForEach(config.orderedTargets, id: \.self) { lang in
+                        Button {
+                          setDefault(lang)
+                        } label: {
+                          if lang == config.targetLanguage {
+                            Label(languageDisplayName(lang), systemImage: "checkmark")
+                          } else {
+                            Text(languageDisplayName(lang))
+                          }
                         }
                       }
+                    } label: {
+                      HStack(spacing: 5) {
+                        Text(languageDisplayName(config.targetLanguage))
+                          .font(.subheadline.weight(.semibold))
+                          .foregroundStyle(AppDesign.accent)
+                        KubaiLineIcon(.chevD, size: 11, strokeWidth: 2.2)
+                          .foregroundStyle(AppDesign.accent)
+                      }
+                      .padding(.horizontal, 12)
+                      .padding(.vertical, 6)
+                      .liquidGlassCapsule(interactive: true, tint: AppDesign.accent)
+                      .frame(minWidth: 44, minHeight: 44, alignment: .trailing)
+                      .contentShape(Rectangle())
                     }
-                  } label: {
-                    HStack(spacing: 5) {
-                      Text(languageDisplayName(config.targetLanguage))
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(AppDesign.accent)
-                      KubaiLineIcon(.chevD, size: 11, strokeWidth: 2.2)
-                        .foregroundStyle(AppDesign.accent)
-                    }
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 6)
-                    .liquidGlassCapsule(interactive: true, tint: AppDesign.accent)
-                    .frame(minWidth: 44, minHeight: 44, alignment: .trailing)
-                    .contentShape(Rectangle())
+                    .disabled(config.orderedTargets.isEmpty)
                   }
-                  .disabled(config.orderedTargets.isEmpty)
+                  .padding(.horizontal, 16)
+                  .frame(minHeight: 52)
                 }
-                .padding(.horizontal, 16)
-                .frame(minHeight: 52)
               }
-            }
 
-            // Configured Target Languages with Notes-Style Swipe-to-Delete
-            VStack(alignment: .leading, spacing: 0) {
-              FlatSectionHeader(title: "翻译目标")
-              if orderedTargets.isEmpty {
-                VStack(spacing: 0) {
-                  FlatEmptyStateView(
-                    icon: .translate,
-                    title: "还没有翻译目标，点击右上角添加。"
-                  )
-                  Button {
-                    AppHaptics.selection()
-                    addSheetPresented = true
-                  } label: {
-                    Text("添加目标语言")
-                      .font(.subheadline.weight(.semibold))
-                      .foregroundStyle(.white)
-                      .padding(.horizontal, 20)
-                      .frame(height: 40)
-                      .contentShape(Capsule())
-                      .liquidGlassProminent(tint: AppDesign.accent)
-                  }
-                  .buttonStyle(LiquidGlassPressButtonStyle())
-                  .padding(.top, -24)
-                }
-              } else {
-                LazyVStack(spacing: 10) {
-                  ForEach(Array(orderedTargets.enumerated()), id: \.element) { index, language in
-                    SwipeableTranslationRow(
-                      title: languageDisplayName(language),
-                      code: language,
-                      isDefault: language == config.targetLanguage,
-                      isSwipedOpen: swipedLanguage == language,
-                      onSwipeOpen: { swipedLanguage = language },
-                      onSwipeClose: { if swipedLanguage == language { swipedLanguage = nil } },
-                      onSelectDefault: { setDefault(language) },
-                      onDelete: { deleteTarget(language) }
+              // Configured Target Languages with Notes-Style Swipe-to-Delete
+              VStack(alignment: .leading, spacing: 0) {
+                FlatSectionHeader(title: "翻译目标")
+                if orderedTargets.isEmpty {
+                  VStack(spacing: 0) {
+                    FlatEmptyStateView(
+                      icon: .translate,
+                      title: "还没有翻译目标，点击右上角添加。"
                     )
-                    .staggeredEntrance(index: index)
+                    Button {
+                      AppHaptics.selection()
+                      addSheetPresented = true
+                    } label: {
+                      Text("添加目标语言")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 20)
+                        .frame(height: 40)
+                        .contentShape(Capsule())
+                        .liquidGlassProminent(tint: AppDesign.accent)
+                    }
+                    .buttonStyle(LiquidGlassPressButtonStyle())
+                    .padding(.top, -24)
                   }
+                } else {
+                  LazyVStack(spacing: 10) {
+                    ForEach(Array(orderedTargets.enumerated()), id: \.element) { index, language in
+                      SwipeableTranslationRow(
+                        title: languageDisplayName(language),
+                        code: language,
+                        isDefault: language == config.targetLanguage,
+                        isSwipedOpen: swipedLanguage == language,
+                        onSwipeOpen: { swipedLanguage = language },
+                        onSwipeClose: { if swipedLanguage == language { swipedLanguage = nil } },
+                        onSelectDefault: { setDefault(language) },
+                        onDelete: { deleteTarget(language) }
+                      )
+                      .staggeredEntrance(index: index)
+                    }
+                  }
+                  .animation(
+                    AppDesign.Motion.resolve(AppDesign.Motion.inScreenReorder, reduceMotion: reduceMotion),
+                    value: orderedTargets
+                  )
+                  .animation(
+                    AppDesign.Motion.resolve(.easeOut(duration: 0.18), reduceMotion: reduceMotion),
+                    value: config.targetLanguage
+                  )
                 }
-                .animation(
-                  AppDesign.Motion.resolve(AppDesign.Motion.inScreenReorder, reduceMotion: reduceMotion),
-                  value: orderedTargets
-                )
-                .animation(
-                  AppDesign.Motion.resolve(.easeOut(duration: 0.18), reduceMotion: reduceMotion),
-                  value: config.targetLanguage
-                )
               }
             }
-          }
           }
         }
-        .padding(.horizontal, AppDesign.Space.page)
-        .frame(maxWidth: 712)
-        .frame(maxWidth: .infinity)
-        .padding(.top, 12)
-        .padding(.bottom, AppDesign.Space.searchBarClearance + 20)
+        .padding(.top, adaptiveWindow.usesSideRail ? 0 : 12)
+        .padding(.bottom, 16)
       }
-      .scrollDismissesKeyboard(.interactively)
-      .softScrollEdges([.top, .bottom])
-      .refreshable {
-        await content.loadTranslationTargets()
-      }
-
+    }
+    .scrollDismissesKeyboard(.interactively)
+    .softScrollEdges([.top, .bottom])
+    .safeAreaInset(edge: .bottom, spacing: 0) {
       AdaptiveBottomSearchContainer {
         FloatingLiquidSearchBar(text: $searchQuery, placeholder: "搜索语言")
       }
     }
     .opaqueRouteSurface()
-    .navigationTitle("翻译目标")
-    .navigationBarTitleDisplayMode(.large)
-    .toolbar {
-      ToolbarItem(placement: .topBarTrailing) {
-        Button {
-          addButtonPulse += 1
-          AppHaptics.selection()
-          addSheetPresented = true
-        } label: {
-          KubaiLineIcon(.plus, size: 19, strokeWidth: 2.2, pulseTrigger: addButtonPulse)
-            .foregroundStyle(AppDesign.ink)
-            .frame(width: 44, height: 44)
-            .contentShape(Rectangle())
+    .navigationTitle(adaptiveWindow.usesSideRail ? "" : "翻译目标")
+    .navigationBarTitleDisplayMode(adaptiveWindow.usesSideRail ? .inline : .large)
+    .toolbarBackground(adaptiveWindow.usesSideRail ? .hidden : .automatic, for: .navigationBar)
+    .ignoresSafeArea(.container, edges: adaptiveWindow.usesSideRail ? .top : [])
+    .duoPageActionToolbar(isVisible: true) {
+      Button {
+        addButtonPulse += 1
+        AppHaptics.selection()
+        addSheetPresented = true
+      } label: {
+        Label {
+          Text("添加翻译目标")
+        } icon: {
+          Image(uiImage: KubaiIconRasterizer.image(for: .plus, size: 19, strokeWidth: 2.2))
+            .renderingMode(.template)
         }
-        .accessibilityLabel("添加翻译目标")
+        .foregroundStyle(AppDesign.ink)
       }
+      .accessibilityLabel("添加翻译目标")
     }
     .sheet(isPresented: $addSheetPresented) {
       AddTranslationTargetSheet(candidates: availableToAdd) { lang in
         addTarget(lang.code)
       }
     }
+    .onChange(of: scenePhase) { phase in
+      guard phase == .active, content.translationState.value == nil else { return }
+      Task { await content.loadTranslationTargets() }
+    }
     .task {
       if content.translationState.value == nil {
         await content.loadTranslationTargets()
       }
     }
+  }
+
+  private var railHeaderRow: some View {
+    let occlusion = adaptiveWindow.topOcclusionHorizontalInsets
+    return HStack(spacing: 8) {
+      Text("翻译目标")
+        .font(.system(size: 30, weight: .bold))
+        .foregroundStyle(AppDesign.ink)
+        .lineLimit(1)
+        .accessibilityAddTraits(.isHeader)
+      Spacer(minLength: 8)
+    }
+    .padding(.leading, occlusion.leading)
+    .padding(.trailing, occlusion.trailing)
+    .frame(minHeight: adaptiveWindow.usesCompactHeight ? 44 : 56)
+    .padding(.top, adaptiveWindow.usesCompactHeight ? 4 : 8)
   }
 
   private func languageDisplayName(_ code: String) -> String {

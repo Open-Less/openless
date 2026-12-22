@@ -2,4 +2,9 @@
 // Signing overrides stay local to each developer.
 OL_BUNDLE_ID = app.openless.ios
 OL_APP_GROUP = group.app.openless.ios
+// Xcode 27.0 and 27.1 share the Swift 6.4 compiler. Only the latter
+// ships vertical bars and reserved regions in the iOS SDK.
+OL_PRE_DUO_SDK[sdk=iphoneos27.0*] = OPENLESS_PRE_DUO_SDK
+OL_PRE_DUO_SDK[sdk=iphonesimulator27.0*] = OPENLESS_PRE_DUO_SDK
+SWIFT_ACTIVE_COMPILATION_CONDITIONS = $(inherited) $(OL_PRE_DUO_SDK)
 #include? "Local.xcconfig"

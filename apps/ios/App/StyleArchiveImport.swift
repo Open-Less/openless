@@ -18,7 +18,7 @@ nonisolated enum StyleArchiveImport {
       switch self {
       case .unsupported: "请选择 ZIP 风格包。"
       case .oversized: "风格包不能超过 512 KiB（或 Core 返回的更小限制）。"
-      case .invalidStaging: "Core 私有导入目录不可用，请刷新后重试。"
+      case .invalidStaging: "导入目录暂时不可用，请重试。"
       case .unreadable: "无法读取此文件，请重新选择文件。"
       case .writeFailed: "无法保存临时风格包；尚未发送导入请求。"
       case .cleanupFailed: "尚未发送导入请求，但临时文件清理失败；请检查应用存储。"

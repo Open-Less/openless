@@ -34,6 +34,12 @@ final class KeyboardViewController: UIInputViewController {
   private var clipboardHost: UIHostingController<KeyboardClipboardPanel>?
   private var clipboardHostLanguage: AppLanguage?
   private var clipboardRefreshTask: Task<Void, Never>?
+  private var clipboardRefreshToken: UInt64 = 0
+  private var hasLoadedClipboardHistory = false
+  private var lastObservedPasteboardChangeCount: Int?
+  private var lastSyncedSystemPasteboardText: String?
+  private var pendingAuthorizedPasteboardItems: (changeCount: Int, items: [String])?
+  private nonisolated(unsafe) var clipboardObserverTokens: [NSObjectProtocol] = []
   private let clipboardQueue = DispatchQueue(label: "app.openless.ios.keyboard-clipboard", qos: .userInitiated)
 
   private var heightConstraint: NSLayoutConstraint?
@@ -42,7 +48,7 @@ final class KeyboardViewController: UIInputViewController {
   private nonisolated(unsafe) var lifecycleTokens: [NSObjectProtocol] = []
   private var vocabularyToken: DarwinNotificationToken?
   private var vocabularyRefreshTask: Task<Void, Never>?
-  private var currentTheme: DictusTheme = DictusTheme.current(for: UIScreen.main.traitCollection)
+  private lazy var currentTheme = DictusTheme.current(for: traitCollection)
   private var interfacePreferences = InterfacePreferences()
   private var isCandidateDrawerVisible = false
   private var isClipboardVisible = false
@@ -62,6 +68,9 @@ final class KeyboardViewController: UIInputViewController {
   override func loadView() {
     let audioInputView = KeyboardAudioInputView(frame: .zero, inputViewStyle: .keyboard)
     audioInputView.allowsSelfSizing = true
+    audioInputView.onGeometryChange = { [weak self] geometry in
+      self?.applyGeometry(geometry)
+    }
     inputView = audioInputView
   }
 
@@ -69,7 +78,6 @@ final class KeyboardViewController: UIInputViewController {
     super.viewDidLoad()
 
     hasDictationKey = true
-    currentTheme = DictusTheme.current(for: traitCollection)
     setupVoiceStack()
     voiceCoordinator.preloadSharedStateSynchronously()
     loadInterfaceAndSharedPreferences()
@@ -85,6 +93,9 @@ final class KeyboardViewController: UIInputViewController {
 
   deinit {
     for token in lifecycleTokens {
+      NotificationCenter.default.removeObserver(token)
+    }
+    for token in clipboardObserverTokens {
       NotificationCenter.default.removeObserver(token)
     }
   }
@@ -117,12 +128,21 @@ final class KeyboardViewController: UIInputViewController {
   }
 
   private func resumeKeyboardIfNeeded() {
-    guard isKeyboardPresented, viewIfLoaded?.window != nil,
-          voiceCoordinator.isSuspended || chromeModel.hasFullAccess != hasFullAccess else { return }
-    loadInterfaceAndSharedPreferences()
-    refreshThemeAndLayout()
-    activateKeyboard()
-    if isClipboardVisible { refreshClipboardAsync(reportEmpty: false) }
+    guard isKeyboardPresented, viewIfLoaded?.window != nil else { return }
+    let needsActivation = voiceCoordinator.isSuspended || chromeModel.hasFullAccess != hasFullAccess
+    if needsActivation {
+      loadInterfaceAndSharedPreferences()
+      refreshThemeAndLayout()
+      activateKeyboard()
+    }
+    if isClipboardVisible {
+      if canShowClipboardButton {
+        startObservingClipboardChanges()
+        syncClipboardIfPasteboardChanged()
+      } else {
+        closeClipboardPanel(animated: false)
+      }
+    }
   }
 
   override func viewWillAppear(_ animated: Bool) {
@@ -168,6 +188,9 @@ final class KeyboardViewController: UIInputViewController {
     hideTranslationArc()
     closeClipboardPanel(animated: false)
     unmountClipboardHost()
+    lastObservedPasteboardChangeCount = nil
+    lastSyncedSystemPasteboardText = nil
+    pendingAuthorizedPasteboardItems = nil
     inputEngine.clearComposition()
     setCandidateDrawerVisible(false, animated: false)
     unmountCandidateDrawerHost()
@@ -203,6 +226,13 @@ final class KeyboardViewController: UIInputViewController {
     if chromeModel.canShowClipboard != showClipboard {
       chromeModel.canShowClipboard = showClipboard
     }
+    if isClipboardVisible {
+      if showClipboard {
+        syncClipboardIfPasteboardChanged()
+      } else {
+        closeClipboardPanel(animated: false)
+      }
+    }
     inputEngine.textDidChange(proxy: textDocumentProxy)
     voiceCoordinator.invalidateUndoIfContextChanged()
     let hasUndo = voiceCoordinator.hasValidUndo
@@ -225,13 +255,8 @@ final class KeyboardViewController: UIInputViewController {
 
   override func viewWillTransition(to size: CGSize, with coordinator: any UIViewControllerTransitionCoordinator) {
     super.viewWillTransition(to: size, with: coordinator)
-    let targetIsLandscape = view.window?.windowScene?.interfaceOrientation.isLandscape
-      ?? (traitCollection.verticalSizeClass == .compact)
     coordinator.animate(alongsideTransition: { [weak self] _ in
-      guard let self else { return }
-      self.updateKeyboardHeight(overrideIsLandscape: targetIsLandscape)
-      self.refreshThemeAndLayout()
-      self.view.layoutIfNeeded()
+      self?.view.setNeedsLayout()
     }, completion: { [weak self] _ in
       self?.refreshThemeAndLayout()
       self?.updateKeyboardHeight()
@@ -701,21 +726,11 @@ final class KeyboardViewController: UIInputViewController {
 
   private func wireClipboardCallbacks() {
     clipboardModel.onClose = { [weak self] in self?.closeClipboardPanel() }
-    clipboardModel.onRefreshSystemClipboard = { [weak self] in
-      self?.syncSystemPasteboardIntoHistory(reportEmpty: true)
-    }
     clipboardModel.onImport = { [weak self] items in
-      guard let self else { return }
-      self.mutateClipboardHistory { history in
-        var added = false
-        for text in items where history.save(text) {
-          added = true
-        }
-        self.clipboardModel.feedback = added ? nil : "当前剪贴板无有效文本"
-      }
+      self?.importAuthorizedClipboardItems(items)
     }
     clipboardModel.onInsert = { [weak self] item in
-      guard let self else { return }
+      guard let self, self.isKeyboardPresented, self.isClipboardVisible else { return }
       self.closeClipboardPanel()
       self.textDocumentProxy.insertText(item.text)
       self.inputEngine.markExternalTextInserted(proxy: self.textDocumentProxy)
@@ -856,10 +871,11 @@ final class KeyboardViewController: UIInputViewController {
   }
 
   private func openClipboardPanel() {
-    guard canShowClipboardButton else { return }
+    guard isKeyboardPresented, canShowClipboardButton else { return }
     keyboardView?.cancelActiveInteractions()
     inputEngine.clearComposition()
     clipboardModel.reset()
+    hasLoadedClipboardHistory = false
 
     clipboardGeneration &+= 1
     let generation = clipboardGeneration
@@ -917,14 +933,18 @@ final class KeyboardViewController: UIInputViewController {
     clipboardAnimator = animator
     animator.startAnimation()
 
+    startObservingClipboardChanges()
     // Yield past the opening Core Animation commit so the panel glides immediately, then sync pasteboard + SQLite once.
-    refreshClipboardAsync(reportEmpty: false)
+    refreshClipboardAsync(delayMilliseconds: 24)
   }
 
   private func closeClipboardPanel(animated: Bool = true) {
     isClipboardVisible = false
+    hasLoadedClipboardHistory = false
     clipboardGeneration &+= 1
+    clipboardRefreshToken &+= 1
     let generation = clipboardGeneration
+    stopObservingClipboardChanges()
     clipboardRefreshTask?.cancel()
     clipboardRefreshTask = nil
     clipboardAnimator?.stopAnimation(true)
@@ -1133,19 +1153,15 @@ final class KeyboardViewController: UIInputViewController {
     spaceVoiceOverlay.backgroundColor = .clear
   }
 
-  private var hostDeviceContext: DictusDeviceContext {
-    let screen = view.window?.windowScene?.screen.bounds.size ?? UIScreen.main.bounds.size
-    let isPad = UIDevice.current.userInterfaceIdiom == .pad
-    let isLandscape = traitCollection.verticalSizeClass == .compact || screen.width > screen.height
-    return DictusDeviceContext(screenSize: screen, isPad: isPad, isLandscape: isLandscape)
+  private func updateKeyboardHeight() {
+    guard let input = view as? KeyboardAudioInputView else { return }
+    applyGeometry(input.planeGeometry)
   }
 
-  private func updateKeyboardHeight(overrideIsLandscape: Bool? = nil) {
-    let geometry = KeyPlaneGeometry.current(
-      for: hostDeviceContext,
-      traitCollection: traitCollection,
-      overrideIsLandscape: overrideIsLandscape
-    )
+  private func applyGeometry(_ geometry: KeyPlaneGeometry) {
+    guard keyboardView != nil else { return }
+    keyboardView.updateGeometry(geometry)
+    if chromeModel.division != geometry.division { chromeModel.division = geometry.division }
     let totalHeight = geometry.totalKeyboardHeight(scale: voiceCoordinator.preferences.heightScale)
     if let existing = heightConstraint {
       if existing.constant != totalHeight {
@@ -1218,92 +1234,274 @@ final class KeyboardViewController: UIInputViewController {
     }
   }
 
+  private func startObservingClipboardChanges() {
+    guard clipboardObserverTokens.isEmpty else { return }
+    let center = NotificationCenter.default
+    let pasteboard = UIPasteboard.general
+    let changedToken = center.addObserver(
+      forName: UIPasteboard.changedNotification,
+      object: pasteboard,
+      queue: .main
+    ) { [weak self] _ in
+      MainActor.assumeIsolated {
+        self?.handleSystemPasteboardChanged()
+      }
+    }
+    let removedToken = center.addObserver(
+      forName: UIPasteboard.removedNotification,
+      object: pasteboard,
+      queue: .main
+    ) { [weak self] _ in
+      MainActor.assumeIsolated {
+        self?.handleSystemPasteboardRemoved()
+      }
+    }
+    clipboardObserverTokens = [changedToken, removedToken]
+  }
+
+  private func stopObservingClipboardChanges() {
+    guard !clipboardObserverTokens.isEmpty else { return }
+    for token in clipboardObserverTokens {
+      NotificationCenter.default.removeObserver(token)
+    }
+    clipboardObserverTokens.removeAll()
+  }
+
+  private func handleSystemPasteboardChanged() {
+    guard isKeyboardPresented, isClipboardVisible, canShowClipboardButton else { return }
+    syncClipboardIfPasteboardChanged()
+  }
+
+  private func handleSystemPasteboardRemoved() {
+    guard isKeyboardPresented, isClipboardVisible, hasFullAccess else { return }
+    lastObservedPasteboardChangeCount = UIPasteboard.general.changeCount
+    lastSyncedSystemPasteboardText = nil
+    pendingAuthorizedPasteboardItems = nil
+    clipboardModel.currentSystemText = nil
+  }
+
+  private func syncClipboardIfPasteboardChanged() {
+    guard isKeyboardPresented, isClipboardVisible, canShowClipboardButton else { return }
+    let currentCount = UIPasteboard.general.changeCount
+    guard pendingAuthorizedPasteboardItems != nil
+      || lastObservedPasteboardChangeCount != currentCount
+      || !hasLoadedClipboardHistory
+    else { return }
+    refreshClipboardAsync(delayMilliseconds: 0)
+  }
+
+  private nonisolated static func normalizeClipboardTexts(_ rawItems: [String]) -> [String] {
+    var result: [String] = []
+    var seen = Set<String>()
+    for item in rawItems {
+      let trimmed = item.trimmingCharacters(in: .whitespacesAndNewlines)
+      if !trimmed.isEmpty, seen.insert(trimmed).inserted {
+        result.append(trimmed)
+      }
+    }
+    return result
+  }
+
   private func readSystemPasteboardItems() -> [String] {
     let pasteboard = UIPasteboard.general
-    guard pasteboard.hasStrings || pasteboard.hasURLs else { return [] }
+    let hasStrings = pasteboard.hasStrings
+    let hasURLs = pasteboard.hasURLs
+    guard hasStrings || hasURLs else { return [] }
+
     var items: [String] = []
-    if let strings = pasteboard.strings {
+    if hasStrings {
+      // Read once; nil while hasStrings is true means permission was denied or pasteboard cleared.
+      guard let strings = pasteboard.strings else { return [] }
       items.append(contentsOf: strings)
-    } else if let single = pasteboard.string {
-      items.append(single)
     }
-    if let urls = pasteboard.urls {
+    if hasURLs, let urls = pasteboard.urls {
       for url in urls {
         let abs = url.absoluteString
-        if !abs.isEmpty && !items.contains(abs) {
+        if !abs.isEmpty {
           items.append(abs)
         }
       }
-    } else if let url = pasteboard.url?.absoluteString, !url.isEmpty, !items.contains(url) {
-      items.append(url)
     }
-    return items
-      .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-      .filter { !$0.isEmpty }
+    return Self.normalizeClipboardTexts(items)
   }
 
-  private func refreshClipboardAsync(reportEmpty: Bool) {
-    guard hasFullAccess else { return }
+  private func runClipboardStorage<T: Sendable>(
+    _ work: @escaping @Sendable () -> T
+  ) async -> T {
+    let queue = clipboardQueue
+    return await withCheckedContinuation { continuation in
+      queue.async {
+        continuation.resume(returning: work())
+      }
+    }
+  }
+
+  private func refreshClipboardAsync(delayMilliseconds: Int) {
+    guard isKeyboardPresented, isClipboardVisible, canShowClipboardButton else { return }
+    let generation = clipboardGeneration
+    clipboardRefreshToken &+= 1
+    let token = clipboardRefreshToken
     clipboardRefreshTask?.cancel()
     clipboardRefreshTask = Task { @MainActor [weak self] in
-      try? await Task.sleep(for: .milliseconds(24))
-      guard !Task.isCancelled, let self, self.isClipboardVisible else { return }
-      let extracted = self.readSystemPasteboardItems()
-      guard !Task.isCancelled, self.isClipboardVisible else { return }
-
-      let history = await withCheckedContinuation { continuation in
-        self.clipboardQueue.async {
-          continuation.resume(returning: Self.loadClipboardHistory(importing: extracted))
+      if delayMilliseconds > 0 {
+        do {
+          try await Task.sleep(for: .milliseconds(delayMilliseconds))
+        } catch {
+          return
         }
       }
+      guard !Task.isCancelled,
+            let self,
+            self.isKeyboardPresented,
+            self.isClipboardVisible,
+            self.canShowClipboardButton,
+            self.clipboardGeneration == generation,
+            self.clipboardRefreshToken == token
+      else { return }
 
-      guard !Task.isCancelled, self.isClipboardVisible else { return }
-      self.clipboardModel.currentSystemText = extracted.first
-      self.clipboardModel.history = history
-      if extracted.isEmpty && reportEmpty {
-        self.clipboardModel.feedback = "当前剪贴板无有效文本"
+      let currentCount = UIPasteboard.general.changeCount
+      let textsToImport: [String]
+      let currentSystemText: String?
+
+      if let pending = self.pendingAuthorizedPasteboardItems, pending.changeCount == currentCount {
+        self.pendingAuthorizedPasteboardItems = nil
+        textsToImport = pending.items
+        currentSystemText = pending.items.first
+        self.lastSyncedSystemPasteboardText = currentSystemText
+      } else if self.lastObservedPasteboardChangeCount != currentCount {
+        // Record changeCount before reading so the system paste permission alert's
+        // resign/become-active cycle never loops back into another read for the same board.
+        self.lastObservedPasteboardChangeCount = currentCount
+        let extracted = self.readSystemPasteboardItems()
+        self.lastSyncedSystemPasteboardText = extracted.first
+        if Task.isCancelled
+          || !self.isKeyboardPresented
+          || !self.isClipboardVisible
+          || !self.canShowClipboardButton
+          || self.clipboardGeneration != generation
+          || self.clipboardRefreshToken != token
+        {
+          if !extracted.isEmpty, self.isClipboardVisible, self.clipboardGeneration == generation {
+            self.pendingAuthorizedPasteboardItems = (currentCount, extracted)
+          }
+          return
+        }
+        textsToImport = extracted
+        currentSystemText = extracted.first
       } else {
+        textsToImport = []
+        currentSystemText = self.lastSyncedSystemPasteboardText
+      }
+
+      let result = await self.runClipboardStorage {
+        Self.loadClipboardHistory(importing: textsToImport)
+      }
+
+      guard !Task.isCancelled,
+            self.isKeyboardPresented,
+            self.isClipboardVisible,
+            self.canShowClipboardButton,
+            self.clipboardGeneration == generation,
+            self.clipboardRefreshToken == token
+      else { return }
+
+      self.clipboardRefreshTask = nil
+      self.hasLoadedClipboardHistory = true
+      self.clipboardModel.currentSystemText = currentSystemText
+      self.clipboardModel.history = result.history
+      self.clipboardModel.feedback = nil
+    }
+  }
+
+  private func importAuthorizedClipboardItems(_ items: [String]) {
+    guard isKeyboardPresented, isClipboardVisible, canShowClipboardButton else { return }
+    let generation = clipboardGeneration
+    clipboardRefreshToken &+= 1
+    let token = clipboardRefreshToken
+    clipboardRefreshTask?.cancel()
+
+    let normalized = Self.normalizeClipboardTexts(items)
+    lastObservedPasteboardChangeCount = UIPasteboard.general.changeCount
+    pendingAuthorizedPasteboardItems = nil
+
+    clipboardRefreshTask = Task { @MainActor [weak self] in
+      guard let self else { return }
+      let result = await self.runClipboardStorage {
+        Self.loadClipboardHistory(importing: normalized)
+      }
+      guard !Task.isCancelled,
+            self.isKeyboardPresented,
+            self.isClipboardVisible,
+            self.canShowClipboardButton,
+            self.clipboardGeneration == generation,
+            self.clipboardRefreshToken == token
+      else { return }
+
+      self.clipboardRefreshTask = nil
+      self.hasLoadedClipboardHistory = true
+      self.clipboardModel.history = result.history
+      if result.importedCount > 0 {
+        self.lastSyncedSystemPasteboardText = normalized.first
+        self.clipboardModel.currentSystemText = normalized.first
         self.clipboardModel.feedback = nil
+      } else {
+        self.clipboardModel.feedback = "当前剪贴板无有效文本"
       }
     }
   }
 
-  private nonisolated static func loadClipboardHistory(importing texts: [String]) -> KeyboardClipboardHistory {
-    guard let mailbox = try? SharedContainer.openKeyboardClipboard() else { return KeyboardClipboardHistory() }
-    defer { mailbox.close(checkpoint: false) }
-    if !texts.isEmpty, let updated = try? mailbox.updateClipboardHistory({ history in
-      for text in texts.reversed() { _ = history.save(text) }
-    }) {
-      return updated
+  private nonisolated static func loadClipboardHistory(
+    importing texts: [String]
+  ) -> (history: KeyboardClipboardHistory, importedCount: Int) {
+    guard let mailbox = try? SharedContainer.openKeyboardClipboard() else {
+      return (KeyboardClipboardHistory(), 0)
     }
-    return (try? mailbox.clipboardHistory()) ?? KeyboardClipboardHistory()
+    defer { mailbox.close(checkpoint: false) }
+    if !texts.isEmpty {
+      var savedCount = 0
+      if let updated = try? mailbox.updateClipboardHistory({ history in
+        for text in texts.reversed() where history.save(text) {
+          savedCount += 1
+        }
+      }) {
+        return (updated, savedCount)
+      }
+    }
+    return ((try? mailbox.clipboardHistory()) ?? KeyboardClipboardHistory(), 0)
+  }
+
+  private nonisolated static func drainClipboardQueue(_ queue: DispatchQueue) {
+    queue.sync {}
+  }
+
+  private nonisolated static func syncClipboardMutation(
+    on queue: DispatchQueue,
+    _ mutation: (inout KeyboardClipboardHistory) -> Void
+  ) -> KeyboardClipboardHistory? {
+    queue.sync {
+      guard let mailbox = try? SharedContainer.openKeyboardClipboard() else { return nil }
+      defer { mailbox.close(checkpoint: false) }
+      return try? mailbox.updateClipboardHistory(mutation)
+    }
   }
 
   private func suspendClipboardRefresh() {
+    stopObservingClipboardChanges()
+    clipboardRefreshToken &+= 1
     clipboardRefreshTask?.cancel()
     clipboardRefreshTask = nil
     // All refreshes are submitted from the main actor. Drain any work already
     // submitted so its dedicated WAL handle is closed before suspension.
-    clipboardQueue.sync {}
+    Self.drainClipboardQueue(clipboardQueue)
   }
 
-  private func syncSystemPasteboardIntoHistory(reportEmpty: Bool) {
-    refreshClipboardAsync(reportEmpty: reportEmpty)
-  }
-
-  private func loadClipboardHistory() {
-    guard hasFullAccess, let mailbox = try? SharedContainer.openKeyboardClipboard() else {
-      clipboardModel.history = KeyboardClipboardHistory()
-      return
-    }
-    defer { mailbox.close(checkpoint: false) }
-    clipboardModel.history = (try? mailbox.clipboardHistory()) ?? KeyboardClipboardHistory()
-  }
-
-  private func mutateClipboardHistory(_ mutation: (inout KeyboardClipboardHistory) -> Void) {
-    guard hasFullAccess, let mailbox = try? SharedContainer.openKeyboardClipboard() else { return }
-    defer { mailbox.close(checkpoint: false) }
-    if let updated = try? mailbox.updateClipboardHistory(mutation) {
+  private func mutateClipboardHistory(_ mutation: @Sendable (inout KeyboardClipboardHistory) -> Void) {
+    guard isKeyboardPresented, isClipboardVisible, hasFullAccess else { return }
+    clipboardRefreshToken &+= 1
+    clipboardRefreshTask?.cancel()
+    clipboardRefreshTask = nil
+    if let updated = Self.syncClipboardMutation(on: clipboardQueue, mutation) {
+      hasLoadedClipboardHistory = true
       clipboardModel.history = updated
     }
   }
@@ -1399,8 +1597,29 @@ extension KeyboardViewController: GiellaKeyboardViewDelegate {
     }
   }
 
-  func didTriggerKeyboardButton(sender: UIView, forEvent event: UIEvent) {
-    handleInputModeList(from: sender, with: event)
+  func didTriggerKeyboardButton(sender: UIView, forEvent event: UIEvent?) {
+    if UIAccessibility.isVoiceOverRunning {
+      guard let event,
+            let touches = event.touches(for: sender) ?? event.allTouches,
+            !touches.isEmpty
+      else {
+        advanceToNextInputMode()
+        return
+      }
+      if touches.contains(where: { $0.phase == .ended }) {
+        advanceToNextInputMode()
+      }
+      return
+    }
+    guard let event else {
+      advanceToNextInputMode()
+      return
+    }
+    if let touches = event.touches(for: sender) ?? event.allTouches, !touches.isEmpty {
+      handleInputModeList(from: sender, with: event)
+    } else {
+      advanceToNextInputMode()
+    }
   }
 }
 
@@ -1423,10 +1642,14 @@ extension KeyboardViewController: KeyboardVoiceContextProviding, KeyboardVoiceUR
     } else {
       hostBundle = cachedHostBundleID
     }
+    let selection = textDocumentProxy.selectedText.flatMap { text in
+      text.isEmpty ? nil : InputTarget.contextHash(text)
+    }
     return InputTarget(
       documentIdentifier: docID,
       beforeHash: InputTarget.contextHash(textDocumentProxy.documentContextBeforeInput),
-      afterHash: InputTarget.contextHash(textDocumentProxy.documentContextAfterInput),
+      afterHash: InputTarget.followingContextHash(textDocumentProxy.documentContextAfterInput),
+      selectionHash: selection,
       hostBundleHint: hostBundle
     )
   }

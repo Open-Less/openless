@@ -2,11 +2,12 @@ import OpenLessShared
 import SwiftUI
 import UIKit
 
-// MARK: - L2 History Screen (P02: Rigid Peel-Up Deletion, Native `···` Menu, Dual-Stage Multi-Select, Bottom Search)
+// MARK: - L2 History Screen (P02: Rigid Peel-Up Deletion, Duo Rail `···` Slot, Inline Repolish Recovery, Bottom Search)
 
 struct HistoryScreen: View {
   @ObservedObject var content: ContentLibraryUseCase
   @ObservedObject var providers: ProviderConfigUseCase
+  @ObservedObject var voice: VoiceSessionUseCase
   let router: AppRouter
   let dialogAPI: DialogAPI
   let zoomNS: Namespace.ID
@@ -16,12 +17,33 @@ struct HistoryScreen: View {
   @State private var showSelectionRings = false
   @State private var selectedIDs: Set<String> = []
   @State private var departingIDs: Set<String> = []
+  @State private var repolishingIDs: Set<String> = []
+  @State private var retryingRecoverableID: UUID?
   @State private var dateFilterSheetPresented = false
   @State private var filterFromDate: Date?
   @State private var filterToDate: Date?
   @Namespace private var bottomBarNS
 
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
+  @Environment(\.adaptiveWindow) private var adaptiveWindow
+  @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+  @Environment(\.scenePhase) private var scenePhase
+
+  init(
+    content: ContentLibraryUseCase,
+    providers: ProviderConfigUseCase,
+    voice: VoiceSessionUseCase,
+    router: AppRouter,
+    dialogAPI: DialogAPI,
+    zoomNS: Namespace.ID
+  ) {
+    _content = ObservedObject(wrappedValue: content)
+    _providers = ObservedObject(wrappedValue: providers)
+    _voice = ObservedObject(wrappedValue: voice)
+    self.router = router
+    self.dialogAPI = dialogAPI
+    self.zoomNS = zoomNS
+  }
 
   private var filteredEntries: [CoreHistoryEntry] {
     let q = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
@@ -72,75 +94,115 @@ struct HistoryScreen: View {
     filterFromDate != nil || filterToDate != nil
   }
 
+  private var orderedRecoverableAudios: [StagedAudioClip] {
+    voice.recoverableStagedAudios.sorted { $0.recordedAt > $1.recordedAt }
+  }
+
+  private var showRecoverableSection: Bool {
+    !selectionMode && !voice.recoverableStagedAudios.isEmpty
+  }
+
+  private var isRecoverableRetryBusy: Bool {
+    voice.phase.isBusy || retryingRecoverableID != nil
+  }
+
+  private var preferredRepolishStyleID: String? {
+    let packs = (content.installedStylesState.value?.packs ?? []).filter { $0.enabled && !$0.isRaw }
+    if let activeID = content.installedStylesState.value?.activeStylePackId,
+       packs.contains(where: { $0.id == activeID })
+    {
+      return activeID
+    }
+    return packs.first?.id
+  }
+
   var body: some View {
-    ZStack(alignment: .bottom) {
-      ScrollView {
-        VStack(alignment: .leading, spacing: 14) {
-          AnimatedHeightReveal(isExpanded: hasActiveDateFilter) {
+    ScrollView {
+      VStack(alignment: .leading, spacing: 14) {
+        if adaptiveWindow.usesSideRail {
+          railHeaderRow
+        }
+
+        AnimatedHeightReveal(isExpanded: hasActiveDateFilter) {
+          AdaptivePaneContainer {
             activeDateFilterBanner
           }
+        }
 
-          DelayedSkeletonContainer(
-            isLoading: content.historyState.isLoading,
-            hasContent: !filteredEntries.isEmpty
-          ) {
+        AnimatedHeightReveal(isExpanded: showRecoverableSection) {
+          recoverableStagedAudiosSection
+        }
+
+        DelayedSkeletonContainer(
+          isLoading: content.historyState.isLoading,
+          hasContent: !filteredEntries.isEmpty
+        ) {
+          AdaptivePaneContainer {
             SkeletonCardListView(style: .history)
-          } content: {
-            if filteredEntries.isEmpty {
+          }
+        } content: {
+          if filteredEntries.isEmpty {
+            AdaptivePaneContainer {
               FlatEmptyStateView(
                 icon: .clock,
                 title: "还没有识别记录",
                 subtitle: searchQuery.isEmpty ? "开始说话后，历史记录会保存在本机。" : "试试其他搜索词。"
               )
-            } else {
-              LazyVStack(alignment: .leading, spacing: selectionMode ? 10 : 18) {
-                ForEach(Array(groupedEntries.enumerated()), id: \.element.id) { groupIdx, group in
-                  VStack(alignment: .leading, spacing: 10) {
-                    AnimatedHeightReveal(isExpanded: !selectionMode) {
+            }
+          } else {
+            LazyVStack(alignment: .leading, spacing: selectionMode ? 10 : 18) {
+              ForEach(Array(groupedEntries.enumerated()), id: \.element.id) { groupIdx, group in
+                VStack(alignment: .leading, spacing: 10) {
+                  AnimatedHeightReveal(isExpanded: !selectionMode) {
+                    AdaptivePaneContainer {
                       Text(group.title)
                         .font(.footnote.weight(.semibold))
                         .foregroundStyle(AppDesign.inkSecondary)
                         .padding(.horizontal, 6)
                         .frame(maxWidth: .infinity, alignment: .leading)
                     }
+                  }
 
-                    ForEach(Array(group.entries.enumerated()), id: \.element.id) { rowIdx, entry in
-                      historyCardRow(entry)
-                        .staggeredEntrance(index: groupIdx * 3 + rowIdx)
-                        .transition(.asymmetric(insertion: .opacity, removal: .opacity))
-                    }
+                  AdaptiveCardColumns(
+                    items: group.entries,
+                    minItemWidth: 288,
+                    itemSpacing: 12,
+                    maxColumns: 2
+                  ) { rowIdx, entry in
+                    historyCardRow(entry)
+                      .staggeredEntrance(index: groupIdx * 3 + rowIdx)
+                      .transition(.asymmetric(insertion: .opacity, removal: .opacity))
                   }
                 }
               }
-              .animation(
-                AppDesign.Motion.resolve(AppDesign.Motion.inScreenReorder, reduceMotion: reduceMotion),
-                value: filteredEntries.map(\.id)
-              )
             }
+            .animation(
+              AppDesign.Motion.resolve(AppDesign.Motion.inScreenReorder, reduceMotion: reduceMotion),
+              value: filteredEntries.map(\.id)
+            )
           }
         }
-        .padding(.horizontal, AppDesign.Space.page)
-        .padding(.top, 12)
-        .padding(.bottom, AppDesign.Space.searchBarClearance + 24)
       }
-      .scrollDismissesKeyboard(.interactively)
-      .softScrollEdges([.top, .bottom])
-      .refreshable {
-        await content.loadHistory(query: searchQuery, fromDate: filterFromDate, toDate: filterToDate)
-      }
-
-      // Bottom 48pt Floating Search Bar morphing cleanly into multi-select action bar via shared capsule geometry
+      .padding(.top, adaptiveWindow.usesSideRail ? 0 : 12)
+      .padding(.bottom, 16)
+    }
+    .scrollDismissesKeyboard(.interactively)
+    .softScrollEdges([.top, .bottom])
+    // Bottom 48pt Floating Search Bar morphing cleanly into multi-select action bar via shared capsule geometry
+    .safeAreaInset(edge: .bottom, spacing: 0) {
       ZStack {
         if selectionMode {
-          SelectionActionDockBar(
-            selectedCount: selectedIDs.count,
-            emptyTitle: "选择记录",
-            morphNamespace: bottomBarNS,
-            morphID: "historyBottomCapsule",
-            onDelete: {
-              confirmBatchDelete()
-            }
-          )
+          AdaptiveBottomSearchContainer {
+            SelectionActionDockBar(
+              selectedCount: selectedIDs.count,
+              emptyTitle: "选择记录",
+              morphNamespace: bottomBarNS,
+              morphID: "historyBottomCapsule",
+              onDelete: {
+                confirmBatchDelete()
+              }
+            )
+          }
           .transition(.opacity)
         } else {
           AdaptiveBottomSearchContainer {
@@ -161,47 +223,12 @@ struct HistoryScreen: View {
       selectedIDs.removeAll()
     }
     .opaqueRouteSurface()
-    .navigationTitle("历史")
-    .navigationBarTitleDisplayMode(.large)
-    .toolbar {
-      ToolbarItem(placement: .topBarTrailing) {
-        if selectionMode {
-          Button("完成") {
-            exitSelectionMode()
-          }
-          .font(.subheadline.weight(.semibold))
-        } else {
-          // Official Native iOS 26 Liquid Glass `···` Menu
-          Menu {
-            Button {
-              enterSelectionMode()
-            } label: {
-              Label("选择记录", systemImage: "checkmark.circle")
-            }
-
-            Button {
-              dateFilterSheetPresented = true
-            } label: {
-              Label("按日期筛选", systemImage: "calendar")
-            }
-
-            Divider()
-
-            Button(role: .destructive) {
-              confirmClearHistory()
-            } label: {
-              Label("清空历史", systemImage: "trash")
-            }
-            .disabled(content.visibleHistory.isEmpty)
-          } label: {
-            KubaiLineIcon(.more, size: 19, strokeWidth: 2.1)
-              .foregroundStyle(AppDesign.ink)
-              .frame(width: 44, height: 44)
-              .contentShape(Rectangle())
-          }
-          .accessibilityLabel("历史管理")
-        }
-      }
+    .navigationTitle(adaptiveWindow.usesSideRail ? "" : (selectionMode ? "选择记录" : "历史"))
+    .navigationBarTitleDisplayMode(adaptiveWindow.usesSideRail ? .inline : .large)
+    .toolbarBackground(adaptiveWindow.usesSideRail ? .hidden : .automatic, for: .navigationBar)
+    .ignoresSafeArea(.container, edges: adaptiveWindow.usesSideRail ? .top : [])
+    .duoPageActionToolbar(isVisible: true) {
+      historyToolbarControl
     }
     .sheet(isPresented: $dateFilterSheetPresented) {
       HistoryDateFilterSheet(
@@ -215,10 +242,287 @@ struct HistoryScreen: View {
         }
       }
     }
+    .onChange(of: scenePhase) { phase in
+      guard phase == .active else { return }
+      voice.pruneRecoverableStagedAudios()
+      Task { await content.reloadHistoryPreservingFilter() }
+    }
     .task {
+      voice.pruneRecoverableStagedAudios()
       if content.historyState.value == nil {
-        await content.loadHistory()
+        await content.loadHistory(query: searchQuery, fromDate: filterFromDate, toDate: filterToDate)
+      } else {
+        await content.reloadHistoryPreservingFilter()
       }
+    }
+  }
+
+  private var railHeaderRow: some View {
+    let occlusion = adaptiveWindow.topOcclusionHorizontalInsets
+    return AdaptivePaneContainer {
+      HStack(spacing: 8) {
+        Text(selectionMode ? "选择记录" : "历史")
+          .font(.system(size: 30, weight: .bold))
+          .foregroundStyle(AppDesign.ink)
+          .lineLimit(1)
+          .accessibilityAddTraits(.isHeader)
+        Spacer(minLength: 8)
+      }
+      .padding(.leading, occlusion.leading)
+      .padding(.trailing, occlusion.trailing)
+      .frame(minHeight: adaptiveWindow.usesCompactHeight ? 44 : 56)
+      .padding(.top, adaptiveWindow.usesCompactHeight ? 4 : 8)
+      .padding(.bottom, 4)
+    }
+  }
+
+  @ViewBuilder
+  private var historyToolbarControl: some View {
+    if selectionMode {
+      if adaptiveWindow.usesSideRail {
+        Button {
+          AppHaptics.selection()
+          exitSelectionMode()
+        } label: {
+          Image(systemName: "checkmark")
+            .font(.system(size: 16, weight: .bold))
+            .accessibilityLabel("完成选择")
+        }
+        .tint(AppDesign.accent)
+      } else {
+        Button("完成") {
+          exitSelectionMode()
+        }
+        .font(.subheadline.weight(.semibold))
+      }
+    } else {
+      Menu {
+        Button {
+          enterSelectionMode()
+        } label: {
+          Label("选择记录", systemImage: "checkmark.circle")
+        }
+
+        Button {
+          dateFilterSheetPresented = true
+        } label: {
+          Label("按日期筛选", systemImage: "calendar")
+        }
+
+        Divider()
+
+        Button(role: .destructive) {
+          confirmClearHistory()
+        } label: {
+          Label("清空历史", systemImage: "trash")
+        }
+        .disabled(content.visibleHistory.isEmpty)
+      } label: {
+        Label {
+          Text("历史管理")
+        } icon: {
+          Image(uiImage: KubaiIconRasterizer.image(for: .more, size: 19, strokeWidth: 2.1))
+            .renderingMode(.template)
+        }
+        .foregroundStyle(AppDesign.ink)
+      }
+      .accessibilityLabel("历史管理")
+    }
+  }
+
+  // MARK: - Recoverable Unarchived Staged Audio
+
+  private var recoverableStagedAudiosSection: some View {
+    let items = orderedRecoverableAudios
+    return VStack(alignment: .leading, spacing: 10) {
+      AdaptivePaneContainer {
+        VStack(alignment: .leading, spacing: 4) {
+          HStack(alignment: .firstTextBaseline) {
+            Text("待恢复录音")
+              .font(.footnote.weight(.semibold))
+              .foregroundStyle(AppDesign.inkSecondary)
+              .accessibilityAddTraits(.isHeader)
+            Spacer(minLength: 8)
+            Text("\(items.count)")
+              .font(.footnote.monospacedDigit())
+              .foregroundStyle(AppDesign.inkTertiary)
+          }
+
+          Text("重试后仅保存至历史，不会直接插入原输入框，可在历史中查看或复制。")
+            .font(.caption)
+            .foregroundStyle(AppDesign.inkTertiary)
+            .fixedSize(horizontal: false, vertical: true)
+
+          AnimatedHeightReveal(isExpanded: isRecoverableRetryBusy) {
+            Text("当前正在处理语音，完成后可重试。")
+              .font(.caption)
+              .foregroundStyle(.orange)
+              .fixedSize(horizontal: false, vertical: true)
+              .padding(.top, 2)
+          }
+        }
+        .padding(.horizontal, 6)
+        .frame(maxWidth: .infinity, alignment: .leading)
+      }
+
+      AdaptiveCardColumns(
+        items: items,
+        minItemWidth: 288,
+        itemSpacing: 12,
+        maxColumns: 2
+      ) { _, item in
+        recoverableAudioCard(item)
+          .transition(.opacity)
+      }
+    }
+    .animation(
+      AppDesign.Motion.resolve(AppDesign.Motion.inScreenReorder, reduceMotion: reduceMotion),
+      value: items.map(\.sessionID)
+    )
+  }
+
+  private func recoverableAudioCard(_ item: StagedAudioClip) -> some View {
+    RigidCardContainer(shadowEnabled: true) {
+      VStack(alignment: .leading, spacing: 8) {
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
+          KubaiLineIcon(.waveform, size: 15, strokeWidth: 2.0)
+            .foregroundStyle(.orange)
+            .accessibilityHidden(true)
+
+          HStack(alignment: .firstTextBaseline, spacing: 6) {
+            Text(recoverableIntentTitle(item.intent))
+              .font(.body.weight(.medium))
+              .foregroundStyle(AppDesign.ink)
+              .lineLimit(2)
+
+            if let targetLabel = recoverableTargetLanguageLabel(item.intent) {
+              Text(targetLabel)
+                .font(.caption.weight(.medium))
+                .foregroundStyle(AppDesign.inkSecondary)
+                .lineLimit(1)
+            }
+          }
+          .frame(maxWidth: .infinity, alignment: .leading)
+        }
+
+        recoverableAudioFooter(item)
+      }
+      .padding(14)
+    }
+  }
+
+  @ViewBuilder
+  private func recoverableAudioFooter(_ item: StagedAudioClip) -> some View {
+    if dynamicTypeSize.isAccessibilitySize {
+      VStack(alignment: .leading, spacing: 8) {
+        Text("录制于 \(recoverableFailedTime(item.recordedAt))")
+          .font(.caption.monospacedDigit())
+          .foregroundStyle(AppDesign.inkTertiary)
+        recoverableAudioActions(item)
+      }
+    } else {
+      HStack(spacing: 4) {
+        Text("录制于 \(recoverableFailedTime(item.recordedAt))")
+          .font(.caption.monospacedDigit())
+          .foregroundStyle(AppDesign.inkTertiary)
+          .lineLimit(1)
+        Spacer(minLength: 4)
+        recoverableAudioActions(item)
+      }
+    }
+  }
+
+  private func recoverableAudioActions(_ item: StagedAudioClip) -> some View {
+    HStack(spacing: 4) {
+      Button(role: .destructive) {
+        AppHaptics.selection()
+        confirmDiscardRecoverableAudio(item)
+      } label: {
+        KubaiLineIcon(.trash, size: 15, strokeWidth: 2.0)
+          .foregroundStyle(AppDesign.danger)
+          .frame(width: 44, height: 44)
+          .contentShape(Rectangle())
+      }
+      .buttonStyle(.plain)
+      .accessibilityLabel("删除未归档录音")
+
+      WidthHoldingActionButton(
+        title: "重试",
+        isBusy: retryingRecoverableID == item.sessionID,
+        isEnabled: !isRecoverableRetryBusy,
+        style: .glass(tint: AppDesign.accent),
+        height: 28,
+        horizontalPadding: 12,
+        font: .caption2.weight(.semibold)
+      ) {
+        retryRecoverableAudio(item)
+      }
+      .disabled(isRecoverableRetryBusy)
+      .accessibilityHint("重试后仅保存至历史，不会直接插入原输入框")
+    }
+  }
+
+  private func recoverableIntentTitle(_ intent: KeyboardVoiceIntent) -> LocalizedStringKey {
+    switch intent.mode {
+    case .dictation:
+      return "未归档的听写录音"
+    case .translation:
+      return "未归档的翻译录音"
+    }
+  }
+
+  private func recoverableTargetLanguageLabel(_ intent: KeyboardVoiceIntent) -> String? {
+    guard intent.mode == .translation,
+          let raw = intent.targetLanguage?.trimmingCharacters(in: .whitespacesAndNewlines),
+          !raw.isEmpty,
+          raw.count <= 24,
+          !raw.contains("/"),
+          !raw.contains("\\"),
+          !raw.contains(where: \.isNewline)
+    else {
+      return nil
+    }
+    return raw
+  }
+
+  private func recoverableFailedTime(_ date: Date) -> String {
+    if Calendar.current.isDateInToday(date) {
+      return date.formatted(date: .omitted, time: .shortened)
+    }
+    return date.formatted(date: .abbreviated, time: .shortened)
+  }
+
+  private func retryRecoverableAudio(_ item: StagedAudioClip) {
+    guard !isRecoverableRetryBusy else { return }
+    retryingRecoverableID = item.sessionID
+    Task { @MainActor in
+      defer { retryingRecoverableID = nil }
+      let succeeded = await voice.retryRecoverableStagedAudio(sessionID: item.sessionID)
+      if succeeded {
+        dialogAPI.showToast("已保存至历史", tone: .success)
+      } else if voice.phase.isBusy {
+        dialogAPI.showToast("当前有语音任务进行中，请稍后再试", tone: .info)
+      } else if voice.recoverableStagedAudios.contains(where: { $0.audioURL == item.audioURL }) {
+        dialogAPI.showToast("未能重新处理，录音仍已保留", tone: .error)
+      } else {
+        dialogAPI.showToast("录音已过期或不可用", tone: .info)
+      }
+    }
+  }
+
+  private func confirmDiscardRecoverableAudio(_ item: StagedAudioClip) {
+    dialogAPI.confirm(
+      title: "删除这条未归档录音？",
+      message: "删除后将无法恢复这段录音，也不会生成历史记录。",
+      confirmTitle: "删除",
+      destructive: true
+    ) {
+      guard voice.recoverableStagedAudios.contains(where: { $0.sessionID == item.sessionID }) else {
+        return
+      }
+      AppHaptics.impact(.medium)
+      voice.discardRecoverableStagedAudio(sessionID: item.sessionID)
+      dialogAPI.showToast("已删除未归档录音", tone: .success)
     }
   }
 
@@ -276,11 +580,27 @@ struct HistoryScreen: View {
               Text(entry.statusTitle)
                 .font(.caption2.weight(.medium))
                 .foregroundStyle(.orange)
+                .lineLimit(1)
             }
 
-            Spacer()
+            Spacer(minLength: 4)
 
-            if entry.hasAudioRecording == true {
+            if entry.errorCode == "polishFailed",
+               !selectionMode,
+               providers.configuration.canPolish,
+               let styleID = inlineRepolishStyleID(for: entry)
+            {
+              WidthHoldingActionButton(
+                title: "重新润色",
+                isBusy: repolishingIDs.contains(entry.id),
+                style: .glass(tint: AppDesign.accent),
+                height: 28,
+                horizontalPadding: 10,
+                font: .caption2.weight(.semibold)
+              ) {
+                triggerInlineRepolish(entry: entry, styleID: styleID)
+              }
+            } else if entry.hasAudioRecording == true {
               KubaiLineIcon(.waveform, size: 13, strokeWidth: 1.9)
                 .foregroundStyle(AppDesign.accent)
             }
@@ -435,6 +755,28 @@ struct HistoryScreen: View {
     }
   }
 
+  private func inlineRepolishStyleID(for entry: CoreHistoryEntry) -> String? {
+    let packs = (content.installedStylesState.value?.packs ?? []).filter { $0.enabled && !$0.isRaw }
+    if let existing = entry.stylePackId, packs.contains(where: { $0.id == existing }) {
+      return existing
+    }
+    return preferredRepolishStyleID
+  }
+
+  private func triggerInlineRepolish(entry: CoreHistoryEntry, styleID: String) {
+    guard !repolishingIDs.contains(entry.id) else { return }
+    repolishingIDs.insert(entry.id)
+    Task { @MainActor in
+      defer { repolishingIDs.remove(entry.id) }
+      do {
+        _ = try await content.repolishHistory(id: entry.id, stylePackID: styleID)
+        dialogAPI.showToast("已重新润色", tone: .success)
+      } catch {
+        dialogAPI.showToast(error.localizedDescription, tone: .error)
+      }
+    }
+  }
+
   private func confirmClearHistory() {
     dialogAPI.confirm(
       title: "清空本机识别历史及其录音？",
@@ -564,7 +906,8 @@ struct HistoryDetailView: View {
 
   var body: some View {
     ScrollView {
-      VStack(alignment: .leading, spacing: AppDesign.Space.section) {
+      AdaptivePaneContainer(maxReadableWidth: 680) {
+        VStack(alignment: .leading, spacing: AppDesign.Space.section) {
         // Processed / Final Result Card
         VStack(alignment: .leading, spacing: 0) {
           FlatSectionHeader(title: "处理结果")
@@ -809,8 +1152,9 @@ struct HistoryDetailView: View {
           }
         }
       }
-      .padding(AppDesign.Space.page)
+      .padding(.vertical, AppDesign.Space.page)
       .padding(.bottom, 24)
+      }
     }
     .softScrollEdges()
     .opaqueRouteSurface()

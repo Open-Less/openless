@@ -6,19 +6,19 @@ let adaptiveLogger = Logger(subsystem: "app.openless.ios", category: "adaptive")
 
 // MARK: - L0 Adaptive Window Geometry (iPhone Duo / iPad / iPhone)
 
-/// The system-preferred edge for a vertical bar. Mirrors `UIVerticalBarEdge` without
-/// leaking the iOS 27.1-only type into iOS 16 deployment surfaces.
+/// The system-preferred edge for a vertical bar. Mirrors `UIVerticalBarEdge` / SwiftUI
+/// `toolbarVerticalEdge` without leaking iOS 27.1-only types into iOS 16 deployment surfaces.
 enum AdaptiveSideRailEdge: Equatable, Sendable {
   case leading
   case trailing
 }
 
 enum AdaptiveWidthTier: Equatable, Sendable {
-  /// `< 640`: ordinary iPhone, Duo cover, narrow iPad split.
+  /// `< 640`: ordinary iPhone, Duo cover, narrow split.
   case compact
-  /// `640...799`: narrow inner display / medium split.
+  /// `640...799`: Duo portrait inner display / medium split.
   case medium
-  /// `>= 800`: unfolded landscape, wide iPad.
+  /// `>= 800`: unfolded Duo landscape, wide iPad.
   case wide
 
   init(width: CGFloat) {
@@ -49,8 +49,8 @@ enum AdaptiveWidthTier: Equatable, Sendable {
 }
 
 /// Live geometry of the current window in its own coordinate space. `RootShellView`
-/// publishes this into the environment; children never inspect `UIScreen.main` or the
-/// first scene's window to decide layout.
+/// publishes this into the environment; children never inspect `UIScreen.main` or
+/// `UIScreen.screens` to decide layout.
 struct AdaptiveWindowGeometry: Equatable {
   var windowSize: CGSize = .zero
   var safeAreaInsets: EdgeInsets = EdgeInsets()
@@ -61,12 +61,33 @@ struct AdaptiveWindowGeometry: Equatable {
   var divisionRegions: [CGRect] = []
   /// Height of a docked software keyboard intersecting the window, if any.
   var keyboardHeight: CGFloat = 0
-  /// True once the current scene has reported a physical hinge (iPhone Duo).
-  var isFoldableDevice: Bool = false
 
   static let `default` = AdaptiveWindowGeometry()
 
-  // MARK: Usable area
+  // MARK: Keyboard & Rail State
+
+  var isDockedKeyboardVisible: Bool {
+    keyboardHeight > 20
+  }
+
+  /// True when the system places navigation/tab chrome vertically along a side edge.
+  var usesSideRail: Bool { activeSideRailEdge != nil }
+
+  /// Active side rail edge after accounting for docked keyboard yield.
+  var activeSideRailEdge: AdaptiveSideRailEdge? {
+    isDockedKeyboardVisible ? nil : sideRailEdge
+  }
+
+  /// Measured side-rail band width from window safe area insets.
+  var sideRailInsetWidth: CGFloat {
+    switch activeSideRailEdge {
+    case .leading: max(0, safeAreaInsets.leading)
+    case .trailing: max(0, safeAreaInsets.trailing)
+    case nil: 0
+    }
+  }
+
+  // MARK: Usable Area
 
   /// Window bounds in the observer's coordinate space.
   var fullRect: CGRect {
@@ -91,7 +112,34 @@ struct AdaptiveWindowGeometry: Equatable {
   var usableWidth: CGFloat { max(0, usableRect.width) }
   var usableHeight: CGFloat { max(0, usableRect.height) }
 
-  // MARK: Division / reserved regions
+  /// Lowest edge of any active top-band occlusion (e.g. inner camera on Duo).
+  var topOcclusionClearance: CGFloat {
+    let topMaxY = occlusionRegions
+      .filter { $0.width > 0 && $0.height > 0 && $0.minY < 120 }
+      .map(\.maxY)
+      .max() ?? 0
+    return max(safeAreaInsets.top, topMaxY)
+  }
+
+  /// Leading / trailing horizontal inset occupied by a top-band occlusion so headers and
+  /// toasts avoid the camera single-sided without adding symmetric dead space.
+  var topOcclusionHorizontalInsets: (leading: CGFloat, trailing: CGFloat) {
+    guard windowSize.width > 0 else { return (0, 0) }
+    var leading: CGFloat = 0
+    var trailing: CGFloat = 0
+    for occ in occlusionRegions where occ.width > 0 && occ.height > 0 && occ.minY < 120 {
+      if occ.midX < windowSize.width * 0.4 {
+        let inset = max(0, occ.maxX - safeAreaInsets.leading)
+        if inset > 0 { leading = max(leading, inset + 8) }
+      } else if occ.midX > windowSize.width * 0.6 {
+        let inset = max(0, (windowSize.width - safeAreaInsets.trailing) - occ.minX)
+        if inset > 0 { trailing = max(trailing, inset + 8) }
+      }
+    }
+    return (leading, trailing)
+  }
+
+  // MARK: Division / Reserved Regions
 
   /// Active vertical divisions (seam is taller than wide). Returns the usable panes
   /// to the left/right of the division frame, already excluding the reserved region.
@@ -116,7 +164,7 @@ struct AdaptiveWindowGeometry: Equatable {
     return (left, right)
   }
 
-  /// Active horizontal divisions (seam is wider than tall).
+  /// Active horizontal divisions (seam is wider than tall, e.g. Tabletop pose).
   var horizontalPanes: (top: CGRect, bottom: CGRect)? {
     guard let division = divisionRegions.first(where: { $0.width > $0.height && $0.intersects(usableRect) }) else {
       return nil
@@ -157,6 +205,33 @@ struct AdaptiveWindowGeometry: Equatable {
     continuousRegions.max(by: { $0.width * $0.height < $1.width * $1.height }) ?? usableRect
   }
 
+  /// Continuous pane containing `point` (or the largest continuous pane if unspecified).
+  func continuousPane(containing point: CGPoint?) -> CGRect {
+    guard let point else { return largestContinuousRect }
+    if let match = continuousRegions.first(where: { $0.contains(point) }) {
+      return match
+    }
+    return continuousRegions.min(by: {
+      hypot($0.midX - point.x, $0.midY - point.y) < hypot($1.midX - point.x, $1.midY - point.y)
+    }) ?? largestContinuousRect
+  }
+
+  /// Continuous pane directly adjacent to the active vertical rail (so rail popovers and `+`
+  /// flyout menus never cross a vertical `.division` crease).
+  var railAdjacentPane: CGRect {
+    if let panes = verticalPanes {
+      switch sideRailEdge {
+      case .leading: return panes.left
+      case .trailing: return panes.right
+      case nil: return largestContinuousRect
+      }
+    }
+    if let panes = horizontalPanes, sideRailEdge == nil {
+      return panes.bottom
+    }
+    return usableRect
+  }
+
   /// The width used to choose page margins / column counts. With an active vertical
   /// division each side is solved independently; otherwise the continuous window width is used.
   var effectiveWidth: CGFloat {
@@ -178,38 +253,21 @@ struct AdaptiveWindowGeometry: Equatable {
     min(max(0, effectiveWidth - 2 * pageMargin), 1080)
   }
 
-  var usesSideRail: Bool { sideRailEdge != nil }
-  /// Duo uses the native TabView tab bar in every posture (vertical rail or bottom bar);
-  /// ordinary iPhone / iPad keep the custom Liquid Glass bottom dock.
-  var usesNativeTabBar: Bool { isFoldableDevice || usesSideRail }
   var usesCompactHeight: Bool { largestContinuousRect.height < 500 }
 
-  /// Bottom clearance injected into root scroll views. Rail windows have no bottom dock,
-  /// so only a small breathing room remains; bottom-bar windows reserve `6 + 62 + 12 = 80`.
+  /// Bottom breathing clearance injected into root scroll views. Native `TabView` / `UITabBar`
+  /// supplies its own bottom or side-rail safe area inset, so content only needs a light margin.
   var rootScrollBottomClearance: CGFloat {
-    usesSideRail ? 16 : 80
+    usesSideRail ? 16 : 20
   }
 
-  /// Whether Settings/root screens use the shared inline title + search row instead of
-  /// the ordinary iPhone large-title toolbar + overlay search.
+  /// Whether root screens use the shared inline title row instead of the ordinary
+  /// iPhone large-title navigation bar.
   var prefersInlineTitleHeader: Bool {
     usesSideRail || AdaptiveWidthTier(width: usableWidth) != .compact || UIDevice.current.userInterfaceIdiom == .pad
   }
 
-  /// Bottom horizontal dock metrics (DOCK-01). The group is centered with at least the
-  /// page margin on both sides; `left` is also the trailing inset of the `+` button.
-  func bottomDockMetrics(buttonSize: CGFloat? = nil) -> (tabWidth: CGFloat, buttonSize: CGFloat, left: CGFloat) {
-    let width = usableWidth
-    let margin = AdaptiveWidthTier(width: width).pageMargin
-    let button = buttonSize ?? (width < 252 ? 44 : 60)
-    let gap: CGFloat = 8
-    let tabWidth = max(0, min(328, width - 2 * margin - button - gap))
-    let groupWidth = tabWidth + gap + button
-    let left = max(margin, (width - groupWidth) / 2)
-    return (tabWidth, button, left)
-  }
-
-  /// Settings two-column groups: either width tier ≥ 640, or both sides of a vertical
+  /// Settings two-column groups: either width tier >= 640, or both sides of a vertical
   /// division can hold a group (min 288 each).
   var usesTwoColumnGroups: Bool {
     if let panes = verticalPanes {
@@ -243,7 +301,7 @@ struct AdaptiveWindowGeometry: Equatable {
     return (catalog, detail)
   }
 
-  // MARK: Rect helpers
+  // MARK: Rect Helpers
 
   private static func subtracting(_ hole: CGRect, from rect: CGRect) -> [CGRect] {
     let intersection = hole.intersection(rect)
@@ -269,20 +327,23 @@ struct AdaptiveWindowGeometry: Equatable {
   }
 }
 
+/// Live measurement of the system `UITabBar` hosted by SwiftUI's native `TabView`.
+struct NativeTabBarObservation: Equatable {
+  var frame: CGRect? = nil
+  var isVertical: Bool = false
+  var isMinimized: Bool = false
+  var isHidden: Bool = false
+}
+
 @MainActor
 final class AdaptiveWindowModel: ObservableObject {
   @Published private(set) var geometry = AdaptiveWindowGeometry.default
   private var safeAreaInsets = EdgeInsets()
-  private var sideRailEdge: AdaptiveSideRailEdge?
+  private var uiKitSideRailEdge: AdaptiveSideRailEdge?
+  private var swiftUISideRailEdge: AdaptiveSideRailEdge?
+  private var publishedSideRailEdge: AdaptiveSideRailEdge?
   private var edgeClearTask: Task<Void, Never>?
-  private var isFoldableDevice = false
-
-  func markFoldableDevice() {
-    guard !isFoldableDevice else { return }
-    isFoldableDevice = true
-    adaptiveLogger.notice("hinge reported: Duo native tab bar path enabled")
-    publishGeometry()
-  }
+  private var keyboardHeight: CGFloat = 0
 
   func updateTraits(edge: AdaptiveSideRailEdge?, safeAreaInsets insets: UIEdgeInsets) {
     let edgeInsets = EdgeInsets(top: insets.top, leading: insets.left, bottom: insets.bottom, trailing: insets.right)
@@ -291,39 +352,61 @@ final class AdaptiveWindowModel: ObservableObject {
       safeAreaInsets = edgeInsets
       adaptiveLogger.notice("windowSafeArea changed t=\(Int(edgeInsets.top)) l=\(Int(edgeInsets.leading)) b=\(Int(edgeInsets.bottom)) r=\(Int(edgeInsets.trailing))")
     }
-    if let edge {
+    uiKitSideRailEdge = edge
+    reconcileSideRailEdge(forcePublish: insetsChanged)
+  }
+
+  func updateSwiftUIVerticalEdge(_ edge: AdaptiveSideRailEdge?) {
+    guard edge != swiftUISideRailEdge else { return }
+    swiftUISideRailEdge = edge
+    reconcileSideRailEdge(forcePublish: false)
+  }
+
+  func updateKeyboardHeight(_ height: CGFloat) {
+    let normalized = height > 2 ? height.rounded() : 0
+    guard abs(normalized - keyboardHeight) >= 1 else { return }
+    keyboardHeight = normalized
+    publishGeometry()
+  }
+
+  private func reconcileSideRailEdge(forcePublish: Bool) {
+    let resolved = swiftUISideRailEdge ?? uiKitSideRailEdge
+    if let resolved {
       edgeClearTask?.cancel()
       edgeClearTask = nil
-      if edge != sideRailEdge {
-        sideRailEdge = edge
-        adaptiveLogger.notice("verticalBarEdge changed to \(String(describing: edge), privacy: .public)")
+      if resolved != publishedSideRailEdge {
+        publishedSideRailEdge = resolved
+        adaptiveLogger.notice("verticalBarEdge changed to \(String(describing: resolved), privacy: .public)")
       }
       publishGeometry()
-    } else if sideRailEdge != nil {
-      // During fold/rotation transitions the trait briefly reports `unspecified`.
-      // Keep the side rail until the new posture settles so the system tab bar does
-      // not tear down and rebuild mid-animation.
+    } else if publishedSideRailEdge != nil {
+      // During fold/rotation transitions the trait can briefly report `unspecified`.
+      // Hold the side rail briefly so bar chrome does not thrash mid-animation.
       if edgeClearTask == nil {
         edgeClearTask = Task { [weak self] in
-          try? await Task.sleep(for: .milliseconds(420))
+          try? await Task.sleep(for: .milliseconds(360))
           guard !Task.isCancelled, let self else { return }
-          self.sideRailEdge = nil
+          guard (self.swiftUISideRailEdge ?? self.uiKitSideRailEdge) == nil else {
+            self.edgeClearTask = nil
+            return
+          }
+          self.publishedSideRailEdge = nil
           self.edgeClearTask = nil
           adaptiveLogger.notice("verticalBarEdge changed to nil")
           self.publishGeometry()
         }
       }
-      if insetsChanged { publishGeometry() }
-    } else {
+      if forcePublish { publishGeometry() }
+    } else if forcePublish {
       publishGeometry()
     }
   }
 
   private func publishGeometry() {
     var next = geometry
-    next.sideRailEdge = sideRailEdge
+    next.sideRailEdge = publishedSideRailEdge
     next.safeAreaInsets = safeAreaInsets
-    next.isFoldableDevice = isFoldableDevice
+    next.keyboardHeight = keyboardHeight
     if next != geometry {
       geometry = next
     }
@@ -333,17 +416,17 @@ final class AdaptiveWindowModel: ObservableObject {
     var next = geometry
     next.windowSize = snapshot.size
     next.safeAreaInsets = safeAreaInsets
-    next.sideRailEdge = sideRailEdge
+    next.sideRailEdge = publishedSideRailEdge
     next.occlusionRegions = snapshot.occlusionRegions
     next.divisionRegions = snapshot.divisionRegions
-    next.isFoldableDevice = isFoldableDevice
+    next.keyboardHeight = keyboardHeight
     if next != geometry {
       geometry = next
       let insets = safeAreaInsets
-      let edge = sideRailEdge
+      let edge = publishedSideRailEdge
       let occ = snapshot.occlusionRegions.map { "\(Int($0.origin.x)),\(Int($0.origin.y)) \(Int($0.width))x\(Int($0.height))" }.joined(separator: "; ")
       let div = snapshot.divisionRegions.map { "\(Int($0.origin.x)),\(Int($0.origin.y)) \(Int($0.width))x\(Int($0.height))" }.joined(separator: "; ")
-      adaptiveLogger.notice("geometry size=\(Int(snapshot.size.width))x\(Int(snapshot.size.height)) safe=(t:\(Int(insets.top)),l:\(Int(insets.leading)),b:\(Int(insets.bottom)),r:\(Int(insets.trailing))) occ=\(occ, privacy: .public) div=\(div, privacy: .public) edge=\(String(describing: edge), privacy: .public)")
+      adaptiveLogger.notice("geometry size=\(Int(snapshot.size.width))x\(Int(snapshot.size.height)) safe=(t:\(Int(insets.top)),l:\(Int(insets.leading)),b:\(Int(insets.bottom)),r:\(Int(insets.trailing))) occ=\(occ, privacy: .public) div=\(div, privacy: .public) edge=\(String(describing: edge), privacy: .public) kb=\(Int(self.keyboardHeight))")
     }
   }
 }
@@ -359,45 +442,72 @@ extension EnvironmentValues {
   }
 }
 
-// MARK: - Trait Observation (UIVerticalBarEdge, iOS 27.1+)
+// MARK: - Trait & UIKeyboardLayoutGuide Observation (iOS 16–27.3)
 
-/// Reports the current container's system-preferred vertical bar edge. Returns `nil`
-/// when the system has no preference (ordinary iPhone / iPad / Duo portrait inner).
 struct AdaptiveHostTraits: Equatable {
   var edge: AdaptiveSideRailEdge?
   var safeAreaInsets: UIEdgeInsets
 }
 
+/// Observes `UITraitCollection.verticalBarEdge` (iOS 27.1+), window safe area insets,
+/// and docked software keyboard height via `UIKeyboardLayoutGuide` + keyboard frame
+/// notifications intersected with the current window's bounds.
 struct AdaptiveTraitObserver: UIViewRepresentable {
   var onChange: (AdaptiveHostTraits) -> Void
-  var onFoldable: (() -> Void)? = nil
+  var onKeyboardHeightChange: (CGFloat) -> Void
 
   func makeUIView(context: Context) -> ObservingView {
     let view = ObservingView()
     view.onChange = onChange
-    view.onFoldable = onFoldable
+    view.onKeyboardHeightChange = onKeyboardHeightChange
     return view
   }
 
   func updateUIView(_ uiView: ObservingView, context: Context) {
     uiView.onChange = onChange
-    uiView.onFoldable = onFoldable
+    uiView.onKeyboardHeightChange = onKeyboardHeightChange
     uiView.report()
   }
 
   final class ObservingView: UIView {
     var onChange: ((AdaptiveHostTraits) -> Void)?
-    var onFoldable: (() -> Void)?
+    var onKeyboardHeightChange: ((CGFloat) -> Void)?
+
     private var lastTraits: AdaptiveHostTraits?
-    private var hasReported = false
+    private var hasReportedTraits = false
+    private var lastKeyboardHeight: CGFloat = -1
     private var traitToken: Any?
-    private var hingeInteraction: AnyObject?
+    nonisolated(unsafe) private var keyboardNotificationTokens: [NSObjectProtocol] = []
+    private let keyboardGuideTracker = UIView()
+    private var keyboardGuideInstalled = false
+    nonisolated(unsafe) private var keyboardGuideFrameObservation: NSKeyValueObservation?
+
+    deinit {
+      for token in keyboardNotificationTokens {
+        NotificationCenter.default.removeObserver(token)
+      }
+      keyboardGuideFrameObservation?.invalidate()
+    }
+
+    override func willMove(toWindow newWindow: UIWindow?) {
+      super.willMove(toWindow: newWindow)
+      if newWindow == nil {
+        for token in keyboardNotificationTokens {
+          NotificationCenter.default.removeObserver(token)
+        }
+        keyboardNotificationTokens.removeAll()
+        keyboardGuideFrameObservation?.invalidate()
+        keyboardGuideFrameObservation = nil
+      }
+    }
 
     override func didMoveToWindow() {
       super.didMoveToWindow()
+      guard window != nil else { return }
       installTraitObservationIfNeeded()
-      installHingeObservationIfNeeded()
+      installKeyboardObservationIfNeeded()
       report()
+      reportDockedKeyboardFromGuide()
     }
 
     override func didMoveToSuperview() {
@@ -405,39 +515,111 @@ struct AdaptiveTraitObserver: UIViewRepresentable {
       report()
     }
 
+    override func safeAreaInsetsDidChange() {
+      super.safeAreaInsetsDidChange()
+      report()
+      reportDockedKeyboardFromGuide()
+    }
+
     override func layoutSubviews() {
       super.layoutSubviews()
       report()
+      reportDockedKeyboardFromGuide()
     }
 
     private func installTraitObservationIfNeeded() {
       guard traitToken == nil else { return }
+      #if compiler(>=6.4) && !OPENLESS_PRE_DUO_SDK && !targetEnvironment(macCatalyst)
       if #available(iOS 27.1, *) {
-        traitToken = registerForTraitChanges(UITraitCollection.systemTraitsAffectingVerticalBarEdge.flatMap { $0 }) { (view: Self, _: UITraitCollection) in
+        traitToken = registerForTraitChanges(UITraitCollection.systemTraitsAffectingVerticalBarEdge) { (view: Self, _: UITraitCollection) in
           view.report()
         }
       }
+      #endif
     }
 
-    private func installHingeObservationIfNeeded() {
-      guard hingeInteraction == nil else { return }
-      if #available(iOS 27.1, *) {
-        let interaction = UIHingeInteraction { [weak self] _, update in
-          if update.hinge != nil {
-            self?.onFoldable?()
+    private func installKeyboardObservationIfNeeded() {
+      if !keyboardGuideInstalled {
+        keyboardGuideInstalled = true
+        keyboardGuideTracker.isUserInteractionEnabled = false
+        keyboardGuideTracker.isHidden = true
+        keyboardGuideTracker.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(keyboardGuideTracker)
+        keyboardLayoutGuide.followsUndockedKeyboard = false
+        NSLayoutConstraint.activate([
+          keyboardGuideTracker.topAnchor.constraint(equalTo: keyboardLayoutGuide.topAnchor),
+          keyboardGuideTracker.bottomAnchor.constraint(equalTo: keyboardLayoutGuide.bottomAnchor),
+          keyboardGuideTracker.leadingAnchor.constraint(equalTo: keyboardLayoutGuide.leadingAnchor),
+          keyboardGuideTracker.trailingAnchor.constraint(equalTo: keyboardLayoutGuide.trailingAnchor),
+        ])
+      }
+      if keyboardGuideFrameObservation == nil {
+        keyboardGuideFrameObservation = keyboardGuideTracker.observe(\.frame, options: [.new]) { [weak self] _, _ in
+          Task { @MainActor [weak self] in
+            self?.reportDockedKeyboardFromGuide()
           }
         }
-        addInteraction(interaction)
-        hingeInteraction = interaction
       }
+
+      guard keyboardNotificationTokens.isEmpty else { return }
+      let center = NotificationCenter.default
+      let names: [Notification.Name] = [
+        UIResponder.keyboardWillShowNotification,
+        UIResponder.keyboardWillChangeFrameNotification,
+        UIResponder.keyboardWillHideNotification,
+      ]
+      for name in names {
+        let token = center.addObserver(forName: name, object: nil, queue: .main) { [weak self] note in
+          Task { @MainActor [weak self] in
+            self?.handleKeyboardNotification(note)
+          }
+        }
+        keyboardNotificationTokens.append(token)
+      }
+    }
+
+    private func handleKeyboardNotification(_ notification: Notification) {
+      if notification.name == UIResponder.keyboardWillHideNotification {
+        publishKeyboardHeight(0)
+        return
+      }
+      guard let window,
+            let endFrame = notification.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? CGRect
+      else {
+        reportDockedKeyboardFromGuide()
+        return
+      }
+      let localFrame = window.convert(endFrame, from: nil)
+      let intersection = window.bounds.intersection(localFrame)
+      let isDockedAtBottom = !intersection.isNull && !intersection.isEmpty
+        && abs(intersection.maxY - window.bounds.maxY) <= 44
+        && intersection.height > window.safeAreaInsets.bottom + 20
+      publishKeyboardHeight(isDockedAtBottom ? intersection.height : 0)
+    }
+
+    private func reportDockedKeyboardFromGuide() {
+      guard let window, bounds.height > 0 else { return }
+      let guideFrame = keyboardLayoutGuide.layoutFrame
+      guard guideFrame.height > 0 else {
+        publishKeyboardHeight(0)
+        return
+      }
+      let safeBottom = window.safeAreaInsets.bottom
+      let docked = guideFrame.height > safeBottom + 20
+        && abs(guideFrame.maxY - bounds.maxY) <= 44
+      publishKeyboardHeight(docked ? guideFrame.height : 0)
+    }
+
+    private func publishKeyboardHeight(_ height: CGFloat) {
+      let normalized = height > 20 ? height.rounded() : 0
+      guard abs(normalized - lastKeyboardHeight) >= 1 else { return }
+      lastKeyboardHeight = normalized
+      onKeyboardHeightChange?(normalized)
     }
 
     func report() {
-      // A second integrated screen is a foldable-device capability signal (iPhone Duo).
-      if UIScreen.screens.count > 1 {
-        onFoldable?()
-      }
       let edge: AdaptiveSideRailEdge?
+      #if compiler(>=6.4) && !OPENLESS_PRE_DUO_SDK && !targetEnvironment(macCatalyst)
       if #available(iOS 27.1, *) {
         switch traitCollection.verticalBarEdge {
         case .leading: edge = .leading
@@ -447,19 +629,66 @@ struct AdaptiveTraitObserver: UIViewRepresentable {
       } else {
         edge = nil
       }
+      #else
+      edge = nil
+      #endif
       let traits = AdaptiveHostTraits(
         edge: edge,
         safeAreaInsets: window?.safeAreaInsets ?? .zero
       )
-      guard !hasReported || traits != lastTraits else { return }
-      hasReported = true
+      guard !hasReportedTraits || traits != lastTraits else { return }
+      hasReportedTraits = true
       lastTraits = traits
       onChange?(traits)
     }
   }
 }
 
-// MARK: - Geometry Reporter (GeometryProxy reservedRegions, iOS 27.1+)
+/// Bridges SwiftUI's native `@Environment(\.toolbarVerticalEdge)` (iOS 27.1+) into
+/// `AdaptiveWindowModel` alongside UIKit's `verticalBarEdge`.
+struct SwiftUIVerticalBarEdgeModifier: ViewModifier {
+  let onChange: (AdaptiveSideRailEdge?) -> Void
+
+  func body(content: Content) -> some View {
+    #if compiler(>=6.4) && !OPENLESS_PRE_DUO_SDK && !targetEnvironment(macCatalyst)
+    if #available(iOS 27.1, *) {
+      content.background(SwiftUIVerticalEdgeProbe(onChange: onChange))
+    } else {
+      content
+    }
+    #else
+    content
+    #endif
+  }
+}
+
+#if compiler(>=6.4) && !OPENLESS_PRE_DUO_SDK && !targetEnvironment(macCatalyst)
+@available(iOS 27.1, *)
+private struct SwiftUIVerticalEdgeProbe: View {
+  @Environment(\.toolbarVerticalEdge) private var toolbarVerticalEdge
+  let onChange: (AdaptiveSideRailEdge?) -> Void
+
+  private var mapped: AdaptiveSideRailEdge? {
+    switch toolbarVerticalEdge {
+    case .leading: .leading
+    case .trailing: .trailing
+    case nil: nil
+    }
+  }
+
+  var body: some View {
+    Color.clear
+      .allowsHitTesting(false)
+      .accessibilityHidden(true)
+      .onAppear { onChange(mapped) }
+      .onChange(of: toolbarVerticalEdge) { _, _ in
+        onChange(mapped)
+      }
+  }
+}
+#endif
+
+// MARK: - Geometry Reporter (GeometryProxy.reservedRegions, iOS 27.1+)
 
 struct AdaptiveGeometrySnapshot: Equatable {
   var size: CGSize
@@ -469,14 +698,16 @@ struct AdaptiveGeometrySnapshot: Equatable {
 }
 
 extension GeometryProxy {
-  /// Reads the current window's reserved regions when the SDK/runtime supports it.
+  /// Reads the current window's active reserved regions when compiled with the iOS 27.1+ SDK.
   func adaptiveSnapshot() -> AdaptiveGeometrySnapshot {
     var occlusions: [CGRect] = []
     var divisions: [CGRect] = []
+    #if compiler(>=6.4) && !OPENLESS_PRE_DUO_SDK && !targetEnvironment(macCatalyst)
     if #available(iOS 27.1, *) {
       occlusions = reservedRegions(kind: .occlusion).filter(\.isActive).map(\.frame)
       divisions = reservedRegions(kind: .division).filter(\.isActive).map(\.frame)
     }
+    #endif
     return AdaptiveGeometrySnapshot(
       size: size,
       safeAreaInsets: safeAreaInsets,
@@ -486,13 +717,301 @@ extension GeometryProxy {
   }
 }
 
+/// Attaches trailing page actions that migrate into Apple's iPhone Duo vertical side rail
+/// on iOS 27.1+ (`.axisBehavior(.verticalPreferred)`), and stay in the top-trailing
+/// navigation bar on horizontal-bar postures and iOS 16–26.
+struct DuoPageActionToolbarModifier<Actions: View>: ViewModifier {
+  let isVisible: Bool
+  @ViewBuilder let actions: () -> Actions
 
-// MARK: - Adaptive Card Columns (Vocabulary / Styles / Market)
+  func body(content: Content) -> some View {
+    #if compiler(>=6.4) && !OPENLESS_PRE_DUO_SDK && !targetEnvironment(macCatalyst)
+    if #available(iOS 27.1, *) {
+      content.toolbar {
+        if isVisible {
+          ToolbarItemGroup(placement: .topBarTrailing) {
+            actions()
+          }
+          .axisBehavior(.verticalPreferred)
+        }
+      }
+    } else {
+      content.toolbar {
+        if isVisible {
+          ToolbarItemGroup(placement: .topBarTrailing) {
+            actions()
+          }
+        }
+      }
+    }
+    #else
+    content.toolbar {
+      if isVisible {
+        ToolbarItemGroup(placement: .topBarTrailing) {
+          actions()
+        }
+      }
+    }
+    #endif
+  }
+}
+
+extension View {
+  func duoPageActionToolbar<Actions: View>(
+    isVisible: Bool = true,
+    @ViewBuilder actions: @escaping () -> Actions
+  ) -> some View {
+    modifier(DuoPageActionToolbarModifier(isVisible: isVisible, actions: actions))
+  }
+}
+
+/// Applies iOS 26+ scroll-down tab bar minimization and iOS 27.1+ automatic vertical bar
+/// behavior on `TabView` while remaining cleanly source-compatible down to iOS 16.
+struct NativeDuoTabBarBehaviorModifier: ViewModifier {
+  func body(content: Content) -> some View {
+    #if compiler(>=6.4) && !OPENLESS_PRE_DUO_SDK && !targetEnvironment(macCatalyst)
+    if #available(iOS 27.1, *) {
+      content
+        .tabBarMinimizeBehavior(.onScrollDown)
+        .toolbarVerticalBehavior(.automatic)
+    } else if #available(iOS 26.0, *) {
+      content
+        .tabBarMinimizeBehavior(.onScrollDown)
+    } else {
+      content
+    }
+    #else
+    if #available(iOS 26.0, *) {
+      content
+        .tabBarMinimizeBehavior(.onScrollDown)
+    } else {
+      content
+    }
+    #endif
+  }
+}
+
+// MARK: - Native Tab Bar Frame Observer (Zero-Polling KVO on System `UITabBar`)
+
+/// Locates the system `UITabBar` created by SwiftUI's native `TabView`, attaches tab
+/// accessibility identifiers, and observes its visible platter frame via KVO so the
+/// independent `+` button stays anchored `8pt` above the vertical rail tab pill or `8pt`
+/// from the horizontal tab pill across scroll minimization, fold/unfold, and split-screen.
+struct TabBarFrameObserver: UIViewRepresentable {
+  var tabAccessibilityIdentifiers: [String] = []
+  var onChange: (NativeTabBarObservation) -> Void
+
+  func makeUIView(context: Context) -> ObservingView {
+    let view = ObservingView()
+    view.tabAccessibilityIdentifiers = tabAccessibilityIdentifiers
+    view.onChange = onChange
+    return view
+  }
+
+  func updateUIView(_ uiView: ObservingView, context: Context) {
+    uiView.tabAccessibilityIdentifiers = tabAccessibilityIdentifiers
+    uiView.onChange = onChange
+    uiView.report()
+  }
+
+  final class ObservingView: UIView {
+    var tabAccessibilityIdentifiers: [String] = []
+    var onChange: ((NativeTabBarObservation) -> Void)?
+    private var lastObservation: NativeTabBarObservation?
+    private weak var observedTabBar: UITabBar?
+    private weak var observedPlatter: UIView?
+    nonisolated(unsafe) private var tabBarObservations: [NSKeyValueObservation] = []
+    nonisolated(unsafe) private var platterObservations: [NSKeyValueObservation] = []
+
+    deinit {
+      tabBarObservations.forEach { $0.invalidate() }
+      platterObservations.forEach { $0.invalidate() }
+    }
+
+    override func willMove(toWindow newWindow: UIWindow?) {
+      super.willMove(toWindow: newWindow)
+      if newWindow == nil {
+        attachTabBarObservers(to: nil)
+        attachPlatterObservers(to: nil)
+      }
+    }
+
+    override func didMoveToWindow() {
+      super.didMoveToWindow()
+      report()
+    }
+
+    override func layoutSubviews() {
+      super.layoutSubviews()
+      report()
+    }
+
+    private func attachTabBarObservers(to tabBar: UITabBar?) {
+      guard observedTabBar !== tabBar else { return }
+      tabBarObservations.forEach { $0.invalidate() }
+      tabBarObservations.removeAll()
+      observedTabBar = tabBar
+      guard let tabBar else { return }
+      let scheduleReport: @Sendable () -> Void = { [weak self] in
+        Task { @MainActor [weak self] in
+          self?.report()
+        }
+      }
+      tabBarObservations = [
+        tabBar.observe(\.frame, options: [.new]) { _, _ in scheduleReport() },
+        tabBar.observe(\.bounds, options: [.new]) { _, _ in scheduleReport() },
+        tabBar.observe(\.center, options: [.new]) { _, _ in scheduleReport() },
+        tabBar.observe(\.isHidden, options: [.new]) { _, _ in scheduleReport() },
+        tabBar.observe(\.alpha, options: [.new]) { _, _ in scheduleReport() },
+      ]
+    }
+
+    private func attachPlatterObservers(to platter: UIView?) {
+      guard observedPlatter !== platter else { return }
+      platterObservations.forEach { $0.invalidate() }
+      platterObservations.removeAll()
+      observedPlatter = platter
+      guard let platter else { return }
+      let scheduleReport: @Sendable () -> Void = { [weak self] in
+        Task { @MainActor [weak self] in
+          self?.report()
+        }
+      }
+      platterObservations = [
+        platter.observe(\.frame, options: [.new]) { _, _ in scheduleReport() },
+        platter.observe(\.bounds, options: [.new]) { _, _ in scheduleReport() },
+        platter.observe(\.center, options: [.new]) { _, _ in scheduleReport() },
+      ]
+    }
+
+    func report() {
+      guard let window else {
+        attachTabBarObservers(to: nil)
+        attachPlatterObservers(to: nil)
+        publish(NativeTabBarObservation())
+        return
+      }
+      var found: UITabBar?
+      func search(_ view: UIView) {
+        if found != nil { return }
+        if let tabBar = view as? UITabBar {
+          found = tabBar
+          return
+        }
+        for subview in view.subviews {
+          search(subview)
+        }
+      }
+      search(window)
+      attachTabBarObservers(to: found)
+
+      guard let tabBar = found else {
+        attachPlatterObservers(to: nil)
+        publish(NativeTabBarObservation())
+        return
+      }
+
+      if let items = tabBar.items, !tabAccessibilityIdentifiers.isEmpty {
+        for (idx, item) in items.enumerated() where idx < tabAccessibilityIdentifiers.count {
+          let expected = tabAccessibilityIdentifiers[idx]
+          if item.accessibilityIdentifier != expected {
+            item.accessibilityIdentifier = expected
+          }
+        }
+      }
+
+      let isHidden = tabBar.isHidden || tabBar.alpha <= 0.01 || tabBar.bounds.width <= 0 || tabBar.bounds.height <= 0
+      if isHidden {
+        attachPlatterObservers(to: nil)
+        publish(NativeTabBarObservation(frame: nil, isVertical: false, isMinimized: false, isHidden: true))
+        return
+      }
+
+      // Pass 1: locate the floating multi-tab Liquid Glass capsule/platter inside `UITabBar`
+      // so `+` anchors directly 8pt from the visible glass capsule rather than its wrapper.
+      var multiTabPlatter: UIView?
+      func searchMultiTabPlatter(_ view: UIView) {
+        for subview in view.subviews {
+          let b = subview.bounds
+          if !subview.isHidden, subview.alpha > 0.01 {
+            let horizontal = b.width > 120 && b.width <= tabBar.bounds.width - 8
+              && b.height >= 40 && b.height <= 96
+            let vertical = b.height > 100 && b.height <= tabBar.bounds.height - 8
+              && b.width >= 40 && b.width <= 96
+            if horizontal || vertical {
+              if let current = multiTabPlatter {
+                if b.width * b.height > current.bounds.width * current.bounds.height {
+                  multiTabPlatter = subview
+                }
+              } else {
+                multiTabPlatter = subview
+              }
+            }
+          }
+          searchMultiTabPlatter(subview)
+        }
+      }
+      searchMultiTabPlatter(tabBar)
+
+      // Pass 2: only look for a minimized single-circle pill when no multi-tab platter exists
+      // and the tab bar itself has collapsed into a compact minimized footprint.
+      var platter = multiTabPlatter
+      if platter == nil && (tabBar.bounds.width <= 96 && tabBar.bounds.height <= 96) {
+        func searchMinimizedCircle(_ view: UIView) {
+          for subview in view.subviews {
+            let b = subview.bounds
+            if !subview.isHidden, subview.alpha > 0.01,
+               b.width >= 40 && b.width <= 72 && b.height >= 40 && b.height <= 72 && abs(b.width - b.height) <= 14
+            {
+              if let current = platter {
+                if b.width * b.height > current.bounds.width * current.bounds.height {
+                  platter = subview
+                }
+              } else {
+                platter = subview
+              }
+            }
+            searchMinimizedCircle(subview)
+          }
+        }
+        searchMinimizedCircle(tabBar)
+      }
+      attachPlatterObservers(to: platter)
+
+      let target = platter ?? tabBar
+      let rawFrame = target.convert(target.bounds, to: window)
+      let frame = CGRect(
+        x: rawFrame.origin.x.rounded(),
+        y: rawFrame.origin.y.rounded(),
+        width: rawFrame.size.width.rounded(),
+        height: rawFrame.size.height.rounded()
+      )
+      let isVertical = frame.height > frame.width + 12
+      let isMinimized = frame.width <= 72 && frame.height <= 72
+      publish(NativeTabBarObservation(
+        frame: frame,
+        isVertical: isVertical,
+        isMinimized: isMinimized,
+        isHidden: false
+      ))
+    }
+
+    private func publish(_ observation: NativeTabBarObservation) {
+      guard observation != lastObservation else { return }
+      lastObservation = observation
+      onChange?(observation)
+    }
+  }
+}
+
+// MARK: - Adaptive Card Columns & Division-Safe Containers
 
 /// Reflows a single ordered list into 1–3 columns (min width 288, spacing 16) on wide
-/// windows, and keeps a real division seam intact by placing one column in each pane.
+/// windows, keeps a real vertical `.division` seam intact by placing one column in each
+/// pane, and gracefully drops to 1 column under Accessibility Dynamic Type sizes.
 struct AdaptiveCardColumns<Item: Identifiable, Content: View>: View {
   @Environment(\.adaptiveWindow) private var geometry
+  @Environment(\.dynamicTypeSize) private var dynamicTypeSize
   let items: [Item]
   let minItemWidth: CGFloat
   let itemSpacing: CGFloat
@@ -543,7 +1062,8 @@ struct AdaptiveCardColumns<Item: Identifiable, Content: View>: View {
       .frame(maxWidth: .infinity, alignment: .leading)
     } else {
       let contentWidth = geometry.contentWidth
-      let count = max(1, min(maxColumns, Int((contentWidth + itemSpacing) / (minItemWidth + itemSpacing))))
+      let computed = max(1, min(maxColumns, Int((contentWidth + itemSpacing) / (minItemWidth + itemSpacing))))
+      let count = dynamicTypeSize.isAccessibilitySize ? 1 : computed
       LazyVGrid(
         columns: Array(repeating: GridItem(.flexible(), spacing: itemSpacing, alignment: .top), count: count),
         spacing: itemSpacing
@@ -558,147 +1078,42 @@ struct AdaptiveCardColumns<Item: Identifiable, Content: View>: View {
   }
 }
 
-
-/// Marks the scene as foldable when the system reports a hinge. `hinge` may be nil
-/// transiently; once seen we keep the Duo native-tab-bar path for the scene lifetime.
-struct HingePresenceModifier: ViewModifier {
-  let onFoldable: () -> Void
-
-  func body(content: Content) -> some View {
-    if #available(iOS 27.1, *) {
-      content.onHingeChange { _, newContext in
-        if newContext.hinge != nil {
-          onFoldable()
-        }
-      }
-    } else {
-      content
-    }
-  }
-}
-
-
-// MARK: - Native Tab Bar Frame Observer (Duo portrait inner `+` anchor)
-
-/// Finds the system `UITabBar` created by the native TabView and reports its frame in
-/// window coordinates so the independent `+` can sit 8pt to its trailing side.
-struct TabBarFrameObserver: UIViewRepresentable {
-  var onChange: (CGRect?) -> Void
-
-  func makeUIView(context: Context) -> ObservingView {
-    let view = ObservingView()
-    view.onChange = onChange
-    return view
-  }
-
-  func updateUIView(_ uiView: ObservingView, context: Context) {
-    uiView.onChange = onChange
-    uiView.report()
-  }
-
-  final class ObservingView: UIView {
-    var onChange: ((CGRect?) -> Void)?
-    private var lastFrame: CGRect?
-    private var hasReported = false
-
-    override func didMoveToWindow() {
-      super.didMoveToWindow()
-      report()
-    }
-
-    override func layoutSubviews() {
-      super.layoutSubviews()
-      report()
-    }
-
-    func report() {
-      guard let window else {
-        if !hasReported || lastFrame != nil {
-          hasReported = true
-          lastFrame = nil
-          onChange?(nil)
-        }
-        return
-      }
-      var found: UITabBar?
-      func search(_ view: UIView) {
-        if found != nil { return }
-        if let tabBar = view as? UITabBar {
-          found = tabBar
-          return
-        }
-        for subview in view.subviews {
-          search(subview)
-        }
-      }
-      search(window)
-      var frame: CGRect?
-      if let tabBar = found, !tabBar.isHidden, tabBar.alpha > 0.01, tabBar.bounds.width > 0, tabBar.bounds.height > 0 {
-        // Prefer the floating capsule/platter view inside the system tab bar; its frame
-        // is the visible capsule that the independent `+` should sit next to.
-        var platter: UIView?
-        func searchPlatter(_ view: UIView) {
-          for subview in view.subviews {
-            let bounds = subview.bounds
-            if !subview.isHidden, subview.alpha > 0.01 {
-              let horizontal = bounds.width > 120 && bounds.width <= tabBar.bounds.width - 20
-                && bounds.height >= 40 && bounds.height <= 100
-              let vertical = bounds.height > 100 && bounds.height <= tabBar.bounds.height - 20
-                && bounds.width >= 40 && bounds.width <= 100
-              if horizontal || vertical {
-                if let current = platter {
-                  if bounds.width * bounds.height > current.bounds.width * current.bounds.height {
-                    platter = subview
-                  }
-                } else {
-                  platter = subview
-                }
-              }
-            }
-            searchPlatter(subview)
-          }
-        }
-        searchPlatter(tabBar)
-        let target = platter ?? tabBar
-        frame = target.convert(target.bounds, to: window)
-      }
-      guard !hasReported || frame != lastFrame else { return }
-      hasReported = true
-      lastFrame = frame
-      onChange?(frame)
-    }
-  }
-}
-
-
-/// Constrains non-grid content (empty states, forms) to the left pane when a vertical
-/// division is active, so it never crosses the physical seam.
+/// Constrains non-grid content (empty states, banners, forms) to the left pane when a
+/// vertical division is active, so it never crosses the physical seam.
 struct AdaptivePaneContainer<Content: View>: View {
   @Environment(\.adaptiveWindow) private var geometry
+  var maxReadableWidth: CGFloat? = nil
   @ViewBuilder let content: () -> Content
+
+  init(maxReadableWidth: CGFloat? = nil, @ViewBuilder content: @escaping () -> Content) {
+    self.maxReadableWidth = maxReadableWidth
+    self.content = content
+  }
 
   var body: some View {
     if let panes = geometry.verticalPanes {
       let margin = geometry.pageMargin
+      let paneInner = max(0, panes.left.width - 2 * margin)
+      let width = maxReadableWidth.map { min(paneInner, $0) } ?? paneInner
       HStack(alignment: .top, spacing: 0) {
         content()
-          .frame(width: max(0, panes.left.width - 2 * margin))
+          .frame(width: width, alignment: .leading)
           .padding(.horizontal, margin)
         Color.clear.frame(height: 0)
       }
       .frame(maxWidth: .infinity, alignment: .leading)
     } else {
+      let bound = maxReadableWidth.map { min(geometry.contentWidth, $0) } ?? geometry.contentWidth
       content()
         .padding(.horizontal, geometry.pageMargin)
-        .frame(maxWidth: geometry.contentWidth)
+        .frame(maxWidth: bound > 0 ? bound + 2 * geometry.pageMargin : .infinity)
         .frame(maxWidth: .infinity)
     }
   }
 }
 
-
-/// Keeps bottom floating search bars inside the left pane on a divided window and
-/// centers them at a bounded width on wide continuous windows.
+/// Keeps bottom floating search bars and selection docks inside the left pane on a divided
+/// window and centers them at a bounded width on wide continuous windows.
 struct AdaptiveBottomSearchContainer<Content: View>: View {
   @Environment(\.adaptiveWindow) private var geometry
   @ViewBuilder let content: () -> Content

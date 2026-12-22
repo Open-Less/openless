@@ -4,7 +4,7 @@ options:
   developmentLanguage: zh-Hans
   deploymentTarget:
     iOS: "16.0"
-  xcodeVersion: "27.0"
+  xcodeVersion: "27.1"
   createIntermediateGroups: true
   defaultConfig: Debug
 configs:

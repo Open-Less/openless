@@ -105,8 +105,9 @@ struct StreamingStagedAudioTests {
 
     let past = Date().addingTimeInterval(-7200)
     let directory = oldDesc.fileURL.deletingLastPathComponent()
-    for suffix in ["wav", "wav.part", "pcm.part", "txt"] {
-      let url = directory.appendingPathComponent("capture.\(suffix)")
+    let stem = UUID().uuidString.lowercased()
+    for name in ["\(stem).wav", "\(stem).wav.part", "\(stem).pcm.part", "capture.txt", "private.pcm"] {
+      let url = directory.appendingPathComponent(name)
       try Data([1]).write(to: url)
       try FileManager.default.setAttributes([.modificationDate: past], ofItemAtPath: url.path)
     }
@@ -114,6 +115,7 @@ struct StreamingStagedAudioTests {
 
     let removed = StreamingStagedAudio.cleanupExpired(in: dir, olderThan: 3600)
     #expect(removed == 4)
+    #expect(FileManager.default.fileExists(atPath: directory.appendingPathComponent("private.pcm").path))
     #expect(FileManager.default.fileExists(atPath: directory.appendingPathComponent("capture.txt").path))
     #expect(!FileManager.default.fileExists(atPath: oldDesc.fileURL.path))
     #expect(FileManager.default.fileExists(atPath: freshDesc.fileURL.path))

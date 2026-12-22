@@ -1,9 +1,6 @@
-// Authoritative keyboard layout, geometry, and theme tokens live in
-// `PlatformShared/SharedKeyboardModels.swift` so `OpenLessKeyboard` and `OpenLess`
-// Settings preview cards share a single source of truth.
-// This file provides lightweight UIKit-plane convenience extensions.
 import CoreGraphics
 import Foundation
+import OpenLessShared
 import UIKit
 
 extension KeyType {

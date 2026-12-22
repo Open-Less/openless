@@ -612,6 +612,10 @@ final class KeyboardVoiceCoordinator: ObservableObject {
   }
 
   func cancelVoice() async {
+    await cancelVoice(preserveStagedAudio: false)
+  }
+
+  private func cancelVoice(preserveStagedAudio: Bool) async {
     let previousChannel = activeChannel
     let previousIntent = activeIntent
     let draft = retryDraft
@@ -625,7 +629,9 @@ final class KeyboardVoiceCoordinator: ObservableObject {
        let mailbox = mailboxProvider()
     {
       try? mailbox.revokePendingInsertions(forSessionID: previousIntent.sessionID)
-      let command = VoiceIPCCommand(action: .cancel, intent: previousIntent)
+      let command = VoiceIPCCommand(
+        action: .cancel, intent: previousIntent, preserveStagedAudio: preserveStagedAudio ? true : nil
+      )
       try? mailbox.writeCommand(command)
       postDarwin(.voiceCommand)
     }
@@ -669,7 +675,15 @@ final class KeyboardVoiceCoordinator: ObservableObject {
         return true
       case .targetChanged:
         failVoice("输入框已切换，未插入语音文本")
-      case .waitingForOtherHost, .none:
+      case .none:
+        if let retryDraft, let intent = activeIntent,
+           Date().timeIntervalSince(intent.createdAt) > VoiceIPCCommand.lifetime,
+           !isHostProcessing(intent.sessionID),
+           let saved = try mailbox.polishDraft(retryDraft.id) {
+          resetVoiceState(to: .polishFailed(saved))
+          return true
+        }
+      case .waitingForOtherHost:
         break
       }
     } catch {
@@ -746,6 +760,10 @@ final class KeyboardVoiceCoordinator: ObservableObject {
         activeChannel = .pipHost
         postDarwin(.voiceCommand)
       } else {
+        guard KnownHostAppSchemes.returnURL(forHostBundleID: target.hostBundleHint) != nil else {
+          failVoice("主应用未运行，原文已保留。可直接插入原文，或打开主应用后重试。")
+          return
+        }
         let link = VoiceStartDeepLink(sessionID: intent.sessionID, hostBundleID: target.hostBundleHint)
         guard let url = link.makeURL(), let urlOpener else { throw ContractError.unavailable }
         try mailbox.reserveColdLaunchCommand(command)
@@ -999,17 +1017,7 @@ final class KeyboardVoiceCoordinator: ObservableObject {
       resetVoiceState(to: .idle)
       return
     }
-    let currentTarget = contextProvider.currentInputTarget(includeHostBundle: false)
-    if !intent.inputTarget.documentIdentifier.isEmpty,
-       !currentTarget.documentIdentifier.isEmpty,
-       intent.inputTarget.documentIdentifier != currentTarget.documentIdentifier
-    {
-      resetVoiceState(to: .idle)
-      showTransientBanner("输入框已切换，未插入语音文本")
-      return
-    }
-    insert(finalText, sessionID: intent.sessionID, target: currentTarget, using: contextProvider)
-
+    let currentTarget = contextProvider.currentInputTarget(includeHostBundle: true)
     let record = PendingColdVoiceRecord(
       sessionID: intent.sessionID,
       rawText: rawText,
@@ -1018,6 +1026,12 @@ final class KeyboardVoiceCoordinator: ObservableObject {
       mode: intent.mode
     )
     try? mailbox.appendPendingColdVoiceRecord(record)
+    guard intent.inputTarget.acceptsDelivery(to: currentTarget, allowReturn: false, active: true) else {
+      resetVoiceState(to: .idle)
+      showTransientBanner("输入框已切换，未插入语音文本")
+      return
+    }
+    insert(finalText, sessionID: intent.sessionID, target: currentTarget, using: contextProvider)
 
     if let banner, !banner.isEmpty {
       showTransientBanner(banner)
@@ -1271,7 +1285,14 @@ final class KeyboardVoiceCoordinator: ObservableObject {
     guard activeChannel == .pipHost || activeChannel == .coldHostLaunch else { return }
     // The global idle status may be left over from startup or the previous recording.
     // Only a status for this request can advance or reset it.
-    guard status.sessionID == expectedSession else { return }
+    guard status.sessionID == expectedSession else {
+      if retryDraft != nil, activeChannel == .coldHostLaunch, status.phase == .idle,
+         let request = activeIntent, status.updatedAt >= request.createdAt,
+         !tryDeliverPendingInsertions() {
+        failVoice("润色未完成，原文已保留")
+      }
+      return
+    }
 
     switch status.phase {
     case .preparing:
@@ -1434,13 +1455,23 @@ final class KeyboardVoiceCoordinator: ObservableObject {
     }
   }
 
+  private func isHostProcessing(_ sessionID: UUID) -> Bool {
+    guard let status = readFastHostStatus() else { return false }
+    return status.sessionID == sessionID && status.phase == .processing && status.isFresh()
+  }
+
   private func scheduleTimeout(seconds: TimeInterval, sessionID: UUID) {
     timeoutTask?.cancel()
     timeoutTask = Task { @MainActor [weak self] in
       do { try await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000)) } catch { return }
       guard let self, self.activeIntent?.sessionID == sessionID, self.phase.isBusy else { return }
+      if self.phase == .processing && self.isHostProcessing(sessionID) {
+        self.scheduleTimeout(seconds: Self.hostProcessingTimeoutSeconds, sessionID: sessionID)
+        return
+      }
+      if self.tryDeliverPendingInsertions() || self.activeIntent?.sessionID != sessionID { return }
       self.clearAbandonedCommandIfMatching(sessionID)
-      await self.cancelVoice()
+      await self.cancelVoice(preserveStagedAudio: true)
       guard self.activeIntent == nil else { return }
       if case .polishFailed = self.phase { return }
       self.failVoice("语音处理超时，请重试")

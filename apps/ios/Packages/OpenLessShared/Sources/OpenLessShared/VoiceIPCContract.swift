@@ -18,6 +18,8 @@ public struct VoiceIPCCommand: Codable, Equatable, Identifiable, Sendable {
   public let intent: KeyboardVoiceIntent
   public let stagedAudioFilename: String?
   public let retryInsertionID: UUID?
+  /// A watchdog expiry releases resources but never authorizes deleting a recording.
+  public let preserveStagedAudio: Bool?
   public let createdAt: Date
 
   public init(
@@ -27,6 +29,7 @@ public struct VoiceIPCCommand: Codable, Equatable, Identifiable, Sendable {
     intent: KeyboardVoiceIntent,
     stagedAudioFilename: String? = nil,
     retryInsertionID: UUID? = nil,
+    preserveStagedAudio: Bool? = nil,
     createdAt: Date = Date()
   ) {
     self.id = id
@@ -35,10 +38,13 @@ public struct VoiceIPCCommand: Codable, Equatable, Identifiable, Sendable {
     self.intent = intent
     self.stagedAudioFilename = stagedAudioFilename
     self.retryInsertionID = retryInsertionID
+    self.preserveStagedAudio = preserveStagedAudio
     self.createdAt = createdAt
   }
 
-  public func isExpired(now: Date = Date(), maxAge: TimeInterval = 20.0) -> Bool {
+  public static let lifetime: TimeInterval = 20
+
+  public func isExpired(now: Date = Date(), maxAge: TimeInterval = VoiceIPCCommand.lifetime) -> Bool {
     let age = now.timeIntervalSince(createdAt)
     return age > maxAge || age < -2.0
   }

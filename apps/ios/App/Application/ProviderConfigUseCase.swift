@@ -33,7 +33,34 @@ final class ProviderConfigUseCase: ObservableObject {
   private var cachedDefaultTranslation: String? = "English"
   private var wireCanPolish: Bool?
   private var wireCanTranslate: Bool?
+  private struct InFlightRefresh {
+    let id: UUID
+    let revision: UInt64
+    let task: Task<Void, Never>
+  }
+
+  private struct ChannelModelCacheKey: Hashable, Sendable {
+    let kind: ProviderKind
+    let channelID: String
+  }
+
+  private struct CachedChannelModels {
+    let models: [String]
+    let fingerprint: String
+  }
+
+  private struct InFlightModelFetch {
+    let id: UUID
+    let fingerprint: String
+    let generation: UInt64
+    let task: Task<[String], Error>
+  }
+
   private var loadRevision: UInt64 = 0
+  private var inFlightRefresh: InFlightRefresh?
+  private var channelModelsCache: [ChannelModelCacheKey: CachedChannelModels] = [:]
+  private var inFlightModelFetches: [ChannelModelCacheKey: InFlightModelFetch] = [:]
+  private var modelCacheGeneration: [ChannelModelCacheKey: UInt64] = [:]
   private var hasPublishedProjection = false
   private var hasLoadedConfiguration = false
 
@@ -57,26 +84,43 @@ final class ProviderConfigUseCase: ObservableObject {
   // MARK: - Refresh & Projection
 
   func refresh() async {
+    if let existing = inFlightRefresh, existing.revision == loadRevision, !isMutating {
+      await existing.task.value
+      return
+    }
     loadRevision &+= 1
     let revision = loadRevision
+    let refreshID = UUID()
     isLoading = true
-    defer { if loadRevision == revision { isLoading = false } }
-
-    do {
-      let data = try await core.send(action: "listProviders", payload: [:])
-      guard loadRevision == revision else { return }
-      let decoded = try decodeConfiguration(from: data)
-      configuration = decoded
-      hasLoadedConfiguration = true
-      error = nil
-      onConfigurationRefreshed?(decoded)
-      try publishProjection(for: decoded)
-    } catch is CancellationError {
-      return
-    } catch {
-      guard loadRevision == revision else { return }
-      self.error = error.localizedDescription
+    let task = Task { @MainActor [weak self] in
+      guard let self else { return }
+      defer {
+        if self.inFlightRefresh?.id == refreshID {
+          self.inFlightRefresh = nil
+        }
+        if self.loadRevision == revision {
+          self.isLoading = false
+        }
+      }
+      do {
+        let data = try await self.core.send(action: "listProviders", payload: [:])
+        guard self.loadRevision == revision else { return }
+        let decoded = try self.decodeConfiguration(from: data)
+        self.configuration = decoded
+        self.hasLoadedConfiguration = true
+        self.error = nil
+        self.invalidateStaleModelCache(against: decoded)
+        self.onConfigurationRefreshed?(decoded)
+        try self.publishProjection(for: decoded)
+      } catch is CancellationError {
+        return
+      } catch {
+        guard self.loadRevision == revision else { return }
+        self.error = error.localizedDescription
+      }
     }
+    inFlightRefresh = InFlightRefresh(id: refreshID, revision: revision, task: task)
+    await task.value
   }
 
   /// Called by `ContentLibraryUseCase` whenever active style or translation target list changes
@@ -191,6 +235,9 @@ final class ProviderConfigUseCase: ObservableObject {
     try await performMutation {
       _ = try await self.core.send(action: "upsertChannel", payload: payload)
     }
+    if let id, !id.isEmpty {
+      invalidateModelCache(kind: kind, id: id)
+    }
   }
 
   func deleteChannel(kind: ProviderKind, id: String) async throws {
@@ -200,6 +247,7 @@ final class ProviderConfigUseCase: ObservableObject {
         "channelId": id,
       ])
     }
+    invalidateModelCache(kind: kind, id: id)
   }
 
   func setChannelCredential(kind: ProviderKind, channelID: String, apiKey: String) async throws {
@@ -212,6 +260,7 @@ final class ProviderConfigUseCase: ObservableObject {
         "value": apiKey.trimmingCharacters(in: .whitespacesAndNewlines),
       ])
     }
+    invalidateModelCache(kind: kind, id: channelID)
   }
 
   func deleteChannelCredential(kind: ProviderKind, channelID: String) async throws {
@@ -223,6 +272,7 @@ final class ProviderConfigUseCase: ObservableObject {
         "account": keys.apiKey,
       ])
     }
+    invalidateModelCache(kind: kind, id: channelID)
   }
 
   @discardableResult
@@ -240,26 +290,66 @@ final class ProviderConfigUseCase: ObservableObject {
     return result
   }
 
+  func cachedModels(for kind: ProviderKind, id: String) -> [String]? {
+    let key = ChannelModelCacheKey(kind: kind, channelID: id)
+    guard let cached = channelModelsCache[key] else { return nil }
+    guard cached.fingerprint == channelFingerprint(kind: kind, id: id) else { return nil }
+    return cached.models
+  }
+
+  /// Loads models for a saved channel with per-channel caching and in-flight deduplication.
+  /// Failures are never cached so subsequent retries always re-run cleanly.
+  @discardableResult
+  func loadChannelModels(kind: ProviderKind, id: String, force: Bool = false) async throws -> [String] {
+    let key = ChannelModelCacheKey(kind: kind, channelID: id)
+    let fingerprint = channelFingerprint(kind: kind, id: id)
+    if !force, let cached = channelModelsCache[key], cached.fingerprint == fingerprint {
+      fetchedModels = cached.models
+      return cached.models
+    }
+    if let existing = inFlightModelFetches[key], existing.fingerprint == fingerprint {
+      return try await existing.task.value
+    }
+
+    let fetchID = UUID()
+    let generation = modelCacheGeneration[key, default: 0]
+    let task = Task<[String], Error> { @MainActor [weak self] in
+      guard let self else { throw CancellationError() }
+      defer {
+        if self.inFlightModelFetches[key]?.id == fetchID {
+          self.inFlightModelFetches.removeValue(forKey: key)
+        }
+      }
+      let data = try await self.core.send(action: "fetchChannelModels", payload: [
+        "kind": kind.rawValue,
+        "channelId": id,
+      ])
+      let models: [String]
+      if let decoded = try? JSONDecoder().decode(ChannelModelsResult.self, from: data) {
+        models = decoded.models
+      } else if let rawArray = try? JSONDecoder().decode([String].self, from: data) {
+        models = rawArray
+      } else {
+        models = []
+      }
+      if self.modelCacheGeneration[key, default: 0] == generation {
+        self.channelModelsCache[key] = CachedChannelModels(models: models, fingerprint: fingerprint)
+        self.fetchedModels = models
+      }
+      return models
+    }
+    inFlightModelFetches[key] = InFlightModelFetch(
+      id: fetchID,
+      fingerprint: fingerprint,
+      generation: generation,
+      task: task
+    )
+    return try await task.value
+  }
+
   @discardableResult
   func fetchChannelModels(kind: ProviderKind, id: String) async throws -> [String] {
-    guard !isTestingChannel else { throw ApplicationFailure.busy }
-    isTestingChannel = true
-    error = nil
-    defer { isTestingChannel = false }
-    let data = try await core.send(action: "fetchChannelModels", payload: [
-      "kind": kind.rawValue,
-      "channelId": id,
-    ])
-    if let decoded = try? JSONDecoder().decode(ChannelModelsResult.self, from: data) {
-      fetchedModels = decoded.models
-      return decoded.models
-    }
-    if let rawArray = try? JSONDecoder().decode([String].self, from: data) {
-      fetchedModels = rawArray
-      return rawArray
-    }
-    fetchedModels = []
-    return []
+    try await loadChannelModels(kind: kind, id: id, force: true)
   }
 
   // MARK: - Internal Helpers
@@ -287,11 +377,53 @@ final class ProviderConfigUseCase: ObservableObject {
       let refreshed = try decodeConfiguration(from: data)
       configuration = refreshed
       hasLoadedConfiguration = true
+      invalidateStaleModelCache(against: refreshed)
       onConfigurationRefreshed?(refreshed)
       try publishProjection(for: refreshed)
     } catch {
       self.error = error.localizedDescription
       throw error
+    }
+  }
+
+  private func channel(kind: ProviderKind, id: String) -> DeveloperChannel? {
+    switch kind {
+    case .asr: configuration.channels.asr.first { $0.id == id }
+    case .llm: configuration.channels.llm.first { $0.id == id }
+    case .omni: configuration.omniConfigurations.first { $0.id == id }
+    }
+  }
+
+  private func channelFingerprint(kind: ProviderKind, id: String) -> String {
+    guard let ch = channel(kind: kind, id: id) else { return "unknown" }
+    return "\(ch.providerType)|\(ch.endpoint)|\(ch.hasAPIKey)"
+  }
+
+  private func invalidateModelCache(kind: ProviderKind, id: String) {
+    let key = ChannelModelCacheKey(kind: kind, channelID: id)
+    modelCacheGeneration[key, default: 0] &+= 1
+    channelModelsCache.removeValue(forKey: key)
+    inFlightModelFetches.removeValue(forKey: key)
+  }
+
+  private func invalidateStaleModelCache(against config: DeveloperConfiguration) {
+    var valid: [ChannelModelCacheKey: String] = [:]
+    for ch in config.channels.asr {
+      valid[.init(kind: .asr, channelID: ch.id)] = "\(ch.providerType)|\(ch.endpoint)|\(ch.hasAPIKey)"
+    }
+    for ch in config.channels.llm {
+      valid[.init(kind: .llm, channelID: ch.id)] = "\(ch.providerType)|\(ch.endpoint)|\(ch.hasAPIKey)"
+    }
+    for ch in config.omniConfigurations {
+      valid[.init(kind: .omni, channelID: ch.id)] = "\(ch.providerType)|\(ch.endpoint)|\(ch.hasAPIKey)"
+    }
+    for (key, cached) in channelModelsCache where valid[key] != cached.fingerprint {
+      modelCacheGeneration[key, default: 0] &+= 1
+      channelModelsCache.removeValue(forKey: key)
+    }
+    for (key, inFlight) in inFlightModelFetches where valid[key] != inFlight.fingerprint {
+      modelCacheGeneration[key, default: 0] &+= 1
+      inFlightModelFetches.removeValue(forKey: key)
     }
   }
 

@@ -12,10 +12,22 @@ struct KeyboardSettingsScreen: View {
   let router: AppRouter
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
   @Environment(\.adaptiveWindow) private var adaptiveWindow
+  @Environment(\.verticalSizeClass) private var verticalSizeClass
+  @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+
+  private var activeStyleID: String {
+    content.installedStylesState.value?.activeStylePackId ?? "builtin.raw"
+  }
 
   private var activeStyleTitle: String {
-    let activeID = content.installedStylesState.value?.activeStylePackId ?? "builtin.raw"
-    return content.installedStylesState.value?.packs.first(where: { $0.id == activeID })?.name ?? "原文"
+    let localizer = controller.interfacePreferences.localizer
+    if activeStyleID == "builtin.raw" {
+      return localizer.text("原样")
+    }
+    guard let name = content.installedStylesState.value?.packs.first(where: { $0.id == activeStyleID })?.name else {
+      return localizer.text("原文")
+    }
+    return name == "Raw" ? localizer.text("原文") : name
   }
 
   private var heightStepBinding: Binding<Double> {
@@ -38,12 +50,33 @@ struct KeyboardSettingsScreen: View {
     voice.preferences.heightScale == .standard
   }
 
+  private var isCompactHeight: Bool {
+    verticalSizeClass == .compact
+  }
+
+  private var isRegularPad: Bool {
+    UIDevice.current.userInterfaceIdiom == .pad && horizontalSizeClass == .regular
+  }
+
+  private var previewNeedsGlobe: Bool {
+    adaptiveWindow.windowSize.height > 0
+      && adaptiveWindow.safeAreaInsets.bottom == 0
+      && !adaptiveWindow.usesSideRail
+  }
+
   private var windowGeometry: KeyPlaneGeometry {
-    let size = adaptiveWindow.windowSize.width > 0 ? adaptiveWindow.windowSize : CGSize(width: 393, height: 852)
-    return KeyPlaneGeometry.resolved(
-      screenSize: size,
-      isPad: UIDevice.current.userInterfaceIdiom == .pad,
-      isLandscape: size.width > size.height
+    let railEdge = adaptiveWindow.sideRailEdge
+    let division = adaptiveWindow.divisionRegions.first {
+      $0.intersects(adaptiveWindow.fullRect) && $0.height > $0.width
+    }
+    return KeyPlaneGeometry(
+      width: adaptiveWindow.windowSize.width,
+      compactHeight: isCompactHeight,
+      regularPad: isRegularPad,
+      hasSideRail: railEdge != nil,
+      safeLeft: railEdge == .leading ? 0 : adaptiveWindow.safeAreaInsets.leading,
+      safeRight: railEdge == .trailing ? 0 : adaptiveWindow.safeAreaInsets.trailing,
+      division: division
     )
   }
 
@@ -56,11 +89,7 @@ struct KeyboardSettingsScreen: View {
     if let split = adaptiveWindow.settingsSplitRects(detailMinimumWidth: 344) {
       return min(max(0, split.detail.width), 680)
     }
-    return adaptiveWindow.usableWidth
-  }
-
-  private var previewNaturalWidth: CGFloat {
-    max(adaptiveWindow.usableWidth, 320)
+    return adaptiveWindow.usableWidth > 0 ? adaptiveWindow.usableWidth : windowGeometry.width
   }
 
   var body: some View {
@@ -78,7 +107,7 @@ struct KeyboardSettingsScreen: View {
           }
           .padding(.horizontal, AppDesign.Space.page)
 
-          let naturalWidth = previewNaturalWidth
+          let naturalWidth = windowGeometry.width
           let availableWidth = max(1, previewAvailableWidth)
           let scale = min(1, availableWidth / naturalWidth)
           let scaledHeight = CGFloat(realKeyboardHeight) * scale
@@ -97,7 +126,12 @@ struct KeyboardSettingsScreen: View {
               language: voice.preferences.language,
               activeStyleTitle: activeStyleTitle,
               localizer: controller.interfacePreferences.localizer,
-              renderMode: .actualSize
+              fullSizeGeometry: windowGeometry,
+              activeStyleID: activeStyleID,
+              needsGlobe: previewNeedsGlobe,
+              compactHeight: isCompactHeight,
+              regularPad: isRegularPad,
+              autoCapitalization: voice.preferences.autoCapitalization
             )
             .frame(width: naturalWidth)
             .scaleEffect(scale, anchor: .topLeading)

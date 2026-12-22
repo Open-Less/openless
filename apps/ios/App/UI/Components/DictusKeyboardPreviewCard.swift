@@ -1,94 +1,104 @@
 import OpenLessShared
 import SwiftUI
+import UIKit
 
 // MARK: - 1:1 OpenLess (Dictus) Keyboard Live Preview Card
 
-/// Faithful 1:1 Swift live preview directly powered by `PlatformShared/SharedKeyboardModels.swift`
-/// (`OpenLessKeyboardLayouts`, `KeyPlaneGeometry`, `KeyboardThemeColors`, `DictusVoiceCapsuleButton`).
-/// Mirrors the real `OpenLessKeyboard` extension's toolbar, style capsule, 56×36pt Dictus blue mic,
-/// 4-row dynamic layout, corner radii, light/dark palettes, and 4-step height scale in real time.
+/// Mirrors the real `OpenLessKeyboard` extension using `OpenLessKeyboardLayouts`,
+/// `KeyPlaneGeometry`, `DictusTheme`, `DictusGlassGroup`, `.dictusGlassCapsule()`,
+/// and `DictusVoiceCapsuleButton` as the single source of truth.
 struct DictusKeyboardPreviewCard: View {
-  enum PreviewRenderMode: Equatable {
-    case compactCard
-    case actualSize
-  }
-
   let heightScale: KeyboardHeightScale
   let voiceButtonPlacement: VoiceButtonPlacement
   let longPressSpaceRecords: Bool
   var language: KeyboardLanguage = .chinese
   var activeStyleTitle: String = "轻度润色"
   var localizer: InterfaceLocalizer = InterfaceLocalizer()
-  var renderMode: PreviewRenderMode = .compactCard
+  var fullSizeGeometry: KeyPlaneGeometry?
+  var activeStyleID: String? = nil
+  var needsGlobe: Bool? = nil
+  var compactHeight: Bool = false
+  var regularPad: Bool = false
+  var autoCapitalization: Bool = true
 
   @Environment(\.colorScheme) private var colorScheme
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
-  @Environment(\.adaptiveWindow) private var adaptiveWindow
 
   private var isActualSize: Bool {
-    renderMode == .actualSize
+    fullSizeGeometry != nil
   }
 
-  private var themeColors: KeyboardThemeColors {
-    KeyboardThemeColors.resolved(isDark: colorScheme == .dark)
+  private var effectiveCompactHeight: Bool {
+    isActualSize && compactHeight
   }
 
-  private var referenceWindowSize: CGSize {
-    if adaptiveWindow.windowSize.width > 0, adaptiveWindow.windowSize.height > 0 {
-      return adaptiveWindow.windowSize
-    }
-    return CGSize(width: 393, height: 852)
+  private var effectiveRegularPad: Bool {
+    isActualSize && regularPad
+  }
+
+  private var resolvedNeedsGlobe: Bool {
+    needsGlobe ?? !isActualSize
+  }
+
+  private var initialPage: KeyboardPage {
+    (language == .english && autoCapitalization) ? .shifted : .normal
+  }
+
+  private var theme: DictusTheme {
+    let traits = UITraitCollection(traitsFrom: [
+      UITraitCollection(userInterfaceStyle: colorScheme == .dark ? .dark : .light),
+      UITraitCollection(verticalSizeClass: effectiveCompactHeight ? .compact : .regular),
+      UITraitCollection(horizontalSizeClass: effectiveRegularPad ? .regular : .compact),
+    ])
+    return DictusTheme.current(for: traits)
   }
 
   private var geometry: KeyPlaneGeometry {
-    if isActualSize {
-      let size = referenceWindowSize
-      return KeyPlaneGeometry.resolved(
-        screenSize: size,
-        isPad: UIDevice.current.userInterfaceIdiom == .pad,
-        isLandscape: size.width > size.height
-      )
-    }
-    return KeyPlaneGeometry.resolved(
-      screenSize: CGSize(width: 393, height: 852),
-      isPad: false,
-      isLandscape: false
-    )
+    fullSizeGeometry ?? KeyPlaneGeometry(width: 393)
   }
 
   private var layout: KeyboardLayoutDefinition {
-    let needsGlobe: Bool
-    if isActualSize {
-      let size = referenceWindowSize
-      needsGlobe = max(size.width, size.height) < 812
-    } else {
-      needsGlobe = true
-    }
-    return OpenLessKeyboardLayouts.build(
+    OpenLessKeyboardLayouts.build(
       language: language,
-      needsGlobe: needsGlobe,
+      needsGlobe: resolvedNeedsGlobe,
       voiceButtonPlacement: voiceButtonPlacement,
       localizer: localizer
     )
+  }
+
+  private var cardScale: CGFloat {
+    isActualSize ? 1 : 0.76
   }
 
   private var previewKeyPlaneHeight: CGFloat {
     if isActualSize {
       return geometry.scaledKeyPlaneHeight(scale: heightScale)
     }
-    // Proportional preview scale (~0.76x of full phone width inside a 16pt-inset card)
-    return (geometry.scaledKeyPlaneHeight(scale: heightScale) * 0.76).rounded()
+    return (geometry.scaledKeyPlaneHeight(scale: heightScale) * cardScale).rounded()
+  }
+
+  private var keyVisualScale: CGFloat {
+    if isActualSize {
+      return 1
+    }
+    return min(cardScale, previewKeyPlaneHeight / max(1, geometry.baseKeyPlaneHeight))
   }
 
   private var keyCornerRadius: CGFloat {
-    if isActualSize {
-      return geometry.keyCornerRadius
-    }
-    return max(6, (geometry.keyCornerRadius * 0.76).rounded())
+    theme.keyCornerRadius * cardScale
   }
 
   private var toolbarHeight: CGFloat {
-    isActualSize ? KeyPlaneGeometry.toolbarHeight : 44
+    isActualSize ? KeyPlaneGeometry.toolbarHeight : (KeyPlaneGeometry.toolbarHeight * cardScale).rounded()
+  }
+
+  private var modePillLabel: String {
+    if activeStyleID == "builtin.raw" {
+      return localizer.text("原样")
+    }
+    return activeStyleTitle == "Raw"
+      ? localizer.text("原文")
+      : activeStyleTitle
   }
 
   var body: some View {
@@ -96,7 +106,7 @@ struct DictusKeyboardPreviewCard: View {
       toolbarStrip
       keyPlaneGrid
     }
-    .background(Color(uiColor: themeColors.surfaceBackground))
+    .background(Color(uiColor: theme.colors.surfaceBackground))
 
     Group {
       if isActualSize {
@@ -122,250 +132,277 @@ struct DictusKeyboardPreviewCard: View {
     }
     .animation(AppDesign.Motion.resolve(AppDesign.Motion.quickSpring, reduceMotion: reduceMotion), value: heightScale)
     .animation(AppDesign.Motion.resolve(AppDesign.Motion.quickSpring, reduceMotion: reduceMotion), value: voiceButtonPlacement)
-    .animation(AppDesign.Motion.resolve(AppDesign.Motion.quickSpring, reduceMotion: reduceMotion), value: longPressSpaceRecords)
     .animation(AppDesign.Motion.resolve(AppDesign.Motion.quickSpring, reduceMotion: reduceMotion), value: language)
+    .animation(AppDesign.Motion.resolve(AppDesign.Motion.quickSpring, reduceMotion: reduceMotion), value: autoCapitalization)
     .accessibilityElement(children: .ignore)
     .accessibilityLabel("OpenLess 键盘预览")
   }
 
-  // MARK: - 52pt Dictus Toolbar Strip
+  // MARK: - 52pt Dictus Toolbar Strip (Matches `DictusChrome.idleToolbar`)
 
   private var toolbarStrip: some View {
-    HStack(spacing: isActualSize ? 6 : 8) {
-      if isActualSize {
-        Image(systemName: "doc.on.clipboard")
-          .font(.system(size: 15, weight: .medium))
-          .foregroundStyle(Color(uiColor: themeColors.text))
-          .frame(width: 36, height: 36)
-          .background(Capsule().fill(Color(uiColor: themeColors.regularKey)))
+    let s = cardScale
+    let leftPadding = isActualSize ? geometry.leadingInset : 4 * s
+    let rightPadding = isActualSize ? geometry.trailingInset : 4 * s
+    let seam = isActualSize ? geometry.division : nil
 
-        Spacer(minLength: 4)
-
-        HStack(spacing: 5) {
-          Image(systemName: "sparkles")
-            .font(.system(size: 12, weight: .semibold))
-            .foregroundStyle(.secondary)
-          Text(activeStyleTitle)
-            .font(.system(size: 13, weight: .medium))
-            .foregroundStyle(Color(uiColor: themeColors.text))
-            .lineLimit(1)
-          Image(systemName: "chevron.up.chevron.down")
-            .font(.system(size: 9, weight: .semibold))
-            .foregroundStyle(.secondary)
-        }
-        .padding(.horizontal, 11)
-        .frame(height: 36)
-        .background(Capsule().fill(Color(uiColor: themeColors.regularKey)))
-
-        if voiceButtonPlacement == .toolbar {
-          previewVoiceCapsule(width: 56, height: 36, iconSize: 16)
+    return DictusGlassGroup(spacing: 8 * s) {
+      if let seam {
+        let leftPaneWidth = max(0, seam.minX - leftPadding)
+        let rightPaneWidth = max(0, geometry.width - seam.maxX - rightPadding)
+        HStack(spacing: 0) {
+          clipboardButton(scale: s)
+            .frame(width: leftPaneWidth, alignment: .leading)
+          Color.clear
+            .frame(width: seam.width)
+          HStack(spacing: 8 * s) {
+            modeMenuCapsule(scale: s, flexibleWidth: true)
+            if voiceButtonPlacement == .toolbar {
+              previewVoiceCapsule(scale: s)
+            }
+          }
+          .frame(width: rightPaneWidth, alignment: .trailing)
         }
       } else {
-        HStack(spacing: 5) {
-          KubaiLineIcon(.sparkles, size: 12, strokeWidth: 2.0)
-            .foregroundStyle(KeyboardThemeColors.voicePrimaryColor)
-          Text(activeStyleTitle)
-            .font(.system(size: 12, weight: .semibold))
-            .foregroundStyle(Color(uiColor: themeColors.text))
-            .lineLimit(1)
-        }
-        .padding(.horizontal, 10)
-        .frame(height: 28)
-        .background(Capsule().fill(Color(uiColor: themeColors.regularKey)))
-
-        KubaiLineIcon(.translate, size: 13, strokeWidth: 1.9)
-          .foregroundStyle(AppDesign.inkSecondary)
-          .frame(width: 28, height: 28)
-          .background(Circle().fill(Color(uiColor: themeColors.regularKey)))
-
-        Spacer(minLength: 4)
-
-        if voiceButtonPlacement == .toolbar {
-          previewVoiceCapsule(width: 46, height: 30, iconSize: 13.5)
+        HStack(spacing: 8 * s) {
+          clipboardButton(scale: s)
+          Spacer(minLength: 4 * s)
+          modeMenuCapsule(scale: s, flexibleWidth: false)
+          if voiceButtonPlacement == .toolbar {
+            previewVoiceCapsule(scale: s)
+          }
         }
       }
     }
-    .padding(.horizontal, isActualSize ? 10 : 8)
+    .padding(.leading, leftPadding)
+    .padding(.trailing, rightPadding)
     .frame(height: toolbarHeight)
+    .allowsHitTesting(false)
   }
 
-  private func previewVoiceCapsule(width: CGFloat, height: CGFloat, iconSize: CGFloat) -> some View {
-    Capsule()
-      .fill(KeyboardThemeColors.voiceCapsuleGradient)
-      .frame(width: width, height: height)
-      .overlay {
-        Image(systemName: "mic.fill")
-          .font(.system(size: iconSize, weight: .semibold))
-          .foregroundStyle(.white)
-      }
+  private func clipboardButton(scale s: CGFloat) -> some View {
+    Image(systemName: "doc.on.clipboard")
+      .font(.system(size: 15 * s, weight: .medium))
+      .foregroundStyle(.primary)
+      .frame(width: DictusCapsuleMetrics.height * s, height: DictusCapsuleMetrics.height * s)
+      .dictusGlassCapsule(interactive: false)
   }
 
-  private func stableKeyID(_ keyDef: KeyDefinition, rowIdx: Int, colIdx: Int) -> String {
-    switch keyDef.type {
-    case .input(let char, _): return "in:\(rowIdx):\(char):\(colIdx)"
-    case .shift: return "shift:\(rowIdx)"
-    case .backspace: return "backspace:\(rowIdx)"
-    case .globe: return "globe:\(rowIdx)"
-    case .symbols: return "symbols:\(rowIdx)"
-    case .shiftSymbols: return "shiftSymbols:\(rowIdx)"
-    case .languageSwitch: return "langSwitch:\(rowIdx)"
-    case .spacebar: return "spacebar:\(rowIdx)"
-    case .voiceMic: return "voiceMic:\(rowIdx)"
-    case .returnKey: return "returnKey:\(rowIdx)"
-    case .spacer: return "spacer:\(rowIdx):\(colIdx)"
+  private func modeMenuCapsule(scale s: CGFloat, flexibleWidth: Bool) -> some View {
+    HStack(spacing: 5 * s) {
+      Image(systemName: "sparkles")
+        .font(.system(size: 12 * s, weight: .semibold))
+        .foregroundStyle(.secondary)
+        .frame(width: 14 * s, alignment: .center)
+      Text(verbatim: modePillLabel)
+        .font(.system(size: 13 * s, weight: .medium))
+        .foregroundStyle(.primary)
+        .lineLimit(1)
+        .truncationMode(.tail)
+        .frame(minWidth: flexibleWidth ? 0 : 60 * s, maxWidth: 60 * s, alignment: .center)
+      Image(systemName: "chevron.up.chevron.down")
+        .font(.system(size: 9 * s, weight: .semibold))
+        .foregroundStyle(.secondary)
+        .frame(width: 10 * s, alignment: .center)
     }
+    .padding(.horizontal, 10 * s)
+    .frame(
+      minWidth: flexibleWidth ? 0 : 114 * s,
+      maxWidth: 114 * s,
+      minHeight: DictusCapsuleMetrics.height * s,
+      maxHeight: DictusCapsuleMetrics.height * s
+    )
+    .dictusGlassCapsule(interactive: false)
   }
 
-  // MARK: - 4-Row Key Grid Driven Directly by OpenLessKeyboardLayouts
+  private func previewVoiceCapsule(scale s: CGFloat) -> some View {
+    DictusVoiceCapsuleButton(phase: .idle, isEnabled: true, onTap: {})
+      .allowsHitTesting(false)
+      .scaleEffect(s)
+      .frame(width: DictusCapsuleMetrics.width * s, height: DictusCapsuleMetrics.height * s)
+  }
+
+  // MARK: - 4-Row Key Plane Driven Directly by `KeyPlaneGeometry`
 
   private var keyPlaneGrid: some View {
-    let rows = layout.rows(for: .shifted)
-    let rowSpacing: CGFloat = isActualSize ? max(8, (geometry.rowPitch - geometry.keyHeight).rounded()) : 5
-    let keyGap: CGFloat = isActualSize ? KeyPlaneGeometry.keyGap : 4.5
-    let horizontalInset: CGFloat = isActualSize ? geometry.sideInset : 5
-    let bottomInset: CGFloat = isActualSize ? max(4, geometry.bottomInset) : 7
-    let topInset: CGFloat = isActualSize ? 4 : 0
-
-    return VStack(spacing: rowSpacing) {
-      ForEach(Array(rows.enumerated()), id: \.offset) { rowIdx, row in
-        GeometryReader { proxy in
-          let totalUnits = row.reduce(CGFloat(0)) { $0 + $1.widthUnits }
-          let visibleCount = row.filter { $0.type != .spacer }.count
-          let totalGaps = keyGap * CGFloat(max(0, visibleCount - 1))
-          let usableWidth = max(0, proxy.size.width - totalGaps)
-
-          HStack(spacing: 0) {
-            ForEach(Array(row.enumerated()), id: \.offset) { idx, keyDef in
-              let fraction = totalUnits > 0 ? (keyDef.widthUnits / totalUnits) : 0
-              if keyDef.type == .spacer {
-                Color.clear
-                  .frame(width: proxy.size.width * fraction)
-                  .id(stableKeyID(keyDef, rowIdx: rowIdx, colIdx: idx))
-              } else {
-                let isLastVisible = row[(idx + 1)...].allSatisfy { $0.type == .spacer }
-                keyCapView(for: keyDef)
-                  .frame(width: max(12, usableWidth * fraction), height: proxy.size.height)
-                  .padding(.trailing, isLastVisible ? 0 : keyGap)
-                  .id(stableKeyID(keyDef, rowIdx: rowIdx, colIdx: idx))
-              }
+    let plane = geometry
+    let page = initialPage
+    let rows = layout.rows(for: page, divided: plane.division != nil)
+    return GeometryReader { proxy in
+      let localPlane = fullSizeGeometry ?? KeyPlaneGeometry(width: proxy.size.width)
+      let slots = localPlane.slots(for: rows, height: proxy.size.height)
+      ZStack(alignment: .topLeading) {
+        ForEach(slots.indices, id: \.self) { row in
+          ForEach(slots[row].indices, id: \.self) { index in
+            let key = rows[row][index]
+            if key.type != .spacer {
+              let cap = slots[row][index].cap
+              keyCapView(for: key, page: page)
+                .frame(width: cap.width, height: cap.height)
+                .position(x: cap.midX, y: cap.midY)
             }
           }
         }
       }
     }
-    .padding(.horizontal, horizontalInset)
-    .padding(.top, topInset)
-    .padding(.bottom, bottomInset)
     .frame(height: previewKeyPlaneHeight)
   }
 
   @ViewBuilder
-  private func keyCapView(for keyDef: KeyDefinition) -> some View {
+  private func keyCapView(for keyDef: KeyDefinition, page: KeyboardPage) -> some View {
     let shape = RoundedRectangle(cornerRadius: keyCornerRadius, style: .continuous)
-    let charFontSize: CGFloat = isActualSize ? 21 : 14.5
-    let symbolFontSize: CGFloat = isActualSize ? 17 : 12.5
-    let modFontSize: CGFloat = isActualSize ? 15 : 11.5
+    let scale = keyVisualScale
+    let symbolSize = (effectiveCompactHeight ? CGFloat(19) : CGFloat(20)) * scale
+    let modFontSize = theme.modifierKeyFontSize * scale
+    let voiceIconSize = (effectiveCompactHeight ? CGFloat(16) : CGFloat(18)) * scale
+
     switch keyDef.type {
     case .input(let char, _):
-      shape
-        .fill(Color(uiColor: themeColors.regularKey))
-        .overlay(
-          shape.strokeBorder(Color(uiColor: themeColors.keyShadow).opacity(0.28), lineWidth: 0.5)
-        )
-        .overlay(
-          Text(char)
-            .font(.system(size: charFontSize, weight: .regular))
-            .foregroundStyle(Color(uiColor: themeColors.text))
-        )
+      let isDigit = char.count == 1 && "1234567890".contains(char)
+      let useCapital = page != .normal || isDigit
+      let charPointSize = (useCapital ? theme.capitalKeyFont.pointSize : theme.lowerKeyFont.pointSize) * scale
+      let charWeight: Font.Weight = (!useCapital && !DictusOSVersion.isIOS26OrNewer) ? .light : .regular
+      let yOffset: CGFloat = (page == .normal && !isDigit) ? -2.0 * scale : 0
+
+      keyCap(shape: shape, fill: Color(uiColor: theme.colors.regularKey)) {
+        Text(verbatim: char)
+          .font(.system(size: charPointSize, weight: charWeight))
+          .foregroundStyle(Color(uiColor: theme.colors.text))
+          .lineLimit(1)
+          .minimumScaleFactor(0.5)
+          .offset(y: yOffset)
+      }
 
     case .shift:
-      modifierKeyCap(shape: shape) {
-        Image(systemName: "shift")
-          .font(.system(size: symbolFontSize, weight: .medium))
+      let isShiftActive = page == .shifted || page == .capslock
+      let symbolName: String = switch page {
+      case .capslock: "capslock.fill"
+      case .shifted: "shift.fill"
+      default: "shift"
+      }
+      let fill = Color(uiColor: isShiftActive ? theme.colors.shiftActive : theme.colors.specialKey)
+      let tint = Color(uiColor: isShiftActive ? theme.colors.shiftTint : theme.colors.text)
+      keyCap(shape: shape, fill: fill) {
+        Image(systemName: symbolName)
+          .font(.system(size: symbolSize, weight: .regular))
+          .foregroundStyle(tint)
       }
 
     case .backspace:
-      modifierKeyCap(shape: shape) {
-        Image(systemName: "delete.left")
-          .font(.system(size: symbolFontSize, weight: .medium))
+      keyCap(shape: shape, fill: Color(uiColor: theme.colors.specialKey)) {
+        Image(systemName: "delete.backward")
+          .font(.system(size: symbolSize, weight: .regular))
+          .foregroundStyle(Color(uiColor: theme.colors.text))
       }
 
     case .globe:
-      modifierKeyCap(shape: shape) {
+      keyCap(shape: shape, fill: Color(uiColor: theme.colors.specialKey)) {
         Image(systemName: "globe")
-          .font(.system(size: symbolFontSize, weight: .medium))
+          .font(.system(size: symbolSize, weight: .regular))
+          .foregroundStyle(Color(uiColor: theme.colors.text))
       }
 
-    case .symbols, .shiftSymbols:
-      modifierKeyCap(shape: shape) {
-        Text(keyDef.displayTitle(for: .normal) ?? "123")
-          .font(.system(size: modFontSize, weight: .medium))
+    case .symbols:
+      let label = (page == .symbols1 || page == .symbols2)
+        ? "ABC"
+        : (effectiveRegularPad ? ".?123" : "123")
+      keyCap(shape: shape, fill: Color(uiColor: theme.colors.specialKey)) {
+        Text(verbatim: label)
+          .font(.system(size: modFontSize, weight: .regular))
+          .foregroundStyle(Color(uiColor: theme.colors.text))
+          .lineLimit(1)
+          .minimumScaleFactor(0.5)
+          .padding(.horizontal, 2 * scale)
+      }
+
+    case .shiftSymbols:
+      keyCap(shape: shape, fill: Color(uiColor: theme.colors.specialKey)) {
+        if page == .symbols1 {
+          Text(verbatim: "#+=")
+            .font(.system(size: modFontSize, weight: .regular))
+            .foregroundStyle(Color(uiColor: theme.colors.text))
+            .lineLimit(1)
+            .minimumScaleFactor(0.5)
+            .padding(.horizontal, 2 * scale)
+        } else if page == .symbols2 {
+          Text(verbatim: "123")
+            .font(.system(size: modFontSize, weight: .regular))
+            .foregroundStyle(Color(uiColor: theme.colors.text))
+            .lineLimit(1)
+            .minimumScaleFactor(0.5)
+            .padding(.horizontal, 2 * scale)
+        } else {
+          Image(systemName: "shift")
+            .font(.system(size: symbolSize, weight: .regular))
+            .foregroundStyle(Color(uiColor: theme.colors.text))
+        }
       }
 
     case .languageSwitch(let label):
-      modifierKeyCap(shape: shape) {
-        Text(label)
-          .font(.system(size: modFontSize, weight: .semibold))
+      keyCap(shape: shape, fill: Color(uiColor: theme.colors.specialKey)) {
+        Text(verbatim: label)
+          .font(.system(size: modFontSize, weight: .regular))
+          .foregroundStyle(Color(uiColor: theme.colors.text))
+          .lineLimit(1)
+          .minimumScaleFactor(0.5)
+          .padding(.horizontal, 2 * scale)
       }
 
     case .spacebar(let title):
-      let showSpaceVoice = longPressSpaceRecords || voiceButtonPlacement == .spaceLongPress
-      shape
-        .fill(Color(uiColor: themeColors.regularKey))
-        .overlay(
-          shape.strokeBorder(Color(uiColor: themeColors.keyShadow).opacity(0.28), lineWidth: 0.5)
-        )
-        .overlay(
-          HStack(spacing: isActualSize ? 5 : 4) {
-            if showSpaceVoice {
-              KubaiLineIcon(.mic, size: isActualSize ? 13 : 10.5, strokeWidth: 2.0)
-                .foregroundStyle(KeyboardThemeColors.voicePrimaryColor)
-            }
-            Text(showSpaceVoice ? "OpenLess" : title)
-              .font(.system(size: modFontSize, weight: .medium))
-              .foregroundStyle(AppDesign.inkSecondary)
-              .lineLimit(1)
-          }
-          .padding(.horizontal, 4)
-        )
+      keyCap(shape: shape, fill: Color(uiColor: theme.colors.regularKey)) {
+        Text(verbatim: title)
+          .font(.system(size: modFontSize, weight: .regular))
+          .foregroundStyle(Color(uiColor: theme.colors.text))
+          .lineLimit(1)
+          .minimumScaleFactor(0.5)
+          .padding(.horizontal, 10 * scale)
+      }
 
     case .voiceMic:
-      shape
-        .fill(KeyboardThemeColors.voiceCapsuleGradient)
-        .overlay(
-          KubaiLineIcon(.mic, size: isActualSize ? 18 : 13.5, strokeWidth: 2.1)
-            .foregroundStyle(.white)
-        )
+      keyCap(shape: shape, fill: Color(uiColor: KeyboardThemeColors.voicePrimaryUIColor)) {
+        Image(systemName: "mic.fill")
+          .font(.system(size: voiceIconSize, weight: .semibold))
+          .foregroundStyle(.white)
+      }
 
     case .returnKey(let title):
-      shape
-        .fill(KeyboardThemeColors.voicePrimaryColor)
-        .overlay(
-          Text(title.isEmpty ? "换行" : title)
-            .font(.system(size: modFontSize, weight: .semibold))
-            .foregroundStyle(.white)
+      keyCap(shape: shape, fill: Color(uiColor: theme.colors.specialKey)) {
+        if !DictusOSVersion.isIOS26OrNewer, effectiveRegularPad {
+          Text(verbatim: title.isEmpty ? localizer.text("换行") : title)
+            .font(.system(size: modFontSize, weight: .regular))
+            .foregroundStyle(Color(uiColor: theme.colors.text))
             .lineLimit(1)
-            .minimumScaleFactor(0.75)
-            .padding(.horizontal, 2)
-        )
+            .minimumScaleFactor(0.5)
+            .padding(.horizontal, 2 * scale)
+        } else {
+          Image(systemName: "return")
+            .font(.system(size: symbolSize, weight: .regular))
+            .foregroundStyle(Color(uiColor: theme.colors.text))
+        }
+      }
 
     case .spacer:
       Color.clear
     }
   }
 
-  private func modifierKeyCap<Label: View>(
+  private func keyCap<Label: View>(
     shape: RoundedRectangle,
+    fill: Color,
     @ViewBuilder label: () -> Label
   ) -> some View {
-    shape
-      .fill(Color(uiColor: themeColors.specialKey))
-      .overlay(
-        shape.strokeBorder(Color(uiColor: themeColors.keyShadow).opacity(0.28), lineWidth: 0.5)
+    let hasShadow = theme.colors.keyShadow != .clear
+    let shadowY: CGFloat = isActualSize ? 1 : keyVisualScale
+    return shape
+      .fill(fill)
+      .shadow(
+        color: hasShadow ? Color(uiColor: theme.colors.keyShadow) : .clear,
+        radius: 0,
+        x: 0,
+        y: hasShadow ? shadowY : 0
       )
-      .overlay(
+      .overlay {
         label()
-          .foregroundStyle(Color(uiColor: themeColors.text))
-      )
+      }
   }
 }

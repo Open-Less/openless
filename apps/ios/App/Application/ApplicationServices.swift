@@ -236,17 +236,6 @@ final class HostAudioRuntimeAdapter: AudioRuntimePort {
 }
 
 @MainActor
-final class SharedStagedAudioAdapter: StagedAudioPort {
-  func resolveStagedAudioURL(filename: String) -> URL? {
-    SharedContainer.stagedAudioURL(filename: filename)
-  }
-
-  func removeStagedAudio(at url: URL) {
-    try? FileManager.default.removeItem(at: url)
-  }
-}
-
-@MainActor
 final class UnavailableCoreControlPort: CoreControlPort {
   func control(_ payload: [String: Any]) async throws -> Data {
     throw ApplicationFailure.coreUnavailable
@@ -276,6 +265,7 @@ final class ApplicationServices {
   let audioController: OnDemandAudioController
   var mailbox: Mailbox? { try? SharedContainer.sharedMailbox() }
 
+  private let connectivity = ConnectivityMonitor()
   private let livenessAdapter: SharedHostLivenessAdapter
   private var voiceCommandToken: DarwinNotificationToken?
   private var keyboardSelectionToken: DarwinNotificationToken?
@@ -328,7 +318,10 @@ final class ApplicationServices {
 
     let speechAdapter = NativeSpeechAdapter(service: speech)
     let audioAdapter = HostAudioRuntimeAdapter(audio: audio, pip: pip)
-    let stagedAdapter = SharedStagedAudioAdapter()
+    let stagedAdapter = SharedStagedAudioAdapter(
+      containerURLProvider: { SharedContainer.containerURL },
+      mailboxProvider: { try? SharedContainer.sharedMailbox() }
+    )
     let accountCache = VerifiedAccountCacheAdapter()
 
     let liveness = SharedHostLivenessAdapter(probe: SharedContainer.hostLivenessProbe)
@@ -491,8 +484,18 @@ final class ApplicationServices {
       self?.schedulePermissionRefresh()
     }
 
-    Task.detached(priority: .utility) {
-      SharedContainer.cleanupExpiredStagedAudio()
+    connectivity.start { [weak self] in
+      guard let self, !self.isClosed, !self.isInBackground else { return }
+      self.resumeOnlineServices()
+    }
+    Task.detached(priority: .utility) { [weak self] in
+      let removed = SharedContainer.cleanupExpiredStagedAudio()
+      if removed > 0 {
+        await MainActor.run {
+          guard let self, !self.isClosed else { return }
+          self.voice.pruneRecoverableStagedAudios()
+        }
+      }
     }
   }
 
@@ -655,7 +658,7 @@ final class ApplicationServices {
     pipController.handleScenePhaseChanged(isForeground: isForeground)
     voice.handleSceneActiveChanged(isForeground: isForeground, isBackground: isBackground)
     if isForeground {
-      account.handleSceneForegrounded()
+      resumeOnlineServices()
       schedulePermissionRefresh()
       Task { @MainActor [weak self] in
         guard let self else { return }
@@ -675,6 +678,15 @@ final class ApplicationServices {
       permissionRefreshTask = nil
       account.handleSceneBackgrounded()
       startBackgroundFlush()
+    }
+  }
+
+  private func resumeOnlineServices() {
+    account.resume()
+    Task { @MainActor [weak self] in
+      guard let self, !self.isClosed, !self.isInBackground else { return }
+      if self.providers.error != nil { await self.providers.refresh() }
+      await self.content.retryFailedMarketRequest()
     }
   }
 
@@ -734,6 +746,7 @@ final class ApplicationServices {
   func close() {
     guard !isClosed else { return }
     isClosed = true
+    connectivity.stop()
     returnTask?.cancel()
     returnTask = nil
     voiceCommandToken?.cancel()

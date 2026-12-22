@@ -250,10 +250,69 @@ extension AudioRuntimePort {
   func setNoiseReductionEnabled(_ enabled: Bool) {}
 }
 
+/// Minimal durable record for unarchived staged audio stored in App Group Mailbox KV.
+/// Excludes absolute paths, error messages, credentials, input targets, and transcripts.
+nonisolated struct PersistedStagedAudioRecord: Codable, Equatable, Sendable {
+  static let mailboxKey = "voice.recoverableStagedAudios.v1"
+
+  let sessionID: UUID
+  let filename: String
+  let mode: VoiceIntentMode
+  let stylePackID: String?
+  let targetLanguage: String?
+  let recordedAt: Date
+
+  init(
+    sessionID: UUID,
+    filename: String,
+    mode: VoiceIntentMode,
+    stylePackID: String? = nil,
+    targetLanguage: String? = nil,
+    recordedAt: Date = Date()
+  ) {
+    self.sessionID = sessionID
+    self.filename = filename
+    self.mode = mode
+    self.stylePackID = Self.sanitized(stylePackID, maxUTF8Bytes: 128)
+    self.targetLanguage = Self.sanitized(targetLanguage, maxUTF8Bytes: 64)
+    self.recordedAt = recordedAt
+  }
+
+  init(from decoder: Decoder) throws {
+    let container = try decoder.container(keyedBy: CodingKeys.self)
+    sessionID = try container.decode(UUID.self, forKey: .sessionID)
+    filename = try container.decode(String.self, forKey: .filename)
+    mode = try container.decode(VoiceIntentMode.self, forKey: .mode)
+    stylePackID = Self.sanitized(
+      try container.decodeIfPresent(String.self, forKey: .stylePackID),
+      maxUTF8Bytes: 128
+    )
+    targetLanguage = Self.sanitized(
+      try container.decodeIfPresent(String.self, forKey: .targetLanguage),
+      maxUTF8Bytes: 64
+    )
+    recordedAt = try container.decode(Date.self, forKey: .recordedAt)
+  }
+
+  static func sanitized(_ value: String?, maxUTF8Bytes: Int) -> String? {
+    guard let raw = value?.trimmingCharacters(in: .whitespacesAndNewlines),
+          !raw.isEmpty,
+          raw.utf8.count <= maxUTF8Bytes,
+          !raw.contains("\0"),
+          !raw.contains(where: \.isNewline)
+    else {
+      return nil
+    }
+    return raw
+  }
+}
+
 @MainActor
 protocol StagedAudioPort: AnyObject, Sendable {
   func resolveStagedAudioURL(filename: String) -> URL?
   func removeStagedAudio(at url: URL)
+  func loadRecoverableStagedAudios() throws -> [PersistedStagedAudioRecord]
+  func saveRecoverableStagedAudios(_ records: [PersistedStagedAudioRecord]) throws
 }
 
 // MARK: - Account Identity Cache Port
@@ -268,8 +327,14 @@ protocol AccountIdentityCachePort: AnyObject, Sendable {
 /// Each call returns a release action for exactly this processing request.
 @MainActor
 protocol BackgroundProcessingPort: AnyObject {
-  func begin() -> @MainActor () -> Void
+  func begin(onExpiration: (@MainActor @Sendable () -> Void)?) -> @MainActor () -> Void
   func endAll()
+}
+
+extension BackgroundProcessingPort {
+  func begin() -> @MainActor () -> Void {
+    begin(onExpiration: nil)
+  }
 }
 
 enum SpeechAssetActivity {

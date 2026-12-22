@@ -41,7 +41,7 @@
 "Core 已取消待处理会话；已完成的登录不会撤销。可刷新确认账户状态。" = "Core cancelled the pending session. Completed sign-in is not undone; refresh to confirm account status.";
 "Core 已完成本次登录并保存凭据。仅核实了 GitHub 显示名；同步仍不可用。" = "Core completed this sign-in and saved credentials. Only the GitHub display name was verified; sync remains unavailable.";
 "Core 来源分类" = "Core source classification";
-"Core 私有导入目录不可用，请刷新后重试。" = "Core's private import directory is unavailable. Refresh and try again.";
+"导入目录暂时不可用，请重试。" = "The import folder is unavailable. Try again.";
 "Core 运行时预览（可能包含私人词汇与上下文）" = "Core runtime preview, which may contain private terms and context";
 "Core 返回 sync_scope_unavailable：尚无可安全启用的有限范围同步。登录成功也不能开始同步。" = "Core returned sync_scope_unavailable: no limited-scope sync is safe to enable yet. Signing in cannot start sync.";
 "Core 返回的详情（只读）" = "Details returned by Core, read-only";
@@ -2491,3 +2491,18 @@
 "系统音频服务已重置，请重试。" = "System audio services reset. Try again.";
 "音频输出设备已断开，请重新播放。" = "The audio output device disconnected. Try playing again.";
 "音频会话启动失败，请重试。" = "Could not start the audio session. Try again.";
+"待恢复录音" = "Recordings to Recover";
+"重试后仅保存至历史，不会直接插入原输入框，可在历史中查看或复制。" = "Retrying saves to History only and will not insert into the previous text field. You can view or copy it from History.";
+"当前正在处理语音，完成后可重试。" = "Voice processing is in progress. Retry is available when it finishes.";
+"未归档的听写录音" = "Unarchived dictation recording";
+"未归档的翻译录音" = "Unarchived translation recording";
+"失败于 %@" = "Failed at %@";
+"删除未归档录音" = "Delete unarchived recording";
+"重试后仅保存至历史，不会直接插入原输入框" = "Retrying saves to History only and will not insert into the previous text field";
+"删除这条未归档录音？" = "Delete this unarchived recording?";
+"删除后将无法恢复这段录音，也不会生成历史记录。" = "This recording cannot be recovered after deletion, and no history entry will be created.";
+"已删除未归档录音" = "Deleted unarchived recording";
+"已保存至历史" = "Saved to History";
+"当前有语音任务进行中，请稍后再试" = "A voice task is currently in progress. Please try again shortly.";
+"未能重新处理，录音仍已保留" = "Could not process again. Your recording is still kept.";
+"录音已过期或不可用" = "Recording expired or unavailable";

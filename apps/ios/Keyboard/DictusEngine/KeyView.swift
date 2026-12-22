@@ -20,7 +20,8 @@ final class DictusKeyView: UIView {
   private var labelCenterYConstraint: NSLayoutConstraint?
   private var fontSize: CGFloat = 0.0
   private var altFontSize: CGFloat = 0.0
-  private var device: DictusDeviceContext { .current }
+  private let isPad: Bool
+  private let compact: Bool
 
   var swipeLayoutConstraint: NSLayoutConstraint?
   var imageView: UIImageView?
@@ -95,6 +96,8 @@ final class DictusKeyView: UIView {
     self.voiceRecording = voiceRecording
     self.localizer = localizer
     self.lastCapInsets = capInsets
+    isPad = traits.userInterfaceIdiom == .pad && traits.horizontalSizeClass == .regular
+    compact = traits.verticalSizeClass == .compact
 
     super.init(frame: .zero)
     backgroundColor = UIColor(white: 0.001, alpha: 0.001)
@@ -305,7 +308,7 @@ final class DictusKeyView: UIView {
       text(string, page: page)
     case let .returnKey(string):
       let style = returnKey.style
-      if !DictusOSVersion.isIOS26OrNewer, device.isLargeIPad {
+      if !DictusOSVersion.isIOS26OrNewer, isPad {
         text(style.role == .newline ? string : style.localizedLabel(localizer: localizer), page: page)
         if !returnKey.isEnabled {
           label.textColor = theme.colors.text.withAlphaComponent(Self.offGlyphAlpha)
@@ -319,7 +322,7 @@ final class DictusKeyView: UIView {
       if page == .symbols1 || page == .symbols2 {
         text("ABC", page: page)
       } else {
-        text(device.isPad ? ".?123" : "123", page: page)
+        text(isPad ? ".?123" : "123", page: page)
       }
     case .shiftSymbols:
       if page == .symbols1 {
@@ -345,7 +348,7 @@ final class DictusKeyView: UIView {
     case let .languageSwitch(title):
       text(title, page: page)
     case .voiceMic:
-      let micConfig = UIImage.SymbolConfiguration(pointSize: device.isLandscape ? 16 : 18, weight: .semibold)
+      let micConfig = UIImage.SymbolConfiguration(pointSize: compact ? 16 : 18, weight: .semibold)
       sfSymbol(named: voiceRecording ? "stop.fill" : "mic.fill", tintColor: .white, configuration: micConfig)
     case .spacer:
       let empty = UIView()
@@ -431,7 +434,7 @@ final class DictusKeyView: UIView {
     returnKey = appearance
     if case let .returnKey(string) = key.type {
       let style = appearance.style
-      if !DictusOSVersion.isIOS26OrNewer, device.isLargeIPad {
+      if !DictusOSVersion.isIOS26OrNewer, isPad {
         label.text = style.role == .newline ? string : style.localizedLabel(localizer: localizer)
         if !appearance.isEnabled {
           label.textColor = theme.colors.text.withAlphaComponent(Self.offGlyphAlpha)
@@ -452,7 +455,7 @@ final class DictusKeyView: UIView {
   func applyVoiceRecording(_ recording: Bool) {
     voiceRecording = recording
     guard case .voiceMic = key.type else { return }
-    let micConfig = UIImage.SymbolConfiguration(pointSize: device.isLandscape ? 16 : 18, weight: .semibold)
+    let micConfig = UIImage.SymbolConfiguration(pointSize: compact ? 16 : 18, weight: .semibold)
     imageView?.image = UIImage(systemName: recording ? "stop.fill" : "mic.fill", withConfiguration: micConfig)
     contentView?.backgroundColor = backgroundColor(for: key, page: page)
   }
@@ -503,7 +506,7 @@ final class DictusKeyView: UIView {
       fontSize = label.font.pointSize
       labelCenterYConstraint?.constant = labelYOffset(on: newPage)
     case .symbols:
-      label.text = (newPage == .symbols1 || newPage == .symbols2) ? "ABC" : (device.isPad ? ".?123" : "123")
+      label.text = (newPage == .symbols1 || newPage == .symbols2) ? "ABC" : (isPad ? ".?123" : "123")
     case let .languageSwitch(title):
       label.text = title
     case .spacebar:

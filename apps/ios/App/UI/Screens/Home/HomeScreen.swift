@@ -15,6 +15,7 @@ struct HomeScreen: View {
   @Environment(\.appAccentColor) private var appAccentColor
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
   @Environment(\.adaptiveWindow) private var adaptiveWindow
+  @Environment(\.scenePhase) private var scenePhase
   @ScaledMetric(relativeTo: .title3) private var heroHeight: CGFloat = 316
 
   private var inlineHeader: Bool {
@@ -26,9 +27,22 @@ struct HomeScreen: View {
     ScrollViewReader { scrollProxy in
       VStack(spacing: 0) {
         if inlineHeader {
-          inlineHeaderRow
-            .frame(maxWidth: adaptiveWindow.verticalPanes == nil ? adaptiveWindow.contentWidth : .infinity)
-            .frame(maxWidth: .infinity)
+          if let panes = adaptiveWindow.verticalPanes {
+            let margin = adaptiveWindow.pageMargin
+            HStack(spacing: 0) {
+              inlineHeaderRow
+                .frame(width: max(0, panes.left.width - 2 * margin), alignment: .leading)
+                .padding(.horizontal, margin)
+              Color.clear.frame(height: 0)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+          } else {
+            let boundedWidth = adaptiveWindow.contentWidth > 0 ? adaptiveWindow.contentWidth + 2 * adaptiveWindow.pageMargin : CGFloat.infinity
+            inlineHeaderRow
+              .padding(.horizontal, adaptiveWindow.pageMargin)
+              .frame(maxWidth: boundedWidth)
+              .frame(maxWidth: .infinity)
+          }
         }
         ScrollView {
           adaptiveContent
@@ -58,6 +72,12 @@ struct HomeScreen: View {
       }
     }
     .ignoresSafeArea(.container, edges: adaptiveWindow.usesSideRail ? .top : [])
+    .onChange(of: scenePhase) { phase in
+      guard phase == .active else { return }
+      Task {
+        await controller.content.preloadMarketStylesSilently()
+      }
+    }
     .task {
       await controller.bootstrap()
       await controller.content.preloadMarketStylesSilently()
@@ -65,7 +85,8 @@ struct HomeScreen: View {
   }
 
   private var inlineHeaderRow: some View {
-    HStack(spacing: 10) {
+    let occlusion = adaptiveWindow.topOcclusionHorizontalInsets
+    return HStack(spacing: 10) {
       ZStack {
         Circle()
           .fill(.clear)
@@ -83,6 +104,8 @@ struct HomeScreen: View {
 
       Spacer(minLength: 8)
     }
+    .padding(.leading, occlusion.leading)
+    .padding(.trailing, occlusion.trailing)
     .frame(minHeight: adaptiveWindow.usesCompactHeight ? 44 : 56)
     .padding(.top, adaptiveWindow.usesCompactHeight ? 4 : 8)
     .padding(.bottom, adaptiveWindow.usesCompactHeight ? 8 : 12)
@@ -92,17 +115,35 @@ struct HomeScreen: View {
   private var adaptiveContent: some View {
     if let panes = adaptiveWindow.verticalPanes, canSplit(panes: panes) {
       divisionSplitLayout(panes: panes)
+    } else if let hPanes = adaptiveWindow.horizontalPanes {
+      horizontalDivisionLayout(panes: hPanes)
     } else if adaptiveWindow.usesTwoColumnGroups, canSplitContent {
       sideBySideLayout
     } else {
+      let boundedWidth = adaptiveWindow.contentWidth > 0 ? adaptiveWindow.contentWidth + 2 * adaptiveWindow.pageMargin : CGFloat.infinity
       VStack(alignment: .leading, spacing: 18) {
         Color.clear.frame(height: 0).id("homeTopAnchor")
         heroShowcaseCard
         settingsShortcutSection
       }
-      .frame(maxWidth: adaptiveWindow.contentWidth)
+      .padding(.horizontal, adaptiveWindow.pageMargin)
+      .frame(maxWidth: boundedWidth)
       .frame(maxWidth: .infinity)
     }
+  }
+
+  private func horizontalDivisionLayout(panes: (top: CGRect, bottom: CGRect)) -> some View {
+    let seam = max(16, panes.bottom.minY - panes.top.maxY)
+    let boundedWidth = adaptiveWindow.contentWidth > 0 ? adaptiveWindow.contentWidth + 2 * adaptiveWindow.pageMargin : CGFloat.infinity
+    return VStack(alignment: .leading, spacing: 0) {
+      Color.clear.frame(height: 0).id("homeTopAnchor")
+      heroShowcaseCard
+      Color.clear.frame(height: seam)
+      settingsShortcutSection
+    }
+    .padding(.horizontal, adaptiveWindow.pageMargin)
+    .frame(maxWidth: boundedWidth)
+    .frame(maxWidth: .infinity)
   }
 
   private func canSplit(panes: (left: CGRect, right: CGRect)) -> Bool {

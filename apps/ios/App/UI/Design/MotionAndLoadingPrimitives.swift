@@ -977,17 +977,14 @@ struct StreamingAIAnswerCard: View {
                 AppHaptics.selection()
                 onRetry()
               } label: {
-                HStack(spacing: 5) {
-                  KubaiLineIcon(.refresh, size: 13, strokeWidth: 2.0)
-                  Text("重试")
-                    .font(.caption.weight(.semibold))
-                }
-                .foregroundStyle(AppDesign.ink)
-                .padding(.horizontal, 12)
-                .padding(.vertical, 6)
-                .liquidGlassCapsule(interactive: true)
-                .frame(minWidth: 44, minHeight: 44, alignment: .leading)
-                .contentShape(Rectangle())
+                Text("重试")
+                  .font(.caption.weight(.semibold))
+                  .foregroundStyle(AppDesign.ink)
+                  .padding(.horizontal, 12)
+                  .padding(.vertical, 6)
+                  .liquidGlassCapsule(interactive: true)
+                  .frame(minWidth: 44, minHeight: 44, alignment: .leading)
+                  .contentShape(Rectangle())
               }
               .buttonStyle(LiquidGlassPressButtonStyle(showPressOverlay: false))
             }

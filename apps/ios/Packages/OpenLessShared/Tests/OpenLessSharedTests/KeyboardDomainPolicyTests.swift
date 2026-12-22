@@ -4,6 +4,39 @@ import Testing
 
 @Suite("Keyboard Domain Policies & Contracts")
 struct KeyboardDomainPolicyTests {
+  @Test("The live key plane fills the window, scales only the keys and avoids the active fold")
+  func keyboardWindowTransitions() throws {
+    let keys = OpenLessKeyboardLayouts.build(language: .chinese, needsGlobe: true, voiceButtonPlacement: .bottomRow)
+    let hinge = CGRect(x: 454, y: 0, width: 40, height: 669)
+    let windows: [(CGFloat, CGFloat)] = [(466, 6.5), (468, 6.5), (669, 8), (951, 10)]
+    for (width, margin) in windows {
+      let geometry = KeyPlaneGeometry(width: width, hasSideRail: width != 669)
+      let rows = keys.rows(for: .normal)
+      let height = geometry.scaledKeyPlaneHeight(scale: .standard)
+      let first = try #require(geometry.slots(for: rows, height: height).first)
+      #expect(first.first?.cap.minX == margin)
+      #expect(abs((first.last?.cap.maxX ?? 0) + margin - width) < 0.001)
+      #expect(first.first?.hit.minX == 0)
+      #expect(first.last?.hit.maxX == width)
+      #expect(geometry.totalKeyboardHeight(scale: .standard) - height == 52)
+    }
+    let divided = KeyPlaneGeometry(width: 951, hasSideRail: true, division: hinge)
+    for page in KeyboardPage.allCases {
+      let rows = keys.rows(for: page, divided: true)
+      let slots = divided.slots(for: rows, height: divided.scaledKeyPlaneHeight(scale: .compact))
+      #expect(slots.count == 4)
+      for (keys, row) in zip(rows, slots) {
+        #expect(keys.count == row.count)
+        let seam = try #require(keys.firstIndex { $0.widthUnits == 0 })
+        #expect(row[seam - 1].hit.maxX == hinge.minX)
+        #expect(row[seam + 1].hit.minX == hinge.maxX)
+        #expect(row.last?.hit.maxX == 951)
+      }
+      let spaces = rows[3].filter { if case .spacebar = $0.type { return true }; return false }
+      #expect(spaces.count == 2)
+    }
+  }
+
   @Test("VoicePhase round-trips all cases including failed(String) and legacy strings")
   func voicePhaseCodable() throws {
     let phases: [VoicePhase] = [.idle, .preparing, .recording, .processing, .inserting, .failed("mic busy")]

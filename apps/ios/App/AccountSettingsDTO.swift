@@ -99,6 +99,11 @@ nonisolated struct EncryptedSyncStatus: Codable, Equatable, Sendable {
       || nextStep == "restore_review"
       || (vaultId?.isEmpty == false)
   }
+  var hasPendingLocalChanges: Bool {
+    syncState == "pending"
+      || (lastSyncedLocalGeneration != nil && localGeneration != lastSyncedLocalGeneration)
+      || (lastSyncedLocalGeneration == nil && enabled && isUnlocked && syncState == "ready")
+  }
   var needsConflictReview: Bool { summaryState == .conflict }
 
   var summaryState: SummaryState {
@@ -430,14 +435,14 @@ nonisolated enum AccountSyncErrorCatalog {
     case "invalid_password_or_ciphertext": "同步密码不正确，或加密数据校验未通过。"
     case "secure_storage_denied": "无法访问系统钥匙串，请检查设备权限或取消记住密钥。"
     case "revision_conflict", "cloud_deleted", "stale_preview", "sync_documents_source_changed", "stale_task", "metadata_required":
-      "云端或本机状态已更新，请刷新状态后重试。"
+      "云端或本机状态已更新，请稍后重试。"
     case "conflict", "restore_review_required": "云端与本机存在差异，请先审阅恢复与冲突合并。"
-    case "account_changed": "同步账户已变更，请刷新状态后再试。"
+    case "account_changed": "同步账户已变更，请稍后重试。"
     case "busy", "runtime_busy": "同步任务正在执行，请稍候。"
     case "cancelled": "操作已取消。"
     case "transport_failed", "service_failed": "暂时无法连接同步服务器，请检查网络后重试。"
     case "rate_limited": "请求过于频繁，请稍后重试。"
-    case "outcome_unknown": "云端同步结果待确认，请刷新或重试同步。"
+    case "outcome_unknown": "云端同步结果待确认，请重试同步。"
     case "delete_pending_operation": "存在待确认的同步操作，暂无法删除云端备份。"
     case "delete_confirmation_required": "请先确认删除云端加密备份。"
     case "recovery_required", "local_storage_unavailable", "sync_journal_unavailable", "sync_documents_capture_failed":
@@ -451,7 +456,7 @@ nonisolated enum AccountSyncErrorCatalog {
          "sync_documents_invalid_reference", "sync_documents_duplicate_id",
          "sync_documents_excluded_field", "sync_documents_missing_tombstone":
       "同步数据校验未通过，未修改本机数据。"
-    default: "操作未能完成，请刷新状态后重试。"
+    default: "操作未能完成，请稍后重试。"
     }
   }
 }

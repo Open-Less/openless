@@ -52,6 +52,7 @@ final class KeyboardChromeModel: ObservableObject {
   @Published var isCandidateDrawerExpanded: Bool = false
 
   @Published var voicePhase: VoicePhase = .idle
+  @Published var division: CGRect?
   @Published var elapsedSeconds: TimeInterval = 0
   @Published var partialText: String = ""
   @Published var statusBanner: String?
@@ -110,6 +111,7 @@ final class KeyboardChromeModel: ObservableObject {
 /// Scoped host observing `KeyboardAudioMeterModel` so 60Hz RMS level changes only redraw the waveform.
 private struct DictusLiveRecordingOverlayHost: View {
   @ObservedObject var audioMeter: KeyboardAudioMeterModel
+  let division: CGRect?
   let phase: VoicePhase
   let elapsedSeconds: TimeInterval
   let partialText: String?
@@ -121,6 +123,7 @@ private struct DictusLiveRecordingOverlayHost: View {
   var body: some View {
     DictusRecordingOverlayView(
       phase: phase,
+      division: division,
       level: audioMeter.audioLevel,
       elapsedSeconds: elapsedSeconds,
       partialText: partialText,
@@ -187,6 +190,7 @@ struct DictusToolbarView: View {
       if recordingActive {
         DictusLiveRecordingOverlayHost(
           audioMeter: model.audioMeter,
+          division: model.division,
           phase: model.voicePhase,
           elapsedSeconds: model.elapsedSeconds,
           partialText: model.partialText.isEmpty ? nil : model.partialText,
@@ -222,18 +226,24 @@ struct DictusToolbarView: View {
 
   private var recoveryToolbar: some View {
     HStack(spacing: 6) {
-      Button(action: model.onDismissRecovery) {
-        Image(systemName: "xmark")
-          .frame(width: 44, height: 44)
-          .contentShape(Circle())
+      HStack(spacing: 6) {
+        Button(action: model.onDismissRecovery) {
+          Image(systemName: "xmark")
+            .frame(width: 44, height: 44)
+            .contentShape(Circle())
+        }
+        .accessibilityLabel(Text(verbatim: model.localizer.text("取消")))
+        Button(action: model.onRetryPolish) {
+          Text(verbatim: model.localizer.text("重试润色"))
+            .frame(maxWidth: .infinity, minHeight: 44)
+            .dictusGlassCapsule()
+        }
+        .accessibilityHint(Text(verbatim: model.localizer.text("润色未完成，原文已保留")))
       }
-      .accessibilityLabel(Text(verbatim: model.localizer.text("取消")))
-      Button(action: model.onRetryPolish) {
-        Text(verbatim: model.localizer.text("重试润色"))
-          .frame(maxWidth: .infinity, minHeight: 44)
-          .dictusGlassCapsule()
+      .frame(width: model.division.map { max(0, $0.minX - 12) })
+      if let seam = model.division {
+        Color.clear.frame(width: seam.width).allowsHitTesting(false)
       }
-      .accessibilityHint(Text(verbatim: model.localizer.text("润色未完成，原文已保留")))
       Button(action: model.onInsertOriginal) {
         Text(verbatim: model.localizer.text("插入原文"))
           .frame(maxWidth: .infinity, minHeight: 44)
@@ -272,60 +282,14 @@ struct DictusToolbarView: View {
           .dictusGlassCapsule()
       }
 
-      ScrollViewReader { scrollProxy in
-        ScrollView(.horizontal, showsIndicators: false) {
-          LazyHStack(spacing: 0) {
-            ForEach(Array(model.candidates.enumerated()), id: \.offset) { index, candidate in
-              Button {
-                model.onSelectCandidate(index)
-              } label: {
-                ZStack {
-                  Text(verbatim: candidate)
-                    .font(.system(size: 18, weight: .semibold))
-                    .lineLimit(1)
-                    .fixedSize(horizontal: true, vertical: false)
-                    .hidden()
-                    .accessibilityHidden(true)
-                  Text(verbatim: candidate)
-                    .font(.system(size: 18, weight: index == 0 ? .semibold : .regular))
-                    .foregroundStyle(.primary)
-                    .lineLimit(1)
-                    .fixedSize(horizontal: true, vertical: false)
-                }
-                .padding(.horizontal, 16)
-                .frame(minWidth: 54, minHeight: KeyPlaneGeometry.toolbarHeight, maxHeight: .infinity)
-                .overlay(alignment: .trailing) {
-                  if index < model.candidates.count - 1 {
-                    Rectangle()
-                      .fill(Color.primary.opacity(0.14))
-                      .frame(width: 0.5, height: 18)
-                  }
-                }
-                .contentShape(Rectangle())
-              }
-              .buttonStyle(DictusCandidateButtonStyle())
-              .id(index)
-              .accessibilityIdentifier("keyboardCandidate-\(index)")
-              .onAppear {
-                if model.hasMoreCandidates
-                  && model.candidates.count < 80
-                  && index >= max(0, model.candidates.count - 2)
-                {
-                  model.onLoadMoreCandidates()
-                }
-              }
-            }
-          }
-          .padding(.horizontal, 2)
-          .frame(minHeight: KeyPlaneGeometry.toolbarHeight)
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .disableCompactScrollEdgeBlur()
-        .onChange(of: model.preedit) { _ in
-          if !model.candidates.isEmpty {
-            scrollProxy.scrollTo(0, anchor: .leading)
-          }
-        }
+      if let seam = model.division {
+        let count = min(model.candidates.count, max(1, Int((seam.minX - 64) / 72)))
+        candidateList(0..<count)
+          .frame(width: max(1, seam.minX - (model.preedit.isEmpty ? 12 : 66)))
+        Color.clear.frame(width: seam.width).allowsHitTesting(false)
+        candidateList(count..<model.candidates.count)
+      } else {
+        candidateList(model.candidates.indices)
       }
 
       Button(action: model.onToggleCandidateDrawer) {
@@ -348,6 +312,65 @@ struct DictusToolbarView: View {
     }
     .padding(.leading, 8)
     .padding(.trailing, 2)
+  }
+
+  private func candidateList(_ range: Range<Int>) -> some View {
+    ScrollViewReader { scrollProxy in
+      ScrollView(.horizontal, showsIndicators: false) {
+        LazyHStack(spacing: 0) {
+          ForEach(range, id: \.self) { index in
+            let candidate = model.candidates[index]
+            Button {
+              model.onSelectCandidate(index)
+            } label: {
+              ZStack {
+                Text(verbatim: candidate)
+                  .font(.system(size: 18, weight: .semibold))
+                  .lineLimit(1)
+                  .fixedSize(horizontal: true, vertical: false)
+                  .hidden()
+                  .accessibilityHidden(true)
+                Text(verbatim: candidate)
+                  .font(.system(size: 18, weight: index == 0 ? .semibold : .regular))
+                  .foregroundStyle(.primary)
+                  .lineLimit(1)
+                  .fixedSize(horizontal: true, vertical: false)
+              }
+              .padding(.horizontal, 16)
+              .frame(minWidth: 54, minHeight: KeyPlaneGeometry.toolbarHeight, maxHeight: .infinity)
+              .overlay(alignment: .trailing) {
+                if index < model.candidates.count - 1 {
+                  Rectangle()
+                    .fill(Color.primary.opacity(0.14))
+                    .frame(width: 0.5, height: 18)
+                }
+              }
+              .contentShape(Rectangle())
+            }
+            .buttonStyle(DictusCandidateButtonStyle())
+            .id(index)
+            .accessibilityIdentifier("keyboardCandidate-\(index)")
+            .onAppear {
+              if model.hasMoreCandidates
+                && model.candidates.count < 80
+                && index >= max(0, model.candidates.count - 2)
+              {
+                model.onLoadMoreCandidates()
+              }
+            }
+          }
+        }
+        .padding(.horizontal, 2)
+        .frame(minHeight: KeyPlaneGeometry.toolbarHeight)
+      }
+      .frame(maxWidth: .infinity, maxHeight: .infinity)
+      .disableCompactScrollEdgeBlur()
+      .onChange(of: model.preedit) { _ in
+        if let first = range.first {
+          scrollProxy.scrollTo(first, anchor: .leading)
+        }
+      }
+    }
   }
 
   // MARK: - Idle Toolbar (52pt Fixed Height)
@@ -417,7 +440,7 @@ struct DictusToolbarView: View {
         value: model.canUndoVoiceInsertion
       )
     }
-    .overlay {
+    .overlay(alignment: model.division == nil ? .center : .leading) {
       if let banner = model.statusBanner, !banner.isEmpty {
         Text(verbatim: model.localizer.text(banner))
           .font(.system(size: 12, weight: .medium))

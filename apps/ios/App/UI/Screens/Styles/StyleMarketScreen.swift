@@ -1,6 +1,6 @@
 import SwiftUI
 
-// MARK: - L2 Style Market Screen (P07: Compact Cards, Bottom 48pt Search, Pull-to-Refresh, Zoom Detail)
+// MARK: - L2 Style Market Screen (P07: Compact Cards, Bottom 48pt Search, State-Driven Updates, Zoom Detail)
 
 struct StyleMarketScreen: View {
   @ObservedObject var content: ContentLibraryUseCase
@@ -9,6 +9,7 @@ struct StyleMarketScreen: View {
   let zoomNS: Namespace.ID
 
   @State private var searchQuery = ""
+  @State private var lastServerQuery = ""
   @State private var installingIDs: Set<String> = []
   @State private var failedInstallIDs: Set<String> = []
   @State private var likingIDs: Set<String> = []
@@ -16,6 +17,7 @@ struct StyleMarketScreen: View {
   @State private var likeErrors: [String: String] = [:]
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
   @Environment(\.adaptiveWindow) private var adaptiveWindow
+  @Environment(\.scenePhase) private var scenePhase
 
   private var installedOriginIDs: Set<String> {
     Set((content.installedStylesState.value?.packs ?? []).compactMap(\.originPackId))
@@ -33,18 +35,20 @@ struct StyleMarketScreen: View {
   }
 
   var body: some View {
-    ZStack(alignment: .bottom) {
-      ScrollView {
-        VStack(alignment: .leading, spacing: 12) {
-          DelayedSkeletonContainer(
-            isLoading: content.marketState.isLoading,
-            hasContent: !filteredItems.isEmpty || content.marketState.error != nil
-          ) {
-            SkeletonCardListView(style: .market)
-          } content: {
-            if let err = content.marketState.error, filteredItems.isEmpty {
-              AdaptivePaneContainer {
-                VStack(spacing: 0) {
+    ScrollView {
+      VStack(alignment: .leading, spacing: 12) {
+        if adaptiveWindow.usesSideRail {
+          railHeaderRow
+        }
+        DelayedSkeletonContainer(
+          isLoading: content.marketState.isLoading,
+          hasContent: !filteredItems.isEmpty || content.marketState.error != nil
+        ) {
+          SkeletonCardListView(style: .market)
+        } content: {
+          if let err = content.marketState.error, filteredItems.isEmpty {
+            AdaptivePaneContainer {
+              VStack(spacing: 0) {
                 FlatEmptyStateView(
                   icon: .alert,
                   title: "无法读取风格市场",
@@ -65,37 +69,34 @@ struct StyleMarketScreen: View {
                 .buttonStyle(LiquidGlassPressButtonStyle())
                 .padding(.top, -24)
               }
-              }
-            } else if filteredItems.isEmpty {
-              AdaptivePaneContainer {
-                FlatEmptyStateView(
-                  icon: .grid,
-                  title: "没有匹配的市场风格",
-                  subtitle: "试试其他关键词或下拉刷新。"
-                )
-              }
-            } else {
-              AdaptiveCardColumns(items: filteredItems, minItemWidth: 288, itemSpacing: 16) { index, item in
-                marketRow(item)
-                  .staggeredEntrance(index: index)
-                  .transition(.opacity)
-              }
-              .animation(
-                AppDesign.Motion.resolve(AppDesign.Motion.inScreenReorder, reduceMotion: reduceMotion),
-                value: filteredItems.map(\.id)
+            }
+          } else if filteredItems.isEmpty {
+            AdaptivePaneContainer {
+              FlatEmptyStateView(
+                icon: .grid,
+                title: "没有匹配的市场风格",
+                subtitle: "试试其他关键词。"
               )
             }
+          } else {
+            AdaptiveCardColumns(items: filteredItems, minItemWidth: 288, itemSpacing: 16) { index, item in
+              marketRow(item)
+                .staggeredEntrance(index: index)
+                .transition(.opacity)
+            }
+            .animation(
+              AppDesign.Motion.resolve(AppDesign.Motion.inScreenReorder, reduceMotion: reduceMotion),
+              value: filteredItems.map(\.id)
+            )
           }
         }
-        .padding(.top, 12)
-        .padding(.bottom, AppDesign.Space.searchBarClearance + 20)
       }
-      .scrollDismissesKeyboard(.interactively)
-      .softScrollEdges([.top, .bottom])
-      .refreshable {
-        await content.loadMarketStyles(query: searchQuery, forceRefresh: true)
-      }
-
+      .padding(.top, adaptiveWindow.usesSideRail ? 0 : 12)
+      .padding(.bottom, 16)
+    }
+    .scrollDismissesKeyboard(.interactively)
+    .softScrollEdges([.top, .bottom])
+    .safeAreaInset(edge: .bottom, spacing: 0) {
       AdaptiveBottomSearchContainer {
         FloatingLiquidSearchBar(text: $searchQuery, placeholder: "搜索风格") {
           Task { await content.loadMarketStyles(query: searchQuery, forceRefresh: true) }
@@ -103,12 +104,47 @@ struct StyleMarketScreen: View {
       }
     }
     .opaqueRouteSurface()
-    .navigationTitle("风格市场")
-    .navigationBarTitleDisplayMode(.large)
+    .navigationTitle(adaptiveWindow.usesSideRail ? "" : "风格市场")
+    .navigationBarTitleDisplayMode(adaptiveWindow.usesSideRail ? .inline : .large)
+    .toolbarBackground(adaptiveWindow.usesSideRail ? .hidden : .automatic, for: .navigationBar)
+    .ignoresSafeArea(.container, edges: adaptiveWindow.usesSideRail ? .top : [])
     .task {
-      if content.marketState.value == nil {
-        await content.loadMarketStyles()
+      await content.loadMarketStyles()
+    }
+    .task(id: searchQuery) {
+      let trimmed = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+      guard trimmed != lastServerQuery else { return }
+      if !trimmed.isEmpty {
+        try? await Task.sleep(for: .milliseconds(350))
+        guard !Task.isCancelled else { return }
       }
+      lastServerQuery = trimmed
+      await content.loadMarketStyles(query: trimmed)
+    }
+    .onChange(of: scenePhase) { phase in
+      guard phase == .active else { return }
+      if content.marketState.value == nil || content.marketState.error != nil {
+        Task { await content.loadMarketStyles(query: searchQuery, forceRefresh: content.marketState.error != nil) }
+      }
+    }
+  }
+
+  private var railHeaderRow: some View {
+    let occlusion = adaptiveWindow.topOcclusionHorizontalInsets
+    return AdaptivePaneContainer {
+      HStack {
+        Text("风格市场")
+          .font(.system(size: 30, weight: .bold))
+          .foregroundStyle(AppDesign.ink)
+          .lineLimit(1)
+          .accessibilityAddTraits(.isHeader)
+        Spacer(minLength: 8)
+      }
+      .padding(.leading, occlusion.leading)
+      .padding(.trailing, occlusion.trailing)
+      .frame(minHeight: adaptiveWindow.usesCompactHeight ? 44 : 56)
+      .padding(.top, adaptiveWindow.usesCompactHeight ? 4 : 8)
+      .padding(.bottom, 4)
     }
   }
 
@@ -298,7 +334,8 @@ struct StyleMarketDetailView: View {
 
   var body: some View {
     ScrollView {
-      VStack(alignment: .leading, spacing: AppDesign.Space.section) {
+      AdaptivePaneContainer(maxReadableWidth: 680) {
+        VStack(alignment: .leading, spacing: AppDesign.Space.section) {
         RigidCardContainer {
           VStack(alignment: .leading, spacing: 12) {
             Text(liveSummary.name)
@@ -440,7 +477,8 @@ struct StyleMarketDetailView: View {
           }
         }
       }
-      .padding(AppDesign.Space.page)
+      .padding(.vertical, AppDesign.Space.page)
+      }
     }
     .softScrollEdges([.top, .bottom])
     .opaqueRouteSurface()

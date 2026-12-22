@@ -22,7 +22,6 @@ final class KeyboardClipboardPanelModel: ObservableObject {
   @Published var feedback: String?
 
   var onClose: () -> Void = {}
-  var onRefreshSystemClipboard: () -> Void = {}
   var onImport: ([String]) -> Void = { _ in }
   var onInsert: (KeyboardClipboardItem) -> Void = { _ in }
   var onTogglePin: (UUID) -> Void = { _ in }
@@ -156,13 +155,6 @@ struct KeyboardClipboardPanel: View {
       Spacer(minLength: 4)
 
       if model.page == .list {
-        iconButton(
-          systemName: "arrow.clockwise",
-          accessibilityLabel: localizer.text("读取系统剪贴板"),
-          identifier: "keyboardClipboardRefresh",
-          action: model.onRefreshSystemClipboard
-        )
-
         PasteButton(payloadType: String.self) { items in
           model.onImport(items)
         }

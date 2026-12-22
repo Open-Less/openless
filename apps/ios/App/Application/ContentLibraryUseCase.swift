@@ -48,6 +48,7 @@ final class ContentLibraryUseCase: ObservableObject {
 
   private var marketLastFetchedAt: Date?
   private var marketLastCacheKey: String?
+  private var failedMarketRequest: (query: String, category: String?, sort: String)?
   private let marketCacheTTL: TimeInterval = 180
   private var vocabularySyncGeneration: UInt64 = 0
   private var vocabularyGroupsRevision: UInt64 = 0
@@ -845,6 +846,11 @@ final class ContentLibraryUseCase: ObservableObject {
 
   // MARK: - Style Marketplace Channel (45s TTL Cache + Backoff Retry)
 
+  func retryFailedMarketRequest() async {
+    guard let request = failedMarketRequest, marketState.error != nil, !marketState.isLoading else { return }
+    await loadMarketStyles(query: request.query, category: request.category, sort: request.sort, forceRefresh: true)
+  }
+
   func loadMarketStyles(
     query: String = "",
     category: String? = nil,
@@ -867,6 +873,7 @@ final class ContentLibraryUseCase: ObservableObject {
     let revision = marketState.revision
     marketState.isLoading = true
     marketState.error = nil
+    failedMarketRequest = nil
 
     var payload: [String: Any] = ["sort": sort]
     if !trimmedQuery.isEmpty { payload["query"] = trimmedQuery }
@@ -898,6 +905,7 @@ final class ContentLibraryUseCase: ObservableObject {
       }
       guard self.marketState.revision == revision else { return }
       if let lastError {
+        self.failedMarketRequest = (trimmedQuery, category, sort)
         self.marketState.error = lastError.localizedDescription
       }
       self.marketState.isLoading = false

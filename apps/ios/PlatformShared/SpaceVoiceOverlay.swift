@@ -223,6 +223,7 @@ struct DictusWaveformView: UIViewRepresentable {
 /// Left `×` (56×36pt glass capsule) · Center 30-bar waveform + monospaced `MM:SS` + status · Right `✓` (56×36pt green capsule).
 struct DictusRecordingOverlayView: View {
   let phase: VoicePhase
+  var division: CGRect? = nil
   let level: Float
   let elapsedSeconds: TimeInterval
   let partialText: String?
@@ -300,6 +301,17 @@ struct DictusRecordingOverlayView: View {
           tint: isHoldCancelArmed ? KeyboardThemeColors.recordingRedColor : nil,
           interactive: false
         )
+
+        .frame(width: division.map { max(1, $0.minX - DictusCapsuleMetrics.width - 28) })
+
+        if let seam = division {
+          Color.clear.frame(width: seam.width).allowsHitTesting(false)
+          Text(verbatim: partialText ?? "")
+            .font(.subheadline)
+            .lineLimit(1)
+            .truncationMode(.head)
+            .frame(maxWidth: .infinity, alignment: .trailing)
+        }
 
         DictusRecordingActionCapsule(
           role: .confirm,

@@ -7,6 +7,7 @@ struct InterfacePreferencesScreen: View {
   @ObservedObject var preferences: AppInterfacePreferences
   @Namespace private var swatchNS
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
+  @Environment(\.scenePhase) private var scenePhase
 
   var body: some View {
     ScrollView {
@@ -140,5 +141,10 @@ struct InterfacePreferencesScreen: View {
     .opaqueRouteSurface()
     .navigationTitle("界面语言与外观")
     .navigationBarTitleDisplayMode(.inline)
+    .onChange(of: scenePhase) { phase in
+      if phase == .active, preferences.syncWarning != nil {
+        preferences.retrySync()
+      }
+    }
   }
 }

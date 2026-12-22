@@ -68,10 +68,11 @@ struct AccountSettingsScreen: View {
                   .frame(maxWidth: .infinity, alignment: .leading)
                 Button("重试") {
                   AppHaptics.selection()
-                  Task { await runSyncNow() }
+                  Task { await retryFromErrorBanner() }
                 }
                 .font(.caption.weight(.semibold))
                 .foregroundStyle(AppDesign.accent)
+                .disabled(syncingNow || account.busy)
               }
               .padding(14)
             }
@@ -86,9 +87,6 @@ struct AccountSettingsScreen: View {
     .opaqueRouteSurface()
     .navigationTitle("账户与同步")
     .navigationBarTitleDisplayMode(.inline)
-    .refreshable {
-      await account.load(forceRefreshSync: true)
-    }
     .sheet(item: $passwordSheetMode, onDismiss: {
       guard pendingRestorePreviewAfterUnlock else { return }
       pendingRestorePreviewAfterUnlock = false
@@ -125,8 +123,9 @@ struct AccountSettingsScreen: View {
         try? await Task.sleep(for: .milliseconds(180))
         guard !Task.isCancelled else { return }
       }
+      defer { initialLoadInFlight = false }
       await account.load(forceRefreshSync: true)
-      initialLoadInFlight = false
+      await account.syncIfPending()
     }
   }
 
@@ -325,14 +324,19 @@ struct AccountSettingsScreen: View {
             .font(.body)
             .foregroundStyle(AppDesign.ink)
           Spacer()
-          Text(syncStateLabel(summary))
-            .font(.subheadline.weight(.medium))
-            .foregroundStyle(syncStateColor(summary))
+          HStack(spacing: 6) {
+            if summary == .syncing {
+              CompactRingSpinner(color: AppDesign.accent, size: 12)
+            }
+            Text(syncStateLabel(summary))
+              .font(.subheadline.weight(.medium))
+              .foregroundStyle(syncStateColor(summary))
+          }
         }
         .padding(.horizontal, 16)
         .frame(minHeight: 50)
 
-        // Always reserve `"上次同步"` row when signed in so `"立即同步"` never jumps down 47pt on load!
+        // Always reserve `"上次同步"` row when signed in so action rows below never jump 47pt on load.
         FlatRowDivider()
         HStack {
           Text("上次同步")
@@ -358,8 +362,6 @@ struct AccountSettingsScreen: View {
             passwordSheetMode = .unlock
           }
         case .unlocked, .syncing:
-          syncNowActionRow(title: "立即同步")
-          FlatRowDivider()
           actionRow(title: "修改同步密码", tint: AppDesign.ink) {
             passwordSheetMode = .change
           }
@@ -437,28 +439,6 @@ struct AccountSettingsScreen: View {
     }
   }
 
-  private func syncNowActionRow(title: String) -> some View {
-    Button {
-      guard !syncingNow && !account.busy else { return }
-      AppHaptics.selection()
-      Task { await runSyncNow() }
-    } label: {
-      HStack(spacing: 10) {
-        Text(title)
-          .font(.body.weight(.medium))
-          .foregroundStyle(AppDesign.accent)
-        Spacer()
-        TurningActionIcon(icon: .refresh, isActive: syncingNow, size: 16, strokeWidth: 2.0)
-          .foregroundStyle(AppDesign.accent)
-      }
-      .padding(.horizontal, 16)
-      .frame(minHeight: 50)
-      .contentShape(Rectangle())
-    }
-    .buttonStyle(.plain)
-    .accessibilityValue(syncingNow ? "加载中" : "")
-  }
-
   private func deviceFlowStatusText(_ flow: AccountSyncUseCase.DeviceFlow) -> String {
     let mins = max(1, Int(ceil(flow.expiresAt.timeIntervalSinceNow / 60.0)))
     return "等待网页授权（\(mins) 分钟内有效）"
@@ -495,7 +475,24 @@ struct AccountSettingsScreen: View {
     return nil
   }
 
+  private func retryFromErrorBanner() async {
+    if account.flow != nil && !account.isPolling {
+      account.resumeDeviceSignInPolling()
+      return
+    }
+    if loginName != nil,
+       syncInfo?.summaryState == .error
+         || (syncInfo?.isEnabled == true && syncInfo?.e2ee?.isUnlocked == true)
+    {
+      await runSyncNow()
+      return
+    }
+    await account.load(forceRefreshSync: true, bypassCooldown: true)
+    await account.syncIfPending()
+  }
+
   private func runSyncNow() async {
+    guard !syncingNow && !account.busy else { return }
     syncingNow = true
     defer { syncingNow = false }
     do {
@@ -507,6 +504,8 @@ struct AccountSettingsScreen: View {
       await openRestorePreview()
     } catch let coreError as CoreBridgeError where coreError.code == "unlock_required" {
       passwordSheetMode = .unlock
+    } catch ApplicationFailure.busy, is CancellationError {
+      return
     } catch {
       dialogAPI.showToast(error.localizedDescription, tone: .error)
     }
@@ -531,9 +530,9 @@ struct AccountSettingsScreen: View {
       }
       return "已锁定"
     case .unlocked:
-      return "已解锁"
+      return syncInfo?.isEnabled == true ? "已启用 · 自动同步" : "已解锁"
     case .syncing:
-      return "正在同步…"
+      return "正在同步变更…"
     case .conflict:
       return syncInfo?.isEnabled == true ? "存在冲突" : "云端待恢复"
     case .error:

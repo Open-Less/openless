@@ -16,6 +16,7 @@ struct AppRouteView: View {
       HistoryScreen(
         content: controller.content,
         providers: controller.providers,
+        voice: controller.voice,
         router: router,
         dialogAPI: dialogAPI,
         zoomNS: zoomNS

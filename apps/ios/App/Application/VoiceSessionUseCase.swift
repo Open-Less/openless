@@ -13,14 +13,7 @@ final class VoiceLiveTelemetry: ObservableObject {
   @Published var partialText: String = ""
 }
 
-/// Single-responsibility UseCase orchestrating:
-/// 1. Main-App PiP background keep-alive dictation (`startPiP` / `stopPiP` / `cancel`)
-/// 2. WebView staged-audio recognition + polish/translation (`processStagedAudio`)
-/// 3. Dual local speech engine management (`Apple SpeechAnalyzer` vs `SenseVoice-Small int8`)
-///    and dynamic speech locale resolution (`auto`, `zh-Hans`, `zh-Hant`, `en-US`, `ja-JP`, `ko-KR`)
-/// 4. Rust CoreHost native callback orchestration (`nativeCaptureStart`, `nativeCaptureStop`,
-///    `nativeTranscribeStart`, `nativeTranscribeFinish`, `nativeTranscribeCancel`, `partialTranscript`)
-/// 5. Real-time streaming partial writeback to App Group `Mailbox` & `HostLivenessProbe` heartbeats
+/// Owns live dictation, keyboard commands, and host callbacks for one voice session at a time.
 @MainActor
 final class VoiceSessionUseCase: ObservableObject {
   nonisolated struct DictationOutcome: Equatable, Sendable {
@@ -62,6 +55,8 @@ final class VoiceSessionUseCase: ObservableObject {
   @Published private(set) var activeSessionID: UUID?
   @Published private(set) var lastOutcome: DictationOutcome?
   @Published private(set) var errorMessage: String?
+  @Published private var recovery: StagedAudioRecovery
+  var recoverableStagedAudios: [StagedAudioClip] { recovery.pending }
 
   private(set) var liveLevel: Float {
     get { liveTelemetry.liveLevel }
@@ -94,7 +89,6 @@ final class VoiceSessionUseCase: ObservableObject {
   private let liveness: any HostLivenessPort
   private let audio: any AudioRuntimePort
   private let speech: any NativeSpeechPort
-  private let stagedAudio: any StagedAudioPort
   private let permissions: (any PermissionPort)?
 
   private var activeIntent: KeyboardVoiceIntent?
@@ -113,7 +107,11 @@ final class VoiceSessionUseCase: ObservableObject {
   private(set) var activeAuxiliarySessionID: UUID?
   private var stopAfterPreparation = false
   private var cancelledNativeTranscribeSessions = BoundedKeyRing<UUID>(capacity: 64)
-  private var captureWatchdogTask: Task<Void, Never>?
+  private var explicitlyCancelledSessions = BoundedKeyRing<UUID>(capacity: 64)
+  private var activeProcessingSessionID: UUID?
+  private var activeProcessingTask: Task<Void, Never>?
+  private var activeProcessingBackgroundRelease: (@MainActor () -> Void)?
+  private var phaseTask: Task<Void, Never>?
   private let background: (any BackgroundProcessingPort)?
   private let presentAsset: @MainActor (LocalSpeechEngineKind, SpeechAssetActivity) -> Void
   private var isDeletingSenseVoiceModel = false
@@ -140,7 +138,7 @@ final class VoiceSessionUseCase: ObservableObject {
     self.liveness = liveness
     self.audio = audio
     self.speech = speech
-    self.stagedAudio = stagedAudio
+    self.recovery = StagedAudioRecovery(storage: stagedAudio)
     self.permissions = permissions
     let loaded = (try? mailbox.loadPreferences()) ?? KeyboardPreferences()
     self.preferences = loaded
@@ -532,6 +530,7 @@ final class VoiceSessionUseCase: ObservableObject {
     if isForeground {
       isInBackground = false
       speech.setBackgroundSuspended(false)
+      pruneRecoverableStagedAudios()
     } else if isBackground {
       isInBackground = true
       cancelSenseVoicePrewarm()
@@ -576,14 +575,19 @@ final class VoiceSessionUseCase: ObservableObject {
     captureDrainTask = nil
     let pendingCleanup = coreCleanupTask
     coreCleanupTask = nil
+    let pendingProcessing = activeProcessingTask
+    activeProcessingTask = nil
+    activeProcessingSessionID = nil
+    activeProcessingBackgroundRelease = nil
     activeSessionID = nil
     activeIntent = nil
     activeAuxiliarySessionID = nil
     cancellingSessionID = nil
     captureOwnerID = nil
     pendingSpeechRelease = false
-    cancelCaptureWatchdog()
+    cancelPhaseTask()
     clearCapturePipeline()
+    pendingProcessing?.cancel()
     pendingCleanup?.cancel()
     pendingDrain?.cancel()
     background?.endAll()
@@ -660,7 +664,7 @@ final class VoiceSessionUseCase: ObservableObject {
   }
 
   func publishIdleStatusIfNotBusy() {
-    guard !phase.isBusy else { return }
+    guard phase == .idle, activeSessionID == nil else { return }
     try? mailbox.publishHostStatus(VoiceHostStatus(sessionID: nil, phase: .idle))
   }
 
@@ -687,8 +691,29 @@ final class VoiceSessionUseCase: ObservableObject {
       return startFinishingSession()
     case .cancel:
       try? mailbox.revokePendingInsertions(forSessionID: command.sessionID)
-      guard activeSessionID == command.sessionID else { return nil }
-      await cancelSession()
+      if command.preserveStagedAudio == true {
+        if activeSessionID == command.sessionID {
+          await terminateSession(id: command.sessionID, error: "语音处理超时，请重试")
+        }
+        return nil
+      }
+      explicitlyCancelledSessions.insert(command.sessionID)
+      cancelledNativeTranscribeSessions.insert(command.sessionID)
+      discardRecoverableStagedAudio(sessionID: command.sessionID)
+      if let filename = command.stagedAudioFilename,
+         let url = recovery.resolve(filename)
+      {
+        recovery.removeIfUnreferenced(url)
+      }
+      if activeSessionID == command.sessionID {
+        await terminateSession(id: command.sessionID, error: nil, explicitCancel: true)
+      } else {
+        let sessionLabel = command.sessionID.uuidString.lowercased()
+        let core = self.core
+        Task { @MainActor in
+          _ = try? await core.send(action: "cancelDictation", payload: ["session": sessionLabel])
+        }
+      }
       return nil
     case .retryPolish:
       return await retryPolish(command)
@@ -730,7 +755,13 @@ final class VoiceSessionUseCase: ObservableObject {
       // is still processing. Late replies must still pass the session checks.
       guard activeSessionID != intent.sessionID,
             let previous = activeIntent, intent.createdAt >= previous.createdAt else { return false }
-      await cancelSession()
+      if let previousID = activeSessionID {
+        // Preemption cancels the prior Core work without deleting unarchived
+        // staged audio; only confirmed archive or explicit cancel deletes it.
+        await terminateSession(id: previousID, error: nil, explicitCancel: false)
+      } else {
+        await cancelSession()
+      }
       guard !isClosed, !phase.isBusy, !cancelledNativeTranscribeSessions.contains(intent.sessionID) else { return false }
     }
     activeSessionID = intent.sessionID
@@ -801,11 +832,11 @@ final class VoiceSessionUseCase: ObservableObject {
   }
 
   private func scheduleCaptureWatchdog(id: UUID, phase: VoicePhase, seconds: Int) {
-    captureWatchdogTask?.cancel()
-    captureWatchdogTask = Task { @MainActor [weak self] in
+    phaseTask?.cancel()
+    phaseTask = Task { @MainActor [weak self] in
       do { try await Task.sleep(for: .seconds(seconds)) } catch { return }
       guard let self, self.activeSessionID == id, self.phase == phase else { return }
-      self.captureWatchdogTask = nil
+      self.phaseTask = nil
       let message = phase == .preparing ? "录音启动超时，请重试。" : "录音已达到时长上限。"
       await self.terminateSession(id: id, error: message)
     }
@@ -818,31 +849,48 @@ final class VoiceSessionUseCase: ObservableObject {
   private func startFinishingSession() -> Task<Void, Never>? {
     guard phase == .recording, let sessionID = activeSessionID,
           cancellingSessionID != sessionID, let intent = activeIntent else { return nil }
-    let endProcessing = background?.begin()
+    let endProcessing = background?.begin(onExpiration: { [weak self] in
+      self?.handleBackgroundProcessingExpired(
+        sessionID: sessionID,
+        message: "后台处理时间已到，请重试"
+      )
+    })
+    activeProcessingBackgroundRelease = endProcessing
     transition(to: .processing)
-    return Task { @MainActor in
-      defer { endProcessing?() }
+    let task = Task { @MainActor in
+      defer {
+        if activeProcessingSessionID == sessionID {
+          activeProcessingSessionID = nil
+          activeProcessingTask = nil
+          activeProcessingBackgroundRelease = nil
+        }
+        endProcessing?()
+      }
       await finishRecording(sessionID: sessionID, intent: intent)
     }
+    activeProcessingSessionID = sessionID
+    activeProcessingTask = task
+    return task
   }
 
   private func finishRecording(sessionID: UUID, intent: KeyboardVoiceIntent) async {
-    guard activeSessionID == sessionID, cancellingSessionID != sessionID else { return }
+    guard !Task.isCancelled, activeSessionID == sessionID, cancellingSessionID != sessionID else { return }
     let startCore = coreStartTask
     await stopOrCancelCaptureIfRunning(cancel: false)
 
     do {
       try await startCore?.value
-      guard activeSessionID == sessionID, cancellingSessionID != sessionID else { return }
+      guard !Task.isCancelled, activeSessionID == sessionID, cancellingSessionID != sessionID else { return }
       await pcmForwardingTask?.value
-      guard activeSessionID == sessionID, cancellingSessionID != sessionID else { return }
+      guard !Task.isCancelled, activeSessionID == sessionID, cancellingSessionID != sessionID else { return }
       let sessionString = sessionID.uuidString.lowercased()
       let data = try await core.send(action: "finishDictation", payload: ["session": sessionString])
-      guard activeSessionID == sessionID, cancellingSessionID != sessionID else { return }
+      guard !Task.isCancelled, activeSessionID == sessionID, cancellingSessionID != sessionID else { return }
       let outcome = try Self.decodeOutcome(from: data)
-      try await deliverOutcome(outcome, for: intent)
+      _ = try await deliverOutcome(outcome, for: intent)
       await flushPendingSpeechReleaseIfNeeded()
     } catch {
+      guard !Task.isCancelled, activeSessionID == sessionID, cancellingSessionID != sessionID else { return }
       await terminateSession(id: sessionID, error: error.localizedDescription)
     }
   }
@@ -852,14 +900,26 @@ final class VoiceSessionUseCase: ObservableObject {
       resetToIdle()
       return
     }
-    await terminateSession(id: sessionID)
+    await terminateSession(id: sessionID, error: nil, explicitCancel: true)
   }
 
-  private func terminateSession(id: UUID, error: String? = nil) async {
+  private func terminateSession(id: UUID, error: String? = nil, explicitCancel: Bool = false) async {
     guard activeSessionID == id, cancellingSessionID != id else { return }
     cancellingSessionID = id
     cancelledNativeTranscribeSessions.insert(id)
-    cancelCaptureWatchdog()
+    if explicitCancel {
+      explicitlyCancelledSessions.insert(id)
+    }
+    cancelPhaseTask()
+    if activeProcessingSessionID == id {
+      activeProcessingTask?.cancel()
+      activeProcessingTask = nil
+      activeProcessingSessionID = nil
+      let release = activeProcessingBackgroundRelease
+      activeProcessingBackgroundRelease = nil
+      release?()
+    }
+    recovery.interrupt(sessionID: id, discard: explicitCancel)
     let startCore = coreStartTask
     let previousCleanup = coreCleanupTask
     let cleanup = Task { @MainActor [core] in
@@ -883,6 +943,54 @@ final class VoiceSessionUseCase: ObservableObject {
     await flushPendingSpeechReleaseIfNeeded()
   }
 
+  /// Synchronously protects any unarchived staged audio and releases this session's
+  /// resources when the OS expires its background task, without disturbing a newer round.
+  private func handleBackgroundProcessingExpired(sessionID: UUID, message: String) {
+    guard !isClosed, activeSessionID == sessionID, cancellingSessionID != sessionID else { return }
+    cancelledNativeTranscribeSessions.insert(sessionID)
+    cancelPhaseTask()
+    if activeProcessingSessionID == sessionID {
+      activeProcessingTask?.cancel()
+      activeProcessingTask = nil
+      activeProcessingSessionID = nil
+      let release = activeProcessingBackgroundRelease
+      activeProcessingBackgroundRelease = nil
+      release?()
+    }
+    recovery.interrupt(sessionID: sessionID)
+    if captureOwnerID == sessionID {
+      captureOwnerID = nil
+      let packets = capturePCM
+      capturePCM = nil
+      bufferedPCM = nil
+      pcmForwardingTask?.cancel()
+      pcmForwardingTask = nil
+      packets?.finish()
+      let previousDrain = captureDrainTask
+      let audio = self.audio
+      captureDrainTask = Task { @MainActor in
+        await previousDrain?.value
+        await audio.cancelCapture()
+      }
+    }
+    let startCore = coreStartTask
+    let previousCleanup = coreCleanupTask
+    let core = self.core
+    let speech = self.speech
+    coreCleanupTask = Task { @MainActor [weak self] in
+      await previousCleanup?.value
+      let payload = ["session": sessionID.uuidString.lowercased()]
+      _ = try? await core.send(action: "cancelDictation", payload: payload)
+      if let startCore {
+        _ = await startCore.result
+        _ = try? await core.send(action: "cancelDictation", payload: payload)
+      }
+      await speech.cancelSession(id: sessionID)
+      await self?.flushPendingSpeechReleaseIfNeeded()
+    }
+    failSession(message)
+  }
+
   private static func dictationPayload(_ intent: KeyboardVoiceIntent) -> [String: Any] {
     var payload: [String: Any] = [
       "session": intent.sessionID.uuidString.lowercased(),
@@ -901,6 +1009,7 @@ final class VoiceSessionUseCase: ObservableObject {
   /// entry, or copy of the transcript in a command or URL is needed.
   private func retryPolish(_ command: VoiceIPCCommand) async -> Task<Void, Never>? {
     let intent = command.intent
+    guard !isClosed, !cancelledNativeTranscribeSessions.contains(intent.sessionID) else { return nil }
     guard !phase.isBusy, let id = command.retryInsertionID,
           let draft = try? mailbox.polishDraft(id), let original = draft.retryIntent,
           original.mode == intent.mode, original.stylePackID == intent.stylePackID,
@@ -909,72 +1018,186 @@ final class VoiceSessionUseCase: ObservableObject {
       reportStagedAudioFailure(command.sessionID, error: "原文已保留，请在历史中重试")
       return nil
     }
-    let endProcessing = background?.begin()
-    return Task { @MainActor in
-      defer { endProcessing?() }
+    let endProcessing = background?.begin(onExpiration: { [weak self] in
+      self?.handleBackgroundProcessingExpired(
+        sessionID: intent.sessionID,
+        message: "后台处理时间已到，原文已保留"
+      )
+    })
+    activeProcessingBackgroundRelease = endProcessing
+    let task = Task { @MainActor in
+      defer {
+        if activeProcessingSessionID == intent.sessionID {
+          activeProcessingSessionID = nil
+          activeProcessingTask = nil
+          activeProcessingBackgroundRelease = nil
+        }
+        endProcessing?()
+      }
       do {
+        guard !Task.isCancelled, activeSessionID == intent.sessionID, cancellingSessionID != intent.sessionID else {
+          return
+        }
         var payload = Self.dictationPayload(intent)
         payload["text"] = draft.rawText
         payload["recordHistory"] = false
         payload["skipCorrections"] = true
         payload["requirePolish"] = true
         let data = try await core.send(action: "polishText", payload: payload)
-        guard activeSessionID == intent.sessionID, cancellingSessionID != intent.sessionID else { return }
+        guard !Task.isCancelled, activeSessionID == intent.sessionID, cancellingSessionID != intent.sessionID else {
+          return
+        }
         let result = try Self.decodeOutcome(from: data)
         guard result.polishApplied, !result.polishFailed else { throw ApplicationFailure.emptyResult }
-        try await deliverOutcome(DictationOutcome(
+        _ = try await deliverOutcome(DictationOutcome(
           rawText: draft.rawText, finalText: result.finalText, polishApplied: true,
           polishFailed: false, historyId: draft.historyID
         ), for: intent, replacing: id)
       } catch {
-        guard activeSessionID == intent.sessionID, cancellingSessionID != intent.sessionID else { return }
+        guard !Task.isCancelled, activeSessionID == intent.sessionID, cancellingSessionID != intent.sessionID else {
+          return
+        }
         failSession("润色未完成，原文已保留")
       }
       await flushPendingSpeechReleaseIfNeeded()
     }
+    activeProcessingSessionID = intent.sessionID
+    activeProcessingTask = task
+    return task
   }
 
   // MARK: - Recorded keyboard audio
 
-  private func beginStagedAudio(_ command: VoiceIPCCommand) async -> Task<Void, Never>? {
+  private func beginStagedAudio(
+    _ command: VoiceIPCCommand,
+    originalRecordedAt: Date? = nil
+  ) async -> Task<Void, Never>? {
+    pruneRecoverableStagedAudios()
     guard let filename = command.stagedAudioFilename,
-          let audioURL = stagedAudio.resolveStagedAudioURL(filename: filename) else {
-      reportStagedAudioFailure(command.sessionID, error: ApplicationFailure.invalidAudio.localizedDescription)
-      return nil
-    }
-    guard await reserve(command.intent, phase: .processing) else {
-      if !isClosed, activeSessionID != command.sessionID {
-        reportStagedAudioFailure(command.sessionID, error: ApplicationFailure.busy.localizedDescription)
+          let audioURL = recovery.resolve(filename) else {
+      if !explicitlyCancelledSessions.contains(command.sessionID) {
+        reportStagedAudioFailure(command.sessionID, error: ApplicationFailure.invalidAudio.localizedDescription)
       }
       return nil
     }
-    let endProcessing = background?.begin()
+    if explicitlyCancelledSessions.contains(command.sessionID) {
+      recovery.discard(url: audioURL)
+      return nil
+    }
+    guard !cancelledNativeTranscribeSessions.contains(command.sessionID) else { return nil }
+    let active = StagedAudioClip(
+      intent: command.intent, filename: filename, audioURL: audioURL, recordedAt: originalRecordedAt ?? Date()
+    )
+    guard await reserve(command.intent, phase: .processing) else {
+      if !isClosed, activeSessionID != command.sessionID {
+        if explicitlyCancelledSessions.contains(command.sessionID) {
+          recovery.discard(url: audioURL)
+        } else {
+          recovery.retain(active)
+          reportStagedAudioFailure(command.sessionID, error: ApplicationFailure.busy.localizedDescription)
+        }
+      }
+      return nil
+    }
+    recovery.start(active)
+    let endProcessing = background?.begin(onExpiration: { [weak self] in
+      self?.handleBackgroundProcessingExpired(
+        sessionID: command.sessionID,
+        message: "后台处理时间已到，录音已保留，可在历史中重试"
+      )
+    })
+    activeProcessingBackgroundRelease = endProcessing
     let previousCleanup = coreCleanupTask
-    return Task { @MainActor in
+    let task = Task { @MainActor in
       defer {
-        stagedAudio.removeStagedAudio(at: audioURL)
+        if activeProcessingSessionID == command.sessionID {
+          activeProcessingSessionID = nil
+          activeProcessingTask = nil
+          activeProcessingBackgroundRelease = nil
+        }
         endProcessing?()
       }
       await previousCleanup?.value
-      await transcribeStagedAudio(command, at: audioURL)
+      await transcribeStagedAudio(command, active: active)
     }
+    activeProcessingSessionID = command.sessionID
+    activeProcessingTask = task
+    return task
   }
 
-  private func transcribeStagedAudio(_ command: VoiceIPCCommand, at audioURL: URL) async {
+  private func transcribeStagedAudio(_ command: VoiceIPCCommand, active: StagedAudioClip) async {
     var payload = Self.dictationPayload(command.intent)
-    payload["audioPath"] = audioURL.path
+    payload["audioPath"] = active.audioURL.path
+    var archivedInCore = false
     do {
-      guard activeSessionID == command.sessionID, cancellingSessionID != command.sessionID else { return }
+      guard !Task.isCancelled, activeSessionID == command.sessionID, cancellingSessionID != command.sessionID else {
+        return
+      }
       let data = try await core.send(action: "processStagedAudio", payload: payload)
-      guard activeSessionID == command.sessionID, cancellingSessionID != command.sessionID else { return }
+      guard !Task.isCancelled, activeSessionID == command.sessionID, cancellingSessionID != command.sessionID else {
+        return
+      }
       let outcome = try Self.decodeOutcome(from: data)
-      try await deliverOutcome(outcome, for: command.intent)
+      archivedInCore = outcome.historyId != nil
+      let delivered = try await deliverOutcome(outcome, for: command.intent)
+      if delivered || archivedInCore {
+        recovery.finish(active)
+      }
       await flushPendingSpeechReleaseIfNeeded()
     } catch {
-      guard activeSessionID == command.sessionID, cancellingSessionID != command.sessionID else { return }
+      guard !Task.isCancelled, activeSessionID == command.sessionID, cancellingSessionID != command.sessionID else {
+        return
+      }
+      let coreArchived = archivedInCore || Self.errorConfirmsAudioArchived(error)
+      if coreArchived {
+        recovery.finish(active)
+        Task { @MainActor [weak self] in await self?.onHistoryUpdated?() }
+      } else {
+        recovery.retain(active)
+      }
       failSession(error.localizedDescription)
       await flushPendingSpeechReleaseIfNeeded()
     }
+  }
+
+  /// Retries a staged audio clip whose prior attempt failed before Core could archive it.
+  @discardableResult
+  func retryRecoverableStagedAudio(sessionID: UUID) async -> Bool {
+    pruneRecoverableStagedAudios()
+    guard !isClosed, !phase.isBusy,
+          let entry = recoverableStagedAudios.first(where: { $0.sessionID == sessionID })
+    else { return false }
+    let retryIntent = KeyboardVoiceIntent(
+      sessionID: UUID(),
+      mode: entry.intent.mode,
+      stylePackID: entry.intent.stylePackID,
+      targetLanguage: entry.intent.targetLanguage,
+      // A retry from the history page must not target a previously focused field.
+      inputTarget: InputTarget(documentIdentifier: "")
+    )
+    let command = VoiceIPCCommand(
+      action: .processStagedAudio,
+      intent: retryIntent,
+      stagedAudioFilename: entry.filename
+    )
+    guard let task = await beginStagedAudio(command, originalRecordedAt: entry.recordedAt) else { return false }
+    await task.value
+    return !isClosed
+      && !explicitlyCancelledSessions.contains(retryIntent.sessionID)
+      && !recoverableStagedAudios.contains(where: { $0.audioURL == entry.audioURL })
+  }
+
+  func discardRecoverableStagedAudio(sessionID: UUID) {
+    recovery.discard(sessionID: sessionID)
+  }
+
+  func pruneRecoverableStagedAudios(now: Date = Date()) {
+    recovery.reconcile(now: now)
+  }
+
+  private static func errorConfirmsAudioArchived(_ error: Error) -> Bool {
+    guard let coreError = error as? CoreBridgeError else { return false }
+    return coreError.code == "audio_archived"
   }
 
   private func reportStagedAudioFailure(_ sessionID: UUID, error: String) {
@@ -1132,6 +1355,9 @@ final class VoiceSessionUseCase: ObservableObject {
   }
 
   private func startHardwareCapture(id: UUID, packets: AsyncStream<Data>.Continuation) async throws {
+    if let drain = captureDrainTask {
+      await drain.value
+    }
     guard isPreparing(id), captureOwnerID == nil else {
       throw VoiceFailure.cancelled
     }
@@ -1210,10 +1436,13 @@ final class VoiceSessionUseCase: ObservableObject {
     publishHostStatus(force: false)
   }
 
+  @discardableResult
   private func deliverOutcome(
     _ outcome: DictationOutcome, for intent: KeyboardVoiceIntent, replacing draftID: UUID? = nil
-  ) async throws {
-    guard activeSessionID == intent.sessionID, cancellingSessionID != intent.sessionID else { return }
+  ) async throws -> Bool {
+    guard !Task.isCancelled, activeSessionID == intent.sessionID, cancellingSessionID != intent.sessionID else {
+      return false
+    }
     defer { Task { @MainActor [weak self] in await self?.onHistoryUpdated?() } }
     let scriptPref = preferences.chineseScriptPreference
     let locale = preferences.preferredSpeechLocale
@@ -1252,6 +1481,7 @@ final class VoiceSessionUseCase: ObservableObject {
           documentIdentifier: "host:\(host)",
           beforeHash: intent.inputTarget.beforeHash,
           afterHash: intent.inputTarget.afterHash,
+          selectionHash: intent.inputTarget.selectionHash,
           hostBundleHint: host
         )
       } else {
@@ -1271,28 +1501,43 @@ final class VoiceSessionUseCase: ObservableObject {
         // The other process may be finishing a WAL transaction. Reuse the row ID
         // so a successful write with an uncertain return cannot be delivered twice.
         try await Task.sleep(for: .milliseconds(120))
-        guard activeSessionID == intent.sessionID, cancellingSessionID != intent.sessionID else { return }
+        guard !Task.isCancelled, activeSessionID == intent.sessionID, cancellingSessionID != intent.sessionID else {
+          return false
+        }
         try mailbox.storeInsertion(insertion, replacing: draftID)
       }
     }
     resetToIdle()
+    return true
   }
 
-  private func cancelCaptureWatchdog() {
-    captureWatchdogTask?.cancel()
-    captureWatchdogTask = nil
+  private func cancelPhaseTask() {
+    phaseTask?.cancel()
+    phaseTask = nil
   }
 
   private func transition(to next: VoicePhase) {
-    cancelCaptureWatchdog()
+    cancelPhaseTask()
     phase = next
+    if next == .processing, let id = activeSessionID {
+      // Long recognitions have no PCM callbacks. Keep this session observable
+      // without making the keyboard infer a failure from elapsed time alone.
+      phaseTask = Task { @MainActor [weak self] in
+        while !Task.isCancelled {
+          do { try await Task.sleep(for: .seconds(2)) } catch { return }
+          guard let self, self.phase == .processing, self.activeSessionID == id else { return }
+          self.publishHostStatus(force: true)
+          self.publishLiveness()
+        }
+      }
+    }
     audio.updatePiPVisual(phase: next)
     publishHostStatus(force: true)
     publishLiveness()
   }
 
   private func failSession(_ message: String) {
-    cancelCaptureWatchdog()
+    cancelPhaseTask()
     errorMessage = message
     phase = .failed(message)
     audio.updatePiPVisual(phase: .failed(message))
@@ -1304,7 +1549,7 @@ final class VoiceSessionUseCase: ObservableObject {
   }
 
   private func resetToIdle() {
-    cancelCaptureWatchdog()
+    cancelPhaseTask()
     activeSessionID = nil
     activeIntent = nil
     clearCapturePipeline()

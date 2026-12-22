@@ -206,7 +206,7 @@ nonisolated struct DeveloperConfiguration: Codable, Equatable, Sendable {
   }
 
   static let fallbackDefault = DeveloperConfiguration(
-    developerMode: true,
+    developerMode: false,
     preferences: Preferences(pipelineMode: "traditional", multimodalPipelineEnabled: false),
     polishEnabled: false,
     channels: Channels(

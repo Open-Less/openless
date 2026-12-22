@@ -144,7 +144,7 @@ nonisolated enum SharedContainer {
   }
 
   @discardableResult
-  static func cleanupExpiredStagedAudio(olderThan maxAge: TimeInterval = 3600) -> Int {
+  static func cleanupExpiredStagedAudio(olderThan maxAge: TimeInterval = StreamingStagedAudio.retention) -> Int {
     guard let dir = containerURL else { return 0 }
     return StreamingStagedAudio.cleanupExpired(in: dir, olderThan: maxAge)
   }

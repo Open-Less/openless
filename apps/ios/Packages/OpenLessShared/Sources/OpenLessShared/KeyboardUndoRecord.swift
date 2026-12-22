@@ -37,7 +37,7 @@ public struct KeyboardUndoRecord: Equatable, Sendable {
     self.insertedText = insertedText
     self.characterCount = insertedText.count
     self.beforeAfterInsertionHash = InputTarget.contextHash(beforeContextAfterInsertion)
-    self.afterInsertionHash = InputTarget.contextHash(afterContextAfterInsertion)
+    self.afterInsertionHash = InputTarget.followingContextHash(afterContextAfterInsertion)
     self.createdAt = createdAt
   }
 
@@ -66,7 +66,7 @@ public struct KeyboardUndoRecord: Equatable, Sendable {
       guard InputTarget.contextHash(beforeContext) == beforeAfterInsertionHash else { return false }
     }
     if !afterInsertionHash.isEmpty {
-      guard InputTarget.contextHash(afterContext) == afterInsertionHash else { return false }
+      guard InputTarget.followingContextHash(afterContext) == afterInsertionHash else { return false }
     }
     return true
   }

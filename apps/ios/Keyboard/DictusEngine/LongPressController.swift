@@ -1,5 +1,6 @@
 // Ported from getdictus/dictus-ios (MIT License):
 // DictusKeyboard/Vendored/Controllers/LongPressController.swift
+import OpenLessShared
 import UIKit
 
 @MainActor

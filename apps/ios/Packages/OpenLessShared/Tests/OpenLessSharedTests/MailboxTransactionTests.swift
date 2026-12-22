@@ -104,7 +104,7 @@ struct MailboxTransactionTests {
     #expect(try mailbox.insertion(req4.id)?.state == .targetChanged)
   }
 
-  @Test("Cold-return same-host insertion survives documentIdentifier regeneration and ignores intermediate host")
+  @Test("Cold return waits through an intermediate app and refuses a different empty field")
   func coldReturnSameHostInsertionDelivery() throws {
     let (mailbox, dir) = try makeTempMailbox()
     defer { try? FileManager.default.removeItem(at: dir) }
@@ -149,32 +149,23 @@ struct MailboxTransactionTests {
     #expect(skipped == .waitingForOtherHost)
     #expect(try mailbox.insertion(req.id)?.state == .pending)
 
-    // Returning to WeChat (even with a regenerated documentIdentifier) claims and delivers it cleanly
+    // Empty inputs in the same app cannot be disambiguated by host alone.
     let delivered = try mailbox.resolveAndClaimPendingInsertion(
       for: wechatAfterReturn,
       sessionID: nil,
       allowSameHostFallback: true,
       now: now.addingTimeInterval(5)
     )
-    guard case .claimed(let received) = delivered else {
-      Issue.record("Expected a pending result on return to the originating app")
+    guard case .targetChanged(let rejected) = delivered else {
+      Issue.record("A different document in the same app must not receive this utterance")
       return
     }
-    #expect(received.id == req.id)
-    #expect(received.text == "润色后的微信消息")
-
-    // VoiceStartDeepLink preserves documentIdentifier round-trip
-    let link = VoiceStartDeepLink(
-      sessionID: sessionID,
-      hostBundleID: "com.tencent.xin",
-      documentIdentifier: "wechat-doc-1",
-      mode: .dictation,
-      stylePackID: "builtin.polish",
-      stagedAudioFilename: "sample.pcm"
-    )
-    let url = try #require(link.makeURL())
-    let parsed = try #require(VoiceStartDeepLink.parse(url))
-    #expect(parsed == link)
+    #expect(rejected.id == req.id)
+    #expect(try mailbox.insertion(req.id)?.state == .targetChanged)
+    let edited = InputTarget(documentIdentifier: "wechat-doc-1", beforeHash: "typed", hostBundleHint: "com.tencent.xin")
+    #expect(!wechatBefore.acceptsDelivery(to: edited, allowReturn: true, active: true))
+    let selected = InputTarget(documentIdentifier: "wechat-doc-1", selectionHash: "selection", hostBundleHint: "com.tencent.xin")
+    #expect(!wechatBefore.acceptsDelivery(to: selected, allowReturn: true, active: true))
   }
 
   @Test("Clipboard history supports 100-item cap, deduplication, pinning, search, and clear")
@@ -231,7 +222,7 @@ struct MailboxTransactionTests {
       hostBundleHint: nil
     )
     let sameContextField = InputTarget(
-      documentIdentifier: "doc-regenerated",
+      documentIdentifier: "",
       beforeHash: InputTarget.contextHash("Hello "),
       afterHash: InputTarget.contextHash(""),
       hostBundleHint: nil
@@ -274,7 +265,7 @@ struct MailboxTransactionTests {
       now: now.addingTimeInterval(4)
     )
     guard case .claimed(let recovered) = claimed else {
-      Issue.record("Context should survive recreation of the text view")
+      Issue.record("Active context should tolerate a missing identifier")
       return
     }
     #expect(recovered.id == req2.id)

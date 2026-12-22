@@ -24,6 +24,7 @@ struct SettingsScreen: View {
   @Environment(\.colorScheme) private var colorScheme
   @Environment(\.appAccentColor) private var appAccentColor
   @Environment(\.adaptiveWindow) private var adaptiveWindow
+  @Environment(\.scenePhase) private var scenePhase
 
   init(
     controller: AppController,
@@ -77,11 +78,14 @@ struct SettingsScreen: View {
   }
 
   private var settingsPath: [AppRoute] {
-    router.paths[.settings, default: []]
+    router.settingsDetailPath
   }
 
   private var splitRoute: AppRoute? {
     guard let last = settingsPath.last, last.isSettingsDetailRoute else { return nil }
+    if last == .developerMode && !controller.developerMode {
+      return nil
+    }
     return last
   }
 
@@ -92,6 +96,10 @@ struct SettingsScreen: View {
 
   private var isSplitActive: Bool {
     splitRects != nil && splitRoute != nil
+  }
+
+  private var isSinglePaneDividedDetail: Bool {
+    !isSplitActive && adaptiveWindow.verticalPanes != nil && splitRoute != nil
   }
 
   private var searchResults: [SettingEntry] {
@@ -125,6 +133,9 @@ struct SettingsScreen: View {
   }
 
   private func selectRoute(_ route: AppRoute, zoomSourceID: String? = nil) {
+    if route == .developerMode && !controller.developerMode {
+      return
+    }
     if isSplitActive {
       inlineSearchFocusRequested = false
       router.fabOpen = false
@@ -133,6 +144,12 @@ struct SettingsScreen: View {
     } else {
       router.push(route, zoomSourceID: zoomSourceID)
     }
+  }
+
+  private func pruneDeveloperRouteIfNeeded() {
+    guard var path = router.paths[.settings], path.contains(.developerMode) else { return }
+    path.removeAll { $0 == .developerMode }
+    router.paths[.settings] = path
   }
 
   // MARK: - Body
@@ -180,6 +197,9 @@ struct SettingsScreen: View {
         }
       }
     }
+    .duoPageActionToolbar(isVisible: adaptiveWindow.usesSideRail && !isSinglePaneDividedDetail) {
+      railSettingsSearchButton
+    }
     .ignoresSafeArea(.container, edges: adaptiveWindow.usesSideRail ? .top : [])
     .onChange(of: settingsPath.count) { count in
       if count > 0 {
@@ -190,6 +210,20 @@ struct SettingsScreen: View {
       if !isOpen {
         inlineSearchFocusRequested = false
       }
+    }
+    .onAppear {
+      if !controller.developerMode {
+        pruneDeveloperRouteIfNeeded()
+      }
+    }
+    .onChange(of: controller.developerMode) { enabled in
+      if !enabled {
+        pruneDeveloperRouteIfNeeded()
+      }
+    }
+    .onChange(of: scenePhase) { phase in
+      guard phase == .active, router.selectedTab == .settings else { return }
+      Task { await account.load() }
     }
     .onDisappear {
       tapResetTask?.cancel()
@@ -204,14 +238,53 @@ struct SettingsScreen: View {
     }
   }
 
+  /// Duo vertical rail Page Action Slot button (`⌕` -> highlighted `×` when open).
+  private var railSettingsSearchButton: some View {
+    Button {
+      AppHaptics.selection()
+      if search.isOpen {
+        inlineSearchFocusRequested = false
+        withAnimation(AppDesign.Motion.resolve(AppDesign.Motion.continuity(duration: 0.26), reduceMotion: reduceMotion)) {
+          search.close()
+        }
+      } else {
+        withAnimation(AppDesign.Motion.resolve(AppDesign.Motion.continuity(duration: 0.28), reduceMotion: reduceMotion)) {
+          search.isOpen = true
+        }
+        inlineSearchFocusRequested = true
+      }
+    } label: {
+      if search.isOpen {
+        Label {
+          Text("关闭搜索")
+        } icon: {
+          Image(systemName: "xmark")
+            .font(.system(size: 16, weight: .bold))
+        }
+      } else {
+        Label {
+          Text("搜索设置")
+        } icon: {
+          Image(uiImage: KubaiIconRasterizer.image(for: .search, size: 19, strokeWidth: 1.9))
+            .renderingMode(.template)
+        }
+      }
+    }
+    .tint(search.isOpen ? AppDesign.accent : AppDesign.ink)
+    .accessibilityLabel(search.isOpen ? "关闭搜索" : "搜索设置")
+    .accessibilityIdentifier(search.isOpen ? "settingsSearchClose" : "settingsSearchButton")
+  }
+
   // MARK: - Inline Header + Root Scroll (Duo / iPad)
 
   private var inlineRootLayout: some View {
     let width = adaptiveWindow.contentWidth
+    let boundedWidth = width > 0 ? width + 2 * pageMargin : CGFloat.infinity
     let twoColumn = adaptiveWindow.usesTwoColumnGroups && trimmedQuery.isEmpty
     return VStack(spacing: 0) {
       inlineHeaderRow(availableWidth: width)
-        .frame(maxWidth: width)
+        .padding(.horizontal, pageMargin)
+        .frame(maxWidth: boundedWidth)
         .frame(maxWidth: .infinity)
       ScrollViewReader { scrollProxy in
         ScrollView {
@@ -252,7 +325,8 @@ struct SettingsScreen: View {
             AppDesign.Motion.resolve(AppDesign.Motion.inScreenReorder, reduceMotion: reduceMotion),
             value: trimmedQuery
           )
-          .frame(maxWidth: width)
+          .padding(.horizontal, pageMargin)
+          .frame(maxWidth: boundedWidth)
           .frame(maxWidth: .infinity)
           .padding(.top, 0)
           .padding(.bottom, adaptiveWindow.rootScrollBottomClearance)
@@ -547,7 +621,8 @@ struct SettingsScreen: View {
   }
 
   private func inlineHeaderRow(availableWidth: CGFloat) -> some View {
-    SettingsInlineTitleSearchRow(
+    let occlusion = adaptiveWindow.topOcclusionHorizontalInsets
+    return SettingsInlineTitleSearchRow(
       searchOpen: Binding(
         get: { search.isOpen },
         set: { search.isOpen = $0 }
@@ -555,8 +630,12 @@ struct SettingsScreen: View {
       searchQuery: $searchFilter.query,
       focusRequested: $inlineSearchFocusRequested,
       collapsed: search.titleCollapsed || adaptiveWindow.usesCompactHeight,
-      availableWidth: availableWidth
+      availableWidth: availableWidth,
+      searchControlInRail: adaptiveWindow.usesSideRail,
+      showInlineCloseButton: !adaptiveWindow.usesSideRail || adaptiveWindow.isDockedKeyboardVisible
     )
+    .padding(.leading, occlusion.leading)
+    .padding(.trailing, occlusion.trailing)
   }
 
   // MARK: - Account Profile Card (>= 88pt height, 60pt avatar badge)
@@ -677,7 +756,7 @@ struct SettingsScreen: View {
   }
 
   private var preferenceEntries: [SettingEntry] {
-    [
+    var entries = [
       SettingEntry(
         id: "interface",
         title: "界面语言与外观",
@@ -687,16 +766,21 @@ struct SettingsScreen: View {
         value: controller.interfacePreferences.appearance.displayTitle,
         accessibilityID: "settings.interface"
       ),
-      SettingEntry(
-        id: "developer",
-        title: "开发者模式",
-        keywords: ["开发者", "developer", "api", "openai", "realtime", "llm", "asr", "omni", "提供商", "模型"],
-        icon: .braces,
-        route: .developerMode,
-        value: providers.configuration.isOmni ? "全模态" : "传统处理",
-        accessibilityID: "settings.developer"
-      ),
     ]
+    if controller.developerMode {
+      entries.append(
+        SettingEntry(
+          id: "developer",
+          title: "开发者模式",
+          keywords: ["开发者", "developer", "api", "openai", "realtime", "llm", "asr", "omni", "提供商", "模型"],
+          icon: .braces,
+          route: .developerMode,
+          value: providers.configuration.isOmni ? "全模态" : "传统处理",
+          accessibilityID: "settings.developer"
+        )
+      )
+    }
+    return entries
   }
 
   private var supportEntries: [SettingEntry] {
@@ -824,6 +908,7 @@ struct SettingsScreen: View {
           .padding(.vertical, 8)
       }
       .buttonStyle(.plain)
+      .accessibilityIdentifier("settingsVersionFooter")
       Spacer()
     }
   }
@@ -837,29 +922,56 @@ struct SettingsScreen: View {
       versionTapCount = 0
     }
     guard versionTapCount >= 3 else { return }
+    tapResetTask?.cancel()
+    tapResetTask = nil
     versionTapCount = 0
+
+    guard !controller.isUpdatingDeveloperMode, !controller.hasActiveBusinessOperation else {
+      dialogAPI.showToast("请等待当前操作完成。", tone: .warning)
+      return
+    }
+
     let targetState = !controller.developerMode
     dialogAPI.confirm(
       title: targetState ? "开启开发者模式？" : "退出开发者模式？",
-      message: "将重新加载应用界面和业务核心。开发者模式可配置自定义语音识别、大模型润色和全模态接口，密钥仅保存在本机钥匙串。",
-      confirmTitle: targetState ? "重载并开启" : "重载并关闭",
+      message: targetState
+        ? "服务商配置与桌面端共用核心引擎，密钥保存在本机钥匙串，切换后立即同步至键盘。"
+        : "在设置底部连续轻点三次版本号，确认开启开发者模式后，可配置 ASR、文字模型和全模态服务。密钥保存在本机 Keychain；开启模式不会自动请求模型。",
+      confirmTitle: targetState ? "开启开发者模式" : "退出开发者模式",
       destructive: false
     ) {
-      Task { await controller.setDeveloperMode(targetState) }
+      Task { @MainActor in
+        let result = await controller.setDeveloperMode(targetState)
+        switch result {
+        case .updated(true):
+          dialogAPI.showToast("已开启开发者模式", tone: .success)
+        case .updated(false):
+          pruneDeveloperRouteIfNeeded()
+          dialogAPI.showToast("已关闭开发者模式", tone: .info)
+        case .busy:
+          dialogAPI.showToast("请等待当前操作完成。", tone: .warning)
+        case .unchanged:
+          break
+        }
+      }
     }
   }
 }
 
 // MARK: - Inline Title + Search Row (Duo cover / landscape inner / iPad)
 
-/// Single shared row: title left, 44×44 search button right; opening search replaces the
-/// title slot with a left-expanding field and an independent `×` close button.
+/// Single shared row: on non-rail wide postures (`searchControlInRail == false`), title left
+/// with 44×44 `⌕` button right expanding leftward. On Duo vertical rail (`searchControlInRail == true`),
+/// the `⌕` / `×` toggle lives in the vertical rail Page Action Slot so the title row stays pure
+/// when closed and smoothly reveals the Liquid Glass search input bar when open.
 private struct SettingsInlineTitleSearchRow: View {
   @Binding var searchOpen: Bool
   @Binding var searchQuery: String
   @Binding var focusRequested: Bool
   let collapsed: Bool
   let availableWidth: CGFloat
+  let searchControlInRail: Bool
+  let showInlineCloseButton: Bool
 
   @FocusState private var searchFocused: Bool
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -877,22 +989,24 @@ private struct SettingsInlineTitleSearchRow: View {
           .lineLimit(1)
           .accessibilityAddTraits(.isHeader)
         Spacer(minLength: 8)
-        Button {
-          AppHaptics.selection()
-          withAnimation(AppDesign.Motion.resolve(AppDesign.Motion.continuity(duration: 0.28), reduceMotion: reduceMotion)) {
-            searchOpen = true
+        if !searchControlInRail {
+          Button {
+            AppHaptics.selection()
+            withAnimation(AppDesign.Motion.resolve(AppDesign.Motion.continuity(duration: 0.28), reduceMotion: reduceMotion)) {
+              searchOpen = true
+            }
+            focusRequested = true
+          } label: {
+            KubaiLineIcon(.search, size: 18, strokeWidth: 1.9)
+              .foregroundStyle(AppDesign.ink)
+              .frame(width: 44, height: 44)
+              .contentShape(Circle())
+              .liquidGlassCircle(interactive: true)
           }
-          focusRequested = true
-        } label: {
-          KubaiLineIcon(.search, size: 18, strokeWidth: 1.9)
-            .foregroundStyle(AppDesign.ink)
-            .frame(width: 44, height: 44)
-            .contentShape(Circle())
-            .liquidGlassCircle(interactive: true)
+          .buttonStyle(LiquidGlassPressButtonStyle(pressedScale: 0.94))
+          .accessibilityLabel("搜索设置")
+          .accessibilityIdentifier("settingsSearchButton")
         }
-        .buttonStyle(LiquidGlassPressButtonStyle(pressedScale: 0.94))
-        .accessibilityLabel("搜索设置")
-        .accessibilityIdentifier("settingsSearchButton")
       } else {
         if keepsTitleWhileSearching {
           Text("设置")
@@ -932,30 +1046,36 @@ private struct SettingsInlineTitleSearchRow: View {
         .frame(maxWidth: keepsTitleWhileSearching ? 420 : .infinity)
         .contentShape(Capsule())
         .liquidGlassCapsule(interactive: true)
+        .transition(.opacity.combined(with: .scale(scale: 0.96, anchor: .trailing)))
 
-        Button {
-          AppHaptics.selection()
-          focusRequested = false
-          searchFocused = false
-          withAnimation(AppDesign.Motion.resolve(AppDesign.Motion.continuity(duration: 0.26), reduceMotion: reduceMotion)) {
-            searchOpen = false
-            searchQuery = ""
+        if showInlineCloseButton {
+          Button {
+            AppHaptics.selection()
+            closeInlineSearch()
+          } label: {
+            KubaiLineIcon(.xmark, size: 16, strokeWidth: 2.2)
+              .foregroundStyle(AppDesign.ink)
+              .frame(width: 44, height: 44)
+              .contentShape(Circle())
+              .liquidGlassCircle(interactive: true)
           }
-        } label: {
-          KubaiLineIcon(.xmark, size: 16, strokeWidth: 2.2)
-            .foregroundStyle(AppDesign.ink)
-            .frame(width: 44, height: 44)
-            .contentShape(Circle())
-            .liquidGlassCircle(interactive: true)
+          .buttonStyle(LiquidGlassPressButtonStyle(pressedScale: 0.94))
+          .accessibilityLabel("关闭搜索")
+          .accessibilityIdentifier("settingsSearchClose")
         }
-        .buttonStyle(LiquidGlassPressButtonStyle(pressedScale: 0.94))
-        .accessibilityLabel("关闭搜索")
-        .accessibilityIdentifier("settingsSearchClose")
       }
     }
     .frame(minHeight: rowHeight)
     .padding(.top, collapsed ? 4 : 8)
     .padding(.bottom, collapsed ? 8 : 12)
+    .onEscapeKey(isEnabled: searchOpen) {
+      closeInlineSearch()
+    }
+    .onAppear {
+      if searchOpen && focusRequested {
+        searchFocused = true
+      }
+    }
     .onChange(of: focusRequested) { requested in
       if requested {
         searchFocused = true
@@ -972,6 +1092,15 @@ private struct SettingsInlineTitleSearchRow: View {
       if !open {
         searchFocused = false
       }
+    }
+  }
+
+  private func closeInlineSearch() {
+    focusRequested = false
+    searchFocused = false
+    withAnimation(AppDesign.Motion.resolve(AppDesign.Motion.continuity(duration: 0.26), reduceMotion: reduceMotion)) {
+      searchOpen = false
+      searchQuery = ""
     }
   }
 }
@@ -1131,6 +1260,14 @@ struct SettingsTopMorphSearchBar: View {
       .frame(maxWidth: .infinity, alignment: .trailing)
     }
     .frame(height: 44)
+    .onAppear {
+      if searchOpen {
+        fieldContentVisible = true
+      }
+    }
+    .onEscapeKey(isEnabled: searchOpen) {
+      closeSearch()
+    }
     .onChange(of: searchOpen) { isOpen in
       if !isOpen {
         focusTask?.cancel()

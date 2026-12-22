@@ -22,6 +22,7 @@ struct StylesScreen: View {
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
   @Environment(\.appAccentColor) private var appAccentColor
   @Environment(\.adaptiveWindow) private var adaptiveWindow
+  @Environment(\.scenePhase) private var scenePhase
 
   private var packs: [InstalledStyle] {
     content.installedStylesState.value?.packs ?? [
@@ -49,22 +50,37 @@ struct StylesScreen: View {
   @ViewBuilder
   private var trailingControls: some View {
     if router.stylesSelectionMode {
-      Button("完成") {
-        AppHaptics.selection()
-        exitSelectionMode()
+      if adaptiveWindow.usesSideRail {
+        Button {
+          AppHaptics.selection()
+          exitSelectionMode()
+        } label: {
+          Image(systemName: "checkmark")
+            .font(.system(size: 16, weight: .bold))
+            .accessibilityLabel("完成选择")
+        }
+        .tint(AppDesign.accent)
+      } else {
+        Button("完成") {
+          AppHaptics.selection()
+          exitSelectionMode()
+        }
+        .font(.subheadline.weight(.semibold))
       }
-      .font(.subheadline.weight(.semibold))
     } else {
       Button {
         selectButtonPulse += 1
         AppHaptics.selection()
         enterSelectionMode()
       } label: {
-        KubaiLineIcon(.checkCircle, size: 19, strokeWidth: 2.0, pulseTrigger: selectButtonPulse)
-          .foregroundStyle(AppDesign.ink)
-          .opacity(removablePacks.isEmpty ? 0.35 : 1.0)
-          .frame(width: 44, height: 44)
-          .contentShape(Rectangle())
+        Label {
+          Text("选择风格")
+        } icon: {
+          Image(uiImage: KubaiIconRasterizer.image(for: .checkCircle, size: 19, strokeWidth: 2.0))
+            .renderingMode(.template)
+        }
+        .foregroundStyle(AppDesign.ink)
+        .opacity(removablePacks.isEmpty ? 0.35 : 1.0)
       }
       .disabled(removablePacks.isEmpty)
       .accessibilityLabel("选择风格")
@@ -75,10 +91,13 @@ struct StylesScreen: View {
         AppHaptics.selection()
         router.push(.styleMarket)
       } label: {
-        KubaiLineIcon(.grid, size: 18, strokeWidth: 2.0, pulseTrigger: marketButtonPulse)
-          .foregroundStyle(AppDesign.ink)
-          .frame(width: 44, height: 44)
-          .contentShape(Rectangle())
+        Label {
+          Text("风格市场")
+        } icon: {
+          Image(uiImage: KubaiIconRasterizer.image(for: .grid, size: 18, strokeWidth: 2.0))
+            .renderingMode(.template)
+        }
+        .foregroundStyle(AppDesign.ink)
       }
       .accessibilityLabel("风格市场")
       .accessibilityIdentifier("stylesMarketButton")
@@ -86,19 +105,28 @@ struct StylesScreen: View {
   }
 
   private var inlineHeaderRow: some View {
-    HStack(spacing: 8) {
+    let occlusion = adaptiveWindow.topOcclusionHorizontalInsets
+    return HStack(spacing: 8) {
       Text(navigationTitleText)
         .font(.system(size: 30, weight: .bold))
         .foregroundStyle(AppDesign.ink)
         .lineLimit(1)
         .accessibilityAddTraits(.isHeader)
       Spacer(minLength: 8)
-      HStack(spacing: 0) {
-        trailingControls
+      // On Duo vertical rail postures, Styles actions migrate into the side rail Page Action Slot.
+      if !adaptiveWindow.usesSideRail {
+        HStack(spacing: 4) {
+          trailingControls
+            .labelStyle(.iconOnly)
+            .frame(minWidth: 40, minHeight: 40)
+        }
+        .padding(.horizontal, router.stylesSelectionMode ? 12 : 4)
+        .frame(minHeight: 44)
+        .liquidGlassCapsule(interactive: false)
       }
-      .padding(.horizontal, 4)
-      .liquidGlassCapsule(interactive: false)
     }
+    .padding(.leading, occlusion.leading)
+    .padding(.trailing, occlusion.trailing)
     .frame(minHeight: adaptiveWindow.usesCompactHeight ? 44 : 56)
     .padding(.top, adaptiveWindow.usesCompactHeight ? 4 : 8)
     .padding(.bottom, adaptiveWindow.usesCompactHeight ? 4 : 8)
@@ -174,8 +202,10 @@ struct StylesScreen: View {
           }
           .frame(maxWidth: .infinity, alignment: .leading)
         } else {
+          let boundedWidth = adaptiveWindow.contentWidth > 0 ? adaptiveWindow.contentWidth + 2 * adaptiveWindow.pageMargin : CGFloat.infinity
           inlineHeaderRow
-            .frame(maxWidth: adaptiveWindow.contentWidth)
+            .padding(.horizontal, adaptiveWindow.pageMargin)
+            .frame(maxWidth: boundedWidth)
             .frame(maxWidth: .infinity)
         }
       }
@@ -184,17 +214,10 @@ struct StylesScreen: View {
     .navigationBarTitleDisplayMode(inlineHeader ? .inline : .large)
     .toolbarBackground(adaptiveWindow.usesSideRail ? .hidden : .automatic, for: .navigationBar)
     .toolbar((inlineHeader && !adaptiveWindow.usesSideRail) ? .hidden : .visible, for: .navigationBar)
-    .toolbar {
-      if !inlineHeader {
-        ToolbarItemGroup(placement: .topBarTrailing) {
-          trailingControls
-        }
-      }
+    .duoPageActionToolbar(isVisible: adaptiveWindow.usesSideRail || !inlineHeader) {
+      trailingControls
     }
     .ignoresSafeArea(.container, edges: adaptiveWindow.usesSideRail ? .top : [])
-    .refreshable {
-      await content.loadInstalledStyles()
-    }
     .fileImporter(
       isPresented: $importerPresented,
       allowedContentTypes: [.zip],
@@ -229,6 +252,10 @@ struct StylesScreen: View {
     }
     .onAppear {
       router.onStylesBatchDelete = { confirmDeleteSelectedStyles() }
+    }
+    .onChange(of: scenePhase) { phase in
+      guard phase == .active, router.selectedTab == .styles, content.installedStylesState.value == nil else { return }
+      Task { await content.loadInstalledStyles() }
     }
     .task {
       if content.installedStylesState.value == nil {
@@ -559,7 +586,8 @@ struct StyleDetailView: View {
 
   var body: some View {
     ScrollView {
-      VStack(alignment: .leading, spacing: AppDesign.Space.section) {
+      AdaptivePaneContainer(maxReadableWidth: 680) {
+        VStack(alignment: .leading, spacing: AppDesign.Space.section) {
         RigidCardContainer {
           VStack(alignment: .leading, spacing: 12) {
             HStack {
@@ -690,7 +718,8 @@ struct StyleDetailView: View {
           .buttonStyle(LiquidGlassPressButtonStyle())
         }
       }
-      .padding(AppDesign.Space.page)
+      .padding(.vertical, AppDesign.Space.page)
+      }
     }
     .softScrollEdges()
     .opaqueRouteSurface()

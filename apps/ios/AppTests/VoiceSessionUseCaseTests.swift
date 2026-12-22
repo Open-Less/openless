@@ -17,8 +17,9 @@ nonisolated struct VoiceSessionUseCaseTests {
     let host = try Mailbox(url: dir.appendingPathComponent("mailbox.sqlite3"))
     let keyboard = try Mailbox(url: host.databaseURL)
     let context = RecordingMockKeyboardContext(trackContext: true)
+    let liveness = ToggleableMockLiveness()
     let coordinator = KeyboardVoiceCoordinator(
-      mailboxProvider: { keyboard }, livenessProvider: { ToggleableMockLiveness() },
+      mailboxProvider: { keyboard }, livenessProvider: { liveness },
       appGroupIdentifierProvider: { nil }, defaults: defaults
     )
     coordinator.contextProvider = context
@@ -55,11 +56,18 @@ nonisolated struct VoiceSessionUseCaseTests {
     }
     #expect(context.insertedTexts.isEmpty)
     #expect(try host.polishDraft(draft.id)?.historyID == "history")
+    liveness.isHot = false
+    await coordinator.retryPolish()
+    #expect(coordinator.phase == .polishFailed(draft))
+    #expect(try host.consumeCommand() == nil)
+    liveness.isHot = true
     core.handlers["polishText"] = { _ in throw ContractError.unavailable }
     await coordinator.retryPolish()
     let retry = try #require(try host.consumeCommand())
     #expect(retry.retryInsertionID == draft.id)
     await voice.handleIPCCommand(retry)
+    voice.publishIdleStatusIfNotBusy()
+    #expect(try host.hostStatus()?.sessionID == retry.sessionID)
     coordinator.pollHostStatusNow()
     #expect(coordinator.phase == .polishFailed(draft))
 
@@ -519,11 +527,571 @@ nonisolated struct VoiceSessionUseCaseTests {
     mailbox.pendingCommand = VoiceIPCCommand(action: .cancel, intent: clip)
     await voice.processPendingIPCCommand()
     #expect(voice.phase == .idle)
-    let (removed, didRemove) = AsyncStream<Void>.makeStream()
-    staged.didRemove = { didRemove.finish() }
-    resume.finish()
-    for await _ in removed {}
     #expect(staged.removedURLs.count == 1)
+    resume.finish()
+    await Task.yield()
+    #expect(staged.removedURLs.count == 1)
+    #expect(voice.recoverableStagedAudios.isEmpty)
     #expect(mailbox.storedInsertions.isEmpty)
+  }
+
+  @Test @MainActor
+  func cancelBeforeStagedAudioStartCleansFileAndNeverCallsCoreOrBlocksNextSession() async throws {
+    let core = MockCoreControlPort()
+    let mailbox = MockVoiceMailboxPort()
+    let staged = MockStagedAudioPort()
+    let voice = VoiceSessionUseCase(
+      core: core, mailbox: mailbox, liveness: MockHostLivenessPort(),
+      audio: MockAudioRuntimePort(), speech: MockNativeSpeechPort(), stagedAudio: staged
+    )
+    let target = InputTarget(documentIdentifier: "doc-early-cancel")
+    let early = KeyboardVoiceIntent(mode: .dictation, inputTarget: target)
+    let earlyName = StreamingStagedAudio.filename(for: early.sessionID)
+    let earlyURL = URL(fileURLWithPath: "/tmp/\(earlyName)")
+    staged.files[earlyName] = earlyURL
+
+    // Cancel arrives BEFORE processStagedAudio for the same session.
+    await voice.handleIPCCommand(VoiceIPCCommand(action: .cancel, intent: early))
+    await voice.handleIPCCommand(VoiceIPCCommand(
+      action: .processStagedAudio, intent: early, stagedAudioFilename: earlyName
+    ))
+
+    #expect(core.calls.filter { $0.action == "processStagedAudio" }.isEmpty)
+    #expect(staged.removedURLs == [earlyURL])
+    #expect(voice.recoverableStagedAudios.isEmpty)
+    #expect(voice.phase == .idle)
+
+    // Subsequent session succeeds cleanly.
+    let next = KeyboardVoiceIntent(mode: .dictation, inputTarget: target)
+    let nextName = StreamingStagedAudio.filename(for: next.sessionID)
+    let nextURL = URL(fileURLWithPath: "/tmp/\(nextName)")
+    staged.files[nextName] = nextURL
+    core.handlers["processStagedAudio"] = { _ in
+      Data(#"{"rawText":"next round","finalText":"Next round.","polishApplied":true,"historyId":"h-next"}"#.utf8)
+    }
+    await voice.handleIPCCommand(VoiceIPCCommand(
+      action: .processStagedAudio, intent: next, stagedAudioFilename: nextName
+    ))
+    #expect(mailbox.storedInsertions.map(\.text) == ["Next round."])
+    #expect(staged.removedURLs == [earlyURL, nextURL])
+  }
+
+  @Test @MainActor
+  func retryPolishCancelAndPreemptionForwardSessionCancelAndPreserveRecoveryDraft() async throws {
+    let core = MockCoreControlPort()
+    let mailbox = MockVoiceMailboxPort()
+    let staged = MockStagedAudioPort()
+    let voice = VoiceSessionUseCase(
+      core: core, mailbox: mailbox, liveness: MockHostLivenessPort(),
+      audio: MockAudioRuntimePort(), speech: MockNativeSpeechPort(), stagedAudio: staged
+    )
+    let target = InputTarget(documentIdentifier: "doc-retry")
+    let originalIntent = KeyboardVoiceIntent(mode: .dictation, stylePackID: "coding", inputTarget: target)
+    let draft = InsertionRequest(
+      sessionID: originalIntent.sessionID,
+      text: "git status",
+      rawText: "git status",
+      target: target,
+      retryIntent: originalIntent,
+      historyID: "hist-draft-1"
+    )
+    try mailbox.storeInsertion(draft, replacing: nil)
+
+    // 1. Cancel an in-flight retryPolish: must forward session-scoped cancelDictation and keep recovery draft.
+    let (polishEntered, signalPolishEntered) = AsyncStream<Void>.makeStream()
+    let (polishHold, releasePolish) = AsyncStream<Void>.makeStream()
+    var receivedSession: String?
+    core.handlers["polishText"] = { payload in
+      receivedSession = payload["session"] as? String
+      signalPolishEntered.finish()
+      for await _ in polishHold {}
+      return Data(#"{"finalText":"Late stale polish","polishApplied":true}"#.utf8)
+    }
+
+    let retry1 = KeyboardVoiceIntent(mode: .dictation, stylePackID: "coding", inputTarget: target)
+    mailbox.pendingCommand = VoiceIPCCommand(
+      action: .retryPolish, intent: retry1, retryInsertionID: draft.id
+    )
+    await voice.processPendingIPCCommand()
+    for await _ in polishEntered {}
+    #expect(receivedSession == retry1.sessionID.uuidString.lowercased())
+
+    mailbox.pendingCommand = VoiceIPCCommand(action: .cancel, intent: retry1)
+    await voice.processPendingIPCCommand()
+    #expect(voice.phase == .idle)
+    releasePolish.finish()
+    await Task.yield()
+
+    let cancelSessions1 = core.calls
+      .filter { $0.action == "cancelDictation" }
+      .compactMap { $0.payload["session"] as? String }
+    #expect(cancelSessions1.contains(retry1.sessionID.uuidString.lowercased()))
+    #expect(try mailbox.polishDraft(draft.id)?.rawText == "git status")
+    #expect(mailbox.storedInsertions.count == 1)
+
+    // 2. Preempt an in-flight retryPolish with a newer recording: late retry result must not touch new session or draft.
+    let (polish2Entered, signalPolish2Entered) = AsyncStream<Void>.makeStream()
+    let (polish2Hold, releasePolish2) = AsyncStream<Void>.makeStream()
+    core.handlers["polishText"] = { _ in
+      signalPolish2Entered.finish()
+      for await _ in polish2Hold {}
+      return Data(#"{"finalText":"Wrong late retry","polishApplied":true}"#.utf8)
+    }
+    let retry2 = KeyboardVoiceIntent(
+      mode: .dictation, stylePackID: "coding", inputTarget: target, createdAt: Date()
+    )
+    mailbox.pendingCommand = VoiceIPCCommand(
+      action: .retryPolish, intent: retry2, retryInsertionID: draft.id
+    )
+    await voice.processPendingIPCCommand()
+    for await _ in polish2Entered {}
+
+    let newer = KeyboardVoiceIntent(
+      mode: .dictation, stylePackID: "coding", inputTarget: target,
+      createdAt: retry2.createdAt.addingTimeInterval(1)
+    )
+    let newerName = StreamingStagedAudio.filename(for: newer.sessionID)
+    staged.files[newerName] = URL(fileURLWithPath: "/tmp/\(newerName)")
+    core.handlers["processStagedAudio"] = { _ in
+      Data(#"{"rawText":"fresh clip","finalText":"Fresh clip.","polishApplied":true,"historyId":"h-fresh"}"#.utf8)
+    }
+    await voice.handleIPCCommand(VoiceIPCCommand(
+      action: .processStagedAudio, intent: newer, stagedAudioFilename: newerName
+    ))
+    releasePolish2.finish()
+    await Task.yield()
+
+    #expect(mailbox.storedInsertions.map(\.text).contains("Fresh clip."))
+    #expect(!mailbox.storedInsertions.map(\.text).contains("Wrong late retry"))
+    #expect(try mailbox.polishDraft(draft.id)?.rawText == "git status")
+  }
+
+  @Test @MainActor
+  func stagedAudioPreFailureIsRecoverableAndOnlyArchivedOrExplicitCancelDeletesFile() async throws {
+    let core = MockCoreControlPort()
+    let mailbox = MockVoiceMailboxPort()
+    let staged = MockStagedAudioPort()
+    let voice = VoiceSessionUseCase(
+      core: core, mailbox: mailbox, liveness: MockHostLivenessPort(),
+      audio: MockAudioRuntimePort(), speech: MockNativeSpeechPort(), stagedAudio: staged
+    )
+    var historyUpdates = 0
+    voice.onHistoryUpdated = { historyUpdates += 1 }
+    let target = InputTarget(documentIdentifier: "doc-recover")
+
+    // 1. Pre-archive failure preserves file and records recoverable entry.
+    let intent1 = KeyboardVoiceIntent(mode: .translation, targetLanguage: "English", inputTarget: target)
+    let name1 = StreamingStagedAudio.filename(for: intent1.sessionID)
+    let url1 = URL(fileURLWithPath: "/tmp/\(name1)")
+    staged.files[name1] = url1
+    core.handlers["processStagedAudio"] = { _ in throw ApplicationFailure.coreUnavailable }
+    await voice.handleIPCCommand(VoiceIPCCommand(
+      action: .processStagedAudio, intent: intent1, stagedAudioFilename: name1
+    ))
+
+    #expect(staged.removedURLs.isEmpty, "pre-archive failure must never delete the user's staged audio")
+    #expect(voice.recoverableStagedAudios.map(\.sessionID) == [intent1.sessionID])
+
+    // Retrying recoverable staged audio succeeds and cleans up the file once delivered.
+    core.handlers["processStagedAudio"] = { _ in
+      Data(#"{"rawText":"recovered speech","finalText":"Recovered speech.","polishApplied":true,"historyId":"h-rec"}"#.utf8)
+    }
+    let recovered = await voice.retryRecoverableStagedAudio(sessionID: intent1.sessionID)
+    #expect(recovered)
+    #expect(voice.recoverableStagedAudios.isEmpty)
+    #expect(staged.removedURLs == [url1])
+    #expect(mailbox.storedInsertions.isEmpty, "History recovery must not deliver into the previous app")
+    #expect(voice.lastOutcome?.historyId == "h-rec")
+
+    // 2. Failure where Core confirms `audio_archived` deletes the redundant staged file and refreshes history.
+    let intent2 = KeyboardVoiceIntent(mode: .dictation, inputTarget: target)
+    let name2 = StreamingStagedAudio.filename(for: intent2.sessionID)
+    let url2 = URL(fileURLWithPath: "/tmp/\(name2)")
+    staged.files[name2] = url2
+    core.handlers["processStagedAudio"] = { _ in
+      throw CoreBridgeError(code: "audio_archived", message: "网络连接失败，请检查网络后重试")
+    }
+    let beforeHistoryUpdates = historyUpdates
+    await voice.handleIPCCommand(VoiceIPCCommand(
+      action: .processStagedAudio, intent: intent2, stagedAudioFilename: name2
+    ))
+    await Task.yield()
+    #expect(staged.removedURLs == [url1, url2])
+    #expect(voice.recoverableStagedAudios.isEmpty)
+    #expect(historyUpdates > beforeHistoryUpdates)
+
+    // 3. Preempted unarchived staged audio stays recoverable until explicitly discarded.
+    let intent3 = KeyboardVoiceIntent(mode: .dictation, inputTarget: target, createdAt: Date())
+    let name3 = StreamingStagedAudio.filename(for: intent3.sessionID)
+    let url3 = URL(fileURLWithPath: "/tmp/\(name3)")
+    staged.files[name3] = url3
+    let (entered3, signalEntered3) = AsyncStream<Void>.makeStream()
+    let (hold3, release3) = AsyncStream<Void>.makeStream()
+    core.handlers["processStagedAudio"] = { _ in
+      signalEntered3.finish()
+      for await _ in hold3 {}
+      return Data(#"{"rawText":"late3","finalText":"late3","polishApplied":false}"#.utf8)
+    }
+    mailbox.pendingCommand = VoiceIPCCommand(
+      action: .processStagedAudio, intent: intent3, stagedAudioFilename: name3
+    )
+    await voice.processPendingIPCCommand()
+    for await _ in entered3 {}
+
+    let intent4 = KeyboardVoiceIntent(
+      mode: .dictation, inputTarget: target, createdAt: intent3.createdAt.addingTimeInterval(1)
+    )
+    let name4 = StreamingStagedAudio.filename(for: intent4.sessionID)
+    let url4 = URL(fileURLWithPath: "/tmp/\(name4)")
+    staged.files[name4] = url4
+    core.handlers["processStagedAudio"] = { _ in
+      Data(#"{"rawText":"fourth","finalText":"Fourth.","polishApplied":true,"historyId":"h-4"}"#.utf8)
+    }
+    await voice.handleIPCCommand(VoiceIPCCommand(
+      action: .processStagedAudio, intent: intent4, stagedAudioFilename: name4
+    ))
+    release3.finish()
+    await Task.yield()
+
+    #expect(!staged.removedURLs.contains(url3), "preempted unarchived audio must remain recoverable")
+    #expect(staged.removedURLs.contains(url4))
+    #expect(voice.recoverableStagedAudios.map(\.sessionID) == [intent3.sessionID])
+
+    voice.discardRecoverableStagedAudio(sessionID: intent3.sessionID)
+    #expect(staged.removedURLs.contains(url3))
+    #expect(voice.recoverableStagedAudios.isEmpty)
+
+    // 4. Bounded retention cap and TTL prevent unbounded disk accumulation.
+    core.handlers["processStagedAudio"] = { _ in throw ApplicationFailure.coreUnavailable }
+    var createdURLs: [URL] = []
+    for _ in 0..<(StagedAudioRecovery.capacity + 2) {
+      let intent = KeyboardVoiceIntent(mode: .dictation, inputTarget: target)
+      let name = StreamingStagedAudio.filename(for: intent.sessionID)
+      let url = URL(fileURLWithPath: "/tmp/\(name)")
+      staged.files[name] = url
+      createdURLs.append(url)
+      await voice.handleIPCCommand(VoiceIPCCommand(
+        action: .processStagedAudio, intent: intent, stagedAudioFilename: name
+      ))
+    }
+    #expect(voice.recoverableStagedAudios.count == StagedAudioRecovery.capacity)
+    #expect(staged.removedURLs.contains(createdURLs[0]))
+    #expect(staged.removedURLs.contains(createdURLs[1]))
+    #expect(!staged.removedURLs.contains(createdURLs.last!))
+
+    voice.pruneRecoverableStagedAudios(
+      now: Date().addingTimeInterval(StreamingStagedAudio.retention + 10)
+    )
+    #expect(voice.recoverableStagedAudios.isEmpty)
+    for url in createdURLs {
+      #expect(staged.removedURLs.contains(url))
+    }
+  }
+
+  @Test @MainActor
+  func recoverableStagedAudioPersistsAcrossInstancesAndProtectsBackgroundExpiration() async throws {
+    let fm = FileManager.default
+    let containerDir = fm.temporaryDirectory.appendingPathComponent("openless-staged-\(UUID().uuidString)", isDirectory: true)
+    let outsideDir = fm.temporaryDirectory.appendingPathComponent("openless-outside-\(UUID().uuidString)", isDirectory: true)
+    try fm.createDirectory(at: containerDir, withIntermediateDirectories: true)
+    try fm.createDirectory(at: outsideDir, withIntermediateDirectories: true)
+    defer {
+      try? fm.removeItem(at: containerDir)
+      try? fm.removeItem(at: outsideDir)
+    }
+
+    let mailboxURL = containerDir.appendingPathComponent("ipc/mailbox.sqlite3")
+    let mailbox1 = try Mailbox(url: mailboxURL)
+    let staged1 = SharedStagedAudioAdapter(containerURL: containerDir, mailbox: mailbox1)
+
+    func writePCM(sessionID: UUID) throws -> StagedAudioDescriptor {
+      let writer = try StreamingStagedAudio.makeWriter(in: containerDir, sessionID: sessionID)
+      try writer.append(Data(repeating: 0x11, count: StreamingStagedAudio.minimumBytes))
+      return try writer.finish()
+    }
+
+    func writeWAV(sessionID: UUID) throws -> StagedAudioDescriptor {
+      let writer = try StreamingStagedAudio.makeWAVWriter(in: containerDir, sessionID: sessionID)
+      try writer.append(Data(repeating: 0x22, count: StreamingStagedAudio.minimumBytes))
+      return try writer.finish()
+    }
+
+    // A newer or unreadable index must survive an attempted write. Once
+    // readable, reconciliation merges in-memory failures and persists them.
+    let index = PersistedStagedAudioRecord.mailboxKey
+    try mailbox1.set("unreadable index", for: index)
+    var recovery = StagedAudioRecovery(storage: staged1)
+    let interrupted = KeyboardVoiceIntent(mode: .dictation, inputTarget: InputTarget(documentIdentifier: ""))
+    let clip = try writePCM(sessionID: interrupted.sessionID)
+    recovery.start(StagedAudioClip(
+      intent: interrupted, filename: clip.filename,
+      audioURL: clip.fileURL.resolvingSymlinksInPath().standardizedFileURL, recordedAt: Date()
+    ))
+    recovery.interrupt(sessionID: interrupted.sessionID)
+    #expect(try mailbox1.value(String.self, for: index) == "unreadable index")
+    try mailbox1.remove(for: index)
+    recovery.reconcile()
+    #expect(try staged1.loadRecoverableStagedAudios().map(\.filename) == [clip.filename])
+    recovery.discard(sessionID: interrupted.sessionID)
+
+    let target1 = InputTarget(
+      documentIdentifier: "secret-doc-1",
+      beforeHash: "aa11",
+      afterHash: "bb22",
+      hostBundleHint: "com.apple.mobilenotes"
+    )
+    let target3 = InputTarget(
+      documentIdentifier: "secret-doc-3",
+      beforeHash: "cc33",
+      afterHash: "dd44",
+      hostBundleHint: "com.tencent.xin"
+    )
+
+    let intent1 = KeyboardVoiceIntent(
+      mode: .translation,
+      stylePackID: "coding",
+      targetLanguage: "English",
+      inputTarget: target1
+    )
+    let desc1 = try writePCM(sessionID: intent1.sessionID)
+
+    let intent2 = KeyboardVoiceIntent(
+      mode: .dictation,
+      stylePackID: "builtin.raw",
+      inputTarget: target1,
+      createdAt: intent1.createdAt.addingTimeInterval(1)
+    )
+    let desc2 = try writePCM(sessionID: intent2.sessionID)
+
+    let intent3 = KeyboardVoiceIntent(
+      mode: .dictation,
+      stylePackID: "builtin.light",
+      inputTarget: target3,
+      createdAt: intent2.createdAt.addingTimeInterval(1)
+    )
+    let desc3 = try writeWAV(sessionID: intent3.sessionID)
+
+    // Untracked file in voice-audio and symlink escaping voice-audio must never be imported or touched.
+    let audioDir = StreamingStagedAudio.directoryURL(in: containerDir)
+    let untrackedURL = audioDir.appendingPathComponent("untracked-stranger.pcm")
+    try Data(repeating: 0x33, count: 64).write(to: untrackedURL)
+
+    let outsideURL = outsideDir.appendingPathComponent("outside-secret.pcm")
+    try Data(repeating: 0x44, count: 64).write(to: outsideURL)
+    let symlinkName = "symlink-escape.pcm"
+    let symlinkURL = audioDir.appendingPathComponent(symlinkName)
+    try fm.createSymbolicLink(at: symlinkURL, withDestinationURL: outsideURL)
+
+    let staleExpiredSessionID = UUID()
+    let staleDesc = try writePCM(sessionID: staleExpiredSessionID)
+
+    // 1. Instance 1: background assertion expiration protects unarchived audio,
+    //    releases this session, and does not disturb the next round.
+    let core1 = MockCoreControlPort()
+    let speech1 = MockNativeSpeechPort()
+    let background1 = MockBackgroundProcessingPort()
+    let voice1 = VoiceSessionUseCase(
+      core: core1,
+      mailbox: MailboxApplicationAdapter(mailbox: mailbox1),
+      liveness: MockHostLivenessPort(),
+      audio: MockAudioRuntimePort(),
+      speech: speech1,
+      stagedAudio: staged1,
+      background: background1
+    )
+
+    let (entered1, signalEntered1) = AsyncStream<Void>.makeStream()
+    let (hold1, release1) = AsyncStream<Void>.makeStream()
+    core1.handlers["processStagedAudio"] = { _ in
+      signalEntered1.finish()
+      for await _ in hold1 {}
+      return Data(#"{"rawText":"late1","finalText":"late1","polishApplied":false,"historyId":"late-1"}"#.utf8)
+    }
+
+    try mailbox1.writeCommand(VoiceIPCCommand(
+      action: .processStagedAudio,
+      intent: intent1,
+      stagedAudioFilename: desc1.filename
+    ))
+    await voice1.processPendingIPCCommand()
+    for await _ in entered1 {}
+
+    #expect(voice1.phase == .processing)
+    #expect(background1.activeCount == 1)
+    let inFlightPersisted = try mailbox1.value(
+      [PersistedStagedAudioRecord].self,
+      for: PersistedStagedAudioRecord.mailboxKey
+    )
+    #expect(inFlightPersisted?.map(\.filename) == [desc1.filename])
+
+    // OS expires round 1's background assertion synchronously.
+    background1.expireOldest()
+    #expect(background1.activeCount == 0)
+    #expect(background1.endCount == 1)
+    #expect(!voice1.phase.isBusy)
+    #expect(voice1.activeSessionID == nil)
+    #expect(voice1.recoverableStagedAudios.map(\.sessionID) == [intent1.sessionID])
+    #expect(fm.fileExists(atPath: desc1.fileURL.path))
+
+    // Round 2 immediately succeeds without being blocked or broken by Round 1's expiration.
+    core1.handlers["processStagedAudio"] = { _ in
+      Data(#"{"rawText":"round two","finalText":"Round two.","polishApplied":true,"historyId":"h-2"}"#.utf8)
+    }
+    await voice1.handleIPCCommand(VoiceIPCCommand(
+      action: .processStagedAudio,
+      intent: intent2,
+      stagedAudioFilename: desc2.filename
+    ))
+    release1.finish()
+    await Task.yield()
+
+    #expect(!fm.fileExists(atPath: desc2.fileURL.path))
+    #expect(fm.fileExists(atPath: desc1.fileURL.path))
+    #expect(background1.activeCount == 0)
+    #expect(background1.beginCount == 2)
+    #expect(background1.endCount == 2)
+    #expect(speech1.cancelledSessions.contains(intent1.sessionID))
+    #expect(core1.calls.contains {
+      $0.action == "cancelDictation" && ($0.payload["session"] as? String) == intent1.sessionID.uuidString.lowercased()
+    })
+
+    // 2. Round 3 (.wav) is in-flight when the process is killed (close without explicit cancel).
+    let (entered3, signalEntered3) = AsyncStream<Void>.makeStream()
+    let (hold3, release3) = AsyncStream<Void>.makeStream()
+    core1.handlers["processStagedAudio"] = { _ in
+      signalEntered3.finish()
+      for await _ in hold3 {}
+      return Data(#"{"rawText":"never","finalText":"never","polishApplied":false}"#.utf8)
+    }
+    try mailbox1.writeCommand(VoiceIPCCommand(
+      action: .processStagedAudio,
+      intent: intent3,
+      stagedAudioFilename: desc3.filename
+    ))
+    await voice1.processPendingIPCCommand()
+    for await _ in entered3 {}
+    #expect(voice1.phase == .processing)
+
+    await voice1.close().value
+    release3.finish()
+    mailbox1.close(checkpoint: true)
+
+    // Verify persisted Mailbox KV contains only safe minimal metadata (no paths, targets, errors, transcripts).
+    let mailbox2 = try Mailbox(url: mailboxURL)
+    let savedBeforeRestore = try #require(try mailbox2.value(
+      [PersistedStagedAudioRecord].self,
+      for: PersistedStagedAudioRecord.mailboxKey
+    ))
+    #expect(savedBeforeRestore.map(\.filename) == [desc1.filename, desc3.filename])
+    let encodedJSON = String(decoding: try SharedContract.encode(savedBeforeRestore), as: UTF8.self)
+    #expect(!encodedJSON.contains(containerDir.path))
+    #expect(!encodedJSON.contains("secret-doc"))
+    #expect(!encodedJSON.contains("com.apple.mobilenotes"))
+    #expect(!encodedJSON.contains("com.tencent.xin"))
+    #expect(!encodedJSON.contains("后台处理"))
+    #expect(!encodedJSON.contains("Round two"))
+
+    // Inject traversal, symlink, missing, and expired entries into KV before Instance 2 boots.
+    let corruptedRecords = savedBeforeRestore + [
+      PersistedStagedAudioRecord(sessionID: UUID(), filename: "../outside-secret.pcm", mode: .dictation),
+      PersistedStagedAudioRecord(sessionID: UUID(), filename: symlinkName, mode: .dictation),
+      PersistedStagedAudioRecord(sessionID: UUID(), filename: "missing-audio.pcm", mode: .dictation),
+      PersistedStagedAudioRecord(
+        sessionID: staleExpiredSessionID,
+        filename: staleDesc.filename,
+        mode: .dictation,
+        recordedAt: Date().addingTimeInterval(-(StreamingStagedAudio.retention + 60))
+      ),
+    ]
+    try mailbox2.set(corruptedRecords, for: PersistedStagedAudioRecord.mailboxKey)
+    try mailbox2.revokePendingInsertions(forSessionID: intent2.sessionID)
+
+    // 3. Instance 2 restores valid in-flight & failed entries across restart,
+    //    rejects unsafe/unknown/expired files, retries into history only, and cleans up on archive.
+    let core2 = MockCoreControlPort()
+    let staged2 = SharedStagedAudioAdapter(containerURL: containerDir, mailbox: mailbox2)
+    let voice2 = VoiceSessionUseCase(
+      core: core2,
+      mailbox: MailboxApplicationAdapter(mailbox: mailbox2),
+      liveness: MockHostLivenessPort(),
+      audio: MockAudioRuntimePort(),
+      speech: MockNativeSpeechPort(),
+      stagedAudio: staged2
+    )
+    var historyRefreshCount = 0
+    voice2.onHistoryUpdated = { historyRefreshCount += 1 }
+
+    #expect(voice2.recoverableStagedAudios.map(\.filename) == [desc1.filename, desc3.filename])
+    let restored1 = try #require(voice2.recoverableStagedAudios.first { $0.filename == desc1.filename })
+    #expect(restored1.intent.mode == .translation)
+    #expect(restored1.intent.stylePackID == "coding")
+    #expect(restored1.intent.targetLanguage == "English")
+    #expect(restored1.intent.inputTarget.documentIdentifier.isEmpty)
+    #expect(restored1.intent.inputTarget.hostBundleHint == nil)
+
+    let restored3 = try #require(voice2.recoverableStagedAudios.first { $0.filename == desc3.filename })
+    #expect(restored3.intent.mode == .dictation)
+    #expect(restored3.intent.stylePackID == "builtin.light")
+    #expect(restored3.intent.inputTarget.documentIdentifier.isEmpty)
+
+    #expect(!fm.fileExists(atPath: staleDesc.fileURL.path), "Expired tracked staged audio must be pruned")
+    #expect(fm.fileExists(atPath: untrackedURL.path), "Untracked files in voice-audio must never be scanned or deleted")
+    #expect(fm.fileExists(atPath: outsideURL.path), "Symlink target outside App Group must remain untouched")
+    #expect(
+      try mailbox2.value([PersistedStagedAudioRecord].self, for: PersistedStagedAudioRecord.mailboxKey)?.map(\.filename)
+        == [desc1.filename, desc3.filename]
+    )
+
+    // Retry recovered .pcm: writes to history only (zero pending keyboard insertion) and removes file + KV entry.
+    core2.handlers["processStagedAudio"] = { payload in
+      #expect(payload["mode"] as? String == "translation")
+      #expect(payload["stylePackId"] as? String == "coding")
+      #expect(payload["targetLanguage"] as? String == "English")
+      #expect((payload["audioPath"] as? String)?.hasSuffix("/\(desc1.filename)") == true)
+      return Data(#"{"rawText":"恢复成功","finalText":"Recovered.","polishApplied":true,"historyId":"hist-restored-1"}"#.utf8)
+    }
+    let retried1 = await voice2.retryRecoverableStagedAudio(sessionID: restored1.sessionID)
+    await Task.yield()
+    #expect(retried1)
+    #expect(!fm.fileExists(atPath: desc1.fileURL.path))
+    #expect(try !mailbox2.hasPendingInsertion(), "History retry must never deliver into the old input field")
+    #expect(historyRefreshCount >= 1)
+    #expect(voice2.recoverableStagedAudios.map(\.filename) == [desc3.filename])
+    #expect(
+      try mailbox2.value([PersistedStagedAudioRecord].self, for: PersistedStagedAudioRecord.mailboxKey)?.map(\.filename)
+        == [desc3.filename]
+    )
+
+    // Retry recovered .wav where Core confirms audio_archived: removes file + clears KV completely.
+    core2.handlers["processStagedAudio"] = { payload in
+      #expect(payload["mode"] as? String == "dictation")
+      #expect(payload["stylePackId"] as? String == "builtin.light")
+      #expect((payload["audioPath"] as? String)?.hasSuffix("/\(desc3.filename)") == true)
+      throw CoreBridgeError(code: "audio_archived", message: "识别失败但音频已归档")
+    }
+    let beforeArchiveHistory = historyRefreshCount
+    let retried3 = await voice2.retryRecoverableStagedAudio(sessionID: restored3.sessionID)
+    await Task.yield()
+    #expect(retried3)
+    #expect(!fm.fileExists(atPath: desc3.fileURL.path))
+    #expect(voice2.recoverableStagedAudios.isEmpty)
+    #expect(historyRefreshCount > beforeArchiveHistory)
+    #expect(try mailbox2.value([PersistedStagedAudioRecord].self, for: PersistedStagedAudioRecord.mailboxKey) == nil)
+    mailbox2.close(checkpoint: true)
+
+    // Instance 3 starts clean with empty recoverable queue while untracked/outside files remain intact.
+    let mailbox3 = try Mailbox(url: mailboxURL)
+    let voice3 = VoiceSessionUseCase(
+      core: MockCoreControlPort(),
+      mailbox: MailboxApplicationAdapter(mailbox: mailbox3),
+      liveness: MockHostLivenessPort(),
+      audio: MockAudioRuntimePort(),
+      speech: MockNativeSpeechPort(),
+      stagedAudio: SharedStagedAudioAdapter(containerURL: containerDir, mailbox: mailbox3)
+    )
+    #expect(voice3.recoverableStagedAudios.isEmpty)
+    #expect(fm.fileExists(atPath: untrackedURL.path))
+    #expect(fm.fileExists(atPath: outsideURL.path))
+    mailbox3.close(checkpoint: true)
   }
 }

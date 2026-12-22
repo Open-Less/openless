@@ -15,7 +15,9 @@ struct DeveloperSettingsScreen: View {
   @State private var testingChannelID: String?
   @State private var addProviderPulses: [ProviderKind: Int] = [:]
   @State private var hasLoadedChannels = false
+  @Environment(\.dismiss) private var dismiss
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
+  @Environment(\.scenePhase) private var scenePhase
 
   init(
     controller: AppController,
@@ -30,7 +32,80 @@ struct DeveloperSettingsScreen: View {
 
   private var config: DeveloperConfiguration { providers.configuration }
 
+  private var isBusyForModeToggle: Bool {
+    controller.isUpdatingDeveloperMode
+      || testingChannelID != nil
+      || providers.isMutating
+      || providers.isTestingChannel
+      || voice.phase.isBusy
+      || voice.isPreparingEngine
+      || voice.senseVoiceModelStatus.isDownloading
+  }
+
   var body: some View {
+    Group {
+      if controller.developerMode {
+        developerContent
+      } else {
+        ScrollView {
+          FlatEmptyStateView(
+            icon: .braces,
+            title: "开发者模式",
+            subtitle: "当前未开启开发者模式，请先在设置中开启并配置模型。"
+          )
+          .padding(AppDesign.Space.page)
+          .padding(.top, 24)
+        }
+        .softScrollEdges()
+      }
+    }
+    .opaqueRouteSurface()
+    .navigationTitle("开发者模式")
+    .navigationBarTitleDisplayMode(.inline)
+    .sheet(item: $editorKind, onDismiss: {
+      editingChannel = nil
+    }) { kind in
+      ProviderEditorSheet(
+        kind: kind,
+        existing: editingChannel,
+        descriptors: config.providerDescriptors.filter { $0.kind == kind.rawValue && $0.supported },
+        providers: providers,
+        dialogAPI: dialogAPI
+      )
+    }
+    .onChange(of: controller.developerMode) { enabled in
+      if !enabled {
+        editorKind = nil
+        editingChannel = nil
+        dismiss()
+      }
+    }
+    .task(id: controller.developerMode) {
+      guard controller.developerMode else {
+        editorKind = nil
+        editingChannel = nil
+        return
+      }
+      if !config.channels.asr.isEmpty || !config.channels.llm.isEmpty || !config.omniConfigurations.isEmpty {
+        hasLoadedChannels = true
+        try? await Task.sleep(for: .milliseconds(180))
+        guard !Task.isCancelled, controller.developerMode else { return }
+      }
+      await providers.refresh()
+      guard !Task.isCancelled, controller.developerMode else { return }
+      hasLoadedChannels = true
+      await voice.refreshEngineAvailability()
+    }
+    .onChange(of: scenePhase) { phase in
+      guard phase == .active, controller.developerMode else { return }
+      Task {
+        await providers.refresh()
+        await voice.refreshEngineAvailability()
+      }
+    }
+  }
+
+  private var developerContent: some View {
     ScrollView {
       VStack(alignment: .leading, spacing: 0) {
         // Pipeline Mode Selector (Traditional ASR+LLM vs Multimodal/Realtime Omni)
@@ -96,12 +171,15 @@ struct DeveloperSettingsScreen: View {
                 }
                 .font(.caption.weight(.semibold))
                 .foregroundStyle(AppDesign.accent)
+                .disabled(providers.isLoading)
               }
               .padding(14)
             }
             .padding(.top, AppDesign.Space.section)
           }
         }
+
+        exitDeveloperModeSection
       }
       .padding(AppDesign.Space.page)
       .padding(.bottom, 24)
@@ -119,32 +197,58 @@ struct DeveloperSettingsScreen: View {
       )
     }
     .softScrollEdges()
-    .opaqueRouteSurface()
-    .navigationTitle("开发者模式")
-    .navigationBarTitleDisplayMode(.inline)
-    .refreshable {
-      await providers.refresh()
-    }
-    .sheet(item: $editorKind, onDismiss: {
-      editingChannel = nil
-    }) { kind in
-      ProviderEditorSheet(
-        kind: kind,
-        existing: editingChannel,
-        descriptors: config.providerDescriptors.filter { $0.kind == kind.rawValue && $0.supported },
-        providers: providers,
-        dialogAPI: dialogAPI
-      )
-    }
-    .task {
-      if !config.channels.asr.isEmpty || !config.channels.llm.isEmpty || !config.omniConfigurations.isEmpty {
-        hasLoadedChannels = true
-        try? await Task.sleep(for: .milliseconds(180))
-        guard !Task.isCancelled else { return }
+  }
+
+  private var exitDeveloperModeSection: some View {
+    VStack(alignment: .leading, spacing: 0) {
+      FlatGroupContainer {
+        WidthHoldingActionButton(
+          title: "退出开发者模式",
+          isBusy: controller.isUpdatingDeveloperMode,
+          isEnabled: !isBusyForModeToggle,
+          style: .glass(tint: AppDesign.danger),
+          height: 46,
+          font: .body.weight(.semibold),
+          fullWidth: true
+        ) {
+          requestExitDeveloperMode()
+        }
+        .padding(12)
+        .accessibilityIdentifier("developerMode.exit")
       }
-      await providers.refresh()
-      hasLoadedChannels = true
-      await voice.refreshEngineAvailability()
+      Text("在设置底部连续轻点三次版本号，确认开启开发者模式后，可配置 ASR、文字模型和全模态服务。密钥保存在本机 Keychain；开启模式不会自动请求模型。")
+        .font(.caption)
+        .foregroundStyle(AppDesign.inkSecondary)
+        .padding(.horizontal, 6)
+        .padding(.top, 8)
+    }
+    .padding(.top, AppDesign.Space.section)
+  }
+
+  private func requestExitDeveloperMode() {
+    guard !controller.isUpdatingDeveloperMode, !controller.hasActiveBusinessOperation else {
+      dialogAPI.showToast("请等待当前操作完成。", tone: .warning)
+      return
+    }
+    dialogAPI.confirm(
+      title: "退出开发者模式？",
+      message: "在设置底部连续轻点三次版本号，确认开启开发者模式后，可配置 ASR、文字模型和全模态服务。密钥保存在本机 Keychain；开启模式不会自动请求模型。",
+      confirmTitle: "退出开发者模式",
+      destructive: false
+    ) {
+      Task { @MainActor in
+        let result = await controller.setDeveloperMode(false)
+        switch result {
+        case .updated(false):
+          editorKind = nil
+          editingChannel = nil
+          dialogAPI.showToast("已关闭开发者模式", tone: .info)
+        case .busy:
+          dialogAPI.showToast("请等待当前操作完成。", tone: .warning)
+        case .updated(true), .unchanged:
+          break
+        }
+      }
     }
   }
 
@@ -518,6 +622,7 @@ private struct ProviderEditorSheet: View {
   @State private var saving = false
   @Environment(\.dismiss) private var dismiss
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
+  @Environment(\.scenePhase) private var scenePhase
 
   init(
     kind: ProviderKind,
@@ -537,6 +642,7 @@ private struct ProviderEditorSheet: View {
     _name = State(initialValue: existing?.name ?? "")
     _endpoint = State(initialValue: existing?.endpoint ?? defaultDescriptor?.defaultEndpoint ?? "")
     _model = State(initialValue: existing?.model ?? defaultDescriptor?.defaultModel ?? "")
+    _fetchedModels = State(initialValue: existing.flatMap { providers.cachedModels(for: kind, id: $0.id) } ?? [])
   }
 
   private var selectedDescriptor: DeveloperProvider? {
@@ -546,6 +652,11 @@ private struct ProviderEditorSheet: View {
   private var suggestedModels: [String] {
     if !fetchedModels.isEmpty { return fetchedModels }
     return selectedDescriptor?.staticModels ?? []
+  }
+
+  private var existingModelFetchKey: String? {
+    guard let existing, !existing.isLocalEngine else { return nil }
+    return "\(kind.rawValue)|\(existing.id)|\(existing.providerType)|\(existing.endpoint)|\(existing.hasAPIKey)"
   }
 
   private var isVolcengineASR: Bool {
@@ -633,29 +744,29 @@ private struct ProviderEditorSheet: View {
             }
           }
 
-          if let existingID = existing?.id {
-            VStack(alignment: .leading, spacing: 4) {
-              WidthHoldingActionButton(
-                title: "获取模型列表",
-                icon: .refresh,
-                isBusy: fetchingModels,
-                style: .glass(tint: AppDesign.accent),
-                height: 34,
-                horizontalPadding: 12,
-                font: .subheadline.weight(.semibold)
-              ) {
-                Task {
-                  fetchingModels = true
-                  fetchModelsError = nil
-                  defer { fetchingModels = false }
-                  do {
-                    fetchedModels = try await providers.fetchChannelModels(kind: kind, id: existingID)
-                  } catch {
-                    fetchModelsError = error.localizedDescription
-                  }
+          if let existingID = existing?.id, existing?.isLocalEngine != true {
+            if fetchingModels {
+              HStack(spacing: 8) {
+                CompactRingSpinner(color: AppDesign.accent, size: 12)
+                Text("正在获取可用模型…")
+                  .font(.caption)
+                  .foregroundStyle(AppDesign.inkSecondary)
+              }
+              .padding(.vertical, 2)
+            } else if let fetchModelsError, !fetchModelsError.isEmpty {
+              VStack(alignment: .leading, spacing: 6) {
+                FieldMessageSlot(error: fetchModelsError)
+                WidthHoldingActionButton(
+                  title: "重试获取模型",
+                  isBusy: fetchingModels,
+                  style: .glass(tint: AppDesign.accent),
+                  height: 32,
+                  horizontalPadding: 12,
+                  font: .caption.weight(.semibold)
+                ) {
+                  Task { await loadModels(for: existingID, force: true) }
                 }
               }
-              FieldMessageSlot(error: fetchModelsError)
             }
           }
         }
@@ -790,6 +901,31 @@ private struct ProviderEditorSheet: View {
     .sheetContentEntrance()
     .liquidGlassSheetPresentation()
     .interactiveDismissDisabled(saving || hasUnsavedChanges)
+    .task(id: existingModelFetchKey) {
+      guard let existing, !existing.isLocalEngine else { return }
+      await loadModels(for: existing.id, force: false)
+    }
+    .onChange(of: scenePhase) { phase in
+      guard phase == .active, fetchModelsError != nil, let existing, !existing.isLocalEngine else { return }
+      Task { await loadModels(for: existing.id, force: true) }
+    }
+  }
+
+  private func loadModels(for channelID: String, force: Bool) async {
+    guard !fetchingModels else { return }
+    fetchingModels = true
+    fetchModelsError = nil
+    defer { fetchingModels = false }
+    do {
+      let models = try await providers.loadChannelModels(kind: kind, id: channelID, force: force)
+      guard !Task.isCancelled else { return }
+      fetchedModels = models
+    } catch is CancellationError {
+      return
+    } catch {
+      guard !Task.isCancelled else { return }
+      fetchModelsError = error.localizedDescription
+    }
   }
 
   private func save() async {

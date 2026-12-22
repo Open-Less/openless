@@ -1,12 +1,12 @@
 # OpenLess iOS 键盘来源、禁区与稳定性说明
 
-> 实时键面几何、颜色、连删节奏与布局常数以 Swift 源码为唯一真源（[`SharedKeyboardModels.swift`](PlatformShared/SharedKeyboardModels.swift)、[`GiellaKeyboardView.swift`](Keyboard/DictusEngine/GiellaKeyboardView.swift)、[`TrackpadCursor.swift`](Keyboard/DictusEngine/TrackpadCursor.swift)），本文仅保留上游 provenance、不可从代码推导的设计决策与 P0 崩溃复盘。
+> [键面](Packages/OpenLessShared/Sources/OpenLessShared/KeyboardLayout.swift)和[触控几何](Packages/OpenLessShared/Sources/OpenLessShared/KeyboardLayoutGeometry.swift)由键盘扩展与设置预览共用。颜色、连删节奏与光标逻辑见[`SharedKeyboardModels.swift`](PlatformShared/SharedKeyboardModels.swift)、[`GiellaKeyboardView.swift`](Keyboard/DictusEngine/GiellaKeyboardView.swift)、[`TrackpadCursor.swift`](Keyboard/DictusEngine/TrackpadCursor.swift)。本文仅保留上游 provenance、不可从代码推导的设计决策与 P0 崩溃复盘。
 
 ## 1. 上游开源项目与基线
 
 | 角色 | 项目 | 维护方 | 仓库 / 协议 | 固定基线 |
 | :--- | :--- | :--- | :--- | :--- |
-| 键面 UI 与交互基座 | **Dictus iOS** | PIVI Solutions | `https://github.com/getdictus/dictus-ios`（MIT） | `Keyboard/DictusEngine/`、`PlatformShared/SharedKeyboardModels.swift` |
+| 键面 UI 与交互基座 | **Dictus iOS** | PIVI Solutions | `https://github.com/getdictus/dictus-ios`（MIT） | `Keyboard/DictusEngine/`、`PlatformShared/SharedKeyboardModels.swift`、`OpenLessShared/KeyboardLayout.swift` |
 | UIKit 键面渲染与触摸引擎 | **Giella Keyboard iOS** | Giellatekno / Divvun (UiT) | `https://github.com/giellalt/giellakbd-ios`（Apache-2.0 / MIT） | `GiellaKeyboardView.swift`、`KeyOverlayView`、`LongPressController` |
 | 空格触控板光标算法 | **Hex** | anomalyco | `https://github.com/anomalyco/hex`（MIT） | `TrackpadCursor.swift` |
 | 中文拼音输入法引擎 | **Rime (`librime` + `rime-pinyin-simp`)** | Rime 社区 | `https://github.com/rime/librime`（BSD-3-Clause） | `librime`: `1c23358157934bd6e6d6981f0c0164f05393b497`；`rime-pinyin-simp`: `0c6861ef7420ee780270ca6d993d18d4101049d0`；Boost 1.85.0 |

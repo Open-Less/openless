@@ -22,14 +22,13 @@ protocol GiellaKeyboardViewDelegate: AnyObject {
   func didBeginVoiceMicHold()
   func didMoveVoiceMicHold(offsetY: CGFloat)
   func didEndVoiceMicHold(cancelled: Bool)
-  func didTriggerKeyboardButton(sender: UIView, forEvent event: UIEvent)
+  func didTriggerKeyboardButton(sender: UIView, forEvent event: UIEvent?)
 }
 
 @MainActor
 final class GiellaKeyboardView: UIView,
   UICollectionViewDataSource,
   UICollectionViewDelegate,
-  UICollectionViewDelegateFlowLayout,
   DictusLongPressOverlayDelegate,
   DictusLongPressCursorMovementDelegate,
   UIGestureRecognizerDelegate
@@ -51,8 +50,13 @@ final class GiellaKeyboardView: UIView,
 
   private var ghostKeyView: DictusGhostKeyView?
   private let reuseIdentifier = "keyCell"
-  private let collectionView: UICollectionView
-  private let layout = UICollectionViewFlowLayout()
+  private let collectionView: KeyPlaneCollectionView
+  private let layout = KeyPlaneLayout()
+  private var geometry = KeyPlaneGeometry(width: 0)
+  private var currentPage: [[KeyDefinition]] = []
+  private var dataSourcePage: [[KeyDefinition]] = []
+  private var renderedPage: KeyboardPage?
+  private var hasPendingReload = true
 
   private var longpressController: (any DictusLongPressBehaviorProvider)?
   private weak var activeTouch: UITouch?
@@ -64,11 +68,22 @@ final class GiellaKeyboardView: UIView,
   var page: KeyboardPage = .normal {
     didSet {
       guard page != oldValue else { return }
-      if Self.isLetterCasePage(oldValue) && Self.isLetterCasePage(page) {
-        refreshVisibleCellsInPlaceForCaseChange()
-      } else {
-        update()
+      if !hasPendingReload,
+         let renderedPage,
+         Self.isLetterCasePage(renderedPage),
+         Self.isLetterCasePage(page),
+         canQueryCollectionViewCells
+      {
+        let nextRows = definition.rows(for: page, divided: geometry.division != nil)
+        if hasMatchingRowCounts(nextRows, dataSourcePage) {
+          currentPage = nextRows
+          dataSourcePage = nextRows
+          self.renderedPage = page
+          refreshVisibleCellsInPlaceForCaseChange()
+          return
+        }
       }
+      update()
     }
   }
 
@@ -76,12 +91,66 @@ final class GiellaKeyboardView: UIView,
     p == .normal || p == .shifted || p == .capslock
   }
 
+  private var canQueryCollectionViewCells: Bool {
+    !hasPendingReload
+      && bounds.height > 0
+      && bounds.width > 0
+      && collectionView.bounds.height > 0
+      && collectionView.bounds.width > 0
+      && !dataSourcePage.isEmpty
+      && dataSourcePage.count == layout.slots.count
+  }
+
+  private func hasMatchingRowCounts(_ lhs: [[KeyDefinition]], _ rhs: [[KeyDefinition]]) -> Bool {
+    lhs.count == rhs.count && zip(lhs, rhs).allSatisfy { $0.count == $1.count }
+  }
+
+  private func visibleKeyCell(at indexPath: IndexPath) -> KeyCell? {
+    guard canQueryCollectionViewCells,
+          indexPath.section >= 0,
+          indexPath.section < dataSourcePage.count,
+          indexPath.row >= 0,
+          indexPath.row < dataSourcePage[indexPath.section].count
+    else { return nil }
+    return collectionView.cellForItem(at: indexPath) as? KeyCell
+  }
+
+  private func slotHitFrame(at indexPath: IndexPath) -> CGRect? {
+    guard canQueryCollectionViewCells,
+          indexPath.section >= 0,
+          indexPath.section < layout.slots.count,
+          indexPath.row >= 0,
+          indexPath.row < layout.slots[indexPath.section].count
+    else { return nil }
+    return layout.slots[indexPath.section][indexPath.row].hit
+  }
+
+  private func handleCollectionViewLayoutCompleted() {
+    guard hasPendingReload,
+          bounds.height > 0,
+          bounds.width > 0,
+          collectionView.bounds.height > 0,
+          collectionView.bounds.width > 0,
+          !dataSourcePage.isEmpty,
+          dataSourcePage.count == layout.slots.count,
+          collectionView.numberOfSections == dataSourcePage.count
+    else { return }
+    for section in 0..<dataSourcePage.count {
+      if collectionView.numberOfItems(inSection: section) != dataSourcePage[section].count {
+        return
+      }
+    }
+    hasPendingReload = false
+    renderedPage = page
+  }
+
   private func refreshVisibleCellsInPlaceForCaseChange() {
-    let rows = currentPage
+    guard canQueryCollectionViewCells else { return }
+    let rows = dataSourcePage
     for indexPath in collectionView.indexPathsForVisibleItems {
       guard indexPath.section < rows.count,
             indexPath.row < rows[indexPath.section].count,
-            let cell = collectionView.cellForItem(at: indexPath) as? KeyCell,
+            let cell = visibleKeyCell(at: indexPath),
             let keyView = cell.keyView
       else { continue }
       let key = rows[indexPath.section][indexPath.row]
@@ -99,10 +168,6 @@ final class GiellaKeyboardView: UIView,
   /// Strict mutual exclusion: when `true`, holding Space starts voice recording and NEVER enters TrackpadCursor.
   var spaceHoldUsesRecording = false
   private(set) var lastVoiceHoldWasSpacebar = false
-
-  private var currentPage: [[KeyDefinition]] {
-    definition.rows(for: page)
-  }
 
   private var popupSizingRow: [KeyDefinition]? {
     currentPage.first
@@ -129,13 +194,14 @@ final class GiellaKeyboardView: UIView,
     button.isAccessibilityElement = true
     button.accessibilityLabel = localizer.text("切换输入法")
     button.accessibilityIdentifier = "keyboardGlobeButton"
+    button.accessibilityTraits = .button
     button.addTarget(self, action: #selector(handleGlobeButtonTouch(_:forEvent:)), for: .allTouchEvents)
     addSubview(button)
     keyboardButtonExtraButton = button
     return button
   }
 
-  @objc private func handleGlobeButtonTouch(_ sender: UIView, forEvent event: UIEvent) {
+  @objc private func handleGlobeButtonTouch(_ sender: UIView, forEvent event: UIEvent?) {
     delegate?.didTriggerKeyboardButton(sender: sender, forEvent: event)
   }
 
@@ -151,16 +217,19 @@ final class GiellaKeyboardView: UIView,
   init(definition: KeyboardLayoutDefinition, theme: DictusTheme) {
     self.definition = definition
     self.theme = theme
-    collectionView = UICollectionView(frame: .zero, collectionViewLayout: layout)
+    collectionView = KeyPlaneCollectionView(frame: .zero, collectionViewLayout: layout)
     super.init(frame: .zero)
 
-    update()
+    collectionView.onLayoutPassCompleted = { [weak self] in
+      self?.handleCollectionViewLayoutCompleted()
+    }
     collectionView.delegate = self
     collectionView.dataSource = self
     collectionView.translatesAutoresizingMaskIntoConstraints = false
     collectionView.register(KeyCell.self, forCellWithReuseIdentifier: reuseIdentifier)
     collectionView.isUserInteractionEnabled = false
     collectionView.isScrollEnabled = false
+    collectionView.contentInsetAdjustmentBehavior = .never
     collectionView.showsHorizontalScrollIndicator = false
     collectionView.showsVerticalScrollIndicator = false
     collectionView.backgroundColor = .clear
@@ -173,6 +242,7 @@ final class GiellaKeyboardView: UIView,
 
     addSubview(collectionView)
     collectionView.dictusFill(superview: self)
+    update()
     addGestureRecognizer(longpressGestureRecognizer)
     isMultipleTouchEnabled = true
   }
@@ -192,8 +262,21 @@ final class GiellaKeyboardView: UIView,
     update()
   }
 
+  func updateGeometry(_ next: KeyPlaneGeometry) {
+    guard next != geometry else { return }
+    cancelActiveInteractions()
+    geometry = next
+    update()
+  }
+
   func update() {
+    if activeKey != nil {
+      activeTouch = nil
+      activeKey = nil
+    }
+    currentPage = definition.rows(for: page, divided: geometry.division != nil)
     backgroundColor = .clear
+    keyboardButtonExtraButton?.accessibilityLabel = localizer.text("切换输入法")
     let pageHasGlobe = currentPage.contains { row in row.contains { $0.type == .globe } }
     if !pageHasGlobe {
       keyboardButtonFrame = nil
@@ -204,12 +287,13 @@ final class GiellaKeyboardView: UIView,
   func updateReturnKey(_ appearance: ReturnKeyAppearance) {
     guard appearance != returnKeyAppearance else { return }
     returnKeyAppearance = appearance
-    for section in 0..<currentPage.count {
-      for row in 0..<currentPage[section].count {
-        let key = currentPage[section][row]
+    guard canQueryCollectionViewCells else { return }
+    for section in 0..<dataSourcePage.count {
+      for row in 0..<dataSourcePage[section].count {
+        let key = dataSourcePage[section][row]
         guard case .returnKey = key.type else { continue }
         let indexPath = IndexPath(row: row, section: section)
-        guard let cell = collectionView.cellForItem(at: indexPath) as? KeyCell else { continue }
+        guard let cell = visibleKeyCell(at: indexPath) else { continue }
         let isPressed = activeKey?.indexPath == indexPath
         if let kv = cell.keyView {
           kv.applyReturnKeyAppearance(appearance, isPressed: isPressed)
@@ -231,12 +315,13 @@ final class GiellaKeyboardView: UIView,
   func updateVoiceRecording(_ recording: Bool) {
     guard recording != voiceRecording else { return }
     voiceRecording = recording
-    for section in 0..<currentPage.count {
-      for row in 0..<currentPage[section].count {
-        let key = currentPage[section][row]
+    guard canQueryCollectionViewCells else { return }
+    for section in 0..<dataSourcePage.count {
+      for row in 0..<dataSourcePage[section].count {
+        let key = dataSourcePage[section][row]
         guard case .voiceMic = key.type else { continue }
         let indexPath = IndexPath(row: row, section: section)
-        guard let cell = collectionView.cellForItem(at: indexPath) as? KeyCell else { continue }
+        guard let cell = visibleKeyCell(at: indexPath) else { continue }
         if let kv = cell.keyView {
           kv.applyVoiceRecording(recording)
         } else {
@@ -258,12 +343,13 @@ final class GiellaKeyboardView: UIView,
     let normalized = (trimmed?.isEmpty ?? true) ? nil : trimmed
     guard normalized != spacebarStreamingText else { return }
     spacebarStreamingText = normalized
-    for section in 0..<currentPage.count {
-      for row in 0..<currentPage[section].count {
-        let key = currentPage[section][row]
+    guard canQueryCollectionViewCells else { return }
+    for section in 0..<dataSourcePage.count {
+      for row in 0..<dataSourcePage[section].count {
+        let key = dataSourcePage[section][row]
         guard case .spacebar = key.type else { continue }
         let indexPath = IndexPath(row: row, section: section)
-        guard let cell = collectionView.cellForItem(at: indexPath) as? KeyCell else { continue }
+        guard let cell = visibleKeyCell(at: indexPath) else { continue }
         cell.keyView?.applySpacebarStreamingText(normalized)
       }
     }
@@ -280,15 +366,14 @@ final class GiellaKeyboardView: UIView,
     guard bounds.size != lastLayoutSize else { return }
     lastLayoutSize = bounds.size
     cancelActiveInteractions()
-    layout.invalidateLayout()
     update()
   }
 
   private func showOverlay(forKeyAtIndexPath indexPath: IndexPath) {
-    guard let keyCell = collectionView.cellForItem(at: indexPath) as? KeyCell,
+    guard let keyCell = visibleKeyCell(at: indexPath),
           let keyView = keyCell.keyView
     else { return }
-    let key = currentPage[indexPath.section][indexPath.row]
+    let key = dataSourcePage[indexPath.section][indexPath.row]
     removeAllOverlays()
 
     let ghost = DictusGhostKeyView(keyView: keyView, in: self)
@@ -328,8 +413,14 @@ final class GiellaKeyboardView: UIView,
     container.dictusFill(superview: overlay.overlayContentView)
   }
 
+  private func keyPane(at x: CGFloat) -> CGRect {
+    guard let seam = geometry.division else { return bounds }
+    let left = x < seam.midX ? bounds.minX : seam.maxX
+    let right = x < seam.midX ? seam.minX : bounds.maxX
+    return CGRect(x: left, y: 0, width: right - left, height: bounds.height)
+  }
+
   private func applyOverlayConstraints(to overlay: DictusKeyOverlayView, ghostKeyView: DictusGhostKeyView) {
-    guard let superview else { return }
     // Keep constraints mathematically consistent: overlay is wider than ghostKeyView by 2 * popupCornerRadius,
     // centered over ghostKeyView and clamped strictly inside superview bounds (no conflicting left>=ghost / right<=ghost).
     overlay.heightAnchor.constraint(greaterThanOrEqualTo: ghostKeyView.heightAnchor).dictusEnable(priority: .defaultHigh)
@@ -340,8 +431,9 @@ final class GiellaKeyboardView: UIView,
       .constraint(equalTo: ghostKeyView.contentView.bottomAnchor, constant: 0.5)
       .dictusEnable(priority: .required)
     overlay.centerXAnchor.constraint(equalTo: ghostKeyView.centerXAnchor).dictusEnable(priority: .defaultHigh)
-    overlay.leftAnchor.constraint(greaterThanOrEqualTo: superview.leftAnchor, constant: 4).dictusEnable(priority: .required)
-    overlay.rightAnchor.constraint(lessThanOrEqualTo: superview.rightAnchor, constant: -4).dictusEnable(priority: .required)
+    let pane = keyPane(at: ghostKeyView.frame.midX)
+    overlay.leftAnchor.constraint(greaterThanOrEqualTo: leftAnchor, constant: pane.minX + 4).dictusEnable()
+    overlay.rightAnchor.constraint(lessThanOrEqualTo: leftAnchor, constant: pane.maxX - 4).dictusEnable()
   }
 
   func cancelActiveInteractions() {
@@ -360,7 +452,9 @@ final class GiellaKeyboardView: UIView,
   private func setTrackpadKeysDimmed(_ dimmed: Bool, animated: Bool) {
     guard isTrackpadDimmed != dimmed || !animated else { return }
     isTrackpadDimmed = dimmed
+    guard canQueryCollectionViewCells else { return }
     let apply = {
+      guard self.canQueryCollectionViewCells else { return }
       for cell in self.collectionView.visibleCells {
         (cell as? KeyCell)?.keyView?.setTrackpadDimmed(dimmed)
       }
@@ -413,8 +507,12 @@ final class GiellaKeyboardView: UIView,
   }
 
   func longpress(didSelectKey key: KeyDefinition) {
-    delegate?.didTriggerKey(key)
     longpressController = nil
+    longpressTouch = nil
+    activeTouch = nil
+    activeKey = nil
+    removeAllOverlays()
+    delegate?.didTriggerKey(key)
   }
 
   private func longpressKeySize() -> CGSize {
@@ -434,7 +532,7 @@ final class GiellaKeyboardView: UIView,
           voiceMicHoldTouch == nil,
           let indexPath = resolvedIndexPath(at: touch.location(in: collectionView)) else { return false }
     var delay = Self.keyHoldDelay
-    let type = currentPage[indexPath.section][indexPath.row].type
+    let type = dataSourcePage[indexPath.section][indexPath.row].type
     if case .spacebar = type {
       delay = spaceHoldUsesRecording ? Self.micHoldDelay : TrackpadCursor.holdDelay
     } else if case .voiceMic = type {
@@ -475,7 +573,7 @@ final class GiellaKeyboardView: UIView,
     willSet {
       dismissOverlayTimer?.invalidate()
       dismissOverlayTimer = nil
-      if let activeKey, let cell = collectionView.cellForItem(at: activeKey.indexPath) as? KeyCell,
+      if let activeKey, let cell = visibleKeyCell(at: activeKey.indexPath),
          newValue?.indexPath != activeKey.indexPath
       {
         cell.keyView?.active = false
@@ -501,7 +599,7 @@ final class GiellaKeyboardView: UIView,
       }
     }
     didSet {
-      if let activeKey, let cell = collectionView.cellForItem(at: activeKey.indexPath) as? KeyCell,
+      if let activeKey, let cell = visibleKeyCell(at: activeKey.indexPath),
          activeKey.indexPath != oldValue?.indexPath
       {
         cell.keyView?.active = true
@@ -542,12 +640,12 @@ final class GiellaKeyboardView: UIView,
   /// Resolves an indexPath at `point`, snapping outer `.spacer` margins (left of A / right of L)
   /// to the adjacent edge letter just like Apple's native iOS keyboard hit model.
   private func resolvedIndexPath(at rawPoint: CGPoint) -> IndexPath? {
-    guard bounds.contains(rawPoint) else { return nil }
+    guard canQueryCollectionViewCells, bounds.contains(rawPoint) else { return nil }
     let point = clampedPoint(rawPoint)
     guard let indexPath = collectionView.indexPathForItem(at: point),
-          indexPath.section < currentPage.count,
-          indexPath.row < currentPage[indexPath.section].count else { return nil }
-    let row = currentPage[indexPath.section]
+          indexPath.section < dataSourcePage.count,
+          indexPath.row < dataSourcePage[indexPath.section].count else { return nil }
+    let row = dataSourcePage[indexPath.section]
     if row[indexPath.row].type != .spacer {
       return indexPath
     }
@@ -562,11 +660,12 @@ final class GiellaKeyboardView: UIView,
 
   override func touchesBegan(_ touches: Set<UITouch>, with _: UIEvent?) {
     guard voiceMicHoldTouch == nil, longpressController == nil else { return }
-    // Fast multi-touch rollover: commit the previous touch-up key immediately before activating the new key.
+    // Fast multi-touch rollover: release active touch/key before invoking delegate so any page switch
+    // triggered by the delegate never leaves activeKey referencing an old indexPath.
     if let key = activeKey?.key {
-      if key.type.triggersOnTouchUp { delegate?.didTriggerKey(key) }
       activeTouch = nil
       activeKey = nil
+      if key.type.triggersOnTouchUp { delegate?.didTriggerKey(key) }
     }
     handleTouches(touches)
   }
@@ -574,16 +673,22 @@ final class GiellaKeyboardView: UIView,
   private func handleTouches(_ touches: Set<UITouch>) {
     let ordered = touches.sorted { $0.timestamp < $1.timestamp }
     for touch in ordered {
-      guard let indexPath = resolvedIndexPath(at: touch.location(in: collectionView)) else { continue }
-      let key = currentPage[indexPath.section][indexPath.row]
-      guard key.type != .spacer else { continue }
+      let location = touch.location(in: collectionView)
+      guard bounds.contains(location) else { continue }
 
-      // Multi-touch rollover within the same frame: commit the previous touch-up key before activating the next.
-      if let prior = activeKey?.key, prior.type.triggersOnTouchUp {
-        delegate?.didTriggerKey(prior)
+      // Multi-touch rollover within the same frame: release and commit the prior key before resolving
+      // the next touch so page switches take effect cleanly first.
+      if let prior = activeKey?.key {
         activeTouch = nil
         activeKey = nil
+        if prior.type.triggersOnTouchUp {
+          delegate?.didTriggerKey(prior)
+        }
       }
+
+      guard let indexPath = resolvedIndexPath(at: location) else { continue }
+      let key = dataSourcePage[indexPath.section][indexPath.row]
+      guard key.type != .spacer else { continue }
 
       delegate?.didTriggerKeyFeedback(for: key)
 
@@ -593,8 +698,10 @@ final class GiellaKeyboardView: UIView,
            timing.key.type == key.type,
            max(0.0, now - timing.time) < KeyTriggerTiming.doubleTapTime
         {
-          delegate?.didTriggerDoubleTap(forKey: key)
           keyTriggerTiming = nil
+          activeTouch = nil
+          activeKey = nil
+          delegate?.didTriggerDoubleTap(forKey: key)
           return
         }
         keyTriggerTiming = KeyTriggerTiming(time: now, key: key)
@@ -605,10 +712,19 @@ final class GiellaKeyboardView: UIView,
       }
 
       if !key.type.isInputKey { removeAllOverlays() }
-      if key.type.triggersOnTouchDown { delegate?.didTriggerKey(key) }
+      if key.type.triggersOnTouchDown {
+        activeTouch = nil
+        activeKey = nil
+        delegate?.didTriggerKey(key)
+      }
 
       let isSymbols = key.type == .symbols || key.type == .shiftSymbols
-      if (key.type.triggersOnTouchUp || key.type.supportsRepeatTrigger || key.type.triggersOnTouchDown) && !isSymbols {
+      if (key.type.triggersOnTouchUp || key.type.supportsRepeatTrigger || key.type.triggersOnTouchDown),
+         !isSymbols,
+         canQueryCollectionViewCells,
+         indexPath.section < dataSourcePage.count,
+         indexPath.row < dataSourcePage[indexPath.section].count
+      {
         activeTouch = touch
         activeKey = ActiveKey(key: key, indexPath: indexPath)
       }
@@ -646,13 +762,13 @@ final class GiellaKeyboardView: UIView,
       if let owner = activeTouch, owner !== touch { continue }
       let location = touch.location(in: collectionView)
       if let indexPath = resolvedIndexPath(at: location) {
-        let key = currentPage[indexPath.section][indexPath.row]
+        let key = dataSourcePage[indexPath.section][indexPath.row]
         guard key.type != .spacer else { continue }
         // If touch began on an input key (e.g. 'm') and finger slides onto an action/modifier key
         // (Return/Send, Backspace, Shift, Space, etc.), apply a 12pt edge hysteresis so minor thumb
         // drift from Row 3 letters doesn't drop the keystroke; beyond hysteresis, cancel cleanly.
         if currentActive.key.type.isInputKey && !key.type.isInputKey {
-          if let originRect = collectionView.layoutAttributesForItem(at: currentActive.indexPath)?.frame,
+          if let originRect = slotHitFrame(at: currentActive.indexPath),
              originRect.insetBy(dx: -8, dy: -12).contains(location)
           {
             return
@@ -701,28 +817,32 @@ final class GiellaKeyboardView: UIView,
     }
     if let longpressController {
       guard let touch = longpressTouch, touches.contains(touch) else { return }
-      longpressController.touchesEnded(touch.location(in: collectionView))
-      removeAllOverlays()
+      let location = touch.location(in: collectionView)
       longpressTouch = nil
       activeTouch = nil
       activeKey = nil
+      longpressController.touchesEnded(location)
+      self.longpressController = nil
+      removeAllOverlays()
       return
     }
     // Ignore touch-up from an already-committed rollover thumb so it never cancels the active thumb.
     if let owner = activeTouch, !touches.contains(where: { $0 === owner }) {
       return
     }
-    if let activeKey, activeKey.key.type.triggersOnTouchUp {
-      delegate?.didTriggerKey(activeKey.key)
-    }
+    let committedKey = activeKey?.key
     activeTouch = nil
     activeKey = nil
+    if let committedKey, committedKey.type.triggersOnTouchUp {
+      delegate?.didTriggerKey(committedKey)
+    }
   }
 
   private func beginVoiceMicHold(touch: UITouch, fromSpacebar: Bool) {
     lastVoiceHoldWasSpacebar = fromSpacebar
     voiceMicHoldTouch = touch
     voiceMicHoldStartPoint = touch.location(in: self)
+    activeTouch = nil
     activeKey = nil
     delegate?.didBeginVoiceMicHold()
   }
@@ -742,9 +862,8 @@ final class GiellaKeyboardView: UIView,
     switch activeKey.key.type {
     case let .input(string, _):
       guard let values = longpressKeys(for: string), !values.isEmpty,
-            let source = collectionView.layoutAttributesForItem(at: activeKey.indexPath)?.frame,
-            let superview else { return }
-      let maxWidth = superview.bounds.width - 8 - theme.popupCornerRadius * 2
+            let source = slotHitFrame(at: activeKey.indexPath) else { return }
+      let maxWidth = keyPane(at: source.midX).width - 8 - theme.popupCornerRadius * 2
       guard maxWidth >= 1 else { return }
       let controller = DictusLongPressOverlayController(
         page: page, theme: theme, longpressValues: values, touchView: collectionView,
@@ -759,6 +878,7 @@ final class GiellaKeyboardView: UIView,
       let trackpad = DictusLongPressCursorMovementController(touch: touch, keyboardWidth: bounds.width)
       trackpad.delegate = self
       longpressController = trackpad
+      self.activeTouch = nil
       self.activeKey = nil
       KeyboardClickSounds.playVoiceBoundaryFeedback(hapticStrength: .medium)
       setTrackpadKeysDimmed(true, animated: true)
@@ -768,7 +888,10 @@ final class GiellaKeyboardView: UIView,
     case .backspace:
       break
     default:
-      delegate?.didTriggerHoldKey(activeKey.key)
+      let heldKey = activeKey.key
+      self.activeTouch = nil
+      self.activeKey = nil
+      delegate?.didTriggerHoldKey(heldKey)
     }
   }
 
@@ -825,23 +948,47 @@ final class GiellaKeyboardView: UIView,
 
   // MARK: - UICollectionView Layout (KeyPlaneGeometry)
 
-  private var rowNumberOfUnits: [CGFloat] = []
-  private var planeSlots: [[KeyPlaneSlot]]?
+  private final class KeyPlaneCollectionView: UICollectionView {
+    var onLayoutPassCompleted: (() -> Void)?
 
-  private func keyPlaneSlots() -> [[KeyPlaneSlot]]? {
-    let device = DictusDeviceContext.current
-    guard device.isPhone, !shouldUseiPadLayout, bounds.width > 0, bounds.height > 0 else { return nil }
-    let geometry = KeyPlaneGeometry.current(for: device, traitCollection: traitCollection)
-    return geometry.computeSlots(
-      rows: currentPage.map { row in row.map(\.widthUnits) },
-      width: bounds.width,
-      height: bounds.height
-    )
+    override func layoutSubviews() {
+      super.layoutSubviews()
+      onLayoutPassCompleted?()
+    }
+  }
+
+  // UICollectionViewFlowLayout may wrap a fractional last key into another
+  // line after a width change. Use the same hit frames as the SwiftUI preview.
+  private final class KeyPlaneLayout: UICollectionViewLayout {
+    var slots: [[KeyPlaneSlot]] = []
+
+    override var collectionViewContentSize: CGSize { collectionView?.bounds.size ?? .zero }
+
+    override func layoutAttributesForElements(in rect: CGRect) -> [UICollectionViewLayoutAttributes]? {
+      var items: [UICollectionViewLayoutAttributes] = []
+      for (section, row) in slots.enumerated() {
+        for (index, slot) in row.enumerated() where rect.intersects(slot.hit) {
+          let item = UICollectionViewLayoutAttributes(forCellWith: IndexPath(item: index, section: section))
+          item.frame = slot.hit
+          items.append(item)
+        }
+      }
+      return items
+    }
+
+    override func layoutAttributesForItem(at path: IndexPath) -> UICollectionViewLayoutAttributes? {
+      guard slots.indices.contains(path.section), slots[path.section].indices.contains(path.item) else {
+        return nil
+      }
+      let attributes = UICollectionViewLayoutAttributes(forCellWith: path)
+      attributes.frame = slots[path.section][path.item].hit
+      return attributes
+    }
   }
 
   private func capInsets(at indexPath: IndexPath) -> UIEdgeInsets? {
-    guard let slots = planeSlots,
-          indexPath.section < slots.count,
+    let slots = layout.slots
+    guard indexPath.section < slots.count,
           indexPath.row < slots[indexPath.section].count
     else { return nil }
     let slot = slots[indexPath.section][indexPath.row]
@@ -854,20 +1001,50 @@ final class GiellaKeyboardView: UIView,
   }
 
   private func calculateRows() {
-    rowNumberOfUnits = currentPage.map { row in row.reduce(0.0) { $0 + $1.widthUnits } }
-    planeSlots = keyPlaneSlots()
-    collectionView.reloadData()
+    let nextRows = currentPage
+    let nextSlots = bounds.height > 0 && bounds.width > 0
+      ? geometry.slots(for: nextRows, height: bounds.height)
+      : []
+    let hasValidSlots = !nextSlots.isEmpty
+      && nextSlots.count == nextRows.count
+      && zip(nextSlots, nextRows).allSatisfy { $0.count == $1.count }
+
+    if hasValidSlots {
+      dataSourcePage = nextRows
+      layout.slots = nextSlots
+      renderedPage = nil
+      hasPendingReload = true
+      collectionView.reloadData()
+      layout.invalidateLayout()
+    } else {
+      let hadData = !dataSourcePage.isEmpty || !layout.slots.isEmpty
+      dataSourcePage = []
+      layout.slots = []
+      renderedPage = nil
+      hasPendingReload = true
+      keyboardButtonFrame = nil
+      if hadData {
+        collectionView.reloadData()
+        layout.invalidateLayout()
+      }
+    }
   }
 
-  func numberOfSections(in _: UICollectionView) -> Int { currentPage.count }
-  func collectionView(_: UICollectionView, numberOfItemsInSection section: Int) -> Int { currentPage[section].count }
+  func numberOfSections(in _: UICollectionView) -> Int { dataSourcePage.count }
+  func collectionView(_: UICollectionView, numberOfItemsInSection section: Int) -> Int {
+    guard section < dataSourcePage.count else { return 0 }
+    return dataSourcePage[section].count
+  }
 
   func collectionView(
     _ collectionView: UICollectionView,
     willDisplay cell: UICollectionViewCell,
     forItemAt indexPath: IndexPath
   ) {
-    let key = currentPage[indexPath.section][indexPath.row]
+    guard indexPath.section < dataSourcePage.count,
+          indexPath.row < dataSourcePage[indexPath.section].count
+    else { return }
+    let key = dataSourcePage[indexPath.section][indexPath.row]
     if key.type == .globe { keyboardButtonFrame = cell.frame }
     if let keyCell = cell as? KeyCell {
       keyCell.keyView?.active = activeKey?.indexPath == indexPath
@@ -876,7 +1053,7 @@ final class GiellaKeyboardView: UIView,
 
   func collectionView(_ collectionView: UICollectionView, cellForItemAt indexPath: IndexPath) -> UICollectionViewCell {
     let cell = collectionView.dequeueReusableCell(withReuseIdentifier: reuseIdentifier, for: indexPath) as! KeyCell
-    let key = currentPage[indexPath.section][indexPath.row]
+    let key = dataSourcePage[indexPath.section][indexPath.row]
     cell.configure(
       page: page, key: key, theme: theme, traits: traitCollection,
       returnKey: returnKeyAppearance, voiceRecording: voiceRecording,
@@ -885,30 +1062,6 @@ final class GiellaKeyboardView: UIView,
     )
     return cell
   }
-
-  func collectionView(
-    _: UICollectionView,
-    layout _: UICollectionViewLayout,
-    sizeForItemAt indexPath: IndexPath
-  ) -> CGSize {
-    if let slots = planeSlots,
-       indexPath.section < slots.count,
-       indexPath.row < slots[indexPath.section].count
-    {
-      let row = slots[indexPath.section]
-      let hit = row[indexPath.row].hit
-      let width = indexPath.row == row.count - 1 ? hit.width - 0.01 : hit.width
-      return CGSize(width: max(1, width), height: max(1, hit.height))
-    }
-    let key = currentPage[indexPath.section][indexPath.row]
-    let units = indexPath.section < rowNumberOfUnits.count ? max(1, rowNumberOfUnits[indexPath.section]) : 10
-    let width = key.widthUnits * (max(1, bounds.size.width - 1) / units)
-    let height = max(1, bounds.size.height) / CGFloat(max(1, currentPage.count))
-    return CGSize(width: width, height: height)
-  }
-
-  func collectionView(_: UICollectionView, layout _: UICollectionViewLayout, minimumInteritemSpacingForSectionAt _: Int) -> CGFloat { 0 }
-  func collectionView(_: UICollectionView, layout _: UICollectionViewLayout, minimumLineSpacingForSectionAt _: Int) -> CGFloat { 0 }
 
   final class KeyCell: UICollectionViewCell {
     var keyView: DictusKeyView?
@@ -968,7 +1121,13 @@ final class GiellaKeyboardView: UIView,
         kv = created
       }
 
-      if let label = key.accessibilityLabel(for: page, localizer: localizer) {
+      if case .globe = key.type {
+        // The interactive overlay UIButton owns accessibility for the Globe key.
+        kv.isAccessibilityElement = false
+        kv.accessibilityLabel = nil
+        kv.accessibilityIdentifier = nil
+        kv.accessibilityValue = nil
+      } else if let label = key.accessibilityLabel(for: page, localizer: localizer) {
         kv.isAccessibilityElement = true
         kv.accessibilityLabel = label
         kv.accessibilityIdentifier = nil

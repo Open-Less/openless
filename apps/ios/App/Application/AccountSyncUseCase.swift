@@ -28,7 +28,18 @@ final class AccountSyncUseCase: ObservableObject {
   private let core: any CoreControlPort
   private let cache: any AccountIdentityCachePort
 
+  private static let syncProbeCooldown: Duration = .seconds(2)
+
   private var pollingTask: Task<Void, Never>?
+  private var inFlightLoadTask: Task<Void, Never>?
+  private var inFlightLoadID: UUID?
+  private var inFlightLoadForceRefreshSync = false
+  private var inFlightLoadRevision: UInt64 = 0
+  private var pendingForceRefreshAfterLoad = false
+  private var lastSuccessfulSyncProbeAt: ContinuousClock.Instant?
+  private var lastSuccessfulSyncProbeRevision: UInt64?
+  private var lastLoadFailed = false
+  private var autoSyncTask: Task<Void, Never>?
   private var flowRevision = UUID()
   private var stateRevision: UInt64 = 0
   private var isClosed = false
@@ -44,11 +55,19 @@ final class AccountSyncUseCase: ObservableObject {
 
   deinit {
     pollingTask?.cancel()
+    inFlightLoadTask?.cancel()
+    autoSyncTask?.cancel()
   }
 
   func close() {
     isClosed = true
     cancelPollingOnly()
+    pendingForceRefreshAfterLoad = false
+    inFlightLoadTask?.cancel()
+    inFlightLoadTask = nil
+    inFlightLoadID = nil
+    autoSyncTask?.cancel()
+    autoSyncTask = nil
   }
 
   /// Pauses active device-code polling when app backgrounds so zero background polling runs.
@@ -56,26 +75,125 @@ final class AccountSyncUseCase: ObservableObject {
     cancelPollingOnly()
   }
 
-  /// Resumes active device-code polling if a non-expired flow is still pending on foreground return.
-  func handleSceneForegrounded() {
-    guard !isClosed, let flow, flow.expiresAt > Date(), pollingTask == nil else { return }
+  /// React to foreground entry or a restored network path.
+  func resume() {
+    guard !isClosed else { return }
+    if let flow {
+      if flow.expiresAt > Date() {
+        if pollingTask == nil {
+          schedulePoll(revision: flowRevision)
+        }
+      } else {
+        clearFlow()
+        error = "登录代码已过期，请主动重新开始登录。"
+      }
+      return
+    }
+    Task { @MainActor [weak self] in
+      await self?.refreshAndAutoSync(bypassCooldown: true)
+    }
+  }
+
+  /// Explicitly resumes a paused device-code authorization flow after a transient poll error.
+  func resumeDeviceSignInPolling() {
+    guard !isClosed, let flow else { return }
+    guard flow.expiresAt > Date() else {
+      clearFlow()
+      error = "登录代码已过期，请主动重新开始登录。"
+      return
+    }
+    guard pollingTask == nil else { return }
+    error = nil
     schedulePoll(revision: flowRevision)
+  }
+
+  /// Runs `syncNow()` automatically only when signed in, enabled, unlocked, healthy,
+  /// and local changes are pending.
+  func syncIfPending() async {
+    guard !isClosed, flow == nil, !busy else { return }
+    if let existing = autoSyncTask {
+      await existing.value
+      return
+    }
+    guard canAutoSyncPendingChanges else { return }
+    let task = Task { @MainActor [weak self] in
+      guard let self else { return }
+      defer { self.autoSyncTask = nil }
+      guard !self.isClosed, self.flow == nil, !self.busy, self.canAutoSyncPendingChanges else { return }
+      try? await self.syncNow()
+    }
+    autoSyncTask = task
+    await task.value
   }
 
   // MARK: - Startup Token Validation & Offline Fallback
 
-  func load(forceRefreshSync: Bool = false) async {
+  func load(forceRefreshSync: Bool = false, bypassCooldown: Bool = false) async {
     guard !isClosed else { return }
-    let revision = stateRevision
+    if let existing = inFlightLoadTask, inFlightLoadRevision == stateRevision {
+      if forceRefreshSync && !inFlightLoadForceRefreshSync {
+        pendingForceRefreshAfterLoad = true
+      }
+      await existing.value
+      return
+    }
+    if !bypassCooldown,
+       forceRefreshSync,
+       !lastLoadFailed,
+       !isOffline,
+       error == nil,
+       lastSuccessfulSyncProbeRevision == stateRevision,
+       let last = lastSuccessfulSyncProbeAt,
+       last.duration(to: .now) < Self.syncProbeCooldown
+    {
+      return
+    }
+
+    let startRevision = stateRevision
+    let loadID = UUID()
+    inFlightLoadID = loadID
+    inFlightLoadForceRefreshSync = forceRefreshSync
+    inFlightLoadRevision = startRevision
+    let task = Task { @MainActor [weak self] in
+      guard let self else { return }
+      defer {
+        if self.inFlightLoadID == loadID {
+          self.inFlightLoadTask = nil
+          self.inFlightLoadID = nil
+          self.inFlightLoadForceRefreshSync = false
+        }
+      }
+      var nextForce = forceRefreshSync
+      while !self.isClosed {
+        self.pendingForceRefreshAfterLoad = false
+        let iterRevision = self.stateRevision
+        self.inFlightLoadRevision = iterRevision
+        self.inFlightLoadForceRefreshSync = nextForce
+        await self.performLoadOnce(forceRefreshSync: nextForce, revision: iterRevision)
+        if self.pendingForceRefreshAfterLoad, !self.isClosed, self.stateRevision == iterRevision {
+          nextForce = true
+          continue
+        }
+        break
+      }
+    }
+    inFlightLoadTask = task
+    await task.value
+  }
+
+  private func performLoadOnce(forceRefreshSync: Bool, revision: UInt64) async {
     do {
       let authData = try await core.send(action: "getAuthStatus", payload: [:])
-      guard stateRevision == revision else { return }
+      guard !isClosed, stateRevision == revision else { return }
       let next = try Self.decodeAuthStatus(from: authData)
       guard next.authentication != .unsupported else { throw AccountResponseError.invalid }
 
       // An unverified Keychain token while offline must not wipe the cached verified username.
       if next.authentication == .unverified, status?.profileLogin != nil {
         isOffline = true
+        lastLoadFailed = true
+        lastSuccessfulSyncProbeAt = nil
+        lastSuccessfulSyncProbeRevision = nil
         return
       }
 
@@ -83,16 +201,27 @@ final class AccountSyncUseCase: ObservableObject {
       if let syncData = try? await core.send(action: "getSyncStatus", payload: syncPayload),
          let syncStatus = try? JSONDecoder().decode(EncryptedSyncStatus.self, from: syncData)
       {
-        guard stateRevision == revision else { return }
+        guard !isClosed, stateRevision == revision else { return }
         apply(mergeSyncStatus(syncStatus, into: next))
+        lastLoadFailed = false
+        if forceRefreshSync {
+          lastSuccessfulSyncProbeAt = .now
+          lastSuccessfulSyncProbeRevision = revision
+        }
       } else {
-        guard stateRevision == revision else { return }
+        guard !isClosed, stateRevision == revision else { return }
         apply(next)
+        lastLoadFailed = true
+        lastSuccessfulSyncProbeAt = nil
+        lastSuccessfulSyncProbeRevision = nil
       }
       error = nil
     } catch {
-      guard stateRevision == revision else { return }
+      guard !isClosed, stateRevision == revision else { return }
       isOffline = status?.profileLogin != nil
+      lastLoadFailed = true
+      lastSuccessfulSyncProbeAt = nil
+      lastSuccessfulSyncProbeRevision = nil
       if let coreError = error as? CoreBridgeError {
         self.error = AccountSyncErrorCatalog.message(for: coreError.code)
       } else {
@@ -144,6 +273,9 @@ final class AccountSyncUseCase: ObservableObject {
 
     _ = try await core.send(action: "signOutGithub", payload: [:])
     stateRevision &+= 1
+    invalidateLoadDedupe()
+    autoSyncTask?.cancel()
+    autoSyncTask = nil
     restorePreview = nil
     cache.clear()
     status = AccountStatus(
@@ -161,6 +293,10 @@ final class AccountSyncUseCase: ObservableObject {
 
   func setSyncServerOrigin(_ origin: String) async throws {
     try await mutateSync(action: "setSyncServerOrigin", payload: ["origin": origin.trimmingCharacters(in: .whitespacesAndNewlines)])
+    if !isClosed, status?.profileLogin != nil {
+      await load(forceRefreshSync: true, bypassCooldown: true)
+      scheduleAutoSyncIfNeeded()
+    }
   }
 
   func enableEncryptedSync(password: String) async throws {
@@ -170,12 +306,14 @@ final class AccountSyncUseCase: ObservableObject {
     try await mutateSync(action: "enableEncryptedSync", payload: ["password": password]) {
       await self.onSyncDataChanged?()
     }
+    scheduleAutoSyncIfNeeded()
   }
 
   func unlockEncryptedSync(password: String) async throws {
     try await mutateSync(action: "unlockEncryptedSync", payload: ["password": password]) {
       await self.onSyncDataChanged?()
     }
+    scheduleAutoSyncIfNeeded()
   }
 
   func lockEncryptedSync() async throws {
@@ -282,6 +420,7 @@ final class AccountSyncUseCase: ObservableObject {
       try await Task { @MainActor in
         let data = try await core.send(action: action, payload: payload)
         stateRevision &+= 1
+        invalidateLoadDedupe()
         let decoder = JSONDecoder()
         if action == "resetLocalSyncState" {
           struct ResetResponse: Decodable {
@@ -359,8 +498,11 @@ final class AccountSyncUseCase: ObservableObject {
         if let next = response.state, next.profileLogin != nil {
           apply(next)
         }
+        stateRevision &+= 1
+        invalidateLoadDedupe()
         clearFlow()
-        await load(forceRefreshSync: true)
+        await load(forceRefreshSync: true, bypassCooldown: true)
+        scheduleAutoSyncIfNeeded()
       case "expired":
         clearFlow()
         error = "登录代码已过期，请主动重新开始登录。"
@@ -379,6 +521,40 @@ final class AccountSyncUseCase: ObservableObject {
         self.error = "登录检查失败，已暂停轮询。"
       }
     }
+  }
+
+  private var canAutoSyncPendingChanges: Bool {
+    guard !isOffline,
+          let status,
+          status.profileLogin != nil,
+          status.sync.isEnabled,
+          let e2ee = status.sync.e2ee,
+          e2ee.isUnlocked,
+          e2ee.summaryState == .unlocked
+    else {
+      return false
+    }
+    return e2ee.hasPendingLocalChanges
+  }
+
+  private func refreshAndAutoSync(bypassCooldown: Bool) async {
+    guard !isClosed, !busy, flow == nil else { return }
+    await load(forceRefreshSync: true, bypassCooldown: bypassCooldown)
+    await syncIfPending()
+  }
+
+  private func scheduleAutoSyncIfNeeded() {
+    guard !isClosed, canAutoSyncPendingChanges, autoSyncTask == nil else { return }
+    Task { @MainActor [weak self] in
+      await self?.syncIfPending()
+    }
+  }
+
+  private func invalidateLoadDedupe() {
+    pendingForceRefreshAfterLoad = false
+    lastSuccessfulSyncProbeAt = nil
+    lastSuccessfulSyncProbeRevision = nil
+    lastLoadFailed = false
   }
 
   private func cancelPollingOnly() {

@@ -36,6 +36,7 @@ struct VocabularyScreen: View {
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
   @Environment(\.appAccentColor) private var appAccentColor
   @Environment(\.adaptiveWindow) private var adaptiveWindow
+  @Environment(\.scenePhase) private var scenePhase
 
   private enum GroupEditorSheetTarget: Identifiable {
     case create
@@ -116,7 +117,8 @@ struct VocabularyScreen: View {
             AdaptiveCardColumns(
               items: filteredGroupPhrases.map { IdentifiedPhrase(id: $0, phrase: $0) },
               minItemWidth: 288,
-              itemSpacing: 10
+              itemSpacing: 10,
+              maxColumns: 2
             ) { idx, item in
               groupPhraseRow(item.phrase, in: group)
                 .staggeredEntrance(index: idx)
@@ -164,7 +166,8 @@ struct VocabularyScreen: View {
               AdaptiveCardColumns(
                 items: filteredEntries,
                 minItemWidth: 288,
-                itemSpacing: 10
+                itemSpacing: 10,
+                maxColumns: 2
               ) { idx, entry in
                 vocabularyRow(entry)
                   .staggeredEntrance(index: idx)
@@ -243,14 +246,17 @@ struct VocabularyScreen: View {
           }
           .frame(maxWidth: .infinity, alignment: .leading)
         } else {
+          let boundedWidth = adaptiveWindow.contentWidth > 0 ? adaptiveWindow.contentWidth + 2 * adaptiveWindow.pageMargin : CGFloat.infinity
           VStack(spacing: 0) {
             if inlineHeader {
               inlineHeaderRow
-                .frame(maxWidth: adaptiveWindow.contentWidth)
+                .padding(.horizontal, adaptiveWindow.pageMargin)
+                .frame(maxWidth: boundedWidth)
                 .frame(maxWidth: .infinity)
             }
             fixedTopControls
-              .frame(maxWidth: adaptiveWindow.contentWidth)
+              .padding(.horizontal, adaptiveWindow.pageMargin)
+              .frame(maxWidth: boundedWidth)
               .frame(maxWidth: .infinity)
               .padding(.vertical, 6)
           }
@@ -261,12 +267,8 @@ struct VocabularyScreen: View {
     .navigationBarTitleDisplayMode(inlineHeader ? .inline : .large)
     .toolbarBackground(adaptiveWindow.usesSideRail ? .hidden : .automatic, for: .navigationBar)
     .toolbar((inlineHeader && !adaptiveWindow.usesSideRail) ? .hidden : .visible, for: .navigationBar)
-    .toolbar {
-      if !inlineHeader {
-        ToolbarItem(placement: .topBarTrailing) {
-          trailingControl
-        }
-      }
+    .duoPageActionToolbar(isVisible: adaptiveWindow.usesSideRail || !inlineHeader) {
+      trailingControl
     }
     .ignoresSafeArea(.container, edges: adaptiveWindow.usesSideRail ? .top : [])
     .sheet(item: $groupEditorTarget) { target in
@@ -281,9 +283,6 @@ struct VocabularyScreen: View {
           dialogAPI.showToast(id == nil ? "已新建词典" : "已保存", tone: .success)
         }
       )
-    }
-    .refreshable {
-      await content.loadVocabulary()
     }
     .onChange(of: router.pendingAddWordTrigger) { _ in
       if router.selectedTab == .vocab {
@@ -306,7 +305,10 @@ struct VocabularyScreen: View {
     }
     .onAppear {
       router.onVocabBatchDelete = { confirmBatchDelete() }
-      router.onVocabBatchSync = { syncSelectedToKeyboard() }
+    }
+    .onChange(of: scenePhase) { phase in
+      guard phase == .active, router.selectedTab == .vocab, content.vocabularyState.value == nil else { return }
+      Task { await content.loadVocabulary() }
     }
     .task {
       if content.vocabularyState.value == nil {
@@ -319,11 +321,23 @@ struct VocabularyScreen: View {
   @ViewBuilder
   private var trailingControl: some View {
     if router.vocabSelectionMode {
-      Button("完成") {
-        AppHaptics.selection()
-        exitSelectionMode()
+      if adaptiveWindow.usesSideRail {
+        Button {
+          AppHaptics.selection()
+          exitSelectionMode()
+        } label: {
+          Image(systemName: "checkmark")
+            .font(.system(size: 16, weight: .bold))
+            .accessibilityLabel("完成选择")
+        }
+        .tint(AppDesign.accent)
+      } else {
+        Button("完成") {
+          AppHaptics.selection()
+          exitSelectionMode()
+        }
+        .font(.subheadline.weight(.semibold))
       }
-      .font(.subheadline.weight(.semibold))
     } else {
       Menu {
         Menu {
@@ -393,12 +407,6 @@ struct VocabularyScreen: View {
             Label("编辑词典", systemImage: "pencil")
           }
 
-          Button {
-            syncSelectedToKeyboard()
-          } label: {
-            Label("同步至键盘", systemImage: "arrow.triangle.2.circlepath")
-          }
-
           Divider()
 
           Button(role: .destructive) {
@@ -413,12 +421,6 @@ struct VocabularyScreen: View {
             Label("选择词条", systemImage: "checkmark.circle")
           }
 
-          Button {
-            syncSelectedToKeyboard()
-          } label: {
-            Label("同步至键盘", systemImage: "arrow.triangle.2.circlepath")
-          }
-
           Divider()
 
           Button(role: .destructive) {
@@ -429,28 +431,62 @@ struct VocabularyScreen: View {
           .disabled(content.visibleVocabulary.isEmpty)
         }
       } label: {
-        KubaiLineIcon(.more, size: 19, strokeWidth: 2.1)
-          .foregroundStyle(AppDesign.ink)
-          .frame(width: 44, height: 44)
-          .contentShape(Rectangle())
+        Label {
+          Text("词典管理")
+        } icon: {
+          Image(uiImage: KubaiIconRasterizer.image(for: .more, size: 19, strokeWidth: 2.1))
+            .renderingMode(.template)
+        }
+        .foregroundStyle(AppDesign.ink)
       }
       .accessibilityLabel("打开词条管理菜单")
     }
   }
 
   private var inlineHeaderRow: some View {
-    HStack(spacing: 8) {
+    let occlusion = adaptiveWindow.topOcclusionHorizontalInsets
+    return HStack(spacing: 8) {
       Text(navigationTitleText)
         .font(.system(size: 30, weight: .bold))
         .foregroundStyle(AppDesign.ink)
         .lineLimit(1)
         .accessibilityAddTraits(.isHeader)
+
+      if activeGroup == nil && selectedSource != .all {
+        Button {
+          AppHaptics.selection()
+          withAnimation(AppDesign.Motion.resolve(AppDesign.Motion.easeOutDefault, reduceMotion: reduceMotion)) {
+            selectedSource = .all
+          }
+        } label: {
+          HStack(spacing: 4) {
+            Text(selectedSource.title)
+              .font(.caption.weight(.semibold))
+            KubaiLineIcon(.xmark, size: 10, strokeWidth: 2.4)
+          }
+          .foregroundStyle(AppDesign.accent)
+          .padding(.horizontal, 10)
+          .padding(.vertical, 5)
+          .background(Capsule().fill(AppDesign.accentSoft))
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("清除来源筛选")
+      }
+
       Spacer(minLength: 8)
-      trailingControl
-        .frame(width: 44, height: 44)
-        .contentShape(Circle())
-        .liquidGlassCircle(interactive: true)
+
+      // On Duo vertical rail postures, `···` moves into the side rail Page Action Slot.
+      if !adaptiveWindow.usesSideRail {
+        trailingControl
+          .labelStyle(.iconOnly)
+          .frame(minWidth: 44, minHeight: 44)
+          .padding(.horizontal, router.vocabSelectionMode ? 12 : 0)
+          .contentShape(Capsule())
+          .liquidGlassCapsule(interactive: true)
+      }
     }
+    .padding(.leading, occlusion.leading)
+    .padding(.trailing, occlusion.trailing)
     .frame(minHeight: adaptiveWindow.usesCompactHeight ? 44 : 56)
     .padding(.top, adaptiveWindow.usesCompactHeight ? 4 : 8)
     .padding(.bottom, adaptiveWindow.usesCompactHeight ? 4 : 8)
@@ -531,6 +567,12 @@ struct VocabularyScreen: View {
       AppDesign.Motion.resolve(AppDesign.Motion.continuity(duration: 0.36), reduceMotion: reduceMotion),
       value: searchActive
     )
+    .onEscapeKey(isEnabled: searchActive) {
+      withAnimation(AppDesign.Motion.resolve(AppDesign.Motion.continuity(duration: 0.34), reduceMotion: reduceMotion)) {
+        searchQuery = ""
+        searchFocused = false
+      }
+    }
   }
 
   private func groupPhraseRow(_ phrase: String, in group: CoreVocabularyGroup) -> some View {
@@ -843,20 +885,6 @@ struct VocabularyScreen: View {
       confirmTitle: "删除词条"
     ) {
       peelAndDelete(ids: ids, exitSelection: true)
-    }
-  }
-
-  private func syncSelectedToKeyboard() {
-    Task {
-      do {
-        try await content.syncVocabularyToKeyboard()
-        dialogAPI.showToast("已同步至键盘", tone: .success)
-        if router.vocabSelectionMode {
-          exitSelectionMode()
-        }
-      } catch {
-        dialogAPI.showToast(error.localizedDescription, tone: .error)
-      }
     }
   }
 

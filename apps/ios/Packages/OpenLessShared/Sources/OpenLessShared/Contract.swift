@@ -387,17 +387,20 @@ public struct InputTarget: Codable, Equatable, Hashable, Sendable {
   public let documentIdentifier: String
   public let beforeHash: String
   public let afterHash: String
+  public let selectionHash: String?
   public let hostBundleHint: String?
 
   public init(
     documentIdentifier: String,
     beforeHash: String = "",
     afterHash: String = "",
+    selectionHash: String? = nil,
     hostBundleHint: String? = nil
   ) {
     self.documentIdentifier = documentIdentifier
     self.beforeHash = beforeHash
     self.afterHash = afterHash
+    self.selectionHash = selectionHash
     self.hostBundleHint = hostBundleHint
   }
 
@@ -413,25 +416,30 @@ public struct InputTarget: Codable, Equatable, Hashable, Sendable {
     return String(format: "%016llx", hash)
   }
 
-  /// After a cold handoff the host may recreate its text view. A matching app
-  /// alone is insufficient when the surrounding text belongs to a different field.
-  public func acceptsDelivery(to other: InputTarget, allowReturn: Bool, active: Bool) -> Bool {
-    let sameHost = hostBundleHint?.isEmpty == false && hostBundleHint == other.hostBundleHint
-    if let hostBundleHint, let destination = other.hostBundleHint,
-       !hostBundleHint.isEmpty, !destination.isEmpty, hostBundleHint != destination { return false }
-    if matchesDocument(other) { return true }
-    guard beforeHash == other.beforeHash, afterHash == other.afterHash else { return false }
-    return (allowReturn && sameHost) || (active && (!beforeHash.isEmpty || !afterHash.isEmpty))
+  public static func followingContextHash(_ text: String?) -> String {
+    contextHash(text.map { String($0.prefix(64)) })
   }
 
-  /// Checks whether two targets point to the same underlying input document.
+  private var hasDocumentIdentity: Bool {
+    !documentIdentifier.isEmpty && documentIdentifier != "detached" && !documentIdentifier.hasPrefix("host:")
+  }
+
+  /// A host hint may bridge a missing identifier, never two different documents.
+  /// Cursor movement and edits invalidate even a stable document identifier.
+  public func acceptsDelivery(to other: InputTarget, allowReturn: Bool, active: Bool) -> Bool {
+    guard beforeHash == other.beforeHash, afterHash == other.afterHash,
+          selectionHash == other.selectionHash else { return false }
+    if let source = hostBundleHint, let destination = other.hostBundleHint,
+       !source.isEmpty, !destination.isEmpty, source != destination { return false }
+    if hasDocumentIdentity && other.hasDocumentIdentity { return matchesDocument(other) }
+    guard documentIdentifier != "detached", other.documentIdentifier != "detached",
+          !beforeHash.isEmpty || !afterHash.isEmpty || selectionHash != nil else { return false }
+    let sameHost = hostBundleHint?.isEmpty == false && hostBundleHint == other.hostBundleHint
+    return active || (allowReturn && sameHost)
+  }
+
   public func matchesDocument(_ other: InputTarget) -> Bool {
-    guard !documentIdentifier.isEmpty,
-          !other.documentIdentifier.isEmpty,
-          documentIdentifier != "detached",
-          other.documentIdentifier != "detached"
-    else { return false }
-    return documentIdentifier == other.documentIdentifier
+    hasDocumentIdentity && other.hasDocumentIdentity && documentIdentifier == other.documentIdentifier
   }
 }
 
