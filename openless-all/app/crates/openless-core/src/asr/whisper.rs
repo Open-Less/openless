@@ -50,6 +50,7 @@ pub struct WhisperBatchASR {
     languages: Vec<String>,
     /// Custom endpoint path (default `/audio/transcriptions`; MiniMax etc. use `/speech_to_text`).
     endpoint_path: Option<String>,
+    cancelled: std::sync::atomic::AtomicBool,
     buffer: Mutex<Vec<u8>>,
 }
 
@@ -77,6 +78,7 @@ impl WhisperBatchASR {
             keywords: Vec::new(),
             languages: Vec::new(),
             endpoint_path: None,
+            cancelled: Default::default(),
             buffer: Mutex::new(Vec::new()),
         }
     }
@@ -162,6 +164,9 @@ impl WhisperBatchASR {
         let result = self.transcribe_inner(&pcm).await;
         if result.is_err() {
             let mut guard = self.buffer.lock();
+            if self.cancelled.load(std::sync::atomic::Ordering::Acquire) {
+                return result;
+            }
             if guard.is_empty() {
                 *guard = pcm;
             } else {
@@ -179,8 +184,12 @@ impl WhisperBatchASR {
         let chunks = split_pcm_by_duration(pcm, self.max_chunk_duration_ms);
         let mut texts = Vec::with_capacity(chunks.len());
 
+        let mut budget = super::batch_retry::Budget::new(
+            &self.cancelled,
+            crate::provider_rules::whisper_transcribe_timeout(duration_ms as f64 / 1000.0),
+        );
         for chunk in chunks {
-            texts.push(self.transcribe_chunk(chunk).await?);
+            texts.push(self.transcribe_chunk(chunk, &mut budget).await?);
         }
 
         Ok(RawTranscript {
@@ -189,14 +198,17 @@ impl WhisperBatchASR {
         })
     }
 
-    async fn transcribe_chunk(&self, pcm: &[u8]) -> Result<String> {
+    async fn transcribe_chunk(
+        &self,
+        pcm: &[u8],
+        budget: &mut super::batch_retry::Budget<'_>,
+    ) -> Result<String> {
         let url = transcription_url(&self.base_url, self.endpoint_path.as_deref())?;
-        let client = crate::net::http();
+        let client = crate::net::credential_http_for_url(&url);
 
         let mut include_languages = !self.languages.is_empty();
         let resp = loop {
-            // Each HTTP body owns its WAV. Rebuild it only if the provider rejects the
-            // optional language hint; normal uploads never keep a second copy.
+            // Rebuild the owned WAV only for a failed connection or rejected hint.
             let wav = encode_wav_16k_mono_pcm_bytes(pcm);
             let request = match self.request_format {
                 AsrRequestFormat::DeepSeek => {
@@ -329,10 +341,13 @@ impl WhisperBatchASR {
                 }
             };
 
-            let resp = request
-                .send()
+            let Some(resp) = budget
+                .send(request)
                 .await
-                .context("Whisper HTTP request failed")?;
+                .context("Whisper HTTP request failed")?
+            else {
+                continue;
+            };
             if let Some(report) = &self.hotword_report {
                 report.sent();
             }
@@ -388,6 +403,8 @@ impl WhisperBatchASR {
     }
 
     pub fn cancel(&self) {
+        self.cancelled
+            .store(true, std::sync::atomic::Ordering::Release);
         self.buffer.lock().clear();
     }
 }

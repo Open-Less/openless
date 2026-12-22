@@ -21,8 +21,6 @@ pub(crate) fn probe_all<'a, T>(probes: Vec<Probe<'a, T>>) -> Vec<T> {
 pub(crate) enum WriteVerification {
     /// The field holds the expected text.
     Written,
-    /// The field is unchanged, so the route silently dropped the write.
-    Missed,
     /// No trustworthy read-back (focus moved, app without AT-SPI, a rewrite).
     Unknown,
 }
@@ -179,41 +177,33 @@ impl TextInsertionSession for Session {
                 let result = session.finish(text.clone()).await;
                 let last_route = index + 1 == routes;
                 let streamed = this.streamed.load(Ordering::Acquire);
-                // Only a definite non-write may move to the next route: an
-                // explicit `Unsupported`, an unavailable captured target, or a success whose read-back shows the
-                // field is still untouched. Anything uncertain stops here so the
-                // text can never be inserted twice.
+                // An unchanged snapshot cannot exclude a pending IME commit.
+                // Only an explicit pre-dispatch rejection permits another route.
                 let unsupported =
                     matches!(&result, Err(e) if e.code == BackendErrorCode::Unsupported
-                        || (e.code != BackendErrorCode::OutcomeUnknown && e.is_target_unavailable()));
-                let claimed_write = matches!(
-                    &result,
-                    Ok(InsertOutcome::Inserted | InsertOutcome::PasteSent)
-                );
-                let missed =
-                    claimed_write && this.verified(&text).await == WriteVerification::Missed;
-                // After the first streamed chunk the tail already lives in the
-                // original field, so a miss may only be reported, never retried.
-                let retry = missed && !streamed;
-                last = Some((result, missed));
-                if last_route || streamed || (!retry && !unsupported) {
+                        || (e.code == BackendErrorCode::InvalidState && e.is_target_unavailable()));
+                last = Some(match result {
+                    Ok(InsertOutcome::Inserted | InsertOutcome::PasteSent) => {
+                        // PasteSent is the existing dispatch-only receipt. No
+                        // verifier, a timeout or a focus change is not proof.
+                        Ok(match this.verified(&text).await {
+                            WriteVerification::Written => InsertOutcome::Inserted,
+                            WriteVerification::Unknown => InsertOutcome::PasteSent,
+                        })
+                    }
+                    other => other,
+                });
+                if last_route || streamed || !unsupported {
                     break;
                 }
             }
-            let Some((result, missed)) = last else {
+            let Some(result) = last else {
                 crate::dictation_references::retire(this.session_id);
                 return Err(BackendError::new(
                     BackendErrorCode::Unsupported,
                     "No connected insertion backend",
                 ));
             };
-            if missed {
-                crate::dictation_references::retire(this.session_id);
-                return Err(BackendError::new(
-                    BackendErrorCode::Unsupported,
-                    "No insertion route wrote the text; the focused field is unchanged",
-                ));
-            }
             crate::dictation_references::retire(this.session_id);
             result
         })
@@ -258,7 +248,7 @@ mod tests {
         assert_eq!(probe_all(probes), vec![2, 4]);
         assert_eq!(calls.load(Ordering::Relaxed), 4);
     }
-    struct Fake(Option<BackendErrorCode>, Arc<AtomicUsize>);
+    struct Fake(Option<BackendErrorCode>, Arc<AtomicUsize>, InsertOutcome);
     impl TextInsertionSession for Fake {
         fn write(&self, _: String) -> BoxFuture<'static, Result<InsertWriteResult, BackendError>> {
             unreachable!()
@@ -272,10 +262,11 @@ mod tests {
         fn finish(&self, _: String) -> BoxFuture<'static, Result<InsertOutcome, BackendError>> {
             self.1.fetch_add(1, Ordering::Relaxed);
             let code = self.0;
+            let outcome = self.2;
             Box::pin(async move {
                 match code {
                     Some(code) => Err(BackendError::new(code, "offline")),
-                    None => Ok(InsertOutcome::Inserted),
+                    None => Ok(outcome),
                 }
             })
         }
@@ -379,7 +370,7 @@ mod tests {
             .unwrap();
         assert_eq!(
             session.finish("reference".into()).await,
-            Ok(InsertOutcome::Inserted)
+            Ok(InsertOutcome::PasteSent)
         );
         assert!(!crate::dictation_references::contains_session(id));
     }
@@ -470,7 +461,10 @@ mod tests {
         let calls = Arc::new(AtomicUsize::new(0));
         let sessions = codes
             .iter()
-            .map(|code| Arc::new(Fake(*code, calls.clone())) as Arc<dyn TextInsertionSession>)
+            .map(|code| {
+                Arc::new(Fake(*code, calls.clone(), InsertOutcome::Inserted))
+                    as Arc<dyn TextInsertionSession>
+            })
             .collect();
         (
             Session {
@@ -511,7 +505,11 @@ mod tests {
                 Box::pin(async move { Err(BackendError::new(code, "captured target unavailable").target_unavailable()) })
             }
         }
-        for code in [BackendErrorCode::InvalidState, BackendErrorCode::OutcomeUnknown] {
+        for code in [
+            BackendErrorCode::InvalidState,
+            BackendErrorCode::OutcomeUnknown,
+            BackendErrorCode::Cancelled,
+        ] {
             let (mut route, calls) = session(&[None], None, false);
             route.sessions.insert(0, Arc::new(Unavailable(code)));
             let result = route.finish("text".into()).await;
@@ -535,51 +533,48 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn silent_miss_falls_back_to_the_next_route() {
-        // The first route says "inserted" but the field is untouched; the
-        // second route actually writes and the read-back confirms it.
+    async fn delayed_commit_does_not_trigger_another_route() {
         let script = Scripted::new(
-            &[WriteVerification::Missed, WriteVerification::Written],
+            &[WriteVerification::Unknown, WriteVerification::Written],
             WriteVerification::Written,
         );
         let (session, calls) = session(&[None, None, None], script.verifier(), false);
         assert_eq!(
             session.finish("补插".into()).await,
-            Ok(InsertOutcome::Inserted)
+            Ok(InsertOutcome::PasteSent)
         );
-        assert_eq!(calls.load(Ordering::Relaxed), 2);
+        assert_eq!(calls.load(Ordering::Relaxed), 1);
+        assert_eq!(script.answers.lock().unwrap().len(), 1);
     }
 
     #[tokio::test]
     async fn verified_or_unknown_writes_are_never_duplicated() {
-        for verification in [WriteVerification::Written, WriteVerification::Unknown] {
+        for (verification, expected) in [
+            (WriteVerification::Written, InsertOutcome::Inserted),
+            (WriteVerification::Unknown, InsertOutcome::PasteSent),
+        ] {
             let script = Scripted::new(&[], verification);
-            let (session, calls) = session(&[None, None, None], script.verifier(), false);
-            assert_eq!(
-                session.finish("text".into()).await,
-                Ok(InsertOutcome::Inserted)
-            );
-            assert_eq!(calls.load(Ordering::Relaxed), 1);
+            for receipt in [InsertOutcome::Inserted, InsertOutcome::PasteSent] {
+                let (mut route, calls) = session(&[None, None], script.verifier(), false);
+                route.sessions[0] = Arc::new(Fake(None, calls.clone(), receipt));
+                assert_eq!(route.finish("text".into()).await, Ok(expected));
+                assert_eq!(calls.load(Ordering::Relaxed), 1);
+            }
         }
     }
 
     #[tokio::test]
     async fn streamed_text_is_never_reinserted_by_another_route() {
-        // A streamed tail already belongs to the original field: a read-back
-        // miss may be reported, but another route must never be tried.
-        let script = Scripted::new(&[], WriteVerification::Missed);
+        let script = Scripted::new(&[], WriteVerification::Unknown);
         let (session, calls) = session(&[None, None], script.verifier(), true);
-        let error = session.finish("streamed".into()).await.unwrap_err();
-        assert_eq!(error.code, BackendErrorCode::Unsupported);
+        assert_eq!(session.finish("streamed".into()).await, Ok(InsertOutcome::PasteSent));
         assert_eq!(calls.load(Ordering::Relaxed), 1);
     }
 
     #[tokio::test]
-    async fn last_route_silent_miss_surfaces_a_non_write() {
-        let script = Scripted::new(&[], WriteVerification::Missed);
-        let (session, calls) = session(&[None], script.verifier(), false);
-        let error = session.finish("lost".into()).await.unwrap_err();
-        assert_eq!(error.code, BackendErrorCode::Unsupported);
+    async fn no_verifier_means_dispatch_only() {
+        let (session, calls) = session(&[None, None], None, false);
+        assert_eq!(session.finish("text".into()).await, Ok(InsertOutcome::PasteSent));
         assert_eq!(calls.load(Ordering::Relaxed), 1);
     }
 
@@ -605,7 +600,7 @@ mod tests {
             }
         }
         let calls = Arc::new(AtomicUsize::new(0));
-        let script = Scripted::new(&[], WriteVerification::Missed);
+        let script = Scripted::new(&[], WriteVerification::Written);
         let session = Session {
             session_id: SessionId::new(),
             retention: Default::default(),

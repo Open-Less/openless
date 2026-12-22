@@ -33,7 +33,7 @@ const CONTROLLER_TIMEOUT: Duration = Duration::from_secs(2);
 
 #[cfg(target_os = "linux")]
 fn preedit_ready(insertion_ready: bool, xml: &str) -> bool {
-    insertion_ready && xml.contains("UpdateDictationPreedit") && xml.contains("CancelDictationTarget")
+    insertion_ready && xml.contains("UpdateDictationPreedit") && xml.contains("UpdateOriginalDictationPreedit") && xml.contains("CancelDictationTarget")
 }
 
 pub fn plugin_diagnostics() -> serde_json::Value {
@@ -53,7 +53,8 @@ pub fn plugin_diagnostics() -> serde_json::Value {
                 let loaded = xml.contains(INTERFACE);
                 result["loaded"] = loaded.into();
                 result["insertionReady"] = (loaded && xml.contains("CaptureFocusedDictationTarget")
-                    && xml.contains("CommitDictationTarget") && xml.contains("CommitLocalDictationTarget")).into();
+                    && xml.contains("CommitDictationTarget") && xml.contains("CommitLocalDictationTarget")
+                    && xml.contains("CommitOriginalDictationTarget")).into();
                 result["preeditReady"] = preedit_ready(result["insertionReady"] == true, &xml).into();
                 result["hotkeysReady"] = (loaded && xml.contains("SetHotkeyRaw") && xml.contains("SetSkipAutoStyleHotkeyRaw") && xml.contains("DictationKeyEvent")).into();
                 result["metadataReady"] = xml.contains("DictationTargetProgram").into();
@@ -538,7 +539,7 @@ impl TextInserter for Fcitx5TextInserter {
         use std::sync::atomic::Ordering;
         openless_core::ports::InsertionSessionPolicy {
             allow_streaming: false,
-            composition_input: preferences.windows_composition_input && self.bound.as_ref().is_some_and(|target| {
+            composition_input: (preferences.streaming_insert || preferences.windows_composition_input) && self.bound.as_ref().is_some_and(|target| {
                 target.captured.load(Ordering::Acquire) && !target.released.load(Ordering::Acquire)
             }) && streaming_preview_available(),
         }
@@ -597,6 +598,7 @@ impl TextInserter for Fcitx5TextInserter {
                 clipboard_fallback,
                 ticket,
                 target,
+                follow_cursor: context.insertion.insert_at_current_cursor,
                 restore_clipboard: context.insertion.restore_clipboard_after_paste,
                 closed: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
                 delivery: Default::default(),
@@ -607,6 +609,7 @@ impl TextInserter for Fcitx5TextInserter {
 
 #[derive(Clone)]
 struct Fcitx5InsertionSession {
+    follow_cursor: bool,
     preedit: std::sync::Arc<std::sync::atomic::AtomicBool>,
     clipboard_fallback: bool,
     ticket: String,
@@ -674,6 +677,7 @@ impl Fcitx5InsertionSession {
             {
                 let insertion_text = text.clone();
                 let ticket = self.ticket.clone();
+                let method = if self.follow_cursor { "CommitLocalDictationTarget" } else { "CommitOriginalDictationTarget" };
                 let restore = self.restore_clipboard;
                 let plan = uuid::Uuid::parse_str(&ticket).ok().map(|id| crate::dictation_references::delivery_plan(openless_core::SessionId::from_uuid(id), &insertion_text))
                     .filter(|parts| parts.iter().any(|p| matches!(p, openless_core::dictation_references::DeliveryPart::Image { .. })));
@@ -685,7 +689,7 @@ impl Fcitx5InsertionSession {
                     if owner().is_none() {
                         return Err(BackendError::new(BackendErrorCode::Unsupported, "Fcitx disconnected before commit"));
                     }
-                    dispatch_dictation("CommitLocalDictationTarget", &ticket, &insertion_text)
+                    dispatch_dictation(method, &ticket, &insertion_text)
                         .map(|()| InsertOutcome::Inserted)
                 })
                 .await.unwrap_or_else(|error| Err(unknown_write(error)));
@@ -752,7 +756,8 @@ impl TextInsertionSession for Fcitx5InsertionSession {
                 if !session.preedit.load(Ordering::Acquire) || !session.target.captured.load(Ordering::Acquire) {
                     return Err(BackendError::new(BackendErrorCode::Unsupported, "Fcitx preedit unavailable"));
                 }
-                let result = send_bool_message_with_timeout("UpdateDictationPreedit",
+                let method = if session.follow_cursor { "UpdateDictationPreedit" } else { "UpdateOriginalDictationPreedit" };
+                let result = send_bool_message_with_timeout(method,
                     |message| message.append2(session.ticket, text), Duration::from_millis(250));
                 if !matches!(result, Ok(true)) {
                     session.preedit.store(false, Ordering::Release);
@@ -1935,7 +1940,8 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[test]
     fn old_or_incomplete_plugin_never_advertises_preedit() {
-        let methods = "UpdateDictationPreedit CancelDictationTarget";
+        let methods = "UpdateDictationPreedit UpdateOriginalDictationPreedit CancelDictationTarget";
+        assert!(!preedit_ready(true, "UpdateDictationPreedit CancelDictationTarget"));
         assert!(preedit_ready(true, methods));
         assert!(!preedit_ready(false, methods));
         assert!(!preedit_ready(true, "CancelDictationTarget"));
@@ -1976,22 +1982,22 @@ mod tests {
             connection.start_receive(rule, Box::new(move |message, connection| {
                 match message.member().as_deref() {
                     Some("Introspect") => {
-                        let xml = format!("{INTERFACE} CaptureFocusedDictationTarget CommitDictationTarget CommitLocalDictationTarget CancelDictationTarget UpdateDictationPreedit");
+                        let xml = format!("{INTERFACE} CaptureFocusedDictationTarget CommitDictationTarget CommitLocalDictationTarget CommitOriginalDictationTarget CancelDictationTarget UpdateDictationPreedit UpdateOriginalDictationPreedit");
                         connection.send(message.method_return().append1(xml)).unwrap();
                     }
                     Some("CaptureFocusedDictationTarget") => { connection.send(message.method_return().append1(true)).unwrap(); }
                     Some("DictationTargetProgram") => { connection.send(message.method_return().append1("editor")).unwrap(); }
-                    Some("UpdateDictationPreedit") => {
+                    Some("UpdateOriginalDictationPreedit") => {
                         let (ticket, text) = message.read2::<String, String>().unwrap();
                         let accepted = text != "拒绝";
                         updates.send((ticket, text)).unwrap();
                         connection.send(message.method_return().append1(accepted)).unwrap();
                     }
-                    Some("CommitLocalDictationTarget" | "CommitDictationTarget") => {
-                        let expected = if server_commits.load(Ordering::SeqCst) == 2 {
-                            "CommitDictationTarget" // explicit chunk write remains strictly bound
-                        } else {
-                            "CommitLocalDictationTarget"
+                    Some("CommitLocalDictationTarget" | "CommitOriginalDictationTarget" | "CommitDictationTarget") => {
+                        let expected = match server_commits.load(Ordering::SeqCst) {
+                            0 => "CommitOriginalDictationTarget",
+                            1 => "CommitLocalDictationTarget",
+                            _ => "CommitDictationTarget", // explicit chunk remains bound even with follow enabled
                         };
                         assert_eq!(message.member().as_deref(), Some(expected));
                         let (_, text) = message.read2::<String, String>().unwrap();
@@ -2014,27 +2020,30 @@ mod tests {
         });
         started.recv_timeout(Duration::from_secs(2)).unwrap();
         // A corrected prefix must not leave the interim transcript in the field.
-        let begin = |enabled| async move {
+        let begin = |streaming, explicit| async move {
             let id = openless_core::SessionId::new();
             let target = Fcitx5TextInserter::new(false).capture_target_for_session(id).unwrap();
             let route = crate::routes::bind(vec![target], None).unwrap();
             let mut context = openless_core::DictationContext::default();
             let mut preferences = openless_core::shared_types::UserPreferences::default();
-            preferences.windows_composition_input = enabled;
+            preferences.streaming_insert = streaming;
+            preferences.windows_composition_input = explicit;
             let policy = route.inserter.resolve_session_policy(&preferences, None);
-            assert_eq!(policy.composition_input, enabled);
+            assert_eq!(policy.composition_input, streaming || explicit);
             assert!(!policy.allow_streaming);
             context.insertion.composition_input = policy.composition_input;
             (id, route.inserter.begin(id, Arc::new(context)).await.unwrap())
         };
-        let (_, disabled) = begin(false).await;
+        let (_, disabled) = begin(false, false).await;
         assert!(disabled.update_composition("关闭".into()).await.is_err());
         disabled.cancel().await.unwrap();
-        let (_, cancelled) = begin(true).await;
+        let (_, both) = begin(true, true).await;
+        both.cancel().await.unwrap();
+        let (_, cancelled) = begin(false, true).await;
         let pending = cancelled.update_composition("过期".into());
         cancelled.cancel().await.unwrap();
         assert!(pending.await.is_err());
-        let (id, session) = begin(true).await;
+        let (id, session) = begin(true, false).await;
         assert!(!session.supports_streaming());
         for text in ["明天去北京", "今天去北京", "", "拒绝"] {
             assert_eq!(session.update_composition(text.into()).await.is_ok(), text != "拒绝");
@@ -2043,7 +2052,8 @@ mod tests {
         assert!(session.update_composition("失败后".into()).await.is_err());
         assert_eq!(commits.load(Ordering::SeqCst), 0);
         let corrected = format!("今天去北京，{}结束。", "多行长中文🙂\n".repeat(2048));
-        assert_eq!(session.finish(corrected.clone()).await.unwrap(), InsertOutcome::Inserted);
+        // The isolated bus acknowledges dispatch, not client-side visibility.
+        assert_eq!(session.finish(corrected.clone()).await.unwrap(), InsertOutcome::PasteSent);
         assert_eq!(received.recv_timeout(Duration::from_secs(2)).unwrap(), corrected);
         assert!(session.finish(corrected).await.is_err());
         assert!(session.update_composition("迟到".into()).await.is_err());
@@ -2054,7 +2064,7 @@ mod tests {
             let target = Arc::new(FcitxTargetLease::new(openless_core::SessionId::new()));
             target.captured.store(true, Ordering::Release);
             let session = Fcitx5InsertionSession {
-                clipboard_fallback: true, ticket: target.ticket.clone(), target,
+                follow_cursor: true, clipboard_fallback: true, ticket: target.ticket.clone(), target,
                 restore_clipboard: false, preedit: Arc::default(), closed: Arc::default(), delivery: Default::default(),
             };
             assert!(!session.supports_streaming());

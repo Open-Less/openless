@@ -458,31 +458,19 @@ pub(crate) fn capture(access: &crate::TextAccess) -> Option<CapturedTextTarget> 
 /// the session context asks for it (handled by caller via finish outcome).
 pub(crate) fn capture_synthetic_paste(access: &crate::TextAccess) -> Option<CapturedTextTarget> {
     let live = live_session()?;
-    // Refuse sensitive programs: pasting would land dictated text in e.g. a
-    // password field. capture_keyboard already rejects selections; also
-    // require a verifiable keyboard target when AT-SPI is available, but
-    // allow capture without it (portal-only environments).
-    let keyboard = access.capture_keyboard().ok();
-    if let Some(target) = &keyboard {
-        if !target.focused() {
-            return None;
-        }
-    } else if let Some(program) = crate::active_window::detect_active_program() {
-        if crate::host_context::is_sensitive_program(&program) {
-            return None;
-        }
-    }
+    // Portal authorization alone cannot prove the destination or selection.
+    let keyboard = access.capture_keyboard().ok()?;
     Some(CapturedTextTarget {
         inserter: Arc::new(PasteFrozen {
             live,
-            target: keyboard.map(Arc::new),
+            target: Arc::new(keyboard),
         }),
         host_context: Arc::new(NoopHostContextAdapter),
     })
 }
 struct PasteFrozen {
     live: Arc<Live>,
-    target: Option<Arc<crate::text_access::KeyboardTarget>>,
+    target: Arc<crate::text_access::KeyboardTarget>,
 }
 const KEYSYM_CTRL_L: i32 = 0xffe3;
 const KEYSYM_V: i32 = 0x76;
@@ -498,9 +486,10 @@ impl TextInserter for PasteFrozen {
     fn begin(
         &self,
         _: SessionId,
-        _: Arc<DictationContext>,
+        context: Arc<DictationContext>,
     ) -> BoxFuture<'static, Result<Arc<dyn TextInsertionSession>, BackendError>> {
         let session = PasteSession {
+            follow_cursor: context.insertion.insert_at_current_cursor,
             live: self.live.clone(),
             target: self.target.clone(),
             done: Arc::default(),
@@ -510,8 +499,9 @@ impl TextInserter for PasteFrozen {
     }
 }
 struct PasteSession {
+    follow_cursor: bool,
     live: Arc<Live>,
-    target: Option<Arc<crate::text_access::KeyboardTarget>>,
+    target: Arc<crate::text_access::KeyboardTarget>,
     done: Arc<AtomicBool>,
     cancelled: Arc<AtomicBool>,
 }
@@ -533,16 +523,24 @@ impl TextInsertionSession for PasteSession {
         let target = self.target.clone();
         let done = self.done.clone();
         let cancelled = self.cancelled.clone();
+        let follow = self.follow_cursor;
         Box::pin(async move {
             if done.swap(true, Ordering::AcqRel) { return Err(failure(BackendErrorCode::InvalidState)); }
             tokio::task::spawn_blocking(move || {
-                if let Some(t) = &target { t.validate(&text)?; }
+                let target = target.prepare(&text, follow)?;
                 // Clipboard first: a lost clipboard write is a definite
                 // non-write (Unsupported) so the router does not duplicate.
                 crate::clipboard_fallback::copy_to_system_clipboard(&text)
                     .map_err(|_| failure(BackendErrorCode::Unsupported))?;
                 let mut dispatched = false;
                 for (symbol, pressed) in paste_keysyms() {
+                    if pressed && target.validate(&text).is_err() {
+                        if dispatched {
+                            let _ = notify(&live, KEYSYM_CTRL_L, false);
+                            return Err(failure(BackendErrorCode::OutcomeUnknown));
+                        }
+                        return Err(failure(BackendErrorCode::InvalidState));
+                    }
                     if cancelled.load(Ordering::Acquire) || !live.alive.load(Ordering::Acquire)
                         || crate::session_lifecycle::capture_blocked()
                         || owner(&live.connection).as_deref() != Some(&live.owner) {
@@ -552,13 +550,11 @@ impl TextInsertionSession for PasteSession {
                     dispatched = true;
                     r?;
                 }
-                if let Some(t) = &target {
-                    let deadline = Instant::now() + Duration::from_millis(300);
-                    loop {
-                        if t.verifies(&text) { break; }
-                        if Instant::now() >= deadline { return Err(failure(BackendErrorCode::OutcomeUnknown)); }
-                        std::thread::sleep(Duration::from_millis(10));
-                    }
+                let deadline = Instant::now() + Duration::from_millis(300);
+                loop {
+                    if target.verifies(&text) { break; }
+                    if Instant::now() >= deadline { return Err(failure(BackendErrorCode::OutcomeUnknown)); }
+                    std::thread::sleep(Duration::from_millis(10));
                 }
                 Ok(InsertOutcome::PasteSent)
             }).await.map_err(|_| failure(BackendErrorCode::OutcomeUnknown))?
@@ -578,9 +574,10 @@ impl TextInserter for Frozen {
     fn begin(
         &self,
         _: SessionId,
-        _: Arc<DictationContext>,
+        context: Arc<DictationContext>,
     ) -> BoxFuture<'static, Result<Arc<dyn TextInsertionSession>, BackendError>> {
         let session = KeyboardSession {
+            follow_cursor: context.insertion.insert_at_current_cursor,
             live: self.live.clone(),
             target: self.target.clone(),
             done: Arc::default(),
@@ -590,6 +587,7 @@ impl TextInserter for Frozen {
     }
 }
 struct KeyboardSession {
+    follow_cursor: bool,
     live: Arc<Live>,
     target: Arc<crate::text_access::KeyboardTarget>,
     done: Arc<AtomicBool>,
@@ -615,13 +613,14 @@ impl TextInsertionSession for KeyboardSession {
         let target = self.target.clone();
         let done = self.done.clone();
         let cancelled = self.cancelled.clone();
+        let follow = self.follow_cursor;
         Box::pin(async move {
             if done.swap(true, Ordering::AcqRel) {
                 return Err(failure(BackendErrorCode::InvalidState));
             }
             let symbols = symbols(&text)?;
             tokio::task::spawn_blocking(move || {
-                target.validate(&text)?;
+                let target = target.prepare(&text, follow)?;
                 let mut dispatched = false;
                 let effect_deadline = Instant::now() + Duration::from_secs(5);
                 for symbol in symbols {

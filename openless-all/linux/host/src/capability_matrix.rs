@@ -82,33 +82,136 @@ fn annotate_connections(result: &mut Value) {
     }
 }
 
-fn backend_group(ids: impl IntoIterator<Item = &'static str>, selected: Option<&str>) -> Value {
+// Only prerequisite discovery. A selected policy is not an end-to-end test.
+fn backend_group(
+    ids: impl IntoIterator<Item = &'static str>,
+    selected: Option<&str>,
+    probe: impl Fn(&str) -> Option<bool>,
+) -> Value {
     Value::Array(ids.into_iter().map(|id| {
-        let selected = selected == Some(id);
-        json!({
-            "id": id,
-            "available": if selected { Some(true) } else { None },
-            "probeState": if selected { "selected" } else { "not-implemented" },
-            "explanation": if selected {
-                "Selected by the runtime's safe fallback policy for this desktop session."
-            } else {
-                "Independent probing is not implemented for this backend. Diagnostics are disabled. Runtime checks sources in your configured order when requested and skips failures."
-            }
-        })
+        let detected = probe(id);
+        json!({"id":id, "selected":selected == Some(id), "discoverable":detected,
+            "available":detected.filter(|v| !*v),
+            "probeState":match detected { Some(true) => "detected", Some(false) => "unavailable", None => "unknown" }})
     }).collect())
 }
 
-fn portal_interfaces() -> Option<String> {
-    let connection = dbus::blocking::Connection::new_session().ok()?;
-    let proxy = connection.with_proxy(
-        "org.freedesktop.portal.Desktop",
-        "/org/freedesktop/portal/desktop",
-        Duration::from_millis(500),
-    );
-    let (xml,): (String,) = proxy
+// None = failed/unknown, Some(empty) = no current owner. Never send a
+// request to an activatable destination, including after an owner race.
+fn owner_xml(bus: Option<&dbus::blocking::Connection>, name: &str, path: &str) -> Option<String> {
+    let bus = bus?;
+    let timeout = Duration::from_millis(350);
+    let daemon = bus.with_proxy("org.freedesktop.DBus", "/org/freedesktop/DBus", timeout);
+    let owner: Result<(String,), _> =
+        daemon.method_call("org.freedesktop.DBus", "GetNameOwner", (name,));
+    let owner = match owner {
+        Ok((owner,)) if owner.starts_with(':') => owner,
+        Err(e) if e.name() == Some("org.freedesktop.DBus.Error.NameHasNoOwner") => {
+            return Some(String::new())
+        }
+        _ => return None,
+    };
+    let (xml,): (String,) = bus
+        .with_proxy(owner, path, timeout)
         .method_call("org.freedesktop.DBus.Introspectable", "Introspect", ())
         .ok()?;
-    Some(xml)
+    (!xml.is_empty() && xml.len() <= 512 * 1024).then_some(xml)
+}
+
+fn provides(xml: Option<&str>, interface: &str, methods: &[&str]) -> Option<bool> {
+    let xml = xml?;
+    if xml.is_empty() {
+        return Some(false);
+    }
+    let doc = roxmltree::Document::parse_with_options(
+        xml,
+        roxmltree::ParsingOptions {
+            allow_dtd: true,
+            nodes_limit: 20000,
+            ..Default::default()
+        },
+    )
+    .ok()?;
+    let root = doc.root_element();
+    if !root.has_tag_name("node") {
+        return None;
+    }
+    let found = root.children().any(|i| {
+        i.has_tag_name("interface")
+            && i.attribute("name") == Some(interface)
+            && methods.iter().all(|m| {
+                i.children()
+                    .any(|n| n.has_tag_name("method") && n.attribute("name") == Some(*m))
+            })
+    });
+    Some(found)
+}
+
+fn env_present(name: &str) -> bool {
+    std::env::var(name).is_ok_and(|s| !s.trim().is_empty())
+}
+fn tool_present(program: &str) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    let path = std::env::var_os("PATH").unwrap_or_else(|| "/usr/bin:/bin".into());
+    std::env::split_paths(&path).any(|dir| {
+        dir.is_absolute()
+            && std::fs::metadata(dir.join(program))
+                .is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+    })
+}
+fn compositor(bus: Option<&dbus::blocking::Connection>, wayland: bool, x11: bool) -> Option<bool> {
+    if [
+        ("HYPRLAND_INSTANCE_SIGNATURE", "hyprctl"),
+        ("NIRI_SOCKET", "niri"),
+        ("SWAYSOCK", "swaymsg"),
+    ]
+    .iter()
+    .any(|(key, tool)| env_present(key) && tool_present(tool))
+    {
+        return Some(true);
+    }
+    if !wayland && !std::env::var("XDG_SESSION_TYPE").is_ok_and(|v| v == "wayland") {
+        return Some(x11);
+    }
+    if !crate::floating_window::is_gnome_desktop(
+        std::env::var("XDG_CURRENT_DESKTOP").ok().as_deref(),
+    ) {
+        return Some(false);
+    }
+    let xml = owner_xml(
+        bus,
+        "org.gnome.Shell.Introspect",
+        "/org/gnome/Shell/Introspect",
+    );
+    provides(
+        xml.as_deref(),
+        "org.gnome.Shell.Introspect",
+        &["GetWindows"],
+    )
+}
+
+fn overlay_probe(
+    id: &str,
+    wayland: bool,
+    x11: bool,
+    snapshot: Option<crate::foreign_toplevel::RegistrySnapshot>,
+) -> Option<bool> {
+    match id {
+        "x11Popup" => Some(!wayland && x11),
+        "waylandLayerShell" | "waylandXdgToplevel" if !wayland => Some(false),
+        "waylandLayerShell" => snapshot.map(|s| s.compositor && s.layer),
+        "waylandXdgToplevel" => snapshot.map(|s| s.compositor && s.xdg),
+        _ => None,
+    }
+}
+
+fn passive_fact(ready: Option<bool>) -> Value {
+    match ready {
+        Some(ready) => fact(Some(ready), None, ready),
+        None => {
+            json!({"compiled":true,"discoverable":null,"authorized":null,"available":null,"probeState":"unknown"})
+        }
+    }
 }
 
 pub fn matrix(
@@ -117,8 +220,20 @@ pub fn matrix(
     priority: &[openless_core::LinuxInsertionBackend],
 ) -> Value {
     let mut data = input_status(access, shortcuts, priority);
-    let interfaces = portal_interfaces();
-    let portal = |name: &str| interfaces.as_ref().map(|xml| xml.contains(name));
+    let bus = dbus::blocking::Connection::new_session().ok();
+    let interfaces = owner_xml(
+        bus.as_ref(),
+        "org.freedesktop.portal.Desktop",
+        "/org/freedesktop/portal/desktop",
+    );
+    // An inactive portal can still be authorized later by an explicit action.
+    let portal = |name: &str| {
+        provides(
+            interfaces.as_deref().filter(|xml| !xml.is_empty()),
+            name,
+            &[],
+        )
+    };
     let mut result = data["insertion"].take();
     // Linux advanced-feature declarations. Cursor context and hand-edit
     // observation ride the same verified editable AT-SPI target (plus the
@@ -138,11 +253,8 @@ pub fn matrix(
         text_ready,
         text_ready == Some(true),
     );
-    result["clipboardMaterials"] = fact(
-        None,
-        data["text"]["clipboardMaterialAvailable"].as_bool(),
-        data["text"]["clipboardMaterialAvailable"].as_bool() == Some(true),
-    );
+    let clipboard_live = data["text"]["clipboardMaterialAvailable"].as_bool();
+    result["clipboardMaterials"] = passive_fact(clipboard_live);
     result["streamingRawPreview"] = fact(
         data["fcitx"]["daemonRunning"].as_bool(),
         data["text"]["streamingRawPreviewAvailable"].as_bool(),
@@ -170,11 +282,29 @@ pub fn matrix(
         portal("org.freedesktop.portal.RemoteDesktop")
     };
     result["remoteDesktopKeyboard"]["discoverable"] = json!(remote);
-    let protocols = crate::foreign_toplevel::protocols();
-    let toplevel = protocols.map(|p| p.0);
-    let activation = protocols.map(|p| p.1);
-    result["extForeignToplevelList"] = fact(toplevel, None, toplevel == Some(true));
-    result["xdgActivation"] = fact(activation, None, activation == Some(true));
+    result["syntheticCtrlV"]["discoverable"] = json!(remote);
+    for id in ["remoteDesktopKeyboard", "syntheticCtrlV", "globalShortcuts"] {
+        if result[id]["authorized"] == false && result[id]["discoverable"] != false {
+            result[id]["probeState"] = json!("authorization-required");
+        }
+    }
+    let wayland = env_present("WAYLAND_DISPLAY");
+    let x11 = env_present("DISPLAY");
+    let registry = wayland
+        .then(crate::foreign_toplevel::registry_snapshot)
+        .flatten();
+    let toplevel = if wayland {
+        registry.map(|s| s.toplevel)
+    } else {
+        Some(false)
+    };
+    let activation = if wayland {
+        registry.map(|s| s.activation)
+    } else {
+        Some(false)
+    };
+    result["extForeignToplevelList"] = passive_fact(toplevel);
+    result["xdgActivation"] = passive_fact(activation);
     let flatpak = crate::sandbox_secret::sandboxed();
     let ready = flatpak && crate::sandbox_secret::ready();
     result["sandboxSecrets"] = fact(Some(flatpak), Some(ready), ready);
@@ -191,21 +321,71 @@ pub fn matrix(
         .map(|backend| backend.as_str())
         .collect();
     result["clipboardCandidates"] = json!(clipboard);
-    result["nativeClipboard"] = fact(None, None, crate::clipboard::supported());
-    let overlay = match crate::floating_window::floating_backend_for_environment() {
+    result["nativeClipboard"] = passive_fact(clipboard_live);
+    let priority = crate::overlay_backend_priority().get();
+    let overlay = match crate::floating_window::floating_backend_with_priority(
+        wayland.then_some("wayland"),
+        x11.then_some("x11"),
+        registry.map(|s| s.layer),
+        &priority,
+    ) {
         crate::floating_window::FloatingBackend::WaylandLayerShell => Some("waylandLayerShell"),
         crate::floating_window::FloatingBackend::WaylandXdgToplevel => Some("waylandXdgToplevel"),
         crate::floating_window::FloatingBackend::X11Popup => Some("x11Popup"),
         crate::floating_window::FloatingBackend::Unavailable => None,
     };
+    let plugin = owner_xml(
+        bus.as_ref(),
+        crate::fcitx5::DESTINATION,
+        crate::fcitx5::OBJECT_PATH,
+    );
+    let fcitx = |methods: &[&str]| provides(plugin.as_deref(), crate::fcitx5::INTERFACE, methods);
+    let text = data["text"]["enabled"].as_bool();
+    let active = backend_group(
+        crate::active_app_backend_priority()
+            .get()
+            .into_iter()
+            .map(|b| b.id()),
+        None,
+        |id| match id {
+            "fcitx5" => fcitx(&["GetFocusedInputProgram"]),
+            "atSpi2" => text,
+            "foreignToplevel" => toplevel,
+            "compositor" => compositor(bus.as_ref(), wayland, x11),
+            _ => None,
+        },
+    );
+    let selection = backend_group(
+        crate::selection_backend_priority()
+            .get()
+            .into_iter()
+            .map(|b| b.id()),
+        None,
+        |id| match id {
+            "fcitx5" => fcitx(&[
+                "CaptureSelectionTarget",
+                "ApplySelectionTarget",
+                "CaptureFocusedSelectionTarget",
+                "ApplyFocusedSelectionTarget",
+                "GetSelectionText",
+            ]),
+            "atSpi2" => text,
+            "primary" => Some(
+                (wayland && tool_present("wl-paste"))
+                    || (x11 && (tool_present("xclip") || tool_present("xsel"))),
+            ),
+            _ => None,
+        },
+    );
+    let overlays = backend_group(priority.into_iter().map(|b| b.id()), overlay, |id| {
+        overlay_probe(id, wayland, x11, registry)
+    });
     result["backendGroups"] = json!({
-        "overlay": backend_group(crate::overlay_backend_priority().get().into_iter().map(|backend| backend.id()), overlay),
-        "activeApp": backend_group(crate::active_app_backend_priority().get().into_iter().map(|backend| backend.id()), None),
-        "selection": backend_group(crate::selection_backend_priority().get().into_iter().map(|backend| backend.id()), None),
+        "overlay": overlays, "activeApp": active, "selection": selection,
         "overlayFallback": overlay,
         "targetFallback": "Resolved on demand without capturing a target during diagnostics."
     });
-    result["unknownMeansNotProbed"] = json!(true);
+    result["unknownMeansNotProbed"] = json!(false);
     annotate_connections(&mut result);
     result
 }
@@ -246,37 +426,67 @@ mod priority_tests {
     use openless_core::LinuxInsertionBackend::{AtSpi, Ibus};
 
     #[test]
-    fn unimplemented_independent_probes_are_never_reported_as_available() {
-        let group = backend_group(["first", "selected", "last"], Some("selected"));
-        assert_eq!(group[0]["id"], "first");
-        assert!(group[0]["available"].is_null());
-        assert_eq!(group[0]["probeState"], "not-implemented");
-        assert_eq!(group[1]["available"], true);
-        assert!(group[2]["available"].is_null());
+    fn passive_checks_do_not_claim_runtime_success() {
+        let group = backend_group(
+            ["first", "selected", "last"],
+            Some("selected"),
+            |id| match id {
+                "first" => Some(false),
+                "selected" => Some(true),
+                _ => None,
+            },
+        );
+        assert_eq!(group[0]["available"], false);
+        assert_eq!(group[1]["selected"], true);
+        assert_eq!(group[1]["probeState"], "detected");
+        assert!(group[1]["available"].is_null());
+        assert_eq!(group[2]["probeState"], "unknown");
+        assert!(passive_fact(None)["available"].is_null());
     }
-
     #[test]
     fn every_configurable_backend_has_a_diagnostic_entry() {
-        let overlay = backend_group(
-            openless_core::LinuxOverlayBackend::ALL.map(|backend| backend.id()),
-            None,
+        let overlay = openless_core::LinuxOverlayBackend::ALL.map(|b| b.id());
+        let active = openless_core::LinuxActiveAppBackend::ALL.map(|b| b.id());
+        let selection = openless_core::LinuxSelectionBackend::ALL.map(|b| b.id());
+        assert_eq!((overlay.len(), active.len(), selection.len()), (3, 4, 3));
+        for ids in [&overlay[..], &active[..], &selection[..]] {
+            let group = backend_group(ids.iter().copied(), None, |_| None);
+            assert_eq!(group.as_array().unwrap().len(), ids.len());
+            for (index, id) in ids.iter().enumerate() {
+                assert_eq!(group[index]["id"], *id);
+                assert!(group[index]["available"].is_null());
+            }
+        }
+    }
+    #[test]
+    fn registry_timeout_and_xwayland_are_not_overlay_successes() {
+        assert_eq!(overlay_probe("waylandXdgToplevel", true, true, None), None);
+        assert_eq!(overlay_probe("x11Popup", true, true, None), Some(false));
+        assert_eq!(overlay_probe("x11Popup", false, true, None), Some(true));
+        let registry = crate::foreign_toplevel::RegistrySnapshot {
+            compositor: true,
+            xdg: true,
+            ..Default::default()
+        };
+        assert_eq!(
+            overlay_probe("waylandXdgToplevel", true, true, Some(registry)),
+            Some(true)
         );
-        let active = backend_group(
-            openless_core::LinuxActiveAppBackend::ALL.map(|backend| backend.id()),
-            None,
+        assert_eq!(
+            overlay_probe("waylandLayerShell", true, true, Some(registry)),
+            Some(false)
         );
-        let selection = backend_group(
-            openless_core::LinuxSelectionBackend::ALL.map(|backend| backend.id()),
-            None,
+    }
+    #[test]
+    fn introspection_matches_exact_interface_and_methods() {
+        let xml = Some(
+            r#"<node><interface name="plugin"><method name="ReadExtra"/></interface><interface name="other"><method name="Read"/></interface></node>"#,
         );
-        assert_eq!(overlay.as_array().unwrap().len(), 3);
-        assert_eq!(active.as_array().unwrap().len(), 4);
-        assert_eq!(selection.as_array().unwrap().len(), 3);
-        assert!(selection
-            .as_array()
-            .unwrap()
-            .iter()
-            .all(|entry| entry["available"].is_null()));
+        assert_eq!(provides(xml, "plugin", &["Read"]), Some(false));
+        assert_eq!(provides(xml, "plugin", &["ReadExtra"]), Some(true));
+        assert_eq!(provides(Some(""), "plugin", &[]), Some(false));
+        assert_eq!(provides(Some("bad"), "plugin", &[]), None);
+        assert_eq!(provides(None, "plugin", &[]), None);
     }
 
     #[test]

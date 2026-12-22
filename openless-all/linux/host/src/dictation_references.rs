@@ -254,8 +254,8 @@ pub(crate) fn delivery_plan(id: SessionId, text: &str) -> Vec<DeliveryPart> {
     let data = session.data.lock().unwrap();
     openless_core::dictation_references::delivery_plan(text, &data.collector.references)
 }
-pub fn supported() -> bool {
-    crate::clipboard::supported()
+pub fn supported() -> Option<bool> {
+    crate::clipboard::passive_status()
 }
 #[derive(Default)]
 pub struct Feedback {

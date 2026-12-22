@@ -696,6 +696,19 @@ public:
         return !panel.preedit().empty() || panel.candidateList() ||
             !panel.auxUp().empty() || !panel.auxDown().empty();
     }
+    bool originalFocus(const std::string &ticket) {
+        const auto source = dictationTargets_.find(ticket);
+        const auto epoch = dictationEpoch_.find(ticket);
+        return source != dictationTargets_.end() && epoch != dictationEpoch_.end() &&
+            epoch->second == focusEpoch_ && source->second == focusedInputContext();
+    }
+    bool updateOriginalDictationPreedit(const std::string &ticket, const std::string &text) {
+        if (!text.empty() && !originalFocus(ticket)) {
+            if (previewTicket_ == ticket) clearPreview();
+            return false;
+        }
+        return updateDictationPreedit(ticket, text);
+    }
     bool updateDictationPreedit(const std::string &ticket, const std::string &text) {
         const auto source = dictationTargets_.find(ticket);
         if (source == dictationTargets_.end() || materialTargets_.count(ticket)) return false;
@@ -735,6 +748,12 @@ public:
     // Only local, final plain dictation may follow focus. Resolve and dispatch
     // on the same Fcitx event turn: no second DBus commit or program-name race.
     bool commitLocalDictationTarget(const std::string &ticket, const std::string &text) {
+        return commitFinalDictation(ticket, text, true);
+    }
+    bool commitOriginalDictationTarget(const std::string &ticket, const std::string &text) {
+        return commitFinalDictation(ticket, text, false);
+    }
+    bool commitFinalDictation(const std::string &ticket, const std::string &text, bool follow) {
         if (previewTicket_ == ticket) clearPreview();
         const auto source = dictationTargets_.find(ticket);
         const auto initial = dictationInitial_.find(ticket);
@@ -744,6 +763,7 @@ public:
             return false;
         };
         if (materialTargets_.count(ticket)) return reject("material_ticket");
+        if (!follow && !originalFocus(ticket)) return reject("original_focus_lost");
         auto *original = source == dictationTargets_.end() ? nullptr : source->second;
         if (!original) {
             const auto detached = detachedLocal_.find(ticket);
@@ -764,6 +784,11 @@ public:
             !initial->second.oversized && s.text().size() <= 256 * 1024 &&
             sameDictationPosition(initial->second, materialPosition(current));
         if (!unchanged) {
+            // A large document has no retained text snapshot. Require the same
+            // continuously focused context and captured caret in strict mode.
+            if (!follow && (!initial->second.oversized || s.text().size() <= 256 * 1024 ||
+                !s.isValid() || initial->second.cursor != s.cursor() || initial->second.anchor != s.anchor()))
+                return reject("original_position_changed");
             if ((original && !followEligible_.count(ticket)) || !ordinaryProgram(current->program()) ||
                 current->capabilityFlags().testAny(followBlockedFlags())) return reject("unsafe_follow");
             if (!s.isValid()) {
@@ -1392,6 +1417,8 @@ public:
     FCITX_OBJECT_VTABLE_METHOD(focusedInputProgram, "GetFocusedInputProgram", "", "s");
     FCITX_OBJECT_VTABLE_METHOD(dictationTargetSurrounding, "DictationTargetSurrounding", "s", "s");
     FCITX_OBJECT_VTABLE_METHOD(updateDictationPreedit, "UpdateDictationPreedit", "ss", "b");
+    FCITX_OBJECT_VTABLE_METHOD(commitOriginalDictationTarget, "CommitOriginalDictationTarget", "ss", "b");
+    FCITX_OBJECT_VTABLE_METHOD(updateOriginalDictationPreedit, "UpdateOriginalDictationPreedit", "ss", "b");
     FCITX_OBJECT_VTABLE_METHOD(commitLocalDictationTarget, "CommitLocalDictationTarget", "ss", "b");
     FCITX_OBJECT_VTABLE_METHOD(commitDictationTarget, "CommitDictationTarget", "ss", "b");
     FCITX_OBJECT_VTABLE_METHOD(cancelDictationTarget, "CancelDictationTarget", "s", "b");
@@ -1634,7 +1661,7 @@ private:
     struct MaterialState { MaterialPosition expected; MaterialPosition before; int pending = 0; };
     static MaterialPosition materialPosition(InputContext *context) {
         const auto &s = context->surroundingText();
-        if (s.text().size() > 256 * 1024) return {{}, 0, 0, false, true}; // Not a missing surrounding-text capability.
+        if (s.text().size() > 256 * 1024) return {{}, s.cursor(), s.anchor(), false, true}; // Not a missing surrounding-text capability.
         return {s.text(), s.cursor(), s.anchor(), s.isValid()};
     }
     static bool sameMaterialPosition(const MaterialPosition &a, const MaterialPosition &b) {

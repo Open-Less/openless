@@ -65,6 +65,8 @@ pub struct Overlay {
     windows: Vec<WindowHandle<Panel>>,
     owner: Option<SessionId>,
     audio: Option<SessionId>,
+    #[cfg(target_os = "linux")]
+    cue_session: Option<SessionId>,
     frame: Option<Rc<Frame>>,
     screens: Vec<(DisplayId, Bounds<Pixels>)>,
     display_mode: Option<CapsuleDisplayMode>,
@@ -109,6 +111,15 @@ impl LocalCaption {
             })
             .is_ok()
     }
+}
+
+#[cfg(target_os = "linux")]
+fn take_start_cue(last: &mut Option<SessionId>, session: Option<SessionId>, phase: D) -> bool {
+    if phase != D::Recording || session.is_none() || session == *last {
+        return false;
+    }
+    *last = session;
+    true
 }
 
 impl Overlay {
@@ -694,6 +705,11 @@ impl Workspace {
     ) {
         let recording = matches!(capture.phase, D::Starting | D::Recording);
         let audio = capture.session_id.filter(|_| recording);
+        #[cfg(target_os = "linux")]
+        if capture.phase == D::Recording {
+            // Restoring an already recording session must not replay its cue.
+            self.overlay.cue_session = audio;
+        }
         if self.overlay.audio != audio {
             self.overlay.audio = audio;
             self.desktop.platform.recording(audio.is_some(), false);
@@ -803,6 +819,10 @@ impl Workspace {
                 let capture = matches!(state.phase, D::Starting | D::Recording);
                 if capture {
                     self.overlay.preview = false;
+                    #[cfg(target_os = "linux")]
+                    if take_start_cue(&mut self.overlay.cue_session, state.session_id, state.phase) {
+                        self.desktop.platform.recording(true, self.prefs.audio_cue_on_record);
+                    }
                     if state.session_id == self.overlay.audio {
                         if !self.prefs.show_capsule {
                             return;
@@ -830,6 +850,7 @@ impl Workspace {
                     }
                     if state.session_id != self.overlay.audio {
                         self.overlay.audio = state.session_id;
+                        #[cfg(not(target_os = "linux"))]
                         self.desktop
                             .platform
                             .recording(true, self.prefs.audio_cue_on_record);
@@ -960,7 +981,11 @@ impl Workspace {
                         status.inserted_chars = Some(result.polished_text.chars().count() as u32)
                     }
                     InsertStatus::PasteSent => {
-                        status.message = Some(self.t("history.pasteSent").to_string())
+                        status.message = Some(self.t(if cfg!(target_os = "linux") {
+                            "desktop.linuxInsertionSent"
+                        } else {
+                            "history.pasteSent"
+                        }).to_string())
                     }
                     InsertStatus::CopiedFallback => {
                         status.message = Some(self.t("common.copied").to_string())
@@ -1138,7 +1163,11 @@ impl Workspace {
                                 self.t("common.copied")
                             }
                             Some(openless_core::InsertOutcome::PasteSent) => {
-                                self.t("history.pasteSent")
+                                self.t(if cfg!(target_os = "linux") {
+                                    "desktop.linuxInsertionSent"
+                                } else {
+                                    "history.pasteSent"
+                                })
                             }
                             _ => selection
                                 .source_text
@@ -1393,6 +1422,17 @@ impl Render for Preview {
 
 #[cfg(test)]
 mod tests {
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn linux_start_cue_waits_for_recording_once_per_session() {
+        let mut last = None;
+        let id = Some(super::SessionId::new());
+        assert!(!super::take_start_cue(&mut last, id, super::D::Starting));
+        assert!(super::take_start_cue(&mut last, id, super::D::Recording));
+        assert!(!super::take_start_cue(&mut last, id, super::D::Recording));
+        assert!(super::take_start_cue(&mut last, Some(super::SessionId::new()), super::D::Recording));
+    }
+
     #[cfg(target_os = "linux")]
     #[test]
     fn local_preview_yields_to_asr_then_polish_without_appending_twice() {

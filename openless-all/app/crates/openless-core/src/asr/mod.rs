@@ -1,6 +1,7 @@
 //! Cross-platform ASR protocol implementations shared by every host.
 
 pub mod bailian;
+mod batch_retry;
 pub mod dashscope_multimodal;
 pub mod elevenlabs;
 mod frame;

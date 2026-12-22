@@ -165,7 +165,7 @@ impl TextInserter for LinuxTextInserter {
     ) -> BoxFuture<'static, Result<Arc<dyn TextInsertionSession>, BackendError>> {
         let _ = (session, context);
         Box::pin(async {
-            Ok(Arc::new(AccessibilitySession::new(None)) as Arc<dyn TextInsertionSession>)
+            Ok(Arc::new(AccessibilitySession::new(None, false)) as Arc<dyn TextInsertionSession>)
         })
     }
 }
@@ -201,24 +201,26 @@ impl TextInserter for FrozenInserter {
     fn begin(
         &self,
         _: SessionId,
-        _: Arc<DictationContext>,
+        context: Arc<DictationContext>,
     ) -> BoxFuture<'static, Result<Arc<dyn TextInsertionSession>, BackendError>> {
         let target = self.0.clone();
         Box::pin(async move {
-            Ok(Arc::new(AccessibilitySession::new(target)) as Arc<dyn TextInsertionSession>)
+            Ok(Arc::new(AccessibilitySession::new(target, context.insertion.insert_at_current_cursor)) as Arc<dyn TextInsertionSession>)
         })
     }
 }
 #[derive(Clone)]
 struct AccessibilitySession {
+    follow_cursor: bool,
     target: Option<Arc<InsertionTarget>>,
     closed: Arc<AtomicBool>,
     finished: Arc<AtomicBool>,
     delivery: Arc<tokio::sync::Mutex<Option<BackendError>>>,
 }
 impl AccessibilitySession {
-    fn new(target: Option<Arc<InsertionTarget>>) -> Self {
+    fn new(target: Option<Arc<InsertionTarget>>, follow_cursor: bool) -> Self {
         Self {
+            follow_cursor,
             target,
             closed: Arc::default(),
             finished: Arc::default(),
@@ -228,7 +230,8 @@ impl AccessibilitySession {
     async fn deliver(&self, text: String) -> Result<InsertOutcome, BackendError> {
         if let Some(target) = self.target.clone() {
             let closed = self.closed.clone();
-            tokio::task::spawn_blocking(move || target.insert(&text, &closed))
+            let follow = self.follow_cursor;
+            tokio::task::spawn_blocking(move || target.insert(&text, &closed, follow))
                 .await
                 .map_err(|_| {
                     BackendError::new(
@@ -241,7 +244,7 @@ impl AccessibilitySession {
         Err(BackendError::new(
             BackendErrorCode::Unsupported,
             "No writable input target; clipboard unchanged",
-        ).target_unavailable())
+        ))
     }
     async fn copy_text(&self, text: String) -> Result<(), BackendError> {
         tokio::task::spawn_blocking(move || {
@@ -349,10 +352,10 @@ mod tests {
 
     #[tokio::test]
     async fn missing_target_is_a_non_write_not_a_clipboard_operation() {
-        let session = AccessibilitySession::new(None);
+        let session = AccessibilitySession::new(None, true);
         let error = session.finish("不要覆盖剪贴板".into()).await.unwrap_err();
         assert_eq!(error.code, BackendErrorCode::Unsupported);
-        assert!(error.is_target_unavailable());
+        assert!(!error.is_target_unavailable());
     }
 
     #[test]

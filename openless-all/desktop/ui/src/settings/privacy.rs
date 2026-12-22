@@ -38,7 +38,7 @@ fn linux_capability_state(
     data: &serde_json::Value,
 ) -> (&'static str, &'static str) {
     if capability["available"] == true {
-        return ("settings.channels.enabled", "desktop.linuxCapabilityReady");
+        return ("desktop.linuxStatusAvailable", "desktop.linuxCapabilityReady");
     }
     // These facts describe readiness of the focused editable target.
     if matches!(id, "atspi" | "cursorContext" | "editObservation") {
@@ -47,16 +47,15 @@ fn linux_capability_state(
                 "desktop.linuxTargetNotReady",
                 "desktop.linuxTargetNotReadyHint",
             )
+        } else if data["text"]["enabled"] == false {
+            ("desktop.linuxStatusUnavailable", "desktop.linuxChannelDisabledHint")
         } else {
-            (
-                "settings.channels.disabled",
-                "desktop.linuxChannelDisabledHint",
-            )
+            ("desktop.linuxStatusUnknown", "desktop.linuxCapabilityNotReady")
         };
     }
     if capability["discoverable"] == false {
         (
-            "settings.channels.disabled",
+            "desktop.linuxStatusUnavailable",
             "desktop.linuxCapabilityUnavailable",
         )
     } else if capability["authorized"] == false
@@ -66,14 +65,24 @@ fn linux_capability_state(
         )
     {
         (
-            "settings.channels.disabled",
+            "desktop.linuxStatusAuthorization",
             "desktop.linuxAuthorizationRequired",
         )
     } else {
         (
-            "settings.channels.disabled",
+            "desktop.linuxStatusUnknown",
             "desktop.linuxCapabilityNotReady",
         )
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn linux_backend_state(entry: &serde_json::Value) -> (&'static str, &'static str) {
+    match entry["probeState"].as_str() {
+        Some("detected") => ("desktop.linuxStatusDetected", "desktop.linuxStatusDetectedHint"),
+        Some("unavailable") => ("desktop.linuxStatusUnavailable", "desktop.linuxCapabilityUnavailable"),
+        Some("verified") if entry["available"] == true => ("desktop.linuxStatusAvailable", "desktop.linuxCapabilityReady"),
+        _ => ("desktop.linuxStatusUnknown", "desktop.linuxCapabilityNotReady"),
     }
 }
 
@@ -792,8 +801,27 @@ impl Workspace {
             } else {
                 "enabled"
             }] == true;
-            let title = if data[id].is_null() {
+            let backend = match id {
+                "text" => "atspi",
+                "ibus" => "ibusEngine",
+                "portal" => "remoteDesktopKeyboard",
+                "global" => "globalShortcuts",
+                _ => "x11",
+            };
+            let title = if id == "x11" {
+                match data[id]["enabled"].as_bool() {
+                    Some(true) => "desktop.linuxStatusAvailable",
+                    Some(false) => "desktop.linuxStatusUnavailable",
+                    None => "desktop.linuxStatusUnknown",
+                }
+            } else if data[id].is_null() {
                 "settings.permissions.checking"
+            } else if !active && matches!(id, "portal" | "global") {
+                if data["capabilities"][backend]["discoverable"] == false {
+                    "desktop.linuxStatusUnavailable"
+                } else {
+                    "desktop.linuxStatusAuthorization"
+                }
             } else if !active {
                 "settings.channels.disabled"
             } else if id == "ibus" && data[id]["selected"] != true {
@@ -809,12 +837,6 @@ impl Workspace {
                 "settings.permissions.grant"
             } else {
                 "settings.shortcuts.enable"
-            };
-            let backend = match id {
-                "text" => "atspi",
-                "ibus" => "ibusEngine",
-                "portal" => "remoteDesktopKeyboard",
-                _ => "globalShortcuts",
             };
             let row_controls = row()
                 .gap(dp(7.))
@@ -855,9 +877,7 @@ impl Workspace {
         }
         if let Some(capabilities) = data["capabilities"].as_object() {
             for (id, capability) in capabilities {
-                let Some(available) = capability["available"].as_bool() else {
-                    continue;
-                };
+                let available = capability["available"] == true;
                 let Some(title) = linux_capability_title(id) else {
                     continue;
                 };
@@ -882,26 +902,23 @@ impl Workspace {
         ] {
             if let Some(entries) = data["capabilities"]["backendGroups"][group].as_array() {
                 for entry in entries {
-                    let available = entry["available"] == true;
+                    let (badge, explanation) = linux_backend_state(entry);
+                    let mut hint = self.t(explanation).to_string();
+                    if entry["selected"] == true && entry["probeState"] == "detected" {
+                        hint.push(' ');
+                        hint.push_str(&self.t("desktop.linuxFallbackSelectedHint"));
+                    }
                     body = body.child(self.setting_label(
                         format!(
                             "{} · {}",
                             self.t(title_key),
                             self.linux_backend_label(entry["id"].as_str().unwrap_or_default())
                         ),
-                        self.t(if available {
-                            "desktop.linuxFallbackSelectedHint"
-                        } else {
-                            "desktop.linuxIndependentProbeUnavailableHint"
-                        }),
+                        hint,
                         self.status_badge(
                             SharedString::from(format!("linux-backend-{group}-{}", entry["id"].as_str().unwrap_or_default())),
-                            self.t(if available {
-                                "desktop.linuxFallbackSelected"
-                            } else {
-                                "desktop.linuxIndependentProbeUnavailable"
-                            }),
-                            available,
+                            self.t(badge),
+                            entry["available"] == true || entry["probeState"] == "detected",
                         ),
                     ));
                 }
@@ -913,7 +930,7 @@ impl Workspace {
 
 #[cfg(all(test, target_os = "linux"))]
 mod linux_backend_status_tests {
-    use super::{linux_capability_state, linux_capability_title, linux_connection_hint};
+    use super::{linux_backend_state, linux_capability_state, linux_capability_title, linux_connection_hint};
     use serde_json::json;
 
     #[test]
@@ -950,10 +967,17 @@ mod linux_backend_status_tests {
             keys.push(linux_connection_hint(connection));
         }
         keys.extend([
+            "desktop.linuxStatusAvailable",
+            "desktop.linuxStatusUnavailable",
+            "desktop.linuxStatusUnknown",
+            "desktop.linuxStatusAuthorization",
+            "desktop.linuxStatusDetected",
+            "desktop.linuxStatusDetectedHint",
+            "desktop.linuxInsertionSent",
+            "desktop.linuxStreamingHint",
             "desktop.linuxCapabilityReady",
             "desktop.linuxCapabilityUnavailable",
             "desktop.linuxCapabilityNotReady",
-            "desktop.linuxCapabilityUnsupported",
             "desktop.linuxMoveUp",
             "desktop.linuxMoveDown",
         ]);
@@ -966,6 +990,21 @@ mod linux_backend_status_tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn passive_states_never_imply_a_user_toggle() {
+        for (state, badge) in [("detected", "desktop.linuxStatusDetected"), ("unavailable", "desktop.linuxStatusUnavailable"), ("unknown", "desktop.linuxStatusUnknown")] {
+            assert_eq!(linux_backend_state(&json!({"probeState":state,"selected":true})).0, badge);
+        }
+        for (cap, badge) in [
+            (json!({"available":null}), "desktop.linuxStatusUnknown"),
+            (json!({"available":false,"discoverable":false}), "desktop.linuxStatusUnavailable"),
+            (json!({"available":true}), "desktop.linuxStatusAvailable"),
+        ] {
+            assert_eq!(linux_capability_state("nativeClipboard", &cap, &json!({})).0, badge);
+        }
+        assert_eq!(linux_capability_state("globalShortcuts", &json!({"authorized":false}), &json!({})).0, "desktop.linuxStatusAuthorization");
     }
 
     #[test]

@@ -117,10 +117,28 @@ impl LinuxOnlineStream {
     }
 }
 
-#[cfg(all(target_os = "linux", feature = "local-asr"))]
+#[cfg(any(test, all(target_os = "linux", feature = "local-asr")))]
 /// Samples of leading silence (0.5s @16k) fed to an online stream before the
 /// utterance so the first word isn't eaten when speech starts at frame 0.
 const ONLINE_LEADING_PAD_SAMPLES: usize = 8_000;
+
+#[cfg(any(test, all(target_os = "linux", feature = "local-asr")))]
+fn prime_online_stream(accept: impl FnOnce(i32, &[f32])) {
+    static SILENCE: [f32; ONLINE_LEADING_PAD_SAMPLES] = [0.0; ONLINE_LEADING_PAD_SAMPLES];
+    accept(16_000, &SILENCE);
+}
+
+#[test]
+fn online_stream_primes_half_second_before_immediate_speech() {
+    let mut input = Vec::new();
+    prime_online_stream(|rate, samples| {
+        assert_eq!(rate, 16_000);
+        input.extend_from_slice(samples);
+    });
+    input.extend_from_slice(&[0.75, -0.75]);
+    assert!(input[..8_000].iter().all(|&sample| sample == 0.0));
+    assert_eq!(&input[8_000..], &[0.75, -0.75]);
+}
 
 impl LinuxLocalAsrRuntime {
     pub fn new(data_dir: PathBuf, models_root: PathBuf) -> Self {
@@ -287,7 +305,7 @@ impl LinuxLocalAsrRuntime {
                         // ~3ms) otherwise loses its first word ("Hello.").
                         // Offline recognizers see the whole utterance at
                         // once and don't need this, so pad only here.
-                        stream.accept_waveform(16_000, &vec![0.0; ONLINE_LEADING_PAD_SAMPLES]);
+                        prime_online_stream(|rate, samples| stream.accept_waveform(rate, samples));
                         stream.accept_waveform(16_000, &pcm);
                         stream.accept_waveform(16_000, &vec![0.0; 8_000]);
                         stream.input_finished();
@@ -748,6 +766,7 @@ impl OnlineSession {
                 };
                 r.create_stream().map_err(failure)?
             };
+            prime_online_stream(|rate, samples| stream.accept_waveform(rate, samples));
             let mut samples_seen = 0u64;
             let mut last_text = String::new();
             let mut segments = Vec::new();

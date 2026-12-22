@@ -2131,6 +2131,7 @@ struct ActiveTextInsertion {
     save_streamed_text_to_clipboard: bool,
     /// Live ASR partials are shown as an in-place composition in the target.
     composition_input: bool,
+    preview_polish: bool,
     state: Mutex<ActiveTextInsertionState>,
     drained: tokio::sync::Notify,
     task_spawner: Arc<dyn TaskSpawner>,
@@ -2192,6 +2193,11 @@ impl ActiveTextInsertion {
             script: context.polish.chinese_script_preference,
             save_streamed_text_to_clipboard: context.insertion.save_streamed_text_to_clipboard,
             composition_input,
+            preview_polish: cfg!(target_os = "linux")
+                && composition_input
+                && context.insertion.streaming
+                && context.uses_llm_polisher()
+                && !context.polish.translation_active,
             state: Mutex::new(ActiveTextInsertionState::default()),
             drained: tokio::sync::Notify::new(),
             task_spawner,
@@ -2275,6 +2281,30 @@ impl ActiveTextInsertion {
     }
 
     fn push(self: &Arc<Self>, delta: &crate::types::PolishDelta) {
+        // Linux IMEs can replace preedit. Accumulate Unicode offsets without
+        // marking any prefix as committed; finish remains the only write.
+        if self.preview_polish && !delta.is_final && !delta.text.is_empty() {
+            let snapshot = {
+                let mut state = self.state.lock().expect("text insertion lock poisoned");
+                if state.partial_closed || state.partial_failed || state.stream.failed.is_some() {
+                    return;
+                }
+                let previous = state.stream.pending.len();
+                state.stream.push_delta(delta.offset, &delta.text);
+                if state.stream.failed.is_some() || state.stream.pending.len() > 16_384 {
+                    // A gap or oversized preview cannot invalidate final delivery.
+                    state.partial_failed = true;
+                    state.stream = Default::default();
+                    return;
+                }
+                if previous == state.stream.pending.len() {
+                    return;
+                }
+                crate::streaming_insert::apply_chinese_script_preference(&state.stream.pending, self.script)
+            };
+            self.push_partial(snapshot);
+            return;
+        }
         if !self.streaming || delta.is_final {
             return;
         }
@@ -21824,6 +21854,24 @@ mod tests {
             Arc::new(TokioTaskSpawner),
             gate.hold_resources(session_id).unwrap(),
         )
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn composition_polish_previews_replace_instead_of_typing_twice() {
+        let log = Arc::new(Mutex::new(Vec::new()));
+        let mut context = DictationContext::default();
+        context.insertion.composition_input = true;
+        context.insertion.streaming = true;
+        context.polish.mode = crate::types::PolishMode::Formal;
+        let insertion = composition_test_insertion(&context, log.clone());
+        for (offset, text) in [(0, "充电"), (1, "电时"), (1, "电时"), (9, "缺失")] {
+            insertion.push(&crate::types::PolishDelta { text: text.into(), offset, is_final: false });
+            tokio::task::yield_now().await;
+        }
+        assert!(!insertion.has_written_text());
+        insertion.finish("充电时。".into()).await.unwrap();
+        assert_eq!(*log.lock().unwrap(), ["update:充电", "update:充电时", "finish:充电时。"]);
     }
 
     #[tokio::test]

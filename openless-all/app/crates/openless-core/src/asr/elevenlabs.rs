@@ -18,6 +18,7 @@ pub struct ElevenLabsBatchASR {
     api_key: String,
     base_url: String,
     model: String,
+    cancelled: std::sync::atomic::AtomicBool,
     buffer: Mutex<Vec<u8>>,
 }
 
@@ -27,6 +28,7 @@ impl ElevenLabsBatchASR {
             api_key,
             base_url,
             model,
+            cancelled: Default::default(),
             buffer: Mutex::new(Vec::new()),
         }
     }
@@ -57,29 +59,19 @@ impl ElevenLabsBatchASR {
         }
 
         let duration_ms = pcm_duration_ms(pcm);
+        let request_timeout = transcribe_timeout(duration_ms as f64 / 1000.0);
+        let mut budget = super::batch_retry::Budget::new(&self.cancelled, request_timeout);
         let samples: Vec<i16> = pcm
             .as_chunks::<2>()
             .0
             .iter()
             .map(|chunk| i16::from_le_bytes([chunk[0], chunk[1]]))
             .collect();
-        let wav = encode_wav_16k_mono(&samples);
         let url = speech_to_text_url(&self.base_url)?;
         let resolved = crate::endpoint_security::resolve_http_endpoint(&url)
             .await
             .context("resolve ElevenLabs endpoint")?;
 
-        let wav_part = reqwest::multipart::Part::bytes(wav)
-            .file_name("audio.wav")
-            .mime_str("audio/wav")
-            .context("set MIME type")?;
-        let form = reqwest::multipart::Form::new()
-            .part("file", wav_part)
-            .text("model_id", self.model.clone())
-            .text("tag_audio_events", "false")
-            .text("timestamps_granularity", "none");
-
-        let request_timeout = transcribe_timeout(duration_ms as f64 / 1000.0);
         let client = if let Some(resolved) = &resolved {
             let mut client_builder = reqwest::Client::builder()
                 .redirect(reqwest::redirect::Policy::none())
@@ -98,14 +90,29 @@ impl ElevenLabsBatchASR {
         } else {
             crate::net::credential_http_for_url(&url)
         };
-        let resp = client
-            .post(&url)
-            .timeout(request_timeout)
-            .header("xi-api-key", self.api_key.trim())
-            .multipart(form)
-            .send()
-            .await
-            .context("ElevenLabs ASR HTTP request failed")?;
+        let resp = loop {
+            let wav_part = reqwest::multipart::Part::bytes(encode_wav_16k_mono(&samples))
+                .file_name("audio.wav")
+                .mime_str("audio/wav")
+                .context("set MIME type")?;
+            let form = reqwest::multipart::Form::new()
+                .part("file", wav_part)
+                .text("model_id", self.model.clone())
+                .text("tag_audio_events", "false")
+                .text("timestamps_granularity", "none");
+
+            let request = client
+                .post(&url)
+                .header("xi-api-key", self.api_key.trim())
+                .multipart(form);
+            if let Some(resp) = budget
+                .send(request)
+                .await
+                .context("ElevenLabs ASR HTTP request failed")?
+            {
+                break resp;
+            }
+        };
 
         let status = resp.status();
         let body = read_response_limited(resp).await?;
@@ -125,6 +132,8 @@ impl ElevenLabsBatchASR {
     }
 
     pub fn cancel(&self) {
+        self.cancelled
+            .store(true, std::sync::atomic::Ordering::Release);
         self.buffer.lock().clear();
     }
 }

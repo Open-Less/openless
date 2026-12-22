@@ -158,10 +158,13 @@ int main() {
             assert(plugin.captureFocusedDictationTarget("follow"));
             first.focusOut(); editor.focusIn();
             editor.surroundingText().setText("abc", 2, 2);
+            assert(!plugin.commitOriginalDictationTarget("follow", "must not redirect"));
+            assert(!plugin.updateOriginalDictationPreedit("follow", "must not redirect"));
             assert(plugin.commitLocalDictationTarget("follow", "new field"));
             assert(!plugin.commitLocalDictationTarget("follow", "duplicate"));
             assert(plugin.captureFocusedDictationTarget("caret"));
             editor.surroundingText().setCursor(1, 1);
+            assert(!plugin.commitOriginalDictationTarget("caret", "moved"));
             assert(plugin.commitLocalDictationTarget("caret", "moved"));
             assert(plugin.captureFocusedDictationTarget("edited"));
             editor.surroundingText().setText("abcd", 4, 4);
@@ -235,8 +238,8 @@ int main() {
             assert(!plugin.updateDictationPreedit("inline", "late"));
             assert(panel.clientPreedit().empty() && editor.committed.empty());
             assert(plugin.captureFocusedDictationTarget("final"));
-            assert(plugin.updateDictationPreedit("final", "draft"));
-            assert(plugin.commitLocalDictationTarget("final", "corrected"));
+            assert(plugin.updateOriginalDictationPreedit("final", "draft"));
+            assert(plugin.commitOriginalDictationTarget("final", "corrected"));
             assert(!plugin.commitLocalDictationTarget("final", "again"));
             assert(!plugin.updateDictationPreedit("final", "late"));
             assert(panel.clientPreedit().empty() && editor.previews.back().empty());
@@ -257,8 +260,11 @@ int main() {
             RecordingInputContext editor(instance.inputContextManager(), "qt-editor");
             editor.focusIn();
             editor.surroundingText().invalidate();
+            assert(plugin.captureFocusedDictationTarget("continuous"));
+            assert(plugin.commitOriginalDictationTarget("continuous", "same"));
             assert(plugin.captureFocusedDictationTarget("return-no-text"));
             editor.focusOut(); editor.focusIn();
+            assert(!plugin.commitOriginalDictationTarget("return-no-text", "interrupted"));
             assert(plugin.commitLocalDictationTarget("return-no-text", "returned"));
             editor.surroundingText().setText("abc", 1, 1);
             assert(plugin.captureFocusedDictationTarget("lost-text"));
@@ -289,8 +295,11 @@ int main() {
             assert(!plugin.commitLocalDictationTarget("rebuilt", "duplicate"));
             const std::string large = std::string(300 * 1024, '\n') + "end";
             editor.surroundingText().setText(large, 0, 0);
+            assert(plugin.captureFocusedDictationTarget("large-fixed"));
+            assert(plugin.commitOriginalDictationTarget("large-fixed", "fixed"));
             assert(plugin.captureFocusedDictationTarget("large"));
             editor.surroundingText().setCursor(100, 100);
+            assert(!plugin.commitOriginalDictationTarget("large", "changed"));
             assert(plugin.commitLocalDictationTarget("large", "large caret"));
             assert(plugin.captureFocusedDictationTarget("large-selection"));
             editor.surroundingText().setCursor(101, 100);
@@ -308,7 +317,7 @@ int main() {
             editor.focusIn();
             editor.surroundingText().setText("", 0, 0);
             assert(!plugin.commitLocalDictationTarget("sensitive-before-destroy", "must not write"));
-            assert((editor.committed == std::vector<std::string>{"returned", "new client", "large caret"}));
+            assert((editor.committed == std::vector<std::string>{"same", "returned", "new client", "fixed", "large caret"}));
         }
         first.focusIn();
         const auto beforeRejections = first.committed.size();

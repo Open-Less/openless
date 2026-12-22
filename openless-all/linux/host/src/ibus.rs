@@ -63,7 +63,10 @@ impl Bridge {
     ) -> Result<Value, BackendError> {
         self.sequence += 1;
         let id = self.sequence;
-        let mut bytes = serde_json::to_vec(&json!({"id":id,"op":op,"ticket":ticket,"text":text}))
+        // Both variants are commits for timeout and lost-receipt handling.
+        let follow = op == "commit_follow";
+        let op = if follow { "commit" } else { op };
+        let mut bytes = serde_json::to_vec(&json!({"id":id,"op":op,"ticket":ticket,"text":text,"follow":follow}))
             .map_err(|_| failure(false))?;
         if bytes.len() > 262143 {
             return Err(failure(false));
@@ -231,9 +234,10 @@ impl TextInserter for Frozen {
     fn begin(
         &self,
         _: SessionId,
-        _: Arc<DictationContext>,
+        context: Arc<DictationContext>,
     ) -> BoxFuture<'static, Result<Arc<dyn TextInsertionSession>, BackendError>> {
         let session = Session {
+            follow_cursor: context.insertion.insert_at_current_cursor,
             ticket: self.0.clone(),
             done: Arc::default(),
         };
@@ -241,6 +245,7 @@ impl TextInserter for Frozen {
     }
 }
 struct Session {
+    follow_cursor: bool,
     ticket: Arc<Ticket>,
     done: Arc<AtomicBool>,
 }
@@ -262,12 +267,13 @@ impl TextInsertionSession for Session {
     fn finish(&self, text: String) -> BoxFuture<'static, Result<InsertOutcome, BackendError>> {
         let target = self.ticket.clone();
         let done = self.done.clone();
+        let op = if self.follow_cursor { "commit_follow" } else { "commit" };
         Box::pin(async move {
             if done.swap(true, Ordering::AcqRel) || crate::session_lifecycle::capture_blocked() {
                 return Err(failure(false));
             }
             tokio::task::spawn_blocking(move || {
-                match request(target.generation, "commit", &target.id, Some(&text)) {
+                match request(target.generation, op, &target.id, Some(&text)) {
                     Ok(value) if value == "inserted" => Ok(InsertOutcome::Inserted),
                     Ok(value) if value == "not_written" => Err(failure(false)),
                     _ => Err(failure(true)),

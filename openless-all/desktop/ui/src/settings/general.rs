@@ -61,32 +61,6 @@ impl BackendGroup {
     }
 }
 
-fn insertion_probe_id(id: &str) -> Option<&'static str> {
-    match id {
-        "fcitx5" => Some("fcitx5"),
-        "atSpi" => Some("atspi"),
-        "ibus" => Some("ibusEngine"),
-        "remoteDesktop" => Some("remoteDesktopKeyboard"),
-        "syntheticCtrlV" => Some("syntheticCtrlV"),
-        _ => None,
-    }
-}
-
-#[cfg(target_os = "linux")]
-mod linux_insertion_tests {
-    use super::insertion_probe_id;
-
-    #[test]
-    fn insertion_priority_rows_map_only_to_real_insertion_probes() {
-        for id in ["fcitx5", "atSpi", "ibus", "remoteDesktop", "syntheticCtrlV"] {
-            assert!(insertion_probe_id(id).is_some(), "{id}");
-        }
-        for id in ["waylandLayerShell", "foreignToplevel", "primary"] {
-            assert!(insertion_probe_id(id).is_none(), "{id}");
-        }
-    }
-}
-
 #[derive(Default)]
 pub(super) struct General {
     insertion_open: bool,
@@ -696,18 +670,6 @@ impl Workspace {
                     .hover_label(self.t("desktop.linuxBackendReorderHint"))
                     .child(icon("grip", 15., p.muted))
                     .on_drag(drag, |item, _, _, cx| cx.new(|_| item.clone()));
-                let probe = insertion_probe_id(&ids[i])
-                    .map(|id| self.settings.privacy.system["capabilities"][id].clone())
-                    .filter(|capability| !capability.is_null());
-                let status = probe.as_ref().map(|capability| {
-                    let key = match capability["probeState"].as_str().unwrap_or("unavailable") {
-                        "verified" => "desktop.linuxCapabilityReady",
-                        "failed" => "desktop.linuxCapabilityNotReady",
-                        "unsupported" => "desktop.linuxCapabilityUnsupported",
-                        _ => "desktop.linuxCapabilityUnavailable",
-                    };
-                    self.t(key)
-                });
                 let reorder = row()
                     .gap(dp(3.))
                     .when(i > 0, |d| {
@@ -738,7 +700,6 @@ impl Workspace {
                         .items_center()
                         .child(p.badge((i + 1).to_string()))
                         .child(label(name, 14., p.text).flex_1())
-                        .when_some(status, |d, status| d.child(label(status, 11., p.muted)))
                         .child(reorder)
                         .child(handle),
                 );

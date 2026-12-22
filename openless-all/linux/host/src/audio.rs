@@ -1230,6 +1230,9 @@ fn open_audio_stream(
         "no Linux audio backend is available",
     ));
     for backend in audio_backend_order() {
+        if stop.load(std::sync::atomic::Ordering::Acquire) {
+            break;
+        }
         let Some(host_id) = cpal::available_hosts()
             .into_iter()
             .find(|id| id.name().eq_ignore_ascii_case(backend))
@@ -1544,7 +1547,9 @@ fn try_start_audio_stream(
         BackendError::new(error.code, format!("{backend} backend: {}", error.message))
     })?;
     set_monitor_passive(&mut device, passive);
-    let stream = try_start_microphone_stream(&device, backend, frame_tx, stop, runtime_error)?;
+    let (stream, gate) = try_start_microphone_stream(&device, backend, frame_tx, stop, runtime_error)?;
+    // Passive settings meters may not receive data until another client is active.
+    gate.commit(frame_tx, stop, passive, std::time::Duration::from_secs(2))?;
     let reference_stream = if echo_cancellation_enabled && backend != "alsa" {
         match start_reference_stream(host, backend, reference_slot, stop) {
             Ok(stream) => Some(stream),
@@ -1679,6 +1684,131 @@ fn set_monitor_passive(device: &mut cpal::Device, passive: bool) {
     }
 }
 
+// CPAL may call back inside play(). Keep each candidate's prefix private until
+// play succeeds; a rejected candidate must never reach the next one's consumer.
+#[cfg(target_os = "linux")]
+#[derive(Default)]
+struct StartupPrefix {
+    frames: Vec<RawAudioFrame>,
+    error: Option<BackendError>,
+}
+
+#[cfg(target_os = "linux")]
+#[derive(Default)]
+struct InputStartup {
+    prefix: std::sync::Mutex<StartupPrefix>,
+    first: std::sync::Condvar,
+    live: std::sync::atomic::AtomicBool,
+}
+
+#[cfg(target_os = "linux")]
+impl InputStartup {
+    fn push(&self, tx: &SyncSender<RawAudioFrame>, frame: RawAudioFrame) -> Result<(), TrySendError<RawAudioFrame>> {
+        use std::sync::atomic::Ordering::Acquire;
+        if frame.samples.is_empty() { return Ok(()); }
+        if !self.live.load(Acquire) {
+            let mut prefix = self.prefix.lock().expect("input startup lock poisoned");
+            if !self.live.load(Acquire) {
+                if prefix.frames.len() >= AUDIO_PROCESSING_QUEUE_CAPACITY {
+                    prefix.error.get_or_insert_with(|| BackendError::new(
+                        BackendErrorCode::Platform, "Linux microphone startup queue overflow",
+                    ));
+                    return Ok(());
+                }
+                prefix.frames.push(frame);
+                if prefix.frames.len() == 1 { self.first.notify_one(); }
+                return Ok(());
+            }
+        }
+        tx.try_send(frame)
+    }
+
+    fn commit(&self, tx: &SyncSender<RawAudioFrame>, stop: &std::sync::atomic::AtomicBool,
+              passive: bool, timeout: std::time::Duration) -> Result<(), BackendError> {
+        use std::sync::atomic::Ordering::{Acquire, Release};
+        let deadline = std::time::Instant::now() + timeout;
+        let mut prefix = self.prefix.lock().expect("input startup lock poisoned");
+        while !passive && prefix.frames.is_empty() && prefix.error.is_none() && !stop.load(Acquire) {
+            let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+            if remaining.is_zero() {
+                return Err(BackendError::new(BackendErrorCode::Platform, "Timed out waiting for microphone audio"));
+            }
+            prefix = self.first.wait_timeout(prefix, remaining.min(std::time::Duration::from_millis(25)))
+                .expect("input startup lock poisoned").0;
+        }
+        if stop.load(Acquire) {
+            return Err(BackendError::new(BackendErrorCode::InvalidState, "Microphone startup cancelled"));
+        }
+        if let Some(error) = prefix.error.take() {
+            return Err(error);
+        }
+        for frame in prefix.frames.drain(..) {
+            tx.try_send(frame).map_err(|_| {
+                stop.store(true, Release);
+                BackendError::new(BackendErrorCode::Platform, "Cannot queue microphone startup audio")
+            })?;
+        }
+        self.live.store(true, Release);
+        Ok(())
+    }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod input_startup_tests {
+    use super::*;
+    use std::sync::atomic::AtomicBool;
+    use std::time::{Duration, Instant};
+
+    fn frame(samples: &[f32]) -> RawAudioFrame {
+        RawAudioFrame {
+            captured_at: Instant::now(), samples: samples.to_vec(), channels: 1,
+            input_sample_rate: 16_000,
+        }
+    }
+
+    #[test]
+    fn first_frame_keeps_play_prefix_in_order_and_isolates_failed_candidate() {
+        let (tx, rx) = sync_channel(3);
+        let stop = AtomicBool::new(false);
+        InputStartup::default().push(&tx, frame(&[-1.0])).unwrap();
+        let gate = InputStartup::default();
+        gate.push(&tx, frame(&[0.0; 160])).unwrap();
+        gate.push(&tx, frame(&[0.75, -0.75])).unwrap();
+        assert!(rx.try_recv().is_err());
+        gate.commit(&tx, &stop, false, Duration::ZERO).unwrap();
+        gate.push(&tx, frame(&[0.25])).unwrap();
+        assert_eq!(rx.try_recv().unwrap().samples, vec![0.0; 160]);
+        assert_eq!(rx.try_recv().unwrap().samples, vec![0.75, -0.75]);
+        assert_eq!(rx.try_recv().unwrap().samples, vec![0.25]);
+    }
+
+    #[test]
+    fn first_frame_requires_successful_enqueue_and_honours_cancel() {
+        let (tx, rx) = sync_channel(1);
+        let stop = AtomicBool::new(false);
+        let gate = InputStartup::default();
+        gate.push(&tx, frame(&[])).unwrap();
+        assert!(gate.commit(&tx, &stop, false, Duration::ZERO).is_err());
+        gate.push(&tx, frame(&[0.0])).unwrap();
+        assert!(gate.commit(&tx, &AtomicBool::new(true), false, Duration::ZERO).is_err());
+        assert!(rx.try_recv().is_err());
+        drop(rx);
+        assert!(gate.commit(&tx, &stop, false, Duration::ZERO).is_err());
+        assert!(!gate.live.load(std::sync::atomic::Ordering::Acquire));
+    }
+
+    #[test]
+    fn first_frame_rejects_overflow_without_leaking_prefix() {
+        let (tx, rx) = sync_channel(AUDIO_PROCESSING_QUEUE_CAPACITY);
+        let gate = InputStartup::default();
+        for _ in 0..=AUDIO_PROCESSING_QUEUE_CAPACITY {
+            gate.push(&tx, frame(&[0.5])).unwrap();
+        }
+        assert!(gate.commit(&tx, &AtomicBool::new(false), false, Duration::ZERO).is_err());
+        assert!(rx.try_recv().is_err());
+    }
+}
+
 #[cfg(target_os = "linux")]
 fn try_start_microphone_stream(
     device: &cpal::Device,
@@ -1686,12 +1816,12 @@ fn try_start_microphone_stream(
     frame_tx: &SyncSender<RawAudioFrame>,
     stop: &Arc<std::sync::atomic::AtomicBool>,
     runtime_error: &Arc<std::sync::Mutex<Option<BackendError>>>,
-) -> Result<cpal::Stream, BackendError> {
+) -> Result<(cpal::Stream, Arc<InputStartup>), BackendError> {
     use cpal::traits::{DeviceTrait, StreamTrait};
 
     let mut native = None;
-    let mut start = |supported: cpal::SupportedStreamConfig| -> Result<cpal::Stream, BackendError> {
-        let accepting = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let mut start = |supported: cpal::SupportedStreamConfig| -> Result<_, BackendError> {
+        let gate = Arc::new(InputStartup::default());
         let config = supported.config();
         let stream = build_input_stream(
             device,
@@ -1702,12 +1832,11 @@ fn try_start_microphone_stream(
             frame_tx.clone(),
             Arc::clone(stop),
             Arc::clone(runtime_error),
-            Arc::clone(&accepting),
+            Arc::clone(&gate),
         )?;
         stream
             .play()
             .map_err(|error| classify_audio_error("start input stream", error.to_string()))?;
-        accepting.store(true, std::sync::atomic::Ordering::Release);
         log::info!(
             "[audio] capture started backend={backend} device={} format={:?} rate={}Hz channels={}",
             device,
@@ -1715,7 +1844,7 @@ fn try_start_microphone_stream(
             supported.sample_rate(),
             usize::from(supported.channels()),
         );
-        Ok(stream)
+        Ok((stream, gate))
     };
     let initial_error = match device.default_input_config() {
         Ok(config) => {
@@ -1888,7 +2017,7 @@ fn build_input_stream(
     frame_tx: SyncSender<RawAudioFrame>,
     stop: Arc<std::sync::atomic::AtomicBool>,
     runtime_error: Arc<std::sync::Mutex<Option<BackendError>>>,
-    accepting: Arc<std::sync::atomic::AtomicBool>,
+    gate: Arc<InputStartup>,
 ) -> Result<cpal::Stream, BackendError> {
     use cpal::traits::DeviceTrait;
 
@@ -1899,20 +2028,19 @@ fn build_input_stream(
             let stop_for_callback = Arc::clone(&stop);
             let runtime_error_for_callback = Arc::clone(&runtime_error);
             let runtime_error_for_error = Arc::clone(&runtime_error);
-            let accepting_audio = Arc::clone(&accepting);
-            let accepting_error = Arc::clone(&accepting);
+            let audio_gate = Arc::clone(&gate);
+            let error_gate = Arc::clone(&gate);
             device
                 .build_input_stream::<$sample, _, _>(
                     *config,
                     move |data: &[$sample], info| {
-                        if !accepting_audio.load(std::sync::atomic::Ordering::Acquire)
-                            || stop_for_callback.load(std::sync::atomic::Ordering::Acquire)
+                        if stop_for_callback.load(std::sync::atomic::Ordering::Acquire)
                         {
                             return;
                         }
                         let captured_at = capture_time(info);
                         let samples = data.iter().copied().map($to_f32).collect::<Vec<f32>>();
-                        match frame_tx.try_send(RawAudioFrame {
+                        match audio_gate.push(&frame_tx, RawAudioFrame {
                             captured_at,
                             samples,
                             channels,
@@ -1937,10 +2065,18 @@ fn build_input_stream(
                         }
                     },
                     move |error| {
-                        if !accepting_error.load(std::sync::atomic::Ordering::Acquire) || stop_for_error.load(std::sync::atomic::Ordering::Acquire) {
+                        if stop_for_error.load(std::sync::atomic::Ordering::Acquire) {
                             return;
                         }
                         let error = classify_audio_error("input stream", error.to_string());
+                        if !error_gate.live.load(std::sync::atomic::Ordering::Acquire) {
+                            let mut prefix = error_gate.prefix.lock().expect("input startup lock poisoned");
+                            if !error_gate.live.load(std::sync::atomic::Ordering::Acquire) {
+                                prefix.error.get_or_insert(error);
+                                error_gate.first.notify_one();
+                                return;
+                            }
+                        }
                         crate::notifications::publish(if error.code == BackendErrorCode::PermissionDenied { crate::notifications::Notice::AuthorizationFailed } else { crate::notifications::Notice::DeviceLost });
                         let mut slot = runtime_error_for_error
                             .lock()

@@ -111,8 +111,13 @@ impl RevisionClock {
         self.stamp
     }
 }
+static SERVICE: OnceLock<Mutex<Recovery>> = OnceLock::new();
+// Settings must not start or recover a clipboard thread, or wait for creation.
+pub(crate) fn passive_status() -> Option<bool> {
+    let recovery = SERVICE.get()?.try_lock().ok()?;
+    recovery.current.as_ref().map(|service| service.supported())
+}
 fn service() -> Option<Arc<Service>> {
-    static SERVICE: OnceLock<Mutex<Recovery>> = OnceLock::new();
     SERVICE.get_or_init(Default::default).lock().unwrap().get(Instant::now(),start_service)
 }
 pub(crate) fn supported() -> bool { service().is_some_and(|service| service.supported()) }

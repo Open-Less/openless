@@ -683,8 +683,55 @@ fn ask_range(position: Position, replace: bool) -> Result<(i32, i32), BackendErr
     }
 }
 
+// Only rebase the insertion point of a live lease. Never look up a new field.
+fn insertion_position(
+    captured: Position,
+    current: Position,
+    program: &str,
+    follow: bool,
+) -> Result<Position, BackendError> {
+    if captured.selection.is_some() || current.selection.is_some()
+        || !(0..=current.count).contains(&current.caret)
+        || (current != captured && (!follow || program.trim().is_empty()
+            || crate::host_context::is_sensitive_program(program)))
+    {
+        return Err(changed());
+    }
+    Ok(current)
+}
+
+fn dispatch_insertion(
+    target: &dyn EditableTarget,
+    position: Position,
+    text: &str,
+    bytes: i32,
+    cancelled: &AtomicBool,
+) -> Result<(), BackendError> {
+    target.check_focus()?;
+    if cancelled.load(Ordering::Acquire) {
+        return Err(BackendError::new(
+            BackendErrorCode::Cancelled,
+            "Insertion was cancelled before writeback",
+        ));
+    }
+    if !target.insert(position.caret, text, bytes)? {
+        return Err(write_unknown());
+    }
+    Ok(())
+}
+
 pub(crate) struct KeyboardTarget { target:NativeTarget,before:Document }
 impl KeyboardTarget {
+    pub(crate) fn prepare(&self, text: &str, follow: bool) -> Result<Self, BackendError> {
+        let before = self.target.keyboard_snapshot()?;
+        insertion_position(self.before.position, before.position, &self.target.program, follow)?;
+        if before != self.before && (!follow || self.target.program.trim().is_empty()) {
+            return Err(changed());
+        }
+        let frozen = Self { target: self.target.clone(), before };
+        frozen.validate(text)?;
+        Ok(frozen)
+    }
     pub(crate) fn validate(&self,text:&str)->Result<(),BackendError>{
         if self.before.text.chars().count().saturating_add(text.chars().count())>MAX_CHARS as usize || self.target.keyboard_snapshot()?!=self.before{return Err(changed());}Ok(())
     }
@@ -1009,8 +1056,7 @@ impl InsertionTarget {
     const VERIFY_POLL_DELAY: Duration = Duration::from_millis(60);
 
     /// Lightweight read-only check used by the insertion router. It never
-    /// writes: `Missed` only when the captured field provably did not change,
-    /// `Unknown` for every ambiguous read (focus moved, app rewrote the text,
+    /// writes: `Unknown` for every ambiguous read (focus moved, app rewrote the text,
     /// caret relocated, no AT-SPI text) so a second route can never duplicate
     /// the text. Only the span at the captured caret is read.
     pub(crate) fn verify(&self, expected: &str) -> crate::routes::WriteVerification {
@@ -1019,7 +1065,7 @@ impl InsertionTarget {
             return WriteVerification::Unknown;
         };
         if expected.is_empty() {
-            return WriteVerification::Written;
+            return WriteVerification::Unknown;
         }
         // Poll until the field changes: the first read catches synchronous
         // routes with no added latency, the remaining ones absorb an
@@ -1034,7 +1080,7 @@ impl InsertionTarget {
             let Ok(position) = self.target.position() else {
                 return WriteVerification::Unknown;
             };
-            if position.count == self.position.count {
+            if position == self.position {
                 continue;
             }
             // The field changed, but not by the expected span: the application
@@ -1044,22 +1090,31 @@ impl InsertionTarget {
             }
             let start = self.position.caret;
             let end = start.saturating_add(len);
-            if position.caret != end {
+            if position.caret != end
+                || position.selection.is_some()
+                || self.target.validate().is_err()
+            {
                 return WriteVerification::Unknown;
             }
             let span: Result<(String,), _> =
                 self.target.proxy().method_call(TEXT, "GetText", (start, end));
             return match span {
-                Ok((span,)) if span == expected => WriteVerification::Written,
+                Ok((span,)) if span == expected && self.target.validate_focus().is_ok() => {
+                    WriteVerification::Written
+                }
                 _ => WriteVerification::Unknown,
             };
         }
-        // Every attempt saw the identical pre-write snapshot, so no route wrote
-        // anything into this field. Any deviation returned `Unknown` above.
-        WriteVerification::Missed
+        // A queued client commit may still arrive after the polling window.
+        WriteVerification::Unknown
     }
-    pub(crate) fn insert(&self, text: &str, cancelled: &AtomicBool) -> Result<(), BackendError> {
+    pub(crate) fn insert(&self, text: &str, cancelled: &AtomicBool, follow: bool) -> Result<(), BackendError> {
         self.target.validate()?;
+        let position = insertion_position(self.position, self.target.position()?, &self.target.program, follow)?;
+        Self { target: self.target.clone(), position }.insert_frozen(text, cancelled)
+    }
+
+    fn insert_frozen(&self, text: &str, cancelled: &AtomicBool) -> Result<(), BackendError> {
         if self.target.position()? != self.position {
             return Err(changed());
         }
@@ -1078,20 +1133,14 @@ impl InsertionTarget {
         if text.contains('\0') || next_count > MAX_CHARS {
             return Err(unavailable());
         }
-        self.target.validate_focus()?;
-        if cancelled.load(Ordering::Acquire) {
-            return Err(BackendError::new(
-                BackendErrorCode::Cancelled,
-                "Insertion was cancelled before writeback",
-            ));
-        }
-        if !EditableTarget::insert(&self.target, self.position.caret, text, bytes)? {
-            return Err(unavailable());
-        }
+        dispatch_insertion(&self.target, self.position, text, bytes, cancelled)?;
         let proxy = self.target.proxy();
         let count: i32 = proxy
             .get(TEXT, "CharacterCount")
             .map_err(|_| write_unknown())?;
+        // A field can become sensitive or lose focus during InsertText. Once
+        // dispatched, a failed safety check must not trigger another write.
+        self.target.validate().map_err(|_| write_unknown())?;
         let (inserted,): (String,) = proxy
             .method_call(TEXT, "GetText", (self.position.caret, end))
             .map_err(|_| write_unknown())?;
@@ -1104,6 +1153,19 @@ impl InsertionTarget {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn only_follow_a_verified_unselected_caret() {
+        let start = Position { count: 3, caret: 1, selection: None };
+        let moved = Position { caret: 2, ..start };
+        let selected = Position { selection: Some((1, 2)), ..moved };
+        assert!(insertion_position(start, moved, "gedit", true).unwrap() == moved);
+        assert!(insertion_position(start, moved, "gedit", false).is_err());
+        assert!(insertion_position(start, selected, "gedit", true).is_err());
+        assert!(insertion_position(selected, moved, "gedit", true).is_err());
+        for program in ["", "konsole", "KeePassXC"] {
+            assert!(insertion_position(start, moved, program, true).is_err());
+        }
+    }
     #[test]
     fn only_live_editable_text_controls_are_permitted() {
         let state = [(1 << 7) | (1 << 8) | (1 << 12), 0];
@@ -1208,6 +1270,25 @@ mod tests {
                 Ok(true)
             }
         }
+    }
+
+    #[test]
+    fn frozen_follow_dispatch_rechecks_focus_and_never_retries_unknown() {
+        let target = Fixture::new();
+        target.0.lock().unwrap().selection = None;
+        let current = target.snapshot().unwrap().position;
+        let original = Position { caret: 3, ..current };
+        let pos = insertion_position(original, current, target.program(), true).unwrap();
+        let send = || dispatch_insertion(target.as_ref(), pos, "好", 3, &AtomicBool::new(false));
+        target.0.lock().unwrap().focused = false;
+        assert!(send().is_err());
+        assert!(target.0.lock().unwrap().writes.is_empty());
+        target.0.lock().unwrap().focused = true;
+        target.0.lock().unwrap().lose_reply = Some("insert");
+        assert_eq!(send().unwrap_err().code, BackendErrorCode::OutcomeUnknown);
+        let state = target.0.lock().unwrap();
+        assert_eq!(state.writes, vec![("insert", 0, 3)]);
+        assert_eq!(state.text, "好aね🙂z");
     }
 
     #[test]

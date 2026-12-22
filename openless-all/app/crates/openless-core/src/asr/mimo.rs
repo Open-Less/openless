@@ -27,6 +27,7 @@ pub struct MimoBatchASR {
     provider_name: &'static str,
     prompt: Option<&'static str>,
     audio_data_url: bool,
+    cancelled: std::sync::atomic::AtomicBool,
     buffer: Mutex<Vec<u8>>,
 }
 
@@ -39,6 +40,7 @@ impl MimoBatchASR {
             provider_name: "MiMo",
             prompt: None,
             audio_data_url: true,
+            cancelled: Default::default(),
             buffer: Mutex::new(Vec::new()),
         }
     }
@@ -51,6 +53,7 @@ impl MimoBatchASR {
             provider_name: "OrcaRouter",
             prompt: Some(ORCAROUTER_TRANSCRIPTION_PROMPT),
             audio_data_url: false,
+            cancelled: Default::default(),
             buffer: Mutex::new(Vec::new()),
         }
     }
@@ -79,8 +82,10 @@ impl MimoBatchASR {
         let duration_ms = pcm_duration_ms(pcm);
         let chunks = split_pcm_by_duration(pcm, MIMO_MAX_CHUNK_DURATION_MS);
         let mut texts = Vec::with_capacity(chunks.len());
+        let mut budget =
+            super::batch_retry::Budget::new(&self.cancelled, std::time::Duration::from_secs(120));
         for chunk in chunks {
-            texts.push(self.transcribe_chunk(chunk).await?);
+            texts.push(self.transcribe_chunk(chunk, &mut budget).await?);
         }
 
         Ok(RawTranscript {
@@ -89,7 +94,11 @@ impl MimoBatchASR {
         })
     }
 
-    async fn transcribe_chunk(&self, pcm: &[u8]) -> Result<String> {
+    async fn transcribe_chunk(
+        &self,
+        pcm: &[u8],
+        budget: &mut super::batch_retry::Budget<'_>,
+    ) -> Result<String> {
         let samples: Vec<i16> = pcm
             .as_chunks::<2>()
             .0
@@ -99,14 +108,20 @@ impl MimoBatchASR {
         let wav = encode_wav_16k_mono(&samples);
         let body = audio_input_chat_body(&self.model, &wav, self.prompt, self.audio_data_url);
         let url = mimo_chat_completions_url(&self.base_url)?;
-        let client = crate::net::http();
-        let resp = client
-            .post(&url)
-            .header("Authorization", format!("Bearer {}", self.api_key.trim()))
-            .json(&body)
-            .send()
-            .await
-            .with_context(|| format!("{} ASR HTTP request failed", self.provider_name))?;
+        let client = crate::net::credential_http_for_url(&url);
+        let resp = loop {
+            let request = client
+                .post(&url)
+                .header("Authorization", format!("Bearer {}", self.api_key.trim()))
+                .json(&body);
+            if let Some(resp) = budget
+                .send(request)
+                .await
+                .with_context(|| format!("{} ASR HTTP request failed", self.provider_name))?
+            {
+                break resp;
+            }
+        };
 
         if !resp.status().is_success() {
             let status = resp.status();
@@ -122,6 +137,8 @@ impl MimoBatchASR {
     }
 
     pub fn cancel(&self) {
+        self.cancelled
+            .store(true, std::sync::atomic::Ordering::Release);
         self.buffer.lock().clear();
     }
 }
