@@ -1049,7 +1049,10 @@ mod tests {
     #[test]
     fn authored_mobile_fixture_is_bounded_and_revision_identity_preserving() {
         let candidates: Vec<_> = (0..64)
-            .map(|id| candidate(id, format!("词{id}"), CandidateSource::PinyinWordGraph, 0, 4, id as f32))
+            .map(|id| {
+                let text: &'static str = Box::leak(format!("词{id}").into_boxed_str());
+                candidate(id, text, CandidateSource::PinyinWordGraph, 0, 4, id as f32)
+            })
             .collect();
         let outcome = rank_candidates(candidates, &normal_context(4));
         assert_eq!(outcome.ranked.len(), 64);
@@ -1059,8 +1062,8 @@ mod tests {
         assert_eq!(ids.len(), sorted.len());
         assert_eq!(ids.iter().copied().collect::<std::collections::BTreeSet<_>>().len(), 64);
     }
-
-
+    #[test]
+    fn two_stage_ranker_and_model_scores_are_deterministic() {
         let candidates = vec![
             candidate(1, "raw", CandidateSource::RawPinyin, 0, 4, 0.5),
             candidate(2, "词", CandidateSource::PinyinWordGraph, 0, 4, 0.8),
