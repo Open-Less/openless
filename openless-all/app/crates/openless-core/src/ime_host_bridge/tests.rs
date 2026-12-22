@@ -2476,9 +2476,7 @@ fn native_personal_learning_ranks_acked_phrase_and_honors_disable_delete_and_res
     assert_eq!(query(&mut d), "你好");
     d.enter();
     assert_eq!(query(&mut d), "拟好");
-    ok(&d.send(Command::DeleteLearning {
-        class: learning::Class::FrequentWord, context: None, word: "拟好".into(),
-    }));
+    ok(&d.send(Command::ClearRank32Learning));
     assert_eq!(query(&mut d), "你好");
     d.refresh("nihao");
     d.publish("拟好");
@@ -2486,7 +2484,9 @@ fn native_personal_learning_ranks_acked_phrase_and_honors_disable_delete_and_res
         revision: d.revision(), candidate: Some(Id(1)), learning: Some(LearningIntent::FrequentWord),
     }));
     assert_eq!(query(&mut d), "拟好");
-    ok(&d.send(Command::ClearRank32Learning));
+    ok(&d.send(Command::DeleteLearning {
+        class: learning::Class::FrequentWord, context: None, word: "拟好".into(),
+    }));
     assert_eq!(query(&mut d), "你好");
     d.bridge.executor.assert_zero_violations();
 }
