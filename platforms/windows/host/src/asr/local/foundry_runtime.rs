@@ -104,7 +104,7 @@ pub(crate) fn run_worker() -> i32 {
 
 #[allow(dead_code)]
 mod imp {
-    use std::collections::HashMap;
+    use std::collections::{HashMap, VecDeque};
     use std::path::{Path, PathBuf};
     use std::sync::{
         atomic::{AtomicBool, AtomicU64, Ordering},
@@ -137,6 +137,19 @@ mod imp {
     const FOUNDRY_DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(30 * 60);
     const FOUNDRY_LOAD_TIMEOUT: Duration = Duration::from_secs(120);
     const FOUNDRY_METADATA_TIMEOUT: Duration = Duration::from_secs(30);
+    const MAX_CANCELLED_ROUTE_HISTORY: usize = 64;
+
+    async fn wait_cancelled(cancelled: &AtomicBool, notify: &Notify) {
+        loop {
+            let notified = notify.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
+            if cancelled.load(Ordering::Acquire) {
+                return;
+            }
+            notified.await;
+        }
+    }
 
     type FoundryPrepareProgressCallback =
         Arc<dyn Fn(FoundryPrepareProgressPayload) + Send + Sync + 'static>;
@@ -302,6 +315,22 @@ mod imp {
         loaded: Option<LoadedModelInfo>,
         primary_by_alias: HashMap<String, PrimaryModelInfo>,
         active_op: Option<ActiveOperation>,
+        cancelled_routes: VecDeque<u64>,
+    }
+
+    impl RuntimeState {
+        fn record_cancelled_route(&mut self, epoch: FoundryRouteEpoch) {
+            if !self.cancelled_routes.contains(&epoch.0) {
+                if self.cancelled_routes.len() >= MAX_CANCELLED_ROUTE_HISTORY {
+                    self.cancelled_routes.pop_front();
+                }
+                self.cancelled_routes.push_back(epoch.0);
+            }
+        }
+
+        fn is_route_cancelled(&self, epoch: FoundryRouteEpoch) -> bool {
+            self.cancelled_routes.contains(&epoch.0)
+        }
     }
 
     struct ActiveOpGuard<'a> {
@@ -327,11 +356,16 @@ mod imp {
             &self,
             lease: FoundryTemporaryCpuFallbackLease,
             supervisor: LocalAsrSupervisor,
-        ) {
+        ) -> bool {
             let mut state = self.runtime.state.lock();
+            if self.is_cancelled() {
+                return false;
+            }
             if let Some(op) = state.active_op.as_mut().filter(|op| op.id == self.id) {
                 op.temp_cpu_supervisor = Some((lease, supervisor));
+                return true;
             }
+            false
         }
 
         fn clear_temp_cpu_supervisor(&self) {
@@ -390,7 +424,7 @@ mod imp {
         }
         let result = tokio::select! {
             biased;
-            _ = cancel_notify.notified() => {
+            _ = wait_cancelled(cancelled, cancel_notify) => {
                 supervisor.stop();
                 return WorkerCallOutcome::Cancelled;
             }
@@ -433,7 +467,7 @@ mod imp {
         }
         let result = tokio::select! {
             biased;
-            _ = cancel_notify.notified() => {
+            _ = wait_cancelled(cancelled, cancel_notify) => {
                 supervisor.stop();
                 return WorkerCallOutcome::Cancelled;
             }
@@ -901,8 +935,12 @@ mod imp {
 
             let lease = self.runtime.next_temporary_cpu_fallback_lease();
             let cpu_supervisor = LocalAsrSupervisor::new(FOUNDRY_WORKER_BACKEND);
-            self.op
-                .set_temp_cpu_supervisor(lease, cpu_supervisor.clone());
+            if !self
+                .op
+                .set_temp_cpu_supervisor(lease, cpu_supervisor.clone())
+            {
+                anyhow::bail!("Foundry Local Whisper prepare cancelled");
+            }
             self.cpu_supervisor = Some((lease, cpu_supervisor.clone()));
 
             let download_request = WorkerRequest::DownloadModel {
@@ -972,7 +1010,8 @@ mod imp {
                 execution_provider: downloaded.execution_provider.clone(),
                 temporary_cpu_fallback_lease: Some(lease),
             };
-            self.runtime.set_temporary_cpu_loaded(pending_loaded);
+            self.runtime
+                .set_temporary_cpu_loaded_if_active(self.op, pending_loaded);
 
             let load_request = WorkerRequest::LoadModel {
                 paths: self.paths.clone(),
@@ -1009,7 +1048,8 @@ mod imp {
                 FoundryCpuLoadCompletion::UseCpu => {
                     let prepared = load_result.expect("UseCpu requires Ok load result");
                     let loaded = LoadedModelInfo::from_prepared(prepared, Some(lease));
-                    self.runtime.set_temporary_cpu_loaded(loaded.clone());
+                    self.runtime
+                        .set_temporary_cpu_loaded_if_active(self.op, loaded.clone());
                     self.loaded = Some(loaded);
                     self.using_temporary_cpu_fallback = true;
                     log::warn!(
@@ -1059,7 +1099,6 @@ mod imp {
         cancel_prepare: Arc<AtomicBool>,
         temporary_cpu_fallback_sequence: AtomicU64,
         route_epoch: AtomicU64,
-        last_cancelled_route: AtomicU64,
         op_sequence: AtomicU64,
         state: Mutex<RuntimeState>,
     }
@@ -1078,7 +1117,6 @@ mod imp {
                 cancel_prepare: Arc::new(AtomicBool::new(false)),
                 temporary_cpu_fallback_sequence: AtomicU64::new(0),
                 route_epoch: AtomicU64::new(0),
-                last_cancelled_route: AtomicU64::new(u64::MAX),
                 op_sequence: AtomicU64::new(0),
                 state: Mutex::new(RuntimeState::default()),
             }
@@ -1131,7 +1169,7 @@ mod imp {
                 let mut temp = None;
                 if let Some(op) = state.active_op.as_mut() {
                     op.cancelled.store(true, Ordering::SeqCst);
-                    op.cancel_notify.notify_one();
+                    op.cancel_notify.notify_waiters();
                     if let Some((_, cpu_sup)) = op.temp_cpu_supervisor.take() {
                         temp = Some(cpu_sup);
                     }
@@ -1394,7 +1432,7 @@ mod imp {
                 let mut temp = None;
                 if let Some(op) = state.active_op.as_mut() {
                     op.cancelled.store(true, Ordering::SeqCst);
-                    op.cancel_notify.notify_one();
+                    op.cancel_notify.notify_waiters();
                     if let Some((_, cpu_sup)) = op.temp_cpu_supervisor.take() {
                         temp = Some(cpu_sup);
                     }
@@ -1413,28 +1451,21 @@ mod imp {
         ) -> Option<FoundryTemporaryCpuFallbackLease> {
             let (lease, stop_primary, stop_cpu) = {
                 let mut state = self.state.lock();
-                let current = self.route_epoch.load(Ordering::SeqCst);
-                if current != expected_epoch.0
-                    || self
-                        .route_epoch
-                        .compare_exchange(
-                            current,
-                            current.wrapping_add(1),
-                            Ordering::SeqCst,
-                            Ordering::SeqCst,
-                        )
-                        .is_err()
-                {
-                    return None;
+                let is_current = self
+                    .route_epoch
+                    .compare_exchange(
+                        expected_epoch.0,
+                        expected_epoch.0.wrapping_add(1),
+                        Ordering::SeqCst,
+                        Ordering::SeqCst,
+                    )
+                    .is_ok();
+                if is_current {
+                    self.cancel_prepare.store(true, Ordering::SeqCst);
                 }
-                self.last_cancelled_route
-                    .store(expected_epoch.0, Ordering::SeqCst);
-                self.cancel_prepare.store(true, Ordering::SeqCst);
+                state.record_cancelled_route(expected_epoch);
 
-                let mut lease = state
-                    .loaded
-                    .as_ref()
-                    .and_then(|loaded| loaded.temporary_cpu_fallback_lease);
+                let mut lease = None;
                 let mut stop_primary = false;
                 let mut stop_cpu = None;
 
@@ -1443,20 +1474,22 @@ mod imp {
                     .as_mut()
                     .filter(|op| op.route_epoch == Some(expected_epoch))
                 {
-                    op.cancelled.store(true, Ordering::SeqCst);
-                    op.cancel_notify.notify_one();
+                    let first_cancel = !op.cancelled.swap(true, Ordering::SeqCst);
+                    op.cancel_notify.notify_waiters();
                     if let Some((temp_lease, cpu_sup)) = op.temp_cpu_supervisor.take() {
-                        lease = lease.or(Some(temp_lease));
+                        lease = Some(temp_lease);
                         stop_cpu = Some(cpu_sup);
                         if state.loaded.as_ref().is_some_and(|loaded| {
                             loaded.temporary_cpu_fallback_lease == Some(temp_lease)
                         }) {
                             state.loaded.take();
                         }
-                    } else {
+                    } else if first_cancel {
                         stop_primary = true;
                         state.worker_epoch = state.worker_epoch.wrapping_add(1);
-                        state.loaded = None;
+                        state
+                            .loaded
+                            .take_if(|loaded| !loaded.is_temporary_cpu_fallback());
                     }
                 }
                 (lease, stop_primary, stop_cpu)
@@ -1500,11 +1533,7 @@ mod imp {
             } = request;
 
             let _lifecycle = self.lifecycle.lock().await;
-            if self.last_cancelled_route.load(Ordering::SeqCst) == route_epoch.0 {
-                anyhow::bail!("Foundry Local Whisper transcription cancelled");
-            }
-            self.cancel_prepare.store(false, Ordering::SeqCst);
-            let op = self.begin_active_op(ActiveOpKind::Transcribe, Some(route_epoch));
+            let op = self.try_begin_transcribe_op(route_epoch)?;
             let source = foundry_native::normalize_runtime_source(runtime_source);
             let paths = resolve_worker_config_paths();
 
@@ -2089,7 +2118,7 @@ mod imp {
             let cancelled_flag = Arc::clone(&op.cancelled);
             tokio::select! {
                 biased;
-                _ = op.cancel_notify.notified() => {
+                _ = wait_cancelled(&op.cancelled, &op.cancel_notify) => {
                     anyhow::bail!("Foundry Local Whisper prepare cancelled");
                 }
                 result = foundry_native::ensure_runtime(runtime_source, move |label, percent| {
@@ -2106,6 +2135,37 @@ mod imp {
                 }
             }
             op.check_cancelled("Foundry Local Whisper prepare cancelled")
+        }
+
+        fn try_begin_transcribe_op(
+            &self,
+            route_epoch: FoundryRouteEpoch,
+        ) -> Result<ActiveOpGuard<'_>> {
+            let id = self
+                .op_sequence
+                .fetch_add(1, Ordering::SeqCst)
+                .wrapping_add(1);
+            let cancelled = Arc::new(AtomicBool::new(false));
+            let cancel_notify = Arc::new(Notify::new());
+            let mut state = self.state.lock();
+            if state.is_route_cancelled(route_epoch) {
+                anyhow::bail!("Foundry Local Whisper transcription cancelled");
+            }
+            self.cancel_prepare.store(false, Ordering::SeqCst);
+            state.active_op = Some(ActiveOperation {
+                id,
+                kind: ActiveOpKind::Transcribe,
+                route_epoch: Some(route_epoch),
+                cancelled: Arc::clone(&cancelled),
+                cancel_notify: Arc::clone(&cancel_notify),
+                temp_cpu_supervisor: None,
+            });
+            Ok(ActiveOpGuard {
+                runtime: self,
+                id,
+                cancelled,
+                cancel_notify,
+            })
         }
 
         fn begin_active_op(
@@ -2145,7 +2205,7 @@ mod imp {
                     .filter(|op| op.kind == ActiveOpKind::PrimaryRecovery)
                 {
                     op.cancelled.store(true, Ordering::SeqCst);
-                    op.cancel_notify.notify_one();
+                    op.cancel_notify.notify_waiters();
                     state.worker_epoch = state.worker_epoch.wrapping_add(1);
                     state.loaded = None;
                     true
@@ -2232,9 +2292,21 @@ mod imp {
             true
         }
 
-        fn set_temporary_cpu_loaded(&self, loaded: LoadedModelInfo) {
+        fn set_temporary_cpu_loaded_if_active(
+            &self,
+            op: &ActiveOpGuard<'_>,
+            loaded: LoadedModelInfo,
+        ) {
             debug_assert!(loaded.is_temporary_cpu_fallback());
-            self.state.lock().loaded = Some(loaded);
+            let mut state = self.state.lock();
+            if !op.is_cancelled()
+                && state
+                    .active_op
+                    .as_ref()
+                    .is_some_and(|active| active.id == op.id)
+            {
+                state.loaded = Some(loaded);
+            }
         }
 
         fn clear_temporary_cpu_loaded(&self, lease: FoundryTemporaryCpuFallbackLease) {
@@ -3044,6 +3116,110 @@ mod imp {
             assert_eq!(runtime.request_cancel_transcription(route), None);
             assert_ne!(runtime.route_epoch_snapshot(), route);
             assert!(runtime.cancel_prepare_requested_for_tests());
+        }
+
+        #[tokio::test]
+        async fn stale_transcription_cancel_still_cancels_owned_active_op_without_touching_new_route(
+        ) {
+            let runtime = FoundryLocalRuntime::new();
+            let old_route = runtime.begin_route();
+            let op = runtime.try_begin_transcribe_op(old_route).unwrap();
+            let current_route = runtime.begin_route();
+            let worker_epoch_before = runtime.worker_epoch_snapshot();
+            let cancel_notify = Arc::clone(&op.cancel_notify);
+            let notified = cancel_notify.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
+
+            assert_eq!(runtime.request_cancel_transcription(old_route), None);
+            assert!(op.is_cancelled());
+            tokio::time::timeout(Duration::from_millis(100), notified)
+                .await
+                .expect("stale active_op must wake on cancellation");
+            assert_ne!(runtime.worker_epoch_snapshot(), worker_epoch_before);
+            assert_eq!(runtime.route_epoch_snapshot(), current_route);
+            assert!(!runtime.cancel_prepare_requested_for_tests());
+            drop(op);
+
+            // Temporary CPU fallback active_op owned by an older route must also
+            // cancel and return its own lease without advancing the newer route.
+            let cpu_route = runtime.begin_route();
+            let cpu_op = runtime.try_begin_transcribe_op(cpu_route).unwrap();
+            let lease = runtime.next_temporary_cpu_fallback_lease();
+            assert!(cpu_op.set_temp_cpu_supervisor(
+                lease,
+                openless_asr_supervisor::LocalAsrSupervisor::new("foundry"),
+            ));
+            runtime.set_temporary_cpu_loaded_if_active(
+                &cpu_op,
+                LoadedModelInfo {
+                    alias: "whisper-medium".into(),
+                    model_id: "whisper-medium-cpu:4".into(),
+                    device: FoundryExecutionDevice::Cpu,
+                    execution_provider: Some("CPUExecutionProvider".into()),
+                    temporary_cpu_fallback_lease: Some(lease),
+                },
+            );
+            let newest_route = runtime.begin_route();
+
+            assert_eq!(runtime.request_cancel_transcription(cpu_route), Some(lease));
+            assert!(cpu_op.is_cancelled());
+            assert!(runtime.state.lock().loaded.is_none());
+            assert_eq!(runtime.route_epoch_snapshot(), newest_route);
+            assert!(!runtime.cancel_prepare_requested_for_tests());
+            drop(cpu_op);
+
+            // Pre-cancelled stale route is rejected if it acquires lifecycle later,
+            // while the newer route can still start cleanly.
+            let queued_old = runtime.begin_route();
+            let active_new = runtime.begin_route();
+            assert_eq!(runtime.request_cancel_transcription(queued_old), None);
+            assert!(runtime.try_begin_transcribe_op(queued_old).is_err());
+            let new_op = runtime.try_begin_transcribe_op(active_new).unwrap();
+            assert!(!new_op.is_cancelled());
+        }
+
+        #[test]
+        fn stale_transcription_cancel_never_harms_newer_active_op_or_temp_cpu_lease() {
+            let runtime = FoundryLocalRuntime::new();
+            let old_route = runtime.begin_route();
+            let current_route = runtime.begin_route();
+            let current_op = runtime.try_begin_transcribe_op(current_route).unwrap();
+            let current_lease = runtime.next_temporary_cpu_fallback_lease();
+            assert!(current_op.set_temp_cpu_supervisor(
+                current_lease,
+                openless_asr_supervisor::LocalAsrSupervisor::new("foundry"),
+            ));
+            runtime.set_temporary_cpu_loaded_if_active(
+                &current_op,
+                LoadedModelInfo {
+                    alias: "whisper-medium".into(),
+                    model_id: "whisper-medium-cpu:4".into(),
+                    device: FoundryExecutionDevice::Cpu,
+                    execution_provider: Some("CPUExecutionProvider".into()),
+                    temporary_cpu_fallback_lease: Some(current_lease),
+                },
+            );
+            let worker_epoch_before = runtime.worker_epoch_snapshot();
+
+            assert_eq!(runtime.request_cancel_transcription(old_route), None);
+            assert!(!current_op.is_cancelled());
+            assert_eq!(runtime.route_epoch_snapshot(), current_route);
+            assert_eq!(runtime.worker_epoch_snapshot(), worker_epoch_before);
+            assert!(!runtime.cancel_prepare_requested_for_tests());
+            let state = runtime.state.lock();
+            assert_eq!(
+                state
+                    .loaded
+                    .as_ref()
+                    .and_then(|loaded| loaded.temporary_cpu_fallback_lease),
+                Some(current_lease)
+            );
+            assert!(state
+                .active_op
+                .as_ref()
+                .and_then(|op| op.temp_cpu_supervisor.as_ref())
+                .is_some());
         }
 
         #[test]

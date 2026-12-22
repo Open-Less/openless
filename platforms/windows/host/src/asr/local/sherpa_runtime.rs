@@ -1,7 +1,7 @@
 #![allow(dead_code, unused_imports, unused_variables)]
 
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -47,6 +47,8 @@ struct LoadedModelRecord {
 struct RuntimeState {
     offline_loaded: Option<LoadedModelRecord>,
     online_loaded: Option<LoadedModelRecord>,
+    active_online_sessions: usize,
+    online_release_when_idle: bool,
     diagnostics: RuntimeDiagnostics,
 }
 
@@ -66,8 +68,6 @@ pub struct SherpaOnnxRuntime {
     /// concurrent online streaming / voice-activation (`wake_asr` / `finish_asr`).
     offline: SherpaWorkerClient,
     online: SherpaWorkerClient,
-    active_online_sessions: Arc<AtomicUsize>,
-    online_release_when_idle: Arc<AtomicBool>,
     state: Arc<Mutex<RuntimeState>>,
 }
 
@@ -94,8 +94,6 @@ impl SherpaOnnxRuntime {
             cancel_prepare_tx,
             offline: new_client(),
             online: new_client(),
-            active_online_sessions: Arc::new(AtomicUsize::new(0)),
-            online_release_when_idle: Arc::new(AtomicBool::new(false)),
             state: Arc::new(Mutex::new(RuntimeState::default())),
         }
     }
@@ -117,12 +115,17 @@ impl SherpaOnnxRuntime {
     pub async fn status_snapshot(&self, active_model: &str) -> SherpaRuntimeStatus {
         let mut state = self.state.lock();
         self.reconcile_workers(&mut state);
-        let loaded_model_id = active_loaded_model_id(&state, active_model);
+        let offline_running = self.offline.is_running();
+        let online_running = self.online.is_running();
+        let loaded_model_id = reported_loaded_model_id(&state, active_model)
+            .or_else(|| self.offline.loaded_model_id())
+            .or_else(|| self.online.loaded_model_id());
+        let runtime_ready = loaded_model_id.is_some() || offline_running || online_running;
         let diagnostics = state.diagnostics.clone();
         SherpaRuntimeStatus {
             provider_id: PROVIDER_ID.into(),
             available: self.is_available(),
-            runtime_ready: loaded_model_id.is_some(),
+            runtime_ready,
             active_model: active_model.to_string(),
             loaded_model_id,
             error: diagnostics.last_error.clone(),
@@ -139,6 +142,20 @@ impl SherpaOnnxRuntime {
     }
 
     pub async fn ensure_loaded_with_progress<F>(
+        &self,
+        alias: &str,
+        model_dir: PathBuf,
+        progress: F,
+    ) -> Result<String>
+    where
+        F: Fn(SherpaPrepareProgressPayload) + Send + Sync + 'static,
+    {
+        let _lifecycle = self.lifecycle.lock().await;
+        self.ensure_loaded_with_progress_locked(alias, model_dir, progress)
+            .await
+    }
+
+    async fn ensure_loaded_with_progress_locked<F>(
         &self,
         alias: &str,
         model_dir: PathBuf,
@@ -184,7 +201,6 @@ impl SherpaOnnxRuntime {
     where
         F: Fn(SherpaPrepareProgressPayload) + Send + Sync + 'static,
     {
-        let _lifecycle = self.lifecycle.lock().await;
         self.cancel_prepare.store(false, Ordering::SeqCst);
         let mut cancel_rx = self.cancel_prepare_tx.subscribe();
         let target = sherpa_target(alias)?;
@@ -197,7 +213,7 @@ impl SherpaOnnxRuntime {
 
         if let Some(loaded_alias) = self.cached_loaded_alias(alias, &dir, mode) {
             if mode == LocalAsrExecutionMode::Online {
-                self.online_release_when_idle.store(false, Ordering::SeqCst);
+                self.state.lock().online_release_when_idle = false;
             }
             progress(SherpaPrepareProgressPayload::new(
                 SherpaPreparePhase::Finished,
@@ -238,7 +254,7 @@ impl SherpaOnnxRuntime {
         let client = match mode {
             LocalAsrExecutionMode::Offline => &self.offline,
             LocalAsrExecutionMode::Online => {
-                self.online_release_when_idle.store(false, Ordering::SeqCst);
+                self.state.lock().online_release_when_idle = false;
                 &self.online
             }
         };
@@ -251,12 +267,14 @@ impl SherpaOnnxRuntime {
         let load_result = tokio::select! {
             biased;
             _ = cancel_rx.changed() => {
+                let mut state = self.state.lock();
+                self.reconcile_workers(&mut state);
                 anyhow::bail!("sherpa-onnx prepare cancelled");
             }
             result = client.load(spec, LOAD_TIMEOUT) => result,
         };
         if let Err(error) = load_result {
-            if error.is_process_failure() {
+            if error.is_process_failure() || !client.is_running() {
                 let mut state = self.state.lock();
                 match mode {
                     LocalAsrExecutionMode::Offline => state.offline_loaded = None,
@@ -266,10 +284,18 @@ impl SherpaOnnxRuntime {
             return Err(error.into());
         }
         if let Err(cancelled) = self.check_prepare_cancelled() {
-            if mode == LocalAsrExecutionMode::Offline
-                || self.active_online_sessions.load(Ordering::SeqCst) == 0
-            {
-                client.stop();
+            let mut state = self.state.lock();
+            match mode {
+                LocalAsrExecutionMode::Offline => {
+                    state.offline_loaded = None;
+                    self.offline.stop();
+                }
+                LocalAsrExecutionMode::Online => {
+                    if state.active_online_sessions == 0 {
+                        state.online_loaded = None;
+                        self.online.stop();
+                    }
+                }
             }
             return Err(cancelled);
         }
@@ -405,7 +431,10 @@ impl SherpaOnnxRuntime {
         if sherpa_target(alias)?.sherpa_execution_mode() != Some(LocalAsrExecutionMode::Online) {
             anyhow::bail!("sherpa-onnx model {alias} is not an online streaming model");
         }
-        let loaded_alias = self.ensure_loaded(alias, model_dir).await?;
+        let _lifecycle = self.lifecycle.lock().await;
+        let loaded_alias = self
+            .ensure_loaded_with_progress_locked(alias, model_dir.to_path_buf(), |_| {})
+            .await?;
         let session_id = self
             .online
             .online_open(
@@ -417,18 +446,20 @@ impl SherpaOnnxRuntime {
             )
             .await
             .map_err(|error| {
-                if error.is_process_failure() {
+                if error.is_process_failure() || !self.online.is_running() {
                     self.state.lock().online_loaded = None;
                 }
                 anyhow::Error::from(error)
             })?;
-        self.active_online_sessions.fetch_add(1, Ordering::SeqCst);
+        {
+            let mut state = self.state.lock();
+            state.online_release_when_idle = false;
+            state.active_online_sessions += 1;
+        }
         Ok(SherpaOnlineSession {
             alias: loaded_alias,
             online: self.online.clone(),
             session_id,
-            active_online_sessions: Arc::clone(&self.active_online_sessions),
-            online_release_when_idle: Arc::clone(&self.online_release_when_idle),
             runtime_state: Arc::clone(&self.state),
             final_text: String::new(),
             closed: false,
@@ -447,10 +478,39 @@ impl SherpaOnnxRuntime {
         self.cancel_prepare.load(Ordering::SeqCst)
     }
 
+    /// Explicit full unload of Sherpa runtime (both offline and online workers).
+    /// Active online sessions (e.g. voice activation) are allowed to finish and
+    /// the online worker is stopped immediately once the last session closes.
     pub async fn release_now(&self) -> Result<()> {
         let _lifecycle = self.lifecycle.lock().await;
-        self.release_locked();
+        self.release_offline_locked();
+        self.release_online_locked(true);
         Ok(())
+    }
+
+    /// Mode-scoped unload used by model verification (`test_model`) and callers
+    /// that must not disturb the other worker or active voice-activation sessions.
+    pub async fn release_mode_now(&self, mode: LocalAsrExecutionMode) -> Result<()> {
+        let _lifecycle = self.lifecycle.lock().await;
+        self.release_mode_ttl_locked(mode);
+        Ok(())
+    }
+
+    /// Mode-scoped TTL release: releases only the offline worker for offline
+    /// dictation, or releases the online worker only when idle (never arms
+    /// deferred teardown against active voice-activation sessions).
+    pub(crate) async fn release_mode_if_generation(
+        &self,
+        mode: LocalAsrExecutionMode,
+        generation: &std::sync::atomic::AtomicU64,
+        expected: u64,
+    ) -> Result<bool> {
+        let _lifecycle = self.lifecycle.lock().await;
+        if generation.load(Ordering::Acquire) != expected {
+            return Ok(false);
+        }
+        self.release_mode_ttl_locked(mode);
+        Ok(true)
     }
 
     pub(crate) async fn release_if_generation(
@@ -462,25 +522,36 @@ impl SherpaOnnxRuntime {
         if generation.load(Ordering::Acquire) != expected {
             return Ok(false);
         }
-        self.release_locked();
+        self.release_offline_locked();
+        self.release_online_locked(false);
         Ok(true)
     }
 
-    fn release_locked(&self) {
-        {
-            let mut state = self.state.lock();
-            state.offline_loaded = None;
-            state.online_loaded = None;
+    fn release_mode_ttl_locked(&self, mode: LocalAsrExecutionMode) {
+        match mode {
+            LocalAsrExecutionMode::Offline => self.release_offline_locked(),
+            LocalAsrExecutionMode::Online => self.release_online_locked(false),
         }
+    }
+
+    fn release_offline_locked(&self) {
+        let mut state = self.state.lock();
+        state.offline_loaded = None;
         self.offline.stop();
-        // Preserve active online sessions (e.g. voice-activation wake/finish listeners)
-        // when dictation finishes with TTL=0 or during model tests; reclaim the online
-        // worker immediately once the last online session closes.
-        self.online_release_when_idle.store(true, Ordering::SeqCst);
-        if self.active_online_sessions.load(Ordering::SeqCst) == 0
-            && self.online_release_when_idle.swap(false, Ordering::SeqCst)
-        {
+    }
+
+    fn release_online_locked(&self, defer_if_busy: bool) {
+        let mut state = self.state.lock();
+        if state.active_online_sessions == 0 {
+            state.online_release_when_idle = false;
+            state.online_loaded = None;
             self.online.stop();
+        } else if defer_if_busy {
+            // Preserve active online sessions (e.g. voice-activation wake/finish
+            // listeners) during explicit unload; reclaim the online worker as
+            // soon as the last online session closes while keeping `online_loaded`
+            // reported so library removal stays blocked until the worker stops.
+            state.online_release_when_idle = true;
         }
     }
 
@@ -558,19 +629,20 @@ async fn ensure_sherpa_runtime_files(
     }
 }
 
-fn active_loaded_model_id(state: &RuntimeState, active_model: &str) -> Option<String> {
+fn reported_loaded_model_id(state: &RuntimeState, active_model: &str) -> Option<String> {
     state
         .offline_loaded
         .as_ref()
         .filter(|loaded| loaded.alias == active_model)
-        .map(|loaded| loaded.alias.clone())
         .or_else(|| {
             state
                 .online_loaded
                 .as_ref()
                 .filter(|loaded| loaded.alias == active_model)
-                .map(|loaded| loaded.alias.clone())
         })
+        .or(state.offline_loaded.as_ref())
+        .or(state.online_loaded.as_ref())
+        .map(|loaded| loaded.alias.clone())
 }
 
 fn sherpa_target(alias: &str) -> Result<LocalAsrTarget> {
@@ -590,8 +662,6 @@ pub struct SherpaOnlineSession {
     alias: String,
     online: SherpaWorkerClient,
     session_id: u64,
-    active_online_sessions: Arc<AtomicUsize>,
-    online_release_when_idle: Arc<AtomicBool>,
     runtime_state: Arc<Mutex<RuntimeState>>,
     final_text: String,
     closed: bool,
@@ -599,14 +669,17 @@ pub struct SherpaOnlineSession {
 }
 
 fn release_online_session_slot(
-    active_online_sessions: &AtomicUsize,
-    online_release_when_idle: &AtomicBool,
+    runtime_state: &Mutex<RuntimeState>,
     online: &SherpaWorkerClient,
 ) {
-    if active_online_sessions.fetch_sub(1, Ordering::SeqCst) == 1
-        && online_release_when_idle.swap(false, Ordering::SeqCst)
-    {
+    let mut state = runtime_state.lock();
+    state.active_online_sessions = state.active_online_sessions.saturating_sub(1);
+    if state.active_online_sessions == 0 && state.online_release_when_idle {
+        state.online_release_when_idle = false;
+        state.online_loaded = None;
         online.stop();
+    } else if !online.is_running() {
+        state.online_loaded = None;
     }
 }
 
@@ -620,20 +693,15 @@ impl Drop for SherpaOnlineSession {
             if let Ok(handle) = tokio::runtime::Handle::try_current() {
                 let online = self.online.clone();
                 let session_id = self.session_id;
-                let active = Arc::clone(&self.active_online_sessions);
-                let release_when_idle = Arc::clone(&self.online_release_when_idle);
+                let runtime_state = Arc::clone(&self.runtime_state);
                 handle.spawn(async move {
                     let _ = online.online_close(session_id, ONLINE_CLOSE_TIMEOUT).await;
-                    release_online_session_slot(&active, &release_when_idle, &online);
+                    release_online_session_slot(&runtime_state, &online);
                 });
                 return;
             }
         }
-        release_online_session_slot(
-            &self.active_online_sessions,
-            &self.online_release_when_idle,
-            &self.online,
-        );
+        release_online_session_slot(&self.runtime_state, &self.online);
     }
 }
 
@@ -672,7 +740,7 @@ impl SherpaOnlineSession {
                 Ok(())
             }
             Err(error) => {
-                if error.is_process_failure() {
+                if error.is_process_failure() || !self.online.is_running() {
                     self.worker_failed = true;
                     self.runtime_state.lock().online_loaded = None;
                 }
@@ -700,7 +768,7 @@ impl SherpaOnlineSession {
                 Ok(())
             }
             Err(error) => {
-                if error.is_process_failure() {
+                if error.is_process_failure() || !self.online.is_running() {
                     self.worker_failed = true;
                     self.runtime_state.lock().online_loaded = None;
                 }
@@ -726,23 +794,15 @@ impl SherpaOnlineSession {
         match result {
             Ok(text) => {
                 self.final_text = text.clone();
-                release_online_session_slot(
-                    &self.active_online_sessions,
-                    &self.online_release_when_idle,
-                    &self.online,
-                );
+                release_online_session_slot(&self.runtime_state, &self.online);
                 Ok(text)
             }
             Err(error) => {
-                if error.is_process_failure() {
+                if error.is_process_failure() || !self.online.is_running() {
                     self.worker_failed = true;
                     self.runtime_state.lock().online_loaded = None;
                 }
-                release_online_session_slot(
-                    &self.active_online_sessions,
-                    &self.online_release_when_idle,
-                    &self.online,
-                );
+                release_online_session_slot(&self.runtime_state, &self.online);
                 Err(error.into())
             }
         }
@@ -759,11 +819,7 @@ impl SherpaOnlineSession {
                 .online_close(self.session_id, ONLINE_CLOSE_TIMEOUT)
                 .await;
         }
-        release_online_session_slot(
-            &self.active_online_sessions,
-            &self.online_release_when_idle,
-            &self.online,
-        );
+        release_online_session_slot(&self.runtime_state, &self.online);
     }
 
     #[cfg(test)]
@@ -901,17 +957,140 @@ mod tests {
     #[tokio::test]
     async fn release_defers_online_worker_stop_until_active_online_sessions_finish() {
         let runtime = SherpaOnnxRuntime::new();
-        runtime.active_online_sessions.store(1, Ordering::SeqCst);
+        {
+            let mut state = runtime.state.lock();
+            state.active_online_sessions = 1;
+            state.offline_loaded = Some(LoadedModelRecord {
+                alias: "sense-voice-small-zh".into(),
+                model_dir: PathBuf::from("offline"),
+            });
+            state.online_loaded = Some(LoadedModelRecord {
+                alias: "zipformer-bilingual-zh-en-streaming".into(),
+                model_dir: PathBuf::from("online"),
+            });
+        }
         runtime.release_now().await.unwrap();
-        assert!(runtime.online_release_when_idle.load(Ordering::SeqCst));
+        {
+            let state = runtime.state.lock();
+            assert!(state.offline_loaded.is_none());
+            assert!(state.online_release_when_idle);
+            assert_eq!(
+                state.online_loaded.as_ref().map(|r| r.alias.as_str()),
+                Some("zipformer-bilingual-zh-en-streaming"),
+                "online_loaded must stay recorded until the active online session stops the worker"
+            );
+        }
 
-        release_online_session_slot(
-            &runtime.active_online_sessions,
-            &runtime.online_release_when_idle,
-            &runtime.online,
+        release_online_session_slot(&runtime.state, &runtime.online);
+        let state = runtime.state.lock();
+        assert_eq!(state.active_online_sessions, 0);
+        assert!(!state.online_release_when_idle);
+        assert!(state.online_loaded.is_none());
+    }
+
+    #[tokio::test]
+    async fn mode_scoped_release_isolates_offline_and_online_workers() {
+        let runtime = SherpaOnnxRuntime::new();
+        {
+            let mut state = runtime.state.lock();
+            state.offline_loaded = Some(LoadedModelRecord {
+                alias: "sense-voice-small-zh".into(),
+                model_dir: PathBuf::from("offline"),
+            });
+            state.online_loaded = Some(LoadedModelRecord {
+                alias: "zipformer-bilingual-zh-en-streaming".into(),
+                model_dir: PathBuf::from("online"),
+            });
+        }
+
+        // Offline TTL / test_model release must never touch online (even during a
+        // wake/finish handoff gap where active_online_sessions is temporarily 0).
+        let gen = std::sync::atomic::AtomicU64::new(1);
+        assert!(runtime
+            .release_mode_if_generation(LocalAsrExecutionMode::Offline, &gen, 1)
+            .await
+            .unwrap());
+        {
+            let state = runtime.state.lock();
+            assert!(state.offline_loaded.is_none());
+            assert_eq!(
+                state.online_loaded.as_ref().map(|r| r.alias.as_str()),
+                Some("zipformer-bilingual-zh-en-streaming")
+            );
+            assert!(!state.online_release_when_idle);
+        }
+
+        // Online TTL / test_model release leaves offline intact and does not arm
+        // deferred teardown while voice activation holds an active online session.
+        {
+            let mut state = runtime.state.lock();
+            state.offline_loaded = Some(LoadedModelRecord {
+                alias: "sense-voice-small-zh".into(),
+                model_dir: PathBuf::from("offline"),
+            });
+            state.active_online_sessions = 1;
+        }
+        runtime
+            .release_mode_now(LocalAsrExecutionMode::Online)
+            .await
+            .unwrap();
+        {
+            let state = runtime.state.lock();
+            assert_eq!(
+                state.offline_loaded.as_ref().map(|r| r.alias.as_str()),
+                Some("sense-voice-small-zh")
+            );
+            assert_eq!(
+                state.online_loaded.as_ref().map(|r| r.alias.as_str()),
+                Some("zipformer-bilingual-zh-en-streaming")
+            );
+            assert!(!state.online_release_when_idle);
+        }
+
+        // Once online is idle, online TTL release clears online without touching offline.
+        runtime.state.lock().active_online_sessions = 0;
+        runtime
+            .release_mode_now(LocalAsrExecutionMode::Online)
+            .await
+            .unwrap();
+        let state = runtime.state.lock();
+        assert_eq!(
+            state.offline_loaded.as_ref().map(|r| r.alias.as_str()),
+            Some("sense-voice-small-zh")
         );
-        assert_eq!(runtime.active_online_sessions.load(Ordering::SeqCst), 0);
-        assert!(!runtime.online_release_when_idle.load(Ordering::SeqCst));
+        assert!(state.online_loaded.is_none());
+    }
+
+    #[test]
+    fn reported_loaded_model_id_reflects_any_loaded_worker_while_preferring_active() {
+        let mut state = RuntimeState::default();
+        assert_eq!(reported_loaded_model_id(&state, "sense-voice-small-zh"), None);
+
+        state.online_loaded = Some(LoadedModelRecord {
+            alias: "zipformer-bilingual-zh-en-streaming".into(),
+            model_dir: PathBuf::from("online"),
+        });
+        assert_eq!(
+            reported_loaded_model_id(&state, "sense-voice-small-zh").as_deref(),
+            Some("zipformer-bilingual-zh-en-streaming")
+        );
+
+        state.offline_loaded = Some(LoadedModelRecord {
+            alias: "sense-voice-small-zh".into(),
+            model_dir: PathBuf::from("offline"),
+        });
+        assert_eq!(
+            reported_loaded_model_id(&state, "sense-voice-small-zh").as_deref(),
+            Some("sense-voice-small-zh")
+        );
+        assert_eq!(
+            reported_loaded_model_id(&state, "zipformer-bilingual-zh-en-streaming").as_deref(),
+            Some("zipformer-bilingual-zh-en-streaming")
+        );
+        assert_eq!(
+            reported_loaded_model_id(&state, "paraformer-zh").as_deref(),
+            Some("sense-voice-small-zh")
+        );
     }
 
     #[tokio::test]

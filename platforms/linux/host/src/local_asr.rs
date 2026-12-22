@@ -24,6 +24,10 @@ use openless_sherpa_engine::{
 
 #[cfg(all(target_os = "linux", feature = "local-asr"))]
 const ONLINE_COALESCE_MAX_BYTES: usize = 64 * 1024;
+#[cfg(all(target_os = "linux", feature = "local-asr"))]
+const ONLINE_CANCEL_CLEANUP_LIMIT: Duration = ONLINE_CANCEL_GRACE
+    .saturating_add(ONLINE_CLOSE_TIMEOUT)
+    .saturating_add(Duration::from_millis(250));
 
 pub const AVAILABLE: bool = cfg!(all(
     target_os = "linux",
@@ -399,12 +403,16 @@ impl ModelRuntimeAdapter for LinuxLocalAsrRuntime {
             let mut state = this.state.lock().map_err(failure)?;
             this.reconcile_worker_state(&mut state);
             let available = this.engine_available(settings.runtime);
+            #[cfg(all(target_os = "linux", feature = "local-asr"))]
+            let worker_running = this.worker.is_running();
+            #[cfg(not(all(target_os = "linux", feature = "local-asr")))]
+            let worker_running = false;
             Ok(LocalAsrRuntimeStatus {
                 restart_required: false,
                 runtime: settings.runtime,
                 provider_id: settings.provider_id,
                 available,
-                loaded: available && state.model.is_some(),
+                loaded: available && (state.model.is_some() || worker_running),
                 active_model: settings.active_model,
                 model_id: if available { state.model.clone() } else { None },
                 keep_loaded_secs: settings.keep_loaded_secs,
@@ -675,6 +683,13 @@ impl Drop for Session {
         if let Some(online) = &self.online {
             online.input.lock().unwrap().take();
             online.finish_tx.lock().unwrap().take();
+            if let Some(task) = online.task.lock().unwrap().take() {
+                reap_cancelled_online_task(
+                    task,
+                    self.owner.clone(),
+                    ONLINE_CANCEL_CLEANUP_LIMIT,
+                );
+            }
         }
         self.owner
             .schedule_release(self.generation, self.keep_loaded_secs);
@@ -716,61 +731,30 @@ impl TranscriptionSession for Session {
                 "sherpa-onnx-local",
                 duration_ms,
             );
-            if let Some(finish_tx) = online.finish_tx.lock().unwrap().take() {
-                let _ = finish_tx.send(timeout);
+            let cancelled = Arc::clone(&self.cancelled);
+            let cancel_notify = Arc::clone(&self.cancel_notify);
+            if !cancelled.load(Ordering::Acquire) {
+                if let Some(finish_tx) = online.finish_tx.lock().unwrap().take() {
+                    let _ = finish_tx.send(timeout);
+                }
+            } else {
+                online.finish_tx.lock().unwrap().take();
             }
             online.input.lock().unwrap().take();
             let result_rx = online.result_rx.lock().unwrap().take();
             let task = online.task.lock().unwrap().take();
-            let cancelled = Arc::clone(&self.cancelled);
-            let cancel_notify = Arc::clone(&self.cancel_notify);
             let owner = self.owner.clone();
             return Box::pin(async move {
-                struct AbortOnDrop(Option<tokio::task::JoinHandle<()>>);
-                impl Drop for AbortOnDrop {
-                    fn drop(&mut self) {
-                        if let Some(task) = self.0.take() {
-                            task.abort();
-                        }
-                    }
-                }
-                let mut abort_guard = AbortOnDrop(task);
-                let result_rx =
-                    result_rx.ok_or_else(|| failure("Online session already finished"))?;
-                let outcome = tokio::select! {
-                    biased;
-                    _ = wait_cancelled(&cancelled, &cancel_notify) => {
-                        return Err(cancelled_error("Local ASR session cancelled"));
-                    }
-                    timed = tokio::time::timeout(timeout, result_rx) => timed,
-                };
-                match outcome {
-                    Ok(Ok(Ok(output))) => {
-                        if let Some(handle) = abort_guard.0.take() {
-                            let _ = handle.await;
-                        }
-                        if cancelled.load(Ordering::Acquire) {
-                            return Err(cancelled_error("Local ASR session cancelled"));
-                        }
-                        Ok(output)
-                    }
-                    Ok(Ok(Err(error))) => {
-                        if let Some(handle) = abort_guard.0.take() {
-                            let _ = handle.await;
-                        }
-                        Err(error)
-                    }
-                    Ok(Err(_)) => Err(failure("Online session closed unexpectedly")),
-                    Err(_) => {
-                        cancelled.store(true, Ordering::Release);
-                        cancel_notify.notify_waiters();
-                        if let Some(handle) = abort_guard.0.take() {
-                            handle.abort();
-                        }
-                        owner.stop_worker_and_clear();
-                        Err(failure("Sherpa online transcription timed out"))
-                    }
-                }
+                finish_online_session(
+                    owner,
+                    cancelled,
+                    cancel_notify,
+                    result_rx,
+                    task,
+                    timeout,
+                    ONLINE_CANCEL_CLEANUP_LIMIT,
+                )
+                .await
             });
         }
         let owner = self.owner.clone();
@@ -819,6 +803,132 @@ impl TranscriptionSession for Session {
             online.finish_tx.lock().unwrap().take();
         }
         Box::pin(async { Ok(()) })
+    }
+}
+
+#[cfg(all(target_os = "linux", feature = "local-asr"))]
+fn reap_cancelled_online_task(
+    task: tokio::task::JoinHandle<()>,
+    owner: LinuxLocalAsrRuntime,
+    limit: Duration,
+) {
+    if task.is_finished() {
+        return;
+    }
+    let abort_handle = task.abort_handle();
+    if let Ok(handle) = tokio::runtime::Handle::try_current() {
+        handle.spawn(async move {
+            if tokio::time::timeout(limit, task).await.is_err() {
+                abort_handle.abort();
+                owner.stop_worker_and_clear();
+            }
+        });
+    } else {
+        abort_handle.abort();
+        owner.stop_worker_and_clear();
+    }
+}
+
+#[cfg(all(target_os = "linux", feature = "local-asr"))]
+struct CancelOnlineOnDrop {
+    cancelled: Arc<AtomicBool>,
+    cancel_notify: Arc<tokio::sync::Notify>,
+    task: Option<tokio::task::JoinHandle<()>>,
+    owner: LinuxLocalAsrRuntime,
+    cleanup_limit: Duration,
+}
+
+#[cfg(all(target_os = "linux", feature = "local-asr"))]
+impl CancelOnlineOnDrop {
+    async fn finish_cancelled(&mut self) {
+        self.cancelled.store(true, Ordering::Release);
+        self.cancel_notify.notify_waiters();
+        if let Some(task) = self.task.as_mut() {
+            if tokio::time::timeout(self.cleanup_limit, task)
+                .await
+                .is_err()
+            {
+                if let Some(task) = self.task.take() {
+                    task.abort();
+                }
+                self.owner.stop_worker_and_clear();
+                return;
+            }
+            self.task = None;
+        }
+    }
+}
+
+#[cfg(all(target_os = "linux", feature = "local-asr"))]
+impl Drop for CancelOnlineOnDrop {
+    fn drop(&mut self) {
+        let Some(task) = self.task.take() else {
+            return;
+        };
+        self.cancelled.store(true, Ordering::Release);
+        self.cancel_notify.notify_waiters();
+        reap_cancelled_online_task(task, self.owner.clone(), self.cleanup_limit);
+    }
+}
+
+#[cfg(all(target_os = "linux", feature = "local-asr"))]
+async fn finish_online_session(
+    owner: LinuxLocalAsrRuntime,
+    cancelled: Arc<AtomicBool>,
+    cancel_notify: Arc<tokio::sync::Notify>,
+    result_rx: Option<tokio::sync::oneshot::Receiver<Result<TranscriptOutput, BackendError>>>,
+    task: Option<tokio::task::JoinHandle<()>>,
+    timeout: Duration,
+    cleanup_limit: Duration,
+) -> Result<TranscriptOutput, BackendError> {
+    let mut cancel_guard = CancelOnlineOnDrop {
+        cancelled: Arc::clone(&cancelled),
+        cancel_notify: Arc::clone(&cancel_notify),
+        task,
+        owner: owner.clone(),
+        cleanup_limit,
+    };
+    if cancelled.load(Ordering::Acquire) {
+        cancel_guard.finish_cancelled().await;
+        return Err(cancelled_error("Local ASR session cancelled"));
+    }
+    let result_rx = result_rx.ok_or_else(|| failure("Online session already finished"))?;
+    let outcome = tokio::select! {
+        biased;
+        _ = wait_cancelled(&cancelled, &cancel_notify) => None,
+        timed = tokio::time::timeout(timeout, result_rx) => Some(timed),
+    };
+    match outcome {
+        None => {
+            cancel_guard.finish_cancelled().await;
+            Err(cancelled_error("Local ASR session cancelled"))
+        }
+        Some(Ok(Ok(Ok(output)))) => {
+            if let Some(handle) = cancel_guard.task.take() {
+                let _ = handle.await;
+            }
+            if cancelled.load(Ordering::Acquire) {
+                return Err(cancelled_error("Local ASR session cancelled"));
+            }
+            Ok(output)
+        }
+        Some(Ok(Ok(Err(error)))) => {
+            if let Some(handle) = cancel_guard.task.take() {
+                let _ = handle.await;
+            }
+            Err(error)
+        }
+        Some(Ok(Err(_))) => {
+            cancel_guard.finish_cancelled().await;
+            Err(failure("Online session closed unexpectedly"))
+        }
+        Some(Err(_)) => {
+            cancel_guard.finish_cancelled().await;
+            if let Ok(mut state) = owner.state.lock() {
+                owner.reconcile_worker_state(&mut state);
+            }
+            Err(failure("Sherpa online transcription timed out"))
+        }
     }
 }
 
@@ -943,11 +1053,11 @@ impl OnlineSession {
                         let Ok(timeout) = finish_rx.try_recv() else {
                             break Err(cancelled_error("Local ASR session cancelled"));
                         };
-                        finished = true;
                         let finish_call = owner.worker.online_finish(session_id, timeout, |_| {});
                         match run_online_cancellable(&cancelled, &cancel_notify, finish_call).await
                         {
                             Ok(text) => {
+                                finished = true;
                                 break Ok(TranscriptOutput {
                                     text,
                                     duration_ms: worker_bytes.load(Ordering::Acquire) / 32,
@@ -956,9 +1066,7 @@ impl OnlineSession {
                             Err(error) => {
                                 if !owner.worker.is_running() {
                                     if let Ok(mut state) = owner.state.lock() {
-                                        state.model = None;
-                                        state.model_dir = None;
-                                        state.lease = None;
+                                        owner.reconcile_worker_state(&mut state);
                                     }
                                 }
                                 break Err(error);
@@ -972,6 +1080,11 @@ impl OnlineSession {
                     .worker
                     .online_close(session_id, ONLINE_CLOSE_TIMEOUT)
                     .await;
+                if !owner.worker.is_running() {
+                    if let Ok(mut state) = owner.state.lock() {
+                        owner.reconcile_worker_state(&mut state);
+                    }
+                }
             }
             let _ = result_tx.send(result);
         });
@@ -1115,5 +1228,79 @@ mod tests {
             .unwrap();
         assert!(!status.loaded);
         assert!(status.model_id.is_none());
+    }
+
+    #[cfg(all(target_os = "linux", feature = "local-asr"))]
+    #[tokio::test]
+    async fn finish_online_session_cancel_allows_close_and_bounds_wedged_tasks() {
+        let owner = LinuxLocalAsrRuntime::new("/nonexistent".into(), "/models".into());
+        let cancelled = Arc::new(AtomicBool::new(false));
+        let cancel_notify = Arc::new(tokio::sync::Notify::new());
+        let (result_tx, result_rx) =
+            tokio::sync::oneshot::channel::<Result<TranscriptOutput, BackendError>>();
+        let closed = Arc::new(AtomicBool::new(false));
+        let task_cancelled = Arc::clone(&cancelled);
+        let task_notify = Arc::clone(&cancel_notify);
+        let task_closed = Arc::clone(&closed);
+        let task = tokio::spawn(async move {
+            wait_cancelled(&task_cancelled, &task_notify).await;
+            tokio::time::sleep(Duration::from_millis(20)).await;
+            task_closed.store(true, Ordering::SeqCst);
+            let _ = result_tx.send(Err(cancelled_error("Local ASR session cancelled")));
+        });
+
+        let cancel_flag = Arc::clone(&cancelled);
+        let notify = Arc::clone(&cancel_notify);
+        let finish_fut = finish_online_session(
+            owner.clone(),
+            cancelled,
+            cancel_notify,
+            Some(result_rx),
+            Some(task),
+            Duration::from_secs(5),
+            Duration::from_secs(1),
+        );
+        tokio::pin!(finish_fut);
+        tokio::task::yield_now().await;
+        cancel_flag.store(true, Ordering::Release);
+        notify.notify_waiters();
+        let error = finish_fut.await.unwrap_err();
+        assert_eq!(error.code, BackendErrorCode::Cancelled);
+        assert!(
+            closed.load(Ordering::SeqCst),
+            "cancel must let the online task finish online_close instead of aborting between frames"
+        );
+
+        // Truly hung cleanup still terminates within the bounded cleanup limit.
+        let wedged_cancelled = Arc::new(AtomicBool::new(true));
+        let wedged_notify = Arc::new(tokio::sync::Notify::new());
+        let (_tx, wedged_rx) =
+            tokio::sync::oneshot::channel::<Result<TranscriptOutput, BackendError>>();
+        let dropped = Arc::new(AtomicBool::new(false));
+        let task_dropped = Arc::clone(&dropped);
+        let wedged_task = tokio::spawn(async move {
+            struct MarkDrop(Arc<AtomicBool>);
+            impl Drop for MarkDrop {
+                fn drop(&mut self) {
+                    self.0.store(true, Ordering::SeqCst);
+                }
+            }
+            let _mark = MarkDrop(task_dropped);
+            std::future::pending::<()>().await;
+        });
+        let error = finish_online_session(
+            owner,
+            wedged_cancelled,
+            wedged_notify,
+            Some(wedged_rx),
+            Some(wedged_task),
+            Duration::from_secs(5),
+            Duration::from_millis(30),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(error.code, BackendErrorCode::Cancelled);
+        tokio::task::yield_now().await;
+        assert!(dropped.load(Ordering::SeqCst));
     }
 }
