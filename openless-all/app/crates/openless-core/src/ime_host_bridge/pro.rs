@@ -273,6 +273,131 @@ impl Controller {
             Err(_) => Err(Error::NativeUnavailable),
         }
     }
+    /// Explicit host-mode request only; native failures never dispatch here.
+    pub(super) fn plan_host_candidates(
+        &mut self,
+        scope: Scope,
+        input: String,
+        english: bool,
+        host: &mut impl HostExecutor,
+        events: &mut Vec<Event>,
+    ) -> Result<(), Error> {
+        let policy = self.advanced(scope)?;
+        self.undo_host_state(self.inspect(host)?)?;
+        if input.is_empty()
+            || self
+                .transaction
+                .snapshot()
+                .is_none_or(|s| s.raw().text() != input)
+        {
+            return Err(Error::StaleScope);
+        }
+        let special_mode = !english
+            && !self.pro.config.snippets.iter().any(|s| s.trigger == input)
+            && super::input_modes::candidates(&self.pro.config, &input).is_some();
+        let prefix = self
+            .pro
+            .t9_lock
+            .as_ref()
+            .filter(|(raw, _, revision)| {
+                input.starts_with(raw) && *revision == self.document_revision
+            })
+            .map(|(_, s, _)| s.as_str())
+            .unwrap_or("");
+        let mut queries = features::plan_prefix_vocabulary(
+            policy,
+            &self.pro.config,
+            &input,
+            english,
+            prefix,
+            self.pro.config.t9.then(|| self.lexicon.t9_vocabulary()),
+        )
+        .map_err(error)?;
+        let full =
+            !english && self.pro.config.scheme == features::Scheme::Full && !self.pro.config.t9;
+        // Double-pinyin expands to full-pinyin readings (e.g. `nihc` -> `ni'hao`);
+        // those readings use the same local lexicon composition/recall as full pinyin.
+        let dual = !english
+            && !self.pro.config.t9
+            && self.pro.config.scheme != features::Scheme::Full
+            && !self.pro.config.scheme.is_wubi();
+        if full && queries.len() < 8 {
+            for text in features::neighbor_queries(policy, &input) {
+                if queries.len() == 8 || queries.iter().any(|q| q.text == text) {
+                    continue;
+                }
+                queries.push(Query {
+                    text,
+                    cost: self.pro.config.penalty,
+                });
+            }
+        }
+        let initial_start = queries.len();
+        let dual_seed = if dual {
+            queries
+                .iter()
+                .find(|q| q.cost == 0)
+                .map(|q| q.text.replace('\'', ""))
+        } else {
+            None
+        };
+        if full || dual_seed.is_some() {
+            let seed = dual_seed.as_deref().unwrap_or(input.as_str());
+            for text in self.lexicon.initial_queries(seed) {
+                if queries.len() == 8 {
+                    break;
+                }
+                if !queries.iter().any(|q| q.text == text) {
+                    queries.push(Query {
+                        text,
+                        cost: self.pro.config.penalty,
+                    });
+                }
+            }
+        }
+        let syllables = if self.pro.config.t9
+            && !self.pro.config.scheme.is_wubi()
+            && input.len() <= 32
+            && !english
+            && input.bytes().all(|b| (b'2'..=b'9').contains(&b))
+        {
+            crate::ime_fourteen::t9_with_vocabulary(&input, prefix, self.lexicon.t9_vocabulary())
+                .map_err(error)?
+                .syllables
+        } else {
+            vec![]
+        };
+        if special_mode {
+            queries.clear();
+        }
+        let id = self.handle_id()?;
+        let reservation = self
+            .transaction
+            .reserve_candidates(tx::CandidateSource::Local)?;
+        events.push(Event::ProPlanned {
+            ticket: id,
+            queries: queries.iter().map(|q| q.text.clone()).collect(),
+            syllables,
+        });
+        // Separate English / T9 / ordinary composition namespaces.
+        self.rank32_mode = if english {
+            2
+        } else {
+            u8::from(self.pro.config.t9)
+        };
+        self.pro.pending = Some(Pending {
+            id,
+            scope: self.transaction.scope(),
+            input,
+            queries,
+            initial_start,
+            lexicon_enabled: (full || dual) && !special_mode,
+            special_mode,
+            lease: None,
+            reservation,
+        });
+        Ok(())
+    }
     pub(super) fn publish_primary(
         &mut self,
         ticket: Id,

@@ -369,6 +369,11 @@ pub enum Command {
         input: String,
         english: bool,
     },
+    PlanHostCandidates {
+        scope: Scope,
+        input: String,
+        english: bool,
+    },
     PublishPrimary {
         ticket: Id,
         results: Vec<Vec<String>>,
@@ -2992,6 +2997,11 @@ impl Controller {
                 input,
                 english,
             } => self.plan_pro(scope, input, english, host, events)?,
+            Command::PlanHostCandidates {
+                scope,
+                input,
+                english,
+            } => self.plan_host_candidates(scope, input, english, host, events)?,
             Command::PublishPrimary {
                 ticket,
                 results,
