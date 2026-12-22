@@ -72,6 +72,28 @@ class ImePhotoOcrCommitTest {
         packageName = pkg
         fieldId = id
         inputType = InputType.TYPE_CLASS_TEXT
+        imeOptions = EditorInfo.IME_ACTION_DONE
+    }
+
+    private fun queueWhileDetached(service: OpenLessImeService, host: Editor) {
+        val launch = editorInfo("host.pkg", 7)
+        val ticket = ImePhotoCommitTicket(
+            sequence = 1L,
+            editor = requireNotNull(ImePhotoEditorIdentity.of(launch)),
+            connectionToken = host,
+            composingAtLaunch = false,
+        )
+        setField(service, "photoCaptureEpoch", ticket.sequence)
+        setField(service, "photoCaptureTicket", ticket)
+        setEditorInfo(service, null)
+        setConnection(service, null)
+        insertOcrOrCopy(service, "识别文字")
+        assertEquals("识别文字", field<String>(service, "pendingOcrCommit"))
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(200))
+        assertEquals(1, field<Int>(service, "pendingOcrCommitRetries"))
+        assertEquals("识别文字", field<String>(service, "pendingOcrCommit"))
+        assertTrue(host.commits.isEmpty())
+        assertNull(clipboardText(service))
     }
 
     private fun clipboardText(service: OpenLessImeService): String? =
@@ -81,9 +103,7 @@ class ImePhotoOcrCommitTest {
     @Test fun pendingOcrCommitLandsInSameEditorWhenInputRestarts() {
         val service = buildService()
         val host = Editor(service)
-        setField(service, "photoCaptureEditor", "host.pkg" to 7)
-        insertOcrOrCopy(service, "识别文字")
-        assertEquals("识别文字", field<String>(service, "pendingOcrCommit"))
+        queueWhileDetached(service, host)
         assertEquals("", host.document.toString())
 
         setConnection(service, host)
@@ -93,14 +113,14 @@ class ImePhotoOcrCommitTest {
 
         assertEquals(listOf("识别文字"), host.commits)
         assertEquals("识别文字", host.document.toString())
+        assertNull(clipboardText(service))
         assertNull(field<String>(service, "pendingOcrCommit"))
     }
 
     @Test fun pendingOcrCommitNeverWritesIntoAnotherEditor() {
         val service = buildService()
         val host = Editor(service)
-        setField(service, "photoCaptureEditor", "host.pkg" to 7)
-        insertOcrOrCopy(service, "识别文字")
+        queueWhileDetached(service, host)
 
         setConnection(service, host)
         // currentInputEditorInfo still names the original field; the actual
@@ -114,14 +134,38 @@ class ImePhotoOcrCommitTest {
         assertNull(field<String>(service, "pendingOcrCommit"))
     }
 
+    @Test fun matchingMetadataDoesNotAuthorizeAnotherConnection() {
+        val service = buildService()
+        val original = Editor(service)
+        val replacement = Editor(service)
+        queueWhileDetached(service, original)
+        val info = editorInfo("host.pkg", 7)
+        setEditorInfo(service, info)
+        setConnection(service, replacement)
+        service.onStartInput(info, false)
+
+        assertTrue(original.commits.isEmpty())
+        assertTrue(replacement.commits.isEmpty())
+        assertEquals("", replacement.document.toString())
+        assertEquals("识别文字", clipboardText(service))
+        assertNull(field<String>(service, "pendingOcrCommit"))
+    }
+
     @Test fun pendingOcrCommitFallsBackToClipboardAfterRetryBudget() {
         val service = buildService()
-        setField(service, "photoCaptureEditor", "host.pkg" to 7)
-        insertOcrOrCopy(service, "识别文字")
+        // Keep the ticket's weakly referenced launch connection alive throughout.
+        val host = Editor(service)
+        queueWhileDetached(service, host)
+        val main = shadowOf(Looper.getMainLooper())
+        // One retry already ran. The 149th must still wait; the 150th resolves.
+        main.idleFor(Duration.ofMillis(148 * 200L))
+        assertEquals(149, field<Int>(service, "pendingOcrCommitRetries"))
         assertEquals("识别文字", field<String>(service, "pendingOcrCommit"))
+        assertNull(clipboardText(service))
+        main.idleFor(Duration.ofMillis(200))
 
-        // 150 retries x 200ms = 30s budget (see OCR_COMMIT_MAX_RETRIES).
-        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(31_000))
+        assertTrue(host.commits.isEmpty())
+        assertEquals("", host.document.toString())
 
         assertEquals("识别文字", clipboardText(service))
         assertNull(field<String>(service, "pendingOcrCommit"))

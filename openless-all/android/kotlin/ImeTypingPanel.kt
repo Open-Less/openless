@@ -2051,8 +2051,10 @@ internal class ImeTypingPanel(
         hintMode = nextHintMode
         styleStamp = nextStyle
         english = englishUi
-        val desiredForm=ImeKeyboardForm.entries.firstOrNull{it.name==uxPrefs.getString("ime_keyboard_form","Normal")} ?: ImeKeyboardForm.Normal
-        if(desiredForm!=keyboardForm && !grid.pointerIsActive())setKeyboardForm(desiredForm)
+        // A candidate repaint is not a form reset. An explicit saved choice still wins.
+        val savedForm = uxPrefs.getString("ime_keyboard_form", null)
+        val desiredForm = ImeKeyboardForm.entries.firstOrNull { it.name == savedForm }
+        if (desiredForm != null && desiredForm != keyboardForm && !grid.pointerIsActive()) setKeyboardForm(desiredForm)
         val pageVisible=layer==ImeKeyboardLayer.SYMBOLS
         if(pageVisible!=symbolsVisible){symbolsVisible=pageVisible;if(pageVisible){val owner=studioOwner;owner?.symbolLayout("page"){rows->post{if(studioOwner===owner){pageSymbols=rows;paintPageSymbols()}}}};paintPageSymbols()}
         currentLanguage = language
