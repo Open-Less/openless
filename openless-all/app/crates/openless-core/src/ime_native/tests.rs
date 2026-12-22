@@ -1547,3 +1547,101 @@ fn a_lock_requires_legal_syllables_and_full_syllable_starts() {
     );
     assert_eq!(locked_query(&d, "xian", &["xian"]).choices[0].text, "先");
 }
+
+#[test]
+fn native_full_pinyin_fuzzy_syllables_preserve_exact_priority() {
+    let pairs = [
+        ("za", "zha"),
+        ("ca", "cha"),
+        ("sa", "sha"),
+        ("la", "na"),
+        ("fa", "ha"),
+        ("ban", "bang"),
+        ("ben", "beng"),
+        ("bin", "bing"),
+        ("jian", "jiang"),
+        ("guan", "guang"),
+    ];
+    for (a, b) in pairs {
+        for (raw, fuzzy) in [(a, b), (b, a)] {
+            let mut engine = NativeImeEngine::new(
+                FULL,
+                vec![fixture(
+                    Kind::Pinyin,
+                    &[(raw, "甲", 1), (raw, "乙", 2), (fuzzy, "丙", 1_000_000)],
+                )],
+            )
+            .unwrap();
+            let reply = engine
+                .generate_text(
+                    raw,
+                    "",
+                    Scope {
+                        session_id: SessionId(52),
+                        editor_generation: 1,
+                        context_revision: 1,
+                    },
+                    PrivacyPolicy {
+                        field: FieldKind::Normal,
+                        allow_personalization: true,
+                    },
+                )
+                .unwrap();
+            let texts: Vec<_> = reply.choices().iter().map(|c| c.text.as_str()).collect();
+            let fuzzy_at = texts
+                .iter()
+                .position(|&t| t == "丙")
+                .unwrap_or_else(|| panic!("{raw} -> {fuzzy}: {texts:?}"));
+            for exact in ["甲", "乙"] {
+                assert!(
+                    texts.iter().position(|&t| t == exact).unwrap() < fuzzy_at,
+                    "{raw}: {texts:?}"
+                );
+            }
+            assert!(reply
+                .choices()
+                .iter()
+                .filter(|c| ["甲", "乙", "丙"].contains(&c.text.as_str()))
+                .all(|c| c.bytes == (0..raw.len()) && !c.completion));
+        }
+    }
+}
+
+#[test]
+fn native_full_pinyin_fuzzy_respects_syllable_boundaries_and_one_edit() {
+    let d = Dictionary::new(vec![fixture(
+        Kind::Pinyin,
+        &[
+            ("nan jing", "南京", 100),
+            ("lan jin", "兰金", 100),
+            ("lan", "兰", 10),
+            ("jing", "京", 10),
+            ("ban", "班", 100),
+            ("bang", "帮", 100),
+        ],
+    )]);
+    for (raw, expected) in [
+        ("lanjing", "南京"),
+        ("lan'jing", "南京"),
+        ("lanjing", "兰金"),
+        ("lan'jing", "兰金"),
+    ] {
+        assert!(
+            query(&d, raw, FULL)
+                .choices
+                .iter()
+                .any(|c| c.text == expected && c.bytes == (0..raw.len()) && !c.completion),
+            "{raw} -> {expected}"
+        );
+    }
+    for raw in ["lanjin", "la'njing", "b'ang"] {
+        let reply = query(&d, raw, FULL);
+        assert!(!reply.choices.iter().any(|c| c.text == "南京"), "{raw}");
+        if raw == "b'ang" {
+            assert!(!reply
+                .choices
+                .iter()
+                .any(|c| c.text == "班" && c.bytes.end == raw.len()));
+        }
+    }
+}

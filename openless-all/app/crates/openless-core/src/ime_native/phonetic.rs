@@ -345,7 +345,8 @@ pub(super) fn scan(req: &Request<'_>, lex: &impl Lexicon, start: usize) -> (Vec<
         {
             // A guessed repair is an edit that real touch evidence does not
             // back; coordinates confirm a substitution, so they stay allowed.
-            let correction = touch.is_some() && req.touches.is_empty();
+            let correction =
+                touch.is_some() && req.touches.is_empty() && (!repair_forbidden || fuzzy);
             if initials > 0 {
                 if mixed_budget == 0 {
                     continue;
@@ -558,7 +559,6 @@ pub(super) fn scan(req: &Request<'_>, lex: &impl Lexicon, start: usize) -> (Vec<
                                 spatial,
                                 paired: false,
                                 fuzzy,
-                        fuzzy,
                             });
                         }
                         // Consecutive initials need lexical support inside a word.
@@ -595,8 +595,12 @@ pub(super) fn scan(req: &Request<'_>, lex: &impl Lexicon, start: usize) -> (Vec<
             }
             // Fuzzy matching replaces one complete legal syllable. Only a
             // posting or a syllable boundary may follow the replacement.
-            if full && touch.is_none() && initials == 0 && req.touches.is_empty()
-                && node.syllable_start() && budget > 0
+            if full
+                && touch.is_none()
+                && initials == 0
+                && req.touches.is_empty()
+                && node.syllable_start()
+                && budget > 0
             {
                 for syllable in ime_pro::syllables() {
                     if !raw[at..].starts_with(syllable.as_bytes()) {
@@ -606,25 +610,50 @@ pub(super) fn scan(req: &Request<'_>, lex: &impl Lexicon, start: usize) -> (Vec<
                     let (initial, final_) = ime_pro::split(syllable);
                     for (group, &(a, b)) in ime_pro::FUZZY.iter().enumerate() {
                         let part = if group < 5 { initial } else { final_ };
-                        let replacement = if part == a { b } else if part == b { a } else { continue };
-                        let (i, f) = if group < 5 { (replacement, final_) } else { (initial, replacement) };
+                        let replacement = if part == a {
+                            b
+                        } else if part == b {
+                            a
+                        } else {
+                            continue;
+                        };
+                        let (i, f) = if group < 5 {
+                            (replacement, final_)
+                        } else {
+                            (initial, replacement)
+                        };
                         // Validate against the shared inventory without allocating a query.
                         if !ime_pro::syllables().iter().any(|s| {
                             s.len() == i.len() + f.len() && s.starts_with(i) && &s[i.len()..] == f
                         }) {
                             continue;
                         }
-                        let Some(hit) = i.bytes().chain(f.bytes()).try_fold(node, |n, b| n.child(b)) else { continue };
-                        if budget == 0 { break; }
+                        let Some(hit) =
+                            i.bytes().chain(f.bytes()).try_fold(node, |n, b| n.child(b))
+                        else {
+                            continue;
+                        };
+                        if budget == 0 {
+                            break;
+                        }
                         budget -= 1;
-                        corrected.extend(hit.postings().take(32).map(|(word, frequency)|
-                            (end, frequency, word, Some(-480), true)));
+                        corrected.extend(
+                            hit.postings()
+                                .take(32)
+                                .map(|(word, frequency)| (end, frequency, word, Some(-480), true)),
+                        );
                         let pos = end + usize::from(raw.get(end) == Some(&b'\''));
                         if let Some(next) = hit.child(b' ').filter(|_| pos < raw.len()) {
                             stack.push(Walk {
-                                node: next, at: pos, touch: Some(-480), fuzzy: true,
-                                spatial: false, odd: false, paired: false,
-                                initials: 0, first_end: 0,
+                                node: next,
+                                at: pos,
+                                touch: Some(-480),
+                                fuzzy: true,
+                                spatial: false,
+                                odd: false,
+                                paired: false,
+                                initials: 0,
+                                first_end: 0,
                             });
                         }
                     }
@@ -632,7 +661,6 @@ pub(super) fn scan(req: &Request<'_>, lex: &impl Lexicon, start: usize) -> (Vec<
             }
             // One hard edit per path, shared with the spatial channel.
             if full
-                && !repair_forbidden
                 && touch.is_none()
                 && initials == 0
                 && req.touches.is_empty()
@@ -713,7 +741,7 @@ pub(super) fn scan(req: &Request<'_>, lex: &impl Lexicon, start: usize) -> (Vec<
                             odd: false,
                             spatial: true,
                             paired: false,
-                        fuzzy,
+                            fuzzy,
                         });
                     }
                 }

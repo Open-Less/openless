@@ -41,7 +41,9 @@ def generate(output, source_dir=None, cache=None):
         files['native-source-' + name + '.yaml'] = data
         lock[name] = {'source': upstream, 'sha256': digest,
                       'output_sha256': hashlib.sha256(pack).hexdigest(), 'license': 'GPL-3.0'}
-    files['native-olx-sources.json'] = (json.dumps(lock, sort_keys=True, indent=2) + '\n').encode()
+    runtime = {name: {'output_sha256': row['output_sha256']} for name, row in lock.items()}
+    files['native-olx-sources.json'] = (json.dumps(runtime, sort_keys=True, indent=2) + '\n').encode()
+    files['native-olx-provenance.json'] = (json.dumps(lock, sort_keys=True, indent=2) + '\n').encode()
     files['native-olx-RIME-LICENSE'] = (NOTICES / 'RIME-LICENSE').read_bytes()
     files['native-olx-NOTICE.md'] = (HERE / 'mobile-ime-olx.md').read_bytes()
     # Existing TSV attribution remains available alongside the new OLX-specific notice.

@@ -42,8 +42,11 @@ source headers and credits, including the upstream dictionary contributors
 THUOCL, 华宇野风, 现代汉语常用词表 and Tencent word vectors where credited.
 The adaptation normalizes spelling whitespace and ü, filters invalid postings,
 deduplicates by spelling and text using maximum weight, clamps weights to u32,
-sorts postings and serializes OLX1 offsets and records. The generated lock records
-source and output hashes. This notice identifies OpenLess's format conversion.
+sorts postings and serializes OLX1 offsets and records. The runtime `native-olx-sources.json` contains exactly the `base`, `characters`
+and `english` entries, each with only `output_sha256`, matching the strict native
+loader schema. The separate `native-olx-provenance.json` retains upstream source,
+source SHA-256, output SHA-256 and license metadata. Both files are packaged and
+listed in `manifest.json`. This notice identifies OpenLess's format conversion.
 
 Distributors must retain copyright, attribution, modification and license notices,
 provide the GPL-3.0 license text (packaged as `native-olx-RIME-LICENSE`), and make

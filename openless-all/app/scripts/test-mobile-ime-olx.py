@@ -4,6 +4,7 @@ import json
 from pathlib import Path
 import runpy
 import struct
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -59,6 +60,48 @@ class MobileOlx(unittest.TestCase):
             self.assertIn(b'GPL', first['native-olx-NOTICE.md'])
             hashes = json.loads(first['native-olx-sources.json'])
             self.assertEqual(hashes['base']['output_sha256'], hashlib.sha256(first['base.olx']).hexdigest())
+
+    def test_generated_manifest_matches_real_loader_schema(self):
+        # Compile the actual loader's Serde schema and entry validation in isolation.
+        # This avoids building the application or provisioning a dictionary corpus.
+        source = (HERE.parent / 'crates/openless-core/src/ime_host_bridge.rs').read_text()
+        loader = source.split('pub(crate) fn load_native_ime_assets(', 1)[1]
+        schema = loader[loader.index('        #[derive(Deserialize)]'):
+                        loader.index('        let mut packs = Vec::new();')]
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            lock = self.inputs(root)
+            out = root / 'output'
+            with patch.dict(generate.__globals__['COMPILER']['SOURCES'], lock):
+                generate(out, root)
+            runtime = json.loads((out / 'native-olx-sources.json').read_text())
+            provenance = json.loads((out / 'native-olx-provenance.json').read_text())
+            self.assertEqual(set(runtime), {'base', 'characters', 'english'})
+            for name, row in runtime.items():
+                self.assertEqual(set(row), {'output_sha256'})
+                self.assertEqual(row['output_sha256'], hashlib.sha256(
+                    (out / (name + '.olx')).read_bytes()).hexdigest())
+                self.assertEqual(provenance[name], {
+                    'source': lock[name][2], 'sha256': lock[name][3],
+                    'output_sha256': row['output_sha256'], 'license': 'GPL-3.0'})
+            project = root / 'schema'
+            (project / 'src').mkdir(parents=True)
+            (project / 'Cargo.toml').write_text(
+                '[package]\nname="mobile-olx-schema-test"\nversion="0.0.0"\nedition="2021"\n'
+                '[dependencies]\nserde={version="1",features=["derive"]}\nserde_json="1"\n')
+            # Only the filesystem adapter is substituted. Serde attributes and validation
+            # below are copied verbatim from the production loader on every test run.
+            (project / 'src/main.rs').write_text(
+                'use serde::Deserialize; use std::collections::BTreeMap;\n'
+                'mod fs_ops { pub use std::fs::read; }\n'
+                'fn validate(manifest_path: &std::path::Path) -> Result<(), Box<dyn std::error::Error>> {\n'
+                'let invalid = || std::io::Error::new(std::io::ErrorKind::InvalidData, "manifest");\n'
+                + schema + '\nOk(()) }\n'
+                'fn main() { let p = std::path::PathBuf::from(std::env::args().nth(1).unwrap());'
+                'assert!(validate(&p.join("native-olx-sources.json")).is_ok());'
+                'assert!(validate(&p.join("native-olx-provenance.json")).is_err()); }\n')
+            subprocess.run(['cargo', 'run', '--offline', '--quiet', '--manifest-path',
+                            str(project / 'Cargo.toml'), '--', str(out)], check=True)
 
     def test_corrupt_or_missing_input_writes_nothing(self):
         with tempfile.TemporaryDirectory() as tmp:
