@@ -85,7 +85,8 @@ internal class ImeStrokePanel(
     init {
         orientation = VERTICAL
         setBackgroundColor(palette.surface)
-        setPadding(dp(4), dp(4), dp(4), dp(4))
+        setPadding(0, dp(4), 0, dp(4))
+        applyKeyInset(null)
         // Huawei-style stroke page: candidates occupy the very same 54dp toolbar
         // strip as the typing/clipboard keyboards — the strip overlays the shared
         // header whenever it carries content, and the shared toolbar stays in its
@@ -108,6 +109,12 @@ internal class ImeStrokePanel(
         strip.setEmptyHint(ui("候选显示在这里", "Candidates appear here"))
         rebuildBody()
         syncToolbarState()
+    }
+
+    /** Leave the header, expanded candidates and background full-width. */
+    internal fun applyKeyInset(draftDp: Int?) {
+        val inset = dp(draftDp ?: uxPrefs.getInt("keyboard_side_inset_dp", 0).coerceIn(0, 64))
+        if (body.paddingLeft != inset) body.setPadding(inset, 0, inset, 0)
     }
 
     /** Updates labels, selection, candidates, and preedit; rebuilds body only on geometry change. */

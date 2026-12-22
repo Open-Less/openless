@@ -69,12 +69,18 @@ internal fun KeyboardEditors(toolbar: Boolean, onBack: () -> Unit) {
             Column(Modifier.fillMaxWidth().navigationBarsPadding(), verticalArrangement = Arrangement.spacedBy(tokens.spacing.card)) {
                 if (toolbar) {
                     var order by remember(prefs) { mutableStateOf(ImeToolbarConfig.order(prefs)) }
-                    var visible by remember(prefs) { mutableStateOf(ImeToolbarConfig.visible(prefs).toSet()) }
+                    var slots by remember(prefs) { mutableStateOf(ImeToolbarConfig.slots(prefs)) }
+                    val visible = slots.filterNotNull()
                     val max = ImeToolbarConfig.MAX_VISIBLE
+                    BasicText(slots.joinToString("  ·  ") { id ->
+                        if (id == null) t("空槽", "Empty") else {
+                            val zh = ImeToolbarConfig.labels.getValue(id)
+                            t(zh, englishTools[id] ?: zh)
+                        }
+                    }, style = tokens.typography.footnote.copy(color = tokens.colors.contentSecondary))
                     OpenLessSemanticButton(t("保存", "Save") + "  ${visible.size} / $max", modifier = Modifier.fillMaxWidth(), onClick = {
                         if (save {
-                            prefs.edit().putString("ime_toolbar_order", order.joinToString(","))
-                                .putString("ime_toolbar_hidden", (order - visible).joinToString(",")).apply()
+                            ImeToolbarConfig.saveSlots(prefs, slots, order)
                         }) onBack()
                     })
                     OpenLessGlassSurface(modifier = Modifier.fillMaxWidth()) {
@@ -86,8 +92,9 @@ internal fun KeyboardEditors(toolbar: Boolean, onBack: () -> Unit) {
                                     val checked = id in visible
                                     val enabled = checked || visible.size < max
                                     val toggle: (Boolean) -> Unit = { show ->
-                                        if (!show) visible = visible - id
-                                        else if (visible.size < max) visible = visible + id
+                                        slots = ImeToolbarConfig.toggle(slots, id, show)
+                                        val pinned = slots.filterNotNull()
+                                        order = pinned + order.filterNot { it in pinned }
                                     }
                                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                                         OpenLessListRow(label, Modifier.weight(1f).testTag("ime-toolbar-$id")
@@ -102,6 +109,8 @@ internal fun KeyboardEditors(toolbar: Boolean, onBack: () -> Unit) {
                                                     val from = order.indexOf(id)
                                                     if (from + delta in order.indices) order = order.toMutableList().apply {
                                                         java.util.Collections.swap(this, from, from + delta)
+                                                        val pinned = filter { it in slots }.iterator()
+                                                        slots = slots.map { if (it == null) null else pinned.next() }
                                                     }
                                                 })
                                         }

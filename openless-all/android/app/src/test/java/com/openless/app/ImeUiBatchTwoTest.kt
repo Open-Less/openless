@@ -228,7 +228,7 @@ class ImeUiBatchTwoTest {
             p.edit().putString("ime_keyboard_form","Floating").commit();layout(shell)
             for(corner in listOf("top-left","top-right","bottom-left","bottom-right")) {
                 val grip=shell.findViewWithTag<TextView>("ime-resize-$corner")
-                assertEquals("",grip.text.toString());assertTrue(grip.isShown);assertTrue(grip.width>0)
+                assertTrue(grip.text.isNotEmpty());assertTrue(grip.isShown);assertTrue(grip.width>0)
             }
             assertNull(shell.background)
         } finally { a.pause().stop().destroy() }

@@ -60,6 +60,15 @@ class ImeComputerPanelTest {
             val status = views(panel).firstOrNull { it.tag == "ime-computer-status" }
             assertNotNull("computer strip status must exist", status)
             assertTrue((status as android.widget.TextView).text.toString().contains("配对"))
+            val link = panel.findViewWithTag<android.widget.TextView>("ime-computer-connect")
+            assertEquals("连接电脑", link.text.toString())
+            assertTrue(link.performClick())
+            val launch = org.robolectric.Shadows.shadowOf(activity.get()).nextStartedActivity
+            assertEquals(NativeKeyboardSettingsActivity::class.java.name, launch.component?.className)
+            assertEquals("Computer", launch.getStringExtra("com.openless.app.keyboard.START"))
+            assertFalse(panel.computerPanelShowing)
+            panel.openTool("computer")
+            layout(panel)
 
             // …and the key grid stays visible and tappable below the strip
             // (the old showLocal() replacement hid the keys entirely).
@@ -69,9 +78,10 @@ class ImeComputerPanelTest {
             // Panel-local geometry (getGlobalVisibleRect is empty under
             // Robolectric without a real window): the strip's bottom edge
             // must be at or above the space key's top edge.
-            val titleRect = android.graphics.Rect(0, 0, title!!.width, title.height)
+            val reopenedTitle = requireNotNull(panel.findViewWithTag<View>("ime-computer-title"))
+            val titleRect = android.graphics.Rect(0, 0, reopenedTitle.width, reopenedTitle.height)
             val keyRect2 = android.graphics.Rect(0, 0, space.width, space.height)
-            panel.offsetDescendantRectToMyCoords(title, titleRect)
+            panel.offsetDescendantRectToMyCoords(reopenedTitle, titleRect)
             panel.offsetDescendantRectToMyCoords(space, keyRect2)
             assertTrue(titleRect.height() > 0)
             assertTrue(keyRect2.height() > 0)

@@ -65,7 +65,22 @@ internal object ImeIcons {
             "enter" -> { line(20f,5f,20f,14f); line(20f,14f,4f,14f); line(9f,9f,4f,14f); line(9f,19f,4f,14f) }
             "clipboard" -> { box(5f,5f,19f,22f); box(9f,2f,15f,7f); line(9f,12f,15f,12f); line(9f,16f,15f,16f) }
             "polish" -> { canvas.drawPath(Path().apply{moveTo(12f,2f);lineTo(15f,9f);lineTo(22f,12f);lineTo(15f,15f);lineTo(12f,22f);lineTo(9f,15f);lineTo(2f,12f);lineTo(9f,9f);close()},paint) }
-            "modes" -> { box(2f,5f,22f,20f); for(y in listOf(9f,13f))for(x in listOf(6f,10f,14f,18f))line(x,y,x+.3f,y); line(8f,17f,16f,17f) }
+            "modes", "normal", "pinyin26" -> { box(2f,5f,22f,20f); for(y in listOf(9f,13f))for(x in listOf(6f,10f,14f,18f))line(x,y,x+.3f,y); line(8f,17f,16f,17f) }
+            "pinyin9" -> {
+                box(3f,3f,21f,21f)
+                for (p in listOf(9f,15f)) { line(p,3f,p,21f); line(3f,p,21f,p) }
+            }
+            "wubi" -> {
+                line(4f,4f,20f,4f); line(10f,4f,7f,20f); line(5f,10f,17f,10f)
+                line(17f,10f,17f,20f); line(2f,20f,22f,20f)
+            }
+            "double" -> { box(2f,5f,15f,15f); box(9f,10f,22f,20f) }
+            "stroke" -> { line(3f,5f,10f,5f); line(16f,2f,16f,9f); line(9f,13f,3f,21f); line(15f,13f,21f,21f) }
+            "thumb" -> {
+                for (x in listOf(1f,14f)) {
+                    box(x,6f,x+9f,19f); line(x+3f,10f,x+6f,10f); line(x+3f,15f,x+6f,15f)
+                }
+            }
             "system" -> { canvas.drawCircle(12f,12f,9f,paint); canvas.drawOval(RectF(8f,3f,16f,21f),paint); line(3f,12f,21f,12f); line(5f,7f,19f,7f); line(5f,17f,19f,17f) }
             "symbols" -> { line(9f,3f,6f,21f); line(18f,3f,15f,21f); line(3f,9f,22f,9f); line(2f,15f,21f,15f) }
             "numbers" -> { line(5f,7f,8f,4f); line(8f,4f,8f,20f); canvas.drawPath(Path().apply{moveTo(13f,7f);cubicTo(13f,1f,23f,3f,20f,9f);lineTo(13f,20f);lineTo(22f,20f)},paint) }

@@ -65,7 +65,7 @@ class ImePositionEditorFootprintTest {
         val closed = geometry(service, root)
         assertNull(panel.findViewWithTag<View>("ime-position-editor"))
         // The whole adjustment range is already reserved above the key body, so
-        // the sheet's scaled preview never has to re-ask the window for room.
+        // the sheet's preview never has to re-ask the window for room.
         assertTrue(closed.shell - closed.body.height() >= range.toInt())
 
         panel.openTool("resize")
@@ -97,17 +97,15 @@ class ImePositionEditorFootprintTest {
         val delta = (OpenLessImeService.MAX_KEYBOARD_HEIGHT_DP - OpenLessImeService.MIN_KEYBOARD_HEIGHT_DP) * density
         touch(handle, MotionEvent.ACTION_DOWN, 500f)
         touch(handle, MotionEvent.ACTION_MOVE, 500f - delta)
-        // Only the scale changes: the window and the body keep their footprint.
-        // (No measure pass here - it would be the very thing under test.)
-        assertEquals(opened.shell, shell.height)
-        assertEquals(opened.body, shell.touchBounds())
-        assertTrue(host.scaleY > 1f)
-        // Even at the maximum height the scaled preview still starts at the
-        // window top instead of being clipped out of the reserved headroom.
-        val pivot = host.height - OpenLessImeService.raiseHeightPx(service)
-        val visualTop = opened.body.top + pivot - pivot * host.scaleY
-        assertTrue("preview clipped at $visualTop", visualTop >= -1f)
-        assertTrue("headroom over-reserved at $visualTop", visualTop <= 2f)
+        val preview = geometry(service, root)
+        assertEquals(opened.shell, preview.shell)
+        assertEquals(opened.window, preview.window)
+        assertEquals(opened.body.bottom, preview.body.bottom)
+        assertEquals(opened.body.top, shell.mainKeyboardTop())
+        assertEquals(1f, host.scaleY, 0f)
+        assertEquals(opened.body.height() + delta.toInt(), preview.body.height())
+        assertTrue("preedit slot clipped", preview.body.top >= (52 * density).toInt())
+        assertEquals(OpenLessImeService.MIN_KEYBOARD_HEIGHT_DP, OpenLessImeService.panelHeightDp(service))
         touch(handle, MotionEvent.ACTION_CANCEL, 500f - delta)
         assertEquals(opened, geometry(service, root))
     }

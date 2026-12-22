@@ -114,7 +114,7 @@ internal class ImeKeyboardHeader(
     fun refreshToolbar() {
         shortcuts.removeAllViews()
         val prefs = context.getSharedPreferences("openless_ime_ui", Context.MODE_PRIVATE)
-        val visible = ImeToolbarConfig.visible(prefs)
+        val visible = ImeToolbarConfig.slots(prefs)
         repeat(ImeToolbarConfig.MAX_VISIBLE) { index ->
             val id = visible.getOrNull(index)
             if (id == null) {
@@ -165,7 +165,7 @@ internal class ImeKeyboardHeader(
         gravity = Gravity.CENTER
         includeFontPadding = false
         setTextColor(palette.text)
-        background = GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(palette.key) }
+        background = null
         contentDescription = description
         isFocusable = true
         setOnClickListener { action() }
@@ -190,7 +190,6 @@ internal class ImeKeyboardHeader(
             if (onTools != null) onTools?.invoke() else showModeMenu()
         }.apply {
             tag = "ime-toolbar-more"; setTextColor(palette.accent)
-            background = GradientDrawable().apply { cornerRadius=dp(7).toFloat(); setColor(palette.key) }
             setOnLongClickListener {
                 toolsPopup?.dismiss()
                 onSettings()

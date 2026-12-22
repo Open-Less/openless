@@ -39,23 +39,25 @@ class ImeNavigationAcceptanceTest {
             for ((id, key, expected) in listOf(Triple("height", "keyboard_height_dp", 340), Triple("raise", "keyboard_raise_dp", 40))) {
                 val handle = panel.findViewWithTag<View>("ime-position-$id")
                 val moved = 200f - 40 * c.resources.displayMetrics.density
-                val baseline = changes
+                val editor = requireNotNull(panel.positionEditor)
                 fun send(action: Int, y: Float) = MotionEvent.obtain(0, 1, action, 20f, y, 0).let { handle.dispatchTouchEvent(it); it.recycle() }
                 for (end in listOf(MotionEvent.ACTION_CANCEL, MotionEvent.ACTION_UP)) {
+                    val baseline = changes
                     send(MotionEvent.ACTION_DOWN, 200f)
                     repeat(12) { send(MotionEvent.ACTION_MOVE, moved) }
-                    assertFalse(prefs.contains(key)); assertEquals(baseline, changes)
-                    assertTrue(if (id == "height") panel.scaleY > 1f else panel.translationY < 0f)
+                    assertFalse(prefs.contains(key)); assertEquals(baseline + 1, changes)
+                    assertEquals(expected, if (id == "height") editor.panelDp else editor.raiseDp)
                     send(end, moved)
                     assertEquals(1f, panel.scaleY, 0f); assertEquals(0f, panel.translationY, 0f)
                 }
-                assertEquals(expected, prefs.getInt(key, -1))
+                assertFalse(prefs.contains(key))
+                assertEquals(expected, if (id == "height") editor.panelDp else editor.raiseDp)
             }
-            assertEquals(3,changes) // opening + one commit per released handle
+            assertEquals(7,changes) // opening + two previews and one rollback per handle
             assertNull(panel.findViewWithTag<View>("ime-position-ime_floating_x"))
             panel.findViewWithTag<View>("ime-position-reset").performClick()
             assertFalse(prefs.contains("keyboard_height_dp"))
-            assertEquals(4,changes)
+            assertEquals(8,changes)
         }
     }
 

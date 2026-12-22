@@ -37,12 +37,13 @@ class ImeDockedPositionEditorTest {
             val editor = ImeDockedPositionEditor(c, prefs, { previews++ }, { closed++ })
             c.setContentView(editor); layout(editor)
             drag(editor.findViewWithTag("ime-position-height"), -10000f)
-            assertEquals(420, OpenLessImeService.panelHeightDp(c))
+            assertEquals(420, editor.panelDp)
             drag(editor.findViewWithTag("ime-position-raise"), -10000f)
-            assertEquals(120, OpenLessImeService.raiseHeightDp(c))
+            assertEquals(120, editor.raiseDp)
+            assertEquals(before, prefs.all)
             assertEquals(2, previews)
             editor.findViewWithTag<View>("ime-position-reset").performClick()
-            assertEquals(300, OpenLessImeService.panelHeightDp(c)); assertEquals(0, OpenLessImeService.raiseHeightDp(c))
+            assertEquals(300, editor.panelDp); assertEquals(0, editor.raiseDp)
             editor.findViewWithTag<View>("ime-position-cancel").performClick()
             assertEquals(before, prefs.all); assertEquals(1, closed)
         }
@@ -66,7 +67,8 @@ class ImeDockedPositionEditorTest {
             assertEquals(inset.toInt(), left.left)
             assertEquals(editor.width - left.left, right.right)
             touch(MotionEvent.ACTION_UP, inset)
-            assertEquals(32, prefs.getInt("keyboard_side_inset_dp", -1))
+            assertEquals(32, editor.insetDp)
+            assertFalse(prefs.contains("keyboard_side_inset_dp"))
             editor.findViewWithTag<View>("ime-position-cancel").performClick()
             assertFalse(prefs.contains("keyboard_side_inset_dp"))
             assertEquals(0, left.left)
@@ -111,7 +113,7 @@ class ImeDockedPositionEditorTest {
         layout(shell)
         assertEquals(View.GONE, shell.findViewWithTag<View>("ime-keyboard-raise-spacer").visibility)
     }
-    @Test fun openingFromFloatingUsesDockedKeyboardAndKeepsRealKeysVisibleUnderDimOverlay() {
+    @Test fun floatingKeepsItsFormAndDockedEditorKeepsRealKeysVisibleUnderDimOverlay() {
         Robolectric.buildActivity(Activity::class.java).setup().use { owner ->
             val c = owner.get(); val prefs = c.getSharedPreferences("openless_ime_ui", 0)
             prefs.edit().clear().putString("ime_keyboard_form", "Floating").putInt("ime_floating_width_dp", 280).apply()
@@ -119,7 +121,11 @@ class ImeDockedPositionEditorTest {
             c.setContentView(p); p.setKeyboardForm(ImeKeyboardForm.Floating)
             p.renderKeyboard(ImeKeyboardLayer.LETTERS, ImeTypingLanguage.ENGLISH, ImeLetterCase.LOWER, "Enter", false)
             p.openTool("resize"); layout(p)
-            assertEquals("Normal", prefs.getString("ime_keyboard_form", ""))
+            assertEquals("Floating", prefs.getString("ime_keyboard_form", ""))
+            assertNull(p.positionEditor)
+            prefs.edit().putString("ime_keyboard_form", "Normal").apply()
+            p.setKeyboardForm(ImeKeyboardForm.Normal)
+            p.openTool("resize"); layout(p)
             assertEquals(280, prefs.getInt("ime_floating_width_dp", 0))
             val body = p.findViewWithTag<ViewGroup>("ime-keyboard-body")
             val editor = p.findViewWithTag<View>("ime-position-editor")

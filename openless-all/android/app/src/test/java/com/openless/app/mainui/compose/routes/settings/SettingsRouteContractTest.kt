@@ -351,8 +351,9 @@ class SettingsRouteContractTest {
     fun inputRowsExposeDistinctSearchableKeyboardDestinations() {
         val snapshot = SettingsRouteSnapshot(SettingsRouteTheme.SYSTEM, 30, false, 4L)
         val rows = settingsRouteSearchSections(snapshot, "", chinese = true).input
-        assertEquals(listOf("keyboard", "voice", "schemes", "layout", "feedback", "typing", "hardware"), rows.map { it.id })
-        assertEquals(listOf("输入方案与词库", "外观与布局", "按键反馈与手势", "打字习惯", "外接键盘"), rows.drop(2).map { it.title })
+        assertEquals(listOf("keyboard", "voice", "schemes", "layout", "feedback", "typing", "hardware", "computer"), rows.map { it.id })
+        assertEquals(listOf("输入方案与词库", "外观与布局", "按键反馈与手势", "打字习惯", "外接键盘", "连接电脑"), rows.drop(2).map { it.title })
+        assertEquals(SettingsRowDestination.Computer, settingsRouteSearchSections(snapshot, "配对").input.single().destination)
         rows.forEach { assertEquals(it.id, it.destination.name.lowercase()) }
         assertEquals(SettingsRowDestination.Schemes, settingsRouteSearchSections(snapshot, "词库").input.single().destination)
         assertEquals(SettingsRowDestination.Layout, settingsRouteSearchSections(snapshot, "layout", chinese = true).input.single().destination)

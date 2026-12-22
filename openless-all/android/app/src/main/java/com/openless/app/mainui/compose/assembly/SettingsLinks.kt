@@ -19,7 +19,8 @@ internal enum class SettingsEntry(val title: String, val keyboardDestination: De
     Schemes("输入方案与词库", Destination.Schemes),
     Layout("外观与布局", Destination.Layout),
     Feedback("按键反馈与手势", Destination.Feedback),
-    Hardware("外接键盘", Destination.Hardware);
+    Hardware("外接键盘", Destination.Hardware),
+    Computer("连接电脑", Destination.Computer);
 
     companion object {
         /** Existing settings-root link row. P01 shortcuts own the additional destinations. */
@@ -43,7 +44,7 @@ internal fun settingsEntryForShortcut(destination: OverviewShortcutDestination):
 internal fun settingsDestinationUnavailableMessage(entry: SettingsEntry): String? = when (entry) {
     SettingsEntry.Voice, SettingsEntry.Keyboard, SettingsEntry.Developer -> null
     SettingsEntry.Schemes, SettingsEntry.Layout, SettingsEntry.Feedback,
-    SettingsEntry.Hardware -> "当前环境无法打开键盘设置。"
+    SettingsEntry.Hardware, SettingsEntry.Computer -> "当前环境无法打开键盘设置。"
     SettingsEntry.Typing -> "当前版本尚未提供打字设置。"
     SettingsEntry.Installation -> "当前版本尚未提供添加键盘步骤。"
 }

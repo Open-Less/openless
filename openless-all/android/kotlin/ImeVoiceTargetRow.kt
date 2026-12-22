@@ -28,6 +28,7 @@ internal class ImeVoiceTargetRow(context: Context, private val palette: ImePalet
             addView(TextView(context).apply {
                 tag = "ime-voice-target-$index"
                 text = title
+                isSingleLine = true
                 textSize = if (compact || english) 16f else 19f
                 includeFontPadding = false
                 setAutoSizeTextTypeUniformWithConfiguration(10, if (compact || english) 16 else 19, 1, android.util.TypedValue.COMPLEX_UNIT_SP)
@@ -60,10 +61,10 @@ internal class ImeVoiceTargetRow(context: Context, private val palette: ImePalet
         for (i in 0..3) (getChildAt(i) as TextView).apply {
             val selected = target.ordinal == i + 1
             val color = when (i) {
-                0 -> Color.rgb(126, 122, 144)
-                1 -> Color.rgb(153, 112, 113)
-                2 -> Color.rgb(104, 132, 145)
-                else -> Color.rgb(96, 140, 106)
+                0 -> Color.rgb(99, 80, 153)
+                1 -> Color.rgb(172, 53, 64)
+                2 -> Color.rgb(38, 99, 146)
+                else -> Color.rgb(35, 114, 78)
             }
             // No looping/pulsing animation. Reduced Motion uses only color/weight changes.
             // Keep a real gutter even in landscape (width grows, dp margins do not).

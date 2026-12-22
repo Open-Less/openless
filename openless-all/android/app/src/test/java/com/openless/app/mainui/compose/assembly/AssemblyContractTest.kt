@@ -337,7 +337,7 @@ class AssemblyContractTest {
         assertTrue(links.contains("entry == SettingsEntry.Installation && enableKeyboard != null -> enableKeyboard()"))
         assertTrue(links.contains("else -> preferences = entry"))
         assertEquals("Home", SettingsEntry.Keyboard.keyboardDestination?.name)
-        for (entry in listOf(SettingsEntry.Schemes, SettingsEntry.Layout, SettingsEntry.Feedback, SettingsEntry.Typing, SettingsEntry.Hardware)) {
+        for (entry in listOf(SettingsEntry.Schemes, SettingsEntry.Layout, SettingsEntry.Feedback, SettingsEntry.Typing, SettingsEntry.Hardware, SettingsEntry.Computer)) {
             assertEquals(entry.name, entry.keyboardDestination?.name)
             assertTrue(shell.contains("SettingsRowDestination.$entry -> openSettings(SettingsEntry.$entry)"))
         }

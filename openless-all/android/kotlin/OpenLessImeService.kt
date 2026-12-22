@@ -108,6 +108,11 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
     }
 
     private var liveIme: ImeLiveSession? = null
+        set(value) {
+            if (field !== value) toolLease = null
+            field = value
+        }
+    private var toolLease: (() -> Boolean)? = null
     private var liveImePort: AndroidImeLivePort? = null
     private var liveImeDecoder: ImeLiveRimeDecoder? = null
     private var liveImeSerial = 0L
@@ -233,14 +238,15 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
             normalField = { currentInputEditorInfo != null && ((currentInputEditorInfo?.inputType ?: 0) and InputType.TYPE_MASK_CLASS) == InputType.TYPE_CLASS_TEXT && ImeLearningPolicy.allowsLearning(currentInputEditorInfo?.inputType ?: 0,currentInputEditorInfo?.imeOptions ?: 0) })
         // Only ordinary transactional input needs a verifiable host document. Extension
         // requests operate on the panel's own document, never the host selection.
-        val sessionPort = if (tool) ImeToolPort(serial.toString(), {
+        val activeTool: () -> Boolean = {
             liveImeSerial == serial && temporaryFeature == feature && liveIme?.editingToolDraft == true &&
                 currentInputConnection === connection &&
                 contactsLease.valid() && currentInputEditorInfo?.let {
                     it.inputType and InputType.TYPE_MASK_CLASS == InputType.TYPE_CLASS_TEXT &&
                         ImeLearningPolicy.allowsLearning(it.inputType, it.imeOptions) && !ImeLearningPolicy.isPassword(it.inputType)
                 } == true
-        }) { connection.commitText(it, 1) } else {
+        }
+        val sessionPort = if (tool) ImeToolPort(serial.toString(), activeTool) { connection.commitText(it, 1) } else {
             if (runCatching { port.readNow() }.getOrNull() == null) return
             port
         }
@@ -322,6 +328,7 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
         model.autoSpaceLetters=prefs.getBoolean("ime_auto_space_letters",false)
         model.autoSpaceDigits=prefs.getBoolean("ime_auto_space_digits",false)
         liveIme = model; liveImePort = port.takeUnless { tool }; liveImeDecoder = decoder
+        if (tool) toolLease = activeTool
         typingPanel?.onPresentationChanged={window?.window?.decorView?.requestLayout()}
         typingPanel?.onLocalCard={owner->if(liveIme===owner&&!owner.blocked)owner.localCardSource{text,snapshot->android.os.Handler(Looper.getMainLooper()).post {
             val anchor=typingPanel?:return@post
@@ -1467,7 +1474,7 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
         val current = flexShell?.takeIf { it.parent === surfaceHost && surfaceHost != null }
         val mounted = current?.getChildAt(0) as? RaisedKeyboardHost
         if (current != null && mounted != null) {
-            mounted.extensionHeight = 0
+            current.dismissStandaloneEditor()
             mounted.addView(content, 0, LinearLayout.LayoutParams(-1, panelPx))
             mounted.removeViewAt(1)
             mounted.bindHardware(typingPanel?.hardwareBar)
@@ -1523,12 +1530,10 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
         val body = shell.touchBounds().apply { offset(location[0], location[1]) }
         // Docked editor space starts at the body, not at the transparent slot.
         // A floating keyboard does not resize the editor at all.
-        // The raised tool extension (translation/polish/input-to-computer) is
-        // part of the body: body.top has already moved up by the extension
-        // height, so adding toolExtensionHeightPx here would report the strip
-        // as uncovered and let the host edit field slide under it.
+        // Keep the editor's resize boundary on the keyboard. Raised tools and the
+        // spelling bubble are overlays; only the visible controls consume touches.
         val overlay = shell.floating || shell.hardwareOverlay
-        outInsets.contentTopInsets = if (overlay) location[1] + shell.height else body.top
+        outInsets.contentTopInsets = location[1] + if (overlay) shell.height else shell.mainKeyboardTop()
         outInsets.visibleTopInsets = outInsets.contentTopInsets
         outInsets.touchableInsets = Insets.TOUCHABLE_INSETS_REGION
         outInsets.touchableRegion.set(if (overlay) body else android.graphics.Rect(
@@ -1594,6 +1599,9 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
     }
 
     override fun onCreateInputView(): View {
+        // The platform input window can paint an opaque band behind the spelling bubble.
+        // The keyboard surface paints its own background, not the overhang above it.
+        window?.window?.setBackgroundDrawable(android.graphics.drawable.ColorDrawable(android.graphics.Color.TRANSPARENT))
         val host = ImeSurfaceHost(this)
         surfaceHost = host
         rebuildSurfaceContent()
@@ -1770,6 +1778,10 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
         if(dictationEditingLocked() || recording || processing)return
         when(id) {
             "phrases" -> return // Retired tool; ignore stale persisted shortcuts.
+            "resize" -> {
+                val panel = typingPanel
+                if (panel != null) panel.openTool(id) else flexShell?.showStandaloneEditor()
+            }
             "symbols" -> {
                 if(inputMode!=InputMode.ENGLISH) selectInputMode(InputMode.ENGLISH)
                 typingPanel?.openTool("symbols")
@@ -2026,21 +2038,11 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
                 // specs can be unchanged, so invalidating only the shell lets
                 // View.measure reuse a stale docked height from its cache.
                 flexShell?.getChildAt(0)?.requestLayout()
-                window?.window?.decorView?.requestApplyInsets()
             },
             onToolbarRoute = ::routeToolbarAction,
-            onExtensionHeightChanged = { extra ->
-                var ancestor: android.view.ViewParent? = typingPanel?.parent
-                while (ancestor != null && ancestor !is RaisedKeyboardHost) ancestor = ancestor.parent
-                (ancestor as? RaisedKeyboardHost)?.let { host ->
-                    host.extensionHeight = extra
-                    host.layoutParams = host.layoutParams.apply { height = keyboardPanelHeightPx() + keyboardRaiseHeightPx() + extra }
-                    host.requestLayout()
-                    // The extension changes the visible content top inside the
-                    // same window footprint; re-evaluate IME insets so the host
-                    // editor moves above the raised strip immediately.
-                    window?.window?.decorView?.requestApplyInsets()
-                }
+            onExtensionHeightChanged = {
+                // The mounted panel owns strip visibility, including after a rebind.
+                flexShell?.getChildAt(0)?.requestLayout()
             },
             onLetterTouch = { key, x, y, trace ->
                 val actor = liveIme
@@ -3729,8 +3731,12 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
         val actor=liveIme
         val port=liveImePort
         val oldState=port?.last?.state?.toString()
-        if(sameTarget && actor!=null && !actor.blocked && port!=null && !port.writing &&
-            oldState!=null && oldState==port.readNow()?.state?.toString()) {
+        // The private tool document deliberately has no host snapshot. Reuse it
+        // only on the same editor and the exact connection checked by Send.
+        if (sameTarget && actor != null && !actor.blocked && (
+            (actor.editingToolDraft && !liveQuarantined && toolLease?.invoke() == true &&
+                attribute != null && ImeLearningPolicy.allowsLearning(attribute.inputType, attribute.imeOptions)) ||
+            (port != null && !port.writing && oldState != null && oldState == port.readNow()?.state?.toString()))) {
             keyboardHeader?.cancelInteractions();typingPanel?.cancelInteractions()
             super.onStartInput(attribute,restarting)
             monitorHardwareCursor()
@@ -3834,7 +3840,11 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
         // full onStartInput restart; land a held photo commit as soon as the
         // fresh connection exists (see flushPendingOcrCommit).
         flushPendingOcrCommit(info)
-        resetToMainKeyboardOnShow()
+        // A restart may follow the extension changing IME insets. A real hide or
+        // target change has already revoked the lease and closed transient UI.
+        if (restarting && (toolLease?.invoke() == true || typingPanel?.computerExtensionHeightPx?.let { it > 0 } == true)) {
+            showResetHandled = true
+        } else resetToMainKeyboardOnShow()
         handler.post { if (isInputViewShown) refreshClipOffer() }
         startLiveImeIfAllowed()
         if (!isSensitiveField(info)) captureClipboard(catchUp = true)
@@ -5437,7 +5447,6 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
     private class RaisedKeyboardHost(
         context: android.content.Context,
     ) : LinearLayout(context) {
-        var extensionHeight = 0
         private var hardware: HardwareCandidateBar? = null
         override fun dispatchTouchEvent(event: android.view.MotionEvent): Boolean {
             if (event.actionMasked == android.view.MotionEvent.ACTION_DOWN && hardware?.visibility != View.VISIBLE) {
@@ -5477,13 +5486,16 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
                 super.onMeasure(widthMeasureSpec, MeasureSpec.makeMeasureSpec(height, MeasureSpec.EXACTLY))
                 return
             }
-            val basePanel = panelHeightPx(context)
-            val typing = ime?.typingPanel
-            val preferredPanel = basePanel + extensionHeight + (typing?.preeditHeadroomPx ?: 0) +
+            val shell = parent as? ImeFlexShell
+            val draft = shell?.positionEditor
+            val density = resources.displayMetrics.density
+            val basePanel = draft?.let { (it.panelDp * density).toInt() } ?: panelHeightPx(context)
+            val typing = shell?.mountedTypingPanel ?: (getChildAt(0) as? ImeTypingPanel)
+            val preferredPanel = basePanel + (typing?.toolExtensionHeightPx ?: 0) + (typing?.preeditHeadroomPx ?: 0) +
                 (typing?.numberRowExtraPx(basePanel) ?: 0)
             val floating = context.getSharedPreferences("openless_ime_ui", MODE_PRIVATE)
                 .getString("ime_keyboard_form", "Normal") == "Floating"
-            val preferredRaise = if (floating) 0 else raiseHeightPx(context)
+            val preferredRaise = if (floating) 0 else draft?.let { (it.raiseDp * density).toInt() } ?: raiseHeightPx(context)
             val bound = if (View.MeasureSpec.getMode(heightMeasureSpec) == View.MeasureSpec.UNSPECIFIED) {
                 preferredPanel + preferredRaise
             } else View.MeasureSpec.getSize(heightMeasureSpec).coerceAtLeast(0)
@@ -5494,6 +5506,7 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
             val panel = if (exact) (bound - raise).coerceAtLeast(0) else minOf(preferredPanel, (bound - raise).coerceAtLeast(0))
             if (childCount >= 1) {
                 val keys = getChildAt(0)
+                (keys as? ImeStrokePanel)?.applyKeyInset(draft?.insetDp)
                 if (keys.layoutParams.height != panel) keys.layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, panel)
             }
             if (childCount >= 2) {

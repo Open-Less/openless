@@ -32,7 +32,7 @@ class ImeKeyboardModelsTest {
             // The old standalone mode key is gone; the language key carries both.
             assertEquals(listOf("mode_symbols", "language", "bottom_comma", "space", "bottom_period", "mode_numbers", "enter"),
                 bottom.map { it.id })
-            assertEquals(listOf("符", if (language == ImeTypingLanguage.PINYIN) "中" else "EN",
+            assertEquals(listOf("符号", if (language == ImeTypingLanguage.PINYIN) "中" else "EN",
                 if (language == ImeTypingLanguage.PINYIN) "，" else ",",
                 "Space", if (language == ImeTypingLanguage.PINYIN) "。" else ".", "123", "Enter"), bottom.map { it.label })
             assertEquals(ImeKeyAction.ToggleSymbols, bottom[0].action)

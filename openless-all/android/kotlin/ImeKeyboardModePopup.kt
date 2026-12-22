@@ -156,6 +156,15 @@ internal class ImeKeyboardModePopup(
                 setAutoSizeTextTypeUniformWithConfiguration(9, 12, 1, TypedValue.COMPLEX_UNIT_SP)
                 setPadding(dp(4), dp(2), dp(4), dp(2))
                 setTextColor(if (active) palette.accent else palette.text)
+                val tint = currentTextColor
+                val glyph = object : android.graphics.drawable.ShapeDrawable() {
+                    override fun draw(canvas: Canvas) {
+                        paint.color = tint
+                        ImeIcons.tool(canvas, paint, choice.id, bounds.exactCenterX(), bounds.exactCenterY(), bounds.width().toFloat())
+                    }
+                }.apply { setBounds(0, 0, dp(16), dp(16)) }
+                setCompoundDrawablesRelative(glyph, null, null, null)
+                compoundDrawablePadding = dp(4)
                 setTypeface(typeface, if (active) Typeface.BOLD else Typeface.NORMAL)
                 isSelected = active
                 isClickable = true

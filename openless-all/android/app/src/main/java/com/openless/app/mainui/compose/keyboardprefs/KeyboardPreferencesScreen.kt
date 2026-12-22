@@ -38,7 +38,7 @@ import com.openless.app.mainui.navigation.NativeSettingsRoute
 import com.openless.app.mainui.navigation.NativeSettingsRoute.Page
 
 @Composable
-internal fun KeyboardPreferencesScreen(onBack: () -> Unit, onOpen: (NativeSettingsRoute.Page) -> Unit, section: Destination = Destination.Home) {
+internal fun KeyboardPreferencesScreen(onBack: () -> Unit, onOpen: (NativeSettingsRoute.Page) -> Unit, section: Destination = Destination.Home, onComputer: () -> Unit) {
     val context = LocalContext.current
     val chinese = LocalConfiguration.current.locales[0].language == "zh"
     fun t(zh: String, en: String) = if (chinese) zh else en
@@ -98,6 +98,9 @@ internal fun KeyboardPreferencesScreen(onBack: () -> Unit, onOpen: (NativeSettin
                 Divider()
                 destination(Page.IME_SCHEMES, t("输入方案与词库", "Input schemes and dictionaries"),
                     t("拼音、五笔、模糊音、本地词库", "Pinyin, Wubi, fuzzy Pinyin and local terms"))
+                Divider()
+                val computer = t("连接电脑", "Connect to computer")
+                OpenLessNavigationRow(computer, computer, Modifier.fillMaxWidth(), t("配对与输入到电脑", "Pair and send text"), onClick = onComputer)
             }
             if (section != Destination.Hardware) Group(t("英文输入", "English input")) {
                 option(KeyboardOption.Suggestions, t("英文单词提示", "Word suggestions"))

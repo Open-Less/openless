@@ -34,7 +34,8 @@ class ImeEightFixRegressionTest {
             assertNotNull(editor.findViewWithTag<View>("ime-position-left"))
             assertNotNull(editor.findViewWithTag<View>("ime-position-right"))
             editor.findViewWithTag<View>("ime-position-reset").performClick()
-            assertEquals(0, prefs.getInt("keyboard_side_inset_dp", 0))
+            assertEquals(0, editor.insetDp)
+            assertEquals(24, prefs.getInt("keyboard_side_inset_dp", 0))
             editor.findViewWithTag<View>("ime-position-cancel").performClick()
             assertEquals(24, prefs.getInt("keyboard_side_inset_dp", 0))
         }

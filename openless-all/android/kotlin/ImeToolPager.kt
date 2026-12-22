@@ -281,6 +281,16 @@ internal class ImeToolPager(
                     includeFontPadding = false
                     isSingleLine = true
                     setTextColor(if (active) palette.accent else palette.text)
+                    val glyphColor = currentTextColor
+                    val glyph = object : android.graphics.drawable.ShapeDrawable() {
+                        override fun draw(canvas: android.graphics.Canvas) {
+                            this.paint.color = glyphColor
+                            ImeIcons.tool(canvas, this.paint, id, bounds.exactCenterX(), bounds.exactCenterY(), bounds.width().toFloat())
+                        }
+                    }.apply { setBounds(0, 0, dp(22), dp(22)) }
+                    setCompoundDrawables(null, glyph, null, null)
+                    compoundDrawablePadding = dp(4)
+                    setAutoSizeTextTypeUniformWithConfiguration(9, 14, 1, TypedValue.COMPLEX_UNIT_SP)
                     setTypeface(Typeface.DEFAULT, if (active) Typeface.BOLD else Typeface.NORMAL)
                     isSelected = active
                     isFocusable = true
@@ -292,7 +302,7 @@ internal class ImeToolPager(
                     }
                     setOnClickListener { action() }
                 }
-                row.addView(card, LayoutParams(0, dp(48), 1f).apply { setMargins(dp(4), dp(4), dp(4), dp(4)) })
+                row.addView(card, LayoutParams(0, dp(60), 1f).apply { setMargins(dp(4), dp(4), dp(4), dp(4)) })
             }
             repeat(3 - rowItems.size) {
                 row.addView(View(context), LayoutParams(0, 1, 1f))

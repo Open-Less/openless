@@ -57,7 +57,7 @@ data class SettingsRouteSearchRow(
 }
 
 enum class SettingsRowDestination {
-    Keyboard, Voice, Schemes, Layout, Feedback, Typing, Hardware, Appearance, Retention, DebugAudio,
+    Keyboard, Voice, Schemes, Layout, Feedback, Typing, Hardware, Computer, Appearance, Retention, DebugAudio,
     Help, ReleaseNotes, Privacy, Licenses,
 }
 
@@ -93,6 +93,7 @@ fun settingsRouteSearchSections(
                 input("feedback", "按键反馈与手势", "Key feedback & gestures", "sound vibration 声音 振动", SettingsRowDestination.Feedback),
                 input("typing", "打字习惯", "Typing habits", "typing settings", SettingsRowDestination.Typing),
                 input("hardware", "外接键盘", "External keyboard", "hardware 物理键盘", SettingsRowDestination.Hardware),
+                input("computer", "连接电脑", "Connect to computer", "pair LAN 输入到电脑 局域网 配对 扫码", SettingsRowDestination.Computer),
             ),
         ),
         appearance = matched(

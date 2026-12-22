@@ -20,7 +20,7 @@ internal class ImeToolbarEditor(
     private val onClose: () -> Unit = {},
     private val onChanged: () -> Unit,
 ) : LinearLayout(context) {
-    private var visible = ImeToolbarConfig.visible(prefs)
+    private var slots = ImeToolbarConfig.slots(prefs)
     private var selected: String? = null
     private fun dp(n: Int) = (n * resources.displayMetrics.density).toInt()
     private fun round(color: Int, radius: Int) = GradientDrawable().apply { setColor(color); cornerRadius = dp(radius).toFloat() }
@@ -28,39 +28,43 @@ internal class ImeToolbarEditor(
         this.text = value; textSize = size; setTextColor(palette.text); gravity = Gravity.CENTER
     }
     init { clipChildren=false; clipToPadding=false; setPadding(0,dp(10),0,0); tag = "ime-toolbar-editor"; orientation = VERTICAL; isClickable = true; setBackgroundColor(palette.surface); render() }
-    private fun updateDraft(next: List<String>) { visible = next; render() }
+    private fun toggle(id: String) {
+        slots = ImeToolbarConfig.toggle(slots, id, id !in slots)
+        selected = id
+        render()
+    }
     private fun confirm() {
-        val rest = ImeToolbarConfig.order(prefs).filterNot { it in visible }
-        prefs.edit().putString("ime_toolbar_order", (visible + rest).joinToString(","))
-            .putString("ime_toolbar_hidden", (ImeToolbarConfig.labels.keys - visible.toSet()).joinToString(",")).apply()
+        ImeToolbarConfig.saveSlots(prefs, slots)
         onChanged(); onClose()
     }
     private fun render() {
         val catalogueOffset = findViewWithTag<ScrollView>("ime-toolbar-catalog-scroll")?.scrollY ?: 0
         removeAllViews()
+        val visible = slots.filterNotNull()
         if (selected !in visible) selected = visible.firstOrNull()
-        val slots = ImeToolbarSlots(context).apply { tag = "ime-toolbar-slots" }
-        visible.forEach { id -> slots.addView(slot(id, id == selected) {
-            selected = id; render()
-        }) }
-        repeat(ImeToolbarConfig.MAX_VISIBLE - visible.size) { index ->
-            slots.addView(text("＋").apply {
-                tag = "ime-toolbar-empty-slot-${visible.size + index}"
-                contentDescription = "空槽，添加工具"
-                background = round(palette.key, 18)
-                setOnClickListener { findViewWithTag<View>("ime-toolbar-catalog")?.requestFocus() }
+        val slotView = ImeToolbarSlots(context).apply { tag = "ime-toolbar-slots" }
+        this.slots.forEachIndexed { index, id ->
+            if (id == null) {
+                slotView.addView(text("＋").apply {
+                    tag = "ime-toolbar-empty-slot-$index"
+                    contentDescription = "空槽，添加工具"
+                    background = round(palette.key, 18)
+                    setOnClickListener { this@ImeToolbarEditor.findViewWithTag<View>("ime-toolbar-catalog")?.requestFocus() }
+                })
+            } else slotView.addView(slot(id, id == selected) {
+                selected = id; render()
             })
         }
         val top = object : FrameLayout(context) {
             init { clipChildren=false; clipToPadding=false }
             override fun onMeasure(w: Int, h: Int) {
                 val scale = toolbarScale(w)
-                slots.sizeSlots(scale)
+                slotView.sizeSlots(scale)
                 for (index in 1..2) getChildAt(index).layoutParams.width = (240 * scale).toInt()
                 super.onMeasure(w, h)
             }
         }
-        top.addView(slots, FrameLayout.LayoutParams(-1, -1))
+        top.addView(slotView, FrameLayout.LayoutParams(-1, -1))
         top.addView(text("取消", 14f).apply {
             tag = "ime-toolbar-editor-cancel"
             setOnClickListener { onClose() }
@@ -70,18 +74,17 @@ internal class ImeToolbarEditor(
             setOnClickListener { confirm() }
         }, FrameLayout.LayoutParams(0, -1, Gravity.RIGHT))
         addView(top, LayoutParams(-1, dp(54)))
-        addView(text("已添加 ${visible.size}/${ImeToolbarConfig.MAX_VISIBLE} · 按添加顺序排列，点 − 移除", 11f).apply { setTextColor(palette.secondaryText) }, LayoutParams(-1, dp(26)))
+        addView(text("已添加 ${visible.size}/${ImeToolbarConfig.MAX_VISIBLE} · 新工具填入首个空槽，点 − 移除", 11f).apply { setTextColor(palette.secondaryText) }, LayoutParams(-1, dp(26)))
         val grid = LinearLayout(context).apply {
             orientation = VERTICAL; tag = "ime-toolbar-catalog"
-            background = round(palette.key, 20); setPadding(dp(8), dp(8), dp(8), dp(8))
+            setPadding(dp(8), dp(8), dp(8), dp(8))
         }
         ImeToolbarConfig.order(prefs).chunked(4).forEach { group ->
             val row = LinearLayout(context)
             group.forEach { id ->
                 val added = id in visible
                 row.addView(tile(id, added) {
-                    if (added) { selected = id; updateDraft(visible.filterNot { it == id }) }
-                    else if (visible.size < ImeToolbarConfig.MAX_VISIBLE) { selected = id; updateDraft(visible + id) }
+                    if (added || visible.size < ImeToolbarConfig.MAX_VISIBLE) toggle(id)
                     else announceForAccessibility("工具栏已满，请先移除一项")
                 }.apply {
                     isEnabled = added || visible.size < ImeToolbarConfig.MAX_VISIBLE
@@ -93,7 +96,6 @@ internal class ImeToolbarEditor(
         }
         addView(ScrollView(context).apply {
             tag = "ime-toolbar-catalog-scroll"; isFillViewport = true; overScrollMode = OVER_SCROLL_NEVER
-            background = round(palette.key, 20); clipToOutline = true; clipToPadding = true
             addView(grid, android.view.ViewGroup.LayoutParams(-1, -2))
             addOnLayoutChangeListener(object : View.OnLayoutChangeListener {
                 override fun onLayoutChange(v: View, l: Int, t: Int, r: Int, b: Int, ol: Int, ot: Int, or: Int, ob: Int) {
@@ -107,13 +109,13 @@ internal class ImeToolbarEditor(
         return FrameLayout(context).apply {
             tag = "ime-toolbar-slot-$id"; contentDescription = "$title，点按选择排序"; isFocusable = true
             val pill = FrameLayout(context).apply {
-                background = round(if (active) androidx.core.graphics.ColorUtils.blendARGB(palette.key, palette.accent, .16f) else palette.key, 24)
+                isSelected = active
                 setOnClickListener { click() }
             }
             pill.addView(object : View(context) {
                 private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
                 override fun onDraw(canvas: Canvas) {
-                    paint.color = palette.text
+                    paint.color = if (active) palette.accent else palette.text
                     ImeIcons.toolbar(canvas, paint, id, width, height)
                 }
             }, FrameLayout.LayoutParams(-1, -1))
@@ -123,7 +125,7 @@ internal class ImeToolbarEditor(
             addView(text("−", 12f).apply {
                 tag = "ime-toolbar-delete-$id"; contentDescription = "移除$title"; setTextColor(android.graphics.Color.WHITE)
                 background = round(palette.auxiliary, 10)
-                setOnClickListener { updateDraft(visible.filterNot { it == id }) }
+                setOnClickListener { toggle(id) }
             }, FrameLayout.LayoutParams(dp(16), dp(16), Gravity.TOP or Gravity.END).apply {
                 topMargin = -dp(7); marginEnd = -dp(4)
             })
@@ -138,7 +140,7 @@ internal class ImeToolbarEditor(
             val column = LinearLayout(context).apply { orientation = VERTICAL; gravity = Gravity.CENTER; setPadding(dp(3), dp(5), dp(3), dp(3)) }
             column.addView(object : View(context) {
                 private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
-                init { background = round(if (active) androidx.core.graphics.ColorUtils.blendARGB(palette.key, palette.accent, .16f) else palette.surface, 24); importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO }
+                init { importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO }
                 override fun onDraw(canvas: Canvas) {
                     paint.color = palette.text
                     ImeIcons.toolbar(canvas, paint, id, width, height)

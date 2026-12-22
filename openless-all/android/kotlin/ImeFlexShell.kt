@@ -93,10 +93,23 @@ internal class ImeFlexShell(context: Context, private val content: View) : ViewG
     private var safeFrame = ImeWindowGeometry.Frame(0,0,0,0)
     private var safeInsets = ImeWindowGeometry.Insets()
     private var lastForm: ImeKeyboardForm? = null
-    // Footprint captured while 大小与位置 is open. Keeping the docked total
-    // height fixed across height/raise drags means committing the preview on
-    // release never resizes the IME window, so the keyboard cannot bounce.
-    private var editorBaselineHeight = 0
+    private var standaloneEditor: ImeDockedPositionEditor? = null
+    private var editorInsetTop: Int? = null
+    val positionEditor: ImeDockedPositionEditor? get() = standaloneEditor ?: mountedTypingPanel?.positionEditor
+    val mountedTypingPanel: ImeTypingPanel? get() = content.findTypingPanel()
+    fun showStandaloneEditor() {
+        if (standaloneEditor != null || floating || hardwareOverlay) return
+        cancelContentTouches()
+        standaloneEditor = ImeDockedPositionEditor(context, prefs, { content.requestLayout() }, ::dismissStandaloneEditor)
+        addView(standaloneEditor)
+        content.requestLayout()
+    }
+    fun dismissStandaloneEditor() {
+        val editor = standaloneEditor ?: return
+        standaloneEditor = null
+        removeView(editor)
+        content.requestLayout()
+    }
     private fun choosingText(view: View): Boolean = when (view) {
         is ImeTypingPanel -> view.choosingText
         is ViewGroup -> (0 until view.childCount).any { choosingText(view.getChildAt(it)) }
@@ -137,7 +150,8 @@ internal class ImeFlexShell(context: Context, private val content: View) : ViewG
     private val corners = listOf("top-left", "top-right", "bottom-left", "bottom-right").mapIndexed { index, name ->
         TextView(context).apply {
             tag = "ime-resize-$name"
-            text = "" // Invisible hit targets retain all four resize gestures.
+            text = listOf("⌜", "⌝", "⌞", "⌟")[index]
+            alpha = .65f
             textSize = 18f; gravity = android.view.Gravity.CENTER
             contentDescription = "拖动${listOf("左上", "右上", "左下", "右下")[index]}角调整键盘大小"
         }
@@ -244,29 +258,15 @@ internal class ImeFlexShell(context: Context, private val content: View) : ViewG
             visualWidth = content.measuredWidth; visualHeight = content.measuredHeight
         }
         layer?.measure(MeasureSpec.makeMeasureSpec(cw, MeasureSpec.EXACTLY), MeasureSpec.makeMeasureSpec(overhang, MeasureSpec.EXACTLY))
-        // Keep the dock window and key rows bottom-anchored. Opening an editor
-        // consumes transparent headroom without changing the window bounds.
-        // The service reuses this shell across typing and stroke renderers.
-        // 大小与位置 previews the whole height range by scaling the docked body
-        // upward, so its headroom has to be part of the footprint *before* the
-        // sheet exists. Reserve exactly the adjustment range above the body
-        // (not the unrelated ImeToolEditor height): the tool extension grows
-        // the body by the same amount it would otherwise need above it, so
-        // subtracting it keeps the total window height constant as well.
-        val previewRoom = if (!hardware && !floating)
-            dp(OpenLessImeService.MAX_KEYBOARD_HEIGHT_DP - OpenLessImeService.MIN_KEYBOARD_HEIGHT_DP) else 0
-        val normalHeadroom = if (!hardware && !floating)
-            (maxOf(overhang, previewRoom) - extension).coerceAtLeast(0) else 0
-        val editorOpen = !hardware && !floating &&
-            content.findViewWithTag<View>("ime-position-editor") != null
-        val headroom = if (editorOpen) {
-            if (editorBaselineHeight <= 0) editorBaselineHeight = visualHeight + normalHeadroom
-            (editorBaselineHeight - visualHeight).coerceAtLeast(0)
-        } else {
-            editorBaselineHeight = 0
-            normalHeadroom
-        }
-        val h = resolveSize(if (floating || hardware) available else content.measuredHeight + headroom + safeFrame.top + (available-safeFrame.bottom), heightMeasureSpec)
+        // Never resize the window on editor entry, drag or exit. The unused
+        // envelope is transparent, outside touchBounds and outside app insets.
+        val bodyBudget = if (!hardware && !floating) {
+            val maximum = dp(OpenLessImeService.MAX_KEYBOARD_HEIGHT_DP)
+            maximum + dp(OpenLessImeService.MAX_KEYBOARD_RAISE_DP) + (typingPanel?.numberRowExtraPx(maximum) ?: 0)
+        } else visualHeight
+        val h = resolveSize(if (floating || hardware) available else maxOf(bodyBudget, visualHeight) + overhang + safeFrame.top + bottomInset, heightMeasureSpec)
+        standaloneEditor?.measure(MeasureSpec.makeMeasureSpec(visualWidth, MeasureSpec.EXACTLY),
+            MeasureSpec.makeMeasureSpec((visualHeight - dp(standaloneEditor?.raiseDp ?: 0)).coerceAtLeast(1), MeasureSpec.EXACTLY))
         corners.forEach {
             it.visibility = if (floating && !voiceMode) VISIBLE else GONE
             it.setTextColor(palette.text)
@@ -311,16 +311,18 @@ internal class ImeFlexShell(context: Context, private val content: View) : ViewG
             (height - visualHeight - bottomInset).coerceAtLeast(safeFrame.top)
         }
         val nextBounds = Rect(x,y,x+visualWidth,y+visualHeight)
-        if (lastForm != form || nextBounds.width() != visualBounds.width() || nextBounds.height() != visualBounds.height() ||
+        if (lastForm != form || nextBounds.width() != visualBounds.width() || (positionEditor == null && nextBounds.height() != visualBounds.height()) ||
             (floating && nextBounds != visualBounds)) cancelContentTouches()
         lastForm = form
         if (floating) controls.rail.layout(x, y - railHeight, x + visualWidth, y)
         if (voiceMode) controls.voice.layout(x, y, x + visualWidth, y + visualHeight)
         else content.layout(x, y, x + content.measuredWidth, y + content.measuredHeight)
+        standaloneEditor?.let { it.layout(x, y, x + visualWidth, y + it.measuredHeight) }
         visualBounds.set(x, y, x + visualWidth, y + visualHeight)
+        editorInsetTop = if (!floating && positionEditor != null) editorInsetTop ?: y else null
         // The preedit overhang is transparent, not a resize rail. Keep top
         // grips on the keyboard body so empty space beside the pill passes through.
-        val keyboardTop = visualBounds.top
+        val keyboardTop = visualBounds.top - railHeight
         val layerTop = if (floating && y - railHeight - overhang < safeFrame.top) y else y - railHeight - overhang
         overlay?.layout(x, layerTop, x + visualWidth, layerTop + overhang)
         gutter.setEmpty()
@@ -339,6 +341,9 @@ internal class ImeFlexShell(context: Context, private val content: View) : ViewG
     }
     // Resize and saved height refer only to the body. The rail has its own inset union.
     fun touchBounds() = Rect(visualBounds)
+    /** Local top of the persistent keyboard, excluding transient tool strips. */
+    fun mainKeyboardTop(): Int = if (hardwareOverlay || voiceMode) visualBounds.top else
+        editorInsetTop ?: (visualBounds.top + extensionHeight().coerceAtMost(visualHeight))
     /** Complete window safe domain, not the keyboard surface; draft/pills may extend above it. */
     fun safeWindowBounds(): Rect {
         val origin=IntArray(2); rootView.getLocationInWindow(origin)
@@ -368,7 +373,9 @@ internal class ImeFlexShell(context: Context, private val content: View) : ViewG
         if (!floating) return false
         when (e.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
-                resizing = !voiceMode && corners.any { e.x >= it.left && e.x < it.right && e.y >= it.top && e.y < it.bottom }
+                resizing = !voiceMode && corners.any {
+                    e.x >= it.left && e.x < it.right && e.y >= it.top && e.y < it.bottom
+                }
                 eligible = resizing || (controls.rail.visibility == VISIBLE && e.y >= controls.rail.top && e.y < controls.rail.bottom) ||
                     (!voiceMode && toolbarHit(e.x, e.y)) ||
                     (voiceMode && visualBounds.contains(e.x.toInt(), e.y.toInt()) && controls.canDragVoice(e.y - visualBounds.top))
@@ -377,9 +384,8 @@ internal class ImeFlexShell(context: Context, private val content: View) : ViewG
                 resizeTop = e.y < visualBounds.exactCenterY()
                 downX = e.x; downY = e.y; originX = offsetX; originLift = lift
                 originBounds = Rect(visualBounds)
-                if (resizing) { dragging = true; parent?.requestDisallowInterceptTouchEvent(true); return true }
             }
-            MotionEvent.ACTION_POINTER_DOWN, MotionEvent.ACTION_CANCEL -> finishGesture(true)
+            MotionEvent.ACTION_POINTER_DOWN, MotionEvent.ACTION_CANCEL -> finishGesture(false)
             MotionEvent.ACTION_MOVE -> if (eligible && (abs(e.x - downX) > slop || abs(e.y - downY) > slop)) {
                 dragging = true
                 parent?.requestDisallowInterceptTouchEvent(true)
@@ -391,7 +397,15 @@ internal class ImeFlexShell(context: Context, private val content: View) : ViewG
         return dragging
     }
     override fun onTouchEvent(e: MotionEvent): Boolean {
-        if (!dragging) return false
+        if (!dragging) {
+            // If no child consumed DOWN, the shell owns the stream itself.
+            if (!resizing) return false
+            if (e.actionMasked == MotionEvent.ACTION_DOWN) return true
+            if (e.actionMasked != MotionEvent.ACTION_MOVE) { finishGesture(false); return true }
+            if (abs(e.x - downX) <= slop && abs(e.y - downY) <= slop) return true
+            dragging = true
+            parent?.requestDisallowInterceptTouchEvent(true)
+        }
         when (e.actionMasked) {
             MotionEvent.ACTION_MOVE -> {
                 if (resizing) {
@@ -410,11 +424,13 @@ internal class ImeFlexShell(context: Context, private val content: View) : ViewG
                 }
                 requestLayout()
             }
-            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL, MotionEvent.ACTION_POINTER_DOWN -> finishGesture(true)
+            MotionEvent.ACTION_UP -> finishGesture(true)
+            MotionEvent.ACTION_CANCEL, MotionEvent.ACTION_POINTER_DOWN -> finishGesture(false)
         }
         return true
     }
     private fun finishGesture(persist: Boolean) {
+        if (dragging && !persist) { offsetX = originX; lift = originLift }
         if (dragging && persist) {
             resizeBounds?.let {
                 floatingWidth = (it.width() / density).toInt(); floatingHeight = ((it.height() - extensionHeight()).coerceAtLeast(dp(260)) / density).toInt()

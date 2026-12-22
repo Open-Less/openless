@@ -26,6 +26,8 @@ internal class ImeVoiceOverlay(context: Context, private val palette: ImePalette
     }
     val waveform = ImeTypingPanel.LevelView(context, palette).apply { tag = "ime-voice-waveform" }
     private val hint = label("ime-voice-release-hint", 22f).apply {
+        isSingleLine = true
+        setAutoSizeTextTypeUniformWithConfiguration(10, 22, 1, android.util.TypedValue.COMPLEX_UNIT_SP)
         typeface = Typeface.DEFAULT_BOLD
         accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
     }
@@ -57,7 +59,11 @@ internal class ImeVoiceOverlay(context: Context, private val palette: ImePalette
         }
         if (hint.text != prompt) hint.text = prompt
         hint.visibility = if (prompt.isEmpty()) GONE else VISIBLE
-        val color = if (held == ImeVoiceSlide.Target.CANCEL) palette.error else palette.secondaryText
+        val color = when (held) {
+            ImeVoiceSlide.Target.CANCEL -> palette.error
+            ImeVoiceSlide.Target.NORMAL, null -> palette.secondaryText
+            else -> palette.accent
+        }
         if (hint.currentTextColor != color) hint.setTextColor(color)
         if (!recording) waveform.clear() else if (level != null) waveform.push(if (level.isFinite()) level.coerceIn(0f, 1f) else 0f)
     }

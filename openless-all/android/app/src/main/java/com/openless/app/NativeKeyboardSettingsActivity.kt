@@ -23,7 +23,7 @@ import java.util.Locale
 /** One Mochi destination for the main shell, IME and system; no backend startup required. */
 class NativeKeyboardSettingsActivity : ComponentActivity() {
     internal enum class Destination(val parent: Destination? = null) {
-        Home, Layout(Home), Feedback(Home), Schemes(Home), Fuzzy(Schemes), Toolbar(Layout), Dictionaries(Schemes), Typing(Home), Hardware(Home)
+        Home, Layout(Home), Feedback(Home), Schemes(Home), Fuzzy(Schemes), Toolbar(Layout), Dictionaries(Schemes), Typing(Home), Hardware(Home), Computer(Home)
     }
     internal companion object {
         private const val EXTRA_START = "com.openless.app.keyboard.START"
@@ -70,7 +70,8 @@ class NativeKeyboardSettingsActivity : ComponentActivity() {
                 val current = destination
                 holder.SaveableStateProvider(current.name) {
                     when (current) {
-                        Destination.Home, Destination.Hardware, Destination.Typing -> KeyboardPreferencesScreen(::backToParent, ::open, current)
+                        Destination.Home, Destination.Hardware, Destination.Typing -> KeyboardPreferencesScreen(::backToParent, ::open, current) { destination = Destination.Computer }
+                        Destination.Computer -> com.openless.app.mainui.compose.keyboardprefs.ComputerScreen(::backToParent)
                         Destination.Layout, Destination.Feedback -> KeyboardAppearance(
                             if (current == Destination.Layout) Page.IME_APPEARANCE else Page.IME_FEEDBACK,
                             ::backToParent, { destination = Destination.Toolbar })

@@ -416,6 +416,7 @@ private fun PrimaryContent(
                             SettingsRowDestination.Feedback -> openSettings(SettingsEntry.Feedback)
                             SettingsRowDestination.Typing -> openSettings(SettingsEntry.Typing)
                             SettingsRowDestination.Hardware -> openSettings(SettingsEntry.Hardware)
+                            SettingsRowDestination.Computer -> openSettings(SettingsEntry.Computer)
                             in aboutDestinations -> openAbout(destination)
                             else -> Unit // Appearance and retention controls edit in place.
                         }

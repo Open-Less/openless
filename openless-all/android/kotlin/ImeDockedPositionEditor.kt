@@ -34,12 +34,13 @@ internal class ImeDockedPositionEditor(
     }
     private val density = resources.displayMetrics.density
     private fun dp(value: Int) = (value * density).toInt()
-    private val originalHeight = prefs.getInt(HEIGHT_KEY, OpenLessImeService.DEFAULT_KEYBOARD_HEIGHT_DP)
-    private val originalRaise = prefs.getInt(RAISE_KEY, OpenLessImeService.DEFAULT_KEYBOARD_RAISE_DP)
-    private val hadHeight = prefs.contains(HEIGHT_KEY)
-    private val hadRaise = prefs.contains(RAISE_KEY)
-    private val originalInset = prefs.getInt(SIDE_INSET_KEY, 0)
-    private val hadInset = prefs.contains(SIDE_INSET_KEY)
+    var panelDp = OpenLessImeService.panelHeightDp(context)
+        private set
+    var raiseDp = OpenLessImeService.raiseHeightDp(context)
+        private set
+    var insetDp = prefs.getInt(SIDE_INSET_KEY, 0).coerceIn(0, MAX_SIDE_INSET_DP)
+        private set
+    private var reset = false
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = Color.WHITE
         strokeWidth = dp(2).coerceAtLeast(1).toFloat()
@@ -62,15 +63,9 @@ internal class ImeDockedPositionEditor(
     private var downY = 0f
     private var startHeight = OpenLessImeService.DEFAULT_KEYBOARD_HEIGHT_DP
     private var startRaise = OpenLessImeService.DEFAULT_KEYBOARD_RAISE_DP
-    private var previewPanel: View? = null
-    private fun resetTransform() {
-        previewPanel?.apply { translationY = 0f; scaleY = 1f }
-        previewPanel = null
-    }
-    override fun onDetachedFromWindow() { resetTransform(); super.onDetachedFromWindow() }
     private fun syncFrame() {
         if (width <= 0 || height <= 0) return
-        val inset = (prefs.getInt(SIDE_INSET_KEY, 0).coerceIn(0, MAX_SIDE_INSET_DP) * density).toInt()
+        val inset = (insetDp * density).toInt()
             .coerceAtMost(width / 2)
         frame.set(inset, 0, width - inset, height)
         val f = frame
@@ -104,15 +99,7 @@ internal class ImeDockedPositionEditor(
     init {
         tag = "ime-position-editor"
         setWillNotDraw(false)
-        // Keep the full-width touch shield, but dim only the live keyboard frame.
-        background = object : android.graphics.drawable.ColorDrawable(0x99000000.toInt()) {
-            override fun draw(canvas: Canvas) {
-                val save = canvas.save()
-                canvas.clipRect(frame)
-                super.draw(canvas)
-                canvas.restoreToCount(save)
-            }
-        }
+        setBackgroundColor(0x99000000.toInt())
         isClickable = true
         val top = handle("ime-position-height", "上下拖动调整键盘高度", true)
         topHandle = top
@@ -129,14 +116,14 @@ internal class ImeDockedPositionEditor(
                 setOnTouchListener { _, event ->
                     fun applyInset(deltaDp: Float) {
                         val next = (startInset + deltaDp).toInt().coerceIn(0, MAX_SIDE_INSET_DP)
-                        if (prefs.getInt(SIDE_INSET_KEY, 0) == next) return
-                        prefs.edit().putInt(SIDE_INSET_KEY, next).apply()
+                        if (insetDp == next) return
+                        insetDp = next
                         preview()
                     }
                     when (event.actionMasked) {
                         MotionEvent.ACTION_DOWN -> {
                             downX = event.rawX
-                            startInset = prefs.getInt(SIDE_INSET_KEY, 0).coerceIn(0, MAX_SIDE_INSET_DP)
+                            startInset = insetDp
                             parent?.requestDisallowInterceptTouchEvent(true)
                         }
                         MotionEvent.ACTION_MOVE -> applyInset((event.rawX - downX) / density * if (left) 1 else -1)
@@ -145,8 +132,8 @@ internal class ImeDockedPositionEditor(
                             parent?.requestDisallowInterceptTouchEvent(false)
                         }
                         MotionEvent.ACTION_CANCEL -> {
-                            if (prefs.getInt(SIDE_INSET_KEY, 0) != startInset) {
-                                prefs.edit().putInt(SIDE_INSET_KEY, startInset).apply()
+                            if (insetDp != startInset) {
+                                insetDp = startInset
                                 preview()
                             }
                             parent?.requestDisallowInterceptTouchEvent(false)
@@ -169,25 +156,34 @@ internal class ImeDockedPositionEditor(
             }, LinearLayout.LayoutParams(0, dp(ACTION_HEIGHT_DP), 1f))
         }
         action("↶", "重置", "ime-position-reset") {
-            prefs.edit().remove(HEIGHT_KEY).remove(RAISE_KEY).remove(SIDE_INSET_KEY).apply()
+            panelDp = OpenLessImeService.DEFAULT_KEYBOARD_HEIGHT_DP
+            raiseDp = OpenLessImeService.DEFAULT_KEYBOARD_RAISE_DP
+            insetDp = 0
+            reset = true
             preview()
         }
         action("×", "取消", "ime-position-cancel") {
-            prefs.edit().apply {
-                if (hadHeight) putInt(HEIGHT_KEY, originalHeight) else remove(HEIGHT_KEY)
-                if (hadRaise) putInt(RAISE_KEY, originalRaise) else remove(RAISE_KEY)
-                if (hadInset) putInt(SIDE_INSET_KEY, originalInset) else remove(SIDE_INSET_KEY)
-            }.apply()
-            syncFrame(); onPreview(); onClose()
+            panelDp = OpenLessImeService.panelHeightDp(context)
+            raiseDp = OpenLessImeService.raiseHeightDp(context)
+            insetDp = prefs.getInt(SIDE_INSET_KEY, 0).coerceIn(0, MAX_SIDE_INSET_DP)
+            syncFrame()
+            onClose()
         }
-        action("✓", "确定", "ime-position-confirm") { onClose() }
+        action("✓", "确定", "ime-position-confirm") {
+            prefs.edit().apply {
+                if (reset && panelDp == OpenLessImeService.DEFAULT_KEYBOARD_HEIGHT_DP) remove(HEIGHT_KEY) else putInt(HEIGHT_KEY, panelDp)
+                if (reset && raiseDp == OpenLessImeService.DEFAULT_KEYBOARD_RAISE_DP) remove(RAISE_KEY) else putInt(RAISE_KEY, raiseDp)
+                if (reset && insetDp == 0) remove(SIDE_INSET_KEY) else putInt(SIDE_INSET_KEY, insetDp)
+            }.apply()
+            onClose()
+        }
         addView(actions, LayoutParams(-1, dp(ACTION_HEIGHT_DP), Gravity.CENTER).apply {
             leftMargin = dp(EDGE_MARGIN_DP); rightMargin = dp(EDGE_MARGIN_DP)
         })
         updateStatus()
     }
     private fun updateStatus() {
-        status.text = "高度 ${OpenLessImeService.panelHeightDp(context)} · 底部抬高 ${OpenLessImeService.raiseHeightDp(context)}\n左右内收 ${prefs.getInt(SIDE_INSET_KEY, 0)} · 拖动两侧收窄按键"
+        status.text = "高度 $panelDp · 底部抬高 $raiseDp\n左右内收 $insetDp · 拖动两侧收窄按键"
     }
     private fun preview() {
         updateStatus()
@@ -208,56 +204,28 @@ internal class ImeDockedPositionEditor(
         setOnTouchListener { _, event ->
             when (event.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
-                    previewPanel = this@ImeDockedPositionEditor.parent as? View
-                    var ancestor = previewPanel
-                    while (ancestor?.parent is View && ancestor.parent !is ImeFlexShell) ancestor = ancestor.parent as View
-                    if (ancestor?.parent is ImeFlexShell) previewPanel = ancestor
                     downY = event.rawY
-                    startHeight = OpenLessImeService.panelHeightDp(context)
-                    startRaise = OpenLessImeService.raiseHeightDp(context)
-                    previewPanel?.pivotY = (previewPanel?.height ?: 0) - dp(startRaise).toFloat()
+                    startHeight = panelDp
+                    startRaise = raiseDp
                     parent?.requestDisallowInterceptTouchEvent(true)
                 }
-                MotionEvent.ACTION_MOVE -> {
-                    val panel = previewPanel ?: return@setOnTouchListener true
-                    val delta = (downY - event.rawY) / density
-                    val size = (startHeight + delta).coerceIn(
-                        OpenLessImeService.MIN_KEYBOARD_HEIGHT_DP.toFloat(),
-                        OpenLessImeService.MAX_KEYBOARD_HEIGHT_DP.toFloat(),
-                    )
-                    val raise = (startRaise + delta).coerceIn(
-                        OpenLessImeService.MIN_KEYBOARD_RAISE_DP.toFloat(),
-                        OpenLessImeService.MAX_KEYBOARD_RAISE_DP.toFloat(),
-                    )
-                    if (height) panel.scaleY = size / startHeight.coerceAtLeast(1) else panel.translationY = (startRaise - raise) * density
+                MotionEvent.ACTION_MOVE, MotionEvent.ACTION_UP -> {
+                    val delta = ((downY - event.rawY) / density).toInt()
+                    val nextHeight = if (height) (startHeight + delta).coerceIn(
+                        OpenLessImeService.MIN_KEYBOARD_HEIGHT_DP, OpenLessImeService.MAX_KEYBOARD_HEIGHT_DP) else panelDp
+                    val nextRaise = if (!height) (startRaise + delta).coerceIn(
+                        OpenLessImeService.MIN_KEYBOARD_RAISE_DP, OpenLessImeService.MAX_KEYBOARD_RAISE_DP) else raiseDp
+                    if (nextHeight != panelDp || nextRaise != raiseDp) {
+                        panelDp = nextHeight
+                        raiseDp = nextRaise
+                        preview()
+                    }
+                    if (event.actionMasked == MotionEvent.ACTION_UP) parent?.requestDisallowInterceptTouchEvent(false)
                 }
-                MotionEvent.ACTION_UP -> {
-                    val panel = previewPanel
-                    if (panel == null) return@setOnTouchListener true
-                    val delta = (downY - event.rawY) / density
-                    val size = (startHeight + delta).coerceIn(
-                        OpenLessImeService.MIN_KEYBOARD_HEIGHT_DP.toFloat(),
-                        OpenLessImeService.MAX_KEYBOARD_HEIGHT_DP.toFloat(),
-                    )
-                    val raise = (startRaise + delta).coerceIn(
-                        OpenLessImeService.MIN_KEYBOARD_RAISE_DP.toFloat(),
-                        OpenLessImeService.MAX_KEYBOARD_RAISE_DP.toFloat(),
-                    )
-                    val key = if (height) HEIGHT_KEY else RAISE_KEY
-                    val value = if (height) size.toInt() else raise.toInt()
-                    val fallback = if (height) OpenLessImeService.DEFAULT_KEYBOARD_HEIGHT_DP else OpenLessImeService.DEFAULT_KEYBOARD_RAISE_DP
-                    val changed = prefs.getInt(key, fallback) != value
-                    if (changed) prefs.edit().putInt(key, value).apply()
-                    // Clear the preview transform only together with the committed
-                    // preference; the shell re-lays out inside its fixed footprint,
-                    // so the committed frame matches the preview with no bounce.
-                    panel.apply { translationY = 0f; scaleY = 1f }
-                    previewPanel = null
-                    parent?.requestDisallowInterceptTouchEvent(false)
-                    if (changed) preview() else { updateStatus(); invalidate() }
-                }
-                MotionEvent.ACTION_POINTER_DOWN, MotionEvent.ACTION_CANCEL -> {
-                    resetTransform()
+                MotionEvent.ACTION_CANCEL -> {
+                    panelDp = startHeight
+                    raiseDp = startRaise
+                    preview()
                     parent?.requestDisallowInterceptTouchEvent(false)
                 }
             }

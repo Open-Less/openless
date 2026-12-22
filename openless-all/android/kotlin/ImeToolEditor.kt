@@ -114,9 +114,13 @@ internal class ImeToolEditor(
         if (polish) {
             header.addView(button("选择风格包", "ime-tool-styles", styles), LayoutParams(dp(96), -1))
         } else {
-            header.addView(button("目标语言", "ime-tool-target-language") { language(false) }.apply {
+            header.addView(button(localizedLanguageName("en"), "ime-tool-target-language") { language(false) }.apply {
                 gravity = Gravity.CENTER_VERTICAL or Gravity.START
-            }, LayoutParams(0, -1, 1f))
+                setCompoundDrawablesRelativeWithIntrinsicBounds(0, 0, android.R.drawable.arrow_down_float, 0)
+                compoundDrawableTintList = android.content.res.ColorStateList.valueOf(palette.accent)
+                compoundDrawablePadding = dp(4)
+                maxWidth = dp(180)
+            }, LayoutParams(LayoutParams.WRAP_CONTENT, -1))
         }
         if (polish) header.addView(polishStatus, LayoutParams(0, -1, 1f))
         else header.addView(View(context), LayoutParams(0, 1, 1f))
@@ -279,7 +283,13 @@ internal class ImeToolEditor(
         if(pendingSource==state.raw) pendingSource=null
         if (pendingSource==null && source.text.toString() != state.raw) {
             rendering = true
-            try { source.setText(state.raw); source.setSelection(source.length()) } finally { rendering = false }
+            try {
+                source.setText(state.raw)
+                val text = source.text.toString()
+                val count = text.codePointCount(0, text.length)
+                val cursor = if (state.cursor < 0) count else state.cursor.coerceAtMost(count)
+                source.setSelection(text.offsetByCodePoints(0, cursor))
+            } finally { rendering = false }
         }
         if (polish && awaitingPolish && state.raw.isEmpty() && !state.aiBusy) { cancelMode=true; awaitingPolish=false }
         if (polish && cancelMode && state.raw.isNotEmpty()) cancelMode=false

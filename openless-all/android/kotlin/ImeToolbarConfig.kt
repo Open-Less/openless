@@ -21,4 +21,29 @@ internal object ImeToolbarConfig {
         val saved = prefs.getString("ime_toolbar_order", null).orEmpty().split(',')
         return order(prefs).filter { it !in hidden && (it != "dictation" || it in saved) }.take(MAX_VISIBLE)
     }
+
+    /** Four physical slots; a removed middle tool stays empty instead of shifting. */
+    fun slots(prefs: SharedPreferences): List<String?> {
+        val legacy = visible(prefs)
+        val saved = prefs.getString("ime_toolbar_slots", null)?.split(',')?.map { it.ifEmpty { null } }
+        // An older editor may have subsequently changed order/hidden. Never revive stale slots.
+        if (saved?.size == MAX_VISIBLE && saved.filterNotNull() == legacy) return saved
+        return List(MAX_VISIBLE) { legacy.getOrNull(it) }
+    }
+
+    fun toggle(slots: List<String?>, id: String, show: Boolean): List<String?> {
+        if (id !in labels || show == (id in slots)) return slots
+        val index = slots.indexOf(if (show) null else id)
+        return if (index < 0) slots else slots.toMutableList().apply { this[index] = if (show) id else null }
+    }
+
+    fun saveSlots(prefs: SharedPreferences, slots: List<String?>, catalogue: List<String> = order(prefs)) {
+        val pinned = slots.filterNotNull()
+        require(slots.size == MAX_VISIBLE && pinned.distinct() == pinned && pinned.all { it in labels })
+        val rest = catalogue.filterNot { it in pinned }
+        val ordered = if (catalogue.filter { it in pinned } == pinned) catalogue else pinned + rest
+        prefs.edit().putString("ime_toolbar_slots", slots.joinToString(",") { it.orEmpty() })
+            .putString("ime_toolbar_order", ordered.joinToString(","))
+            .putString("ime_toolbar_hidden", rest.joinToString(",")).apply()
+    }
 }

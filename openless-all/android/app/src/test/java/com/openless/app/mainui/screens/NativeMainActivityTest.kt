@@ -366,6 +366,7 @@ class NativeMainActivityTest {
             "Key feedback and gestures" to "Feedback",
             "Typing habits" to "Typing",
             "External keyboard" to "Hardware",
+            "Connect to computer" to "Computer",
         ).forEach { (label, destination) ->
             assertTrue(all(root(activity)).single { it.contentDescription?.toString() == label }.performClick())
             val intent = shadowOf(activity).nextStartedActivity

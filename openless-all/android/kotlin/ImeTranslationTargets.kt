@@ -10,7 +10,6 @@ import android.view.ViewGroup
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
-import android.widget.Toast
 import org.json.JSONArray
 import org.json.JSONObject
 import java.util.concurrent.CompletableFuture
@@ -31,25 +30,32 @@ internal object ImeTranslationTargets {
         menu = null
     }
 
-    private fun load(anchor: View): CompletableFuture<List<Pair<String,String>>> {
+    // Keep the picker usable before the settings bridge starts, and never offer
+    // a language the IME actor cannot accept.
+    internal val supported = listOf("en", "zh", "ja", "ko")
+    internal fun ordered(saved: String?, config: JSONObject?): List<String> {
+        val catalog = config?.optJSONArray("catalog") ?: JSONArray()
+        fun code(name: String): String? {
+            val tag = (0 until catalog.length()).mapNotNull { catalog.optJSONObject(it) }
+                .firstOrNull { it.optString("nativeName") == name || it.optString("code") == name }
+                ?.optString("code") ?: name
+            return tag.substringBefore('-').substringBefore('_').lowercase().takeIf { it in supported }
+        }
+        val targets = saved?.let { runCatching { JSONArray(it) }.getOrNull() } ?: JSONArray()
+        val preferred = (0 until targets.length()).mapNotNull { code(targets.optString(it)) }
+        return (preferred + listOfNotNull(config?.optString("targetLanguage")?.let(::code)) + supported).distinct()
+    }
+
+    private fun load(anchor: View): CompletableFuture<List<String>> {
         val saved=anchor.context.getSharedPreferences("native-translation-page",0).getString("targets",null)
         return CompletableFuture.supplyAsync {
-            val response=JSONObject(OpenLessNative.nativeInvoke("get_native_translation_config","{}"))
-            check(response.optBoolean("ok"))
-            val config=response.getJSONObject("value")
-            val targets=if(saved!=null) JSONArray(saved) else JSONArray().put(config.getString("targetLanguage"))
-            val catalog=config.getJSONArray("catalog")
-            (0 until targets.length()).mapNotNull { i ->
-                val name=targets.getString(i)
-                (0 until catalog.length()).map { catalog.getJSONObject(it) }.firstOrNull {
-                    it.getString("nativeName")==name || it.getString("code")==name
-                }?.let { name to it.getString("code").substringBefore('-') }
-            }.distinct()
-        }
+            val response = JSONObject(OpenLessNative.nativeInvoke("get_native_translation_config", "{}"))
+            ordered(saved, response.takeIf { it.optBoolean("ok") }?.optJSONObject("value"))
+        }.exceptionally { ordered(saved, null) }
     }
     fun initialize(anchor: View, valid: () -> Boolean, select: (String) -> Unit) {
         load(anchor).whenComplete { targets,error -> anchor.post {
-            if(error==null && valid()) targets.firstOrNull { it.second in listOf("zh","en","ja","ko") }?.let { select(it.second) }
+            if (error == null && valid()) select(targets.first())
         } }
     }
     fun show(anchor: View, valid: () -> Boolean, select: (String) -> Unit) {
@@ -57,10 +63,7 @@ internal object ImeTranslationTargets {
         val token = ++request
         load(anchor).whenComplete { targets,error -> anchor.post {
             if(token != request || !valid()) return@post
-            if(error!=null || targets.isNullOrEmpty()) {
-                Toast.makeText(anchor.context,"请先在翻译设置中选择目标语言",Toast.LENGTH_SHORT).show()
-                return@post
-            }
+            if (error != null || targets.isNullOrEmpty()) return@post
             val context = anchor.context
             val target = anchor.findViewWithTag<View>("ime-tool-target-language") ?: anchor
             val rowHeight = context.dp(ROW_DP)
@@ -77,7 +80,7 @@ internal object ImeTranslationTargets {
             targets.forEach { item ->
                 list.addView(TextView(context).apply {
                     // Row label in the IME's interface locale.
-                    text = imeLocalizedLanguageName(context.resources, item.second)
+                    text = imeLocalizedLanguageName(context.resources, item)
                     textSize = 14f
                     gravity = Gravity.CENTER_VERTICAL or Gravity.START
                     isSingleLine = true
@@ -88,10 +91,7 @@ internal object ImeTranslationTargets {
                     setOnClickListener {
                         // Close the overlay only; the translation strip stays mounted.
                         popup?.dismiss()
-                        val code = item.second
-                        if (code in listOf("zh","en","ja","ko")) {
-                            if (valid()) select(code)
-                        } else Toast.makeText(context,"当前输入法翻译后端暂不支持此语言",Toast.LENGTH_SHORT).show()
+                        if (valid()) select(item)
                     }
                 }, LinearLayout.LayoutParams(-1, rowHeight))
             }

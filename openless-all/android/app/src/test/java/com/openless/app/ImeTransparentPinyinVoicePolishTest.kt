@@ -71,6 +71,14 @@ class ImeTransparentPinyinVoicePolishTest {
             panel.renderKeyboard(ImeKeyboardLayer.LETTERS, ImeTypingLanguage.PINYIN, ImeLetterCase.LOWER, "Enter", false)
             field(service, "typingPanel", panel)
             field(service, "physicalInput", true)
+            // The hardware strip requires both explicit opt-in and a non-sensitive editor.
+            assertFalse(service.compactHardwarePanel())
+            service.getSharedPreferences("openless_ime_ui", 0).edit().putBoolean(ImeHardwarePreferences.ENABLED, true).apply()
+            assertFalse(service.compactHardwarePanel())
+            android.inputmethodservice.InputMethodService::class.java.getDeclaredField("mInputEditorInfo")
+                .apply { isAccessible = true }.set(service, android.view.inputmethod.EditorInfo().apply {
+                    inputType = android.text.InputType.TYPE_CLASS_TEXT
+                })
             val selected = mutableListOf<Int>()
             val items = (1..12).map { n -> ImeTypingPanel.Candidate("词$n", { selected += n }) }
             panel.submitCandidates(items, "nihao", displayFrame = true, formatted = "ni hao")

@@ -47,6 +47,41 @@ class ImeToolPagerTest {
         }
     }
 
+    @Test fun modeTabsShowIconsAboveAllLabels() {
+        val pager = pager(8)
+        fun checkTab(index: Int, prefix: String, options: List<String>) {
+            pager.findViewWithTag<View>("ime-tools-tab-$index").performClick()
+            layout(pager)
+            options.forEach { option ->
+                val card = pager.findViewWithTag<android.widget.TextView>("$prefix-$option")
+                assertTrue(card.text.isNotBlank())
+                assertTrue(card.compoundDrawables[1].bounds.width() > 0)
+                assertTrue(card.isClickable)
+            }
+        }
+        checkTab(1, "ime-tools-input", ImeKeyboardChoices.all.map { it.id })
+        checkTab(2, "ime-tools-keyboard-form", listOf("normal", "onehand", "floating", "thumb"))
+    }
+
+    @Test fun numericBrandOpensAndClosesToolsWithoutSwitchingLayers() {
+        val palette = ImePalette.resolve(false)
+        val header = ImeKeyboardHeader(context, palette, View(context), null, {}, {}, {}, {})
+        val actions = mutableListOf<ImeKeyAction>()
+        val panel = ImeTypingPanel(context, palette, header, { actions.add(it) }, {}, { false }, {})
+        panel.renderKeyboard(ImeKeyboardLayer.NUMBERS, ImeTypingLanguage.PINYIN, ImeLetterCase.LOWER, "回车", false)
+        val brand = header.findViewWithTag<View>("ime-toolbar-more")
+        assertEquals("OpenLess 工具", brand.contentDescription)
+        assertNull(brand.background)
+        brand.performClick()
+        assertEquals(View.VISIBLE, panel.findViewWithTag<View>("ime-tools-panel").visibility)
+        assertEquals("收起面板", brand.contentDescription)
+        brand.performClick()
+        assertEquals("OpenLess 工具", brand.contentDescription)
+        assertTrue(actions.isEmpty())
+        panel.findViewWithTag<View>("ime-key-mode_numbers").performClick()
+        assertEquals(ImeKeyAction.ToggleNumbers, actions.last())
+    }
+
     @Test fun tilesSharePixelGridOnFullAndPartialPages() {
         val pager = pager(14)
         val gap = (12 * context.resources.displayMetrics.density).toInt()

@@ -189,7 +189,8 @@ class ImeBottomRowAcceptanceTest {
         assertNotNull(popup)
         // Modes are a vertical list; forms are a horizontal grey row beneath them.
         for (choice in ImeKeyboardChoices.all) {
-            assertNotNull("missing mode ${choice.id}", panel.findViewWithTag<View>("ime-keyboard-mode-${choice.id}"))
+            val mode = panel.findViewWithTag<android.widget.TextView>("ime-keyboard-mode-${choice.id}")
+            assertNotNull("missing mode icon ${choice.id}", mode.compoundDrawablesRelative[0])
         }
         assertEquals(ImeKeyboardModePopup.FormOption.all.map { "ime-keyboard-form-${it.id}" },
             listOf("normal", "thumb", "onehand", "floating").map { "ime-keyboard-form-$it" })

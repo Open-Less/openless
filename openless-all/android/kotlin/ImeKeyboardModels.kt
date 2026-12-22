@@ -180,7 +180,7 @@ internal object ImeKeyboardLayouts {
             // opens the compact mode popup. Punctuation flanks Space, then
             // 123 immediately left of Enter. Space runs slightly narrower
             // (3.4 -> 3.0) so the flanking keys breathe instead of crowding.
-            add(ImeKeySpec("mode_symbols", "符", ImeKeyAction.ToggleSymbols, weight = 1f, auxiliary = true))
+            add(ImeKeySpec("mode_symbols", "符号", ImeKeyAction.ToggleSymbols, weight = 1f, auxiliary = true))
             add(ImeKeySpec("language", if (language == ImeTypingLanguage.PINYIN) "中" else "EN", ImeKeyAction.Language, weight = 1.1f, auxiliary = true))
             val comma = if (language == ImeTypingLanguage.PINYIN) "，" else ","
             val period = if (language == ImeTypingLanguage.PINYIN) "。" else "."

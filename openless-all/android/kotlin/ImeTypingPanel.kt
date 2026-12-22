@@ -248,6 +248,7 @@ internal class ImeTypingPanel(
     private var compactHeader: ImeKeyboardHeader? = null
     private var toolsExpanded = false
     private var localPanel: View? = null
+    internal val positionEditor get() = localPanel as? ImeDockedPositionEditor
     // LinearLayout owns normal keyboard sizing; the adjustment sheet is a
     // zero-flow child laid over the entire keyboard, including its toolbar.
     private fun measurePill(widthMeasureSpec: Int) {
@@ -333,7 +334,9 @@ internal class ImeTypingPanel(
         if (featureOpen) { featureOpen=false; onExitFeature() }
         grid.cancelTouch(); toolsPanel.visibility=GONE; candidateStrip.closeExpanded()
         dismissKeyboardModePopup()
+        val wasSizing = localPanel is ImeDockedPositionEditor
         localPanel?.let { (it.parent as? ViewGroup)?.removeView(it) }; localPanel=null
+        if (wasSizing) { applyKeyInset(); onDimensionsChanged() }
         body.findViewWithTag<View>("ime-kaomoji-panel")?.let { body.removeView(it) }
         toolEditor=null
         aiPanelFrame.visibility=GONE; computerPanelFrame.visibility=GONE; computerPanelFrame.removeAllViews(); onExtensionHeightChanged(0); studioInkFrame.visibility=if (localMode == "handwriting") VISIBLE else GONE; studioControls.visibility=GONE
@@ -743,12 +746,13 @@ internal class ImeTypingPanel(
     internal val computerExtensionHeightPx: Int
         get() = if (computerPanelFrame.visibility == VISIBLE) dp(COMPUTER_EXTENSION_HEIGHT_DP) else 0
     internal val toolExtensionHeightPx: Int get() =
-        (if(toolEditor!=null && aiPanelFrame.visibility==VISIBLE) dp(ImeToolEditor.HEIGHT_DP) else 0) +
+        (if (aiPanelFrame.visibility == VISIBLE) aiPanelFrame.layoutParams.height.coerceAtLeast(0) else 0) +
             computerExtensionHeightPx
     private fun showToolEditor(model: ImeLiveSession, polish: Boolean) {
         dismissToolPopups()
-        fun valid() = featureOpen && studioOwner === model && !model.blocked && !listening && !processing && isAttachedToWindow
-        val editor = ImeToolEditor(context, palette, polish,
+        lateinit var editor: ImeToolEditor
+        fun valid() = featureOpen && toolEditor === editor && studioOwner === model && !model.blocked && !listening && !processing && editor.isAttachedToWindow
+        editor = ImeToolEditor(context, palette, polish,
             sourceChanged = { if(valid()) model.editToolSource(it) },
             generate = {
                 if(valid()) {
@@ -763,9 +767,9 @@ internal class ImeTypingPanel(
             language = { if(valid()) ImeTranslationTargets.show(this@ImeTypingPanel, ::valid) { model.selectTranslationTarget(it) } },
             sourceCursor = { if(valid()) model.setDraftCursor(it) })
         toolEditor=editor
-        if(!polish) ImeTranslationTargets.initialize(editor, ::valid) { model.selectTranslationTarget(it) }
         aiPanelFrame.removeAllViews()
         aiPanelFrame.addView(editor, FrameLayout.LayoutParams(-1, -1).apply { setMargins(dp(8), dp(6), dp(8), dp(6)) })
+        if(!polish) ImeTranslationTargets.initialize(editor, ::valid) { model.selectTranslationTarget(it, initial = true) }
         aiPanelFrame.layoutParams.height = dp(ImeToolEditor.HEIGHT_DP)
         aiPanelFrame.visibility=VISIBLE
         onExtensionHeightChanged(toolExtensionHeightPx)
@@ -861,10 +865,34 @@ internal class ImeTypingPanel(
         texts.addView(label(if (english) "Input to computer" else "输入到电脑", 15f).apply {
             gravity = Gravity.START; tag = "ime-computer-title"
         }, LayoutParams(-1, dp(24)))
-        texts.addView(label(if (english) "No paired computer. Enable pairing on the computer and retry." else "暂无已配对电脑，请在电脑端开启配对服务后重试", 12f).apply {
+        val online = ImeComputerConnection.isConnected()
+        val endpoint = ImeComputerConnection.endpoint() ?: ImeComputerConnection.lastEndpoint(context)
+        val status = when {
+            online -> if (english) "Connected · $endpoint" else "已连接 · $endpoint"
+            endpoint != null -> if (english) "Pair again · $endpoint" else "重新配对 · $endpoint"
+            else -> if (english) "Scan the computer pairing code" else "扫描电脑端的配对码"
+        }
+        texts.addView(label(status, 12f).apply {
             gravity = Gravity.START; setTextColor(palette.secondaryText); tag = "ime-computer-status"; maxLines = 2
         }, LayoutParams(-1, dp(30)))
         strip.addView(texts, LayoutParams(0, -1, 1f))
+        val action = if (online) (if (english) "Write" else "写入文字") else (if (english) "Connect" else "连接电脑")
+        strip.addView(label(action, 14f).apply {
+            tag = "ime-computer-connect"
+            gravity = Gravity.CENTER
+            isFocusable = true
+            setOnClickListener {
+                // Use a dedicated editor. Never mirror the host field, clipboard or password input.
+                val intent = NativeKeyboardSettingsActivity.intent(context, NativeKeyboardSettingsActivity.Destination.Computer)
+                    .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+                try {
+                    context.startActivity(intent)
+                    closePanels()
+                } catch (_: android.content.ActivityNotFoundException) {
+                    android.widget.Toast.makeText(context, if (english) "Connection settings unavailable" else "无法打开连接设置", android.widget.Toast.LENGTH_SHORT).show()
+                }
+            }
+        }, LayoutParams(dp(84), dp(44)))
         strip.addView(label("✕", 16f).apply {
             tag = "ime-computer-close"
             gravity = Gravity.CENTER
@@ -889,17 +917,21 @@ internal class ImeTypingPanel(
     }
     private fun showPositionEditor() {
         closePanels()
-        // This tool always previews the full-width docked keyboard. Floating
-        // geometry belongs exclusively to the shell's corner gestures.
-        saveForm(ImeKeyboardForm.Normal)
-        val editor = ImeDockedPositionEditor(context, uxPrefs, onDimensionsChanged) { closePanels() }
+        if (isFloatingForm) {
+            android.widget.Toast.makeText(context, "拖动悬浮键盘四角调整大小", android.widget.Toast.LENGTH_SHORT).show()
+            return
+        }
+        val editor = ImeDockedPositionEditor(context, uxPrefs, {
+            applyKeyInset()
+            onDimensionsChanged()
+        }) { closePanels() }
         localPanel = editor
         addView(editor, LayoutParams(0, 0))
         candidateStrip.visibility = GONE
         updateGridAccessibility()
         onDimensionsChanged()
     }
-    internal fun bottomBackgroundColor(): Int = if (isFloatingForm || candidateExpanded || toolsPanel.visibility == VISIBLE || localPanel != null ||
+    internal fun bottomBackgroundColor(): Int = if (isFloatingForm || candidateExpanded || toolsPanel.visibility == VISIBLE || (localPanel != null && localPanel !is ImeDockedPositionEditor) ||
         body.findViewWithTag<View>("ime-kaomoji-panel") != null || modePopup != null || studioInkFrame.visibility == VISIBLE ||
         experimentHistory.visibility == VISIBLE || t9Panel.visibility == VISIBLE || (voiceSheetLazy.isInitialized() && voiceSheet.visibility == VISIBLE)
     ) palette.surface else palette.gradientEnd
@@ -943,7 +975,8 @@ internal class ImeTypingPanel(
         setKeyboardForm(ImeKeyboardForm.entries.firstOrNull { it.name == uxPrefs.getString("ime_keyboard_form", null) } ?: ImeKeyboardForm.Normal)
         setLocalFont(ImeLocalFont.entries.firstOrNull { it.name == uxPrefs.getString("ime_local_font", null) } ?: ImeLocalFont.System)
         refreshSymbolLayouts(model)
-        studioCanvas?.reset();studioCanvas=null;studioControls.removeAllViews();studioInkFrame.removeAllViews();studioInkFrame.visibility=GONE;aiPanelFrame.removeAllViews();aiPanelFrame.visibility=GONE;computerPanelFrame.removeAllViews();computerPanelFrame.visibility=GONE
+        // The computer strip belongs to the panel, not to the decoder owner.
+        studioCanvas?.reset();studioCanvas=null;studioControls.removeAllViews();studioInkFrame.removeAllViews();studioInkFrame.visibility=GONE;aiPanelFrame.removeAllViews();aiPanelFrame.visibility=GONE
         studioControls.visibility=if(toolsExpanded && (model.aiEnabled||model.translationEnabled||model.handwritingEnabled))VISIBLE else GONE
         aiGenerate.clear();aiInsert=null;aiReplace=null
         if(model.aiEnabled){
@@ -1191,11 +1224,12 @@ internal class ImeTypingPanel(
                 } }
             }, LayoutParams(0,LayoutParams.MATCH_PARENT,1f))
         }
-        symbolQuickRow.addView(label("×", 25f).apply {
+        symbolQuickRow.addView(label("返回", 14f).apply {
             tag="ime-symbols-close"; contentDescription="返回字母键盘"
-            setTextColor(palette.secondaryText)
+            gravity = Gravity.CENTER
+            setTextColor(palette.accent)
             setOnClickListener { if(!listening&&!processing) onAction(ImeKeyAction.ToggleNumbers) }
-        }, LayoutParams(dp(38),LayoutParams.MATCH_PARENT))
+        }, LayoutParams(dp(48),LayoutParams.MATCH_PARENT))
         compactHeader?.setTopLeftHidden(symbolQuickRow.visibility == VISIBLE)
     }
     private val t9Panel = LinearLayout(context).apply { orientation=VERTICAL; visibility=GONE; setBackgroundColor(palette.surface) }
@@ -1620,8 +1654,16 @@ internal class ImeTypingPanel(
     private val toolsPanel = FrameLayout(context).apply { visibility = GONE; isClickable = true; setBackgroundColor(palette.surface); tag = "ime-tools-panel" }
     private val grid = KeyGrid(context)
     private fun applyKeyInset() {
-        val inset = dp(context.getSharedPreferences("openless_ime_ui", Context.MODE_PRIVATE).getInt("keyboard_side_inset_dp", 0).coerceIn(0, 64))
-        body.setPadding(inset, 0, inset, 0)
+        val inset = dp((localPanel as? ImeDockedPositionEditor)?.insetDp
+            ?: uxPrefs.getInt("keyboard_side_inset_dp", 0).coerceIn(0, 64))
+        // The body paints the entire surface. Menus and their hit cells must
+        // not inherit keyboard margins or a second layer of edge padding.
+        for (child in listOf(grid, letterInk, t9Panel, studioInkFrame)) {
+            val lp = child.layoutParams as? FrameLayout.LayoutParams ?: continue
+            if (lp.leftMargin == inset && lp.rightMargin == inset) continue
+            lp.leftMargin = inset; lp.rightMargin = inset
+            child.layoutParams = lp
+        }
     }
     private val letterInk=ImeLazyInkOverlay(context){points->studioOwner?.recognizeInk(points)}
     private var inkPointer=false
@@ -1663,8 +1705,8 @@ internal class ImeTypingPanel(
     // The old five-row grid was 90 + 628 design units. Grow only its number
     // row to 156, keeping the existing toolbar, letter and function-key sizes.
     internal fun numberRowExtraPx(panelHeight: Int): Int {
-        if (t9Panel.visibility == VISIBLE || localMode == "handwriting" ||
-            lastLayout?.firstOrNull()?.firstOrNull()?.id?.startsWith("top_number_") != true) return 0
+        if (localMode == "pinyin9" || localMode == "handwriting" ||
+            !uxPrefs.getBoolean("ime_number_row", false)) return 0
         return ((panelHeight - dp(54)).coerceAtLeast(0) * 66f / 718f + .5f).toInt()
     }
     internal val preeditHeadroom: FrameLayout = object : FrameLayout(context) {
@@ -1741,8 +1783,6 @@ internal class ImeTypingPanel(
 
     init {
         orientation = VERTICAL
-        // Only the inner key content is inset; the full-width surface remains unchanged.
-        applyKeyInset()
         // One stream belongs to the first region. Candidate and key children can
         // never independently claim a split copy of the same pointer lifecycle.
         isMotionEventSplittingEnabled = false
@@ -1883,9 +1923,9 @@ internal class ImeTypingPanel(
         compactHeader?.onToolbarAction = onToolbarRoute ?: ::openTool
         compactHeader?.onTools = {
             if (!listening && !processing) {
-                if (hasSubPanel() || candidateExpanded || currentLayer != ImeKeyboardLayer.LETTERS) {
+                if (hasSubPanel() || candidateExpanded || currentLayer == ImeKeyboardLayer.SYMBOLS) {
                     closePanels()
-                    if (currentLayer != ImeKeyboardLayer.LETTERS) onAction(ImeKeyAction.ToggleNumbers)
+                    if (currentLayer == ImeKeyboardLayer.SYMBOLS) onAction(ImeKeyAction.ToggleNumbers)
                 } else {
                     compactHeader?.cancelInteractions();cancelT9Delete?.invoke();grid.cancelTouch(); candidateStrip.closeExpanded(); ensureTools(); (toolsPanel.getChildAt(0) as ImeToolPager).showPage(0, false); toolsPanel.visibility = VISIBLE
                     updateGridAccessibility()
@@ -1907,6 +1947,7 @@ internal class ImeTypingPanel(
             if (owner != null) owner.filterBoundary(source, prefix) else onLegacyBoundary?.invoke(source, prefix)
         }
         body.addView(studioInkFrame, FrameLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
+        applyKeyInset()
         body.addView(candidateStrip.expandedView, FrameLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
         body.addView(handControls, FrameLayout.LayoutParams(dp(60), LayoutParams.MATCH_PARENT))
         body.addView(toolsPanel, FrameLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
@@ -1937,7 +1978,7 @@ internal class ImeTypingPanel(
                     private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
                     override fun onDraw(canvas: Canvas) {
                         paint.color = palette.text
-                        val size = minOf(width * .42f, height * .72f)
+                        val size = minOf(dpf(24f), width.toFloat(), height.toFloat())
                         ImeIcons.tool(canvas, paint, id, width/2f, height/2f, size)
                     }
                 }
@@ -2420,7 +2461,7 @@ internal class ImeTypingPanel(
     private fun updateGridAccessibility() {
         // A nested panel replaces the symbol shortcuts, but keeps the shared back arrow.
         val nested = hasReplacingPanel() || candidateExpanded
-        compactHeader?.setPanelExpanded(nested || currentLayer != ImeKeyboardLayer.LETTERS, allowChip = !nested)
+        compactHeader?.setPanelExpanded(nested || currentLayer == ImeKeyboardLayer.SYMBOLS, allowChip = !nested)
         updatePreeditVisibility()
         compactHeader?.visibility = if (preeditExpanded && preeditBar.visibility == VISIBLE) INVISIBLE else VISIBLE
         if (!isFloatingForm) { val bg = keyboardBackgroundCached(); if (background !== bg) background = bg }
@@ -2430,7 +2471,7 @@ internal class ImeTypingPanel(
         // preserves geometry, unlike GONE, and the body supplies an opaque fallback.
         val hidden = candidateExpanded || coversKeys || localPanel is ImeDockedPositionEditor || holdingVoice || listening || processing
         val replacement = candidateExpanded || coversKeys
-        body.setBackgroundColor(if (replacement) palette.surface else Color.TRANSPARENT)
+        body.setBackgroundColor(if (replacement || t9Panel.visibility == VISIBLE) palette.surface else Color.TRANSPARENT)
         // Voice hold still owns its original pointer stream; its opaque voice
         // sheet covers keys without cancelling that stream via visibility.
         grid.visibility = if (replacement || t9Panel.visibility == VISIBLE) INVISIBLE else VISIBLE
@@ -2678,11 +2719,12 @@ internal class ImeTypingPanel(
 
             val categoryIndex = spec.id.removePrefix("symbol_category_").toIntOrNull()
             if (spec.id.startsWith("symbol_category_") && categoryIndex != null) {
-                if (ImeKeyboardLayouts.symbolCategories.getOrNull(categoryIndex) == symbolCategory) {
-                    fillPaint.color = palette.separator
+                val active = ImeKeyboardLayouts.symbolCategories.getOrNull(categoryIndex) == symbolCategory
+                if (active) {
+                    fillPaint.color = (palette.accent and 0x00ffffff) or 0x22000000
                     canvas.drawCircle(w/2f, h/2f, minOf(w,h)*.46f, fillPaint)
                 }
-                primaryPaint.color = palette.secondaryText
+                primaryPaint.color = if (active) palette.accent else palette.secondaryText
                 primaryPaint.textAlign = Paint.Align.CENTER
                 if (needsFit(spec.label)) {
                     primaryPaint.typeface = displayTypeface()
@@ -2780,7 +2822,6 @@ internal class ImeTypingPanel(
 
             val functionIcon = when (spec.id) {
                 "mode_numbers", "mode_numbers_row3" -> "numbers"
-                "mode_symbols" -> "symbols"
                 "language" -> "language"
                 else -> null
             }
@@ -3373,7 +3414,6 @@ internal class ImeTypingPanel(
                 listOf(156, 156, 158, 158, 156)
             else -> List(rows.size) { 156 }
         }
-        private fun edgeInset(w: Int) = maxOf(dp(5),w/24).coerceAtMost(w/8)
         private fun horizontalGap(w: Int) = if (currentLayer == ImeKeyboardLayer.LETTERS) dpf(3.5f).coerceAtMost(w/40f) else keyGap(w)
         private fun keyGap(w: Int) = dpf(3f).coerceAtMost(w/40f)
         override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
@@ -3393,7 +3433,7 @@ internal class ImeTypingPanel(
             val heights = rowDesignHeights()
             val verticalScale = height.toFloat() / heights.sum().coerceAtLeast(1)
             val split = keyboardForm == ImeKeyboardForm.Split
-            val usableWidth = width - 2*edgeInset(width) - if(split)width/7 else 0
+            val usableWidth = width - if(split)width/7 else 0
             var index = 0
             rows.forEachIndexed { rowIndex, row ->
                 // Use the same pixel rounding for the number row and Q-P.
@@ -3461,8 +3501,7 @@ internal class ImeTypingPanel(
             val verticalScale = height.toFloat() / heights.sum().coerceAtLeast(1)
             val split = keyboardForm == ImeKeyboardForm.Split
             val splitGap=if(split)width/7 else 0
-            val edgeInset = edgeInset(width)
-            val usableWidth=width-splitGap-2*edgeInset
+            val usableWidth=width-splitGap
             var index = 0
             rows.forEachIndexed { rowIndex, row ->
                 val keyTop = ImeKeyGeometry.rowTop(heights.take(rowIndex).sum(), verticalScale)
@@ -3478,8 +3517,8 @@ internal class ImeTypingPanel(
                     // Outer half-key inset only: left half starts half a key
                     // in, right half ends half a key short; the centre seam
                     // (xRight start) is unchanged in both halves.
-                    var xLeft = edgeInset + (if (isSplitInsetRow(rowIndex)) (half / leftSum) * .5f else 0f)
-                    var xRight = edgeInset + half + splitGap
+                    var xLeft = if (isSplitInsetRow(rowIndex)) (half / leftSum) * .5f else 0f
+                    var xRight = half + splitGap
                     row.forEachIndexed { column, spec ->
                         val key = getChildAt(index++)
                         val unit = if (column < splitIndex) half / leftSum else half / rightSum
@@ -3491,7 +3530,7 @@ internal class ImeTypingPanel(
                 } else {
                     val inset = isInsetRow(rowIndex)
                     val unit = usableWidth.toFloat() / (row.sumOf { it.weight.toDouble() }.toFloat() + if (inset) 1f else 0f)
-                    var x = edgeInset + if (inset) unit / 2 else 0f
+                    var x = if (inset) unit / 2 else 0f
                     row.forEach { spec ->
                         val key = getChildAt(index++)
                         val keyLeft = (x + gap / 2f).toInt()

@@ -179,7 +179,9 @@ class ImeFunctionKeyRenderTest {
                 assertNotEquals(id, Color.MAGENTA, center(id))
             }
             val numeric = render(ImeKeyboardLayer.NUMBERS)
-            assertEquals(0, panel.numberRowExtraPx(toolbar + 718))
+            assertEquals(66, panel.numberRowExtraPx(toolbar + 718))
+            render(ImeKeyboardLayer.SYMBOLS)
+            assertEquals(66, panel.numberRowExtraPx(toolbar + 718))
             assertEquals(View.INVISIBLE, numeric.getChildAt(numeric.childCount - 1).visibility)
         } finally {
             ImeSurfaceHost.candidate = previous

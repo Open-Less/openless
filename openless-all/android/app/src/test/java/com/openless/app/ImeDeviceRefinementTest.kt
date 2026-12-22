@@ -81,7 +81,7 @@ class ImeDeviceRefinementTest {
             panel.findViewWithTag<View>("ime-toolbar-option-polish").performClick()
             panel.findViewWithTag<View>("ime-toolbar-editor-done").performClick()
             assertNull(panel.findViewWithTag<View>("ime-toolbar-move-left"))
-            assertEquals(listOf("translation","computer","settings","polish"),ImeToolbarConfig.visible(c.getSharedPreferences("openless_ime_ui",0)))
+            assertEquals(listOf("polish","translation","computer","settings"),ImeToolbarConfig.visible(c.getSharedPreferences("openless_ime_ui",0)))
             assertEquals(1f,header.alpha)
         }
     }

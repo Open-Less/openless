@@ -406,6 +406,7 @@ class NativeMainScreen(
         keyboard(t("按键反馈与手势", "Key feedback and gestures"), Destination.Feedback)
         keyboard(t("打字习惯", "Typing habits"), Destination.Typing)
         keyboard(t("外接键盘", "External keyboard"), Destination.Hardware)
+        keyboard(t("连接电脑", "Connect to computer"), Destination.Computer)
         line(t("读取真实设置，不改变权限或后台服务。", "Reads actual settings without changing permissions or background services."))
         load("get_settings_snapshot", decode = NativeScreenData::settingsSnapshot) { snapshot ->
             val prefs=snapshot.preferences
