@@ -25,8 +25,8 @@ openless_selection::PrimarySelectionSnapshot primarySnapshot(
 
 class RecordingInputContext final : public fcitx::InputContext {
 public:
-    explicit RecordingInputContext(fcitx::InputContextManager &manager)
-        : InputContext(manager, "openless-contract") { created(); }
+    explicit RecordingInputContext(fcitx::InputContextManager &manager, const char *program = "openless-contract")
+        : InputContext(manager, program) { created(); }
     ~RecordingInputContext() override { destroy(); }
     const char *frontend() const override { return "contract"; }
     std::vector<std::string> committed;
@@ -147,6 +147,44 @@ int main() {
         // the write admission check.
         assert(plugin.commitDictationTarget("stale-focus", "after-switch-back"));
         assert(first.committed.back() == "after-switch-back");
+        // Local final dictation follows the unique caret, even between two
+        // contexts with identical program names; the old API above does not.
+        {
+            RecordingInputContext editor(instance.inputContextManager());
+            RecordingInputContext terminal(instance.inputContextManager(), "ghostty");
+            const auto prior = first.committed.size();
+            assert(plugin.captureFocusedDictationTarget("follow"));
+            first.focusOut(); editor.focusIn();
+            editor.surroundingText().setText("abc", 2, 2);
+            assert(plugin.commitLocalDictationTarget("follow", "new field"));
+            assert(!plugin.commitLocalDictationTarget("follow", "duplicate"));
+            assert(plugin.captureFocusedDictationTarget("caret"));
+            editor.surroundingText().setCursor(1, 1);
+            assert(plugin.commitLocalDictationTarget("caret", "moved"));
+            assert(plugin.captureFocusedDictationTarget("edited"));
+            editor.surroundingText().setText("abcd", 4, 4);
+            assert(plugin.commitLocalDictationTarget("edited", "updated"));
+            assert(plugin.captureFocusedDictationTarget("protected"));
+            editor.surroundingText().setCursor(4, 1);
+            assert(!plugin.commitLocalDictationTarget("protected", "selection"));
+            editor.focusOut();
+            assert(!plugin.commitLocalDictationTarget("protected", "unfocused"));
+            first.focusIn();
+            editor.setCapabilityFlags(fcitx::CapabilityFlag::Sensitive);
+            assert(!plugin.commitLocalDictationTarget("protected", "old sensitive"));
+            editor.setCapabilityFlags(fcitx::CapabilityFlags{});
+            first.setCapabilityFlags(fcitx::CapabilityFlag::Password);
+            assert(!plugin.commitLocalDictationTarget("protected", "new sensitive"));
+            first.setCapabilityFlags(fcitx::CapabilityFlags{});
+            first.focusOut(); terminal.focusIn();
+            terminal.surroundingText().setText("", 0, 0);
+            assert(!plugin.commitLocalDictationTarget("protected", "terminal"));
+            assert(plugin.captureFocusedDictationTarget("terminal-source"));
+            terminal.focusOut(); first.focusIn();
+            assert(!plugin.commitLocalDictationTarget("terminal-source", "from terminal"));
+            assert(first.committed.size() == prior && terminal.committed.empty());
+            assert((editor.committed == std::vector<std::string>{"new field", "moved", "updated"}));
+        }
         const auto beforeRejections = first.committed.size();
         first.surroundingText().setText("abc", 1, 1);
         assert(plugin.captureFocusedDictationTarget("private-ticket"));
@@ -189,7 +227,7 @@ int main() {
         assert(plugin.captureFocusedDictationTarget("sensitive-later"));
         first.setCapabilityFlags(fcitx::CapabilityFlag::Sensitive);
         assert(!plugin.commitDictationTarget("sensitive-later", "must not leak"));
-        first.setCapabilityFlags({});
+        first.setCapabilityFlags(fcitx::CapabilityFlags{});
         plugin.cancelDictationTarget("stale-focus"); plugin.cancelDictationTarget("sensitive-later");
         // Material segments share an actual captured surrounding-text range,
         // not merely the same InputContext/window. Reselection must stop before

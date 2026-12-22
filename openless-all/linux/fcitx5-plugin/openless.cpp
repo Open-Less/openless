@@ -618,6 +618,37 @@ public:
         return surroundingTextFor(found == dictationTargets_.end() ? nullptr : found->second);
     }
 
+    // Only local, final plain dictation may follow focus. Resolve and dispatch
+    // on the same Fcitx event turn: no second DBus commit or program-name race.
+    bool commitLocalDictationTarget(const std::string &ticket, const std::string &text) {
+        const auto source = dictationTargets_.find(ticket);
+        const auto initial = dictationInitial_.find(ticket);
+        const auto epoch = dictationEpoch_.find(ticket);
+        if (source == dictationTargets_.end() || initial == dictationInitial_.end() ||
+            epoch == dictationEpoch_.end() || materialTargets_.count(ticket)) return false;
+        auto *original = source->second;
+        auto *current = focusedInputContext();
+        const auto blocked = CapabilityFlags(CapabilityFlag::PasswordOrSensitive) | CapabilityFlag::Disable;
+        if (!current || original->capabilityFlags().testAny(blocked) ||
+            current->capabilityFlags().testAny(blocked)) return false;
+        const auto position = materialPosition(current);
+        if (!position.valid && current->surroundingText().isValid()) return false; // over limit
+        const bool unchanged = original == current && epoch->second == focusEpoch_ &&
+            sameDictationPosition(initial->second, position);
+        if (!unchanged) {
+            // Never replace a newly selected range, or guess about one when
+            // the destination cannot report a valid insertion point.
+            MaterialPosition checked;
+            if (!ordinaryProgram(original->program()) || !ordinaryProgram(current->program()) ||
+                position.cursor != position.anchor || !replaceMaterialPosition(position, "", checked)) return false;
+        }
+        if (text.size() > 256 * 1024 || text.find('\0') != std::string::npos ||
+            utf8::lengthValidated(text) == utf8::INVALID_LENGTH) return false;
+        cancelDictationTarget(ticket); // consume before dispatch, including reentrant calls
+        current->commitString(text);
+        return true;
+    }
+
     bool commitDictationTarget(const std::string &ticket, const std::string &text) {
         auto found = dictationTargets_.find(ticket);
         const auto captured = dictationInitial_.find(ticket);
@@ -1109,7 +1140,11 @@ public:
     /// 只在 surrounding text 不可用时调用；读回后尽力恢复原剪贴板（Wayland 下
     /// 只有拥有键盘焦点的客户端能真正写选区，所以恢复是 best-effort）。
     static bool syntheticCopyAllowed(const std::string &program, const char *optIn) {
-        if (!optIn || std::string(optIn) != "1" || program.empty()) {
+        return optIn && std::string(optIn) == "1" && ordinaryProgram(program);
+    }
+
+    static bool ordinaryProgram(const std::string &program) {
+        if (program.find_first_not_of(" \t\r\n") == std::string::npos) {
             return false;
         }
         std::string lowered = program;
@@ -1118,7 +1153,8 @@ public:
         static const std::vector<std::string> blocked = {
             "terminal", "konsole", "alacritty", "kitty", "kgx", "wezterm",
             "foot", "xterm", "urxvt", "tilix", "terminator", "contour", "rio",
-            "guake", "yakuake", "putty", "tmux", "screen",
+            "guake", "yakuake", "putty", "tmux", "screen", "suckless.st",
+            "ghostty", "ptyxis", "tabby", "terminology", "cosmic-term", "warp", "eterm", "mlterm", "rxvt",
             "keepass", "1password", "bitwarden", "lastpass", "dashlane",
         };
         const auto basename = lowered.substr(lowered.find_last_of('/') + 1);
@@ -1210,6 +1246,7 @@ public:
     FCITX_OBJECT_VTABLE_METHOD(dictationTargetProgram, "DictationTargetProgram", "s", "s");
     FCITX_OBJECT_VTABLE_METHOD(focusedInputProgram, "GetFocusedInputProgram", "", "s");
     FCITX_OBJECT_VTABLE_METHOD(dictationTargetSurrounding, "DictationTargetSurrounding", "s", "s");
+    FCITX_OBJECT_VTABLE_METHOD(commitLocalDictationTarget, "CommitLocalDictationTarget", "ss", "b");
     FCITX_OBJECT_VTABLE_METHOD(commitDictationTarget, "CommitDictationTarget", "ss", "b");
     FCITX_OBJECT_VTABLE_METHOD(cancelDictationTarget, "CancelDictationTarget", "s", "b");
     FCITX_OBJECT_VTABLE_METHOD(captureAskTarget, "CaptureAskTarget", "s", "b");

@@ -47,7 +47,8 @@ pub fn plugin_diagnostics() -> serde_json::Value {
             if let Ok((xml,)) = xml {
                 let loaded = xml.contains(INTERFACE);
                 result["loaded"] = loaded.into();
-                result["insertionReady"] = (loaded && xml.contains("CaptureFocusedDictationTarget") && xml.contains("CommitDictationTarget")).into();
+                result["insertionReady"] = (loaded && xml.contains("CaptureFocusedDictationTarget")
+                    && xml.contains("CommitDictationTarget") && xml.contains("CommitLocalDictationTarget")).into();
                 result["hotkeysReady"] = (loaded && xml.contains("SetHotkeyRaw") && xml.contains("SetSkipAutoStyleHotkeyRaw") && xml.contains("DictationKeyEvent")).into();
                 result["metadataReady"] = xml.contains("DictationTargetProgram").into();
             }
@@ -661,7 +662,7 @@ impl Fcitx5InsertionSession {
                     if owner().is_none() {
                         return Err(BackendError::new(BackendErrorCode::Unsupported, "Fcitx disconnected before commit"));
                     }
-                    commit_dictation_target(&ticket, &insertion_text)
+                    dispatch_dictation("CommitLocalDictationTarget", &ticket, &insertion_text)
                         .map(|()| InsertOutcome::Inserted)
                 })
                 .await.unwrap_or_else(|error| Err(unknown_write(error)));
@@ -843,7 +844,12 @@ pub(crate) fn commit_remote_text(text: &str, authorized: impl FnOnce() -> bool) 
 
 #[cfg(target_os = "linux")]
 fn commit_dictation_target(ticket: &str, text: &str) -> Result<(), BackendError> {
-    match send_bool_message("CommitDictationTarget", |message| {
+    dispatch_dictation("CommitDictationTarget", ticket, text)
+}
+
+#[cfg(target_os = "linux")]
+fn dispatch_dictation(method: &str, ticket: &str, text: &str) -> Result<(), BackendError> {
+    match send_bool_message(method, |message| {
         message.append2(ticket, text)
     }) {
         Ok(true) => Ok(()),
@@ -1905,7 +1911,13 @@ mod tests {
             rule.path = Some(OBJECT_PATH.into());
             connection.start_receive(rule, Box::new(move |message, connection| {
                 match message.member().as_deref() {
-                    Some("CommitDictationTarget") => {
+                    Some("CommitLocalDictationTarget" | "CommitDictationTarget") => {
+                        let expected = if server_commits.load(Ordering::SeqCst) == 2 {
+                            "CommitDictationTarget" // explicit chunk write remains strictly bound
+                        } else {
+                            "CommitLocalDictationTarget"
+                        };
+                        assert_eq!(message.member().as_deref(), Some(expected));
                         let (_, text) = message.read2::<String, String>().unwrap();
                         if server_commits.fetch_add(1, Ordering::SeqCst) == 0 {
                             submitted.send(text).unwrap();
