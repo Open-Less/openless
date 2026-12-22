@@ -398,8 +398,14 @@ public:
         for (auto type : {EventType::InputContextReset, EventType::InputContextCapabilityAboutToChange}) {
             eventHandlers_.push_back(instance_->watchEvent(type, EventWatcherPhase::PreInputMethod,
                 [this](Event &event) {
-                    if (!previewIc_) return;
                     auto *ic = static_cast<InputContextEvent &>(event).inputContext();
+                    if (event.type() == EventType::InputContextCapabilityAboutToChange &&
+                        static_cast<CapabilityEvent &>(event).newFlags().testAny(followBlockedFlags())) {
+                        for (const auto &[ticket, target] : dictationTargets_) {
+                            if (target == ic) followEligible_.erase(ticket);
+                        }
+                    }
+                    if (!previewIc_) return;
                     const auto source = dictationTargets_.find(previewTicket_);
                     if (ic == previewIc_ || (source != dictationTargets_.end() && source->second == ic)) clearPreview();
                 }));
@@ -460,6 +466,13 @@ public:
                     }
                     for (auto it = dictationTargets_.begin(); it != dictationTargets_.end();) {
                         if (it->second == icEvent.inputContext()) {
+                            // Qt and browser clients can recreate an IC between capture and
+                            // final delivery. Keep no pointer, program or surrounding text.
+                            if (followEligible_.erase(it->first) && !materialTargets_.count(it->first) &&
+                                !it->second->capabilityFlags().testAny(followBlockedFlags()) &&
+                                detachedLocal_.size() < 256) {
+                                detachedLocal_[it->first] = std::chrono::steady_clock::now() + std::chrono::minutes(5);
+                            }
                             dictationEpoch_.erase(it->first);
                             dictationInitial_.erase(it->first);
                             materialTargets_.erase(it->first);
@@ -595,16 +608,27 @@ public:
         return captureDictationContext(ticket, savedIc_);
     }
 
+    static CapabilityFlags followBlockedFlags() {
+        return CapabilityFlags(CapabilityFlag::PasswordOrSensitive) | CapabilityFlag::Disable | CapabilityFlag::Terminal;
+    }
+
     bool captureDictationContext(const std::string &ticket, InputContext *ic) {
-        if (ticket.empty() || !ic || retiredDictationTickets_.count(ticket) ||
+        const auto now = std::chrono::steady_clock::now();
+        for (auto it = detachedLocal_.begin(); it != detachedLocal_.end();) {
+            if (it->second <= now) it = detachedLocal_.erase(it);
+            else ++it;
+        }
+        if (ticket.empty() || !ic || retiredDictationTickets_.count(ticket) || detachedLocal_.count(ticket) ||
             dictationTargets_.size() >= 256 ||
             ic->capabilityFlags().testAny(fcitx::CapabilityFlag::PasswordOrSensitive)) {
             return false;
         }
         // A session keeps its own native target even when later key events
-        // update savedIc_. Destruction invalidates the ticket instead of
-        // redirecting the remaining transcript to a different application.
+        // update savedIc_. Only local final delivery may use a detached ticket.
         if (!dictationTargets_.emplace(ticket, ic).second) return false;
+        if (!ic->capabilityFlags().testAny(followBlockedFlags()) && ordinaryProgram(ic->program())) {
+            followEligible_.insert(ticket);
+        }
         dictationInitial_[ticket] = materialPosition(ic);
         dictationEpoch_[ticket] = focusEpoch_;
         return true;
@@ -681,7 +705,7 @@ public:
         }
         if (previewIc_ && previewTicket_ != ticket) return false;
         auto *ic = focusedInputContext();
-        const auto blocked = CapabilityFlags(CapabilityFlag::PasswordOrSensitive) | CapabilityFlag::Disable;
+        const auto blocked = followBlockedFlags();
         if (!ic || source->second->capabilityFlags().testAny(blocked) ||
             ic->capabilityFlags().testAny(blocked) || !ic->capabilityFlags().testAny(CapabilityFlag::Preedit) ||
             !ordinaryProgram(source->second->program()) || !ordinaryProgram(ic->program()) ||
@@ -715,27 +739,49 @@ public:
         const auto source = dictationTargets_.find(ticket);
         const auto initial = dictationInitial_.find(ticket);
         const auto epoch = dictationEpoch_.find(ticket);
-        if (source == dictationTargets_.end() || initial == dictationInitial_.end() ||
-            epoch == dictationEpoch_.end() || materialTargets_.count(ticket)) return false;
-        auto *original = source->second;
+        const auto reject = [](const char *reason) {
+            FCITX_LOGC(openless, Warn) << "CommitLocalDictationTarget rejected: " << reason;
+            return false;
+        };
+        if (materialTargets_.count(ticket)) return reject("material_ticket");
+        auto *original = source == dictationTargets_.end() ? nullptr : source->second;
+        if (!original) {
+            const auto detached = detachedLocal_.find(ticket);
+            if (detached == detachedLocal_.end()) return reject("target_missing");
+            if (detached->second <= std::chrono::steady_clock::now()) return reject("target_expired");
+        } else if (initial == dictationInitial_.end() || epoch == dictationEpoch_.end()) {
+            return reject("snapshot_missing");
+        }
         auto *current = focusedInputContext();
+        if (!current) return reject("focus_unavailable_or_sensitive");
+        if (composing(current) || !current->inputPanel().clientPreedit().empty()) return reject("composing");
         const auto blocked = CapabilityFlags(CapabilityFlag::PasswordOrSensitive) | CapabilityFlag::Disable;
-        if (!current || composing(current) || !current->inputPanel().clientPreedit().empty() ||
-            original->capabilityFlags().testAny(blocked) ||
-            current->capabilityFlags().testAny(blocked)) return false;
-        const auto position = materialPosition(current);
-        if (!position.valid && current->surroundingText().isValid()) return false; // over limit
-        const bool unchanged = original == current && epoch->second == focusEpoch_ &&
-            sameDictationPosition(initial->second, position);
+        if ((original && original->capabilityFlags().testAny(blocked)) ||
+            current->capabilityFlags().testAny(blocked)) return reject("blocked_context");
+        const auto &s = current->surroundingText();
+        const bool sameContext = original == current;
+        const bool unchanged = sameContext && epoch->second == focusEpoch_ &&
+            !initial->second.oversized && s.text().size() <= 256 * 1024 &&
+            sameDictationPosition(initial->second, materialPosition(current));
         if (!unchanged) {
-            // Never replace a newly selected range, or guess about one when
-            // the destination cannot report a valid insertion point.
-            MaterialPosition checked;
-            if (!ordinaryProgram(original->program()) || !ordinaryProgram(current->program()) ||
-                position.cursor != position.anchor || !replaceMaterialPosition(position, "", checked)) return false;
+            if ((original && !followEligible_.count(ticket)) || !ordinaryProgram(current->program()) ||
+                current->capabilityFlags().testAny(followBlockedFlags())) return reject("unsafe_follow");
+            if (!s.isValid()) {
+                // A focus round-trip on a client without surrounding support
+                // is not a new field. Never infer a caret in a different IC.
+                if (!sameContext || initial->second.valid || initial->second.oversized || s.cursor() != s.anchor() ||
+                    current->capabilityFlags().testAny(CapabilityFlag::SurroundingText))
+                    return reject("caret_unavailable");
+            } else {
+                if (s.cursor() != s.anchor()) return reject("new_selection");
+                // For plain insertion only, validate in place even when the
+                // document is too large to retain as a replacement snapshot.
+                const auto length = utf8::lengthValidated(s.text());
+                if (length == utf8::INVALID_LENGTH || s.cursor() > length) return reject("invalid_caret");
+            }
         }
         if (text.size() > 256 * 1024 || text.find('\0') != std::string::npos ||
-            utf8::lengthValidated(text) == utf8::INVALID_LENGTH) return false;
+            utf8::lengthValidated(text) == utf8::INVALID_LENGTH) return reject("invalid_payload");
         cancelDictationTarget(ticket); // consume before dispatch, including reentrant calls
         current->commitString(text);
         return true;
@@ -764,6 +810,7 @@ public:
         if (text.size() > 256 * 1024) return reject("payload_too_large");
         if (text.find('\0') != std::string::npos) return reject("payload_nul");
         if (utf8::lengthValidated(text) == utf8::INVALID_LENGTH) return reject("payload_invalid_utf8");
+        followEligible_.erase(ticket);
         found->second->commitString(text);
         return true;
     }
@@ -773,6 +820,7 @@ public:
     // original surrounding range and consumes the ticket before dispatch.
     bool captureAskTarget(const std::string &ticket) {
         if (!captureFocusedDictationTarget(ticket)) return false;
+        followEligible_.erase(ticket);
         const auto &position = dictationInitial_.at(ticket);
         MaterialPosition checked;
         if (!replaceMaterialPosition(position, "", checked)) {
@@ -832,7 +880,9 @@ public:
         dictationEpoch_.erase(ticket);
         dictationInitial_.erase(ticket);
         materialTargets_.erase(ticket);
-        return dictationTargets_.erase(ticket) > 0;
+        followEligible_.erase(ticket);
+        const bool detached = detachedLocal_.erase(ticket) > 0;
+        return dictationTargets_.erase(ticket) > 0 || detached;
     }
 
     bool beginMaterialDelivery(const std::string &ticket) {
@@ -1580,11 +1630,11 @@ private:
         unsigned int anchor;
         bool surroundingValid;
     };
-    struct MaterialPosition { std::string text; unsigned cursor = 0; unsigned anchor = 0; bool valid = false; };
+    struct MaterialPosition { std::string text; unsigned cursor = 0; unsigned anchor = 0; bool valid = false; bool oversized = false; };
     struct MaterialState { MaterialPosition expected; MaterialPosition before; int pending = 0; };
     static MaterialPosition materialPosition(InputContext *context) {
         const auto &s = context->surroundingText();
-        if (s.text().size() > 256 * 1024) return {}; // Bounded local continuity proof; otherwise recover through clipboard.
+        if (s.text().size() > 256 * 1024) return {{}, 0, 0, false, true}; // Not a missing surrounding-text capability.
         return {s.text(), s.cursor(), s.anchor(), s.isValid()};
     }
     static bool sameMaterialPosition(const MaterialPosition &a, const MaterialPosition &b) {
@@ -1791,6 +1841,8 @@ private:
     std::string previewTicket_, previewText_;
     uint64_t focusEpoch_ = 0;
     std::unordered_map<std::string,uint64_t> dictationEpoch_;
+    std::unordered_set<std::string> followEligible_;
+    std::unordered_map<std::string, std::chrono::steady_clock::time_point> detachedLocal_;
     bool dictationTriggerHeld_;
     bool dictationTriggerCombined_;
     /// 近似未命中诊断日志的限速时间戳（见 logHotkeyNearMiss）。

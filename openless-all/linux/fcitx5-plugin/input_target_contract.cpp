@@ -253,6 +253,63 @@ int main() {
             assert(plugin.updateDictationPreedit("destroy-preview", "unfinished"));
         }
         assert(!plugin.updateDictationPreedit("destroy-preview", "late"));
+        {
+            RecordingInputContext editor(instance.inputContextManager(), "qt-editor");
+            editor.focusIn();
+            editor.surroundingText().invalidate();
+            assert(plugin.captureFocusedDictationTarget("return-no-text"));
+            editor.focusOut(); editor.focusIn();
+            assert(plugin.commitLocalDictationTarget("return-no-text", "returned"));
+            editor.surroundingText().setText("abc", 1, 1);
+            assert(plugin.captureFocusedDictationTarget("lost-text"));
+            editor.focusOut(); editor.focusIn();
+            editor.surroundingText().invalidate();
+            assert(!plugin.commitLocalDictationTarget("lost-text", "must not write"));
+            editor.focusOut();
+            {
+                RecordingInputContext original(instance.inputContextManager(), "browser");
+                original.focusIn();
+                original.surroundingText().setText("", 0, 0);
+                for (const auto *ticket : {"rebuilt", "retired", "no-proof", "selected", "terminal-cap"})
+                    assert(plugin.captureFocusedDictationTarget(ticket));
+                original.focusOut();
+            }
+            editor.focusIn();
+            assert(!plugin.commitLocalDictationTarget("no-proof", "must not write"));
+            assert(plugin.cancelDictationTarget("retired"));
+            editor.surroundingText().setText("abc", 1, 0);
+            assert(!plugin.commitLocalDictationTarget("selected", "must not write"));
+            editor.surroundingText().setCursor(1, 1);
+            editor.setCapabilityFlags(fcitx::CapabilityFlag::Terminal);
+            assert(!plugin.commitLocalDictationTarget("terminal-cap", "must not write"));
+            editor.setCapabilityFlags(fcitx::CapabilityFlags{});
+            assert(!plugin.commitLocalDictationTarget("retired", "must not write"));
+            assert(!plugin.commitDictationTarget("rebuilt", "strict must not redirect"));
+            assert(plugin.commitLocalDictationTarget("rebuilt", "new client"));
+            assert(!plugin.commitLocalDictationTarget("rebuilt", "duplicate"));
+            const std::string large = std::string(300 * 1024, '\n') + "end";
+            editor.surroundingText().setText(large, 0, 0);
+            assert(plugin.captureFocusedDictationTarget("large"));
+            editor.surroundingText().setCursor(100, 100);
+            assert(plugin.commitLocalDictationTarget("large", "large caret"));
+            assert(plugin.captureFocusedDictationTarget("large-selection"));
+            editor.surroundingText().setCursor(101, 100);
+            assert(!plugin.commitLocalDictationTarget("large-selection", "must not write"));
+            editor.surroundingText().invalidate();
+            assert(!plugin.commitLocalDictationTarget("large-selection", "must not write"));
+            editor.focusOut();
+            {
+                RecordingInputContext unsafe(instance.inputContextManager(), "browser");
+                unsafe.focusIn();
+                assert(plugin.captureFocusedDictationTarget("sensitive-before-destroy"));
+                unsafe.setCapabilityFlags(fcitx::CapabilityFlag::Sensitive);
+                unsafe.setCapabilityFlags(fcitx::CapabilityFlags{});
+            }
+            editor.focusIn();
+            editor.surroundingText().setText("", 0, 0);
+            assert(!plugin.commitLocalDictationTarget("sensitive-before-destroy", "must not write"));
+            assert((editor.committed == std::vector<std::string>{"returned", "new client", "large caret"}));
+        }
         first.focusIn();
         const auto beforeRejections = first.committed.size();
         first.surroundingText().setText("abc", 1, 1);
