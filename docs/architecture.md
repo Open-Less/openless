@@ -9,12 +9,15 @@ The three desktop clients share a Rust interface built with GPUI. The applicatio
 | Area | Sources | Responsibility |
 | --- | --- | --- |
 | Desktop views | [GPUI workspace](../crates/desktop-ui/src/shell.rs), [controls](../crates/desktop-ui/src/widgets.rs), [accessibility](../crates/desktop-ui/src/access/) | Navigation, forms, focus, live settings, translation, styles, vocabulary, activity, history and usage |
+| Application | [Local documents](../crates/application/src/desktop_files.rs), [playback controls](../crates/application/src/playback.rs), [filesystem contract](../crates/application/src/filesystem.rs) | Desktop preference formats, bounded imports, file publication and playback requests |
+| Storage adapter | [Native filesystem](../crates/adapters-storage/src/filesystem.rs), [archive lifecycle](../crates/core/src/recording_retention/archive.rs) | Each host installs the filesystem adapter. Core resolves recordings and removes files after the history transaction commits |
+| iPhone | [Native shell](../apps/ios/App/UI/Shell/RootShellView.swift), [recovery index](../apps/ios/App/Application/StagedAudioRecovery.swift), [keyboard coordinator](../apps/ios/Keyboard/Application/KeyboardVoiceCoordinator.swift) | Tab and action placement, voice command ownership, interruption recovery and input target validation |
 | Recording UI | [Native overlays](../crates/desktop-ui/src/capsule/), [shared motion](../crates/capsule-core/src/motion.rs) | Session ownership, white recording pill, waveform, caption layout, picker controls and suggestion cards |
 | macOS and Windows | [Executable](../apps/desktop/src/main.rs), [host](../apps/desktop/src/desktop_host.rs), [shortcuts](../apps/desktop/src/shortcuts.rs) | Single-instance handoff, services, native windows, shortcuts, updates and platform startup |
 | Native adapters | [macOS](../platforms/macos/host/src/), [Windows](../platforms/windows/host/src/), [shared delivery](../crates/adapters-desktop/src/) | Capture, local recognition, permissions, system text insertion, clipboard ownership and model services |
 | Linux | [Executable](../apps/desktop/linux/), [runtime](../platforms/linux/runtime/), [host](../platforms/linux/host/), [Fcitx5](../platforms/linux/fcitx5-plugin/) | Desktop and headless sessions, audio, tray, CLI, shortcuts, D-Bus and input methods |
 | Core | [Backend](../crates/core/src/api.rs), [ports](../crates/core/src/ports.rs), [events](../crates/core/src/events.rs) | Session lifetimes, delivery order, preferences, vocabulary, style packs, cloud sync, model state and persistence |
-| Audio | [DSP](../crates/micyou-dsp/), [inference](../crates/micyou-infer/) | Audio preprocessing and inference |
+| Audio | [Playback](../crates/desktop-audio/src/playback.rs), [DSP](../crates/micyou-dsp/), [inference](../crates/micyou-infer/) | Audio preprocessing and inference |
 | Shared product resources | [Catalog compiler](../crates/desktop-ui/build.rs), [messages](../shared/locales/), [contracts](../shared/contract/), [assets](../shared/assets/), [licenses](../shared/licenses/) | Localized strings, style templates, language metadata, test fixtures, remote-input UI and third-party notices |
 | Shared crates & vendors | [crates/](../crates/), [vendor/](../vendor/) | `remote-tls`, `sherpa-engine`, `xattr-compat`; customized `gpui`, `cpal`, `rime-stroke`, `foundry-local-sdk`, `sherpa-onnx-sys` |
 | Motion and transitions | [Motion engine](../crates/desktop-ui/src/motion.rs), [tuning panel](../crates/desktop-ui/src/motion/tuning.rs) | Analytical spring physics, reduced-motion handling, layout-stable controls and live entrance tuning |
@@ -64,9 +67,9 @@ On macOS, floating panels use display-relative coordinates and the visible work 
 
 - [Core storage](development/core-sqlite-store.md) owns the SQLite schema, upgrades, history and related records. [Filesystem adapters](development/core-filesystem-port.md) provide host-specific operations.
 - Official builds keep the Beta profile and credential namespace. A development identity has its own data directory and credential scope. See the [isolated launch instructions](development/building.md#run-locally).
-- The desktop loads its UI preferences, typography (`typography.json`), and onboarding state (`desktop-onboarding.json`) directly from the active data directory.
+- The [desktop document API](../crates/application/src/desktop_files.rs) reads and publishes `typography.json`, `desktop-onboarding.json` and `interface-boot.json` in the active profile. GPUI and the Linux command surface share validation and preserve unknown typography and onboarding fields.
 - [Style packs](../crates/core/src/style_pack_store.rs) retain their identifiers, separate prompts, icons, examples and origin metadata. The editor checks the saved revision before replacing a pack.
-- [Remote input](guides/remote-input.md) and encrypted cloud synchronization use existing Core services. Credentials stay behind the platform's credential adapter.
+- [Remote input](guides/remote-input.md) uses revocable browser sessions. The installed client still uses the existing sync service. [V2 migration](refactor/TASK_POOL.md) is pending. The marketplace no longer hosts legacy sync routes.
 
 ## Mobile clients
 

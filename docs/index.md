@@ -21,6 +21,7 @@
 
 | 主题 | 文档入口 |
 | --- | --- |
+| 重构续接 | [进度与验收边界](refactor/PROGRESS.md) · [目标](refactor/GOAL.md) · [剩余任务](refactor/TASK_POOL.md) |
 | GPUI 桌面架构、全平台客户端形态与模块索引 | [架构、全平台形态与模块索引](architecture.md) |
 | 开发者全平台构建指南（macOS / Windows / Linux / Android / HarmonyOS / iOS） | [中文全平台构建指南](development/building.zh.md) · [English Build Guide](development/building.md) |
 | 统一构建入口（`./build`）、单参数平台测试、全平台产物目录、版本集中管理、缓存策略与完整发布流程 | [构建、缓存与 CI/CD 工程指南](development/cicd-and-releasing.md) |
