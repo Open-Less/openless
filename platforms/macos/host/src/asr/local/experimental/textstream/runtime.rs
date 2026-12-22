@@ -29,7 +29,7 @@ struct StartupGuard(Option<Arc<Process>>);
 impl Drop for StartupGuard {
     fn drop(&mut self) {
         if let Some(process) = &self.0 {
-            process.stop();
+            process.stop_nonblocking();
         }
     }
 }
@@ -127,8 +127,8 @@ impl Runtime {
             cpu_cores: budget.cores,
             started,
         };
-        // The guard reaps a failed worker before another process can bind
-        // its port. No PCM is handed to either worker before a ready reply.
+        // The guard kills the failed worker without blocking the runtime thread
+        // and reaps it independently. No PCM is handed over before ready.
         match self.launch(&launch, "auto").await {
             Err(failure) if failure.code == BackendErrorCode::Provider && failure.retryable => {
                 log::warn!("[experimental-asr] model=textstream stage=retry device=cpu");
@@ -480,7 +480,8 @@ impl TranscriptionSession for Session {
                 }
                 Ok(TranscriptOutput { text, duration_ms })
             };
-            let result = tokio::time::timeout(std::time::Duration::from_secs(180), outcome)
+            let timeout = finish_timeout(duration_ms);
+            let result = tokio::time::timeout(timeout, outcome)
                 .await
                 .unwrap_or_else(|_| Err(error("TextStream finalization timed out")));
             queue.cancel();
@@ -506,8 +507,15 @@ impl Drop for Session {
     fn drop(&mut self) {
         self.cancelled.store(true, Ordering::Release);
         self.queue.cancel();
-        self.process.stop();
+        self.process.stop_nonblocking();
     }
+}
+
+fn finish_timeout(duration_ms: u64) -> std::time::Duration {
+    openless_core::provider_rules::native_transcribe_timeout(
+        Model::TextStream.provider_type(),
+        duration_ms,
+    )
 }
 
 #[cfg(test)]
@@ -672,5 +680,19 @@ mod tests {
         assert_eq!(sse_status_label(Some(&sse)), "unavailable");
         assert_eq!(sink.0.lock().unwrap().as_slice(), ["你好世"]);
         assert_eq!(text, "你好，世界。");
+    }
+
+    #[test]
+    fn finish_timeout_aligns_with_native_transcribe_timeout() {
+        for duration_ms in [1_000_u64, 60_000, 600_000] {
+            assert_eq!(
+                finish_timeout(duration_ms),
+                openless_core::provider_rules::native_transcribe_timeout(
+                    Model::TextStream.provider_type(),
+                    duration_ms,
+                )
+            );
+        }
+        assert!(finish_timeout(600_000) > std::time::Duration::from_secs(180));
     }
 }

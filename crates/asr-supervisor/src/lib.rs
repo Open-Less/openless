@@ -82,11 +82,12 @@ struct Slot {
 }
 
 impl Slot {
-    fn stop(&mut self) {
+    // Internal retirement invalidates the transport only. Queued requests
+    // still belong to this engine unless its owner explicitly called stop().
+    fn retire(&mut self) {
         if let Some(timer) = self.expiry.take() {
             timer.abort();
         }
-        self.epoch = self.epoch.wrapping_add(1);
         self.process = None;
         self.idle = None;
     }
@@ -115,7 +116,7 @@ impl Drop for Request<'_> {
         if self.pipes.is_some() {
             let mut slot = self.supervisor.0.slot.lock();
             if slot.epoch == self.epoch {
-                slot.stop();
+                slot.retire();
             }
         }
     }
@@ -151,7 +152,9 @@ impl LocalAsrSupervisor {
     }
 
     pub fn stop(&self) {
-        self.0.slot.lock().stop();
+        let mut slot = self.0.slot.lock();
+        slot.epoch = slot.epoch.wrapping_add(1);
+        slot.retire();
     }
 
     pub fn is_running(&self) -> bool {
@@ -171,7 +174,7 @@ impl LocalAsrSupervisor {
             return;
         }
         if delay.is_zero() {
-            return slot.stop();
+            return slot.retire();
         }
         if let Some(timer) = slot.expiry.take() {
             timer.abort();
@@ -184,7 +187,7 @@ impl LocalAsrSupervisor {
                 let mut slot = owner.slot.lock();
                 if slot.id == id && slot.idle.is_some() {
                     slot.expiry = None;
-                    slot.stop();
+                    slot.retire();
                 }
             }
         });
@@ -223,6 +226,9 @@ impl LocalAsrSupervisor {
             }
             if let Some(timer) = slot.expiry.take() {
                 timer.abort();
+            }
+            if slot.idle.is_some() && !slot.process.as_mut().is_some_and(Process::running) {
+                slot.retire();
             }
             let pipes = if let Some(pipes) = slot.idle.take() {
                 pipes

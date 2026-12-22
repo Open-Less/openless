@@ -8,6 +8,12 @@ fn main() {
             match action.as_str() {
                 "hang" => std::thread::sleep(Duration::from_secs(30)),
                 "crash" => std::process::exit(1),
+                "exit-after-reply" => {
+                    std::thread::spawn(|| {
+                        std::thread::sleep(Duration::from_millis(100));
+                        std::process::exit(0);
+                    });
+                }
                 _ => (),
             }
             anyhow::ensure!(audio.iter().all(|&b| b == 37));
@@ -68,11 +74,28 @@ async fn run() {
         .await
         .unwrap()
         .unwrap();
+    // Force a new request into the queue before the first task is abandoned.
+    let queued = worker.call::<_, (u32, usize)>(&"exit-after-reply", &[], deadline);
+    tokio::pin!(queued);
+    tokio::select! {
+        biased;
+        result = &mut queued => panic!("request bypassed the active worker: {result:?}"),
+        _ = tokio::task::yield_now() => {}
+    }
     pending.abort();
     assert!(pending.await.unwrap_err().is_cancelled());
-    assert!(!worker.is_running());
-    let (new_pid, _): (u32, usize) = worker.call(&"decode", &[], deadline).await.unwrap();
+    let (new_pid, _) = queued.await.unwrap();
     assert_ne!(serde_json::json!(new_pid), active);
+
+    tokio::time::timeout(deadline, async {
+        while worker.is_running() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    let (restarted, _): (u32, usize) = worker.call(&"decode", &[], deadline).await.unwrap();
+    assert_ne!(new_pid, restarted);
     worker.stop();
     assert!(!worker.is_running());
 }

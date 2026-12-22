@@ -26,8 +26,8 @@ pub(super) fn install(
     model_store: Option<Arc<openless_core::ModelStore>>,
     preferences: Arc<openless_core::PreferencesStore>,
 ) {
+    let runtime = crate::asr::local::experimental::ExperimentalNativeRuntime::new(preferences);
     dependencies.services.experimental_asr = model_store.as_ref().and_then(|store| {
-        let runtime = crate::asr::local::experimental::ExperimentalNativeRuntime::new(preferences);
         let path = crate::persistence::data_dir()
             .ok()?
             .join("experimental-asr.json");
@@ -47,7 +47,7 @@ pub(super) fn install(
         let engine: Arc<dyn TranscriptionEngine> = Arc::new(
             crate::asr::local::experimental::ExperimentalTranscriptionEngine {
                 models: Arc::clone(&service),
-                runtime,
+                runtime: Arc::clone(&runtime),
             },
         );
         for model in openless_core::experimental_asr::ExperimentalAsrModel::ALL {
@@ -89,7 +89,7 @@ pub(super) fn install(
             }),
         )
         .expect("Apple system speech provider ID");
-    dependencies.local_asr_runtime = Some(Arc::new(NativeLocalAsrRuntimeAdapter));
+    dependencies.local_asr_runtime = Some(Arc::new(NativeLocalAsrRuntimeAdapter { runtime }));
     dependencies.services.host_context = Arc::new(NativeHostContextAdapter::default());
     dependencies.services.edit_observation = Arc::new(NativeEditObservationAdapter {
         app: Arc::clone(app),
@@ -98,7 +98,9 @@ pub(super) fn install(
     dependencies.text_inserter = Arc::new(NativeTextInserter::new(app.clone(), backend.clone()));
 }
 
-struct NativeLocalAsrRuntimeAdapter;
+struct NativeLocalAsrRuntimeAdapter {
+    runtime: Arc<crate::asr::local::experimental::ExperimentalNativeRuntime>,
+}
 
 impl openless_core::ModelRuntimeAdapter for NativeLocalAsrRuntimeAdapter {
     fn sherpa_library(&self) -> Option<Arc<dyn openless_core::SherpaLibrary>> {
@@ -164,6 +166,8 @@ impl openless_core::ModelRuntimeAdapter for NativeLocalAsrRuntimeAdapter {
         settings: openless_core::LocalAsrSettings,
         _: PathBuf,
     ) -> BoxFuture<'static, Result<openless_core::LocalAsrRuntimeStatus, BackendError>> {
+        let loaded = settings.runtime == openless_core::LocalAsrRuntime::SherpaOnnx
+            && self.runtime.sherpa_library_in_use();
         Box::pin(async move {
             let foundry = settings.runtime == openless_core::LocalAsrRuntime::Foundry;
             Ok(openless_core::LocalAsrRuntimeStatus {
@@ -174,7 +178,7 @@ impl openless_core::ModelRuntimeAdapter for NativeLocalAsrRuntimeAdapter {
                 runtime_source: foundry.then(|| settings.runtime_source.unwrap_or_default()),
                 error: foundry.then(|| "Foundry Local Whisper is only available on Windows".into()),
                 available: false,
-                loaded: false,
+                loaded,
                 restart_required: false,
                 model_id: None,
                 endpoint: None,

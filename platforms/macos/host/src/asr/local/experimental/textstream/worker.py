@@ -49,6 +49,11 @@ class CpuBudget:
         self.cpu_start = time.process_time()
         self.wall_start = time.monotonic()
 
+    def reset(self) -> None:
+        """Start a fresh window after model loading without throttling startup."""
+        self.cpu_start = time.process_time()
+        self.wall_start = time.monotonic()
+
     def checkpoint(self) -> None:
         """Yield between decoder steps without suspending OpenLess capture/UI."""
         debt = max(
@@ -350,7 +355,7 @@ def run(model_dir: Path, port: int | None, parent: int, device: str = "auto"):
 
             session, state, selected = load_session(mx, model_dir, device)
             vad = SileroVAD(16000)
-        budget.checkpoint()
+        budget.reset()
         emit({"type": "ready", "protocol": 1, "device": selected, "sse": sse_info})
         snapshots = Snapshots()
         pending = bytearray()

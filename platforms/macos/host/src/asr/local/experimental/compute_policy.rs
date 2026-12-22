@@ -4,7 +4,11 @@ use std::{
 };
 
 const IDLE_SHARE: f64 = 0.8;
+const MIN_CPU_CORES: f64 = 0.5;
 const MAX_CPU_CORES: f64 = 2.0;
+const DEFAULT_IDLE_FRACTION: f64 = 0.25;
+const MIN_SAMPLE_WINDOW: Duration = Duration::from_millis(100);
+const MIN_SAMPLE_TICKS_PER_CORE: u64 = 4;
 
 #[derive(Clone, Copy, Debug)]
 pub(super) struct Budget {
@@ -15,32 +19,67 @@ impl Budget {
         let idle = if idle_fraction.is_finite() {
             idle_fraction.clamp(0.0, 1.0)
         } else {
-            0.25
+            DEFAULT_IDLE_FRACTION
         };
-        let cores = (logical_cores.max(1) as f64 * idle * IDLE_SHARE).clamp(0.05, MAX_CPU_CORES);
+        let capacity = logical_cores.max(1) as f64;
+        let max_cores = (capacity * IDLE_SHARE).min(MAX_CPU_CORES);
+        let min_cores = MIN_CPU_CORES.min(max_cores);
+        let cores = (capacity * idle * IDLE_SHARE).clamp(min_cores, max_cores);
         Self { cores }
     }
 }
 
+fn stable_idle_from_deltas(
+    elapsed: Duration,
+    before: [u32; 4],
+    after: [u32; 4],
+    logical_cores: usize,
+) -> Option<f64> {
+    if elapsed < MIN_SAMPLE_WINDOW {
+        return None;
+    }
+    let delta = std::array::from_fn::<_, 4, _>(|i| after[i].wrapping_sub(before[i]) as u64);
+    let total: u64 = delta.iter().sum();
+    let min_ticks = (logical_cores.max(1) as u64).saturating_mul(MIN_SAMPLE_TICKS_PER_CORE);
+    if total < min_ticks {
+        return None;
+    }
+    Some(delta[libc::CPU_STATE_IDLE as usize] as f64 / total as f64)
+}
+
 #[derive(Clone, Copy)]
-pub(super) struct Sample(Option<[u32; 4]>);
+pub(super) struct Sample {
+    started: Instant,
+    ticks: Option<[u32; 4]>,
+}
 
 impl Sample {
     pub(super) fn begin() -> Self {
-        Self(cpu_ticks())
+        Self {
+            started: Instant::now(),
+            ticks: cpu_ticks(),
+        }
     }
 
-    fn idle_fraction(self) -> Option<f64> {
-        let before = self.0?;
+    fn idle_fraction_for(self, logical_cores: usize) -> Option<f64> {
+        let before = self.ticks?;
         let after = cpu_ticks()?;
-        let delta = std::array::from_fn::<_, 4, _>(|i| after[i].wrapping_sub(before[i]) as u64);
-        let total: u64 = delta.iter().sum();
-        (total != 0).then(|| delta[libc::CPU_STATE_IDLE as usize] as f64 / total as f64)
+        stable_idle_from_deltas(self.started.elapsed(), before, after, logical_cores)
+    }
+
+    #[cfg(test)]
+    fn idle_fraction(self) -> Option<f64> {
+        let cores = std::thread::available_parallelism().map_or(1, |n| n.get());
+        self.idle_fraction_for(cores)
     }
 
     pub(super) fn budget(self) -> Budget {
         let cores = std::thread::available_parallelism().map_or(1, |n| n.get());
-        Budget::from_idle(cores, self.idle_fraction().unwrap_or(0.25))
+        Budget::from_idle(
+            cores,
+            self.idle_fraction_for(cores)
+                .unwrap_or(DEFAULT_IDLE_FRACTION),
+        )
     }
 }
 
@@ -177,8 +216,32 @@ mod tests {
     fn invalid_telemetry_and_tiny_machines_remain_bounded() {
         for idle in [f64::NAN, f64::INFINITY, -1.0, 0.0, 1.0, 8.0] {
             let budget = Budget::from_idle(1, idle);
-            assert!(budget.cores.is_finite() && budget.cores > 0.0 && budget.cores <= 0.8);
+            assert!(
+                budget.cores.is_finite() && budget.cores >= MIN_CPU_CORES && budget.cores <= 0.8
+            );
         }
+        assert_eq!(Budget::from_idle(10, 0.0).cores, MIN_CPU_CORES);
+    }
+
+    #[test]
+    fn short_or_single_tick_sample_falls_back_instead_of_collapsing_budget() {
+        assert_eq!(
+            stable_idle_from_deltas(Duration::from_micros(50), [0, 0, 0, 0], [1, 0, 0, 0], 10),
+            None
+        );
+        assert_eq!(
+            stable_idle_from_deltas(Duration::from_millis(150), [0, 0, 0, 0], [1, 0, 0, 0], 10),
+            None
+        );
+        assert_eq!(
+            stable_idle_from_deltas(Duration::from_millis(150), [0, 0, 0, 0], [40, 0, 0, 0], 10),
+            Some(0.0)
+        );
+        let cores = std::thread::available_parallelism().map_or(1, |n| n.get());
+        let expected = Budget::from_idle(cores, DEFAULT_IDLE_FRACTION).cores;
+        let instant_budget = Sample::begin().budget();
+        assert_eq!(instant_budget.cores, expected);
+        assert!(instant_budget.cores >= MIN_CPU_CORES);
     }
     #[test]
     fn pacing_accounts_for_all_native_threads_and_gpu_wait_time() {
@@ -190,7 +253,7 @@ mod tests {
     fn macos_cpu_telemetry_and_thread_scope_are_available() {
         let before = cpu_seconds().expect("process CPU clock");
         let sample = Sample::begin();
-        std::thread::sleep(Duration::from_millis(100));
+        std::thread::sleep(Duration::from_millis(120));
         let idle = sample.idle_fraction().expect("host CPU counters");
         assert!((0.0..=1.0).contains(&idle));
         assert!(cpu_seconds().unwrap() >= before);

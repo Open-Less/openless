@@ -56,6 +56,13 @@ impl ExperimentalNativeRuntime {
         }
     }
 
+    /// Reports whether the experimental SenseVoice worker process is alive or an
+    /// in-flight SenseVoice call may still map the shared Sherpa dynamic libraries.
+    /// Gemma (Core ML) and TextStream (Python/MLX) do not load Sherpa libraries.
+    pub fn sherpa_library_in_use(&self) -> bool {
+        self.sense.in_use()
+    }
+
     pub fn unavailable(model: Model) -> Option<String> {
         match model {
             Model::TextStream if cfg!(target_arch = "aarch64") => None,
@@ -153,6 +160,7 @@ impl ExperimentalAsrRuntime for ExperimentalNativeRuntime {
                 return Err(failure(reason));
             }
             let Some(engine) = engine else { return Ok(()) };
+            let _active = engine.enter_call();
             let sample = compute_policy::Sample::begin();
             if !engine.running() {
                 ready.await?;
@@ -358,6 +366,22 @@ mod tests {
         );
         runtime.release(model).await.unwrap();
     }
+    #[test]
+    fn sherpa_library_in_use_reflects_only_sensevoice() {
+        let runtime = ExperimentalNativeRuntime::with_idle_limit(|| 0);
+        assert!(!runtime.sherpa_library_in_use());
+        #[cfg(target_arch = "aarch64")]
+        {
+            let gemma_call = runtime.gemma.enter_call();
+            assert!(!runtime.sherpa_library_in_use());
+            drop(gemma_call);
+        }
+        let sense_call = runtime.sense.enter_call();
+        assert!(runtime.sherpa_library_in_use());
+        drop(sense_call);
+        assert!(!runtime.sherpa_library_in_use());
+    }
+
     #[tokio::test]
     #[ignore = "requires pinned SenseVoice package; no download in the test"]
     async fn sensevoice_recognizes_public_fixture() {

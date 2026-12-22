@@ -78,6 +78,11 @@ const PREVIOUS_WORKERS: &[(&str, &str)] = &[
         "06b728285b47085b4a9d5131a9471698f98425a5e8e8aa913396e170ffdf96c5",
         "1c982bc6a0bf3d4a92bf7fd1943c849ca4d5642c228d145c520f85d5ef81d210",
     ),
+    // e3363f12f (SSE-independent TextStream worker)
+    (
+        "f9a06c0d57d2c1eebf685faf12358cfe139df0b3d4f474b178560f1cb20aaca2",
+        "3d4c11fe92be955923a05a40e036ef3d7e355bbd9da56420be02e5c18eae83fd",
+    ),
 ];
 
 pub fn installed(directory: &Path) -> bool {
@@ -436,6 +441,19 @@ mod worker_update_tests {
         assert!(
             !refresh_worker(directory).await.unwrap(),
             "never overwrite an unknown worker"
+        );
+        assert_eq!(
+            std::fs::read_to_string(script(directory)).unwrap(),
+            "user-modified worker"
+        );
+        let prior_refactor = format!(
+            "{PYTHON}:{UV_SHA256}:{}:f9a06c0d57d2c1eebf685faf12358cfe139df0b3d4f474b178560f1cb20aaca2",
+            directory.display()
+        );
+        std::fs::write(root.join("installed"), prior_refactor).unwrap();
+        assert!(
+            !installed(directory) && !refresh_worker(directory).await.unwrap(),
+            "never overwrite a user-modified worker on the previous official receipt"
         );
         assert_eq!(
             std::fs::read_to_string(script(directory)).unwrap(),

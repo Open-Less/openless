@@ -3,6 +3,30 @@
 //! previous crash can be recovered without replaying the recording session.
 use super::*;
 use openless_asr_supervisor::{serve, LocalAsrSupervisor, WorkerError};
+use std::sync::atomic::AtomicUsize;
+
+const LOAD_TIMEOUT: Duration = Duration::from_secs(90);
+
+fn request_timeout(model: Model, pcm_len: usize, loading: bool) -> Duration {
+    if pcm_len == 0 {
+        return LOAD_TIMEOUT;
+    }
+    let duration_ms = pcm_len as u64 / 32;
+    let transcribe =
+        openless_core::provider_rules::native_transcribe_timeout(model.provider_type(), duration_ms);
+    if loading {
+        transcribe.saturating_add(LOAD_TIMEOUT)
+    } else {
+        transcribe
+    }
+}
+
+pub(super) struct CallGuard<'a>(&'a AtomicUsize);
+impl Drop for CallGuard<'_> {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::AcqRel);
+    }
+}
 
 #[derive(serde::Serialize, serde::Deserialize)]
 struct Request {
@@ -20,6 +44,7 @@ pub(super) struct Engine {
     model: Model,
     supervisor: LocalAsrSupervisor,
     epoch: AtomicU64,
+    active_calls: AtomicUsize,
     avoid_gpu: AtomicBool,
     idle_limit: Arc<dyn Fn() -> u32 + Send + Sync>,
     route: tokio::sync::Mutex<()>,
@@ -34,10 +59,20 @@ impl Engine {
             #[cfg(test)]
             supervisor: LocalAsrSupervisor::for_desktop_test("mac-local"),
             epoch: AtomicU64::new(0),
+            active_calls: AtomicUsize::new(0),
             avoid_gpu: AtomicBool::new(false),
             idle_limit,
             route: tokio::sync::Mutex::new(()),
         })
+    }
+
+    pub(super) fn enter_call(&self) -> CallGuard<'_> {
+        self.active_calls.fetch_add(1, Ordering::AcqRel);
+        CallGuard(&self.active_calls)
+    }
+
+    pub(super) fn in_use(&self) -> bool {
+        self.supervisor.is_running() || self.active_calls.load(Ordering::Acquire) > 0
     }
 
     pub(super) fn epoch(&self) -> u64 {
@@ -60,6 +95,7 @@ impl Engine {
         pcm: &[u8],
         budget: compute_policy::Budget,
     ) -> Result<String, BackendError> {
+        let _active = self.enter_call();
         let epoch = self.epoch();
         let _route = self.route.lock().await;
         let mut request = Request {
@@ -72,7 +108,7 @@ impl Engine {
             if self.epoch() != epoch {
                 return Err(cancelled());
             }
-            let timeout = Duration::from_secs(if pcm.is_empty() { 90 } else { 180 });
+            let timeout = request_timeout(self.model, pcm.len(), !self.supervisor.is_running());
             let response = self
                 .supervisor
                 .call::<_, Result<String, BackendError>>(&request, pcm, timeout)
@@ -116,7 +152,7 @@ enum NativeModel {
 }
 
 impl NativeModel {
-    fn load(request: &Request, budget: compute_policy::Budget) -> anyhow::Result<Self> {
+    fn load(request: &Request) -> anyhow::Result<Self> {
         match request.model {
             Model::SenseVoice => {
                 openless_sherpa_engine::load_installed(&crate::persistence::data_dir()?)?;
@@ -131,13 +167,9 @@ impl NativeModel {
             Model::EmbeddingGemma => Ok(Self::Gemma(gemma::Handle::load(
                 &request.directory,
                 request.avoid_gpu,
-                budget,
                 &|| false,
             )?)),
-            _ => {
-                let _ = budget;
-                anyhow::bail!("Unsupported local model")
-            }
+            _ => anyhow::bail!("Unsupported local model"),
         }
     }
 
@@ -190,7 +222,7 @@ pub(crate) fn run_worker() -> i32 {
                 return Ok(Err(error));
             }
             current.take();
-            let engine = NativeModel::load(&request, budget)?;
+            let engine = NativeModel::load(&request)?;
             current = Some((request.model, request.directory, request.avoid_gpu, engine));
         }
         let engine = &mut current.as_mut().expect("loaded above").3;
@@ -199,4 +231,43 @@ pub(crate) fn run_worker() -> i32 {
         }
         Ok(Ok(engine.decode(&pcm, budget)?))
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn request_timeout_aligns_with_native_transcribe_timeout_and_cold_load() {
+        for model in [Model::SenseVoice, Model::EmbeddingGemma] {
+            assert_eq!(request_timeout(model, 0, true), LOAD_TIMEOUT);
+            assert_eq!(request_timeout(model, 0, false), LOAD_TIMEOUT);
+            for duration_ms in [1_000_u64, 60_000, 600_000] {
+                let pcm_len = (duration_ms * 32) as usize;
+                let expected = openless_core::provider_rules::native_transcribe_timeout(
+                    model.provider_type(),
+                    duration_ms,
+                );
+                assert_eq!(request_timeout(model, pcm_len, false), expected);
+                assert_eq!(
+                    request_timeout(model, pcm_len, true),
+                    expected.saturating_add(LOAD_TIMEOUT)
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn engine_in_use_tracks_active_calls_without_spawning_worker() {
+        let engine = Engine::new(Model::SenseVoice, Arc::new(|| 0));
+        assert!(!engine.in_use());
+        let first = engine.enter_call();
+        assert!(engine.in_use());
+        let second = engine.enter_call();
+        assert!(engine.in_use());
+        drop(first);
+        assert!(engine.in_use());
+        drop(second);
+        assert!(!engine.in_use());
+    }
 }

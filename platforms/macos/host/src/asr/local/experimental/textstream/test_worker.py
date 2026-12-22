@@ -103,6 +103,52 @@ class WorkerTests(unittest.TestCase):
             budget.checkpoint()
             self.assertAlmostEqual(clock["wall"], 1.0, places=3)
 
+    def test_cpu_budget_reset_clears_loading_debt_without_sleeping(self) -> None:
+        clock = {"wall": 0.0, "cpu": 0.0}
+        sleeps: list[float] = []
+
+        with patch.object(
+            worker.time, "process_time", lambda: clock["cpu"]
+        ), patch.object(worker.time, "monotonic", lambda: clock["wall"]), patch.object(
+            worker.time, "sleep", sleeps.append
+        ):
+            budget = worker.CpuBudget(0.5)
+            clock.update(cpu=5.0, wall=0.2)
+            budget.reset()
+            self.assertEqual(sleeps, [])
+            budget.checkpoint()
+            self.assertEqual(sleeps, [])
+
+    def test_model_load_does_not_sleep_before_ready(self) -> None:
+        clock = {"wall": 0.0, "cpu": 0.0}
+        sleeps: list[float] = []
+        original_init = FakeSession.init_streaming
+        original_feed = FakeSession.feed_audio
+        checkpoints: list[str] = []
+
+        def slow_init(self, **kwargs):
+            clock["cpu"] += 4.0
+            clock["wall"] += 0.2
+            return original_init(self, **kwargs)
+
+        def check_feed(self, audio, state):
+            checkpoints.append("feed")
+            return original_feed(self, audio, state)
+
+        with patch.object(
+            worker.time, "process_time", lambda: clock["cpu"]
+        ), patch.object(worker.time, "monotonic", lambda: clock["wall"]), patch.object(
+            worker.time, "sleep", sleeps.append
+        ), patch.object(FakeSession, "init_streaming", slow_init), patch.object(
+            FakeSession, "feed_audio", check_feed
+        ):
+            events = self.run_fake()
+        self.assertEqual(
+            [event["type"] for event in events], ["ready", "stream", "final"]
+        )
+        self.assertEqual(sleeps, [])
+        self.assertEqual(checkpoints, ["feed"])
+
     def test_native_thread_limits_are_bounded_before_imports(self) -> None:
         with patch.dict(os.environ, {"OPENLESS_CPU_BUDGET_CORES": "0.5"}):
             self.assertEqual(worker.configure_cpu_threads(), 0.5)

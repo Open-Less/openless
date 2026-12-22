@@ -7504,9 +7504,9 @@ impl OpenLessBackend {
             )
         })?;
         let runtime = crate::LocalAsrRuntime::SherpaOnnx;
-        if !self.voice_sessions.runtime_restore_idle()
-            || (api.engine_available(runtime) && api.runtime_status(runtime).await?.loaded)
-        {
+        // An experimental engine can hold the library even on a host that
+        // does not offer Sherpa as a standalone provider.
+        if !self.voice_sessions.runtime_restore_idle() || api.runtime_status(runtime).await?.loaded {
             return Err(BackendError::new(
                 BackendErrorCode::Busy,
                 "Finish voice input and release the loaded Sherpa model before removing the library",

@@ -1906,13 +1906,18 @@ enum AsrRace {
     Local(AsrAttempt),
 }
 
-/// Runs the cloud ASR and the local standby side by side once recording has
-/// stopped; whichever returns a transcript first is used. The cloud wins a tie,
-/// and a failed local run leaves the cloud to finish on its own.
+/// Let a fast cloud result avoid starting the native engine. An error or an
+/// empty answer returns the still-lazy fallback for immediate use. Once the
+/// grace period elapses, the first usable transcript wins.
 async fn race_cloud_with_local_standby(
     mut cloud: BoxFuture<'static, Result<crate::ports::TranscriptOutput, BackendError>>,
     mut standby: LocalStandby,
 ) -> AsrRace {
+    tokio::select! {
+        biased;
+        result = &mut cloud => return AsrRace::Cloud { result, standby: Some(standby) },
+        _ = tokio::time::sleep(std::time::Duration::from_millis(500)) => {}
+    }
     tokio::select! {
         biased;
         result = &mut cloud => AsrRace::Cloud {
@@ -2078,14 +2083,19 @@ impl LocalStandby {
 
     /// Stops a standby whose result is no longer needed and releases its model.
     async fn abandon(self) {
-        drop(self.run);
         let started = self
             .started
             .lock()
             .expect("local standby lock poisoned")
             .take();
         if let Some(transcription) = started {
-            let _ = transcription.cancel().await;
+            // Give online sessions a chance to close only their own stream
+            // before dropping an in-flight operation retires its transport.
+            let _ = tokio::time::timeout(
+                std::time::Duration::from_millis(500),
+                transcription.cancel(),
+            )
+            .await;
         }
     }
 }
@@ -2618,6 +2628,7 @@ struct BufferedTranscriptionInner {
     spill_threshold_bytes: usize,
     spill_archive: Mutex<Option<Arc<dyn RecordingArchive>>>,
     state: Mutex<BufferedTranscriptionState>,
+    cancel_start: tokio::sync::Notify,
 }
 
 enum BufferedTranscriptionState {
@@ -2692,6 +2703,7 @@ impl BufferedTranscriptionSession {
                 spill_threshold_bytes,
                 spill_archive: Mutex::new(None),
                 state: Mutex::new(BufferedTranscriptionState::Buffering(Vec::new())),
+                cancel_start: tokio::sync::Notify::new(),
             }),
         }
     }
@@ -2881,7 +2893,16 @@ fn attach_buffered_transcription(
             }
         };
 
-        let downstream = match inner.prepared.start(Arc::clone(&inner.partials)).await {
+        let start = tokio::select! {
+            // If a native handle is already available, let the normal cleanup
+            // below cancel it. Otherwise drop the loading future immediately.
+            biased;
+            result = inner.prepared.start(Arc::clone(&inner.partials)) => result,
+            _ = inner.cancel_start.notified() => {
+                return Err(cancelled_error("transcription cancelled during startup"));
+            }
+        };
+        let downstream = match start {
             Ok(session) => session,
             Err(error) => {
                 let mut state = inner
@@ -3212,6 +3233,9 @@ impl BufferedTranscriptionSession {
             BufferedTranscriptionState::Direct(session) => Some(session),
             _ => None,
         };
+        if waiter.is_some() {
+            self.inner.cancel_start.notify_one();
+        }
         (downstream, waiter)
     }
 
@@ -6350,7 +6374,7 @@ mod tests {
 
     #[tokio::test]
     async fn the_cloud_wins_when_it_answers_before_the_local_standby() {
-        let (engine, progress, _, _) = racing_test_engine(
+        let (engine, progress, started, _) = racing_test_engine(
             &[(CLOUD, 20), (LOCAL, 2_000)],
             vec![transcript("云端识别")],
             vec![transcript("本地识别")],
@@ -6365,12 +6389,13 @@ mod tests {
         let result = engine.finish(session_id, progress).await.unwrap();
 
         assert_eq!(result.raw_text, "云端识别");
+        assert_eq!(started.lock().unwrap().as_slice(), &[CLOUD]);
     }
 
     #[tokio::test]
     async fn a_failed_local_standby_leaves_a_slow_cloud_to_finish() {
         let (engine, progress, _, _) = racing_test_engine(
-            &[(CLOUD, 200)],
+            &[(CLOUD, 750)],
             vec![transcript("云端识别")],
             vec![Err(BackendError::new(
                 BackendErrorCode::Unsupported,
@@ -6413,7 +6438,7 @@ mod tests {
     #[tokio::test]
     async fn an_empty_local_standby_leaves_a_slow_cloud_to_finish() {
         let (engine, progress, started, _) = racing_test_engine(
-            &[(CLOUD, 200), (LOCAL, 20)],
+            &[(CLOUD, 750), (LOCAL, 20)],
             vec![transcript("云端识别")],
             vec![transcript(" \n\t")],
             Ok(crate::ports::PolishOutput::text("unused")),

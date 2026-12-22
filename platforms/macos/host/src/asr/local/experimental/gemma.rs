@@ -32,11 +32,10 @@ impl Handle {
     pub fn load(
         path: &std::path::Path,
         avoid_gpu: bool,
-        budget: compute_policy::Budget,
         cancelled: &dyn Fn() -> bool,
     ) -> Result<Self, BackendError> {
         let mut checkpoint = Checkpoint {
-            pacer: compute_policy::Pacer::new(budget),
+            pacer: None,
             cancelled,
         };
         let path = CString::new(path.to_string_lossy().as_bytes()).map_err(failure)?;
@@ -64,7 +63,7 @@ impl Handle {
         cancelled: &dyn Fn() -> bool,
     ) -> Result<String, BackendError> {
         let mut checkpoint = Checkpoint {
-            pacer: compute_policy::Pacer::new(budget),
+            pacer: Some(compute_policy::Pacer::new(budget)),
             cancelled,
         };
         let mut error = std::ptr::null_mut();
@@ -87,14 +86,17 @@ impl Handle {
     }
 }
 struct Checkpoint<'a> {
-    pacer: compute_policy::Pacer,
+    pacer: Option<compute_policy::Pacer>,
     cancelled: &'a dyn Fn() -> bool,
 }
 extern "C" fn checkpoint_cpu(context: *mut c_void) -> bool {
-    // SAFETY: Handle::transcribe supplies a live, exclusively borrowed stack
+    // SAFETY: Handle::load/transcribe supplies a live, exclusively borrowed stack
     // context; Swift calls only on the same thread, within the enclosing FFI call.
     let checkpoint = unsafe { &*(context as *const Checkpoint<'_>) };
-    checkpoint.pacer.checkpoint(checkpoint.cancelled)
+    match &checkpoint.pacer {
+        Some(pacer) => pacer.checkpoint(checkpoint.cancelled),
+        None => !(checkpoint.cancelled)(),
+    }
 }
 impl Drop for Handle {
     fn drop(&mut self) {
@@ -110,12 +112,7 @@ mod tests {
         if ExperimentalNativeRuntime::unavailable(Model::EmbeddingGemma).is_some() {
             return;
         }
-        let result = Handle::load(
-            std::path::Path::new("/not-an-openless-model"),
-            false,
-            compute_policy::Sample::begin().budget(),
-            &|| true,
-        );
+        let result = Handle::load(std::path::Path::new("/not-an-openless-model"), false, &|| true);
         match result {
             Err(error) => assert!(error.message.contains("cancelled"), "{error:?}"),
             Ok(_) => panic!("cancelled Core ML load must not create a model"),
