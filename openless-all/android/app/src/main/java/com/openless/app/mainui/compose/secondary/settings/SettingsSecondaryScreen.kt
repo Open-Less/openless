@@ -13,8 +13,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.animation.animateContentSize
@@ -227,9 +225,7 @@ private fun KeyboardSettingsSection(
     state: SettingsSecondaryUiState,
     onIntent: (SettingsSecondaryIntent) -> Unit,
 ) {
-    val tokens = OpenLessTheme.tokens
     SettingsSecondarySection("Keyboard", SettingsSecondarySemantics.KEYBOARD_SECTION) {
-        DictusKeyboardPreview(state.keyboard, Modifier.testTag(SettingsSecondarySemantics.DICTUS_PREVIEW))
         SnapControl("Keyboard height", state.keyboard.height, SettingsSecondarySemantics.KEYBOARD_HEIGHT, enabled = !state.isOverlayOpen) {
             onIntent(SettingsSecondaryIntent.SetKeyboardHeight(it))
         }
@@ -249,42 +245,6 @@ private fun KeyboardSettingsSection(
             onClick = { onIntent(SettingsSecondaryIntent.ResetKeyboard) },
         )
     }
-}
-
-@Composable
-private fun DictusKeyboardPreview(state: KeyboardSettingsState, modifier: Modifier = Modifier) {
-    val tokens = OpenLessTheme.tokens
-    val height = state.height.previewHeightDp.dp
-    OpenLessGlassSurface(
-        modifier = modifier.fillMaxWidth().height(height),
-        contentDescription = "DictusEngine keyboard preview",
-    ) {
-        Column(Modifier.fillMaxSize().padding(tokens.spacing.card), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                if (state.voiceButtonPosition == DictusVoiceButtonPosition.LEFT) {
-                    DictusMicrophoneIcon()
-                    BasicText("DictusEngine", style = tokens.typography.subhead)
-                } else {
-                    BasicText("DictusEngine", style = tokens.typography.subhead)
-                    DictusMicrophoneIcon()
-                }
-            }
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                repeat(8) { Box(Modifier.weight(1f).height(24.dp).background(tokens.colors.surfaceMuted, tokens.shapes.control)) }
-            }
-        }
-    }
-}
-
-private val ColorBlue = androidx.compose.ui.graphics.Color(0xFF3D7EFF)
-
-@Composable
-private fun DictusMicrophoneIcon() {
-    val tokens = OpenLessTheme.tokens
-    Box(
-        Modifier.size(30.dp).background(ColorBlue, CircleShape),
-        contentAlignment = Alignment.Center,
-    ) { BasicText("麦", style = tokens.typography.caption.copy(color = tokens.colors.onAccent)) }
 }
 
 @Composable

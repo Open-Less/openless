@@ -15,6 +15,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.key
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
@@ -121,14 +122,17 @@ private fun SettingsReadyContent(
     val tokens = OpenLessTheme.tokens
     val draft = state.draft?.takeIf { it.baseRevision == snapshot.revision } ?: SettingsRouteDraft.from(snapshot)
     val query = state.query.trim()
-    val matchedSections = settingsRouteSearchSections(snapshot, query, draft)
+    val chinese = LocalConfiguration.current.locales[0]?.language == "zh"
+    val matchedSections = settingsRouteSearchSections(snapshot, query, draft, chinese)
 
     Column(
         modifier = modifier
             .fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(tokens.spacing.section),
     ) {
-        if (matchedSections.input.isNotEmpty()) SettingsSection("input", "Input & voice", matchedSections.input, onDestination)
+        if (matchedSections.input.isNotEmpty()) SettingsSection(
+            "input", if (chinese) "输入与语音" else "Input & voice", matchedSections.input, onDestination,
+        )
         SettingsAppearanceSection(state, draft, onIntent, visible = matchedSections.appearance.isNotEmpty())
         SettingsRetentionSection(state, draft, onIntent, visible = matchedSections.retention.isNotEmpty())
         if (matchedSections.about.isNotEmpty()) SettingsSection("about", "Help & about", matchedSections.about, onDestination)

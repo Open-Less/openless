@@ -420,7 +420,9 @@ class MainActivity : ComponentActivity(), NativeCoreEvents.Listener {
             this@apply.setContent {
                 composeHost?.let { host ->
                     ComposeMochiShell(state = host.state, onIntent = host::dispatch,
-                        openKeyboardSettings = { startActivity(Intent(this@MainActivity, NativeKeyboardSettingsActivity::class.java)) },
+                        openKeyboardSettings = { destination ->
+                            startActivity(NativeKeyboardSettingsActivity.intent(this@MainActivity, destination))
+                        },
                         enableKeyboard = {
                             try {
                                 startActivity(Intent(android.provider.Settings.ACTION_INPUT_METHOD_SETTINGS))

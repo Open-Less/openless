@@ -35,6 +35,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.platform.LocalConfiguration
+import com.openless.app.NativeKeyboardSettingsActivity.Destination
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.heading
@@ -107,12 +108,12 @@ internal object ComposeHostGlobalNavigationContract {
  * therefore remain fixed when a future shell surface applies a transition.
  */
 @Composable
-fun ComposeMochiShell(
+internal fun ComposeMochiShell(
     state: ComposeHostState,
     onIntent: (ComposeHostIntent) -> Unit,
     modifier: Modifier = Modifier,
     lightCanvas: OpenLessLightCanvas = OpenLessTheme.tokens.appearance.lightCanvas,
-    openKeyboardSettings: (() -> Unit)? = null,
+    openKeyboardSettings: ((Destination) -> Unit)? = null,
     enableKeyboard: (() -> Unit)? = null,
 ) {
     // Share the page's visibility decision with the sibling chrome, not its transform.
@@ -218,7 +219,7 @@ private fun ComposeMochiShellContent(
     aboutState: MutableState<SettingsRowDestination?>,
     primary: Boolean,
     detail: Boolean,
-    openKeyboardSettings: (() -> Unit)?,
+    openKeyboardSettings: ((Destination) -> Unit)?,
     enableKeyboard: (() -> Unit)?,
 ) {
     val modifier = Modifier.fillMaxSize().safeDrawingPadding()
@@ -261,12 +262,12 @@ private fun ComposeMochiShellContent(
                         { if (interactive) aboutState.value = it },
                         { if (interactive) words = it }, { entry ->
                             if (interactive) {
-                                val launch = when (entry) {
-                                    SettingsEntry.Keyboard, SettingsEntry.Typing -> openKeyboardSettings
-                                    SettingsEntry.Installation -> enableKeyboard
-                                    else -> null
+                                val destination = entry.keyboardDestination
+                                when {
+                                    destination != null && openKeyboardSettings != null -> openKeyboardSettings(destination)
+                                    entry == SettingsEntry.Installation && enableKeyboard != null -> enableKeyboard()
+                                    else -> preferences = entry
                                 }
-                                if (launch == null) preferences = entry else launch()
                             }
                         }, wordList)
                 }
@@ -410,7 +411,11 @@ private fun PrimaryContent(
                             // "Add OpenLess Keyboard" is installation, not the preferences link.
                             SettingsRowDestination.Keyboard -> openSettings(SettingsEntry.Installation)
                             SettingsRowDestination.Voice -> openSettings(SettingsEntry.Voice)
+                            SettingsRowDestination.Schemes -> openSettings(SettingsEntry.Schemes)
+                            SettingsRowDestination.Layout -> openSettings(SettingsEntry.Layout)
+                            SettingsRowDestination.Feedback -> openSettings(SettingsEntry.Feedback)
                             SettingsRowDestination.Typing -> openSettings(SettingsEntry.Typing)
+                            SettingsRowDestination.Hardware -> openSettings(SettingsEntry.Hardware)
                             in aboutDestinations -> openAbout(destination)
                             else -> Unit // Appearance and retention controls edit in place.
                         }

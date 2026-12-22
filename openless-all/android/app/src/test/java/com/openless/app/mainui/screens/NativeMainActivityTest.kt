@@ -360,9 +360,18 @@ class NativeMainActivityTest {
     @Test fun defaultHostOpensRealKeyboardSettingsFromSettingsDock() {
         val activity = start()
         tapDock(activity, "Settings")
-        assertTrue(button(root(activity), "Keyboard settings").performClick())
-        assertEquals(com.openless.app.NativeKeyboardSettingsActivity::class.java.name,
-            shadowOf(activity).nextStartedActivity.component?.className)
+        mapOf(
+            "Input schemes and dictionaries" to "Schemes",
+            "Keyboard appearance and layout" to "Layout",
+            "Key feedback and gestures" to "Feedback",
+            "Typing habits" to "Typing",
+            "External keyboard" to "Hardware",
+        ).forEach { (label, destination) ->
+            assertTrue(all(root(activity)).single { it.contentDescription?.toString() == label }.performClick())
+            val intent = shadowOf(activity).nextStartedActivity
+            assertEquals(com.openless.app.NativeKeyboardSettingsActivity::class.java.name, intent.component?.className)
+            assertEquals(destination, intent.getStringExtra("com.openless.app.keyboard.START"))
+        }
     }
 
     @Test fun fiveDestinationsLoadRealGatewayResultsAndUseNativeDockSelection() {
@@ -390,6 +399,10 @@ class NativeMainActivityTest {
     @Test fun capabilityFailureStaysOnStartupErrorInsteadOfTreatingRunningBackendAsReady() {
         host.failCapabilities = true
         val activity = start()
+        // The connecting panel is rebound after the capability check. Advance the paused
+        // frame clock so Compose publishes the replacement semantics before inspecting it.
+        mainLooper().idleFor(32, java.util.concurrent.TimeUnit.MILLISECONDS)
+        layout(activity)
         // The default Views host embeds a Compose startup/recovery panel.
         val startup = all(root(activity)).filterIsInstance<androidx.compose.ui.node.RootForTest>().single()
         fun containsError(node: androidx.compose.ui.semantics.SemanticsNode): Boolean {

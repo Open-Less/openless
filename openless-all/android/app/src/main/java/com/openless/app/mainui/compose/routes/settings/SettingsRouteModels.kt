@@ -57,7 +57,7 @@ data class SettingsRouteSearchRow(
 }
 
 enum class SettingsRowDestination {
-    Keyboard, Voice, Typing, Appearance, Retention, DebugAudio,
+    Keyboard, Voice, Schemes, Layout, Feedback, Typing, Hardware, Appearance, Retention, DebugAudio,
     Help, ReleaseNotes, Privacy, Licenses,
 }
 
@@ -76,15 +76,23 @@ fun settingsRouteSearchSections(
     snapshot: SettingsRouteSnapshot,
     query: String,
     draft: SettingsRouteDraft = SettingsRouteDraft.from(snapshot),
+    chinese: Boolean = false,
 ): SettingsRouteSearchSections {
+    fun input(id: String, zh: String, en: String, keywords: String, destination: SettingsRowDestination) =
+        SettingsRouteSearchRow(id, if (chinese) zh else en, keywords = "$zh $en $keywords", destination = destination)
+
     fun matched(rows: List<SettingsRouteSearchRow>): List<SettingsRouteSearchRow> = rows.filter { it.matches(query) }
 
     return SettingsRouteSearchSections(
         input = matched(
             listOf(
-                SettingsRouteSearchRow("keyboard", "Add OpenLess Keyboard", keywords = "install enable keyboard", destination = SettingsRowDestination.Keyboard),
-                SettingsRouteSearchRow("voice", "Voice settings", keywords = "voice microphone speech", destination = SettingsRowDestination.Voice),
-                SettingsRouteSearchRow("typing", "Typing settings", keywords = "typing dictionary layout", destination = SettingsRowDestination.Typing),
+                input("keyboard", "添加 OpenLess 键盘", "Add OpenLess Keyboard", "install enable 启用", SettingsRowDestination.Keyboard),
+                input("voice", "语音设置", "Voice settings", "microphone speech 麦克风", SettingsRowDestination.Voice),
+                input("schemes", "输入方案与词库", "Input schemes & dictionaries", "dictionary 拼音 模糊音", SettingsRowDestination.Schemes),
+                input("layout", "外观与布局", "Appearance & layout", "height toolbar 高度 工具栏", SettingsRowDestination.Layout),
+                input("feedback", "按键反馈与手势", "Key feedback & gestures", "sound vibration 声音 振动", SettingsRowDestination.Feedback),
+                input("typing", "打字习惯", "Typing habits", "typing settings", SettingsRowDestination.Typing),
+                input("hardware", "外接键盘", "External keyboard", "hardware 物理键盘", SettingsRowDestination.Hardware),
             ),
         ),
         appearance = matched(

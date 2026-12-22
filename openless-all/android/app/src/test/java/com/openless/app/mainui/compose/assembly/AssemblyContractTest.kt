@@ -333,9 +333,14 @@ class AssemblyContractTest {
         assertTrue(exit.substringAfter("CompositionLocalProvider(LocalPageExit provides close)", "")
             .contains("VocabularyPage(state, entry, refresh, close)"))
         val links = switch.substringAfter("PrimaryBack(state, onIntent)").substringAfter("if (interactive) {").substringBefore("}, wordList)")
-        assertTrue(links.contains("SettingsEntry.Keyboard, SettingsEntry.Typing -> openKeyboardSettings"))
-        assertTrue(links.contains("SettingsEntry.Installation -> enableKeyboard"))
-        assertTrue(links.contains("if (launch == null) preferences = entry else launch()"))
+        assertTrue(links.contains("openKeyboardSettings(destination)"))
+        assertTrue(links.contains("entry == SettingsEntry.Installation && enableKeyboard != null -> enableKeyboard()"))
+        assertTrue(links.contains("else -> preferences = entry"))
+        assertEquals("Home", SettingsEntry.Keyboard.keyboardDestination?.name)
+        for (entry in listOf(SettingsEntry.Schemes, SettingsEntry.Layout, SettingsEntry.Feedback, SettingsEntry.Typing, SettingsEntry.Hardware)) {
+            assertEquals(entry.name, entry.keyboardDestination?.name)
+            assertTrue(shell.contains("SettingsRowDestination.$entry -> openSettings(SettingsEntry.$entry)"))
+        }
         val words = shell.substringAfter("PrimaryRouteId.VOCABULARY -> key(").substringBefore("GlobalDockAndFab(")
         assertTrue(words.contains("val placeholder = state.bridge.vocabularyLoading"))
         assertTrue(words.contains("initialScrollPosition = initial"))

@@ -1,5 +1,6 @@
 package com.openless.app.mainui.compose.assembly
 
+import com.openless.app.NativeKeyboardSettingsActivity.Destination
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
@@ -9,12 +10,16 @@ import com.openless.app.mainui.compose.designsystem.OpenLessSemanticButton
 import com.openless.app.mainui.compose.designsystem.OpenLessTheme
 import com.openless.app.mainui.compose.overview.OverviewShortcutDestination
 
-internal enum class SettingsEntry(val title: String) {
+internal enum class SettingsEntry(val title: String, val keyboardDestination: Destination? = null) {
     Voice("Voice"),
-    Keyboard("Keyboard"),
+    Keyboard("Keyboard", Destination.Home),
     Developer("Developer"),
-    Typing("Typing"),
-    Installation("Installation");
+    Typing("Typing", Destination.Typing),
+    Installation("Installation"),
+    Schemes("输入方案与词库", Destination.Schemes),
+    Layout("外观与布局", Destination.Layout),
+    Feedback("按键反馈与手势", Destination.Feedback),
+    Hardware("外接键盘", Destination.Hardware);
 
     companion object {
         /** Existing settings-root link row. P01 shortcuts own the additional destinations. */
@@ -37,6 +42,8 @@ internal fun settingsEntryForShortcut(destination: OverviewShortcutDestination):
  */
 internal fun settingsDestinationUnavailableMessage(entry: SettingsEntry): String? = when (entry) {
     SettingsEntry.Voice, SettingsEntry.Keyboard, SettingsEntry.Developer -> null
+    SettingsEntry.Schemes, SettingsEntry.Layout, SettingsEntry.Feedback,
+    SettingsEntry.Hardware -> "当前环境无法打开键盘设置。"
     SettingsEntry.Typing -> "当前版本尚未提供打字设置。"
     SettingsEntry.Installation -> "当前版本尚未提供添加键盘步骤。"
 }

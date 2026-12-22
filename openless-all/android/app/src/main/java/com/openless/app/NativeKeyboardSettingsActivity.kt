@@ -1,88 +1,101 @@
 package com.openless.app
 
-import android.app.Activity
-import android.content.Intent
 import android.os.Bundle
-import android.view.Gravity
-import android.widget.FrameLayout
-import android.widget.LinearLayout
-import android.widget.ScrollView
-import androidx.core.view.ViewCompat
+import androidx.activity.ComponentActivity
+import androidx.compose.ui.platform.ComposeView
+import androidx.activity.addCallback
+import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.core.view.WindowCompat
-import androidx.core.view.WindowInsetsCompat
-import com.openless.app.mainui.components.*
-import com.openless.app.mainui.navigation.NativeSettingsRoute
+import com.openless.app.mainui.compose.designsystem.OpenLessAppearance
+import com.openless.app.mainui.compose.designsystem.OpenLessMochiAdapter
+import com.openless.app.mainui.compose.designsystem.OpenLessTheme
+import com.openless.app.mainui.compose.keyboardprefs.KeyboardAppearance
+import com.openless.app.mainui.compose.keyboardprefs.KeyboardEditors
+import com.openless.app.mainui.compose.keyboardprefs.KeyboardPreferencesScreen
+import com.openless.app.mainui.compose.keyboardprefs.KeyboardSchemes
 import com.openless.app.mainui.navigation.NativeSettingsRoute.Page
-import com.openless.app.mainui.screens.NativePrototypeSettingsView
-import com.openless.app.mainui.screens.MainUiCopy
+import java.util.Locale
 
-/** IME/system-settings entry uses the same L2/L3 views as the main app, without starting its backend. */
-class NativeKeyboardSettingsActivity : Activity() {
-    private var route = NativeSettingsRoute(Page.KEYBOARD)
-    private val copy = MainUiCopy()
+/** One Mochi destination for the main shell, IME and system; no backend startup required. */
+class NativeKeyboardSettingsActivity : ComponentActivity() {
+    internal enum class Destination(val parent: Destination? = null) {
+        Home, Layout(Home), Feedback(Home), Schemes(Home), Fuzzy(Schemes), Toolbar(Layout), Dictionaries(Schemes), Typing(Home), Hardware(Home)
+    }
+    internal companion object {
+        private const val EXTRA_START = "com.openless.app.keyboard.START"
+        fun intent(context: android.content.Context, destination: Destination) =
+            android.content.Intent(context, NativeKeyboardSettingsActivity::class.java)
+                .putExtra(EXTRA_START, destination.name)
+    }
+    private var start = Destination.Home
+    internal var destination by mutableStateOf(Destination.Home)
+        private set
+
+    internal fun open(page: Page) {
+        destination = when (page) {
+            Page.IME_APPEARANCE -> Destination.Layout
+            Page.IME_FEEDBACK -> Destination.Feedback
+            Page.IME_SCHEMES -> Destination.Schemes
+            Page.IME_FUZZY -> Destination.Fuzzy
+            else -> Destination.Home
+        }
+    }
+
+    private fun backToParent() {
+        if (destination == start) return finish()
+        destination = destination.parent ?: return finish()
+    }
+
     override fun onCreate(state: Bundle?) {
         super.onCreate(state)
-        val pages = state?.getStringArrayList("keyboard_route")?.mapNotNull { name -> Page.entries.find { it.name == name } }
-        if (!pages.isNullOrEmpty()) runCatching { NativeSettingsRoute(pages.last(), ancestors = pages.dropLast(1)) }.getOrNull()?.let { route = it }
+        val saved = state?.getString("keyboard_destination")
+        start = Destination.entries.firstOrNull { it.name == intent.getStringExtra(EXTRA_START) } ?: Destination.Home
+        destination = Destination.entries.firstOrNull { it.name == saved } ?: start
         WindowCompat.setDecorFitsSystemWindows(window, false)
-        if (android.os.Build.VERSION.SDK_INT >= 33) {
-            onBackInvokedDispatcher.registerOnBackInvokedCallback(android.window.OnBackInvokedDispatcher.PRIORITY_DEFAULT) { backToParent() }
+        onBackPressedDispatcher.addCallback(this) { backToParent() }
+        val mode = getSharedPreferences("openless_ime_ui", MODE_PRIVATE).getString("theme_mode", "system")
+        val compose = ComposeView(this)
+        compose.setContent {
+            val dark = when (mode) {
+                "light" -> false
+                "dark" -> true
+                else -> isSystemInDarkTheme()
+            }
+            OpenLessTheme(OpenLessMochiAdapter.tokens(OpenLessAppearance(dark = dark))) {
+                val holder = rememberSaveableStateHolder()
+                val current = destination
+                holder.SaveableStateProvider(current.name) {
+                    when (current) {
+                        Destination.Home, Destination.Hardware, Destination.Typing -> KeyboardPreferencesScreen(::backToParent, ::open, current)
+                        Destination.Layout, Destination.Feedback -> KeyboardAppearance(
+                            if (current == Destination.Layout) Page.IME_APPEARANCE else Page.IME_FEEDBACK,
+                            ::backToParent, { destination = Destination.Toolbar })
+                        Destination.Schemes, Destination.Fuzzy -> KeyboardSchemes(
+                            if (current == Destination.Schemes) Page.IME_SCHEMES else Page.IME_FUZZY,
+                            ::backToParent, { open(Page.IME_FUZZY) }, { destination = Destination.Dictionaries })
+                        Destination.Toolbar, Destination.Dictionaries -> KeyboardEditors(current == Destination.Toolbar, ::backToParent)
+                    }
+                }
+            }
         }
-        render()
+        setContentView(compose)
     }
+
     override fun onSaveInstanceState(out: Bundle) {
-        out.putStringArrayList("keyboard_route", ArrayList((route.ancestors + route.page).map { it.name }))
+        out.putString("keyboard_destination", destination.name)
         super.onSaveInstanceState(out)
     }
-    @Suppress("DEPRECATION")
-    override fun onBackPressed() = backToParent()
-    private fun backToParent() {
-        val parent = route.parent
-        if (parent == null) finish() else { route = parent; render() }
-    }
+
     override fun attachBaseContext(newBase: android.content.Context) {
         val tag = newBase.getSharedPreferences("openless_main_appearance", MODE_PRIVATE).getString("locale", null)
         if (tag == null) super.attachBaseContext(newBase) else {
-            val locale = java.util.Locale.forLanguageTag(tag)
-            java.util.Locale.setDefault(locale)
-            val config = android.content.res.Configuration(newBase.resources.configuration).apply { setLocale(locale) }
+            val config = android.content.res.Configuration(newBase.resources.configuration)
+            config.setLocale(Locale.forLanguageTag(tag))
             super.attachBaseContext(newBase.createConfigurationContext(config))
         }
-    }
-    private fun render() {
-        val theme = MainUiTheme.appearance(this, getSharedPreferences("openless_ime_ui", MODE_PRIVATE).getString("theme_mode", "system") ?: "system")
-        val root = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; background = theme.canvasDrawable(this@NativeKeyboardSettingsActivity) }
-        val bar = FrameLayout(this)
-        val names = when (route.page) {
-            Page.IME_SCHEMES -> "输入方案与词库" to "Input schemes and dictionaries"
-            Page.IME_APPEARANCE -> "外观与布局" to "Appearance and layout"
-            Page.IME_FEEDBACK -> "按键反馈与手势" to "Key feedback and gestures"
-            Page.IME_SMART -> "智能辅助与快捷" to "Smart assistance and shortcuts"
-            Page.IME_EXPERIMENTS -> "跨端与实验能力" to "Cross-device and experiments"
-            Page.IME_FUZZY -> "模糊音" to "Fuzzy Pinyin"
-            else -> "键盘设置" to "Keyboard settings"
-        }
-        bar.addView(MainUiViews.text(this, copy.text(names.first, names.second), 17f, theme.text, true).apply { gravity = Gravity.CENTER },
-            FrameLayout.LayoutParams(-1, -1).apply { marginStart = dp(68); marginEnd = dp(16) })
-        bar.addView(MainUiViews.action(this, "‹", theme, false) { backToParent() }.apply {
-            contentDescription = copy.text("返回上一级", "Back to parent"); background = dockGlass(this@NativeKeyboardSettingsActivity, theme)
-            setPadding(0, 0, 0, 0)
-        }, FrameLayout.LayoutParams(dp(48), dp(48), Gravity.START or Gravity.CENTER_VERTICAL).apply { marginStart = dp(16) })
-        root.addView(bar, LinearLayout.LayoutParams(-1, dp(64)))
-        val content = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(24), dp(12), dp(24), dp(24)) }
-        content.addView(NativePrototypeSettingsView(this, theme, route.page, { route = route.child(it); render() }, {
-            startActivity(Intent(this, MainActivity::class.java))
-        }))
-        if (route.page == Page.IME_SCHEMES) {
-            content.addView(MainUiViews.action(this, copy.text("词库备份与高级维护", "Dictionary backup and advanced maintenance"), theme, false) {
-                startActivity(Intent(this, OpenLessKeyboardSettingsActivity::class.java).putExtra("legacy_keyboard_maintenance", true))
-            })
-        }
-        root.addView(ScrollView(this).apply { isFillViewport = true; addView(content) }, LinearLayout.LayoutParams(-1, 0, 1f))
-        ViewCompat.setOnApplyWindowInsetsListener(root) { view, insets ->
-            val bars = insets.getInsets(WindowInsetsCompat.Type.systemBars())
-            view.setPadding(bars.left, bars.top, bars.right, bars.bottom); insets
-        }
-        setContentView(root)
     }
 }
