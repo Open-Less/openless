@@ -1,7 +1,7 @@
 //! Voice dictation, native local ASR bridge (`ios-sensevoice` & `apple-speech`),
 //! staged PCM processing, and direct polish/translation orchestration.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::ffi::{CStr, CString};
 use std::os::raw::c_char;
 use std::path::PathBuf;
@@ -68,6 +68,28 @@ fn default_true() -> bool {
 
 /// PCM16 aligned. A history replay can deliver five minutes in one slice.
 const MAX_NATIVE_PCM_CALLBACK_BYTES: usize = 64 * 1024;
+/// Default timeout for short native control IPC requests (`nativeCaptureStart`,
+/// `nativeCaptureStop`, `nativeTranscribeStart`).
+const DEFAULT_NATIVE_REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
+/// Bounded deduplicating ring capacity for recently cancelled client sessions.
+const MAX_CANCELLED_CLIENT_SESSIONS: usize = 256;
+/// Upper bound on concurrent tracked pre-session staged or polish operations.
+const MAX_ACTIVE_CLIENT_OPS: usize = 64;
+
+struct PendingRequestGuard<'a> {
+    broker: &'a NativeBroker,
+    request_id: String,
+}
+
+impl Drop for PendingRequestGuard<'_> {
+    fn drop(&mut self) {
+        self.broker
+            .pending
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&self.request_id);
+    }
+}
 
 /// Thread-safe event/request/PCM bridge between Rust CoreHost and Swift.
 pub struct NativeBroker {
@@ -130,15 +152,25 @@ impl NativeBroker {
                     .and_then(|details| details.get("reason"))
                     .and_then(|value| value.as_str())
                     .filter(|s| !s.trim().is_empty());
+                let audio_archived = err
+                    .details
+                    .as_ref()
+                    .and_then(|details| details.get("audioArchived"))
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
                 let wire_code = reason.unwrap_or_else(|| error_code_str(err.code));
-                json!({
+                let mut body = json!({
                     "kind": "response",
                     "id": id,
                     "ok": false,
                     "error": err.message,
                     "code": wire_code,
                     "errorCode": error_code_str(err.code),
-                })
+                });
+                if audio_archived {
+                    body["audioArchived"] = json!(true);
+                }
+                body
             }
         };
         self.emit_raw(payload);
@@ -174,7 +206,17 @@ impl NativeBroker {
         sent
     }
 
-    pub async fn request(&self, event: &str, mut payload: Value) -> Result<Value, BackendError> {
+    pub async fn request(&self, event: &str, payload: Value) -> Result<Value, BackendError> {
+        self.request_with_timeout(event, payload, DEFAULT_NATIVE_REQUEST_TIMEOUT)
+            .await
+    }
+
+    pub async fn request_with_timeout(
+        &self,
+        event: &str,
+        mut payload: Value,
+        timeout: Duration,
+    ) -> Result<Value, BackendError> {
         if self.closed.load(Ordering::Acquire) {
             return Err(BackendError::new(
                 BackendErrorCode::Cancelled,
@@ -196,13 +238,13 @@ impl NativeBroker {
             }
             pending.insert(request_id.clone(), tx);
         }
+        let _guard = PendingRequestGuard {
+            broker: self,
+            request_id,
+        };
         self.emit_event(event, payload);
 
-        let awaited = tokio::time::timeout(Duration::from_secs(30), rx).await;
-        self.pending
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .remove(&request_id);
+        let awaited = tokio::time::timeout(timeout, rx).await;
 
         match awaited {
             Ok(Ok(result)) => result,
@@ -265,68 +307,276 @@ pub fn error_code_str(code: BackendErrorCode) -> &'static str {
     }
 }
 
-/// Maps client session identifiers to Core `SessionId`s and tracks whether a
-/// session uses staged audio (skipping live microphone capture callbacks).
-/// Bound deterministically inside `start_dictation_with_translation_target_and_observer`
-/// BEFORE recorder or transcription startup — eliminating session ID mismatches
-/// and global staged-flag races.
-#[derive(Default)]
-pub struct SessionRegistry {
-    client_to_core: Mutex<HashMap<String, SessionId>>,
-    core_to_client: Mutex<HashMap<SessionId, String>>,
-    staged_sessions: Mutex<HashSet<SessionId>>,
+struct BoundedSessionRing {
+    capacity: usize,
+    order: VecDeque<String>,
+    members: HashSet<String>,
 }
 
-impl SessionRegistry {
-    pub fn bind(&self, client_session: String, core_session: SessionId, staged: bool) {
-        self.client_to_core
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .insert(client_session.clone(), core_session);
-        self.core_to_client
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .insert(core_session, client_session);
-        if staged {
-            self.staged_sessions
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .insert(core_session);
+impl BoundedSessionRing {
+    fn new(capacity: usize) -> Self {
+        let capacity = capacity.max(1);
+        Self {
+            capacity,
+            order: VecDeque::with_capacity(capacity.min(MAX_CANCELLED_CLIENT_SESSIONS)),
+            members: HashSet::with_capacity(capacity.min(MAX_CANCELLED_CLIENT_SESSIONS)),
         }
     }
 
+    fn contains(&self, key: &str) -> bool {
+        self.members.contains(key)
+    }
+
+    fn insert(&mut self, key: String) {
+        if key.is_empty() {
+            return;
+        }
+        if self.members.insert(key.clone()) {
+            self.order.push_back(key);
+            if self.order.len() > self.capacity {
+                if let Some(evicted) = self.order.pop_front() {
+                    self.members.remove(&evicted);
+                }
+            }
+        }
+    }
+}
+
+#[derive(Clone)]
+struct CancelSignal {
+    token: u64,
+    cancelled: Arc<AtomicBool>,
+    notify: Arc<tokio::sync::Notify>,
+}
+
+impl CancelSignal {
+    fn new(token: u64) -> Self {
+        Self {
+            token,
+            cancelled: Arc::new(AtomicBool::new(false)),
+            notify: Arc::new(tokio::sync::Notify::new()),
+        }
+    }
+
+    fn trigger(&self) {
+        self.cancelled.store(true, Ordering::Release);
+        self.notify.notify_waiters();
+    }
+
+    fn is_cancelled(&self) -> bool {
+        self.cancelled.load(Ordering::Acquire)
+    }
+}
+
+#[derive(Clone)]
+struct ActivePolish {
+    polish_session_id: SessionId,
+    signal: CancelSignal,
+}
+
+struct RegistryState {
+    next_token: u64,
+    client_to_core: HashMap<String, SessionId>,
+    core_to_client: HashMap<SessionId, String>,
+    staged_sessions: HashSet<SessionId>,
+    active_staged_ops: HashMap<String, CancelSignal>,
+    active_polishes: HashMap<String, ActivePolish>,
+    cancelled_clients: BoundedSessionRing,
+}
+
+impl Default for RegistryState {
+    fn default() -> Self {
+        Self {
+            next_token: 1,
+            client_to_core: HashMap::new(),
+            core_to_client: HashMap::new(),
+            staged_sessions: HashSet::new(),
+            active_staged_ops: HashMap::new(),
+            active_polishes: HashMap::new(),
+            cancelled_clients: BoundedSessionRing::new(MAX_CANCELLED_CLIENT_SESSIONS),
+        }
+    }
+}
+
+struct CancelTargets {
+    core_session: Option<SessionId>,
+    polish_session: Option<SessionId>,
+}
+
+struct StagedOpGuard {
+    sessions: Arc<SessionRegistry>,
+    client_session: String,
+    signal: CancelSignal,
+}
+
+impl StagedOpGuard {
+    fn is_cancelled(&self) -> bool {
+        self.signal.is_cancelled() || self.sessions.is_cancelled(&self.client_session)
+    }
+
+    fn check_cancelled(&self) -> Result<(), BackendError> {
+        if self.is_cancelled() {
+            Err(BackendError::new(
+                BackendErrorCode::Cancelled,
+                "staged audio processing cancelled",
+            ))
+        } else {
+            Ok(())
+        }
+    }
+
+    fn notified(&self) -> tokio::sync::futures::Notified<'_> {
+        self.signal.notify.notified()
+    }
+}
+
+impl Drop for StagedOpGuard {
+    fn drop(&mut self) {
+        let mut state = self
+            .sessions
+            .state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if state
+            .active_staged_ops
+            .get(&self.client_session)
+            .is_some_and(|active| active.token == self.signal.token)
+        {
+            state.active_staged_ops.remove(&self.client_session);
+        }
+    }
+}
+
+struct PolishOpGuard {
+    sessions: Arc<SessionRegistry>,
+    client_session: String,
+    polish_session_id: SessionId,
+    signal: CancelSignal,
+}
+
+impl PolishOpGuard {
+    fn session_id(&self) -> SessionId {
+        self.polish_session_id
+    }
+
+    fn is_cancelled(&self) -> bool {
+        self.signal.is_cancelled() || self.sessions.is_cancelled(&self.client_session)
+    }
+
+    fn check_cancelled(&self) -> Result<(), BackendError> {
+        if self.is_cancelled() {
+            Err(BackendError::new(
+                BackendErrorCode::Cancelled,
+                "polish session cancelled",
+            ))
+        } else {
+            Ok(())
+        }
+    }
+
+    fn notified(&self) -> tokio::sync::futures::Notified<'_> {
+        self.signal.notify.notified()
+    }
+}
+
+impl Drop for PolishOpGuard {
+    fn drop(&mut self) {
+        let mut state = self
+            .sessions
+            .state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if state
+            .active_polishes
+            .get(&self.client_session)
+            .is_some_and(|active| active.signal.token == self.signal.token)
+        {
+            state.active_polishes.remove(&self.client_session);
+        }
+    }
+}
+
+/// Maps client session identifiers to Core `SessionId`s, tracks staged/polish
+/// ownership, and remembers recently cancelled client sessions in a bounded ring.
+/// Bound deterministically inside `start_dictation_with_translation_target_and_observer`
+/// BEFORE recorder or transcription startup — eliminating session ID mismatches,
+/// cancel-before-begin races, and global staged-flag races.
+///
+/// The internal lock is strictly synchronous and never held across `.await`.
+#[derive(Default)]
+pub struct SessionRegistry {
+    state: Mutex<RegistryState>,
+}
+
+impl SessionRegistry {
+    #[cfg(test)]
+    fn with_cancel_capacity(capacity: usize) -> Self {
+        Self {
+            state: Mutex::new(RegistryState {
+                cancelled_clients: BoundedSessionRing::new(capacity),
+                ..RegistryState::default()
+            }),
+        }
+    }
+
+    pub fn bind_if_not_cancelled(
+        &self,
+        client_session: String,
+        core_session: SessionId,
+        staged: bool,
+    ) -> bool {
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        if state.cancelled_clients.contains(&client_session) {
+            return false;
+        }
+        state
+            .client_to_core
+            .insert(client_session.clone(), core_session);
+        state.core_to_client.insert(core_session, client_session);
+        if staged {
+            state.staged_sessions.insert(core_session);
+        }
+        true
+    }
+
+    pub fn is_cancelled(&self, client_session: &str) -> bool {
+        !client_session.is_empty()
+            && self
+                .state
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .cancelled_clients
+                .contains(client_session)
+    }
+
     pub fn is_registered(&self, core_session: SessionId) -> bool {
-        self.core_to_client
+        self.state
             .lock()
             .unwrap_or_else(|e| e.into_inner())
+            .core_to_client
             .contains_key(&core_session)
     }
 
     pub fn is_staged(&self, core_session: SessionId) -> bool {
-        self.staged_sessions
+        self.state
             .lock()
             .unwrap_or_else(|e| e.into_inner())
+            .staged_sessions
             .contains(&core_session)
     }
 
     pub fn resolve_core(&self, session: &str) -> Option<SessionId> {
-        if let Some(id) = self
-            .client_to_core
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .get(session)
-            .copied()
-        {
+        let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        Self::resolve_core_locked(&state, session)
+    }
+
+    fn resolve_core_locked(state: &RegistryState, session: &str) -> Option<SessionId> {
+        if let Some(id) = state.client_to_core.get(session).copied() {
             return Some(id);
         }
         if let Ok(uuid) = Uuid::parse_str(session) {
             let core_id = SessionId::from_uuid(uuid);
-            if self
-                .core_to_client
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .contains_key(&core_id)
-            {
+            if state.core_to_client.contains_key(&core_id) {
                 return Some(core_id);
             }
         }
@@ -334,32 +584,163 @@ impl SessionRegistry {
     }
 
     pub fn client_label(&self, core_session: SessionId) -> String {
-        self.core_to_client
+        self.state
             .lock()
             .unwrap_or_else(|e| e.into_inner())
+            .core_to_client
             .get(&core_session)
             .cloned()
             .unwrap_or_else(|| core_session.to_string())
     }
 
     pub fn remove_by_core(&self, core_session: SessionId) {
-        self.staged_sessions
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .remove(&core_session);
-        if let Some(client) = self
-            .core_to_client
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .remove(&core_session)
-        {
-            let mut clients = self
-                .client_to_core
-                .lock()
-                .unwrap_or_else(|e| e.into_inner());
-            if clients.get(&client) == Some(&core_session) {
-                clients.remove(&client);
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        state.staged_sessions.remove(&core_session);
+        if let Some(client) = state.core_to_client.remove(&core_session) {
+            if state.client_to_core.get(&client) == Some(&core_session) {
+                state.client_to_core.remove(&client);
             }
+        }
+    }
+
+    fn begin_staged_op(
+        self: &Arc<Self>,
+        client_session: &str,
+    ) -> Result<StagedOpGuard, BackendError> {
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        if state.cancelled_clients.contains(client_session) {
+            return Err(BackendError::new(
+                BackendErrorCode::Cancelled,
+                "staged audio processing cancelled",
+            ));
+        }
+        if state.active_staged_ops.contains_key(client_session)
+            || state.client_to_core.contains_key(client_session)
+        {
+            return Err(BackendError::new(
+                BackendErrorCode::Busy,
+                "staged audio session already in progress",
+            ));
+        }
+        if state.active_staged_ops.len() >= MAX_ACTIVE_CLIENT_OPS {
+            return Err(BackendError::new(
+                BackendErrorCode::Busy,
+                "too many active staged audio operations",
+            ));
+        }
+        let token = state.next_token;
+        state.next_token = state.next_token.wrapping_add(1).max(1);
+        let signal = CancelSignal::new(token);
+        state
+            .active_staged_ops
+            .insert(client_session.to_owned(), signal.clone());
+        Ok(StagedOpGuard {
+            sessions: Arc::clone(self),
+            client_session: client_session.to_owned(),
+            signal,
+        })
+    }
+
+    fn begin_polish(
+        self: &Arc<Self>,
+        client_session: &str,
+    ) -> Result<PolishOpGuard, BackendError> {
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        if state.cancelled_clients.contains(client_session) {
+            return Err(BackendError::new(
+                BackendErrorCode::Cancelled,
+                "polish session cancelled",
+            ));
+        }
+        if state.active_polishes.contains_key(client_session) {
+            return Err(BackendError::new(
+                BackendErrorCode::Busy,
+                "polish session already in progress",
+            ));
+        }
+        if state.active_polishes.len() >= MAX_ACTIVE_CLIENT_OPS {
+            return Err(BackendError::new(
+                BackendErrorCode::Busy,
+                "too many active polish operations",
+            ));
+        }
+        let token = state.next_token;
+        state.next_token = state.next_token.wrapping_add(1).max(1);
+        let polish_session_id = SessionId::new();
+        let signal = CancelSignal::new(token);
+        state.active_polishes.insert(
+            client_session.to_owned(),
+            ActivePolish {
+                polish_session_id,
+                signal: signal.clone(),
+            },
+        );
+        Ok(PolishOpGuard {
+            sessions: Arc::clone(self),
+            client_session: client_session.to_owned(),
+            polish_session_id,
+            signal,
+        })
+    }
+
+    fn cancel_client_session(
+        &self,
+        requested: &str,
+        fallback_core: Option<SessionId>,
+    ) -> CancelTargets {
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        let requested = requested.trim();
+        if !requested.is_empty() {
+            state.cancelled_clients.insert(requested.to_owned());
+            let core_session = Self::resolve_core_locked(&state, requested);
+            let canonical_client = core_session
+                .and_then(|id| state.core_to_client.get(&id).cloned())
+                .filter(|label| label != requested);
+            if let Some(ref label) = canonical_client {
+                state.cancelled_clients.insert(label.clone());
+            }
+            if let Some(op) = state.active_staged_ops.get(requested) {
+                op.trigger();
+            }
+            if let Some(ref label) = canonical_client {
+                if let Some(op) = state.active_staged_ops.get(label) {
+                    op.trigger();
+                }
+            }
+            let polish_session = state
+                .active_polishes
+                .get(requested)
+                .or_else(|| {
+                    canonical_client
+                        .as_deref()
+                        .and_then(|label| state.active_polishes.get(label))
+                })
+                .map(|active| {
+                    active.signal.trigger();
+                    active.polish_session_id
+                });
+            return CancelTargets {
+                core_session,
+                polish_session,
+            };
+        }
+
+        let mut polish_session = None;
+        if let Some(core_id) = fallback_core {
+            if let Some(label) = state.core_to_client.get(&core_id).cloned() {
+                state.cancelled_clients.insert(label.clone());
+                if let Some(op) = state.active_staged_ops.get(&label) {
+                    op.trigger();
+                }
+                if let Some(active) = state.active_polishes.get(&label) {
+                    active.signal.trigger();
+                    polish_session = Some(active.polish_session_id);
+                }
+            }
+        }
+        CancelTargets {
+            core_session: fallback_core,
+            polish_session,
         }
     }
 }
@@ -469,13 +850,26 @@ impl NativeTranscriptionEngine {
     }
 }
 
+/// Aligns `nativeTranscribeFinish` IPC wait budget with Core's canonical
+/// duration-scaled local ASR timeout so 30-minute recordings and history
+/// retranscriptions are never truncated by a fixed 30s timeout.
+pub fn native_transcribe_finish_timeout(provider: &str, duration_ms: u64) -> Duration {
+    let provider_type = if provider == IOS_SENSEVOICE_CHANNEL_ID {
+        IOS_SENSEVOICE_PROVIDER_TYPE
+    } else {
+        provider
+    };
+    provider_rules::native_transcribe_timeout(provider_type, duration_ms)
+}
+
 struct NativeTranscriptionSession {
     broker: Arc<NativeBroker>,
     session_label: String,
     session_cstr: CString,
     provider: &'static str,
     bytes_sent: AtomicU64,
-    cancelled: AtomicBool,
+    cancelled: Arc<AtomicBool>,
+    cancel_notify: Arc<tokio::sync::Notify>,
     // Keeps multi-chunk sends contiguous per session without blocking cancel(),
     // finish(), or unrelated sessions.
     forward_lock: Mutex<()>,
@@ -508,16 +902,39 @@ impl TranscriptionSession for NativeTranscriptionSession {
         let provider = self.provider;
         let bytes = self.bytes_sent.load(Ordering::Acquire);
         let duration_ms = bytes.saturating_mul(1_000) / 32_000;
+        let timeout = native_transcribe_finish_timeout(provider, duration_ms);
+        let cancelled = Arc::clone(&self.cancelled);
+        let cancel_notify = Arc::clone(&self.cancel_notify);
         Box::pin(async move {
-            let reply = broker
-                .request(
-                    "nativeTranscribeFinish",
-                    json!({
-                        "session": session_label,
-                        "provider": provider,
-                    }),
-                )
-                .await?;
+            let notified = cancel_notify.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
+            if cancelled.load(Ordering::Acquire) {
+                return Err(BackendError::new(
+                    BackendErrorCode::Cancelled,
+                    "native transcription cancelled",
+                ));
+            }
+            let request = broker.request_with_timeout(
+                "nativeTranscribeFinish",
+                json!({
+                    "session": session_label,
+                    "provider": provider,
+                    "durationMs": duration_ms,
+                    "timeoutMs": u64::try_from(timeout.as_millis()).unwrap_or(u64::MAX),
+                }),
+                timeout,
+            );
+            let reply = tokio::select! {
+                biased;
+                _ = notified => {
+                    return Err(BackendError::new(
+                        BackendErrorCode::Cancelled,
+                        "native transcription cancelled",
+                    ));
+                }
+                reply = request => reply?,
+            };
             let text = reply
                 .get("text")
                 .and_then(Value::as_str)
@@ -531,6 +948,7 @@ impl TranscriptionSession for NativeTranscriptionSession {
 
     fn cancel(&self) -> BoxFuture<'static, Result<(), BackendError>> {
         self.cancelled.store(true, Ordering::Release);
+        self.cancel_notify.notify_waiters();
         let broker = Arc::clone(&self.broker);
         let session_label = self.session_label.clone();
         Box::pin(async move {
@@ -585,7 +1003,7 @@ impl TranscriptionEngine for NativeTranscriptionEngine {
                 .clone()
                 .unwrap_or_else(|| "auto".into());
             let hotwords: Vec<String> = context.polish.hotwords.iter().take(100).cloned().collect();
-            broker
+            if let Err(err) = broker
                 .request(
                     "nativeTranscribeStart",
                     json!({
@@ -596,7 +1014,14 @@ impl TranscriptionEngine for NativeTranscriptionEngine {
                         "auxiliary": is_auxiliary,
                     }),
                 )
-                .await?;
+                .await
+            {
+                broker.emit_event(
+                    "nativeTranscribeCancel",
+                    json!({ "session": session_label }),
+                );
+                return Err(err);
+            }
             let session_cstr = CString::new(session_label.as_str())
                 .unwrap_or_else(|_| CString::new("session").expect("static cstr"));
             Ok(Arc::new(NativeTranscriptionSession {
@@ -605,7 +1030,8 @@ impl TranscriptionEngine for NativeTranscriptionEngine {
                 session_cstr,
                 provider,
                 bytes_sent: AtomicU64::new(0),
-                cancelled: AtomicBool::new(false),
+                cancelled: Arc::new(AtomicBool::new(false)),
+                cancel_notify: Arc::new(tokio::sync::Notify::new()),
                 forward_lock: Mutex::new(()),
             }) as Arc<dyn TranscriptionSession>)
         })
@@ -857,27 +1283,61 @@ impl VoiceController {
         target_language: Option<String>,
         staged: bool,
     ) -> Result<SessionId, BackendError> {
+        if self.sessions.is_cancelled(client_session) {
+            return Err(BackendError::new(
+                BackendErrorCode::Cancelled,
+                "dictation session cancelled before start",
+            ));
+        }
         let mut reserved = None;
         let result = self
             .backend
             .start_dictation_with_translation_target_and_observer(options, target_language, |id| {
-                self.sessions.bind(client_session.to_owned(), id, staged);
+                if !self
+                    .sessions
+                    .bind_if_not_cancelled(client_session.to_owned(), id, staged)
+                {
+                    return Err(BackendError::new(
+                        BackendErrorCode::Cancelled,
+                        "dictation session cancelled during start",
+                    ));
+                }
                 reserved = Some(id);
                 Ok(())
             })
             .await;
-        if result.is_err() {
-            if let Some(id) = reserved {
-                self.sessions.remove_by_core(id);
+        match result {
+            Ok(id) => {
+                if self.sessions.is_cancelled(client_session) {
+                    let _ = self.backend.cancel_dictation(Some(id)).await;
+                    self.sessions.remove_by_core(id);
+                    return Err(BackendError::new(
+                        BackendErrorCode::Cancelled,
+                        "dictation session cancelled during start",
+                    ));
+                }
+                Ok(id)
+            }
+            Err(err) => {
+                if let Some(id) = reserved {
+                    self.sessions.remove_by_core(id);
+                }
+                if self.sessions.is_cancelled(client_session) {
+                    return Err(BackendError::new(
+                        BackendErrorCode::Cancelled,
+                        "dictation session cancelled during start",
+                    ));
+                }
+                Err(err)
             }
         }
-        result
     }
 
     pub async fn start_dictation(&self, args: Value) -> Result<Value, BackendError> {
         let client_session = args["session"]
             .as_str()
-            .filter(|s| !s.trim().is_empty())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
             .map(str::to_owned)
             .unwrap_or_else(|| Uuid::new_v4().to_string());
         let mode = args["mode"].as_str().unwrap_or("dictation");
@@ -896,6 +1356,18 @@ impl VoiceController {
             .filter(|s| !s.trim().is_empty())
             .map(PathBuf::from);
 
+        let staged_op = if staged_audio_path.is_some() {
+            Some(self.sessions.begin_staged_op(&client_session)?)
+        } else {
+            if self.sessions.is_cancelled(&client_session) {
+                return Err(BackendError::new(
+                    BackendErrorCode::Cancelled,
+                    "dictation session cancelled before start",
+                ));
+            }
+            None
+        };
+
         if let Some(override_provider) = args["providerOverride"]
             .as_str()
             .filter(|s| !s.trim().is_empty())
@@ -905,6 +1377,16 @@ impl VoiceController {
                 override_provider,
             )
             .await?;
+            if staged_op
+                .as_ref()
+                .is_some_and(StagedOpGuard::is_cancelled)
+                || self.sessions.is_cancelled(&client_session)
+            {
+                return Err(BackendError::new(
+                    BackendErrorCode::Cancelled,
+                    "dictation session cancelled before start",
+                ));
+            }
             self.backend
                 .set_active_provider(ProviderSlot::Asr, resolved)
                 .await?;
@@ -931,7 +1413,8 @@ impl VoiceController {
             let _ = ensure_usable_polish_slot(&self.backend, &self.credentials).await;
         }
 
-        if let Some(audio_path) = staged_audio_path {
+        if let (Some(audio_path), Some(op)) = (staged_audio_path, staged_op) {
+            op.check_cancelled()?;
             return self
                 .process_staged_audio_inner(
                     client_session,
@@ -939,6 +1422,7 @@ impl VoiceController {
                     is_translation,
                     style_pack_id,
                     resolved_target_language,
+                    op,
                 )
                 .await;
         }
@@ -1006,7 +1490,13 @@ impl VoiceController {
     }
 
     pub async fn finish_dictation(&self, args: Value) -> Result<Value, BackendError> {
-        let requested = args["session"].as_str().unwrap_or_default();
+        let requested = args["session"].as_str().unwrap_or_default().trim();
+        if !requested.is_empty() && self.sessions.is_cancelled(requested) {
+            return Err(BackendError::new(
+                BackendErrorCode::Cancelled,
+                "dictation session cancelled",
+            ));
+        }
         let core_session = self.resolve_session(requested).ok_or_else(|| {
             BackendError::new(
                 BackendErrorCode::InvalidState,
@@ -1027,18 +1517,54 @@ impl VoiceController {
         self.finalize_dictation(core_session, label).await
     }
 
+    fn session_recording_archived(&self, core_session: SessionId) -> bool {
+        let id = core_session.to_string();
+        let wav = self
+            .backend
+            .data_dir()
+            .join("recordings")
+            .join(format!("{id}.wav"));
+        if !wav.is_file() {
+            return false;
+        }
+        self.backend.list_history().ok().is_some_and(|items| {
+            items
+                .iter()
+                .any(|item| item.id == id && item.has_audio_recording == Some(true))
+        })
+    }
+
     async fn finalize_dictation(
         &self,
         core_session: SessionId,
         label: String,
     ) -> Result<Value, BackendError> {
+        if self.sessions.is_cancelled(&label) {
+            let _ = self.backend.cancel_dictation(Some(core_session)).await;
+            self.sessions.remove_by_core(core_session);
+            return Err(BackendError::new(
+                BackendErrorCode::Cancelled,
+                "dictation session cancelled",
+            ));
+        }
+
+        // Never hold any registry lock across the async dictation finish so
+        // cancellation and next-session preemption remain immediately responsive.
         let result = self.backend.stop_dictation_session_fast(core_session).await;
-        if result.is_err() {
+        let cancelled = self.sessions.is_cancelled(&label);
+        if result.is_err() || cancelled {
             // Finalization can fail before the core relinquishes its capture reservation.
             // Keep the mapping until the same session has been retired.
             let _ = self.backend.cancel_dictation(Some(core_session)).await;
         }
         self.sessions.remove_by_core(core_session);
+
+        if cancelled || self.sessions.is_cancelled(&label) {
+            return Err(BackendError::new(
+                BackendErrorCode::Cancelled,
+                "dictation session cancelled",
+            ));
+        }
 
         match result {
             Ok(outcome) => {
@@ -1058,12 +1584,18 @@ impl VoiceController {
                 self.broker.emit_event("dictationFinished", payload.clone());
                 Ok(payload)
             }
-            Err(err) => {
+            Err(mut err) => {
+                let audio_archived = self.session_recording_archived(core_session);
+                if audio_archived {
+                    mark_error_audio_archived(&mut err, core_session);
+                }
                 self.broker.emit_event(
                     "dictationFailed",
                     json!({
                         "session": label,
                         "error": err.message,
+                        "audioArchived": audio_archived,
+                        "historyId": audio_archived.then(|| core_session.to_string()),
                     }),
                 );
                 Err(err)
@@ -1072,8 +1604,19 @@ impl VoiceController {
     }
 
     pub async fn cancel_dictation(&self, args: Value) -> Result<Value, BackendError> {
-        let requested = args["session"].as_str().unwrap_or_default();
-        if let Some(session_id) = self.resolve_session(requested) {
+        let requested = args["session"].as_str().unwrap_or_default().trim();
+        let fallback_core = if requested.is_empty() {
+            self.backend.snapshot().dictation.session_id
+        } else {
+            None
+        };
+        let targets = self
+            .sessions
+            .cancel_client_session(requested, fallback_core);
+        if let Some(polish_id) = targets.polish_session {
+            let _ = self.polisher.cancel(polish_id).await;
+        }
+        if let Some(session_id) = targets.core_session {
             let _ = self.backend.cancel_dictation(Some(session_id)).await;
             self.sessions.remove_by_core(session_id);
         }
@@ -1083,7 +1626,8 @@ impl VoiceController {
     pub async fn process_staged_audio(&self, args: Value) -> Result<Value, BackendError> {
         let client_session = args["session"]
             .as_str()
-            .filter(|s| !s.trim().is_empty())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
             .map(str::to_owned)
             .unwrap_or_else(|| Uuid::new_v4().to_string());
         let audio_path = args["audioPath"]
@@ -1096,6 +1640,7 @@ impl VoiceController {
                     "audioPath is required",
                 )
             })?;
+        let op = self.sessions.begin_staged_op(&client_session)?;
         let mode = args["mode"].as_str().unwrap_or("dictation");
         let is_translation = mode.eq_ignore_ascii_case("translation");
         let style_pack_id = args["stylePackId"]
@@ -1118,6 +1663,7 @@ impl VoiceController {
         if is_translation {
             let (_, can_translate) =
                 evaluate_polish_translate_capabilities(&self.backend, &self.credentials).await;
+            op.check_cancelled()?;
             if !can_translate {
                 return Err(BackendError::new(
                     BackendErrorCode::InvalidState,
@@ -1125,8 +1671,10 @@ impl VoiceController {
                 ));
             }
             ensure_usable_polish_slot(&self.backend, &self.credentials).await?;
+            op.check_cancelled()?;
         } else if style_pack_id.as_deref() != Some("builtin.raw") {
             let _ = ensure_usable_polish_slot(&self.backend, &self.credentials).await;
+            op.check_cancelled()?;
         }
 
         self.process_staged_audio_inner(
@@ -1135,6 +1683,7 @@ impl VoiceController {
             is_translation,
             style_pack_id,
             resolved_target_language,
+            op,
         )
         .await
     }
@@ -1146,8 +1695,25 @@ impl VoiceController {
         is_translation: bool,
         style_pack_id: Option<String>,
         target_language: Option<String>,
+        op: StagedOpGuard,
     ) -> Result<Value, BackendError> {
-        let pcm = read_staged_pcm_bytes(audio_path).await?;
+        let pcm = {
+            let notified = op.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
+            op.check_cancelled()?;
+            tokio::select! {
+                biased;
+                _ = notified => {
+                    return Err(BackendError::new(
+                        BackendErrorCode::Cancelled,
+                        "staged audio processing cancelled",
+                    ));
+                }
+                pcm = read_staged_pcm_bytes(audio_path) => pcm?,
+            }
+        };
+        op.check_cancelled()?;
 
         let options = DictationStartOptions {
             translation_requested: is_translation,
@@ -1173,20 +1739,34 @@ impl VoiceController {
 
         // Stream 16 KiB chunks (0.5s of 16kHz 16-bit mono PCM) through Core's recorder/pipeline.
         for chunk in pcm.chunks(16 * 1024) {
+            if op.is_cancelled() {
+                let _ = self.backend.cancel_dictation(Some(core_session)).await;
+                self.sessions.remove_by_core(core_session);
+                return Err(BackendError::new(
+                    BackendErrorCode::Cancelled,
+                    "staged audio processing cancelled",
+                ));
+            }
             if let Err(err) = self.backend.feed_external_pcm(core_session, chunk) {
                 let _ = self.backend.cancel_dictation(Some(core_session)).await;
                 self.sessions.remove_by_core(core_session);
-                self.broker.emit_event(
-                    "dictationFailed",
-                    json!({
-                        "session": client_session,
-                        "error": err.message,
-                    }),
-                );
+                if !op.is_cancelled() {
+                    self.broker.emit_event(
+                        "dictationFailed",
+                        json!({
+                            "session": client_session,
+                            "error": err.message,
+                            "audioArchived": false,
+                        }),
+                    );
+                }
                 return Err(err);
             }
         }
 
+        // Release the pre-finish staged slot before entering async finish; from
+        // this point `client_to_core` and `cancelled_clients` own cancellation.
+        drop(op);
         self.finalize_dictation(core_session, client_session).await
     }
 
@@ -1200,6 +1780,15 @@ impl VoiceController {
     }
 
     pub async fn polish_text(&self, args: Value) -> Result<Value, BackendError> {
+        let client_session = args["session"]
+            .as_str()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned);
+        let polish_op = match client_session.as_deref() {
+            Some(label) => Some(self.sessions.begin_polish(label)?),
+            None => None,
+        };
         let raw_input = args["text"]
             .as_str()
             .ok_or_else(|| BackendError::new(BackendErrorCode::InvalidArgument, "text is required"))?;
@@ -1254,6 +1843,9 @@ impl VoiceController {
         let is_translation = self.is_effective_translation(is_translation, target.as_deref());
         let (can_polish, can_translate) =
             evaluate_polish_translate_capabilities(&self.backend, &self.credentials).await;
+        if let Some(ref op) = polish_op {
+            op.check_cancelled()?;
+        }
         if is_translation && !can_translate {
             return Err(BackendError::new(
                 BackendErrorCode::InvalidState,
@@ -1262,6 +1854,9 @@ impl VoiceController {
         }
         if is_translation || can_polish {
             let _ = ensure_usable_polish_slot(&self.backend, &self.credentials).await;
+            if let Some(ref op) = polish_op {
+                op.check_cancelled()?;
+            }
         }
 
         let prefs = self.backend.get_preferences();
@@ -1291,6 +1886,9 @@ impl VoiceController {
                 ..DictationStartOptions::default()
             };
             let base_ctx = self.backend.capture_host_dictation_context(options).await?;
+            if let Some(ref op) = polish_op {
+                op.check_cancelled()?;
+            }
             let mut ctx = (*base_ctx).clone();
             ctx.pipeline_mode =
                 effective_pipeline_mode(prefs.multimodal_pipeline_enabled, prefs.pipeline_mode);
@@ -1313,20 +1911,54 @@ impl VoiceController {
                 ctx.llm.model.clone()
             };
 
-            let output = self
-                .polisher
-                .polish(
-                    SessionId::new(),
+            let polish_session_id = polish_op
+                .as_ref()
+                .map(PolishOpGuard::session_id)
+                .unwrap_or_else(SessionId::new);
+            let output = if let Some(ref op) = polish_op {
+                let notified = op.notified();
+                tokio::pin!(notified);
+                notified.as_mut().enable();
+                op.check_cancelled()?;
+                let polish_fut = self.polisher.polish(
+                    polish_session_id,
                     Arc::new(ctx),
                     corrected.clone(),
                     Arc::new(DiscardTextStream),
-                )
-                .await?;
+                );
+                tokio::select! {
+                    biased;
+                    _ = notified => {
+                        let _ = self.polisher.cancel(polish_session_id).await;
+                        return Err(BackendError::new(
+                            BackendErrorCode::Cancelled,
+                            "polish session cancelled",
+                        ));
+                    }
+                    res = polish_fut => res?,
+                }
+            } else {
+                self.polisher
+                    .polish(
+                        polish_session_id,
+                        Arc::new(ctx),
+                        corrected.clone(),
+                        Arc::new(DiscardTextStream),
+                    )
+                    .await?
+            };
+            if let Some(ref op) = polish_op {
+                op.check_cancelled()?;
+            }
             let cleaned = output.text.trim();
             if !cleaned.is_empty() {
                 final_text = cleaned.to_owned();
                 polish_applied = true;
             }
+        }
+
+        if let Some(ref op) = polish_op {
+            op.check_cancelled()?;
         }
 
         if args["requirePolish"].as_bool() == Some(true) {
@@ -1411,3 +2043,24 @@ impl VoiceController {
         }))
     }
 }
+
+fn mark_error_audio_archived(err: &mut BackendError, core_session: SessionId) {
+    let details = err
+        .details
+        .get_or_insert_with(|| json!({}))
+        .as_object_mut();
+    if let Some(map) = details {
+        map.insert("audioArchived".into(), json!(true));
+        map.insert("historyId".into(), json!(core_session.to_string()));
+        let has_reason = map
+            .get("reason")
+            .and_then(Value::as_str)
+            .is_some_and(|s| !s.trim().is_empty());
+        if !has_reason {
+            map.insert("reason".into(), json!("audio_archived"));
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests;

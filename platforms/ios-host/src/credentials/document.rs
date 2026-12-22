@@ -742,7 +742,17 @@ pub(super) fn build_credential_configuration(
         tencent_cloud_secret_key: has("tencent_cloud.secret_key"),
         llm_api_key: has("ark.api_key"),
         llm_endpoint: has("ark.endpoint"),
-        llm_api_key_required: false,
+        llm_api_key_required: namespace == CredentialNamespace::Llm
+            && provider_rules::api_key_required(
+                openless_core::ProviderKind::Llm,
+                doc.metadata
+                    .inner()
+                    .raw_channels(ChannelKind::Llm)
+                    .iter()
+                    .find(|channel| channel.id == channel_id)
+                    .map_or(channel_id, |channel| channel.provider_type.as_str()),
+                get("ark.endpoint").as_deref(),
+            ),
         llm_model: has("ark.model_id"),
         codex_oauth: false,
         omni_api_key: has("omni.api_key") || omni_headers_only_auth,

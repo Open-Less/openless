@@ -132,6 +132,7 @@ pub(super) fn export_sync_credentials_from_doc(doc: &VaultDocument) -> SyncCrede
             .iter()
             .filter(|(account, value)| {
                 public_credential_account(ns, account)
+                    && value.len() <= 4096
                     && public_credential_value_safe(account, value)
             })
             .map(|(k, v)| (k.clone(), v.clone()))

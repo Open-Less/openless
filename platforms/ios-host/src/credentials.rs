@@ -202,10 +202,10 @@ impl IosCredentialStore {
         mut record: OmniChannelRecord,
     ) -> Result<(), BackendError> {
         let trimmed = record.id.trim();
-        if trimmed.is_empty() {
+        if trimmed.is_empty() || trimmed != record.provider_type {
             return Err(BackendError::new(
                 BackendErrorCode::InvalidArgument,
-                "omni channel id must not be blank",
+                "omni channel id must match its provider type",
             ));
         }
         record.id = trimmed.to_owned();

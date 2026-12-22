@@ -727,17 +727,23 @@ async fn retranscribe_segment(
     } else {
         session.consume_pcm_chunk(pcm);
     }
-    let result = session.finish().await;
-    guard.disarm();
-    match result {
-        Ok(output) => Ok(RetranscriptionResult {
-            text: output.text,
-            source_text: None,
-            duration_ms: output.duration_ms,
-            channel: RetranscriptionChannel::Asr,
-            asr: attempted_asr,
-        }),
+    match session.finish().await {
+        Ok(output) => {
+            guard.disarm();
+            Ok(RetranscriptionResult {
+                text: output.text,
+                source_text: None,
+                duration_ms: output.duration_ms,
+                channel: RetranscriptionChannel::Asr,
+                asr: attempted_asr,
+            })
+        }
         Err(mut error) => {
+            // Reclaim stateful/native transcription sessions when finish fails
+            // (for example on timeout or bridge error). Keep `guard` armed until
+            // cancellation finishes so dropping mid-cancel still spawns cleanup.
+            let _ = session.cancel().await;
+            guard.disarm();
             error.retryable = !is_terminal_foundry_error(&error);
             Err(RetranscriptionFailure::with_asr(error, attempted_asr))
         }
@@ -1610,5 +1616,126 @@ mod tests {
         assert_eq!(failure.error.as_ref(), &error);
         assert_eq!(failure.clone().into_error(), error);
         assert_eq!(failure.into_message(), "foundry failed");
+    }
+
+    #[tokio::test]
+    async fn retranscription_finish_error_cancels_session_for_reclamation() {
+        let transcription = Arc::new(FixtureTranscriptionEngine::failing(BackendError::new(
+            BackendErrorCode::Platform,
+            "native request timed out: nativeTranscribeFinish",
+        )));
+        let (service, path) = service(
+            Arc::new(FixtureTextPolisher::successful("unused")),
+            transcription.clone(),
+        );
+
+        let failure = service.retranscribe_pcm(vec![1, 0, 2, 0]).await.unwrap_err();
+        assert_eq!(failure.error.code, BackendErrorCode::Platform);
+        assert!(failure.error.retryable);
+        assert_eq!(
+            transcription.cancel_count(),
+            1,
+            "failed finish must cancel the transcription session before returning"
+        );
+
+        let archive_failure = service
+            .retranscribe_archive(RetranscriptionRequest {
+                archive: Arc::new(InMemoryRecordingArchive {
+                    pcm: vec![3, 0, 4, 0],
+                }),
+                pipeline_mode: Some("traditional".into()),
+                style_pack_id: None,
+                omni_provider_id: None,
+                translation_active: false,
+                front_app: None,
+            })
+            .await
+            .unwrap_err();
+        assert_eq!(archive_failure.error.code, BackendErrorCode::Platform);
+        assert_eq!(transcription.cancel_count(), 2);
+        let _ = crate::fs_ops::remove_file(path);
+    }
+
+    #[tokio::test]
+    async fn dropped_retranscription_still_reclaims_session_via_cancel_guard() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        struct BlockingFinishEngine {
+            entered: Arc<tokio::sync::Notify>,
+            cancelled: Arc<tokio::sync::Notify>,
+            cancels: Arc<AtomicUsize>,
+        }
+
+        struct BlockingFinishSession {
+            entered: Arc<tokio::sync::Notify>,
+            cancelled: Arc<tokio::sync::Notify>,
+            cancels: Arc<AtomicUsize>,
+        }
+
+        impl crate::ports::AudioConsumer for BlockingFinishSession {
+            fn consume_pcm_chunk(&self, _pcm: &[u8]) {}
+        }
+
+        impl crate::ports::TranscriptionSession for BlockingFinishSession {
+            fn finish(&self) -> BoxFuture<'static, Result<crate::ports::TranscriptOutput, BackendError>> {
+                let entered = Arc::clone(&self.entered);
+                Box::pin(async move {
+                    entered.notify_one();
+                    std::future::pending().await
+                })
+            }
+
+            fn cancel(&self) -> BoxFuture<'static, Result<(), BackendError>> {
+                let cancelled = Arc::clone(&self.cancelled);
+                let cancels = Arc::clone(&self.cancels);
+                Box::pin(async move {
+                    cancels.fetch_add(1, Ordering::AcqRel);
+                    cancelled.notify_one();
+                    Ok(())
+                })
+            }
+        }
+
+        impl TranscriptionEngine for BlockingFinishEngine {
+            fn start(
+                &self,
+                _session_id: SessionId,
+                _context: Arc<DictationContext>,
+                _partials: Arc<dyn TextStreamSink>,
+            ) -> BoxFuture<'static, Result<Arc<dyn crate::ports::TranscriptionSession>, BackendError>> {
+                let session = Arc::new(BlockingFinishSession {
+                    entered: Arc::clone(&self.entered),
+                    cancelled: Arc::clone(&self.cancelled),
+                    cancels: Arc::clone(&self.cancels),
+                });
+                Box::pin(async move { Ok(session as Arc<dyn crate::ports::TranscriptionSession>) })
+            }
+        }
+
+        let entered = Arc::new(tokio::sync::Notify::new());
+        let cancelled = Arc::new(tokio::sync::Notify::new());
+        let cancels = Arc::new(AtomicUsize::new(0));
+        let engine = Arc::new(BlockingFinishEngine {
+            entered: Arc::clone(&entered),
+            cancelled: Arc::clone(&cancelled),
+            cancels: Arc::clone(&cancels),
+        });
+        let (service, path) = service(
+            Arc::new(FixtureTextPolisher::successful("unused")),
+            engine,
+        );
+
+        let handle = tokio::spawn(service.retranscribe_pcm(vec![1, 0, 2, 0]));
+        tokio::time::timeout(std::time::Duration::from_secs(2), entered.notified())
+            .await
+            .unwrap();
+        handle.abort();
+        let _ = handle.await;
+
+        tokio::time::timeout(std::time::Duration::from_secs(2), cancelled.notified())
+            .await
+            .unwrap();
+        assert_eq!(cancels.load(Ordering::Acquire), 1);
+        let _ = crate::fs_ops::remove_file(path);
     }
 }
