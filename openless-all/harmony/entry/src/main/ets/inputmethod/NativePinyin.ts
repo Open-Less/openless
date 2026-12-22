@@ -1,5 +1,5 @@
 // Mirrors the editor FIFO's state contract without running the Rime decoder.
-interface SelectionRow { text: string; consume_end: number; }
+export interface SelectionRow { text: string; consume_end: number; }
 interface NativeRow extends SelectionRow { id: string; }
 interface Reply { status: string | null; generation: string; revision: string; candidates: NativeRow[]; }
 interface Event { event: string; reply?: Reply; }
@@ -52,10 +52,38 @@ export function initialWords(raw: string): string[] {
     .map((entry: string): string => entry.slice(-1));
 }
 
+// Generated from the same pinned Rime resources as the shipped dictionaries.
+// A ':' key is a two-initial reading, never an alternative full syllable.
+const priors = new Map<string, string[]>();
+export function loadPinyinPriors(index: string[][]): void {
+  priors.clear();
+  for (const group of index) {
+    if (!Array.isArray(group) || !group.length || !/^(?:[a-z]{1,6}|:[bpmfdtnlgkhjqxrzcsyw]{2})$/.test(group[0])) continue;
+    const size = group[0].startsWith(':') ? 2 : 1;
+    priors.set(group[0], group.slice(1, 9).filter((word: string): boolean =>
+      typeof word === 'string' && word.length === size && /^[\u3400-\u9fff]+$/.test(word)));
+  }
+}
+
+// Only this pre-publication layer can add a missing exact dictionary row.
+// Reuse every native row (including partial selections) with its own boundary.
+export function selectionRows(raw: string, rows: SelectionRow[], complete: (part: string) => boolean): SelectionRow[] {
+  const expanded = rows.slice();
+  if (raw.length > 1 && complete(raw)) {
+    for (const word of priors.get(raw) || []) {
+      if (!rows.some((row: SelectionRow): boolean => row.text === word)) {
+        expanded.push({ text: word, consume_end: raw.length });
+      }
+    }
+  }
+  return spellingRows(raw, expanded, (row: SelectionRow): string => row.text, complete,
+    (row: SelectionRow): number => row.consume_end);
+}
+
 // Keep the original objects: a display index is neither an actor id nor a
 // consumption boundary. Explicit splits and mixed/initial spellings stay intact.
 export function spellingRows<T>(raw: string, rows: T[], text: (row: T) => string,
-  complete: (part: string) => boolean): T[] {
+  complete: (part: string) => boolean, consume?: (row: T) => number): T[] {
   if (!/^[a-z]+$/.test(raw)) return rows;
   const single = raw.length === 1;
   const syllable = single || complete(raw) || /^(zh|ch|sh)$/.test(raw);
@@ -74,7 +102,19 @@ export function spellingRows<T>(raw: string, rows: T[], text: (row: T) => string
     if (size > expected) secondary.push(row);
     else primary.push(row);
   }
-  return primary.concat(secondary);
+  const ranked = primary.concat(secondary);
+  if (single) return ranked;
+  const exact = complete(raw);
+  const prior = priors.get(exact ? raw : ':' + raw);
+  if (!prior || !prior.length || !ranked.length) return ranked;
+  // Only rescue a dictionary-leading abbreviation hidden beyond the first
+  // page. A very frequent native default keeps its position.
+  if (!exact && prior.includes(text(ranked[0]))) return ranked;
+  for (let i = exact ? prior.length - 1 : 0; i >= 0; i--) {
+    const pos = ranked.findIndex((row: T): boolean => text(row) === prior[i] && (!consume || consume(row) === raw.length));
+    if (pos > 0 && (exact || pos >= 6)) ranked.unshift(ranked.splice(pos, 1)[0]);
+  }
+  return ranked;
 }
 
 export class NativePinyin {
@@ -123,12 +163,13 @@ export class NativePinyin {
         }
         seen.add(row.id);
       }
-      reply.candidates = spellingRows(raw, reply.candidates, (row: NativeRow): string => row.text, this.complete);
     }
     if (String(this.sequence) !== request) throw new Error('原生候选已过期');
     this.raw = raw;
-    this.choices = reply && reply.candidates.length ? reply.candidates :
-      initialWords(raw).map((text: string): SelectionRow => ({ text: text, consume_end: 1 }));
+    this.choices = reply ? selectionRows(raw, reply.candidates, this.complete) : [];
+    if (!this.choices.length) {
+      this.choices = initialWords(raw).map((text: string): SelectionRow => ({ text: text, consume_end: 1 }));
+    }
     this.revision++;
     return this.snapshot();
   }

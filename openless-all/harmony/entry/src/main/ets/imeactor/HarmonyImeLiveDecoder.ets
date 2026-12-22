@@ -3,7 +3,7 @@ import nativeHost from 'libopenless_harmony.so';
 import { enterCandidateEditor, initializeRime, rimeRequest, rimeSessionGeneration, RimeState } from '../inputmethod/RimeClient';
 import { HarmonyContactNames } from './HarmonyContactNames';
 import { contactCompletions } from './ImeLocalContacts';
-import { initialWords, spellingRows } from '../inputmethod/NativePinyin';
+import { initialWords, selectionRows } from '../inputmethod/NativePinyin';
 import { pinyinComplete } from '../inputmethod/PinyinSyllables';
 
 interface DecodeJob { raw: string; resolve: (rows: string[]) => void; }
@@ -116,8 +116,9 @@ export class HarmonyImeLiveDecoder {
       if (!reply || reply.status !== null || !decimalId(reply.generation) || !decimalId(reply.revision) ||
         !Array.isArray(reply.candidates)) return [];
       const candidates: string[] = [];
-      const ordered = spellingRows(raw, reply.candidates.filter((row: NativeTextCandidate): boolean =>
-        !!row && typeof row.text === 'string' && row.text.length > 0), (row: NativeTextCandidate): string => row.text, pinyinComplete);
+      // publish_pro accepts only full-draft strings, not partial-consumption handles.
+      const ordered = selectionRows(raw, reply.candidates.filter((row: NativeTextCandidate): boolean =>
+        !!row && typeof row.text === 'string' && row.text.length > 0 && row.consume_end === raw.length), pinyinComplete);
       for (const candidate of ordered.slice(0, 16)) {
         if (candidate && typeof candidate.text === 'string' && candidate.text.length > 0 && !candidates.includes(candidate.text)) {
           candidates.push(candidate.text);

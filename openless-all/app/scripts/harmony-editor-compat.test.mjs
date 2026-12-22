@@ -29,6 +29,11 @@ vm.runInNewContext(
   { exports: securityExports },
 );
 const ownerExports = {};
+const toolExports = {};
+vm.runInNewContext(ts.transpileModule(readFileSync(
+  new URL('../../harmony/entry/src/main/ets/inputmethod/ImeTools.ets', import.meta.url), 'utf8'),
+  { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS } },
+).outputText, { exports: toolExports });
 vm.runInNewContext(ts.transpileModule(readFileSync(
   new URL('../../harmony/entry/src/main/ets/imeactor/ImeWriterOwner.ts', import.meta.url), 'utf8'),
   { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS } },
@@ -111,13 +116,22 @@ function host(
     revokeDraft() {}
   }
   const exports = {};
-  vm.runInNewContext(compiled, {
+  const backend = {
     ...frontendPolicy,
+    ...toolExports,
     exports,
     console,
     ...securityExports,
     LocalStorage: Storage,
     VoiceClient: Voice,
+    ImeVocabulary: class { matches() { return []; } remember() {} },
+    imeVocabularyDir: async () => '',
+    maybeSyncContactsVocabulary() {},
+    IME_CLIPBOARD_EPOCH_KEY: 'clipboard_epoch',
+    IME_CLIPBOARD_HISTORY_KEY: 'clipboard_history',
+    openImePreferences: async () => backend.preferences.getPreferences(),
+    prepareNativeLexicon: async dir => dir,
+    createNativePinyin: async (_, learning) => backend.rimeRequest('create', '', learning ? 'learning' : 'private'),
     ImeWriterOwner: ownerExports.ImeWriterOwner,
     // No transaction proof provider is installed on this ordinary API 23 editor.
     HarmonyImeLivePort: class { readNow() { return undefined; } },
@@ -217,7 +231,8 @@ function host(
         hasNext: false,
       };
     },
-  });
+  };
+  vm.runInNewContext(compiled, backend);
   const client = {
     getEditorAttribute,
     insertText: async (text) => {
@@ -1078,7 +1093,7 @@ const voiceEditor = (overrides = {}) => {
   return editor;
 };
 for (const reason of ['selection', 'unverified', 'moved', 'long', 'switched']) {
-  const editor = voiceEditor(reason === 'unverified' ? {getTextIndexAtCursorSync: undefined} :
+  const editor = voiceEditor(reason === 'unverified' ? {getEditorAttributeSync: undefined, getTextIndexAtCursorSync: undefined} :
     reason === 'switched' ? {getEditorAttributeSync: () => ({inputPattern:1, bundleName:'other'})} : {});
   await editor.drain();
   if (reason === 'selection') editor.session.observeSelection(0, 2);
@@ -1142,7 +1157,7 @@ for (const outcome of ['ack', 'reject', 'timeout', 'moved-before-dispatch']) {
   }});
   await editor.drain();
   editor.state.setOrCreate('actorEnabled', true); editor.state.setOrCreate('speechDraftEnabled', true);
-  await editor.session.startVoice(); await editor.session.stopVoice();
+  await editor.session.startVoice(); await editor.session.stopVoice('polish');
   assert.equal(editor.state.get('voicePhase'), 'review');
   editor.session.confirmVoice(); editor.session.confirmVoice();
   assert.equal(editor.state.get('voicePhase'), 'inserting');
@@ -1153,7 +1168,9 @@ for (const outcome of ['ack', 'reject', 'timeout', 'moved-before-dispatch']) {
   editor.session.confirmVoice(); await editor.drain();
   assert.equal(calls, outcome === 'moved-before-dispatch' ? 0 : 1);
 }
-const held = voiceEditor();
+// The synchronous cursor getter is optional; the host already reported a
+// collapsed selection and the synchronous editor attributes still match.
+const held = voiceEditor({ getTextIndexAtCursorSync: undefined });
 await held.drain();
 await held.session.startVoice(true);
 assert.equal(held.state.get('voiceHolding'), true);
@@ -1283,6 +1300,9 @@ await emptyVoice.session.startVoice(true);
 emptyVoice.session.releaseVoiceHold();
 await emptyVoice.drain();
 assert.deepEqual(emptyVoice.inserted, []);
+assert.equal(emptyVoice.state.get('voicePhase'), 'error');
+assert.match(emptyVoice.state.get('status'), /未识别到文字/);
+emptyVoice.session.cancelVoice();
 assert.equal(emptyVoice.state.get('voicePhase'), 'idle');
 console.log(
   'Harmony hold-to-talk: release, early release, cancellation, late results and empty recognition passed',

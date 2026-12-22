@@ -150,6 +150,15 @@ export struct ImeKey {
   onChoice: (value: string) => void = (value: string) => {}
   onResizeKeyboard: () => void = () => {}
   @State modeOpen: boolean = false
+  @LocalStorageProp('keyboardResetRevision') @Watch('resetModeFloat') keyboardResetRevision: number = 0
+  private resetModeFloat(): void {
+    // Hiding a retained window does not run aboutToDisappear. Retire both
+    // the window overlay and the inline fallback, without guarding a new tap.
+    if (!this.modeTap) return
+    this.modeOpen = false
+    this.modeGuardUntil = 0
+    this.hideModeOverlay()
+  }
   // HM-V3: window-level mode float (OverlayManager). overlayFailed falls back
   // to the in-key layer only if the overlay manager is unavailable.
   @State overlayFailed: boolean = false
@@ -684,20 +693,8 @@ export struct ImeKey {
   aboutToDisappear(): void {
     this.cancelChoice()
     this.hideModeOverlay()
-    // A hold-to-talk space bar unmounts when the panel swaps to the voice page
-    // and the finger is still down: detach the hold and stop only the local
-    // timers. releaseVoiceHold() from the panel root touch finishes it; never
-    // cancelVoiceHold() from here, or recording dies the moment it starts.
-    if (this.hold === 'voice' && this.consumed) {
-      session.detachVoiceHold()
-      clearTimeout(this.timer)
-      this.timer = -1
-      this.pressed = false
-      this.pointer = -1
-      if (this.arbiter) this.arbiter.unregister(this.regId())
-      return
-    }
-    if (this.hold === 'voice') session.detachVoiceHold()
+    // The voice overlay preserves the original space key. A real unmount
+    // invalidates its pointer; never treat that as consent to insert.
     if (this.arbiter) this.arbiter.unregister(this.regId())
     else if (!this.pressed) { clearTimeout(this.timer); this.timer = -1 }
     else this.finish(true)
@@ -720,7 +717,7 @@ export struct ImeKey {
       return
     }
     e.stopPropagation()
-    if (e.type === TouchType.Cancel) { this.finish(true); return }
+    if (e.type === TouchType.Cancel || (this.hold === 'voice' && e.touches.length > 1)) { this.finish(true); return }
     const point = e.changedTouches.find((p: TouchObject) => e.type === TouchType.Down || p.id === this.pointer)
     if (!point) return
     if (e.type === TouchType.Down) {
@@ -753,6 +750,7 @@ export struct ImeKey {
         this.deleteSteps = dy > 48 || dx > -20 ? 0 : Math.min(128, Math.floor(-dx / 20))
         return
       }
+      if (this.hold === 'voice' && this.consumed && !this.dragging) session.moveVoiceHold(dy)
       // A live overlay stroke owns the surface: the space row keeps its drag disabled.
       if (this.hold === 'voice' && !this.consumed && !this.inkStroke && Math.abs(dx) > 18 &&
         Math.abs(dx) > Math.abs(dy) * 1.2) {
@@ -770,7 +768,10 @@ export struct ImeKey {
       if (this.hold === 'voice' && !this.consumed) {
         if (Math.abs(dx) > 18 || Math.abs(dy) > 18) clearTimeout(this.timer)
       } else if (Math.abs(dx) > 8 || Math.abs(dy) > 8) clearTimeout(this.timer)
-    } else if (e.type === TouchType.Up) this.finish(false)
+    } else if (e.type === TouchType.Up) {
+      if (this.hold === 'voice' && this.consumed && !this.dragging) session.moveVoiceHold(point.windowY - this.start)
+      this.finish(false)
+    }
   }
 
   @Builder face() {

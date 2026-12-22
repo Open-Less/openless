@@ -581,13 +581,24 @@ export struct ImeHeaderBar {
     this.pinyinScroller.scrollTo({ xOffset: target, yOffset: 0 })
   }
   private pinyinScroller: Scroller = new Scroller()
+  private editFontSize(): string {
+    return this.editing && this.editHeight() >= 30 ? '17vp' : '13vp'
+  }
   @Builder pinyinBar() {
     Scroll(this.pinyinScroller) {
       Stack({ alignContent: Alignment.Start }) {
         Row() {
           ForEach(Array.from(this.displayMap().display), (ch: string, index: number) => {
-            Text(ch).fontSize('13vp')
-              .fontColor(ch === "'" ? ImeTheme.secondary : ImeTheme.label)
+            Text(ch).fontSize(this.editFontSize()).fontWeight(FontWeight.Medium)
+              .fontColor(ImeTheme.label)
+              // Tight opposing shadows follow glyph contours, not the text box.
+              // The surface resource is light in day mode and dark at night.
+              .textShadow([
+                { radius: 0.5, offsetX: -0.8, offsetY: 0, color: ImeTheme.panel },
+                { radius: 0.5, offsetX: 0.8, offsetY: 0, color: ImeTheme.panel },
+                { radius: 0.5, offsetX: 0, offsetY: -0.8, color: ImeTheme.panel },
+                { radius: 0.5, offsetX: 0, offsetY: 0.8, color: ImeTheme.panel }
+              ])
               .maxLines(1).padding({ left: 1.5, right: 1.5 })
               .onAreaChange((_previous: Area, current: Area) => this.measureChar(ch, index, current))
               .accessibilityText(`拼音字符 ${index + 1}`)
@@ -597,8 +608,9 @@ export struct ImeHeaderBar {
             if (current.width !== _previous.width) this.followCaret()
           })
         // Keep the only caret inside the scroll content so it moves with the ink.
-        Rect().width(1.6).height(Math.min(22, this.editHeight() - 4))
-          .fill(ImeTheme.accent).offset({ x: this.caretX() - 0.8 })
+        Rect().width(2).height(Math.min(24, this.editHeight() - 4))
+          .fill(ImeTheme.accent).stroke(ImeTheme.label).strokeWidth('0.6vp')
+          .offset({ x: this.caretX() - 1 })
           .hitTestBehavior(HitTestMode.None).accessibilityText('拼音光标')
       }
     }.scrollable(ScrollDirection.Horizontal).scrollBar(BarState.Off).align(Alignment.Start)

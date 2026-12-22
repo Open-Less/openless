@@ -5,9 +5,10 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
-import test from 'node:test';
+import test, { before, describe } from 'node:test';
 import vm from 'node:vm';
-import ts from 'typescript';
+import { createRequire } from 'node:module';
+const ts = createRequire(import.meta.url)('typescript');
 
 const source = readFileSync(new URL('../../harmony/entry/src/main/ets/pages/InputMethodPanel.ets', import.meta.url), 'utf8');
 function marked(name) {
@@ -16,14 +17,14 @@ function marked(name) {
   assert.ok(start >= 0 && end > start, name);
   return source.slice(start, end);
 }
-function member(name) {
-  const start = source.search(new RegExp(`\\n  (?:private )?${name}\\(`));
+function member(name, text = source) {
+  const start = text.search(new RegExp(`\\n  (?:private )?${name}\\(`));
   assert.ok(start >= 0, `${name} exists`);
-  let index = source.indexOf('{', start);
+  let index = text.indexOf('{', start);
   let depth = 0;
-  for (; index < source.length; index++) {
-    if (source[index] === '{') depth++;
-    if (source[index] === '}' && --depth === 0) return source.slice(start, index + 1);
+  for (; index < text.length; index++) {
+    if (text[index] === '{') depth++;
+    if (text[index] === '}' && --depth === 0) return text.slice(start, index + 1);
   }
   assert.fail(`unclosed member ${name}`);
 }
@@ -47,8 +48,85 @@ function expressions(text, attribute = 'enabled') {
 const evaluate = (expression, state) => new Function(`return (${expression});`).call(state);
 const api = {};
 const voiceEntryEffects = [];
+const read = name => readFileSync(new URL(`../../harmony/entry/src/main/ets/${name}.ets`, import.meta.url), 'utf8');
+function componentProbe(text, names, globals = {}) {
+  const methods = names.map(name => member(name, text)).join('\n');
+  const exports = {};
+  vm.runInNewContext(ts.transpileModule(`export class Probe { ${methods} }`, {
+    compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS },
+  }).outputText, { exports, ...globals });
+  return new exports.Probe();
+}
+
+test('current: emoji has a single vertical grid, category-specific columns and fixed footer', () => {
+  const text = read('components/ime/ImeEmojiPanel');
+  const p = componentProbe(text, ['isKaomojiCategory', 'isWechatCategory', 'columns', 'glyphSizeFor', 'show']);
+  const positions = [];
+  p.scroller = { scrollTo: ({ xOffset, yOffset }) => positions.push([xOffset, yOffset]) };
+  p.show('颜文字');
+  assert.equal(p.columns(), 3);
+  assert.equal(p.glyphSizeFor('(＾▽＾)'), 14);
+  p.show('最近');
+  assert.equal(p.columns(), 8);
+  assert.equal(p.glyphSizeFor('😀'), 25);
+  assert.equal(p.glyphSizeFor('(＾▽＾)'), 13);
+  assert.deepEqual(positions, [[0, 0], [0, 0]]);
+  const body = text.slice(text.lastIndexOf('  build()')).replace(/\/\/.*$/gm, '');
+  assert.match(body, /Text\(this.heading\(\)\).*?Grid\(this.scroller\).*?layoutWeight\(1\)/s);
+  assert.equal(body.match(/Scroll\(/g)?.length, 1);
+  assert.ok(body.includes('.scrollable(ScrollDirection.Horizontal)'));
+  assert.ok(body.includes("back: true, onTap: () => { this.panel = '' }"));
+  assert.ok(body.includes('.onClick(() => session.insertKaomoji(value))'));
+  assert.ok(body.includes('.onClick(() => session.backspace())'));
+  assert.ok(body.includes(".width('100%').height(46)"));
+});
+
+test('current: live repeat authority expires on release and cannot revive on a new press', () => {
+  const text = read('inputmethod/InputSession');
+  const p = componentProbe(text, ['beginDeletePress', 'endDeletePress', 'backspace'], { imeStorage: { get: () => true } });
+  const calls = [];
+  Object.assign(p, { deletePress: 0, playKeySound() {}, live: { backspace: valid => calls.push(valid) } });
+  p.backspace(true);
+  assert.equal(calls.length, 0);
+  p.beginDeletePress();
+  p.backspace(true);
+  assert.equal(calls[0](), true);
+  p.endDeletePress();
+  assert.equal(calls[0](), false);
+  p.beginDeletePress();
+  assert.equal(calls[0](), false);
+  p.backspace(true);
+  assert.equal(calls[1](), true);
+  p.liveQuarantined = true;
+  p.backspace();
+  p.backspace(true);
+  assert.equal(calls.length, 2);
+});
+
+test('current: compact voice routes review, copy-only, recording and busy phases separately', () => {
+  const effects = [];
+  const session = {};
+  for (const name of ['startVoice', 'cancelVoice', 'stopVoice', 'confirmVoice', 'copyVoice']) {
+    session[name] = () => effects.push(name);
+  }
+  const p = componentProbe(read('components/ime/ImeVoicePanel'), ['copyOnly', 'tap', 'micDiameter'], { session });
+  p.compact = true;
+  for (const height of [100, 148, 200, 244, 324, 384, 444]) {
+    p.windowHeight = height;
+    assert.ok(p.micDiameter() >= 44 && p.micDiameter() <= 60 && p.micDiameter() + 48 <= height);
+  }
+  for (const phase of ['starting', 'processing', 'inserting', 'recording', 'review', 'preview_only', 'outcome_unknown', 'idle']) {
+    p.phase = phase;
+    p.tap();
+  }
+  assert.deepEqual(effects, ['stopVoice', 'confirmVoice', 'copyVoice', 'copyVoice', 'startVoice']);
+});
+
+// Keep the unresolved monolithic contracts visible in unfiltered runs.
+describe('original Panel contracts', () => {
+before(() => {
 const methods = ['localPanelEditing', 'menuSplit', 'menuTileSize', 'menuTileSelected', 'toolTabWidth', 'voiceBody',
-  'voiceCanStart', 'floatingVoice', 'toolbarBrandWidth', 'clipboardEditorAllowed'].map(member).join('\n');
+  'voiceCanStart', 'floatingVoice', 'toolbarBrandWidth', 'clipboardEditorAllowed'].map(name => member(name)).join('\n');
 vm.runInNewContext(ts.transpileModule(
   `${marked('harmony-header-geometry')}\n${marked('harmony-voice-ui')}\n${marked('harmony-panel-ui')}\nexport class PanelProbe {${methods}\n}`,
   { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS } },
@@ -57,6 +135,7 @@ vm.runInNewContext(ts.transpileModule(
   panelLayout: { select: mode => voiceEntryEffects.push(`layout:${mode}`) },
   inputSession: { startVoice: () => voiceEntryEffects.push('start') },
 });
+ });
 const ready = {
   fullAccess: true, connected: true, editorVerified: true, password: false, pendingCommit: false,
   commitNeedsConfirmation: false, writeInFlight: false, preedit: '', chinese: true, rimeReady: true,
@@ -519,4 +598,6 @@ test('Android keyboard surfaces and slate action palette resolve in both appeara
     assert.notEqual(palette.get('ime_panel_surface'), palette.get('ime_panel_elevated'));
     assert.notEqual(palette.get('ime_panel_elevated'), palette.get('ime_panel_selected'));
   }
+});
+
 });

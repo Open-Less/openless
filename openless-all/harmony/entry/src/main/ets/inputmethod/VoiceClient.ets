@@ -253,7 +253,8 @@ export class VoiceClient {
         const result = await run.systemResult;
         this.check(run);
         run.systemSpeech.dispose();
-        if (intent) throw new Error('系统离线识别不支持润色或翻译，请切换语音渠道');
+        // complete_external_transcription already applied the configured Core polisher.
+        if (intent === 'translate' || choice) throw new Error('系统听写不支持指定翻译或风格，请切换语音渠道');
         return result;
       }
       await this.dispose(run, false);
@@ -271,7 +272,7 @@ export class VoiceClient {
       if (!reply.ok) throw new Error(reply.error || '识别失败，请检查渠道设置');
       if (intent) {
         run.speech?.close();
-        if (!reply.value.polishedText) throw new Error('未获得处理结果，请检查润色或翻译设置');
+        if (!reply.value.polishedText && intent !== 'default') throw new Error('未获得处理结果，请检查润色或翻译设置');
         return reply.value;
       }
       if (run.speech) {

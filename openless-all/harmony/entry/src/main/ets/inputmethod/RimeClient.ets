@@ -1,5 +1,5 @@
 import { pinyinComplete } from './PinyinSyllables';
-import { NativePinyin, PinyinState } from './NativePinyin';
+import { NativePinyin, PinyinState, loadPinyinPriors } from './NativePinyin';
 import { resourceManager } from '@kit.LocalizationKit';
 import { fileIo as fs } from '@kit.CoreFileKit';
 import nativeHost from 'libopenless_harmony.so';
@@ -286,6 +286,13 @@ export function prepareNativeLexicon(filesDir: string, resources: resourceManage
 async function copyNativeLexicon(filesDir: string, resources: resourceManager.ResourceManager): Promise<string> {
   const dir = filesDir + '/ime-native-assets-v1';
   if (!exists(dir)) fs.mkdirSync(dir);
+  try {
+    const bytes = await resources.getRawFileContent('native-ime/pinyin-priors.json');
+    loadPinyinPriors(JSON.parse(util.TextDecoder.create('utf-8').decodeToString(bytes)) as string[][]);
+  } catch (_) {
+    // An OLX-only package still has the existing native candidate path.
+    loadPinyinPriors([]);
+  }
   const required = ['base.olx', 'characters.olx', 'english.olx', 'native-olx-sources.json'];
   for (const name of required.concat(['zh.tsv', 'en.tsv', 'emoji_word.txt', 'emoji_category.txt', 'rime-emoji-LICENSE', 'rime-emoji-AUTHORS'])) {
     let bytes: Uint8Array;

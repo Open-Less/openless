@@ -74,6 +74,7 @@ class InputPanelState {
   fullAccess: boolean = false;
   securityStatus: string = ImeSecurityPolicy.status(IME_SECURITY_UNKNOWN);
   connected: boolean = false;
+  keyboardResetRevision: number = 0;
   status: string = '等待输入框';
   enterLabel: string = '换行';
   chinese: boolean = true;
@@ -119,6 +120,7 @@ class InputPanelState {
   editorVerified: boolean = false;
   voicePhase: string = 'idle';
   voiceHolding: boolean = false;
+  voiceCancelArmed: boolean = false;
   englishWord: string = '';
   englishCandidates: string[] = [];
   voiceText: string = '';
@@ -164,7 +166,6 @@ interface RestrictedEditGrant {
 // queued operation across inputStop/inputStart or inspect another app's text.
 class InputSession {
   private voiceStreaming: boolean = false;
-  private voiceDetachedHold: boolean = false;
   private englishWord: string = '';
   private englishCandidates: string[] = [];
   private voiceWriteConsumed: boolean = false;
@@ -196,7 +197,13 @@ class InputSession {
     imeStorage.setOrCreate('actorActive',false);imeStorage.setOrCreate('actorRows',[] as LiveRow[]);imeStorage.setOrCreate('actorStudio',{raw:'',source:'zh',target:'en',preview:'',status:'',ink:[]} as LiveStudio);if(wasLive){imeStorage.setOrCreate('preedit','');imeStorage.setOrCreate('candidates',[] as string[]);}
     imeStorage.setOrCreate('actorBlocked',this.liveQuarantined);
   }
+  // The panel window can outlive both keyboardHide and a client replacement.
+  // Never publish this from keyboardShow, layout refresh or candidate updates.
+  private resetKeyboardUi(): void {
+    imeStorage.setOrCreate('keyboardResetRevision', (imeStorage.get<number>('keyboardResetRevision') || 0) + 1);
+  }
   suspendActor():void{
+    this.resetKeyboardUi();
     this.cancelFrontend();this.actorSuspended=true;if(this.live)this.stopLive();
     // Keyboard hidden / app backgrounded: stop clipboard polling and drop the
     // security-component temporary grant (the system revokes it on background).
@@ -1416,7 +1423,6 @@ class InputSession {
   private voiceGeneration: number = 0;
   private voiceReleaseRequested: boolean = false;
   private voiceIntent: string = '';
-  private voiceAutoConfirm: boolean = false;
   // Literal digits typed while a pinyin composition is active stay in the
   // preedit/candidate state instead of committing the first candidate + digit.
   private compositionDigits: string = '';
@@ -1920,6 +1926,7 @@ class InputSession {
     this.compatibilityEditor = false;
     this.plainBundle = '';
     imeStorage.setOrCreate('connected', true);
+    this.resetKeyboardUi();
     imeStorage.setOrCreate('status', '可输入');
     imeStorage.setOrCreate('enterLabel', '换行');
     imeStorage.setOrCreate('rimeReady', false);
@@ -2030,6 +2037,7 @@ class InputSession {
     if (session) rimeRequest('destroy', session).catch(() => {});
     this.resetCandidates();
     imeStorage.setOrCreate('connected', false);
+    this.resetKeyboardUi();
     imeStorage.setOrCreate('editorVerified', false);
     imeStorage.setOrCreate('status', '等待输入框');
   }
@@ -3775,24 +3783,25 @@ class InputSession {
     });
   }
 
+  private voiceError(message: string): void {
+    this.cancelVoice();
+    imeStorage.setOrCreate('status', message);
+    imeStorage.setOrCreate('voicePhase', 'error');
+  }
+
   async startVoice(holdToTalk: boolean = false): Promise<void> {
     const context = this.context;
     const client = this.client;
-    if (!context || !client || !this.voiceAllowed() || imeStorage.get<string>('voicePhase') !== 'idle') return;
+    if (!context || !client || imeStorage.get<string>('voicePhase') !== 'idle') return;
+    if (!this.voiceAllowed()) { this.voiceError('当前输入框不支持语音，请检查输入框及安全模式'); return; }
     this.voiceWriteConsumed = false;
-    this.voiceDetachedHold = false;
     this.voiceIntent = '';
-    this.voiceAutoConfirm = false;
-    if (!imeStorage.get<boolean>('editorVerified')) {
-      imeStorage.setOrCreate('status', '当前输入框不支持语音，请在系统原生应用中使用');
-      return;
-    }
-    if (imeStorage.get<boolean>('pendingCommit')) { imeStorage.setOrCreate('status', '请先重新确认待写入的候选词'); return; }
+    if (imeStorage.get<boolean>('pendingCommit')) { this.voiceError('请先重新确认待写入的候选词'); return; }
     if (this.encoding || imeStorage.get<string>('preedit')) {
-      imeStorage.setOrCreate('status', '请先确认当前拼音编码，再开始语音');
+      this.voiceError('请先确认当前拼音编码，再开始语音');
       return;
     }
-    if (!this.requireFullAccess('语音输入')) return;
+    if (!this.requireFullAccess('语音输入')) { this.voiceError('语音输入需要完整访问权限'); return; }
     const generation = this.generation;
     const queueEpoch = this.queueEpoch;
     const voiceGeneration = ++this.voiceGeneration;
@@ -3822,14 +3831,11 @@ class InputSession {
       }
       if (generation !== this.generation || voiceGeneration !== this.voiceGeneration ||
         client !== this.client || queueEpoch !== this.queueEpoch || session !== this.rimeSession) return;
-      if (!this.requireFullAccess('语音输入')) { this.cancelVoice(); return; }
+      if (!this.requireFullAccess('语音输入')) { this.voiceError('语音输入需要完整访问权限'); return; }
       if (this.voiceReleaseRequested) {
         // Released before the microphone started: finish cleanly without
         // opening a recording or letting stopVoice run against a missing run.
-        this.voiceAutoConfirm = false;
-        imeStorage.setOrCreate('voicePhase', 'idle');
-        imeStorage.setOrCreate('voiceHolding', false);
-        imeStorage.setOrCreate('status', '语音已取消');
+        this.voiceError('麦克风尚未就绪，请按住至开始录音');
         return;
       }
       this.voiceGrant = this.restrictedGrant();
@@ -3838,9 +3844,7 @@ class InputSession {
         if (generation === this.generation && voiceGeneration === this.voiceGeneration) imeStorage.setOrCreate('voiceLevel', level);
       }, (message: string) => {
         if (generation === this.generation && voiceGeneration === this.voiceGeneration) {
-          imeStorage.setOrCreate('voicePhase', 'idle');
-          imeStorage.setOrCreate('voiceHolding', false);
-          imeStorage.setOrCreate('status', '语音提示：' + message);
+          this.voiceError('语音提示：' + message);
         }
       }, this.voiceStreaming ? (frame: SpeechFrame): void => {
         const phase = imeStorage.get<string>('voicePhase') || 'idle';
@@ -3863,39 +3867,30 @@ class InputSession {
       imeStorage.setOrCreate('voicePhase', 'recording');
       imeStorage.setOrCreate('status', holdToTalk ? '正在录音，松开空格识别并输入' : '正在录音，点结束识别并输入');
     } catch (error) {
-      this.voiceAutoConfirm = false;
       if (generation === this.generation && voiceGeneration === this.voiceGeneration) {
         const phase = imeStorage.get<string>('voicePhase');
         if (phase === 'starting' || phase === 'recording') {
-          imeStorage.setOrCreate('voicePhase', 'idle');
-          imeStorage.setOrCreate('voiceHolding', false);
-          imeStorage.setOrCreate('status', '语音提示：' + (error as Error).message);
+          this.voiceError('语音提示：' + (error as Error).message);
         }
       }
     }
   }
 
-  releaseVoiceHold(intent: string = ''): void {
-    if (!imeStorage.get<boolean>('voiceHolding') && !this.voiceDetachedHold) return;
-    if (intent === 'cancel') { this.cancelVoiceHold(); return; }
-    // HM-T3 (3): releasing the hold with no explicit gesture ends recording
-    // by default, runs the polish pass, and inserts the polished text directly
-    // into the focused editor (no upward three-way swipe required).
-    const defaultRelease = intent === '';
-    this.voiceIntent = defaultRelease ? 'polish' : intent;
-    this.voiceAutoConfirm = defaultRelease;
-    imeStorage.setOrCreate('voiceHolding', false);
-    this.voiceDetachedHold = false;
-    this.voiceReleaseRequested = true;
-    // Phase `starting` is owned by startVoice(): it observes the release flag
-    // and calls stopVoice() once the run exists, so one release can never
-    // double-stop the same VoiceClient run (or stop before it is created).
-    if (imeStorage.get<string>('voicePhase') === 'recording') this.stopVoice(this.voiceIntent);
+  moveVoiceHold(dy: number): void {
+    if (!imeStorage.get<boolean>('voiceHolding')) return;
+    const armed = imeStorage.get<boolean>('voiceCancelArmed') === true;
+    const next = dy <= (armed ? -30 : -44);
+    if (armed !== next) imeStorage.setOrCreate('voiceCancelArmed', next);
   }
 
-  /** Panel unmount while holding: do not cancel recording the user is still holding. */
-  detachVoiceHold(): void {
-    if (imeStorage.get<boolean>('voiceHolding')) this.voiceDetachedHold = true;
+  releaseVoiceHold(intent: string = ''): void {
+    if (!imeStorage.get<boolean>('voiceHolding')) return;
+    if (intent === 'cancel' || imeStorage.get<boolean>('voiceCancelArmed')) { this.cancelVoice(); return; }
+    imeStorage.setOrCreate('voiceHolding', false);
+    this.voiceIntent = intent || 'default';
+    this.voiceReleaseRequested = true;
+    // During startup the sole stop owner is startVoice, once a run exists.
+    if (imeStorage.get<string>('voicePhase') === 'recording') this.stopVoice(this.voiceIntent);
   }
 
   cancelVoiceHold(): void {
@@ -3914,12 +3909,11 @@ class InputSession {
     imeStorage.setOrCreate('voiceLevel', 0);
     imeStorage.setOrCreate('status', '正在识别');
     try {
-      if (intent === 'polish' || intent === 'translate') this.voiceIntent = intent;
+      if (intent === 'default' || intent === 'polish' || intent === 'translate') this.voiceIntent = intent;
       const result = await this.voice.stop(this.voiceIntent, choice);
       if (generation !== this.generation || voiceGeneration !== this.voiceGeneration) return;
       if (!this.requireFullAccess('语音输入')) {
-        imeStorage.setOrCreate('voicePhase', 'idle');
-        imeStorage.setOrCreate('voiceText', '');
+        this.voiceError('语音输入需要完整访问权限');
         return;
       }
       if(!this.voiceAllowed()){this.cancelVoice();return;}
@@ -3928,23 +3922,16 @@ class InputSession {
         imeStorage.setOrCreate('speechWords', []);
         imeStorage.setOrCreate('speechWordRevision', '');
       }
-      const text = result.polishedText || result.rawText;
-      const autoConfirm = this.voiceAutoConfirm;
-      this.voiceAutoConfirm = false;
+      const text = result.polishedText?.trim() ? result.polishedText : result.rawText;
+      if (!text?.trim()) { this.voiceError('未识别到文字，请重新录音'); return; }
       imeStorage.setOrCreate('voiceText', text);
-      if (text && !this.canInsertVoice(text)) { this.previewVoice(); return; }
-      imeStorage.setOrCreate('voicePhase', text ? 'review' : 'idle');
-      imeStorage.setOrCreate('status', text ? '正在写入识别结果' : '语音提示：未识别到文字，请重新录音');
-      // Ordinary dictation auto-inserts, streaming or not; a hold-release
-      // default polish take also auto-inserts its polished result. Explicit
-      // polish/translate gestures keep the manual review step.
-      if (text && (!this.voiceIntent || autoConfirm)) this.confirmVoice();
-      else if (text) imeStorage.setOrCreate('status','草稿已落定，请确认写入；迟到建议不自动替换');
+      if (!this.canInsertVoice(text)) { this.previewVoice(); return; }
+      imeStorage.setOrCreate('voicePhase', 'review');
+      if (!this.voiceIntent || this.voiceIntent === 'default') this.confirmVoice();
+      else imeStorage.setOrCreate('status', '请确认后上屏');
     } catch (error) {
-      this.voiceAutoConfirm = false;
       if (generation === this.generation && voiceGeneration === this.voiceGeneration) {
-        imeStorage.setOrCreate('voicePhase', 'idle');
-        imeStorage.setOrCreate('status', '语音提示：' + (error as Error).message);
+        this.voiceError('语音提示：' + (error as Error).message);
       }
     }
   }
@@ -3973,7 +3960,8 @@ class InputSession {
         attr.inputPattern === inputMethodEngine.PATTERN_PASSWORD_NUMBER ||
         attr.inputPattern === inputMethodEngine.PATTERN_PASSWORD_SCREEN_LOCK ||
         attr.inputPattern === inputMethodEngine.PATTERN_NEW_PASSWORD) return false;
-      if (attr.inputPattern !== inputMethodEngine.PATTERN_TEXT && this.plainBundle) return false;
+      if (this.plainBundle && (attr.inputPattern !== inputMethodEngine.PATTERN_TEXT ||
+        attr.bundleName !== this.plainBundle)) return false;
     } catch (_) { return false; }
     return true;
   }
@@ -4008,17 +3996,14 @@ class InputSession {
       if (id !== this.voiceGeneration || imeStorage.get<string>('voicePhase') !== 'inserting') return;
       if (grant !== this.voiceGrant || !this.canInsertVoice(text)) { this.previewVoice(); return; }
       let ok = false;
+      let timer: number = -1;
       try {
-        // Consume at dispatch. Synchronous dispatch on ordinary editors is
-        // the same path the live port and ink anchor already use; the async
-        // ack is only corroboration, never a second dispatch.
+        // Both API variants perform a write. Consume before the only dispatch;
+        // an exception or negative acknowledgement is not permission to retry.
         this.voiceWriteConsumed = true;
-        grant.client.insertTextSync(text);
-        ok = true;
-        grant.client.insertText(text).catch(() => {});
-      } catch (_) {
-        try { ok = await grant.client.insertText(text); } catch (__) { ok = false; }
-      }
+        const deadline = new Promise<boolean>((resolve) => { timer = setTimeout(() => resolve(false), 800); });
+        ok = await Promise.race([grant.client.insertText(text), deadline]);
+      } catch (_) { ok = false; } finally { clearTimeout(timer); }
       if (id !== this.voiceGeneration || grant.generation !== this.generation) return;
       if (ok === true) {
         imeStorage.setOrCreate('voiceText', '');
@@ -4038,8 +4023,7 @@ class InputSession {
 
   cancelVoice(): void {
     const phase = imeStorage.get<string>('voicePhase');
-    this.voiceDetachedHold = false;
-    this.voiceAutoConfirm = false;
+    imeStorage.setOrCreate('voiceCancelArmed', false);
     this.voiceGeneration++;
     this.voiceGrant = null;
     this.voiceReleaseRequested = false;

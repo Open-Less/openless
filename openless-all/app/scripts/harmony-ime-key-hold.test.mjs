@@ -1,22 +1,12 @@
 #!/usr/bin/env node
-/**
- * 真实 KeyHoldGesture 纯策略 + 真实 Panel 私有触摸分发（handleKeyTouch 等）的 Node 契约测试。
- *
- * 读取工作区真实 .ets 源，用 typescript.transpileModule 转译后在 vm 执行：
- *  - KeyHoldGesture.ets：直接实例化真实 policy；
- *  - InputMethodPanel.ets：抽取 keyHoldContext/sync/invalidate/areaSize/applyHoldResult/
- *    handleKeyTouch 六个真实方法，装进探针类驱动触摸事件（不是复制实现）。
- * 再对 Panel 的 builder 接线做源码断言。不跑 Hvigor/SDK、不连设备、不签名。
- *
- * 本轮（Root review 后）重点反向覆盖：
- *  1) tap 不得在滑出/多指取消/上下文失效后补发，且同一 press 只能 consume 一次；
- *  2) 真实触摸 Up 之后的迟到 onAction 不得用隐式按压复活；隐式按压只用于无 touch 无障碍；
- *  3) 真实触摸尚未得到 onAreaChange 几何时拒绝 hold/repeat，未知几何不是“任意滑走也可提交”。
- */
+// current: real ImeKey timer and ImeTouchArbiter dispatch. The original
+// monolithic Panel contracts remain separate until all have equivalents.
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
-import ts from 'typescript';
+import { createRequire } from 'node:module';
+import test from 'node:test';
+const ts = createRequire(import.meta.url)('typescript');
 
 const read = (relative) => readFileSync(new URL(relative, import.meta.url), 'utf8');
 const panelSource = read('../../harmony/entry/src/main/ets/pages/InputMethodPanel.ets');
@@ -31,6 +21,117 @@ vm.runInNewContext(transpile(policySource), { exports: policyExports, console })
 const { KeyHoldGesture } = policyExports;
 assert.equal(typeof KeyHoldGesture, 'function', 'KeyHoldGesture.ets 必须导出纯策略类');
 
+const key = read('../../harmony/entry/src/main/ets/components/ime/ImeKey.ets');
+const arbiter = read('../../harmony/entry/src/main/ets/components/ime/ImeTouchArbiter.ets');
+const TouchType = { Down: 0, Up: 1, Move: 2, Cancel: 3 };
+function event(type, id = 1, x = 20, y = 20, multi = false) {
+  const point = { id, windowX: x, windowY: y };
+  return { type, changedTouches: [point], stopPropagation() {},
+    touches: multi ? [point, { ...point, id: 2 }] : type === TouchType.Up ? [] : [point] };
+}
+
+// Use the actual timer callbacks. No policy mock decides whether a touch commits.
+function fixture(label = '空格') {
+  const effects = [];
+  const timers = new Map();
+  let sequence = 0;
+  const session = { version: 1, bindingVersion: () => session.version };
+  for (const method of ['startVoice', 'releaseVoiceHold', 'cancelVoiceHold', 'moveVoiceHold',
+    'beginDeletePress', 'endDeletePress', 'backspace', 'actorMoveCursor']) {
+    session[method] = (...args) => effects.push([method, ...args]);
+  }
+  const sandbox = { exports: {}, TouchType, session,
+    setTimeout(fn, delay) { timers.set(++sequence, { fn, delay }); return sequence; },
+    clearTimeout(id) { timers.delete(id); } };
+  const start = key.indexOf('private repeatDelete(');
+  const end = key.indexOf('@Builder face()', start);
+  assert.ok(start > 0 && end > start);
+  vm.runInNewContext(transpile(`export class Key { ${key.slice(start, end)} }`), sandbox);
+  const cap = Object.assign(new sandbox.exports.Key(), {
+    label, hold: label === '空格' ? 'voice' : '', delay: 350, deleteSteps: -1, pointer: -1,
+    live: true, tapKey: () => effects.push(['tap']), cancelChoice() {}, hideModeOverlay() {},
+  });
+  return { cap, session, effects, timers, sandbox,
+    fire() {
+      assert.equal(timers.size, 1);
+      const [[id, timer]] = timers;
+      timers.delete(id);
+      timer.fn();
+      return timer.delay;
+    } };
+}
+
+for (const label of ['空格', '⌫']) {
+  test(`current: ${label}: short tap commits once, no timer survives Up or rebind`, () => {
+    const { cap, session, effects, timers, fire } = fixture(label);
+    cap.touch(event(TouchType.Down));
+    cap.touch(event(TouchType.Up));
+    cap.touch(event(TouchType.Up));
+    assert.equal(timers.size, 0);
+    assert.equal(effects.filter(([name]) => name === 'tap').length, 1);
+    cap.touch(event(TouchType.Down));
+    session.version++;
+    fire();
+    cap.touch(event(TouchType.Up));
+    assert.deepEqual(effects.filter(([name]) => !name.endsWith('DeletePress')), [['tap']]);
+    assert.equal(timers.size, 0);
+  });
+}
+
+test('current: delete repeats at 75ms; cancel stops repeat without a final tap', () => {
+  const { cap, effects, timers, fire } = fixture('⌫');
+  cap.touch(event(TouchType.Down));
+  assert.equal(fire(), 350);
+  assert.equal(fire(), 75);
+  cap.touch(event(TouchType.Cancel));
+  cap.touch(event(TouchType.Up));
+  assert.deepEqual(effects, [['beginDeletePress'], ['backspace', true], ['backspace', true], ['endDeletePress']]);
+  assert.equal(timers.size, 0);
+});
+
+for (const terminal of ['release', 'multi', 'cancel', 'unmount']) {
+  test(`current: voice owner settles once on ${terminal}`, () => {
+    const { cap, effects, fire } = fixture();
+    cap.touch(event(TouchType.Down));
+    cap.touch(event(TouchType.Move, 1, 21, 21));
+    fire();
+    cap.touch(event(TouchType.Up, 2));
+    assert.deepEqual(effects, [['startVoice', true]]);
+    if (terminal === 'unmount') cap.aboutToDisappear();
+    else if (terminal === 'multi') cap.touch(event(TouchType.Down, 1, 20, 20, true));
+    else cap.touch(event(terminal === 'release' ? TouchType.Up : TouchType.Cancel));
+    cap.touch(event(TouchType.Up));
+    assert.deepEqual(effects, terminal === 'release' ?
+      [['startVoice', true], ['moveVoiceHold', 0], ['releaseVoiceHold']] :
+      [['startVoice', true], ['cancelVoiceHold']]);
+  });
+}
+
+test('current: measured letter targets: split registrations, cancellation and late timers', () => {
+  const { sandbox, timers, effects, fire } = fixture();
+  vm.runInNewContext(transpile(arbiter), sandbox);
+  const owner = new sandbox.exports.ImeTouchArbiter();
+  for (const [id, x] of [['left', 0], ['right', 100]]) {
+    owner.register('g', { width: 50, height: 50, globalPosition: { x, y: 0 } }, () => {},
+      () => effects.push(id), () => effects.push('secondary'), () => effects.push('hold'), false, undefined, id);
+  }
+  const send = (type, id, x) => owner.touch(event(type, id, x), '', 20);
+  send(TouchType.Down, 1, 20);
+  assert.equal(timers.size, 1);
+  const late = [...timers.values()][0].fn;
+  owner.unregister('left');
+  late();
+  send(TouchType.Up, 1, 20);
+  assert.deepEqual(effects, []);
+  send(TouchType.Down, 2, 120);
+  fire();
+  send(TouchType.Up, 2, 120);
+  send(TouchType.Down, 3, 120);
+  send(TouchType.Up, 3, 120);
+  assert.deepEqual(effects, ['hold', 'right']);
+});
+
+test('original Panel hold contracts', () => {
 const keyContextStart = panelSource.indexOf('  private keyContext(): string {');
 const keyContextEnd = panelSource.indexOf('\n  private ', keyContextStart + 10);
 assert.ok(keyContextStart > 0 && keyContextEnd > keyContextStart, 'Panel 缺少 keyContext');
@@ -649,3 +750,5 @@ assert.ok(!/setTimeout|setInterval/.test(helperMethods), 'Panel 触摸分发不�
 assert.ok(policySource.includes('hasBounds'), '必须区分真实 onAreaChange 几何与未知几何');
 assert.ok(panelSource.includes('this.areaSize(newValue.width)'), '必须用 onAreaChange 实测宽高');
 console.log('harmony-ime-key-hold: OK');
+
+});
