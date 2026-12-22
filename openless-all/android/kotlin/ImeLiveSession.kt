@@ -1466,8 +1466,23 @@ class ImeLiveSession(
         if (nativePinyinReady && !english && !literalDraft && !toolEditor &&
             initialPro.optString("scheme", "full") == "full" && !t9Enabled &&
             ImePinyinRecall.isSpelling(source)) {
-            command(JSONObject().put("command", "query_native_candidates")
-                .put("scope", scope).put("revision", revision), tolerate = true, candidateEvent = event)
+            val reply = runCatching {
+                JSONObject(native("text_candidates", handle, JSONObject()
+                    .put("raw", source).put("context", "").put("scheme", "full").toString()))
+            }.getOrNull()
+            val rows = reply?.optJSONArray("candidates")?.let { values ->
+                (0 until values.length()).mapNotNull { index ->
+                    values.optJSONObject(index)?.let { candidate ->
+                        val text = candidate.optString("text")
+                        if (text.isEmpty()) null else ImeLiveRow(
+                            candidate.optString("id", "native:$index"), text, revision
+                        )
+                    }
+                }
+            }.orEmpty()
+            if (event != epoch.get() || source != raw) return
+            lastRows = rows
+            render(source, rows, "", event)
             return
         }
         val plan=command(JSONObject().put("command","plan_pro").put("scope",scope).put("input",source).put("english",english||literalDraft),paint=false)
