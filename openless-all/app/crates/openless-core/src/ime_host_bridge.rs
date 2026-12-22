@@ -146,6 +146,34 @@ impl LearningIntent {
         }
     }
 }
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TextCandidateRequest {
+    pub raw: String,
+    #[serde(default)]
+    pub context: String,
+    pub scheme: crate::ime_pro::Scheme,
+}
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TextCandidateStatus {
+    NativeUnavailable,
+    NativeUnsupported,
+}
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TextCandidate {
+    pub id: Id,
+    pub text: String,
+    pub consume_end: u32,
+}
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TextCandidateReply {
+    pub status: Option<TextCandidateStatus>,
+    pub generation: Id,
+    pub revision: Id,
+    pub candidates: Vec<TextCandidate>,
+}
+
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Candidate {
@@ -1171,10 +1199,45 @@ impl<E: HostExecutor> HostBridge<E> {
         self.controller.rank32_journal =
             Some(rerank::personal::persistence::AsyncJournal::new(dir));
     }
-    pub fn handle(&mut self, envelope: Envelope) -> Response {
-        let response = self.controller.handle(envelope, &mut self.executor);
-        self.bind_executor_scope();
-        response
+    /// Read-only native text generation. This path has no editor evidence and performs no write.
+    pub fn generate_text_candidates(&mut self, request: TextCandidateRequest) -> TextCandidateReply {
+        let scope = self.controller.transaction.scope();
+        let identity = (Id(scope.editor_generation), Id(scope.context_revision));
+        let base = TextCandidateReply {
+            status: None,
+            generation: identity.0,
+            revision: identity.1,
+            candidates: Vec::new(),
+        };
+        if !self.controller.native_resources_ready {
+            return TextCandidateReply { status: Some(TextCandidateStatus::NativeUnavailable), ..base };
+        }
+        if request.scheme != crate::ime_pro::Scheme::Full
+            || !short_text(&request.raw, 128)
+            || !short_text(&request.context, 128)
+        {
+            return TextCandidateReply { status: Some(TextCandidateStatus::NativeUnsupported), ..base };
+        }
+        self.controller.native_engine.mode = crate::ime_native::Mode::Keys(request.scheme);
+        match self.controller.native_engine.generate_text(
+            &request.raw,
+            &request.context,
+            scope,
+            self.controller.transaction.policy(),
+        ) {
+            Ok(reply) => TextCandidateReply {
+                status: None,
+                generation: identity.0,
+                revision: identity.1,
+                candidates: reply.choices.into_iter().map(|c| TextCandidate {
+                    id: Id(c.id.0),
+                    text: c.text,
+                    consume_end: c.bytes.end as u32,
+                }).collect(),
+            },
+            Err(crate::ime_native::Reject::Privacy) => TextCandidateReply { status: Some(TextCandidateStatus::NativeUnsupported), ..base },
+            Err(_) => TextCandidateReply { status: Some(TextCandidateStatus::NativeUnavailable), ..base },
+        }
     }
     /// Registry destruction barrier: drop opaque handles, signal external cancellation and
     /// revoke queued grants. Already-issued native writes must be drained by the adapter.
