@@ -456,11 +456,28 @@ impl Workspace {
         };
         let previous = overlay.meter.replace(level);
         if previous != level {
+            let before = overlay.windows.len();
             overlay.windows.retain(|handle| {
-                handle
+                let valid = handle
                     .update(cx, |panel, _, cx| panel.request_level(cx))
-                    .is_ok()
+                    .is_ok();
+                if !valid {
+                    log::warn!(
+                        "[capsule] meter update lost window handle session={:?}",
+                        overlay.owner
+                    );
+                }
+                valid
             });
+            if before != overlay.windows.len() && overlay.windows.is_empty()
+                && let Some(frame) = overlay.frame.clone()
+            {
+                log::info!(
+                    "[capsule] recreating capsule after meter handle loss session={:?}",
+                    overlay.owner
+                );
+                overlay.show((*frame).clone(), &self.desktop, &self.prefs, self.lang, cx);
+            }
         }
     }
 
