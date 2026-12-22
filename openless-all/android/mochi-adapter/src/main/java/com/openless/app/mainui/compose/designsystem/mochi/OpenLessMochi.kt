@@ -13,6 +13,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.platform.LocalContext
 import ui.feice.mochi.anim.LocalMochiReduceMotion
+import ui.feice.mochi.anim.mochiReduceMotion
 import ui.feice.mochi.effect.glass.LocalMochiGlassShadow
 import ui.feice.mochi.effect.glass.MochiNoGlassShadow
 import ui.feice.mochi.icons.MochiLucide
@@ -25,6 +26,9 @@ import ui.feice.mochi.theme.MochiTheme
 import ui.feice.mochi.theme.darkColorScheme
 import ui.feice.mochi.theme.lightColorScheme
 import ui.feice.mochi.theme.mochiGlassMaterials
+
+@Composable
+fun currentMochiReduceMotion(): Boolean = mochiReduceMotion()
 
 /** Non-inline boundary: the app sees Compose values, never the fork's types. */
 @Composable

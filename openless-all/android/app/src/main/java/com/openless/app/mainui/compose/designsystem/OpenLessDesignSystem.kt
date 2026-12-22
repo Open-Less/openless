@@ -68,6 +68,7 @@ import com.openless.app.mainui.compose.designsystem.mochi.OpenLessSelectionCheck
 import com.openless.app.mainui.compose.designsystem.mochi.OpenLessSelectionToolbar as PinnedOpenLessSelectionToolbar
 import com.openless.app.mainui.compose.designsystem.mochi.OpenLessSwitch as PinnedOpenLessSwitch
 import com.openless.app.mainui.compose.designsystem.mochi.OpenLessTextField as PinnedOpenLessTextField
+import com.openless.app.mainui.compose.designsystem.mochi.currentMochiReduceMotion
 import com.openless.app.mainui.compose.designsystem.mochi.hasBackdropSource
 import com.openless.app.mainui.compose.designsystem.mochi.mochiAction
 
@@ -410,6 +411,9 @@ internal val LocalOpenLessTokens = staticCompositionLocalOf { OpenLessMochiAdapt
 
 @Composable
 internal fun currentOpenLessDesignTokens(): OpenLessTokens = LocalOpenLessTokens.current
+
+@Composable
+internal fun currentReducedMotion(): Boolean = currentMochiReduceMotion()
 
 object OpenLessTheme {
     val tokens: OpenLessTokens
