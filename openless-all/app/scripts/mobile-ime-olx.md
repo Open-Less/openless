@@ -70,3 +70,13 @@ will require an explicit asset-version/migration strategy before rollout.
 Public dictionary update selections can point at a different directory and must
 not silently replace this actor asset path. No device build or install is required
 to test the compiler and packaging contracts.
+
+## Packaging regression tests
+
+Run `PYTHONDONTWRITEBYTECODE=1 python3 openless-all/app/scripts/test-mobile-ime-olx.py`.
+The schema regression generates tiny local dictionary fixtures and compiles the
+current Rust loader's Serde schema and entry validation in a temporary Cargo
+project. It requires Cargo and cached `serde` (with derive) and `serde_json`
+dependencies. Cargo runs offline. The test checks acceptance of the generated
+runtime manifest and rejection of the separate provenance metadata without
+building the application or downloading dictionary sources.

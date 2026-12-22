@@ -94,14 +94,15 @@ class MobileOlx(unittest.TestCase):
             (project / 'src/main.rs').write_text(
                 'use serde::Deserialize; use std::collections::BTreeMap;\n'
                 'mod fs_ops { pub use std::fs::read; }\n'
-                'fn validate(manifest_path: &std::path::Path) -> Result<(), Box<dyn std::error::Error>> {\n'
+                'fn validate(manifest_path: &std::path::Path) -> std::io::Result<()> {\n'
                 'let invalid = || std::io::Error::new(std::io::ErrorKind::InvalidData, "manifest");\n'
-                + schema + '\nOk(()) }\n'
+                + schema + '\nassert!(manifest.values().all(|s| s.output_sha256.len() == 64)); Ok(()) }\n'
                 'fn main() { let p = std::path::PathBuf::from(std::env::args().nth(1).unwrap());'
                 'assert!(validate(&p.join("native-olx-sources.json")).is_ok());'
                 'assert!(validate(&p.join("native-olx-provenance.json")).is_err()); }\n')
             subprocess.run(['cargo', 'run', '--offline', '--quiet', '--manifest-path',
-                            str(project / 'Cargo.toml'), '--', str(out)], check=True)
+                            str(project / 'Cargo.toml'), '--target-dir', str(project / 'target'),
+                            '--', str(out)], check=True)
 
     def test_corrupt_or_missing_input_writes_nothing(self):
         with tempfile.TemporaryDirectory() as tmp:
