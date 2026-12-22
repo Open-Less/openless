@@ -7,9 +7,12 @@ import android.view.MotionEvent
 import android.view.ViewConfiguration
 import android.view.WindowManager
 import android.widget.FrameLayout
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.semantics.SemanticsConfiguration
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.LayoutDirection
+import com.openless.app.mainui.compose.designsystem.overlayGuideActions
 import com.openless.app.mainui.compose.designsystem.overlayLegendAnchors
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -330,6 +333,118 @@ class OverlayBallDispatchTest {
     @Test fun equalIdleRebindOnlyAcceptsNewClick() = reboundButton(expand = false)
 
     @Test fun equalIdleRebindOnlyAcceptsNewExpand() = reboundButton(expand = true)
+
+    // Use the production semantics installer without mounting a Compose tree. Keep the
+    // registered action itself: looking up the current node would hide stale callbacks.
+    private fun guideActions(): SemanticsConfiguration {
+        val binding = ball.buttonBinding
+        return SemanticsConfiguration().apply {
+            overlayGuideActions(binding.onExpand, binding.onCollapse)
+        }
+    }
+
+    private fun openGuide(): () -> Boolean {
+        val closed = guideActions()
+        assertFalse(closed.contains(SemanticsActions.Collapse))
+        val expand = checkNotNull(closed[SemanticsActions.Expand].action)
+        assertTrue(expand())
+        assertFalse(expand())
+        assertTrue(ball.frame.expanded)
+        val panel = guideActions()
+        assertFalse(panel.contains(SemanticsActions.Expand))
+        return checkNotNull(panel[SemanticsActions.Collapse].action)
+    }
+
+    private fun checkGuideCollapse() {
+        val listener = Shadows.shadowOf(ball).onClickListener!!
+        var clicks = 0
+        ball.setOnClickListener { view -> clicks++; listener.onClick(view) }
+        for (state in listOf(OverlayVisualState.Idle, OverlayVisualState.Error)) {
+            ball.render(state, true, null)
+            val collapse = openGuide()
+            val first = ball.buttonBinding
+            ball.render(state, true, null)
+            assertTrue(first === ball.buttonBinding)
+            assertTrue(collapse())
+            assertEquals(first.snapshot.copy(expanded = false), ball.frame)
+            assertFalse(collapse())
+
+            val current = openGuide()
+            val second = ball.buttonBinding
+            assertEquals(first.snapshot, second.snapshot)
+            assertTrue(first.snapshot !== second.snapshot)
+            assertFalse(collapse())
+            assertTrue(second === ball.buttonBinding)
+            assertTrue(current())
+            assertFalse(ball.frame.expanded)
+
+            val beforeClick = openGuide()
+            ball.buttonBinding.onClick()
+            assertFalse(ball.frame.expanded)
+            assertFalse(beforeClick())
+        }
+        assertEquals(0, clicks)
+        assertTrue(actions.isEmpty() && app.fake.commandOwners.isEmpty())
+    }
+
+    @Test fun tapGuideCollapseAcknowledgesOnlyItsOwnPanel() = withBall { checkGuideCollapse() }
+
+    @Test fun holdGuideCollapseAcknowledgesOnlyItsOwnPanel() = withHoldMode { checkGuideCollapse() }
+
+    @Test fun retiredCollapseCannotToggleTheNextRecording() = withBall {
+        val collapse = openGuide()
+        assertTrue(collapse())
+        ball.buttonBinding.onClick()
+        val request = checkNotNull(ball.frame.activeRequestId)
+        assertFalse(collapse())
+        confirmRecording()
+        assertEquals(listOf("start"), actions)
+        assertFalse(collapse())
+        assertTrue(ball.frame.available)
+        ball.buttonBinding.onClick()
+        assertFalse(ball.frame.available)
+        assertFalse(collapse())
+        assertEquals(listOf("start", "stop"), actions)
+        assertTrue(app.fake.commands.all { it.getLong("requestId") == request })
+        assertTrue(app.fake.commandOwners.all { it == app.fake.owner })
+    }
+
+    @Test fun mirrorAndEqualRootRebindRetireCollapseWithoutDisablingNewPanel() = withBall {
+        val beforeMirror = openGuide()
+        val mirror = "00000000-0000-0000-0000-000000000002"
+        service.onCapsuleStateChangedWithSession("recording", null, 0.5f, mirror)
+        assertFalse(ball.frame.available || ball.frame.expanded)
+        assertFalse(guideActions().contains(SemanticsActions.Collapse))
+        assertFalse(beforeMirror())
+        service.onCapsuleStateChangedWithSession("idle", null, 0f, mirror)
+        val beforeRebind = openGuide()
+        val panel = ball.frame
+        assertFalse(beforeMirror())
+        assertTrue(panel === ball.frame)
+
+        val owner = app.fake.owner!!
+        service.javaClass.getDeclaredMethod("revokeNativeRoot").apply { isAccessible = true }.invoke(service)
+        assertFalse(ball.isEnabled || ball.frame.available || ball.frame.expanded)
+        assertFalse(beforeRebind())
+        refresh()
+        assertTrue(owner != app.fake.owner)
+        val current = openGuide()
+        val replacement = ball.frame
+        assertTrue(panel == replacement && panel !== replacement)
+        assertFalse(beforeRebind())
+        assertTrue(replacement === ball.frame)
+        assertTrue(current())
+        assertFalse(ball.frame.expanded)
+        assertTrue(actions.isEmpty() && app.fake.commandOwners.isEmpty())
+    }
+
+    @Test fun removedWindowRejectsRetainedCollapse() {
+        lateinit var collapse: () -> Boolean
+        withBall { collapse = openGuide() }
+        assertFalse(ball.isAttachedToWindow)
+        assertFalse(collapse())
+        assertFalse(ball.frame.expanded)
+    }
 
     @Test fun duplicateIdleProjectionDuringPressKeepsButtonAuthority() = withBall {
         ball.layout(0, 0, 100, 100)
