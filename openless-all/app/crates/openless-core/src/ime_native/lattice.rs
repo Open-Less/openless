@@ -536,8 +536,8 @@ pub(super) fn search(req: &Request<'_>, lex: &impl Lexicon, cache: &mut Cache) -
             }
         }
         let mut floor = i64::MIN;
-        let floor_tier = phonetic::CORRECTED;
-        let mut best = [[i64::MIN; 22]; 3];
+        let floor_tier = phonetic::FUZZY;
+        let mut best = [[i64::MIN; 22]; phonetic::FUZZY as usize + 1];
         edges.retain(|(at, edge, _)| {
             if prefixes[*at].is_empty() {
                 return false;

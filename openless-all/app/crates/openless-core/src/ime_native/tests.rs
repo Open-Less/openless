@@ -1598,11 +1598,11 @@ fn native_full_pinyin_fuzzy_syllables_preserve_exact_priority() {
                     "{raw}: {texts:?}"
                 );
             }
-            assert!(reply
-                .choices()
-                .iter()
-                .filter(|c| ["甲", "乙", "丙"].contains(&c.text.as_str()))
-                .all(|c| c.bytes == (0..raw.len()) && !c.completion));
+            for word in ["甲", "乙", "丙"] {
+                assert!(reply.choices().iter().any(|c|
+                    c.text == word && c.bytes == (0..raw.len()) && !c.completion
+                ), "{raw} -> {fuzzy}: {:?}", reply.choices());
+            }
         }
     }
 }

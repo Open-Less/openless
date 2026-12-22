@@ -698,15 +698,6 @@ pub(super) fn scan(req: &Request<'_>, lex: &impl Lexicon, start: usize) -> (Vec<
                         push(next, at + 1, if nasal { 0 } else { -900 });
                     }
                 }
-                if matches!(key, b'z' | b'c' | b's') && node.syllable_start() {
-                    if let Some(next) = node.child(key) {
-                        if raw.get(at + 1) == Some(&b'h') {
-                            push(next, at + 2, -480);
-                        } else if let Some(n) = next.child(b'h') {
-                            push(n, at + 1, -480);
-                        }
-                    }
-                }
             }
             let letters = match key {
                 b'z' if wubi => b"abcdefghijklmnopqrstuvwxyz".as_slice(),
