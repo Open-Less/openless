@@ -1,6 +1,7 @@
 import { inputSession as session, imeStorage } from '../../inputmethod/InputSession'
 import { ClipboardEntry } from '../../inputmethod/ClipboardHistory'
 import type { LiveSnippet } from '../../imeactor/ImeLiveController'
+import { ImePhraseCatalog } from '../../imeactor/ImePhraseCatalog'
 import { BusinessError } from '@kit.BasicServicesKit'
 
 import { ImeTheme } from '../../inputmethod/ImeTheme'
@@ -31,7 +32,7 @@ export struct ImeClipboard {
   aboutToDisappear(): void { session.setClipboardPanelVisible(false); session.cancelClipboardPreview(this.lease) }
   private snippets(): LiveSnippet[] {
     if (!this.config) return []
-    return session.actorProConfig().snippets || []
+    return ImePhraseCatalog.filter(session.actorProConfig().snippets || [], '')
   }
   @Builder actions(item: ClipboardEntry) {
     Row({ space: 12 }) {
@@ -89,10 +90,14 @@ export struct ImeClipboard {
           if (this.phrases) {
             ForEach(this.snippets(), (s: LiveSnippet) => {
               ListItem() {
-                Text(s.template).width('100%').fontSize(16).padding({ left: 12, right: 12, top: 6, bottom: 6 })
-                  .constraintSize({ minHeight: 48 }).onClick(() => session.actorLiteral(s.template))
+                Column({ space: 3 }) {
+                  Text((s.pinned ? '↑  ' : '') + (s.category ? s.category + ' · ' : '') + s.trigger)
+                    .fontSize(12).fontColor(ImeTheme.secondary).maxLines(1).width('100%')
+                  Text(s.template).width('100%').fontSize(16).fontColor(ImeTheme.label)
+                }.width('100%').padding({ left: 12, right: 12, top: 6, bottom: 6 })
+                  .constraintSize({ minHeight: 48 }).onClick(() => session.actorLiteral(ImePhraseCatalog.expand(s.template)))
               }.backgroundColor(ImeTheme.key).borderRadius(9)
-            }, (s: LiveSnippet) => s.trigger + ':' + s.template)
+            }, (s: LiveSnippet) => JSON.stringify([s.trigger, s.template, s.category, s.pinned]))
             if (!this.snippets().length) { ListItem() { Text('暂无常用语') } }
           } else {
             ForEach(this.entries, (item: ClipboardEntry) => {

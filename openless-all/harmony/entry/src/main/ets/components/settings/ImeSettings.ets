@@ -526,9 +526,9 @@ export struct ImeSettings {
       }
       if (this.group === 'schemes') {
         SettingsSection({ title: '常用语管理', footer: '仅保存在本机，最多 64 条。可从键盘剪贴板手动选择。' }) {
-          ForEach(this.config.snippets || [], (row: LiveSnippet) => {
-            RowItem({ localize: false, title: row.trigger, subtitle: row.template, value: row.category || '', showChevron: true, onTap: () => this.edit(row) })
-          }, (row: LiveSnippet) => row.trigger)
+          ForEach(ImePhraseCatalog.filter(this.config.snippets || [], ''), (row: LiveSnippet) => {
+            RowItem({ localize: false, title: (row.pinned ? '↑  ' : '') + row.trigger, subtitle: row.template, value: row.category || '', showChevron: true, onTap: () => this.edit(row) })
+          }, (row: LiveSnippet) => JSON.stringify([row.trigger, row.template, row.category, row.pinned]))
           RowItem({ title: '新增常用语', showChevron: true, onTap: () => this.edit() })
         }
         SettingsSection({ title: '联系人本地词库', footer: '仅显式授权后读取最多 256 个姓名，不读号码/邮箱，不上传；删除整组可撤销本地来源。' }) {

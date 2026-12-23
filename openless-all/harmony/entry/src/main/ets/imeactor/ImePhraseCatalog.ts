@@ -16,6 +16,11 @@ export class ImePhraseCatalog {
     for(const row of rows){if(!this.valid(row)||seen.includes(row.trigger))return false;seen.push(row.trigger);}
     return true;
   }
+  static expand(template: string, now: Date = new Date()): string {
+    const day = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+    const time = `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
+    return template.replace(/\{date\}/g, day).replace(/\{time\}/g, time);
+  }
   static filter(rows:LiveSnippet[],query:string,category:string=''):LiveSnippet[] {
     const q=query.toLowerCase();
     return rows.filter((row:LiveSnippet)=>(!category||row.category===category)&&

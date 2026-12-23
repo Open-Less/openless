@@ -1,0 +1,22 @@
+// No system clipboard or editor: exercise the phrase tab with synthetic rows.
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const ts = require('typescript');
+const read = p => fs.readFileSync(path.join(__dirname, '../entry/src/main/ets', p), 'utf8');
+const js = s => ts.transpileModule(s, {compilerOptions: {target: ts.ScriptTarget.ES2020, module: ts.ModuleKind.CommonJS}}).outputText;
+const api = {};
+new Function('exports', js(read('imeactor/ImePhraseCatalog.ts')))(api);
+const catalog = api.ImePhraseCatalog;
+const rows = [{trigger:'a',template:'原文'}, {trigger:'b',template:'{date} {time} / {time}',pinned:true}, {trigger:'c',template:'第三条',pinned:true}];
+const ui = read('components/ime/ImeClipboard.ets');
+const methods = ui.slice(ui.indexOf('  private snippets()'), ui.indexOf('  @Builder actions('));
+const Tab = new Function('session','ImePhraseCatalog', js(`class Tab { ${methods} }`) + ';return Tab;')({actorProConfig:()=>({snippets:rows})},catalog);
+const tab = new Tab();tab.config = '{}';
+assert.deepEqual(tab.snippets().map(r=>r.trigger), ['b','c','a']);
+assert.deepEqual(rows.map(r=>r.trigger), ['a','b','c']);
+assert.equal(catalog.expand(rows[1].template,new Date(2028,1,29,0,7)), '2028-02-29 00:07 / 00:07');
+assert.equal(catalog.expand(rows[1].template,new Date(2029,0,1,23,59)), '2029-01-01 23:59 / 23:59');
+assert.equal(catalog.expand('多行\n原文'), '多行\n原文');
+assert.match(ui,/session\.actorLiteral\(ImePhraseCatalog\.expand\(s\.template\)\)/);
+console.log('Pinned ordering, nonmutation, local date/time and manual selection passed');
