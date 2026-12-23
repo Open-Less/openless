@@ -8,6 +8,7 @@ import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.view.Gravity
 import android.view.View
+import android.view.ViewGroup
 import android.widget.LinearLayout
 import android.widget.TextView
 
@@ -44,14 +45,27 @@ internal class ImeVoiceTargetRow(context: Context, private val palette: ImePalet
     }
 
     private val targetRects = List(4) { Rect() }
-    private val screenOrigin = IntArray(2)
     fun visibleTargetRects(): List<Rect> {
-        rootView.getLocationOnScreen(screenOrigin)
+        val origin = IntArray(2)
+        rootView.getLocationOnScreen(origin)
         for (i in 0..3) {
             val child = getChildAt(i)
             val rect = targetRects[i]
             if (!child.isShown || !child.getGlobalVisibleRect(rect)) rect.setEmpty()
-            else rect.offset(screenOrigin[0], screenOrigin[1])
+            else rect.offset(origin[0], origin[1])
+        }
+        return targetRects
+    }
+
+    fun visibleTargetRects(root: ViewGroup): List<Rect> {
+        for (i in 0..3) {
+            val child = getChildAt(i)
+            val rect = targetRects[i]
+            if (!child.isShown || child.width <= 0 || child.height <= 0) rect.setEmpty()
+            else {
+                rect.set(0, 0, child.width, child.height)
+                root.offsetDescendantRectToMyCoords(child, rect)
+            }
         }
         return targetRects
     }

@@ -22,6 +22,8 @@ class ImeLiveRimeDecoder(context: Context, private val pinyin: Boolean = true, p
     private val phrases by lazy { ImeQuickPhrases(app) }
     override fun rankSaved(raw: String, rows: List<String>) =
         if (allowSavedPhrases && fullPinyinRecall) phrases.rank(raw, rows) else rows
+    override fun localTerm(raw: String): String? =
+        if (fullPinyinRecall && allowSavedPhrases) ImeLocalTerms.hitWord(app.imeOptions(), raw) else null
     private data class Menu(val raw: String, val preedit: String, val partial: Map<String, String>, val whole: Set<String>, val next: Int?)
     override fun nextOffset(raw: String) = menu?.takeIf { it.raw == raw }?.next
     override fun decodePage(raw: String, offset: Int, single: Boolean): CompletableFuture<ImeDecodedPage> {
@@ -29,7 +31,7 @@ class ImeLiveRimeDecoder(context: Context, private val pinyin: Boolean = true, p
         return submit(raw, prefixOnly = single, primary = false, offset = offset, onPage = { page = it })
             .thenApply { checkNotNull(page) }
     }
-    override fun wholeChoices(raw: String, rows: List<String>) = menu?.takeIf { it.raw == raw }?.whole ?: rows.toSet()
+    override fun wholeChoices(raw: String, rows: List<String>) = menu?.takeIf { it.raw == raw }?.whole.orEmpty()
     @Volatile private var menu: Menu? = null
     // Committed-context cache maintained by the session from snapshots it already
     // verified. Used to re-order a page; the native prediction table is fetched once
@@ -41,7 +43,11 @@ class ImeLiveRimeDecoder(context: Context, private val pinyin: Boolean = true, p
     private data class ContextRank(val context: String, val table: Map<String, Int>)
     @Volatile private var committedContext: String = ""
     @Volatile private var contextRank: ContextRank? = null
-    override fun updateContext(context: String) { if (context != committedContext) committedContext = context }
+    override fun updateContext(context: String) {
+        if (context == committedContext) return
+        committedContext = context
+        if (context.isEmpty()) contextRank = null
+    }
     override fun rankContext(context: String, rows: List<String>): List<String> {
         if (!fullPinyinRecall || rows.size < 3) return rows
         // The explicit argument wins; the cached tail is the fallback so a caller that
@@ -290,7 +296,7 @@ class ImeLiveRimeDecoder(context: Context, private val pinyin: Boolean = true, p
                                     val display = ImePinyinDisplay.from(input, chosen.optString("preedit"))
                                     if (display.text.takeWhile(::isPinyinHan) == label) {
                                         val tail = input.drop(display.hit(label.length))
-                                        if (tail.isNotEmpty()) partial.putIfAbsent(label, tail)
+                                        if (tail.isNotEmpty() && label !in whole) partial.putIfAbsent(label, tail)
                                     }
                                 }
                                 if (superseded()) break
@@ -302,7 +308,10 @@ class ImeLiveRimeDecoder(context: Context, private val pinyin: Boolean = true, p
                             if (committed.isNotEmpty() && chosen.optString("input").isEmpty() &&
                                 (!fullPinyinRecall || !segmented || committed.all(::isPinyinHan))) {
                                 valid.add(committed + suffix)
-                                if (job.primary && !segmented) whole.add(committed + suffix)
+                                if (job.primary && !segmented) {
+                                    whole.add(committed + suffix)
+                                    partial.remove(committed + suffix)
+                                }
                                 if (job.glide && valid.count { it.any(::isPinyinHan) } == 3) break
                                 if (isWubi) codes["${job.raw}\u0000$label"] = state?.optJSONArray("comments")?.optString(index).orEmpty().ifEmpty { "〔${job.raw}〕" }
                             }
@@ -310,7 +319,13 @@ class ImeLiveRimeDecoder(context: Context, private val pinyin: Boolean = true, p
                         if (superseded()) continue
                         val merged = if (job.onPage != null || job.prefixOnly || job.glide || job.correction) valid else {
                             val local = if (fullPinyinRecall && allowSavedPhrases) ImeLocalTerms.merge(app.imeOptions(), job.raw, valid) else valid
-                            if (local !== valid) whole.addAll(local - valid.toSet())
+                            // Gap 1 (decoder side): a word the decoder only reached
+                            // as a segmented partial keeps its partial entry and
+                            // segmentRows continuation. It must not be marked
+                            // whole merely because merge() promoted the same text
+                            // as a pack word; whole.addAll would strip it from
+                            // partial and click-time authorizeTail would reject it.
+                            if (local !== valid) whole.addAll((local - valid.toSet()).filterNot { it in partial })
                             ImeContactNames.complete(job.raw, local, (ImeContactNames.names(app) + contextCompletions()).distinct())
                         }
                         val result = if (fullPinyinRecall && (job.primary || job.onPage != null))

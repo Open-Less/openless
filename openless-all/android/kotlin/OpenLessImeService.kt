@@ -1373,13 +1373,10 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
         // process kill (native crash, OOM) never reaches this line, which
         // is exactly the "unclean" case that helper is trying to detect.
         getSharedPreferences("openless_runtime", MODE_PRIVATE).edit().putBoolean("session_alive", false).apply()
-        // A held photo-input Commit never landed (IME torn down while the
-        // capture card was up); keep the text recoverable via clipboard.
-        val abandonedOcrCommit = pendingOcrCommit
-        if (abandonedOcrCommit != null) {
-            copyOcrTextToClipboard(abandonedOcrCommit)
-            clearPendingOcrCommit()
-        }
+        // A held selection is returned to its capture card when the service
+        // shuts down. Never export photo text to the clipboard implicitly.
+        if (pendingOcrCommit != null) finishPendingOcrCommit(ImePhotoCaptureBus.CommitResult.RETRY)
+        clearPhotoCaptureState()
         super.onDestroy()
     }
 
@@ -1453,7 +1450,7 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
             typingPanel?.restoreHardwareTyping()
         }
         if (entering) monitorHardwareCursor() else flexShell?.requestLayout()
-        if (!isInputViewShown && (currentInputConnection != null || pendingOcrCommit != null)) requestShowSelf(0)
+        if (!isInputViewShown && currentInputConnection != null) requestShowSelf(0)
     }
 
     override fun onEvaluateFullscreenMode(): Boolean = false
@@ -3093,11 +3090,9 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
         // a recycled field id in the same package must never receive text
         // selected for the old field (task 282 cross-field guard).
         // Never let a previous selection retry under the new ticket.
-        pendingOcrCommit?.let { text ->
-            clearPendingOcrCommit()
-            fallbackOcrCommitToClipboard(text)
-        }
+        pendingOcrCommit?.let { finishPendingOcrCommit(ImePhotoCaptureBus.CommitResult.RETRY) }
         val sequence = ++photoCaptureEpoch
+        pendingOcrDispatchedUnknown = false
         photoCaptureTicket = ImePhotoCommitTicket(
             sequence = sequence,
             editor = ImePhotoEditorIdentity.of(currentInputEditorInfo),
@@ -3137,71 +3132,41 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
             rimePinyinController.hasCompositionWork() || englishComposingWord.isNotEmpty()
 
     /**
-     * OCR text waiting for the host editor's input session to come back.
-     * The capture card hid the keyboard (requestHideSelf) and then took
-     * window focus with its editor-less window; the framework released this
-     * IME's input connection while the card was up (InputMethodService
-     * unbindInput/doFinishInput), so a Commit delivered right after the card
-     * closes usually finds [currentInputConnection] null. Committing at that
-     * instant silently dumped the text to the clipboard instead of the host
-     * box. Instead the text is held until [onStartInput] re-establishes the
-     * session for the same editor, with bounded retries; the clipboard is
-     * the last resort so the selection is never lost.
+     * OCR text awaiting a verified host editor connection. The capture card
+     * stays open while bounded retries run, then receives an explicit result
+     * and keeps the selection available when insertion cannot be confirmed.
      */
     private var pendingOcrCommit: String? = null
+    private var pendingOcrCompletion: ((ImePhotoCaptureBus.CommitResult) -> Unit)? = null
     private var pendingOcrCommitRetries = 0
     private val pendingOcrCommitRetry = Runnable {
-        val text = pendingOcrCommit ?: return@Runnable
+        if (pendingOcrCommit == null) return@Runnable
         if (flushPendingOcrCommit()) return@Runnable
         if (++pendingOcrCommitRetries >= OCR_COMMIT_MAX_RETRIES) {
-            clearPendingOcrCommit()
-            fallbackOcrCommitToClipboard(text, insertionPointChanged = false)
+            finishPendingOcrCommit(ImePhotoCaptureBus.CommitResult.RETRY)
             return@Runnable
         }
-        // The card hid the keyboard (requestHideSelf) and its window focus
-        // released the input session; the one-shot requestShowSelf from the
-        // card's onDestroy may be lost or suppressed. Nudge the framework to
-        // show the keyboard again so the editor rebinds (onStartInput) and
-        // the held text can land. requestShowSelf is idempotent and bounded
-        // by the retry budget. A draft override can keep a non-null (draft)
-        // connection while the host session is gone, so key off the host one.
-        if (hostInputConnection() == null && !isInputViewShown) {
-            runCatching { requestShowSelf(0) }
-        }
         schedulePendingOcrCommitRetry()
     }
 
-    /**
-     * Tries the live connection first; when the input session is already
-     * gone (the usual case right after the capture card closes), holds the
-     * text for [flushPendingOcrCommit] instead of dropping it.
-     */
-    private fun insertOcrOrCopy(text: String) {
-        // Fast path: the session never dropped (card closed onto the same
-        // live connection). Goes through the ticket gate so a commit that
-        // lands after the user already switched fields (or while a draft/
-        // composition is active) is held/abandoned, never cross-written.
-        pendingOcrDispatchedUnknown = false
-        if (tryCommitOcrNow(text)) return
-        if (pendingOcrDispatchedUnknown) {
-            // Already dispatched once with an unknown outcome: resending
-            // could duplicate the text. Clipboard keeps it recoverable.
-            fallbackOcrCommitToClipboard(text)
-            return
-        }
-        // A stale hold (e.g. a second capture before the first flushed) must
-        // not silently discard the older text.
-        pendingOcrCommit?.let { fallbackOcrCommitToClipboard(it, insertionPointChanged = false) }
+    private fun commitPhotoOcr(text: String, completion: ((ImePhotoCaptureBus.CommitResult) -> Unit)?) {
+        pendingOcrCommit?.let { finishPendingOcrCommit(ImePhotoCaptureBus.CommitResult.RETRY) }
         pendingOcrCommit = text
+        pendingOcrCompletion = completion
         pendingOcrCommitRetries = 0
-        schedulePendingOcrCommitRetry()
+        if (tryCommitOcrNow(text)) {
+            finishPendingOcrCommit(ImePhotoCaptureBus.CommitResult.INSERTED)
+        } else if (pendingOcrDispatchedUnknown) {
+            finishPendingOcrCommit(ImePhotoCaptureBus.CommitResult.UNCONFIRMED)
+        } else if (!flushPendingOcrCommit()) {
+            schedulePendingOcrCommitRetry()
+        }
     }
 
     /**
-     * Attempts an OCR commit against the live session through the ticket
-     * gate. Returns true only when the text is provably in the host field.
-     * A commitText that throws or returns false after the call was made is
-     * recorded as dispatched-unknown so no retry can duplicate it.
+     * Attempts a single commit through the original editor ticket. An
+     * unconfirmed InputConnection call is never repeated because that could
+     * duplicate text.
      */
     private fun tryCommitOcrNow(text: String): Boolean {
         val ticket = photoCaptureTicket ?: return false
@@ -3222,8 +3187,6 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
         return when {
             applied.getOrDefault(false) -> true
             else -> {
-                // The call reached the host connection but success is
-                // unconfirmed (false/throw): never resend this text.
                 pendingOcrDispatchedUnknown = true
                 false
             }
@@ -3235,30 +3198,21 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
         handler.postDelayed(pendingOcrCommitRetry, OCR_COMMIT_RETRY_MS)
     }
 
-    /**
-     * Lands a held photo-input commit. Closing the card returns window focus
-     * to the host editor and the framework restarts input through
-     * [onStartInput] with a fresh connection — the first moment the text can
-     * be committed again. Returns true once the text is resolved (inserted,
-     * or dropped to the clipboard).
-     */
+    private fun rebindPhotoTicketAfterCapture(info: EditorInfo? = currentInputEditorInfo) {
+        val ticket = photoCaptureTicket ?: return
+        val connection = hostInputConnection() ?: return
+        ticket.rebindAfterCapture(info?.let { ImePhotoEditorIdentity.of(it) }, connection)
+    }
+
+    /** Returns true when a pending result has been inserted or returned for retry. */
     private fun flushPendingOcrCommit(info: EditorInfo? = null): Boolean {
         val text = pendingOcrCommit ?: return false
-        // The callback's EditorInfo is authoritative; currentInputEditorInfo is
-        // only a fallback for direct invocations that did not pass one through.
         val editor = info ?: currentInputEditorInfo
         val ticket = photoCaptureTicket
         if (ticket == null) {
-            clearPendingOcrCommit()
-            fallbackOcrCommitToClipboard(text)
+            finishPendingOcrCommit(ImePhotoCaptureBus.CommitResult.RETRY)
             return true
         }
-        // A null editor/connection means the input session is STILL GONE
-        // right after the capture card closed — the expected wait state,
-        // not a field switch. Only a different, known editor abandons the
-        // hold; treating null as "moved elsewhere" dumped the text to the
-        // clipboard on the first retry, before onStartInput re-established
-        // the session (the original 282 data-loss path).
         val decision = ticket.decide(
             liveEditor = editor?.let { ImePhotoEditorIdentity.of(it) },
             liveConnectionToken = hostInputConnection(),
@@ -3270,70 +3224,59 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
         return when (decision) {
             ImePhotoCommitDecision.WAIT -> false
             ImePhotoCommitDecision.ABANDON_TO_CLIPBOARD -> {
-                // The user moved to a different field while the card was
-                // up, the field turned sensitive, or this text was already
-                // dispatched once: never write it into an editor it was
-                // not made for, and never resend it.
-                clearPendingOcrCommit()
-                fallbackOcrCommitToClipboard(text)
+                finishPendingOcrCommit(
+                    if (pendingOcrDispatchedUnknown) ImePhotoCaptureBus.CommitResult.UNCONFIRMED
+                    else ImePhotoCaptureBus.CommitResult.RETRY,
+                )
                 true
             }
             ImePhotoCommitDecision.COMMIT -> {
                 if (tryCommitOcrNow(text)) {
-                    clearPendingOcrCommit()
+                    finishPendingOcrCommit(ImePhotoCaptureBus.CommitResult.INSERTED)
                     true
                 } else if (pendingOcrDispatchedUnknown) {
-                    clearPendingOcrCommit()
-                    fallbackOcrCommitToClipboard(text)
+                    finishPendingOcrCommit(ImePhotoCaptureBus.CommitResult.UNCONFIRMED)
                     true
-                } else {
-                    false
-                }
+                } else false
             }
         }
     }
 
+    private fun finishPendingOcrCommit(result: ImePhotoCaptureBus.CommitResult) {
+        val completion = pendingOcrCompletion
+        clearPendingOcrCommit()
+        if (result == ImePhotoCaptureBus.CommitResult.UNCONFIRMED) pendingOcrDispatchedUnknown = true
+        if (result == ImePhotoCaptureBus.CommitResult.INSERTED) clearPhotoCaptureState()
+        completion?.invoke(result)
+    }
+
     private fun clearPendingOcrCommit() {
         pendingOcrCommit = null
+        pendingOcrCompletion = null
         pendingOcrCommitRetries = 0
-        pendingOcrDispatchedUnknown = false
         handler.removeCallbacks(pendingOcrCommitRetry)
     }
 
-    private fun copyOcrTextToClipboard(text: String) {
-        runCatching {
-            val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as? android.content.ClipboardManager
-            clipboard?.setPrimaryClip(android.content.ClipData.newPlainText("OpenLess OCR", text))
-        }
-    }
-
-    private fun fallbackOcrCommitToClipboard(text: String, insertionPointChanged: Boolean = true) {
-        copyOcrTextToClipboard(text)
-        if (insertionPointChanged) photoNotice("输入位置已变化，识别文字已复制到剪贴板", "Insertion point changed; text copied to clipboard")
-        else photoNotice("识别文字已复制到剪贴板", "Text copied to clipboard")
-    }
-
-    /**
-     * The floating card finished with a selection ([ImePhotoCaptureBus.Outcome.Commit]).
-     * The host app never lost its editor or needed to be relaunched, but the
-     * card's own window released this IME's input connection while it was
-     * focused, so the delivery usually finds no live connection: the text is
-     * held and lands through [flushPendingOcrCommit] when the framework
-     * restarts input for the same editor (see [insertOcrOrCopy]).
-     * "润色后上屏" reuses the existing local polish pipeline.
-     */
     private fun handlePhotoCaptureOutcome(outcome: ImePhotoCaptureBus.Outcome, sequence: Long) {
-        if (sequence == photoCaptureEpoch) clearPhotoCaptureState()
-        fun deliver(text: String) {
-            if (sequence == photoCaptureEpoch && sequence == photoCaptureTicket?.sequence) insertOcrOrCopy(text)
-            else fallbackOcrCommitToClipboard(text)
+        if (sequence == photoCaptureEpoch && outcome !is ImePhotoCaptureBus.Outcome.Commit) {
+            clearPhotoCaptureState()
+        }
+        fun deliver(text: String, completion: ((ImePhotoCaptureBus.CommitResult) -> Unit)? = null) {
+            if (sequence == photoCaptureEpoch && sequence == photoCaptureTicket?.sequence) {
+                commitPhotoOcr(text, completion)
+            } else {
+                completion?.invoke(ImePhotoCaptureBus.CommitResult.RETRY)
+            }
         }
         when (outcome) {
             is ImePhotoCaptureBus.Outcome.Commit -> {
                 val text = outcome.text.trim()
-                if (text.isEmpty()) return
+                if (text.isEmpty()) {
+                    outcome.completion?.invoke(ImePhotoCaptureBus.CommitResult.RETRY)
+                    return
+                }
                 if (!outcome.polished || sequence != photoCaptureEpoch) {
-                    deliver(text)
+                    deliver(text, outcome.completion)
                     return
                 }
                 photoNotice("正在润色…", "Polishing…")
@@ -3343,17 +3286,21 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
                         if (polished.isEmpty() && sequence == photoCaptureEpoch) {
                             photoNotice("润色失败，使用原文", "Polish failed; using recognised text")
                         }
-                        deliver(polished.ifEmpty { text })
+                        deliver(polished.ifEmpty { text }, outcome.completion)
                     }
                 }
             }
             is ImePhotoCaptureBus.Outcome.Recognized -> {
-                // Legacy fallback: a host that still delivers a block list
-                // inserts the recognised text directly instead of losing it.
                 val text = ImeOcrSelection(outcome.blocks).text()
                 if (text.isNotBlank()) deliver(text)
             }
-            ImePhotoCaptureBus.Outcome.Cancelled -> Unit
+            ImePhotoCaptureBus.Outcome.Cancelled -> {
+                if (sequence == photoCaptureEpoch) {
+                    if (pendingOcrCommit != null) finishPendingOcrCommit(ImePhotoCaptureBus.CommitResult.RETRY)
+                    photoCaptureTicket = null
+                    photoCaptureEpoch++
+                }
+            }
             is ImePhotoCaptureBus.Outcome.Failed -> Unit
         }
     }
@@ -3806,8 +3753,9 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
             keyboardHeader?.cancelInteractions();typingPanel?.cancelInteractions()
             super.onStartInput(attribute,restarting)
             monitorHardwareCursor()
-            // A held photo commit returns through this same-editor restart:
-            // land it before repainting the preserved actor session (282).
+            // Rebind the framework-created connection after the capture card
+            // returns, but only for the exact original editor identity.
+            rebindPhotoTicketAfterCapture(attribute)
             flushPendingOcrCommit(attribute)
             refreshLanguage();actor.repaint();return
         }
@@ -3836,6 +3784,11 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
         invalidateEnglishCandidates()
         // A legacy pinyin draft cannot cross an editor restart or target change.
         rimePinyinController.setLearningAllowed(personalizedLearningAllowed())
+        // Explicit field-type signal (inputType/imeOptions only, never text
+        // or package): setHostScene clears prediction context on change.
+        attribute?.let { rimePinyinController.setHostScene(RimeHostSceneClassifier.hostSceneFor(it.inputType, it.imeOptions)) }
+        // Field restart with no attribute: drop any stale explicit scene.
+        if (attribute == null) rimePinyinController.setHostScene(null)
         rimePinyinController.bindDelivery(::commitPinyinText)
         displayMailbox.cancel()
         clearLatinCandidatePresentation()
@@ -3848,13 +3801,10 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
         }
         startRuntimeService()
         sessionEpoch++
-        // Closing the capture card returns window focus to the host editor
-        // and the framework restarts input here; super.onStartInput() above
-        // has just installed the fresh connection, so a held photo-input
-        // Commit can land now instead of racing the new session (see
-        // insertOcrOrCopy). Flushing before super used the previous
-        // session's connection, which a no-editor capture card has already
-        // released, and silently lost the selection.
+        // The capture card can return focus to the host editor and the
+        // framework may restart input here. A held photo selection retries
+        // only against its original ticket and never requests a keyboard.
+        rebindPhotoTicketAfterCapture(attribute)
         flushPendingOcrCommit(attribute)
         updateProducerTarget(attribute, newTarget = true)
         recording = false
@@ -3902,9 +3852,9 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
 
     override fun onStartInputView(info: EditorInfo?, restarting: Boolean) {
         super.onStartInputView(info, restarting)
-        // Re-showing after the capture card can route through here without a
-        // full onStartInput restart; land a held photo commit as soon as the
-        // fresh connection exists (see flushPendingOcrCommit).
+        // Rebind only after the original editor is restored. This preserves
+        // the ticket across the Activity handoff without accepting a new field.
+        rebindPhotoTicketAfterCapture(info)
         flushPendingOcrCommit(info)
         // A restart may follow the extension changing IME insets. A real hide or
         // target change has already revoked the lease and closed transient UI.
@@ -5714,14 +5664,9 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
         // OCR "润色后上屏" poll bounds: replaces the unbounded Audit-3 loop.
         const val OCR_POLISH_TIMEOUT_MS = 30_000L
         const val OCR_POLISH_POLL_MS = 100L
-        // Photo-input commit deferral: the capture card releases the IME
-        // input session while focused, so a Commit lands after input
-        // restarts for the same editor; retries bound the wait before the
-        // clipboard fallback. 150 x 200ms = 30s: requestShowSelf only
-        // rebinds once the host editor regains focus, which slow window
-        // transitions (or the user re-tapping the field) can delay well
-        // past the old 6s budget -- exhausting it dumped a valid commit
-        // to the clipboard while the target editor was still the same.
+        // Photo-input commit deferral. Retry only while the original
+        // editor ticket is still valid, then return control to the capture
+        // card with the recognized selection intact.
         const val OCR_COMMIT_RETRY_MS = 200L
         const val OCR_COMMIT_MAX_RETRIES = 150
         private const val SILENCE_LEVEL_THRESHOLD = 0.02f

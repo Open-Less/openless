@@ -18,15 +18,16 @@ class ImeSpeechDraftTest {
         @Volatile var handle=""
         val ready=CountDownLatch(1)
         val requests=AtomicInteger()
+        val claimed=CountDownLatch(1)
         val allowed=java.util.concurrent.atomic.AtomicBoolean(true)
         val frames=LinkedBlockingQueue<ImeSpeechFrame>()
         fun call(op:String,p:JSONObject=JSONObject()):JSONObject=JSONObject(OpenLessNative.nativeImeActorLiveCall(op,handle,p.toString()))
         val model=ImeSpeechDraft(11,OpenLessNative::nativeImeActorLiveCall,{op,payload->
             val v=when(op){
-                "ime_speech_create"->{val created=JSONObject(OpenLessNative.nativeImeActorLiveCall("speech_create","","{\"enabled\":true,\"generation\":11}"));handle=created.getString("handle");created}
+                "ime_speech_create"->{val created=JSONObject(OpenLessNative.nativeImeActorLiveCall("speech_create","","{\"enabled\":true,\"generation\":11}"));assertEquals("draft_only",created.getString("writer"));handle=created.getString("handle");created}
                 "ime_speech_poll"->call("speech_poll")
                 "ime_speech_polish"->{
-                    val claim=call("speech_claim");check(claim.getBoolean("ok"));requests.incrementAndGet()
+                    val claim=call("speech_claim");check(claim.getBoolean("ok"));requests.incrementAndGet();claimed.countDown()
                     gate?.await(8,TimeUnit.SECONDS)
                     call("speech_result",JSONObject().put("text",polish?:JSONObject.NULL))
                 }
@@ -62,51 +63,69 @@ class ImeSpeechDraftTest {
             assertFalse(f.call("speech_claim").getBoolean("ok"))
         }
     }
-    @Test fun realJniCoreLeaseAuthorizesExactNativeRangeAndRevokesWithSpeech(){
+    @Test fun realJniDraftOnlyRejectsLegacyWriterAndEveryLeaseOperation(){
         Fixture().use {f->
-            fun evidence(document:String,start:Int,end:Int,ownedStart:Int,ownedEnd:Int,owned:Boolean)=JSONObject()
-                .put("editor_generation",11).put("speech_session",99).put("document",document)
-                .put("selection",org.json.JSONArray().put(start).put(end))
-                .put("owned_range",org.json.JSONArray().put(ownedStart).put(ownedEnd)).put("native_owned",owned)
-            val initial=evidence("甲乙",1,1,1,1,false)
-            assertTrue(f.model.lease("speech_lease_acquire",initial))
-            f.call("speech_partial",JSONObject().put("text","草稿"));f.await{it.text=="草稿"}
-            try { f.model.lease("speech_lease_plan",initial,"过期帧",false);fail("stale frame must be discarded") }catch(_:ImeSpeechStaleFrame){}
-            assertTrue(f.model.lease("speech_lease_plan",initial,"草稿",false))
-            val after=evidence("甲草稿乙",3,3,1,3,true)
-            assertTrue(f.model.lease("speech_lease_ack",after,"草稿",false))
-            f.model.revoke()
-            assertFalse(f.model.lease("speech_lease_plan",after,"草稿",false))
-            assertFalse(f.model.lease("speech_lease_acquire",initial))
+            // The production mailbox admits only DraftOnly. Legacy writer coverage lives
+            // in native cfg(test) tests and cannot be enabled through the JNI protocol.
+            val legacy=JSONObject(OpenLessNative.nativeImeActorLiveCall("speech_create","","{\"enabled\":true,\"generation\":11,\"draft_only\":false}"))
+            assertFalse(legacy.getBoolean("ok"));assertEquals("disabled_or_busy",legacy.getString("error"))
+            val evidence=JSONObject().put("editor_generation",11).put("speech_session",99).put("document","甲乙")
+                .put("selection",org.json.JSONArray().put(1).put(1))
+                .put("owned_range",org.json.JSONArray().put(1).put(1)).put("native_owned",false)
+            f.call("speech_partial",JSONObject().put("text","草稿"));val before=f.await{it.text=="草稿"}
+            for(op in listOf("speech_lease_acquire","speech_lease_plan","speech_lease_ack")) {
+                val reply=f.call(op,JSONObject().put("evidence",evidence).put("text","草稿").put("finish",false))
+                assertFalse(op,reply.getBoolean("ok"));assertEquals(op,"draft_only",reply.getString("error"))
+                assertFalse(op,f.model.lease(op,evidence,"草稿",false))
+            }
+            val after=f.call("speech_poll")
+            assertEquals(before.revision.toString(),after.getString("revision"));assertEquals("草稿",after.getString("text"))
+            assertFalse(after.getBoolean("revoked"));assertEquals(0,f.requests.get())
+            f.model.revoke();f.await{it.revoked}
+            assertFalse(f.model.lease("speech_lease_acquire",evidence))
         }
     }
-    @Test fun realJniTimeoutFlushesThenLateResultOnlySuggests(){
+    @Test fun realJniDraftOnlyTimeoutRetainsDraftAndDiscardsLatePolish(){
         Fixture(CountDownLatch(1)).use {f->
             f.call("speech_partial",JSONObject().put("text","👩🏽‍💻草稿"))
             f.model.finalText("👩🏽‍💻草稿")
+            assertTrue(f.claimed.await(5,TimeUnit.SECONDS))
             val settled=f.await{it.settled};assertEquals("👩🏽‍💻草稿",settled.text)
-            f.gate!!.countDown();val late=f.await{it.suggestion!=null}
-            assertEquals(settled.text,late.text);assertEquals("最终润色。",late.suggestion);assertEquals(1,f.requests.get())
+            assertTrue(f.call("speech_poll").getBoolean("timed_out"))
+            f.frames.clear();f.gate!!.countDown();val late=f.await{it.settled}
+            assertEquals(settled.text,late.text);assertEquals(settled.target,late.target)
+            assertEquals(settled.revision,late.revision);assertNull(late.suggestion);assertTrue(late.words.isEmpty())
+            assertEquals(1,f.requests.get());assertFalse(f.call("speech_claim").getBoolean("ok"))
         }
     }
-    @Test fun realJniWordAlternativesUseOriginalOffsetsAndInvalidateOnRevoke(){
+    @Test fun realJniDraftOnlyHidesWordAlternativesAndRejectsLegacyChoices(){
         Fixture(polish=null).use { f->
             val words=org.json.JSONArray().put(JSONObject().put("start",2).put("end",4).put("original","北京").put("alternatives",org.json.JSONArray().put("背景").put("北平市")))
             f.model.finalText("北京北京",words)
-            val frame=f.await{it.words.isNotEmpty()};assertEquals(listOf("背景","北平市"),frame.words.single().alternatives)
-            f.model.chooseWord(frame.revision,0,2,null)
-            val chosen=f.await{it.text=="北京北平市"};assertTrue(chosen.revision>frame.revision)
-            f.model.chooseWord(frame.revision,0,1,null) // old revision is not replay authority
-            f.model.revoke()
-            val final=f.await{it.revoked&&it.words.isEmpty()}
-            assertFalse(f.call("speech_nbest_choose",JSONObject().put("revision",final.revision.toString()).put("word",0).put("alternative",1).put("preview_only",true)).getBoolean("ok"))
+            val frame=f.await{it.settled};assertEquals("北京北京",frame.text);assertTrue(frame.words.isEmpty())
+            for(op in listOf("speech_nbest_choose","speech_nbest_finish")) {
+                val reply=f.call(op,JSONObject().put("revision",frame.revision.toString()).put("word",0).put("alternative",2).put("preview_only",true))
+                assertFalse(op,reply.getBoolean("ok"));assertEquals(op,"draft_only",reply.getString("error"))
+            }
+            val unchanged=f.call("speech_poll")
+            assertEquals(frame.revision.toString(),unchanged.getString("revision"))
+            assertEquals(frame.text,unchanged.getString("text"));assertEquals(0,unchanged.getJSONArray("words").length())
+            f.model.revoke();val final=f.await{it.revoked}
+            assertTrue(final.words.isEmpty());assertEquals(frame.text,final.text)
+            val rejected=f.call("speech_nbest_choose",JSONObject().put("revision",final.revision.toString()).put("word",0).put("alternative",1).put("preview_only",true))
+            assertFalse(rejected.getBoolean("ok"));assertEquals("draft_only",rejected.getString("error"))
         }
     }
-    @Test fun realJniCursorMoveRevokeAndCloseNeverReviveOwner(){
+    @Test fun realJniDraftOnlyRevokeAndCloseNeverReviveOwner(){
         Fixture(CountDownLatch(1)).use {f->
-            f.model.finalText("本地草稿");f.model.revoke();f.await{it.revoked}
-            f.gate!!.countDown();val frame=f.await{it.suggestion!=null};assertEquals("本地草稿",frame.target)
-            assertEquals(1,f.requests.get());f.model.close()
+            f.model.finalText("本地草稿");assertTrue(f.claimed.await(5,TimeUnit.SECONDS))
+            f.model.revoke();val revoked=f.await{it.revoked};assertEquals("本地草稿",revoked.text)
+            f.frames.clear();f.gate!!.countDown();val frame=f.await{it.revoked&&it.settled}
+            assertEquals(revoked.text,frame.text);assertEquals(revoked.target,frame.target)
+            assertEquals(revoked.revision,frame.revision);assertNull(frame.suggestion);assertTrue(frame.words.isEmpty())
+            assertEquals(1,f.requests.get());assertFalse(f.call("speech_claim").getBoolean("ok"))
+            assertFalse(f.call("speech_partial",JSONObject().put("text","不得复活")).getBoolean("ok"))
+            f.model.close()
         }
     }
 }

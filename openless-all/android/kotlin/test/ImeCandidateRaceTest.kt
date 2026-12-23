@@ -4,6 +4,7 @@ import android.content.Context
 import android.os.Looper
 import android.view.MotionEvent
 import android.view.View
+import android.view.ViewGroup
 import android.widget.FrameLayout
 import android.widget.TextView
 import org.json.JSONArray
@@ -150,8 +151,11 @@ class ImeCandidateRaceTest {
         }, initialize = {}, ready = { true }, engineGeneration = { 0 })
         var rows = emptyList<String>()
         try {
+            // Prediction context requires the host's explicit learning authorization.
+            controller.setLearningAllowed(true)
             controller.appendLetter('n') { rows = it }; drain()
             controller.recordCommittedText("你好")
+            assertEquals("你好", controller.associationContext())
             controller.selectCandidate(rows.first()) { rows = it }; drain()
             // Prediction rows are displayed strictly long to short; equal length
             // rows keep their score order (世界 before 请问 before 朋友).
@@ -278,6 +282,39 @@ class ImeCandidateRaceTest {
             View.MeasureSpec.makeMeasureSpec(100, View.MeasureSpec.EXACTLY))
         view.layout(0, 0, 1080, 100)
     }
+    @Test fun finitePageUsesRealChildrenAcrossRepeatedHorizontalAndExpansionLayouts() {
+        val strip = ImeCandidateStrip(context, ImePalette.resolve(false), false)
+        val items = List(12) { index -> ImeCandidateStrip.Item("shijian候选$index", {}) }
+        strip.submit(items, composition = "shijian", displayFrame = true)
+        layout(strip); layout(strip)
+        val scroll = strip.findViewWithTag<ImeFractionalScrollView>("ime-candidate-horizontal-scroll")
+        val row = scroll.getChildAt(0) as ViewGroup
+        val track = (0 until row.childCount).map { row.getChildAt(it) }.filterIsInstance<FrameLayout>().single()
+        assertEquals(items.size, track.childCount)
+        val widths = items.indices.map { index -> strip.findViewWithTag<TextView>("ime-cand-$index").width }
+        val target = strip.findViewWithTag<TextView>("ime-cand-7")
+        val targetLeft = target.left
+        repeat(2) {
+            scroll.scrollTo((targetLeft - scroll.width / 3).coerceAtLeast(0), 0)
+            layout(strip); layout(strip)
+            assertSame(target, strip.findViewWithTag<View>("ime-cand-7"))
+            assertEquals(targetLeft, target.left)
+            assertEquals("shijian候选7", target.text.toString())
+            assertTrue(target.getGlobalVisibleRect(android.graphics.Rect()))
+            assertEquals(widths, items.indices.map { strip.findViewWithTag<TextView>("ime-cand-$it").width })
+        }
+        strip.setExpanded(true)
+        val expanded = strip.expandedView
+        expanded.measure(View.MeasureSpec.makeMeasureSpec(1080, View.MeasureSpec.EXACTLY),
+            View.MeasureSpec.makeMeasureSpec(720, View.MeasureSpec.EXACTLY))
+        expanded.layout(0, 0, 1080, 720)
+        strip.setExpanded(false)
+        layout(strip); layout(strip)
+        assertEquals(0, scroll.scrollX)
+        assertTrue(target.getGlobalVisibleRect(android.graphics.Rect()))
+        assertEquals("shijian候选7", target.text.toString())
+    }
+
     @Test fun horizontalDragKeepsExtentAndOverlappingCellsWithoutParentLayout() {
         val strip = ImeCandidateStrip(context, ImePalette.resolve(false), false)
         val items = List(96) { ImeCandidateStrip.Item("词$it", {}) }
@@ -446,8 +483,13 @@ class ImeCandidateRaceTest {
         strip.submit(items("新")); layout(strip)
         assertSame(first, strip.findViewWithTag<View>("ime-cand-0"))
         assertSame(background, first.background)
-        first.performClick()
-        assertEquals("旧0", chosen)
+        // The DOWN froze the old candidate; once the slot is rebound to a
+        // replacement the press is expired, so releasing over the new
+        // occupant must not select either candidate.
+        MotionEvent.obtain(0, 16, MotionEvent.ACTION_UP, 10f, 10f, 0).let {
+            first.dispatchTouchEvent(it); it.recycle()
+        }
+        assertEquals("", chosen)
         strip.submit(emptyList()); strip.submit(items("再")); layout(strip)
         assertSame(first, strip.findViewWithTag<View>("ime-cand-0"))
         assertEquals(View.VISIBLE, first.visibility)
@@ -471,6 +513,130 @@ class ImeCandidateRaceTest {
         host.addView(strip); shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(32)); layout(strip)
         assertEquals("保留", strip.findViewWithTag<TextView>("ime-cand-0").text.toString())
         activity.finish()
+    }
+
+    @Test fun candidateFlingPolicyClampsAndNeverExceedsRange() {
+        val range = ImeCandidateFling.scrollRange(childWidth = 300, viewportWidth = 1080, padding = 0)
+        assertEquals(0..0, range)
+        val wide = ImeCandidateFling.scrollRange(childWidth = 5000, viewportWidth = 1080, padding = 0)
+        assertEquals(3920, wide.last)
+        assertEquals(0, ImeCandidateFling.clampVelocity(10, minVelocity = 50, platformMax = 8000))
+        assertEquals(4000, ImeCandidateFling.clampVelocity(99000, minVelocity = 50, platformMax = 8000))
+        assertEquals(-4000, ImeCandidateFling.clampVelocity(-99000, minVelocity = 50, platformMax = 8000))
+        assertEquals(1200, ImeCandidateFling.clampVelocity(1200, minVelocity = 50, platformMax = 8000))
+    }
+
+    @Test fun conservativeFlingGlidesThenSettlesAtEndWithoutBlankTail() {
+        val strip = ImeCandidateStrip(context, ImePalette.resolve(false), false)
+        val selected = mutableListOf<String>()
+        val items = List(96) { index ->
+            ImeCandidateStrip.Item(
+                "词$index",
+                { selected += "词$index" },
+                identity = ImeCandidateIdentity("词$index", "local", "$index", index),
+            )
+        }
+        strip.submit(items, composition = "fling-end")
+        layout(strip); layout(strip)
+        val scroll = strip.findViewWithTag<ImeFractionalScrollView>("ime-candidate-horizontal-scroll")
+        val maxScroll = (scroll.getChildAt(0).width - scroll.width).coerceAtLeast(0)
+        assertTrue("maxScroll=$maxScroll", maxScroll > 0)
+        // Fast leftward swipe: finger moves left, content glides rightward.
+        fun touch(action: Int, at: Long, x: Float) {
+            MotionEvent.obtain(at, at, action, x, strip.height / 2f, 0).let {
+                try { strip.dispatchTouchEvent(it) } finally { it.recycle() }
+            }
+        }
+        touch(MotionEvent.ACTION_DOWN, 0, 900f)
+        touch(MotionEvent.ACTION_MOVE, 16, 650f)
+        touch(MotionEvent.ACTION_MOVE, 32, 400f)
+        val afterDrag = scroll.scrollX
+        touch(MotionEvent.ACTION_UP, 48, 380f)
+        assertTrue(selected.isEmpty())
+        // Let the bounded fling run to rest on the paused looper clock.
+        val main = shadowOf(Looper.getMainLooper())
+        repeat(120) { main.idleFor(Duration.ofMillis(16)) }
+        assertTrue("drag=$afterDrag settled=${scroll.scrollX}", scroll.scrollX > afterDrag)
+        assertTrue(scroll.scrollX <= maxScroll)
+        assertFalse(scroll.flinging)
+        assertTrue(selected.isEmpty())
+        repeat(10) { main.idleFor(Duration.ofMillis(32)) }
+        assertTrue(scroll.scrollX in 0..maxScroll)
+    }
+
+    @Test fun touchInterruptAndNewCandidatesStopFlingWithoutSelecting() {
+        val strip = ImeCandidateStrip(context, ImePalette.resolve(false), false)
+        val selected = mutableListOf<String>()
+        fun row(tag: String, count: Int) = List(count) { index ->
+            ImeCandidateStrip.Item(
+                "$tag$index",
+                { selected += "$tag$index" },
+                identity = ImeCandidateIdentity("$tag$index", "local", "$tag-$index", "$tag-$index"),
+            )
+        }
+        strip.submit(row("词", 96), composition = "swing")
+        layout(strip); layout(strip)
+        val scroll = strip.findViewWithTag<ImeFractionalScrollView>("ime-candidate-horizontal-scroll")
+        val maxScroll = (scroll.getChildAt(0).width - scroll.width).coerceAtLeast(0)
+        fun touch(action: Int, at: Long, x: Float) {
+            MotionEvent.obtain(at, at, action, x, strip.height / 2f, 0).let {
+                try { strip.dispatchTouchEvent(it) } finally { it.recycle() }
+            }
+        }
+        val main = shadowOf(Looper.getMainLooper())
+        touch(MotionEvent.ACTION_DOWN, 0, 900f)
+        touch(MotionEvent.ACTION_MOVE, 16, 600f)
+        touch(MotionEvent.ACTION_MOVE, 32, 350f)
+        touch(MotionEvent.ACTION_UP, 48, 330f)
+        main.idleFor(Duration.ofMillis(16))
+        assertTrue("expected a running fling after fast UP", scroll.flinging)
+        // New composition lands mid-fling: scrollTo(0) in the frame stops it.
+        strip.submit(row("新", 96), composition = "fresh")
+        layout(strip)
+        assertFalse(scroll.flinging)
+        assertEquals(0, scroll.scrollX)
+        main.idleFor(Duration.ofMillis(64))
+        assertEquals(0, scroll.scrollX)
+        assertEquals(0, scroll.scrollX.coerceIn(0, maxScroll))
+        // Restart a fling, then interrupt with a fresh DOWN: it must stop and
+        // a plain tap afterwards must select exactly the tapped candidate.
+        touch(MotionEvent.ACTION_DOWN, 100, 900f)
+        touch(MotionEvent.ACTION_MOVE, 116, 600f)
+        touch(MotionEvent.ACTION_MOVE, 132, 350f)
+        touch(MotionEvent.ACTION_UP, 148, 330f)
+        main.idleFor(Duration.ofMillis(16))
+        if (scroll.flinging) {
+            touch(MotionEvent.ACTION_DOWN, 200, 200f)
+            assertFalse(scroll.flinging)
+            touch(MotionEvent.ACTION_CANCEL, 216, 200f)
+        }
+        assertTrue(selected.isEmpty())
+        // Slow tap (no slop travel) still selects and never flings. Reset to
+        // the row start first: mid-fling the pool has recycled index 0 out.
+        scroll.scrollTo(0, 0); layout(strip); layout(strip)
+        val first = strip.findViewWithTag<TextView>("ime-cand-0")
+        assertNotNull(first)
+        val cx = first.left + first.width / 2f
+        val cy = first.top + first.height / 2f
+        MotionEvent.obtain(300, 300, MotionEvent.ACTION_DOWN, cx, cy, 0).let { strip.dispatchTouchEvent(it); it.recycle() }
+        MotionEvent.obtain(300, 316, MotionEvent.ACTION_UP, cx, cy, 0).let { strip.dispatchTouchEvent(it); it.recycle() }
+        main.idle()
+        assertFalse(scroll.flinging)
+        assertEquals(listOf("新0"), selected)
+    }
+
+    @Test fun narrowRowNeverFlingsAndRtlKeepsPhysicalRange() {
+        val strip = ImeCandidateStrip(context, ImePalette.resolve(false), false)
+        strip.submit(listOf(ImeCandidateStrip.Item("唯一", {})), composition = "narrow")
+        layout(strip); layout(strip)
+        val scroll = strip.findViewWithTag<ImeFractionalScrollView>("ime-candidate-horizontal-scroll")
+        assertEquals(View.LAYOUT_DIRECTION_LTR, scroll.layoutDirection)
+        scroll.fling(3000)
+        assertFalse(scroll.flinging)
+        assertEquals(0, scroll.scrollX)
+        // Explicit programmatic scroll still works and stops nothing else.
+        scroll.scrollTo(0, 0)
+        assertEquals(0, scroll.scrollX)
     }
 
     @Test fun identicalResubmitDoesNotRebindButClickStillUsesNewestGrant() {

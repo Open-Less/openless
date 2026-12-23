@@ -62,6 +62,27 @@ internal object ImeChineseCandidateOrder {
         return rows.sortedByDescending(::lengthOf)
     }
 
+    /** Stable display partition using an explicit native consumption boundary.
+     * Non-Han rows retain their slots and IDs, including unclassified Latin fragments.
+     */
+    fun nativeSpelling(raw: String, rows: List<org.json.JSONObject>): List<org.json.JSONObject> {
+        val runs = raw.split('\'')
+        if (runs.any { it.isEmpty() || it.any { c -> c !in 'a'..'z' } }) return rows
+        val budgets = runs.map { run ->
+            val units = ImePinyinPrior.segmented(run).split(' ')
+            if (units.any { !ImePinyinPrior.complete(it) }) return rows
+            units.size
+        }
+        val budget = budgets.sum()
+        if (budget < 2) return rows
+        val han = rows.filter { isChineseCandidate(it.optString("text")) }
+        fun complete(row: org.json.JSONObject) = row.optInt("consume_end", -1) == raw.length &&
+            hanCount(row.getString("text")) == budget
+        if (han.none(::complete)) return rows
+        val ordered = (han.filter(::complete) + han.filterNot(::complete)).iterator()
+        return rows.map { if (isChineseCandidate(it.optString("text"))) ordered.next() else it }
+    }
+
     /** Length key used by per-group sorting. */
     fun lengthOf(text: String): Int = hanCount(text)
 }

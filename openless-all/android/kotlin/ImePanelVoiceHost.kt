@@ -46,8 +46,7 @@ internal class ImePanelVoiceHost(
         val row = targets
         if (row != null && !cancelled) {
             val before = slide.target
-            val target = slide.moveInVisibleTargets(event.rawX + event.getX(index) - event.x,
-                event.rawY + event.getY(index) - event.y, row.visibleTargetRects())
+            val target = slide.moveInVisibleTargets(event.getX(index), event.getY(index), row.visibleTargetRects(this))
             if (before != target) { row.select(target); render(caption, true, false, null) }
         }
         val handled = super.dispatchTouchEvent(event)

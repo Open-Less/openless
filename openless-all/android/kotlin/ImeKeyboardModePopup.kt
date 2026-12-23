@@ -85,6 +85,11 @@ internal class ImeKeyboardModePopup(
         return false
     }
 
+    /** Accent-tinted selected fill (ETS ImeTheme.selected): accent at ~18% over
+     *  the popup surface so the active row reads by fill, not only by bold text. */
+    private fun selectedFill(alpha: Int): Int =
+        (palette.accent and 0x00ffffff) or (alpha shl 24)
+
     private fun paintSlideHighlight() {
         for ((id, row) in modeRowViews) {
             val sliding = slideHighlightedMode == id
@@ -95,10 +100,11 @@ internal class ImeKeyboardModePopup(
             row.background = GradientDrawable().apply {
                 cornerRadius = dpf(6f)
                 setColor(when {
-                    sliding -> (palette.accent and 0x00ffffff) or 0x33000000
-                    active -> (palette.accent and 0x00ffffff) or 0x18000000
+                    sliding -> selectedFill(0x33)
+                    active -> selectedFill(0x18)
                     else -> palette.key
                 })
+                if (active || sliding) setStroke(dp(1), palette.accent)
             }
         }
         for ((id, cell) in formCellViews) {
@@ -108,10 +114,11 @@ internal class ImeKeyboardModePopup(
             cell.background = GradientDrawable().apply {
                 cornerRadius = dpf(6f)
                 setColor(when {
-                    sliding -> (palette.accent and 0x00ffffff) or 0x33000000
-                    active -> (palette.accent and 0x00ffffff) or 0x18000000
+                    sliding -> selectedFill(0x33)
+                    active -> selectedFill(0x18)
                     else -> palette.auxiliary
                 })
+                if (active || sliding) setStroke(dp(1), palette.accent)
             }
         }
     }
@@ -172,12 +179,14 @@ internal class ImeKeyboardModePopup(
                 contentDescription = "${choice.label}，${if (active) "已选中" else "点击切换"}"
                 background = GradientDrawable().apply {
                     cornerRadius = dpf(6f)
-                    setColor(if (active) (palette.accent and 0x00ffffff) or 0x18000000 else palette.key)
+                    setColor(if (active) selectedFill(0x18) else palette.key)
+                    if (active) setStroke(dp(1), palette.accent)
                 }
                 setOnClickListener { onMode(choice.id) }
             }
             modeRowViews += choice.id to row
-            modeColumn.addView(row, LayoutParams(LayoutParams.MATCH_PARENT, dp(23)))
+            // 28dp row (ETS 38vp row incl. padding) keeps a usable touch point on narrow screens.
+            modeColumn.addView(row, LayoutParams(LayoutParams.MATCH_PARENT, dp(28)))
         }
         addView(modeColumn, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
 
@@ -219,12 +228,13 @@ internal class ImeKeyboardModePopup(
                 contentDescription = "${form.label}，${if (active) "已选中" else "点击切换"}"
                 background = GradientDrawable().apply {
                     cornerRadius = dpf(6f)
-                    setColor(if (active) (palette.accent and 0x00ffffff) or 0x18000000 else palette.auxiliary)
+                    setColor(if (active) selectedFill(0x18) else palette.auxiliary)
+                    if (active) setStroke(dp(1), palette.accent)
                 }
                 setOnClickListener { onForm(form.form) }
             }
             formCellViews += form.id to cell
-            formRow.addView(cell, LayoutParams(0, dp(32), 1f).apply {
+            formRow.addView(cell, LayoutParams(0, dp(36), 1f).apply {
                 setMargins(dp(2), dp(2), dp(2), dp(2))
             })
         }
@@ -232,6 +242,7 @@ internal class ImeKeyboardModePopup(
     }
 
     private fun dpf(value: Float): Float = value * resources.displayMetrics.density
+    private fun dp(value: Int): Int = (value * resources.displayMetrics.density).toInt()
 
     /**
      * The host supplies a full-width card slot; narrow the card itself so the

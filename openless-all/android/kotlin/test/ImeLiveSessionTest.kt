@@ -130,6 +130,30 @@ class ImeLiveSessionTest {
         } finally { h.model.close() }
     }
 
+    @Test fun nativeDisplayKeepsAuthorizedIdAndRealUnconsumedTail() {
+        for ((input, end, tail) in listOf(Triple("nihao", 5, ""), Triple("nihaon", 5, "n"))) {
+            val reply = CompletableFuture<String>()
+            val h = Harness(nativePack = greetingPack(), afterNativeQuery = { reply.complete(it) })
+            try {
+                h.model.input(input)
+                val rows = h.settledView { it.first == input && it.second.any { row -> row.text == "你好" } }.second
+                val events = JSONObject(JSONObject(reply.get(5, TimeUnit.SECONDS)).getString("response")).getJSONArray("events")
+                val snapshot = (0 until events.length()).map { events.getJSONObject(it) }
+                    .last { it.optString("event") == "state" }.getJSONObject("snapshot")
+                val candidates = snapshot.getJSONArray("candidates")
+                val selected = rows.first { it.text == "你好" }
+                val authorized = (0 until candidates.length()).map { candidates.getJSONObject(it) }
+                    .first { it.getString("id") == selected.id }
+                assertEquals(end, authorized.getInt("consume_end"))
+                assertEquals("你好", authorized.getString("text"))
+                assertTrue(h.decoded.isEmpty())
+                h.model.choose(selected)
+                h.await { h.editor.writes == 1 && it.first == tail }
+                assertEquals("你好", h.editor.text)
+            } finally { h.model.close() }
+        }
+    }
+
     @Test fun firstClassKeyboardOwnersCommitThenDiscardUnconfirmedDraftAcrossRepeatedSwitches() {
         val editor = FakeEditor()
         val owner = ImeWriterOwner()
@@ -965,8 +989,10 @@ class ImeLiveSessionTest {
                 h.model.input(source)
                 val menu = h.await { it.first == source && it.second.any { row -> row.text == expected } }
                 assertEquals(0, h.editor.writes)
+                h.model.setDraftCursor(3)
                 h.model.choose(menu.second.single { it.text == expected })
                 h.await { it.first.isEmpty() && h.editor.text == expected }
+                assertEquals(-1, h.model.draftCursor)
                 assertEquals(1, h.editor.writes)
             } finally { h.model.close() }
         }

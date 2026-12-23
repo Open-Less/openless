@@ -125,23 +125,15 @@ internal object ImePinyinRecall {
             val expired = System.nanoTime() - deadlineNanos >= 0
             if (!current() || expired || index == variants.size || found.size >= quota) {
                 if (!current() || found.isEmpty()) return CompletableFuture.completedFuture(rows)
-                // Preserve the leading exact block: count-length whole rows first (up to
-                // the adaptive keep), then a leading run of exact 2-3 char short words
-                // -- but never more than keepExact rows total, so a corrected phrase
-                // still lands inside the visible head instead of after a long block.
-                // When the original input has no complete segmentation (count == 0)
-                // there is no whole row to keep; the short-word run alone applies.
+                // Only exact whole rows have evidence to outrank a verified
+                // correction. Keep the provider's remaining rows in their order.
                 var keep = 0
-                while (keep < rows.size && keep < keepExact && phrase(rows[keep], count)) keep++
-                while (keep < rows.size && keep < keepExact && ImeChineseCandidateOrder.lengthOf(rows[keep]) in 2..3) keep++
-                // Corrections join the final long-to-short menu order:
-                // sort the merged head (kept exact rows + corrections +
-                // the following rows) instead of splicing short
-                // corrections after exact phrases. The kept block above
-                // still bounds how many exact rows survive at the head
-                // when several corrections tie at the same length.
+                while (keep < rows.size && keep < keepExact && rows[keep] in whole && phrase(rows[keep], count)) keep++
+                // Preserve provider order within the kept exact block and the tail.
+                // Corrections have verified spellings, but no frequency comparable
+                // to the original provider's scores.
                 val merged = (rows.take(keep) + found + rows.drop(keep)).distinct()
-                return CompletableFuture.completedFuture(ImeChineseCandidateOrder.byLengthDesc(merged))
+                return CompletableFuture.completedFuture(merged)
             }
             val (variant, size) = variants[index]
             return decode(variant).handle { values, error ->

@@ -4,14 +4,20 @@ import android.widget.Toast
 import com.openless.app.NativeKeyboardSettingsActivity.Destination
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.ui.Alignment
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.text.BasicText
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
@@ -19,21 +25,27 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.openless.app.mainui.compose.designsystem.OpenLessBackButton
+import com.openless.app.mainui.compose.designsystem.OpenLessComponentState
 import com.openless.app.mainui.compose.designsystem.OpenLessGlassSurface
 import com.openless.app.mainui.compose.designsystem.OpenLessLargeTitlePage
 import com.openless.app.mainui.compose.designsystem.OpenLessListRow
 import com.openless.app.mainui.compose.designsystem.OpenLessNavigationRow
+import com.openless.app.mainui.compose.designsystem.OpenLessSemanticButton
 import com.openless.app.mainui.compose.designsystem.OpenLessSwitch
-import com.openless.app.mainui.compose.designsystem.OpenLessTextField
 import com.openless.app.mainui.compose.designsystem.OpenLessTheme
 import com.openless.app.mainui.navigation.NativeSettingsRoute
 import com.openless.app.mainui.navigation.NativeSettingsRoute.Page
@@ -92,10 +104,80 @@ internal fun KeyboardPreferencesScreen(onBack: () -> Unit, onOpen: (NativeSettin
         Column(Modifier.fillMaxWidth().navigationBarsPadding(), verticalArrangement = Arrangement.spacedBy(OpenLessTheme.tokens.spacing.section)) {
             if (section == Destination.Typing) {
                 // Intentionally not saved: this is a local scratch field, not a preference.
+                // Aligned with Harmony SettingsTypingTest: blank box only, ephemeral
+                // (remember, dropped by the per-destination SaveableStateProvider on
+                // leave), focus + clear affordances, privacy caption. No save/send.
                 var trial by remember { mutableStateOf("") }
-                OpenLessTextField(trial, { trial = it }, Modifier.fillMaxWidth().testTag("keyboard.typing.trial"),
-                    t("点此试打，返回后清空", "Try typing here. Cleared on exit."),
-                    enabled = true, maxLength = 512, textStyle = OpenLessTheme.tokens.typography.body)
+                val trialFocus = remember { FocusRequester() }
+                val keyboard = LocalSoftwareKeyboardController.current
+                // MochiTextField forwards the caller modifier to its outer Column, which has no
+                // focus target of its own, so a FocusRequester attached there cannot reach the
+                // inner BasicTextField ("聚焦试打" silently focused the button itself). The trial
+                // field therefore carries the requester directly; styling mirrors the text field
+                // tokens and the 512-char cap/counter are enforced here.
+                fun focusTrial() {
+                    trialFocus.requestFocus()
+                    keyboard?.show()
+                }
+                Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        BasicText(
+                            t("空白试打", "Blank typing test"),
+                            Modifier.weight(1f),
+                            style = OpenLessTheme.tokens.typography.body.copy(fontWeight = FontWeight.Medium),
+                        )
+                        OpenLessSemanticButton(
+                            label = t("聚焦试打", "Focus"),
+                            state = OpenLessComponentState(),
+                            modifier = Modifier.testTag("keyboard.typing.trial.focus"),
+                            onClick = { focusTrial() },
+                        )
+                    }
+                    OpenLessGlassSurface(Modifier.fillMaxWidth()) {
+                        Box(Modifier.fillMaxWidth().heightIn(min = 96.dp).padding(14.dp)) {
+                            if (trial.isEmpty()) {
+                                BasicText(
+                                    t("点这里试打（本地空白框，不保存、不发送）", "Try typing here (local blank box, not saved or sent)"),
+                                    Modifier.clearAndSetSemantics { },
+                                    style = OpenLessTheme.tokens.typography.body.copy(color = OpenLessTheme.tokens.colors.contentSecondary),
+                                )
+                            }
+                            BasicTextField(
+                                value = trial,
+                                onValueChange = { trial = it.take(512) },
+                                modifier = Modifier.fillMaxWidth()
+                                    .focusRequester(trialFocus).testTag("keyboard.typing.trial"),
+                                textStyle = OpenLessTheme.tokens.typography.body.copy(color = OpenLessTheme.tokens.colors.contentPrimary),
+                                cursorBrush = SolidColor(OpenLessTheme.tokens.colors.contentPrimary),
+                            )
+                        }
+                    }
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        BasicText(
+                            t("退出清空 · 不保存 · 不发送 · 不联网", "Cleared on exit · not saved · not sent · offline"),
+                            Modifier.weight(1f),
+                            style = OpenLessTheme.tokens.typography.footnote.copy(color = OpenLessTheme.tokens.colors.contentSecondary),
+                        )
+                        BasicText(
+                            "${trial.length} / 512",
+                            style = OpenLessTheme.tokens.typography.footnote.copy(color = OpenLessTheme.tokens.colors.contentSecondary),
+                        )
+                        OpenLessSemanticButton(
+                            label = t("清空试打", "Clear"),
+                            state = OpenLessComponentState(enabled = trial.isNotEmpty()),
+                            modifier = Modifier.testTag("keyboard.typing.trial.clear"),
+                            onClick = { trial = ""; focusTrial() },
+                        )
+                    }
+                }
             }
             if (section == Destination.Home) Group(t("常用设置", "Quick settings")) {
                 destination(Page.IME_APPEARANCE, t("外观与布局", "Appearance and layout"),

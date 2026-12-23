@@ -41,7 +41,8 @@ internal class ImeCandidateStrip(
         val select: () -> Unit,
         val forget: (() -> Unit)? = null,
         val identity: ImeCandidateIdentity = ImeCandidateIdentity(label,"unknown",System.identityHashCode(select).toString(),select),
-        val singleChar: Boolean = label.codePointCount(0,label.length) == 1,
+        val singleChar: Boolean = label.codePointCount(0, label.length) == 1 &&
+            Character.UnicodeScript.of(label.codePointAt(0)) == Character.UnicodeScript.HAN,
         val authorized: Boolean = true,
     )
 
@@ -54,6 +55,11 @@ internal class ImeCandidateStrip(
         var styleGear = -1
         var styleExpanded = false
         var item: Item? = null
+        // Candidate frozen at the current press. Kept on the slot (not in a
+        // view closure) so a rebind can invalidate it together with the
+        // pending input events of the view being reused.
+        var pressedItem: Item? = null
+        var touchActive = false
         var view: TextView? = null
     }
 
@@ -99,7 +105,7 @@ internal class ImeCandidateStrip(
         widthCache.clear()
         // Trim must not rebind the view currently owned by a pointer or fling.
         if (displayLease.active) return
-        for (slot in expandedSlots) { slot.item = null; slot.view?.cancelPendingInputEvents() }
+        for (slot in expandedSlots) { expirePress(slot); slot.item = null }
         if (expandedCreated) {
             if (grid.childCount > 0) uiTrace.record(ImeUiTrace.Event.VIEW_REMOVE, grid.childCount.toLong())
             grid.removeAllViews()
@@ -111,6 +117,7 @@ internal class ImeCandidateStrip(
     }
     private val candidateControls = ImeSurfaceHost.controls(context, palette)
     private val scroll = ImeFractionalScrollView(context)
+    private val overflowFade = OverflowFadeView(context)
     private val row = LinearLayout(context)
     // During a scroll the track already has exact bounds. A recycled TextView's
     // requestLayout must not restart HorizontalScrollView layout mid-fling.
@@ -155,6 +162,7 @@ internal class ImeCandidateStrip(
     private val rowSlots = mutableListOf<Slot>()
     private val expandedSlots = mutableListOf<Slot>()
     private var hintView: TextView? = null
+    private var inlinePreeditView: TextView? = null
     private var chipContainer: LinearLayout? = null
 
     private var items: List<Item> = emptyList()
@@ -222,6 +230,15 @@ internal class ImeCandidateStrip(
 
         row.orientation = HORIZONTAL
         row.gravity = Gravity.LEFT or Gravity.CENTER_VERTICAL
+        inlinePreeditView = TextView(context).apply {
+            tag = "ime-cand-inline-preedit"
+            setTextColor(palette.secondaryText)
+            textSize = ImeKeyGeometry.PREEDIT_SP
+            includeFontPadding = false
+            setPadding(dp(8), 0, dp(10), 0)
+            visibility = GONE
+        }
+        row.addView(inlinePreeditView, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.MATCH_PARENT))
         row.addView(rowTrack, LayoutParams(0, LayoutParams.MATCH_PARENT))
         row.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> if (!isExpanded) { reconcileRow(); loadNearEnd() } }
         scroll.apply {
@@ -232,11 +249,16 @@ internal class ImeCandidateStrip(
             overScrollMode = View.OVER_SCROLL_NEVER
             addView(row, ViewGroup.LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.MATCH_PARENT))
             tag = "ime-candidate-horizontal-scroll"
-            setOnScrollChangeListener { _, _, _, _, _ -> if (!isExpanded) { bindWindow(); loadNearEnd() } }
-            addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> if (!isExpanded) { reconcileRow(); loadNearEnd() } }
+            setOnScrollChangeListener { _, _, _, _, _ ->
+                if (!isExpanded) { bindWindow(); loadNearEnd() }
+                updateOverflowFade()
+            }
+            addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> if (!isExpanded) { reconcileRow(); loadNearEnd(); updateOverflowFade() } }
         }
         candidateControls?.let { it.visibility = GONE; addView(it, LayoutParams(0, LayoutParams.MATCH_PARENT, 1f)) }
         addView(scroll, LayoutParams(0, LayoutParams.MATCH_PARENT, 1f))
+        addView(overflowFade, LayoutParams(dp(8), LayoutParams.MATCH_PARENT))
+        overflowFade.visibility = GONE
 
         expand.apply {
             tag = "ime-cand-expand"
@@ -422,7 +444,9 @@ internal class ImeCandidateStrip(
             dismissPrediction == null && quickChipLabel == null && items.isNotEmpty() && !isExpanded
         slot.visibility = if (simple) VISIBLE else GONE
         scroll.visibility = if (simple) GONE else VISIBLE
+        overflowFade.visibility = if (simple) GONE else VISIBLE
         expand.visibility = scroll.visibility
+        updateOverflowFade()
         if (!simple) { slot.cancelInteractions(); return }
         fun active() = slot.visibility == VISIBLE && !interactionDisabled && !isBlocked
         val cells = items.mapIndexed { index, item ->
@@ -443,6 +467,7 @@ internal class ImeCandidateStrip(
         val wasEmpty = !hadItems
         renderRow()
         renderControls()
+        updateOverflowFade()
         hadItems = items.isNotEmpty()
         if (wasEmpty && items.isNotEmpty()) scroll.scrollTo(0, 0)
 
@@ -489,6 +514,17 @@ internal class ImeCandidateStrip(
         setExpanded(false)
     }
 
+    fun setSingleCharModeAvailable(available: Boolean) {
+        expandedView.setModeAvailable(available)
+        if (!available && singleCharOnly) {
+            singleCharOnly = false
+            indexedItems = null
+            indexedFilter = false
+            expandedView.showMode(false)
+            if (isExpanded) reconcileExpanded()
+        }
+    }
+
     fun cancelInteractions(reason: ImeUiTrace.CancelReason = ImeUiTrace.CancelReason.EXPLICIT) {
         uiTrace.cancel(reason)
         if (reason == ImeUiTrace.CancelReason.GEOMETRY) releaseDisplay() else displayLease.cancel()
@@ -525,18 +561,22 @@ internal class ImeCandidateStrip(
             rowMeasurePaint.textLocales = resources.configuration.locales
         }
         val viewport = scroll.width.takeIf { it > 0 } ?: minOf(resources.displayMetrics.widthPixels, dp(720))
-        // Freeze ordinary pages in full. Large imported lists retain their lazy
-        // shaping budget; an unmeasured cell contributes only its minimum width.
-        if (items.size <= 128) measureThrough(items.size)
-        else {
+        if (items.size <= 128) {
+            // Candidate pages are already bounded by the input engine. Give every
+            // candidate a real child so Android owns the complete scroll geometry.
+            measureThrough(items.size)
+        } else {
             measureThrough(maxOf(16, ensureIndex + 1))
             if (scroll.width > 0) measureViewport(viewport)
         }
         val extent = trackExtent()
-        if (rowTrack.layoutParams.width != extent)
+        if (rowTrack.layoutParams.width != extent) {
             rowTrack.layoutParams = rowTrack.layoutParams.apply { width = extent }
-        poolCapacity = (viewport + dp(160)) / maxOf(1, dp(42) + dp(2)) + 3
-        while (rowSlots.size < minOf(poolCapacity, items.size)) {
+            row.layoutParams = row.layoutParams.apply { width = rowTrack.left + extent }
+        }
+        val visibleCapacity = (viewport + dp(160)) / maxOf(1, dp(42) + dp(2)) + 3
+        poolCapacity = if (items.size <= 128) items.size else visibleCapacity
+        while (rowSlots.size < poolCapacity) {
             val slot = Slot(rowSlots.size)
             slot.view = createCandidateView(slot, expanded = false)
             rowTrack.addView(slot.view, FrameLayout.LayoutParams(0, LayoutParams.MATCH_PARENT))
@@ -575,12 +615,13 @@ internal class ImeCandidateStrip(
             if (extent > rowTrack.width) {
                 rowTrack.layoutParams.width = extent
                 rowTrack.right = rowTrack.left + extent
-                row.right = row.left + rowTrack.right
+                row.layoutParams.width = rowTrack.left + extent
+                row.right = row.left + rowTrack.left + extent
             }
         }
         // Fling/resize may briefly report an overscrolled offset. Keep the
         // terminal viewport bound rather than emptying the pool past the end.
-        val viewportStart = (scroll.scrollX - rowTrack.left).coerceIn(0, (rowOffsets.last() - viewport).coerceAtLeast(0))
+        val viewportStart = scroll.scrollX.coerceIn(0, (rowOffsets.last() - viewport).coerceAtLeast(0))
         val left = (viewportStart - dp(80)).coerceAtLeast(0)
         val right = viewportStart + viewport + dp(80)
         // Binary search the measured prefix; the rest is reached incrementally.
@@ -594,41 +635,92 @@ internal class ImeCandidateStrip(
         }
         val start = at(left)
         val end = (at(right) + 1).coerceAtMost(rowOffsets.lastIndex)
-        // A ring keeps every overlapping candidate on its original view.
-        rowTrack.recycling = scrolling
-        try {
+        if (items.size <= 128) {
+            for ((index, slot) in rowSlots.withIndex()) bindRowSlot(slot, index, styleChanged)
+        } else {
             for ((poolIndex, slot) in rowSlots.withIndex()) {
                 val index = start + (poolIndex - start % poolCapacity + poolCapacity) % poolCapacity
-                val view = slot.view!!
                 if (poolIndex >= poolCapacity || index >= end) {
+                    if (slot.item != null) expirePress(slot)
                     slot.item = null
-                    view.tag = null
-                    view.visibility = INVISIBLE
-                    continue
-                }
-                if (scrolling && slot.index == index && slot.item === items[index]) continue
-                val changed = slot.index != index || slot.item !== items[index]
-                slot.index = index; slot.item = items[index]
-                view.visibility = VISIBLE
-                if (changed || styleChanged || view.tag == null) updateCandidateView(slot, expanded = false)
-                val width = rowOffsets[index + 1] - rowOffsets[index] - dp(2)
-                val params = view.layoutParams as FrameLayout.LayoutParams
-                if (params.width != width || params.leftMargin != rowOffsets[index]) {
-                    params.width = width; params.leftMargin = rowOffsets[index]
-                    params.topMargin = dp(4); params.bottomMargin = dp(4)
-                    if (!scrolling) view.layoutParams = params
-                }
-                if (scrolling) {
-                    val height = (rowTrack.height - 2 * params.topMargin).coerceAtLeast(0)
-                    view.measure(MeasureSpec.makeMeasureSpec(width, MeasureSpec.EXACTLY),
-                        MeasureSpec.makeMeasureSpec(height, MeasureSpec.EXACTLY))
-                    view.layout(params.leftMargin, params.topMargin, params.leftMargin + width, params.topMargin + height)
-                }
+                    slot.view!!.tag = null
+                    slot.view!!.visibility = INVISIBLE
+                } else bindRowSlot(slot, index, styleChanged)
             }
-        } finally { rowTrack.recycling = false }
+        }
+    }
+
+    private fun bindRowSlot(slot: Slot, index: Int, styleChanged: Boolean) {
+        val view = slot.view!!
+        if (index !in items.indices) {
+            if (slot.item != null) expirePress(slot)
+            slot.item = null
+            view.tag = null
+            view.visibility = INVISIBLE
+            return
+        }
+        val changed = slot.index != index || slot.item !== items[index]
+        if (changed && slot.item != null && !sameCandidate(slot.pressedItem, items[index])) expirePress(slot)
+        slot.index = index
+        slot.item = items[index]
+        view.visibility = VISIBLE
+        if (changed || styleChanged || view.tag == null) updateCandidateView(slot, expanded = false)
+        val width = rowOffsets[index + 1] - rowOffsets[index] - dp(2)
+        val params = view.layoutParams as FrameLayout.LayoutParams
+        if (params.width != width || params.leftMargin != rowOffsets[index]) {
+            params.width = width
+            params.leftMargin = rowOffsets[index]
+            params.topMargin = dp(4)
+            params.bottomMargin = dp(4)
+            view.layoutParams = params
+        }
+    }
+
+    private fun updateOverflowFade() {
+        if (overflowFade.visibility != VISIBLE || isExpanded || scroll.width <= 0) {
+            overflowFade.setOverflow(false)
+            return
+        }
+        val child = scroll.getChildAt(0) ?: run { overflowFade.setOverflow(false); return }
+        val overflow = scroll.scrollX + scroll.width < child.width
+        overflowFade.setOverflow(overflow)
+    }
+
+    private inner class OverflowFadeView(context: Context) : View(context) {
+        private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+        private var showing = false
+
+        fun setOverflow(value: Boolean) {
+            if (showing == value) return
+            showing = value
+            invalidate()
+        }
+
+        override fun onDraw(canvas: Canvas) {
+            if (!showing || width <= 0) return
+            val fadeWidth = width.toFloat()
+            paint.shader = android.graphics.LinearGradient(
+                0f, 0f, fadeWidth, 0f,
+                palette.surface,
+                android.graphics.Color.TRANSPARENT,
+                android.graphics.Shader.TileMode.CLAMP,
+            )
+            canvas.drawRect(0f, 0f, fadeWidth, height.toFloat(), paint)
+            paint.shader = null
+        }
+
+        override fun onTouchEvent(event: MotionEvent): Boolean = false
     }
 
     private fun updateHint() {
+        val inline = preedit?.takeIf { it.isNotEmpty() }
+        inlinePreeditView?.apply {
+            visibility = if (inline != null) VISIBLE else GONE
+            if (inline != null) {
+                if (text != inline) text = inline
+                contentDescription = "拼音 $inline"
+            }
+        }
         val show = items.isEmpty() && preedit.isNullOrEmpty()
         val chipLabel = quickChipLabel
         hintView?.visibility = if (show && chipLabel == null) VISIBLE else GONE
@@ -744,12 +836,15 @@ internal class ImeCandidateStrip(
         }
         val inset = if (expanded) dp(2) else dp(12)
         if (view.paddingLeft != inset || view.paddingTop != 0) view.setPadding(inset, 0, inset, 0)
-        // Expanded cells stay on a single line at a fixed row height; the
-        // measured width gives the cell a horizontal size that fits its
-        // label (see ImeExpandedRows), so no cell wraps or grows vertically.
-        // END remains only as a guard for a label wider than a whole row.
-        if (view.maxLines != 1) view.maxLines = 1
-        if (view.ellipsize != TextUtils.TruncateAt.END) view.ellipsize = TextUtils.TruncateAt.END
+        // Only full-row expanded candidates wrap. Their row height is computed
+        // from the same text and width, while ordinary cells stay single-line.
+        val position = if (expanded) window.position(expandedSlots.indexOf(slot)) else -1
+        val allowWrap = expanded && (expandedRows?.lines?.getOrNull(position) ?: 1) > 1
+        val maxLines = if (allowWrap) 3 else 1
+        if (view.maxLines != maxLines) view.maxLines = maxLines
+        if (allowWrap) {
+            if (view.ellipsize != null) view.ellipsize = null
+        } else if (view.ellipsize != TextUtils.TruncateAt.END) view.ellipsize = TextUtils.TruncateAt.END
         applyCandidateInteractive(view, slot, expanded)
     }
 
@@ -768,20 +863,28 @@ internal class ImeCandidateStrip(
         }
         // The same text view may be reused for a new revision with an identical label. Freeze
         // its callback at DOWN; never retarget an in-progress click to a replacement slot item.
-        var pressedItem: Item? = null
+        // The freeze lives on the slot so a rebind (scroll/layout) can expire
+        // it instead of leaving a stale press pointed at a new candidate.
         view.setOnTouchListener { _, event ->
             when (event.actionMasked) {
-                MotionEvent.ACTION_DOWN -> pressedItem = slot.item
-                MotionEvent.ACTION_CANCEL -> pressedItem = null
-                MotionEvent.ACTION_MOVE -> if (event.x < 0 || event.y < 0 || event.x >= view.width || event.y >= view.height) pressedItem = null
+                MotionEvent.ACTION_DOWN -> {
+                    slot.touchActive = true
+                    slot.pressedItem = slot.item
+                }
+                MotionEvent.ACTION_CANCEL -> {
+                    slot.touchActive = false
+                    slot.pressedItem = null
+                }
+                MotionEvent.ACTION_MOVE -> if (event.x < 0 || event.y < 0 || event.x >= view.width || event.y >= view.height) slot.pressedItem = null
                 MotionEvent.ACTION_UP -> {
                     // View normally posts performClick. Finish the tap before releasing the
                     // lease so a synchronous selection frame can safely replace this row.
-                    val tap = pressedItem != null && event.x >= 0 && event.y >= 0 && event.x < view.width && event.y < view.height
+                    val tap = slot.pressedItem != null && event.x >= 0 && event.y >= 0 && event.x < view.width && event.y < view.height
                     val cancel = MotionEvent.obtain(event).apply { action = MotionEvent.ACTION_CANCEL }
                     try { view.onTouchEvent(cancel) } finally { cancel.recycle() }
                     if (tap) view.performClick()
-                    pressedItem = null
+                    slot.touchActive = false
+                    slot.pressedItem = null
                     return@setOnTouchListener true
                 }
             }
@@ -789,18 +892,25 @@ internal class ImeCandidateStrip(
         }
         view.addOnAttachStateChangeListener(object:View.OnAttachStateChangeListener {
             override fun onViewAttachedToWindow(v:View) {}
-            override fun onViewDetachedFromWindow(v:View) { pressedItem=null }
+            override fun onViewDetachedFromWindow(v:View) {
+                slot.touchActive = false
+                slot.pressedItem = null
+            }
         })
         view.setOnClickListener {
-            val selected = pressedItem ?: slot.item
-            pressedItem = null
-            if (!isSlotActive(slot, view, expanded)) return@setOnClickListener
+            val selected = slot.pressedItem ?: slot.item?.takeIf { !slot.touchActive }
+            slot.pressedItem = null
+            // Accessibility and keyboard activation have no touch snapshot.
+            // A real touch that was expired by rebinding remains rejected.
+            if (selected == null || !isSlotActive(slot, view, expanded)) return@setOnClickListener
+            if (!sameCandidate(selected, slot.item)) return@setOnClickListener
             currentGrant(selected)?.select?.invoke()
         }
         view.setOnLongClickListener {
-            val selected = pressedItem ?: slot.item
-            pressedItem = null
-            if (!isSlotActive(slot, view, expanded)) return@setOnLongClickListener true
+            val selected = slot.pressedItem ?: slot.item?.takeIf { !slot.touchActive }
+            slot.pressedItem = null
+            if (selected == null || !isSlotActive(slot, view, expanded)) return@setOnLongClickListener true
+            if (!sameCandidate(selected, slot.item)) return@setOnLongClickListener true
             val forget = currentGrant(selected)?.forget
             if (forget != null) {
                 forget()
@@ -815,6 +925,26 @@ internal class ImeCandidateStrip(
 
     // A provider may refresh a commit handle while the pointer owns the viewport.
     // Never infer authority from the slot number or the displayed label alone.
+    /** Same frozen candidate still occupying the slot (identity triple,
+     *  matching [currentGrant]); a replaced-but-equal-label item grants
+     *  nothing, while a provider-refreshed grant for the same identity
+     *  still resolves through [currentGrant]. */
+    private fun sameCandidate(pressed: Item?, current: Item?): Boolean {
+        if (pressed == null || current == null) return false
+        return pressed.identity.source == current.identity.source &&
+            pressed.identity.presentationId == current.identity.presentationId &&
+            pressed.identity.contentKey == current.identity.contentKey
+    }
+
+    /** A slot whose displayed candidate changed under an active press:
+     *  expire the frozen press and cancel the view's pending click /
+     *  long-press so no stale callback can fire for the new occupant. */
+    private fun expirePress(slot: Slot) {
+        slot.touchActive = false
+        slot.pressedItem = null
+        slot.view?.cancelPendingInputEvents()
+    }
+
     private fun currentGrant(pressed: Item?): Item? {
         if (pressed == null || !pressed.authorized) return null
         val pending = displayLease.pending ?: return pressed
@@ -857,21 +987,25 @@ internal class ImeCandidateStrip(
             semanticTokens.typography.candidateSp(gear), resources.displayMetrics)
         rowMeasurePaint.textLocales = resources.configuration.locales
         // The expanded cell holds dp(2) text padding per side (see
-        // updateCandidateView). The measured horizontal width (glyphs +
-        // padding) drives the cell width: a short label keeps one narrow
-        // base column, a longer label gets a proportionally wider cell, and
-        // a label wider than the whole row owns the row. No cell wraps and
-        // every row stays exactly one fixed line tall (no dynamic height).
+        // updateCandidateView). Short and medium labels retain measured grid
+        // packing. Labels wider than the row own a row and wrap to at most
+        // three lines, with matching row and scroll geometry.
         // The measured paint uses the candidate font size (SP, so system
         // font scale and the candidate-size gear are both honoured) and the
         // display typeface — the same paint the cells render with.
         val cellPadding = dp(2) * 2
         val columnWidth = available / columns
         val fullWidth = (columnWidth * columns).coerceAtLeast(1)
-        val rows = ImeExpandedRows.build(all.size, columns, columnWidth, fullWidth, dp(46), measurePadding = cellPadding,
+        val lineHeight = dp(46)
+        val rows = ImeExpandedRows.build(all.size, columns, columnWidth, fullWidth, lineHeight, measurePadding = cellPadding,
             width = { position ->
                 val label = items[all[position]].label
                 kotlin.math.ceil(android.text.Layout.getDesiredWidth(label, rowMeasurePaint).toDouble()).toInt()
+            },
+            wrappedLines = { position, textWidth ->
+                val label = items[all[position]].label
+                android.text.StaticLayout.Builder.obtain(label, 0, label.length, rowMeasurePaint,
+                    textWidth.coerceAtLeast(1)).setMaxLines(3).setIncludePad(false).build().lineCount
             })
         expandedRowsKey = key
         return rows
@@ -938,7 +1072,7 @@ internal class ImeCandidateStrip(
     private fun bindExpanded(all: IntArray, visibleCount: Int) {
 
         while (expandedSlots.size > visibleCount) {
-            expandedSlots.removeAt(expandedSlots.lastIndex).apply { item = null; view?.let { grid.removeView(it); uiTrace.record(ImeUiTrace.Event.VIEW_REMOVE) } }
+            expandedSlots.removeAt(expandedSlots.lastIndex).apply { expirePress(this); item = null; view?.let { grid.removeView(it); uiTrace.record(ImeUiTrace.Event.VIEW_REMOVE) } }
         }
         for (pos in 0 until visibleCount) {
             val originalIndex = all[window.position(pos)]
@@ -950,8 +1084,10 @@ internal class ImeCandidateStrip(
                 created.view = createCandidateView(created, expanded = true)
                 grid.addView(created.view)
                 expandedSlots.add(created)
+                updateCandidateView(created, expanded = true)
             } else {
                 if (slot.index == originalIndex && slot.item === item) continue
+                if (slot.item != null && !sameCandidate(slot.pressedItem, item)) expirePress(slot)
                 slot.index = originalIndex
                 slot.item = item
                 slot.view?.visibility = VISIBLE
@@ -1067,7 +1203,7 @@ internal class ImeCandidateStrip(
         return current.authorized && items.getOrNull(slot.index) === current
     }
 
-    private fun setExpanded(show: Boolean) {
+    internal fun setExpanded(show: Boolean) {
         val wanted = show && !isBlocked && !interactionDisabled && items.isNotEmpty()
         if (wanted == isExpanded) return
         isExpanded = wanted
@@ -1083,6 +1219,7 @@ internal class ImeCandidateStrip(
             expandedScroll.scrollTo(0, 0)
             expandedScroll.post { if (isExpanded) loadNearEnd() }
         } else {
+            scroll.scrollTo(0, 0)
             singleCharOnly = false
             expandedView.resetFilter()
             if (expandedCreated) cancelPendingOn(grid)
@@ -1165,14 +1302,10 @@ internal class ImeCandidateStrip(
         }
     }
 
-    /** Virtual rows on a fixed single-line height with measured horizontal cell
-     *  widths. A short label occupies one narrow base column; a longer label
-     *  takes a proportionally wider cell (its measured text width plus
-     *  padding), and a label wider than the whole row owns the row. An item
-     *  that cannot fit the remaining width of its row wraps to the next row
-     *  instead of straddling; trailing space stays unbound blank. Soft
-     *  hairlines between measured cells/rows are drawn from the bound row
-     *  geometry in [onDraw]; no row ever grows vertically. */
+    /** Virtual rows with measured cell widths. A short label occupies one
+     *  narrow base column, longer labels widen, and an overwide label owns a
+     *  row and may wrap to three lines. Row geometry drives measurement,
+     *  drawing, hit targets, accessibility bounds, and vertical scrolling. */
     private inner class CandidateGrid(context: Context) : ViewGroup(context) {
         private val columns = 4
         var totalItems = 0

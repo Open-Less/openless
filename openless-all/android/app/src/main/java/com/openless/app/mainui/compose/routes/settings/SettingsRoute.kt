@@ -130,12 +130,24 @@ private fun SettingsReadyContent(
             .fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(tokens.spacing.section),
     ) {
+        OpenLessNavigationRow(
+            title = if (chinese) "空白试打" else "Blank typing test",
+            description = if (chinese) "临时输入，不保存、不发送" else "Temporary text, not saved or sent",
+            modifier = Modifier.fillMaxWidth().testTag(SettingsRouteSemantics.row("trial")),
+            subtitle = if (chinese) "立即试打" else "Try now",
+            onClick = onDestination?.let { open -> { open(SettingsRowDestination.Typing) } },
+        )
+        BasicText(
+            text = if (chinese) "键盘状态请在系统设置中查看" else "Check keyboard availability in system settings",
+            modifier = Modifier.fillMaxWidth().padding(vertical = tokens.spacing.card),
+            style = tokens.typography.footnote.copy(color = tokens.colors.contentSecondary),
+        )
         if (matchedSections.input.isNotEmpty()) SettingsSection(
-            "input", if (chinese) "输入与语音" else "Input & voice", matchedSections.input, onDestination,
+            "input", if (chinese) "输入习惯与键盘功能" else "Typing & keyboard", matchedSections.input, onDestination,
         )
         SettingsAppearanceSection(state, draft, onIntent, visible = matchedSections.appearance.isNotEmpty())
         SettingsRetentionSection(state, draft, onIntent, visible = matchedSections.retention.isNotEmpty())
-        if (matchedSections.about.isNotEmpty()) SettingsSection("about", "Help & about", matchedSections.about, onDestination)
+        if (matchedSections.about.isNotEmpty()) SettingsSection("about", if (chinese) "隐私与帮助" else "Privacy & help", matchedSections.about, onDestination)
         if (!matchedSections.hasVisibleSections) {
             BasicText("No settings match this search.", style = tokens.typography.body)
         }
@@ -285,7 +297,7 @@ private fun SettingsSection(
                     key(row.id) {
                         OpenLessNavigationRow(
                             title = row.title,
-                            description = "${row.title}; ${row.destination.name}",
+                            description = row.value?.let { "${row.title}，当前$it" } ?: row.title,
                             modifier = Modifier.fillMaxWidth().testTag(SettingsRouteSemantics.row(row.id)),
                             subtitle = row.value,
                             onClick = onDestination?.let { open -> { open(row.destination) } },

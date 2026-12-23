@@ -76,7 +76,7 @@ internal class ImeToolEditor(
         addTextChangedListener(object : TextWatcher {
             override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
             override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {
-                if (!rendering) { pendingSource=s.toString(); cancelMode=false; sendButton.isEnabled=false; sourceChanged(s.toString()) }
+                if (!rendering) { pendingSource=s.toString(); cancelMode=false; statusController.onSourceEdited(); sendButton.isEnabled=false; sendButton.contentDescription="发送不可用，文字同步中"; sourceChanged(s.toString()) }
             }
             override fun afterTextChanged(s: Editable?) = Unit
         })
@@ -95,6 +95,8 @@ internal class ImeToolEditor(
         maxLines = 2
         accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
     }
+    private val statusController = ImeToolStatusController(polish)
+
     private fun button(title: String, id: String, action: () -> Unit) = Button(context).apply {
         text = title; tag = id; textSize = 12f; setPadding(0, 0, 0, 0)
         background = null; stateListAnimator = null
@@ -103,7 +105,7 @@ internal class ImeToolEditor(
         setTextColor(palette.accent); setOnClickListener { action() }
     }
     private val sendButton = button("➤", "ime-tool-send") {
-        if (polish && !cancelMode) { awaitingPolish=true; generate() } else send()
+        if (polish && !cancelMode) { awaitingPolish=true; statusController.begin(); generate() } else send()
     }.apply { contentDescription = "发送" }
     init {
         tag = if (polish) "ime-polish-extension" else "ime-translation-extension"
@@ -296,7 +298,7 @@ internal class ImeToolEditor(
         }
     }
 
-    fun render(state: ImeStudioState, blocked: Boolean) {
+    fun render(state: ImeStudioState, blocked: Boolean, voiceBusy: Boolean = false) {
         // Older worker publications must not overwrite a newer EditText edit.
         // The matching source publication acknowledges the latest local edit.
         if(pendingSource==state.raw) pendingSource=null
@@ -310,17 +312,55 @@ internal class ImeToolEditor(
                 source.setSelection(text.offsetByCodePoints(0, cursor))
             } finally { rendering = false }
         }
-        if (polish && awaitingPolish && state.raw.isEmpty() && !state.aiBusy) { cancelMode=true; awaitingPolish=false }
+        if (polish && awaitingPolish && state.raw.isEmpty() && !state.aiBusy) { awaitingPolish=false }
         if (polish && cancelMode && state.raw.isNotEmpty()) cancelMode=false
-        if (polish) polishStatus.text = if (state.aiBusy) "正在润色…" else state.aiStatus
-        if (!polish) findViewWithTag<Button>("ime-tool-target-language").apply {
+        val statusOverride = statusController.update(state)
+        cancelMode = statusController.cancelling
+        if (polish) polishStatus.text = if (state.aiBusy) "正在润色…" else statusOverride ?: state.aiStatus
+        if (!polish) findViewWithTag<Button>("ime-tool-target-language")?.apply {
             gravity = Gravity.CENTER_VERTICAL or Gravity.START
             text = localizedLanguageName(state.target)
         }
-        sendButton.text = if (polish && cancelMode && !state.aiBusy) "×" else "➤"
-        sendButton.contentDescription = if (polish && cancelMode && !state.aiBusy) "取消" else "发送"
+        val cancelling = polish && cancelMode && !state.aiBusy
+        sendButton.text = if (cancelling) "×" else "➤"
+        sendButton.contentDescription = when {
+            cancelling -> "取消"
+            blocked -> "发送不可用，当前输入框不可用"
+            voiceBusy -> "发送不可用，语音处理中"
+            state.aiBusy -> "发送不可用，正在处理"
+            pendingSource != null -> "发送不可用，文字同步中"
+            state.raw.isBlank() -> "发送不可用，请输入文字"
+            else -> "发送"
+        }
         source.isEnabled = !blocked
-        sendButton.isEnabled = pendingSource==null && !blocked && !state.aiBusy && (if(polish) state.raw.isNotBlank() || cancelMode else state.raw.isNotBlank())
+        // Cancel mirrors the host valid() guard: shown enabled only when the
+        // guard would actually accept it; send truly disabled with a spoken reason.
+        sendButton.isEnabled = (pendingSource==null && !blocked && !voiceBusy && !state.aiBusy && state.raw.isNotBlank()) ||
+            (cancelling && !blocked && !voiceBusy)
+        sendButton.alpha = if (sendButton.isEnabled) 1f else .45f
+    }
+
+    /**
+     * Voice-busy transitions arrive without a studio render. Repaint only the
+     * send button's enabled state and spoken reason from local flags — the
+     * source text itself is never copied into either.
+     */
+    internal fun renderBusyState(blocked: Boolean, voiceBusy: Boolean, aiBusy: Boolean) {
+        statusController.updateBusy(aiBusy)
+        cancelMode = statusController.cancelling
+        val cancelling = polish && cancelMode && !aiBusy
+        sendButton.text = if (cancelling) "×" else "➤"
+        sendButton.contentDescription = when {
+            cancelling -> "取消"
+            blocked -> "发送不可用，当前输入框不可用"
+            voiceBusy -> "发送不可用，语音处理中"
+            aiBusy -> "发送不可用，正在处理"
+            pendingSource != null -> "发送不可用，文字同步中"
+            source.text.isBlank() -> "发送不可用，请输入文字"
+            else -> "发送"
+        }
+        sendButton.isEnabled = (pendingSource==null && !blocked && !voiceBusy && !aiBusy && source.text.isNotBlank()) ||
+            (cancelling && !blocked && !voiceBusy)
         sendButton.alpha = if (sendButton.isEnabled) 1f else .45f
     }
 }

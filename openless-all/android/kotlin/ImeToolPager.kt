@@ -14,15 +14,13 @@ import android.view.ViewGroup
 import android.widget.FrameLayout
 import android.widget.HorizontalScrollView
 import android.widget.LinearLayout
-import android.widget.ScrollView
 import android.widget.TextView
 import kotlin.math.abs
 
-/** IME-only, viewport-sized pages. Wide surfaces prefer 2 x 8; phones fall back to 2 x 4. */
+/** IME-only, two-row, four-column pages in one horizontal carousel. */
 internal const val IME_TILE_DP = 62
 private const val IME_PAGE_PADDING_DP = 10
 private const val IME_TOOLBAR_ROW_DP = 36
-private const val IME_MIN_WIDE_TILE_DP = 44
 
 internal class ImeToolPager(
     context: Context,
@@ -37,23 +35,54 @@ internal class ImeToolPager(
     }
     private val created = mutableSetOf<Int>()
     internal val createdPageCount get() = created.size
-    internal val createdTileCount get() = created.sumOf { minOf(capacity, itemCount - it * capacity) }
+    internal val createdTileCount get() = created.filter { it < commonPageCount }.sumOf { minOf(capacity, itemCount - it * capacity).coerceAtLeast(0) }
     private fun dp(value: Int) = (value * resources.displayMetrics.density).toInt()
     private val pages = LinearLayout(context)
-    private val indicators = LinearLayout(context)
-    // Unmeasured pages keep the compact 2 x 4 contract; wide measurement promotes to 2 x 8.
-    private var columns = 4
+    private val indicators: View = object : View(context) {
+        private val paint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG)
+        override fun onDraw(canvas: android.graphics.Canvas) {
+            val left = dp(16).toFloat()
+            val trackWidth = (width - 2f * left).coerceAtLeast(1f)
+            val top = (height - dp(4)) / 2f
+            val radius = dp(2).toFloat()
+            paint.color = (palette.accent and 0x00ffffff) or 0x33000000
+            canvas.drawRoundRect(left, top, left + trackWidth, top + dp(4), radius, radius, paint)
+            val thumbWidth = trackWidth / pageCount
+            val progress = if (scroll.width > 0 && pageCount > 1)
+                scroll.scrollX.toFloat() / (scroll.width * (pageCount - 1)) else 0f
+            val thumbLeft = left + (trackWidth - thumbWidth) * progress.coerceIn(0f, 1f)
+            paint.color = palette.accent
+            canvas.drawRoundRect(thumbLeft, top, thumbLeft + thumbWidth, top + dp(4), radius, radius, paint)
+        }
+        override fun onTouchEvent(event: MotionEvent): Boolean {
+            if (ImeMotionGate.blocked(this@ImeToolPager)) return true
+            when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN -> parent?.requestDisallowInterceptTouchEvent(true)
+                MotionEvent.ACTION_UP -> {
+                    val fraction = ((event.x - dp(16)) / (width - dp(32)).coerceAtLeast(1)).coerceIn(0f, 1f)
+                    showPage((fraction * (pageCount - 1) + .5f).toInt())
+                    performClick()
+                    parent?.requestDisallowInterceptTouchEvent(false)
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    val fraction = ((event.x - dp(16)) / (width - dp(32)).coerceAtLeast(1)).coerceIn(0f, 1f)
+                    showPage((fraction * (pageCount - 1) + .5f).toInt(), false)
+                }
+                MotionEvent.ACTION_CANCEL -> parent?.requestDisallowInterceptTouchEvent(false)
+            }
+            return true
+        }
+        override fun performClick(): Boolean { super.performClick(); return true }
+    }
+    private val columns = 4
     private val capacity get() = columns * 2
-    internal val pageCount get() = if (itemCount <= 0) 0 else (itemCount + capacity - 1) / capacity
+    private val commonPageCount get() = ((itemCount + capacity - 1) / capacity).coerceAtLeast(1)
+    internal val pageCount get() = commonPageCount + 2
     internal var selectedPage = 0
         private set
     private val tabLabels = listOf("常用功能", "输入方式", "键盘模式")
     private val tabViews = mutableListOf<TextView>()
     private var selectedTab = 0
-    private val tabContent = FrameLayout(context).apply {
-        tag = "ime-tools-tab-content"
-        visibility = GONE
-    }
     private var downX = 0f
     private var startPage = 0
     private var tracker: VelocityTracker? = null
@@ -64,6 +93,10 @@ internal class ImeToolPager(
     internal val scroll = object : HorizontalScrollView(context) {
         // Never leave a free-running fling between pages.
         override fun fling(velocityX: Int) = Unit
+        override fun onScrollChanged(l: Int, t: Int, oldl: Int, oldt: Int) {
+            super.onScrollChanged(l, t, oldl, oldt)
+            this@ImeToolPager.indicators.invalidate()
+        }
         override fun dispatchTouchEvent(event: MotionEvent): Boolean {
             if (event.actionMasked == MotionEvent.ACTION_DOWN) gatedStream = ImeMotionGate.blocked(this@ImeToolPager)
             if (gatedStream || ImeMotionGate.blocked(this@ImeToolPager)) {
@@ -71,6 +104,7 @@ internal class ImeToolPager(
                 return true
             }
             if (event.actionMasked == MotionEvent.ACTION_DOWN) {
+                pageAnimator?.cancel(); pageAnimator = null
                 touchActive = true
                 tracker?.recycle()
                 tracker = VelocityTracker.obtain()
@@ -85,11 +119,12 @@ internal class ImeToolPager(
                 tracker?.computeCurrentVelocity(1000)
                 val distance = downX - event.x
                 val velocity = -(tracker?.xVelocity ?: 0f)
+                val nearestPage = (scrollX + width / 2) / width.coerceAtLeast(1)
                 val target = when {
                     event.actionMasked == MotionEvent.ACTION_CANCEL -> startPage
                     abs(distance) > configuration.scaledTouchSlop &&
                         (abs(distance) > width * .2f || abs(velocity) > configuration.scaledMinimumFlingVelocity) ->
-                        startPage + if (distance > 0) 1 else -1
+                        if (distance > 0) maxOf(nearestPage, startPage + 1) else minOf(nearestPage, startPage - 1)
                     else -> startPage
                 }
                 showPage(target)
@@ -113,10 +148,10 @@ internal class ImeToolPager(
         addView(scroll, LayoutParams(LayoutParams.MATCH_PARENT, 0, 1f))
         indicators.apply {
             tag = "ime-tool-page-indicators"
-            gravity = Gravity.CENTER
+            isFocusable = true
+            contentDescription = "功能菜单横向滑条"
         }
         addView(indicators, LayoutParams(LayoutParams.MATCH_PARENT, dp(24)))
-        addView(tabContent, LayoutParams(LayoutParams.MATCH_PARENT, 0, 1f))
         rebuildPages()
         showPage(0, false)
     }
@@ -190,33 +225,12 @@ internal class ImeToolPager(
     }
 
     private fun selectTab(index: Int) {
-        if (index !in tabLabels.indices || index == selectedTab) return
-        selectedTab = index
-        paintTabs(if (palette.dark) palette.key else Color.WHITE)
-        showTab(index)
+        if (index !in tabLabels.indices) return
+        showPage(when (index) { 1 -> commonPageCount; 2 -> commonPageCount + 1; else -> 0 })
     }
 
-    private fun showTab(index: Int) {
-        pageAnimator?.cancel(); pageAnimator = null
-        gatedStream = false; touchActive = false
-        tracker?.recycle(); tracker = null
-        tabContent.removeAllViews()
-        if (index == 0) {
-            tabContent.visibility = GONE
-            scroll.visibility = VISIBLE
-            indicators.visibility = VISIBLE
-            showPage(selectedPage, false)
-            requestLayout()
-            return
-        }
-        scroll.visibility = GONE
-        indicators.visibility = GONE
-        tabContent.addView(
-            if (index == 1) buildInputModes() else buildKeyboardModes(),
-            FrameLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT),
-        )
-        tabContent.visibility = VISIBLE
-        requestLayout()
+    internal fun openDefaultPage() {
+        showPage(0, false)
     }
 
     /** 输入方式页：仅六种输入方式（拼音九键 / 拼音二十六键 / 手写 / 五笔键盘 / 双拼键盘 / 笔画键盘）。 */
@@ -225,15 +239,7 @@ internal class ImeToolPager(
         val options: List<Triple<String, String, () -> Unit>> = ImeKeyboardChoices.all.map { choice ->
             Triple(choice.id, choice.label, { selectKeyboardChoice(choice.id) })
         }
-        return ScrollView(context).apply {
-            isFillViewport = true
-            isVerticalScrollBarEnabled = false
-            overScrollMode = View.OVER_SCROLL_NEVER
-            addView(
-                optionGrid("ime-tools-input", options) { it == selectedChoice },
-                FrameLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT),
-            )
-        }
+        return optionGrid("ime-tools-input", options) { it == selectedChoice }
     }
 
     /** 键盘模式页：仅普通 / 单手 / 悬浮 / 拇指四种形态。 */
@@ -255,15 +261,7 @@ internal class ImeToolPager(
             ImeKeyboardForm.Left, ImeKeyboardForm.Right -> "onehand"
             else -> modes.firstOrNull { it.third == selectedForm }?.first
         }
-        return ScrollView(context).apply {
-            isFillViewport = true
-            isVerticalScrollBarEnabled = false
-            overScrollMode = View.OVER_SCROLL_NEVER
-            addView(
-                optionGrid("ime-tools-keyboard-form", options) { it == activeId },
-                FrameLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT),
-            )
-        }
+        return optionGrid("ime-tools-keyboard-form", options) { it == activeId }
     }
 
     private fun optionGrid(
@@ -274,9 +272,10 @@ internal class ImeToolPager(
         val grid = LinearLayout(context).apply {
             orientation = VERTICAL
             gravity = Gravity.CENTER
-            setPadding(dp(10), dp(6), dp(10), dp(6))
+            setPadding(dp(IME_PAGE_PADDING_DP), dp(4), dp(IME_PAGE_PADDING_DP), dp(4))
         }
-        options.chunked(3).forEach { rowItems ->
+        repeat(2) { rowIndex ->
+            val rowItems = options.drop(rowIndex * 4).take(4)
             val row = LinearLayout(context).apply {
                 orientation = HORIZONTAL
                 gravity = Gravity.CENTER
@@ -310,14 +309,16 @@ internal class ImeToolPager(
                         cornerRadius = dp(14).toFloat()
                         setColor(if (active) (palette.accent and 0x00ffffff) or 0x22000000 else palette.key)
                     }
-                    setOnClickListener { action() }
+                    setOnClickListener { if (!ImeMotionGate.blocked(this@ImeToolPager) && isAttachedToWindow && isShown) action() }
                 }
-                row.addView(card, LayoutParams(0, dp(60), 1f).apply { setMargins(dp(4), dp(4), dp(4), dp(4)) })
+                row.addView(FrameLayout(context).apply {
+                    addView(card, FrameLayout.LayoutParams(dp(IME_TILE_DP), dp(IME_TILE_DP), Gravity.CENTER))
+                }, LayoutParams(dp(IME_TILE_DP + ImeKeyGeometry.TILE_GAP_DP), LayoutParams.MATCH_PARENT))
             }
-            repeat(3 - rowItems.size) {
-                row.addView(View(context), LayoutParams(0, 1, 1f))
+            repeat(4 - rowItems.size) {
+                row.addView(FrameLayout(context), LayoutParams(dp(IME_TILE_DP + ImeKeyGeometry.TILE_GAP_DP), LayoutParams.MATCH_PARENT))
             }
-            grid.addView(row, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
+            grid.addView(row, LayoutParams(LayoutParams.MATCH_PARENT, dp(IME_TILE_DP + ImeKeyGeometry.TILE_GAP_DP)))
         }
         return grid
     }
@@ -350,35 +351,15 @@ internal class ImeToolPager(
         return null
     }
 
-    /** Rebuild page placeholders and carousel dots after a column breakpoint change. */
+    /** Keep all categories and common-function overflow in one carousel. */
     private fun rebuildPages() {
         pageAnimator?.cancel(); pageAnimator = null
         pages.removeAllViews()
-        indicators.removeAllViews()
         created.clear()
-        val count = pageCount
-        repeat(count) {
-            // Cheap viewport placeholders only: rows and tiles are created on entry.
+        repeat(pageCount) {
             pages.addView(FrameLayout(context), LayoutParams(0, LayoutParams.MATCH_PARENT))
         }
-        repeat(count) { index ->
-            val active = index == selectedPage
-            val dot = FrameLayout(context).apply {
-                tag = "ime-tool-page-dot-$index"
-                isFocusable = true
-                isSelected = active
-                contentDescription = "第 ${index + 1} 页，共 $count 页"
-                setOnClickListener { showPage(index) }
-                addView(View(context).apply {
-                    alpha = if (active) 1f else .25f
-                    background = GradientDrawable().apply {
-                        cornerRadius = dp(3).toFloat()
-                        setColor(if (active) palette.accent else palette.secondaryText)
-                    }
-                }, FrameLayout.LayoutParams(if (active) dp(16) else dp(5), dp(5), Gravity.CENTER))
-            }
-            indicators.addView(dot, LayoutParams(dp(24), dp(24)))
-        }
+        indicators.invalidate()
     }
 
     private fun ensurePage(index: Int) {
@@ -386,6 +367,11 @@ internal class ImeToolPager(
         val cols = columns
         val cap = capacity
         val viewport = pages.getChildAt(index) as FrameLayout
+        if (index >= commonPageCount) {
+            viewport.addView(if (index == commonPageCount) buildInputModes() else buildKeyboardModes(),
+                FrameLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
+            return
+        }
         val page = LinearLayout(context).apply {
             orientation = VERTICAL
             gravity = Gravity.CENTER
@@ -430,26 +416,8 @@ internal class ImeToolPager(
         return item
     }
 
-    private fun fitsWideGrid(width: Int): Boolean {
-        val gap = dp(ImeKeyGeometry.TILE_GAP_DP)
-        val available = width - 2 * dp(IME_PAGE_PADDING_DP)
-        return available >= 8 * dp(IME_MIN_WIDE_TILE_DP) + 7 * gap
-    }
-
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
         val pageWidth = View.MeasureSpec.getSize(widthMeasureSpec)
-        val desiredColumns = when {
-            sharedHeader && pageWidth >= dp(340) -> 5
-            fitsWideGrid(pageWidth) -> 8
-            else -> 4
-        }
-        if (desiredColumns != columns) {
-            columns = desiredColumns
-            rebuildPages()
-            val maxPage = (pageCount - 1).coerceAtLeast(0)
-            selectedPage = selectedPage.coerceIn(0, maxPage)
-            ensurePage(selectedPage)
-        }
         val gap = dp(ImeKeyGeometry.TILE_GAP_DP)
         val chromeHeight = (if (sharedHeader) 0 else dp(IME_TOOLBAR_ROW_DP)) + dp(24)
         val availableWidth = (pageWidth - 2 * dp(IME_PAGE_PADDING_DP)).coerceAtLeast(1)
@@ -494,7 +462,19 @@ internal class ImeToolPager(
             trace?.cancel(ImeUiTrace.CancelReason.MOTION)
         }
         selectedPage = next
-        ensurePage(selectedPage)
+        selectedTab = when {
+            next < commonPageCount -> 0
+            next == commonPageCount -> 1
+            else -> 2
+        }
+        paintTabs(if (palette.dark) palette.key else Color.WHITE)
+        // Re-read the active input choice and form when returning to the menu.
+        for (optionPage in commonPageCount until pageCount) {
+            (pages.getChildAt(optionPage) as FrameLayout).removeAllViews()
+            created.remove(optionPage)
+        }
+        // Prepare every crossed page so long swipes and tab jumps never expose an empty viewport.
+        repeat(pageCount) { ensurePage(it) }
         pageAnimator?.cancel(); pageAnimator = null
         val target = selectedPage * scroll.width
         val recipe = ImeSemanticTokens(palette).motion(!android.animation.ValueAnimator.areAnimatorsEnabled())
@@ -510,23 +490,8 @@ internal class ImeToolPager(
                 start()
             }
         } else scroll.scrollTo(target, 0)
-        for (i in 0 until indicators.childCount) {
-            val dot = indicators.getChildAt(i)
-            dot.isSelected = i == selectedPage
-            val marker = (dot as ViewGroup).getChildAt(0)
-            marker.alpha = if (i == selectedPage) 1f else .25f
-            val markerParams = marker.layoutParams
-            val width = dp(if (i == selectedPage) 16 else 5)
-            val height = dp(5)
-            if (markerParams.width != width || markerParams.height != height) {
-                markerParams.width = width
-                markerParams.height = height
-                marker.layoutParams = markerParams
-            }
-            (marker.background as? GradientDrawable)?.setColor(
-                if (i == selectedPage) palette.accent else palette.secondaryText,
-            )
-        }
+        indicators.contentDescription = "${tabLabels[selectedTab]}，第 ${selectedPage + 1} 页，共 $pageCount 页"
+        indicators.invalidate()
     }
 
     override fun onDetachedFromWindow() {

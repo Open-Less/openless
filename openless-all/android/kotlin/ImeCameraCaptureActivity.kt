@@ -1,8 +1,6 @@
 package com.openless.app
 
 import android.Manifest
-import android.content.ClipData
-import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -56,8 +54,8 @@ import java.io.File
  *
  * Insertion still belongs to the IME service (it owns the InputConnection),
  * so the activity publishes a [ImePhotoCaptureBus.Outcome.Commit] before it
- * closes. When no IME listener is alive the selected text goes to the
- * clipboard instead of being lost.
+ * closes after a confirmed insert. If the IME listener is unavailable or the
+ * target cannot be verified, the result remains on this card for retry.
  */
 class ImeCameraCaptureActivity : ComponentActivity() {
 
@@ -103,7 +101,10 @@ class ImeCameraCaptureActivity : ComponentActivity() {
         window.setDimAmount(0f)
         window.setWindowAnimations(0)
         window.setSoftInputMode(
-            WindowManager.LayoutParams.SOFT_INPUT_STATE_UNCHANGED or
+            // The capture card owns focus while it is visible. Asking for an
+            // unchanged IME state lets Android reopen the keyboard over the
+            // lower half of the camera on some hosts.
+            WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN or
                 WindowManager.LayoutParams.SOFT_INPUT_ADJUST_NOTHING,
         )
         window.decorView.setBackgroundColor(Color.TRANSPARENT)
@@ -242,7 +243,8 @@ class ImeCameraCaptureActivity : ComponentActivity() {
 
         // Warm the OCR recognizer on a worker thread while the camera preview
         // opens so the first shutter tap does not pay recognizer/model init.
-        ImeOcrKeyboardGate.hideForCapture(this)
+        // Photo input leaves the host IME visibility unchanged while the
+        // capture card is foregrounded.
         warmUpOcrEngine()
 
         // Open straight into the live preview: no second "start camera" tap.
@@ -691,12 +693,34 @@ class ImeCameraCaptureActivity : ComponentActivity() {
     }
 
     private fun deliverCommit(text: String, layout: ImeOcrLayout) {
-        deliver(ImePhotoCaptureBus.Outcome.Commit(
+        val panel = resultPanel ?: return
+        panel.setBusy(true)
+        val delivered = ImePhotoCaptureBus.deliver(ImePhotoCaptureBus.Outcome.Commit(
             text = text,
             polished = false,
             layoutContext = if (text == layout.text) layout.polishContext() else "",
+            completion = { result -> runOnUiThread {
+                if (finished || resultPanel !== panel) return@runOnUiThread
+                panel.setBusy(false)
+                when (result) {
+                    ImePhotoCaptureBus.CommitResult.INSERTED -> {
+                        finished = true
+                        ImePhotoCapture.onOutcomeConsumed()
+                        closeAndFinish()
+                    }
+                    ImePhotoCaptureBus.CommitResult.RETRY ->
+                        Toast.makeText(this, "输入位置暂不可用，识别结果已保留，可重试", Toast.LENGTH_LONG).show()
+                    ImePhotoCaptureBus.CommitResult.UNCONFIRMED -> {
+                        panel.setBusy(true)
+                        Toast.makeText(this, "上屏结果无法确认，已保留识别内容且不会重复提交", Toast.LENGTH_LONG).show()
+                    }
+                }
+            } },
         ))
-        closeAndFinish()
+        if (!delivered) {
+            panel.setBusy(false)
+            Toast.makeText(this, "输入法暂不可用，识别结果已保留，可重试", Toast.LENGTH_LONG).show()
+        }
     }
 
     /** Loads the OCR engine on a worker thread while the preview opens. */
@@ -751,26 +775,15 @@ class ImeCameraCaptureActivity : ComponentActivity() {
     }
 
     /**
-     * Hands the outcome to the IME service. When nobody is listening (the IME
-     * went away), selected/recognised text is copied to the clipboard so the
-     * capture is not lost.
+     * Hands non-commit outcomes to the IME service. OCR text is never copied
+     * automatically when the service is unavailable.
      */
     internal fun deliver(outcome: ImePhotoCaptureBus.Outcome) {
         if (finished) return
         finished = true
         invalidatePolishResult()
         ImePhotoCapture.onOutcomeConsumed()
-        if (ImePhotoCaptureBus.deliver(outcome)) return
-        val text = when (outcome) {
-            is ImePhotoCaptureBus.Outcome.Recognized -> ImeOcrSelection(outcome.blocks).text()
-            is ImePhotoCaptureBus.Outcome.Commit -> outcome.text
-            else -> ""
-        }
-        if (text.isNotBlank()) {
-            val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-            clipboard?.setPrimaryClip(ClipData.newPlainText("OpenLess OCR", text))
-            Toast.makeText(this, "输入法面板已关闭，识别文字已复制到剪贴板", Toast.LENGTH_LONG).show()
-        }
+        ImePhotoCaptureBus.deliver(outcome)
     }
 
     internal fun fail(message: String) {
@@ -831,9 +844,7 @@ class ImeCameraCaptureActivity : ComponentActivity() {
             runCatching { engine?.close() }
         }
         if (!ocrEngineReady.isDone) ocrEngineReady.complete(null)
-        // The card is gone and any outcome was delivered to the IME above;
-        // bring the keyboard back now that the host editor has focus again.
-        ImeOcrKeyboardGate.restoreAfterCapture()
+        // The capture card kept the host IME visibility unchanged.
         super.onDestroy()
     }
 

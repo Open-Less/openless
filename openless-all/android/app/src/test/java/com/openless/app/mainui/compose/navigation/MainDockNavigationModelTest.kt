@@ -24,11 +24,11 @@ class MainDockNavigationModelTest {
         assertEquals(1, state.selectedEntries.size)
         assertEquals(MainDestination.OVERVIEW, state.selectedEntries.single().destination)
         assertEquals(
-            listOf(MainDestination.OVERVIEW, MainDestination.VOCABULARY,
-                null, MainDestination.SETTINGS),
+            listOf(MainDestination.OVERVIEW, MainDestination.HISTORY,
+                MainDestination.VOCABULARY, MainDestination.SETTINGS),
             state.plan.primary.map { it.destination },
         )
-        assertEquals(listOf(MainDestination.HISTORY), state.plan.styles.map { it.destination })
+        assertEquals(listOf(MainDestination.STYLE), state.plan.styles.map { it.destination })
     }
 
     @Test
@@ -36,10 +36,11 @@ class MainDockNavigationModelTest {
         val state = MainDockUiState.initial(labels).copy(
             route = MainRoute(MainDestination.STYLE, StyleSection.MARKETPLACE),
         )
-        assertFalse(state.expanded)
-        assertEquals(com.openless.app.mainui.components.MainDockModel.plan(MainDestination.STYLE), state.plan)
+        assertTrue(state.expanded)
+        assertEquals(listOf(MainDestination.VOCABULARY), state.plan.primary.map { it.destination })
+        assertEquals(StyleSection.values().toList(), state.plan.styles.map { it.section })
         assertEquals(1, state.selectedEntries.size)
-        assertEquals(StyleSection.MY_STYLES, state.selectedEntries.single().section)
+        assertEquals(StyleSection.MARKETPLACE, state.selectedEntries.single().section)
     }
 
     @Test

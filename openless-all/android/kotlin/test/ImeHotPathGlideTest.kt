@@ -264,6 +264,7 @@ class ImeHotPathGlideTest {
                 else -> error("Unexpected request: $op")
             } })
         try {
+            assertTrue(decoder.wholeChoices("nihao", listOf("未知候选")).isEmpty())
             assertEquals(listOf("你好", "拟好"),decoder.decode("nihao").get(3,TimeUnit.SECONDS))
             assertEquals(setOf("你好", "拟好"), decoder.wholeChoices("nihao", emptyList()))
             assertEquals(2,sets)

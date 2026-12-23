@@ -3,6 +3,9 @@ package com.openless.app
 import android.app.Activity
 import android.app.Application
 import android.graphics.Rect
+import android.inputmethodservice.InputMethodService
+import android.text.InputType
+import android.view.inputmethod.EditorInfo
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
@@ -75,36 +78,46 @@ class ImeUxParityReplayTest {
         }finally{activity.pause().stop().destroy()}
     }
     @Test fun systemPickerEntryNeverCallsInternalLanguageActionAndKaomojiHasRealCategories() {
-        val activity=Robolectric.buildActivity(Activity::class.java).setup()
-        try {
-            var picker=0;val actions=mutableListOf<ImeKeyAction>();val inserted=mutableListOf<String>()
-            val panel=ImeTypingPanel(activity.get(),ImePalette.resolve(false),View(activity.get()),onAction={actions.add(it)},onFeedback={},onVoiceStart={false},onVoiceEnd={},onSystemInputMethod={picker++},onLiteral={inserted.add(it)})
-            activity.get().setContentView(panel)
-            // System IME navigation remains a toolbar action, not one of the eight keyboard modes.
-            panel.openTool("system")
-            assertEquals(1,picker);assertTrue(actions.isEmpty())
-            panel.openTool("kaomoji")
-            assertNotNull(panel.findViewWithTag<View>("ime-kaomoji-panel"))
-            descendants(panel).filterIsInstance<TextView>().first{it.text=="开心"}.performClick()
-            descendants(panel).filterIsInstance<TextView>().first{it.text=="(＾▽＾)"}.performClick()
-            assertEquals(listOf("(＾▽＾)"),inserted)
-            descendants(panel).filterIsInstance<TextView>().first{it.contentDescription=="最近"}.performClick()
-            assertTrue(descendants(panel).filterIsInstance<TextView>().any{it.text=="(＾▽＾)"})
-            descendants(panel).filterIsInstance<TextView>().first{it.text=="惊讶"}.performClick()
-            assertTrue(descendants(panel).filterIsInstance<TextView>().any{it.text=="Σ(°ロ°)"})
-        }finally{activity.pause().stop().destroy()}
+        // Kaomoji history ("最近") is privacy-gated: ImeTypingPanel only allows it for a
+        // real IME service in a normal, learning-allowed editor (see allowEmojiHistory).
+        // A plain Activity context therefore has no "最近" tab; host the panel on a
+        // Robolectric service with learning migration complete, as ImeFunctionKeyRenderTest does.
+        val service=Robolectric.buildService(OpenLessImeService::class.java).get()
+        OpenLessImeService::class.java.getDeclaredField("learningMigrationComplete").apply{isAccessible=true;setBoolean(service,true)}
+        InputMethodService::class.java.getDeclaredField("mInputEditorInfo").apply{isAccessible=true;set(service,EditorInfo().apply{inputType=InputType.TYPE_CLASS_TEXT})}
+        service.getSharedPreferences("openless_ime_ui",0).edit().remove("ime_kaomoji_recent").commit()
+        var picker=0;val actions=mutableListOf<ImeKeyAction>();val inserted=mutableListOf<String>()
+        val panel=ImeTypingPanel(service,ImePalette.resolve(false),View(service),onAction={actions.add(it)},onFeedback={},onVoiceStart={false},onVoiceEnd={},onSystemInputMethod={picker++},onLiteral={inserted.add(it)})
+        // System IME navigation remains a toolbar action, not one of the eight keyboard modes.
+        panel.openTool("system")
+        assertEquals(1,picker);assertTrue(actions.isEmpty())
+        panel.openTool("kaomoji")
+        assertNotNull(panel.findViewWithTag<View>("ime-kaomoji-panel"))
+        descendants(panel).filterIsInstance<TextView>().first{it.text=="开心"}.performClick()
+        descendants(panel).filterIsInstance<TextView>().first{it.text=="(＾▽＾)"}.performClick()
+        assertEquals(listOf("(＾▽＾)"),inserted)
+        descendants(panel).filterIsInstance<TextView>().first{it.contentDescription=="最近"}.performClick()
+        assertTrue(descendants(panel).filterIsInstance<TextView>().any{it.text=="(＾▽＾)"})
+        descendants(panel).filterIsInstance<TextView>().first{it.text=="惊讶"}.performClick()
+        assertTrue(descendants(panel).filterIsInstance<TextView>().any{it.text=="Σ(°ロ°)"})
     }
-    @Test fun preeditAlwaysUsesIndependentExtensionRegardlessOfOldPositionPreference() {
+    @Test fun pinyinPositionPreferenceUpdatesTheLiveCandidateSurface() {
         val activity=Robolectric.buildActivity(Activity::class.java).setup()
         try {
-            var cursor=-1;val context=activity.get()
-            val panel=ImeTypingPanel(context,ImePalette.resolve(false),View(context),onAction={},onFeedback={},onVoiceStart={false},onVoiceEnd={},onPreeditCursor={cursor=it;true})
-            context.setContentView(panel);panel.submitCandidates(emptyList(),"nihao",null);imePresentationFrame();panel.setDraftCursor(2)
-            val preedit=panel.findViewWithTag<TextView>("ime-cand-preedit");assertEquals("nihao",preedit.text.toString());preedit.performClick();assertEquals(3,cursor)
-            context.getSharedPreferences("openless_ime_ui",0).edit().putBoolean("ime_preedit_candidates",true).commit();panel.submitCandidates(emptyList(),"nihao",null);imePresentationFrame()
-            assertEquals(View.VISIBLE,(preedit.parent.parent as View).visibility)
-            assertFalse(descendants(panel).filterIsInstance<TextView>().any{it!==preedit&&it.text=="ni│hao"})
-            assertEquals(View.VISIBLE,panel.findViewWithTag<View>("ime-candidate-strip").visibility)
+            val context=activity.get()
+            val panel=ImeTypingPanel(context,ImePalette.resolve(false),View(context),onAction={},onFeedback={},onVoiceStart={false},onVoiceEnd={})
+            context.setContentView(panel)
+            panel.renderKeyboard(ImeKeyboardLayer.LETTERS,ImeTypingLanguage.PINYIN,ImeLetterCase.LOWER,"Enter",false)
+            panel.submitCandidates(emptyList(),"nihao",null);imePresentationFrame()
+            val pill=panel.findViewWithTag<View>("ime-cand-preedit")
+            assertEquals(View.VISIBLE,(pill.parent.parent as View).visibility)
+            context.getSharedPreferences("openless_ime_ui",0).edit().putBoolean("ime_preedit_candidates",true).commit()
+            panel.submitCandidates(emptyList(),"nihao",null);imePresentationFrame()
+            assertEquals(View.INVISIBLE,(pill.parent.parent as View).visibility)
+            assertEquals("nihao",panel.findViewWithTag<TextView>("ime-cand-inline-preedit").text.toString())
+            context.getSharedPreferences("openless_ime_ui",0).edit().putBoolean("ime_preedit_candidates",false).commit()
+            assertEquals(View.VISIBLE,(pill.parent.parent as View).visibility)
+            assertEquals(View.GONE,panel.findViewWithTag<View>("ime-cand-inline-preedit").visibility)
         }finally{activity.pause().stop().destroy()}
     }
 }

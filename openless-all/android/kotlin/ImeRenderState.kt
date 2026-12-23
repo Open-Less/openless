@@ -122,8 +122,10 @@ internal data class ImeSemanticTokens(val palette: ImePalette) {
     val primaryLabel get() = palette.text
     // Opaque label/focus recipes remain legible on both key and panel surfaces.
     val secondaryLabel get() = if (palette.dark) 0xFFE0E0E0.toInt() else 0xFF42464D.toInt()
-    val selectedFill get() = if (palette.dark) 0xFF6CE9BD.toInt() else 0xFF006B4B.toInt()
-    val selectedLabel get() = if (palette.dark) android.graphics.Color.BLACK else android.graphics.Color.WHITE
+    // App-theme blue selected fill (mirrors ImePalette accent); opaque blue
+    // always takes a white label in both modes.
+    val selectedFill get() = if (palette.dark) 0xFF0A84FF.toInt() else 0xFF2B5EED.toInt()
+    val selectedLabel get() = android.graphics.Color.WHITE
     val pressedFill get() = palette.pressed
     data class Typography(val candidateSp: Float = 18.5f, val bodySp: Float = 16f,
         val captionSp: Float = 13f, val toolSp: Float = 11f) {

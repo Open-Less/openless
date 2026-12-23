@@ -17,10 +17,12 @@ import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
 import java.time.Duration
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [29], application = Application::class, manifest = Config.NONE, qualifiers = "w1080dp-h1920dp")
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
 class ImeD2FocusedTest {
     private val palette = ImePalette.resolve(false)
     private fun layout(v: View) {

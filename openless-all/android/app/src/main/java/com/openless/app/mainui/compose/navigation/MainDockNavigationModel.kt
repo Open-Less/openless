@@ -57,8 +57,7 @@ class MainDockUiState(
         get() = entries.filter(::isSelected)
 
     fun isSelected(entry: MainDockEntry): Boolean =
-        MainDockModel.selected(entry, route.destination,
-            if (route.destination == MainDestination.STYLE) StyleSection.MY_STYLES else route.section)
+        MainDockModel.selected(entry, route.destination, route.section)
 
     fun copy(
         route: MainRoute = this.route,

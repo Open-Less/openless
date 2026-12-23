@@ -57,7 +57,19 @@ internal class ImePhotoCommitTicket(
     val composingAtLaunch: Boolean,
 ) {
     // Do not retain a detached host or rely on collision-prone identity hashes.
-    private val launchConnection = java.lang.ref.WeakReference(connectionToken)
+    private var launchConnection = java.lang.ref.WeakReference(connectionToken)
+
+    /**
+     * Rebind only after the capture Activity returned focus to the same
+     * EditorInfo target. The framework can allocate a fresh InputConnection
+     * during that handoff, so retaining the launch object identity would turn
+     * a valid return into a false target-change failure.
+     */
+    fun rebindAfterCapture(liveEditor: ImePhotoEditorIdentity?, liveConnectionToken: Any?): Boolean {
+        if (liveEditor == null || liveConnectionToken == null || liveEditor != editor) return false
+        launchConnection = java.lang.ref.WeakReference(liveConnectionToken)
+        return true
+    }
 
     /**
      * @param liveEditor identity of the currently bound editor (null = no

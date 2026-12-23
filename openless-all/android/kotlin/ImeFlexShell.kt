@@ -100,7 +100,7 @@ internal class ImeFlexShell(context: Context, private val content: View) : ViewG
     fun showStandaloneEditor() {
         if (standaloneEditor != null || floating || hardwareOverlay) return
         cancelContentTouches()
-        standaloneEditor = ImeDockedPositionEditor(context, prefs, { content.requestLayout() }, ::dismissStandaloneEditor)
+        standaloneEditor = ImeDockedPositionEditor(context, prefs, { content.requestLayout() }, ::dismissStandaloneEditor, palette = palette)
         addView(standaloneEditor)
         content.requestLayout()
     }
@@ -147,11 +147,14 @@ internal class ImeFlexShell(context: Context, private val content: View) : ViewG
         "light" -> false
         else -> resources.configuration.uiMode and android.content.res.Configuration.UI_MODE_NIGHT_MASK != android.content.res.Configuration.UI_MODE_NIGHT_NO
     })
+    // Invisible resize hot-zones only: no corner glyphs/boxes are drawn at the
+    // four floating corners; the 24dp rects still receive the drag (see
+    // onInterceptTouchEvent/onTouchEvent) so size adjustment keeps working.
     private val corners = listOf("top-left", "top-right", "bottom-left", "bottom-right").mapIndexed { index, name ->
         TextView(context).apply {
             tag = "ime-resize-$name"
-            text = listOf("⌜", "⌝", "⌞", "⌟")[index]
-            alpha = .65f
+            text = ""
+            alpha = 0f
             textSize = 18f; gravity = android.view.Gravity.CENTER
             contentDescription = "拖动${listOf("左上", "右上", "左下", "右下")[index]}角调整键盘大小"
         }

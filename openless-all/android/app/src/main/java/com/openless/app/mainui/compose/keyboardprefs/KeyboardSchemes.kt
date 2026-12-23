@@ -2,17 +2,24 @@ package com.openless.app.mainui.compose.keyboardprefs
 
 import android.content.Context
 import android.content.SharedPreferences
+import android.net.Uri
 import android.widget.Toast
+import androidx.activity.findViewTreeOnBackPressedDispatcherOwner
+import androidx.activity.result.ActivityResultRegistryOwner
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
@@ -29,14 +36,22 @@ import com.openless.app.OpenLessMigrationState
 import com.openless.app.imeOptions
 import com.openless.app.mainui.compose.designsystem.*
 import com.openless.app.mainui.navigation.NativeSettingsRoute.Page
+import java.io.ByteArrayOutputStream
+import java.util.UUID
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.withContext
 import org.json.JSONObject
 
 private const val PRO = "ime_actor_pro"
 private const val CHOICE = "ime_keyboard_choice"
 private const val WEEKLY = "public_dictionary_updates"
-private const val CLOUD = "cloud_pinyin_enabled"
+// No cloud-pinyin switch: nativeCloudPinyin is an unavailable stub (throws,
+// sends nothing), so the former CLOUD option only flipped a dead pref.
 private val defaults = mapOf(ImeModelLayers.LIGHT to true, ImeModelLayers.GENERATE to false,
-    WEEKLY to true, CLOUD to false) + ImeLocalTerms.packs.associate { it.key to false }
+    WEEKLY to true) + ImeLocalTerms.packs.associate { it.key to false }
 private val pairs = listOf("z / zh", "c / ch", "s / sh", "l / n", "f / h", "an / ang", "en / eng", "in / ing", "ian / iang", "uan / uang")
 private val penalties = listOf(100, 400, 800, 1600, 3200, 5000)
 private val pickerChoices = mapOf("full" to "pinyin26", "flypy" to "double", "wubi86" to "wubi", "t9" to "pinyin9")
@@ -44,6 +59,39 @@ private val schemes = mapOf(
     "full" to ("全拼" to "Full Pinyin"), "flypy" to ("小鹤双拼" to "Flypy"),
     "wubi86" to ("五笔 86" to "Wubi 86"), "t9" to ("九宫格 T9" to "T9 keypad"),
 )
+private const val PACK_IMPORT_LIMIT_BYTES = 65536
+private val packImportMutex = Mutex()
+
+private data class OptionalPackUiState(val enabled: Boolean, val count: Int)
+
+private fun optionalPackState(prefs: SharedPreferences): Map<String, OptionalPackUiState> =
+    ImeLocalTerms.optionalPacks.associate { pack ->
+        pack.id to OptionalPackUiState(
+            enabled = runCatching { ImeLocalTerms.packEnabled(prefs, pack.id) }.getOrDefault(false),
+            count = runCatching { ImeLocalTerms.packCount(prefs, pack.id) }.getOrDefault(0),
+        )
+    }
+
+// Bounded stream read for a picker-returned content URI only. Never reads a
+// private path, never takes a persistent URI permission, and never buffers
+// more than PACK_IMPORT_LIMIT_BYTES. Error texts stay internal and generic.
+private fun readOptionalPack(context: Context, uri: Uri): ByteArray {
+    val stream = context.contentResolver.openInputStream(uri)
+        ?: throw IllegalArgumentException("pack file unavailable")
+    stream.use { input ->
+        val out = ByteArrayOutputStream(PACK_IMPORT_LIMIT_BYTES)
+        val buffer = ByteArray(8192)
+        var total = 0
+        while (true) {
+            val read = input.read(buffer)
+            if (read < 0) break
+            total += read
+            if (total > PACK_IMPORT_LIMIT_BYTES) throw IllegalArgumentException("pack file too large")
+            out.write(buffer, 0, read)
+        }
+        return out.toByteArray()
+    }
+}
 
 internal data class SchemeValues(
     val flags: Map<String, Boolean>, val scheme: String, val mask: Int, val penalty: Int,
@@ -198,10 +246,9 @@ internal fun KeyboardSchemes(page: Page, onBack: () -> Unit, onFuzzy: () -> Unit
                             option(pack.key, t(pack.zh + "词库", pack.en + " dictionary"))
                         }
                     }
-                    SchemeGroup(t("基础拼音词库", "Base Pinyin dictionaries"), t("云候选默认关闭，密码和隐私输入禁用；学习词留在本机。基础词库设置与实验专业方案相互独立。", "Cloud candidates default off and are disabled in password and private fields. Learned terms stay local. Base dictionary settings are independent of experimental schemes.")) {
+                    OptionalPackImportSection(t = ::t)
+                    SchemeGroup(t("基础拼音词库", "Base Pinyin dictionaries"), t("学习词留在本机。基础词库设置与实验专业方案相互独立。", "Learned terms stay local. Base dictionary settings are independent of experimental schemes.")) {
                         option(WEEKLY, t("每周更新公共词库", "Weekly public dictionary updates"))
-                        SchemeDivider()
-                        option(CLOUD, t("Google 云候选（发送当前拼音）", "Google cloud candidates (sends current Pinyin)"))
                     }
                     SchemeGroup(t("词库管理", "Dictionary management"), t("随包提供不表示已部署。五笔输入四码后须手动选词。", "Bundled does not mean deployed. Wubi requires explicit selection after four codes.")) {
                         val assets = remember(context) { runCatching { context.assets.list("rime").orEmpty().toSet() }.getOrDefault(emptySet()) }
@@ -212,6 +259,211 @@ internal fun KeyboardSchemes(page: Page, onBack: () -> Unit, onFuzzy: () -> Unit
                     }
                 }
             }
+        }
+    }
+}
+
+/**
+ * Optional downloaded packs from the shared catalog beside the built-in packs.
+ * Import goes through the system file picker (TSV or text, <= 65536 bytes,
+ * read on IO); no persistent URI permission is taken, the file is processed
+ * locally only, and a failure never overwrites an existing pack. Original file
+ * text is never shown in UI or logs. Each pack has its own switch and count,
+ * backed by the same SharedPreferences as ImeLocalTerms.packs (imeOptions()).
+ */
+@Composable
+private fun OptionalPackImportSection(
+    t: (String, String) -> String,
+) {
+    val context = LocalContext.current
+    val appContext = remember(context) { context.applicationContext }
+    val prefs = remember(appContext) { appContext.imeOptions() }
+    val scope = rememberCoroutineScope()
+    var states by remember(prefs) { mutableStateOf(optionalPackState(prefs)) }
+    var busy by remember { mutableStateOf(false) }
+    var message by remember { mutableStateOf<String?>(null) }
+    var pendingPack by rememberSaveable { mutableStateOf<String?>(null) }
+    val currentPending = rememberUpdatedState(pendingPack)
+    val currentBusy = rememberUpdatedState(busy)
+
+    fun refresh() { states = optionalPackState(prefs) }
+    DisposableEffect(prefs) {
+        val listener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
+            if (key == null || key.startsWith("ime_pack_")) refresh()
+        }
+        prefs.registerOnSharedPreferenceChangeListener(listener)
+        onDispose { prefs.unregisterOnSharedPreferenceChangeListener(listener) }
+    }
+    fun togglePack(id: String, enabled: Boolean) {
+        if (busy) return
+        var applied = false
+        val ran = OpenLessMigrationState.settings {
+            applied = runCatching { ImeLocalTerms.setPackEnabled(prefs, id, enabled) }.isSuccess
+        }
+        if (!ran || !applied) {
+            message = t("暂时无法更改设置，请稍后重试", "Settings unchanged. Try again later.")
+        }
+        refresh()
+    }
+
+    val owner = LocalView.current.findViewTreeOnBackPressedDispatcherOwner() as? ActivityResultRegistryOwner
+    val launcherKey = rememberSaveable { "openless.optional_pack.${UUID.randomUUID()}" }
+    var pickerLaunch by remember { mutableStateOf<((Array<String>) -> Unit)?>(null) }
+    DisposableEffect(owner, launcherKey, prefs) {
+        fun reject() {
+            pendingPack = null
+            message = t("导入失败，未更改现有词包。", "Import failed. Existing pack unchanged.")
+            refresh()
+        }
+        val launcher = owner?.activityResultRegistry?.register(
+            launcherKey,
+            ActivityResultContracts.OpenDocument(),
+        ) { uri ->
+            val packId = currentPending.value ?: return@register
+            if (uri == null) { pendingPack = null; return@register }
+            if (uri.scheme != "content" || currentBusy.value) { reject(); return@register }
+            scope.launch {
+                if (!packImportMutex.tryLock()) { reject(); return@launch }
+                busy = true
+                message = null
+                try {
+                    val bytes = withContext(Dispatchers.IO) { readOptionalPack(appContext, uri) }
+                    // The file header must match the pack selected before opening the picker.
+                    val headerId = withContext(Dispatchers.IO) {
+                        String(bytes, Charsets.UTF_8).lineSequence().firstOrNull()
+                            ?.removeSuffix("\r")?.split("\t")?.getOrNull(1)
+                    }
+                    check(headerId == packId) { "pack file does not match the selected pack" }
+                    val count = withContext(Dispatchers.IO) {
+                        var installed = -1
+                        val ran = OpenLessMigrationState.settings {
+                            installed = ImeLocalTerms.installPack(prefs, bytes)
+                        }
+                        if (!ran) throw IllegalStateException("settings unavailable")
+                        installed
+                    }
+                    if (count <= 0) throw IllegalArgumentException("pack has no entries")
+                    message = t("已导入 $count 条。", "Imported $count entries.")
+                    refresh()
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: Exception) {
+                    reject()
+                } finally {
+                    pendingPack = null
+                    busy = false
+                    packImportMutex.unlock()
+                }
+            }
+        }
+        pickerLaunch = launcher?.let { registered -> { mime: Array<String> -> registered.launch(mime) } }
+        onDispose {
+            launcher?.unregister()
+            pickerLaunch = null
+        }
+    }
+
+    // Import taps: choose the pack first, then open the system picker.
+    fun importPack(id: String) {
+        if (busy) return
+        pendingPack = id
+        message = null
+        val launch = pickerLaunch
+        if (launch == null) {
+            pendingPack = null
+            message = t("导入失败，未更改现有词包。", "Import failed. Existing pack unchanged.")
+            return
+        }
+        try {
+            launch(arrayOf("text/tab-separated-values", "text/plain"))
+        } catch (_: Exception) {
+            pendingPack = null
+            message = t("导入失败，未更改现有词包。", "Import failed. Existing pack unchanged.")
+        }
+    }
+
+    SchemeGroup(
+        t("可选下载词包", "Optional downloaded packs"),
+        t(
+            "仅从文件导入 TSV 或 txt（最大 65536 字节），文件仅在本机处理，不上传；不长期保存文件权限，导入失败不会覆盖现有词包。",
+            "Import a TSV or text file (max 65536 bytes). Files are processed locally only and are not uploaded. No persistent file permission is kept, and a failed import never overwrites an existing pack.",
+        ),
+    ) {
+        var installedOnly by rememberSaveable { mutableStateOf(false) }
+        var expandedCategory by rememberSaveable { mutableStateOf<String?>(null) }
+        val installedCount = states.values.count { it.count > 0 }
+        OpenLessListRow(
+            t("仅看已安装（$installedCount）", "Installed only ($installedCount)"),
+            Modifier.fillMaxWidth().testTag("optional_pack.installed")
+                .toggleable(installedOnly, role = Role.Switch) { installedOnly = it },
+            trailing = {
+                OpenLessSwitch(installedOnly, true, Modifier.clearAndSetSemantics {}) { installedOnly = it }
+            },
+        )
+        val visiblePacks = if (installedOnly) {
+            ImeLocalTerms.optionalPacks.filter { (states[it.id]?.count ?: 0) > 0 }
+        } else {
+            ImeLocalTerms.OptionalPackCategory.values().forEach { category ->
+                val categoryPacks = ImeLocalTerms.optionalPacks.filter { it.category == category }
+                val installed = categoryPacks.count { (states[it.id]?.count ?: 0) > 0 }
+                val expanded = expandedCategory == category.name
+                SchemeDivider()
+                OpenLessListRow(
+                    t(category.zh, category.en),
+                    Modifier.fillMaxWidth().testTag("optional_pack.category.${category.name}")
+                        .clickable(role = Role.Button) {
+                            expandedCategory = if (expanded) null else category.name
+                        },
+                    subtitle = t(
+                        "${categoryPacks.size} 个词包 · 已安装 $installed · ${if (expanded) "收起" else "展开"}",
+                        "${categoryPacks.size} packs · $installed installed · ${if (expanded) "Collapse" else "Expand"}",
+                    ),
+                )
+            }
+            ImeLocalTerms.optionalPacks.filter { it.category.name == expandedCategory }
+        }
+        if (installedOnly && visiblePacks.isEmpty()) {
+            SchemeDivider()
+            OpenLessListRow(t("尚未安装词包，请关闭筛选后选择分类导入。", "No installed packs. Turn off the filter and choose a category to import."))
+        }
+        visiblePacks.forEach { pack ->
+            SchemeDivider()
+            val id = pack.id
+            val state = states[id] ?: OptionalPackUiState(false, 0)
+            val title = t(pack.zh + "词包", pack.en + " pack")
+            val subtitle = if (state.count > 0)
+                t("已导入 ${state.count} 条", "${state.count} entries imported")
+            else
+                t("尚未导入词条", "No entries imported")
+            OpenLessListRow(
+                title,
+                Modifier.fillMaxWidth().testTag("optional_pack.$id")
+                    .toggleable(state.enabled, enabled = !busy, role = Role.Switch) { change ->
+                        togglePack(id, change)
+                    },
+                subtitle = subtitle,
+                trailing = {
+                    OpenLessSwitch(state.enabled, !busy, Modifier.clearAndSetSemantics {}) { change ->
+                        togglePack(id, change)
+                    }
+                },
+            )
+            SchemeDivider()
+            OpenLessListRow(
+                t("从下载文件导入", "Import from downloaded file"),
+                Modifier.fillMaxWidth().testTag("optional_pack.$id.import")
+                    .clickable(enabled = !busy, role = Role.Button) { importPack(id) },
+                subtitle = subtitle,
+            )
+        }
+        if (busy) {
+            SchemeDivider()
+            OpenLessListRow(t("正在导入…", "Importing…"), Modifier.fillMaxWidth(), enabled = false)
+        }
+        val current = message
+        if (current != null) {
+            SchemeDivider()
+            OpenLessListRow(current, Modifier.fillMaxWidth(), enabled = false)
         }
     }
 }

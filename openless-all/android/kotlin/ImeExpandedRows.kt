@@ -4,9 +4,9 @@ package com.openless.app
  * Expanded candidate row geometry: measured horizontal widths on a fixed
  * single-line height.
  *
- * Row height is always exactly [lineHeight]. No cell ever wraps and no
- * row ever grows because of a long label — the vertical size is static
- * and every candidate stays on one line.
+ * Rows normally use [lineHeight]. A cell wider than the available row is
+ * placed alone and may wrap to [maxWrappedLines], with that row's measured
+ * height included in all vertical geometry.
  *
  * The horizontal size is dynamic instead: width(i) (plus [measurePadding])
  * is compared against one base grid column ([columnWidth]). A short label
@@ -32,7 +32,7 @@ internal class ImeExpandedRows private constructor(
     val row: IntArray,
     /** Whole grid columns covered by the measured width; 1..[columns]. */
     val span: IntArray,
-    /** Lines the item needs inside its span; always 1 (single-line fixed height). */
+    /** Measured wrapped line count for each item. */
     val lines: IntArray,
     val rowTop: IntArray,
     val rowHeight: IntArray,
@@ -67,13 +67,13 @@ internal class ImeExpandedRows private constructor(
          *   width of every cell so short labels keep the familiar grid.
          * @param fullWidth total outer width of one row (the widest a cell
          *   can become). A label wider than this owns the whole row.
-         * @param lineHeight fixed single-line height of every row.
+         * @param lineHeight minimum height of each row.
          * @param width natural single-line text width of the label (no
          *   padding); [measurePadding] is added internally before the width
          *   comparison so the cell is sized against the same inner width the
          *   view will actually have.
-         * @param wrappedLines ignored; kept for source compatibility. Rows never
-         *   wrap and never grow vertically — height is always [lineHeight].
+         * @param wrappedLines optional measurement for full-row labels. Values
+         *   are capped by [maxWrappedLines].
          * @param graphemes ignored; kept for source compatibility. Span follows
          *   the measured width, not a character-count shortcut.
          */
@@ -84,9 +84,10 @@ internal class ImeExpandedRows private constructor(
             fullWidth: Int,
             lineHeight: Int,
             width: (Int) -> Int,
-            @Suppress("UNUSED_PARAMETER") wrappedLines: (Int, Int) -> Int = { _, _ -> 1 },
+            wrappedLines: (Int, Int) -> Int = { _, _ -> 1 },
             @Suppress("UNUSED_PARAMETER") graphemes: (Int) -> Int = { 1 },
             measurePadding: Int = 0,
+            maxWrappedLines: Int = 3,
         ): ImeExpandedRows {
             require(columns > 0)
             require(lineHeight > 0)
@@ -102,31 +103,31 @@ internal class ImeExpandedRows private constructor(
             val rowFirst = ArrayList<Int>()
             val rowLast = ArrayList<Int>()
             var r = 0
+            var activeHeight = lineHeight
             var first = 0
             var x = 0
             var y = 0
             fun close(end: Int) {
-                // Every row is exactly one line tall: no label can grow it.
-                rowTop.add(y); rowHeight.add(lineHeight)
+                rowTop.add(y); rowHeight.add(activeHeight)
                 rowFirst.add(first); rowLast.add(end)
-                y += lineHeight; r++
+                y += activeHeight; r++
+                activeHeight = lineHeight
             }
             for (i in 0 until count) {
-                // Dynamic horizontal size from the measured text width: a
-                // short label takes one narrow base cell, a longer label
-                // takes a proportionally wider cell, and anything wider than
-                // the row takes the whole row.
                 val needed = width(i) + measurePadding
-                val wanted = if (needed <= minCell) minCell else minOf(needed, rowWidth)
-                // An item that cannot fit the remaining width of the current
-                // row starts a new row instead of straddling the boundary.
+                val overwide = needed > rowWidth
+                val wantedSpan = if (overwide) columns
+                else ((needed + minCell - 1) / minCell).coerceIn(1, columns)
+                val wanted = wantedSpan * minCell
                 if (x > 0 && x + wanted > rowWidth) { close(i); first = i; x = 0 }
-                val w = minOf(wanted, rowWidth - x)
+                val w = wanted.coerceAtMost(rowWidth - x)
                 row[i] = r; left[i] = x; cellWidth[i] = w
-                lines[i] = 1
-                span[i] = ((w + minCell - 1) / minCell).coerceIn(1, columns)
+                lines[i] = if (overwide) wrappedLines(i, w - measurePadding)
+                    .coerceIn(1, maxWrappedLines.coerceAtLeast(1)) else 1
+                if (lines[i] > 1) activeHeight = lineHeight * lines[i]
+                span[i] = (w / minCell).coerceIn(1, columns)
                 x += w
-                if (x >= rowWidth) { close(i + 1); first = i + 1; x = 0 }
+                if (overwide || x >= rowWidth) { close(i + 1); first = i + 1; x = 0 }
             }
             if (x > 0) close(count)
             return ImeExpandedRows(count, left, cellWidth, row, span, lines,

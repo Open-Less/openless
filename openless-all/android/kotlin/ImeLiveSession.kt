@@ -71,6 +71,8 @@ interface ImeLiveDecoder {
     /** Exact-code local nine-key dictionary words (Han). Empty by default;
      *  the production Rime decoder supplies the bundled pinyin9 index. */
     fun localT9Words(digits: String): List<String> = emptyList()
+    /** Enabled installed-pack hit. It carries no actor write authority. */
+    fun localTerm(raw: String): String? = null
     val predictionsEnabled: Boolean get() = true
     fun recordPair(previous: String, word: String) {}
     fun personalNext(before: String): List<Pair<String, Double>> = emptyList()
@@ -125,7 +127,7 @@ class ImeLiveSession(
     // opted out of personalized learning and sensitive packages never supply them. The
     // service also refuses to start this session for those fields; this is the in-session
     // guard so a stale session can never leak surrounding text into prediction.
-    private val contextEnabled: Boolean = true,
+    private val contextEnabled: Boolean = false,
     private val requireNativeFullPinyin: Boolean = true,
 ) {
     private val worker = Executors.newSingleThreadExecutor { Thread(it, "OpenLessImeLive").apply { isDaemon = true } }
@@ -617,6 +619,11 @@ class ImeLiveSession(
         }
     }
     private var knownDocumentRevision = ""
+    // One-shot (source, revision, text) suppression for a tail:pack row whose
+    // click-time authorization genuinely failed (review102 gap 3). Read and
+    // written only on the serial worker; cleared by a new source/revision so
+    // the row can reappear once the input actually changes.
+    private var packSuppressed: Triple<String, String, String>? = null
     @Volatile private var lastRows: List<ImeLiveRow> = emptyList()
     // Snapshot cache for the candidate hot path. Every value here was already
     // produced by a capture this actor performed for another purpose; nothing in
@@ -857,6 +864,12 @@ class ImeLiveSession(
         val source = raw
         fun current() = !closed.get() && !blocked && event == epoch.get() && focused == focus.get() && source == raw
         if (!current() || row !in lastRows || row.revision != revision) return null
+        // Gap 2: a rendered tail:pack row must still hit at click time. A pack
+        // disabled (or the saved-phrase gate closed) after rendering makes
+        // localTerm return null/different text, so refuse before any host
+        // command is issued. Only the tail:pack pack row is re-checked here;
+        // ordinary tail:<n> rows keep their existing authorization path.
+        if (row.id == "tail:pack" && runCatching { decoder.localTerm(source) }.getOrNull() != row.text) return null
         val plan = command(JSONObject().put("command", "plan_host_candidates").put("scope", scope)
             .put("input", source).put("english", false), paint = false, tolerate = true)
         val ticket = events(plan).firstOrNull { it.optString("event") == "pro_planned" } ?: return null
@@ -944,6 +957,14 @@ class ImeLiveSession(
             if (event != focus.get() || closed.get()) return@enqueue
             if (row.id == "0" && learning && ink.isEmpty()) command(JSONObject().put("command", "capture_rejection").put("revision", row.revision).put("chosen", "0"), tolerate = true)
             val authorized = if (!row.id.startsWith("tail:")) row else authorizeTail(row, selectionEpoch, event) ?: run {
+                // Gap 3: a genuine authorization failure suppresses this exact
+                // (source, revision, text) pack row so the re-query below does
+                // not resurrect it in a click/fail loop. A stale rendered pack
+                // row (pack disabled after rendering, gap 2) needs no separate
+                // memory: localTerm no longer hits, so the re-query simply
+                // does not reinsert it. Ordinary tail:<n> rows are unaffected.
+                if (row.id == "tail:pack" && runCatching { decoder.localTerm(raw) }.getOrNull() == row.text)
+                    packSuppressed = Triple(raw, revision, row.text)
                 if (selectionEpoch == epoch.get() && event == focus.get() && !blocked && !closed.get()) query(selectionEpoch)
                 return@enqueue
             }
@@ -1050,12 +1071,12 @@ class ImeLiveSession(
     // The actor's bounded publish protocol is not the end of the private Rime menu.
     // Drain absolute native ranges, then a separate first-syllable menu even when
     // the whole input produced good phrases (unlike the no-hit fallback).
-    private fun remainingRanges(spelling: String, overflow: List<String> = emptyList()): List<DecodeRange> = buildList {
+    private fun remainingRanges(spelling: String, overflow: List<String> = emptyList(), strip: Boolean? = null): List<DecodeRange> = buildList {
         if (spelling.any { it !in 'a'..'z' && it != '\'' }) return@buildList
         // The actor applies length quotas even inside the 16-row wire limit.
         // Cache only missing primary rows, ahead of the next native offset.
         overflow.chunked(32).forEach { add(DecodeRange(spelling, 0, cached = it)) }
-        if (!fullPinyinStrip(spelling)) return@buildList
+        if (!(strip ?: fullPinyinStrip(spelling))) return@buildList
         decoder.nextOffset(spelling)?.let { add(DecodeRange(spelling, it)) }
         val first = ImePinyinRecall.leading(spelling) ?: return@buildList
         val tail = ImePinyinRecall.remainder(spelling, first) ?: return@buildList
@@ -1063,7 +1084,8 @@ class ImeLiveSession(
     }
 
     private class CandidatePage(val revision: String, val epoch: Long, val focus: Long, val next: Int,
-                                val ranges: List<DecodeRange> = emptyList()) {
+                                val ranges: List<DecodeRange> = emptyList(),
+                                val nativeRows: List<ImeLiveRow>? = null) {
         val requested = java.util.concurrent.atomic.AtomicBoolean(false)
     }
     @Volatile private var candidatePage: CandidatePage? = null
@@ -1141,6 +1163,14 @@ class ImeLiveSession(
                         delegated = true
                         return@enqueue
                     }
+                    ticket.nativeRows?.let { ordered ->
+                        lastRows = (lastRows + ordered.drop(6).filter { row -> lastRows.none { it.text == row.text } })
+                            .distinctBy { it.id }.filter(::visibleTypingRow)
+                        candidatePage = if (ticket.ranges.isNotEmpty())
+                            CandidatePage(ticket.revision, ticket.epoch, ticket.focus, 0, ticket.ranges) else null
+                        render(raw, lastRows, "事务候选", ticket.epoch)
+                        return@enqueue
+                    }
                     val result = command(JSONObject().put("command", "candidate_page")
                         .put("revision", ticket.revision).put("page", ticket.next), paint = false, tolerate = true)
                     val event = events(result).firstOrNull { it.optString("event") == "candidate_page" }
@@ -1157,7 +1187,8 @@ class ImeLiveSession(
                     // A prefix supplied by the actor may also occur on later
                     // pages. Keep its local edit action, never a second write action.
                     val localLabels = lastRows.filter { it.id.startsWith("segment:") }.mapTo(hashSetOf()) { it.text }
-                    lastRows = (lastRows + rows.filter { visibleTypingRow(it) && it.text !in localLabels }).distinctBy { it.id }
+                    lastRows = (lastRows + rows.filter { visibleTypingRow(it) && it.text !in localLabels &&
+                        lastRows.none { shown -> shown.id == it.id || shown.text == it.text } }).distinctBy { it.id }
                     candidatePage = if (ticket.next + 1 < pages)
                         CandidatePage(ticket.revision, ticket.epoch, ticket.focus, ticket.next + 1, ticket.ranges)
                     else if (ticket.ranges.isNotEmpty()) CandidatePage(ticket.revision, ticket.epoch, ticket.focus, 0, ticket.ranges) else null
@@ -1498,8 +1529,14 @@ class ImeLiveSession(
         deleteGestureActive = false
         knownDocumentRevision = snapshot.state.getString("document_revision")
         pushState(snapshot)
+        // When cursor context is closed, the editor surrounding text must not reach
+        // the native scoring path at all. Selection/composition stay exact so
+        // editor verification and commit authority are unchanged; only the
+        // contextual before/after withheld from scoring is blanked.
+        val scoringBefore = if (contextEnabled) snapshot.before else ""
+        val scoringAfter = if (contextEnabled) snapshot.after else ""
         command(JSONObject().put("command", "refresh_context").put("document_revision", snapshot.state.getString("document_revision"))
-            .put("selection", snapshot.state.getJSONObject("selection")).put("composition", raw).put("before", snapshot.before).put("after", snapshot.after), paint = paint)
+            .put("selection", snapshot.state.getJSONObject("selection")).put("composition", raw).put("before", scoringBefore).put("after", scoringAfter), paint = paint)
     }
     private fun query(event: Long, translate: Boolean = true) {
         if (event != epoch.get()) return
@@ -1546,8 +1583,11 @@ class ImeLiveSession(
                 }
             }.whenComplete { values, error -> enqueue {
                 if (event != epoch.get() || source != raw || expected != revision) return@enqueue
-                val choices = if (error == null) decoder.partialChoices(suffix) else emptyMap()
-                val rows = segmentRows(source, choices, ImePinyinSpace.rankSpelling(suffix, values.orEmpty()))
+                val choices = if (error == null) decoder.partialChoices(suffix).toMutableMap() else mutableMapOf()
+                choices.keys.removeAll(decoder.wholeChoices(suffix, values.orEmpty()))
+                // Preserve partial tails when merged/corrected rows repeat their labels.
+                val verified = values.orEmpty().filter { it !in choices }
+                val rows = segmentRows(source, choices, ImePinyinSpace.rankSpelling(suffix, verified))
                 val ranges = remainingRanges(suffix)
                 candidatePage = if (ranges.isEmpty()) null else CandidatePage(revision, event, focus.get(), 0, ranges)
                 lastRows = rows.ifEmpty { listOf(ImeLiveRow("0", source, revision)) }
@@ -1592,8 +1632,45 @@ class ImeLiveSession(
                 if (closed.get()) return else throw e
             }
             try {
-                if (event == epoch.get() && !closed.get()) command(JSONObject().put("command", "query_native_candidates")
-                    .put("scope", scope).put("revision", revision), tolerate = true, candidateEvent = event)
+                if (event == epoch.get() && !closed.get()) {
+                    val response = command(JSONObject().put("command", "query_native_candidates")
+                        .put("scope", scope).put("revision", revision), tolerate = true, candidateEvent = event)
+                    if (event == epoch.get() && source == raw && !blocked &&
+                        events(response).none { it.optString("event") == "rejected" }) {
+                        val term = runCatching { decoder.localTerm(source) }.getOrNull()
+                        val snapshot = events(response).lastOrNull { it.optString("event") == "state" }
+                            ?.optJSONObject("snapshot")
+                        // Gap 1: display promotion is not full consumption. Only an
+                        // existing actor row whose consume_end covers the whole
+                        // source may keep its handle and bypass authorizeTail;
+                        // a same-text partial row keeps its original identity
+                        // (it stays in the menu below as the native row) and the
+                        // pack word takes the tail:pack path, re-authorized at
+                        // click time. Gap 3: a still-identical suppressed triple
+                        // is not reinserted.
+                        val suppressed = packSuppressed
+                        if (suppressed != null && (suppressed.first != source || suppressed.second != revision || suppressed.third != term))
+                            packSuppressed = null
+                        if (term != null && snapshot?.optString("revision") == revision &&
+                            packSuppressed == null &&
+                            (lastRows.isEmpty() || lastRows.first().text != term)) {
+                            val candidates = snapshot.getJSONArray("candidates")
+                            val existing = (0 until candidates.length()).map { candidates.getJSONObject(it) }
+                                .firstOrNull { it.getString("text") == term && it.optInt("consume_end", -1) == source.length }
+                            val row = existing?.let { ImeLiveRow(it.getString("id"), term, revision) }
+                                ?: ImeLiveRow("tail:pack", term, revision)
+                            // When the pack word was promoted onto its exact full
+                            // native row, drop the later duplicates as before. When
+                            // it fell back to tail:pack, filterNot would delete a
+                            // same-text partial native row and its consumption
+                            // identity, so keep every non-first row untouched.
+                            lastRows = if (lastRows.isEmpty()) listOf(row)
+                                else if (existing != null) listOf(lastRows.first(), row) + lastRows.drop(1).filterNot { it.text == term }
+                                else listOf(lastRows.first(), row) + lastRows.drop(1)
+                            render(source, lastRows, "事务候选", event)
+                        }
+                    }
+                }
             } finally {
                 preview.cancel(false)
             }
@@ -1679,6 +1756,11 @@ class ImeLiveSession(
                 if (publishedState.isEmpty()) pushState(captureDraft().wireState)
                 if (event != epoch.get()) return@enqueue
                 val date = candidateClock()
+                val partial = if (fullPinyinStrip(source)) decoder.partialChoices(source).toMutableMap() else mutableMapOf()
+                // Only the decoder's verified whole set can override a private
+                // partial choice. Host publication alone does not prove consumption.
+                if (primary != null) partial.keys.removeAll(decoder.wholeChoices(source, rows[primary]))
+                if (prefix != null) prefix.characters.forEach { partial[it] = source.drop(prefix.consumeEnd) }
                 // PR #1544 consumes the ticket before rejecting any query over
                 // 16 rows. One common spelling must not lose its entire menu.
                 val result = JSONArray()
@@ -1688,23 +1770,14 @@ class ImeLiveSession(
                 val wireLimit = if (androidFullProtocol) ImeLiveRimeDecoder.FIRST_SCREEN_CANDIDATES else 16
                 val legacyPrefix = prefix?.takeUnless { androidFull }
                 rows.forEachIndexed { i, values ->
-                    result.put(JSONArray(if (legacyPrefix == null) values.take(wireLimit)
+                    val safeValues = if (i == primary) values.filter { it !in partial } else values
+                    result.put(JSONArray(if (legacyPrefix == null) safeValues.take(wireLimit)
                         else if (i == fallbackLane) legacyPrefix.characters else emptyList()))
                 }
                 val publish = JSONObject().put("command","publish_pro").put("ticket",ticket).put("results",result).put("clock",date)
                 if (androidFull) publish.put("android_full", true)
                 if (androidFull && prefix != null) publish.put("prefix", JSONObject().put("consume_end", prefix.consumeEnd)
                     .put("characters", JSONArray(prefix.characters)))
-                val partial = if (fullPinyinStrip(source)) decoder.partialChoices(source).toMutableMap() else mutableMapOf()
-                // A correction can also be the native prefix of the typo (你好 + o).
-                // A verified whole row must consume the original input, not adopt that stale tail.
-                if (primary != null && partial.isNotEmpty()) {
-                    // A slow correction probe may expire after an alternate lane already
-                    // verified the full phrase. Do not reattach the primary lane's suffix.
-                    for (lane in rows) partial.keys.removeAll(lane.take(wireLimit).toSet())
-                    partial.keys.removeAll(rows[primary].toSet())
-                }
-                if (prefix != null) prefix.characters.forEach { partial[it] = source.drop(prefix.consumeEnd) }
                 if (t9Enabled) {
                     val byWord = mutableMapOf<String, String>()
                     rows.forEachIndexed { i, words ->
@@ -1796,7 +1869,7 @@ class ImeLiveSession(
             val text = grant.optString("text")
             val word = if (grant.getString("kind") == "commit" && receipt.replaced.isEmpty() &&
                 RimePrediction.word(text) && snapshot.before.endsWith(text)) text else ""
-            if (word.isNotEmpty() && previousWord.isNotEmpty() && snapshot.before.endsWith(previousWord + word)) {
+            if (contextEnabled && word.isNotEmpty() && previousWord.isNotEmpty() && snapshot.before.endsWith(previousWord + word)) {
                 runCatching { decoder.recordPair(previousWord, word) }
             }
             previousWord = word
@@ -1809,10 +1882,13 @@ class ImeLiveSession(
         else if (grant.getString("kind") == "undo") {
             literalDraft=committedLiteral
             command(JSONObject().put("command", "restore_undo_editing").put("document_revision", snapshot.state.getString("document_revision"))
-                .put("selection", snapshot.state.getJSONObject("selection")).put("before", snapshot.before).put("after", snapshot.after))
+                .put("selection", snapshot.state.getJSONObject("selection")).put("before", if (contextEnabled) snapshot.before else "").put("after", if (contextEnabled) snapshot.after else ""))
         } else {
             committedLiteral=literalDraft||english
             val count = grant.getInt("consume_end"); raw = raw.substring(raw.offsetByCodePoints(0, count.coerceAtMost(raw.codePointCount(0, raw.length))))
+            // The old cursor was measured in the pre-commit spelling. The remaining
+            // tail is a new draft, so subsequent edits must start at its end.
+            draftCursor = -1
             if (raw.isEmpty()) samples.clear()
             if (raw.isNotEmpty() && consumed) {
                 // Applied ACK retires the old candidate snapshot. Rebase on the
@@ -1886,7 +1962,7 @@ class ImeLiveSession(
         }
         val before = snapshot.before
         val version = revision
-        val personal = if (learning && !english && before.lastOrNull() in '一'..'鿿')
+        val personal = if (contextEnabled && learning && !english && !toolEditor && before.lastOrNull() in '一'..'鿿')
             runCatching { decoder.personalNext(before) }.getOrDefault(emptyList()) else emptyList()
         fun publish(rime: List<String>) {
             // English drafts never had a next-word layer: RimePrediction.next()
@@ -1922,6 +1998,7 @@ class ImeLiveSession(
         !literalDraft && !toolEditor && ImePinyinRecall.isSpelling(source)
 
     private fun visibleTypingRow(row: ImeLiveRow) = !fullPinyinStrip(raw) || ImePinyinRecall.showCandidate(raw, row.text)
+    private fun visibleTypingRow(row: ImeLiveRow, strip: Boolean) = !strip || ImePinyinRecall.showCandidate(raw, row.text)
 
     private fun candidateClock(): JSONObject {
         val clock = java.util.GregorianCalendar()
@@ -1947,7 +2024,14 @@ class ImeLiveSession(
                     revision = snapshot.getString("revision"); raw = snapshot.getJSONObject("raw").getString("text")
                     if(raw.isEmpty())draftCursor=-1
                     if (!paint) continue
-                    val candidates = snapshot.getJSONArray("candidates")
+                    val nativeCandidates = snapshot.getJSONArray("candidates")
+                    val providerRows = (0 until nativeCandidates.length()).map { nativeCandidates.getJSONObject(it) }
+                    val strip = fullPinyinStrip(raw)
+                    val displayRows = if (strip) ImeChineseCandidateOrder.nativeSpelling(raw, providerRows) else providerRows
+                    val candidates = JSONArray(displayRows)
+                    val cachedRows = if (displayRows != providerRows) displayRows.map {
+                        ImeLiveRow(it.getString("id"), it.getString("text"), revision)
+                    } else null
                     val rows = mutableListOf<ImeLiveRow>()
                     val count = if (candidates.length() > 6) 6 else candidates.length()
                     for (i in 0 until count) rows.add(ImeLiveRow(candidates.getJSONObject(i).getString("id"), candidates.getJSONObject(i).getString("text"), revision, command.optString("command") == "publish_handwriting"))
@@ -1957,9 +2041,9 @@ class ImeLiveSession(
                         val published = if (overflow.isEmpty() && !prefixOnly) emptySet() else
                             (0 until candidates.length()).mapTo(hashSetOf()) { candidates.getJSONObject(it).getString("text") }
                         val ranges = if (allowRanges && candidateEvent != null && command.optString("command") == "publish_pro" &&
-                            responseEvents.none { it.optString("event") == "rejected" }) remainingRanges(raw, overflow.filterNot { it in published }) else emptyList()
+                            responseEvents.none { it.optString("event") == "rejected" }) remainingRanges(raw, overflow.filterNot { it in published }, strip) else emptyList()
                         candidatePage = when {
-                            candidates.length() > 6 -> CandidatePage(revision, candidateEvent ?: epoch.get(), focus.get(), 1, ranges)
+                            candidates.length() > 6 -> CandidatePage(revision, candidateEvent ?: epoch.get(), focus.get(), 1, ranges, cachedRows)
                             candidateEvent != null && ranges.isNotEmpty() -> CandidatePage(revision, candidateEvent, focus.get(), 0, ranges)
                             else -> null
                         }
@@ -1968,7 +2052,7 @@ class ImeLiveSession(
                                 val first = rows.filter { it.id != "0" }.take(6)
                                 if (snapshot.getString("preferred") == "0") listOf(original) + first else first + original
                             } else rows.distinctBy { it.id }
-                        lastRows = lastRows.filter(::visibleTypingRow)
+                        if (strip) lastRows = lastRows.filter { visibleTypingRow(it, strip) }
                         // A bare nine-key digit string is a code, not output:
                         // never expose row 0 (raw digits) as a candidate.
                         if (t9DigitDraft()) lastRows = lastRows.filterNot { it.id == "0" && it.text == raw }
@@ -1976,9 +2060,12 @@ class ImeLiveSession(
                         // first would briefly arm a host commit for a local edit.
                         if (partial.isNotEmpty() && candidateEvent == epoch.get() &&
                             responseEvents.none { it.optString("event") == "rejected" }) {
-                            val choices = if (prefixOnly) partial.filterKeys { it in published } else partial
+                            val wholeLabels = if (prefixOnly || command.optString("command") == "publish_pro") emptySet() else providerRows
+                                .filter { it.optInt("consume_end", -1) == raw.length }
+                                .mapTo(hashSetOf()) { it.getString("text") }
+                            val choices = partial.filterKeys { it !in wholeLabels && (!prefixOnly || it in published) }
                             val local = segmentRows(raw, choices, emptyList())
-                            lastRows = if (prefixOnly) local else lastRows.filterNot { it.text in partial } + local
+                            lastRows = if (prefixOnly) local else lastRows.filterNot { it.text in choices } + local
                         }
                         // Retire old commit handles immediately. Only the display snapshot
                         // survives until publish_pro supplies the new menu and spelling.
@@ -1986,7 +2073,7 @@ class ImeLiveSession(
                             val suffix = raw.dropWhile(::isPinyinHan)
                             val continuing = !english && !literalDraft && rendered.draft.isNotEmpty() &&
                                 (ImePinyinRecall.isSpelling(suffix) || (t9Enabled && suffix.isNotEmpty() && suffix.all { it in '2'..'9' }))
-                            if (fullPinyinStrip(suffix) || continuing) continue
+                            if ((if (suffix == raw) strip else fullPinyinStrip(suffix)) || continuing) continue
                         }
                         if (!blocked) render(raw, lastRows, "事务候选", candidateEvent)
                     }

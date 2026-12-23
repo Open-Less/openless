@@ -83,12 +83,14 @@ internal class ImeToolbarEditor(
             val row = LinearLayout(context)
             group.forEach { id ->
                 val added = id in visible
-                row.addView(tile(id, added) {
+                val full = !added && visible.size >= ImeToolbarConfig.MAX_VISIBLE
+                row.addView(tile(id, added, full) {
                     if (added || visible.size < ImeToolbarConfig.MAX_VISIBLE) toggle(id)
-                    else announceForAccessibility("工具栏已满，请先移除一项")
+                    else announceForAccessibility("工具栏已满，移除一项后可添加")
                 }.apply {
-                    isEnabled = added || visible.size < ImeToolbarConfig.MAX_VISIBLE
-                    alpha = if (isEnabled) 1f else .45f
+                    // Full + unadded: truly disabled (no click can fire), dimmed; spoken reason lives in the tile label.
+                    isEnabled = !full
+                    alpha = if (full) .45f else 1f
                 }, LayoutParams(0, dp(88), 1f))
             }
             repeat(4 - group.size) { row.addView(View(context), LayoutParams(0, dp(88), 1f)) }
@@ -112,12 +114,18 @@ internal class ImeToolbarEditor(
                 isSelected = active
                 setOnClickListener { click() }
             }
-            pill.addView(object : View(context) {
+            pill.addView(object : TextView(context) {
                 private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
                 override fun onDraw(canvas: Canvas) {
-                    paint.color = if (active) palette.accent else palette.text
+                    paint.color = currentTextColor
                     ImeIcons.toolbar(canvas, paint, id, width, height)
                 }
+            }.apply {
+                text = ""
+                gravity = Gravity.CENTER
+                includeFontPadding = false
+                setTextColor(if (active) palette.accent else palette.text)
+                background = null
             }, FrameLayout.LayoutParams(-1, -1))
             addView(pill, FrameLayout.LayoutParams(-1, -1))
             clipChildren = false
@@ -131,11 +139,15 @@ internal class ImeToolbarEditor(
             })
         }
     }
-    private fun tile(id: String, active: Boolean, click: () -> Unit): View {
+    private fun tile(id: String, active: Boolean, full: Boolean = false, click: () -> Unit): View {
         val title = ImeToolbarConfig.labels.getValue(id)
         return FrameLayout(context).apply {
             tag = "ime-toolbar-option-$id"
-            contentDescription = title + if (active) "，已添加，点按移除" else "，点按添加"
+            contentDescription = title + when {
+                active -> "，已添加，点按移除"
+                full -> "，工具栏已满，移除一项后可添加"
+                else -> "，点按添加"
+            }
             isFocusable = true; setOnClickListener { click() }
             val column = LinearLayout(context).apply { orientation = VERTICAL; gravity = Gravity.CENTER; setPadding(dp(3), dp(5), dp(3), dp(3)) }
             column.addView(object : View(context) {

@@ -172,9 +172,12 @@ internal fun ComputerScreen(back: () -> Unit) {
     @Composable fun note(value: String) {
         BasicText(value, style = tokens.typography.footnote.copy(color = tokens.colors.contentSecondary))
     }
+    // Visual-only narrow-screen affordance: drop card inset on very narrow widths
+    // so pair/draft text keeps usable line length. No logic (state/send/clipboard) change.
+    val narrow = LocalConfiguration.current.screenWidthDp < 360
     @Composable fun card(content: @Composable ColumnScope.() -> Unit) {
         OpenLessGlassSurface(modifier = Modifier.fillMaxWidth()) {
-            Column(Modifier.fillMaxWidth().padding(18.dp), verticalArrangement = Arrangement.spacedBy(12.dp), content = content)
+            Column(Modifier.fillMaxWidth().padding(if (narrow) 12.dp else 18.dp), verticalArrangement = Arrangement.spacedBy(12.dp), content = content)
         }
     }
     @Composable fun link(label: String, click: () -> Unit) {
@@ -206,7 +209,7 @@ internal fun ComputerScreen(back: () -> Unit) {
                                 drawLine(ink, Offset(size.width * .27f, size.height * .9f), Offset(size.width * .73f, size.height * .9f), stroke)
                             }
                             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                BasicText(device.address, style = tokens.typography.body.copy(color = tokens.colors.contentPrimary))
+                                BasicText(device.address, Modifier.weight(1f), style = tokens.typography.body.copy(color = tokens.colors.contentPrimary), maxLines = 2, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
                                 BasicText(if (active) t("当前接收", "Selected") else t("点按切换", "Tap to select"), style = tokens.typography.footnote.copy(color = ink))
                             }
                         }

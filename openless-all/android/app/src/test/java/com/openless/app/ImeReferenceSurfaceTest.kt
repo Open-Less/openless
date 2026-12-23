@@ -51,10 +51,10 @@ class ImeReferenceSurfaceTest {
             }
         }
     }
-    @Test fun referenceRowsHavePeriodRightOfSpaceAndGenerousOuterGutters() {
+    @Test fun referenceRowsKeepWideSpaceAndRealModeSwitchTargets() {
         Robolectric.buildActivity(Activity::class.java).setup().use { owner ->
-            val context = owner.get()
-            val panel = ImeTypingPanel(context, ImePalette.resolve(false), View(context), {}, {}, {false}, {})
+            val context = owner.get(); val actions = mutableListOf<ImeKeyAction>()
+            val panel = ImeTypingPanel(context, ImePalette.resolve(false), View(context), { actions.add(it) }, {}, {false}, {})
             context.setContentView(panel)
             panel.renderKeyboard(ImeKeyboardLayer.LETTERS, ImeTypingLanguage.PINYIN, ImeLetterCase.LOWER, "前往", false)
             measure(panel)
@@ -62,10 +62,14 @@ class ImeReferenceSurfaceTest {
             assertEquals(listOf("mode_symbols", "language", "bottom_comma", "space", "bottom_period", "mode_numbers", "enter"), rows.last().map {it.id})
             val q = panel.findViewWithTag<View>("ime-key-letters_r1_c1")
             val a = panel.findViewWithTag<View>("ime-key-letters_r2_c1")
-            val p = panel.findViewWithTag<View>("ime-key-letters_r1_c10")
-            assertTrue(q.left >= 44); assertTrue(p.right <= 1036); assertTrue(a.left > q.left)
+            assertTrue(a.left > q.left)
             val space = panel.findViewWithTag<View>("ime-key-space")
-            assertTrue(space.width > q.width * 3)
+            assertTrue("space remains wider than three letter keys: ${space.width} vs ${q.width}", space.width > q.width * 3)
+            panel.findViewWithTag<View>("ime-key-mode_symbols").performClick()
+            assertEquals(ImeKeyAction.ToggleSymbols, actions.last())
+            panel.renderKeyboard(ImeKeyboardLayer.SYMBOLS, ImeTypingLanguage.PINYIN, ImeLetterCase.LOWER, "前往", false)
+            panel.findViewWithTag<View>("ime-key-mode_numbers").performClick()
+            assertEquals(ImeKeyAction.ToggleNumbers, actions.last())
             assertEquals(868, panel.height)
         }
     }

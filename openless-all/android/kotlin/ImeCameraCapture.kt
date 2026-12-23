@@ -181,9 +181,8 @@ internal object ImeOcrKeyboardGate {
  * One-way result channel from the foreground capture activity back to the IME
  * overlay. The IME window loses focus while the activity is on top, so an
  * activity-result callback cannot be used; the activity publishes here and
- * the overlay consumes. If no listener is registered (IME was restarted or
- * the panel was dismissed meanwhile) [deliver] returns false and the caller
- * falls back to putting the recognised text on the clipboard.
+ * the overlay consumes. If no listener is registered, delivery returns false
+ * and the capture card retains the result.
  */
 internal object ImePhotoCaptureBus {
     sealed interface Outcome {
@@ -201,12 +200,15 @@ internal object ImePhotoCaptureBus {
             val text: String,
             val polished: Boolean = false,
             val layoutContext: String = "",
+            val completion: ((CommitResult) -> Unit)? = null,
         ) : Outcome
         /** The user backed out of the camera without taking a photo. */
         data object Cancelled : Outcome
         /** Capturing or recognising failed with a user-readable reason. */
         data class Failed(val message: String) : Outcome
     }
+
+    enum class CommitResult { INSERTED, RETRY, UNCONFIRMED }
 
     @Volatile private var listener: ((Outcome) -> Unit)? = null
 
@@ -304,12 +306,8 @@ internal object ImePhotoCapture {
             return true
         }
         launchInFlight = true
-        // Tuck the keyboard away before the centred card appears so it never
-        // covers the preview/shutter; ImeCameraCaptureActivity restores it in
-        // onDestroy once the card closes and the outcome is delivered.
-        ImeOcrKeyboardGate.hideForCapture(context)
+        // Preserve the host IME visibility throughout the capture.
         if (launchActivity(context)) return true
-        ImeOcrKeyboardGate.restoreAfterCapture()
         Log.w(TAG, "capture activity unavailable, falling back to system camera")
         val launched = launchSystemCamera(context)
         // The service-triggered system camera has no IME-owned activity to

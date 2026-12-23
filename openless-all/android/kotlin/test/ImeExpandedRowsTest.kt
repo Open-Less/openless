@@ -25,31 +25,22 @@ class ImeExpandedRowsTest {
         for (i in 0 until grid.count) assertEquals(1, grid.lines[i])
     }
 
-    @Test fun longLabelGetsAProportionallyWiderCellNotATallerRow() {
-        // 250px: wider than one 100px base column, so the cell itself widens
-        // to the measured width instead of staying one column and wrapping.
+    @Test fun longLabelRoundsUpToWholeColumns() {
         val grid = rows(3, intArrayOf(40, 250, 40))
-        assertEquals(0, grid.row[0]); assertEquals(0, grid.left[0]); assertEquals(100, grid.width[0])
-        assertEquals(0, grid.row[1]); assertEquals(100, grid.left[1]); assertEquals(250, grid.width[1])
+        assertEquals(0, grid.row[0]); assertEquals(100, grid.width[0])
+        assertEquals(1, grid.row[1]); assertEquals(0, grid.left[1]); assertEquals(300, grid.width[1])
         assertEquals(3, grid.span[1])
-        // The short label cannot fit the remaining 50px, so it wraps.
-        assertEquals(1, grid.row[2]); assertEquals(0, grid.left[2]); assertEquals(100, grid.width[2])
-        assertEquals(2, grid.rowCount)
-        assertEquals(92, grid.height)
-        assertEquals(46, grid.rowTop[1])
-        for (r in 0 until grid.rowCount) assertEquals(46, grid.rowHeight[r])
+        assertEquals(2, grid.row[2]); assertEquals(0, grid.left[2]); assertEquals(100, grid.width[2])
+        assertEquals(3, grid.rowCount)
     }
 
-    @Test fun measuredWidthsPackDynamicallyAcrossTheRow() {
-        // 100 + 120 + 160 = 380 fits one row; widths follow measurement
-        // instead of snapping the longer labels to fixed multi-column spans.
+    @Test fun measuredWidthsRoundUpToEqualColumns() {
         val grid = rows(3, intArrayOf(40, 120, 160))
-        assertEquals(1, grid.rowCount)
         assertEquals(0, grid.left[0]); assertEquals(100, grid.width[0])
-        assertEquals(100, grid.left[1]); assertEquals(120, grid.width[1])
-        assertEquals(220, grid.left[2]); assertEquals(160, grid.width[2])
-        assertEquals(46, grid.height)
-        assertTrue(grid.span[2] > grid.span[0])
+        assertEquals(100, grid.left[1]); assertEquals(200, grid.width[1])
+        assertEquals(300, grid.left[2]); assertEquals(200, grid.width[2])
+        assertEquals(1, grid.rowCount)
+        assertEquals(2, grid.span[1]); assertEquals(2, grid.span[2])
     }
 
     @Test fun anItemThatCannotFitTheRestOfTheRowWrapsInsteadOfStraddling() {
@@ -78,15 +69,26 @@ class ImeExpandedRowsTest {
         assertEquals(4, grid.span[1])
     }
 
-    @Test fun anOverlongSentenceIsCappedAtTheFullRowWidthWithoutGrowingTheRow() {
-        val grid = rows(3, intArrayOf(40, 1200, 40))
-        assertEquals(400, grid.width[1])
-        assertEquals(0, grid.left[1])
-        assertEquals(1, grid.row[1])
-        assertEquals(46, grid.rowHeight[1])
-        assertEquals(1, grid.lines[1])
-        assertEquals(3, grid.rowCount)
-        assertEquals(46 * 3, grid.height)
+    @Test fun overwideSentenceOwnsAWrappedRowAndFollowingShortWordsKeepTheirSlots() {
+        val widthByScreen = listOf(240, 400)
+        for (available in widthByScreen) {
+            val lineHeight = 46
+            val width = available / 4
+            val sentenceTextWidth = available + 180
+            val grid = ImeExpandedRows.build(4, columns = 4, columnWidth = width, fullWidth = available,
+                lineHeight = lineHeight, width = { intArrayOf(40, sentenceTextWidth, 40, 40)[it] },
+                wrappedLines = { index, _ -> if (index == 1) 3 else 1 }, measurePadding = 4)
+            assertEquals(0, grid.row[0]); assertEquals(0, grid.left[0])
+            assertEquals(1, grid.row[1]); assertEquals(0, grid.left[1])
+            assertEquals(available, grid.width[1]); assertEquals(3, grid.lines[1])
+            assertEquals(lineHeight, grid.rowHeight[0])
+            assertEquals(lineHeight * 3, grid.rowHeight[1])
+            assertEquals(2, grid.row[2]); assertEquals(0, grid.left[2])
+            assertEquals(2, grid.row[3]); assertEquals(width, grid.left[3])
+            assertEquals(lineHeight * 5, grid.height)
+            assertEquals(1..1, grid.visible(lineHeight, lineHeight * 4))
+            assertEquals(2..3, grid.visible(lineHeight * 4, lineHeight * 5))
+        }
     }
 
     @Test fun wrappedLinesAndGraphemeInputsNeverCreateDynamicHeight() {

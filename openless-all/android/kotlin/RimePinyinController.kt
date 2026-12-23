@@ -6,6 +6,9 @@ import android.os.Build
 import android.os.Trace
 import android.os.Looper
 import android.util.Log
+import android.inputmethodservice.InputMethodService
+import android.text.InputType
+import android.view.inputmethod.EditorInfo
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
@@ -17,6 +20,30 @@ private inline fun <T> imeStage(name: String, action: () -> T): T {
     try { return action() } finally { Trace.endSection() }
 }
 
+/**
+ * Explicit field-type signal for [RimePinyinController.setHostScene], shared
+ * with the controller's lazy derivation fallback so both paths classify
+ * identically. Reads only input type/options: never editor text or package
+ * name. Password/no-personalized-learning and unknown types stay null.
+ */
+internal object RimeHostSceneClassifier {
+    fun hostSceneFor(inputType: Int, imeOptions: Int): String? {
+        if (!ImeLearningPolicy.allowsLearning(inputType, imeOptions)) return null
+        return when (inputType and InputType.TYPE_MASK_VARIATION) {
+            InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS,
+            InputType.TYPE_TEXT_VARIATION_WEB_EMAIL_ADDRESS -> "email"
+            InputType.TYPE_TEXT_VARIATION_URI -> "uri"
+            InputType.TYPE_TEXT_VARIATION_SHORT_MESSAGE,
+            InputType.TYPE_TEXT_VARIATION_LONG_MESSAGE -> "chat"
+            else -> when {
+                imeOptions and EditorInfo.IME_MASK_ACTION == EditorInfo.IME_ACTION_SEARCH -> "search"
+                imeOptions and EditorInfo.IME_MASK_ACTION == EditorInfo.IME_ACTION_SEND -> "chat"
+                else -> null
+            }
+        }
+    }
+}
+
 /** The common Rime engine owns composition; the host owns target-editor writes. */
 internal class RimePinyinController(
     context: Context,
@@ -24,6 +51,9 @@ internal class RimePinyinController(
     private val initialize: () -> Unit = { OpenLessRime.initialize(context) },
     private val ready: () -> Boolean = { OpenLessRime.isReady },
     private val engineGeneration: () -> Long = { OpenLessRime.sessionGeneration },
+    // Host context for EditorInfo-based scene derivation (the IME service in
+    // production; a plain application context in tests, which derives null).
+    private val hostContext: Context = context,
 ) {
     private val context = context.applicationContext
     private val savedPhrases by lazy { ImeQuickPhrases(this.context) }
@@ -77,6 +107,26 @@ internal class RimePinyinController(
     private val associations by lazy { StrokeUserFrequency.associations(context) }
     private var previousWord = ""
     @Volatile private var predictionContext = ""
+    @Volatile private var hostScene: String? = null
+    // Explicit scene (setHostScene) wins; otherwise derive from the live
+    // EditorInfo when the host is an InputMethodService. Only unambiguous
+    // field types classify (search action, email/URI variations, chat
+    // variations/send action); password/no-personalized-learning and every
+    // other type stay unknown (null) and keep the verified behaviour. The
+    // controller reads only type/options, never editor text or package.
+    private fun derivedHostScene(): String? {
+        val info = (hostContext as? InputMethodService)?.currentInputEditorInfo ?: return null
+        return RimeHostSceneClassifier.hostSceneFor(info.inputType, info.imeOptions)
+    }
+    private val effectiveHostScene: String? get() = hostScene ?: derivedHostScene()
+    private val allowsPredictionContext: Boolean get() =
+        learning && effectiveHostScene !in setOf("search", "email", "uri")
+    // Search fields get no next-word rows (unrelated to the query); email/URI
+    // fields additionally skip spelling correction (aliasMenu/probeMenu) so a
+    // literal address is never force-corrected.
+    private val allowsNextWordPrediction: Boolean get() =
+        learning && effectiveHostScene != "search" && effectiveHostScene !in setOf("email", "uri")
+    private val allowsCorrection: Boolean get() = effectiveHostScene !in setOf("email", "uri")
     fun bindCommit(handler: (String) -> Boolean) { commit = { if (handler(it)) ImePendingWrite.Outcome.APPLIED else ImePendingWrite.Outcome.NOT_SENT } }
     fun bindDelivery(handler: (String) -> ImePendingWrite.Outcome) { commit = handler }
     fun currentEncoding(): String = encoding
@@ -84,7 +134,33 @@ internal class RimePinyinController(
     fun statusHint(): String? = recovery?.hint ?: statusHint
     fun isEmpty(): Boolean = encoding.isEmpty()
     fun preload() { OpenLessRime.preloadAsync(context) }
-    fun setLearningAllowed(allowed: Boolean) { learning = allowed; clear(); resetAssociationContext() }
+    fun setLearningAllowed(allowed: Boolean) {
+        val changed = learning != allowed
+        learning = allowed
+        // Any learning toggle starts a fresh editor session: never carry the
+        // previous session's prediction context into the new mode. `clear()`
+        // already resets the context; the explicit reset keeps the intent
+        // visible and covers a same-value re-bind.
+        clear()
+        if (changed || !allowed) resetAssociationContext()
+    }
+    /**
+     * Ordinary-input scene for this session ("chat"/"search"/"email"/"uri";
+     * null = unknown). A scene switch drops the previous session's prediction
+     * context so next-word rows never leak across fields. Chat (and unknown)
+     * keep the verified behaviour; search suppresses next-word rows; email/URI
+     * additionally suppress forced correction. Callers that know the field
+     * type (e.g. the IME service) should push it here on field start; the
+     * controller never reads host/editor text itself.
+     */
+    fun setHostScene(scene: String?) {
+        val normalized = scene?.lowercase()?.takeIf { it.isNotBlank() }
+        if (hostScene == normalized) return
+        hostScene = normalized
+        resetAssociationContext()
+        predictionRows = emptyList()
+    }
+    fun currentHostScene(): String? = effectiveHostScene
     fun refresh(update: (List<String>) -> Unit) { submit("state", "", update) }
     private fun deliver(text: String, epoch: Long): ImePendingWrite.Outcome {
         var outcome = ImePendingWrite.Outcome.NOT_SENT
@@ -396,11 +472,11 @@ internal class RimePinyinController(
                 val raw = if (prefix == null) spelling(input, preedit) else ""
                 val (result, hasNext) = if (prefix != null) boundaryRows(session, state) { epoch == generation && effectiveRevision == requestId } to false
                     else nativePage(state, raw) { epoch == generation && effectiveRevision == requestId }
-                val contextForPrediction = predictionContext
-                val ranked = if (input.isNotEmpty() && learning && ImeModelLayers.read(context.imeOptions()).l2 &&
+                val contextForPrediction = if (allowsPredictionContext) predictionContext else ""
+                val ranked = if (input.isNotEmpty() && learning && allowsPredictionContext && ImeModelLayers.read(context.imeOptions()).l2 &&
                     OpenLessAndroidPreferences.strokeAssociationEnabled(context)) {
                     RimePrediction.rank(result, contextForPrediction)
-                } else if (input.isEmpty() && effectiveOperation != "backspace" &&
+                } else if (input.isEmpty() && effectiveOperation != "backspace" && allowsNextWordPrediction &&
                     (previousLength > 0 || effectiveOperation == "literal") && predictionContext.isNotEmpty()) {
                     val native = runCatching {
                         ImeModelLayers.read(context.imeOptions()).predict(contextForPrediction) { before ->
@@ -413,12 +489,12 @@ internal class RimePinyinController(
                     RimePrediction.next(contextForPrediction, emptyList(), native, personal)
                 } else result
                 var menu = if (input.isNotEmpty() && preedit.firstOrNull()?.let(::isPinyinHan) != true)
-                    probeMenu(input, ranked, prefix) { epoch == generation && effectiveRevision == requestId }.let {
-                        val ordered = if (learning && prefix == null) savedPhrases.rank(input, it) else it
-                        if (learning && prefix == null) ImeLocalTerms.merge(context.imeOptions(), input, ordered) else ordered
+                    (if (allowsCorrection) probeMenu(input, ranked, prefix) { epoch == generation && effectiveRevision == requestId } else ranked).let {
+                        val ordered = if (learning && allowsPredictionContext && prefix == null) savedPhrases.rank(input, it) else it
+                        if (learning && allowsPredictionContext && prefix == null) ImeLocalTerms.merge(context.imeOptions(), input, ordered) else ordered
                     }
                 else ranked
-                if (menu.isEmpty() && prefix == null && input.isNotEmpty() && ImePinyinFallback.aliasSpellings(input).isNotEmpty())
+                if (allowsCorrection && menu.isEmpty() && prefix == null && input.isNotEmpty() && ImePinyinFallback.aliasSpellings(input).isNotEmpty())
                     menu = ImePinyinFallback.fallbackCandidates(input)
                 val orderedMenu = rankedMenu(raw, menu)
                 main.post {
@@ -758,8 +834,12 @@ internal class RimePinyinController(
                     associations.record(prior, text)
             }
         }
+        // Prediction context is personal learning state: a field that forbids
+        // learning (learning=false, or a search/email/URI scene) must neither
+        // update nor later reuse it. Normal chat keeps the verified update.
+        if (!allowsPredictionContext) { previousWord = ""; return }
         predictionContext = RimePrediction.append(predictionContext, text)
     }
-    fun associationContext(): String = predictionContext
+    fun associationContext(): String = if (allowsPredictionContext) predictionContext else ""
     fun resetAssociationContext() { predictionContext = ""; previousWord = "" }
 }

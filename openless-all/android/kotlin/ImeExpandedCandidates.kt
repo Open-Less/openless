@@ -25,7 +25,12 @@ internal class ImeExpandedCandidates(
     private var selected: String? = null
     var delete: () -> Unit = {}
     var filter: (String, String?) -> Unit = { _, _ -> }
-    private val mode by lazy { button("mode", "全字", "All", toggle) }
+    private val mode by lazy { button("mode", "全部", "All", toggle) }
+
+    fun setModeAvailable(available: Boolean) {
+        mode.visibility = if (available) VISIBLE else GONE
+        if (!available) showMode(false)
+    }
 
     private fun button(id: String, zh: String, en: String, action: () -> Unit) = TextView(context).apply {
         tag = "ime-expanded-$id"
@@ -54,11 +59,12 @@ internal class ImeExpandedCandidates(
         listOf(button("back", "返回", "Back", collapse), button("delete", "删除", "Del") { delete() }, mode,
             button("up", "上翻", "Up") { page(-1) }, button("down", "下翻", "Down") { page(1) })
             .forEach { right.addView(it, LayoutParams(-1, 0, 1f)) }
+        mode.visibility = GONE
     }
 
     fun showMode(single: Boolean) {
         if (mode.isSelected == single) return
-        mode.text = if (english) { if (single) "Single" else "All" } else if (single) "单字" else "全字"
+        mode.text = if (english) { if (single) "Single" else "All" } else if (single) "单字" else "全部"
         mode.isSelected = single
     }
 

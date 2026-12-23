@@ -114,7 +114,10 @@ internal enum class OverlayVisualState { Idle, Armed, Recording, Processing, Err
  * the standalone candidate supplies a renderer, never an Activity or a token. */
 internal abstract class OverlayBallWindow(context: android.content.Context) : FrameLayout(context) {
     abstract val face: View
-    // One callback per binding. Discarding a touch must not terminate its recording.
+    // Native OnTouchListener arbitrates drag, recording and swipe ownership.
+    var dispatchNativeTouch: ((MotionEvent) -> Boolean)? = null
+    var cancelNativeRecording: (() -> Unit)? = null
+    // Discarding a touch must not terminate its recording.
     var discardNativeGesture: (() -> Unit)? = null
     abstract fun configure(tapMode: Boolean)
     abstract fun render(state: OverlayVisualState, available: Boolean, activeRequestId: Long?)
@@ -150,6 +153,7 @@ class OpenLessOverlayService : Service(), OpenLessOverlayBridge.OverlayStateList
     private var pendingSwipe: SwipeDirection? = null
     private var showingSwipePreview = false
     private var swipeConsumed = false
+    private var nativeGestureInterrupted = false
     private val sessionOwnership = OverlaySessionOwnership()
     private var currentFrameSessionId: String? = null
     private val retiredMirrorSessionIds = LinkedHashSet<String>()
@@ -449,6 +453,7 @@ class OpenLessOverlayService : Service(), OpenLessOverlayBridge.OverlayStateList
                     // or steal its audio/focus lease; restore this root after that session ends.
                     rootView?.visibility = View.GONE
                     recording = false; processing = false
+                    applyVisualState(OverlayVisualState.Idle)
                 } else if (nativeMirrorSession == sessionId) {
                     recording = false
                     processing = state == "transcribing" || state == "polishing"
@@ -1077,15 +1082,27 @@ class OpenLessOverlayService : Service(), OpenLessOverlayBridge.OverlayStateList
         val native = nativeCapture != null
         val capturedBinding = if (native) nativeBinding else null
         if (native && (capturedBinding == null || nativeRoot !== view)) return
-        view.setOnTouchListener { touchedView, event ->
+        val listener = View.OnTouchListener { touchedView, event ->
             if (native && (capturedBinding == null || touchedView !== view || !nativeListenerLive(view, capturedBinding))) {
-                return@setOnTouchListener true
+                return@OnTouchListener true
+            }
+            if (event.actionMasked == MotionEvent.ACTION_DOWN) nativeGestureInterrupted = false
+            if (event.actionMasked == MotionEvent.ACTION_POINTER_DOWN || event.actionMasked == MotionEvent.ACTION_POINTER_UP) {
+                nativeGestureInterrupted = true
+                return@OnTouchListener true
+            }
+            if (nativeGestureInterrupted) {
+                if (event.actionMasked == MotionEvent.ACTION_UP || event.actionMasked == MotionEvent.ACTION_CANCEL) {
+                    nativeGestureInterrupted = false
+                    resetTouchState()
+                }
+                return@OnTouchListener true
             }
             when (event.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
                     resetTouchState()
                     if (processing && !(nativeCapture != null && nativeBinding?.active == true)) {
-                        return@setOnTouchListener true
+                        return@OnTouchListener true
                     }
                     dragStartX = event.rawX.toInt()
                     dragStartY = event.rawY.toInt()
@@ -1116,7 +1133,7 @@ class OpenLessOverlayService : Service(), OpenLessOverlayBridge.OverlayStateList
                         pendingSwipe = verticalSwipe
                         swipeConsumed = true
                         applySwipePreview(verticalSwipe)
-                        return@setOnTouchListener true
+                        return@OnTouchListener true
                     }
                     val swipe = detectHorizontalSwipe(dx, dy)
                     if (
@@ -1128,7 +1145,7 @@ class OpenLessOverlayService : Service(), OpenLessOverlayBridge.OverlayStateList
                         pendingSwipe = swipe
                         swipeConsumed = true
                         applySwipePreview(swipe)
-                        return@setOnTouchListener true
+                        return@OnTouchListener true
                     }
                     if (
                         !processing &&
@@ -1176,16 +1193,13 @@ class OpenLessOverlayService : Service(), OpenLessOverlayBridge.OverlayStateList
                 }
                 MotionEvent.ACTION_CANCEL -> {
                     if (nativeCapture != null) {
-                        // Android may cancel an unrelated tap stream (e.g. a window or
-                        // accessibility transition). Only a hold that started capture
-                        // owns cancellation; a tap-mode session survives this event.
                         if (longPressRecording && nativeBinding?.active == true && nativeBinding?.ending == false) {
                             endNative(cancel = true)
                         }
                         longPressRecording = false
                         pendingSwipe = null
                         swipeConsumed = false
-                        return@setOnTouchListener true
+                        return@OnTouchListener true
                     }
                     if (longPressRecording || (!isTapActivationMode() && recording && overlayControlsOwned())) {
                         stopRecordingFromOverlay()
@@ -1196,6 +1210,14 @@ class OpenLessOverlayService : Service(), OpenLessOverlayBridge.OverlayStateList
                     true
                 }
                 else -> false
+            }
+        }
+        view.setOnTouchListener(listener)
+        if (view is OverlayBallWindow) {
+            view.dispatchNativeTouch = { event -> listener.onTouch(view, event) }
+            view.cancelNativeRecording = {
+                if (native && capturedBinding != null && nativeListenerLive(view, capturedBinding) &&
+                    capturedBinding.active && !capturedBinding.ending) endNative(cancel = true)
             }
         }
     }

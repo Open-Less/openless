@@ -116,6 +116,14 @@ class ImeLegacyEditingRegressionTest {
     @Test fun serviceToolAdmissionNeverMutatesPersistentNormalEngineConfiguration() = fixture("host") {service,_ ->
         val prefs=service.getSharedPreferences("openless_ime_ui",0)
         prefs.edit().clear().putBoolean("ime_actor_enabled",false).putString("ime_actor_pro","{\"scheme\":\"full\",\"translation\":false}").commit()
+        // Isolate tool admission from ImeScriptPreference's lazy one-time
+        // migration: the first read() after clear() persists the derived
+        // ime_traditional_output (fallback: chineseScriptPreference). Compare
+        // migration before/after, then snapshot: entering a tool must not
+        // rewrite the already-migrated persistent configuration.
+        val migrated=ImeScriptPreference.read(service)
+        assertTrue(prefs.contains("ime_traditional_output"))
+        assertTrue(prefs.getBoolean("ime_traditional_output",!migrated)==migrated)
         val original=prefs.all.toMap()
         val request=OpenLessImeService::class.java.getDeclaredMethod("requestTypingFeature",String::class.java).apply{isAccessible=true}
         for(tool in listOf("translation","handwriting","polish","traditional")) {

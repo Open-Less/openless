@@ -116,9 +116,37 @@ internal class ImeComputerStrip(
             target == null || stopped -> t("连接电脑", "Connect")
             else -> t("发送", "Send")
         }
-        send.isEnabled = stopped || target == null || pending == 0 && draft.isNotBlank()
+        // The connect/review entries stay tappable; a real send needs a live
+        // connection, no in-flight delivery, an idle host draft, and text.
+        // Descriptions are fixed reasons only — never the draft or address.
+        val connected = target != null && ImeComputerConnection.isConnected() &&
+            ImeComputerConnection.target.value === target
+        val ready = idle()
+        send.isEnabled = stopped || target == null ||
+            (connected && pending == 0 && draft.isNotBlank() && ready)
+        send.contentDescription = when {
+            stopped && manual -> t("检查后编辑", "Review")
+            target == null || stopped -> t("连接电脑", "Connect computer")
+            pending != 0 -> t("发送不可用，发送中", "Send unavailable — sending")
+            !connected -> t("发送不可用，未连接电脑", "Send unavailable — not connected")
+            !ready -> t("发送不可用，请先确认候选并处理当前草稿", "Finish the current draft first")
+            draft.isBlank() -> t("发送不可用，请输入文字", "Send unavailable — enter text first")
+            else -> t("发送", "Send")
+        }
         send.alpha = if (send.isEnabled) 1f else .45f
+        // Mode stays tappable so the existing guard can still explain itself;
+        // only dim it and state the reason when a switch would be refused.
+        val modeReady = draft.isEmpty() && pending == 0 && ready
+        mode.alpha = if (modeReady) 1f else .45f
+        mode.contentDescription = when {
+            pending != 0 -> t("模式切换不可用，发送中", "Mode unavailable — sending")
+            !ready -> t("模式切换不可用，请先确认候选并处理当前草稿", "Finish the current draft first")
+            draft.isNotEmpty() -> t("模式切换不可用，请先发送当前草稿", "Send the current draft first")
+            else -> mode.text.toString()
+        }
     }
+    /** Repaint from the session flags (host idle may have changed). */
+    internal fun refreshState() = refresh()
     fun deleteDraft() {
         if (manual && pending == 0 && draft.isNotEmpty()) {
             draft = draft.substring(0, draft.offsetByCodePoints(draft.length, -1)); status = ""; refresh()

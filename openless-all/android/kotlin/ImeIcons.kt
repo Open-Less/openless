@@ -31,8 +31,15 @@ internal object ImeIcons {
     }
     /** Shared 24-unit outline grid for both expanded tools and compact shortcuts. */
     /** Shared glyph and inset for the live header, slots and both settings catalogues. */
-    fun toolbar(canvas: Canvas, paint: Paint, id: String, width: Int, height: Int) =
+    fun toolbar(canvas: Canvas, paint: Paint, id: String, width: Int, height: Int) {
+        // Preview and runtime both draw on transparent ink bitmaps. The editor's
+        // selected pill uses the opaque accent, the header uses semi-transparent
+        // text; normalize to the text alpha so coverage matches at either size.
+        val savedAlpha = paint.alpha
+        paint.alpha = 0xE6
         tool(canvas, paint, id, width / 2f, height / 2f, minOf(width, height) * .58f)
+        paint.alpha = savedAlpha
+    }
 
     fun tool(canvas: Canvas, paint: Paint, id: String, cx: Float, cy: Float, size: Float) {
         if(id=="voice" || id=="dictation") { microphone(canvas,paint,cx,cy,size); return }

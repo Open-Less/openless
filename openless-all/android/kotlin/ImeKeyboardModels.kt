@@ -253,12 +253,14 @@ internal data class ImePalette(
 
     companion object {
         fun resolve(dark: Boolean): ImePalette = ImeSemanticTokens.resolve(dark).palette
+        // Accent follows the app theme blue (OpenLessDesignSystem: light #2B5EED,
+        // dark #0A84FF); the former keyboard green is retired everywhere.
         internal fun base(dark: Boolean): ImePalette = if (dark) {
             ImePalette(
                 surface = 0xFF1D1D20L.toInt(),
                 key = 0xFF626268L.toInt(),
                 auxiliary = 0xFF3A3A3FL.toInt(),
-                accent = 0xFF23C891L.toInt(),
+                accent = 0xFF0A84FFL.toInt(),
                 text = 0xE6FFFFFFL.toInt(),
                 secondaryText = 0x73FFFFFFL.toInt(),
                 separator = 0x26FFFFFFL.toInt(),
@@ -270,7 +272,7 @@ internal data class ImePalette(
                 surface = 0xFFD3D5DAL.toInt(),
                 key = 0xFFFFFFFFL.toInt(),
                 auxiliary = 0xFFB2B6BDL.toInt(),
-                accent = 0xFF1CC58EL.toInt(),
+                accent = 0xFF2B5EEDL.toInt(),
                 text = 0xE6000000L.toInt(),
                 secondaryText = 0x73000000L.toInt(),
                 separator = 0x26000000L.toInt(),

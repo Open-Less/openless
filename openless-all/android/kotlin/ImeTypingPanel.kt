@@ -338,7 +338,7 @@ internal class ImeTypingPanel(
         localPanel?.let { (it.parent as? ViewGroup)?.removeView(it) }; localPanel=null
         if (wasSizing) { applyKeyInset(); onDimensionsChanged() }
         body.findViewWithTag<View>("ime-kaomoji-panel")?.let { body.removeView(it) }
-        toolEditor=null
+        toolEditor=null; toolAiBusy=false
         aiPanelFrame.visibility=GONE; computerPanelFrame.visibility=GONE; computerPanelFrame.removeAllViews(); onExtensionHeightChanged(0); studioInkFrame.visibility=if (localMode == "handwriting") VISIBLE else GONE; studioControls.visibility=GONE
         experimentHistory.visibility=GONE; experimentActions.visibility=GONE; toolsExpanded=false
         topSlot.visibility=VISIBLE
@@ -736,6 +736,7 @@ internal class ImeTypingPanel(
     }
 
     private var toolEditor: ImeToolEditor? = null
+    private var toolAiBusy = false
     /** Dismiss chooser overlays without touching the raised strip itself. */
     private fun dismissToolPopups() {
         toolEditor?.dismissStyleMenu()
@@ -769,7 +770,23 @@ internal class ImeTypingPanel(
         toolEditor=editor
         aiPanelFrame.removeAllViews()
         aiPanelFrame.addView(editor, FrameLayout.LayoutParams(-1, -1).apply { setMargins(dp(8), dp(6), dp(8), dp(6)) })
-        if(!polish) ImeTranslationTargets.initialize(editor, ::valid) { model.selectTranslationTarget(it, initial = true) }
+        if (!polish) {
+            // Translation initialization must start after attachment, since its
+            // asynchronous callback uses the same editor/session identity guard.
+            fun initializeTranslation() {
+                if (valid()) ImeTranslationTargets.initialize(editor, ::valid) {
+                    model.selectTranslationTarget(it, initial = true)
+                }
+            }
+            if (editor.isAttachedToWindow) editor.post { initializeTranslation() }
+            else editor.addOnAttachStateChangeListener(object : View.OnAttachStateChangeListener {
+                override fun onViewAttachedToWindow(v: View) {
+                    v.removeOnAttachStateChangeListener(this)
+                    v.post { initializeTranslation() }
+                }
+                override fun onViewDetachedFromWindow(v: View) = Unit
+            })
+        }
         aiPanelFrame.layoutParams.height = dp(ImeToolEditor.HEIGHT_DP)
         aiPanelFrame.visibility=VISIBLE
         onExtensionHeightChanged(toolExtensionHeightPx)
@@ -903,7 +920,7 @@ internal class ImeTypingPanel(
         val editor = ImeDockedPositionEditor(context, uxPrefs, {
             applyKeyInset()
             onDimensionsChanged()
-        }) { closePanels() }
+        }, { closePanels() }, palette = palette)
         localPanel = editor
         addView(editor, LayoutParams(0, 0))
         candidateStrip.visibility = GONE
@@ -1078,13 +1095,13 @@ internal class ImeTypingPanel(
             control("123") { send(ImeKeyAction.ToggleNumbers) }
             control(if (lastEnterLabel == "前往") "开始" else "回车", 1.15f) { send(ImeKeyAction.Enter) }.apply {
                 setTextColor(Color.WHITE)
-                (background as android.graphics.drawable.GradientDrawable).setColor(0xff2878ed.toInt())
+                (background as android.graphics.drawable.GradientDrawable).setColor(palette.accent)
             }
             studioInkFrame.addView(row, FrameLayout.LayoutParams(LayoutParams.MATCH_PARENT, dp(48), Gravity.BOTTOM))
         }
         updateGridAccessibility()
     }
-    fun renderStudio(state:ImeStudioState){toolEditor?.render(state, studioOwner?.blocked != false);aiText.text="AI 源文：${state.aiSource}\n结果预览：${state.aiPreview}\n${state.aiStatus}";aiInsert?.isEnabled=state.aiPreview.isNotEmpty()&&!state.aiBusy&&studioOwner?.blocked!=true;aiReplace?.isEnabled=state.aiPreview.isNotEmpty()&&state.aiSelection&&!state.aiBusy&&studioOwner?.blocked!=true;aiGenerate.forEach{it.isEnabled=!state.aiBusy&&studioOwner?.blocked!=true};studioText.text="${state.source} → ${state.target} · 源文：${ImeGraphemeText.preview(state.raw,100)}\n译文：${state.preview?.let{ImeGraphemeText.preview(it,100)}?:"—"}  ${state.status}";studioCanvas?.setInk(state.ink);letterInk.setInk(state.ink)}
+    fun renderStudio(state:ImeStudioState){toolAiBusy=state.aiBusy;toolEditor?.render(state, studioOwner?.blocked != false, listening || processing);aiText.text="AI 源文：${state.aiSource}\n结果预览：${state.aiPreview}\n${state.aiStatus}";aiInsert?.isEnabled=state.aiPreview.isNotEmpty()&&!state.aiBusy&&studioOwner?.blocked!=true;aiReplace?.isEnabled=state.aiPreview.isNotEmpty()&&state.aiSelection&&!state.aiBusy&&studioOwner?.blocked!=true;aiGenerate.forEach{it.isEnabled=!state.aiBusy&&studioOwner?.blocked!=true};studioText.text="${state.source} → ${state.target} · 源文：${ImeGraphemeText.preview(state.raw,100)}\n译文：${state.preview?.let{ImeGraphemeText.preview(it,100)}?:"—"}  ${state.status}";studioCanvas?.setInk(state.ink);letterInk.setInk(state.ink)}
     private fun displayTypeface(bold:Boolean=false):Typeface = Typeface.create(localFont.family,if(bold)Typeface.BOLD else Typeface.NORMAL)
     internal fun setKeyboardForm(form:ImeKeyboardForm) {
         grid.cancelTouch();inkPointer=false;letterInk.reset();studioCanvas?.reset()
@@ -1165,7 +1182,7 @@ internal class ImeTypingPanel(
             hintMode = null
             grid.refreshKeyVisuals()
         }
-        cancelT9Delete?.invoke();featureOpen=false; if(!preservePresentation){setKeyboardForm(ImeKeyboardForm.Normal);setLocalFont(ImeLocalFont.System)};if(!preserveTouch)grid.cancelTouch();inkPointer=false;symbolHeld=false;pendingT9=null;dismissToolPopups();studioOwner=null;toolEditor=null;pageSymbols=defaultPageSymbols;symbolQuickRow.removeAllViews();symbolQuickRow.visibility=GONE;t9Panel.removeAllViews();letterInk.reset();studioControls.visibility=GONE;studioInkFrame.visibility=GONE;studioCanvas?.reset();studioCanvas=null;aiText.text="";aiInsert=null;aiReplace=null;aiGenerate.clear();aiPanelFrame.visibility=GONE;computerPanelFrame.visibility=GONE;computerPanelFrame.removeAllViews();onExtensionHeightChanged(0);aiPanelFrame.removeAllViews();studioText.text="";studioInkFrame.removeAllViews();studioControls.removeAllViews();experimentActions.visibility=GONE;t9Panel.visibility=GONE;experimentHistory.visibility=GONE }
+        cancelT9Delete?.invoke();featureOpen=false; if(!preservePresentation){setKeyboardForm(ImeKeyboardForm.Normal);setLocalFont(ImeLocalFont.System)};if(!preserveTouch)grid.cancelTouch();inkPointer=false;symbolHeld=false;pendingT9=null;dismissToolPopups();studioOwner=null;toolEditor=null;toolAiBusy=false;pageSymbols=defaultPageSymbols;symbolQuickRow.removeAllViews();symbolQuickRow.visibility=GONE;t9Panel.removeAllViews();letterInk.reset();studioControls.visibility=GONE;studioInkFrame.visibility=GONE;studioCanvas?.reset();studioCanvas=null;aiText.text="";aiInsert=null;aiReplace=null;aiGenerate.clear();aiPanelFrame.visibility=GONE;computerPanelFrame.visibility=GONE;computerPanelFrame.removeAllViews();onExtensionHeightChanged(0);aiPanelFrame.removeAllViews();studioText.text="";studioInkFrame.removeAllViews();studioControls.removeAllViews();experimentActions.visibility=GONE;t9Panel.visibility=GONE;experimentHistory.visibility=GONE }
     fun submitExperimentActions(model:ImeLiveSession, empty:Boolean, history:()->Unit, systemCode:(()->Unit)?=null) {
         // Legacy experimental actions are not an extension toolbar. Their visibility
         // must never depend on opening translation/polish (or alter the key height).
@@ -1191,7 +1208,7 @@ internal class ImeTypingPanel(
         post { if (studioOwner === owner) { pageSymbols = values; paintPageSymbols() } }
     }
     private fun paintPageSymbols(){
-        if(!symbolsVisible){symbolQuickRow.visibility=GONE;compactHeader?.setTopLeftHidden(false);return}
+        if(!symbolsVisible){symbolQuickRow.visibility=GONE;compactHeader?.setTopLeftHidden(body.findViewWithTag<View>("ime-kaomoji-panel") != null);return}
         if(grid.pointerIsActive()||symbolHeld)return
         symbolQuickRow.removeAllViews();symbolQuickRow.visibility=if(hasSubPanel() || compactHeader?.equationVisible == true || mathRows())GONE else VISIBLE
         val values = if (studioOwner == null) listOf("?", "'", "×", ":", ".", "-", "/") else pageSymbols
@@ -1209,7 +1226,7 @@ internal class ImeTypingPanel(
             setTextColor(palette.accent)
             setOnClickListener { if(!listening&&!processing) onAction(ImeKeyAction.ToggleNumbers) }
         }, LayoutParams(dp(48),LayoutParams.MATCH_PARENT))
-        compactHeader?.setTopLeftHidden(symbolQuickRow.visibility == VISIBLE)
+        compactHeader?.setTopLeftHidden(symbolQuickRow.visibility == VISIBLE || body.findViewWithTag<View>("ime-kaomoji-panel") != null)
     }
     private val t9Panel = LinearLayout(context).apply { orientation=VERTICAL; visibility=GONE; setBackgroundColor(palette.surface) }
     fun setExperimentalT9(enabled:Boolean, syllables:List<Candidate>) {
@@ -1656,6 +1673,7 @@ internal class ImeTypingPanel(
         }
         if(key in setOf("ime_letter_cursor", "ime_swipe_symbols", "ime_long_press_symbols", "ime_dynamic_hit_mode")) grid.cancelTouch()
         if(key=="ime_key_font_size") { grid.refreshKeyVisuals(); for (i in 0 until grid.childCount) (grid.getChildAt(i) as? KeyCapView)?.let { grid.animateFontChange(it) } }
+        if(key=="ime_preedit_candidates") applyCandidates(candidates, candidatePreedit, null, candidatePreedit, null)
     }
     override fun onAttachedToWindow(){super.onAttachedToWindow();uxPrefs.registerOnSharedPreferenceChangeListener(modeListener);compactHeader?.refreshToolbar()}
     override fun onDetachedFromWindow(){candidateMailbox.cancel();if(rendererDetached)cancelInteractions(ImeUiTrace.CancelReason.DETACHED)else closeTransientUi();uxPrefs.unregisterOnSharedPreferenceChangeListener(modeListener);letterInk.reset();super.onDetachedFromWindow()}
@@ -1710,7 +1728,12 @@ internal class ImeTypingPanel(
         return ImePinyinSpace.spelling(draft) || (studioOwner?.t9Enabled == true &&
             draft.all { it in '0'..'9' || it == '\'' } && draft.any { it in '0'..'9' })
     }
-    private fun showPreedit() = !candidatePreedit.isNullOrEmpty() && (!shellManaged || currentLanguage == ImeTypingLanguage.PINYIN) &&
+    private fun inlinePreeditEnabled() = uxPrefs.getBoolean("ime_preedit_candidates", false) &&
+        !candidatePreedit.isNullOrEmpty() && currentLanguage == ImeTypingLanguage.PINYIN &&
+        (!shellManaged || currentLanguage == ImeTypingLanguage.PINYIN) && !coversCandidates() &&
+        !listening && !processing && !holdingVoice && featureAllowsPreedit() && studioInkFrame.visibility != VISIBLE
+    private fun showPreedit() = !uxPrefs.getBoolean("ime_preedit_candidates", false) &&
+        !candidatePreedit.isNullOrEmpty() && (!shellManaged || currentLanguage == ImeTypingLanguage.PINYIN) &&
         !coversCandidates() && !listening && !processing && !holdingVoice && featureAllowsPreedit() && studioInkFrame.visibility != VISIBLE
     private fun updatePreeditVisibility() {
         preeditControls?.let { slot ->
@@ -1914,7 +1937,7 @@ internal class ImeTypingPanel(
                     closePanels()
                     if (currentLayer == ImeKeyboardLayer.SYMBOLS) onAction(ImeKeyAction.ToggleNumbers)
                 } else {
-                    compactHeader?.cancelInteractions();cancelT9Delete?.invoke();grid.cancelTouch(); candidateStrip.closeExpanded(); ensureTools(); (toolsPanel.getChildAt(0) as ImeToolPager).showPage(0, false); toolsPanel.visibility = VISIBLE
+                    compactHeader?.cancelInteractions();cancelT9Delete?.invoke();grid.cancelTouch(); candidateStrip.closeExpanded(); ensureTools(); (toolsPanel.getChildAt(0) as ImeToolPager).openDefaultPage(); toolsPanel.visibility = VISIBLE
                     updateGridAccessibility()
                 }
             }
@@ -2191,12 +2214,14 @@ internal class ImeTypingPanel(
         }
         candidateStrip.composing = hasPreedit
         val canSplit = studioOwner?.supportsBoundaries ?: (currentLanguage == ImeTypingLanguage.PINYIN && onLegacyBoundary != null && statusHint == null)
+        candidateStrip.setSingleCharModeAvailable(hasPreedit && canSplit && currentLanguage == ImeTypingLanguage.PINYIN)
         candidateStrip.expandedView.bind(if (canSplit) preedit.orEmpty() else "")
         candidateStrip.setPredictionDismiss(if (prediction) ({ onClearPreedit() }) else null)
         candidateStrip.submit(
             items.map { ImeCandidateStrip.Item(it.label, it.select, it.forget,it.identity,
-                singleChar = it.identity.contentKey.codePointCount(0, it.identity.contentKey.length) == 1) },
-            preedit = null,
+                singleChar = it.identity.contentKey.codePointCount(0, it.identity.contentKey.length) == 1 &&
+                    Character.UnicodeScript.of(it.identity.contentKey.codePointAt(0)) == Character.UnicodeScript.HAN) },
+            preedit = if (inlinePreeditEnabled()) spelling.text else null,
             emptyHint = "",
             composition = composition,
             displayFrame = true,
@@ -2306,11 +2331,13 @@ internal class ImeTypingPanel(
         val strip = if (quickChipVisible) compactHeader == null else candidates.isNotEmpty() || !candidatePreedit.isNullOrEmpty()
         val showMath = math && !hasSubPanel() && currentLayer != ImeKeyboardLayer.LETTERS
         symbolQuickRow.visibility = if (symbolsVisible && !hasSubPanel() && compactHeader?.equationVisible != true && compactHeader?.urgentVisible != true && !math) VISIBLE else GONE
-        // The symbol page hides the shared top-left chevron; a nested panel restores it.
-        compactHeader?.setTopLeftHidden(symbolQuickRow.visibility == VISIBLE)
+        // Symbol and emoji pages provide their own exit control.
+        compactHeader?.setTopLeftHidden(symbolQuickRow.visibility == VISIBLE || body.findViewWithTag<View>("ime-kaomoji-panel") != null)
         liveSuggestionStrip.visibility = if (liveSuggestionStrip.childCount > 0 && !quickChipVisible && !math) VISIBLE else GONE
         candidateStrip.visibility = if ((!coversCandidates() || showMath) && strip) VISIBLE else GONE
-        compactHeader?.setCandidatesActive(candidateStrip.visibility == VISIBLE && currentLayer != ImeKeyboardLayer.NUMBERS)
+        compactHeader?.setPanelExpanded(hasReplacingPanel() || candidateExpanded || currentLayer == ImeKeyboardLayer.SYMBOLS,
+            allowChip = !hasReplacingPanel() && !candidateExpanded)
+        compactHeader?.setCandidatesActive(candidates.isNotEmpty() || !candidatePreedit.isNullOrEmpty())
     }
     fun setClipboardSuggestion(label: String?, onPaste: () -> Unit, onDismiss: () -> Unit, equation: String? = null, urgent: Boolean = false) {
         val revision = ++chipRevision
@@ -2347,6 +2374,11 @@ internal class ImeTypingPanel(
         if (wasBlocked != (recording || busy)) {
             preeditControls?.cancelInteractions()
             updatePreeditVisibility()
+            // Keep the tool send button consistent with the click guard: a
+            // voice-busy transition must repaint its disabled state/reason.
+            // Only busy/blocked flags cross over; no draft text is read.
+            toolEditor?.renderBusyState(studioOwner?.blocked != false, listening || processing, toolAiBusy)
+            computerStrip?.refreshState()
         }
         lastVoiceMessage = message
         val showVoice = holdingVoice || recording || busy
@@ -2812,8 +2844,9 @@ internal class ImeTypingPanel(
                 else -> Unit
             }
 
+            // Number-mode keys show the unified "123" label (spec.label), not
+            // the numbers glyph — same identifier on every surface.
             val functionIcon = when (spec.id) {
-                "mode_numbers", "mode_numbers_row3" -> "numbers"
                 "language" -> "language"
                 else -> null
             }
@@ -2872,10 +2905,12 @@ internal class ImeTypingPanel(
             }.let { (if (numeric) it else it * fontScale).coerceAtMost(h * .52f) }.coerceAtLeast(dpf(10.5f))
             primaryPaint.textSize = baseSize
 
+            // Fit-to-width with no hard floor above fit size, so multi-char
+            // labels (e.g. "123") shrink instead of being clipped at the cap edge.
             val maxTextWidth = (w - 2 * insetX - dpf(8f)).coerceAtLeast(dpf(10f))
             val measured = primaryPaint.measureText(displayText)
             if (measured > maxTextWidth && measured > 0f) {
-                primaryPaint.textSize = (baseSize * (maxTextWidth / measured)).coerceAtLeast(dpf(9.5f))
+                primaryPaint.textSize = baseSize * (maxTextWidth / measured)
             }
 
             primaryPaint.getFontMetrics(metrics)
