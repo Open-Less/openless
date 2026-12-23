@@ -122,7 +122,7 @@ async function controllerTest() {
   console.log('controller: prefix adoption preserves tail with zero external writes; stale rows fail closed');
 }
 
-async function productionPathTest() {
+async function productionPathTest(useSpace = false) {
   for (const action of ['choose', 'space']) {
     const fixture = makeController(true);
     const live = fixture.controller;
@@ -165,8 +165,13 @@ async function productionPathTest() {
   const final = h.renders.at(-1).rows.find(row => row.id.startsWith('segment:'));
   assert.ok(final, 'full-consumption 好 suffix candidate must remain selectable');
   assert.equal(final.text, '好');
-  c.choose(final);
+  if (useSpace) c.space(); else c.choose(final);
   await c['tail'];
+  const beforeLock = h.calls.filter(([op]) => op === 'dispatch').map(([, , payload]) => JSON.parse(payload).command);
+  const lock = beforeLock.findIndex(cmd => cmd.command === 'lock_and_commit');
+  assert.ok(lock > 0);
+  assert.equal(beforeLock.slice(0, lock).filter(cmd => cmd.command === 'refresh_context').at(-1)?.composition,
+    '你好', 'actor draft must contain 你好 before lock, not 你hao');
   assert.equal(h.writes, 1, 'completed nihao must use exactly one authorized host write');
   assert.equal(h.calls.filter(([op]) => op === 'claim').length, 1, 'completion must pass actor claim authorization');
   assert.ok(h.calls.some(([, , payload]) => typeof payload === 'string' && payload.includes('lock_and_commit') && payload.includes('"candidate":"0"')),
@@ -202,6 +207,7 @@ async function backspaceInvalidationTest() {
   await decoderTest();
   await controllerTest();
   await productionPathTest();
+  await productionPathTest(true);
   await backspaceInvalidationTest();
   console.log('risk36 segment selection: PASS');
 })().catch(error => { console.error(error); process.exitCode = 1; });
