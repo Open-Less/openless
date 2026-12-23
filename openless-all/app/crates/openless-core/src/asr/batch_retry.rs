@@ -36,7 +36,8 @@ pub(super) struct Budget<'a> {
 }
 
 impl<'a> Budget<'a> {
-    pub(super) fn new(cancelled: &'a AtomicBool, total: Duration) -> Self {
+    #[cfg(test)]
+    fn new(cancelled: &'a AtomicBool, total: Duration) -> Self {
         Self::with_retry_count(cancelled, total, 3)
     }
 
