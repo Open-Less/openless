@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
+import { stripTypeScriptTypes } from 'node:module';
 
 const root = new URL('../', import.meta.url);
 const inputSession = readFileSync(new URL('entry/src/main/ets/inputmethod/InputSession.ets', root), 'utf8');
@@ -24,6 +25,16 @@ assert.match(nav, /static available\(id: string, wide: boolean\): boolean \{\s*r
   'wide settings index hides setup while default keyboard entry remains routable');
 assert.doesNotMatch(available, /settings-ime-/);
 assert.match(navEntries, /Nav\.available\(entry\.id, this\.isWide\(\)\)/);
+
+const methods = settingsPage.slice(settingsPage.indexOf('  private keyboardKeywords('), settingsPage.indexOf('  /** L1 search returns'));
+const search = new Function(stripTypeScriptTypes(`class Search { ${methods} }`) + ';return new Search()')();
+const pages = [...nav.matchAll(/id: '(settings-ime-[^']+)', title: '([^']+)'[^\n]*\n\s*summary: '([^']+)'/g)]
+  .map(([, id, title, summary]) => ({ id, title, summary }));
+assert.equal(pages.length, 5);
+for (const [term, page] of [['双拼','schemes'], ['字号','layout'], ['震动','feedback'], ['模糊音','assist'], ['翻译','assist'], ['输入到电脑','experimental']]) {
+  assert.deepEqual(pages.filter(item => search.matchesDestination(item, term)).map(item => item.id), [`settings-ime-${page}`], term);
+}
+assert.equal(pages.filter(item => search.matchesDestination(item, '键盘')).length, 5);
 
 const imeSettings = readFileSync(new URL('entry/src/main/ets/components/settings/ImeSettings.ets', root), 'utf8');
 const key = readFileSync(new URL('entry/src/main/ets/components/ime/ImeKey.ets', root), 'utf8');
@@ -69,7 +80,7 @@ assert.equal(inlinePill.call({ ...composing, hasCandidates: () => false }), true
 
 // On Node versions that support TS stripping, execute the actual navigation guards
 // with only the ArkUI storage and breakpoint adapters replaced.
-const { stripTypeScriptTypes } = await import('node:module');
+
 if (stripTypeScriptTypes) {
   const source = stripTypeScriptTypes(nav.replace(/^import .*;$/gm, '').replace(/^export /gm, ''));
   const refreshMethod = inputSession.match(/  async refreshVisibleUxSettings\(\): Promise<void> \{[\s\S]*?\n  \}/)?.[0];

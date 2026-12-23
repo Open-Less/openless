@@ -1265,8 +1265,23 @@ export struct SettingsPage {
     return this.isRoot() ? '设置' : Nav.label(this.route);
   }
 
+  private keyboardKeywords(id: string): string {
+    switch (id) {
+      case 'settings-ime-schemes': return '九键 双拼 五笔 全拼 输入法 联系人 常用语 vocabulary';
+      case 'settings-ime-layout': return '键盘外观 数字行 候选 手写 字号 字体 layout';
+      case 'settings-ime-feedback': return '按键音 震动 振动 气泡 长按 滑动 触感 feedback';
+      case 'settings-ime-assist': return '翻译输出语言 词库学习 自动学习 纠错 模糊音 自动空格 双击空格 剪贴板 typing translation fuzzy clipboard';
+      case 'settings-ime-experimental': return '隐私与安全 清除缓存 拍照 语音草稿 输入到电脑 配对 远程麦克风 remote';
+      default: return '';
+    }
+  }
+
   private matchesDestination(entry: SettingsDestination, needle: string): boolean {
     if (needle.length === 0 || (entry.title + ' ' + entry.summary).toLowerCase().indexOf(needle) >= 0) return true;
+    // The five IME pages share one renderer, not one search index.
+    if (entry.id.startsWith('settings-ime-')) {
+      return ('键盘 输入法 keyboard input ime ' + this.keyboardKeywords(entry.id)).includes(needle);
+    }
     for (let index: number = 0; index < GROUP_SPECS.length; index++) {
       const spec: SettingsGroupSpec = GROUP_SPECS[index];
       if (entry.groups.indexOf(spec.id) >= 0 &&
