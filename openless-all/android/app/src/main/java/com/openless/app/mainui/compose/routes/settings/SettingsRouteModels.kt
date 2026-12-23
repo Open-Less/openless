@@ -247,6 +247,21 @@ sealed interface SettingsRouteLoad {
     data class Unavailable(val reason: String) : SettingsRouteLoad
 }
 
+internal fun settingsFeedbackText(feedback: SettingsRouteFeedback, chinese: Boolean): String = when (feedback) {
+    SettingsRouteFeedback.Idle -> ""
+    SettingsRouteFeedback.Saving -> if (chinese) "正在保存设置…" else "Saving settings…"
+    is SettingsRouteFeedback.Saved -> if (chinese) "设置已保存（修订版 ${feedback.revision}）" else "Settings saved (revision ${feedback.revision})."
+    is SettingsRouteFeedback.Error -> if (chinese) "保存失败：${feedback.message}" else "Save failed: ${feedback.message}"
+    is SettingsRouteFeedback.Conflict -> if (chinese) "设置已在其他位置更改，请重新加载后再编辑。" else "Settings changed elsewhere. Reload before saving this draft."
+    is SettingsRouteFeedback.Validation -> if (!chinese) feedback.message else when (feedback.message) {
+        "Retention days are required." -> "请填写历史记录保留天数。"
+        "Retention days must be a non-negative integer." -> "历史记录保留天数必须是非负整数。"
+        else -> feedback.message
+    }
+    SettingsRouteFeedback.NoChanges -> if (chinese) "没有需要保存的更改。" else "No settings changes to save."
+    is SettingsRouteFeedback.Uncertain -> if (chinese) "保存结果未确认，请重新加载设置。${feedback.message}" else feedback.message
+}
+
 sealed interface SettingsRouteFeedback {
     data object Idle : SettingsRouteFeedback
     data object Saving : SettingsRouteFeedback

@@ -10,6 +10,21 @@ import org.junit.Test
 
 class SettingsRouteContractTest {
     @Test
+    fun feedbackKeepsRevisionAndExplainsInvalidDaysInBothLocales() {
+        val saved = SettingsRouteFeedback.Saved(42)
+        assertEquals("设置已保存（修订版 42）", settingsFeedbackText(saved, true))
+        assertEquals("Settings saved (revision 42).", settingsFeedbackText(saved, false))
+        val draft = SettingsRouteDraft.from(SettingsRouteSnapshot(SettingsRouteTheme.SYSTEM, 30, false, 4L))
+        for (value in listOf("", "-1", "2147483648")) {
+            val error = requireNotNull(draft.copy(retentionDaysText = value).validationMessage)
+            val feedback = SettingsRouteFeedback.Validation(error)
+            assertTrue(settingsFeedbackText(feedback, true).contains("保留天数"))
+            assertEquals(error, settingsFeedbackText(feedback, false))
+        }
+        assertTrue(settingsFeedbackText(SettingsRouteFeedback.Conflict(4, 5), true).contains("重新加载"))
+    }
+
+    @Test
     fun saveRequestIsTypedAndRejectsInvalidRetentionInput() {
         val snapshot = SettingsRouteSnapshot(SettingsRouteTheme.SYSTEM, 30, false, 4L)
         val edited = SettingsRouteState.ready(snapshot)

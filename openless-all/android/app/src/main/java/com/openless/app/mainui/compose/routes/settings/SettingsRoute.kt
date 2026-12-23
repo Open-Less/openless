@@ -86,9 +86,10 @@ private fun SettingsRouteContent(
     modifier: Modifier,
 ) {
     val tokens = OpenLessTheme.tokens
+    val chinese = LocalConfiguration.current.locales[0]?.language == "zh"
     when (val load = state.load) {
         SettingsRouteLoad.Loading -> BasicText(
-            text = "Loading settings…",
+            text = if (chinese) "正在加载设置…" else "Loading settings…",
             modifier = modifier.testTag(SettingsRouteSemantics.LOADING),
             style = tokens.typography.body,
         )
@@ -96,15 +97,15 @@ private fun SettingsRouteContent(
             modifier = modifier.testTag(SettingsRouteSemantics.ERROR),
             verticalArrangement = Arrangement.spacedBy(tokens.spacing.card),
         ) {
-            BasicText(text = "Could not load settings: ${load.message}", style = tokens.typography.footnote)
+            BasicText(text = if (chinese) "设置加载失败：${load.message}" else "Could not load settings: ${load.message}", style = tokens.typography.footnote)
             OpenLessSemanticButton(
-                label = "Retry",
-                state = OpenLessComponentState(contentDescription = "Retry loading settings"),
+                label = if (chinese) "重试" else "Retry",
+                state = OpenLessComponentState(contentDescription = if (chinese) "重新加载设置" else "Retry loading settings"),
                 onClick = { onIntent(SettingsRouteIntent.RetryLoad) },
             )
         }
         is SettingsRouteLoad.Unavailable -> BasicText(
-            text = "Unavailable: ${load.reason}",
+            text = if (chinese) "设置暂不可用：${load.reason}" else "Unavailable: ${load.reason}",
             modifier = modifier.testTag(SettingsRouteSemantics.UNAVAILABLE),
             style = tokens.typography.footnote,
         )
@@ -149,6 +150,13 @@ private fun SettingsReadyContent(
         SettingsAppearanceSection(state, draft, onIntent, visible = matchedSections.appearance.isNotEmpty())
         SettingsRetentionSection(state, draft, onIntent, visible = matchedSections.retention.isNotEmpty())
         if (matchedSections.showSave) {
+            if (matchedSections.retention.isEmpty() && draft.validationMessage != null) {
+                BasicText(
+                    if (chinese) "请清除搜索，在「历史与音频」中修正保留天数后再保存。"
+                    else "Clear the search and correct retention days under History & audio before saving.",
+                    style = tokens.typography.footnote.copy(color = tokens.colors.error),
+                )
+            }
             OpenLessSemanticButton(
                 label = if (state.feedback is SettingsRouteFeedback.Saving) (if (chinese) "正在保存…" else "Saving…") else (if (chinese) "保存设置" else "Save settings"),
                 state = OpenLessComponentState(
@@ -218,7 +226,7 @@ private fun SettingsRetentionSection(
                         .padding(tokens.spacing.card),
                 )
                 draft.validationMessage?.let {
-                    BasicText(text = it, style = tokens.typography.footnote.copy(color = tokens.colors.error))
+                    BasicText(text = settingsFeedbackText(SettingsRouteFeedback.Validation(it), chinese), style = tokens.typography.footnote.copy(color = tokens.colors.error))
                 }
                 OpenLessSemanticButton(
                     label = if (chinese) (if (draft.debugAudio) "调试音频：开" else "调试音频：关") else if (draft.debugAudio) "Debug audio: On" else "Debug audio: Off",
@@ -328,16 +336,8 @@ private fun SettingsFeedback(state: SettingsRouteState, onIntent: (SettingsRoute
     if (feedback is SettingsRouteFeedback.Idle) return
     val offersReload = settingsFeedbackOffersReload(feedback)
     val tokens = OpenLessTheme.tokens
-    val message = when (feedback) {
-        SettingsRouteFeedback.Idle -> ""
-        SettingsRouteFeedback.Saving -> "Saving settings…"
-        is SettingsRouteFeedback.Saved -> "Settings saved (revision ${feedback.revision})."
-        is SettingsRouteFeedback.Error -> "Save failed: ${feedback.message}"
-        is SettingsRouteFeedback.Conflict -> "Settings changed elsewhere. Reload before saving this draft."
-        is SettingsRouteFeedback.Validation -> feedback.message
-        SettingsRouteFeedback.NoChanges -> "No settings changes to save."
-        is SettingsRouteFeedback.Uncertain -> feedback.message
-    }
+    val chinese = LocalConfiguration.current.locales[0]?.language == "zh"
+    val message = settingsFeedbackText(feedback, chinese)
     Column(
         modifier = Modifier.testTag(SettingsRouteSemantics.FEEDBACK),
         verticalArrangement = Arrangement.spacedBy(tokens.spacing.card),
@@ -353,11 +353,11 @@ private fun SettingsFeedback(state: SettingsRouteState, onIntent: (SettingsRoute
             feedback is SettingsRouteFeedback.Error
         ) {
             OpenLessSemanticButton(
-                label = if (offersReload) "Reload settings" else "Dismiss",
+                label = if (offersReload) (if (chinese) "重新加载设置" else "Reload settings") else (if (chinese) "关闭" else "Dismiss"),
                 state = OpenLessComponentState(
                     contentDescription = if (offersReload) {
-                        "Reload settings before editing"
-                    } else "Dismiss settings feedback",
+                        if (chinese) "重新加载设置后再编辑" else "Reload settings before editing"
+                    } else if (chinese) "关闭设置提示" else "Dismiss settings feedback",
                 ),
                 onClick = {
                     if (offersReload) {
