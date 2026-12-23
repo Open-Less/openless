@@ -308,7 +308,8 @@ class ImeLiveRimeDecoder(context: Context, private val pinyin: Boolean = true, p
                             if (committed.isNotEmpty() && chosen.optString("input").isEmpty() &&
                                 (!fullPinyinRecall || !segmented || committed.all(::isPinyinHan))) {
                                 valid.add(committed + suffix)
-                                if (job.primary && !segmented) {
+                                // A later page must resolve duplicate whole/partial labels just like the first page.
+                                if ((job.primary || job.onPage != null) && !segmented) {
                                     whole.add(committed + suffix)
                                     partial.remove(committed + suffix)
                                 }

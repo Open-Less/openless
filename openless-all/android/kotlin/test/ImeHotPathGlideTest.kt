@@ -228,6 +228,29 @@ class ImeHotPathGlideTest {
         } finally { decoder.close() }
     }
 
+    @Test fun exactPageChoiceSupersedesSameLabelPartialInEitherOrder() {
+        val raw = "nihao"
+        for (exact in listOf(4, 5)) {
+            val decoder = ImeLiveRimeDecoder(RuntimeEnvironment.getApplication(), initialize = {}, generation = { 1L },
+                request = { op, _, arg -> when (op) {
+                    "create_exact" -> JSONObject().put("session", "s")
+                    "set_spelling" -> JSONObject().put("revision", 1)
+                    "candidates" -> JSONObject().put("revision", 1).put("preedit", "ni hao").put("candidateOffset", 4)
+                        .put("candidates", JSONArray(listOf("你", "你")))
+                    "select_absolute" -> if (arg.substringBefore('@').toInt() == exact) JSONObject().put("commit", "你")
+                        else JSONObject().put("input", raw).put("preedit", "你hao")
+                    "confirm" -> JSONObject().put("commit", "你好")
+                    "destroy" -> JSONObject()
+                    else -> error(op)
+                } })
+            try {
+                val page = decoder.decodePage(raw, 4, false).get(3, TimeUnit.SECONDS)
+                assertEquals(setOf("你", "你好"), page.whole.toSet())
+                assertTrue(page.partial.isEmpty())
+            } finally { decoder.close() }
+        }
+    }
+
     @Test fun segmentedProbePreservesNativeTailBeforePrivateConfirmation() {
         val raw = "woxiangqubeijing"
         val decoder = ImeLiveRimeDecoder(RuntimeEnvironment.getApplication(), initialize = {}, generation = { 1L },
