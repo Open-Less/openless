@@ -1,6 +1,5 @@
 package com.openless.app
 
-import android.animation.ValueAnimator
 import android.app.Activity
 import android.app.Dialog
 import android.graphics.Color
@@ -41,11 +40,12 @@ import com.openless.app.mainui.compose.designsystem.OpenLessGlassSurface
 import com.openless.app.mainui.compose.designsystem.OpenLessMochiAdapter
 import com.openless.app.mainui.compose.designsystem.OpenLessSemanticButton
 import com.openless.app.mainui.compose.designsystem.OpenLessTheme
+import com.openless.app.mainui.compose.designsystem.currentReducedMotion
 
 // Neither a transient View in the native frame nor a separate window inherits the shell's locals.
 private fun ComposeView.setRecoveryContent(content: @Composable () -> Unit) {
-    val preferences = OpenLessAccessibilityPreferences(reduceMotion = !ValueAnimator.areAnimatorsEnabled())
     setContent {
+        val preferences = OpenLessAccessibilityPreferences(reduceMotion = currentReducedMotion())
         val appearance = OpenLessAppearance(dark = isSystemInDarkTheme(), accessibility = preferences)
         OpenLessTheme(OpenLessMochiAdapter.tokens(appearance), content)
     }

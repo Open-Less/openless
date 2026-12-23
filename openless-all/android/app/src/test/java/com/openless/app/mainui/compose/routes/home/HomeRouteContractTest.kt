@@ -133,16 +133,26 @@ class HomeRouteContractTest {
             "overviewStatisticsState(state)",
             "onIntent(OverviewIntent.OpenHistory)",
             "onShortcut(OverviewShortcutDestination.Installation)",
+            "HomeShortcutGrid(onShortcut, shortcutOwner)",
+            "onAction = key(shortcutOwner) { rememberFirstUseAction(onShortcut) }",
             "OpenLessStatisticsCard(",
             "OpenLessHomeShortcutCard(",
             "OpenLessEmptyState(",
             "OverviewShortcutDestination.entries.chunked(2)",
             "HomeRouteSemantics.shortcut(destination)",
         ).forEach { assertTrue("HomeRoute is missing $it", route.contains(it)) }
+        // Neither binding may satisfy the other one's foreground ownership contract.
+        val empty = route.substringAfter("OverviewStatisticsState.FirstUse ->").substringBefore("is OverviewStatisticsState.Loaded")
+        val shortcut = route.substringAfter("OpenLessHomeShortcutCard(").substringBefore("onClick = { onShortcut(destination) }")
+        assertTrue(empty.contains("actionKey = shortcutOwner"))
+        assertTrue(shortcut.contains("actionKey = shortcutOwner"))
 
         val shell = root.resolve("host/ComposeMochiShell.kt").readText()
         assertFalse(shell.contains("OverviewShortcuts("))
-        assertTrue(shell.contains("onShortcut = { destination -> openSettings(settingsEntryForShortcut(destination)) }"))
+        val home = shell.substringAfter("PrimaryRouteId.HOME -> key(").substringBefore("PrimaryRouteId.HISTORY -> key(")
+        assertTrue(home.contains("onShortcut = rememberHomeShortcut(state, primary, preferencesState, openSettings)"))
+        assertTrue(shell.contains("else open(settingsEntryForShortcut(destination))"))
+        assertTrue(shell.contains("slot.value = settingsEntryForShortcut(destination)"))
 
         val links = root.resolve("assembly/SettingsLinks.kt").readText()
         assertTrue(links.contains("fun settingsEntryForShortcut(destination: OverviewShortcutDestination): SettingsEntry"))
