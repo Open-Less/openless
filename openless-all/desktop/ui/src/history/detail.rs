@@ -211,12 +211,18 @@ impl Render for HistoryDocumentView {
             } else {
                 TextView::markdown(key, text.clone(), w, cx)
             };
-            body = body
-                .font_family(p.fonts.body)
-                .child(document.selectable(true));
+            // The scroll container must measure the full wrapped document,
+            // not a flex-shrunk box whose last lines paint beyond its bounds.
+            body = body.font_family(p.fonts.body).child(
+                col()
+                    .w_full()
+                    .min_w_0()
+                    .flex_shrink_0()
+                    .child(document.selectable(true)),
+            );
         }
         if let Some(mats) = materials_el {
-            body = body.child(mats);
+            body = body.child(col().w_full().min_w_0().flex_shrink_0().child(mats));
         }
         // Keep the final text line clear of the fixed copy-action row when scrolling.
         body = body.child(div().h(dp(48.)).flex_shrink_0());
