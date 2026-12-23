@@ -22,6 +22,7 @@ async fn wait_with_cancellation<T>(
             _ = tokio::time::sleep(CANCEL_POLL) => {},
             output = &mut future => {
                 anyhow::ensure!(!cancelled.load(Ordering::Acquire), "ASR cancelled");
+                anyhow::ensure!(Instant::now() < deadline, "ASR request budget exhausted");
                 return Ok(output);
             }
         }
@@ -64,6 +65,11 @@ impl<'a> Budget<'a> {
 
     fn received_response(&mut self) { self.retries = self.used; }
 
+    // Receiving headers ends retry eligibility, not cancellation or the original deadline.
+    pub(super) async fn read_body<T>(&self, read: impl Future<Output = T>) -> anyhow::Result<T> {
+        wait_with_cancellation(self.cancelled, self.deadline, read).await
+    }
+
     pub(super) async fn send(&mut self, request: reqwest::RequestBuilder) -> anyhow::Result<Option<reqwest::Response>> {
         let request = request.timeout(self.remaining()?);
         match wait_with_cancellation(self.cancelled, self.deadline, request.send()).await? {
@@ -76,6 +82,29 @@ impl<'a> Budget<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn stalled_body_after_headers_honors_cancel_without_retry() {
+        let cancelled = AtomicBool::new(false);
+        let mut budget = Budget::new(&cancelled, Duration::from_secs(10));
+        budget.received_response();
+        let body = async {
+            cancelled.store(true, Ordering::Release);
+            std::future::pending::<()>().await
+        };
+        let result = tokio::time::timeout(Duration::from_secs(1), budget.read_body(body)).await.unwrap();
+        assert_eq!(result.unwrap_err().to_string(), "ASR cancelled");
+        assert!(!budget.allow_retry(true, false, false).await.unwrap());
+    }
+
+    #[tokio::test]
+    async fn body_cannot_restart_an_expired_request_budget() {
+        let cancelled = AtomicBool::new(false);
+        let mut budget = Budget::new(&cancelled, Duration::ZERO);
+        budget.received_response();
+        let result = budget.read_body(std::future::ready(())).await;
+        assert_eq!(result.unwrap_err().to_string(), "ASR request budget exhausted");
+    }
 
     #[tokio::test]
     async fn only_one_pre_upload_connect_failure_across_chunks() {

@@ -136,13 +136,11 @@ impl MimoBatchASR {
 
         if !resp.status().is_success() {
             let status = resp.status();
-            let body = resp.text().await.unwrap_or_default();
+            let body = budget.read_body(resp.text()).await?.unwrap_or_default();
             anyhow::bail!("{} ASR API error {}: {}", self.provider_name, status, body);
         }
 
-        let json: Value = resp
-            .json()
-            .await
+        let json: Value = budget.read_body(resp.json()).await?
             .with_context(|| format!("parse {} ASR response", self.provider_name))?;
         Ok(extract_mimo_text(&json).trim().to_string())
     }

@@ -169,11 +169,11 @@ impl DashScopeMultimodalASR {
 
         if !resp.status().is_success() {
             let status = resp.status();
-            let body = resp.text().await.unwrap_or_default();
+            let body = budget.read_body(resp.text()).await?.unwrap_or_default();
             anyhow::bail!("DashScope ASR API error {}: {}", status, body);
         }
 
-        let json: Value = resp.json().await.context("parse DashScope ASR response")?;
+        let json: Value = budget.read_body(resp.json()).await?.context("parse DashScope ASR response")?;
         Ok(extract_dashscope_text(&json).trim().to_string())
     }
 

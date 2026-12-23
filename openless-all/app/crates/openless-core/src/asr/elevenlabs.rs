@@ -126,7 +126,7 @@ impl ElevenLabsBatchASR {
         };
 
         let status = resp.status();
-        let body = read_response_limited(resp).await?;
+        let body = budget.read_body(read_response_limited(resp)).await??;
         if !status.is_success() {
             let body = String::from_utf8_lossy(&body);
             if let Some(code) = safe_error_code(&body) {

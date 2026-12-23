@@ -363,7 +363,7 @@ impl WhisperBatchASR {
             // The API rejects the whole request for an unsupported language code and
             // publishes no complete list, so a rejected hint must not cost the dictation.
             if include_languages && resp.status() == reqwest::StatusCode::BAD_REQUEST {
-                let body = resp.text().await.unwrap_or_default();
+                let body = budget.read_body(resp.text()).await?.unwrap_or_default();
                 if body.to_ascii_lowercase().contains("language") {
                     log::warn!("[asr] transcription languages hint rejected; retrying without it");
                     include_languages = false;
@@ -380,11 +380,11 @@ impl WhisperBatchASR {
 
         if !resp.status().is_success() {
             let status = resp.status();
-            let body = resp.text().await.unwrap_or_default();
+            let body = budget.read_body(resp.text()).await?.unwrap_or_default();
             anyhow::bail!("Whisper API error {}: {}", status, body);
         }
 
-        let json: serde_json::Value = resp.json().await.context("parse Whisper response")?;
+        let json: serde_json::Value = budget.read_body(resp.json()).await?.context("parse Whisper response")?;
         if let Some(base_resp) = json.get("base_resp") {
             let status_code = base_resp
                 .get("status_code")
