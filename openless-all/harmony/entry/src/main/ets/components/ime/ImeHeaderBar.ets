@@ -115,7 +115,8 @@ struct Candidates {
       if (this.expanded && this.live && this.rows[i].id.startsWith('t9:')) continue
       if (this.expanded && this.lockedPrefix) {
         if (this.live && this.rows[i].id.startsWith('segment:rail:')) {
-          if (text.length !== this.lockedPrefix.split("'").length) continue
+          const units = this.rows[i].id.startsWith('segment:rail:first:') ? 1 : this.lockedPrefix.split("'").length
+          if (text.length !== units) continue
         } else if (this.live || this.lockedRows.length > 0) {
           if (!this.lockedRows.includes(text)) continue
         } else {

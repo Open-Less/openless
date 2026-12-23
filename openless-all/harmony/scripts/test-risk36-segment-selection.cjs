@@ -239,6 +239,31 @@ async function lockedRailTest() {
   assert.ok(c.rows.some(r => r.text === '好'));
 }
 
+async function missingRailPhraseTest() {
+  const h = makeController();
+  const c = h.controller;
+  c.raw = 'dehao'; c.revision = '42'; c.knownDocumentRevision = 'd1'; c.sequence = 0;
+  const queries = [];
+  c.segmentDecoder = async raw => {
+    queries.push(raw);
+    if (raw === "d'e") return new Map([['的', '']]);
+    if (raw === 'd') return new Map([['大', ''], ['大家', '']]);
+    if (raw === "e'hao") return new Map([['额', 'hao']]);
+    if (raw === 'hao') return new Map([['好', '']]);
+    return new Map();
+  };
+  assert.ok(c.filterSpelling('dehao', "d'e", syllables.pinyinRemainder));
+  await new Promise(done => setImmediate(done)); await c.tail;
+  assert.deepEqual(c.rows.map(r => r.text), ['大']);
+  assert.ok(c.rows[0].id.startsWith('segment:rail:first:'));
+  c.space(); await c.tail;
+  assert.equal(c.raw, "大e'hao");
+  c.space(); await c.tail;
+  assert.equal(c.raw, '大额hao');
+  assert.equal(h.writes, 0);
+  assert.deepEqual(queries, ["d'e", 'd', "e'hao", 'hao']);
+}
+
 async function backspaceInvalidationTest() {
   const h = makeController();
   const c = h.controller;
@@ -263,6 +288,7 @@ async function backspaceInvalidationTest() {
   await productionPathTest();
   await productionPathTest(true);
   await lockedRailTest();
+  await missingRailPhraseTest();
   await backspaceInvalidationTest();
   console.log('risk36 segment selection: PASS');
 })().catch(error => { console.error(error); process.exitCode = 1; });

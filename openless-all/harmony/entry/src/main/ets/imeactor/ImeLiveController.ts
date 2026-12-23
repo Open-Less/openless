@@ -67,17 +67,29 @@ export class ImeLiveController {
       this.render(source, [], '');
       if (path === null) { await this.query(sequence, false); return; }
       const revision = this.revision;
-      const count = path.split("'").length;
+      const parts = path.split("'");
+      const count = parts.length;
       // Decode independently of the whole-draft menu. Only complete matches
       // for the selected path may replace it, never a guessed partial label.
-      decode(path).then((choices: Map<string, string>) => {
+      decode(path).then(async (choices: Map<string, string>) => {
+        if (this.closed || this.blocked || sequence !== this.sequence || source !== this.raw || revision !== this.revision) return;
+        let fallback = count > 1;
+        for (const [text, rest] of choices) {
+          if (!rest && text.length === count && /^[\u3400-\u9fff]+$/.test(text)) { fallback = false; break; }
+        }
+        // After choosing one character the rail resets. Keep the remaining
+        // explicit boundaries in the local spelling, not in the host editor.
+        const selected = fallback ? await decode(parts[0]) : choices;
+        const pending = fallback ? parts.slice(1).join("'") + (tail ? "'" + tail : '') : tail;
         this.enqueue(async () => {
           if (this.closed || this.blocked || sequence !== this.sequence || source !== this.raw || revision !== this.revision) return;
           const rows: LiveRow[] = [];
-          for (const [text, rest] of choices) {
-            if (rest || text.length !== count || !/^[\u3400-\u9fff]+$/.test(text)) continue;
-            const row: LiveRow = { id: `segment:rail:${sequence}:${rows.length}`, text, revision };
-            this.segments.set(row, { source, tail });
+          for (const [text, rest] of selected) {
+            if (rest || text.length !== (fallback ? 1 : count) || !/^[\u3400-\u9fff]+$/.test(text)) continue;
+            if (fallback && pending.length > 128) continue;
+            const kind = fallback ? 'first' : 'full';
+            const row: LiveRow = { id: `segment:rail:${kind}:${sequence}:${rows.length}`, text, revision };
+            this.segments.set(row, { source, tail: pending });
             rows.push(row);
           }
           this.segmentSource = source;
