@@ -386,6 +386,19 @@ class ImeLiveSessionTest {
             h.model.choose(row);h.await{h.editor.writes==1};assertEquals("候选7",h.editor.text)
         }finally{h.model.close()}
     }
+    @Test fun duplicateOnlyActorPageAdvancesWithoutAnotherScroll() {
+        val h = Harness(fault = "duplicatePage")
+        try {
+            h.model.input("page")
+            val first = h.settledView { it.second.any { row -> row.text == "候选1" } }.second
+            checkNotNull(h.model.nextPageLoader())()
+            val rows = h.await { it.second.any { row -> row.text == "后续候选" } }.second
+            assertEquals(first.map { it.text } + "后续候选", rows.map { it.text })
+            assertNull(h.model.nextPageLoader())
+            assertEquals(0, h.editor.writes)
+        } finally { h.model.close() }
+    }
+
     @Test fun stalePaginationCallbackCannotPolluteNewCompositionOrRetiredSession(){
         val h=Harness();try{
             h.model.input("page");h.settledView{it.second.any{r->r.text=="候选1"}}
@@ -812,6 +825,14 @@ class ImeLiveSessionTest {
             }
             if(op=="dispatch") {
                 val body=JSONObject(payload).getJSONObject("command")
+                if (fault == "duplicatePage" && body.optString("command") == "candidate_page") {
+                    val page = body.getInt("page")
+                    val row = JSONObject().put("id", "stub$page").put("text", if (page == 1) "候选1" else "后续候选")
+                    val event = JSONObject().put("event", "candidate_page").put("page", page).put("pages", 3)
+                        .put("revision", body.getString("revision")).put("candidates", org.json.JSONArray().put(row))
+                    val response = JSONObject().put("events", org.json.JSONArray().put(event))
+                    return@ImeLiveSession JSONObject().put("ok", true).put("response", response.toString()).toString()
+                }
                 if (published != null && body.optString("command") == "publish_pro") {
                     val rows = body.getJSONArray("results").getJSONArray(0)
                     published.complete(List(rows.length()) { rows.getString(it) })

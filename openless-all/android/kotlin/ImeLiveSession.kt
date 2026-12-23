@@ -1125,7 +1125,7 @@ class ImeLiveSession(
 
     private class CandidatePage(val revision: String, val epoch: Long, val focus: Long, val next: Int,
                                 val ranges: List<DecodeRange> = emptyList(),
-                                val nativeRows: List<ImeLiveRow>? = null) {
+                                val nativeRows: List<ImeLiveRow>? = null, val skippedPages: Int = 0) {
         val requested = java.util.concurrent.atomic.AtomicBoolean(false)
     }
     @Volatile private var candidatePage: CandidatePage? = null
@@ -1238,11 +1238,19 @@ class ImeLiveSession(
                     // A prefix supplied by the actor may also occur on later
                     // pages. Keep its local edit action, never a second write action.
                     val localLabels = lastRows.filter { it.id.startsWith("segment:") }.mapTo(hashSetOf()) { it.text }
+                    val previousSize = lastRows.size
                     lastRows = (lastRows + rows.filter { visibleTypingRow(it) && it.text !in localLabels &&
                         lastRows.none { shown -> shown.id == it.id || shown.text == it.text } }).distinctBy { it.id }
+                    // Unchanged geometry cannot trigger another scroll. Bound the chain in case
+                    // a faulty provider repeatedly advertises additional empty pages.
+                    val advance = lastRows.size == previousSize && ticket.skippedPages < 32
                     candidatePage = if (ticket.next + 1 < pages)
-                        CandidatePage(ticket.revision, ticket.epoch, ticket.focus, ticket.next + 1, ticket.ranges)
+                        CandidatePage(ticket.revision, ticket.epoch, ticket.focus, ticket.next + 1, ticket.ranges,
+                            skippedPages = if (advance) ticket.skippedPages + 1 else 0)
                     else if (ticket.ranges.isNotEmpty()) CandidatePage(ticket.revision, ticket.epoch, ticket.focus, 0, ticket.ranges) else null
+                    if (advance && candidatePage != null) {
+                        retryablePageLoader(ticket.revision)?.let { load -> load(retry); return@enqueue }
+                    }
                     render(raw, lastRows, "事务候选", ticket.epoch)
                 } catch (error: Exception) {
                     // A page read does not change the visible candidates or require an editor reset.
