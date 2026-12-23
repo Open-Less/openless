@@ -235,7 +235,16 @@ export class ImeVocabulary {
     if (!/^[\u3400-\u9fff]{2,16}$/.test(text) || !/^[a-z']{2,64}$/.test(input)) return;
     try {
       ImeVocabulary.update(dir, (data: LocalVocabulary): boolean => {
-        if (data.learned.some((w: LocalWord) => w.text === text)) return false;
+        const index = data.learned.findIndex((w: LocalWord) => w.text === text);
+        if (index >= 0) {
+          // A recent confirmation can surface an older term beyond the five
+          // visible matches. Never replace a saved code or revive a disabled row.
+          const word = data.learned[index];
+          if (index === 0 || !word.enabled || word.code !== input.replace(/'/g, '')) return false;
+          data.learned.splice(index, 1);
+          data.learned.unshift(word);
+          return true;
+        }
         if (data.learned.length >= 500) return false;
         data.learned.unshift({ text, code: input.replace(/'/g, ''), enabled: true });
         return true;
