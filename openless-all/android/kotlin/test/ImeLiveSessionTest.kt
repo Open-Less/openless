@@ -1330,6 +1330,29 @@ class ImeLiveSessionTest {
             } finally { h.model.close() }
         }
     }
+    @Test fun translationToolPreservesRemainingLockedUnitsWithoutWritingToEditor() {
+        val h = Harness(pro="{\"tool_editor\":true,\"translation\":true}", pinyinRecall = { when (it) {
+            "dehao" -> listOf("得好")
+            "d" -> listOf("大")
+            "ehao" -> listOf("噩耗")
+            "e" -> listOf("额")
+            "hao" -> listOf("好")
+            else -> emptyList()
+        } })
+        try {
+            h.model.input("dehao")
+            h.settledView { it.second.any { row -> row.text == "得好" } }
+            h.model.filterBoundary("dehao", "d'e")
+            h.model.choose(h.await { it.second.any { row -> row.text == "大" } }.second.single())
+            val locked = h.await { it.first == "大ehao" && it.second.any { row -> row.text in listOf("额", "噩耗") } }
+            assertEquals(listOf("额"), locked.second.map { it.text })
+            h.model.choose(locked.second.single())
+            h.model.choose(h.await { it.first == "大额hao" && it.second.any { row -> row.text == "好" } }.second.first { it.text == "好" })
+            h.awaitStudio { it.raw == "大额好" }
+            assertEquals(0, h.editor.writes)
+        } finally { h.model.close() }
+    }
+
     @Test fun translationToolKeepsSelectedWordsAndDecodesOnlyThePendingTail() {
         val h = Harness(pro="{\"tool_editor\":true,\"translation\":true}",
             partial = { if (it == "nihao") mapOf("你" to "hao") else emptyMap() },

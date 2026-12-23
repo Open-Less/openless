@@ -803,7 +803,11 @@ class ImeLiveSession(
         if (prefix != null && ImePinyinRecall.remainder(source, prefix) == null) return
         val event = invalidate()
         enqueue {
-            if (event != epoch.get() || source != raw || !fullPinyinStrip(raw.dropWhile(::isPinyinHan))) return@enqueue
+            if (event != epoch.get() || source != raw) return@enqueue
+            val spelling = raw.dropWhile(::isPinyinHan)
+            if (toolEditor) {
+                if (spelling != toolPinyinTail(raw) || !ImePinyinRecall.isSpelling(spelling)) return@enqueue
+            } else if (!fullPinyinStrip(spelling)) return@enqueue
             val snapshot = captureDraft()
             if (knownDocumentRevision != snapshot.state.getString("document_revision")) return@enqueue
             // Retire the previous commit handles, even when the spelling stays the same.
@@ -918,16 +922,25 @@ class ImeLiveSession(
             if(row.revision!=revision){render(raw,lastRows,"候选已更新，请重新选择");return@enqueue}
             if (toolEditor) {
                 val suffix = toolPinyinTail(raw)
+                var remainingLock: String? = null
                 raw = when {
                     row.id.startsWith("segment:") -> {
                         val segment = segments[row]?.takeIf { it.source == raw && row in lastRows } ?: return@enqueue
+                        remainingLock = segment.remainingLock
                         raw.dropLast(suffix.length) + row.text + segment.tail
                     }
                     row.id == "tool:raw" -> raw
                     else -> row.text
                 }
                 segments = emptyMap(); lastRows = emptyList(); literalDraft = true; draftCursor = -1
-                refresh(capture()); query(selectionEpoch); paintStudio(); return@enqueue
+                refresh(capture(), paint = remainingLock == null)
+                if (remainingLock != null) {
+                    lastRows = emptyList()
+                    render(raw, lastRows, "", selectionEpoch)
+                    queueTranslation()
+                    loadLockedPath(raw, remainingLock, selectionEpoch)
+                } else query(selectionEpoch)
+                paintStudio(); return@enqueue
             }
             val current = capture()
             if (event != focus.get() || closed.get()) return@enqueue
