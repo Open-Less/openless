@@ -3,6 +3,8 @@ package com.openless.app
 import android.graphics.drawable.ColorDrawable
 import android.graphics.drawable.StateListDrawable
 import android.view.Gravity
+import android.view.MotionEvent
+import android.view.ViewConfiguration
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
@@ -25,7 +27,7 @@ internal class ImeExpandedCandidates(
     private var selected: String? = null
     var delete: () -> Unit = {}
     var filter: (String, String?) -> Unit = { _, _ -> }
-    private val mode by lazy { button("mode", "全部", "All", toggle) }
+    private val mode by lazy { button("mode", "全部", "All", toggle).apply { visibility = GONE } }
 
     fun setModeAvailable(available: Boolean) {
         mode.visibility = if (available) VISIBLE else GONE
@@ -43,7 +45,29 @@ internal class ImeExpandedCandidates(
             for (state in listOf(android.R.attr.state_pressed, android.R.attr.state_focused, android.R.attr.state_selected))
                 addState(intArrayOf(state), ColorDrawable(palette.key))
         }
-        setOnClickListener { if (enabledNow()) action() }
+        // A rail tap advances one syllable; a press dragged past touch slop
+        // (e.g. a horizontal swipe starting on the rail) must not advance
+        // it on release, even if the pointer returns inside the button.
+        // Slop expiry mirrors the candidate cells. cancelPendingInputEvents
+        // alone does not stop a later UP click, so expiry is a real flag
+        // the click path checks.
+        var downX = 0f
+        var downY = 0f
+        var expired = false
+        setOnTouchListener { view, event ->
+            when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN -> { downX = event.x; downY = event.y; expired = false }
+                MotionEvent.ACTION_POINTER_DOWN, MotionEvent.ACTION_POINTER_UP -> expired = true
+                MotionEvent.ACTION_MOVE -> if (event.pointerCount != 1 ||
+                    ImeCandidateStrip.PressSlop.beyondSlop(downX, downY, event.x, event.y,
+                        ViewConfiguration.get(view.context).scaledTouchSlop)) expired = true
+                MotionEvent.ACTION_UP -> if (event.pointerCount != 1 ||
+                    ImeCandidateStrip.PressSlop.beyondSlop(downX, downY, event.x, event.y,
+                        ViewConfiguration.get(view.context).scaledTouchSlop)) expired = true
+            }
+            false
+        }
+        setOnClickListener { if (enabledNow() && !expired) action() }
     }
 
     init {
@@ -59,7 +83,7 @@ internal class ImeExpandedCandidates(
         listOf(button("back", "返回", "Back", collapse), button("delete", "删除", "Del") { delete() }, mode,
             button("up", "上翻", "Up") { page(-1) }, button("down", "下翻", "Down") { page(1) })
             .forEach { right.addView(it, LayoutParams(-1, 0, 1f)) }
-        mode.visibility = GONE
+        // The owner may have enabled the mode before the first expansion.
     }
 
     fun showMode(single: Boolean) {

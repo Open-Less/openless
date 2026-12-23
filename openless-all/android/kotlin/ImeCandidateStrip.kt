@@ -60,7 +60,23 @@ internal class ImeCandidateStrip(
         // pending input events of the view being reused.
         var pressedItem: Item? = null
         var touchActive = false
+        var downX = 0f
+        var downY = 0f
         var view: TextView? = null
+    }
+
+    /** Pure press/slop arithmetic for candidate cells and rail buttons.
+     *  A press that travelled past touch slop is a scroll/drag, not a tap:
+     *  expiry does not depend on the pointer leaving the (possibly very
+     *  wide) cell, which otherwise lets the tail of a long swipe release
+     *  inside the same cell and select it. */
+    internal object PressSlop {
+        fun beyondSlop(downX: Float, downY: Float, x: Float, y: Float, slop: Int): Boolean {
+            val limit = slop.coerceAtLeast(0).toFloat()
+            val dx = kotlin.math.abs(x - downX)
+            val dy = kotlin.math.abs(y - downY)
+            return dx > limit || dy > limit
+        }
     }
 
     private val semanticTokens = ImeSemanticTokens(palette)
@@ -870,12 +886,19 @@ internal class ImeCandidateStrip(
                 MotionEvent.ACTION_DOWN -> {
                     slot.touchActive = true
                     slot.pressedItem = slot.item
+                    slot.downX = event.x
+                    slot.downY = event.y
                 }
+                MotionEvent.ACTION_POINTER_DOWN, MotionEvent.ACTION_POINTER_UP -> slot.pressedItem = null
                 MotionEvent.ACTION_CANCEL -> {
                     slot.touchActive = false
                     slot.pressedItem = null
                 }
-                MotionEvent.ACTION_MOVE -> if (event.x < 0 || event.y < 0 || event.x >= view.width || event.y >= view.height) slot.pressedItem = null
+                MotionEvent.ACTION_MOVE -> if (event.pointerCount != 1 ||
+                    event.x < 0 || event.y < 0 || event.x >= view.width || event.y >= view.height ||
+                    PressSlop.beyondSlop(slot.downX, slot.downY, event.x, event.y,
+                        android.view.ViewConfiguration.get(view.context).scaledTouchSlop)
+                ) slot.pressedItem = null
                 MotionEvent.ACTION_UP -> {
                     // View normally posts performClick. Finish the tap before releasing the
                     // lease so a synchronous selection frame can safely replace this row.

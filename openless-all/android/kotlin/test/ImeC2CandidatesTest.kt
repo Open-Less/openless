@@ -23,7 +23,8 @@ class ImeC2CandidatesTest {
     @Test fun expandedUsesToolbarAndKeepsDeleteAvailableDuringEmptyDecodeFrame() {
         val header = View(context)
         val actions = mutableListOf<ImeKeyAction>()
-        val panel = ImeTypingPanel(context, ImePalette.resolve(false), header, { actions.add(it) }, {}, { false }, {})
+        val panel = ImeTypingPanel(context, ImePalette.resolve(false), header, { actions.add(it) }, {}, { false }, {},
+            onLegacyBoundary = { _, _ -> })
         panel.renderKeyboard(ImeKeyboardLayer.LETTERS, ImeTypingLanguage.PINYIN, ImeLetterCase.LOWER, "Enter", false)
         fun show(raw: String?, vararg labels: String) {
             panel.submitCandidates(labels.map { ImeTypingPanel.Candidate(it, {}) }, raw, displayFrame = true)
@@ -42,7 +43,7 @@ class ImeC2CandidatesTest {
         assertEquals(View.GONE, toolbar.visibility)
         assertEquals(oldHeight + toolbar.height, body.height)
         val rail = panel.findViewWithTag<ViewGroup>("ime-expanded-actions")
-        assertEquals(listOf("返回", "删除", "全字", "上翻", "下翻"), (0 until rail.childCount).map { (rail.getChildAt(it) as TextView).text.toString() })
+        assertEquals(listOf("返回", "删除", "全部", "上翻", "下翻"), (0 until rail.childCount).map { (rail.getChildAt(it) as TextView).text.toString() })
         assertTrue((1..4).all { rail.getChildAt(it).top == rail.getChildAt(it-1).bottom })
         fun cell(index: Int) = body.findViewWithTag<TextView>("ime-cand-expanded-$index")
         val first = cell(0)
@@ -53,8 +54,10 @@ class ImeC2CandidatesTest {
         assertNotNull(first.background)
         first.isPressed = true; assertNotNull(first.background.current); first.isPressed = false
         rail.getChildAt(2).performClick()
+        assertEquals("单字", (rail.getChildAt(2) as TextView).text.toString())
         assertNull(cell(0)); assertEquals("你", cell(1).text.toString())
         rail.getChildAt(2).performClick(); assertNotNull(cell(0))
+        assertEquals("全部", (rail.getChildAt(2) as TextView).text.toString())
         rail.getChildAt(1).performClick(); assertEquals(listOf(ImeKeyAction.Backspace), actions)
         show("niha"); assertEquals(View.VISIBLE, body.visibility); assertNull(cell(0))
         show("niha", "你哈"); assertEquals("你哈", cell(0).text.toString())
@@ -156,6 +159,52 @@ class ImeC2CandidatesTest {
         }
         page(right); assertTrue(scroll.scrollY > 0)
         page(root.findViewWithTag("ime-expanded-up")); assertEquals(0, scroll.scrollY)
+    }
+
+    @Test fun railDragBeyondSlopDoesNotAdvanceSyllableButSubSlopTapDoes() {
+        val strip = ImeCandidateStrip(context, ImePalette.resolve(false), false)
+        strip.submit(listOf(ImeCandidateStrip.Item("西安安", {})))
+        val root = strip.expandedView
+        root.bind("xianan")
+        strip.findViewWithTag<View>("ime-cand-expand").performClick(); layout(root)
+        val choices = mutableListOf<String?>()
+        root.filter = { draft, part -> assertEquals("xianan", draft); choices.add(part) }
+        val rail = requireNotNull(root.findViewWithTag<View>("ime-expanded-prefix-xi"))
+        assertTrue(rail.width > 40)
+        val y = rail.height / 2f
+        fun send(action: Int, at: Long, x: Float) {
+            android.view.MotionEvent.obtain(at, at, action, x, y, 0).let {
+                try { rail.onTouchEvent(it) } finally { it.recycle() }
+            }
+        }
+        // Horizontal swipe starting on the rail and releasing still inside
+        // it must not advance the syllable cursor.
+        send(android.view.MotionEvent.ACTION_DOWN, 0, 8f)
+        send(android.view.MotionEvent.ACTION_MOVE, 16, rail.width - 8f)
+        send(android.view.MotionEvent.ACTION_UP, 32, rail.width - 8f)
+        assertTrue(choices.toString(), choices.isEmpty())
+        // A sub-slop press still taps through exactly once. This detached
+        // hierarchy (no activity/window) never completes View's own
+        // pressed->click cycle on UP, so drive the real touch listener
+        // with a sub-slop press and then the same performClick the
+        // framework would post on UP; the expired flag is shared, so a
+        // stale expired press would still be rejected here. The drag
+        // above already proved the listener expires past slop (its UP
+        // produced no choice despite ending inside the button).
+        val railNow = requireNotNull(root.findViewWithTag<View>("ime-expanded-prefix-xi"))
+        assertTrue(railNow.width > 40)
+        val yNow = railNow.height / 2f
+        fun sendNow(action: Int, at: Long, x: Float) {
+            android.view.MotionEvent.obtain(at, at, action, x, yNow, 0).let {
+                try { railNow.onTouchEvent(it) } finally { it.recycle() }
+            }
+        }
+        val cx = railNow.width / 2f
+        sendNow(android.view.MotionEvent.ACTION_DOWN, 100, cx)
+        sendNow(android.view.MotionEvent.ACTION_MOVE, 108, cx + 2f)
+        sendNow(android.view.MotionEvent.ACTION_UP, 116, cx + 2f)
+        railNow.performClick()
+        assertEquals(listOf("xi"), choices)
     }
 
     @Test fun leftRailOffersLegalLeadingBoundariesAndClearsSelectionOnEdit() {

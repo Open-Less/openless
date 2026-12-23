@@ -670,4 +670,106 @@ class ImeCandidateRaceTest {
         assertEquals("变", strip.findViewWithTag<TextView>("ime-cand-0").text.toString())
         assertTrue(strip.uiTrace.total(ImeUiTrace.Event.SET_TEXT) > 0)
     }
+
+    @Test fun pressSlopIsPureAndStrictlyBeyond() {
+        assertFalse(ImeCandidateStrip.PressSlop.beyondSlop(100f, 100f, 100f, 100f, 16))
+        assertFalse(ImeCandidateStrip.PressSlop.beyondSlop(100f, 100f, 116f, 100f, 16))
+        assertTrue(ImeCandidateStrip.PressSlop.beyondSlop(100f, 100f, 117f, 100f, 16))
+        assertFalse(ImeCandidateStrip.PressSlop.beyondSlop(100f, 100f, 100f, 84f, 16))
+        assertTrue(ImeCandidateStrip.PressSlop.beyondSlop(100f, 100f, 100f, 83f, 16))
+        assertFalse(ImeCandidateStrip.PressSlop.beyondSlop(100f, 100f, 100f, 100f, 0))
+        assertTrue(ImeCandidateStrip.PressSlop.beyondSlop(100f, 100f, 101f, 100f, 0))
+        assertTrue(ImeCandidateStrip.PressSlop.beyondSlop(100f, 100f, 101f, 100f, -1))
+    }
+
+    @Test fun horizontalDragInsideWideCellDoesNotSelectOnRelease() {
+        val strip = ImeCandidateStrip(context, ImePalette.resolve(false), false)
+        val selected = mutableListOf<String>()
+        // The row cell width is its natural text width (floor dp(42), density 1
+        // in unit tests), so a genuinely wide cell needs a long first label;
+        // the remaining cells stay short. Selection order is unchanged.
+        fun row(tag: String) = List(8) { index ->
+            val label = if (index == 0) "词".repeat(220) else "$tag$index"
+            val chosen = if (index == 0) label else "$tag$index"
+            ImeCandidateStrip.Item(
+                label,
+                { selected += chosen },
+                identity = ImeCandidateIdentity(label, "local", "$tag-$index", "$tag-$index"),
+            )
+        }
+        strip.submit(row("词"), composition = "wide-drag")
+        layout(strip); layout(strip)
+        val first = strip.findViewWithTag<TextView>("ime-cand-0")
+        assertNotNull(first)
+        assertTrue("cell width=${first.width}", first.width > 200)
+        val y = first.height / 2f
+        fun send(action: Int, at: Long, x: Float) {
+            MotionEvent.obtain(0, at, action, x, y, 0).let {
+                try { strip.dispatchTouchEvent(it) } finally { it.recycle() }
+            }
+        }
+        // Long horizontal drag that stays inside the wide first cell, then
+        // releases back inside it: a swipe, never a tap.
+        send(MotionEvent.ACTION_DOWN, 0, 40f)
+        send(MotionEvent.ACTION_MOVE, 16, 180f)
+        send(MotionEvent.ACTION_MOVE, 32, 260f)
+        send(MotionEvent.ACTION_UP, 48, 260f)
+        shadowOf(Looper.getMainLooper()).idle()
+        assertTrue(selected.toString(), selected.isEmpty())
+        // A genuine tap (no slop travel) still selects exactly once. The drag
+        // above scrolled the row, so use the cell's on-screen centre
+        // (its layout position minus the current scroll offset).
+        val hScroll = strip.findViewWithTag<android.view.View>("ime-candidate-horizontal-scroll")
+        val cx = first.left - hScroll.scrollX + first.width / 2f
+        val cy = first.top + first.height / 2f
+        MotionEvent.obtain(100, 100, MotionEvent.ACTION_DOWN, cx, cy, 0).let {
+            strip.dispatchTouchEvent(it); it.recycle()
+        }
+        MotionEvent.obtain(100, 116, MotionEvent.ACTION_UP, cx, cy, 0).let {
+            strip.dispatchTouchEvent(it); it.recycle()
+        }
+        shadowOf(Looper.getMainLooper()).idle()
+        assertEquals(listOf("词".repeat(220)), selected)
+    }
+
+    @Test fun secondaryPointerDuringPressExpiresTapWithoutSelecting() {
+        val strip = ImeCandidateStrip(context, ImePalette.resolve(false), false)
+        val selected = mutableListOf<String>()
+        fun row(tag: String) = List(8) { index ->
+            ImeCandidateStrip.Item(
+                "$tag$index",
+                { selected += "$tag$index" },
+                identity = ImeCandidateIdentity("$tag$index", "local", "$tag-$index", "$tag-$index"),
+            )
+        }
+        strip.submit(row("词"), composition = "multi")
+        layout(strip); layout(strip)
+        val first = strip.findViewWithTag<TextView>("ime-cand-0")
+        assertNotNull(first)
+        val cx = first.left + first.width / 2f
+        val cy = first.top + first.height / 2f
+        MotionEvent.obtain(0, 0, MotionEvent.ACTION_DOWN, cx, cy, 0).let {
+            strip.dispatchTouchEvent(it); it.recycle()
+        }
+        // Second finger lands mid-press: the tap snapshot is expired in the
+        // primary cell (HorizontalScrollView may consume POINTER_DOWN
+        // itself; direct delivery exercises the same listener path).
+        val props = arrayOf(
+            android.view.MotionEvent.PointerProperties().apply { id = 0 },
+            android.view.MotionEvent.PointerProperties().apply { id = 1 },
+        )
+        val coords = arrayOf(
+            android.view.MotionEvent.PointerCoords().apply { x = cx; y = cy },
+            android.view.MotionEvent.PointerCoords().apply { x = cx + 40f; y = cy },
+        )
+        val down2 = MotionEvent.ACTION_POINTER_DOWN or (1 shl MotionEvent.ACTION_POINTER_INDEX_SHIFT)
+        MotionEvent.obtain(0, 8, down2, 2, props, coords, 0, 0, 1f, 1f, 0, 0, 0, 0).let {
+            try { first.onTouchEvent(it) } finally { it.recycle() }
+        }
+        MotionEvent.obtain(0, 16, MotionEvent.ACTION_UP, cx, cy, 0).let {
+            try { first.onTouchEvent(it) } finally { it.recycle() }
+        }
+        shadowOf(Looper.getMainLooper()).idle()
+        assertTrue(selected.toString(), selected.isEmpty())
+    }
 }

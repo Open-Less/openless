@@ -173,6 +173,14 @@ internal class SchemePreferences(private val context: Context) {
         val bit = 1 shl index
         it.put("fuzzy", if (enabled) mask or bit else mask and bit.inv())
     }
+
+    // Master switch: turning fuzzy Pinyin off clears only the known pair bits;
+    // unknown bits and every other key stay untouched (see KeyboardSchemesTest).
+    fun fuzzyAll(enabled: Boolean) = editPro {
+        val mask = it.optInt("fuzzy", 0)
+        val known = (1 shl pairs.size) - 1
+        it.put("fuzzy", if (enabled) mask or known else mask and known.inv())
+    }
 }
 
 @Composable
@@ -214,14 +222,39 @@ internal fun KeyboardSchemes(page: Page, onBack: () -> Unit, onFuzzy: () -> Unit
         ) {
             Column(Modifier.fillMaxWidth().navigationBarsPadding(), verticalArrangement = Arrangement.spacedBy(tokens.spacing.section)) {
                 if (fuzzy) {
-                    SchemeGroup(t("模糊音组", "Sound pairs")) {
-                        pairs.forEachIndexed { index, name ->
-                            if (index > 0) SchemeDivider()
-                            option("ime_fuzzy_$index", name, values.mask and (1 shl index) != 0) { store.fuzzy(index, it) }
+                    // Master switch first; the ten pair rows and penalty only appear
+                    // while it is on, so the page opens as a single row. There is no
+                    // separate persisted master key: mask != 0 is the on state, and
+                    // turning it back on restores all pairs.
+                    var lastMask by rememberSaveable { mutableStateOf<Int?>(null) }
+                    val fuzzyOn = values.enabledCount > 0
+                    SchemeGroup(t("模糊拼音", "Fuzzy Pinyin"), t("关闭后不再匹配易混发音；再次开启恢复上次选择，无记录时恢复全部组合。", "When off, confusable sounds no longer match. Turning it back on restores your last selection, or all pairs if none was saved.")) {
+                        option("ime_fuzzy_all", t("模糊拼音", "Fuzzy Pinyin"), fuzzyOn) { next ->
+                            val saved = if (next) {
+                                val restore = lastMask?.takeIf { it and ((1 shl pairs.size) - 1) != 0 }
+                                    ?: ((1 shl pairs.size) - 1)
+                                var ok = true
+                                for (index in pairs.indices) {
+                                    val want = restore and (1 shl index) != 0
+                                    val have = values.mask and (1 shl index) != 0
+                                    if (want != have) ok = store.fuzzy(index, want) && ok
+                                }
+                                ok
+                            } else {
+                                lastMask = values.mask
+                                store.fuzzyAll(false)
+                            }
+                            saved
                         }
-                    }
-                    SchemeGroup(t("模糊惩罚", "Fuzzy penalty"), t("数值越高，匹配越保守。", "Higher values make matching more conservative.")) {
-                        SchemeChoice(t("惩罚值", "Penalty"), values.penalty, penalties.associateWith { it.toString() }) { checkSaved(store.penalty(it)) }
+                        if (fuzzyOn) {
+                            SchemeDivider()
+                            pairs.forEachIndexed { index, name ->
+                                if (index > 0) SchemeDivider()
+                                option("ime_fuzzy_$index", name, values.mask and (1 shl index) != 0) { store.fuzzy(index, it) }
+                            }
+                            SchemeDivider()
+                            SchemeChoice(t("惩罚值（越高越保守）", "Penalty (higher is more conservative)"), values.penalty, penalties.associateWith { it.toString() }) { checkSaved(store.penalty(it)) }
+                        }
                     }
                 } else {
                     val legacy = if (values.legacy) {
@@ -235,7 +268,7 @@ internal fun KeyboardSchemes(page: Page, onBack: () -> Unit, onFuzzy: () -> Unit
                         SchemeDivider()
                         destination("keyboard.IME_FUZZY", fuzzyTitle, t("已开启", "Enabled") + " ${values.enabledCount} / ${pairs.size}", onFuzzy)
                     }
-                    SchemeGroup(t("键盘语言模型", "Keyboard language models"), t("L2 预测下一词。L3 在本机连续预测两步，仅显示候选，不自动上屏。", "L2 predicts the next word. L3 generates two steps locally. Suggestions are never inserted automatically.")) {
+                    SchemeGroup(t("语言模型", "Language models"), t("L2 预测下一词。L3 在本机连续预测两步，仅显示候选，不自动上屏。", "L2 predicts the next word. L3 generates two steps locally. Suggestions are never inserted automatically.")) {
                         option(ImeModelLayers.LIGHT, t("L2 轻量异步语言模型", "L2 lightweight asynchronous model"))
                         SchemeDivider()
                         option(ImeModelLayers.GENERATE, t("L3 端侧生成模型", "L3 on-device generative model"))
@@ -247,13 +280,15 @@ internal fun KeyboardSchemes(page: Page, onBack: () -> Unit, onFuzzy: () -> Unit
                         }
                     }
                     OptionalPackImportSection(t = ::t)
-                    SchemeGroup(t("基础拼音词库", "Base Pinyin dictionaries"), t("学习词留在本机。基础词库设置与实验专业方案相互独立。", "Learned terms stay local. Base dictionary settings are independent of experimental schemes.")) {
+                    // One dictionary group: weekly updates, the advanced maintenance
+                    // page, and the bundled-Wubi status line (previously two groups
+                    // with a single row each advertising the same destination).
+                    SchemeGroup(t("词库与更新", "Dictionaries and updates"), t("学习词留在本机。基础词库设置与实验专业方案相互独立。五笔输入四码后须手动选词。", "Learned terms stay local. Base dictionary settings are independent of experimental schemes. Wubi requires explicit selection after four codes.")) {
                         option(WEEKLY, t("每周更新公共词库", "Weekly public dictionary updates"))
-                    }
-                    SchemeGroup(t("词库管理", "Dictionary management"), t("随包提供不表示已部署。五笔输入四码后须手动选词。", "Bundled does not mean deployed. Wubi requires explicit selection after four codes.")) {
-                        val assets = remember(context) { runCatching { context.assets.list("rime").orEmpty().toSet() }.getOrDefault(emptySet()) }
+                        SchemeDivider()
                         destination("keyboard.schemes.advanced", t("高级词库维护", "Advanced dictionary settings"), t("联系人、万象模型、本地词表与热词", "Contacts, Wanxiang model, local terms and hot words"), onAdvanced)
                         SchemeDivider()
+                        val assets = remember(context) { runCatching { context.assets.list("rime").orEmpty().toSet() }.getOrDefault(emptySet()) }
                         OpenLessListRow(t("五笔 86 词库", "Wubi 86 dictionary"), subtitle =
                             if ("wubi86.dict.yaml" in assets) t("已随 APK 提供", "Bundled in APK") else t("未打包", "Not packaged"))
                     }

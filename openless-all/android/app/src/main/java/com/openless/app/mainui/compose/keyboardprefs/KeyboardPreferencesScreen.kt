@@ -179,7 +179,15 @@ internal fun KeyboardPreferencesScreen(onBack: () -> Unit, onOpen: (NativeSettin
                     }
                 }
             }
+            // Home stays a one-screen hub: the two switches people flip most, then
+            // navigation. Full English/spacing options live on the Typing page and
+            // the external-keyboard options on their own page below, so no option
+            // is listed twice on one page.
             if (section == Destination.Home) Group(t("常用设置", "Quick settings")) {
+                option(KeyboardOption.Suggestions, t("英文单词提示", "Word suggestions"))
+                Divider()
+                option(KeyboardOption.DoubleSpace, t("双击空格插入句号", "Double-space for a period"))
+                Divider()
                 destination(Page.IME_APPEARANCE, t("外观与布局", "Appearance and layout"),
                     t("键盘高度、数字行、单手模式", "Height, number row and one-handed mode"))
                 Divider()
@@ -205,12 +213,11 @@ internal fun KeyboardPreferencesScreen(onBack: () -> Unit, onOpen: (NativeSettin
                     }
                 }
             }
-            if (section != Destination.Hardware) Group(t("英文输入", "English input")) {
+            if (section == Destination.Typing) Group(t("英文与自动排版", "English and automatic spacing")) {
                 option(KeyboardOption.Suggestions, t("英文单词提示", "Word suggestions"))
                 Divider()
                 option(KeyboardOption.Capitalize, t("英文句首自动大写", "Capitalize sentences"))
-            }
-            if (section != Destination.Hardware) Group(t("自动排版", "Automatic spacing")) {
+                Divider()
                 option(KeyboardOption.DoubleSpace, t("双击空格插入句号", "Double-space for a period"))
                 Divider()
                 option(KeyboardOption.SpaceLetters, t("中英自动空格", "Space between Chinese and English"))
@@ -220,14 +227,19 @@ internal fun KeyboardPreferencesScreen(onBack: () -> Unit, onOpen: (NativeSettin
             if (section != Destination.Typing) Group(t("外接键盘", "External keyboard"), t("关闭后由系统和应用处理按键，快捷键选择会保留。",
                 "When off, the system and apps handle key presses. Your shortcut choices are saved.")) {
                 option(KeyboardOption.Hardware, t("用 OpenLess 处理外接键盘输入", "Use OpenLess for external keyboards"))
-                Divider()
-                option(KeyboardOption.Shift, t("单按 Shift 切换中英文", "Tap Shift to switch languages"))
-                Divider()
-                option(KeyboardOption.CtrlSpace, t("Ctrl + 空格切换中英文", "Ctrl + Space to switch languages"))
-                Divider()
-                option(KeyboardOption.Voice, t("语音快捷键", "Voice shortcuts"), t("F4、Ctrl+Shift+V 或语音键", "F4, Ctrl+Shift+V or Voice key"))
-                Divider()
-                option(KeyboardOption.NumberPad, t("数字小键盘选词", "Select candidates with the number pad"))
+                // Shortcut rows only appear while the master switch is on, so the
+                // page opens with a single row instead of five greyed-out ones.
+                // Choices are kept in preferences and restored when re-enabled.
+                if (values.getValue(KeyboardOption.Hardware)) {
+                    Divider()
+                    option(KeyboardOption.Shift, t("单按 Shift 切换中英文", "Tap Shift to switch languages"))
+                    Divider()
+                    option(KeyboardOption.CtrlSpace, t("Ctrl + 空格切换中英文", "Ctrl + Space to switch languages"))
+                    Divider()
+                    option(KeyboardOption.Voice, t("语音快捷键", "Voice shortcuts"), t("F4、Ctrl+Shift+V 或语音键", "F4, Ctrl+Shift+V or Voice key"))
+                    Divider()
+                    option(KeyboardOption.NumberPad, t("数字小键盘选词", "Select candidates with the number pad"))
+                }
             }
         }
     }
