@@ -904,7 +904,7 @@ impl Workspace {
                         |d| d.opacity(0.5),
                     ))
                 })
-                .when(id == "portal", |d| {
+                .when(id == "portal" && (active || data[id]["restoreTokenStored"] == true), |d| {
                     d.child(
                         p.button("forget", self.t("desktop.forget"))
                             .on_press(self.click(cx, |s, w, cx| {
@@ -926,6 +926,12 @@ impl Workspace {
         }
         if let Some(capabilities) = data["capabilities"].as_object() {
             for (id, capability) in capabilities {
+                // The channel rows above already report these services and
+                // own their controls. Discovery alone can disagree with the
+                // session (e.g. Fcitx not running vs. unsupported).
+                if matches!(id.as_str(), "fcitx5" | "atspi" | "ibusEngine" | "remoteDesktopKeyboard" | "globalShortcuts") {
+                    continue;
+                }
                 let Some(title) = linux_capability_title(id) else {
                     continue;
                 };
