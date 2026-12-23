@@ -105,7 +105,7 @@ fn ordered_clipboard_backends(
     fcitx5_ready: bool,
 ) -> Vec<ClipboardBackend> {
     let mut ordered = Vec::new();
-    let mut push = |backend: ClipboardBackend, ordered: &mut Vec<ClipboardBackend>| {
+    let push = |backend: ClipboardBackend, ordered: &mut Vec<ClipboardBackend>| {
         if clipboard_backend_applicable(backend, has_wayland, has_x11, fcitx5_ready)
             && !ordered.contains(&backend)
         {
@@ -350,7 +350,7 @@ pub fn read_primary_selection() -> Result<Option<String>, BackendError> {
     // for this operation; the env order only reorders the tools below.
     let spec = crate::backend_options::get("clipboard");
     let mut steps: Vec<(&str, &[&str])> = Vec::new();
-    let mut push_step = |backend: ClipboardBackend, steps: &mut Vec<(&str, &[&str])>| {
+    let push_step = |backend: ClipboardBackend, steps: &mut Vec<(&str, &[&str])>| {
         let step = match backend {
             ClipboardBackend::WaylandWlCopy if has_wayland => {
                 Some(("wl-paste", &["--primary", "--no-newline"][..]))
@@ -369,7 +369,7 @@ pub fn read_primary_selection() -> Result<Option<String>, BackendError> {
             }
         }
     };
-    if let Some(spec) = spec.as_deref() {
+    if let Some(spec) = spec {
         for backend in parse_clipboard_spec(spec) {
             push_step(backend, &mut steps);
         }

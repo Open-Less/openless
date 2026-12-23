@@ -1158,7 +1158,7 @@ mod tests {
         let window = InsertionTarget::VERIFY_POLL_DELAY
             .saturating_mul((InsertionTarget::VERIFY_POLLS - 1) as u32);
         assert!(window <= Duration::from_millis(1_500));
-        assert!(InsertionTarget::VERIFY_POLLS > 1);
+        const { assert!(InsertionTarget::VERIFY_POLLS > 1) };
     }
 
     #[test]

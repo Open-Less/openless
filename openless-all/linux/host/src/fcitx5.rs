@@ -2101,9 +2101,11 @@ mod tests {
             let target = Fcitx5TextInserter::new(false).capture_target_for_session(id).unwrap();
             let route = crate::routes::bind(vec![target], None).unwrap();
             let mut context = openless_core::DictationContext::default();
-            let mut preferences = openless_core::shared_types::UserPreferences::default();
-            preferences.streaming_insert = streaming;
-            preferences.windows_composition_input = explicit;
+            let preferences = openless_core::shared_types::UserPreferences {
+                streaming_insert: streaming,
+                windows_composition_input: explicit,
+                ..Default::default()
+            };
             let policy = route.inserter.resolve_session_policy(&preferences, None);
             assert_eq!(policy.composition_input, streaming || explicit);
             assert!(!policy.allow_streaming);
@@ -2227,10 +2229,7 @@ mod tests {
         );
         let error = material_recovery_outcome(true, "正文", Err(unsupported.clone())).unwrap_err();
         assert_eq!(error.code, BackendErrorCode::OutcomeUnknown);
-        assert_eq!(
-            error.message.contains("Conditional clipboard replacement"),
-            true
-        );
+        assert!(error.message.contains("Conditional clipboard replacement"));
         assert_eq!(
             material_recovery_outcome(true, "", Err(unsupported.clone())).unwrap(),
             InsertOutcome::PasteSent
