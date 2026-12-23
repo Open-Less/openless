@@ -46,6 +46,17 @@ internal object ImeGraphemeText {
         return dropLoneSurrogates(text.substring(0, index))
     }
 
+    /** Backspace in a local draft, without allocating a list of all boundaries. */
+    fun dropLastCluster(text: String): String {
+        var start = 0
+        var end = 0
+        while (end < text.length) {
+            start = end
+            end = clusterEnd(text, start)
+        }
+        return text.substring(0, start)
+    }
+
     /** End offsets of every extended grapheme cluster in [text]. */
     fun boundaries(text: String): IntArray {
         if (text.isEmpty()) return IntArray(0)

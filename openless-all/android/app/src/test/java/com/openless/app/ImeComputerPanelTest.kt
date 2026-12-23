@@ -30,6 +30,28 @@ class ImeComputerPanelTest {
         panel.layout(0, 0, panel.measuredWidth, panel.measuredHeight)
     }
 
+    @Test fun manualDraftBackspaceKeepsWholeGlyphsAndShowsEditingEnd() {
+        Robolectric.buildActivity(Activity::class.java).setup().use { owner ->
+            val session = ImeComputerStrip.Session(null).apply { manual = true }
+            val strip = ImeComputerStrip(owner.get(), ImePalette.resolve(false), false, { true }, {}, {}, session)
+            val line = strip.findViewWithTag<android.widget.TextView>("ime-computer-status")
+            val prefix = "订单42：".repeat(12)
+            for (glyph in listOf("👩🏽‍💻", "🇨🇳", "e\u0301", "1️⃣", "好")) {
+                session.draft = prefix + glyph
+                session.pending = 1
+                strip.deleteDraft()
+                assertEquals(prefix + glyph, session.draft)
+                session.pending = 0
+                strip.deleteDraft()
+                assertEquals(prefix, session.draft)
+                assertEquals(android.text.TextUtils.TruncateAt.START, line.ellipsize)
+            }
+            session.manual = false
+            strip.deleteDraft()
+            assertEquals(prefix, session.draft)
+        }
+    }
+
     @Test fun computerOpensAsRaisedStripAboveVisibleKeys() {
         val activity = Robolectric.buildActivity(Activity::class.java).setup()
         try {

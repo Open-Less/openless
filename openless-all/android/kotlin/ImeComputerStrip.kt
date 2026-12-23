@@ -103,6 +103,7 @@ internal class ImeComputerStrip(
         mode.text = if (manual) t("编辑后发送 ⇄", "Draft ⇄") else t("直输 ⇄", "Direct ⇄")
         mode.visibility = if (target == null || stopped) GONE else VISIBLE
         line.setTextColor(if (draft.isEmpty()) colors.secondaryText else colors.text)
+        line.ellipsize = if (manual && draft.isNotEmpty()) TextUtils.TruncateAt.START else TextUtils.TruncateAt.END
         line.text = when {
             manual && draft.isNotEmpty() -> draft
             status.isNotEmpty() -> status
@@ -149,7 +150,7 @@ internal class ImeComputerStrip(
     internal fun refreshState() = refresh()
     fun deleteDraft() {
         if (manual && pending == 0 && draft.isNotEmpty()) {
-            draft = draft.substring(0, draft.offsetByCodePoints(draft.length, -1)); status = ""; refresh()
+            draft = ImeGraphemeText.dropLastCluster(draft); status = ""; refresh()
         }
     }
     fun accept(value: String): Boolean {
