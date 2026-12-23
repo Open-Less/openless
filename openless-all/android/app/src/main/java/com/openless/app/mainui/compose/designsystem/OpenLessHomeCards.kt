@@ -20,9 +20,11 @@ import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.movableContentOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -352,6 +354,12 @@ fun OpenLessGlyph(name: String, size: Dp, tint: Color) {
     HomeGlyph(name, size, tint)
 }
 
+// Different mounts compare by identity, but returning to the same owner keeps the
+// composite key hash used by the shell's focus restorer.
+private class EmptyActionMount(private val focusPath: Int) {
+    override fun hashCode(): Int = focusPath
+}
+
 /**
  * Card-styled empty or unavailable state. The fork empty state owns layout and its
  * entrance; the product owns copy and any typed action.
@@ -371,8 +379,16 @@ fun OpenLessEmptyState(
         { OpenLessGlyph(name, 28.dp, tokens.colors.contentSecondary) }
     }
     val actionSlot: (@Composable () -> Unit)? = if (actionLabel != null && onAction != null) {
-        // Isolate ButtonCore's updated callback without restarting the empty state's entrance.
-        { key(actionKey) { OpenLessSemanticButton(label = actionLabel, onClick = onAction) } }
+        {
+            // Cover revokes the action, not ButtonCore's running spring and glow.
+            // Only a new foreground may acquire a fresh currentOnClick holder.
+            val candidate = remember(actionKey) { EmptyActionMount(actionKey.hashCode()) }
+            val outgoing = remember { mutableStateOf(candidate) }
+            if (actionKey != null) SideEffect { outgoing.value = candidate }
+            key(if (actionKey == null) outgoing.value else candidate) {
+                OpenLessSemanticButton(label = actionLabel, onClick = { if (actionKey != null) onAction() })
+            }
+        }
     } else {
         null
     }

@@ -246,6 +246,57 @@ class HomeShortcutSemanticsTest {
     }
 
     @Test
+    fun firstUseReleasesUnderTheInstallationPushAndRebindsOnlyOnReturn() {
+        val home = ComposeHostState(
+            bridge = Issue14UiState(lifecycle = LifecycleState.STARTED),
+            history = HistoryUiState(listPhase = HistoryListPhase.Empty),
+        )
+        var reduced = false
+        rule.setContent {
+            val systemReduced = currentReducedMotion()
+            SideEffect { reduced = systemReduced }
+            ComposeMochiShell(home, {})
+        }
+        assumeFalse(rule.runOnIdle { reduced })
+        val start = rule.onNodeWithText("开始使用").performScrollTo()
+        val original = start.fetchSemanticsNode()
+        val stale = requireNotNull(original.config[SemanticsActions.OnClick].action)
+        val back = rule.onNodeWithTag(NAVIGATION_BACK)
+        // The fork scales the label inside its hit target, not the merged button bounds.
+        fun width() = labelBounds("开始使用").width
+        val rest = width()
+        val clock = rule.mainClock
+        clock.autoAdvance = false
+        try {
+            start.performTouchInput { down(center) }
+            clock.advanceTimeBy(400L)
+            val held = width()
+            assertTrue(held > rest)
+            start.performTouchInput { up() }
+            clock.advanceTimeBy(32L)
+            start.assertDoesNotExist() // HOME is masked but its outgoing content is still placed.
+            val entering = back.fetchSemanticsNode().positionInRoot.x
+            val releasing = width()
+            assertTrue(rest < releasing && releasing < held)
+            clock.advanceTimeBy(32L)
+            assertTrue(back.fetchSemanticsNode().positionInRoot.x < entering)
+            val later = width()
+            assertTrue(rest < later && later < releasing)
+        } finally {
+            clock.autoAdvance = true
+        }
+        val installation = rule.onNodeWithText("当前版本尚未提供添加键盘步骤。", useUnmergedTree = true)
+        installation.assertExists()
+        back.performClick()
+        assertTrue(original.id != start.assertHasClickAction().fetchSemanticsNode().id)
+        assertEquals(rest, width(), .1f)
+        rule.runOnIdle { stale() }
+        back.assertDoesNotExist()
+        start.performSemanticsAction(SemanticsActions.OnClick)
+        installation.assertExists()
+    }
+
+    @Test
     fun retainedSemanticsCannotOpenSettingsAfterBackButFreshActionsCan() {
         val home = ComposeHostState(
             bridge = Issue14UiState(lifecycle = LifecycleState.STARTED),
