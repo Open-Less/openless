@@ -230,19 +230,23 @@ export class ImeLiveController {
     }
     return true;
   }
+  private withdrawnPack(row: LiveRow): boolean {
+    const packSelection = this.packSelections.get(row.revision + '|' + row.id + '|' + row.text);
+    if (packSelection && (packSelection.raw !== this.raw || packSelection.revision !== this.revision ||
+      packSelection.text !== this.externalPackTerm(packSelection.raw))) {
+      // Keep the guard until the next publication: queued taps may still reference this row.
+      const remaining = this.rows.filter((candidate: LiveRow) => candidate !== row && candidate.text !== row.text);
+      this.rows = remaining;
+      this.render(this.raw, remaining, '词包候选已停用或过期，请重新输入');
+      return true;
+    }
+    return false;
+  }
   choose(row: LiveRow): void {if(this.blocked)return;this.lastSpaceAt=0;const focus=this.focus;this.enqueue(async()=>{
     this.lastSpaceAt=0;
     if(row.revision!==this.revision){this.render(this.raw,this.rows,'候选已更新，请重新选择');return;}
     const snapshot = await this.capture();
-    const packSelection = this.packSelections.get(row.revision + '|' + row.id + '|' + row.text);
-    if (packSelection && (packSelection.raw !== this.raw || packSelection.revision !== this.revision ||
-      packSelection.text !== this.externalPackTerm(packSelection.raw))) {
-      this.packSelections.delete(row.revision + '|' + row.id + '|' + row.text);
-      const remaining = this.rows.filter((candidate: LiveRow) => candidate !== row && candidate.text !== row.text);
-      this.rows = remaining;
-      this.render(this.raw, remaining, '词包候选已停用或过期，请重新输入');
-      return;
-    }
+    if (this.withdrawnPack(row)) return;
     if (await this.adoptSegment(row, snapshot, focus)) return;
     await this.call('state',JSON.stringify(snapshot.state));
     if(row.id==='0'&&this.learning&&this.calibration&&!this.ink.length){for(const s of this.samples){await this.command({command:'calibrate_touch',scope:this.scope,intended_key:s.key,point:s.point},true);}this.samples=[];}
@@ -251,7 +255,9 @@ export class ImeLiveController {
     const result=await this.command({command:'lock_and_commit',revision:row.revision,candidate:row.id,learning:this.learning?{kind:'frequent_word'}:null},true);if(result.events.some(e=>e.event==='rejected')){this.render(this.raw,this.rows,'候选已更新，请重新选择');return;}await this.drain(focus);
   });}
   space(): void {if(this.proConfig.translation){this.input(' ');return;}if(this.blocked)return;const now=Date.now();this.enqueue(async()=>{const before=await this.capture();if(this.doubleSpaceEnabled&&!this.raw&&this.lastSpaceAt>0&&now-this.lastSpaceAt>=0&&now-this.lastSpaceAt<=400&&this.knownDocumentRevision===before.state.document_revision){this.lastSpaceAt=0;await this.refresh(before);const result=await this.command({command:'double_space',language:this.english?'english':'chinese'},true);if(!result.events.some(e=>e.event==='rejected')){await this.drain(this.focus);return;}}let row=this.rows[0];if(row&&row.id.startsWith('segment:'))return;if(this.english){const snapshot=await this.capture();if(this.knownDocumentRevision!==snapshot.state.document_revision){this.raw='';this.samples=[];}this.raw+=' ';await this.refresh(snapshot);row=this.rows.find(r=>r.id==='0')||this.rows[0];}else if(!this.raw){this.raw=' ';await this.refresh(await this.capture());row=this.rows[0];}if(!row)return;
-    await this.call('state',JSON.stringify((await this.capture()).state));const result=await this.command({command:'lock_and_commit',revision:row.revision,candidate:row.id,learning:null},true);if(result.events.some(e=>e.event==='rejected')){this.render(this.raw,this.rows,'候选已更新，请重新选择');return;}await this.drain(this.focus);if(!this.blocked&&!this.raw)this.lastSpaceAt=now;
+    await this.call('state',JSON.stringify((await this.capture()).state));
+    if (this.withdrawnPack(row)) return;
+    const result=await this.command({command:'lock_and_commit',revision:row.revision,candidate:row.id,learning:null},true);if(result.events.some(e=>e.event==='rejected')){this.render(this.raw,this.rows,'候选已更新，请重新选择');return;}await this.drain(this.focus);if(!this.blocked&&!this.raw)this.lastSpaceAt=now;
   });}
   adopt(row: LiveRow, prediction: boolean = false): void {if(this.blocked)return;const focus=this.focus;this.enqueue(async()=>{
     if(row.revision!==this.revision||(prediction&&this.raw))return;const snapshot=await this.capture();if(this.knownDocumentRevision&&this.knownDocumentRevision!==snapshot.state.document_revision){this.raw='';this.samples=[];await this.refresh(snapshot);await this.predict();return;}this.samples=[];this.literalDraft=true;this.raw=row.text;await this.refresh(snapshot);await this.command({command:'lock_and_commit',revision:this.revision,candidate:'0',learning:null});await this.drain(focus);
@@ -549,7 +555,8 @@ export class ImeLiveController {
       this.enqueue(async()=>{if(sequence!==this.sequence||source!==this.raw)return;
         await this.call('state',JSON.stringify((await this.capture()).state));const now=new Date();
         await this.command({command:'publish_pro',ticket,results,clock:{year:now.getFullYear(),month:now.getMonth()+1,day:now.getDate(),hour:now.getHours(),minute:now.getMinutes()}},true);
-        if (packAdded && this.externalPackTerm(source) === packTerm) {
+        this.retireSegments();
+        if (packAdded) {
           const packRow = this.rows.find((candidate: LiveRow) => candidate.text === packTerm && candidate.id !== '0');
           if (packRow) this.packSelections.set(packRow.revision + '|' + packRow.id + '|' + packRow.text,
             { raw: source, text: packTerm, revision: packRow.revision });
@@ -559,7 +566,6 @@ export class ImeLiveController {
         // did not publish as whole candidates. Actor rows stay first and
         // unchanged; segment rows carry no actor id and no client grant.
         if(this.raw===source && choices.size){
-          this.retireSegments();
           const published = new Set<string>(this.rows.filter((r:LiveRow)=>!r.id.startsWith('segment:')).map((r:LiveRow)=>r.text));
           const local: LiveRow[] = []; let index = 0;
           for (const [label, tail] of choices) {

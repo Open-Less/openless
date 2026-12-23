@@ -56,7 +56,7 @@ async function decoderTest() {
   console.log('decoder: partial rows exposed with consume_end tails; full rows unchanged; invalid rows fail closed');
 }
 
-function makeController() {
+function makeController(pack = false) {
   const calls = [];
   let writes = 0;
   let revision = '42';
@@ -68,9 +68,10 @@ function makeController() {
       const events = [];
       if (body.command === 'plan_pro') {
         raw = body.input;
-        events.push({ event: 'pro_planned', ticket: 'plan-1', queries: [], syllables: [] });
+        events.push({ event: 'pro_planned', ticket: 'plan-1', queries: pack ? [raw] : [], syllables: [] });
       }
       if (body.command === 'publish_pro') {
+        if (pack) assert.deepEqual(body.results, [['你好啊']]);
         events.push({ event: 'state', snapshot: { revision, raw: { id: '0', text: raw }, preferred: '1', candidates: [{ id: '70', text: '你好啊' }] } });
       }
       if (body.command === 'take') return JSON.stringify({ ok: true, response: JSON.stringify({ events: [] }), write: { token: { session: 's', transaction: 't', attempt: '1' }, scope: { session: 's', generation: '1', revision }, kind: 'commit', expected: {}, replace: { start: 0, end: 0 }, text: 'x', consume_end: 0 } });
@@ -122,6 +123,26 @@ async function controllerTest() {
 }
 
 async function productionPathTest() {
+  for (const action of ['choose', 'space']) {
+    const fixture = makeController(true);
+    const live = fixture.controller;
+    live.setExternalPackTerm(() => '你好啊');
+    live.raw = 'nihaon'; live.revision = '42'; live.knownDocumentRevision = 'd1'; live.sequence = 0;
+    await live.query(0, false);
+    await new Promise(resolve => setImmediate(resolve));
+    await live.tail;
+    const pack = live.rows.find(row => row.id === '70');
+    assert.ok(pack && live.rows.some(row => row.id.startsWith('segment:')));
+    live.setExternalPackTerm(() => '');
+    if (action === 'space') assert.equal(live.rows[0], pack);
+    live[action](pack);
+    await live.tail;
+    assert.equal(fixture.writes, 0, 'disabled pack must not commit alongside partial rows');
+    assert.ok(!live.rows.includes(pack));
+    live.choose(pack);
+    await live.tail;
+    assert.equal(fixture.writes, 0, 'stale second tap cannot bypass withdrawal');
+  }
   const h = makeController();
   const c = h.controller;
   const requested = [];
