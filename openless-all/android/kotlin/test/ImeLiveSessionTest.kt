@@ -104,7 +104,7 @@ class ImeLiveSessionTest {
 
     @Test fun fullRecallPublishesContextOrderAfterPrefixProbe() {
         val published = CompletableFuture<List<String>>()
-        val h = Harness(editor = FakeEditor().apply { text = "前"; caret = 1 },
+        val h = Harness(allowContext = true, editor = FakeEditor().apply { text = "前"; caret = 1 },
             pinyinRecall = { if (it == "nihao") listOf("你好", "拟好") else emptyList() },
             contextRank = { rows -> rows.sortedBy { it != "拟好" } }, published = published)
         try {
@@ -778,7 +778,7 @@ class ImeLiveSessionTest {
         partial: (String) -> Map<String, String> = { emptyMap() },
         hostScene: String? = null, pinyinRecall: ((String) -> List<String>)? = null, nativePack: ByteArray? = null,
         afterNativeQuery: (String) -> Unit = {}, contextRank: (List<String>) -> List<String> = { it },
-        published: CompletableFuture<List<String>>? = null) {
+        published: CompletableFuture<List<String>>? = null, allowContext: Boolean = false) {
         val scenes = java.util.Collections.synchronizedList(mutableListOf<String>())
         val studioViews=LinkedBlockingQueue<ImeStudioState>()
         fun awaitStudio(predicate:(ImeStudioState)->Boolean):ImeStudioState{var last:ImeStudioState?=null;val until=System.nanoTime()+TimeUnit.SECONDS.toNanos(5);while(System.nanoTime()<until){val state=studioViews.poll(100,TimeUnit.MILLISECONDS)?:continue;last=state;if(predicate(state))return state};error("studio timeout; last=$last")}
@@ -836,7 +836,7 @@ class ImeLiveSessionTest {
             override fun predict(before:String)=CompletableFuture.completedFuture(if (!predictions) emptyList() else when(before){"你好"->listOf("世界");"hello "->listOf("world");else->emptyList()})
             override fun decode(raw:String):CompletableFuture<List<String>> {decoded.add(raw);pinyinRecall?.let { return CompletableFuture.completedFuture(it(raw)) };return decodeGate?:CompletableFuture.completedFuture(if(!english&&raw in listOf("nihao","ni'hao"))listOf("你好")else if(raw=="zong")listOf("总")else if(raw=="zhong")listOf("中")else if(raw=="hanyu")listOf("汉语")else if(raw=="ning")listOf("宁")else if(raw=="wqiy")listOf("你")else if(raw=="zhang")listOf("张","张三")else if(!english&&raw=="hello")listOf("喝咯")else if(raw=="page")(1..12).map{"候选$it"}else emptyList())}
             override fun localT9Words(digits:String):List<String> = when(digits){"64426"->listOf("你好");"64"->listOf("你");else->emptyList()}
-        },{raw,rows,hint->hints.offer(hint);views.offer(Pair(raw,rows))},onExit,hostScene=hostScene,learning=personalization,calibration=calibration,english=english,proConfig=pro,studio={studioViews.offer(it)},cloudTranslate=cloud,cloudAi=ai,clipboardHistory=history,writerOwner=owner,preserveDraft=preserve,requireNativeFullPinyin=nativePack != null)
+        },{raw,rows,hint->hints.offer(hint);views.offer(Pair(raw,rows))},onExit,contextEnabled=allowContext,hostScene=hostScene,learning=personalization,calibration=calibration,english=english,proConfig=pro,studio={studioViews.offer(it)},cloudTranslate=cloud,cloudAi=ai,clipboardHistory=history,writerOwner=owner,preserveDraft=preserve,requireNativeFullPinyin=nativePack != null)
         private val lexicon = java.nio.file.Files.createTempDirectory("ime-live-lexicon").toFile().apply {
             nativePack?.let { base ->
                 val manifest = JSONObject()
@@ -1334,7 +1334,7 @@ class ImeLiveSessionTest {
     }
     @Test fun autoClipboardUsesPersistentHistoryOneTimeAndDoesNotWriteBeforeClick(){
         val history={org.json.JSONArray("[{\"text\":\"本地历史内容\",\"age_ms\":1,\"pinned\":false}]")}
-        val h=Harness(pro="{\"clipboard\":true,\"clipboard_auto\":true}",history=history);try{
+        val h=Harness(allowContext = true, pro="{\"clipboard\":true,\"clipboard_auto\":true}",history=history);try{
             val row=h.await{it.second.any{r->r.id.startsWith("suggestion:")}}.second.first{it.id.startsWith("suggestion:")};assertEquals(0,h.editor.writes)
             h.model.chooseSuggestion(row);h.await{h.editor.writes==1};assertEquals("本地历史内容",h.editor.text)
             h.model.chooseSuggestion(row);h.model.input("x");h.await{it.first=="x"};assertEquals(1,h.editor.writes)
@@ -1370,7 +1370,7 @@ class ImeLiveSessionTest {
         } finally { h.model.close() }
     }
     @Test fun firstPredictionBackspaceDeletesFromEditorWithoutUndo(){
-        val h=Harness(FakeEditor().apply { applyLegacyDelete = true });try {
+        val h=Harness(allowContext = true, editor = FakeEditor().apply { applyLegacyDelete = true });try {
             h.model.input("n");h.model.input("i");h.model.input("h");h.model.input("a");h.model.input("o")
             val rows=h.await {it.first=="nihao"&&it.second.any {r->r.text=="你好"}}
             h.model.choose(rows.second.first {it.text=="你好"})
@@ -1511,7 +1511,7 @@ class ImeLiveSessionTest {
     }
     @Test fun onlyConfirmedContiguousWordsWithLearningEnabledAreRecorded() {
         for (allowed in listOf(true, false)) {
-            val h = Harness(personalization = allowed)
+            val h = Harness(allowContext = true, personalization = allowed)
             try {
                 h.model.input("nihao")
                 val word = h.await { it.second.any { row -> row.text == "你好" } }.second.first { it.text == "你好" }
@@ -1526,7 +1526,7 @@ class ImeLiveSessionTest {
         }
     }
     @Test fun confirmedChineseWordFusesActorDictionaryWithRimeWithoutAnotherWrite() {
-        val h = Harness()
+        val h = Harness(allowContext = true)
         try {
             h.model.input("nihao")
             val row = h.await { it.second.any { r -> r.text == "你好" } }.second.first { it.text == "你好" }
@@ -1540,7 +1540,7 @@ class ImeLiveSessionTest {
         } finally { h.model.close() }
     }
     @Test fun englishSpacePreservesLiteralTextAndPredictionIsExplicit(){
-        val h=Harness(english=true);try{
+        val h=Harness(allowContext = true, english=true);try{
             h.model.input("hello");h.await{it.first=="hello"};h.model.space()
             val next=h.await{it.second.any{r->r.id=="prediction"&&r.text=="world"}}
             assertEquals("hello ",h.editor.text);assertEquals(1,h.editor.writes)
@@ -1549,7 +1549,7 @@ class ImeLiveSessionTest {
         }finally{h.model.close()}
     }
     @Test fun stalePredictionAfterCursorMoveCannotWriteAtNewAnchor(){
-        val h=Harness(english=true);try{
+        val h=Harness(allowContext = true, english=true);try{
             h.model.input("hello");h.await{it.first=="hello"};h.model.space()
             val next=h.await{it.second.any{r->r.id=="prediction"}}
             val old=next.second.first{it.id=="prediction"}
