@@ -23,6 +23,14 @@ internal class ImeComputerStrip(
         var stopped = false
         var status = ""
         var renderer: java.lang.ref.WeakReference<ImeComputerStrip>? = null
+
+        fun appendDraft(value: String): Boolean {
+            if (!manual || stopped || pending != 0 || value.isEmpty() || value.length > 4096 - draft.length) return false
+            val next = draft + value
+            if (!ImeComputerConnection.validDraft(next)) return false
+            draft = next
+            return true
+        }
     }
     private var target by session::target
     private var manual by session::manual
@@ -70,7 +78,6 @@ internal class ImeComputerStrip(
         addView(header, LayoutParams(-1, 0, 1f))
         val row = LinearLayout(context).apply { gravity = Gravity.CENTER_VERTICAL }
         line.gravity = Gravity.START or Gravity.CENTER_VERTICAL; line.tag = "ime-computer-status"
-        line.ellipsize = TextUtils.TruncateAt.START
         row.addView(line, LayoutParams(0, -1, 1f))
         send.tag = "ime-computer-connect"; send.setTextColor(colors.accent)
         row.addView(send, LayoutParams(dp(88), -1))
@@ -156,8 +163,12 @@ internal class ImeComputerStrip(
     fun accept(value: String): Boolean {
         if (!isShown || stopped || target == null || ImeComputerConnection.target.value !== target) return false
         if (!manual) return dispatch(value)
-        if (pending != 0 || (draft + value).toByteArray().size > 4096) return false
-        draft += value; status = ""; refresh(); return true
+        if (pending != 0) return false
+        if (!session.appendDraft(value)) {
+            Toast.makeText(context, t("仅支持单行文字，最多 4096 字节", "Single line only, up to 4096 bytes"), Toast.LENGTH_SHORT).show()
+            return false
+        }
+        status = ""; refresh(); return true
     }
     private fun dispatch(value: String): Boolean {
         val selected = target ?: return false

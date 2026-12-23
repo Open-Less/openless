@@ -193,7 +193,10 @@ object ImeComputerConnection {
         return reply.join()
     }
 
-    internal fun validText(text: String) = text.length in 1..4096 && (text == " " || text.isNotBlank()) &&
+    internal fun validText(text: String) = validDraft(text) && (text == " " || text.isNotBlank())
+
+    // While editing, a run of spaces may still become a nonblank single line.
+    internal fun validDraft(text: String) = text.length in 1..4096 &&
         text.none { it.isISOControl() || it == '\u2028' || it == '\u2029' } &&
         text.toByteArray().size <= 4096 && Charsets.UTF_8.newEncoder().canEncode(text)
 

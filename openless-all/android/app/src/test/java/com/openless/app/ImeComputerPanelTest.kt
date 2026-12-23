@@ -30,6 +30,21 @@ class ImeComputerPanelTest {
         panel.layout(0, 0, panel.measuredWidth, panel.measuredHeight)
     }
 
+    @Test fun manualDraftRejectsUnsendableEditsWithoutChangingPriorText() {
+        val session = ImeComputerStrip.Session(null).apply { manual = true }
+        assertTrue(session.appendDraft("  "))
+        assertFalse(ImeComputerConnection.validText(session.draft))
+        assertTrue(session.appendDraft("好"))
+        for (value in listOf("\n第二行", "\t", "\u2028", "\u2029", "\uD800", "好".repeat(1364))) {
+            assertFalse(session.appendDraft(value))
+            assertEquals("  好", session.draft)
+        }
+        assertTrue(session.appendDraft("a".repeat(4091)))
+        assertTrue(ImeComputerConnection.validText(session.draft))
+        assertFalse(session.appendDraft("x"))
+        assertEquals(4096, session.draft.toByteArray().size)
+    }
+
     @Test fun manualDraftBackspaceKeepsWholeGlyphsAndShowsEditingEnd() {
         Robolectric.buildActivity(Activity::class.java).setup().use { owner ->
             val session = ImeComputerStrip.Session(null).apply { manual = true }
