@@ -732,6 +732,10 @@ impl Fcitx5InsertionSession {
 }
 
 impl TextInsertionSession for Fcitx5InsertionSession {
+    #[cfg(target_os = "linux")]
+    fn supports_polish_preview(&self) -> bool {
+        true
+    }
     fn supports_streaming(&self) -> bool {
         // CommitString cannot replace an earlier prefix. A revised transcript
         // or a focus change mid-stream would strand that prefix in the editor

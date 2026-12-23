@@ -1090,6 +1090,11 @@ pub trait TextInserter: Send + Sync {
 }
 
 pub trait TextInsertionSession: Send + Sync {
+    /// Polished partials can replace the current composition without committing it.
+    fn supports_polish_preview(&self) -> bool {
+        false
+    }
+
     /// Whether terminal delivery or cancellation errors leave native state requiring cleanup.
     fn retains_cleanup_on_terminal_error(&self) -> bool {
         false

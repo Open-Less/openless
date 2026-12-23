@@ -2172,6 +2172,7 @@ impl ActiveTextInsertion {
         resources: Arc<crate::voice_session::VoiceResourceHold>,
     ) -> Arc<Self> {
         let platform_streaming = platform.supports_streaming();
+        let polish_preview = platform.supports_polish_preview();
         // Composition already owns the target text until finish replaces it. Streaming
         // polish chunks would type alongside (or into) that composition and leave the
         // raw transcript behind, so the two paths are mutually exclusive.
@@ -2193,7 +2194,7 @@ impl ActiveTextInsertion {
             script: context.polish.chinese_script_preference,
             save_streamed_text_to_clipboard: context.insertion.save_streamed_text_to_clipboard,
             composition_input,
-            preview_polish: cfg!(target_os = "linux")
+            preview_polish: polish_preview
                 && composition_input
                 && context.insertion.streaming
                 && context.uses_llm_polisher()
@@ -21814,6 +21815,9 @@ mod tests {
 
     struct CompositionRecorder(Arc<Mutex<Vec<String>>>);
     impl TextInsertionSession for CompositionRecorder {
+        fn supports_polish_preview(&self) -> bool {
+            true
+        }
         fn supports_streaming(&self) -> bool {
             false
         }
@@ -21856,7 +21860,6 @@ mod tests {
         )
     }
 
-    #[cfg(target_os = "linux")]
     #[tokio::test]
     async fn composition_polish_previews_replace_instead_of_typing_twice() {
         let log = Arc::new(Mutex::new(Vec::new()));

@@ -163,6 +163,9 @@ impl Session {
     }
 }
 impl TextInsertionSession for Session {
+    fn supports_polish_preview(&self) -> bool {
+        self.sessions[0].supports_polish_preview()
+    }
     fn supports_streaming(&self) -> bool {
         self.sessions[0].supports_streaming()
     }

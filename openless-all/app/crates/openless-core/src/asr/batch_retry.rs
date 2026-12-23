@@ -164,7 +164,7 @@ mod tests {
         }
         assert!(!budget.allow_retry(true, false, false).await.unwrap());
 
-        let mut clamped =
+        let clamped =
             Budget::with_retry_count(&cancelled, Duration::from_secs(10), u8::MAX);
         assert_eq!(clamped.retries, 5);
     }
