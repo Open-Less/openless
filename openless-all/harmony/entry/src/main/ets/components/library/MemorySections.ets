@@ -130,11 +130,11 @@ export struct MemorySections {
     return installed;
   }
 
-  private optGroupWordCount(category: string): number {
+  private optGroupWordCount(category: string, enabledOnly: boolean): number {
     let words = 0;
     for (const meta of this.optGroupMeta(category)) {
       const info = this.optInstalled(meta.id);
-      if (info) words += info.count;
+      if (info && (!enabledOnly || info.enabled)) words += info.count;
     }
     return words;
   }
@@ -163,18 +163,19 @@ export struct MemorySections {
   }
 
   private optLevel1Hint(): string {
-    const total = optionalPackCatalogTotal();
-    if (!this.optLoaded) return '共 ' + OPT_META.length + ' 个分类 · 可导入 ' + total + ' 词 · 已装同步中…';
-    return '共 ' + OPT_META.length + ' 个分类 · 已装 ' + this.optTotalInstalledPacks() + '/' + OPT_META.length +
+    const summary = OPT_GROUPS.length + ' 个分类 · ' + OPT_META.length + ' 个词包 · 可导入 ' + optionalPackCatalogTotal() + ' 词';
+    if (!this.optLoaded) return summary + ' · 已装同步中…';
+    return summary + ' · 已装 ' + this.optTotalInstalledPacks() + '/' + OPT_META.length +
       ' · ' + this.optTotalInstalledWords(false) + ' 词 · 启用 ' + this.optTotalInstalledWords(true) + ' 词';
   }
 
   private optGroupHint(category: string): string {
     const metas = this.optGroupMeta(category);
     const catalog = this.optGroupCatalogTotal(category);
-    if (!this.optLoaded) return metas.length + ' 类 · 可导入 ' + catalog + ' 词 · 已装同步中…';
-    return metas.length + ' 类 · 可导入 ' + catalog + ' 词 · 已装 ' + this.optGroupInstalledCount(category) +
-      '/' + metas.length + '（' + this.optGroupWordCount(category) + ' 词）';
+    const summary = metas.length + ' 个词包 · 可导入 ' + catalog + ' 词';
+    if (!this.optLoaded) return summary + ' · 已装同步中…';
+    return summary + ' · 已装 ' + this.optGroupInstalledCount(category) + '/' + metas.length +
+      '（' + this.optGroupWordCount(category, false) + ' 词） · 启用 ' + this.optGroupWordCount(category, true) + ' 词';
   }
 
   private optPackHint(id: string): string {
@@ -742,7 +743,7 @@ export struct MemorySections {
                 }, (meta: OptMeta) => JSON.stringify([meta.id, this.optInfoFor(meta.id), this.optBusy === meta.id, this.optBusy.length === 0, this.optLoaded]))
               }
             }.width('100%')
-          }, (category: string) => JSON.stringify([category, this.optLoaded, this.optGroupInstalledCount(category), this.optGroupWordCount(category), this.optBusy]))
+          }, (category: string) => JSON.stringify([category, this.optLoaded, this.optGroupInstalledCount(category), this.optGroupWordCount(category, false), this.optGroupWordCount(category, true), this.optBusy]))
           Text('仅支持 OPENLESS1 分类文件（≤64 KiB）；导入后在本机启用，可独立启停。可一次多选文件，逐个按文件头分类导入。')
             .fontSize(12).fontColor(Palette.text3()).width('100%').padding({ left: 14, right: 14, top: 8, bottom: 12 })
         }
