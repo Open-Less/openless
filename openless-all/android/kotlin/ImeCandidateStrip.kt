@@ -588,7 +588,8 @@ internal class ImeCandidateStrip(
         val extent = trackExtent()
         if (rowTrack.layoutParams.width != extent) {
             rowTrack.layoutParams = rowTrack.layoutParams.apply { width = extent }
-            row.layoutParams = row.layoutParams.apply { width = rowTrack.left + extent }
+            // Keep the parent WRAP_CONTENT: inline spelling can change independently
+            // of the candidates and its previous layout width is no longer reliable.
         }
         val visibleCapacity = (viewport + dp(160)) / maxOf(1, dp(42) + dp(2)) + 3
         poolCapacity = if (items.size <= 128) items.size else visibleCapacity
@@ -631,13 +632,12 @@ internal class ImeCandidateStrip(
             if (extent > rowTrack.width) {
                 rowTrack.layoutParams.width = extent
                 rowTrack.right = rowTrack.left + extent
-                row.layoutParams.width = rowTrack.left + extent
                 row.right = row.left + rowTrack.left + extent
             }
         }
         // Fling/resize may briefly report an overscrolled offset. Keep the
         // terminal viewport bound rather than emptying the pool past the end.
-        val viewportStart = scroll.scrollX.coerceIn(0, (rowOffsets.last() - viewport).coerceAtLeast(0))
+        val viewportStart = (scroll.scrollX - rowTrack.left).coerceIn(0, (rowOffsets.last() - viewport).coerceAtLeast(0))
         val left = (viewportStart - dp(80)).coerceAtLeast(0)
         val right = viewportStart + viewport + dp(80)
         // Binary search the measured prefix; the rest is reached incrementally.

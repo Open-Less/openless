@@ -315,6 +315,29 @@ class ImeCandidateRaceTest {
         assertEquals("shijian候选7", target.text.toString())
     }
 
+    @Test fun inlineSpellingAndVirtualTrackShareOneHorizontalCoordinateSpace() {
+        val strip = ImeCandidateStrip(context, ImePalette.resolve(false), false)
+        val items = List(240) { ImeCandidateStrip.Item("词$it", {}) }
+        val scroll = strip.findViewWithTag<android.widget.HorizontalScrollView>("ime-candidate-horizontal-scroll")
+        val row = scroll.getChildAt(0) as android.view.ViewGroup
+        val track = row.getChildAt(1) as android.view.ViewGroup
+        for (prefix in listOf("wo xiang qu bei jing ".repeat(18), null)) {
+            strip.submit(items, preedit = prefix, composition = "same")
+            layout(strip); layout(strip)
+            assertEquals(track.right, row.width)
+            for (x in listOf(track.left + scroll.width, track.left + 2 * scroll.width, track.left, 0)) {
+                scroll.scrollTo(x, 0)
+                layout(strip)
+                if (x < track.left) continue
+                val pixel = scroll.scrollX - track.left + 4
+                assertTrue("missing cell at $pixel", (0 until track.childCount).any {
+                    val cell = track.getChildAt(it)
+                    cell.visibility == View.VISIBLE && cell.left <= pixel && cell.right >= pixel - 8
+                })
+            }
+        }
+    }
+
     @Test fun horizontalDragKeepsExtentAndOverlappingCellsWithoutParentLayout() {
         val strip = ImeCandidateStrip(context, ImePalette.resolve(false), false)
         val items = List(96) { ImeCandidateStrip.Item("词$it", {}) }
