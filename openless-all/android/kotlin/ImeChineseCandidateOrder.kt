@@ -74,12 +74,22 @@ internal object ImeChineseCandidateOrder {
             }
         }
         if (!ordered.any { isChineseCandidate(it.optString("text")) }) return ordered
-        return ordered.filterNot { row ->
+        val visible = ordered.filterNot { row ->
             val text = row.optString("text")
             val tail = text.takeLastWhile { it in 'a'..'z' }
             tail.length >= 2 && tail.length < text.length && raw.endsWith(tail) &&
                 text.dropLast(tail.length).all(::isPinyinHan) && row.optInt("consume_end", -1) == raw.length
         }
+        // A trailing n can decode as a standalone interjection. Prefer the
+        // matching phrase only if the actor explicitly leaves that n pending.
+        val first = visible.firstOrNull() ?: return visible
+        val text = first.optString("text")
+        if (!raw.endsWith('n') || raw.endsWith("'n") || text.length < 3 ||
+            text.last() !in "嗯唔" || first.optInt("consume_end", -1) != raw.length) return visible
+        val prefix = text.dropLast(1)
+        val exact = visible.firstOrNull { it.optInt("consume_end", -1) == raw.length - 1 &&
+            it.optString("text") == prefix } ?: return visible
+        return listOf(exact) + visible.filterNot { it === exact }
     }
 
     /** Stable display partition using an explicit native consumption boundary.

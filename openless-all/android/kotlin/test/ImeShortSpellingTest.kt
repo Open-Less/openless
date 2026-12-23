@@ -94,6 +94,14 @@ class ImeShortSpellingTest {
                 }
                 assertEquals(0, editor.writes)
                 model.space()
+                if (word == "nihaon") {
+                    assertEquals("你好", first)
+                    val remaining = await("n")
+                    assertEquals("你好", editor.text)
+                    assertEquals(1, editor.writes)
+                    assertTrue(remaining.any { it.text == "你" })
+                    continue
+                }
                 await("")
                 assertEquals(word, first, editor.text)
                 assertEquals(1, editor.writes)

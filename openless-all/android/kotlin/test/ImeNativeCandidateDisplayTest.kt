@@ -25,6 +25,16 @@ class ImeNativeCandidateDisplayTest {
         assertEquals(listOf(first), ImeChineseCandidateOrder.nativeMenu("d'", listOf(first, row("7", "d", 2))))
     }
 
+    @Test fun trailingNPrefersOnlyMatchingAuthorizedPrefixNotShorterHomographs() {
+        val first = row("1", "你好唔", 6)
+        val short = row("19", "你好", 3)
+        val exact = row("14", "你好", 5)
+        val rows = listOf(first, short, exact)
+        assertEquals(listOf(exact, first, short), ImeChineseCandidateOrder.nativeMenu("nihaon", rows))
+        assertEquals(rows.take(2), ImeChineseCandidateOrder.nativeMenu("nihaon", rows.take(2)))
+        assertEquals(rows, ImeChineseCandidateOrder.nativeMenu("nihao'n", rows))
+    }
+
     @Test fun latinFragmentsKeepTheirSlotsAndProviderOrder() {
         val rows = listOf(row("1", "你好啊", 5), row("2", "abcxyz", 5), row("3", "你好", 5), row("4", "hello", 5))
         val ordered = ImeChineseCandidateOrder.nativeSpelling("nihao", rows)
