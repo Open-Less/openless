@@ -338,6 +338,23 @@ class ImeCandidateRaceTest {
         }
     }
 
+    @Test fun virtualFlingBindsVisibleCellsBeforeTheNextLayout() {
+        val strip = ImeCandidateStrip(context, ImePalette.resolve(false), false)
+        strip.submit(List(360) { ImeCandidateStrip.Item("候选$it", {}) }, composition = "same")
+        layout(strip); layout(strip)
+        val scroll = strip.findViewWithTag<android.widget.HorizontalScrollView>("ime-candidate-horizontal-scroll")
+        val track = (scroll.getChildAt(0) as android.view.ViewGroup).getChildAt(1) as android.view.ViewGroup
+        for (step in listOf(1, 3, 6, 9, 4, 2, 0)) {
+            scroll.scrollTo(scroll.width * step, 0)
+            val center = scroll.scrollX + scroll.width / 2
+            assertTrue("blank viewport at step $step", (0 until track.childCount).any {
+                val child = track.getChildAt(it)
+                child.visibility == View.VISIBLE && child.left <= center && child.right >= center - 8
+            })
+            assertFalse(scroll.isLayoutRequested)
+        }
+    }
+
     @Test fun horizontalDragKeepsExtentAndOverlappingCellsWithoutParentLayout() {
         val strip = ImeCandidateStrip(context, ImePalette.resolve(false), false)
         val items = List(96) { ImeCandidateStrip.Item("词$it", {}) }

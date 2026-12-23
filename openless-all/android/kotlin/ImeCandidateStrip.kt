@@ -654,14 +654,19 @@ internal class ImeCandidateStrip(
         if (items.size <= 128) {
             for ((index, slot) in rowSlots.withIndex()) bindRowSlot(slot, index, styleChanged)
         } else {
-            for ((poolIndex, slot) in rowSlots.withIndex()) {
-                val index = start + (poolIndex - start % poolCapacity + poolCapacity) % poolCapacity
-                if (poolIndex >= poolCapacity || index >= end) {
-                    if (slot.item != null) expirePress(slot)
-                    slot.item = null
-                    slot.view!!.tag = null
-                    slot.view!!.visibility = INVISIBLE
-                } else bindRowSlot(slot, index, styleChanged)
+            rowTrack.recycling = scrolling && rowTrack.height > 0
+            try {
+                for ((poolIndex, slot) in rowSlots.withIndex()) {
+                    val index = start + (poolIndex - start % poolCapacity + poolCapacity) % poolCapacity
+                    if (poolIndex >= poolCapacity || index >= end) {
+                        if (slot.item != null) expirePress(slot)
+                        slot.item = null
+                        slot.view!!.tag = null
+                        slot.view!!.visibility = INVISIBLE
+                    } else bindRowSlot(slot, index, styleChanged)
+                }
+            } finally {
+                rowTrack.recycling = false
             }
         }
     }
@@ -689,6 +694,13 @@ internal class ImeCandidateStrip(
             params.topMargin = dp(4)
             params.bottomMargin = dp(4)
             view.layoutParams = params
+        }
+        // Scroll callbacks can run after parent layout. Move reused cells before this draw.
+        if (rowTrack.recycling && (view.isLayoutRequested || view.left != params.leftMargin || view.width != width)) {
+            val height = (rowTrack.height - params.topMargin - params.bottomMargin).coerceAtLeast(0)
+            view.measure(MeasureSpec.makeMeasureSpec(width, MeasureSpec.EXACTLY),
+                MeasureSpec.makeMeasureSpec(height, MeasureSpec.EXACTLY))
+            view.layout(params.leftMargin, params.topMargin, params.leftMargin + width, params.topMargin + height)
         }
     }
 
