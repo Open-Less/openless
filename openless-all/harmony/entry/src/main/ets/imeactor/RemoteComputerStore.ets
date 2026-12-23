@@ -130,7 +130,10 @@ export async function connectComputer(pairing: RemotePairing): Promise<void> {
       pairing.endpoints = endpoints;
       return;
     } catch (_) {
-      await disconnectComputer();
+      // Retry only teardown, never a text send. Do not open another endpoint
+      // while the native connection may still belong to the previous one.
+      try { await disconnectComputer(); }
+      catch (_) { await disconnectComputer(); }
     }
   }
   throw new Error('connection_failed');

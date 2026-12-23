@@ -28,9 +28,14 @@ const asset = {
 const calls = [];
 let reply = { ok: true, value: { connected: true } };
 const failingEndpoints = new Set();
+let failedDisconnects = 0;
 const nativeHost = { invokeAsync(command, args) {
   assert.equal(command, 'remote_text'); const parsed = JSON.parse(args); calls.push(parsed);
   if (parsed.action === 'connect' && failingEndpoints.has(parsed.endpoint)) return JSON.stringify({ ok: false, value: {} });
+  if (parsed.action === 'disconnect' && failedDisconnects > 0) {
+    failedDisconnects--;
+    return JSON.stringify({ ok: false, value: {} });
+  }
   return JSON.stringify(reply);
 } };
 const util = { TextEncoder: class { encodeInto(text) { return new TextEncoder().encode(text); } },
@@ -95,9 +100,16 @@ function processView() {
   // Connection fallback: first address refuses, second succeeds.
   const connectBase = calls.length;
   failingEndpoints.add(second);
+  failedDisconnects = 2;
+  await assert.rejects(ime.connectComputer(multiAddress));
+  await assert.rejects(ime.sendComputerText('未连接', second, fp), /changed_device/);
+  assert.deepEqual(calls.slice(connectBase).map(call => call.action), ['connect', 'disconnect', 'disconnect']);
+  const retryBase = calls.length;
+  failedDisconnects = 1;
   await ime.connectComputer(multiAddress);
   failingEndpoints.clear();
-  assert.deepEqual(calls.slice(connectBase).filter(call => call.action === 'connect').map(call => call.endpoint),
+  assert.deepEqual(calls.slice(retryBase).map(call => call.action), ['connect', 'disconnect', 'disconnect', 'connect']);
+  assert.deepEqual(calls.slice(retryBase).filter(call => call.action === 'connect').map(call => call.endpoint),
     [second, endpoint], 'connect tries each listed address in order until one succeeds');
   assert.equal(multiAddress.endpoint, endpoint, 'connection records the address that succeeded');
   assert.deepEqual(multiAddress.endpoints, [second, endpoint], 'connection keeps the full address list for later sends');
