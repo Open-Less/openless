@@ -124,6 +124,23 @@ class ImeC4PhrasesTest {
         assertEquals(listOf("hello friend", "hello again"), store.rank("hell", emptyList()))
     }
 
+    @Test fun externalEditRequiresFreshTapAndExternalPinInvalidatesSwipe() = withPanel {
+        val other = ImeQuickPhrases(context)
+        other.save("old phrase")
+        click("tab-phrases")
+        assertTrue(other.save("new phrase", "old phrase"))
+        click("phrase-item-0")
+        assertTrue(pasted.isEmpty())
+        click("phrase-item-0")
+        assertEquals(listOf("new phrase"), pasted)
+        other.toggle("new phrase")
+        swipe("phrase", "delete")
+        assertEquals(ImeQuickPhrases.Entry("new phrase", true), other.entries().first())
+        other.delete("new phrase")
+        click("phrase-item-0")
+        assertEquals(listOf("new phrase"), pasted)
+    }
+
     @Test fun newEditorAndBlockedPanelRevokePhraseAccess() = withPanel {
         swipe("clip", "save")
         val old = view("phrase-item-0")

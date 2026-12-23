@@ -126,7 +126,15 @@ internal class ImeClipboardPanel(
         editorToken = token
         val rendered = generation
         rows.removeAllViews()
-        val saved = if (showingPhrases) phrases.entries() else emptyList()
+        val phraseSnapshot = if (showingPhrases) phrases.snapshot() else null
+        val saved = phrases.entries(phraseSnapshot)
+        fun currentCard(): Boolean {
+            if (!rowCurrent(rendered)) return false
+            if (!showingPhrases || phraseSnapshot == phrases.snapshot()) return true
+            // A different panel edited the list. Never redirect a stale tap to the new row.
+            render(token, clips)
+            return false
+        }
         val texts = if (showingPhrases) saved.map { it.text } else entries
         val empty = if (showingPhrases) ui("暂无常用语，点 ＋ 新增", "Tap + to add a phrase") else ui("暂无剪贴板记录", "No clipboard history")
         if (texts.isEmpty()) rows.addView(label(empty).apply {
@@ -143,7 +151,7 @@ internal class ImeClipboardPanel(
             val shown = previewText(text)
             val preview = ImeEmojiText.safe(if (entry?.pinned == true) "↑  $shown" else shown)
             val card = previewButton(preview, "$id-item-$index") {
-                if (rowCurrent(rendered)) {
+                if (currentCard()) {
                     ++actionGeneration
                     if (entry == null) onPaste(text) else pastePhrase(text)
                 }
@@ -169,7 +177,7 @@ internal class ImeClipboardPanel(
             }
             fun action(name: String, title: String, run: () -> Unit) {
                 val click = {
-                    if (rowCurrent(rendered) && actions.isShown) {
+                    if (actions.isShown && currentCard()) {
                         opened?.close()
                         run()
                     }

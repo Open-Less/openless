@@ -12,8 +12,10 @@ internal class ImeQuickPhrases(context: Context) {
     private val prefs = context.getSharedPreferences("ime_saved_phrases", Context.MODE_PRIVATE)
     private val entriesKey = "entries"
 
-    fun entries(): List<Entry> {
-        val data = prefs.getString(entriesKey, null) ?: return emptyList()
+    fun snapshot(): String? = prefs.getString(entriesKey, null)
+
+    fun entries(data: String? = snapshot()): List<Entry> {
+        if (data == null) return emptyList()
         return runCatching {
             val array = JSONArray(data)
             List(array.length()) { i ->
@@ -66,10 +68,10 @@ internal class ImeQuickPhrases(context: Context) {
 
     @Synchronized fun rank(raw: String, native: List<String>): List<String> {
         val query = raw.lowercase().replace("'", "")
-        val snapshot = prefs.getString(entriesKey, null) ?: return native
+        val snapshot = snapshot() ?: return native
         if (query.isEmpty()) return native
         if (snapshot != indexed) {
-            index = entries().map { it.text to keys(it.text) }
+            index = entries(snapshot).map { it.text to keys(it.text) }
             indexed = snapshot
         }
         // Native triggers also cover alternate readings and pre-29 devices.
