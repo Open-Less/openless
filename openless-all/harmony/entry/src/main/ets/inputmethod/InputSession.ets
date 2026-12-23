@@ -1445,10 +1445,12 @@ class InputSession {
           presentationId: this.generation + ':' + lease + ':' + contentKey, consumeStart: -1, consumeEnd: -1 };
       });
       // Keep the default Rime selection first and preserve native tokens.
-      incoming.sort((a: CandidateHandle, b: CandidateHandle): number => {
-        const rank = (h: CandidateHandle): number => !h.external && h.token === '0' ? 0 : words.includes(h.text) ? 1 : 2;
-        return rank(a) - rank(b);
-      });
+      const rank = (h: CandidateHandle): number => {
+        if (!h.external && h.token === '0') return 0;
+        const index = words.indexOf(h.text);
+        return index < 0 ? words.length + 1 : index + 1;
+      };
+      if (words.length) incoming.sort((a: CandidateHandle, b: CandidateHandle): number => rank(a) - rank(b));
       // Never rebind an exposed cloud slot to a later same-text local token.
       // A withdrawn slot remains visible but the authority gate below revokes it.
       const exposedTokens = new Set<string>(this.exposedHandles.map((old: CandidateHandle) => JSON.stringify([old.source, old.token])));
