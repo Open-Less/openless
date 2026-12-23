@@ -4,6 +4,7 @@ import { curves, LengthMetrics } from '@kit.ArkUI';
 import { CredentialsPage } from './CredentialsPage';
 import { usesSystemDictation } from '../common/DictationRoute';
 import { ImeSettings } from '../components/settings/ImeSettings';
+import { SettingsTypingTest } from '../components/settings/SettingsTypingTest';
 import { SettingsInfo } from '../components/settings/SettingsInfo';
 import { HELP_SECTIONS, PRIVACY_SECTIONS, RELEASE_SECTIONS, SupportDocument, TERMS_SECTIONS } from
   '../components/settings/SupportDocument';
@@ -92,8 +93,8 @@ const GROUP_SPECS: SettingsGroupSpec[] = [
     symbol: 'square_grid_2x2',
     keywords: '键盘与输入 键盘 键盘扩展 输入 输入法 输入法接入 剪贴板 布局 外观 九键 双拼 五笔 模糊音 数字行 字号 候选 声音 震动 手势 长按 自动空格 反馈 翻译输出语言 词库学习 自动学习 纠错 typing translation vocabulary keyboard input ime clipboard'
   },
-  { id: 'typing', title: '打字设置', symbol: 'edit',
-    keywords: '打字 翻译输出语言 词库学习 自动学习 纠错 typing translation vocabulary' },
+  { id: 'typing', title: '输入习惯', symbol: 'edit',
+    keywords: '输入习惯 打字设置 打字 翻译输出语言 词库学习 自动学习 纠错 模糊拼音 模糊音 typing translation vocabulary fuzzy' },
   { id: 'audio', title: '语音增强', symbol: 'mic',
     keywords: '语音增强 音频处理 提示音 静音 audio enhancement mute cue' },
   { id: 'licenses', title: '开源许可', symbol: 'list', keywords: '开源 许可 协议 署名 license' },
@@ -1919,6 +1920,26 @@ export struct SettingsPage {
         RowItem({ title: '2. 切换键盘', subtitle: '点击任意文本框，在系统输入法切换菜单中选择 OpenLess 输入法。', showDivider: false })
       }
     } else if (this.route === 'settings-keyboard') {
+      SettingsSection({ title: '键盘状态' }) {
+        RowItem({
+          symbol: 'square_grid_2x2',
+          title: 'OpenLess 输入法',
+          value: this.capabilities.supportsImeInput === true ? '已内置' : '未接入',
+          subtitle: '已内置于应用；在任意文本框聚焦时唤起使用',
+          showDivider: false
+        }).id('settings-keyboard-enabled-status')
+      }
+      SettingsSection({ title: '试打' }) {
+        RowItem({
+          symbol: 'edit',
+          title: '空白试打',
+          value: '不保存',
+          subtitle: '本地空白框：退出清空、不保存、不发送、不联网',
+          showChevron: true,
+          showDivider: false,
+          onTap: () => Nav.go('settings-keyboard-typing-test')
+        }).id('settings-keyboard-typing-test-entry')
+      }
       SettingsSection({ title: '键盘与输入' }) {
         ForEach(Nav.settingsItems().filter((entry: SettingsDestination) => entry.id.startsWith('settings-ime-')),
           (entry: SettingsDestination, index: number) => {
@@ -1926,6 +1947,12 @@ export struct SettingsPage {
               showDivider: entry.id !== 'settings-ime-experimental', onTap: () => Nav.go(entry.id) })
           }, (entry: SettingsDestination) => entry.id)
       }
+    } else if (this.route === 'settings-keyboard-typing-test') {
+      SettingsSection({ title: '空白试打', footer: '本地空白框：退出清空、不保存、不发送、不联网。用于确认键盘能否唤起，与顶部设置搜索框相互独立。' }) {
+        SettingsTypingTest()
+      }
+    } else if (this.route === 'settings-keyboard-fuzzy') {
+      ImeSettings({ group: 'fuzzy' })
     } else {
       ImeSettings({ group: this.route.substring('settings-ime-'.length) })
     }

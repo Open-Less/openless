@@ -1,6 +1,5 @@
 import { IME_CLIPBOARD_EPOCH_KEY, IME_CLIPBOARD_HISTORY_KEY, imeGroupDir, openImePreferences } from '../../common/ImeSharing';
 import { fileIo } from '@kit.CoreFileKit';
-import { KEYBOARD_SURFACE_IDS, KEYBOARD_SURFACE_LABELS, normalizeKeyboardSurface } from '../../inputmethod/ImeKeyboardMode';
 import { Nav } from '../Nav';
 import { common } from '@kit.AbilityKit';
 import { preferences } from '@kit.ArkData';
@@ -12,6 +11,7 @@ import { FUZZY_GROUPS, FuzzyGroup, applyFuzzyGroup, fuzzyGroupsFromMask, normali
 import { Palette, Radius } from '../../common/Theme';
 import { RowItem, notify } from '../Kit';
 import { ImeSettingSwitch } from './ImeSettingSwitch';
+import { SettingsEntryRow } from './SettingsEntryRow';
 import { SettingsSection } from './SettingsSection';
 import { I18n } from '../../common/I18n';
 import { SettingsActionSheet, SettingsSheetHeader } from './SettingsOverlays';
@@ -55,8 +55,7 @@ export struct ImeSettings {
   @State private phrasePinned: boolean = false;
   @State private previous: string = '';
   @State private status: string = '加载输入法本机设置…';
-  @State private heightVp: number = 300;
-  @State private heightPreview: number = 300;
+  @State private keyFontPreview: number = 22;
   // G1 read-only summaries (spec #1.4/#1.5): floating scale/position are
   // edited in-keyboard (PanelLayout drag/edges); here they are displayed
   // and resettable, never faked as editable sliders.
@@ -87,14 +86,13 @@ export struct ImeSettings {
       values.set('float_height', await layout.get('float_height', 0));
       values.set('x', await layout.get('x', 0.5));
       values.set('y', await layout.get('y', 0.7));
-      const height = Number(await layout.get('height', 300));
       const raw = await store.get('actorPro', '{}');
       const config = JSON.parse(typeof raw === 'string' ? raw : '{}') as LiveProConfig;
       if (!config || typeof config !== 'object' || Array.isArray(config)) throw new Error('invalid IME config');
       if (config.snippets && !ImePhraseCatalog.validate(config.snippets)) throw new Error('invalid phrase catalog');
       if (!this.alive || epoch !== this.epoch) return;
-      this.heightVp = Number.isFinite(height) ? Math.max(220, Math.min(420, height)) : 300;
-      this.heightPreview = this.heightVp;
+      this.keyFontPreview = [20, 22, 24, 26].includes(this.numFrom(values, 'key_font_size', 22))
+        ? this.numFrom(values, 'key_font_size', 22) : 22;
       const scaleRaw = Number(values.get('scale'));
       this.floatScale = Number.isFinite(scaleRaw) ? Math.max(0.8, Math.min(1.2, scaleRaw)) : 1;
       const fw = Number(values.get('float_width'));
@@ -111,6 +109,9 @@ export struct ImeSettings {
   }
   private flag(key: string, fallback: boolean = false): boolean { return this.values.has(key) ? this.values.get(key) === true : fallback; }
   private num(key: string, fallback: number): number { const value = this.values.get(key); return typeof value === 'number' ? value : fallback; }
+  private numFrom(values: Map<string, preferences.ValueType>, key: string, fallback: number): number {
+    const value = values.get(key); return typeof value === 'number' ? value : fallback;
+  }
   // Resolve the effective fuzzy group selection: the dedicated
   // `pinyin_fuzzy_groups` key is authoritative when present in the
   // store; otherwise derive from the legacy 10-bit actorPro mask.
@@ -129,8 +130,44 @@ export struct ImeSettings {
     const mask = normalizeFuzzyMask(this.config.fuzzy);
     return group.bits.every((bit: number) => (mask & (1 << bit)) !== 0);
   }
-  private async saveFuzzyGroup(groupId: string, enabled: boolean): Promise<boolean> {
+  /** Master switch: explicit key wins; legacy installs derive it from the selection. */
+  private fuzzyEnabled(): boolean {
+    const raw = this.values.get('pinyin_fuzzy_enabled');
+    if (typeof raw === 'boolean') return raw;
+    return this.fuzzyGroups().length > 0 || normalizeFuzzyMask(this.config.fuzzy) !== 0;
+  }
+  private fuzzyRetainedGroups(): string[] {
+    const raw = this.values.get('pinyin_fuzzy_groups_retained');
+    if (typeof raw === 'string') return parseFuzzyGroups(raw);
+    return this.fuzzyGroups();
+  }
+  private fuzzySummary(): string {
+    return this.fuzzyEnabled() ? '已开启 · ' + this.fuzzyGroups().length.toString() + ' 组' : '已关闭';
+  }
+  private async saveFuzzyEnabled(enabled: boolean): Promise<boolean> {
     if (!this.ready || this.busy || !this.store) return false;
+    if (enabled) {
+      const groups = this.fuzzyGroups().length > 0 ? this.fuzzyGroups() : this.fuzzyRetainedGroups();
+      if (groups.length > 0 && this.fuzzyGroups().length === 0) {
+        if (!await this.save('pinyin_fuzzy_groups', serializeFuzzyGroups(groups))) return false;
+        const next = JSON.parse(JSON.stringify(this.config)) as LiveProConfig;
+        let mask = 0;
+        groups.forEach((id: string) => { mask = applyFuzzyGroup(mask, id, true); });
+        next.fuzzy = mask;
+        if (!await this.save('actorPro', JSON.stringify(next))) return false;
+      }
+      return this.save('pinyin_fuzzy_enabled', true);
+    }
+    // Off: retain the selection for re-enable, clear the effective keys the keyboard reads.
+    if (!await this.save('pinyin_fuzzy_groups_retained', serializeFuzzyGroups(this.fuzzyGroups()))) return false;
+    const next = JSON.parse(JSON.stringify(this.config)) as LiveProConfig;
+    next.fuzzy = 0;
+    if (!await this.save('actorPro', JSON.stringify(next))) return false;
+    if (!await this.save('pinyin_fuzzy_groups', '')) return false;
+    return this.save('pinyin_fuzzy_enabled', false);
+  }
+  private async saveFuzzyGroup(groupId: string, enabled: boolean): Promise<boolean> {
+    if (!this.ready || this.busy || !this.store || !this.fuzzyEnabled()) return false;
     const groups = enabled
       ? this.fuzzyGroups().concat(groupId)
       : this.fuzzyGroups().filter((id: string) => id !== groupId);
@@ -154,9 +191,10 @@ export struct ImeSettings {
       if (!this.alive || epoch !== this.epoch) return false;
       const values = new Map(this.values); values.set(key, value); this.values = values;
       if (key === 'actorEnabled') this.actorEnabled = value === true;
+      if (key === 'key_font_size' && typeof value === 'number') this.keyFontPreview = value;
       if (key === 'actorPro' && typeof value === 'string') this.config = JSON.parse(value) as LiveProConfig;
       this.failed = false;
-      const reserved = (key === 'actorPro' && !activePro) || ['pinyin_fuzzy_groups', 'actorLearning',
+      const reserved = (key === 'actorPro' && !activePro) || ['pinyin_fuzzy_groups', 'pinyin_fuzzy_groups_retained', 'actorLearning',
         'actorCalibration', 'letterGestureMode', 'autoSpaceDigits', 'autoSpaceLetters', 'doubleSpace'].includes(key);
       this.status = reserved ? '偏好已保存，当前默认键盘不使用此设置。' : '已保存 · 键盘重新加载时生效。';
       return true;
@@ -190,7 +228,6 @@ export struct ImeSettings {
   private selected(): number {
     if (this.choice === 'scheme') return SCHEMES.indexOf(this.config.scheme || 'full');
     if (this.choice === 'mode') return ['standard', 'split', 'floating', 'onehand'].indexOf(String(this.values.get('mode') || 'standard'));
-    if (this.choice === 'keyboard_surface') return KEYBOARD_SURFACE_IDS.indexOf(normalizeKeyboardSurface(String(this.values.get('keyboard_surface') || 'pinyin26')));
     if (this.choice === 'letterGestureMode') return ['NormalTap', 'Glide', 'OverlayHandwriting', 'SwipeCursor'].indexOf(String(this.values.get('letterGestureMode') || (this.flag('actorGlide') ? 'Glide' : 'NormalTap')));
     if (this.choice === 'holdDelay') return [250, 350, 500, 650, 800].indexOf(this.num('holdDelay', 350));
     if (this.choice === 'swipeDistance') return [18, 26, 36, 48, 64].indexOf(this.num('swipeDistance', 26));
@@ -209,7 +246,6 @@ export struct ImeSettings {
       this.save('actorPro', JSON.stringify(next));
     } else if (this.choice === 'letterGestureMode') this.save(this.choice, ['NormalTap', 'Glide', 'OverlayHandwriting', 'SwipeCursor'][index]);
     else if (this.choice === 'mode') this.save('mode', ['standard', 'split', 'floating', 'onehand'][index]);
-    else if (this.choice === 'keyboard_surface') this.save(this.choice, KEYBOARD_SURFACE_IDS[index]);
     else if (this.choice === 'holdDelay') this.save(this.choice, [250, 350, 500, 650, 800][index]);
     else if (this.choice === 'swipeDistance') this.save(this.choice, [18, 26, 36, 48, 64][index]);
     else if (this.choice === 'key_font_size') this.save(this.choice, [20, 22, 24, 26][index]);
@@ -357,35 +393,28 @@ export struct ImeSettings {
       }
     } finally { if (this.alive && epoch === this.epoch) this.busy = false; }
   }
-  private async setHeight(height: number): Promise<void> {
-    if (this.busy || !this.ready) return;
-    this.heightPreview = height;
-    if (await this.save('height', height)) this.heightVp = height;
-    else this.heightPreview = this.heightVp;
+  private async setKeyFontSize(size: number): Promise<void> {
+    this.keyFontPreview = size;
+    if (!await this.save('key_font_size', size)) this.keyFontPreview = this.num('key_font_size', 22);
   }
 
   @Builder
   private keyboardSize() {
-    SettingsSection({ title: '键盘大小', footer: '高度用于固定键盘，悬浮键盘可在输入法工具栏中单独缩放。' }) {
+    SettingsSection({ title: '按键字号', footer: '拖动调整，保存后键盘重新加载时生效。' }) {
       Column() {
         Row({ space: 10 }) {
-          Text('键盘高度').fontSize(16).fontWeight(500).fontColor(Palette.text1()).layoutWeight(1)
-          Text(Math.round(this.heightPreview / 3).toString() + '%').fontSize(13).fontColor(Palette.text2())
-          if (this.heightPreview !== 300) {
-            Button('重置').height(36).backgroundColor(Color.Transparent).fontColor(Palette.accent())
-              .onClick(() => this.setHeight(300))
-          }
+          Text('按键字号').fontSize(16).fontWeight(500).fontColor(Palette.text1()).layoutWeight(1)
+          Text(this.keyFontPreview.toString() + ' vp').fontSize(13).fontColor(Palette.text2())
         }.width('100%').height(44)
-        Slider({ value: this.heightPreview / 3, min: 90, max: 120, step: 5 })
-          .width('100%').selectedColor(Palette.accent()).accessibilityText('键盘高度百分比')
+        Slider({ value: this.keyFontPreview, min: 20, max: 26, step: 2 })
+          .width('100%').selectedColor(Palette.accent()).accessibilityText('按键字号')
           .onChange((value: number, mode: SliderChangeMode) => {
             if (this.busy || !this.ready) return;
-            this.heightPreview = Math.round(value * 3);
-            if (mode === SliderChangeMode.End || mode === SliderChangeMode.Click) this.setHeight(this.heightPreview);
+            const size = Math.max(20, Math.min(26, Math.round(value / 2) * 2));
+            this.keyFontPreview = size;
+            if (mode === SliderChangeMode.End || mode === SliderChangeMode.Click) this.setKeyFontSize(size);
           })
       }.width('100%').padding({ left: 16, right: 16, bottom: 10 })
-      RowItem({ title: '按键字号', value: this.num('key_font_size', 22).toString(), showChevron: true,
-        onTap: () => this.open('key_font_size', '按键字号', ['小 · 20', '标准 · 22', '大 · 24', '特大 · 26']) })
     }
   }
 
@@ -411,11 +440,8 @@ export struct ImeSettings {
       }
       if (this.group === 'layout') {
         this.keyboardSize()
-        SettingsSection({ title: '键盘布局与形态', footer: '保存后在键盘重新加载时生效；悬浮缩放与位置在键盘内「键盘大小」中拖拽调整。' }) {
-          RowItem({ title: '键盘形态', value: ['普通', '拇指分体', '悬浮窗', '单手'][Math.max(0, ['standard', 'split', 'floating', 'onehand'].indexOf(String(this.values.get('mode') || 'standard')))], showChevron: true, onTap: () => this.open('mode', '键盘形态', ['普通', '拇指分体', '悬浮窗', '单手']) })
-          ImeSettingSwitch({ label: '单手靠左', hint: '关闭为单手靠右；仅「单手」形态生效', checked: this.flag('actorLeftHand'), onToggle: (value: boolean) => this.save('actorLeftHand', value) })
-          RowItem({ title: '悬浮键盘缩放', value: '×' + this.floatScale.toFixed(2) + ' · ' + this.floatSummary, subtitle: '在键盘内拖拽四边或工具栏缩放；此处仅显示与重置' })
-          RowItem({ title: '重置悬浮缩放至 ×1.00', onTap: () => this.resetFloat() })
+        SettingsSection({ title: '键盘布局' }) {
+          ImeSettingSwitch({ label: '单手靠左', hint: '关闭为单手靠右；在键盘内切换单手形态后生效', checked: this.flag('actorLeftHand'), onToggle: (value: boolean) => this.save('actorLeftHand', value) })
         }
       }
       if (this.group === 'feedback') {
@@ -441,7 +467,7 @@ export struct ImeSettings {
       if (this.group === 'layout') {
         SettingsSection({ title: '候选与手写外观' }) {
           ImeSettingSwitch({ label: '显示数字行', checked: this.flag('numberRowEnabled', true), onToggle: (value: boolean) => this.save('numberRowEnabled', value) })
-          ImeSettingSwitch({ label: '拼音显示在候选栏', hint: '横向空间不足或展开候选时，拼音仍显示在上方', checked: this.flag('preeditCandidates'), onToggle: (value: boolean) => this.save('preeditCandidates', value) })
+          ImeSettingSwitch({ label: '拼音显示在候选栏', hint: '开启：拼音与候选同行；关闭：拼音浮在候选栏上方；展开候选或横向空间不足时仍在上方', checked: this.flag('preeditCandidates'), onToggle: (value: boolean) => this.save('preeditCandidates', value) })
           RowItem({ title: '候选字号', value: ['小', '标准', '大'][this.num('candidateSize', 1)], onTap: () => this.open('candidateSize', '候选字号', ['小 · 16', '标准 · 18.5', '大 · 22']) })
           RowItem({ title: '手写笔锋粗细', value: String(this.num('inkWidth', 3)), onTap: () => this.open('inkWidth', '手写笔锋', ['纤细 · 1', '标准 · 3', '粗 · 5', '特粗 · 8']) })
           RowItem({ title: '手写颜色', value: ['蓝', '黑', '红'][this.num('inkColor', 0)], onTap: () => this.open('inkColor', '手写颜色', ['蓝', '黑', '红']) })
@@ -449,8 +475,7 @@ export struct ImeSettings {
         }
       }
       if (this.group === 'schemes') {
-        SettingsSection({ title: '方案与输入', footer: '可在键盘上切换输入方式。下次打开时使用上次选择的键盘面。' }) {
-          RowItem({ title: '默认键盘面', value: KEYBOARD_SURFACE_LABELS[KEYBOARD_SURFACE_IDS.indexOf(normalizeKeyboardSurface(String(this.values.get('keyboard_surface') || 'pinyin26')))], subtitle: '下次聚焦键盘时打开此面；键盘内切换也会更新此项', showChevron: true, onTap: () => this.open('keyboard_surface', '默认键盘面', KEYBOARD_SURFACE_LABELS) })
+        SettingsSection({ title: '方案与输入', footer: '可在键盘上切换输入方式。下次打开时使用键盘内上次选择的键盘面。' }) {
           ImeSettingSwitch({ label: '云拼音候选', hint: '开启后将当前拼音发送查询云候选；默认关闭，密码框与基础模式不发送', checked: this.flag('enabled'), onToggle: (value: boolean) => this.save('enabled', value) })
           ImeSettingSwitch({ label: 'Shift 单击锁定大写', hint: '开启后单击 Shift 直接锁定大写，再次单击释放；关闭时大写只保持一个字母', checked: this.flag('shiftLock'), onToggle: (value: boolean) => this.save('shiftLock', value) })
           RowItem({ title: '万象 LTS 模型', value: this.model, subtitle: '可选离线语言模型 · 382 MB，未安装时使用基础词库。' })
@@ -459,13 +484,26 @@ export struct ImeSettings {
           RowItem({ title: '中文输入方案', value: SCHEME_NAMES[Math.max(0, SCHEMES.indexOf(this.config.scheme || 'full'))], showChevron: true, onTap: () => this.open('scheme', '输入方案', SCHEME_NAMES) })
           ImeSettingSwitch({ label: '繁体输出', checked: this.config.traditional === true, onToggle: (value: boolean) => this.pro('traditional', value) })
         }
-        SettingsSection({ title: '模糊音（备用方案）', footer: '可多选。仅兼容的 Rime 方案使用，默认全拼不生效。' }) {
+
+      }
+      if (this.group === 'fuzzy') {
+        SettingsSection({ title: '模糊拼音', footer: '关闭时保留已选分项，重新开启后恢复生效。仅兼容的 Rime 方案使用，默认全拼不生效。' }) {
+          ImeSettingSwitch({ label: '模糊拼音', hint: '开启后按下方分项匹配近似拼音', checked: this.fuzzyEnabled(), onToggle: (value: boolean) => this.saveFuzzyEnabled(value) })
+        }
+        SettingsSection({ title: '分项', footer: '可多选。总开关关闭时分项保持原选择，重新开启后恢复生效。' }) {
           ForEach(FUZZY_GROUPS, (group: FuzzyGroup) => {
-            ImeSettingSwitch({ label: group.labelZh, checked: this.fuzzyGroupChecked(group.id), onToggle: (value: boolean) => this.saveFuzzyGroup(group.id, value) })
+            ImeSettingSwitch({ label: group.labelZh, checked: this.fuzzyGroupChecked(group.id), disabled: !this.fuzzyEnabled(), onToggle: (value: boolean) => this.saveFuzzyGroup(group.id, value) })
           }, (group: FuzzyGroup) => group.id)
         }
       }
       if (this.group === 'assist') {
+        SettingsSection({ title: '模糊拼音' }) {
+          SettingsEntryRow({
+            title: '模糊拼音', subtitle: '总开关与各音组分项', symbol: 'sparkles', color: '#FF9500',
+            value: this.fuzzySummary(), showDivider: false,
+            onTap: () => Nav.go('settings-keyboard-fuzzy')
+          }).id('settings-entry-settings-keyboard-fuzzy')
+        }
         SettingsSection({ title: '润色与翻译', footer: '从键盘工具栏手动发起，需允许完整访问。' }) {
           ImeSettingSwitch({ label: 'AI 润色', hint: '生成与写入分别确认，不发送字段全文', checked: this.config.ai_panel !== false, onToggle: (value: boolean) => this.pro('ai_panel', value) })
           ImeSettingSwitch({ label: '翻译输入', checked: this.config.translation !== false, onToggle: (value: boolean) => this.pro('translation', value) })

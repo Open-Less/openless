@@ -1,5 +1,7 @@
 import { VocabPreset } from '../../data/Api';
-import { ImeVocabulary, LocalVocabulary, LocalPack, LocalWord } from '../../data/ImeVocabulary';
+import { ImeVocabulary, LocalVocabulary, LocalPack, LocalWord, optionalPackList, installOptionalPack, enableOptionalPack } from '../../data/ImeVocabulary';
+import { OptionalPackInfo, OPTIONAL_PACKS, OPTIONAL_PACK_GROUPS, optionalPackCatalogCount, optionalPackCatalogTotal, optionalPackCategory } from '../../data/ImeOptionalPacks';
+import { fileIo as fs, picker } from '@kit.CoreFileKit';
 import { UpstreamVocabFetcher, MAX_UPSTREAM_WORDS } from '../../data/UpstreamVocabFetcher';
 import { UpstreamVocabSource } from '../../data/BuiltinPresets';
 import { imeVocabularyDir } from '../../common/ImeSharing';
@@ -8,6 +10,26 @@ import { Motion, Palette, Space, Type } from '../../common/Theme';
 import { Group, InputField, PrimaryButton, Tag, TextButton, notify } from '../Kit';
 import { symbolOf } from '../Icons';
 import { common } from '@kit.AbilityKit';
+
+interface OptMeta { id: string; name: string; category: string; catalogCount: number; }
+
+// Fixed 16 optional OPENLESS1 categories. The registry of record is
+// OPTIONAL_PACKS in data/ImeOptionalPacks.ets (id / name / category /
+// built-in available count); this page only derives display metadata
+// from it. Install/enable state always comes from the backend via
+// optionalPackList() and is keyed by the namespaced pack id, so the
+// preset pack literally named 'medical' (joined codes) is never
+// conflated with the optional 'openless1:medical' pack (spaced codes):
+// the two stay isolated in storage, counts, and toggles.
+const OPT_META: OptMeta[] = OPTIONAL_PACKS.map((pack: OptionalPackInfo): OptMeta => ({
+  id: pack.id,
+  name: pack.name,
+  category: pack.category ?? optionalPackCategory(pack.id),
+  catalogCount: pack.catalogCount ?? pack.count
+}));
+
+const OPT_GROUPS: string[] = OPTIONAL_PACK_GROUPS.slice();
+const OPT_MAX_BYTES: number = 65536;
 
 @Component
 export struct MemorySections {
@@ -23,6 +45,14 @@ export struct MemorySections {
   @State private limit: number = 40;
   @State private downloading: string[] = [];
   @State private downloadFailed: string[] = [];
+  @State private optList: OptionalPackInfo[] = [];
+  // False until the first successful optionalPackList() read. Until then
+  // installed counts are unknown and must be shown as such, never as 0.
+  @State private optLoaded: boolean = false;
+  @State private optBusy: string = '';
+  @State private optError: string = '';
+  private optDestroyed: boolean = false;
+  private optGeneration: number = 0;
   private dir: string = '';
   private legacyDir: string = '';
   private dirReady: boolean = false;
@@ -53,6 +83,107 @@ export struct MemorySections {
       return;
     }
     this.refreshFromDisk();
+  }
+
+  aboutToDisappear(): void {
+    // Invalidate any in-flight picker/import/toggle so its continuation
+    // cannot update state after this component is gone.
+    this.optDestroyed = true;
+    this.optGeneration++;
+  }
+
+  private optAlive(generation: number): boolean {
+    return !this.optDestroyed && generation === this.optGeneration;
+  }
+
+  private refreshOptional(): void {
+    if (!this.dir || !this.dirReady) return;
+    try {
+      const list = optionalPackList(this.dir);
+      if (Array.isArray(list)) {
+        this.optList = list;
+        this.optLoaded = true;
+      }
+    } catch (_) { /* keep last good snapshot (and its loaded flag) */ }
+  }
+
+  // ---- Optional-pack display helpers (level 1 / level 2) ----
+  // Catalog counts (what can be imported) come from OPTIONAL_PACKS;
+  // installed counts come only from optionalPackList(). They are kept
+  // apart in every label: '可导入 N 词' vs '已装 M 词'.
+
+  private optGroupMeta(category: string): OptMeta[] {
+    return OPT_META.filter((m: OptMeta): boolean => m.category === category);
+  }
+
+  private optInstalled(id: string): OptionalPackInfo | undefined {
+    if (!this.optLoaded) return undefined;
+    const info = this.optList.find((p: OptionalPackInfo): boolean => p.id === id);
+    return info && info.count > 0 ? info : undefined;
+  }
+
+  private optGroupInstalledCount(category: string): number {
+    let installed = 0;
+    for (const meta of this.optGroupMeta(category)) {
+      if (this.optInstalled(meta.id)) installed++;
+    }
+    return installed;
+  }
+
+  private optGroupWordCount(category: string): number {
+    let words = 0;
+    for (const meta of this.optGroupMeta(category)) {
+      const info = this.optInstalled(meta.id);
+      if (info) words += info.count;
+    }
+    return words;
+  }
+
+  private optGroupCatalogTotal(category: string): number {
+    let total = 0;
+    for (const meta of this.optGroupMeta(category)) total += meta.catalogCount;
+    return total;
+  }
+
+  private optTotalInstalledPacks(): number {
+    let installed = 0;
+    for (const meta of OPT_META) {
+      if (this.optInstalled(meta.id)) installed++;
+    }
+    return installed;
+  }
+
+  private optTotalInstalledWords(enabledOnly: boolean): number {
+    let words = 0;
+    for (const meta of OPT_META) {
+      const info = this.optInstalled(meta.id);
+      if (info && (!enabledOnly || info.enabled)) words += info.count;
+    }
+    return words;
+  }
+
+  private optLevel1Hint(): string {
+    const total = optionalPackCatalogTotal();
+    if (!this.optLoaded) return '共 ' + OPT_META.length + ' 个分类 · 可导入 ' + total + ' 词 · 已装同步中…';
+    return '共 ' + OPT_META.length + ' 个分类 · 已装 ' + this.optTotalInstalledPacks() + '/' + OPT_META.length +
+      ' · ' + this.optTotalInstalledWords(false) + ' 词 · 启用 ' + this.optTotalInstalledWords(true) + ' 词';
+  }
+
+  private optGroupHint(category: string): string {
+    const metas = this.optGroupMeta(category);
+    const catalog = this.optGroupCatalogTotal(category);
+    if (!this.optLoaded) return metas.length + ' 类 · 可导入 ' + catalog + ' 词 · 已装同步中…';
+    return metas.length + ' 类 · 可导入 ' + catalog + ' 词 · 已装 ' + this.optGroupInstalledCount(category) +
+      '/' + metas.length + '（' + this.optGroupWordCount(category) + ' 词）';
+  }
+
+  private optPackHint(id: string): string {
+    const catalog = optionalPackCatalogCount(id);
+    const available = catalog >= 0 ? '可导入 ' + catalog + ' 词' : '可导入词数未知';
+    if (!this.optLoaded) return available + ' · 已装同步中…';
+    const info = this.optInstalled(id);
+    if (!info) return available + ' · 未安装';
+    return available + ' · 已装 ' + info.count + ' 词 · ' + (info.enabled ? '已启用' : '已停用');
   }
 
   private resolveVocabDir(): void {
@@ -87,6 +218,7 @@ export struct MemorySections {
       this.data = ImeVocabulary.read(this.dir);
       this.data.learning = true;
     } catch (_) { /* keep the last good snapshot on screen */ }
+    this.refreshOptional();
   }
 
   private save(change: (data: LocalVocabulary) => boolean): boolean {
@@ -113,6 +245,7 @@ export struct MemorySections {
     this.getUIContext().animateTo({ duration: this.reduceMotion ? 0 : Motion.base, curve: Curve.EaseInOut }, () => {
       this.expanded = this.expanded.includes(id) ? this.expanded.filter((key: string) => key !== id) : this.expanded.concat(id);
     });
+    if (id === 'optpacks') this.refreshOptional();
   }
 
   // A preset is addable when it is not already a local pack and either it
@@ -181,6 +314,162 @@ export struct MemorySections {
       return true;
     })) { notify('整库删除失败'); return; }
     this.expanded = this.expanded.filter((id: string) => id !== 'pack/' + packId);
+  }
+
+
+  // Whole-pack rows list user-visible packs only. Namespaced optional
+  // packs (openless1:<id>) were already shown above under 专业词库 and
+  // are removed from this duplicate listing regardless of enabled
+  // state; the preset pack with the plain id 'medical' is a different
+  // pack and stays visible here. Deletion of optional packs is not
+  // offered in this section (they are managed by import/开关 above).
+  private visibleUserPacks(): LocalPack[] {
+    return this.data.packs.filter((pack: LocalPack): boolean => !pack.id.startsWith('openless1:'));
+  }
+
+  private optMetaFor(id: string): OptMeta | undefined {
+    return OPT_META.find((m: OptMeta) => m.id === id);
+  }
+
+  private optInfoFor(id: string): OptionalPackInfo | undefined {
+    // Installed-only view: an absent pack (count 0) or a not-yet-loaded
+    // list yields undefined, so the row shows only the import action,
+    // never a misleading enable/disable button for a missing pack.
+    return this.optInstalled(id);
+  }
+
+  private optRowName(id: string): string {
+    const info = this.optInfoFor(id);
+    if (info && info.name) return info.name;
+    const meta = this.optMetaFor(id);
+    return meta ? meta.name : id;
+  }
+
+  // Bounded read of the single picker-authorized URI: chunked reads, reject
+  // as soon as more than 65536 bytes are seen (read-to-65537 semantics),
+  // fd always closed, URI never stored, persisted, or logged.
+  private readAuthorized(uri: string): Uint8Array {
+    const file = fs.openSync(uri, fs.OpenMode.READ_ONLY);
+    try {
+      const chunks: Uint8Array[] = [];
+      let total = 0;
+      const buffer = new ArrayBuffer(8192);
+      while (true) {
+        const read = fs.readSync(file.fd, buffer);
+        if (read <= 0) break;
+        total += read;
+        if (total > OPT_MAX_BYTES) throw new Error('too-large');
+        chunks.push(new Uint8Array(buffer.slice(0, read)));
+      }
+      const out = new Uint8Array(total);
+      let offset = 0;
+      for (const chunk of chunks) { out.set(chunk, offset); offset += chunk.length; }
+      return out;
+    } finally {
+      try { fs.closeSync(file.fd); } catch (_) {}
+    }
+  }
+
+  // Import one preselected category: open the system document picker once,
+  // read only the URI it returns, verify the OPENLESS1 header id matches
+  // the preselected id before handing bytes to the backend. All failures
+  // surface as one generic message; file content is never shown.
+  private async importOptional(id: string): Promise<void> {
+    if (this.optDestroyed || this.optBusy.length > 0 || !id) return;
+    if (!this.dirReady || !this.dir || this.editing.length > 0) { notify('词库正在准备，请稍后重试'); return; }
+    const host = this.getUIContext().getHostContext();
+    if (!host) { this.optError = '导入失败，请重试'; return; }
+    const generation = ++this.optGeneration;
+    this.optBusy = id;
+    this.optError = '';
+    let uris: string[] = [];
+    try {
+      const document = new picker.DocumentViewPicker(host as common.UIAbilityContext);
+      const options = new picker.DocumentSelectOptions();
+      // Multi-select is scoped to files the user picks in this one
+      // dialog (maxSelectNumber 99); each URI is read once, bounded,
+      // and never stored. Categories are still enforced per file below.
+      options.maxSelectNumber = 99;
+      options.fileSuffixFilters = ['.tsv', '.txt'];
+      const files = await document.select(options);
+      if (!this.optAlive(generation)) return;
+      if (!files || files.length === 0) return; // user cancelled
+      uris = files;
+      let importedWords = 0;
+      let importedPacks = 0;
+      let skipped = 0;
+      for (const uri of uris) {
+        if (!this.optAlive(generation)) return;
+        try {
+          if (!uri || typeof uri !== 'string') throw new Error('bad-uri');
+          const bytes = this.readAuthorized(uri);
+          if (!this.optAlive(generation)) return;
+          // Header check: first line must be OPENLESS1<TAB><known id>.
+          // Decode only the header prefix; any mismatch/malformation
+          // skips this file before the backend is called, so existing
+          // packs are untouched. A single-file pick must still match
+          // the preselected category; a multi-pick imports each file
+          // into its own header-declared category.
+          let header = '';
+          for (let i = 0; i < bytes.length && header.length < 128; i++) {
+            if (bytes[i] === 10) break;
+            header += String.fromCharCode(bytes[i]);
+          }
+          if (header.endsWith('\r')) header = header.substring(0, header.length - 1);
+          const parts = header.split('\t');
+          if (parts.length < 2 || parts[0] !== 'OPENLESS1') throw new Error('bad-header');
+          const fileId = parts[1].trim();
+          const fileMeta = this.optMetaFor(fileId);
+          if (!fileMeta) throw new Error('bad-header');
+          if (uris.length === 1 && fileId !== id) throw new Error('bad-header');
+          const count = await installOptionalPack(this.dir, fileId, bytes);
+          if (!this.optAlive(generation)) return;
+          importedWords += count;
+          importedPacks++;
+        } catch (_) {
+          skipped++;
+        }
+      }
+      if (!this.optAlive(generation)) return;
+      this.refreshOptional();
+      this.refreshFromDisk();
+      if (importedPacks === 0) {
+        this.optError = '导入失败：文件过大、格式不符或与所选分类不一致，未覆盖现有词库';
+      } else if (skipped > 0) {
+        this.optError = '已导入 ' + importedPacks + ' 个词库（共 ' + importedWords + ' 词），跳过 ' + skipped + ' 个不合规文件';
+        notify('已导入 ' + importedWords + ' 词');
+      } else {
+        notify(importedPacks > 1 ? '已导入 ' + importedPacks + ' 个词库（共 ' + importedWords + ' 词）' : '已导入 ' + importedWords + ' 词');
+      }
+    } catch (_) {
+      if (!this.optAlive(generation)) return;
+      this.optError = '导入失败：文件过大、格式不符或与所选分类不一致，未覆盖现有词库';
+    } finally {
+      uris = [];
+      if (this.optAlive(generation)) this.optBusy = '';
+      else if (!this.optDestroyed) this.optBusy = '';
+    }
+  }
+
+  private async toggleOptional(id: string, enabled: boolean): Promise<void> {
+    if (this.optDestroyed || this.optBusy.length > 0 || !id) return;
+    if (!this.dirReady || !this.dir) { notify('词库正在准备，请稍后重试'); return; }
+    const generation = ++this.optGeneration;
+    this.optBusy = id;
+    this.optError = '';
+    try {
+      const ok = await enableOptionalPack(this.dir, id, enabled);
+      if (!this.optAlive(generation)) return;
+      if (!ok) throw new Error('toggle-failed');
+      this.refreshOptional();
+      this.refreshFromDisk();
+    } catch (_) {
+      if (!this.optAlive(generation)) return;
+      this.optError = '启停失败，请重试';
+    } finally {
+      if (this.optAlive(generation)) this.optBusy = '';
+      else if (!this.optDestroyed) this.optBusy = '';
+    }
   }
 
   // Live validation mirroring the manual-entry editor: empty or duplicate
@@ -394,8 +683,72 @@ export struct MemorySections {
           this.rows('', this.filtered(this.data.learned))
         }
       }
+      Group() {
+        Row() {
+          this.heading('optpacks', '专业词库（文件导入）', this.optLevel1Hint())
+        }.width('100%')
+        if (this.expanded.includes('optpacks')) {
+          if (this.optError.length > 0) {
+            Text(this.optError).fontSize(12).fontColor(Palette.danger()).width('100%').padding({ left: 14, right: 14, top: 8, bottom: 4 })
+          }
+          // Level 2: the three display categories from the built-in
+          // catalog. Each is itself expandable; tapping a category
+          // reveals its packs, and tapping a pack reveals its
+          // import / enable actions.
+          ForEach(OPT_GROUPS, (category: string) => {
+            Divider().color(Palette.line()).strokeWidth(0.5)
+            Column() {
+              Row() {
+                this.heading('optcat/' + category, category, this.optGroupHint(category))
+              }.width('100%')
+              if (this.expanded.includes('optcat/' + category)) {
+                ForEach(this.optGroupMeta(category), (meta: OptMeta) => {
+                  Divider().color(Palette.line()).strokeWidth(0.5)
+                  Column() {
+                    // Level 3 row header: tapping expands the pack so
+                    // import / toggle actions appear only on demand.
+                    Row() {
+                      this.heading('optpack/' + meta.id, this.optRowName(meta.id), this.optPackHint(meta.id))
+                    }.width('100%')
+                    if (this.expanded.includes('optpack/' + meta.id)) {
+                      Row({ space: Space.xs }) {
+                        Text(this.optPackHint(meta.id)).fontSize(12).fontColor(Palette.text3()).layoutWeight(1)
+                        if (this.optBusy === meta.id) {
+                          Row({ space: 4 }) {
+                            LoadingProgress().width(16).height(16).color(Palette.accent())
+                            Text('处理中…').fontSize(13).fontColor(Palette.text2())
+                          }
+                        } else if (this.optInfoFor(meta.id)) {
+                          Column({ space: Space.xxs }) {
+                            Button('重新导入').type(ButtonType.Normal).backgroundColor(Color.Transparent).fontColor(Palette.accent())
+                              .accessibilityText('重新导入 ' + this.optRowName(meta.id))
+                              .enabled(this.optBusy.length === 0)
+                              .onClick(() => { void this.importOptional(meta.id); })
+                            Button((this.optInfoFor(meta.id)?.enabled ?? false) ? '停用' : '启用')
+                              .type(ButtonType.Normal).backgroundColor(Color.Transparent).fontColor(Palette.accent())
+                              .accessibilityText(((this.optInfoFor(meta.id)?.enabled ?? false) ? '停用 ' : '启用 ') + this.optRowName(meta.id))
+                              .enabled(this.optBusy.length === 0)
+                              .onClick(() => { void this.toggleOptional(meta.id, !(this.optInfoFor(meta.id)?.enabled ?? false)); })
+                          }.alignItems(HorizontalAlign.End)
+                        } else {
+                          Button('导入文件').type(ButtonType.Normal).backgroundColor(Color.Transparent).fontColor(Palette.accent())
+                            .accessibilityText('导入文件到 ' + this.optRowName(meta.id))
+                            .enabled(this.optBusy.length === 0)
+                            .onClick(() => { void this.importOptional(meta.id); })
+                        }
+                      }.width('100%').padding({ left: 14, right: 10, top: 8, bottom: 8 })
+                    }
+                  }.width('100%')
+                }, (meta: OptMeta) => JSON.stringify([meta.id, this.optInfoFor(meta.id), this.optBusy === meta.id, this.optBusy.length === 0, this.optLoaded]))
+              }
+            }.width('100%')
+          }, (category: string) => JSON.stringify([category, this.optLoaded, this.optGroupInstalledCount(category), this.optGroupWordCount(category), this.optBusy]))
+          Text('仅支持 OPENLESS1 分类文件（≤64 KiB）；导入后在本机启用，可独立启停。可一次多选文件，逐个按文件头分类导入。')
+            .fontSize(12).fontColor(Palette.text3()).width('100%').padding({ left: 14, right: 14, top: 8, bottom: 12 })
+        }
+      }
       Text('整库添加 / 整库删除 · 展开后可逐条编辑').fontSize(14).fontWeight(FontWeight.Medium).fontColor(Palette.text2()).padding({ left: 6, top: 8 })
-      ForEach(this.data.packs, (pack: LocalPack) => {
+      ForEach(this.visibleUserPacks(), (pack: LocalPack) => {
         Group() {
           Row() {
             this.heading('pack/' + pack.id, pack.name, pack.words.length + ' 词 · ' + (pack.enabled ? '已启用' : '已停用'))

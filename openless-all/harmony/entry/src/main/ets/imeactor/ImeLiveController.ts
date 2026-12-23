@@ -38,6 +38,21 @@ interface Outer { ok: boolean; error?: string; handle?: string; response?: strin
 export interface LivePoint { x: number; y: number; }
 export class ImeLiveController {
   pinyinComplete: (part: string) => boolean = () => false;
+  private externalPackTerm: (raw: string) => string = () => '';
+  setExternalPackTerm(resolve: (raw: string) => string): void { this.externalPackTerm = resolve; }
+  private packSelections: Map<string, { raw: string; text: string; revision: string }> = new Map<string, { raw: string; text: string; revision: string }>();
+  // Optional partial-consumption source (label -> unconsumed tail). Wired by
+  // InputSession to the live decoder; absent in other constructions, where
+  // no segment rows are ever offered.
+  segmentDecoder?: (raw: string) => Promise<Map<string, string>>;
+  // Local segment choices are edits, not host-write grants. Each row is bound
+  // to its exact source spelling and revision so a stale tap cannot adopt a
+  // different tail; adoption below never calls port.execute directly.
+  private segments: Map<LiveRow, { source: string; tail: string }> = new Map<LiveRow, { source: string; tail: string }>();
+  private segmentSource: string = '';
+  private segmentRevision: string = '';
+  private retirePackSelections(): void { this.packSelections = new Map<string, { raw: string; text: string; revision: string }>(); }
+  private retireSegments(): void { this.segments = new Map<LiveRow, { source: string; tail: string }>(); this.segmentSource = ''; this.segmentRevision = ''; this.retirePackSelections(); }
   private spellingSnapshot?: RenderSnapshot;
   private fullSpelling(): boolean {
     return !this.english && !this.literalDraft && !this.proConfig.t9 && (this.proConfig.scheme || 'full') === 'full';
@@ -83,6 +98,7 @@ export class ImeLiveController {
   }
   private async editDraft(snapshot:LiveSnapshot,text:string,remove:boolean=false):Promise<void>{
     const count=Array.from(this.raw).length;const pos=draftBoundary(this.raw,this.draftCursor);const deleted=remove&&pos>0?pos-draftStep(this.raw,pos,-1):0;
+    this.retireSegments();
     await this.refresh(snapshot);this.draftCursor=pos===count?-1:pos-deleted+Array.from(text).length;
     await this.command({command:'edit_composition',position:pos,delete_before:deleted,text});
   }
@@ -150,7 +166,7 @@ export class ImeLiveController {
   }); }
   input(value: string, decimal: boolean = false): void { if(this.blocked||!value)return;
     const sequence=++this.sequence;
-    this.enqueue(async()=>{const snapshot=await this.capture();if(this.knownDocumentRevision&&this.knownDocumentRevision!==snapshot.state.document_revision){this.raw='';this.samples=[];}
+    this.enqueue(async()=>{const snapshot=await this.capture();if(this.knownDocumentRevision&&this.knownDocumentRevision!==snapshot.state.document_revision){this.raw='';this.samples=[];this.retireSegments();}
       const dual=!this.english&&!this.literalDraft&&/^[a-z;]+$/.test(this.raw)&&(this.proConfig.scheme==='microsoft'||this.proConfig.scheme==='sogou'||this.proConfig.scheme==='ziguang')&&this.raw.length%2===1&&(value===';'||value==='；');const text=dual?';':this.formulaDraft(this.raw)?value.replace(/。/g,'.').replace(/（/g,'(').replace(/）/g,')').replace(/×/g,'*').replace(/÷/g,'/').replace(/—/g,'-'):value;
       if (decimal && text === '.') {
         // Commit pending digits and the separator in one actor transaction.
@@ -179,21 +195,62 @@ export class ImeLiveController {
     this.enqueue(async()=>{ try {
       if (valid && !valid()) return;
       this.lastSpaceAt=0;
-      if(this.raw){this.ink=[];this.samples=[];const snapshot=await this.capture();if(valid&&!valid())return;if(this.knownDocumentRevision!==snapshot.state.document_revision){this.raw='';this.draftCursor=-1;await this.refresh(snapshot);}else await this.editDraft(snapshot,'',true);await this.query(sequence);}
+      if(this.raw){this.ink=[];this.samples=[];this.retireSegments();const snapshot=await this.capture();if(valid&&!valid())return;if(this.knownDocumentRevision!==snapshot.state.document_revision){this.raw='';this.draftCursor=-1;await this.refresh(snapshot);}else await this.editDraft(snapshot,'',true);await this.query(sequence);}
       else if(allowUndo && this.undoArmed){const snapshot=await this.capture();if(valid&&!valid())return;await this.call('state',JSON.stringify(snapshot.state));const response=await this.command({command:'smart_backspace'},true);if(response.events.some(e=>e.event==='rejected')){this.undoArmed=false;await this.deleteNow(snapshot);return;}await this.drain(this.focus);this.undoArmed=false;if(!this.blocked)await this.query(sequence);}
       else{const snapshot=await this.capture();if(valid&&!valid())return;await this.deleteNow(snapshot);}
     } finally { if (valid) this.repeatDeletePending = false; } });
   }
+  // Mirror of Android ImeLiveSession.adoptSegment: a segment row only edits
+  // the local draft (converted prefix kept, tail preserved), then either
+  // re-queries the remaining spelling or commits the converted draft through
+  // the actor's full lock_and_commit -> claim -> execute -> ack grant path.
+  // A partial row is never submitted as a whole candidate and never writes
+  // the host editor with a non-empty tail. Stale source/revision/owner/focus
+  // fails closed with no external write.
+  private async adoptSegment(row: LiveRow, current: LiveSnapshot, focus: number): Promise<boolean> {
+    if (!row.id.startsWith('segment:')) return false;
+    const segment = this.segments.get(row);
+    if (!segment) return true;
+    if (segment.source !== this.raw || this.segmentSource !== this.raw || row.revision !== this.revision ||
+      row.revision !== this.segmentRevision || !this.rows.includes(row) || this.closed || focus !== this.focus ||
+      this.knownDocumentRevision !== current.state.document_revision) return true;
+    this.retireSegments();
+    this.samples = []; this.draftCursor = -1;
+    const hanPrefix = this.raw.match(/^[\u3400-\u9fff]+/)?.[0] || '';
+    this.raw = hanPrefix + row.text + segment.tail;
+    this.rows = [];
+    await this.refresh(current);
+    if (segment.tail) {
+      this.render(this.raw, [], '');
+      await this.query(++this.sequence);
+    } else {
+      const result = await this.command({command:'lock_and_commit',revision:this.revision,candidate:'0',learning:null},true);
+      if (result.events.some(e => e.event === 'rejected')) { await this.refresh(current); return true; }
+      await this.drain(focus);
+    }
+    return true;
+  }
   choose(row: LiveRow): void {if(this.blocked)return;this.lastSpaceAt=0;const focus=this.focus;this.enqueue(async()=>{
     this.lastSpaceAt=0;
     if(row.revision!==this.revision){this.render(this.raw,this.rows,'候选已更新，请重新选择');return;}
-    await this.call('state',JSON.stringify((await this.capture()).state));
+    const snapshot = await this.capture();
+    const packSelection = this.packSelections.get(row.revision + '|' + row.id + '|' + row.text);
+    if (packSelection && (packSelection.raw !== this.raw || packSelection.revision !== this.revision ||
+      packSelection.text !== this.externalPackTerm(packSelection.raw))) {
+      this.packSelections.delete(row.revision + '|' + row.id + '|' + row.text);
+      const remaining = this.rows.filter((candidate: LiveRow) => candidate !== row && candidate.text !== row.text);
+      this.rows = remaining;
+      this.render(this.raw, remaining, '词包候选已停用或过期，请重新输入');
+      return;
+    }
+    if (await this.adoptSegment(row, snapshot, focus)) return;
+    await this.call('state',JSON.stringify(snapshot.state));
     if(row.id==='0'&&this.learning&&this.calibration&&!this.ink.length){for(const s of this.samples){await this.command({command:'calibrate_touch',scope:this.scope,intended_key:s.key,point:s.point},true);}this.samples=[];}
     if(this.closed||focus!==this.focus)return;
     if(row.id==='0'&&this.learning&&!this.ink.length)await this.command({command:'capture_rejection',revision:row.revision,chosen:'0'},true);
     const result=await this.command({command:'lock_and_commit',revision:row.revision,candidate:row.id,learning:this.learning?{kind:'frequent_word'}:null},true);if(result.events.some(e=>e.event==='rejected')){this.render(this.raw,this.rows,'候选已更新，请重新选择');return;}await this.drain(focus);
   });}
-  space(): void {if(this.proConfig.translation){this.input(' ');return;}if(this.blocked)return;const now=Date.now();this.enqueue(async()=>{const before=await this.capture();if(this.doubleSpaceEnabled&&!this.raw&&this.lastSpaceAt>0&&now-this.lastSpaceAt>=0&&now-this.lastSpaceAt<=400&&this.knownDocumentRevision===before.state.document_revision){this.lastSpaceAt=0;await this.refresh(before);const result=await this.command({command:'double_space',language:this.english?'english':'chinese'},true);if(!result.events.some(e=>e.event==='rejected')){await this.drain(this.focus);return;}}let row=this.rows[0];if(this.english){const snapshot=await this.capture();if(this.knownDocumentRevision!==snapshot.state.document_revision){this.raw='';this.samples=[];}this.raw+=' ';await this.refresh(snapshot);row=this.rows.find(r=>r.id==='0')||this.rows[0];}else if(!this.raw){this.raw=' ';await this.refresh(await this.capture());row=this.rows[0];}if(!row)return;
+  space(): void {if(this.proConfig.translation){this.input(' ');return;}if(this.blocked)return;const now=Date.now();this.enqueue(async()=>{const before=await this.capture();if(this.doubleSpaceEnabled&&!this.raw&&this.lastSpaceAt>0&&now-this.lastSpaceAt>=0&&now-this.lastSpaceAt<=400&&this.knownDocumentRevision===before.state.document_revision){this.lastSpaceAt=0;await this.refresh(before);const result=await this.command({command:'double_space',language:this.english?'english':'chinese'},true);if(!result.events.some(e=>e.event==='rejected')){await this.drain(this.focus);return;}}let row=this.rows[0];if(row&&row.id.startsWith('segment:'))return;if(this.english){const snapshot=await this.capture();if(this.knownDocumentRevision!==snapshot.state.document_revision){this.raw='';this.samples=[];}this.raw+=' ';await this.refresh(snapshot);row=this.rows.find(r=>r.id==='0')||this.rows[0];}else if(!this.raw){this.raw=' ';await this.refresh(await this.capture());row=this.rows[0];}if(!row)return;
     await this.call('state',JSON.stringify((await this.capture()).state));const result=await this.command({command:'lock_and_commit',revision:row.revision,candidate:row.id,learning:null},true);if(result.events.some(e=>e.event==='rejected')){this.render(this.raw,this.rows,'候选已更新，请重新选择');return;}await this.drain(this.focus);if(!this.blocked&&!this.raw)this.lastSpaceAt=now;
   });}
   adopt(row: LiveRow, prediction: boolean = false): void {if(this.blocked)return;const focus=this.focus;this.enqueue(async()=>{
@@ -208,7 +265,8 @@ export class ImeLiveController {
     } else {
       const response=await this.command({command:'candidate_page',revision:this.revision,page},false,false);
       const event=response.events.find(e=>e.event==='candidate_page');if(!event)return;
-      const rows:LiveRow[]=(event.candidates||[]).map(c=>({id:c.id,text:c.text,revision:this.revision}));
+      this.retirePackSelections();
+      const rows: LiveRow[] = (event.candidates || []).map(c => ({id:c.id,text:c.text,revision:this.revision}));
       const original:LiveRow={id:'0',text:this.raw,revision:this.revision};
       if(event.preferred==='0')rows.unshift(original);else rows.push(original);
       this.rows=this.pageRows(rows,page,event.pages||1);
@@ -243,7 +301,7 @@ export class ImeLiveController {
   }
   observe(): void {if(this.blocked)return;this.sequence++;this.focus++;
     if(this.handle)this.native('revoke',this.handle,'').catch(()=>{});
-    this.enqueue(async()=>{this.raw='';this.draftCursor=-1;this.lastSpaceAt=0;this.ink=[];this.literalDraft=false;this.samples=[];await this.refresh(await this.capture());this.paintStudio();});
+    this.enqueue(async()=>{this.raw='';this.draftCursor=-1;this.lastSpaceAt=0;this.ink=[];this.literalDraft=false;this.samples=[];this.retireSegments();await this.refresh(await this.capture());this.paintStudio();});
   }
   touch(key: string,point: LivePoint): void {if(this.blocked||!/^[a-z]$/.test(key))return;this.enqueue(async()=>{
     if(!this.raw)return;if(this.samples.length<256)this.samples.push({key,point});
@@ -278,7 +336,7 @@ export class ImeLiveController {
   hasDraft(): boolean {return this.raw.length>0;}
   canHandoff(): boolean {return !this.closed&&!this.blocked&&!this.raw&&this.pending===0;}
   async handoff(): Promise<boolean> {if(!this.canHandoff())return false;this.closed=true;try{await this.destroyNative();return true;}catch(_){this.blocked=true;this.render(this.raw,[],'原生清理未确认，请重启输入法');return false;}}
-  close(): void {if(this.closed)return;this.resetAi();this.closed=true;this.focus++;this.sequence++;this.raw='';this.ink=[];this.committedInk=[];this.translationPreview='';this.rows=[];this.samples=[];
+  close(): void {if(this.closed)return;this.resetAi();this.closed=true;this.focus++;this.sequence++;this.raw='';this.ink=[];this.committedInk=[];this.translationPreview='';this.rows=[];this.samples=[];this.retireSegments();
     if(this.handle)this.native('revoke',this.handle,'').catch(()=>{});
     this.tail=this.tail.then(()=>this.destroyNative()).then(()=>{this.raw='';this.rows=[];this.samples=[];},()=>{this.blocked=true;this.raw='';this.rows=[];this.samples=[];this.render('',[],'原生清理未确认，请重新启动输入法');});
   }
@@ -453,15 +511,65 @@ export class ImeLiveController {
     if(this.formulaDraft(this.raw)&&(!this.proConfig.t9||/[^0-9]/.test(this.raw))){if(this.raw.endsWith('='))await this.command({command:'calculate'},true);return;}
     if(!this.raw)this.draftCursor=-1;
     if(translate)await this.queueTranslation();if(!this.raw){await this.predict();return;}const source=this.raw;
+    // Mixed Han + pinyin drafts (produced by an earlier segment adoption)
+    // cannot enter the actor plan: decode the trailing spelling locally and
+    // offer segment rows only. Candidate 0 stays the raw draft.
+    const hanPrefix = source.match(/^[\u3400-\u9fff]+/)?.[0] || '';
+    const suffix = source.slice(hanPrefix.length);
+    if (hanPrefix && this.fullSpelling() && /^[a-z'][a-z']*$/.test(suffix) && this.segmentDecoder) {
+      let choices: Map<string, string> = new Map<string, string>();
+      try { choices = await this.segmentDecoder(suffix); } catch (_) { choices = new Map<string, string>(); }
+      if (this.closed || sequence !== this.sequence || source !== this.raw) return;
+      this.retireSegments();
+      const rows: LiveRow[] = [{id:'0', text:source, revision:this.revision}];
+      let index = 0;
+      for (const [label, tail] of choices) {
+        if (!label || !/^[\u3400-\u9fff]+$/.test(label) || !suffix.endsWith(tail) || tail.length >= suffix.length) continue;
+        const row: LiveRow = {id:`segment:${index++}`, text:label, revision:this.revision};
+        this.segments.set(row, {source:source, tail:tail});
+        rows.push(row);
+      }
+      this.segmentSource = source; this.segmentRevision = this.revision;
+      this.rows = rows; this.render(source, rows, '事务候选');
+      return;
+    }
     const response=await this.command({command:'plan_pro',scope:this.scope,input:source,english:this.english||this.literalDraft},false,false);const plan=response.events.find(e=>e.event==='pro_planned');if(!plan?.ticket)return;const ticket=plan.ticket;this.t9Source=source;const syllables=plan.syllables||[];
     const decode=async():Promise<void>=>{
       const results:string[][]=[];
       for(const query of plan.queries||[]){if(this.closed||sequence!==this.sequence)return;try{results.push((await this.decoder(query)).slice(0,16));}catch(_){results.push([]);}}
+      let choices: Map<string, string> = new Map<string, string>();
+      if (this.segmentDecoder && this.fullSpelling() && /^[a-z'][a-z']*$/.test(source)) {
+        try { choices = await this.segmentDecoder(source); } catch (_) { choices = new Map<string, string>(); }
+      }
+      const packTerm = this.externalPackTerm(source);
+      const packAdded = !!packTerm && !this.english && !this.literalDraft &&
+        !results.some((row: string[]) => row.includes(packTerm)) && results.length > 0 && results[0].length < 16;
+      if (packAdded) results[0].push(packTerm);
       if(this.closed||sequence!==this.sequence)return;
       this.enqueue(async()=>{if(sequence!==this.sequence||source!==this.raw)return;
         await this.call('state',JSON.stringify((await this.capture()).state));const now=new Date();
         await this.command({command:'publish_pro',ticket,results,clock:{year:now.getFullYear(),month:now.getMonth()+1,day:now.getDate(),hour:now.getHours(),minute:now.getMinutes()}},true);
+        if (packAdded && this.externalPackTerm(source) === packTerm) {
+          const packRow = this.rows.find((candidate: LiveRow) => candidate.text === packTerm && candidate.id !== '0');
+          if (packRow) this.packSelections.set(packRow.revision + '|' + packRow.id + '|' + packRow.text,
+            { raw: source, text: packTerm, revision: packRow.revision });
+        }
         if(this.raw===source){this.rows=this.rows.concat(syllables.length?[{id:'t9:',text:'全部',revision:this.revision}].concat(syllables.map((s:string):LiveRow=>({id:'t9:'+s,text:s,revision:this.revision}))):[]);this.render(this.raw,this.rows,'事务候选 · 音节筛选');}
+        // Append local segment rows for partial-consumption labels the actor
+        // did not publish as whole candidates. Actor rows stay first and
+        // unchanged; segment rows carry no actor id and no client grant.
+        if(this.raw===source && choices.size){
+          this.retireSegments();
+          const published = new Set<string>(this.rows.filter((r:LiveRow)=>!r.id.startsWith('segment:')).map((r:LiveRow)=>r.text));
+          const local: LiveRow[] = []; let index = 0;
+          for (const [label, tail] of choices) {
+            if (!label || !/^[\u3400-\u9fff]+$/.test(label) || !source.endsWith(tail) || tail.length >= source.length || published.has(label)) continue;
+            const row: LiveRow = {id:`segment:${index++}`, text:label, revision:this.revision};
+            this.segments.set(row, {source:source, tail:tail});
+            local.push(row);
+          }
+          if (local.length) { this.segmentSource = source; this.segmentRevision = this.revision; this.rows = this.rows.concat(local); this.render(this.raw, this.rows, '事务候选'); }
+        }
       });
     };decode().catch(()=>{});
   }
@@ -524,6 +632,7 @@ export class ImeLiveController {
               this.spellingSnapshot = { raw: s.raw, preferred: s.preferred, revision: s.revision, candidates: ordered };
             }
           }
+          this.retireSegments();
           this.rows = this.snapshotPage(this.spellingSnapshot || s, 0);
           if(!this.blocked)this.render(this.raw,this.rows,'事务候选');
         }

@@ -278,9 +278,7 @@ struct InputMethodPanel {
     })
   }
   private numbers(): boolean {
-    // A card or drag reserve must not create an extra key row.
-    const available = this.body() + HEADER_HEIGHT + 8 - (this.fixed() ? 0 : PREEDIT_HEIGHT + 30 - FLOAT_HANDLE_VP)
-    return this.digits && available >= 240 && (this.previewBody >= 0 || this.fits)
+    return this.digits
   }
   // HM-Fix-7: the emoji page grows by the reserved bottom band so its
   // surface reaches the window's bottom edge (the host Column is clipped
@@ -473,8 +471,7 @@ struct InputMethodPanel {
   private lastCorner: number[] = []
   @Builder floatingCorner(edge: string, right: boolean, bottom: boolean) {
     Stack() {
-      Row().width(11).height(11).borderColor(ImeTheme.secondary)
-        .borderWidth({ left: right ? 0 : 2, right: right ? 2 : 0, top: bottom ? 0 : 2, bottom: bottom ? 2 : 0 })
+      Row().width('100%').height('100%').backgroundColor(Color.Transparent)
         .hitTestBehavior(HitTestMode.None)
     }.width(24).height(bottom ? 16 : 28)
       .position({ x: right ? '100%' : 0, y: bottom ? '100%' : 0 })

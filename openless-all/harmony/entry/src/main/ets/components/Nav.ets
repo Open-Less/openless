@@ -70,13 +70,17 @@ export class Nav {
       { id: 'settings-keyboard', title: '键盘设置', symbol: 'keyboard', section: '', color: '#FF9500',
         summary: '输入方案、外观布局、反馈与手势', groups: ['keyboard'] },
       { id: 'settings-ime-schemes', title: '输入方案与词库', symbol: 'edit', section: '输入与语音', color: '#34C759',
-        summary: '默认键盘面、常用语与联系人', groups: ['keyboard'] },
+        summary: '输入方案、常用语与联系人', groups: ['keyboard'] },
       { id: 'settings-ime-layout', title: '键盘布局与形态', symbol: 'square_grid_2x2', section: '输入与语音', color: '#FF9500',
         summary: '高度、字号、数字行、分体与悬浮键盘', groups: ['keyboard'] },
       { id: 'settings-ime-feedback', title: '按键反馈与手势', symbol: 'settings', section: '输入与语音', color: '#FF9500',
         summary: '按键声音、气泡、长按与滑动', groups: ['keyboard'] },
-      { id: 'settings-ime-assist', title: '打字设置', symbol: 'sparkles', section: '输入与语音', color: '#34C759',
-        summary: '润色、翻译与备用偏好', groups: ['keyboard', 'typing'] },
+      { id: 'settings-keyboard-typing-test', title: '空白试打', symbol: 'edit', section: '', color: '#34C759',
+        summary: '本地空白框，不保存、不发送', groups: ['keyboard'] },
+      { id: 'settings-keyboard-fuzzy', title: '模糊拼音', symbol: 'sparkles', section: '', color: '#FF9500',
+        summary: '总开关与各音组分项', groups: ['keyboard'] },
+      { id: 'settings-ime-assist', title: '输入习惯', symbol: 'sparkles', section: '输入与语音', color: '#34C759',
+        summary: '润色、翻译、排版与模糊拼音', groups: ['keyboard', 'typing'] },
       { id: 'settings-ime-experimental', title: '跨端与实验能力', symbol: 'mic', section: '输入与语音', color: '#007AFF',
         summary: '实验语音、安全与远程麦克风', groups: ['keyboard'] },
       { id: 'settings-installation', title: '添加 OpenLess 键盘', symbol: 'keyboard', section: '通用', color: '#2B5EED',
@@ -251,7 +255,9 @@ export class Nav {
       if (id === Nav.TRANSLATION && Nav.isSettings(origin)) return Nav.layoutTarget(origin);
       return Nav.DOCK_MAIN.indexOf(origin) >= 0 ? origin : Nav.ownerOf(id);
     }
-    if (id.startsWith('settings-ime-')) return Nav.layoutTarget('settings-keyboard');
+    if (id.startsWith('settings-ime-') ||
+      id === 'settings-keyboard-typing-test' || id === 'settings-keyboard-fuzzy')
+      return Nav.layoutTarget('settings-keyboard');
     if (id === 'settings-audio') return 'settings-models';
     return Nav.ownerOf(id);
   }

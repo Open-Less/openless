@@ -84,6 +84,8 @@ export struct ImeModeSwitcher {
       Image(this.modeIcon(id)).width(18).height(18).margin({ left: 5, right: 5 }).objectFit(ImageFit.Contain)
         .fillColor(currentKeyboardModeId(this.currentKeyboard) === id ? ImeTheme.accent : ImeTheme.secondary)
       Text(IME_MODE_FULL_LABELS[i]).layoutWeight(1).fontSize('13vp')
+        .minFontSize('10vp').maxFontSize('13vp').maxLines(1)
+        .textOverflow({ overflow: TextOverflow.Ellipsis })
         .fontColor(currentKeyboardModeId(this.currentKeyboard) === id ? ImeTheme.accent : ImeTheme.label)
         .fontWeight(currentKeyboardModeId(this.currentKeyboard) === id ? FontWeight.Medium : FontWeight.Normal)
         .maxLines(1)
@@ -91,9 +93,13 @@ export struct ImeModeSwitcher {
         Text('✓').fontSize('13vp').fontColor(ImeTheme.accent).width(20).textAlign(TextAlign.Center)
       }
     }
-    .width('100%').height(30).padding({ left: 4, right: 6 })
+    .width('100%').height(38).padding({ left: 4, right: 6 })
     .borderRadius(8)
+    .border({ width: currentKeyboardModeId(this.currentKeyboard) === id ? 1 : 0,
+      color: currentKeyboardModeId(this.currentKeyboard) === id ? ImeTheme.accent : Color.Transparent })
     .backgroundColor(currentKeyboardModeId(this.currentKeyboard) === id ? ImeTheme.selected : Color.Transparent)
+    .accessibilityText(IME_MODE_FULL_LABELS[i] +
+      (currentKeyboardModeId(this.currentKeyboard) === id ? '，已选中' : '，点击切换'))
     .onClick(() => this.onChooseMode(id))
   }
 
@@ -112,6 +118,7 @@ export struct ImeModeSwitcher {
     .width('100%').height(30).padding({ left: 4, right: 10 })
     .borderRadius(8)
     .backgroundColor(entry.current ? ImeTheme.selected : Color.Transparent)
+    .accessibilityText(entry.label + (entry.current ? '，当前输入法，已选中' : '，点击切换'))
     .onClick(() => this.chooseSystem(entry))
   }
 
@@ -127,16 +134,18 @@ export struct ImeModeSwitcher {
     // label, selected form on the accent fill with the accent foreground.
     Column({ space: 3 }) {
       Image(this.formIcon(id)).width(22).height(22).objectFit(ImageFit.Contain)
-        .fillColor(this.layout === id ? '#FFFFFF' : ImeTheme.secondary)
+        .fillColor(this.layout === id ? ImeTheme.accent : ImeTheme.secondary)
       Text(IME_FORM_LABELS[i]).fontSize('12vp').maxLines(1)
         .minFontSize('10vp').maxFontSize('12vp')
-        .fontColor(this.layout === id ? '#FFFFFF' : ImeTheme.secondary)
+        .fontColor(this.layout === id ? ImeTheme.accent : ImeTheme.secondary)
         .fontWeight(this.layout === id ? FontWeight.Medium : FontWeight.Normal)
     }
-    .layoutWeight(1).height(52).justifyContent(FlexAlign.Center).alignItems(HorizontalAlign.Center)
+    .layoutWeight(1).height(56).justifyContent(FlexAlign.Center).alignItems(HorizontalAlign.Center)
     .borderRadius(10)
-    .backgroundColor(this.layout === id ? ImeTheme.accent : Color.Transparent)
-    .accessibilityText(IME_FORM_LABELS[i] + '键盘形态')
+    .border({ width: this.layout === id ? 1 : 0,
+      color: this.layout === id ? ImeTheme.accent : Color.Transparent })
+    .backgroundColor(this.layout === id ? ImeTheme.selected : Color.Transparent)
+    .accessibilityText(IME_FORM_LABELS[i] + '键盘形态' + (this.layout === id ? '，已选中' : '，点击切换'))
     .onClick(() => this.chooseForm(id))
   }
 

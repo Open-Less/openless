@@ -6,6 +6,7 @@ const inputSession = readFileSync(new URL('entry/src/main/ets/inputmethod/InputS
 const settingsPage = readFileSync(new URL('entry/src/main/ets/pages/SettingsPage.ets', root), 'utf8');
 const entryAbility = readFileSync(new URL('entry/src/main/ets/entryability/EntryAbility.ets', root), 'utf8');
 const nav = readFileSync(new URL('entry/src/main/ets/components/Nav.ets', root), 'utf8');
+const openLessInputMethod = readFileSync(new URL('entry/src/main/ets/inputmethod/OpenLessInputMethod.ets', root), 'utf8');
 
 const settingsMethod = inputSession.match(/settings\(\): void \{([\s\S]*?)\n  \}/)?.[1];
 assert.ok(settingsMethod, 'InputSession.settings() exists');
@@ -18,8 +19,9 @@ const navEntries = settingsPage.match(/private navEntries\(\): SettingsDestinati
 assert.ok(navEntries, 'SettingsPage.navEntries() exists');
 const available = nav.match(/static available\(id: string, wide: boolean\): boolean \{([\s\S]*?)\n  \}/)?.[1];
 assert.ok(available, 'Nav.available() exists');
-assert.doesNotMatch(available, /id !== 'settings-keyboard'/, 'tablet windows must keep the keyboard settings entry reachable');
 assert.match(available, /id !== 'settings-installation'/, 'only setup stays out of the wide index');
+assert.match(nav, /static available\(id: string, wide: boolean\): boolean \{\s*return !wide \|\| id !== 'settings-installation';\s*\}/,
+  'wide settings index hides setup while default keyboard entry remains routable');
 assert.doesNotMatch(available, /settings-ime-/);
 assert.match(navEntries, /Nav\.available\(entry\.id, this\.isWide\(\)\)/);
 
@@ -27,11 +29,13 @@ const imeSettings = readFileSync(new URL('entry/src/main/ets/components/settings
 const key = readFileSync(new URL('entry/src/main/ets/components/ime/ImeKey.ets', root), 'utf8');
 const header = readFileSync(new URL('entry/src/main/ets/components/ime/ImeHeaderBar.ets', root), 'utf8');
 assert.doesNotMatch(imeSettings, /keyboardPreview|键盘预览|QWERTYUIOP/);
-assert.match(imeSettings, /if \(this.group === 'layout'\) \{\s*this.keyboardSize\(\)/);
-assert.match(imeSettings, /private keyboardSize\(\)[\s\S]*this\.setHeight\(300\)[\s\S]*this\.open\('key_font_size'/);
+assert.match(imeSettings, /if \(this\.group === 'layout'\) \{\s*this\.keyboardSize\(\)/);
+assert.match(imeSettings, /private keyboardSize\(\)[\s\S]*Slider\(\{ value: this\.keyFontPreview, min: 20, max: 26, step: 2 \}\)/);
+assert.match(imeSettings, /this\.save\('key_font_size', size\)/);
+assert.doesNotMatch(imeSettings, /键盘高度|键盘形态|悬浮键盘缩放|重置悬浮缩放/);
 assert.equal(imeSettings.match(/label: '按键气泡'/g).length, 1);
 assert.doesNotMatch(settingsPage, /ImeSettings\(\{ group: 'keyboard'/);
-assert.match(imeSettings, /this\.save\(this\.choice, KEYBOARD_SURFACE_IDS\[index\]\)/);
+assert.match(imeSettings, /this\.save\(this\.choice, \[20, 22, 24, 26\]\[index\]\)/);
 assert.doesNotMatch(imeSettings, /this\.pro\('t9'|this\.open\('mainInputMode'/);
 for (const pref of ['doubleSpace', 'autoSpaceLetters', 'autoSpaceDigits', 'preeditCandidates']) {
   assert.ok(imeSettings.includes(`this.flag('${pref}')`), `${pref} defaults off`);
@@ -40,26 +44,50 @@ for (const pref of ['doubleSpace', 'autoSpaceLetters', 'autoSpaceDigits', 'preed
 assert.match(key, /@LocalStorageProp\('keyFontSize'\) preferredFont[\s\S]*this\.preferredFont \/ 22/);
 assert.match(header, /@LocalStorageProp\('preeditCandidates'\) inlinePreedit: boolean = false/);
 assert.match(header, /if \(!this\.raiseHeight && !this\.inlinePill\(\)\) \{ Row\(\)\.width\('100%'\)\.height\(PREEDIT_HEIGHT\)/);
-assert.match(header, /left: this\.inlinePill\(\) \? this\.pillWidth\(\) \+ 42 : 0/);
-assert.match(header, /y: this\.inlinePill\(\) \? this\.raiseHeight \+ \(HEADER_HEIGHT - CANDIDATE_HEIGHT\) \/ 2 : 0/);
+assert.match(header, /left: this\.inlinePill\(\) \? this\.pillWidth\(\) \+ 12 : 0/);
+assert.match(header, /this\.inlinePill\(\) \? this\.raiseHeight \+ \(HEADER_HEIGHT - CANDIDATE_HEIGHT\) \/ 2 :\s*\(this\.editing \? 0 : Math\.max\(0, this\.raiseHeight - PREEDIT_HEIGHT\)\)/);
 assert.match(header, /this\.inlinePill\(\) \? HitTestMode\.None : HitTestMode\.Transparent/);
-assert.match(header, /const x = p\.x \+ this\.pillScroll/);
+assert.match(imeSettings, /SettingsSection\(\{ title: '隐私与安全'/);
+assert.match(imeSettings, /SettingsSection\(\{ title: '跨端连接' \}\) \{\s*RowItem\(\{ title: '输入到电脑'/);
+assert.match(imeSettings, /Slider\(\{ value: this\.keyFontPreview, min: 20, max: 26, step: 2 \}\)[\s\S]*SliderChangeMode\.End[\s\S]*this\.setKeyFontSize\(size\)/);
+assert.match(imeSettings, /this\.numFrom\(values, 'key_font_size', 22\)/);
+assert.match(imeSettings, /默认全拼不生效/);
+assert.match(imeSettings, /自动排版（仅保存）/);
+assert.match(inputSession, /async refreshVisibleUxSettings\(\): Promise<void>/);
+assert.match(openLessInputMethod, /inputSession\.refreshVisibleUxSettings\(\)\.then\(\(\) => this\.reloadAppLayout\(\)/);
+assert.match(header, /const x = first\.x \+ this\.pinyinScroller\.currentOffset\(\)\.xOffset/);
 assert.equal(header.match(/this\.pinyinBar\(\)/g).length, 1);
 const inlinePill = Function(header.match(/private inlinePill\(\): boolean \{([\s\S]*?)\n  \}/)[1]);
 const composing = { inlinePreedit: true, draft: 'ni hao', panel: '', otp: '', headerWidth: 320, hasCandidates: () => true };
 assert.equal(inlinePill.call(composing), true);
 for (const override of [{ panel: '候选' }, { panel: '工具' }, { otp: '123' }, { headerWidth: 319 },
-  { draft: '' }, { inlinePreedit: false }, { hasCandidates: () => false }]) {
+  { draft: '' }, { inlinePreedit: false }]) {
   assert.equal(inlinePill.call({ ...composing, ...override }), false);
 }
-assert.match(imeSettings, /默认全拼不生效/);
-assert.match(imeSettings, /自动排版（仅保存）/);
+assert.equal(inlinePill.call({ ...composing, hasCandidates: () => false }), true,
+  'composition shows inline before candidates arrive');
 
 // On Node versions that support TS stripping, execute the actual navigation guards
 // with only the ArkUI storage and breakpoint adapters replaced.
 const { stripTypeScriptTypes } = await import('node:module');
 if (stripTypeScriptTypes) {
   const source = stripTypeScriptTypes(nav.replace(/^import .*;$/gm, '').replace(/^export /gm, ''));
+  const refreshMethod = inputSession.match(/  async refreshVisibleUxSettings\(\): Promise<void> \{[\s\S]*?\n  \}/)?.[0];
+  assert.ok(refreshMethod, 'visible keyboard refresh implementation exists');
+  const refreshedStorage = new Map();
+  const refreshedPrefs = new Map([['preeditCandidates', true], ['doubleSpace', true],
+    ['autoSpaceLetters', true], ['autoSpaceDigits', false], ['key_font_size', 24]]);
+  const Refresh = Function('openImePreferences', 'imeStorage', `return ${stripTypeScriptTypes(`class Refresh {\n${refreshMethod}\n}`)}`)(
+    async () => ({ get: async (key, fallback) => refreshedPrefs.has(key) ? refreshedPrefs.get(key) : fallback }),
+    { setOrCreate: (key, value) => refreshedStorage.set(key, value), get: key => refreshedStorage.get(key) });
+  const refresh = Object.assign(new Refresh(), { context: {}, client: {}, generation: 7,
+    settingsWrites: Promise.resolve(), live: { configureUx: (...values) => { refresh.configured = values; } } });
+  await refresh.refreshVisibleUxSettings();
+  assert.equal(refreshedStorage.get('preeditCandidates'), true, 'fresh cross-process preference reaches the visible keyboard');
+  assert.equal(refreshedStorage.get('doubleSpace'), true);
+  assert.equal(refreshedStorage.get('autoSpaceLetters'), true);
+  assert.equal(refreshedStorage.get('keyFontSize'), 24);
+  assert.deepEqual(refresh.configured, [true, true, false], 'computer/live input style refreshes with the same settings snapshot');
   // Exercise the real save/flush and nested actorPro update methods without ArkUI.
   const methods = imeSettings.slice(imeSettings.indexOf('  private async save(key:'), imeSettings.indexOf('  private open(key:'));
   const Settings = Function(`return ${stripTypeScriptTypes(`class Settings {\n${methods}\n}`)}`)();
@@ -98,7 +126,7 @@ if (stripTypeScriptTypes) {
     const entries = Function('Nav', `return ${stripTypeScriptTypes(`function entries() {${navEntries}}`)}`)(Nav).call({
       query: '', isWide: () => bp === 'lg', matchesDestination: () => true
     }, Nav);
-    assert.ok(!entries.some(entry => entry.id === 'settings-keyboard'));
+    assert.ok(entries.some(entry => entry.id === 'settings-ime-layout'), 'layout child remains reachable on either window size');
     const groups = entries.filter(entry => entry.section === '输入与语音' && entry.id.startsWith('settings-ime-'));
     assert.deepEqual(groups.map(entry => entry.id), ['schemes', 'layout', 'feedback', 'assist', 'experimental'].map(group => `settings-ime-${group}`));
     for (const { id } of groups) {
@@ -153,9 +181,9 @@ assert.doesNotMatch(panelSource.slice(panelSource.indexOf('@Builder toolbarPrevi
 const visible = Function('IME_TOOLBAR_SLOTS', header.match(/private visibleSlots\(\): string\[\] \{([\s\S]*?)\n  \}/)[1]);
 assert.deepEqual(visible.call({ slots: ['photo', '', 'settings'] }, 4), ['photo', '', 'settings', '']);
 const raise = Function('PREEDIT_HEIGHT', panelSource.match(/private raiseHeight\(\): number \{([\s\S]*?)\n  \}/)[1]);
-assert.equal(raise.call({ fixed: () => true }, 18), 18);
+assert.equal(raise.call({ fixed: () => true, tail: () => 18 }, 18), 18);
 for (const change of [{ fixed: () => false }, { raisedPanel: '翻译' }, { panel: '候选' }, { panel: '数字' },
-  { keyboard: '手写', zh: true, inkWords: ['好'] }]) assert.equal(raise.call({ fixed: () => true, ...change }, 18), 0);
+  { keyboard: '手写', zh: true, inkWords: ['好'] }]) assert.equal(raise.call({ fixed: () => true, tail: () => 18, ...change }, 18), 0);
 assert.match(panelSource, /height\(this\.surfaceHeight\(\)\)\.backgroundColor\(ImeTheme\.keyboard\)/);
 assert.match(panelSource, /this\.surfaceHeight\(\) \+ this\.raiseHeight\(\)/);
 assert.match(header, /this\.headerHeight\(\) \+ this\.raiseHeight/);

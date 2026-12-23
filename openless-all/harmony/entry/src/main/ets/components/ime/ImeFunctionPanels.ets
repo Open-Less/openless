@@ -108,7 +108,8 @@ export struct AssistantPanel {
       ImeToolIcon({ glyph: 'send', iconSize: 20, foreground: '#FFFFFF' })
     }.width(44).height(40).borderRadius(12).backgroundColor(ImeTheme.accent)
     .opacity(this.sendEnabled() ? 1 : 0.35)
-    .accessibilityText(this.sendHelpText())
+    .enabled(this.sendEnabled())
+    .accessibilityText(this.sendHelpText() + (this.sendEnabled() ? '' : '，不可用'))
     .onClick(() => this.sendAction())
   }
   private sendEnabled(): boolean {
@@ -313,7 +314,9 @@ export struct RemoteComputerPanel {
           ImeToolIcon({ glyph: 'send', iconSize: 20, foreground: '#FFFFFF' })
         }.width(44).height(40).borderRadius(12).backgroundColor(ImeTheme.accent)
           .opacity(this.connected && !this.busy ? 1 : 0.35)
-          .accessibilityText('预览并发送选中文字到电脑')
+          .enabled(this.connected && !this.busy)
+          .accessibilityText((this.connected && !this.busy) ? '预览并发送选中文字到电脑' :
+            (this.busy ? '正在连接或发送，暂时不可用' : '未连接电脑，发送不可用'))
           .onClick(() => this.confirmSend())
       }.width('100%').height(44).alignItems(VerticalAlign.Center)
     }.width('100%').height(RAISED_COMPUTER_HEIGHT).padding({ left: 10, right: 10, top: 6, bottom: 6 })
@@ -458,8 +461,9 @@ function fileUriOf(path: string): string {
  *    高度再大也不能把上边线拖出画面顶部被系统遮挡；
  *  - 下边手柄：调键盘底部距离屏幕底边的距离 bottomOffset（固定形态
  *    窗口底部留白带抬高键盘，悬浮形态整窗底边距），不再当作调高；
- *  - 固定左右对称内缩；悬浮左右固定对边，原生更新合并，松手才保存。
- * 固定键盘按下时冻结几何，ArkUI 实时预览，松手提交原生高度/距底。
+ *  - 固定左右对称内缩；悬浮左右固定对边，原生更新合并。
+ * 固定键盘按下时冻结几何，ArkUI 实时预览，松手更新原生高度/距底。
+ * 编辑事务内不写偏好，确定保存，取消或关闭恢复进入时的几何。
  *
  * 坐标：TouchObject.displayX/displayY 已是 vp 的应用屏幕坐标系，切勿
  * 再除以 densityPixels（HM 复核修复，保留）。
@@ -490,6 +494,39 @@ export struct ImeKeyboardResizeOverlay {
     const width = imeStorage.get<number>('keyboardWidth') || screen[0] - 12
     return Math.max(0, Math.min(120, Math.floor(screen[0] / 4), (width - 180) / 2))
   }
+  /** 操作条真实可用宽：overlay 的 onAreaChange 实测宽已含宿主按 sideInset
+   *  施加的左右 padding（内收框架由此收窄）；测宽前以同口径公式兜底。 */
+  private actionAvailW(): number {
+    if (this.areaW > 10) return this.areaW
+    const screen: number[] = panelLayout.screenSizeVp()
+    const width = imeStorage.get<number>('keyboardWidth') || screen[0] - 12
+    const sidePad = Math.min(this.sideInset, Math.max(0, (width - 180) / 2))
+    return Math.max(0, screen[0] - 10 - 2 * sidePad)
+  }
+  /** 操作条宽随可用宽：封顶 216、最小 160；窄于 bar≥212 时条宽=框架宽-2
+   *  （两侧各 1vp），保框架 180vp 下限可排下四键且不溢出宿主裁剪区。 */
+  private actionBarW(): number {
+    const avail = Math.floor(this.actionAvailW())
+    if (avail >= 220) return 216
+    return Math.max(160, Math.min(216, avail - 2))
+  }
+  private actionGap(): number {
+    const w = this.actionBarW()
+    return w >= 216 ? 6 : (w >= 192 ? 4 : 1)
+  }
+  /** 四键随条宽伸缩：bar≥192vp 时触点 ≥44vp（普通宽 48vp）；框架宽
+   *  180vp 时 43.25×44vp（bar 178、间距 1vp、两侧各 1vp 内的上限，
+   *  高已达 44vp）。窄段封顶 44 使 192vp 边界连续不跳变。 */
+  private actionKeyW(): number {
+    const w = this.actionBarW()
+    if (w >= 208) return 48
+    if (w >= 192) return Math.min(48, (w - 4 - 3 * this.actionGap()) / 4)
+    return Math.max(36, Math.min(44, (w - 2 - 3 * this.actionGap()) / 4))
+  }
+  /** 普通宽键高 48vp，窄屏收至 44vp（下限即触点下限）。 */
+  private actionKeyH(): number {
+    return this.actionBarW() >= 216 ? 48 : 44
+  }
   private dragEdge: string = ''
   private dragPointer: number = -1
   private startTx: number = 0
@@ -499,14 +536,29 @@ export struct ImeKeyboardResizeOverlay {
   private startBottom: number = 0
   private startOffX: number = 0.5
 
-  aboutToAppear(): void { this.initFromLayout() }
+  private editorClosed: boolean = false
+  aboutToAppear(): void {
+    this.editorClosed = false
+    panelLayout.beginResizeEditor()
+    this.initFromLayout()
+  }
+  aboutToDisappear(): void {
+    if (!this.editorClosed) panelLayout.finishResizeEditor(false)
+    this.onPreview(-1, -1, 0)
+  }
+  private closeEditor(confirm: boolean): void {
+    if (this.dragging || this.editorClosed) return
+    this.editorClosed = true
+    panelLayout.finishResizeEditor(confirm)
+    this.panel = ''
+  }
   private floating(): boolean { return this.layout === 'floating' }
   private voice(): boolean { return this.layout === 'voice' }
   private floatingMaxWidth(): number {
     return Math.max(240, Math.min(720, panelLayout.screenSizeVp()[0]))
   }
   private floatingMaxHeight(): number {
-    return Math.max(220, Math.min(720, Math.floor(panelLayout.screenSizeVp()[1] * 0.65)))
+    return Math.max(220, Math.min(720, Math.floor(panelLayout.screenSizeVp()[1] * 0.85)))
   }
   /** HM-V2: 悬浮形态下以 PanelLayout 实际发布的窗口几何为 N 基线（旧实现
    *  直接用 400×304，参照手机 360vp 宽时实际只有约 344/248，宽度起点大于
@@ -521,7 +573,8 @@ export struct ImeKeyboardResizeOverlay {
     this.boxW = this.clamp(storedW > 0 ? storedW : fallbackW, 240, maxW)
     const ah: number = Number(imeStorage.get<number>('keyboardPanelActualHeight') || 0)
     const fallbackH: number = panelLayout.floatingHeightVp()
-    this.boxH = this.clamp(ah > 0 ? ah : fallbackH, 220, this.floatingMaxHeight())
+    const extension = panelLayout.extensionHeightVp()
+    this.boxH = this.clamp(ah > 0 ? ah - extension : fallbackH, 220, this.floatingMaxHeight())
     this.boxBottom = panelLayout.panelBottomOffsetVp()
     const offset: number[] = panelLayout.floatingOffset()
     this.offX = offset[0]
@@ -541,13 +594,12 @@ export struct ImeKeyboardResizeOverlay {
   private clamp(value: number, min: number, max: number): number {
     return Number.isFinite(value) ? Math.max(min, Math.min(max, value)) : min
   }
-  /** 固定形态高度上限：上边线不得拖出画面顶部（预留顶部工具栏/状态区
-   *  ~96vp），下限仍是 220vp；屏幕极矮时下限优先（钳制区间退化为下限）。 */
+  /** Fixed height uses the same display cap as the native panel. */
   private maxFixedHeight(): number {
     const screen: number[] = panelLayout.screenSizeVp()
     const inset = imeStorage.get<number>('keyboardBottomSafeInset') || 0
-    const fitted = Math.floor(screen[1] * 0.65) - inset - PILL_RAISE_VP
-    return Math.max(220, Math.min(420, fitted, screen[1] - this.startBottom - 96))
+    const fitted = Math.floor(screen[1] * 0.85) - inset - PILL_RAISE_VP
+    return Math.max(180, Math.min(720, fitted, screen[1] - this.startBottom - inset - PILL_RAISE_VP))
   }
   /** 距底上限：键盘底边抬升的同时上边线仍须留在画面内。 */
   private maxBottomOffset(heightVp: number): number {
@@ -560,26 +612,22 @@ export struct ImeKeyboardResizeOverlay {
       return
     }
     if (edge === 'left' || edge === 'right') panelLayout.setSideInset(this.sideInset)
-    if (edge === 'top' && this.boxH !== this.startH) {
-      // DEFAULT_HEIGHT is a special value: with digits it adds a whole
-      // extra band. Never cross that discontinuity in a custom resize.
-      let h = Math.round(this.boxH)
-      if (this.digits && h === DEFAULT_HEIGHT) h += this.boxH < this.startH ? -1 : 1
-      panelLayout.setPanelHeight(h)
-      this.boxH = h
-    } else if (edge === 'bottom') {
+    if ((edge === 'top' || edge === 'bottom') && (this.boxH !== this.startH || this.boxBottom !== this.startBottom)) {
+      panelLayout.setFixedBounds(this.boxH, this.boxBottom)
+    } else if (edge === 'move' && this.boxBottom !== this.startBottom) {
       panelLayout.setPanelBottomOffset(this.boxBottom)
     }
   }
   private reset(): void {
+    if (this.dragging || this.voice()) return
     if (this.floating()) {
-      panelLayout.resetFloatingScale()
       const screen: number[] = panelLayout.screenSizeVp()
       const w: number = this.clamp(Math.min(screen[0] * 0.9, 400), 240, this.floatingMaxWidth())
       this.boxW = w
       this.boxH = Math.min(304, this.floatingMaxHeight())
-      this.boxBottom = panelLayout.panelBottomOffsetVp()
-      this.offX = panelLayout.floatingOffset()[0]
+      this.boxBottom = Math.min(24, this.maxBottomOffset(this.boxH))
+      this.offX = 0.5
+      panelLayout.setFloatingBounds(this.boxW, this.boxH, this.offX, this.boxBottom, false)
       return
     }
     if (this.voice()) return
@@ -587,7 +635,7 @@ export struct ImeKeyboardResizeOverlay {
     panelLayout.setPanelBottomOffset(0)
     this.boxH = DEFAULT_HEIGHT
     this.boxBottom = 0
-    // HM-P1-G: 重置同时清零左右内缩并落盘。
+    // The editor transaction keeps reset in preview until confirmation.
     this.sideInset = 0
     panelLayout.setSideInset(0)
   }
@@ -606,7 +654,7 @@ export struct ImeKeyboardResizeOverlay {
         this.offX = this.startOffX; this.sideInset = this.startInset
       }
       this.dragEdge = ''; this.dragPointer = -1; this.activeEdge = ''; this.dragging = false
-      const vertical = edge === 'top' || edge === 'bottom'
+      const vertical = edge === 'top' || edge === 'bottom' || edge === 'move'
       if (e.type === TouchType.Up || this.floating()) this.persist(edge)
       if (vertical && !this.floating()) this.onPreview(-1, -1, 0)
       return
@@ -621,8 +669,8 @@ export struct ImeKeyboardResizeOverlay {
       if (this.floating()) this.syncFloatingActual()
       this.startBody = this.areaH
       this.reserved = false
-      if (!this.floating() && edge === 'top') {
-        // Use the fitted height (including the default number-row bonus).
+      if (!this.floating()) {
+        // Convert the visible body to the same base height used by apply().
         this.boxH = this.areaH + HEADER_HEIGHT + 8
       }
       this.dragEdge = edge
@@ -648,16 +696,31 @@ export struct ImeKeyboardResizeOverlay {
         return
       }
       const top = edge === 'top'
+      const bottom = edge === 'bottom'
       const limit = top ? this.maxFixedHeight() : this.maxBottomOffset(this.startBody + HEADER_HEIGHT + 8)
-      if (top) this.boxH = this.clamp(this.startH - dy, 220, limit)
-      else this.boxBottom = this.clamp(this.startBottom - dy, 0, limit)
-      const room = !this.reserved && dy < 0 ? Math.max(0, limit - (top ? this.startH : this.startBottom)) : 0
+      if (top) this.boxH = this.clamp(this.startH - dy, 180, limit)
+      else if (bottom) {
+        const delta = this.clamp(-dy, -this.startBottom, this.startH - 180)
+        this.boxH = this.startH - delta
+        this.boxBottom = this.startBottom + delta
+      } else this.boxBottom = this.clamp(this.startBottom - dy, 0, limit)
+      const room = !bottom && !this.reserved && dy < 0 ? Math.max(0, limit - (top ? this.startH : this.startBottom)) : 0
       if (room > 0) this.reserved = true
       this.onPreview(this.startBody + (this.boxH - this.startH), this.boxBottom, room)
       return
     }
-    const bounds = panelLayout.floatingResize(edge, this.startW, this.startH, this.startOffX, this.startBottom, dx, dy)
-    this.boxW = bounds[0]; this.boxH = bounds[1]; this.offX = bounds[2]; this.boxBottom = bounds[3]
+    if (edge === 'move') {
+      const screen: number[] = panelLayout.screenSizeVp()
+      const room = Math.max(0, screen[0] - this.startW)
+      this.offX = room > 0 ? this.clamp(this.startOffX + dx / room, 0, 1) : 0
+      this.boxBottom = this.clamp(this.startBottom - dy, 0, this.maxBottomOffset(this.boxH))
+    } else {
+      const bounds = panelLayout.floatingResize(edge, this.startW, this.startH, this.startOffX, this.startBottom, dx, dy)
+      this.boxW = Math.min(bounds[0], panelLayout.screenSizeVp()[0])
+      this.boxH = bounds[1]
+      this.offX = bounds[2]
+      this.boxBottom = bounds[3]
+    }
     panelLayout.setFloatingBounds(this.boxW, this.boxH, this.offX, this.boxBottom, false)
   }
   @Builder edgeBar(edge: string) {
@@ -673,7 +736,7 @@ export struct ImeKeyboardResizeOverlay {
       .responseRegion({ x: edge === 'right' ? -12 : 0, y: edge === 'bottom' ? -12 : 0,
         width: edge === 'left' || edge === 'right' ? 30 : '100%', height: edge === 'top' || edge === 'bottom' ? 30 : '100%' })
       .hitTestBehavior(edge === 'left' || edge === 'right' ? HitTestMode.Block : HitTestMode.Default)
-      .accessibilityText(`拖动调整键盘${edge === 'top' ? '上边高度' : edge === 'bottom' ? '底部距底距离' : edge === 'left' ? '左边' : '右边'}`)
+      .accessibilityText(`拖动调整键盘${edge === 'top' ? '上边高度' : edge === 'bottom' ? '底边高度' : edge === 'left' ? '左边' : '右边'}`)
       .onTouch((e: TouchEvent) => this.edgeTouch(edge, e))
     if (edge === 'top' || edge === 'bottom') {
       Row().width(18).height(4).borderRadius(2)
@@ -709,14 +772,22 @@ export struct ImeKeyboardResizeOverlay {
         .width(18).height('100%').position({ x: 0, y: 0 })
       Stack() { this.edgeBar('right') }
         .width(18).height('100%').position({ x: this.areaW - 18, y: 0 })
-      Row({ space: 8 }) {
-        Text('重置').fontSize('12vp').fontColor(ImeTheme.label).width(44).height(28)
+      Row({ space: this.actionGap() }) {
+        Text('取消').fontSize('12vp').fontColor(ImeTheme.label).width(this.actionKeyW()).height(this.actionKeyH())
+          .textAlign(TextAlign.Center).backgroundColor(ImeTheme.key).borderRadius(14)
+          .accessibilityText('取消并恢复原大小与位置').onClick(() => this.closeEditor(false))
+        Text('重置').fontSize('12vp').fontColor(ImeTheme.label).width(this.actionKeyW()).height(this.actionKeyH())
           .textAlign(TextAlign.Center).backgroundColor(ImeTheme.key).borderRadius(14)
           .accessibilityText('恢复默认大小与位置').onClick(() => this.reset())
-        Text('完成').fontSize('12vp').fontColor(Color.White).width(44).height(28)
-          .textAlign(TextAlign.Center).backgroundColor(ImeTheme.accent).borderRadius(14)
-          .accessibilityText('完成').onClick(() => { this.panel = '' })
-      }.width(110).height(40).justifyContent(FlexAlign.Center)
+        Text('移动').fontSize('12vp').fontColor(ImeTheme.label).width(this.actionKeyW()).height(this.actionKeyH())
+          .textAlign(TextAlign.Center).backgroundColor(ImeTheme.key).borderRadius(14)
+          .accessibilityText(this.floating() ? '拖动移动键盘' : '上下拖动移动键盘')
+          .onTouch((e: TouchEvent) => this.edgeTouch('move', e))
+        Text('确定').fontSize('12vp').fontColor(ImeTheme.accent).width(this.actionKeyW()).height(this.actionKeyH())
+          .textAlign(TextAlign.Center).backgroundColor(ImeTheme.selected).borderRadius(14)
+          .border({ width: 1, color: ImeTheme.accent })
+          .accessibilityText('确定并保存大小与位置').onClick(() => this.closeEditor(true))
+      }.width(this.actionBarW()).height(this.actionKeyH() + 8).justifyContent(FlexAlign.Center)
       .backgroundColor(ImeTheme.panel).borderRadius(16)
       .border({ width: 1, color: ImeTheme.separator })
       .shadow({ radius: 8, color: ImeTheme.shadow, offsetY: 2 })
@@ -904,7 +975,9 @@ export struct ImeToolbarEditor {
     }.width('100%').height(76).justifyContent(FlexAlign.Center).alignItems(HorizontalAlign.Center)
     .padding({ left: 4, right: 4 })
     .opacity(this.slotCount() < 4 ? 1 : 0.45)
-    .accessibilityText(spec.label + '，点按添加到工具栏')
+    .enabled(this.slotCount() < 4 || this.slotVisible(spec.id))
+    .accessibilityText(spec.label + (this.slotCount() < 4 ? '，点按添加到工具栏' :
+      (this.slotVisible(spec.id) ? '，点按移除' : '，工具栏已满，移除一项后可添加')))
     .onClick(() => this.toggleCatalogue(spec.id))
   }
   @Builder catalogueRow(row: ImeToolSpec[]) {

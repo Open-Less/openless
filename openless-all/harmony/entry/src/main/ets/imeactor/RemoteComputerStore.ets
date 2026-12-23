@@ -5,7 +5,13 @@ import nativeHost from 'libopenless_harmony.so';
 import type { RemotePairing } from './HarmonyRemoteMicrophone';
 
 export function validRemoteAddress(value: string): boolean {
-  if (typeof value !== 'string' || !/^\d{1,3}(\.\d{1,3}){3}:\d{1,5}$/.test(value)) return false;
+  if (typeof value !== 'string') return false;
+  if (!/^\d{1,3}(\.\d{1,3}){3}:\d{1,5}$/.test(value)) {
+    const match = /^([a-zA-Z0-9.-]{1,253}):(\d{1,5})$/.exec(value);
+    return !!match && /[a-zA-Z]/.test(match[1]) && match[1].split('.').every((label: string) =>
+      /^[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?$/.test(label)) &&
+      Number(match[2]) > 0 && Number(match[2]) <= 65535;
+  }
   const parts = value.split(':');
   const ip = parts[0].split('.').map((item: string) => Number(item));
   return Number(parts[1]) > 0 && Number(parts[1]) <= 65535 && ip.every((n: number) => n <= 255) &&
@@ -26,20 +32,22 @@ export function parseRemoteQr(raw: string): RemotePairing {
       if (i <= 0 || fields.has(key)) throw new Error('invalid_field');
       fields.set(key, decodeURIComponent(pair.slice(i + 1)));
     }
-    let endpoint = parts[0];
-    if (!validRemoteAddress(endpoint)) {
-      const port = endpoint.slice(endpoint.lastIndexOf(':') + 1);
-      for (const ip of (fields.get('ips') || '').split(',')) {
-        if (validRemoteAddress(ip + ':' + port)) { endpoint = ip + ':' + port; break; }
-      }
+    const port = parts[0].slice(parts[0].lastIndexOf(':') + 1);
+    const endpoints: string[] = [];
+    for (const endpoint of [parts[0], ...(fields.get('ips') || '').split(',').map((ip: string) => ip + ':' + port)]) {
+      if (validRemoteAddress(endpoint) && !endpoints.includes(endpoint)) endpoints.push(endpoint);
     }
-    pairing = { endpoint: endpoint, pair_code: fields.get('pin') || '', cert_sha256: fields.get('fp') };
+    pairing = { endpoint: endpoints[0] || '', endpoints: endpoints,
+      pair_code: fields.get('pin') || '', cert_sha256: fields.get('fp') };
   } else {
     pairing = JSON.parse(raw);
   }
-  if (!validRemoteAddress(pairing.endpoint) || typeof pairing.pair_code !== 'string' ||
+  if (!pairing || !validRemoteAddress(pairing.endpoint) || typeof pairing.pair_code !== 'string' ||
     !/^\d{6}$/.test(pairing.pair_code) || typeof pairing.cert_sha256 !== 'string' ||
     !/^[a-fA-F0-9]{64}$/.test(pairing.cert_sha256)) throw new Error('invalid_pairing');
+  if (pairing.endpoints !== undefined && (!Array.isArray(pairing.endpoints) || pairing.endpoints.length > 64 ||
+    !pairing.endpoints.every((endpoint: string) => validRemoteAddress(endpoint)))) throw new Error('invalid_endpoints');
+  pairing.cert_sha256 = pairing.cert_sha256.toLowerCase();
   return pairing;
 }
 
@@ -70,11 +78,10 @@ export async function remoteComputers(): Promise<string[]> {
   }
 }
 
-export async function saveComputer(pairing: RemotePairing, remember: boolean): Promise<void> {
-  const attributes = addressQuery(pairing.endpoint);
-  // Without opt-in only the public address is recorded, not the scan payload.
-  const record: RemotePairing = { endpoint: pairing.endpoint, pair_code: remember ? pairing.pair_code : '',
-    cert_sha256: remember ? pairing.cert_sha256 : undefined };
+export async function saveComputer(pairing: RemotePairing, remember: boolean = true): Promise<void> {
+  // Retain the legacy parameter for source compatibility. Always use secure memory.
+  const record = parseRemoteQr(JSON.stringify(pairing));
+  const attributes = addressQuery(record.endpoint);
   attributes.set(asset.Tag.SECRET, bytes(JSON.stringify(record)));
   attributes.set(asset.Tag.DATA_LABEL_NORMAL_1, bytes(LABEL));
   attributes.set(asset.Tag.ACCESSIBILITY, asset.Accessibility.DEVICE_UNLOCKED);
@@ -104,17 +111,39 @@ async function invoke(args: TextRequest): Promise<TextResult> {
   if (!reply.ok) throw new Error('remote_text_failed');
   return reply.value;
 }
+let connectedEndpoint: string = '';
+let connectedAliases: string[] = [];
+let connectedFingerprint: string = '';
 export async function connectComputer(pairing: RemotePairing): Promise<void> {
-  if (!pairing.cert_sha256) throw new Error('missing_fingerprint');
-  const result = await invoke({ action: 'connect', endpoint: pairing.endpoint, pin: pairing.pair_code,
-    fingerprint: pairing.cert_sha256.toLowerCase(), deviceName: 'Harmony' });
-  if (result.connected !== true) throw new Error('connection_failed');
+  const validated = parseRemoteQr(JSON.stringify(pairing));
+  const endpoints = [validated.endpoint, ...(validated.endpoints || [])].filter(
+    (endpoint: string, index: number, all: string[]) => all.indexOf(endpoint) === index);
+  for (const endpoint of endpoints) {
+    try {
+      const result = await invoke({ action: 'connect', endpoint: endpoint, pin: validated.pair_code,
+        fingerprint: validated.cert_sha256 || '', deviceName: 'Harmony' });
+      if (result.connected !== true) throw new Error('connection_failed');
+      connectedEndpoint = endpoint;
+      connectedAliases = endpoints;
+      connectedFingerprint = validated.cert_sha256 || '';
+      pairing.endpoint = endpoint;
+      pairing.endpoints = endpoints;
+      return;
+    } catch (_) {
+      await disconnectComputer();
+    }
+  }
+  throw new Error('connection_failed');
 }
 export function validComputerText(text: string): boolean {
   return text.trim().length > 0 && !/[\x00-\x1f\x7f-\x9f\u2028\u2029]/.test(text) && bytes(text).length <= 4096;
 }
 export async function sendComputerText(text: string, endpoint: string, fingerprint: string): Promise<void> {
   if (!validComputerText(text)) throw new Error('invalid_text');
-  if ((await invoke({ action: 'send', endpoint: endpoint, fingerprint: fingerprint.toLowerCase(), text: text })).ack !== true) throw new Error('missing_ack');
+  if (!connectedAliases.includes(endpoint) || fingerprint.toLowerCase() !== connectedFingerprint) throw new Error('changed_device');
+  if ((await invoke({ action: 'send', endpoint: connectedEndpoint, fingerprint: fingerprint.toLowerCase(), text: text })).ack !== true) throw new Error('missing_ack');
 }
-export async function disconnectComputer(): Promise<void> { await invoke({ action: 'disconnect' }); }
+export async function disconnectComputer(): Promise<void> {
+  connectedEndpoint = ''; connectedAliases = []; connectedFingerprint = '';
+  await invoke({ action: 'disconnect' });
+}

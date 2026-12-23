@@ -6,7 +6,7 @@ import { CandidateHandle, sameStrings, PresentationBatch, candidateContentKey, c
 import { vibrator } from '@kit.SensorServiceKit';
 import { initializeRime, createNativePinyin, prepareNativeLexicon, rimeRequest, RimeState, cloudCandidates, refreshPublicDictionary, PublicDictionaryInfo, scheduleApplyFuzzyPinyin } from './RimeClient';
 import { FUZZY_GROUP_IDS, applyFuzzyGroup, fuzzyGroupsFromMask, normalizeFuzzyMask, parseFuzzyGroups, serializeFuzzyGroups } from './ImeFuzzyPinyin';
-import { ImeVocabulary } from '../data/ImeVocabulary';
+import { ImeVocabulary, optionalPackHit } from '../data/ImeVocabulary';
 import { preferences } from '@kit.ArkData';
 import { fileIo } from '@kit.CoreFileKit';
 import { RecordingStyle, VoiceClient } from './VoiceClient';
@@ -339,6 +339,15 @@ class InputSession {
           });
         },()=>{if(this.live===controller){this.stopLive();this.resetCandidates();}},imeStorage.get<boolean>('actorLearning')===true&&HarmonyContactNames.names(context).length===0,imeStorage.get<boolean>('actorCalibration')===true,imeStorage.get<boolean>('chinese')!==true,this.actorProConfig(),(state:LiveStudio)=>{if(this.live===controller)imeStorage.setOrCreate('actorStudio',state);},(handle:string,frame:string):Promise<string>=>{const context=this.context;if(!context)return Promise.reject(new Error('IME context unavailable'));return nativeHost.invokeAsync('ime_translate',JSON.stringify({handle,frame,dataDir:context.filesDir+'/openless',cacheDir:context.cacheDir+'/openless'}));},(before:string):Promise<string[]>=>{const local=this.localLane();return local?local.predict(before,(prefix:string)=>decoder.predict(prefix)):decoder.predict(before);},(handle:string,frame:string):Promise<string>=>nativeHost.invokeAsync('ime_ai',JSON.stringify({handle,frame,dataDir:context.filesDir+'/openless',cacheDir:context.cacheDir+'/openless'})),():LiveHistory[]=>{const now=Date.now();return (this.clipboard?.list()||[]).filter((r:ClipboardEntry)=>r.usedAt>0&&r.usedAt<=now).slice(0,20).map((r:ClipboardEntry):LiveHistory=>({text:r.text,age_ms:now-r.usedAt,pinned:r.pinned}));},()=>{this.writerOwner.quarantine();imeStorage.setOrCreate('actorBlocked',true);},(strokes:LivePoint[][]):Promise<string[]>=>this.inkReader(strokes));
       controller.pinyinComplete = pinyinComplete;
+      controller.setExternalPackTerm((raw: string): string => {
+        if (this.live !== controller || this.generation !== generation || this.privacyRestricted() ||
+          imeStorage.get<boolean>('password') || imeStorage.get<boolean>('editorVerified') !== true ||
+          this.compatibilityEditor || this.encoding !== raw || this.candidateBase !== 0) return '';
+        const dir = this.vocabularyDir();
+        if (!dir) return '';
+        return optionalPackHit(dir, raw);
+      });
+      controller.segmentDecoder = (raw: string): Promise<Map<string, string>> => decoder.decodeSegmentRows(raw);
       this.live=controller;this.livePort=port;this.liveDecoder=decoder;imeStorage.setOrCreate('actorActive',true);
       controller.doubleSpaceEnabled=imeStorage.get<boolean>('doubleSpace')===true;
       controller.autoSpaceLetters=imeStorage.get<boolean>('autoSpaceLetters')===true;
@@ -1337,7 +1346,7 @@ class InputSession {
   private vocabularyDirPending: boolean = false;
 
   private vocabularyDir(): string {
-    if (!this.context || this.compatibilityEditor) return '';
+    if (!this.context || this.compatibilityEditor || this.privacyRestricted()) return '';
     if (imeStorage.get<boolean>('password') || imeStorage.get<boolean>('editorVerified') !== true) return '';
     if (!this.vocabularyDirCache) {
       if (!this.vocabularyDirPending) {
@@ -1357,11 +1366,21 @@ class InputSession {
 
   private localWords(): string[] {
     const dir = this.vocabularyDir();
-    return dir && this.candidateBase === 0 ? this.vocabulary.matches(dir, this.encoding) : [];
+    if (!dir || this.candidateBase !== 0) return [];
+    const words = this.vocabulary.matches(dir, this.encoding);
+    const packHit = optionalPackHit(dir, this.encoding);
+    return packHit && !words.includes(packHit) ? words.concat([packHit]) : words;
   }
 
   private externalValid(handle: CandidateHandle): boolean {
-    return handle.source === 'vocabulary' ? this.localWords().includes(handle.text) : this.cloudChoices.includes(handle.text);
+    if (handle.source === 'vocabulary') {
+      const dir = this.vocabularyDir();
+      if (!dir) return false;
+      const packHit = optionalPackHit(dir, this.encoding);
+      return this.localWords().includes(handle.text) &&
+        (!packHit || packHit === handle.text);
+    }
+    return this.cloudChoices.includes(handle.text);
   }
 
   private presentCandidates(rows: string[]): void {
@@ -1769,6 +1788,34 @@ class InputSession {
     // Cancelling releases recorder/ASR resources; it must never start capture.
     this.cancelVoice();
     imeStorage.setOrCreate('clipboardStatus', '基础模式：系统剪贴板不可用');
+  }
+
+  async refreshVisibleUxSettings(): Promise<void> {
+    const context = this.context;
+    const client = this.client;
+    const generation = this.generation;
+    if (!context || !client) return;
+    try {
+      await this.settingsWrites;
+      const settings = await openImePreferences(context, 'ime_cloud_candidates');
+      const preeditCandidates = await settings.get('preeditCandidates', false);
+      const doubleSpace = await settings.get('doubleSpace', false);
+      const autoSpaceLetters = await settings.get('autoSpaceLetters', false);
+      const autoSpaceDigits = await settings.get('autoSpaceDigits', false);
+      const font = Number(await settings.get('key_font_size', 22));
+      if (generation !== this.generation || this.context !== context || this.client !== client) return;
+      imeStorage.setOrCreate('preeditCandidates', preeditCandidates === true);
+      imeStorage.setOrCreate('doubleSpace', doubleSpace === true);
+      imeStorage.setOrCreate('autoSpaceLetters', autoSpaceLetters === true);
+      imeStorage.setOrCreate('autoSpaceDigits', autoSpaceDigits === true);
+      imeStorage.setOrCreate('keyFontSize', [20, 22, 24, 26].includes(font) ? font : 22);
+      this.live?.configureUx(doubleSpace === true,
+        autoSpaceLetters === true, autoSpaceDigits === true);
+    } catch (_) {
+      if (generation === this.generation && this.client === client) {
+        imeStorage.setOrCreate('settingsStatus', '输入设置刷新失败，请重新聚焦后重试');
+      }
+    }
   }
 
   attach(context: InputMethodExtensionContext, keyboard: inputMethodEngine.KeyboardController,
@@ -2568,6 +2615,13 @@ class InputSession {
     this.rimeCursorFor = -1;
     imeStorage.setOrCreate('draftCursor', -1);
     this.resetT9();
+    // Collapse/new-field reset for the expanded pinyin panel: the 单字 toggle
+    // returns to 全部 so it never leaks into the next composition. The
+    // aboutToDisappear path in ImeExpandedCandidates already does this on
+    // collapse; this covers teardown/re-focus without the panel mounted.
+    imeStorage.setOrCreate('expandedFilterPrefix', '');
+    imeStorage.setOrCreate('expandedFilterCandidates', [] as string[]);
+    imeStorage.setOrCreate('expandedSingleOnly', false);
     imeStorage.setOrCreate('preedit', '');
     imeStorage.setOrCreate('candidates', [] as string[]);
     imeStorage.setOrCreate('pendingCommit', false);
@@ -3958,16 +4012,15 @@ class InputSession {
 
   // Plain keyboard insertion only. Never grants selection replacement, undo or
   // semantic evidence to HarmonyImeLivePort. Ordinary editors (already
-  // verified, non-password, no live composition) auto-insert: a collapsed
-  // caret is preferred, but an unobserved caret (-1) or a host-reported
-  // selection is not proof the field is special — insertText replaces the
-  // current selection just like ordinary typing does.
+  // verified, non-password, no live composition) may insert without caret
+  // readback, but a known selection must remain preview-only to avoid
+  // replacing existing text, even when the recording began without a caret.
   private canInsertVoice(text: string): boolean {
     const grant = this.voiceGrant;
     if (!grant || !this.grantValid(grant) || !this.voiceAllowed() || this.live || this.compatibilityEditor ||
       !text || text.length > 4096 || this.encoding || imeStorage.get<string>('preedit') ||
       imeStorage.get<boolean>('pendingCommit') || imeStorage.get<boolean>('writeInFlight')) return false;
-    if (this.voiceCaret >= 0 && (this.selectionBegin !== this.selectionEnd)) return false;
+    if (this.selectionBegin !== this.selectionEnd) return false;
     try {
       const attr = grant.client.getEditorAttributeSync();
       if (attr.inputPattern === inputMethodEngine.PATTERN_PASSWORD ||

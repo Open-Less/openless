@@ -14,7 +14,7 @@ export const FLOAT_HANDLE_VP: number = 32;
 /** 键盘底部距屏幕底边的最大距离 (vp，HM-R3)：固定形态靠窗口底部留白带
  * 抬高键盘、悬浮形态整窗底边距；超过即钳制，与上边可见钳制共同保证
  * 键盘始终完整留在画面内。 */
-export const MAX_BOTTOM_OFFSET_VP: number = 240;
+export const MAX_BOTTOM_OFFSET_VP: number = 720;
 
 // HM-S5: distinguishes a bottom_offset this version deliberately persisted
 // from the huge auto-migrated value HM-R3 wrote on every save (derived from
@@ -145,7 +145,7 @@ class PanelLayout {
       const heightCustomized = rawCustomized === true;
       const migratedHeight = !hasCustomizedKey && (savedHeight === 300 || savedHeight === 360)
         ? fallbackHeight : savedHeight;
-      const panelHeight = this.clamp(migratedHeight, 220, 420);
+      const panelHeight = this.clamp(migratedHeight, 180, 720);
       const x = this.clamp(Number(await settings.get('x', 0.5)), 0, 1);
       const y = this.clamp(Number(await settings.get('y', 0.7)), 0, 1);
       const savedBottom = Number(await settings.get('bottom_offset', -1));
@@ -187,7 +187,7 @@ class PanelLayout {
       // 手动拖过的距底），只有 floating 且未命中时由旧 y 分数重新换算。
       const screenH = screen.height / screen.densityPixels;
       const legacyBaseH = floatHeight >= 220 ? floatHeight : 304 * scale;
-      const legacyAutoBottom = this.clamp((1 - 0.7) * Math.max(0, screenH - legacyBaseH), 0, MAX_BOTTOM_OFFSET_VP);
+      const legacyAutoBottom = this.clamp((1 - 0.7) * Math.max(0, screenH - legacyBaseH), 0, 240);
       const isLegacyAuto = savedBottom >= 0 && !bottomTrusted && Math.abs(savedBottom - legacyAutoBottom) <= 1;
       // Migrate the old shared field only into its original form. A settings
       // page mode change must not turn a floating position into a fixed gap.
@@ -343,19 +343,44 @@ class PanelLayout {
   }
 
   /**
-   * Set the fixed-panel height directly (220..420vp, Android's range). Unlike
-   * resizePanel(delta) this is idempotent, so the overlay slider can report an
+   * Set the fixed-panel height directly (180..720vp, limited by the display).
+   * Unlike resizePanel(delta), this is idempotent, so the overlay slider can report an
    * absolute value on every tick without accumulating drift. Floating keeps
    * resize(delta)'s scale and voice its small window: both refuse here.
    */
   setPanelHeight(heightVp: number): void {
     if (!Number.isFinite(heightVp)) return;
-    const target = this.clamp(heightVp, 220, 420);
+    const target = this.clamp(heightVp, 180, 720);
     if (Math.abs(target - this.panelHeight) < 0.5) return;
     this.resizePanel(target - this.panelHeight);
   }
 
-  resetPanelHeight(): void { this.setPanelHeight(DEFAULT_HEIGHT); }
+  setFixedBounds(heightVp: number, bottomVp: number): void {
+    const panel = this.panel;
+    this.queue = this.queue.then(async (): Promise<void> => {
+      if (!panel || this.panel !== panel || this.movingWindow()) return;
+      this.panelHeight = this.clamp(heightVp, 180, 720);
+      this.fixedBottom = Math.max(0, bottomVp);
+      this.heightCustomized = true;
+      this.dirty = true;
+      await this.apply();
+      if (this.panel === panel) await this.save();
+    }).catch(() => {
+      if (this.panel === panel) imeStorage.setOrCreate('status', '键盘尺寸调整失败，请重新选择布局');
+    });
+  }
+
+  resetPanelHeight(): void {
+    const panel = this.panel;
+    this.queue = this.queue.then(async (): Promise<void> => {
+      if (!panel || this.panel !== panel || this.movingWindow()) return;
+      this.panelHeight = DEFAULT_HEIGHT;
+      this.heightCustomized = false;
+      this.dirty = true;
+      await this.apply();
+      if (this.panel === panel) await this.save();
+    }).catch(() => {});
+  }
 
   /** Current floating-panel scale (0.8..1.2); used by the size overlay. */
   floatingScale(): number { return this.scale; }
@@ -456,8 +481,8 @@ class PanelLayout {
       Math.min(720, fromLeft ? right : screen[0] - left));
     const room = screen[0] - w;
     const fraction = room > 0 ? this.clamp((fromLeft ? right - w : left) / room, 0, 1) : 0;
-    const anchoredTop = fromBottom && (fromLeft || fromRight);
-    const limit = Math.min(720, Math.floor(screen[1] * 0.65), anchoredTop ? height + bottom : screen[1] - bottom);
+    const anchoredTop = fromBottom;
+    const limit = Math.min(720, Math.floor(screen[1] * 0.85), anchoredTop ? height + bottom : screen[1] - bottom);
     const h = this.clamp(height + (fromTop ? -dy : anchoredTop ? dy : 0), 220, limit);
     const b = anchoredTop ? height + bottom - h : fromBottom ? bottom - dy : bottom;
     return [w, h, fraction, this.clamp(b, 0, Math.max(0, screen[1] - h))];
@@ -482,6 +507,9 @@ class PanelLayout {
     this.queue = this.queue.then(async (): Promise<void> => {
       try {
         while (this.mode === 'floating' && this.panel === panel) {
+          // Collect touch updates for one frame before issuing native calls.
+          await new Promise<void>((resolve) => { setTimeout(resolve, 16); });
+          if (this.panel !== panel || this.mode !== 'floating') break;
           this.floatWidth = this.nextFloatWidth;
           this.floatHeight = this.nextFloatHeight;
           this.x = this.nextFloatX;
@@ -563,10 +591,10 @@ class PanelLayout {
     // On a portrait tablet the five-row default occupies about 36.5% of
     // the screen, including the safe area but not the transparent pill band.
     // Limit the grid to the host's 64vp row cap. Never rewrite saved bounds.
-    const tabletDefault = wide && screen.height > screen.width && modeSnapshot === 'standard';
+    const tabletDefault = wide && screen.height > screen.width && modeSnapshot !== 'floating';
     const tabletHeight = Math.min(HEADER_HEIGHT + 8 + 5 * 64 + 4 * 6,
       Math.round(screen.height / density * 0.365) - inset + 8);
-    const extra = digits && this.panelHeight === DEFAULT_HEIGHT
+    const extra = digits && !this.heightCustomized && this.panelHeight === DEFAULT_HEIGHT
       ? Math.max(DIGIT_EXTENSION, tabletDefault ? tabletHeight - DEFAULT_HEIGHT : 0) : 0;
     // The raised pinyin pill floats above the candidate strip, so the window
     // carries PILL_RAISE_VP of extra height for its band; key rows are sized
@@ -587,8 +615,8 @@ class PanelLayout {
     // 抬升距底时键盘真实高度不被 65% 上限压缩。
     const bottomBand = floating ? 0 : this.clamp(bottomSnapshot, 0, Math.max(0, screen.height / density - requestedHeight));
     const maxPanelVp = Math.min(screen.height / density, requestedHeight + bottomBand,
-      Math.max(minimumPanelVp + bottomBand, Math.floor(screen.height * 0.65 / density) + extensionSnapshot + bottomBand));
-    const showNumberRow = digits && maxPanelVp - bottomBand - extensionSnapshot - inset - PILL_RAISE_VP - (floating ? 30 : 0) >= 240;
+      Math.max(minimumPanelVp + bottomBand, Math.floor(screen.height * 0.85 / density) + extensionSnapshot + bottomBand));
+    const showNumberRow = digits;
     const rows = 4;
     const width = floating ? Math.round(Math.min(screen.width, Math.max(240 * density, (this.floatWidth > 0 ? this.floatWidth : Math.min(screen.width / density * 0.9, 400 * this.scale)) * density))) : screen.width;
     const split = layout === 'split';
@@ -613,7 +641,7 @@ class PanelLayout {
     const height = Math.round(Math.min(maxPanelVp, fittedHeight) * density);
     const flag = floating ? inputMethodEngine.PanelFlag.FLG_FLOATING : inputMethodEngine.PanelFlag.FLG_FIXED;
     if (flag !== this.flag) { panel.changeFlag(flag); this.flag = flag; }
-    await panel.resize(width, height);
+    if (this.width !== width || this.height !== height) await panel.resize(width, height);
     if (this.panel !== panel) return;
     if (this.extensionHeight !== extensionSnapshot || this.bottomOffset !== bottomSnapshot) return;
     if (floating) await panel.moveTo(Math.round(this.x * (screen.width - width)),
@@ -642,7 +670,7 @@ class PanelLayout {
     imeStorage.setOrCreate('keyboardPanelHeight', this.panelHeight);
     imeStorage.setOrCreate('keyboardPanelActualHeight', height / density);
     imeStorage.setOrCreate('keyboardExtensionHeight', extensionSnapshot);
-    console.info('[OpenLess IME] layout=' + layout + ' requested=' + this.mode + ' width=' + width + ' height=' + height);
+    if (!floating) console.info('[OpenLess IME] layout=' + layout + ' requested=' + this.mode + ' width=' + width + ' height=' + height);
   }
 
   refresh(): Promise<void> {
@@ -720,7 +748,7 @@ class PanelLayout {
     });
   }
 
-  // Keep Android's 220..420vp customization range.
+  // The native display cap is applied separately from the saved height.
   // Floating keeps resize(delta)'s independent scale and voice its small window.
   resizePanel(delta: number): void {
     if (!Number.isFinite(delta)) return;
@@ -729,7 +757,7 @@ class PanelLayout {
       if (!panel || this.panel !== panel || this.mode === 'floating' || this.mode === 'voice') return;
       const previous = this.panelHeight;
       const previousCustomized = this.heightCustomized;
-      this.panelHeight = this.clamp(this.panelHeight + delta, 220, 420);
+      this.panelHeight = this.clamp(this.panelHeight + delta, 180, 720);
       this.heightCustomized = true;
       this.dirty = true;
       try { await this.apply(); }
@@ -811,7 +839,47 @@ class PanelLayout {
     }).catch(() => {});
   }
 
+  private resizeSnapshot: number[] = [];
+  private resizeDirty: boolean = false;
+  private resizeOwner?: inputMethodEngine.Panel;
+
+  beginResizeEditor(): void {
+    if (this.resizeSnapshot.length > 0) return;
+    this.resizeOwner = this.panel;
+    this.resizeDirty = this.dirty;
+    this.resizeSnapshot = [this.panelHeight, this.heightCustomized ? 1 : 0, this.scale,
+      this.floatWidth, this.floatHeight, this.x, this.y, this.fixedBottom, this.floatingBottom, this.sideInset];
+  }
+
+  finishResizeEditor(confirm: boolean): void {
+    const snapshot = this.resizeSnapshot;
+    if (snapshot.length === 0) return;
+    const owner = this.resizeOwner;
+    const dirty = this.resizeDirty;
+    this.queue = this.queue.then(async (): Promise<void> => {
+      if (this.resizeSnapshot !== snapshot) return;
+      if (!confirm) {
+        this.panelHeight = snapshot[0]; this.heightCustomized = snapshot[1] === 1;
+        this.scale = snapshot[2]; this.floatWidth = snapshot[3]; this.floatHeight = snapshot[4];
+        this.x = snapshot[5]; this.y = snapshot[6]; this.fixedBottom = snapshot[7];
+        this.floatingBottom = snapshot[8]; this.sideInset = snapshot[9];
+        this.dirty = dirty;
+        imeStorage.setOrCreate('keyboardSideInset', this.sideInset);
+        this.geometry = '';
+      }
+      this.resizeSnapshot = [];
+      this.resizeOwner = undefined;
+      if (!owner || this.panel !== owner) return;
+      if (confirm) await this.save();
+      else await this.apply();
+    }).catch(() => {
+      imeStorage.setOrCreate('status', '键盘编辑提交或恢复失败，请重新打开键盘');
+    });
+  }
+
   private async save(): Promise<void> {
+    // Native geometry may change during preview. Preferences change on confirm.
+    if (this.resizeSnapshot.length > 0) return;
     try {
       const panel = this.panel;
       if (!panel) return;

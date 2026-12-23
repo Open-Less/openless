@@ -3,7 +3,7 @@ import { common, abilityAccessCtrl } from '@kit.AbilityKit';
 import { util } from '@kit.ArkTS';
 import nativeHost from 'libopenless_harmony.so';
 
-export interface RemotePairing { endpoint: string; pair_code: string; cert_sha256?: string; }
+export interface RemotePairing { endpoint: string; pair_code: string; cert_sha256?: string; endpoints?: string[]; }
 interface Request { action: string; epoch?: number; endpoint?: string; pair_code?: string; cert_sha256?: string; pcm?: string; }
 interface State { state?: string; epoch?: number; recording?: boolean; }
 interface Reply { ok: boolean; value: State; error?: string; }

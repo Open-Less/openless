@@ -3,7 +3,7 @@ const assert=require('node:assert/strict'),fs=require('node:fs'),path=require('n
 const ts=require(process.argv[2]||'typescript');
 const root=path.resolve(__dirname,'../entry/src/main/ets');
 const flush=async()=>{for(let i=0;i<50;i++)await Promise.resolve();};
-function fixture(){
+function fixture(inferenceError){
  let security=1,reads=0,writes=0,network=0,clipReads=0,doc='base',cursor=4,lose=false,readbackMissing=false,timer;
  class Storage{constructor(initial){Object.assign(this,initial);}get(k){return this[k];}setOrCreate(k,v){this[k]=v;}}
  class Empty{cancel(){return Promise.resolve();}revokeDraft(){}close(){} }
@@ -13,11 +13,13 @@ function fixture(){
   '@kit.BasicServicesKit':{pasteboard:{getSystemPasteboard:()=>({getData:async()=>({getTag:()=> 'sensitive',getPrimaryText:()=>{clipReads++;return 'must-not-read';}})})}},
   '@kit.IMEKit':{inputMethodEngine:{PATTERN_TEXT:1,SecurityMode:{FULL:1},getInputMethodAbility:()=>({getSecurityMode:()=>security})}},
   './VoiceClient':{VoiceClient:Empty},'./inputmethod/VoiceClient':{VoiceClient:Empty},'./KeySound':{KeySound:Empty},
+  '../imeactor/HarmonyImeLocalInference':{HarmonyImeLocalInference:class{constructor(){if(inferenceError)throw inferenceError;}async handwriting(){return [];}async rerank(_before,rows){return rows;}}},
   '../imeactor/HarmonyImeLivePort':{HarmonyImeLivePort:Port},'libopenless_harmony.so':{default:native}
  };
  function load(file){const exports={};const source=fs.readFileSync(path.join(root,file),'utf8');const wire=ts.transpileModule(source,{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2020}}).outputText;
  vm.runInNewContext(wire,{exports,require:id=>mocks[id]||{},LocalStorage:Storage,console:{info(){},warn(){},error(){}},setTimeout:cb=>{timer=cb;return 1;},clearTimeout(){},Array,Promise,JSON,Error});return exports;}
  mocks['../data/ImeVocabulary']=load('data/ImeVocabulary.ets');
+ mocks['../common/ImeSharing']={IME_CLIPBOARD_EPOCH_KEY:'epoch',IME_CLIPBOARD_HISTORY_KEY:'hist',imeGroupDir:async()=>'',imeVocabularyDir:async()=>'',openImePreferences:async()=>({get:async()=>undefined,put:async()=>{}})};
  mocks['./FrontendPolicy']=load('inputmethod/FrontendPolicy.ts');
  mocks['./ImeSecurityPolicy']=load('inputmethod/ImeSecurityPolicy.ets');
  mocks['../imeactor/ImeWriterOwner']=load('imeactor/ImeWriterOwner.ts');
@@ -50,8 +52,13 @@ function fixture(){
   store.setOrCreate('password',true);write();await s.queue;assert.equal(doc,'base八人');
   const keys=[];s.rimeOperation=(op,arg)=>keys.push([op,arg]);s.playKeySound=()=>{};
   store.setOrCreate('chinese',true);store.setOrCreate('password',false);
+  cursor=doc.length;start=cursor;
   for(const digit of '123456789')s.actorLiteral(digit);
-  assert.deepEqual(keys,Array.from('123456789',digit=>['literal',digit]));
+  await s.queue;assert.equal(doc,'base八人123456789');assert.deepEqual(keys,[]);
+  // A ready Rime session must not turn number keys into candidate shortcuts.
+  s.rimeSession='fixture-session';
+  for(const digit of '123456789')s.actorLiteral(digit);
+  await s.queue;assert.equal(doc,'base八人123456789123456789');assert.deepEqual(keys,[]);
   s.t9Key('2');assert.deepEqual(keys.at(-1),['t9','2']);
   console.log('Ordinary editor handwriting, stale caret, password and 1–9 literal input PASS');
  }
@@ -72,11 +79,25 @@ function fixture(){
   assert.equal(f.s.liveQuarantined,unknown);assert.equal(starts,unknown?0:1);
   if(unknown){f.s.resumeActor();assert.equal(starts,0);f.s.liveQuarantined=false;assert.equal(f.s.liveQuarantined,false);}
  }
- // No verified plain caret => no authorization, even if review was forced.
- let f=fixture();f.missing();f.s.confirmVoice();await flush();
- assert.equal(f.counts().writes,0);assert.equal(f.store.get('voicePhase'),'preview_only');assert.equal(f.store.get('voiceText'),'voice');assert.equal(f.s.liveQuarantined,false);
+ // Keep constructor faults visible; unavailable inference is modeled in the mock.
+ {
+  const constructorFault=new Error('inference constructor failed');const f=fixture(constructorFault);
+  assert.throws(()=>f.s.localLane(),error=>error===constructorFault);
+ }
+ // A known selection must never be replaced, including an unknown recording caret
+ // or a selection that appears after confirmation while the write is queued.
+ let f;
+ for(const voiceCaret of [4,-1])for(const queued of [false,true]){
+  f=fixture();f.s.voiceCaret=voiceCaret;
+  if(queued)f.s.confirmVoice();
+  f.s.selectionBegin=0;f.s.selectionEnd=4;
+  if(!queued)f.s.confirmVoice();
+  await flush();
+  assert.equal(f.counts().writes,0);assert.equal(f.doc(),'base');assert.equal(f.store.get('voicePhase'),'preview_only');assert.equal(f.store.get('voiceText'),'voice');assert.equal(f.s.liveQuarantined,false);
+ }
  // The ordinary grant does not require or synthesize transactional readback.
- f=fixture();f.s.confirmVoice();f.s.confirmVoice();await flush();assert.equal(f.counts().writes,1);
+ f=fixture();f.missing();f.s.voiceCaret=-1;f.s.selectionBegin=-1;f.s.selectionEnd=-1;
+ f.s.confirmVoice();f.s.confirmVoice();await flush();assert.equal(f.counts().writes,1);
  assert.equal(f.doc(),'basevoice');assert.equal(f.counts().reads,0);
  assert.equal(f.store.get('voicePhase'),'idle');
  f.store.setOrCreate('voicePhase','review');f.store.setOrCreate('voiceText','voice');f.s.confirmVoice();await flush();assert.equal(f.counts().writes,1,'same result never reauthorized');

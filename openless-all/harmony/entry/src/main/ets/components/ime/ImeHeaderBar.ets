@@ -1,3 +1,4 @@
+import { curves } from '@kit.ArkUI'
 import { imeStorage, inputSession as session } from '../../inputmethod/InputSession'
 import { raisedExtensionHeight } from '../../inputmethod/PanelLayout'
 import { ImeTheme } from '../../inputmethod/ImeTheme'
@@ -34,27 +35,47 @@ function scaleHeaderPathCommands(commands: string, scale: number): string {
 
 @Component
 struct Candidates {
+  private stripScroller: Scroller = new Scroller()
+  private previousStripLabels: CandidateItem[] = []
+  private lastComposition: string = ''
   @Link panel: string
   expanded: boolean = false
   scroller?: Scroller
-  @LocalStorageProp('actorActive') live: boolean = false
-  @LocalStorageLink('actorRows') rows: LiveRow[] = []
+  @LocalStorageProp('actorActive') @Watch('candidateSourceChanged') live: boolean = false
+  @LocalStorageLink('actorRows') @Watch('candidateSourceChanged') rows: LiveRow[] = []
   @LocalStorageProp('candidateSize') candidateSize: number = 1
-  @LocalStorageProp('candidates') words: string[] = []
-  @LocalStorageProp('englishCandidates') english: string[] = []
+  @LocalStorageProp('candidates') @Watch('candidateSourceChanged') words: string[] = []
+  @LocalStorageProp('englishCandidates') @Watch('candidateSourceChanged') english: string[] = []
   @LocalStorageProp('chinese') chinese: boolean = true
+  @LocalStorageProp('preedit') @Watch('compositionChanged') composition: string = ''
+  @LocalStorageProp('imeReducedMotion') reducedMotion: boolean = false
   @LocalStorageProp('expandedFilterPrefix') lockedPrefix: string = ''
   @LocalStorageProp('expandedFilterCandidates') lockedRows: string[] = []
   @LocalStorageProp('expandedSingleOnly') singleOnly: boolean = false
   @State private trackWidth: number = 0
-  // Touch-up selection: a plain tap picks the candidate. The parent header
-  // PanGesture (distance 40) owns real swipes; small movement on release is a
-  // tap, not a swipe, so candidates stay clickable inside the Scroll.
+  @State private pressedIndex: number = -1
+  // Touch-up selection: a plain tap picks the candidate. Keep a short movement
+  // allowance for finger jitter, while any actual scroll drag cancels the tap.
   private downId: number = -1
   private downX: number = 0
   private downY: number = 0
+  private dragged: boolean = false
   private downAt: number = 0
   private chosenAt: number = 0
+  // Set on any real drag/cancel: the click ArkUI still synthesizes on
+  // touch-up must not select whatever chip slid under the finger.
+  private suppressedClickAt: number = 0
+  // Multi-touch: a second finger must never hijack the first finger's tap
+  // anchor. Once a second distinct touch lands, the whole round is
+  // cancelled until every tracked finger lifts; the next fresh press is a
+  // normal tap again.
+  private activeIds: number[] = []
+  private roundCancelled: boolean = false
+  // Scroll offset at press time, so a strip scroll that takes over the
+  // gesture (the pressed chip then never sees Move/Up) can be told apart
+  // from finger jitter that never moved the content.
+  private downScrollX: number = 0
+  private downScrollY: number = 0
   private baseLabels(): string[] {
     if (this.live) return this.rows.map((r: LiveRow) => session.actorCandidateLabel(r))
     if (!this.chinese && this.english.length > 0) return this.english
@@ -65,6 +86,21 @@ struct Candidates {
       const code = ch.charCodeAt(0)
       return code >= 0x3400 && code <= 0x9FFF
     })
+  }
+  // 单字 mode keeps only the selectable single Chinese characters themselves.
+  // Rows that are controls or partial-consumption segments (live ids '0',
+  // 'segment:*', 'page:*', 'clip*', 'suggestion:*', 'prediction', 'glide',
+  // 'clear_recall'/'delete_recall', 't9:*') never present as plain multi-Han
+  // candidates, so they stay untouched; the underlying row/index/text and
+  // its authority gate are never rewritten by this display-only filter.
+  private isSingleHanCandidate(index: number, text: string): boolean {
+    if (!this.isHanText(text) || Array.from(text).length !== 1) return false
+    if (this.live) {
+      const id = this.rows[index]?.id ?? ''
+      if (id === '0' || id.startsWith('segment:')) return true
+      return /^(\d+)$/.test(id)
+    }
+    return true
   }
   // Expanded filtering mirrors Android: a locked syllable boundary keeps only
   // the candidates that segment can produce (live rows are intersected with
@@ -88,10 +124,31 @@ struct Candidates {
           } else if (Array.from(text).length > 1) continue
         }
       }
-      if (this.expanded && this.singleOnly && this.isHanText(text) && Array.from(text).length > 1) continue
+      if (this.expanded && this.singleOnly && this.chinese && !this.isSingleHanCandidate(i, text)) continue
       out.push({ text: text, index: i })
     }
     return out
+  }
+  private resetStrip(): void {
+    this.downId = -1
+    this.activeIds = []
+    this.roundCancelled = false
+    this.dragged = false
+    this.suppressedClickAt = Date.now()
+    this.pressedIndex = -1
+    this.stripScroller.scrollTo({ xOffset: 0, yOffset: 0 })
+  }
+  private candidateSourceChanged(): void {
+    const next = this.visibleLabels()
+    const previous = this.previousStripLabels
+    const isAppend = next.length >= previous.length && previous.every((item: CandidateItem, index: number) =>
+      item.index === next[index].index && item.text === next[index].text)
+    if (previous.length > 0 && !isAppend) this.resetStrip()
+    this.previousStripLabels = next.map((item: CandidateItem): CandidateItem => ({ text: item.text, index: item.index }))
+  }
+  private compositionChanged(): void {
+    if (this.lastComposition !== this.composition) this.resetStrip()
+    this.lastComposition = this.composition
   }
   private choose(i: number, text: string): void {
     // Debounce at the single entry point: every chip binds both onTouch(Up)
@@ -107,24 +164,137 @@ struct Candidates {
     } else session.selectCandidate(i, text)
     this.panel = ''
   }
+  private removeActive(id: number): void {
+    this.activeIds = this.activeIds.filter((active: number) => active !== id)
+  }
   private touch(e: TouchEvent, i: number, text: string): void {
+    const p = e.changedTouches[0]
+    if (!p) return
     if (e.type === TouchType.Down) {
-      const p = e.changedTouches[0]
-      if (!p) return
+      // A dragged round whose only finger has already lifted (the chip
+      // missed its Up) is dead: a new Down is a fresh press. A second
+      // finger landing while the first is still tracked is multi-touch.
+      const staleRound = this.dragged && !this.roundCancelled && this.downId >= 0 && p.id !== this.downId &&
+        this.activeIds.length === 0
+      const multi = e.changedTouches.length > 1 ||
+        (this.downId >= 0 && p.id !== this.downId && !staleRound) ||
+        (this.roundCancelled && this.activeIds.length > 0 && Date.now() - this.suppressedClickAt <= 400)
+      if (multi) {
+        for (let k = 0; k < e.changedTouches.length; k++) {
+          const id = e.changedTouches[k].id
+          if (!this.activeIds.includes(id)) this.activeIds.push(id)
+        }
+        this.roundCancelled = true
+        this.downId = -1
+        this.dragged = false
+        this.pressedIndex = -1
+        this.suppressedClickAt = Date.now()
+        return
+      }
+      if (this.downId >= 0 && p.id === this.downId) return
+      this.activeIds = [p.id]
+      this.roundCancelled = false
       this.downId = p.id
       this.downX = p.x
       this.downY = p.y
       this.downAt = Date.now()
+      this.dragged = false
+      this.pressedIndex = i
+      const activeScroller = this.expanded && this.scroller ? this.scroller : this.stripScroller
+      const offset = activeScroller.currentOffset()
+      this.downScrollX = offset.xOffset
+      this.downScrollY = offset.yOffset
+    } else if (e.type === TouchType.Move) {
+      if (this.roundCancelled) {
+        this.suppressedClickAt = Date.now()
+        this.pressedIndex = -1
+        return
+      }
+      if (p.id === this.downId && Math.abs(p.x - this.downX) + Math.abs(p.y - this.downY) > 16) {
+        this.dragged = true
+        this.suppressedClickAt = Date.now()
+        this.pressedIndex = -1
+      }
     } else if (e.type === TouchType.Up) {
-      const p = e.changedTouches[0]
-      if (!p || p.id !== this.downId) return
+      this.removeActive(p.id)
+      if (this.roundCancelled) {
+        this.suppressedClickAt = Date.now()
+        this.pressedIndex = -1
+        this.dragged = false
+        if (this.activeIds.length === 0) this.roundCancelled = false
+        return
+      }
+      if (p.id !== this.downId) return
       const moved = Math.abs(p.x - this.downX) + Math.abs(p.y - this.downY)
+      const dragged = this.dragged || moved > 16
       this.downId = -1
-      if (moved > 24) return
+      this.dragged = false
+      this.pressedIndex = -1
+      if (dragged) {
+        this.suppressedClickAt = Date.now()
+        return
+      }
       this.choose(i, text)
     } else if (e.type === TouchType.Cancel) {
+      this.removeActive(p.id)
+      if (this.roundCancelled) {
+        this.suppressedClickAt = Date.now()
+        this.pressedIndex = -1
+        this.dragged = false
+        if (this.activeIds.length === 0) this.roundCancelled = false
+        return
+      }
       this.downId = -1
+      this.dragged = false
+      this.suppressedClickAt = Date.now()
+      this.pressedIndex = -1
     }
+  }
+  // Container-level bookkeeping: when the Scroll takes over a drag, the
+  // pressed chip never receives its Up, so the Scroll's own bubbled touch
+  // stream is what retires the round. Selection stays in touch(); this
+  // only clears tracking (and arms click suppression for the click that
+  // the takeover synthesizes on lift-off).
+  private trackTouch(e: TouchEvent): void {
+    const p = e.changedTouches[0]
+    if (!p) return
+    if (e.type === TouchType.Down) {
+      if (!this.activeIds.includes(p.id)) this.activeIds.push(p.id)
+      return
+    }
+    if (e.type !== TouchType.Up && e.type !== TouchType.Cancel) return
+    this.removeActive(p.id)
+    if (this.activeIds.length === 0 && (this.roundCancelled || this.dragged)) {
+      this.suppressedClickAt = Date.now()
+      this.roundCancelled = false
+      this.dragged = false
+      this.downId = -1
+      this.pressedIndex = -1
+    }
+  }
+  // Scroll takeover: once the content actually moved under a held finger,
+  // that finger's release must not select whatever slid beneath it. Only
+  // an active press counts, so programmatic scrolls (reset, paging) and
+  // finger jitter that never scrolled the strip are unaffected.
+  private scrollMoved(): void {
+    if (this.downId < 0 && !this.roundCancelled) return
+    const activeScroller = this.expanded && this.scroller ? this.scroller : this.stripScroller
+    const offset = activeScroller.currentOffset()
+    if (Math.abs(offset.xOffset - this.downScrollX) + Math.abs(offset.yOffset - this.downScrollY) <= 16) return
+    this.dragged = true
+    this.suppressedClickAt = Date.now()
+    this.pressedIndex = -1
+  }
+  // Click entry point distinct from the touch(Up) path: a real tap selects
+  // via touch(); a click synthesized by ArkUI on touch-up after a scroll
+  // drag, a multi-touch round, or a cancel (or while the strip is still
+  // flinging) must never select whatever slid under the finger. Every
+  // such path refreshes suppressedClickAt as it goes, so the timestamp
+  // alone gates the synthesized click; accessibility (non-touch)
+  // activation outside that short window still selects.
+  private chooseFromClick(i: number, text: string): void {
+    if (Date.now() - this.suppressedClickAt < 400) return
+    this.choose(i, text)
   }
   private fontVp(): number {
     return [16, 18.5, 22][this.candidateSize] || 18.5
@@ -142,38 +312,29 @@ struct Candidates {
   private wide(text: string): boolean {
     return this.trackWidth > 0 && this.natural(text) > this.cell() - 4
   }
-  // A page is exactly one viewport wide. Keep the original candidate indices
-  // across page boundaries so selection still targets the displayed revision.
+  // Let each label keep its natural width with no viewport ceiling: an
+  // over-long sentence candidate keeps its full natural width and the
+  // horizontal strip scrolls so its tail can be read, instead of being
+  // clamped to the viewport and ellipsized. Selection still uses the
+  // original candidate index/text (identity is in choose(), not display).
   private chipWidth(item: CandidateItem): number {
     const width = Math.ceil(this.natural(item.text)) + (item.index === 0 ? 14 : 6)
-    return Math.min(this.trackWidth, Math.max(42, width))
-  }
-  private stripPages(): CandidateItem[][] {
-    const pages: CandidateItem[][] = []
-    if (this.trackWidth <= 0) return pages
-    let page: CandidateItem[] = []
-    let used = 0
-    for (const item of this.visibleLabels()) {
-      const width = this.chipWidth(item)
-      if (page.length > 0 && used + 2 + width > this.trackWidth) {
-        pages.push(page)
-        page = []
-        used = 0
-      }
-      used += (page.length > 0 ? 2 : 0) + width
-      page.push(item)
-    }
-    if (page.length > 0) pages.push(page)
-    return pages
+    return Math.max(42, width)
   }
   @Builder chip(item: CandidateItem) {
     Text(item.text).fontSize(`${this.fontVp()}vp`).fontColor(item.index === 0 ? ImeTheme.blue : ImeTheme.label)
-      .textAlign(TextAlign.Center)
-      .onClick(() => this.choose(item.index, item.text))
+      .textAlign(TextAlign.Center).accessibilityText(item.text)
+      .onClick(() => this.chooseFromClick(item.index, item.text))
       .onTouch((e: TouchEvent) => this.touch(e, item.index, item.text))
-      .height(34).width(this.chipWidth(item)).padding({ left: 10, right: 10 })
+      .height(34).width(this.chipWidth(item)).flexShrink(0).padding({ left: 10, right: 10 })
       .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
-      .backgroundColor(item.index === 0 ? ImeTheme.elevated : Color.Transparent).borderRadius(8)
+      .backgroundColor(item.index === 0 || this.pressedIndex === item.index ? ImeTheme.elevated : Color.Transparent).borderRadius(8)
+      .shadow(item.index === 0 || this.pressedIndex === item.index
+        ? { radius: this.pressedIndex === item.index ? 5 : 3, color: ImeTheme.shadow, offsetX: 0, offsetY: this.pressedIndex === item.index ? 2 : 1 }
+        : { radius: 0, color: Color.Transparent, offsetX: 0, offsetY: 0 })
+      .scale({ x: this.pressedIndex === item.index && !this.reducedMotion ? 0.97 : 1, y: this.pressedIndex === item.index && !this.reducedMotion ? 0.97 : 1 })
+      .animation({ duration: this.reducedMotion ? 0 : 180,
+        curve: this.pressedIndex === item.index ? Curve.EaseOut : curves.springMotion(0.36, 0.78) })
   }
   @Builder items() {
     ForEach(this.visibleLabels(), (item: CandidateItem) => {
@@ -182,14 +343,17 @@ struct Candidates {
           // A long sentence owns its whole row: no ellipsis, wraps onto as many lines as needed.
           Text(item.text).fontSize(`${this.fontVp()}vp`).fontColor(item.index === 0 ? ImeTheme.blue : ImeTheme.label)
             .backgroundColor(item.index === 0 ? ImeTheme.elevated : Color.Transparent).borderRadius(8)
-            .textAlign(TextAlign.Center).onClick(() => this.choose(item.index, item.text))
+            .textAlign(TextAlign.Center).accessibilityText(item.text)
+            .onClick(() => this.chooseFromClick(item.index, item.text))
             .onTouch((e: TouchEvent) => this.touch(e, item.index, item.text))
             .width('100%').constraintSize({ minHeight: 46 })
+            .maxLines(3).textOverflow({ overflow: TextOverflow.Clip })
             .padding({ left: 5, right: 5, top: 6, bottom: 6 })
         } else {
           Text(item.text).fontSize(`${this.fontVp()}vp`).fontColor(item.index === 0 ? ImeTheme.blue : ImeTheme.label)
             .backgroundColor(item.index === 0 ? ImeTheme.elevated : Color.Transparent).borderRadius(8)
-            .textAlign(TextAlign.Center).onClick(() => this.choose(item.index, item.text))
+            .textAlign(TextAlign.Center).accessibilityText(item.text)
+            .onClick(() => this.chooseFromClick(item.index, item.text))
             .onTouch((e: TouchEvent) => this.touch(e, item.index, item.text))
             .width(this.cell()).height(46).padding({ left: 5, right: 5 })
             .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
@@ -198,21 +362,23 @@ struct Candidates {
     }, (item: CandidateItem) => `${item.index}:${item.text}`)
   }
   build() {
-    Scroll(this.scroller) {
+    Scroll(this.expanded ? this.scroller : this.stripScroller) {
       if (this.expanded) {
         Flex({ wrap: FlexWrap.Wrap, alignItems: ItemAlign.Center }) { this.items() }.width('100%')
       } else {
-        Row() {
-          ForEach(this.stripPages(), (page: CandidateItem[]) => {
-            Row({ space: 2 }) {
-              ForEach(page, (item: CandidateItem) => { this.chip(item) },
-                (item: CandidateItem) => `${item.index}:${item.text}`)
-            }.width(this.trackWidth).height('100%')
-          }, (page: CandidateItem[]) => JSON.stringify(page))
+        Row({ space: 2 }) {
+          ForEach(this.visibleLabels(), (item: CandidateItem) => { this.chip(item) },
+            (item: CandidateItem) => `${item.index}:${item.text}`)
+          // Half-viewport tail: the last candidate can reach the left-hand
+          // resting position instead of stopping a full viewport short.
+          Blank().width(Math.max(0, this.trackWidth / 2 - 4)).height(1)
         }.height('100%')
       }
     }.scrollable(this.expanded ? ScrollDirection.Vertical : ScrollDirection.Horizontal)
-    .enablePaging(!this.expanded)
+    .onDidScroll(() => this.scrollMoved())
+    .onTouch((e: TouchEvent) => this.trackTouch(e))
+    .enablePaging(false)
+    .edgeEffect(EdgeEffect.Spring)
     .align(Alignment.TopStart).scrollBar(BarState.Off).width('100%').height('100%')
     .onAreaChange((_previous: Area, current: Area) => { this.trackWidth = Number(current.width) })
     .onReachEnd(() => { if (!this.live) session.loadMoreCandidates() })
@@ -259,7 +425,10 @@ export struct ImeExpandedCandidates {
   }
   private compositionChanged(): void {
     this.t9Lock = ''
-    if (this.locked) this.filter(null)
+    // New input (including the first keystroke into an empty draft and any
+    // change while expanded, e.g. backspace) resets the single-Han toggle
+    // to 全部. T9 syllable locks reset alongside it via filter(null).
+    if (this.locked || this.singleOnly) this.filter(null)
   }
   private t9Options(): string[] {
     if (!this.live) return this.queries
@@ -312,7 +481,15 @@ export struct ImeExpandedCandidates {
   }
   @Builder railButton(text: string, selected: boolean, action: () => void) {
     Text(text).fontSize('13vp').fontColor(selected ? ImeTheme.accent : ImeTheme.label)
-      .textAlign(TextAlign.Center).width('100%').height(46).maxLines(1)
+      .textAlign(TextAlign.Center).width('100%').layoutWeight(1).maxLines(1)
+      .textOverflow({ overflow: TextOverflow.Ellipsis })
+      .backgroundColor(selected ? ImeTheme.separator : Color.Transparent)
+      .onClick(() => action())
+  }
+  // Only the action rail should stretch. A short spelling list stays at the top.
+  @Builder spellingButton(text: string, selected: boolean, action: () => void) {
+    Text(text).fontSize('13vp').fontColor(selected ? ImeTheme.accent : ImeTheme.label)
+      .textAlign(TextAlign.Center).width('100%').height(40).maxLines(1)
       .textOverflow({ overflow: TextOverflow.Ellipsis })
       .backgroundColor(selected ? ImeTheme.separator : Color.Transparent)
       .onClick(() => action())
@@ -322,16 +499,16 @@ export struct ImeExpandedCandidates {
       Column() {
         if (this.t9Options().length > 0) {
           ForEach(this.t9Options(), (text: string) => {
-            this.railButton(text, this.live ? this.t9Lock === text : this.draft === text, () => this.chooseT9(text))
+            this.spellingButton(text, this.live ? this.t9Lock === text : this.draft === text, () => this.chooseT9(text))
           }, (text: string) => `t9:${text}`)
         } else {
           if (this.locked) {
             // HM-W2: after locking a syllable the already-chosen syllable is
             // NOT highlighted any more; only the NEXT pending syllable is.
-            this.railButton(this.lastLocked(), false, () => this.undoPrefix())
+            this.spellingButton(this.lastLocked(), false, () => this.undoPrefix())
           }
           ForEach(this.prefixes(), (prefix: string, index: number) => {
-            this.railButton(prefix, !!this.locked && index === 0, () => this.choosePrefix(prefix))
+            this.spellingButton(prefix, !!this.locked && index === 0, () => this.choosePrefix(prefix))
           }, (prefix: string) => `prefix:${prefix}`)
         }
       }.width('100%')
@@ -342,8 +519,9 @@ export struct ImeExpandedCandidates {
     Column() {
       this.railButton(this.chinese ? '返回' : 'Back', false, () => { this.panel = '' })
       this.railButton(this.chinese ? '删除' : 'Del', false, () => session.backspace())
-      this.railButton(this.chinese ? (this.singleOnly ? '单字' : '全字') : (this.singleOnly ? 'Single' : 'All'),
-        this.singleOnly, () => session.expandedToggleMode())
+      if (this.chinese) {
+        this.railButton(this.singleOnly ? '单字' : '全部', this.singleOnly, () => session.expandedToggleMode())
+      }
       this.railButton(this.chinese ? '上翻' : 'Up', false, () => this.page(-1))
       this.railButton(this.chinese ? '下翻' : 'Down', false, () => this.page(1))
     }.width(52).height('100%').backgroundColor(ImeTheme.panel)
@@ -627,7 +805,7 @@ export struct ImeHeaderBar {
   }
   @State private headerWidth: number = 0
   private inlinePill(): boolean {
-    return this.inlinePreedit && this.draft.length > 0 && !this.panel && !this.otp && this.headerWidth >= 320 && this.hasCandidates()
+    return this.inlinePreedit && this.draft.length > 0 && !this.panel && !this.otp && this.headerWidth >= 320
   }
   private pillWidth(): number {
     if (!this.inlinePill()) return this.headerWidth > 0 ? Math.max(1, this.headerWidth - 8) : 320

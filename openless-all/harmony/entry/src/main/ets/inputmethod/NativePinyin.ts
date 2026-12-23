@@ -55,13 +55,24 @@ export function initialWords(raw: string): string[] {
 // Generated from the same pinned Rime resources as the shipped dictionaries.
 // A ':' key is a two-initial reading, never an alternative full syllable.
 const priors = new Map<string, string[]>();
+// Whole-spelling groups (multi-char words keyed by their full pinyin) are
+// kept apart from per-syllable priors so a two-char entry under a syllable
+// key can never leak into the exact-syllable correction above.
+const wordPriors = new Map<string, string[]>();
 export function loadPinyinPriors(index: string[][]): void {
   priors.clear();
+  wordPriors.clear();
   for (const group of index) {
-    if (!Array.isArray(group) || !group.length || !/^(?:[a-z]{1,6}|:[bpmfdtnlgkhjqxrzcsyw]{2})$/.test(group[0])) continue;
-    const size = group[0].startsWith(':') ? 2 : 1;
-    priors.set(group[0], group.slice(1, 9).filter((word: string): boolean =>
-      typeof word === 'string' && word.length === size && /^[\u3400-\u9fff]+$/.test(word)));
+    if (!Array.isArray(group) || !group.length || !/^(?:[a-z]{1,24}|:[bpmfdtnlgkhjqxrzcsyw]{2})$/.test(group[0])) continue;
+    const words = group.slice(1, 9).filter((word: string): boolean =>
+      typeof word === 'string' && word.length >= 1 && word.length <= 8 && /^[\u3400-\u9fff]+$/.test(word));
+    if (group[0].startsWith(':')) {
+      priors.set(group[0], words.filter((word: string): boolean => word.length === 2));
+    } else {
+      priors.set(group[0], words.filter((word: string): boolean => word.length === 1));
+      const whole = words.filter((word: string): boolean => word.length >= 2);
+      if (whole.length) wordPriors.set(group[0], whole);
+    }
   }
 }
 
@@ -71,12 +82,28 @@ export function selectionRows(raw: string, rows: SelectionRow[], complete: (part
   const expanded = rows.slice();
   if (raw.length === 1 || complete(raw)) {
     for (const word of priors.get(raw) || initialWords(raw)) {
+      // A same-name native row, even with partial consumption, is evidence
+      // that this spelling must not be synthesized with a guessed boundary.
       if (!rows.some((row: SelectionRow): boolean => row.text === word)) {
         expanded.push({ text: word, consume_end: raw.length });
       }
     }
   }
-  return spellingRows(raw, expanded, (row: SelectionRow): string => row.text, complete,
+  // When the native actor publishes the same label at multiple boundaries,
+  // show it once and keep the full-spelling boundary when one exists. Partial
+  // rows without a complete counterpart remain selectable with their tail.
+  const unique: SelectionRow[] = [];
+  const positions = new Map<string, number>();
+  for (const row of expanded) {
+    const position = positions.get(row.text);
+    if (position === undefined) {
+      positions.set(row.text, unique.length);
+      unique.push(row);
+    } else if (row.consume_end === raw.length && unique[position].consume_end !== raw.length) {
+      unique[position] = row;
+    }
+  }
+  return spellingRows(raw, unique, (row: SelectionRow): string => row.text, complete,
     (row: SelectionRow): number => row.consume_end);
 }
 
@@ -105,8 +132,9 @@ export function spellingRows<T>(raw: string, rows: T[], text: (row: T) => string
   const ranked = primary.concat(secondary);
   const exact = complete(raw);
   const prior = single ? (priors.get(raw) || initialWords(raw)) : priors.get(exact ? raw : ':' + raw);
-  if (!prior || !prior.length || !ranked.length) return ranked;
+  if (!ranked.length) return ranked;
   if (single) {
+    if (!prior || !prior.length) return ranked;
     // Preserve native order among common choices and retain every uncommon row.
     const common: T[] = [];
     const rest: T[] = [];
@@ -116,14 +144,69 @@ export function spellingRows<T>(raw: string, rows: T[], text: (row: T) => string
     }
     return common.concat(rest);
   }
-  // Only rescue a dictionary-leading abbreviation hidden beyond the first
-  // page. A very frequent native default keeps its position.
-  if (!exact && prior.includes(text(ranked[0]))) return ranked;
-  for (let i = exact ? prior.length - 1 : 0; i >= 0; i--) {
-    const pos = ranked.findIndex((row: T): boolean => text(row) === prior[i] && (!consume || consume(row) === raw.length));
-    if (pos > 0 && (exact || pos >= 6)) ranked.unshift(ranked.splice(pos, 1)[0]);
+  // Restore the original exact-syllable correction: full-consumption
+  // priors lead in prior order. Keep the native leader first only when it
+  // has explicit full consumption and is itself in the prior; partial
+  // consumption or missing consume evidence earns no protection.
+  // Abbreviations keep the first-page guard: only a prior hidden beyond
+  // the first page (pos >= 6) is rescued.
+  let lead: T | undefined = undefined;
+  if (prior && prior.length) {
+    lead = exact && ranked.length && prior.includes(text(ranked[0])) &&
+      consume && consume(ranked[0]) === raw.length ? ranked.shift() : undefined;
+    for (let i = exact ? prior.length - 1 : 0; i >= 0; i--) {
+      const pos = ranked.findIndex((row: T): boolean => text(row) === prior[i] && (!consume || consume(row) === raw.length));
+      if (exact) {
+        if (pos >= 0) ranked.unshift(ranked.splice(pos, 1)[0]);
+      } else if (pos >= 6) ranked.unshift(ranked.splice(pos, 1)[0]);
+    }
+    if (lead !== undefined) return [lead].concat(ranked);
   }
-  return ranked;
+  // Whole-word homophones have no single-syllable prior,
+  // so the exact correction above never reorders them and the native
+  // leader wins by accident. Rank only the rows that span the whole
+  // spelling: a staged whole-spelling prior when present, otherwise a
+  // compositional score from the per-syllable priors of the display
+  // split (common syllable readings lead, unknown readings sink). The
+  // native leader stays first without explicit full-consumption evidence;
+  // every other row keeps its slot, so partial-boundary and oversized
+  // rows are never displaced and user learning (already reflected in the
+  // native order) is preserved.
+  if (exact || single) return ranked;
+  const counts = displayRun(raw, complete).split(' ').filter((part: string): boolean => !!(part));
+  if (counts.length < 2) return ranked;
+  const spans = ranked.filter((row: T): boolean => (!consume || consume(row) === raw.length) &&
+    Array.from(text(row)).length >= 2);
+  if (spans.length < 2) return ranked;
+  const whole = wordPriors.get(raw);
+  if (!whole || !whole.length) {
+    const syllablePriors = counts.map((part: string): string[] | undefined => priors.get(part));
+    if (syllablePriors.some((entry: string[] | undefined): boolean => !entry || !entry.length)) return ranked;
+  }
+  const score = (row: T): number => {
+    const word = text(row);
+    const chars = Array.from(word);
+    if (whole && whole.length) {
+      const at = whole.indexOf(word);
+      return at >= 0 ? at : whole.length + 1;
+    }
+    const syllablePriors = counts.map((part: string): string[] | undefined => priors.get(part));
+    if (chars.length !== counts.length) return Number.MAX_SAFE_INTEGER;
+    let total = 0;
+    for (let i = 0; i < counts.length; i++) {
+      const list = syllablePriors[i] as string[];
+      const at = list.indexOf(chars[i]);
+      total += at >= 0 ? at : list.length;
+    }
+    return total;
+  };
+  const leader = spans[0];
+  const rest = spans.slice(1).map((row: T, index: number): { row: T; index: number; score: number } =>
+    ({ row, index, score: score(row) }));
+  rest.sort((a, b): number => a.score - b.score || a.index - b.index);
+  const ordered = [leader].concat(rest.map((entry: { row: T }): T => entry.row));
+  let at = 0;
+  return ranked.map((row: T): T => spans.includes(row) ? ordered[at++] : row);
 }
 
 export class NativePinyin {

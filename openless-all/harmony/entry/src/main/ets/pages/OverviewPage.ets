@@ -30,7 +30,7 @@ const WIDE_SHORTCUTS: HomeShortcut[] = [
 const HOME_SHORTCUTS: HomeShortcut[] = [
   { title: '语音设置', symbol: 'mic', route: 'settings-models' },
   { title: '键盘设置', symbol: 'keyboard', route: 'settings-keyboard' },
-  { title: '打字设置', symbol: 'edit', route: 'settings-ime-assist' },
+  { title: '输入习惯', symbol: 'edit', route: 'settings-ime-assist' },
   { title: '添加键盘', symbol: 'add', route: 'settings-installation' }
 ];
 

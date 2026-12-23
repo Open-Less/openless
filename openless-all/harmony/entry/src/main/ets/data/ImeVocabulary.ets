@@ -1,5 +1,7 @@
 import fs from '@ohos.file.fs';
 import { i18n } from '@kit.LocalizationKit';
+import { knownOptionalPack, OPTIONAL_PACKS, OptionalPackInfo, OptionalPackRow, optionalPackKey, optionalPackName, parseOptionalPack } from './ImeOptionalPacks';
+import { pinyinComplete } from '../inputmethod/PinyinSyllables';
 
 export interface LocalWord {
   text: string;
@@ -12,6 +14,98 @@ export interface LocalPack {
   name: string;
   enabled: boolean;
   words: LocalWord[];
+}
+
+export function optionalPackList(dir: string): OptionalPackInfo[] {
+  let data = new LocalVocabulary();
+  try { data = ImeVocabulary.read(dir); } catch (_) { data = new LocalVocabulary(); }
+  const result: OptionalPackInfo[] = [];
+  for (const known of OPTIONAL_PACKS) {
+    const found = data.packs.find((pack: LocalPack): boolean => pack.id === optionalPackKey(known.id));
+    result.push({ id: known.id, name: known.name, count: found ? found.words.length : 0, enabled: found ? found.enabled : false });
+  }
+  return result;
+}
+
+export async function installOptionalPack(dir: string, id: string, bytes: Uint8Array): Promise<number> {
+  const packId = optionalPackKey(id);
+  const rows = parseOptionalPack(bytes, id);
+  let count = 0;
+  ImeVocabulary.update(dir, (data: LocalVocabulary): boolean => {
+    const previous = data.packs.find((pack: LocalPack): boolean => pack.id === packId);
+    const replacement: LocalPack = { id: packId, name: optionalPackName(id), enabled: true,
+      words: rows.map((row: OptionalPackRow): LocalWord => ({ text: row.text, code: row.code, enabled: true })) };
+    if (previous) data.packs.splice(data.packs.indexOf(previous), 1, replacement);
+    else data.packs.push(replacement);
+    count = rows.length;
+    return true;
+  });
+  return count;
+}
+
+export async function enableOptionalPack(dir: string, id: string, enabled: boolean): Promise<boolean> {
+  const packId = optionalPackKey(id);
+  if (!knownOptionalPack(packId)) return false;
+  let applied = false;
+  try {
+    ImeVocabulary.update(dir, (data: LocalVocabulary): boolean => {
+      const pack = data.packs.find((item: LocalPack): boolean => item.id === packId);
+      if (!pack) return false;
+      if (pack.enabled === enabled) { applied = true; return true; }
+      pack.enabled = enabled;
+      applied = true;
+      return true;
+    });
+    return applied;
+  } catch (_) { return false; }
+}
+
+export function optionalPackHit(dir: string, raw: string): string {
+  const query = raw.toLowerCase().replace(/'/g, '');
+  if (!query) return '';
+  try {
+    const data = ImeVocabulary.read(dir);
+    const full: Map<string, Set<string>> = new Map<string, Set<string>>();
+    const initials: Map<string, Set<string>> = new Map<string, Set<string>>();
+    const firstFull: Map<string, Set<string>> = new Map<string, Set<string>>();
+    for (const pack of data.packs) {
+      if (!pack.enabled || !knownOptionalPack(pack.id)) continue;
+      for (const word of pack.words) {
+        if (!word.enabled) continue;
+        const syllables = word.code.split(' ');
+        if (syllables.length < 2 || syllables.length > 12) continue;
+        let valid = true;
+        for (const syllable of syllables) {
+          if (!/^[a-z]+$/.test(syllable) || (!pinyinComplete(syllable) && syllable !== 'lue')) { valid = false; break; }
+        }
+        if (!valid || Array.from(word.text).length !== syllables.length) continue;
+        const joined = syllables.join('');
+        addCandidate(full, joined, word.text);
+        if (syllables.length >= 3) {
+          let shortCode = '';
+          for (const syllable of syllables) shortCode += syllable[0];
+          addCandidate(initials, shortCode, word.text);
+          let mixed = syllables[0];
+          for (let index = 1; index < syllables.length; index++) mixed += syllables[index][0];
+          addCandidate(firstFull, mixed, word.text);
+        }
+      }
+    }
+    return uniqueHit(full, query) || uniqueHit(initials, query) || uniqueHit(firstFull, query);
+  } catch (_) { return ''; }
+}
+
+function addCandidate(index: Map<string, Set<string>>, code: string, word: string): void {
+  let values = index.get(code);
+  if (!values) { values = new Set<string>(); index.set(code, values); }
+  values.add(word);
+}
+
+function uniqueHit(index: Map<string, Set<string>>, code: string): string {
+  const values = index.get(code);
+  if (!values || values.size !== 1) return '';
+  for (const value of values) return value;
+  return '';
 }
 
 export class LocalVocabulary {
@@ -118,7 +212,21 @@ export class ImeVocabulary {
         }
       };
       collect(data.learned);
-      for (const pack of data.packs) if (pack.enabled) collect(pack.words);
+      // Optional OPENLESS1 packs store spaced codes ('li he qi'); the
+      // generic prefix match above would surface them on a partial
+      // first syllable (e.g. 'li') and bypass optionalPackHit's
+      // exact/unique gate at commit time. Exclude only spaced-code
+      // words of known optional packs so a legacy preset pack that
+      // happens to share the 'medical' id keeps its joined codes.
+      for (const pack of data.packs) {
+        if (!pack.enabled || result.length >= 5) continue;
+        const optional = knownOptionalPack(pack.id);
+        for (const word of pack.words) {
+          if (result.length >= 5) break;
+          if (optional && word.code.includes(' ')) continue;
+          if (word.enabled && word.code.startsWith(code) && !result.includes(word.text)) result.push(word.text);
+        }
+      }
     } catch (_) { return []; }
     return result;
   }

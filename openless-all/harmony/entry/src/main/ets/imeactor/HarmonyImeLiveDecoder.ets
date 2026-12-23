@@ -3,7 +3,7 @@ import nativeHost from 'libopenless_harmony.so';
 import { enterCandidateEditor, initializeRime, rimeRequest, rimeSessionGeneration, RimeState } from '../inputmethod/RimeClient';
 import { HarmonyContactNames } from './HarmonyContactNames';
 import { contactCompletions } from './ImeLocalContacts';
-import { initialWords, selectionRows } from '../inputmethod/NativePinyin';
+import { initialWords, selectionRows, SelectionRow } from '../inputmethod/NativePinyin';
 import { pinyinComplete } from '../inputmethod/PinyinSyllables';
 
 interface DecodeJob { raw: string; resolve: (rows: string[]) => void; }
@@ -98,7 +98,10 @@ export class HarmonyImeLiveDecoder {
     return this.candidateCreate;
   }
 
-  private async decodeNative(raw: string): Promise<string[]> {
+  // Validated native text candidates for one spelling, in display order.
+  // Full-consumption rows feed publish_pro strings; partial rows are exposed
+  // only through decodeSegmentRows below and never masquerade as whole rows.
+  private async decodeNativeRows(raw: string): Promise<SelectionRow[]> {
     try {
       const handle = await this.ensureCandidateActor();
       if (!handle || this.closed || this.candidateRequest >= Number.MAX_SAFE_INTEGER) return [];
@@ -115,10 +118,40 @@ export class HarmonyImeLiveDecoder {
       const reply = event?.reply;
       if (!reply || reply.status !== null || !decimalId(reply.generation) || !decimalId(reply.revision) ||
         !Array.isArray(reply.candidates)) return [];
+      const valid: NativeTextCandidate[] = [];
+      const seen = new Set<string>();
+      for (const row of reply.candidates) {
+        if (!row || !decimalId(row.id) || seen.has(row.id) || typeof row.text !== 'string' || !row.text ||
+          !Number.isInteger(row.consume_end) || row.consume_end <= 0 || row.consume_end > raw.length) return [];
+        seen.add(row.id);
+        valid.push(row);
+      }
+      return selectionRows(raw, valid, pinyinComplete);
+    } catch (_) {
+      // A native error is terminal for this query. There is no Rime fallback.
+      return [];
+    }
+  }
+
+  // Segment rows include full-consumption suffix choices. After a Han prefix
+  // is adopted, one of these rows may be the only way to finish the draft.
+  async decodeSegmentRows(raw: string): Promise<Map<string, string>> {
+    const choices: Map<string, string> = new Map<string, string>();
+    if (!this.pinyin || this.closed || this.isWubi || !/^[a-z'][a-z']{0,127}$/.test(raw)) return choices;
+    const rows = await this.decodeNativeRows(raw);
+    for (const row of rows) {
+      if (!/^[\u3400-\u9fff]+$/.test(row.text) || choices.has(row.text)) continue;
+      choices.set(row.text, raw.slice(row.consume_end));
+    }
+    return choices;
+  }
+
+  private async decodeNative(raw: string): Promise<string[]> {
+    try {
+      const ordered = (await this.decodeNativeRows(raw)).filter((row: SelectionRow): boolean =>
+        row.consume_end === raw.length);
       const candidates: string[] = [];
       // publish_pro accepts only full-draft strings, not partial-consumption handles.
-      const ordered = selectionRows(raw, reply.candidates.filter((row: NativeTextCandidate): boolean =>
-        !!row && typeof row.text === 'string' && row.text.length > 0 && row.consume_end === raw.length), pinyinComplete);
       for (const candidate of ordered.slice(0, 16)) {
         if (candidate && typeof candidate.text === 'string' && candidate.text.length > 0 && !candidates.includes(candidate.text)) {
           candidates.push(candidate.text);

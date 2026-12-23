@@ -69,7 +69,7 @@ export default class OpenLessInputMethod extends InputMethodExtensionAbility {
       const creation = this.creation;
       if (this.active && this.visible && request === this.showGeneration &&
         generation === this.panelGeneration && panel && creation && this.ownsCreation(creation) && currentPanelCreation === creation) {
-        return this.reloadAppLayout().then(() => panelLayout.refresh()).then(() => {
+        return inputSession.refreshVisibleUxSettings().then(() => this.reloadAppLayout()).then(() => panelLayout.refresh()).then(() => {
           if (this.active && this.visible && request === this.showGeneration &&
             generation === this.panelGeneration && this.panel === panel && this.ownsCreation(creation) && currentPanelCreation === creation) {
             return panel.show();
