@@ -154,7 +154,8 @@ function processView() {
     .replace(/@(Link|State) /g, '');
   const body = stripTypeScriptTypes('class Panel {' + methods + '}');
   let selected = '本次选择', dialog;
-  const session = { privacyRestricted: () => false, remoteSelectionText: () => selected };
+  let binding = 1;
+  const session = { privacyRestricted: () => false, remoteSelectionText: () => selected, bindingVersion: () => binding };
   const Panel = Function('session', 'store', `const { remoteComputers, savedPairing, connectComputer, sendComputerText, validComputerText, disconnectComputer } = store; ${body}; return Panel;`)(session, ime);
   const keyboard = new Panel();
   keyboard.getUIContext = () => ({ showAlertDialog: args => { dialog = args; } });
@@ -171,6 +172,14 @@ function processView() {
   assert.equal(dialog.message, selected);
   dialog.primaryButton.action();
   assert.equal(calls.length, before);
+  dialog.secondaryButton.action();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(calls.length, before, 'cancelled confirmation must stay cancelled');
+  keyboard.confirmSend();
+  binding++;
+  dialog.secondaryButton.action();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(calls.length, before, 'identical selection in a different editor requires new confirmation');
   keyboard.confirmSend();
   selected = '已切换选区';
   dialog.secondaryButton.action();
@@ -182,6 +191,9 @@ function processView() {
   await new Promise(resolve => setImmediate(resolve));
   assert.equal(calls.at(-1).text, selected);
   assert.equal(calls.length, before + 1);
+  dialog.secondaryButton.action();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(calls.length, before + 1, 'completed confirmation cannot send twice');
   keyboard.confirmSend();
   await page.forgetComputer(endpoint);
   dialog.secondaryButton.action();

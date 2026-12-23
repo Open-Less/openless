@@ -182,6 +182,7 @@ export struct RemoteComputerPanel {
   @State private connected: boolean = false
   @State private busy: boolean = false
   private fingerprint: string = ''
+  private confirmation: number = 0
   aboutToAppear(): void { this.refreshDevices() }
   aboutToDisappear(): void { this.closeConnection() }
   private closeConnection(): void {
@@ -233,18 +234,29 @@ export struct RemoteComputerPanel {
     const text = session.remoteSelectionText()
     if (!validComputerText(text)) { this.notice = '请选择单行文字（最多 4096 字节）'; return }
     const revision = this.revision
+    const binding = session.bindingVersion()
+    const confirmation = ++this.confirmation
+    const cancel = (): void => { if (confirmation === this.confirmation) this.confirmation++ }
     this.getUIContext().showAlertDialog({ title: '发送到 ' + this.device + '？', message: text,
-      primaryButton: { value: '取消', action: () => {} },
-      secondaryButton: { value: '发送', action: () => { this.sendConfirmed(text, revision) } } })
+      cancel: cancel,
+      primaryButton: { value: '取消', action: cancel },
+      secondaryButton: { value: '发送', action: () => {
+        if (confirmation !== this.confirmation) return
+        this.confirmation++
+        this.sendConfirmed(text, revision, binding)
+      } } })
   }
-  private async sendConfirmed(text: string, revision: number): Promise<void> {
+  private async sendConfirmed(text: string, revision: number, binding: number): Promise<void> {
     if (revision !== this.revision || this.busy || !this.connected) return
+    if (binding !== session.bindingVersion()) { this.notice = '输入框已切换，请重新确认'; return }
     this.busy = true
     try {
       const pairing = await savedPairing(this.device)
       if (revision !== this.revision) return
       if (pairing.cert_sha256 !== this.fingerprint) throw new Error('changed_device')
-      if (session.remoteSelectionText() !== text) { this.notice = '选区有变化，请重新确认'; return }
+      if (binding !== session.bindingVersion() || session.remoteSelectionText() !== text) {
+        this.notice = '选区有变化，请重新确认'; return
+      }
       this.notice = '发送中…'
       await sendComputerText(text, this.device, this.fingerprint)
       if (revision === this.revision) this.notice = '电脑已确认上屏'
