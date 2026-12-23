@@ -1,11 +1,17 @@
 import assert from 'node:assert/strict';
-import { NativePinyin, loadPinyinPriors, selectionRows, spellingRows } from '../entry/src/main/ets/inputmethod/NativePinyin.ts';
+import { NativePinyin, confirmedPinyinPrefix, loadPinyinPriors, selectionRows, spellingRows } from '../entry/src/main/ets/inputmethod/NativePinyin.ts';
 
 import { readFileSync } from 'node:fs';
 import { stripTypeScriptTypes } from 'node:module';
 const source = readFileSync(new URL('../entry/src/main/ets/inputmethod/PinyinSyllables.ets', import.meta.url), 'utf8');
 const { pinyinComplete } = await import('data:text/javascript,' + encodeURIComponent(stripTypeScriptTypes(source)));
 
+assert.equal(confirmedPinyinPrefix('nihaon', 'n'), 'nihao');
+assert.equal(confirmedPinyinPrefix("ni'hao'n", 'n'), "ni'hao");
+assert.equal(confirmedPinyinPrefix('nidehao', "d'e'hao"), 'ni');
+assert.equal(confirmedPinyinPrefix('nihao', 'xiao'), '');
+assert.equal(confirmedPinyinPrefix('nihao', "ni'hao"), '');
+assert.equal(confirmedPinyinPrefix('nihao', ''), 'nihao');
 for (const spelling of ['dehao', "d'e'hao"]) {
   const queries = [];
   const ime = new NativePinyin('native:fallback', async frame => {
@@ -27,7 +33,9 @@ for (const spelling of ['dehao', "d'e'hao"]) {
   const pending = await ime.request('select_absolute', `0@${state.revision}`);
   assert.equal(pending.input, spelling);
   assert.equal(pending.commit, '大');
-  assert.equal((await ime.request('ack')).input, "e'hao");
+  const acknowledged = await ime.request('ack');
+  assert.equal(acknowledged.input, "e'hao");
+  assert.equal(confirmedPinyinPrefix(pending.input, acknowledged.input), 'd');
   assert.equal((await ime.request('confirm')).commit, '额');
   assert.equal((await ime.request('ack')).input, 'hao');
 }

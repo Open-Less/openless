@@ -21,6 +21,7 @@ import { ImeOcrBlock, imeOcrReadiness, recognizePhotoFile } from './ImePhotoOcr'
 import { panelLayout } from './PanelLayout';
 import { maybeSyncContactsVocabulary } from './ContactsVocabSync';
 import { pinyinSyllables, pinyinComplete, pinyinRemainder } from './PinyinSyllables';
+import { confirmedPinyinPrefix } from './NativePinyin';
 
 import nativeHost from 'libopenless_harmony.so';
 import { ImeLiveController, LiveRow, LivePoint, LiveProConfig, LiveSnippet, LiveStudio, LiveHistory } from '../imeactor/ImeLiveController';
@@ -3686,7 +3687,8 @@ class InputSession {
         this.publish(state);
         if (!grant && !this.privacyRestricted() && (operation === 'space' || operation === 'select_absolute')) {
           const dir = this.vocabularyDir();
-          const consumed = typedCode.slice(0, typedCode.length - state.input.length).replace(/'+$/, '');
+          const consumed = this.rimeSession.startsWith('native:') ? confirmedPinyinPrefix(typedCode, state.input) :
+            typedCode.slice(0, typedCode.length - state.input.length).replace(/'+$/, '');
           if (dir && consumed) this.vocabulary.remember(dir, confirmedText, consumed);
         }
         if (grant && !this.grantValid(grant)) return;

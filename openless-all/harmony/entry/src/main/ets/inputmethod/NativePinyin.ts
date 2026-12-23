@@ -224,6 +224,21 @@ export function spellingRows<T>(raw: string, rows: T[], text: (row: T) => string
   return ranked.map((row: T): T => spans.includes(row) ? ordered[at++] : row);
 }
 
+// ACK may add apostrophes to keep the next locked syllables separate. Match
+// the remaining letters rather than charging those separators to the prefix.
+export function confirmedPinyinPrefix(source: string, remaining: string): string {
+  if (!remaining) return source.replace(/'+$/, '');
+  const tail = remaining.replace(/'/g, '');
+  if (!tail || !/^[a-z']+$/.test(source) || !source.replace(/'/g, '').endsWith(tail)) return '';
+  let end = source.length;
+  let letters = tail.length;
+  while (end > 0 && letters > 0) {
+    end--;
+    if (source[end] !== "'") letters--;
+  }
+  return source.slice(0, end).replace(/'+$/, '');
+}
+
 export class NativePinyin {
   private sequence: number = 1; // enter_editor owns request 1
   private revision: number = 0;
