@@ -117,7 +117,7 @@ struct Candidates {
         if (this.live && this.rows[i].id.startsWith('segment:rail:')) {
           const units = this.rows[i].id.startsWith('segment:rail:first:') ? 1 : this.lockedPrefix.split("'").length
           if (text.length !== units) continue
-        } else if (this.live || this.lockedRows.length > 0) {
+        } else if (this.live || session.nativeRail() || this.lockedRows.length > 0) {
           if (!this.lockedRows.includes(text)) continue
         } else {
           if (!this.isHanText(text)) continue
@@ -414,7 +414,7 @@ export struct ImeExpandedCandidates {
     imeStorage.setOrCreate('expandedFilterCandidates', [] as string[])
     const revision = ++this.filterRevision
     session.expandedFilter(this.draft, prefix)
-    if (this.live || !prefix) return
+    if (this.live || session.nativeRail() || !prefix) return
     // Legacy preedit includes display spaces and may differ from the raw
     // encoding. Probe in an isolated decoder; never replay into the editor.
     const context = this.getUIContext().getHostContext()

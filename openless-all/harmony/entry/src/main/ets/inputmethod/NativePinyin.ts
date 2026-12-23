@@ -229,6 +229,7 @@ export class NativePinyin {
   private revision: number = 0;
   private raw: string = '';
   private choices: SelectionRow[] = [];
+  private filtered: boolean = false;
   private pending?: SelectionRow;
   private context: string = '';
   private dispatch: (frame: string) => Promise<string>;
@@ -248,7 +249,7 @@ export class NativePinyin {
       candidates: this.pending ? [] : this.choices.map((r: SelectionRow): string => r.text),
       commit: this.pending?.text || '', page: 0, hasNext: false };
   }
-  private async replace(raw: string): Promise<PinyinState> {
+  private async replace(raw: string, source: string = raw, boundary: number = 0): Promise<PinyinState> {
     if (raw.length > 128) throw new Error('请分段输入');
     const request = String(++this.sequence);
     let reply: Reply | undefined = undefined;
@@ -272,10 +273,17 @@ export class NativePinyin {
       }
     }
     if (String(this.sequence) !== request) throw new Error('原生候选已过期');
-    this.raw = raw;
+    this.raw = source;
+    this.filtered = boundary > 0;
     this.choices = reply ? selectionRows(raw, reply.candidates, this.complete) : [];
     if (!this.choices.length) {
       this.choices = initialWords(raw).map((text: string): SelectionRow => ({ text: text, consume_end: 1 }));
+    }
+    if (this.filtered) {
+      const count = raw.split("'").length;
+      this.choices = this.choices.filter((row: SelectionRow): boolean => row.consume_end === raw.length &&
+        row.text.length === count && /^[\u3400-\u9fff]+$/.test(row.text))
+        .map((row: SelectionRow): SelectionRow => ({ text: row.text, consume_end: boundary }));
     }
     this.revision++;
     return this.snapshot();
@@ -296,6 +304,21 @@ export class NativePinyin {
       try { return await this.replace(this.raw); } catch (_) { return this.snapshot(); }
     }
     if (this.pending) throw new Error('请先确认上屏结果');
+    if (operation === 'filter_spelling') {
+      const parts = argument.split('@');
+      if (parts.length !== 2 || parts[0] !== String(this.revision) || !this.raw) throw new Error('候选已更新');
+      const path = parts[1];
+      if (!path) return this.replace(this.raw);
+      if (!/^[a-z]+('[a-z]+)*$/.test(path)) throw new Error('无效音节');
+      let end = 0;
+      for (const unit of path.split("'")) {
+        if (!this.raw.startsWith(unit, end) || (unit.length > 1 && !this.complete(unit) && !/^(zh|ch|sh)$/.test(unit)))
+          throw new Error('音节边界已变化');
+        end += unit.length;
+        if (this.raw[end] === "'") end++;
+      }
+      return this.replace(path, this.raw, end);
+    }
     if (operation === 'key') {
       const code = Number(argument);
       if (code === 65288) return this.replace(this.raw.slice(0, -1));
@@ -313,7 +336,7 @@ export class NativePinyin {
       if (!argument.startsWith(prefix) || argument.length <= prefix.length) throw new Error('外部候选已更新');
       this.pending = { text: argument.slice(prefix.length), consume_end: this.raw.length };
     } else if (operation === 'confirm') {
-      if (!this.raw) return this.snapshot();
+      if (!this.raw || (this.filtered && !this.choices.length)) return this.snapshot();
       this.pending = this.choices[0] || { text: this.raw, consume_end: this.raw.length };
     } else throw new Error('不支持的原生输入命令');
     return this.snapshot();

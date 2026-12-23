@@ -879,7 +879,32 @@ class InputSession {
    * decoder's exact-spelling probe; the legacy path inserts the delimiter
    * so Rime itself locks the segment, then re-filters by Han text length.
    */
+  nativeRail(): boolean {
+    return !this.live && !this.liveQuarantined && this.rimeSession.startsWith('native:') && !this.t9Digits && !this.compositionDigits;
+  }
+  private nativeRailRevision: number = -1;
+  private filterNativeRail(source: string, prefix: string): void {
+    const session = this.rimeSession;
+    const raw = this.encoding;
+    const generation = this.generation;
+    const epoch = this.queueEpoch;
+    if (!raw || source !== imeStorage.get<string>('preedit') || (prefix && pinyinRemainder(raw, prefix) === null)) return;
+    this.queue = this.queue.then(async (): Promise<void> => {
+      const current = (): boolean => this.nativeRail() && session === this.rimeSession && generation === this.generation &&
+        epoch === this.queueEpoch && raw === this.encoding && !imeStorage.get<boolean>('pendingCommit');
+      if (!current() || imeStorage.get<string>('expandedFilterPrefix') !== prefix) return;
+      const state = await rimeRequest('filter_spelling', session, `${this.candidateRevision}@${prefix}`);
+      if (!current()) return;
+      this.nativeRailRevision = prefix ? state.revision : -1;
+      this.finishPublish(state, state.candidates, 0, false);
+      if (imeStorage.get<string>('expandedFilterPrefix') === prefix)
+        imeStorage.setOrCreate('expandedFilterCandidates', prefix ? state.candidates : [] as string[]);
+    }).catch(() => {
+      if (generation === this.generation && epoch === this.queueEpoch) imeStorage.setOrCreate('status', '音节筛选失败，请重新选择');
+    });
+  }
   expandedFilter(source: string, prefix: string | null): void {
+    if (this.nativeRail() && (prefix || imeStorage.get<string>('expandedFilterPrefix'))) this.filterNativeRail(source, prefix || '');
     if (prefix === null) {
       if (this.live && !this.liveQuarantined) this.live.filterSpelling(source, null, pinyinRemainder);
       imeStorage.setOrCreate('expandedFilterPrefix', '');
@@ -898,7 +923,7 @@ class InputSession {
       }).catch(() => {});
       return;
     }
-    if (!this.encoding || source !== this.encoding || prefix.indexOf("'") >= 0) return;
+    if (this.nativeRail() || !this.encoding || source !== this.encoding || prefix.indexOf("'") >= 0) return;
     const boundary = prefix.endsWith("'") ? prefix : prefix + "'";
     if (!source.startsWith(boundary) && boundary !== source) return;
     const cursor = this.preeditCursor();
@@ -1407,7 +1432,7 @@ class InputSession {
     this.presentation.offer(() => {
       if (lease !== this.candidateLease) return;
       if (!this.exposedCandidates.length) this.exposedHandles = [];
-      const words = this.localWords().filter((word: string): boolean =>
+      const words: string[] = this.nativeRail() && this.nativeRailRevision === this.candidateRevision ? [] : this.localWords().filter((word: string): boolean =>
         !this.rimeSession.startsWith('native:') || this.encoding.length !== 1 || Array.from(word).length === 1);
       const incoming: CandidateHandle[] = rows.concat(words.filter((word: string) => !rows.includes(word))).map((text: string, index: number): CandidateHandle => {
         const external = index >= this.localCandidates.length;
@@ -2096,6 +2121,7 @@ class InputSession {
     this.context = undefined;
     const session = this.rimeSession;
     this.rimeSession = '';
+    this.nativeRailRevision = -1;
     this.queueEpoch++;
     this.writeId++;
     this.queue = Promise.resolve();
@@ -2687,7 +2713,7 @@ class InputSession {
     imeStorage.setOrCreate('pendingCommit', !!state.commit);
     imeStorage.setOrCreate('commitNeedsConfirmation', false);
     imeStorage.setOrCreate('status', 'OpenLess 原生拼音');
-    this.scheduleCloud();
+    if (!this.nativeRail() || this.nativeRailRevision !== state.revision) this.scheduleCloud();
   }
   // Fetch the NEXT candidate batch (exactly one bounded expanded page, at
   // most 32 rows) for [state] before presenting it, so page 0 and the first
@@ -3622,6 +3648,8 @@ class InputSession {
         console.info('[OpenLess IME] backspace ' + (this.compatibilityEditor ? 'dispatched=' : 'result=') + ok);
         return;
       }
+      if (operation === 'space' && this.nativeRail() && imeStorage.get<string>('expandedFilterPrefix') &&
+        (this.nativeRailRevision !== this.candidateRevision || !(imeStorage.get<string[]>('expandedFilterCandidates') || []).length)) return;
       if (operation === 'space' && !this.encoding) { await this.writeText(client, ' '); return; }
       if (!this.rimeSession) throw new Error('中文引擎未就绪');
       const delimiter = !grant && operation === 'literal' && argument === "'" && this.encoding.length > 0;

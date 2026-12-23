@@ -6,6 +6,28 @@ import { stripTypeScriptTypes } from 'node:module';
 const source = readFileSync(new URL('../entry/src/main/ets/inputmethod/PinyinSyllables.ets', import.meta.url), 'utf8');
 const { pinyinComplete } = await import('data:text/javascript,' + encodeURIComponent(stripTypeScriptTypes(source)));
 
+for (const spelling of ['dehao', "d'e'hao"]) {
+  const ime = new NativePinyin('native:rail', async frame => {
+    const { request, command } = JSON.parse(frame);
+    const raw = command.request.raw;
+    const candidates = raw === "d'e" ? [
+      { id: '1', text: '的', consume_end: 3 }, { id: '2', text: '大额', consume_end: 3 },
+      { id: '3', text: '大鹅', consume_end: 1 }] : [{ id: '4', text: '好', consume_end: raw.length }];
+    const reply = { generation: '1', revision: '1', status: null, candidates };
+    return JSON.stringify({ ok: true, response: JSON.stringify({ request, events: [{ event: 'text_candidates', reply }] }) });
+  }, false, pinyinComplete);
+  let state;
+  for (const ch of spelling) state = await ime.request('key', String(ch.charCodeAt(0)));
+  const rev = state.revision;
+  await assert.rejects(ime.request('filter_spelling', `${rev}@hao`));
+  state = await ime.request('filter_spelling', `${rev}@d'e`);
+  assert.equal(state.input, spelling);
+  assert.deepEqual(state.candidates, ['大额']);
+  await assert.rejects(ime.request('select_absolute', `0@${rev}`));
+  assert.equal((await ime.request('confirm')).commit, '大额');
+  assert.equal((await ime.request('ack')).input, 'hao');
+}
+
 for (const reversed of [false, true]) {
   const partial = [{ id: '19', text: '你好', consume_end: 3 }, { id: '14', text: '你好', consume_end: 5 }];
   if (reversed) partial.reverse();
