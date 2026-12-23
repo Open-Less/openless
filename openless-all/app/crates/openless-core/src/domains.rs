@@ -2659,8 +2659,8 @@ pub mod ime_lexicon_catalog {
     #[cfg(test)]
     mod tests {
         use super::*;
-        #[test]
-        fn catalog_is_metadata_only_and_download_caches() {
+        #[tokio::test]
+        async fn catalog_is_metadata_only_and_download_caches() {
             let c = catalog();
             assert!(c.len() >= 5);
             assert!(c.iter().all(|e| e.download_url.starts_with("https://")));
@@ -2668,12 +2668,12 @@ pub mod ime_lexicon_catalog {
             assert!(c.iter().any(|e| e.source_repo.contains("THUOCL")));
             let dir = std::env::temp_dir().join(format!("ol-cat-{}", uuid::Uuid::new_v4()));
             let store = CatalogStore::new(&dir);
-            let rt = tokio::runtime::Runtime::new().unwrap();
-            let p = rt
-                .block_on(store.download("thuocl-it", |url| async move {
+            let p = store
+                .download("thuocl-it", |url| async move {
                     assert!(url.contains("THUOCL"));
                     Ok(b"word ci 10".to_vec())
-                }))
+                })
+                .await
                 .unwrap();
             assert!(store.is_cached("thuocl-it"));
             assert_eq!(std::fs::read(&p).unwrap(), b"word ci 10");
