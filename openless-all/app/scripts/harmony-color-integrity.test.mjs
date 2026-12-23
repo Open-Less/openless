@@ -20,21 +20,29 @@ test('ArkUI resources use alpha FIRST, never CSS RRGGBBAA (including white and a
       c_settings_plain_border: ['0F172A', '14'], c_settings_plain_shadow: ['0F172A', '0B'],
       c_account_empty_surface: ['FFFFFF', 'E0'], c_account_empty_border: ['FFFFFF', 'D6'],
       c_glass_hi: ['FFFFFF', 'E8'], c_glass_lo: ['FFFFFF', 'B8'], c_glass_edge: ['FFFFFF', '66'],
-      c_dock_tint: ['FFFFFF', '26'], c_card_shadow: ['204480', '0C'],
+      c_dock_tint: ['FFFFFF', '26'], c_card_shadow: ['0F172A', '0B'],
+      c_dock_scrim: ['0F172A', '10'], c_bg_transparent: ['ECEEF2', '00'], c_text_2: ['1F2937', '9E'],
     } : {
       c_settings_sky_border: ['FFFFFF', '14'], c_settings_plain_border: ['FFFFFF', '14'],
       c_account_empty_surface: ['1B212D', 'DB'], c_account_empty_border: ['FFFFFF', '17'],
       c_glass_hi: ['1C1D21', 'E8'], c_glass_lo: ['18191D', 'B8'], c_glass_edge: ['FFFFFF', '33'],
       c_dock_tint: ['000000', '40'], c_card_shadow: ['000000', '00'],
+      c_dock_scrim: ['000000', '30'], c_bg_transparent: ['000000', '00'], c_text_2: ['EBEBF5', '99'],
     };
     Object.assign(expected, {
       c_dock_selection: [mode === 'base' ? '787880' : 'FFFFFF', '24'],
       c_settings_switch_off: ['787880', '47'], c_settings_switch_thumb_shadow: ['000000', '33'],
-      c_float_shadow: ['000000', mode === 'base' ? '1F' : '00'],
-      c_accent_shadow: ['2B5EED', mode === 'base' ? '57' : '38'],
-      c_dock_shadow: [mode === 'base' ? '204480' : '000000', mode === 'base' ? '24' : '66'],
-      ime_key_shadow: mode === 'base' ? ['253140', '24'] : ['000000', '00'],
-      ime_key_stroke: mode === 'base' ? ['18202E', '0C'] : ['000000', '66'],
+      c_float_shadow: ['000000', mode === 'base' ? '1F' : '52'],
+      c_accent_shadow: ['2B5EED', '2E'],
+      c_dock_shadow: mode === 'base' ? ['0F172A', '17'] : ['000000', '66'],
+      ime_key_shadow: ['000000', mode === 'base' ? '1F' : '59'],
+      ime_key_stroke: mode === 'base' ? ['000000', '26'] : ['FFFFFF', '1A'],
+      ime_foreground: [mode === 'base' ? '000000' : 'FFFFFF', 'E6'],
+      ime_secondary: mode === 'base' ? ['000000', '80'] : ['FFFFFF', '99'],
+      ime_hint_secondary: mode === 'base' ? ['000000', '4D'] : ['FFFFFF', '59'],
+      ime_function_shadow: ['000000', mode === 'base' ? '33' : '59'],
+      ime_function_stroke: [mode === 'base' ? '000000' : 'FFFFFF', '0D'],
+      ime_enter_shadow: mode === 'base' ? ['000000', '33'] : ['FFFFFF', '59'],
       ol_divider: [mode === 'base' ? '000000' : 'FFFFFF', '14'],
       ol_text_primary: [mode === 'base' ? '000000' : 'FFFFFF', mode === 'base' ? 'E5' : 'E6'],
       ol_text_secondary: [mode === 'base' ? '000000' : 'FFFFFF', '99'],
@@ -73,9 +81,9 @@ test('ArkUI resources use alpha FIRST, never CSS RRGGBBAA (including white and a
 test('canvas and card roles stay neutral/sky, independent of user accent injection', () => {
   const light = load('base'); const dark = load('dark');
   assert.equal(light.get('c_canvas_sky'), '#DCEBFF');
-  assert.equal(light.get('c_bg'), '#F0F2F6');
+  assert.equal(light.get('c_bg'), '#EFF4FA');
   assert.equal(light.get('c_card_alt'), '#E3E6EC');
-  assert.equal(light.get('c_card'), '#FFFFFF');
+  assert.equal(light.get('c_card'), '#F8F9FB');
   assert.equal(dark.get('c_canvas_sky'), '#000000');
   assert.equal(dark.get('c_bg'), '#000000');
   assert.equal(dark.get('c_card'), '#1C1C1E');
@@ -122,10 +130,12 @@ test('native staging removes stale inlined resource IDs and protoBin before sync
   // Execute the production invalidation block, with a representative stale
   // Theme artifact: bg 0x0100000d now resolves to c_accent_emerald, card 0x0f
   // to c_accent_indigo. Merely copying .ets leaves this exact device bug alive.
-  const beforeCopy = python.slice(0, python.indexOf('# Replace the staged ArkTS'));
+  const syncStart = python.indexOf('shutil.copytree(source, target');
+  assert.ok(syncStart > 0, 'source staging must follow cache invalidation');
+  const beforeCopy = python.slice(0, syncStart);
   const dir = mkdtempSync(join(tmpdir(), 'harmony-resource-ids-'));
   try {
-    for (const path of ['entry/build/cache/Theme.protoBin', 'build/old.hap', '.hvigor/cache/resource-map', 'oh_modules/keep', 'entry/src/main/ets/keep']) {
+    for (const path of ['entry/build/cache/Theme.protoBin', 'build/old.hap', '.hvigor/cache/resource-map', 'oh_modules/keep', 'entry/src/main/ets/stale.ets', 'entry/src/main/resources/stale.svg']) {
       mkdirSync(join(dir, path, '..'), { recursive: true });
       writeFileSync(join(dir, path), 'bg=16777229 card=16777231');
     }
@@ -135,7 +145,9 @@ test('native staging removes stale inlined resource IDs and protoBin before sync
     assert.equal(result.status, 0, result.stderr);
     for (const path of ['entry/build', 'build', '.hvigor']) assert.equal(existsSync(join(dir, path)), false, path);
     assert.ok(existsSync(join(dir, 'oh_modules/keep')));
-    assert.ok(existsSync(join(dir, 'entry/src/main/ets/keep')));
+    for (const path of ['entry/src/main/ets/stale.ets', 'entry/src/main/resources/stale.svg']) {
+      assert.equal(existsSync(join(dir, path)), false, path);
+    }
     assert.ok(build.indexOf("shutil.rmtree(build_state)") < build.indexOf('shutil.copytree(source, target'));
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
