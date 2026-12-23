@@ -111,12 +111,25 @@ impl Render for HistoryDocumentView {
             {
                 Some(html.clone())
             } else {
-                let escaped: SharedString = text
-                    .replace('&', "&amp;")
-                    .replace('<', "&lt;")
-                    .replace('>', "&gt;")
-                    .replace('\n', "<br>")
-                    .into();
+                // GPUI's HTML renderer can merge adjacent text around bare
+                // breaks. Use block boundaries and retain intentional blanks.
+                // Copy still uses the unmodified transcript below.
+                let mut html = String::with_capacity(text.len());
+                for line in text.lines() {
+                    html.push_str("<p>");
+                    if line.is_empty() {
+                        html.push_str("&#160;");
+                    } else {
+                        html.push_str(
+                            &line
+                                .replace('&', "&amp;")
+                                .replace('<', "&lt;")
+                                .replace('>', "&gt;"),
+                        );
+                    }
+                    html.push_str("</p>");
+                }
+                let escaped: SharedString = html.into();
                 *slot = Some((r.id.clone(), escaped.clone()));
                 Some(escaped)
             }
