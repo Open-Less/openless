@@ -1272,7 +1272,8 @@ export struct SettingsPage {
     const entries: SettingsDestination[] = Nav.settingsItems().filter((item: SettingsDestination) =>
       item.id !== 'settings-installation');
     const needle: string = this.query.trim().toLowerCase();
-    return entries.filter((entry: SettingsDestination) => entry.section.length > 0 &&
+    return entries.filter((entry: SettingsDestination) => (entry.section.length > 0 ||
+      (needle.length > 0 && entry.id === 'settings-diagnostics')) &&
       Nav.available(entry.id, this.isWide()) && this.matchesDestination(entry, needle));
   }
 
@@ -1282,6 +1283,11 @@ export struct SettingsPage {
     if (selected === undefined || !Nav.canDisplay(this.route, this.isWide())) return [];
     const needle: string = this.detailQuery.trim().toLowerCase();
     if (needle.length === 0 || selected.title.toLowerCase().indexOf(needle) >= 0) return selected.groups;
+    if (selected.id.startsWith('settings-ime-')) {
+      if (!this.matchesDestination(selected, needle)) return [];
+      if (selected.groups.includes('typing') && '翻译输出语言 translation'.includes(needle)) return ['typing'];
+      return selected.groups;
+    }
     const out: string[] = [];
     for (let index: number = 0; index < GROUP_SPECS.length; index++) {
       const spec: SettingsGroupSpec = GROUP_SPECS[index];
@@ -1315,7 +1321,8 @@ export struct SettingsPage {
   }
 
   private sectionEntries(section: string): SettingsDestination[] {
-    return this.navEntries().filter((entry: SettingsDestination) => entry.section === section);
+    return this.navEntries().filter((entry: SettingsDestination) => entry.section === section ||
+      (section === '帮助与关于' && entry.id === 'settings-diagnostics'));
   }
 
   private entryValue(id: string): string {

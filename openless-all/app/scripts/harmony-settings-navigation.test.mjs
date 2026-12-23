@@ -58,8 +58,9 @@ test('Settings registry owns all prototype L2 routes, and each functional group 
   const entries = Array.from(Nav.settingsItems());
   assert.deepEqual(entries.map((entry) => entry.id), [
     'settings-account', 'settings-models', 'settings-keyboard',
-    'settings-ime-schemes', 'settings-ime-layout', 'settings-ime-feedback', 'settings-ime-assist', 'settings-ime-experimental',
-    'settings-general', 'settings-desktop', 'settings-about', 'settings-help', 'settings-privacy-policy', 'settings-terms',
+    'settings-ime-schemes', 'settings-ime-layout', 'settings-ime-feedback', 'settings-keyboard-typing-test',
+    'settings-keyboard-fuzzy', 'settings-ime-assist', 'settings-ime-experimental', 'settings-installation',
+    'settings-general', 'settings-desktop', 'settings-help', 'settings-about', 'settings-privacy-policy', 'settings-terms',
     'settings-privacy', 'settings-license', 'settings-advanced', 'settings-diagnostics', 'settings-audio',
   ]);
   assert.deepEqual(Array.from(page.visibleIds()), [], 'L1 must not render flat setting controls');
@@ -70,9 +71,12 @@ test('Settings registry owns all prototype L2 routes, and each functional group 
     assert.equal(Nav.isSecondary(entry.id), true);
     assert.equal(Nav.rootOf(entry.id), Nav.SETTINGS);
     go(entry.id);
-    assert.equal(page.pageTitle(), entry.title);
+    const compactTitles = { 'settings-help': '帮助', 'settings-privacy': '隐私' };
+    assert.equal(page.pageTitle(), compactTitles[entry.id] ?? entry.title);
     assert.deepEqual(Array.from(page.visibleIds()), Array.from(entry.groups));
-    if (!entry.id.startsWith('settings-ime-')) allGroups.push(...entry.groups);
+    if (entry.id.startsWith('settings-ime-') || entry.id.startsWith('settings-keyboard-') || entry.id === 'settings-installation') {
+      assert.deepEqual(Array.from(entry.groups), entry.id === 'settings-ime-assist' ? ['keyboard', 'typing'] : ['keyboard']);
+    } else allGroups.push(...entry.groups);
   }
   assert.deepEqual(allGroups.sort(), [
     'models', 'keyboard', 'appearance', 'help', 'release', 'policy', 'terms', 'account',
@@ -86,14 +90,16 @@ test('root search matches visible titles and row keywords, L2 search stays in th
   const { page, go } = harness();
   for (const [query, route] of [
     ['界面语言与外观', 'settings-general'], ['麦克风电平', 'settings-models'],
-    ['翻译输出语言', 'settings-keyboard'], ['GitHub', 'settings-account'],
+    ['翻译输出语言', 'settings-ime-assist'], ['GitHub', 'settings-account'],
     ['快捷键', 'settings-desktop'], ['导出诊断日志', 'settings-diagnostics'],
   ]) {
     page.query = query;
     assert.ok(page.navEntries().some((entry) => entry.id === route), query);
   }
+  page.query = '导出诊断日志';
+  assert.deepEqual(Array.from(page.sectionEntries('帮助与关于'), entry => entry.id), ['settings-diagnostics']);
   page.query = '翻译输出语言';
-  assert.deepEqual(Array.from(page.navEntries(), (entry) => entry.id), ['settings-keyboard']);
+  assert.deepEqual(Array.from(page.navEntries(), (entry) => entry.id), ['settings-ime-assist']);
   page.query = 'xxxxxxxx';
   assert.equal(page.nothingMatched(), true);
   page.query = '版本';
@@ -287,12 +293,26 @@ test('preference save rejects duplicates, forwards revision, and retains confirm
   assert.equal(page.busy, false);
 });
 
+test('keyboard detail search stays within the selected IME destination', () => {
+  const { page, go } = harness();
+  go('settings-ime-layout');
+  page.detailQuery = '翻译输出语言';
+  assert.deepEqual(Array.from(page.visibleIds()), []);
+  page.detailQuery = '字号';
+  assert.deepEqual(Array.from(page.visibleIds()), ['keyboard']);
+  go('settings-ime-assist');
+  page.detailQuery = '翻译输出语言';
+  assert.deepEqual(Array.from(page.visibleIds()), ['typing']);
+  page.detailQuery = '字号';
+  assert.deepEqual(Array.from(page.visibleIds()), []);
+});
+
 test('L1 groups are filtered without orphan headers; audio is nested and restores voice on back', () => {
   const { page, go, back, state } = harness();
-  assert.deepEqual(Array.from(page.sectionEntries('输入与语音'), (entry) => entry.title), ['语音设置', '键盘设置']);
+  assert.deepEqual(Array.from(page.sectionEntries('输入与语音'), (entry) => entry.title), ['语音设置', '输入方案与词库', '键盘布局与形态', '按键反馈与手势', '输入习惯', '跨端与实验能力']);
   assert.equal(page.navEntries().some((entry) => entry.id === 'settings-audio'), false);
   page.query = '纠错';
-  assert.deepEqual(Array.from(page.sectionEntries('输入与语音'), (entry) => entry.id), ['settings-keyboard']);
+  assert.deepEqual(Array.from(page.sectionEntries('输入与语音'), (entry) => entry.id), ['settings-ime-assist']);
   assert.equal(page.sectionEntries('通用').length, 0);
   go('settings-models'); go('settings-audio'); back();
   assert.equal(state.get('route'), 'settings-models');
