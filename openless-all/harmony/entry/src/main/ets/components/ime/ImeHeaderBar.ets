@@ -408,7 +408,6 @@ export struct ImeExpandedCandidates {
     if (this.locked || this.singleOnly) session.expandedFilter(this.draft, null)
   }
   private filter(prefix: string | null): void {
-    this.pageOffset = 0
     this.scroller.scrollTo({ xOffset: 0, yOffset: 0 })
     // Don't offer the previous probe's rows while the next decode is pending.
     imeStorage.setOrCreate('expandedFilterCandidates', [] as string[])
@@ -438,7 +437,6 @@ export struct ImeExpandedCandidates {
     return this.rows.filter((row: LiveRow) => row.id.startsWith('t9:')).map((row: LiveRow) => row.text)
   }
   private chooseT9(text: string): void {
-    this.pageOffset = 0
     this.scroller.scrollTo({ xOffset: 0, yOffset: 0 })
     if (!this.live) {
       session.t9Query(text)
@@ -474,10 +472,12 @@ export struct ImeExpandedCandidates {
     const parent = cut >= 0 ? this.locked.slice(0, cut) : ''
     this.filter(parent ? parent : null)
   }
-  @State private pageOffset: number = 0
+  private viewportHeight: number = 184
   private page(direction: number): void {
-    this.pageOffset = Math.max(0, this.pageOffset + direction * 46 * 4)
-    this.scroller.scrollTo({ xOffset: 0, yOffset: this.pageOffset })
+    // Read the clamped viewport after swipes and edge hits, not the last request.
+    const current = this.scroller.currentOffset()?.yOffset ?? 0
+    const rows = Math.max(1, Math.floor(this.viewportHeight / 46))
+    this.scroller.scrollTo({ xOffset: 0, yOffset: Math.max(0, current + direction * 46 * rows) })
   }
   private lastLocked(): string {
     return this.locked.slice(this.locked.lastIndexOf("'") + 1)
@@ -534,6 +534,10 @@ export struct ImeExpandedCandidates {
       if (this.showLeftRail()) this.leftRail()
       Column() { Candidates({ panel: $panel, expanded: true, scroller: this.scroller }) }
         .layoutWeight(1).height('100%')
+        .onAreaChange((_old: Area, area: Area) => {
+          const height = Number(area.height)
+          if (height > 0) this.viewportHeight = height
+        })
       this.rightRail()
     }.width('100%').height('100%').backgroundColor(ImeTheme.panel)
   }

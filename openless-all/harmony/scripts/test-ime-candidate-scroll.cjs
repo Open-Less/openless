@@ -10,6 +10,26 @@ function between(text, start, end) {
   return text.slice(from, to);
 }
 const candidate = between(source, 'struct Candidates {', '\n@Component\nexport struct ImeExpandedCandidates');
+const paging = between(source, '  private page(direction:', '  private lastLocked()');
+const Pager = Function(stripTypeScriptTypes(`class Pager { ${paging} }`) + '; return Pager;')();
+const pager = new Pager();
+pager.viewportHeight = 207;
+let offset = 276; // Finger drag, independent of the last button tap.
+pager.scroller = {
+  currentOffset: () => ({ yOffset: offset }),
+  scrollTo: ({ yOffset }) => { offset = Math.min(506, Math.max(0, yOffset)); },
+};
+pager.page(1);
+assert.equal(offset, 460, 'next page starts from the finger scroll position');
+for (let i = 0; i < 5; i++) pager.page(1);
+pager.page(-1);
+assert.equal(offset, 322, 'one Up always moves away from the lower edge');
+pager.viewportHeight = 145;
+pager.page(-1);
+assert.equal(offset, 184, 'compact keyboard moves only three complete rows');
+offset = 20;
+pager.page(-1);
+assert.equal(offset, 0);
 const methods = between(candidate, '  private baseLabels()', '  private choose(') +
   between(candidate, '  private removeActive', '  private touch(') +
   between(candidate, '  private touch(', '  private fontVp()') +
