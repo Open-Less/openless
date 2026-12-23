@@ -155,6 +155,7 @@ internal class ImeTypingPanel(
     private val onCameraOcr: () -> Unit = {},
     private val onKeyboardChoice: (String) -> Unit = {},
     private val onRequestFeature: (String) -> ImeLiveSession? = { null },
+    internal var featureUnavailableReason: () -> String = { "请在普通文本框中确认草稿后重试" },
     private val onExitFeature: () -> Unit = {},
     private val onDimensionsChanged: () -> Unit = {},
     private val selectedKeyboard: () -> String = { "pinyin26" },
@@ -693,7 +694,12 @@ internal class ImeTypingPanel(
             "onehand" -> saveForm(ImeKeyboardForm.Right)
             "polish", "translation", "handwriting" -> {
                 val owner=onRequestFeature(id)
-                if(owner==null) { showChoices(listOf("请在普通文本框中确认草稿后重试" to {closePanels()}, "键盘设置" to onToolbarSettings)); return }
+                if (owner == null) {
+                    val name = when (id) { "translation" -> "翻译"; "polish" -> "润色"; else -> "手写" }
+                    showChoices(listOf(featureUnavailableReason() to { closePanels() },
+                        "重新打开$name" to { openTool(id) }, "返回键盘" to { closePanels() }, "键盘设置" to onToolbarSettings))
+                    return
+                }
                 featureOpen=true
                 setStudioOwner(owner)
                 toolsExpanded=true; studioControls.visibility=if(id=="handwriting")VISIBLE else GONE

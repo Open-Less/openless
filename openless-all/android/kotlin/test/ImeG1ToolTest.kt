@@ -82,6 +82,33 @@ class ImeG1ToolTest {
         } finally { transport.model.close() }
     }
 
+    @Test fun unavailableToolRetriesSameFeatureOnlyOnExplicitTap() {
+        Robolectric.buildActivity(Activity::class.java).setup().use { owner ->
+            val activity = owner.get()
+            val attempts = mutableListOf<String>()
+            val panel = ImeTypingPanel(activity, ImePalette.resolve(false), android.view.View(activity),
+                {}, {}, { false }, {}, onRequestFeature = { attempts.add(it); null })
+            activity.setContentView(panel)
+            panel.renderKeyboard(ImeKeyboardLayer.LETTERS, ImeTypingLanguage.PINYIN, ImeLetterCase.LOWER, "Enter", false)
+            panel.featureUnavailableReason = { "测试：请先确认拼音" }
+            fun find(v: android.view.View, text: String): android.view.View? {
+                if (v is android.widget.TextView && v.text.toString() == text && v.isShown) return v
+                if (v is android.view.ViewGroup) for (i in 0 until v.childCount) find(v.getChildAt(i), text)?.let { return it }
+                return null
+            }
+            for ((id, title) in listOf("translation" to "翻译", "polish" to "润色")) {
+                attempts.clear()
+                panel.openTool(id)
+                assertTrue(find(panel, "测试：请先确认拼音") != null)
+                assertEquals(listOf(id), attempts)
+                checkNotNull(find(panel, "重新打开$title")).performClick()
+                assertEquals(listOf(id, id), attempts)
+                checkNotNull(find(panel, "返回键盘")).performClick()
+                assertTrue(find(panel, "重新打开$title") == null)
+            }
+        }
+    }
+
     @Test fun translationShowsSpellingUntilCandidateIsAdopted() {
         Robolectric.buildActivity(Activity::class.java).setup().use { owner ->
             val activity = owner.get()

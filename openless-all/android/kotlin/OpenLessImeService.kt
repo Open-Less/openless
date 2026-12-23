@@ -2069,6 +2069,7 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
             onKeyboardChoice = ::selectKeyboardChoice,
             selectedKeyboard = { pickerSelection ?: selectedKeyboardChoice() },
             onRequestFeature = ::requestTypingFeature,
+            featureUnavailableReason = ::featureUnavailableReason,
             onExitFeature = ::exitTypingFeature,
             onDimensionsChanged = {
                 // Preserve the active drag and its cancel snapshot. Rebuilding
@@ -2588,6 +2589,17 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
         return localChineseMode() ?: getSharedPreferences("openless_ime_ui", MODE_PRIVATE)
             .getString("ime_keyboard_choice", null)
             ?.takeIf { isLocalKeyboardMode(it) }
+    }
+    internal fun featureUnavailableReason(): String {
+        val info = currentInputEditorInfo ?: return "请先点选普通文本框"
+        if (ImeLearningPolicy.isPassword(info.inputType) || ImeEditorFieldPolicy.prefersNumeric(info.inputType) ||
+            (info.inputType and InputType.TYPE_MASK_CLASS) != InputType.TYPE_CLASS_TEXT ||
+            !ImeLearningPolicy.allowsLearning(info.inputType, info.imeOptions)) return "当前输入框受限，请切换到普通文本框"
+        if (liveQuarantined) return "请核对已写入的内容，再重新进入输入框"
+        if (draftPurpose == DraftPurpose.PHRASE) return "请先结束常用语编辑"
+        if (liveIme?.hasDraft() == true || localChinese.composing || !rimePinyinController.isEmpty())
+            return "请返回键盘，先选字或取消当前拼音"
+        return "工具暂不可用，请稍后重试"
     }
     private fun requestTypingFeature(id:String):ImeLiveSession? {
         if(dictationEditingLocked() || liveQuarantined)return null
