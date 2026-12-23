@@ -828,29 +828,6 @@ export struct SettingsPage {
     }
   }
 
-  @Builder
-  private micPermissionRow() {
-    Button({ type: ButtonType.Normal }) {
-      Row({ space: 6 }) {
-        Text(I18n.t('麦克风权限', this.uiLanguage))
-          .fontSize(Type.body).lineHeight(Leading.body).fontColor(Palette.text1()).layoutWeight(1)
-        Text(I18n.t(this.micPermission === 'granted' ? '已开启' : '前往授权', this.uiLanguage))
-          .fontSize(Type.body).lineHeight(Leading.body)
-          .fontColor(this.micPermission === 'granted' ? Palette.success() : Palette.danger())
-        // iosChevR: scale the prototype's 24-unit viewBox to 15 vp.
-        Polyline({ width: 15, height: 15 })
-          .points([[9.5 * 15 / 24, 6.5 * 15 / 24], [15 * 15 / 24, 7.5], [9.5 * 15 / 24, 17.5 * 15 / 24]])
-          .fill(Color.Transparent).stroke(Palette.text3()).strokeWidth(2.3 * 15 / 24)
-          .strokeLineCap(LineCapStyle.Round).strokeLineJoin(LineJoinStyle.Round).accessibilityLevel('no')
-      }
-      .width('100%').constraintSize({ minHeight: Size.touch })
-      .padding({ left: Space.md, right: Space.md, top: Space.xs, bottom: Space.xs })
-      .scale(rowScale(this.micPress))
-    }
-    .width('100%').padding(0).borderRadius(0).attributeModifier(new SettingsPress(this.micPress, this.getUIContext()))
-    .onClick(() => { if (this.micPermission === 'granted') this.openMicSettings(); else this.requestMic(); })
-  }
-
   // ── Data ────────────────────────────────────────────────────────────────────
 
   private async clearAllHistory(): Promise<void> {
@@ -1370,6 +1347,29 @@ export struct SettingsPage {
   }
 
   // ── View ────────────────────────────────────────────────────────────────────
+
+  @Builder
+  private micPermissionRow() {
+    Button({ type: ButtonType.Normal }) {
+      Row({ space: 6 }) {
+        Text(I18n.t('麦克风权限', this.uiLanguage))
+          .fontSize(Type.body).lineHeight(Leading.body).fontColor(Palette.text1()).layoutWeight(1)
+        Text(I18n.t(this.micPermission === 'granted' ? '已开启' : '前往授权', this.uiLanguage))
+          .fontSize(Type.body).lineHeight(Leading.body)
+          .fontColor(this.micPermission === 'granted' ? Palette.success() : Palette.danger())
+        // iosChevR: scale the prototype's 24-unit viewBox to 15 vp.
+        Polyline({ width: 15, height: 15 })
+          .points([[9.5 * 15 / 24, 6.5 * 15 / 24], [15 * 15 / 24, 7.5], [9.5 * 15 / 24, 17.5 * 15 / 24]])
+          .fill(Color.Transparent).stroke(Palette.text3()).strokeWidth(2.3 * 15 / 24)
+          .strokeLineCap(LineCapStyle.Round).strokeLineJoin(LineJoinStyle.Round).accessibilityLevel('no')
+      }
+      .width('100%').constraintSize({ minHeight: Size.touch })
+      .padding({ left: Space.md, right: Space.md, top: Space.xs, bottom: Space.xs })
+      .scale(rowScale(this.micPress))
+    }
+    .width('100%').padding(0).borderRadius(0).attributeModifier(new SettingsPress(this.micPress, this.getUIContext()))
+    .onClick(() => { if (this.micPermission === 'granted') this.openMicSettings(); else this.requestMic(); })
+  }
 
   build() {
     PageScaffold({
