@@ -703,4 +703,3 @@ mod contract_tests {
         assert!(library_header.contains("collect_label(self.lang, \"removed\")"));
     }
 }
-
