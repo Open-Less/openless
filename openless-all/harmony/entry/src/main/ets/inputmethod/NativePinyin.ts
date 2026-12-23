@@ -99,12 +99,27 @@ export function selectionRows(raw: string, rows: SelectionRow[], complete: (part
     if (position === undefined) {
       positions.set(row.text, unique.length);
       unique.push(row);
-    } else if (row.consume_end === raw.length && unique[position].consume_end !== raw.length) {
+    } else if (row.consume_end > unique[position].consume_end && row.consume_end <= raw.length) {
       unique[position] = row;
     }
   }
-  return spellingRows(raw, unique, (row: SelectionRow): string => row.text, complete,
+  const ordered = spellingRows(raw, unique, (row: SelectionRow): string => row.text, complete,
     (row: SelectionRow): number => row.consume_end);
+  if (!ordered.some((row: SelectionRow): boolean => /^[\u3400-\u9fff]+$/.test(row.text))) return ordered;
+  const visible = ordered.filter((row: SelectionRow): boolean => {
+    if (row.consume_end !== raw.length || !/^[\u3400-\u9fff]+[a-z]{2,}$/.test(row.text)) return true;
+    return !raw.endsWith(row.text.replace(/^[\u3400-\u9fff]+/, ''));
+  });
+  // Do not synthesize a partial commit: reuse the exact native boundary.
+  const first = visible[0];
+  if (first && raw.endsWith('n') && !raw.endsWith("'n") && first.consume_end === raw.length &&
+    /^[\u3400-\u9fff]{2,}[嗯唔]$/.test(first.text)) {
+    const prefix = first.text.slice(0, -1);
+    const index = visible.findIndex((row: SelectionRow): boolean =>
+      row.consume_end === raw.length - 1 && row.text === prefix);
+    if (index > 0) visible.unshift(visible.splice(index, 1)[0]);
+  }
+  return visible;
 }
 
 // Keep the original objects: a display index is neither an actor id nor a

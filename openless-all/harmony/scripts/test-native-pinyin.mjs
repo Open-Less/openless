@@ -6,6 +6,23 @@ import { stripTypeScriptTypes } from 'node:module';
 const source = readFileSync(new URL('../entry/src/main/ets/inputmethod/PinyinSyllables.ets', import.meta.url), 'utf8');
 const { pinyinComplete } = await import('data:text/javascript,' + encodeURIComponent(stripTypeScriptTypes(source)));
 
+for (const reversed of [false, true]) {
+  const partial = [{ id: '19', text: '你好', consume_end: 3 }, { id: '14', text: '你好', consume_end: 5 }];
+  if (reversed) partial.reverse();
+  const native = [{ id: '1', text: '你好唔', consume_end: 6 }, { id: '5', text: '你哈on', consume_end: 6 },
+    ...partial, { id: '21', text: '中文App', consume_end: 6 }];
+  assert.deepEqual(selectionRows('nihaon', native, pinyinComplete).map(r => r.id), ['14', '1', '21']);
+  const ime = new NativePinyin('native:1', async frame => {
+    const { request, command } = JSON.parse(frame);
+    const candidates = command.request.raw === 'nihaon' ? native : [];
+    const reply = { generation: '1', revision: '1', status: null, candidates };
+    return JSON.stringify({ ok: true, response: JSON.stringify({ request, events: [{ event: 'text_candidates', reply }] }) });
+  }, false, pinyinComplete);
+  for (const c of 'nihaon') await ime.request('key', String(c.charCodeAt(0)));
+  assert.equal((await ime.request('key', '32')).commit, '你好');
+  assert.equal((await ime.request('ack')).input, 'n');
+}
+
 for (const learning of [true, false]) {
   const queries = [];
   const ime = new NativePinyin('native:1', async frame => {
