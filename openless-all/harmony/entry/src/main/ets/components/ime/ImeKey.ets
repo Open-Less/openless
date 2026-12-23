@@ -663,13 +663,28 @@ export struct ImeKey {
     if (!this.pressed || this.owner !== session.bindingVersion()) { this.finish(true); return }
     this.consumed = true
     session.backspace(true)
-    this.timer = setTimeout(() => this.repeatDelete(), 75)
+    this.armHold(75, () => this.repeatDelete())
+  }
+  private holdEpoch: number = 0
+  private disarmHold(): void {
+    this.holdEpoch++
+    clearTimeout(this.timer)
+    this.timer = -1
+  }
+  private armHold(delay: number, action: () => void): void {
+    this.disarmHold()
+    const epoch = this.holdEpoch
+    this.timer = setTimeout(() => {
+      if (epoch !== this.holdEpoch || !this.pressed) return
+      this.timer = -1
+      action()
+    }, delay)
   }
   private consumed: boolean = false
   private start: number = 0
 
   private finish(cancel: boolean): void {
-    clearTimeout(this.timer)
+    this.disarmHold()
     if (!this.pressed) return
     this.pointer = -1
     this.pressed = false
@@ -696,7 +711,7 @@ export struct ImeKey {
     // The voice overlay preserves the original space key. A real unmount
     // invalidates its pointer; never treat that as consent to insert.
     if (this.arbiter) this.arbiter.unregister(this.regId())
-    else if (!this.pressed) { clearTimeout(this.timer); this.timer = -1 }
+    else if (!this.pressed) this.disarmHold()
     else this.finish(true)
   }
 
@@ -732,13 +747,13 @@ export struct ImeKey {
       this.consumed = false
       if (this.label === '⌫') {
         session.beginDeletePress()
-        this.timer = setTimeout(() => this.repeatDelete(), this.delay)
+        this.armHold(this.delay, () => this.repeatDelete())
       } else if (this.hold === 'voice') {
-        this.timer = setTimeout(() => {
+        this.armHold(this.delay, () => {
           if (this.owner !== session.bindingVersion()) { this.finish(true); return }
           this.consumed = true
           session.startVoice(true)
-        }, this.delay)
+        })
       }
     } else if (e.type === TouchType.Move && this.pressed) {
       if (this.owner !== session.bindingVersion()) { this.finish(true); return }
@@ -746,7 +761,7 @@ export struct ImeKey {
       const dy = point.windowY - this.start
       if (this.label === '⌫' && !this.consumed && this.live &&
         (this.deleteSteps >= 0 || (dx <= -20 && -dx > Math.abs(dy) * 1.3))) {
-        clearTimeout(this.timer)
+        this.disarmHold()
         this.deleteSteps = dy > 48 || dx > -20 ? 0 : Math.min(128, Math.floor(-dx / 20))
         return
       }
@@ -766,9 +781,10 @@ export struct ImeKey {
       }
       // Sub-pixel jitter on a held space must not cancel the long-press.
       if (this.hold === 'voice' && !this.consumed) {
-        if (Math.abs(dx) > 18 || Math.abs(dy) > 18) clearTimeout(this.timer)
-      } else if (Math.abs(dx) > 8 || Math.abs(dy) > 8) clearTimeout(this.timer)
+        if (Math.abs(dx) > 18 || Math.abs(dy) > 18) this.disarmHold()
+      } else if (Math.abs(dx) > 8 || Math.abs(dy) > 8) this.disarmHold()
     } else if (e.type === TouchType.Up) {
+      if (this.owner !== session.bindingVersion()) { this.finish(true); return }
       if (this.hold === 'voice' && this.consumed && !this.dragging) session.moveVoiceHold(point.windowY - this.start)
       this.finish(false)
     }

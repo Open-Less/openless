@@ -62,6 +62,18 @@ function fixture(label = '空格') {
 }
 
 for (const label of ['空格', '⌫']) {
+  test(`current: ${label}: stale callback cannot acquire the next press`, () => {
+    const { cap, timers, effects, fire } = fixture(label);
+    cap.touch(event(TouchType.Down));
+    const stale = [...timers.values()][0].fn;
+    cap.touch(event(TouchType.Cancel));
+    cap.touch(event(TouchType.Down));
+    stale();
+    assert.equal(effects.some(([name]) => name === 'startVoice' || name === 'backspace'), false);
+    assert.equal(fire(), 350);
+    cap.touch(event(TouchType.Cancel));
+    assert.equal(timers.size, 0);
+  });
   test(`current: ${label}: short tap commits once, no timer survives Up or rebind`, () => {
     const { cap, session, effects, timers, fire } = fixture(label);
     cap.touch(event(TouchType.Down));
@@ -77,6 +89,15 @@ for (const label of ['空格', '⌫']) {
     assert.equal(timers.size, 0);
   });
 }
+
+test('current: rebind before voice Up never moves the new editor’s voice hold', () => {
+  const { cap, session, effects, fire } = fixture();
+  cap.touch(event(TouchType.Down));
+  fire();
+  session.version++;
+  cap.touch(event(TouchType.Up, 1, 20, 90));
+  assert.deepEqual(effects, [['startVoice', true]]);
+});
 
 test('current: delete repeats at 75ms; cancel stops repeat without a final tap', () => {
   const { cap, effects, timers, fire } = fixture('⌫');
