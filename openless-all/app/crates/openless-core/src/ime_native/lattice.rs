@@ -19,14 +19,77 @@ const LONG_INPUT: usize = 14;
 // pages. Whole-sentence/long rows stay few, three-character words bounded,
 // two-character words plentiful, and single characters only fill the tail.
 pub(super) const MAX_CHOICES: usize = 20;
+
+// Preserve the existing order while reserving a few selectable leading words
+// and characters outside the complete-reading budget on long compositions.
+fn needs_short_choices(pool: &[Choice], n: usize) -> bool {
+    n >= LONG_INPUT
+        || (n >= 4
+            && pool.iter().any(|c| {
+                c.bytes.end == n && is_pure_han_choice(&c.text) && c.text.chars().count() >= 5
+            }))
+}
+
+pub(super) fn keep_short_choices(choices: &mut Vec<Choice>, pool: &[Choice], n: usize) {
+    if !needs_short_choices(pool, n) {
+        choices.truncate(MAX_CHOICES);
+        return;
+    }
+    let mut words = 0;
+    let mut singles = 0;
+    let protected: Vec<_> = pool
+        .iter()
+        .filter(|c| {
+            if c.source == Kind::Literal && c.bytes == (0..n) {
+                return true;
+            }
+            if (c.completion && c.text.chars().count() != 1)
+                || c.bytes.start != 0
+                || c.bytes.end > n / 2
+                || !is_pure_han_choice(&c.text)
+            {
+                return false;
+            }
+            match c.text.chars().count() {
+                1 if singles < 2 => {
+                    singles += 1;
+                    true
+                }
+                2 if words < 3 => {
+                    words += 1;
+                    true
+                }
+                _ => false,
+            }
+        })
+        .cloned()
+        .collect();
+    let same = |a: &Choice, b: &Choice| a.text == b.text && a.bytes == b.bytes;
+    for c in &protected {
+        if !choices.iter().any(|old| same(old, c)) {
+            choices.push(c.clone());
+        }
+    }
+    while choices.len() > MAX_CHOICES {
+        let at = choices
+            .iter()
+            .rposition(|c| !protected.iter().any(|p| same(p, c)))
+            .unwrap_or(choices.len() - 1);
+        choices.remove(at);
+    }
+}
 fn is_pure_han_choice(text: &str) -> bool {
     !text.is_empty() && text.chars().all(|c| ('\u{3400}'..='\u{9fff}').contains(&c))
 }
-fn limit_choices(choices: &mut Vec<Choice>, full_pinyin_end: Option<usize>) {
+fn limit_choices(
+    choices: &mut Vec<Choice>,
+    full_pinyin_end: Option<usize>,
+    abbreviated_end: Option<usize>,
+) {
     // Quotas are by semantic display class, not merely text length. This keeps
     // short words and English entities visible when long sentence candidates
     // are abundant.
-    let mut counts = [0usize; 7];
+    let mut counts = [0usize; 14];
     choices.retain(|c| {
         let class = if c.source == Kind::English || c.text.chars().any(|x| x.is_ascii_alphabetic())
         {
@@ -49,23 +112,49 @@ fn limit_choices(choices: &mut Vec<Choice>, full_pinyin_end: Option<usize>) {
         // other classes stay bounded; long sentences still use only the top slots.
         // A four-row cap can hide the fifth homophone of an entire phrase
         // even when the rest of the page only contains partial spellings.
-        let phrase_slots = if Some(c.bytes.end) == full_pinyin_end {
+        let phrase_slots = if Some(c.bytes.end) == abbreviated_end {
+            12
+        } else if Some(c.bytes.end) == full_pinyin_end {
             6
         } else {
             4
         };
-        let quota = [5, phrase_slots, 10, 6, 4, 3, 2][class];
-        if counts[class] >= quota {
+        let quota = [
+            if Some(c.bytes.end) == abbreviated_end {
+                12
+            } else {
+                5
+            },
+            phrase_slots,
+            10,
+            6,
+            4,
+            3,
+            2,
+        ][class];
+        let bucket = class
+            + if Some(c.bytes.end) == abbreviated_end {
+                7
+            } else {
+                0
+            };
+        if counts[bucket] >= quota {
             return false;
         }
-        counts[class] += 1;
+        counts[bucket] += 1;
         true
     });
     choices.truncate(MAX_CHOICES);
 }
 // Tier is the primary quality key everywhere: exact spellings, intentional
 // initials, then guessed corrections. Completion only orders rows within a tier.
-fn rank_span(mut rows: Vec<(u8, Choice)>, at: usize, n: usize, nine: bool) -> Vec<Choice> {
+fn rank_span(
+    mut rows: Vec<(u8, Choice)>,
+    at: usize,
+    n: usize,
+    nine: bool,
+    prefer_ambiguous_english: bool,
+) -> Vec<Choice> {
     let rank = |(tier, c): &(u8, Choice)| (*tier, c.completion, Reverse(c.score));
     // A final initial (e.g. the j in woxianzaizhij) can also produce the
     // same text as a prefix prediction. Preserve its complete reading when
@@ -79,17 +168,33 @@ fn rank_span(mut rows: Vec<(u8, Choice)>, at: usize, n: usize, nine: bool) -> Ve
     });
     rows.dedup_by(|a, b| a.1.text == b.1.text);
     rows.sort_by_key(rank);
+    let whole_english = |tier: u8, c: &Choice| {
+        prefer_ambiguous_english
+            && tier == phonetic::EXACT
+            && at == n
+            && c.bytes.start == 0
+            && c.bytes.end == n
+            && c.source == Kind::English
+            && !c.completion
+            && !c.text.is_empty()
+            && c.text.bytes().all(|b| b.is_ascii_alphabetic())
+    };
     if at == n && n >= LONG_INPUT {
         let mut sentences = 0;
+        let mut kept_english = false;
         // Don't discard a near-tied exact homophone merely because the
         // composition is just below a window threshold. Keep at most five
-        // full readings; low-confidence guesses still use the smaller window.
+        // full readings, plus one exact English word for an ambiguous spelling.
         let floor = rows.first().and_then(|(tier, c)| {
             (!nine && *tier == phonetic::EXACT && !c.completion && is_pure_han_choice(&c.text))
                 .then_some(c.score.saturating_sub(200))
         });
         rows.retain(|(tier, c)| {
             c.completion || {
+                if !kept_english && whole_english(*tier, c) {
+                    kept_english = true;
+                    return true;
+                }
                 sentences += 1;
                 sentences <= long_sentences(n)
                     || (sentences <= 5
@@ -109,6 +214,21 @@ fn rank_span(mut rows: Vec<(u8, Choice)>, at: usize, n: usize, nine: bool) -> Ve
                 Reverse(c.text.chars().count()),
             )
         });
+    }
+    if let Some(english_at) = rows.iter().position(|(tier, c)| whole_english(*tier, c)) {
+        let after_han = rows
+            .iter()
+            .position(|(tier, c)| *tier == phonetic::EXACT && is_pure_han_choice(&c.text))
+            .map_or(0, |han_at| han_at + 1);
+        if english_at != after_han {
+            let english = rows.remove(english_at);
+            let target = if english_at < after_han {
+                after_han.saturating_sub(1)
+            } else {
+                after_han
+            };
+            rows.insert(target.min(rows.len()), english);
+        }
     }
     rows.into_iter().map(|(_, c)| c).collect()
 }
@@ -141,7 +261,7 @@ mod span_tests {
             row(8, "简拼", phonetic::INITIAL, 800),
             row(8, "全拼", phonetic::EXACT, 1),
         ];
-        let out = rank_span(rows, 8, 8, false);
+        let out = rank_span(rows, 8, 8, false, false);
         assert_eq!(
             out.iter().map(|c| c.text.as_str()).collect::<Vec<_>>(),
             ["全拼", "简拼", "纠错"]
@@ -149,12 +269,70 @@ mod span_tests {
     }
 
     #[test]
+    fn exact_whole_english_is_kept_behind_the_best_full_pinyin_reading() {
+        let english = |end, score| {
+            (
+                phonetic::EXACT,
+                Choice {
+                    id: CandidateId(0),
+                    text: "can".into(),
+                    bytes: 0..end,
+                    source: Kind::English,
+                    score,
+                    completion: false,
+                },
+            )
+        };
+        let short = rank_span(
+            vec![
+                row(3, "参", phonetic::EXACT, 900),
+                row(3, "餐", phonetic::EXACT, 800),
+                english(3, 100),
+            ],
+            3,
+            3,
+            false,
+            true,
+        );
+        assert_eq!(
+            short
+                .iter()
+                .take(2)
+                .map(|c| c.text.as_str())
+                .collect::<Vec<_>>(),
+            ["参", "can"]
+        );
+
+        let mut long_rows: Vec<_> = ["甲", "乙", "丙", "丁", "戊"]
+            .into_iter()
+            .enumerate()
+            .map(|(i, text)| row(14, text, phonetic::EXACT, 900 - i as i64 * 100))
+            .collect();
+        long_rows.push(english(14, 1));
+        let long = rank_span(long_rows, 14, 14, false, true);
+        assert_eq!(long.get(1).map(|c| c.text.as_str()), Some("can"));
+    }
+
+    #[test]
     fn full_phrase_homophones_get_two_extra_slots_but_prefixes_stay_bounded() {
         for (end, expected) in [(9, 6), (8, 4)] {
             let mut choices = vec![row(end, "同音词", 0, 1).1; 12];
-            limit_choices(&mut choices, Some(9));
+            limit_choices(&mut choices, Some(9), None);
             assert_eq!(choices.len(), expected);
         }
+    }
+
+    #[test]
+    fn abbreviated_page_keeps_more_complete_readings_and_bounded_prefixes() {
+        let mut rows: Vec<_> = (0..20).map(|_| row(5, "完整简拼", 1, 0).1).collect();
+        rows.extend((0..10).map(|_| row(3, "前缀词", 0, 0).1));
+        limit_choices(&mut rows, Some(5), Some(5));
+        assert_eq!(rows.iter().filter(|c| c.bytes.end == 5).count(), 12);
+        assert_eq!(rows.iter().filter(|c| c.bytes.end == 3).count(), 4);
+        assert!(rows.len() <= MAX_CHOICES);
+        let mut exact: Vec<_> = (0..20).map(|_| row(5, "完整全拼", 0, 0).1).collect();
+        limit_choices(&mut exact, Some(5), None);
+        assert_eq!(exact.len(), 6);
     }
 
     #[test]
@@ -167,7 +345,7 @@ mod span_tests {
             row(14, "丙", 0, 3),
             row(14, "丁", 0, 2),
         ];
-        let out = rank_span(rows, 14, 14, false);
+        let out = rank_span(rows, 14, 14, false, false);
         assert_eq!(out.iter().map(|c| c.score).collect::<Vec<_>>(), [4, 3, 2]);
     }
 
@@ -177,13 +355,13 @@ mod span_tests {
             .into_iter()
             .map(|text| row(15, text, phonetic::EXACT, 100))
             .collect();
-        assert_eq!(rank_span(rows.clone(), 15, 15, false).len(), 5);
-        assert_eq!(rank_span(rows.clone(), 15, 15, true).len(), 3);
+        assert_eq!(rank_span(rows.clone(), 15, 15, false, false).len(), 5);
+        assert_eq!(rank_span(rows.clone(), 15, 15, true, false).len(), 3);
         let mut weak = rows;
         weak[3].1.score = -200;
         weak[4].0 = phonetic::INITIAL;
         weak[5].0 = phonetic::CORRECTED;
-        assert_eq!(rank_span(weak, 15, 15, false).len(), 3);
+        assert_eq!(rank_span(weak, 15, 15, false, false).len(), 3);
     }
 
     #[test]
@@ -338,7 +516,7 @@ mod span_tests {
             row(9, "甲乙", 0, 1),
             row(9, "甲", 0, 2),
         ];
-        let out = rank_span(rows, 9, 9, true);
+        let out = rank_span(rows, 9, 9, true, false);
         assert_eq!(out.iter().map(|c| c.score).collect::<Vec<_>>(), [2, 1, 99]);
     }
 }
@@ -381,6 +559,7 @@ fn channel(languages: u8, edited: bool, completion: bool, first_end: usize) -> u
 pub(super) struct Cache {
     stamp: Option<Stamp>,
     raw: String,
+    previous: String,
     edges: Vec<Vec<Edge>>,
     read: Vec<usize>,
     pub reused: usize,
@@ -394,6 +573,9 @@ impl Cache {
                 && old.generation == s.generation
                 && old.mode == s.mode
                 && old.policy == s.policy
+                // Initials expansion depends on whether context exists, so a
+                // context change must not reuse a narrower edge set.
+                && self.previous == req.previous
         });
         let common = self
             .raw
@@ -403,11 +585,13 @@ impl Cache {
             .count();
         let reuse =
             compatible && req.touches.is_empty() && !matches!(s.mode,Mode::Keys(k) if k.is_wubi());
+        let identical =
+            self.raw == req.raw && self.previous == req.previous && self.stamp == Some(s);
         self.reused = 0;
         self.edges.resize_with(req.raw.len(), Vec::new);
         self.read.resize(req.raw.len(), usize::MAX);
         for at in 0..req.raw.len() {
-            if reuse && self.read[at] <= common {
+            if reuse && (identical || self.read[at] <= common) {
                 self.reused += 1;
                 continue;
             }
@@ -418,6 +602,7 @@ impl Cache {
             };
         }
         self.raw = req.raw.into();
+        self.previous = req.previous.into();
         self.stamp = req.touches.is_empty().then_some(s);
     }
 }
@@ -582,18 +767,29 @@ pub(super) fn search(req: &Request<'_>, lex: &impl Lexicon, cache: &mut Cache) -
             .bytes()
             .enumerate()
             .map(|(i, b)| {
-                b.is_ascii_alphabetic().then(|| Edge {
-                    first_end: 0,
-                    initials: 0,
-                    end: i + 1,
-                    word: char::from(b).into(),
-                    source: Kind::English,
-                    frequency: 1,
-                    touch: None,
-                    completion: false,
-                    tier: phonetic::CORRECTED,
-                    spatial: false,
-                })
+                // A gap letter is only a fallback where no clean non-English
+                // edge starts. Emitting one inside a covered syllable lets a
+                // split inside that syllable (e.g. `ha` + `o`) rejoin the
+                // sentence as meaningless residual English whenever some
+                // other part of the input forced this fallback on.
+                (b.is_ascii_alphabetic()
+                    && !cache.edges.get(i).is_some_and(|edges| {
+                        edges.iter().any(|e| {
+                            e.touch.is_none() && !e.completion && e.source != Kind::English
+                        })
+                    }))
+                    .then(|| Edge {
+                        first_end: 0,
+                        initials: 0,
+                        end: i + 1,
+                        word: char::from(b).into(),
+                        source: Kind::English,
+                        frequency: 1,
+                        touch: None,
+                        completion: false,
+                        tier: phonetic::CORRECTED,
+                        spatial: false,
+                    })
             })
             .collect()
     } else {
@@ -603,7 +799,7 @@ pub(super) fn search(req: &Request<'_>, lex: &impl Lexicon, cache: &mut Cache) -
     // Score incoming edges together so a good multi-syllable word sets
     // the floor before the many low-frequency single-character splits.
     let mut incoming = vec![vec![]; n + 1];
-    let lexical_prior = lex.models().lexical_prior();
+    let lexical_prior = lex.models().lexical_prior_scored();
     for (at, edges) in cache.edges.iter().enumerate() {
         // An implicit vowel boundary inside one valid syllable (ji'an vs
         // jian) can turn a single character into a high-frequency phrase.
@@ -633,7 +829,7 @@ pub(super) fn search(req: &Request<'_>, lex: &impl Lexicon, cache: &mut Cache) -
                 && e.source == Kind::Pinyin
                 && unsplit.get(e.end - at) == Some(&true)
                 && matches!(req.raw.as_bytes()[e.first_end], b'a' | b'e' | b'o');
-            let mut prior = lexical_prior(e);
+            let (mut prior, unigram) = lexical_prior(e);
             // The release character pack has unit weights. Recover a bounded
             // reading prior before the beam drops common internal syllables.
             if lex.models().chars.is_none()
@@ -654,7 +850,7 @@ pub(super) fn search(req: &Request<'_>, lex: &impl Lexicon, cache: &mut Cache) -
                     .unwrap_or(0);
                 prior += (f64::from(freq).ln_1p() * 50.0).min(970.0) as i64;
             }
-            incoming[e.end].push((at, e, prior - 400 * i64::from(split)));
+            incoming[e.end].push((at, e, prior - 400 * i64::from(split), unigram));
         }
     }
     graph[0].push(Path {
@@ -682,7 +878,7 @@ pub(super) fn search(req: &Request<'_>, lex: &impl Lexicon, cache: &mut Cache) -
         }
         let mut beam_tail = None;
         let mut best = [[i64::MIN; 22]; phonetic::FUZZY as usize + 1];
-        edges.retain(|(at, edge, _)| {
+        edges.retain(|(at, edge, _, _)| {
             if prefixes[*at].is_empty() {
                 return false;
             }
@@ -699,7 +895,7 @@ pub(super) fn search(req: &Request<'_>, lex: &impl Lexicon, cache: &mut Cache) -
                 && lock.starts.contains(at)
                 && !lock.boundaries.iter().any(|&b| *at < b && b < edge.end)
         });
-        edges.sort_unstable_by_key(|&(at, e, prior)| {
+        edges.sort_unstable_by_key(|&(at, e, prior, _)| {
             (
                 e.tier.max(prefixes[at][0].tier),
                 e.completion,
@@ -707,7 +903,7 @@ pub(super) fn search(req: &Request<'_>, lex: &impl Lexicon, cache: &mut Cache) -
             )
         });
         let mut memo = [(0, [""; 2]); MAX_BEAM];
-        for &(at, edge, prior) in edges.iter() {
+        for &(at, edge, prior, unigram) in edges.iter() {
             let mut valid = 0u64;
             // End-of-sentence evidence only applies to a complete composition,
             // not a single dictionary lookup or a partial tail.
@@ -767,7 +963,8 @@ pub(super) fn search(req: &Request<'_>, lex: &impl Lexicon, cache: &mut Cache) -
                 // edge delta. Personal and switch costs remain path-specific.
                 let bit = 1u64 << path.state;
                 if valid & bit == 0 {
-                    memo[path.state] = lex.models().advance_edge(path.words, path.history, edge);
+                    memo[path.state] =
+                        lex.models().advance_edge_scored(path.words, path.history, edge, unigram);
                     valid |= bit;
                 }
                 let (delta, history) = memo[path.state];
@@ -841,6 +1038,13 @@ pub(super) fn search(req: &Request<'_>, lex: &impl Lexicon, cache: &mut Cache) -
     let covered = graph[n]
         .iter()
         .any(|p| !p.completion && p.tier == phonetic::EXACT);
+    let abbreviated = !covered
+        && req.stamp.mode == Mode::Keys(Scheme::Full)
+        && graph[n]
+            .iter()
+            .any(|p| p.tier == phonetic::INITIAL && !p.completion)
+        && req.raw.bytes().all(|b| b.is_ascii_lowercase())
+        && !phonetic::legally_segmented(req.raw.as_bytes());
     let mut choices = Vec::new();
     for (at, beam) in graph.into_iter().enumerate().rev() {
         let mut rows = Vec::new();
@@ -868,9 +1072,18 @@ pub(super) fn search(req: &Request<'_>, lex: &impl Lexicon, cache: &mut Cache) -
             }
         }
         // Beams already arrive in descending consumed-span order.
-        choices.extend(rank_span(rows, at, n, req.stamp.mode == Mode::Nine));
-        if choices.len() >= cap * 2 {
-            break;
+        choices.extend(rank_span(
+            rows,
+            at,
+            n,
+            req.stamp.mode == Mode::Nine,
+            req.stamp.mode == Mode::Keys(Scheme::Full)
+                && crate::ime_joint::english::ambiguous(req.raw),
+        ));
+        // Continue through the short spans even after the main pool fills.
+        // The graph has already been decoded, so this adds no search probes.
+        if choices.len() >= cap * 2 && at > n / 2 {
+            choices.truncate(cap * 2);
         }
     }
     if let Some(i) = alternate
@@ -883,10 +1096,29 @@ pub(super) fn search(req: &Request<'_>, lex: &impl Lexicon, cache: &mut Cache) -
     {
         choices[2..=i].rotate_right(1);
     }
+    let short_pool =
+        if req.stamp.mode == Mode::Keys(Scheme::Full) && needs_short_choices(&choices, n) {
+            let mut pool = choices.clone();
+            pool.push(Choice {
+                id: CandidateId(0),
+                text: req.raw.into(),
+                bytes: 0..n,
+                source: Kind::Literal,
+                score: i64::MIN / 2,
+                completion: false,
+            });
+            pool
+        } else {
+            Vec::new()
+        };
     limit_choices(
         &mut choices,
         (req.stamp.mode == Mode::Keys(Scheme::Full)).then_some(n),
+        abbreviated.then_some(n),
     );
+    if !short_pool.is_empty() {
+        keep_short_choices(&mut choices, &short_pool, n);
+    }
     for (i, c) in choices.iter_mut().enumerate() {
         c.id = CandidateId(i as u64 + 1);
     }

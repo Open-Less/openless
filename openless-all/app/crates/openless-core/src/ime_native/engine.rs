@@ -161,7 +161,11 @@ impl NativeImeEngine {
             previous: context,
             personal,
         };
-        decode(&req, &self.dictionary, &mut self.cache)
+        let mut reply = decode(&req, &self.dictionary, &mut self.cache)?;
+        if policy.field == FieldKind::Normal {
+            let _ = self.recover_readings(&mut reply);
+        }
+        Ok(reply)
     }
 
     pub fn query(
@@ -251,6 +255,7 @@ impl NativeImeEngine {
         limit: usize,
     ) -> HashSet<u64> {
         let raw = &reply.raw;
+        let short_pool = reply.choices.clone();
         let mut preferred = HashSet::new();
         let mut next = reply.choices.iter().map(|c| c.id.0).max().unwrap_or(0);
         let mut seen = HashSet::new();
@@ -288,22 +293,178 @@ impl NativeImeEngine {
         if raw.len() > 1 || rows.is_empty() {
             rows.append(&mut reply.choices);
         }
-        rows.truncate(lattice::MAX_CHOICES);
+        lattice::keep_short_choices(&mut rows, &short_pool, raw.len());
         reply.choices = rows;
         preferred
     }
 
+    // Generic trailing-syllable completion. Enumerate segmentations of
+    // the raw input whose earlier parts are initials or complete
+    // syllables and whose final part is a strict prefix of some legal
+    // syllable; look those whole-word shapes up through the bounded
+    // mixed index (final part prefix-matched). This recovers words the
+    // user is still spelling (`zhida` -> 知道, `nha` -> 你好) without
+    // touching completed full spellings, whose final syllable has no
+    // longer continuation. No word-specific handling anywhere.
+    fn tail_syllable_words(
+        &self,
+        reply: &mut Reply,
+        entry_leader: Option<String>,
+    ) -> (HashSet<u64>, Option<u64>) {
+        let raw = reply.raw.as_str();
+        if self.mode != Mode::Keys(Scheme::Full)
+            || !(2..=16).contains(&raw.len())
+            || !raw.bytes().all(|b| b.is_ascii_lowercase())
+        {
+            return (HashSet::new(), None);
+        }
+        // If the page already completes through the mixed channel, the
+        // intended word is being offered under its true claim; adding
+        // unconstrained-initial tail shapes would only demote it.
+        if entry_leader.is_none()
+            && reply.choices.first().is_some_and(|c| c.completion && c.bytes.end == raw.len())
+        {
+            return (HashSet::new(), None);
+        }
+        let syllables = crate::ime_pro::syllables();
+        let mut stack = vec![(raw, Vec::<&str>::new())];
+        let mut hits = Vec::new();
+        let mut probes = 0;
+        let mut visits = 0;
+        while let Some((tail, parts)) = stack.pop() {
+            visits += 1;
+            if visits > 128 || probes >= 24 {
+                break;
+            }
+            if tail.is_empty() {
+                continue;
+            }
+            // Every segmentation ending here has this non-empty tail as
+            // its final part; it qualifies only as a strict syllable
+            // prefix (a completed final syllable needs no completion).
+            if tail.len() > 1
+                && syllables
+                    .iter()
+                    .any(|s| s.len() > tail.len() && s.starts_with(tail))
+            {
+                let mut shape = parts.clone();
+                shape.push(tail);
+                probes += 1;
+                for pack in self.dictionary.packs().filter(|p| p.kind == Kind::Pinyin) {
+                    for (text, count) in pack.mixed_tail(&shape) {
+                        let score = (100.0 * f64::from(count).ln()) as i64 - 2000;
+                        hits.push((shape.len(), std::cmp::Reverse(score), text));
+                    }
+                }
+            }
+            if parts.len() < 8 {
+                for n in 1..=tail.len().min(6) {
+                    let part = &tail[..n];
+                    if n > 1 && !syllables.contains(&part) {
+                        continue;
+                    }
+                    // A one-letter part consumed here is complete only as
+                    // an initial; that is exactly the mixed shape.
+                    let mut next = parts.clone();
+                    next.push(part);
+                    stack.push((&tail[n..], next));
+                }
+            }
+        }
+        if hits.is_empty() {
+            return (HashSet::new(), None);
+        }
+        hits.sort_unstable();
+        // A completed spelling keeps its lead: when an exact full-span
+        // reading already heads the page, tail completions join behind
+        // it instead of displacing it. This keeps finished inputs like
+        // `xuexi`/`shijian` exact while still recovering `zhida`/`nha`
+        // onto the first page behind the shorter-syllable reading.
+        let leader = entry_leader;
+        let raw_len = raw.len();
+        let preferred = Self::reserve_readings(
+            reply,
+            hits.into_iter()
+                .map(|(_, std::cmp::Reverse(score), text)| (score, text)),
+            true,
+            10,
+        );
+        let mut leader_id = None;
+        if let Some(text) = leader {
+            if let Some(at) = reply.choices.iter().position(|c| {
+                c.text == text && c.bytes.end == raw_len && !c.completion
+            }) {
+                leader_id = Some(reply.choices[at].id.0);
+                if at > 0 {
+                    let row = reply.choices.remove(at);
+                    reply.choices.insert(0, row);
+                }
+            }
+        }
+        (preferred, leader_id)
+    }
+
+    fn recover_readings(
+        &self,
+        reply: &mut Reply,
+    ) -> (HashSet<u64>, Option<u64>, HashSet<u64>) {
+        // Capture the decoder's exact full-span leader before any
+        // recovery pass reorders the page; tail recovery must keep it.
+        let entry_leader = reply.choices.first().and_then(|c| {
+            (!c.completion
+                && c.bytes.end == reply.raw.len()
+                && c.source == Kind::Pinyin)
+            .then(|| c.text.clone())
+        });
+        let singles = self.short_readings(reply);
+        let mut words = self.abbreviated_words(reply);
+        if words.is_empty()
+            && singles.is_empty()
+            && self.mode == Mode::Keys(Scheme::Full)
+            && reply.raw.bytes().all(|b| b.is_ascii_lowercase())
+            && !phonetic::legally_segmented(reply.raw.as_bytes())
+            && reading_budget(&reply.raw) != Some(1)
+        {
+            // Complete clean native paths precede partial words in the decoder.
+            // Keep that coverage preference through the generic score ranker.
+            if let Some(first) = reply.choices.first().filter(|c| {
+                !c.completion && c.bytes == (0..reply.raw.len()) && c.source == Kind::Pinyin
+            }) {
+                words.insert(first.id.0);
+            }
+        }
+        if singles.is_empty() {
+            // Words still being spelled (trailing partial syllable) are
+            // reserved after abbreviation recovery. Both preferred sets
+            // survive: mixed-input terminals keep their abbreviation
+            // leader through the shared preferred partition, while
+            // legally segmentable finished spellings additionally keep
+            // their exact leader ahead of the tail completions.
+            let (tail, leader) = self.tail_syllable_words(reply, entry_leader.clone());
+            if tail.is_empty() {
+                (words, None, HashSet::new())
+            } else {
+                let mut merged = words;
+                merged.extend(tail.iter().copied());
+                let leader = if phonetic::legally_segmented(reply.raw.as_bytes()) {
+                    leader
+                } else {
+                    None
+                };
+                (merged, leader, tail)
+            }
+        } else {
+            (singles, None, HashSet::new())
+        }
+    }
+
     // Reserve whole dictionary matches before the generic ranker compares
-    // their scores to cheaper partial paths. Never override a full spelling.
+    // their scores to cheaper partial paths. Preserve full-spelling leaders.
     fn abbreviated_words(&self, reply: &mut Reply) -> HashSet<u64> {
         let raw = reply.raw.as_str();
         if self.mode != Mode::Keys(Scheme::Full)
             || !(2..=16).contains(&raw.len())
-            // Two bare initials have no spelling evidence to disambiguate
-            // their bucket: let the existing character LM decide that case.
-            || (raw.len() == 2 && self.dictionary.models().chars.is_some())
             || !raw.bytes().all(|b| b.is_ascii_lowercase())
-            || reading_budget(raw) == Some(1)
         {
             return HashSet::new();
         }
@@ -321,7 +482,7 @@ impl NativeImeEngine {
                     .iter()
                     .all(|p| crate::ime_pro::syllables().contains(p))
                 {
-                    return HashSet::new();
+                    continue;
                 }
                 probes += 1;
                 for pack in self.dictionary.packs().filter(|p| p.kind == Kind::Pinyin) {
@@ -347,23 +508,37 @@ impl NativeImeEngine {
         // Don't replace an already recalled two-syllable phrase with the
         // highest-frequency homophone. Longer codes still need whole-word
         // retrieval; a short prefix there is not a complete answer.
-        if self.dictionary.models().chars.is_some()
-            && hits.first().is_some_and(|h| h.0 == 2)
-            && reply
-                .choices
-                .iter()
-                .take(5)
-                .any(|c| c.bytes.end == raw.len() && hits.iter().any(|h| h.0 == 2 && h.2 == c.text))
-        {
-            return HashSet::new();
-        }
-        Self::reserve_readings(
+        let preserve = reading_budget(raw) == Some(1)
+            || phonetic::legally_segmented(raw.as_bytes())
+            || (raw.len() == 2 && self.dictionary.models().chars.is_some())
+            || (self.dictionary.models().chars.is_some()
+                && hits.first().is_some_and(|h| h.0 == 2)
+                && reply.choices.iter().take(5).any(|c| {
+                    c.bytes.end == raw.len() && hits.iter().any(|h| h.0 == 2 && h.2 == c.text)
+                }));
+        let leaders: Vec<_> = if preserve {
+            reply.choices.iter().take(8).map(|c| c.id).collect()
+        } else {
+            Vec::new()
+        };
+        let preferred = Self::reserve_readings(
             reply,
             hits.into_iter()
                 .map(|(_, std::cmp::Reverse(score), text)| (score, text)),
             false,
             10,
-        )
+        );
+        if preserve {
+            reply.choices.sort_by_key(|c| {
+                leaders
+                    .iter()
+                    .position(|id| *id == c.id)
+                    .unwrap_or(leaders.len())
+            });
+            HashSet::new()
+        } else {
+            preferred
+        }
     }
 
     /// New pipeline: score the native lattice, then apply engine safety and ranking.
@@ -375,22 +550,106 @@ impl NativeImeEngine {
         personal: &dyn Fn(&str, &str) -> i32,
         field: openless_ime_engine::protocol::FieldKind,
     ) -> Result<(CandidateRequest, Reply), Reject> {
+        let bounded = self.mode == Mode::Keys(Scheme::Full)
+            && field == openless_ime_engine::protocol::FieldKind::Normal
+            && touches.is_empty()
+            && tx.context().map_or(true, |c| c.0.is_empty())
+            && tx.snapshot().is_some_and(|s| {
+                let raw = s.raw().text();
+                !raw.is_empty() && raw.bytes().all(|b| b.is_ascii_lowercase())
+            })
+            && self.dictionary.models().chars.is_some()
+            && self.dictionary.models().words.is_none();
+        if !bounded {
+            return self.query_ranked_inner(tx, touches, personal, field);
+        }
+        // Query through an explicit dictionary-only resource view. The live
+        // dictionary, its models and generation remain unchanged throughout.
+        // The view owns a private lattice cache because pruning uses model priors.
+        let models = self.dictionary.models().clone();
+        let mut query = Self {
+            dictionary: self.dictionary.query_model_view(Models::default()),
+            cache: Default::default(),
+            fallback: self.fallback.clone(),
+            mode: self.mode,
+            layers: self.layers,
+            word_evidence_enabled: self.word_evidence_enabled,
+            configured_models: self.configured_models.clone(),
+        };
+        let result = query.query_ranked_inner(tx, touches, personal, field);
+        if matches!(&result, Err(Reject::Privacy)) {
+            self.cache = Default::default();
+        }
+        let (ticket, mut reply) = result?;
+        let window = reply.choices.len().min(5);
+        let mut used = [false; 5];
+        for first in 0..window {
+            if used[first] {
+                continue;
+            }
+            let anchor = &reply.choices[first];
+            if anchor.source != Kind::Pinyin
+                || anchor.bytes != (0..reply.raw.len())
+            {
+                continue;
+            }
+            let mut slots = Vec::new();
+            let mut low = anchor.score;
+            let mut high = anchor.score;
+            for next in first..window {
+                let c = &reply.choices[next];
+                if !used[next] && c.source == Kind::Pinyin
+                    && c.bytes == anchor.bytes && c.completion == anchor.completion
+                {
+                    let lo = low.min(c.score);
+                    let hi = high.max(c.score);
+                    if hi.saturating_sub(lo) <= 272 {
+                        slots.push(next);
+                        used[next] = true;
+                        low = lo;
+                        high = hi;
+                    }
+                }
+            }
+            let mut rows: Vec<_> = slots.iter().map(|&i| reply.choices[i].clone()).collect();
+            rows.sort_by_cached_key(|c| {
+                std::cmp::Reverse(c.score.saturating_add(models.bounded_char_score(&c.text)))
+            });
+            for (slot, row) in slots.into_iter().zip(rows) {
+                reply.choices[slot] = row;
+            }
+        }
+        Ok((ticket, reply))
+    }
+
+    fn query_ranked_inner(
+        &mut self,
+        tx: &mut ImeTransaction,
+        touches: &[TouchEvidence],
+        personal: &dyn Fn(&str, &str) -> i32,
+        field: openless_ime_engine::protocol::FieldKind,
+    ) -> Result<(CandidateRequest, Reply), Reject> {
         use openless_ime_engine::{
             protocol::{Candidate, CandidateId, CandidateSource, InputRange},
             ranking::{rank_candidates, RankingContext},
         };
         let (ticket, mut reply) = self.query(tx, touches, personal)?;
-        let preferred =
+        let (preferred, tail_leader, tail) =
             if touches.is_empty() && field == openless_ime_engine::protocol::FieldKind::Normal {
-                let singles = self.short_readings(&mut reply);
-                if singles.is_empty() {
-                    self.abbreviated_words(&mut reply)
-                } else {
-                    singles
-                }
+                self.recover_readings(&mut reply)
             } else {
-                HashSet::new()
+                (HashSet::new(), None, HashSet::new())
             };
+        // Preserve a small native full-consumption block before generic
+        // ranking. It is used only by the guarded long-input rescue below.
+        let native_full: Vec<u64> = reply
+            .choices
+            .iter()
+            .filter(|c| c.source == Kind::Pinyin && !c.completion
+                && c.bytes.start == 0 && c.bytes.end == reply.raw.len())
+            .map(|c| c.id.0)
+            .take(5)
+            .collect();
         let native_first = reply.choices.first().map(|c| c.id);
         let offset = |i| reply.raw[..i].chars().count() as u32;
         let context = RankingContext::new(offset(reply.raw.len())).with_field_kind(field);
@@ -427,7 +686,16 @@ impl NativeImeEngine {
             && touches.is_empty()
         {
             if !preferred.is_empty() {
-                reply.choices.sort_by_key(|c| !preferred.contains(&c.id.0));
+                // Tail recovery: an exact leader that headed the page
+                // before recovery stays first; its completions follow
+                // in reserve order instead of displacing finished
+                // spellings. Other recoveries keep preferred-first.
+                reply.choices.sort_by_key(|c| {
+                    (
+                        tail_leader.map_or(false, |id| c.id.0 != id),
+                        !preferred.contains(&c.id.0),
+                    )
+                });
             } else if let Some(pos) = reply
                 .choices
                 .iter()
@@ -449,6 +717,59 @@ impl NativeImeEngine {
                         reply.choices[..=pos].rotate_right(1);
                     }
                 }
+                // Keep the original native first choice fixed. Only for
+                // sufficiently long input with a fully consumed Pinyin leader,
+                // lift at most two already-generated alternatives into slots
+                // 2-3. No candidate, authorization, or byte claim is invented.
+                if reply.raw.len() >= 20
+                    && native_first.is_some_and(|id| reply.choices.first().is_some_and(|c| c.id == id))
+                    && reply.choices.first().is_some_and(|c| c.source == Kind::Pinyin
+                        && !c.completion && c.bytes.end == reply.raw.len())
+                {
+                    let mut protected = Vec::new();
+                    for id in native_full.iter().copied().skip(1).take(2) {
+                        if let Some(i) = reply.choices.iter().position(|c| c.id.0 == id) {
+                            protected.push(reply.choices.remove(i));
+                        }
+                    }
+                    for (i, c) in protected.into_iter().enumerate() {
+                        reply.choices.insert(1 + i, c);
+                    }
+                }
+            }
+            // Protect the ranker's original top-five set: any bounded
+            // rescue promotion may only reorder positions 2..5 within
+            // that set, never pull a row from below position 5 up into
+            // it and never displace the first choice. Stable grouping
+            // keeps complete readings / fully consumed syllable paths
+            // ahead inside the window; the rest of the page is untouched.
+            {
+                let window = reply.choices.len().min(5);
+                if window > 1 {
+                    let end = reply.raw.len();
+                    let segmented = phonetic::legally_segmented(reply.raw.as_bytes());
+                    let tail_recovery = !segmented
+                        && reading_budget(&reply.raw) != Some(1)
+                        && reply.raw.bytes().all(|b| b.is_ascii_lowercase())
+                        && !tail.is_empty();
+                    if tail_recovery || segmented {
+                        reply.choices[1..window].sort_by_key(|c| {
+                            if tail_recovery {
+                                (!tail.contains(&c.id.0), !preferred.contains(&c.id.0))
+                            } else {
+                                (
+                                    !(c.source == Kind::Pinyin
+                                        && !c.completion
+                                        && c.bytes.start == 0
+                                        && c.bytes.end == end),
+                                    // Preferred (rescued) rows keep their
+                                    // rescue priority inside the window.
+                                    !preferred.contains(&c.id.0),
+                                )
+                            }
+                        });
+                    }
+                }
             }
             // A pending initial can complete one syllable, not an entire
             // predicted sentence. Keep longer suggestions reachable after
@@ -460,6 +781,37 @@ impl NativeImeEngine {
                         .all(|ch| matches!(ch, '\u{3400}'..='\u{9fff}' | '\u{20000}'..='\u{323af}'))
                         && c.text.chars().count() > limit
                 });
+            }
+            if crate::ime_joint::english::ambiguous(&reply.raw) {
+                let english = reply.choices.iter().position(|c| {
+                    c.source == Kind::English
+                        && c.bytes == (0..reply.raw.len())
+                        && !c.completion
+                        && !c.text.is_empty()
+                        && c.text.bytes().all(|b| b.is_ascii_alphabetic())
+                });
+                let han = reply.choices.iter().position(|c| {
+                    c.bytes == (0..reply.raw.len())
+                        && !c.completion
+                        && c.text.chars().all(|ch| {
+                            ('\u{3400}'..='\u{9fff}').contains(&ch)
+                                || ('\u{20000}'..='\u{323af}').contains(&ch)
+                        })
+                });
+                if let Some(english) = english {
+                    let after_han = han.map_or(0, |han| han + 1);
+                    if english != after_han {
+                        let candidate = reply.choices.remove(english);
+                        let target = if english < after_han {
+                            after_han.saturating_sub(1)
+                        } else {
+                            after_han
+                        };
+                        reply
+                            .choices
+                            .insert(target.min(reply.choices.len()), candidate);
+                    }
+                }
             }
         }
         Ok((ticket, reply))
@@ -619,10 +971,19 @@ fn prefer_complete(lex: &impl Lexicon, raw: &str, full: &Choice, leader: &Choice
         return false;
     }
     if phonetic::legally_segmented(raw.as_bytes()) {
-        // Limit the allowance to one ordinary missing token per two Han
-        // characters. Weak concatenations still lose to strong prefixes.
+        // Short words keep the original bound. For long segmented input
+        // the missing-token cost grows with characters, so the allowance
+        // scales with length instead of the capped three-token bound.
+        // The score floor is unchanged, and this branch is reached only
+        // for a non-completion full Pinyin choice against a prefix leader
+        // (guards above); the caller retains its learned-prefix veto.
         let len = full.text.chars().count() as i64;
-        return gap <= 1_400 * ((len + 1) / 2).min(3) && full.score >= -1_400 * len;
+        let allowance = if len < 12 {
+            1_400 * ((len + 1) / 2).min(3)
+        } else {
+            (400 * len + 800).max(4_200)
+        };
+        return gap <= allowance && full.score >= -1_400 * len;
     }
     // A short, otherwise illegal run must have a one-swap syllable repair,
     // not merely an initials path, before it can displace a prefix.
@@ -757,6 +1118,135 @@ mod tests {
             if raw == "lian" {
                 assert!(reply.choices.iter().any(|c| c.text == "立案"));
             }
+            engine.publish(&mut tx, ticket, reply).unwrap();
+        }
+    }
+
+    #[test]
+    fn text_generation_recovers_abbreviations_outside_the_prefix_page() {
+        use super::super::tests::fixture;
+        let distractors: Vec<_> = (0..520)
+            .map(|i| format!("干子{}", char::from_u32(0x4e00 + i).unwrap()))
+            .collect();
+        let mut rows = vec![
+            ("guang zi neng liang", "光子能量", 100),
+            ("cha nan", "茶楠", 100),
+            ("chan", "产", 1000),
+        ];
+        rows.extend(
+            distractors
+                .iter()
+                .map(|text| ("gan zi ni", text.as_str(), 1000)),
+        );
+        let mut engine =
+            NativeImeEngine::new(Mode::Keys(Scheme::Full), vec![fixture(Kind::Pinyin, &rows)])
+                .unwrap();
+        engine.set_models(Models::default());
+        let scope = ImeTransaction::new(SessionId(93)).scope();
+        let policy = PrivacyPolicy {
+            field: FieldKind::Normal,
+            allow_personalization: false,
+        };
+        for (raw, expected) in [
+            ("gznl", "光子能量"),
+            ("guangznl", "光子能量"),
+            ("guangzinl", "光子能量"),
+            ("guangzinengliang", "光子能量"),
+            ("chan", "产"),
+        ] {
+            let reply = engine.generate_text(raw, "", scope, policy).unwrap();
+            assert_eq!(reply.choices[0].text, expected, "{raw}");
+            assert_eq!(reply.choices[0].bytes, 0..raw.len(), "{raw}");
+            assert!(!reply.choices[0].completion, "{raw}");
+        }
+        let reply = engine.generate_text("chan", "", scope, policy).unwrap();
+        assert!(reply
+            .choices
+            .iter()
+            .any(|c| c.text == "茶楠" && c.bytes == (0..4) && !c.completion));
+        let pack = fixture(Kind::Pinyin, &rows);
+        let parts = ["guang", "z", "n", "l"];
+        assert_eq!(pack.mixed(&parts).collect::<Vec<_>>(), [("光子能量", 100)]);
+        // A separate three-syllable bucket exercises the old 512-row cutoff.
+        rows.push(("guang zi neng", "光子能", 100));
+        let pack = fixture(Kind::Pinyin, &rows);
+        assert_eq!(
+            pack.mixed(&["guang", "z", "n"]).collect::<Vec<_>>(),
+            [("光子能", 100)]
+        );
+    }
+
+    #[test]
+    fn indexed_abbreviations_compose_words_and_keep_prefix_consumption() {
+        use super::super::tests::fixture;
+        let words = fixture(
+            Kind::Pinyin,
+            &[
+                ("bo li", "玻璃", 500_000),
+                ("guang zi", "光子", 400_000),
+                ("neng liang", "能量", 300_000),
+                ("chan", "产", 100),
+            ],
+        );
+        let mut engine = NativeImeEngine::new(Mode::Keys(Scheme::Full), vec![words]).unwrap();
+        engine.set_models(Models::default());
+        for raw in ["blnl", "bolnl", "gznl", "guangznl", "guangzinl"] {
+            let expected = if raw.starts_with('b') {
+                "玻璃能量"
+            } else {
+                "光子能量"
+            };
+            let prefix = if raw.starts_with('b') {
+                "玻璃"
+            } else {
+                "光子"
+            };
+            let prefix_end = raw.len() - 2;
+            let mut tx = ImeTransaction::new(SessionId(94));
+            tx.enter_editor(
+                PrivacyPolicy {
+                    field: FieldKind::Normal,
+                    allow_personalization: false,
+                },
+                Target::Verified,
+            )
+            .unwrap();
+            tx.refresh(0..0, raw, "", "").unwrap();
+            let direct = engine
+                .generate_text(raw, "", tx.scope(), tx.policy())
+                .unwrap();
+            assert!(
+                direct
+                    .choices
+                    .iter()
+                    .any(|c| c.text == expected && c.bytes == (0..raw.len()) && !c.completion),
+                "{raw}: {:?}",
+                direct.choices
+            );
+            assert!(
+                direct
+                    .choices
+                    .iter()
+                    .any(|c| c.text == prefix && c.bytes == (0..prefix_end)),
+                "{raw}"
+            );
+            let ids: HashSet<_> = direct.choices.iter().map(|c| c.id.0).collect();
+            assert_eq!(ids.len(), direct.choices.len());
+            let (ticket, reply) = engine
+                .query_ranked(
+                    &mut tx,
+                    &[],
+                    &|_, _| 0,
+                    openless_ime_engine::protocol::FieldKind::Normal,
+                )
+                .unwrap();
+            assert!(
+                reply
+                    .choices
+                    .iter()
+                    .any(|c| c.text == expected && c.bytes == (0..raw.len())),
+                "{raw}"
+            );
             engine.publish(&mut tx, ticket, reply).unwrap();
         }
     }

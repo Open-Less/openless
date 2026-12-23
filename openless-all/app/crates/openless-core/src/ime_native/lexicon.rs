@@ -29,6 +29,10 @@ pub struct Pack {
     // Eight base-32 initials and a 24-bit row id. Each validated row
     // occupies >=11 bytes with its offset in a <=128 MiB pack.
     initials: Arc<Vec<u64>>,
+    // Only large initials buckets need full-syllable postings. Built once at
+    // load time, in frequency order, so deep matches avoid a per-key bucket scan.
+    mixed_index: Arc<HashMap<(u64, usize, u32), Vec<u32>>>,
+    mixed_cache: Arc<Mutex<HashMap<String, Vec<u32>>>>,
 }
 const BLOCK: usize = 64;
 const ROW_MASK: u64 = (1 << 24) - 1;
@@ -83,6 +87,8 @@ impl Pack {
             maxima: Arc::default(),
             han_counts: Arc::default(),
             initials: Arc::default(),
+            mixed_index: Arc::default(),
+            mixed_cache: Arc::default(),
         };
         let mut maxima = vec![0; count.div_ceil(BLOCK)];
         let mut han_counts = HashMap::<(u32, char), u32>::new();
@@ -148,6 +154,28 @@ impl Pack {
             let row = (item & ROW_MASK) as usize;
             (item >> 24, std::cmp::Reverse(pack.entry(row).1), row)
         });
+        let mut mixed_index = HashMap::<(u64, usize, u32), Vec<u32>>::new();
+        let mut lo = 0;
+        while lo < index.len() {
+            let code = index[lo] >> 24;
+            let hi = lo + index[lo..].partition_point(|x| x >> 24 == code);
+            if hi - lo > 512 {
+                for &item in &index[lo..hi] {
+                    let row = (item & ROW_MASK) as usize;
+                    let key = pack.row(row).split(|b| *b == 0).next().unwrap();
+                    for (position, syllable) in key.split(|b| *b == b' ').enumerate() {
+                        if syllable.len() <= 6 {
+                            mixed_index
+                                .entry((code, position, Self::sound(syllable)))
+                                .or_default()
+                                .push(row as u32);
+                        }
+                    }
+                }
+            }
+            lo = hi;
+        }
+        pack.mixed_index = Arc::new(mixed_index);
         pack.initials = Arc::new(index);
         Ok(pack)
     }
@@ -179,32 +207,179 @@ impl Pack {
         let code = parts.iter().fold(0u64, |v, part| {
             v * 32 + u64::from(part.as_bytes()[0] - b'a' + 1)
         });
-        let lo = self.initials.partition_point(|&x| x >> 24 < code);
-        self.initials[lo..]
-            .iter()
-            .take_while(move |&&x| x >> 24 == code)
-            .take(512)
-            .filter_map(move |&x| {
-                let i = (x & ROW_MASK) as usize;
-                let mut syllables = self.row(i).split(|b| *b == 0).next()?.split(|b| *b == b' ');
-                if !parts.iter().all(|part| {
-                    syllables
-                        .next()
-                        .is_some_and(|s| part.len() == 1 || part.as_bytes() == s)
-                }) {
-                    return None;
+        let key = parts.join(" ");
+        let mut cache = self.mixed_cache.lock().unwrap_or_else(|e| e.into_inner());
+        let rows = if let Some(rows) = cache.get(&key) {
+            rows.clone()
+        } else {
+            let lo = self.initials.partition_point(|&x| x >> 24 < code);
+            let hi = self.initials.partition_point(|&x| x >> 24 <= code);
+            let constrained = parts.iter().enumerate().filter(|(_, p)| p.len() > 1);
+            let mut posting: Option<&Vec<u32>> = None;
+            let mut missing = false;
+            if hi - lo > 512 {
+                for (position, part) in constrained {
+                    match self
+                        .mixed_index
+                        .get(&(code, position, Self::sound(part.as_bytes())))
+                    {
+                        Some(rows) if posting.is_none_or(|old| rows.len() < old.len()) => {
+                            posting = Some(rows)
+                        }
+                        None => {
+                            missing = true;
+                            break;
+                        }
+                        _ => {}
+                    }
                 }
-                let entry = self.entry(i);
-                (entry.0.chars().count() == parts.len()).then_some(entry)
-            })
-            .take(16)
+            }
+            let candidates: Vec<_> = if missing {
+                Vec::new()
+            } else if let Some(rows) = posting {
+                rows.iter().take(512).copied().collect()
+            } else {
+                self.initials[lo..hi]
+                    .iter()
+                    .take(512)
+                    .map(|x| (x & ROW_MASK) as u32)
+                    .collect()
+            };
+            let rows: Vec<_> = candidates
+                .into_iter()
+                .filter(|&i| {
+                    let mut syllables = self
+                        .row(i as usize)
+                        .split(|b| *b == 0)
+                        .next()
+                        .unwrap()
+                        .split(|b| *b == b' ');
+                    parts.iter().all(|part| {
+                        syllables
+                            .next()
+                            .is_some_and(|s| part.len() == 1 || part.as_bytes() == s)
+                    }) && self.entry(i as usize).0.chars().count() == parts.len()
+                })
+                .take(64)
+                .collect();
+            if cache.len() >= 512 {
+                cache.clear();
+            }
+            cache.insert(key, rows.clone());
+            rows
+        };
+        drop(cache);
+        rows.into_iter().map(move |i| self.entry(i as usize))
     }
-    pub(super) fn abbreviated(&self, code: u64) -> impl Iterator<Item = (&str, u32)> {
+    /// Like `mixed`, but the final supplied part need only be a strict
+    /// prefix of the entry's syllable at that position: the user stopped
+    /// mid-syllable (`zhida` aiming at `zhi dao`, `nha` at `ni hao`).
+    /// Earlier parts keep the usual rule (initial or exact syllable).
+    /// Bounded exactly like `mixed`: the shared index posting (or the
+    /// initials bucket head) supplies at most 512 candidates, filtered
+    /// before the page is taken; never a whole-pack scan.
+    pub(super) fn mixed_tail<'a, 'b: 'a>(
+        &'b self,
+        parts: &'a [&str],
+    ) -> impl Iterator<Item = (&'b str, u32)> + 'a {
+        let code = parts.iter().fold(0u64, |v, part| {
+            v * 32 + u64::from(part.as_bytes()[0] - b'a' + 1)
+        });
+        let key = format!("tail:{}", parts.join(" "));
+        let mut cache = self.mixed_cache.lock().unwrap_or_else(|e| e.into_inner());
+        let rows = if let Some(rows) = cache.get(&key) {
+            rows.clone()
+        } else {
+            let lo = self.initials.partition_point(|&x| x >> 24 < code);
+            let hi = self.initials.partition_point(|&x| x >> 24 <= code);
+            // Constrain on the exact earlier parts only; the tail part is
+            // a prefix, so its posting cannot narrow the bucket.
+            let constrained = parts[..parts.len().saturating_sub(1)]
+                .iter()
+                .enumerate()
+                .filter(|(_, p)| p.len() > 1);
+            let mut posting: Option<&Vec<u32>> = None;
+            let mut missing = false;
+            if hi - lo > 512 {
+                for (position, part) in constrained {
+                    match self
+                        .mixed_index
+                        .get(&(code, position, Self::sound(part.as_bytes())))
+                    {
+                        Some(rows) if posting.is_none_or(|old| rows.len() < old.len()) => {
+                            posting = Some(rows)
+                        }
+                        None => {
+                            missing = true;
+                            break;
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            let candidates: Vec<_> = if missing {
+                Vec::new()
+            } else if let Some(rows) = posting {
+                rows.iter().take(512).copied().collect()
+            } else {
+                self.initials[lo..hi]
+                    .iter()
+                    .take(512)
+                    .map(|x| (x & ROW_MASK) as u32)
+                    .collect()
+            };
+            let last = parts.len() - 1;
+            let rows: Vec<_> = candidates
+                .into_iter()
+                .filter(|&i| {
+                    let mut syllables = self
+                        .row(i as usize)
+                        .split(|b| *b == 0)
+                        .next()
+                        .unwrap()
+                        .split(|b| *b == b' ');
+                    parts.iter().enumerate().all(|(pos, part)| {
+                        let Some(s) = syllables.next() else { return false };
+                        if pos == last {
+                            s.len() > part.len() && s.starts_with(part.as_bytes())
+                        } else {
+                            part.len() == 1 || part.as_bytes() == s
+                        }
+                    }) && self.entry(i as usize).0.chars().count() == parts.len()
+                })
+                .take(64)
+                .collect();
+            if cache.len() >= 512 {
+                cache.clear();
+            }
+            cache.insert(key, rows.clone());
+            rows
+        };
+        drop(cache);
+        rows.into_iter().map(move |i| self.entry(i as usize))
+    }
+    // Number of rows in the same-code initials bucket. Callers compare it
+    // against the default window before paying for any expansion.
+    pub(super) fn abbreviated_bucket(&self, code: u64) -> usize {
+        let lo = self.initials.partition_point(|&x| x >> 24 < code);
+        let hi = self.initials.partition_point(|&x| x >> 24 <= code);
+        hi - lo
+    }
+    /// Exact-query path (librime `ExpandSearch` analogue): the caller passes
+    /// an explicit bounded `limit`. The default window is 8; a context-aware
+    /// caller may widen to at most 32, and only into a bucket that still has
+    /// rows. No bucket is ever scanned beyond `limit`, so the cost stays
+    /// proportional to the published window rather than the bucket size.
+    pub(super) fn abbreviated_capped(
+        &self,
+        code: u64,
+        limit: usize,
+    ) -> impl Iterator<Item = (&str, u32)> {
         let lo = self.initials.partition_point(|&x| x >> 24 < code);
         self.initials[lo..]
             .iter()
             .take_while(move |&&x| x >> 24 == code)
-            .take(8)
+            .take(limit)
             .map(|&x| self.entry((x & ROW_MASK) as usize))
     }
     fn offset(&self, i: usize) -> usize {
@@ -313,6 +488,19 @@ impl Dictionary {
             models: Default::default(),
         }
     }
+    /// Query-local resource snapshot with explicit scoring models. Pack storage
+    /// and model-independent posting caches stay shared. Resource identity is
+    /// unchanged, so this snapshot must only be used with a private lattice cache.
+    pub(super) fn query_model_view(&self, models: rank::Models) -> Self {
+        Self {
+            base: self.base.clone(),
+            domains: self.domains.clone(),
+            hot: self.hot.clone(),
+            user: self.user.clone(),
+            version: self.version,
+            models,
+        }
+    }
     pub fn set_models(&mut self, models: rank::Models) {
         self.models = models;
         self.invalidate();
@@ -350,5 +538,43 @@ impl Lexicon for Dictionary {
     }
     fn generation(&self) -> u64 {
         self.version
+    }
+}
+
+#[cfg(test)]
+mod budget_tests {
+    use super::*;
+    #[test]
+    fn deep_buckets_use_full_syllable_postings_and_share_bounded_memo() {
+        let mut rows = Vec::new();
+        for i in 0..1200 {
+            rows.push((
+                "zha guang",
+                format!("{}光", char::from_u32(0x4e00 + i).unwrap()),
+                10000 - i,
+            ));
+        }
+        rows.push(("zhong guo", "中国".into(), 10));
+        let pack = super::super::tests::fixture(
+            Kind::Pinyin,
+            &rows
+                .iter()
+                .map(|(k, w, f)| (*k, w.as_str(), *f))
+                .collect::<Vec<_>>(),
+        );
+        for parts in [["zhong", "g"], ["z", "guo"], ["zhong", "guo"]] {
+            assert_eq!(pack.mixed(&parts).collect::<Vec<_>>(), [("中国", 10)]);
+        }
+        assert!(!pack.mixed_index.is_empty());
+        assert_eq!(pack.mixed_cache.lock().unwrap().len(), 3);
+        let clone = pack.clone();
+        assert!(Arc::ptr_eq(&clone.mixed_cache, &pack.mixed_cache));
+        assert_eq!(clone.mixed(&["zhong", "g"]).count(), 1);
+        assert_eq!(pack.mixed_cache.lock().unwrap().len(), 3);
+        for a in crate::ime_pro::syllables() {
+            clone.mixed(&[a, "g"]).count();
+        }
+        assert!(pack.mixed_cache.lock().unwrap().len() <= 512);
+        assert_eq!(pack.mixed(&["z", "g"]).count(), 64);
     }
 }

@@ -20,8 +20,10 @@ Provision the exact pinned source bytes before building. Set
 Run `python3 openless-all/app/scripts/build-mobile-ime-olx.py --output /tmp/ime-assets`.
 Use `--source-dir DIRECTORY` to override the environment for a standalone run.
 Missing or mismatched inputs fail the build without downloading anything.
-Only these three sources are read. THUOCL domain packs, hot snapshots, optional
-technology overlays and language models are excluded from this hook.
+Only these three sources are read by default. THUOCL domain packs, hot snapshots,
+optional technology overlays and language models are excluded from this hook.
+For the one reviewed exception see "Optional Rime Ice ext overlay" below; it is
+off unless explicitly requested and never changes the three-pack contract.
 The surrounding existing Rime build retains its existing dependency acquisition.
 Cargo and runtime do not invoke this compiler or fetch dictionaries.
 
@@ -58,6 +60,48 @@ complete combined application's licensing and distribution compliance before
 release. This hook does not establish that the application is license-compatible.
 Existing TSV attribution and CC BY-SA notices are retained separately. The new
 English OLX comes from Rime Ice and carries GPL-3.0 obligations.
+
+## Optional Rime Ice ext overlay (explicit, local-only, off by default)
+
+`ime-native-sources.json` also locks the Rime Ice `ext` dictionary
+(`cn_dicts/ext.dict.yaml` at `88bf44d41b4f33ed2578b896e9d9606b572f7592`,
+GPL-3.0, SHA-256 `f713d82f…0a1`; long phrases and Tencent polyphone readings,
+carrying the same GPL-3.0 + Credits attribution obligations as the base
+packs). The default build does not read it. Passing `--with-ext` folds its
+rows into `base.olx` instead of adding a fourth pack, because the Rust loader
+requires exactly `base`/`characters`/`english`:
+
+```
+python3 openless-all/app/scripts/build-mobile-ime-olx.py --output DIR \
+    --source-dir LOCAL_DIR_WITH_ext.yaml --with-ext \
+    [--ext-max-new-weight N] [--ext-max-new-entries N]
+```
+
+The ext bytes are resolved exactly like the base packs (local source dir, or
+the SHA-addressed cache as `ext.yaml`), never fetched, and the build fails
+closed unless the lock entry is still `pinyin`/`GPL-3.0` and the bytes match
+the pinned SHA-256. Merge rules: existing base (word, code) weights never
+decrease, and a duplicate ext row may raise one only up to its capped
+contribution; new keys (including new readings of known words, so polyphones
+survive) enter with weight capped at `--ext-max-new-weight` (default
+100000), at most `--ext-max-new-entries` of them (default 50000; `0` adds no
+new keys), ranked deterministically by capped weight. Higher capped weights
+always win outright, and fully taken tiers are unaffected. Only the tier
+straddling the limit is sampled, by a stable SHA-256 of (code, word) with no
+lexical ordering, so a partial tie is spread across spellings instead of
+truncating at the first code (e.g. `dai`). Duplicate/base keys are never in
+the candidate pool, so original words and readings keep their protection.
+The `ext_overlay` summary records `new_cut_weight`,
+`new_cut_tier_candidates`, `new_cut_tier_taken` and
+`new_cut_tier_hash_selected` (the last is nonzero only when the cut tier was
+hash-sampled).
+Rows failing the OLX validity rules or, for all-CJK words, whose syllable
+count differs from the character count are rejected and counted. The merge
+summary and ext lock are recorded under `base.ext_overlay` in
+`native-olx-provenance.json`; `native-olx-sources.json` still contains exactly
+the three approved packs. Without `--with-ext` the generated files are
+byte-identical to before. Unapproved content (e.g. `review-required` sources)
+cannot use this path and is never packed by default.
 
 ## Remaining integration
 

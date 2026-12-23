@@ -7,6 +7,8 @@ use sha2::{Digest, Sha256};
 use std::sync::Arc;
 use std::time::Duration;
 
+mod budget_prefix;
+mod consume_boundary;
 mod daily;
 mod updates;
 
@@ -34,22 +36,22 @@ fn external_replay() {
             .into()
     };
     let ranked = env::var_os("IME_QUERY_RANKED").is_some();
-    let mut engine = ranked.then(|| NativeImeEngine::new(FULL, packs()).unwrap());
-    let mut d = Dictionary::new(if ranked { vec![] } else { packs() });
-    let file = env::var("IME_MODEL").unwrap();
-    let bytes = fs::read(&file).unwrap();
-    let key = ResourceKey {
-        kind: "lm".into(),
-        locale: "zh".into(),
-        content_hash: file,
-        format_version: 1,
-    };
-    let model = Arc::new(CompactLm::parse(Arc::new(ResourceOwner::owned(key, bytes))).unwrap());
-    // Match mobile's default single character model without treating it as
-    // a word model. Keep existing replay scripts' combined mode available.
+    let generate = env::var_os("IME_GENERATE_TEXT").is_some();
+    let mut engine = (ranked || generate).then(|| NativeImeEngine::new(FULL, packs()).unwrap());
+    let mut d = Dictionary::new(if engine.is_some() { vec![] } else { packs() });
     let models = if env::var_os("IME_OLX_ONLY").is_some() {
         rank::Models::default()
     } else {
+        let file = env::var("IME_MODEL").unwrap();
+        let bytes = fs::read(&file).unwrap();
+        let key = ResourceKey {
+            kind: "lm".into(),
+            locale: "zh".into(),
+            content_hash: file,
+            format_version: 1,
+        };
+        let model = Arc::new(CompactLm::parse(Arc::new(ResourceOwner::owned(key, bytes))).unwrap());
+        // Match mobile's default single character model.
         rank::Models {
             chars: Some(model.clone()),
             words: env::var_os("IME_CHAR_ONLY").is_none().then_some(model),
@@ -71,7 +73,12 @@ fn external_replay() {
         let (_, stamp) = reserve(&mut session(raw), &d, FULL);
         let req = request(raw, stamp);
         let start = Instant::now();
-        let reply = if let Some(engine) = &mut engine {
+        let reply = if generate {
+            engine
+                .as_mut()
+                .unwrap()
+                .generate_text(raw, "", stamp.scope, stamp.policy)
+        } else if let Some(engine) = &mut engine {
             engine
                 .query_ranked(
                     &mut session(raw),
@@ -85,6 +92,15 @@ fn external_replay() {
         };
         let us = start.elapsed().as_micros();
         let choices = reply.map(|r| r.choices).unwrap_or_default();
+        assert!(choices.len() <= lattice::MAX_CHOICES, "{id}");
+        let ids: std::collections::HashSet<_> = choices.iter().map(|c| c.id.0).collect();
+        assert_eq!(ids.len(), choices.len(), "{id}");
+        assert!(
+            choices.iter().all(|c| c.bytes.start == 0
+                && c.bytes.end <= raw.len()
+                && raw.is_char_boundary(c.bytes.end)),
+            "{id}"
+        );
         if env::var_os("IME_SHOW_FIVE").is_some() {
             println!(
                 "five\t{id}\t{:?}",
@@ -95,6 +111,17 @@ fn external_replay() {
             .iter()
             .position(|c| c.bytes.end == raw.len() && c.text == expected)
             .map_or(0, |i| i + 1);
+        println!(
+            "replay\t{}",
+            serde_json::json!({
+                "id": id, "raw": raw, "expected": expected, "rank": rank,
+                "micros": us, "choices": choices.iter().enumerate().map(|(i, c)|
+                    serde_json::json!({"rank": i + 1, "text": c.text,
+                        "consume_start": c.bytes.start, "consume_end": c.bytes.end,
+                        "completion": c.completion, "score": c.score, "id": c.id.0})
+                ).collect::<Vec<_>>()
+            })
+        );
         println!(
             "case\t{id}\t{rank}\t{us}\t{}",
             choices.first().map_or("", |c| c.text.as_str())
@@ -385,6 +412,79 @@ fn spatial_budget_and_beam_reserve_exact_path() {
         .iter()
         .all(|c| c.text.matches('邻').count() <= 1));
     assert_eq!(top(&d, "ni", FULL), "你");
+}
+#[test]
+fn abbreviated_bucket_expansion_rescues_context_target_without_displacing_exact() {
+    // Same initials code `zqx` ("zha qiu xie", length 3 to satisfy the
+    // existing 3..=8 whole-input abbreviation gate). The input is not
+    // legally segmentable (no syllable starts `zq`), so exact tier is not
+    // suppressed and the mixed trie walk cannot reach the bucket either:
+    // only the abbreviated-window expansion itself can surface row 12.
+    // Target is rank 12 by frequency, so the default window of 8 cannot
+    // reach it. Rows 1..=11 are distinct digit-bearing words; the exact
+    // full-spelling row keeps its tier ahead of every abbreviation.
+    // 20 fillers above the target: enough to push it out of the walk's
+    // 16-edge singles/tail pools as well, so the widened bucket is the
+    // only remaining path. Target is bucket rank 21.
+    let middles = "一二三四五六七八九十甲乙丙丁戊己庚辛壬癸";
+    let mut rows: Vec<(&str, String, u32)> = Vec::new();
+    for (i, ch) in middles.chars().enumerate() {
+        rows.push(("zha qiu xie", format!("甲{ch}词"), 2000 - 10 * i as u32));
+    }
+    rows.push(("zha qiu xie", "目标".into(), 1800));
+    let owned: Vec<(String, String, u32)> =
+        rows.into_iter().map(|(k, w, f)| (k.into(), w, f)).collect();
+    let refs: Vec<(&str, &str, u32)> = owned
+        .iter()
+        .map(|(k, w, f)| (k.as_str(), w.as_str(), *f))
+        .collect();
+    let d = Dictionary::new(vec![fixture(Kind::Pinyin, &refs)]);
+    let (_, s) = reserve(&mut session("zqx"), &d, FULL);
+    let decode_with = |previous: &str, personal: &dyn Fn(&str, &str) -> i32| {
+        let mut req = request("zqx", s);
+        req.locked_prefix = &[];
+        req.previous = previous;
+        req.personal = personal;
+        decode(&req, &d, &mut Default::default())
+            .unwrap()
+            .choices
+    };
+    // Edge-level mechanism check: the bucket edge for rank-12 `目标`
+    // (initials == 3, non-completion, whole-input span) must exist only
+    // when context is present. (The mixed walk's completion tails are a
+    // separate, pre-existing path and are not what is under test here.)
+    let bucket_edge = |previous: &str, password: bool| {
+        let mut req = request("zqx", s);
+        req.locked_prefix = &[];
+        req.previous = previous;
+        if password {
+            req.stamp.policy.field = FieldKind::Password;
+        }
+        phonetic::edges(&req, &d, 0)
+            .iter()
+            .any(|e| e.word == "目标" && e.initials == 3 && !e.completion && e.end == 3)
+    };
+    assert!(!bucket_edge("", false), "no context: window stays 8");
+    assert!(bucket_edge("上文", false), "context: window widened to 32");
+    assert!(!bucket_edge("上文", true), "password field: context denied");
+    let none_texts: Vec<String> = decode_with("", &|_, _| 0)
+        .iter()
+        .map(|c| c.text.clone())
+        .collect();
+    assert!(
+        !none_texts.iter().any(|t| t == "目标"),
+        "no context: rank-21 bucket entry unreachable: {none_texts:?}"
+    );
+    let scoped = decode_with("上文", &|p, w| if p == "上文" && w == "目标" { 600 } else { 0 });
+    let texts: Vec<&str> = scoped.iter().map(|c| c.text.as_str()).collect();
+    assert!(texts.contains(&"目标"), "context must rescue rank 21: {texts:?}");
+    // Tier order is unchanged by the wider window: an exact full spelling
+    // still outranks every abbreviation (existing `xian` behaviour).
+    let exact = Dictionary::new(vec![fixture(
+        Kind::Pinyin,
+        &[("xian", "先", 100), ("xi an", "西安", 90)],
+    )]);
+    assert_eq!(top(&exact, "xian", FULL), "先");
 }
 #[test]
 fn wubi_isolated_exact_before_completion_and_personal_tie_break() {
@@ -770,6 +870,41 @@ fn one_neighbor_edit_or_lossless_gap() {
 }
 
 #[test]
+fn fallback_letters_stay_in_gaps_and_misaligned_english_fragments_are_blocked() {
+    // A genuine uncovered gap keeps its letters verbatim, while covered
+    // syllables contribute no single-letter residual (no `ha`+`o` split).
+    let d = Dictionary::new(vec![fixture(
+        Kind::Pinyin,
+        &[("ni", "你", 100), ("hao", "好", 100), ("qi", "其", 100)],
+    )]);
+    let reply = query(&d, "nihaoqzxhao", FULL);
+    assert_eq!(reply.choices[0].text, "你好qzx好");
+    assert!(reply
+        .choices
+        .iter()
+        .filter(|c| c.bytes.end == "nihaoqzxhao".len())
+        .all(|c| c.text.chars().filter(|x| x.is_ascii_alphabetic()).collect::<String>() == "qzx"));
+    // A non-pinyin fragment that starts mid-syllable inside a cleanly
+    // segmentable run is not an English span, however loud its frequency.
+    let d = Dictionary::new(vec![
+        fixture(
+            Kind::Pinyin,
+            &[("ni", "你", 100), ("hao", "好", 100), ("qi", "其", 100)],
+        ),
+        fixture(Kind::English, &[("aoq", "AOQ", 1_000_000_000)]),
+    ]);
+    let reply = query(&d, "nihaoqi", FULL);
+    assert_eq!(reply.choices[0].text, "你好其");
+    assert!(reply.choices.iter().all(|c| c.source != Kind::English));
+    // An explicitly typed uppercase abbreviation still surfaces mid-sentence.
+    let reply = query(&d, "nihaoAPIhao", FULL);
+    assert!(reply
+        .choices
+        .iter()
+        .any(|c| c.bytes.end == "nihaoAPIhao".len() && c.text.contains("API")));
+}
+
+#[test]
 fn adjacent_nasal_finals_share_the_single_edit_budget() {
     let d = Dictionary::new(vec![fixture(
         Kind::Pinyin,
@@ -998,7 +1133,10 @@ fn native_generate_text_full_pinyin_correction_regressions() {
         ("xi an", "西安", 90),
     ];
     let mut engine = NativeImeEngine::new(FULL, vec![fixture(Kind::Pinyin, &rows)]).unwrap();
-    let policy = PrivacyPolicy { field: FieldKind::Normal, allow_personalization: true };
+    let policy = PrivacyPolicy {
+        field: FieldKind::Normal,
+        allow_personalization: true,
+    };
     let cases = [
         ("nihao", "你好", "correct input leads"),
         ("niha", "你好", "missing final letter"),
@@ -1007,8 +1145,23 @@ fn native_generate_text_full_pinyin_correction_regressions() {
         ("xian", "先", "legal segmentation keeps prefix ambiguity"),
     ];
     for (raw, expected, case) in cases {
-        let reply = engine.generate_text(raw, "", Scope { session_id: SessionId(51), editor_generation: 1, context_revision: 1 }, policy).unwrap();
-        assert_eq!(reply.choices.first().map(|c| c.text.as_str()), Some(expected), "{case}: {raw}");
+        let reply = engine
+            .generate_text(
+                raw,
+                "",
+                Scope {
+                    session_id: SessionId(51),
+                    editor_generation: 1,
+                    context_revision: 1,
+                },
+                policy,
+            )
+            .unwrap();
+        assert_eq!(
+            reply.choices.first().map(|c| c.text.as_str()),
+            Some(expected),
+            "{case}: {raw}"
+        );
     }
 }
 
@@ -1392,6 +1545,103 @@ fn english_hints_need_an_exact_word_uppercase_run_or_learned_frequency() {
     );
 }
 
+/// Whole-input English that also looks like pinyin keeps its exact tier and
+/// remains selectable after the best complete Chinese reading.
+#[test]
+fn whole_english_words_keep_exact_tier_without_leading_over_full_pinyin() {
+    let d = Dictionary::new(vec![
+        fixture(
+            Kind::Pinyin,
+            &[
+                ("can", "参", 1000),
+                ("can", "餐", 900),
+                ("can", "残", 800),
+                ("you", "有", 1000),
+                ("you", "又", 900),
+                ("you", "友", 800),
+                ("a re", "啊热", 1000),
+                ("a re", "阿热", 900),
+            ],
+        ),
+        fixture(
+            Kind::English,
+            &[("can", "can", 90), ("you", "you", 90), ("are", "are", 90)],
+        ),
+    ]);
+    for raw in ["can", "you", "are"] {
+        let (_, stamp) = reserve(&mut session(raw), &d, FULL);
+        let req = request(raw, stamp);
+        let english = phonetic::edges(&req, &d, 0)
+            .into_iter()
+            .find(|edge| edge.source == Kind::English && edge.end == raw.len() && !edge.completion)
+            .unwrap_or_else(|| panic!("missing whole-input English edge for {raw}"));
+        assert_eq!(english.tier, phonetic::EXACT, "{raw}");
+        let reply = decode(&req, &d, &mut Default::default()).unwrap();
+        assert_ne!(reply.choices[0].source, Kind::English, "{raw}");
+        assert_eq!(
+            reply
+                .choices
+                .iter()
+                .position(|choice| choice.source == Kind::English && choice.text == raw),
+            Some(1),
+            "{raw}: {:?}",
+            reply
+                .choices
+                .iter()
+                .map(|choice| &choice.text)
+                .collect::<Vec<_>>()
+        );
+    }
+
+    let mut engine = NativeImeEngine::new(
+        FULL,
+        vec![
+            fixture(
+                Kind::Pinyin,
+                &[
+                    ("can", "参", 1000),
+                    ("can", "餐", 900),
+                    ("can", "残", 800),
+                    ("you", "有", 1000),
+                    ("you", "又", 900),
+                    ("you", "友", 800),
+                    ("a re", "啊热", 1000),
+                    ("a re", "阿热", 900),
+                ],
+            ),
+            fixture(
+                Kind::English,
+                &[("can", "can", 90), ("you", "you", 90), ("are", "are", 90)],
+            ),
+        ],
+    )
+    .unwrap();
+    engine.set_models(rank::Models::default());
+    for raw in ["can", "you", "are"] {
+        let (_, reply) = engine
+            .query_ranked(
+                &mut session(raw),
+                &[],
+                &|_, _| 0,
+                openless_ime_engine::protocol::FieldKind::Normal,
+            )
+            .unwrap();
+        assert_eq!(
+            reply
+                .choices
+                .iter()
+                .position(|choice| choice.source == Kind::English && choice.text == raw),
+            Some(1),
+            "ranked {raw}: {:?}",
+            reply
+                .choices
+                .iter()
+                .map(|choice| &choice.text)
+                .collect::<Vec<_>>()
+        );
+    }
+}
+
 /// The reported long-sentence regression: with a crowd of louder homophones
 /// the correct 照 survives only because the long-input beam is wider than the
 /// short-input beam, and the trigram at the next token then lifts it to first.
@@ -1664,9 +1914,14 @@ fn native_full_pinyin_fuzzy_syllables_preserve_exact_priority() {
                 );
             }
             for word in ["甲", "乙", "丙"] {
-                assert!(reply.choices().iter().any(|c|
-                    c.text == word && c.bytes == (0..raw.len()) && !c.completion
-                ), "{raw} -> {fuzzy}: {:?}", reply.choices());
+                assert!(
+                    reply
+                        .choices()
+                        .iter()
+                        .any(|c| c.text == word && c.bytes == (0..raw.len()) && !c.completion),
+                    "{raw} -> {fuzzy}: {:?}",
+                    reply.choices()
+                );
             }
         }
     }

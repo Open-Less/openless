@@ -5,9 +5,9 @@ use crate::ime_pro::{self as features, Clock, Config, Query};
 // Final page budget shared by the Chinese lanes. Twenty rows keeps the
 // existing top-20 recall contract while cutting the old 32-row page walk.
 const CANDIDATE_CAP: usize = 20;
-// The reranker still sees a bounded 32-row recall pool; tier reservations keep
-// two-character words from being crowded out before scoring.
-const MERGE_POOL_CAP: usize = 32;
+// The reranker accepts at most 32 rows. Reserve one slot for raw so a saturated
+// merge pool plus the raw escape remains within that validation limit.
+const MERGE_POOL_CAP: usize = 31;
 const MERGE_COLLECT_CAP: usize = 96;
 // Length-tier quotas for final pure-Han rows: long sentence/whole-phrase rows
 // stay rare, three-character words bounded, two-character words plentiful,
@@ -26,7 +26,7 @@ fn is_pure_han_text(text: &str) -> bool {
 fn han_tier(text: &str) -> usize {
     text.chars().count().min(4)
 }
-/// Reserve up to sixteen exact decoder rows, plus ample two/three-character
+/// Reserve up to fifteen exact decoder rows, plus ample two/three-character
 /// Han words inside the bounded recall pool, preserving original lane order.
 fn trim_merge_pool(texts: &mut Vec<(String, u16)>, exact: &[String]) {
     if texts.len() <= MERGE_POOL_CAP {
@@ -1211,6 +1211,88 @@ mod merge_budget_tests {
                 .filter(|(s, _)| is_pure_han_text(s) && s.chars().count() == 3)
                 .count(),
             POOL_THREE_RESERVE
+        );
+    }
+
+    #[test]
+    fn saturated_merge_pool_reserves_raw_and_preserves_reranker_order() {
+        let exact: Vec<_> = (0..40)
+            .map(|i| char::from_u32(0x4e00 + i).unwrap().to_string())
+            .collect();
+        let mut texts: Vec<_> = exact.iter().cloned().map(|s| (s, 0)).collect();
+        texts.extend((0..20).map(|i| (format!("甲{}", char::from_u32(0x5000 + i).unwrap()), 0)));
+        texts.extend((0..20).map(|i| (format!("乙{}丙", char::from_u32(0x5100 + i).unwrap()), 0)));
+
+        trim_merge_pool(&mut texts, &exact);
+
+        assert_eq!(texts.len(), MERGE_POOL_CAP);
+        let expected: Vec<_> = exact
+            .iter()
+            .take(POOL_EXACT_RESERVE)
+            .cloned()
+            .chain(
+                (0..POOL_TWO_RESERVE)
+                    .map(|i| format!("甲{}", char::from_u32(0x5000 + i as u32).unwrap())),
+            )
+            .chain(
+                (0..POOL_THREE_RESERVE)
+                    .map(|i| format!("乙{}丙", char::from_u32(0x5100 + i as u32).unwrap())),
+            )
+            .collect();
+        assert_eq!(
+            texts.iter().map(|(s, _)| s).collect::<Vec<_>>(),
+            expected.iter().collect::<Vec<_>>()
+        );
+
+        assert_eq!(
+            texts
+                .iter()
+                .filter(|(s, _)| is_pure_han_text(s) && s.chars().count() == 2)
+                .count(),
+            POOL_TWO_RESERVE
+        );
+        assert_eq!(
+            texts
+                .iter()
+                .filter(|(s, _)| is_pure_han_text(s) && s.chars().count() == 3)
+                .count(),
+            POOL_THREE_RESERVE
+        );
+
+        let mut candidates = vec![rerank::RerankCandidate::raw("nihao")];
+        candidates.extend(texts.into_iter().enumerate().map(|(i, (text, _))| {
+            rerank::RerankCandidate::new((i + 1) as u64, text, rerank::Origin::Local)
+                .with_flags(false, false, true)
+        }));
+        assert_eq!(candidates.len(), 32);
+        let signals = rerank::Signals::restricted(tx::PrivacyPolicy {
+            field: tx::FieldKind::Normal,
+            allow_personalization: false,
+        });
+        let ranked = rerank::WeightedReranker::new(rerank::Weights::default())
+            .unwrap()
+            .rerank_with_scores(
+                &rerank::RerankRequest {
+                    input: "nihao",
+                    candidates: &candidates,
+                    signals: &signals,
+                },
+                None,
+            )
+            .unwrap();
+
+        assert_eq!(ranked.ranked.len(), 32);
+        assert!(ranked.raw_preserved);
+        assert_eq!(ranked.ranked.last().unwrap().id, 0);
+        assert_eq!(
+            ranked
+                .ranked
+                .iter()
+                .map(|candidate| candidate.id)
+                .collect::<Vec<_>>(),
+            (1..=MERGE_POOL_CAP as u64)
+                .chain(std::iter::once(0))
+                .collect::<Vec<_>>()
         );
     }
 

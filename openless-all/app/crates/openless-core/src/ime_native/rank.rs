@@ -14,10 +14,22 @@ fn gain(model: &CompactLm, history: &[&str], token: &str) -> i64 {
     evidence(model, token, history.len(), conditional, skipped)
 }
 fn evidence(model: &CompactLm, token: &str, len: usize, conditional: f32, skipped: u8) -> i64 {
+    let (prior, missing) = model.score_token(&[], token);
+    evidence_with_prior(len, conditional, skipped, prior, missing)
+}
+/// Same as `evidence`, but the caller reuses an unigram it already needed
+/// for this token (lattice's lexical prior). Identical arithmetic; only the
+/// redundant unigram lookup is skipped.
+fn evidence_with_prior(
+    len: usize,
+    conditional: f32,
+    skipped: u8,
+    prior: f32,
+    missing: u8,
+) -> i64 {
     if usize::from(skipped) >= len {
         return 0;
     }
-    let (prior, missing) = model.score_token(&[], token);
     if missing != 0 {
         return 0;
     }
@@ -84,9 +96,54 @@ fn unweighted_han(edge: &Edge) -> bool {
 }
 
 impl Models {
+    /// Conditional character evidence for an existing candidate, capped at eight bits.
+    /// This never participates in recall, beam pruning, or candidate identity.
+    pub(super) fn bounded_char_score(&self, text: &str) -> i64 {
+        let Some(model) = &self.chars else { return 0 };
+        let mut context = ["", "<s>"];
+        let mut n = 1usize;
+        let mut score = 0i64;
+        for (i, ch) in text.char_indices() {
+            let token = &text[i..i + ch.len_utf8()];
+            let before = context[2 - n];
+            score = score.saturating_add(weighted(
+                before,
+                token,
+                gain(model, &context[2 - n..], token),
+            ));
+            context = [context[1], token];
+            n = (n + 1).min(2);
+        }
+        score.clamp(-8 * WEIGHT, 8 * WEIGHT)
+    }
+
     /// The mobile character table supplies readings, but its count of one
     /// carries no frequency information. Recover only that missing prior:
     /// conditional evidence below already subtracts the unigram score.
+    /// Lexical prior plus, for unweighted-Han edges, the `(unigram, missing)`
+    /// pair this call already computed, so `advance_edge` need not look the
+    /// unigram up again. Floor is computed once, like `lexical_prior`.
+    pub(super) fn lexical_prior_scored(&self) -> impl Fn(&Edge) -> (i64, Option<(f32, u8)>) + '_ {
+        let chars = self.chars.as_ref().map(|model| {
+            let (unknown, _) = model.score_token(&[], "<unk>");
+            (model, unknown.max(-22.0))
+        });
+        move |edge| {
+            let base = prior(edge);
+            let Some((model, floor)) = chars else {
+                return (base, None);
+            };
+            if !unweighted_han(edge) {
+                return (base, None);
+            }
+            let (unigram, missing) = model.score_token(&[], &edge.word);
+            (
+                base + ((unigram - floor).clamp(0.0, 14.0) * std::f32::consts::LN_2 * 100.0) as i64,
+                Some((unigram, missing)),
+            )
+        }
+    }
+
     pub(super) fn lexical_prior(&self) -> impl Fn(&Edge) -> i64 + '_ {
         let chars = self.chars.as_ref().map(|model| {
             // Unknown tokens share ID zero. Never boost them, even when the
@@ -128,13 +185,32 @@ impl Models {
         context: [&'a str; 2],
         edge: &'a Edge,
     ) -> (i64, [&'a str; 2]) {
+        self.advance_edge_scored(words, context, edge, None)
+    }
+
+    pub(super) fn advance_edge_scored<'a>(
+        &self,
+        words: [&str; 2],
+        context: [&'a str; 2],
+        edge: &'a Edge,
+        unigram: Option<(f32, u8)>,
+    ) -> (i64, [&'a str; 2]) {
         // A matched trigram can offset the model's own imputed unigram at
         // the same scale (~69 units per bit). Keep the conservative weight
         // for shorter histories and backoffs, especially in sparse contexts.
         if let (Some(m), None) = (&self.chars, &self.words) {
             if !matches!(context[0], "" | "<s>") && unweighted_han(edge) {
                 let (value, skipped) = m.score_token(&context, &edge.word);
-                let gain = evidence(m, &edge.word, context.len(), value, skipped);
+                let gain = match unigram {
+                    Some((prior, missing)) => evidence_with_prior(
+                        context.len(),
+                        value,
+                        skipped,
+                        prior,
+                        missing,
+                    ),
+                    None => evidence(m, &edge.word, context.len(), value, skipped),
+                };
                 let delta = if skipped == 0 {
                     2 * gain
                 } else {

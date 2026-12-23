@@ -200,7 +200,36 @@ fn english_allowed(req: &Request<'_>, start: usize, end: usize, word: &str) -> b
         return true;
     }
     if !legally_segmented(&raw[start..end]) {
-        return true;
+        // A fragment that is not pinyin on its own still needs to align with
+        // a syllable boundary of the surrounding run. Inside a cleanly
+        // segmentable alphabetic run, a span like `ki` in `nihaoqi` is the
+        // tail of a split `hao`/`qi` boundary, not an English word; only a
+        // span whose removal leaves both sides segmentable, or one covering
+        // a stretch no pinyin tiling can cross, is a real mixed span.
+        let run_start = raw[..start]
+            .iter()
+            .rposition(|b| !b.is_ascii_alphabetic())
+            .map_or(0, |i| i + 1);
+        let run_end = raw[end..]
+            .iter()
+            .position(|b| !b.is_ascii_alphabetic())
+            .map_or(raw.len(), |i| end + i);
+        let aligned = {
+            let mut ok = vec![false; run_end - run_start + 1];
+            ok[0] = true;
+            for i in run_start..run_end {
+                if !ok[i - run_start] {
+                    continue;
+                }
+                for s in ime_pro::syllables() {
+                    if raw[i..].starts_with(s.as_bytes()) && i + s.len() <= run_end {
+                        ok[i + s.len() - run_start] = true;
+                    }
+                }
+            }
+            ok[start - run_start] && ok[end - run_start]
+        };
+        return aligned || !legally_segmented(&raw[run_start..run_end]);
     }
     // A pinyin-legal fragment is never English, however frequent, unless this
     // user really types that exact string in this context.
@@ -235,6 +264,64 @@ fn offer(tails: &mut Vec<Edge>, edge: Edge) -> u32 {
     tails.insert(pos, edge);
     tails.truncate(TAIL_LIMIT);
     tails.get(TAIL_LIMIT - 1).map_or(0, |e| e.frequency)
+}
+
+// Retrieve word edges through the syllable-initial index before the trie walk's
+// shared mixed-state budget can discard them. Prefix edges are needed as well
+// as whole-input words so independently abbreviated words can compose.
+fn indexed_prefixes(raw: &str, start: usize, pack: &Pack, result: &mut Vec<Edge>) {
+    let len = raw
+        .bytes()
+        .take(16)
+        .take_while(u8::is_ascii_lowercase)
+        .count();
+    let raw = &raw[..len];
+    let mut stack = vec![(0, Vec::<&str>::new(), 0u8)];
+    let mut visits = 0;
+    let mut probes = 0;
+    let mut edges = 0;
+    while let Some((at, parts, initials)) = stack.pop() {
+        visits += 1;
+        if visits > 128 || probes >= 24 || edges >= 128 {
+            break;
+        }
+        if parts.len() >= 2
+            && initials > 0
+            && !(at <= 2
+                && ime_pro::syllables()
+                    .iter()
+                    .any(|s| s.starts_with(&raw[..at])))
+        {
+            probes += 1;
+            for (word, frequency) in pack.mixed(&parts).take(128 - edges) {
+                edges += 1;
+                result.push(Edge {
+                    first_end: 0,
+                    initials,
+                    end: start + at,
+                    word: word.into(),
+                    frequency,
+                    source: pack.kind,
+                    touch: None,
+                    completion: false,
+                    tier: INITIAL,
+                    spatial: false,
+                });
+            }
+        }
+        if parts.len() == 8 {
+            continue;
+        }
+        for n in 1..=(raw.len() - at).min(6) {
+            let part = &raw[at..at + n];
+            if n > 1 && !ime_pro::syllables().contains(&part) {
+                continue;
+            }
+            let mut next = parts.clone();
+            next.push(part);
+            stack.push((at + n, next, initials + u8::from(n == 1)));
+        }
+    }
 }
 
 // The exclusive input high-water mark includes failed probes and EOF.
@@ -321,7 +408,23 @@ pub(super) fn scan(req: &Request<'_>, lex: &impl Lexicon, start: usize) -> (Vec<
             let code = raw
                 .iter()
                 .fold(0u64, |v, &b| v * 32 + u64::from(b - b'a' + 1));
-            for (word, frequency) in pack.abbreviated(code) {
+            // Bounded expansion (librime-style: exact default, explicit
+            // capped expansion): if context is available it already feeds
+            // LM/history/personal ranking, but entries past the default
+            // window never entered the lattice, so nothing downstream could
+            // rescue them. Widen 8 -> 32 only when the bucket actually has
+            // rows beyond 8 AND the policy permits using the previous text.
+            // The scan still stops at the limit, and INITIAL tier keeps
+            // full spellings ahead regardless of the widened score order.
+            let limit = if pack.abbreviated_bucket(code) > 8
+                && req.stamp.policy.permits(DataUse::Context)
+                && !req.previous.is_empty()
+            {
+                32
+            } else {
+                8
+            };
+            for (word, frequency) in pack.abbreviated_capped(code, limit) {
                 result.push(Edge {
                     first_end: 0,
                     initials: raw.len() as u8,
@@ -343,6 +446,20 @@ pub(super) fn scan(req: &Request<'_>, lex: &impl Lexicon, start: usize) -> (Vec<
         // One legality scan per start offset, not per walked node: the answer
         // cannot change while the walk continues.
         let repair_forbidden = full && legally_segmented(&raw[start..]);
+        if full {
+            // Indexed lookup eligibility reads the complete suffix. Appending
+            // a key can change it even when the earlier trie walk stopped.
+            let end = start
+                + raw[start..]
+                    .iter()
+                    .take(16)
+                    .take_while(|b| b.is_ascii_lowercase())
+                    .count();
+            read = read.max(end + usize::from(end < start + 16));
+            if !legally_segmented(&raw[start..end]) {
+                indexed_prefixes(&req.raw[start..end], start, pack, &mut result);
+            }
+        }
         let mut stack = vec![Walk {
             initials: 0,
             first_end: 0,
@@ -618,6 +735,32 @@ pub(super) fn scan(req: &Request<'_>, lex: &impl Lexicon, start: usize) -> (Vec<
                                     .iter()
                                     .any(|s| raw[pos..].starts_with(s.as_bytes())))
                         {
+                            // Keep a leading initial selectable even when it
+                            // cannot safely tile an unknown initials run.
+                            // Completion prevents this edge from composing.
+                            if at == start && start == 0 && raw.len() >= 4 && end < raw.len() {
+                                for (word, frequency) in hit
+                                    .postings()
+                                    .take(64)
+                                    .filter(|(word, _)| word.chars().count() == 1)
+                                {
+                                    offer(
+                                        &mut singles,
+                                        Edge {
+                                            end,
+                                            word: word.into(),
+                                            source,
+                                            frequency,
+                                            first_end: 0,
+                                            initials: initials + 1,
+                                            touch: None,
+                                            completion: true,
+                                            spatial: false,
+                                            tier: INITIAL,
+                                        },
+                                    );
+                                }
+                            }
                             continue;
                         }
                         for (word, frequency) in hit.postings() {
@@ -867,8 +1010,13 @@ pub(super) fn scan(req: &Request<'_>, lex: &impl Lexicon, start: usize) -> (Vec<
         });
     for edge in result.iter_mut() {
         classify(edge);
+        let whole_english = edge.source == Kind::English
+            && edge.end == raw.len()
+            && !edge.completion
+            && edge.touch.is_none()
+            && edge.initials == 0;
         if edge.tier == EXACT
-            && ((ambiguous && edge.source == Kind::English)
+            && ((ambiguous && edge.source == Kind::English && !whole_english)
                 || (edge.source == Kind::Pinyin && acronym.is_some_and(|i| i < edge.end)))
         {
             edge.tier = INITIAL;
