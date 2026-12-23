@@ -25,10 +25,24 @@ class ImeContactsActivity:Activity() {
         if(requestCode==71&&results.isNotEmpty()&&results[0]==PackageManager.PERMISSION_GRANTED)read()else finish()
     }
     private fun read(){if(isFinishing||isDestroyed)return;val app=applicationContext;val current=token
-        worker.execute { val result=runCatching{check(ImeContactNames.isCurrent(current));val names=ImeContactNames.query(app);check(ImeContactNames.save(app,current,names));names.size}
-            runOnUiThread{if(!isFinishing&&!isDestroyed)AlertDialog.Builder(this).setMessage(if(result.isSuccess)"已导入 ${result.getOrNull()} 个本机姓名；可在此整组删除。" else "未导入：权限、联系人服务或本次授权已失效。旧来源组未更改。")
+        worker.execute {
+            val result = runCatching {
+                check(ImeContactNames.isCurrent(current))
+                val names = ImeContactNames.query(app)
+                if (names.isNotEmpty()) check(ImeContactNames.save(app, current, names))
+                names.size
+            }
+            val message = when (val count = result.getOrNull()) {
+                null -> "未能确认导入，请检查权限或联系人服务。"
+                0 -> "没有可导入的有效姓名，原联系人词库未更改。"
+                else -> "已导入 $count 个本机姓名；可在此整组删除。"
+            }
+            runOnUiThread {
+                if (isFinishing || isDestroyed) return@runOnUiThread
+                if (!ImeContactNames.isCurrent(current)) { finish(); return@runOnUiThread }
+                AlertDialog.Builder(this).setMessage(message)
                 .setPositiveButton("完成"){_,_->finish()}.setOnCancelListener{finish()}.show()}
         }
     }
-    override fun onDestroy(){ImeContactNames.cancelImports();worker.shutdownNow();super.onDestroy()}
+    override fun onDestroy(){ImeContactNames.cancelImport(token);worker.shutdownNow();super.onDestroy()}
 }

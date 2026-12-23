@@ -57,6 +57,30 @@ class ImeSystemDataTest {
         ImeContactNames.clear(app);assertFalse(lease.valid())
         assertTrue(ImeContactNames.names(app).isEmpty());assertFalse(ImeContactNames.save(app,token,rows))
     }
+    @Test fun closingOldImporterDoesNotCancelNewerImport() {
+        val previous = ImeContactNames.cancelImports()
+        val current = ImeContactNames.cancelImports()
+        ImeContactNames.cancelImport(previous)
+        assertTrue(ImeContactNames.isCurrent(current))
+        ImeContactNames.cancelImport(current)
+        assertFalse(ImeContactNames.isCurrent(current))
+    }
+
+    @Test fun emptyContactImportPreservesExistingGroupAndActiveLease() {
+        shadowOf(app).grantPermissions(Manifest.permission.READ_CONTACTS)
+        val token = ImeContactNames.cancelImports()
+        val original = listOf("测试甲")
+        assertTrue(ImeContactNames.save(app, token, original))
+        val stamp = ImeContactNames.stamp(app)
+        val lease = ImeContactNames.lease(app)
+        for (rows in listOf(emptyList(), listOf("   ", "bad\nname", "x".repeat(65)))) {
+            assertFalse(ImeContactNames.save(app, token, rows))
+            assertEquals(stamp, ImeContactNames.stamp(app))
+            assertEquals(original, ImeContactNames.names(app))
+            assertTrue(lease.valid())
+        }
+    }
+
     @Test fun contactRecallIsPrefixOnlyDecoderFirstBoundedAndDoesNotMutateSource(){
         val names=listOf("张三","老张","Alice","张四")
         assertEquals(listOf("张","张三","张四"),ImeContactNames.complete("zhang",listOf("张"),names))

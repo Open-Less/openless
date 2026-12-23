@@ -28,6 +28,7 @@ internal object ImeContactNames {
     }
     fun lease(context:Context)=Lease(context.applicationContext)
     @Synchronized fun cancelImports():Long { epoch++;return epoch }
+    @Synchronized fun cancelImport(token: Long) { if (token == epoch) epoch++ }
     @Synchronized fun isCurrent(token:Long)=token==epoch
     @Synchronized fun clear(context:Context) {
         epoch++; publishedGeneration++; cachedGroup = null; file(context).delete()
@@ -67,7 +68,9 @@ internal object ImeContactNames {
     }
     @Synchronized fun save(context:Context,token:Long,names:List<String>):Boolean {
         if(token!=epoch||!permitted(context))return false
-        val json=JSONObject().put("source","contacts_local_v1").put("generation",UUID.randomUUID().toString()).put("names",JSONArray(normalize(names)))
+        val validNames = normalize(names)
+        if (validNames.isEmpty()) return false
+        val json=JSONObject().put("source","contacts_local_v1").put("generation",UUID.randomUUID().toString()).put("names",JSONArray(validNames))
         val f=file(context);val stream=f.startWrite()
         try{stream.write(json.toString().toByteArray(Charsets.UTF_8));f.finishWrite(stream)}catch(e:Exception){f.failWrite(stream);throw e}
         publishedGeneration++
