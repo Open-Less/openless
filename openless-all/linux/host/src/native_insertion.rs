@@ -335,8 +335,8 @@ mod tests {
             vec![
                 Backend::Ibus,
                 Backend::Fcitx5,
-                Backend::RemoteDesktop,
                 Backend::AtSpi,
+                Backend::RemoteDesktop,
                 Backend::SyntheticCtrlV,
             ]
         );

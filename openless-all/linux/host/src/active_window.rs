@@ -329,7 +329,7 @@ mod priority_tests {
     fn default_insertion_order_matches_the_runtime_preference() {
         let order = openless_core::normalize_linux_insertion_backend_priority(&[]);
         let ids: Vec<_> = order.into_iter().map(|backend| backend.id()).collect();
-        assert_eq!(ids, ["fcitx5", "remoteDesktop", "atSpi", "ibus", "syntheticCtrlV"]);
+        assert_eq!(ids, ["fcitx5", "atSpi", "ibus", "remoteDesktop", "syntheticCtrlV"]);
     }
 }
 

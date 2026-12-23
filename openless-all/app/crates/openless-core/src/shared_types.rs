@@ -2579,9 +2579,9 @@ mod tests {
             LinuxInsertionBackend::ALL,
             [
                 LinuxInsertionBackend::Fcitx5,
-                LinuxInsertionBackend::RemoteDesktop,
                 LinuxInsertionBackend::AtSpi,
                 LinuxInsertionBackend::Ibus,
+                LinuxInsertionBackend::RemoteDesktop,
                 LinuxInsertionBackend::SyntheticCtrlV,
             ]
         );
@@ -2600,8 +2600,8 @@ mod tests {
             vec![
                 LinuxInsertionBackend::Ibus,
                 LinuxInsertionBackend::Fcitx5,
-                LinuxInsertionBackend::RemoteDesktop,
                 LinuxInsertionBackend::AtSpi,
+                LinuxInsertionBackend::RemoteDesktop,
                 LinuxInsertionBackend::SyntheticCtrlV,
             ]
         );
@@ -2614,7 +2614,7 @@ mod tests {
         let json = serde_json::to_value(&custom).unwrap();
         assert_eq!(
             json["linuxInsertionBackendPriority"],
-            serde_json::json!(["ibus", "fcitx5", "remoteDesktop", "atSpi", "syntheticCtrlV"])
+            serde_json::json!(["ibus", "fcitx5", "atSpi", "remoteDesktop", "syntheticCtrlV"])
         );
         assert_eq!(
             LinuxInsertionBackend::from_id("syntheticCtrlV"),
@@ -2626,7 +2626,7 @@ mod tests {
     #[test]
     fn linux_other_backend_priorities_default_and_normalize() {
         assert_eq!(LinuxOverlayBackend::ALL, [LinuxOverlayBackend::WaylandLayerShell, LinuxOverlayBackend::WaylandXdgToplevel, LinuxOverlayBackend::X11Popup]);
-        assert_eq!(LinuxActiveAppBackend::ALL, [LinuxActiveAppBackend::Fcitx5, LinuxActiveAppBackend::AtSpi2, LinuxActiveAppBackend::ForeignToplevel, LinuxActiveAppBackend::Compositor]);
+        assert_eq!(LinuxActiveAppBackend::ALL, [LinuxActiveAppBackend::Fcitx5, LinuxActiveAppBackend::AtSpi2, LinuxActiveAppBackend::Compositor, LinuxActiveAppBackend::ForeignToplevel]);
         assert_eq!(LinuxSelectionBackend::ALL, [LinuxSelectionBackend::Fcitx5, LinuxSelectionBackend::AtSpi2, LinuxSelectionBackend::Primary]);
         let empty = UserPreferences::decode_with_profile(b"{}", &PlatformProfile::linux()).unwrap();
         assert_eq!(empty.linux_overlay_backend_priority, LinuxOverlayBackend::ALL.to_vec());
