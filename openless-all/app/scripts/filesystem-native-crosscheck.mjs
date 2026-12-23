@@ -40,6 +40,20 @@ pub mod ports {
 pub mod fs_ops;
 #[path = ${adapter}]
 mod native;
+
+// The standalone harness omits the model loader that normally uses this port.
+#[cfg_attr(test, test)]
+fn check_installation_stamp() {
+    native::install();
+    let path = std::env::current_exe().unwrap();
+    let file = fs_ops::open_file(&path).unwrap();
+    let stamp = file.installation_stamp();
+    assert_eq!(stamp, fs_ops::open_file(&path).unwrap().installation_stamp());
+    #[cfg(unix)]
+    assert_eq!(stamp.unwrap()[2], std::fs::metadata(&path).unwrap().len());
+    #[cfg(not(unix))]
+    assert!(stamp.is_none());
+}
 `;
   writeFileSync(file, harness);
   if (hostOnly) {
@@ -72,7 +86,7 @@ mod native;
 fn main() {
     let path = std::env::temp_dir();
     assert_eq!(fs_ops::metadata(&path).unwrap_err().kind(), std::io::ErrorKind::NotConnected);
-    native::install();
+    check_installation_stamp();
     assert!(fs_ops::metadata(&path).unwrap().is_dir());
     assert!(fs_ops::install(std::sync::Arc::new(native::LocalFileSystem)).is_err());
 }
