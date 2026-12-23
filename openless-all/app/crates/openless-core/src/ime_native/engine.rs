@@ -553,7 +553,7 @@ impl NativeImeEngine {
         let bounded = self.mode == Mode::Keys(Scheme::Full)
             && field == openless_ime_engine::protocol::FieldKind::Normal
             && touches.is_empty()
-            && tx.context().map_or(true, |c| c.0.is_empty())
+            && tx.context().is_none_or(|c| c.0.is_empty())
             && tx.snapshot().is_some_and(|s| {
                 let raw = s.raw().text();
                 !raw.is_empty() && raw.bytes().all(|b| b.is_ascii_lowercase())
@@ -596,16 +596,16 @@ impl NativeImeEngine {
             let mut slots = Vec::new();
             let mut low = anchor.score;
             let mut high = anchor.score;
-            for next in first..window {
+            for (next, occupied) in used.iter_mut().enumerate().take(window).skip(first) {
                 let c = &reply.choices[next];
-                if !used[next] && c.source == Kind::Pinyin
+                if !*occupied && c.source == Kind::Pinyin
                     && c.bytes == anchor.bytes && c.completion == anchor.completion
                 {
                     let lo = low.min(c.score);
                     let hi = high.max(c.score);
                     if hi.saturating_sub(lo) <= 272 {
                         slots.push(next);
-                        used[next] = true;
+                        *occupied = true;
                         low = lo;
                         high = hi;
                     }
@@ -692,7 +692,7 @@ impl NativeImeEngine {
                 // spellings. Other recoveries keep preferred-first.
                 reply.choices.sort_by_key(|c| {
                     (
-                        tail_leader.map_or(false, |id| c.id.0 != id),
+                        tail_leader.is_some_and(|id| c.id.0 != id),
                         !preferred.contains(&c.id.0),
                     )
                 });

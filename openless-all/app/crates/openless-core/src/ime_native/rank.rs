@@ -179,7 +179,8 @@ impl Models {
                     0
                 })
     }
-    pub(super) fn advance_edge<'a>(
+    #[cfg(test)]
+    fn advance_edge<'a>(
         &self,
         words: [&str; 2],
         context: [&'a str; 2],

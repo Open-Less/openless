@@ -32,9 +32,7 @@ fn full_spellings_win_same_text_over_mixed_initial_consumption() {
         assert!(full.is_some(), "{raw}: {:?}", reply.choices);
         assert!(reply.choices.iter().any(|c| c.text == text && c.bytes == (0..mixed_end)), "{raw}: {:?}", reply.choices);
         if full_end == raw.len() {
-            if full_end == raw.len() {
             assert_eq!(full, Some(0), "{raw}: {:?}", reply.choices);
-        }
         }
     }
 }
