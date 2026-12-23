@@ -34,7 +34,8 @@ const OPT_MAX_BYTES: number = 65536;
 @Component
 export struct MemorySections {
   @Prop presets: VocabPreset[] = [];
-  @Prop query: string = '';
+  @Prop @Watch('resetPackSearch') query: string = '';
+  @State private searchCollapsed: string[] = [];
   @Prop reduceMotion: boolean = false;
   @State private data: LocalVocabulary = new LocalVocabulary();
   @State private expanded: string[] = [];
@@ -114,6 +115,29 @@ export struct MemorySections {
 
   private optGroupMeta(category: string): OptMeta[] {
     return OPT_META.filter((m: OptMeta): boolean => m.category === category);
+  }
+
+  private resetPackSearch(): void {
+    this.searchCollapsed = [];
+  }
+
+  private matchingPacks(category: string): OptMeta[] {
+    const needle = this.query.trim().toLowerCase();
+    return this.optGroupMeta(category).filter((meta: OptMeta): boolean => !needle ||
+      category.includes(needle) || meta.id.includes(needle) || meta.name.toLowerCase().includes(needle) ||
+      (this.optInstalled(meta.id)?.name || '').toLowerCase().includes(needle));
+  }
+
+  private matchingGroups(): string[] {
+    return OPT_GROUPS.filter((group: string): boolean => this.matchingPacks(group).length > 0);
+  }
+
+  private searchBranch(key: string): boolean {
+    return this.query.trim().length > 0 && (key === 'optpacks' || key.startsWith('optcat/'));
+  }
+
+  private headingOpen(key: string): boolean {
+    return this.searchBranch(key) ? !this.searchCollapsed.includes(key) : this.expanded.includes(key);
   }
 
   private optInstalled(id: string): OptionalPackInfo | undefined {
@@ -244,6 +268,11 @@ export struct MemorySections {
 
   private toggle(id: string): void {
     this.getUIContext().animateTo({ duration: this.reduceMotion ? 0 : Motion.base, curve: Curve.EaseInOut }, () => {
+      if (this.searchBranch(id)) {
+        this.searchCollapsed = this.headingOpen(id) ? this.searchCollapsed.concat(id) :
+          this.searchCollapsed.filter((key: string) => key !== id);
+        return;
+      }
       this.expanded = this.expanded.includes(id) ? this.expanded.filter((key: string) => key !== id) : this.expanded.concat(id);
     });
     if (id === 'optpacks') this.refreshOptional();
@@ -519,14 +548,14 @@ export struct MemorySections {
   heading(key: string, name: string, hint: string) {
     Button({ type: ButtonType.Normal, stateEffect: true }) {
       Row({ space: Space.sm }) {
-        Text('›').fontSize(23).fontColor(Palette.text3()).rotate({ angle: this.expanded.includes(key) ? 90 : 0 })
+        Text('›').fontSize(23).fontColor(Palette.text3()).rotate({ angle: this.headingOpen(key) ? 90 : 0 })
         Column({ space: 3 }) {
           Text(name).fontSize(Type.body).fontWeight(FontWeight.Medium).fontColor(Palette.text1())
           Text(hint).fontSize(12).fontColor(Palette.text3())
         }.alignItems(HorizontalAlign.Start).layoutWeight(1)
       }.width('100%').padding(14)
     }.layoutWeight(1).height('auto').backgroundColor(Color.Transparent)
-    .accessibilityText(name + (this.expanded.includes(key) ? '，已展开' : '，已折叠'))
+    .accessibilityText(name + (this.headingOpen(key) ? '，已展开' : '，已折叠'))
     .onClick(() => this.toggle(key))
   }
 
@@ -688,7 +717,7 @@ export struct MemorySections {
         Row() {
           this.heading('optpacks', '专业词库（文件导入）', this.optLevel1Hint())
         }.width('100%')
-        if (this.expanded.includes('optpacks')) {
+        if (this.headingOpen('optpacks')) {
           if (this.optError.length > 0) {
             Text(this.optError).fontSize(12).fontColor(Palette.danger()).width('100%').padding({ left: 14, right: 14, top: 8, bottom: 4 })
           }
@@ -696,14 +725,17 @@ export struct MemorySections {
           // catalog. Each is itself expandable; tapping a category
           // reveals its packs, and tapping a pack reveals its
           // import / enable actions.
-          ForEach(OPT_GROUPS, (category: string) => {
+          if (this.matchingGroups().length === 0) {
+            Text('没有匹配的专业词包').fontSize(13).fontColor(Palette.text3()).padding(12)
+          }
+          ForEach(this.matchingGroups(), (category: string) => {
             Divider().color(Palette.line()).strokeWidth(0.5)
             Column() {
               Row() {
                 this.heading('optcat/' + category, category, this.optGroupHint(category))
               }.width('100%')
-              if (this.expanded.includes('optcat/' + category)) {
-                ForEach(this.optGroupMeta(category), (meta: OptMeta) => {
+              if (this.headingOpen('optcat/' + category)) {
+                ForEach(this.matchingPacks(category), (meta: OptMeta) => {
                   Divider().color(Palette.line()).strokeWidth(0.5)
                   Column() {
                     // Level 3 row header: tapping expands the pack so
@@ -743,7 +775,7 @@ export struct MemorySections {
                 }, (meta: OptMeta) => JSON.stringify([meta.id, this.optInfoFor(meta.id), this.optBusy === meta.id, this.optBusy.length === 0, this.optLoaded]))
               }
             }.width('100%')
-          }, (category: string) => JSON.stringify([category, this.optLoaded, this.optGroupInstalledCount(category), this.optGroupWordCount(category, false), this.optGroupWordCount(category, true), this.optBusy]))
+          }, (category: string) => JSON.stringify([category, this.query, this.optLoaded, this.optGroupInstalledCount(category), this.optGroupWordCount(category, false), this.optGroupWordCount(category, true), this.optBusy]))
           Text('仅支持 OPENLESS1 分类文件（≤64 KiB）；导入后在本机启用，可独立启停。可一次多选文件，逐个按文件头分类导入。')
             .fontSize(12).fontColor(Palette.text3()).width('100%').padding({ left: 14, right: 14, top: 8, bottom: 12 })
         }

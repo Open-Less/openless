@@ -541,7 +541,7 @@ export struct VocabPage {
     Column({ space: Space.sm }) {
       this.vocabToolbar()
       if (this.searchOpen && !this.selecting) {
-        SearchField({ placeholder: '搜索词条', value: this.query, onInput: (value: string) => { this.query = value; } })
+        SearchField({ placeholder: this.source === 1 ? '搜索词条、分类或词包' : '搜索词条', value: this.query, onInput: (value: string) => { this.query = value; } })
       }
       this.sourceTrack()
       if (this.error.length > 0) {
