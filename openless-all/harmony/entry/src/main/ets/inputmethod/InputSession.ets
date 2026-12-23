@@ -884,24 +884,37 @@ class InputSession {
     return !this.live && !this.liveQuarantined && this.rimeSession.startsWith('native:') && !this.t9Digits && !this.compositionDigits;
   }
   private nativeRailRevision: number = -1;
+  private nativeRailRequest: number = 0;
   private filterNativeRail(source: string, prefix: string): void {
     const session = this.rimeSession;
     const raw = this.encoding;
     const generation = this.generation;
     const epoch = this.queueEpoch;
     if (!raw || source !== imeStorage.get<string>('preedit') || (prefix && pinyinRemainder(raw, prefix) === null)) return;
+    const request = ++this.nativeRailRequest;
+    this.nativeRailRevision = -1;
+    imeStorage.setOrCreate('expandedFilterCandidates', [] as string[]);
     this.queue = this.queue.then(async (): Promise<void> => {
       const current = (): boolean => this.nativeRail() && session === this.rimeSession && generation === this.generation &&
         epoch === this.queueEpoch && raw === this.encoding && !imeStorage.get<boolean>('pendingCommit');
-      if (!current() || imeStorage.get<string>('expandedFilterPrefix') !== prefix) return;
+      if (!current() || request !== this.nativeRailRequest || imeStorage.get<string>('expandedFilterPrefix') !== prefix) return;
       const state = await rimeRequest('filter_spelling', session, `${this.candidateRevision}@${prefix}`);
       if (!current()) return;
+      if (request !== this.nativeRailRequest || imeStorage.get<string>('expandedFilterPrefix') !== prefix) {
+        // The native session advanced even though this menu is obsolete.
+        // The next queued filter needs its revision, not its visible rows.
+        this.candidateRevision = state.revision;
+        this.candidateLease++;
+        this.exposedCandidates = [];
+        return;
+      }
       this.nativeRailRevision = prefix ? state.revision : -1;
       this.finishPublish(state, state.candidates, 0, false);
       if (imeStorage.get<string>('expandedFilterPrefix') === prefix)
         imeStorage.setOrCreate('expandedFilterCandidates', prefix ? state.candidates : [] as string[]);
     }).catch(() => {
-      if (generation === this.generation && epoch === this.queueEpoch) imeStorage.setOrCreate('status', '音节筛选失败，请重新选择');
+      if (request === this.nativeRailRequest && session === this.rimeSession && raw === this.encoding &&
+        generation === this.generation && epoch === this.queueEpoch) imeStorage.setOrCreate('status', '音节筛选失败，请重新选择');
     });
   }
   expandedFilter(source: string, prefix: string | null): void {
