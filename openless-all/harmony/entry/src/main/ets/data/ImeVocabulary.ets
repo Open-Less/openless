@@ -7,6 +7,12 @@ export interface LocalWord {
   text: string;
   code: string;
   enabled: boolean;
+  selections?: number;
+}
+
+function learnedCount(word: LocalWord): number {
+  const count = word.selections ?? 1;
+  return Number.isSafeInteger(count) && count > 0 ? Math.min(count, 65535) : 1;
 }
 
 export interface LocalPack {
@@ -236,17 +242,21 @@ export class ImeVocabulary {
     try {
       ImeVocabulary.update(dir, (data: LocalVocabulary): boolean => {
         const index = data.learned.findIndex((w: LocalWord) => w.text === text);
+        const code = input.replace(/'/g, '');
+        if (code.length < 2) return false;
+        let word: LocalWord = { text, code, enabled: true, selections: 1 };
         if (index >= 0) {
-          // A recent confirmation can surface an older term beyond the five
-          // visible matches. Never replace a saved code or revive a disabled row.
-          const word = data.learned[index];
-          if (index === 0 || !word.enabled || word.code !== input.replace(/'/g, '')) return false;
+          word = data.learned[index];
+          if (!word.enabled || word.code !== code) return false;
+          const count = learnedCount(word);
+          if (index === 0 && count === 65535) return false;
+          word.selections = Math.min(count + 1, 65535);
           data.learned.splice(index, 1);
-          data.learned.unshift(word);
-          return true;
-        }
-        if (data.learned.length >= 500) return false;
-        data.learned.unshift({ text, code: input.replace(/'/g, ''), enabled: true });
+        } else if (data.learned.length >= 500) return false;
+        // Sort once at confirmation, not on every keystroke. Stable ties
+        // preserve the most recent confirmation and legacy list order.
+        data.learned.unshift(word);
+        data.learned.sort((a: LocalWord, b: LocalWord): number => learnedCount(b) - learnedCount(a));
         return true;
       });
     } catch (_) { /* Learning must never interrupt commit acknowledgement. */ }
