@@ -67,9 +67,10 @@ data class SettingsRouteSearchSections(
     val appearance: List<SettingsRouteSearchRow>,
     val retention: List<SettingsRouteSearchRow>,
     val about: List<SettingsRouteSearchRow>,
+    val showTrial: Boolean = false,
 ) {
     val hasVisibleSections: Boolean
-        get() = input.isNotEmpty() || appearance.isNotEmpty() || retention.isNotEmpty() || about.isNotEmpty()
+        get() = showTrial || input.isNotEmpty() || appearance.isNotEmpty() || retention.isNotEmpty() || about.isNotEmpty()
 }
 
 fun settingsRouteSearchSections(
@@ -84,13 +85,14 @@ fun settingsRouteSearchSections(
     fun matched(rows: List<SettingsRouteSearchRow>): List<SettingsRouteSearchRow> = rows.filter { it.matches(query) }
 
     return SettingsRouteSearchSections(
+        showTrial = "空白试打 立即试打 Blank typing test Try now".contains(query.trim(), ignoreCase = true),
         input = matched(
             listOf(
                 input("keyboard", "添加 OpenLess 键盘", "Add OpenLess Keyboard", "install enable 启用", SettingsRowDestination.Keyboard),
                 input("voice", "语音设置", "Voice settings", "microphone speech 麦克风", SettingsRowDestination.Voice),
-                input("schemes", "输入方案与词库", "Input schemes & dictionaries", "dictionary 拼音 模糊音", SettingsRowDestination.Schemes),
-                input("layout", "外观与布局", "Appearance & layout", "height toolbar 高度 工具栏", SettingsRowDestination.Layout),
-                input("feedback", "按键反馈与手势", "Key feedback & gestures", "sound vibration 声音 振动", SettingsRowDestination.Feedback),
+                input("schemes", "输入方案与词库", "Input schemes & dictionaries", "dictionary 拼音 模糊音 模糊拼音 九键 双拼 五笔", SettingsRowDestination.Schemes),
+                input("layout", "外观与布局", "Appearance & layout", "height toolbar 高度 工具栏 字号 数字行 悬浮 单手", SettingsRowDestination.Layout),
+                input("feedback", "按键反馈与手势", "Key feedback & gestures", "sound vibration 声音 振动 震动 长按 滑动 气泡", SettingsRowDestination.Feedback),
                 input("typing", "打字习惯", "Typing habits", "typing settings", SettingsRowDestination.Typing),
                 input("hardware", "外接键盘", "External keyboard", "hardware 物理键盘", SettingsRowDestination.Hardware),
                 input("computer", "连接电脑", "Connect to computer", "pair LAN 输入到电脑 局域网 配对 扫码", SettingsRowDestination.Computer),
@@ -102,7 +104,7 @@ fun settingsRouteSearchSections(
                     "appearance",
                     "Language & appearance",
                     value = draft.theme.label,
-                    keywords = "theme language accent",
+                    keywords = "theme language accent 语言 外观 主题 浅色 深色 跟随系统",
                     destination = SettingsRowDestination.Appearance,
                 ),
             ),
@@ -113,24 +115,24 @@ fun settingsRouteSearchSections(
                     "retention",
                     "History retention days",
                     value = draft.retentionDaysText,
-                    keywords = "history retention records",
+                    keywords = "history retention records 历史记录 保留天数",
                     destination = SettingsRowDestination.Retention,
                 ),
                 SettingsRouteSearchRow(
                     "debug-audio",
                     "Retain debug audio",
                     value = if (draft.debugAudio) "On" else "Off",
-                    keywords = "debug recording audio",
+                    keywords = "debug recording audio 保留调试音频 录音",
                     destination = SettingsRowDestination.DebugAudio,
                 ),
             ),
         ),
         about = matched(
             listOf(
-                SettingsRouteSearchRow("help", "Help center", keywords = "help documentation", destination = SettingsRowDestination.Help),
-                SettingsRouteSearchRow("release-notes", "Release notes", keywords = "release updates", destination = SettingsRowDestination.ReleaseNotes),
-                SettingsRouteSearchRow("privacy", "Privacy & data", keywords = "privacy security", destination = SettingsRowDestination.Privacy),
-                SettingsRouteSearchRow("license", "Open source licenses", keywords = "license", destination = SettingsRowDestination.Licenses),
+                input("help", "帮助中心", "Help center", "documentation 文档", SettingsRowDestination.Help),
+                input("release-notes", "更新日志", "Release notes", "updates 版本说明", SettingsRowDestination.ReleaseNotes),
+                input("privacy", "隐私与数据", "Privacy & data", "security 安全", SettingsRowDestination.Privacy),
+                input("license", "开源许可", "Open source licenses", "license 许可证", SettingsRowDestination.Licenses),
             ),
         ),
     )

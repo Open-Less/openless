@@ -360,6 +360,20 @@ class SettingsRouteContractTest {
     }
 
     @Test
+    fun localizedSearchDoesNotShowTrialOrEmptyHintForUnrelatedSections() {
+        val snapshot = SettingsRouteSnapshot(SettingsRouteTheme.SYSTEM, 30, false, 4L)
+        fun search(q: String) = settingsRouteSearchSections(snapshot, q, chinese = true)
+        assertTrue(search("").showTrial)
+        assertTrue(search(" 试打 ").hasVisibleSections)
+        assertTrue(search("试打").showTrial)
+        assertFalse(search("隐私").showTrial)
+        assertEquals("隐私与数据", search("privacy").about.single().title)
+        assertEquals("retention", search("历史").retention.single().id)
+        assertEquals("feedback", search("震动").input.single().id)
+        assertFalse(search("无匹配项目").hasVisibleSections)
+    }
+
+    @Test
     fun searchSectionsUseDisplayedValuesForVisibilityAndEmptyState() {
         val snapshot = SettingsRouteSnapshot(SettingsRouteTheme.SYSTEM, 30, false, 4L)
 
@@ -376,8 +390,9 @@ class SettingsRouteContractTest {
     fun routeSourceUsesLiquidSearchSectionsAndFullDockClearanceWithoutPlatformAccess() {
         val source = locateRouteRoot().resolve("settings/SettingsRoute.kt").readText()
         assertTrue(source.contains("OpenLessSearchField"))
-        assertTrue(source.contains("Input & voice"))
-        assertTrue(source.contains("Help & about"))
+        assertTrue(source.contains("Typing & keyboard") && source.contains("输入习惯与键盘功能"))
+        assertTrue(source.contains("Privacy & help") && source.contains("隐私与帮助"))
+        assertTrue(source.contains("if (matchedSections.showTrial)"))
         assertTrue(source.contains("SETTINGS_ROUTE_VERSION"))
         assertTrue(source.contains("dockClearance"))
         assertTrue(source.contains("settingsFeedbackOffersReload(feedback)"))

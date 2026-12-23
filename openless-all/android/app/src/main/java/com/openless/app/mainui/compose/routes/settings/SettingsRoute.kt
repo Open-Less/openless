@@ -130,14 +130,14 @@ private fun SettingsReadyContent(
             .fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(tokens.spacing.section),
     ) {
-        OpenLessNavigationRow(
+        if (matchedSections.showTrial) OpenLessNavigationRow(
             title = if (chinese) "空白试打" else "Blank typing test",
             description = if (chinese) "临时输入，不保存、不发送" else "Temporary text, not saved or sent",
             modifier = Modifier.fillMaxWidth().testTag(SettingsRouteSemantics.row("trial")),
             subtitle = if (chinese) "立即试打" else "Try now",
             onClick = onDestination?.let { open -> { open(SettingsRowDestination.Typing) } },
         )
-        BasicText(
+        if (query.isBlank()) BasicText(
             text = if (chinese) "键盘状态请在系统设置中查看" else "Check keyboard availability in system settings",
             modifier = Modifier.fillMaxWidth().padding(vertical = tokens.spacing.card),
             style = tokens.typography.footnote.copy(color = tokens.colors.contentSecondary),
@@ -149,7 +149,7 @@ private fun SettingsReadyContent(
         SettingsRetentionSection(state, draft, onIntent, visible = matchedSections.retention.isNotEmpty())
         if (matchedSections.about.isNotEmpty()) SettingsSection("about", if (chinese) "隐私与帮助" else "Privacy & help", matchedSections.about, onDestination)
         if (!matchedSections.hasVisibleSections) {
-            BasicText("No settings match this search.", style = tokens.typography.body)
+            BasicText(if (chinese) "未找到匹配的设置" else "No settings match this search.", style = tokens.typography.body)
         }
         if (query.isBlank()) {
             BasicText(
