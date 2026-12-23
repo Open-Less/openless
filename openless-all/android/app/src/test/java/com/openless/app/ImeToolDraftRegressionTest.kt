@@ -14,6 +14,25 @@ import org.robolectric.annotation.Config
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [29], application = Application::class, manifest = Config.NONE)
 class ImeToolDraftRegressionTest {
+    @Test fun liveTranslationIsUnderlinedAndWithdrawnOnEditWithoutSending() {
+        Robolectric.buildActivity(Activity::class.java).setup().use { owner ->
+            val editor = ImeToolEditor(owner.get(), ImePalette.resolve(false), false,
+                {}, { fail("generated") }, { fail("sent") }, {}, {}, {})
+            val line = editor.findViewWithTag<android.widget.TextView>("ime-tool-translation-line")
+            val frame = ImeStudioState("你好", "zh", "en", "Hello", "", emptyList())
+            editor.render(frame, false)
+            assertEquals("Hello", line.text.toString())
+            assertTrue(line.paint.isUnderlineText)
+            editor.source.setText("早安")
+            assertEquals("", line.text.toString())
+            editor.render(frame, false)
+            assertEquals("", line.text.toString())
+            editor.render(frame.copy(raw = "早安", preview = "Good morning"), false)
+            assertEquals("Good morning", line.text.toString())
+            editor.renderBusyState(true, false, false)
+            assertEquals("", line.text.toString())
+        }
+    }
     @Test fun availableLanguagesSurviveEmptyUnsupportedAndMalformedSettings() {
         val config = JSONObject("""{"targetLanguage":"ja-JP","catalog":[{"nativeName":"中文","code":"zh-CN"}]}""")
         assertEquals(listOf("zh", "ja", "en", "ko"),

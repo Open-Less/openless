@@ -90,9 +90,11 @@ class ImeUiBatchTwoTest {
             val button=editor.findViewWithTag<Button>("ime-tool-send")
             editor.render(ImeStudioState("草稿","zh","en",null,"",emptyList()),false)
             button.performClick(); assertEquals(1,sends)
-            editor.render(ImeStudioState("","zh","en",null,"",emptyList()),false)
-            assertEquals("取消",button.contentDescription); assertEquals("",editor.source.text.toString())
+            editor.render(ImeStudioState("草稿","zh","en",null,"",emptyList(),aiPreview="润色结果"),false)
+            assertEquals("取消",button.contentDescription); assertEquals("草稿",editor.source.text.toString())
             button.performClick(); assertEquals(1,cancels)
+            editor.render(ImeStudioState("","zh","en",null,"",emptyList()),false)
+            assertEquals("",editor.source.text.toString()); assertFalse(button.isEnabled)
             editor.source.setText("新草稿")
             editor.render(ImeStudioState("新草稿","zh","en",null,"",emptyList()),false)
             assertEquals("发送",button.contentDescription); button.performClick(); assertEquals(2,sends)
@@ -231,7 +233,9 @@ class ImeUiBatchTwoTest {
             p.edit().putString("ime_keyboard_form","Floating").commit();layout(shell)
             for(corner in listOf("top-left","top-right","bottom-left","bottom-right")) {
                 val grip=shell.findViewWithTag<TextView>("ime-resize-$corner")
-                assertTrue(grip.text.isNotEmpty());assertTrue(grip.isShown);assertTrue(grip.width>0)
+                assertTrue(grip.text.isEmpty()); assertEquals(0f, grip.alpha, 0f)
+                assertTrue(grip.isShown); assertTrue(grip.width > 0 && grip.height > 0)
+                assertTrue(grip.contentDescription.contains("调整键盘大小"))
             }
             assertNull(shell.background)
         } finally { a.pause().stop().destroy() }

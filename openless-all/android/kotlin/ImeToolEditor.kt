@@ -56,6 +56,16 @@ internal class ImeToolEditor(
     private fun dp(n: Int) = (n * resources.displayMetrics.density).toInt()
     private var rendering = false
     private var pendingSource: String? = null
+    private val translationLine = TextView(context).apply {
+        tag = "ime-tool-translation-line"
+        gravity = Gravity.CENTER_VERTICAL or Gravity.START
+        setPadding(dp(8), 0, dp(8), 0)
+        maxLines = 2
+        ellipsize = android.text.TextUtils.TruncateAt.END
+        textSize = 13f
+        setTextColor(palette.text)
+        importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS
+    }
     val source = EditText(context).apply {
         tag = "ime-tool-source"; hint = if (polish) "输入待润色文字" else "输入待翻译文字"
         textSize = 15f; setTextColor(palette.text); setHintTextColor(palette.secondaryText)
@@ -76,6 +86,7 @@ internal class ImeToolEditor(
         addTextChangedListener(object : TextWatcher {
             override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
             override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {
+                if (!rendering && !polish) translationLine.text = ""
                 if (!rendering) { pendingSource=s.toString(); cancelMode=false; statusController.onSourceEdited(); sendButton.isEnabled=false; sendButton.contentDescription="发送不可用，文字同步中"; sourceChanged(s.toString()) }
             }
             override fun afterTextChanged(s: Editable?) = Unit
@@ -139,7 +150,7 @@ internal class ImeToolEditor(
             }, LayoutParams(LayoutParams.WRAP_CONTENT, dp(32)))
         }
         if (polish) header.addView(polishStatus, LayoutParams(0, -1, 1f))
-        else header.addView(View(context), LayoutParams(0, 1, 1f))
+        else header.addView(translationLine, LayoutParams(0, -1, 1f))
         header.addView(button("×", "ime-tool-close", close).apply {
             background = surface(palette.auxiliary, 16)
             contentDescription = "关闭扩展区"; setTextColor(palette.text)
@@ -315,6 +326,18 @@ internal class ImeToolEditor(
         if (polish && awaitingPolish && state.raw.isEmpty() && !state.aiBusy) { awaitingPolish=false }
         if (polish && cancelMode && state.raw.isNotEmpty()) cancelMode=false
         val statusOverride = statusController.update(state)
+        if (!polish) {
+            val current = !blocked && pendingSource == null && state.raw.isNotBlank()
+            val preview = state.preview?.takeIf { current && it.isNotBlank() }
+            translationLine.text = when {
+                !current -> ""
+                preview != null -> preview
+                state.status.startsWith("等待翻译") -> "等待翻译…"
+                else -> state.status
+            }
+            translationLine.paint.isUnderlineText = preview != null
+            translationLine.setTextColor(if (preview == null) palette.secondaryText else palette.text)
+        }
         cancelMode = statusController.cancelling
         if (polish) polishStatus.text = if (state.aiBusy) "正在润色…" else statusOverride ?: state.aiStatus
         if (!polish) findViewWithTag<Button>("ime-tool-target-language")?.apply {
@@ -346,6 +369,7 @@ internal class ImeToolEditor(
      * source text itself is never copied into either.
      */
     internal fun renderBusyState(blocked: Boolean, voiceBusy: Boolean, aiBusy: Boolean) {
+        if (blocked) translationLine.text = ""
         statusController.updateBusy(aiBusy)
         cancelMode = statusController.cancelling
         val cancelling = polish && cancelMode && !aiBusy
