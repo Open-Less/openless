@@ -1006,6 +1006,13 @@ pub const PREFERENCE_FIELDS: &[PreferenceField] = &[
         reason: "portable_setting",
     },
     PreferenceField {
+        rust_name: "asr_retry_count",
+        key: "asrRetryCount",
+        class: PreferenceClass::Portable,
+        shape: PreferenceShape::Unsigned8,
+        reason: "portable_setting",
+    },
+    PreferenceField {
         rust_name: "audio_recording_max_entries",
         key: "audioRecordingMaxEntries",
         class: PreferenceClass::Portable,
