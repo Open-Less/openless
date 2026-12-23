@@ -1330,7 +1330,11 @@ class ImeLiveSessionTest {
             } finally { h.model.close() }
         }
     }
-    @Test fun translationToolPreservesRemainingLockedUnitsWithoutWritingToEditor() {
+    @Test fun translationToolPreservesRemainingLockedUnitsWithoutWritingToEditor() = lockedToolDraft("")
+
+    @Test fun translationToolLocksOnlySpellingAfterPunctuationAndDigits() = lockedToolDraft("订单42：")
+
+    private fun lockedToolDraft(prefix: String) {
         val h = Harness(pro="{\"tool_editor\":true,\"translation\":true}", pinyinRecall = { when (it) {
             "dehao" -> listOf("得好")
             "d" -> listOf("大")
@@ -1340,15 +1344,15 @@ class ImeLiveSessionTest {
             else -> emptyList()
         } })
         try {
-            h.model.input("dehao")
+            h.model.input(prefix + "dehao")
             h.settledView { it.second.any { row -> row.text == "得好" } }
-            h.model.filterBoundary("dehao", "d'e")
+            h.model.filterBoundary(prefix + "dehao", "d'e")
             h.model.choose(h.await { it.second.any { row -> row.text == "大" } }.second.single())
-            val locked = h.await { it.first == "大ehao" && it.second.any { row -> row.text in listOf("额", "噩耗") } }
+            val locked = h.await { it.first == prefix + "大ehao" && it.second.any { row -> row.text in listOf("额", "噩耗") } }
             assertEquals(listOf("额"), locked.second.map { it.text })
             h.model.choose(locked.second.single())
-            h.model.choose(h.await { it.first == "大额hao" && it.second.any { row -> row.text == "好" } }.second.first { it.text == "好" })
-            h.awaitStudio { it.raw == "大额好" }
+            h.model.choose(h.await { it.first == prefix + "大额hao" && it.second.any { row -> row.text == "好" } }.second.first { it.text == "好" })
+            h.awaitStudio { it.raw == prefix + "大额好" }
             assertEquals(0, h.editor.writes)
         } finally { h.model.close() }
     }

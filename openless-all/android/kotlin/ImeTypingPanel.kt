@@ -2228,7 +2228,8 @@ internal class ImeTypingPanel(
         candidateStrip.composing = hasPreedit
         val canSplit = studioOwner?.supportsBoundaries ?: (currentLanguage == ImeTypingLanguage.PINYIN && onLegacyBoundary != null && statusHint == null)
         candidateStrip.setSingleCharModeAvailable(hasPreedit && canSplit && currentLanguage == ImeTypingLanguage.PINYIN)
-        candidateStrip.expandedView.bind(if (canSplit) preedit.orEmpty() else "")
+        val railDraft = if (canSplit) preedit.orEmpty() else ""
+        candidateStrip.expandedView.bind(railDraft, studioOwner?.boundarySpelling(railDraft) ?: railDraft)
         candidateStrip.setPredictionDismiss(if (prediction) ({ onClearPreedit() }) else null)
         candidateStrip.submit(
             items.map { ImeCandidateStrip.Item(it.label, it.select, it.forget,it.identity,

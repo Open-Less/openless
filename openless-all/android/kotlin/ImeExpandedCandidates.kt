@@ -24,6 +24,7 @@ internal class ImeExpandedCandidates(
     private val left = ScrollView(context).apply { addView(choices); visibility = GONE }
     private val right = LinearLayout(context).apply { orientation = VERTICAL; tag = "ime-expanded-actions" }
     private var source = ""
+    private var railSpelling = ""
     private var selected: String? = null
     var delete: () -> Unit = {}
     var filter: (String, String?) -> Unit = { _, _ -> }
@@ -92,9 +93,10 @@ internal class ImeExpandedCandidates(
         mode.isSelected = single
     }
 
-    fun bind(draft: String) {
-        if (source == draft) return
+    fun bind(draft: String, spelling: String = draft) {
+        if (source == draft && railSpelling == spelling) return
         source = draft
+        railSpelling = spelling
         selected = null
         rebuildRail()
     }
@@ -102,13 +104,14 @@ internal class ImeExpandedCandidates(
     private fun rebuildRail() {
         val draft = source
         val path = selected
-        val remaining = if (path == null) draft else ImePinyinRecall.remainder(draft, path).orEmpty()
+        val spelling = railSpelling
+        val remaining = if (path == null) spelling else ImePinyinRecall.remainder(spelling, path).orEmpty()
         val prefixes = ImePinyinRecall.boundaries(remaining)
         choices.removeAllViews()
         left.scrollTo(0, 0)
         left.visibility = if (path == null && prefixes.isEmpty()) GONE else VISIBLE
         fun choose(next: String?) {
-            if (source != draft || selected != path) return
+            if (source != draft || railSpelling != spelling || selected != path) return
             selected = next
             rebuildRail()
             filter(draft, next)

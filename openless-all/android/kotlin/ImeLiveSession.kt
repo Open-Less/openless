@@ -798,16 +798,18 @@ class ImeLiveSession(
     private var segments = emptyMap<ImeLiveRow, Segment>()
     internal val supportsBoundaries get() = decoder.fullPinyinRecall && !english && !t9Enabled
 
+    internal fun boundarySpelling(source: String): String =
+        if (toolEditor) toolPinyinTail(source) else source.dropWhile(::isPinyinHan)
+
     internal fun filterBoundary(source: String, prefix: String?) {
         if (blocked || !supportsBoundaries || source != raw) return
-        if (prefix != null && ImePinyinRecall.remainder(source, prefix) == null) return
+        val spelling = boundarySpelling(source)
+        if (toolEditor && !ImePinyinRecall.isSpelling(spelling)) return
+        if (prefix != null && ImePinyinRecall.remainder(spelling, prefix) == null) return
         val event = invalidate()
         enqueue {
             if (event != epoch.get() || source != raw) return@enqueue
-            val spelling = raw.dropWhile(::isPinyinHan)
-            if (toolEditor) {
-                if (spelling != toolPinyinTail(raw) || !ImePinyinRecall.isSpelling(spelling)) return@enqueue
-            } else if (!fullPinyinStrip(spelling)) return@enqueue
+            if (boundarySpelling(raw) != spelling || (!toolEditor && !fullPinyinStrip(spelling))) return@enqueue
             val snapshot = captureDraft()
             if (knownDocumentRevision != snapshot.state.getString("document_revision")) return@enqueue
             // Retire the previous commit handles, even when the spelling stays the same.
@@ -827,7 +829,7 @@ class ImeLiveSession(
     private fun loadLockedPath(source: String, prefix: String, event: Long) {
         // A continuation is not another user action: never invalidate a newer key.
         if (event != epoch.get() || source != raw || blocked) return
-        val tail = ImePinyinRecall.remainder(source, prefix) ?: return
+        val tail = ImePinyinRecall.remainder(boundarySpelling(source), prefix) ?: return
         lockedMenuEpoch = event
         candidatePage = CandidatePage(revision, event, focus.get(), 0,
             listOf(DecodeRange(prefix, 0, tail, single = '\'' !in prefix,
@@ -1168,7 +1170,7 @@ class ImeLiveSession(
             // its first unit and carry the other explicit choices into selection.
             if (ranges.isEmpty() && lastRows.isEmpty() && (range.lockedUnits ?: 0) > 1) {
                 val first = range.spelling.substringBefore('\'')
-                val tail = ImePinyinRecall.remainder(source, first)
+                val tail = ImePinyinRecall.remainder(boundarySpelling(source), first)
                 if (!tail.isNullOrEmpty()) ranges = listOf(DecodeRange(first, 0, tail, single = true,
                     lockedUnits = 1, remainingLock = range.spelling.substringAfter('\'')))
             }
