@@ -50,7 +50,7 @@ class ImeShortSpellingTest {
         assumeTrue(!dir.isNullOrBlank())
         val config = JSONObject().put("dataset", "100").put("replica", "auto")
             .put("asset_dir", dir).put("native_asset_dir", dir).toString()
-        for (word in listOf("ling", "shi", "xian", "zhong", "nihao", "nh", "xi'an")) {
+        for (word in listOf("ling", "shi", "xian", "zhong", "nihao", "nh", "xi'an", "de", "d'e", "e", "hao")) {
             val editor = ImeLiveSessionTest.FakeEditor()
             val views = LinkedBlockingQueue<Pair<String,List<ImeLiveRow>>>()
             val decoder = object : ImeLiveDecoder {
@@ -81,6 +81,13 @@ class ImeShortSpellingTest {
                     if (ImePinyinPrior.complete(raw)) assertTrue("$raw: $labels", single(first))
                     if (raw == "nihao") assertEquals("你好", first)
                     if (raw == "xi'an") assertEquals("西安", first)
+                    if (raw == "d") assertTrue("大" in labels)
+                    if (raw == "e") assertTrue("额" in labels)
+                    if (raw == "hao") assertTrue("好" in labels)
+                    if (raw == "d'e") {
+                        assertTrue("$raw: $labels", "大额" in labels)
+                        assertTrue("$raw: $labels", labels.all { it.length == 2 && it.all(::isPinyinHan) })
+                    }
                     if (raw == "nh") assertTrue("$raw: $labels", first.length == 2 && first.all(::isPinyinHan))
                 }
                 assertEquals(0, editor.writes)
