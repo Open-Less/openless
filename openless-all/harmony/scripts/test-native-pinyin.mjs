@@ -7,6 +7,32 @@ const source = readFileSync(new URL('../entry/src/main/ets/inputmethod/PinyinSyl
 const { pinyinComplete } = await import('data:text/javascript,' + encodeURIComponent(stripTypeScriptTypes(source)));
 
 for (const spelling of ['dehao', "d'e'hao"]) {
+  const queries = [];
+  const ime = new NativePinyin('native:fallback', async frame => {
+    const { request, command } = JSON.parse(frame);
+    const raw = command.request.raw;
+    queries.push(raw);
+    const candidates = raw === 'd' ? [{ id: '1', text: '大', consume_end: 1 }] :
+      raw === "e'hao" ? [{ id: '2', text: '额', consume_end: 1 }] :
+      [{ id: '3', text: '的', consume_end: raw.length }];
+    const reply = { generation: '1', revision: '1', status: null, candidates };
+    return JSON.stringify({ ok: true, response: JSON.stringify({ request, events: [{ event: 'text_candidates', reply }] }) });
+  }, false, pinyinComplete);
+  let state;
+  for (const ch of spelling) state = await ime.request('key', String(ch.charCodeAt(0)));
+  state = await ime.request('filter_spelling', `${state.revision}@d'e`);
+  assert.deepEqual(queries.slice(-2), ["d'e", 'd']);
+  assert.equal(state.candidates[0], '大');
+  assert.ok(state.candidates.every(word => word.length === 1));
+  const pending = await ime.request('select_absolute', `0@${state.revision}`);
+  assert.equal(pending.input, spelling);
+  assert.equal(pending.commit, '大');
+  assert.equal((await ime.request('ack')).input, "e'hao");
+  assert.equal((await ime.request('confirm')).commit, '额');
+  assert.equal((await ime.request('ack')).input, 'hao');
+}
+
+for (const spelling of ['dehao', "d'e'hao"]) {
   const ime = new NativePinyin('native:rail', async frame => {
     const { request, command } = JSON.parse(frame);
     const raw = command.request.raw;

@@ -1,5 +1,5 @@
 // Mirrors the editor FIFO's state contract without running the Rime decoder.
-export interface SelectionRow { text: string; consume_end: number; }
+export interface SelectionRow { text: string; consume_end: number; lockedTail?: string; }
 interface NativeRow extends SelectionRow { id: string; }
 interface Reply { status: string | null; generation: string; revision: string; candidates: NativeRow[]; }
 interface Event { event: string; reply?: Reply; }
@@ -249,7 +249,7 @@ export class NativePinyin {
       candidates: this.pending ? [] : this.choices.map((r: SelectionRow): string => r.text),
       commit: this.pending?.text || '', page: 0, hasNext: false };
   }
-  private async replace(raw: string, source: string = raw, boundary: number = 0): Promise<PinyinState> {
+  private async replace(raw: string, source: string = raw, boundary: number = 0, lockedTail?: string): Promise<PinyinState> {
     if (raw.length > 128) throw new Error('请分段输入');
     const request = String(++this.sequence);
     let reply: Reply | undefined = undefined;
@@ -273,18 +273,27 @@ export class NativePinyin {
       }
     }
     if (String(this.sequence) !== request) throw new Error('原生候选已过期');
+    let choices: SelectionRow[] = reply ? selectionRows(raw, reply.candidates, this.complete) : [];
+    if (!choices.length) {
+      choices = initialWords(raw).map((text: string): SelectionRow => ({ text: text, consume_end: 1 }));
+    }
+    if (boundary > 0) {
+      const units = raw.split("'");
+      const count = units.length;
+      choices = choices.filter((row: SelectionRow): boolean => row.consume_end === raw.length &&
+        row.text.length === count && /^[\u3400-\u9fff]+$/.test(row.text))
+        .map((row: SelectionRow): SelectionRow => ({ text: row.text, consume_end: boundary, lockedTail }));
+      if (!choices.length && count > 1) {
+        // Probe only the first unit. Keep the original draft untouched until ACK,
+        // including when this second lookup fails or is superseded by another edit.
+        const rest = source.slice(boundary).replace(/^'+/, '');
+        const pending = units.slice(1).join("'") + (rest ? "'" + rest : '');
+        if (pending.length <= 128) return this.replace(units[0], source, units[0].length, pending);
+      }
+    }
     this.raw = source;
     this.filtered = boundary > 0;
-    this.choices = reply ? selectionRows(raw, reply.candidates, this.complete) : [];
-    if (!this.choices.length) {
-      this.choices = initialWords(raw).map((text: string): SelectionRow => ({ text: text, consume_end: 1 }));
-    }
-    if (this.filtered) {
-      const count = raw.split("'").length;
-      this.choices = this.choices.filter((row: SelectionRow): boolean => row.consume_end === raw.length &&
-        row.text.length === count && /^[\u3400-\u9fff]+$/.test(row.text))
-        .map((row: SelectionRow): SelectionRow => ({ text: row.text, consume_end: boundary }));
-    }
+    this.choices = choices;
     this.revision++;
     return this.snapshot();
   }
@@ -298,7 +307,7 @@ export class NativePinyin {
       if (this.learning) this.context = Array.from(this.context + row.text).slice(-16).join('');
       // Drop the confirmed prefix before any further I/O: a failed second query
       // must never cause the editor to insert the same text again.
-      this.raw = this.raw.slice(row.consume_end).replace(/^'+/, '');
+      this.raw = row.lockedTail ?? this.raw.slice(row.consume_end).replace(/^'+/, '');
       this.choices = [];
       this.revision++;
       try { return await this.replace(this.raw); } catch (_) { return this.snapshot(); }
