@@ -50,6 +50,7 @@ import com.openless.app.mainui.compose.bridge.Issue14UiIntent
 import com.openless.app.mainui.compose.bridge.LifecycleState
 import com.openless.app.mainui.compose.components.dock.DockRootPage
 import com.openless.app.mainui.compose.components.dock.GlobalDockAndFab
+import com.openless.app.mainui.compose.designsystem.HomeShortcutOwner
 import com.openless.app.mainui.compose.designsystem.PrimaryDockLayout
 import com.openless.app.mainui.compose.designsystem.OpenLessCanvas
 import com.openless.app.mainui.compose.designsystem.OpenLessComponentState
@@ -452,7 +453,9 @@ private fun PrimaryContent(
                     PrimaryRouteId.HOME -> key(state.bridge.route) {
                         // Keep the mutable slot in the shell. The same foreground key after
                         // Back preserves focus paths, with a distinct (null) key while covered.
-                        val owner = remember(preferencesState, state.bridge.lifecycle) { Any() }
+                        val owner = remember(preferencesState, state.bridge.lifecycle) {
+                            HomeShortcutOwner(allowFocusHandoff = state.bridge.lifecycle == LifecycleState.STARTED)
+                        }
                         HomeRoute(
                             reserveDockClearance = false,
                             state = overviewUiStateForHost(state, primary),

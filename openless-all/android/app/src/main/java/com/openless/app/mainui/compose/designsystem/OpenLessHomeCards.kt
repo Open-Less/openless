@@ -30,13 +30,20 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.InputMode
+import androidx.compose.ui.input.key.*
 import androidx.compose.ui.layout.FirstBaseline
 import androidx.compose.ui.layout.HorizontalAlignmentLine
 import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.platform.LocalInputModeManager
 import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
@@ -276,6 +283,49 @@ private object ShortcutBounce : Easing {
 private val ShortcutPress = tween<Float>(90, easing = CubicBezierEasing(0f, 0f, .58f, 1f))
 private val ShortcutRelease = tween<Float>(360, easing = ShortcutBounce)
 
+internal class HomeShortcutOwner(val allowFocusHandoff: Boolean)
+
+private class HomeInput {
+    val requester = FocusRequester()
+    var focused = false
+    val down = mutableSetOf<Key>()
+}
+
+@Composable
+private fun Modifier.homeInputFocus(owner: Any?): Modifier {
+    // Each surviving control owns this slot outside its keyed input. Cover, removal
+    // or leaving the started foreground forgets it, including any pending keys.
+    if (owner !is HomeShortcutOwner || !owner.allowFocusHandoff) return this
+    val input = remember(owner) { HomeInput() }
+    val previous = remember { mutableStateOf(input) }
+    if (previous.value !== input) {
+        // Sample before detach clears focus. Request once in this same apply, never on a later frame.
+        val transfer = previous.value.focused
+        val window = LocalWindowInfo.current
+        val mode = LocalInputModeManager.current
+        SideEffect {
+            previous.value = input
+            if (transfer && window.isWindowFocused && mode.inputMode == InputMode.Keyboard) {
+                input.requester.requestFocus()
+            }
+        }
+    }
+    return focusRequester(input.requester).onFocusChanged {
+        input.focused = it.isFocused
+        if (!it.isFocused) input.down.clear()
+    }.onPreviewKeyEvent { event ->
+        // Transfer focus, never an old repeat or release. Activation stays with the real control.
+        val key = event.key
+        when {
+            key != Key.Enter && key != Key.NumPadEnter && key != Key.DirectionCenter && key != Key.Spacebar -> false
+            event.type == KeyEventType.KeyUp -> !input.down.remove(key)
+            event.nativeKeyEvent.repeatCount != 0 -> key !in input.down
+            event.type == KeyEventType.KeyDown -> { input.down.add(key); false }
+            else -> false
+        }
+    }
+}
+
 /** P01 settings shortcut card: decorative glyph, title and chevron on one list card. */
 @Composable
 fun OpenLessHomeShortcutCard(
@@ -336,9 +386,10 @@ internal fun OpenLessHomeShortcutCard(
     }
     // A captured semantics action reads its clickable node's latest callback. Never
     // update that node in place with the next foreground's authority.
+    val target = modifier.homeInputFocus(actionKey)
     key(actionKey) {
         Box(
-            modifier.clickable(
+            target.clickable(
                 interactionSource = interactions,
                 indication = null,
                 role = Role.Button,
@@ -385,8 +436,9 @@ fun OpenLessEmptyState(
             val candidate = remember(actionKey) { EmptyActionMount(actionKey.hashCode()) }
             val outgoing = remember { mutableStateOf(candidate) }
             if (actionKey != null) SideEffect { outgoing.value = candidate }
+            val target = Modifier.homeInputFocus(actionKey)
             key(if (actionKey == null) outgoing.value else candidate) {
-                OpenLessSemanticButton(label = actionLabel, onClick = { if (actionKey != null) onAction() })
+                OpenLessSemanticButton(label = actionLabel, modifier = target, onClick = { if (actionKey != null) onAction() })
             }
         }
     } else {

@@ -1,5 +1,7 @@
 package com.openless.app.mainui.compose.designsystem
 
+import android.view.KeyEvent
+import android.view.View
 import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
@@ -10,6 +12,10 @@ import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.input.InputMode
+import androidx.compose.ui.input.InputModeManager
+import androidx.compose.ui.platform.LocalInputModeManager
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
@@ -17,8 +23,11 @@ import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.SemanticsNodeInteraction
 import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertHasClickAction
+import androidx.compose.ui.test.assertIsFocused
+import androidx.compose.ui.test.assertIsNotFocused
 import androidx.compose.ui.test.click
 import androidx.compose.ui.test.hasAnyAncestor
+import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createComposeRule
@@ -29,15 +38,18 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.requestFocus
 import androidx.compose.ui.unit.dp
 import com.openless.app.mainui.compose.assembly.SettingsEntry
 import com.openless.app.mainui.compose.bridge.Issue14UiState
 import com.openless.app.mainui.compose.bridge.LifecycleState
+import com.openless.app.mainui.compose.components.fab.GlobalFabSemantics
 import com.openless.app.mainui.compose.history.HistoryListPhase
 import com.openless.app.mainui.compose.history.HistoryUiState
 import com.openless.app.mainui.compose.host.ComposeHostState
 import com.openless.app.mainui.compose.host.ComposeMochiShell
 import com.openless.app.mainui.compose.host.rememberHomeShortcut
+import com.openless.app.mainui.compose.navigation.FabRoute
 import com.openless.app.mainui.compose.overview.OverviewShortcutDestination
 import com.openless.app.mainui.compose.overview.OverviewUiState
 import com.openless.app.mainui.compose.routes.home.HomeRoute
@@ -382,6 +394,80 @@ class HomeShortcutSemanticsTest {
         back.performClick()
         typing.performSemanticsAction(SemanticsActions.OnClick)
         rule.onNodeWithText("当前版本尚未提供打字设置。", useUnmergedTree = true).assertExists()
+    }
+
+    // Back from Market keeps its section; the next overview intent restores my-styles.
+    private val fromMarket = ComposeHostState(
+        bridge = Issue14UiState(lifecycle = LifecycleState.STARTED, route = "overview", section = "marketplace"),
+        history = HistoryUiState(listPhase = HistoryListPhase.Empty),
+    )
+    private val sameHome = fromMarket.copy(bridge = fromMarket.bridge.copy(section = "my-styles"))
+    private val foreground = mutableStateOf(fromMarket)
+    private val typingCard get() = rule.onNodeWithTag(HomeRouteSemantics.shortcut(OverviewShortcutDestination.TypingPrefs))
+    private val startButton get() = rule.onNodeWithText("开始使用")
+
+    private fun focusBeforeReplacement(node: SemanticsNodeInteraction, scroll: Boolean = true): View {
+        lateinit var mode: InputModeManager
+        lateinit var view: View
+        rule.setContent {
+            mode = LocalInputModeManager.current
+            view = LocalView.current
+            ComposeMochiShell(foreground.value, {})
+        }
+        if (scroll) node.performScrollTo()
+        rule.runOnIdle { assertTrue(mode.requestInputMode(InputMode.Keyboard)) }
+        node.requestFocus()
+        node.assertIsFocused()
+        return view
+    }
+
+    private fun checkFreshEnter(node: SemanticsNodeInteraction, expected: String) {
+        val view = focusBeforeReplacement(node)
+        val stale = requireNotNull(node.fetchSemanticsNode().config[SemanticsActions.OnClick].action)
+        fun enter(action: Int) = view.dispatchKeyEvent(KeyEvent(action, KeyEvent.KEYCODE_ENTER))
+        rule.runOnIdle {
+            enter(KeyEvent.ACTION_DOWN)
+            foreground.value = sameHome
+        }
+        node.assertIsFocused()
+        rule.runOnIdle { enter(KeyEvent.ACTION_UP); stale() }
+        rule.onNodeWithTag(NAVIGATION_BACK).assertDoesNotExist()
+        node.assertIsFocused()
+        rule.runOnIdle { enter(KeyEvent.ACTION_DOWN); enter(KeyEvent.ACTION_UP) }
+        rule.onNodeWithText(expected, useUnmergedTree = true).assertExists()
+    }
+
+    @Test fun slotReplacementKeepsTheFocusedNoninitialShortcut() =
+        checkFreshEnter(typingCard, "当前版本尚未提供打字设置。")
+
+    @Test fun slotReplacementKeepsTheFocusedFirstUseAction() =
+        checkFreshEnter(startButton, "当前版本尚未提供添加键盘步骤。")
+
+    @Test fun unfocusedActionsDoNotTakeFocusFromTheFab() {
+        val fab = rule.onNode(hasAnyAncestor(hasTestTag(GlobalFabSemantics.ROOT)) and hasClickAction())
+        focusBeforeReplacement(fab, scroll = false)
+        rule.runOnIdle { foreground.value = sameHome }
+        fab.assertIsFocused()
+    }
+
+    @Test fun coveredHomeLeavesFocusToThePortalAndFab() {
+        focusBeforeReplacement(typingCard)
+        rule.runOnIdle {
+            foreground.value = sameHome.copy(primaryNavigation = sameHome.primaryNavigation.copy(fabMenuOpen = true))
+        }
+        typingCard.assertDoesNotExist()
+        rule.onNodeWithTag(GlobalFabSemantics.route(FabRoute.CURRENT_PAGE)).assertIsFocused()
+        rule.runOnIdle { foreground.value = sameHome }
+        rule.onNode(hasAnyAncestor(hasTestTag(GlobalFabSemantics.ROOT)) and hasClickAction()).assertIsFocused()
+    }
+
+    @Test fun removedFirstUseCannotPassFocusToInstallationOrReclaimItLater() {
+        focusBeforeReplacement(startButton)
+        rule.runOnIdle { foreground.value = sameHome.copy(history = HistoryUiState()) }
+        startButton.assertDoesNotExist()
+        rule.onNodeWithTag(HomeRouteSemantics.shortcut(OverviewShortcutDestination.Installation)).assertIsNotFocused()
+        rule.runOnIdle { foreground.value = sameHome }
+        startButton.assertIsNotFocused()
     }
 
     @Test
