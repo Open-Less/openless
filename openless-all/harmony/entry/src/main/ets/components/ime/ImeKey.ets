@@ -660,12 +660,16 @@ export struct ImeKey {
   private startX: number = 0
   private owner: number = -1
   private repeatDelete(): void {
-    if (!this.pressed || this.owner !== session.bindingVersion()) { this.finish(true); return }
+    if (!this.pressed || this.owner !== session.bindingVersion() || !session.ownsDeletePress(this.deleteToken)) {
+      this.finish(true)
+      return
+    }
     this.consumed = true
     session.backspace(true)
     this.armHold(75, () => this.repeatDelete())
   }
   private holdEpoch: number = 0
+  private deleteToken: number = -1
   private disarmHold(): void {
     this.holdEpoch++
     clearTimeout(this.timer)
@@ -688,7 +692,14 @@ export struct ImeKey {
     if (!this.pressed) return
     this.pointer = -1
     this.pressed = false
-    if (this.label === '⌫') session.endDeletePress()
+    this.capPressed = false
+    this.sliding = false
+    if (this.deleteToken >= 0) {
+      const owned = session.ownsDeletePress(this.deleteToken)
+      this.deleteToken = -1
+      if (!owned) { this.deleteSteps = -1; return }
+      session.endDeletePress()
+    }
     if (this.deleteSteps >= 0) {
       if (!cancel && this.deleteSteps > 0 && this.live && this.owner === session.bindingVersion()) {
         session.actorDeleteGesture(this.deleteSteps, true, false)
@@ -696,13 +707,11 @@ export struct ImeKey {
       this.deleteSteps = -1
       return
     }
-    this.sliding = false
     if (this.dragging || this.owner !== session.bindingVersion()) return
     if (this.consumed && this.hold === 'voice') {
       if (cancel) session.cancelVoiceHold()
       else session.releaseVoiceHold()
     } else if (!cancel && !this.consumed) { this.tapKey() }
-    this.capPressed = false
   }
 
   aboutToDisappear(): void {
@@ -746,7 +755,7 @@ export struct ImeKey {
       this.pressed = true
       this.consumed = false
       if (this.label === '⌫') {
-        session.beginDeletePress()
+        this.deleteToken = session.beginDeletePress()
         this.armHold(this.delay, () => this.repeatDelete())
       } else if (this.hold === 'voice') {
         this.armHold(this.delay, () => {

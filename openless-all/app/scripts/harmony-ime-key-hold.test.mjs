@@ -51,7 +51,17 @@ function fixture(label = '空格') {
     label, hold: label === '空格' ? 'voice' : '', delay: 350, deleteSteps: -1, pointer: -1,
     live: true, tapKey: () => effects.push(['tap']), cancelChoice() {}, hideModeOverlay() {},
   });
-  return { cap, session, effects, timers, sandbox,
+  const source = read('../../harmony/entry/src/main/ets/inputmethod/InputSession.ets');
+  const state = source.slice(source.indexOf('  private deletePress:'), source.indexOf('  private reserveEdit('));
+  vm.runInNewContext(transpile(`export class Press { ${state} }`), sandbox);
+  const press = new sandbox.exports.Press();
+  for (const method of ['beginDeletePress', 'endDeletePress', 'ownsDeletePress']) {
+    session[method] = (...args) => {
+      if (method !== 'ownsDeletePress') effects.push([method]);
+      return press[method](...args);
+    };
+  }
+  return { cap, session, effects, timers, sandbox, press,
     fire() {
       assert.equal(timers.size, 1);
       const [[id, timer]] = timers;
@@ -98,6 +108,21 @@ test('current: rebind before voice Up never moves the new editor’s voice hold'
   cap.touch(event(TouchType.Up, 1, 20, 90));
   assert.deepEqual(effects, [['startVoice', true]]);
 });
+
+for (const terminal of ['timer', 'up', 'unmount']) {
+  test(`current: stale delete ${terminal} cannot affect a newer press`, () => {
+    const { cap, session, effects, press, fire } = fixture('⌫');
+    cap.touch(event(TouchType.Down));
+    session.beginDeletePress();
+    if (terminal === 'timer') fire();
+    if (terminal === 'up') cap.touch(event(TouchType.Up));
+    cap.aboutToDisappear();
+    assert.equal(press.deleteHeld, true);
+    assert.equal(effects.some(([name]) => name === 'backspace' || name === 'tap'), false);
+    session.endDeletePress();
+    assert.equal(press.deleteHeld, false);
+  });
+}
 
 test('current: delete repeats at 75ms; cancel stops repeat without a final tap', () => {
   const { cap, effects, timers, fire } = fixture('⌫');

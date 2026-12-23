@@ -1215,7 +1215,8 @@ class InputSession {
   private repeatPending: boolean = false;
   private deletePress: number = 0;
   private deleteHeld: boolean = false;
-  beginDeletePress(): void { this.deletePress++; this.deleteHeld = true; }
+  beginDeletePress(): number { this.deletePress++; this.deleteHeld = true; return this.deletePress; }
+  ownsDeletePress(press: number): boolean { return this.deleteHeld && press === this.deletePress; }
   endDeletePress(): void { this.deletePress++; this.deleteHeld = false; }
   private reserveEdit(): boolean {
     if (this.pendingEdits >= 32) { imeStorage.setOrCreate('status', '输入队列已满，本次输入未接收，请稍后重试'); return false; }
@@ -2636,7 +2637,7 @@ class InputSession {
     this.playKeySound('function');
     if(this.liveQuarantined)return;
     const press = this.deletePress;
-    const valid = (): boolean => !repeat || (this.deleteHeld && press === this.deletePress);
+    const valid = (): boolean => !repeat || this.ownsDeletePress(press);
     if(this.live){this.live.backspace(repeat ? valid : undefined, !handwriting);return;}
     if (repeat) this.repeatPending = true;
     this.rimeOperation('backspace', '', false, undefined, undefined, undefined, valid,
