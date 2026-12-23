@@ -122,6 +122,19 @@ async function controllerTest() {
   console.log('controller: prefix adoption preserves tail with zero external writes; stale rows fail closed');
 }
 
+// Exercise the production presentation copy, identity lease and tap dispatch,
+// not just controller.choose(original), which bypasses the keyboard boundary.
+function presentation(controller) {
+  const src = fs.readFileSync(path.join(root, 'inputmethod/InputSession.ets'), 'utf8');
+  const publish = src.slice(src.indexOf('const stable = this.liveRaw === raw'), src.indexOf("imeStorage.setOrCreate('actorBlocked',this.liveQuarantined);", src.indexOf('const stable = this.liveRaw === raw')));
+  const tap = src.slice(src.indexOf('  selectActorCandidate(row:LiveRow)'), src.indexOf('  // ---- Assistant (polish'));
+  const code = ts.transpileModule(`class Keyboard { publish(raw, rows, generation) { ${publish} } ${tap} }`,
+    { compilerOptions: { target: ts.ScriptTarget.ES2020 } }).outputText;
+  const key = (...parts) => JSON.stringify(parts);
+  const keyboard = new Function('actorSlotKey', 'candidateContentKey', code + ';return new Keyboard()')(key, key);
+  return Object.assign(keyboard, { live: controller, segmentHandles: new Map(), exposedLiveRows: [], playKeySound() {} });
+}
+
 async function productionPathTest(useSpace = false) {
   for (const action of ['choose', 'space']) {
     const fixture = makeController(true);
@@ -159,13 +172,25 @@ async function productionPathTest(useSpace = false) {
   const first = h.renders.at(-1).rows.find(row => row.id.startsWith('segment:'));
   assert.ok(first, 'normal plan/publish query must expose partial rows');
   assert.equal(first.text, '你');
-  c.choose(first);
+  const keyboard = presentation(c);
+  keyboard.publish('nihao', h.renders.at(-1).rows, 1);
+  const displayed = keyboard.liveRows.find(r => r.id === first.id);
+  assert.notEqual(displayed, first);
+  keyboard.selectActorCandidate({ ...displayed });
+  await c.tail;
+  assert.equal(c.raw, 'nihao', 'copied presentation cannot impersonate a live row');
+  keyboard.selectActorCandidate(displayed);
   await c['tail'];
   assert.equal(c['raw'], '你hao');
   const final = h.renders.at(-1).rows.find(row => row.id.startsWith('segment:'));
   assert.ok(final, 'full-consumption 好 suffix candidate must remain selectable');
   assert.equal(final.text, '好');
-  if (useSpace) c.space(); else c.choose(final);
+  keyboard.publish('你hao', h.renders.at(-1).rows, 1);
+  keyboard.selectActorCandidate(displayed);
+  await c.tail;
+  assert.equal(c.raw, '你hao');
+  assert.equal(h.writes, 0);
+  if (useSpace) c.space(); else keyboard.selectActorCandidate(keyboard.liveRows.find(r => r.id === final.id));
   await c['tail'];
   const beforeLock = h.calls.filter(([op]) => op === 'dispatch').map(([, , payload]) => JSON.parse(payload).command);
   const lock = beforeLock.findIndex(cmd => cmd.command === 'lock_and_commit');

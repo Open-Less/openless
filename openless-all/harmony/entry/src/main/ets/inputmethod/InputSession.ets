@@ -302,6 +302,7 @@ class InputSession {
           // Revoke old click authority immediately; build presentation only once
           // for the latest payload at the next native frame.
           this.liveRows=[];
+          this.segmentHandles.clear();
           this.actorPresentation.offer(() => {
             if (this.live !== controller || generation !== this.generation || this.actorSuspended) return;
             const stable = this.liveRaw === raw && rows.length > 0 && this.exposedLiveRows.length > 0 && rows[0].revision === this.exposedLiveRows[0].revision;
@@ -324,10 +325,15 @@ class InputSession {
             }
             // Missing/changed handles leave inert slots until the next input/page
             // lease. They have no commit authority and cannot shift a neighbour.
+            this.segmentHandles.clear();
             this.liveRows=exposed.filter((old: LiveRow) => {
               const identity = actorSlotKey(old.id, old.text);
               const next = current.get(identity);
-              return !duplicates.has(identity) && next !== undefined && next.text === old.text && next.revision === old.revision;
+              if (duplicates.has(identity) || !next || next.text !== old.text || next.revision !== old.revision) return false;
+              // The controller keys segment ownership by object identity. The
+              // presentation copy must never be substituted for that handle.
+              if (next.id.startsWith('segment:')) this.segmentHandles.set(old, next);
+              return true;
             });
             this.exposedLiveRows=exposed;this.liveRaw=raw;
             imeStorage.setOrCreate('actorBlocked',this.liveQuarantined);
@@ -357,7 +363,15 @@ class InputSession {
   }
   selectActorCandidate(row:LiveRow):void{if(this.liveQuarantined||!this.live||!this.liveRows.includes(row)||
     row.consumeStart!==-1||row.consumeEnd!==-1||!row.source||
-    row.contentKey!==candidateContentKey(row.source,row.id,row.text,-1,-1))return;this.playKeySound('selection');if(row.id==='clear_recall'){this.live.clearField(true);return;}if(row.id==='delete_recall'){this.live.deleteGesture(0,true,true);return;}if(row.id.startsWith('t9:')){this.live.selectT9(row);return;}if(row.id.startsWith('clip')){this.live.clipboardAction(row);return;}if(row.id.startsWith('suggestion:')){this.live.chooseSuggestion(row);return;}if(row.id.startsWith('page:')){this.exposedLiveRows=[];this.liveRows=[];this.live.showPage(Number(row.id.split(':')[1]));return;}if(row.id==='glide')this.live.adopt(row);else if(row.id==='prediction')this.live.adopt(row,true);else this.live.choose(row);}
+    row.contentKey!==candidateContentKey(row.source,row.id,row.text,-1,-1))return;
+    if (row.id.startsWith('segment:')) {
+      const handle = this.segmentHandles.get(row);
+      if (!handle || handle.id !== row.id || handle.text !== row.text || handle.revision !== row.revision) return;
+      this.playKeySound('selection');
+      this.live.choose(handle);
+      return;
+    }
+    this.playKeySound('selection');if(row.id==='clear_recall'){this.live.clearField(true);return;}if(row.id==='delete_recall'){this.live.deleteGesture(0,true,true);return;}if(row.id.startsWith('t9:')){this.live.selectT9(row);return;}if(row.id.startsWith('clip')){this.live.clipboardAction(row);return;}if(row.id.startsWith('suggestion:')){this.live.chooseSuggestion(row);return;}if(row.id.startsWith('page:')){this.exposedLiveRows=[];this.liveRows=[];this.segmentHandles.clear();this.live.showPage(Number(row.id.split(':')[1]));return;}if(row.id==='glide')this.live.adopt(row);else if(row.id==='prediction')this.live.adopt(row,true);else this.live.choose(row);}
   // ---- Assistant (polish / translation) fallback ----
   // The live controller only exists when the experimental actor engine started,
   // which needs actorEnabled + a semantic-evidence provider API 23 cannot give.
@@ -1291,6 +1305,7 @@ class InputSession {
   private exposedHandles: CandidateHandle[] = [];
   private candidateLease: number = 0;
   private liveRows: LiveRow[] = [];
+  private segmentHandles: Map<LiveRow, LiveRow> = new Map<LiveRow, LiveRow>();
   private exposedLiveRows: LiveRow[] = [];
   private liveRaw: string = '';
   bindPresentationFrame(schedule: (apply: () => void) => void): void {
@@ -1325,6 +1340,7 @@ class InputSession {
     this.presentation.cancel();
     this.actorPresentation.cancel();
     this.liveRows = [];
+    this.segmentHandles.clear();
     this.exposedLiveRows = [];
     this.exposedCandidates = [];
     this.cloudChoices = [];
