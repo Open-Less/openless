@@ -8,6 +8,7 @@ pub use openless_core::{
 };
 
 pub mod ask_target;
+pub mod backend_options;
 mod audio;
 mod mpris;
 pub mod notifications;
@@ -37,6 +38,7 @@ mod voice_activation;
 pub use voice_activation::LinuxVoiceActivationRuntime;
 mod capabilities;
 mod routes;
+pub use routes::insertion_sent_for;
 mod credentials;
 #[cfg(target_os = "linux")]
 mod systemd_credentials;

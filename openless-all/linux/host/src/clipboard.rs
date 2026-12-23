@@ -112,6 +112,10 @@ impl RevisionClock {
     }
 }
 static SERVICE: OnceLock<Mutex<Recovery>> = OnceLock::new();
+// OPENLESS_LINUX_BACKEND_CLIPBOARD may name `native` (see clipboard_fallback);
+// this worker only ever connects the protocol stack it can actually open —
+// Wayland `ext-data-control`/`wlr-data-control` when WAYLAND_DISPLAY is set,
+// otherwise X11 — and never force-opens an inapplicable one.
 // Settings must not start or recover a clipboard thread, or wait for creation.
 pub(crate) fn passive_status() -> Option<bool> {
     let recovery = SERVICE.get()?.try_lock().ok()?;

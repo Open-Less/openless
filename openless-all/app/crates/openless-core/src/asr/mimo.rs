@@ -27,6 +27,7 @@ pub struct MimoBatchASR {
     provider_name: &'static str,
     prompt: Option<&'static str>,
     audio_data_url: bool,
+    retry_count: u8,
     cancelled: std::sync::atomic::AtomicBool,
     buffer: Mutex<Vec<u8>>,
 }
@@ -40,6 +41,7 @@ impl MimoBatchASR {
             provider_name: "MiMo",
             prompt: None,
             audio_data_url: true,
+            retry_count: 3,
             cancelled: Default::default(),
             buffer: Mutex::new(Vec::new()),
         }
@@ -53,9 +55,15 @@ impl MimoBatchASR {
             provider_name: "OrcaRouter",
             prompt: Some(ORCAROUTER_TRANSCRIPTION_PROMPT),
             audio_data_url: false,
+            retry_count: 3,
             cancelled: Default::default(),
             buffer: Mutex::new(Vec::new()),
         }
+    }
+
+    pub fn with_retry_count(mut self, retry_count: u8) -> Self {
+        self.retry_count = retry_count.min(5);
+        self
     }
 
     pub async fn transcribe(&self) -> Result<RawTranscript> {
@@ -82,8 +90,11 @@ impl MimoBatchASR {
         let duration_ms = pcm_duration_ms(pcm);
         let chunks = split_pcm_by_duration(pcm, MIMO_MAX_CHUNK_DURATION_MS);
         let mut texts = Vec::with_capacity(chunks.len());
-        let mut budget =
-            super::batch_retry::Budget::new(&self.cancelled, std::time::Duration::from_secs(120));
+        let mut budget = super::batch_retry::Budget::with_retry_count(
+            &self.cancelled,
+            std::time::Duration::from_secs(120),
+            self.retry_count,
+        );
         for chunk in chunks {
             texts.push(self.transcribe_chunk(chunk, &mut budget).await?);
         }
@@ -328,6 +339,20 @@ mod tests {
     use std::time::{Duration, Instant};
 
     #[test]
+    fn mimo_retry_count_defaults_to_three_zero_disables_and_illegal_clamps() {
+        let default = MimoBatchASR::new("k".into(), "http://127.0.0.1".into(), "m".into());
+        assert_eq!(default.retry_count, 3);
+        let zero =
+            MimoBatchASR::new("k".into(), "http://127.0.0.1".into(), "m".into())
+                .with_retry_count(0);
+        assert_eq!(zero.retry_count, 0);
+        let clamped =
+            MimoBatchASR::new_orcarouter("k".into(), "http://127.0.0.1".into(), "m".into())
+                .with_retry_count(u8::MAX);
+        assert_eq!(clamped.retry_count, 5);
+    }
+
+    #[test]
     fn mimo_url_targets_chat_completions() {
         assert_eq!(
             mimo_chat_completions_url("https://api.xiaomimimo.com/v1").unwrap(),
@@ -496,6 +521,26 @@ mod tests {
         assert_eq!(transcript.text, "hello world");
         assert_eq!(transcript.duration_ms, 181_000);
         server.join().unwrap();
+    }
+
+    #[tokio::test]
+    async fn mimo_retry_count_zero_makes_single_attempt_after_connect_failure() {
+        // Synthetic refused listener: connecting refuses immediately; budget with
+        // retry_count=0 must surface the error without resending.
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        drop(listener);
+        let asr = MimoBatchASR::new(
+            "key".to_string(),
+            format!("http://{}", addr),
+            DEFAULT_MODEL.to_string(),
+        )
+        .with_retry_count(0);
+        asr.consume_pcm_chunk(&vec![0u8; 32_000]);
+        let started = Instant::now();
+        let error = asr.transcribe().await.unwrap_err().to_string();
+        assert!(error.contains("MiMo ASR HTTP request failed"), "{error}");
+        assert!(started.elapsed() < Duration::from_secs(5));
     }
 
     fn read_http_request(stream: &mut std::net::TcpStream) -> Vec<u8> {

@@ -18,6 +18,7 @@ pub struct ElevenLabsBatchASR {
     api_key: String,
     base_url: String,
     model: String,
+    retry_count: u8,
     cancelled: std::sync::atomic::AtomicBool,
     buffer: Mutex<Vec<u8>>,
 }
@@ -28,9 +29,15 @@ impl ElevenLabsBatchASR {
             api_key,
             base_url,
             model,
+            retry_count: 3,
             cancelled: Default::default(),
             buffer: Mutex::new(Vec::new()),
         }
+    }
+
+    pub fn with_retry_count(mut self, retry_count: u8) -> Self {
+        self.retry_count = retry_count.min(5);
+        self
     }
 
     pub async fn transcribe(&self) -> Result<RawTranscript> {
@@ -60,7 +67,11 @@ impl ElevenLabsBatchASR {
 
         let duration_ms = pcm_duration_ms(pcm);
         let request_timeout = transcribe_timeout(duration_ms as f64 / 1000.0);
-        let mut budget = super::batch_retry::Budget::new(&self.cancelled, request_timeout);
+        let mut budget = super::batch_retry::Budget::with_retry_count(
+            &self.cancelled,
+            request_timeout,
+            self.retry_count,
+        );
         let samples: Vec<i16> = pcm
             .as_chunks::<2>()
             .0
@@ -232,6 +243,21 @@ mod tests {
     use std::sync::Arc;
     use std::thread;
     use std::time::{Duration, Instant};
+
+    #[test]
+    fn elevenlabs_retry_count_defaults_to_three_zero_disables_and_illegal_clamps() {
+        let default =
+            ElevenLabsBatchASR::new("k".into(), "http://127.0.0.1/v1".into(), "m".into());
+        assert_eq!(default.retry_count, 3);
+        let zero =
+            ElevenLabsBatchASR::new("k".into(), "http://127.0.0.1/v1".into(), "m".into())
+                .with_retry_count(0);
+        assert_eq!(zero.retry_count, 0);
+        let clamped =
+            ElevenLabsBatchASR::new("k".into(), "http://127.0.0.1/v1".into(), "m".into())
+                .with_retry_count(u8::MAX);
+        assert_eq!(clamped.retry_count, 5);
+    }
 
     #[test]
     fn url_targets_speech_to_text() {
@@ -468,6 +494,24 @@ mod tests {
         redirect_server.join().unwrap();
         target_server.join().unwrap();
         assert!(!followed.load(Ordering::SeqCst));
+    }
+
+    #[tokio::test]
+    async fn elevenlabs_retry_count_zero_makes_single_attempt_after_connect_failure() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        drop(listener);
+        let asr = ElevenLabsBatchASR::new(
+            "key".to_string(),
+            format!("http://{}/v1", addr),
+            DEFAULT_MODEL.to_string(),
+        )
+        .with_retry_count(0);
+        asr.consume_pcm_chunk(&vec![0u8; 32_000]);
+        let started = Instant::now();
+        let error = asr.transcribe().await.unwrap_err().to_string();
+        assert!(error.contains("ElevenLabs ASR HTTP request failed"), "{error}");
+        assert!(started.elapsed() < Duration::from_secs(5));
     }
 
     #[tokio::test]

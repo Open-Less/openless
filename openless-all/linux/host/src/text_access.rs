@@ -1052,7 +1052,7 @@ impl InsertionTarget {
     /// Ctrl+V is dispatched, so the field commits asynchronously; sampling once
     /// (a 40ms window) misread a successful paste as `Missed` and the router
     /// would then insert the same text again through the next route.
-    const VERIFY_POLLS: usize = 5;
+    const VERIFY_POLLS: usize = 25;
     const VERIFY_POLL_DELAY: Duration = Duration::from_millis(60);
 
     /// Lightweight read-only check used by the insertion router. It never
@@ -1153,6 +1153,14 @@ impl InsertionTarget {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn verification_window_is_bounded_to_about_one_and_a_half_seconds() {
+        let window = InsertionTarget::VERIFY_POLL_DELAY
+            .saturating_mul((InsertionTarget::VERIFY_POLLS - 1) as u32);
+        assert!(window <= Duration::from_millis(1_500));
+        assert!(InsertionTarget::VERIFY_POLLS > 1);
+    }
+
     #[test]
     fn only_follow_a_verified_unselected_caret() {
         let start = Position { count: 3, caret: 1, selection: None };

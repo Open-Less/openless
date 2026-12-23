@@ -127,6 +127,13 @@ pub trait Platform: SettingsRuntime {
     fn poll_offline_caption(&self, _id: openless_core::SessionId) -> Option<String> {
         None
     }
+    /// Linux host temporary flag: true only while the exact session's real
+    /// `session.finish` has returned Ok and read-back verification is still
+    /// pending. Default false so non-Linux/test platforms never claim sent.
+    #[cfg(target_os = "linux")]
+    fn insertion_sent(&self, _id: openless_core::SessionId) -> bool {
+        false
+    }
     fn play(&self, path: std::path::PathBuf, state: Arc<Transport>) -> Result<()>;
 }
 

@@ -1100,10 +1100,12 @@ fn start_linux_recording(
 
         (thread, stop, runtime_error, None, startup_rx)
     };
-    match startup_rx.recv() {
+    match startup_rx.recv_timeout(std::time::Duration::from_secs(10)) {
         Ok(Ok(())) => {
-            let mute = if mute_during_recording {
-                match crate::audio_mute::AudioMuteGuard::activate() {
+            // Neither media discovery nor sink control is part of ordinary capture.
+            let (media, mute) = if mute_during_recording && !stop.load(std::sync::atomic::Ordering::Acquire) {
+                let media = crate::mpris::MediaLease::start(&stop);
+                let mute = match crate::audio_mute::AudioMuteGuard::activate() {
                     Ok(guard) => Some(guard),
                     Err(error) => {
                         log::warn!(
@@ -1111,9 +1113,10 @@ fn start_linux_recording(
                         );
                         None
                     }
-                }
+                };
+                (media, mute)
             } else {
-                None
+                (None, None)
             };
             let reference = reference_queue.and_then(|queue| {
                 let preferred =
@@ -1129,7 +1132,6 @@ fn start_linux_recording(
                     }
                 }
             });
-            let media = crate::mpris::MediaLease::start(&stop, mute_during_recording, mute.is_some());
             Ok(Box::new(LinuxActiveRecording {
                 media,
                 stop,
@@ -1147,10 +1149,12 @@ fn start_linux_recording(
             Err(error)
         }
         Err(error) => {
+            stop.store(true, std::sync::atomic::Ordering::Release);
+            thread.thread().unpark();
             let _ = thread.join();
             Err(BackendError::new(
                 BackendErrorCode::Platform,
-                format!("Linux recorder thread exited during startup: {error}"),
+                format!("Linux recorder startup did not complete: {error}"),
             ))
         }
     }
@@ -1229,12 +1233,21 @@ fn open_audio_stream(
         BackendErrorCode::Platform,
         "no Linux audio backend is available",
     ));
+    // Enumerate hosts once and share one first-frame deadline across all
+    // backends, instead of re-probing hosts and re-waiting up to 2s per
+    // backend before the microphone is considered open.
+    let hosts = cpal::available_hosts();
+    let first_frame_deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
     for backend in audio_backend_order() {
         if stop.load(std::sync::atomic::Ordering::Acquire) {
             break;
         }
-        let Some(host_id) = cpal::available_hosts()
-            .into_iter()
+        if !passive && std::time::Instant::now() >= first_frame_deadline {
+            break;
+        }
+        let Some(host_id) = hosts
+            .iter()
+            .copied()
             .find(|id| id.name().eq_ignore_ascii_case(backend))
         else {
             continue;
@@ -1260,6 +1273,7 @@ fn open_audio_stream(
             reference_slot,
             system_echo,
             passive,
+            first_frame_deadline,
         ) {
             Ok(stream) => return Ok(stream),
             Err(error) if error.code == BackendErrorCode::PermissionDenied => return Err(error),
@@ -1480,7 +1494,7 @@ pub fn start_reference_capture(
             )
         })?;
 
-    match startup_rx.recv() {
+    match startup_rx.recv_timeout(std::time::Duration::from_secs(3)) {
         Ok(Ok(())) => Ok(ReferenceCapture {
             stop,
             thread: Some(thread),
@@ -1490,10 +1504,12 @@ pub fn start_reference_capture(
             Err(error)
         }
         Err(error) => {
+            stop.store(true, std::sync::atomic::Ordering::Release);
+            thread.thread().unpark();
             let _ = thread.join();
             Err(BackendError::new(
                 BackendErrorCode::Platform,
-                format!("AEC reference thread exited during startup: {error}"),
+                format!("AEC reference startup did not complete: {error}"),
             ))
         }
     }
@@ -1542,6 +1558,7 @@ fn try_start_audio_stream(
     reference_slot: &Arc<std::sync::Mutex<Option<Arc<openless_core::ReferenceAudioBuffer>>>>,
     echo_cancellation_enabled: bool,
     passive: bool,
+    first_frame_deadline: std::time::Instant,
 ) -> Result<LinuxAudioStreams, BackendError> {
     let mut device = select_input_device(host, preferred_device_name).map_err(|error| {
         BackendError::new(error.code, format!("{backend} backend: {}", error.message))
@@ -1549,7 +1566,8 @@ fn try_start_audio_stream(
     set_monitor_passive(&mut device, passive);
     let (stream, gate) = try_start_microphone_stream(&device, backend, frame_tx, stop, runtime_error)?;
     // Passive settings meters may not receive data until another client is active.
-    gate.commit(frame_tx, stop, passive, std::time::Duration::from_secs(2))?;
+    let first_frame_wait = first_frame_deadline.saturating_duration_since(std::time::Instant::now());
+    gate.commit(frame_tx, stop, passive, first_frame_wait)?;
     let reference_stream = if echo_cancellation_enabled && backend != "alsa" {
         match start_reference_stream(host, backend, reference_slot, stop) {
             Ok(stream) => Some(stream),

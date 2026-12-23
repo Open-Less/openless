@@ -5,8 +5,9 @@ use openless_core::{
 };
 use std::sync::{
     atomic::{AtomicBool, Ordering},
-    Arc, Mutex,
+    Arc, Mutex, OnceLock,
 };
+use std::time::{Duration, Instant};
 
 pub(crate) type Probe<'a, T> = Box<dyn FnOnce() -> Option<T> + 'a>;
 
@@ -26,6 +27,40 @@ pub(crate) enum WriteVerification {
 }
 
 pub(crate) type Verifier = Arc<dyn Fn(&str) -> WriteVerification + Send + Sync>;
+
+/// Short-lived, session-bound "real finish dispatched" flag. Set only after
+/// a route's `session.finish` returned Ok (Inserted|PasteSent) and before
+/// read-back verification begins, so the capsule can show "已发送" during the
+/// verification wait without fabricating a verified result. Cleared when
+/// verification completes, on cancel, or after `INSERTION_SENT_TTL`.
+const INSERTION_SENT_TTL: Duration = Duration::from_secs(3);
+fn insertion_sent() -> &'static Mutex<std::collections::HashMap<SessionId, Instant>> {
+    static SENT: OnceLock<Mutex<std::collections::HashMap<SessionId, Instant>>> = OnceLock::new();
+    SENT.get_or_init(|| Mutex::new(std::collections::HashMap::new()))
+}
+/// Mark `id` as dispatched. Only callable after a real Ok finish.
+pub(crate) fn mark_insertion_sent(id: SessionId) {
+    let mut sent = insertion_sent().lock().unwrap();
+    let now = Instant::now();
+    sent.retain(|_, at| now.duration_since(*at) < INSERTION_SENT_TTL);
+    sent.insert(id, now);
+}
+/// True only if `id` was marked and the mark has not expired; expired marks
+/// are dropped. Bound to the exact session id — never a global flag.
+pub fn insertion_sent_for(id: SessionId) -> bool {
+    let mut sent = insertion_sent().lock().unwrap();
+    match sent.get(&id) {
+        Some(at) if Instant::now().duration_since(*at) < INSERTION_SENT_TTL => true,
+        Some(_) => {
+            sent.remove(&id);
+            false
+        }
+        None => false,
+    }
+}
+pub(crate) fn clear_insertion_sent(id: SessionId) {
+    insertion_sent().lock().unwrap().remove(&id);
+}
 
 struct Routes {
     routes: Vec<Arc<dyn TextInserter>>,
@@ -175,6 +210,9 @@ impl TextInsertionSession for Session {
                     ));
                 }
                 let result = session.finish(text.clone()).await;
+                if matches!(&result, Ok(InsertOutcome::Inserted | InsertOutcome::PasteSent)) {
+                    mark_insertion_sent(this.session_id);
+                }
                 let last_route = index + 1 == routes;
                 let streamed = this.streamed.load(Ordering::Acquire);
                 // An unchanged snapshot cannot exclude a pending IME commit.
@@ -186,9 +224,28 @@ impl TextInsertionSession for Session {
                     Ok(InsertOutcome::Inserted | InsertOutcome::PasteSent) => {
                         // PasteSent is the existing dispatch-only receipt. No
                         // verifier, a timeout or a focus change is not proof.
-                        Ok(match this.verified(&text).await {
-                            WriteVerification::Written => InsertOutcome::Inserted,
-                            WriteVerification::Unknown => InsertOutcome::PasteSent,
+                        // Focus loss / lock screen must not be read as
+                        // verified: skip read-back entirely and keep the
+                        // dispatch-only receipt without re-dispatching.
+                        // Cancelled / lock-screen after a real dispatch must
+                        // not read back as verified, and must not re-dispatch:
+                        // keep the dispatch-only receipt as the final result
+                        // (it is already sent; only confirmation is unknown).
+                        let blocked = this.cancelled.load(Ordering::Acquire)
+                            || crate::session_lifecycle::capture_blocked();
+                        let verification = if blocked {
+                            WriteVerification::Unknown
+                        } else {
+                            this.verified(&text).await
+                        };
+                        let believed = verification == WriteVerification::Written
+                            && !this.cancelled.load(Ordering::Acquire)
+                            && !crate::session_lifecycle::capture_blocked();
+                        clear_insertion_sent(this.session_id);
+                        Ok(if believed {
+                            InsertOutcome::Inserted
+                        } else {
+                            InsertOutcome::PasteSent
                         })
                     }
                     other => other,
@@ -198,6 +255,7 @@ impl TextInsertionSession for Session {
                 }
             }
             let Some(result) = last else {
+                clear_insertion_sent(this.session_id);
                 crate::dictation_references::retire(this.session_id);
                 return Err(BackendError::new(
                     BackendErrorCode::Unsupported,
@@ -210,6 +268,7 @@ impl TextInsertionSession for Session {
     }
     fn cancel(&self) -> BoxFuture<'static, Result<(), BackendError>> {
         self.cancelled.store(true, Ordering::Release);
+        clear_insertion_sent(self.session_id);
         let sessions = self.sessions.clone();
         let session_id = self.session_id;
         let retention = self.retention.clone();
@@ -576,6 +635,48 @@ mod tests {
         let (session, calls) = session(&[None, None], None, false);
         assert_eq!(session.finish("text".into()).await, Ok(InsertOutcome::PasteSent));
         assert_eq!(calls.load(Ordering::Relaxed), 1);
+    }
+
+    #[test]
+    fn insertion_sent_is_session_bound_and_expires() {
+        let a = SessionId::new();
+        let b = SessionId::new();
+        assert!(!insertion_sent_for(a));
+        mark_insertion_sent(a);
+        assert!(insertion_sent_for(a));
+        assert!(!insertion_sent_for(b), "flag is bound to its session id");
+        clear_insertion_sent(a);
+        assert!(!insertion_sent_for(a));
+        // An expired mark reads as not sent and is dropped.
+        insertion_sent().lock().unwrap().insert(b, Instant::now() - Duration::from_secs(10));
+        assert!(!insertion_sent_for(b));
+        assert!(!insertion_sent().lock().unwrap().contains_key(&b));
+    }
+
+    #[tokio::test]
+    async fn dispatched_flag_visible_during_verification_only() {
+        let id = SessionId::new();
+        let during = Arc::new(Mutex::new(None));
+        let seen = during.clone();
+        let verify: Option<Verifier> = Some(Arc::new(move |_: &str| {
+            *seen.lock().unwrap() = Some(insertion_sent_for(id));
+            WriteVerification::Written
+        }) as Verifier);
+        let (mut session, calls) = session(&[None, None], verify, false);
+        session.session_id = id;
+        session.sessions[0] = Arc::new(Fake(None, calls.clone(), InsertOutcome::PasteSent));
+        assert_eq!(session.finish("text".into()).await, Ok(InsertOutcome::Inserted));
+        assert_eq!(*during.lock().unwrap(), Some(true), "real Ok finish marks sent before read-back");
+        assert!(!insertion_sent_for(id), "flag cleared once verification completes");
+    }
+
+    #[tokio::test]
+    async fn no_dispatch_on_failure_never_marks_sent() {
+        let id = SessionId::new();
+        let (mut session, _calls) = session(&[Some(BackendErrorCode::Internal)], None, false);
+        session.session_id = id;
+        assert!(session.finish("text".into()).await.is_err());
+        assert!(!insertion_sent_for(id));
     }
 
     #[tokio::test]

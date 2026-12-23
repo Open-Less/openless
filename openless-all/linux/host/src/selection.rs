@@ -35,10 +35,11 @@ impl SelectionBackendPriorityHandle {
         }
     }
     pub fn get(&self) -> Vec<LinuxSelectionBackend> {
-        self.inner
+        let saved = self.inner
             .read()
             .map(|guard| normalize_linux_selection_backend_priority(&guard))
-            .unwrap_or_else(|_| default_linux_selection_backend_priority())
+            .unwrap_or_else(|_| default_linux_selection_backend_priority());
+        crate::backend_options::ordered("selection", saved, |b| b.id())
     }
 }
 static SELECTION_BACKEND_PRIORITY: LazyLock<SelectionBackendPriorityHandle> =

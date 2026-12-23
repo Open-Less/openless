@@ -99,6 +99,10 @@ pub struct Overlay {
     jobs: Vec<State>,
     epoch: u64,
     preview: bool,
+    /// Linux: session currently being polled for the host's dispatched flag
+    /// while its phase is Inserting (verification still pending).
+    #[cfg(target_os = "linux")]
+    insertion_poll: Option<SessionId>,
 }
 
 #[cfg(target_os = "linux")]
@@ -192,6 +196,10 @@ impl Overlay {
             self.local_caption = LocalCaption::default();
         }
         self.transcript_through = 0;
+        #[cfg(target_os = "linux")]
+        {
+            self.insertion_poll = None;
+        }
     }
     fn show(
         &mut self,
@@ -391,7 +399,11 @@ fn payload(state: &State) -> CapsulePayload {
         session_id: state.session_id.map(|id| id.to_string()),
         level: state.level,
         elapsed_ms: state.elapsed_ms,
-        message: state.message.clone(),
+        // Inserting has no distinct CapsuleState; carry a sentinel that
+        // present_capsule localizes instead of showing "thinking".
+        message: (state.phase == D::Inserting)
+            .then(|| "__capsule_inserting__".to_string())
+            .or_else(|| state.message.clone()),
         warming: state.phase == D::Starting
             || state.phase == D::Recording && !state.recording_ready,
         operating: false,
@@ -741,6 +753,32 @@ impl Workspace {
     }
 
     fn present_capsule(&mut self, mut payload: CapsulePayload, seq: u64, cx: &mut Context<Self>) {
+        #[cfg(target_os = "linux")]
+        if payload.message.as_deref() == Some("__capsule_inserting__") {
+            // Only the host flag bound to this exact session may upgrade
+            // "正在插入…" to "已发送"; never infer sent from phase alone.
+            let dispatched = payload.session_id.as_deref().and_then(|s| {
+                uuid::Uuid::parse_str(s).ok().map(SessionId::from_uuid)
+            }).is_some_and(|id| self.desktop.platform.insertion_sent(id));
+            payload.message = Some(self.t(if dispatched {
+                "desktop.linuxInsertionDispatched"
+            } else {
+                "desktop.capsuleInserting"
+            }).to_string());
+            // Start polling on the first Inserting frame: the host flag is
+            // set only after the real finish returns, which may land after
+            // this frame. The poll re-checks the exact session id.
+            if let Some(id) = payload.session_id.as_deref().and_then(|s| {
+                    uuid::Uuid::parse_str(s).ok().map(SessionId::from_uuid)
+                })
+            {
+                self.start_insertion_sent_poll(id, seq, cx);
+            }
+        }
+        #[cfg(not(target_os = "linux"))]
+        if payload.message.as_deref() == Some("__capsule_inserting__") {
+            payload.message = Some(self.t("desktop.capsuleInserting").to_string());
+        }
         if !self.prefs.show_capsule && !self.overlay.preview && !payload.selection_polish {
             if payload.state == Phase::Error {
                 let body = payload
@@ -807,6 +845,13 @@ impl Workspace {
                     self.desktop.platform.reference_feedback(id);
             }
         }
+        #[cfg(target_os = "linux")]
+        if !matches!(payload.message.as_deref(), Some("__capsule_inserting__")) {
+            // Any non-Inserting payload ends the verification wait; drop the
+            // poll so it cannot flip a later (e.g. terminal Done) frame. The
+            // poll also re-checks owner/frame identity on every tick.
+            self.overlay.insertion_poll = None;
+        }
         let mut frame = make_frame(payload, seq, &self.prefs);
         if !selection_notice {
             if frame.state.translation_active {
@@ -853,6 +898,51 @@ impl Workspace {
             Phase::Cancelled => self.dismiss_after(0, cx),
             _ => {}
         }
+    }
+
+    /// Short poll for the host dispatched flag during Inserting. Fires
+    /// `present_capsule` once the flag appears (or the deadline passes) so
+    /// the capsule flips 正在插入… → 已发送 without waiting for verification.
+    /// Bound to the exact session; a newer session or owner change aborts it.
+    #[cfg(target_os = "linux")]
+    fn start_insertion_sent_poll(&mut self, id: SessionId, seq: u64, cx: &mut Context<Self>) {
+        if self.overlay.insertion_poll == Some(id) {
+            return;
+        }
+        self.overlay.insertion_poll = Some(id);
+        cx.spawn(async move |view, cx| {
+            for _ in 0..30 {
+                Timer::after(Duration::from_millis(50)).await;
+                let hit = view.update(cx, |s, cx| {
+                    if s.overlay.insertion_poll != Some(id)
+                        || s.overlay.owner != Some(id)
+                        || s.overlay.preview
+                        || s.overlay.frame.as_ref().is_none_or(|f| {
+                            f.leaving || f.session_id != id.to_string()
+                        })
+                    {
+                        return true; // abort: superseded / gone
+                    }
+                    if s.desktop.platform.insertion_sent(id) {
+                        let mut p = payload(&State::default());
+                        p.state = Phase::Polishing;
+                        p.session_id = Some(id.to_string());
+                        p.message = Some("__capsule_inserting__".to_string());
+                        s.present_capsule(p, seq, cx);
+                        return true; // shown; present already re-polls idempotently
+                    }
+                    false
+                }).unwrap_or(true);
+                if hit {
+                    break;
+                }
+            }
+            let _ = view.update(cx, |s, cx| {
+                if s.overlay.insertion_poll == Some(id) {
+                    s.overlay.insertion_poll = None;
+                }
+            });
+        }).detach();
     }
 
     #[cfg(target_os = "linux")]
@@ -1694,6 +1784,20 @@ mod tests {
         capsule_windows_complete, make_frame, payload, terminal_capsule_phase,
         uses_aurora_stage,
     };
+
+    #[test]
+    fn inserting_payload_carries_sentinel_for_session() {
+        // The 已发送 upgrade is decided in present_capsule by polling the
+        // host flag for this exact session id; the payload itself must stay
+        // bound to the session so another session's sent state cannot leak.
+        let mut state = State::default();
+        state.phase = D::Inserting;
+        let id = SessionId::new();
+        state.session_id = Some(id);
+        let p = payload(&state);
+        assert_eq!(p.message.as_deref(), Some("__capsule_inserting__"));
+        assert_eq!(p.session_id.as_deref(), Some(id.to_string().as_str()));
+    }
 
     #[test]
     fn terminal_capsule_phases_recreate_an_empty_window_set() {

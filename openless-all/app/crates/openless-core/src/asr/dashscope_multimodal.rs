@@ -35,6 +35,8 @@ pub struct DashScopeMultimodalASR {
     base_url: String,
     model: String,
     protocol: crate::provider_rules::BailianProtocol,
+    retry_count: u8,
+    cancelled: std::sync::atomic::AtomicBool,
     buffer: Mutex<Vec<u8>>,
 }
 
@@ -45,12 +47,19 @@ impl DashScopeMultimodalASR {
             base_url,
             model,
             protocol: crate::provider_rules::BailianProtocol::Auto,
+            retry_count: 3,
+            cancelled: Default::default(),
             buffer: Mutex::new(Vec::new()),
         }
     }
 
     pub fn with_protocol(mut self, protocol: crate::provider_rules::BailianProtocol) -> Self {
         self.protocol = protocol;
+        self
+    }
+
+    pub fn with_retry_count(mut self, retry_count: u8) -> Self {
+        self.retry_count = retry_count.min(5);
         self
     }
 
@@ -109,8 +118,13 @@ impl DashScopeMultimodalASR {
         }
         let chunks = split_pcm_by_duration(pcm, DASHSCOPE_MAX_CHUNK_DURATION_MS);
         let mut texts = Vec::with_capacity(chunks.len());
+        let mut budget = super::batch_retry::Budget::with_retry_count(
+            &self.cancelled,
+            self.transcribe_timeout(duration_ms as f64 / 1000.0),
+            self.retry_count,
+        );
         for chunk in chunks {
-            texts.push(self.transcribe_chunk(chunk).await?);
+            texts.push(self.transcribe_chunk(chunk, &mut budget).await?);
         }
 
         Ok(RawTranscript {
@@ -119,7 +133,11 @@ impl DashScopeMultimodalASR {
         })
     }
 
-    async fn transcribe_chunk(&self, pcm: &[u8]) -> Result<String> {
+    async fn transcribe_chunk(
+        &self,
+        pcm: &[u8],
+        budget: &mut super::batch_retry::Budget<'_>,
+    ) -> Result<String> {
         let samples: Vec<i16> = pcm
             .as_chunks::<2>()
             .0
@@ -133,18 +151,21 @@ impl DashScopeMultimodalASR {
         );
         let body = dashscope_multimodal_body_with_protocol(&self.model, &audio_data, self.protocol);
         let url = generation_url(&self.base_url)?;
-        let request_timeout =
-            self.transcribe_timeout(crate::asr::pcm::pcm_duration_ms(pcm) as f64 / 1000.0);
-        let resp = crate::net::credential_http()
-            .post(&url)
-            .header("Authorization", format!("Bearer {}", self.api_key.trim()))
-            .header("Content-Type", "application/json")
-            .header("X-DashScope-SSE", "disable")
-            .json(&body)
-            .timeout(request_timeout)
-            .send()
-            .await
-            .context("DashScope ASR HTTP request failed")?;
+        let resp = loop {
+            let request = crate::net::credential_http()
+                .post(&url)
+                .header("Authorization", format!("Bearer {}", self.api_key.trim()))
+                .header("Content-Type", "application/json")
+                .header("X-DashScope-SSE", "disable")
+                .json(&body);
+            if let Some(resp) = budget
+                .send(request)
+                .await
+                .context("DashScope ASR HTTP request failed")?
+            {
+                break resp;
+            }
+        };
 
         if !resp.status().is_success() {
             let status = resp.status();
@@ -284,6 +305,8 @@ impl DashScopeMultimodalASR {
     }
 
     pub fn cancel(&self) {
+        self.cancelled
+            .store(true, std::sync::atomic::Ordering::Release);
         self.buffer.lock().clear();
     }
 }
@@ -614,6 +637,22 @@ pub fn extract_dashscope_text(json: &Value) -> String {
 #[cfg(test)]
 mod tests {
     #[test]
+    fn dashscope_retry_count_defaults_to_three_zero_disables_illegal_clamps_and_cancel_sets_flag() {
+        use super::*;
+        let default = DashScopeMultimodalASR::new("k".into(), "http://127.0.0.1".into(), "m".into());
+        assert_eq!(default.retry_count, 3);
+        assert!(!default.cancelled.load(std::sync::atomic::Ordering::Acquire));
+        let zero = DashScopeMultimodalASR::new("k".into(), "http://127.0.0.1".into(), "m".into())
+            .with_retry_count(0);
+        assert_eq!(zero.retry_count, 0);
+        let clamped = DashScopeMultimodalASR::new("k".into(), "http://127.0.0.1".into(), "m".into())
+            .with_retry_count(u8::MAX);
+        assert_eq!(clamped.retry_count, 5);
+        clamped.cancel();
+        assert!(clamped.cancelled.load(std::sync::atomic::Ordering::Acquire));
+    }
+
+    #[test]
     fn manual_protocol_controls_envelope_and_timeout_without_model_inference() {
         use super::*;
         use crate::provider_rules::BailianProtocol;
@@ -938,6 +977,31 @@ mod tests {
         assert_eq!(transcript.text, "你好百炼");
         assert_eq!(transcript.duration_ms, 1_000);
         server.join().unwrap();
+    }
+
+    #[tokio::test]
+    async fn dashscope_retry_count_zero_makes_single_attempt_after_connect_failure() {
+        use super::*;
+        use crate::asr::AudioConsumer;
+        use std::net::TcpListener as StdTcpListener;
+        use std::time::{Duration as StdDuration, Instant as StdInstant};
+        let listener = StdTcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        drop(listener);
+        let asr = DashScopeMultimodalASR::new(
+            "sk-test".to_string(),
+            format!(
+                "http://{}/api/v1/services/aigc/multimodal-generation/generation",
+                addr
+            ),
+            DEFAULT_MODEL.to_string(),
+        )
+        .with_retry_count(0);
+        asr.consume_pcm_chunk(&vec![0u8; 32_000]);
+        let started = StdInstant::now();
+        let error = asr.transcribe().await.unwrap_err().to_string();
+        assert!(error.contains("DashScope ASR HTTP request failed"), "{error}");
+        assert!(started.elapsed() < StdDuration::from_secs(5));
     }
 
     #[tokio::test]

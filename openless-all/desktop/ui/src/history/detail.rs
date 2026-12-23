@@ -195,6 +195,7 @@ impl Render for HistoryDocumentView {
         let mut body = col()
             .id("detail-content")
             .flex_1()
+            .min_h_0()
             .overflow_y_scroll()
             .track_scroll(&content_scroll)
             .text_size(dp(13.5))
@@ -217,6 +218,8 @@ impl Render for HistoryDocumentView {
         if let Some(mats) = materials_el {
             body = body.child(mats);
         }
+        // Keep the final text line clear of the fixed copy-action row when scrolling.
+        body = body.child(div().h(dp(48.)).flex_shrink_0());
         col()
             .size_full()
             .min_h_0()
@@ -624,7 +627,9 @@ impl Workspace {
                 .line_height(dp(22.5))
                 .gap(dp(16.))
                 .p(dp(16.))
-                .child(self.polish_panel(&r, w, cx));
+                .child(self.polish_panel(&r, w, cx))
+                // Preserve scroll room below the final line above the fixed copy row.
+                .child(div().h(dp(48.)).flex_shrink_0());
             let copy_hint = self.t(if tab == Tab::Original && source_available(&r) {
                 "history.copyOriginal"
             } else {

@@ -57,10 +57,11 @@ impl OverlayBackendPriorityHandle {
         }
     }
     pub fn get(&self) -> Vec<LinuxOverlayBackend> {
-        self.inner
+        let saved = self.inner
             .read()
             .map(|guard| normalize_linux_overlay_backend_priority(&guard))
-            .unwrap_or_else(|_| default_linux_overlay_backend_priority())
+            .unwrap_or_else(|_| default_linux_overlay_backend_priority());
+        crate::backend_options::ordered("overlay", saved, |b| b.id())
     }
 }
 static OVERLAY_BACKEND_PRIORITY: LazyLock<OverlayBackendPriorityHandle> =

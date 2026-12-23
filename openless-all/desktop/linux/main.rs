@@ -136,6 +136,9 @@ impl Platform for Linux {
     fn poll_offline_caption(&self, id: openless_core::SessionId) -> Option<String> {
         openless_linux_host::local_asr::poll_offline_caption(id)
     }
+    fn insertion_sent(&self, id: openless_core::SessionId) -> bool {
+        openless_linux_host::insertion_sent_for(id)
+    }
     fn stop(&self) {
         self.0.quit();
     }
@@ -203,7 +206,7 @@ fn main() {
         }
         Some("--help" | "-h") => {
             println!(
-                "Usage: openless [--minimized | --headless | --toggle-dictation | --cancel-dictation | --toggle-qa]\n       openless ctl --help"
+                "Usage: openless [--minimized | --headless | --toggle-dictation | --cancel-dictation | --toggle-qa] [--backend GROUP=ID[,ID]]...\n       openless ctl --help\nGroups: insertion, selection, active_app, overlay, clipboard, mute, device_watch\nExample: openless --backend insertion=fcitx5,atSpi --backend mute=wpctl"
             );
             return;
         }

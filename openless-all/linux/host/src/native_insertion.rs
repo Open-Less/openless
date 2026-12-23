@@ -34,12 +34,13 @@ impl InsertionBackendPriorityHandle {
         }
     }
     pub fn get(&self) -> Vec<LinuxInsertionBackend> {
-        self.inner
+        let saved = self.inner
             .read()
             .map(|guard| {
                 openless_core::normalize_linux_insertion_backend_priority(&guard)
             })
-            .unwrap_or_else(|_| openless_core::default_linux_insertion_backend_priority())
+            .unwrap_or_else(|_| openless_core::default_linux_insertion_backend_priority());
+        crate::backend_options::ordered("insertion", saved, |b| b.id())
     }
 }
 

@@ -30,13 +30,9 @@ impl Lease {
     }
 }
 pub(crate) struct MediaLease(Arc<AtomicBool>);
-fn needs_pause(mute_requested: bool, muted: bool, stopped: bool) -> bool {
-    mute_requested && !muted && !stopped
-}
 impl MediaLease {
-    pub(crate) fn start(stop: &Arc<AtomicBool>, mute_requested: bool, muted: bool) -> Option<Self> {
-        // The preference requests output muting, not a second playback action.
-        if !needs_pause(mute_requested, muted, stop.load(Ordering::Acquire)) {
+    pub(crate) fn start(stop: &Arc<AtomicBool>) -> Option<Self> {
+        if stop.load(Ordering::Acquire) {
             return None;
         }
         static WORKER: OnceLock<Mutex<Option<mpsc::Sender<Lease>>>> = OnceLock::new();
@@ -383,11 +379,9 @@ fn run(rx: mpsc::Receiver<Lease>) {
 mod tests {
     use super::*;
     #[test]
-    fn disabled_or_already_muted_capture_never_starts_a_player_worker() {
-        assert!(!needs_pause(false, false, false));
-        assert!(!needs_pause(true, true, false));
-        assert!(!needs_pause(true, false, true));
-        assert!(needs_pause(true, false, false));
+    fn stopped_capture_never_starts_a_player_worker() {
+        let stop = Arc::new(AtomicBool::new(true));
+        assert!(MediaLease::start(&stop).is_none());
     }
     #[test]
     fn stop_does_not_abandon_an_in_flight_pause() {

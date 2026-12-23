@@ -37,7 +37,19 @@ fn linux_capability_state(
     capability: &serde_json::Value,
     data: &serde_json::Value,
 ) -> (&'static str, &'static str) {
-    if capability["available"] == true {
+    // `available` alone never proves an authorization was granted: an
+    // explicit `authorized == false` (no live session) must never be
+    // displayed as authorized/ready, and an unknown/failed probe is
+    // never reported available. A null `authorized` means the capability
+    // carries no authorization notion (or no evidence), so a ready
+    // capability shows plain ready only.
+    if capability["available"] == true
+        && capability["authorized"] != false
+        && !matches!(
+            capability["probeState"].as_str(),
+            Some("failed" | "unknown")
+        )
+    {
         return ("desktop.linuxStatusAvailable", "desktop.linuxCapabilityReady");
     }
     // These facts describe readiness of the focused editable target.
@@ -65,16 +77,17 @@ fn linux_capability_state(
         )
     {
         // A missing discoverability fact means the probe did not succeed;
-        // that is neither a denial nor a success.
+        // that is neither a denial nor a success. A proven interface with
+        // no live session is likewise only not-connected: it may be
+        // enabled on demand by an explicit user action, but diagnostics
+        // never report it as pending authorization or as a denial, and
+        // any legacy probeState marker is ignored here.
         if capability["discoverable"].is_null()
             || matches!(capability["probeState"].as_str(), Some("failed" | "unknown"))
         {
             ("desktop.linuxStatusNotConnected", "desktop.linuxCapabilityProbeFailedHint")
         } else {
-            (
-                "desktop.linuxStatusAuthorization",
-                "desktop.linuxAuthorizationRequired",
-            )
+            ("desktop.linuxStatusNotConnected", "desktop.linuxCapabilityNotReady")
         }
     } else if capability["available"].is_null() || capability["discoverable"].is_null() {
         ("desktop.linuxStatusNotConnected", "desktop.linuxCapabilityProbeFailedHint")
@@ -100,6 +113,10 @@ fn linux_channel_status(id: &str, data: &serde_json::Value) -> &'static str {
     if section.is_null() {
         return "settings.permissions.checking";
     }
+    // No live channel is only ever "not connected" (or unsupported when
+    // the interface is proven absent): diagnostics never report pending
+    // authorization for a missing session, even when the interface was
+    // proven present, and never trigger a real authorization request.
     if id == "x11" {
         return match section["enabled"].as_bool() {
             Some(true) => "desktop.linuxStatusAvailable",
@@ -123,14 +140,15 @@ fn linux_channel_status(id: &str, data: &serde_json::Value) -> &'static str {
         } else {
             "globalShortcuts"
         }];
-        if cap["discoverable"] == false {
-            "desktop.linuxStatusUnsupported"
-        } else if cap["discoverable"].is_null()
-            || matches!(cap["probeState"].as_str(), Some("failed" | "unknown"))
+        if cap["discoverable"] == false
+            || cap["probeState"].as_str() == Some("unavailable")
         {
-            "desktop.linuxStatusNotConnected"
+            "desktop.linuxStatusUnsupported"
         } else {
-            "desktop.linuxStatusAuthorization"
+            // Probe failed/unknown, interface detected but no live
+            // session, or a legacy authorization-required marker: only
+            // "not connected", never pending authorization nor a denial.
+            "desktop.linuxStatusNotConnected"
         }
     } else {
         "desktop.linuxStatusNotConnected"
@@ -924,7 +942,16 @@ impl Workspace {
                     self.status_badge(
                         SharedString::from(format!("linux-capability-{id}")),
                         self.t(badge),
-                        badge == "desktop.linuxStatusAvailable",
+                        // Green (granted) only with explicit authorization
+                        // evidence and a non-unknown probe; null means no
+                        // authorization notion, so actual availability
+                        // decides.
+                        badge == "desktop.linuxStatusAvailable"
+                            && capability["authorized"] != false
+                            && !matches!(
+                                capability["probeState"].as_str(),
+                                Some("failed" | "unknown")
+                            ),
                     ),
                 ));
             }
@@ -952,7 +979,8 @@ impl Workspace {
                         self.status_badge(
                             SharedString::from(format!("linux-backend-{group}-{}", entry["id"].as_str().unwrap_or_default())),
                             self.t(badge),
-                            entry["available"] == true || entry["probeState"] == "detected",
+                            // Detected/unknown is not verified availability.
+                            entry["available"] == true,
                         ),
                     ));
                 }
@@ -1047,12 +1075,15 @@ mod linux_backend_status_tests {
             (json!({"available":false,"discoverable":false}), "desktop.linuxStatusUnsupported"),
             (json!({"available":true,"probeState":"verified"}), "desktop.linuxStatusAvailable"),
             (json!({"available":false,"discoverable":true,"authorized":false,"probeState":"unavailable"}), "desktop.linuxStatusNotConnected"),
+            (json!({"available":false,"discoverable":true,"authorized":false,"probeState":"detected"}), "desktop.linuxStatusNotConnected"),
+            (json!({"available":true,"discoverable":null,"probeState":"unknown"}), "desktop.linuxStatusNotConnected"),
         ] {
             assert_eq!(linux_capability_state("nativeClipboard", &cap, &json!({})).0, badge);
         }
-        // Explicit denial requires a successful discoverability probe:
-        // authorized=false with no discovery fact is a failed probe.
-        assert_eq!(linux_capability_state("globalShortcuts", &json!({"authorized":false,"discoverable":true}), &json!({})).0, "desktop.linuxStatusAuthorization");
+        // No live session is never pending authorization, even with a
+        // proven interface: authorized=false with no discovery fact is a
+        // failed probe, with either is only not-connected.
+        assert_eq!(linux_capability_state("globalShortcuts", &json!({"authorized":false,"discoverable":true}), &json!({})).0, "desktop.linuxStatusNotConnected");
         assert_eq!(linux_capability_state("globalShortcuts", &json!({"authorized":false}), &json!({})).0, "desktop.linuxStatusNotConnected");
     }
 
@@ -1062,6 +1093,65 @@ mod linux_backend_status_tests {
         let (badge, hint) = linux_capability_state("globalShortcuts", &cap, &json!({}));
         assert_eq!(badge, "desktop.linuxStatusNotConnected");
         assert_eq!(hint, "desktop.linuxCapabilityProbeFailedHint");
+    }
+
+    #[test]
+    fn available_without_authorization_evidence_is_not_granted() {
+        // No authorization notion: plain ready, never an explicit grant.
+        assert_eq!(
+            linux_capability_state("nativeClipboard", &json!({"available":true}), &json!({})).0,
+            "desktop.linuxStatusAvailable"
+        );
+        // No live session: never shown ready/authorized or pending,
+        // whatever a legacy probeState marker claims.
+        assert_eq!(
+            linux_capability_state("globalShortcuts", &json!({"available":true,"authorized":false,"discoverable":true,"probeState":"authorization-required"}), &json!({})),
+            ("desktop.linuxStatusNotConnected", "desktop.linuxCapabilityNotReady")
+        );
+        assert_eq!(
+            linux_capability_state("remoteDesktopKeyboard", &json!({"available":true,"authorized":false,"discoverable":true,"probeState":"detected"}), &json!({})),
+            ("desktop.linuxStatusNotConnected", "desktop.linuxCapabilityNotReady")
+        );
+        // Unknown probe: never available even if a stale fact says so.
+        assert_eq!(
+            linux_capability_state("nativeClipboard", &json!({"available":true,"discoverable":null,"probeState":"unknown"}), &json!({})).0,
+            "desktop.linuxStatusNotConnected"
+        );
+        assert_eq!(
+            linux_capability_state("globalShortcuts", &json!({"available":true,"authorized":false,"discoverable":null,"probeState":"failed"}), &json!({})),
+            ("desktop.linuxStatusNotConnected", "desktop.linuxCapabilityProbeFailedHint")
+        );
+    }
+
+    #[test]
+    fn unknown_discovery_is_neither_pending_nor_denied() {
+        for cap in [
+            json!({"available":false,"discoverable":null,"probeState":"failed"}),
+            json!({"available":false,"discoverable":null,"authorized":false}),
+            json!({"available":false,"authorized":false,"probeState":"unknown"}),
+            json!({"available":false,"authorized":false,"probeState":"authorization-required"}),
+        ] {
+            assert_eq!(
+                linux_capability_state("globalShortcuts", &cap, &json!({})).0,
+                "desktop.linuxStatusNotConnected"
+            );
+        }
+        // A proven interface without a live session is detected only:
+        // never pending authorization, whatever marker is present.
+        assert_eq!(
+            linux_capability_state("globalShortcuts", &json!({"available":false,"discoverable":true,"authorized":false,"probeState":"authorization-required"}), &json!({})).0,
+            "desktop.linuxStatusNotConnected"
+        );
+        assert_eq!(
+            linux_capability_state("globalShortcuts", &json!({"available":false,"discoverable":true,"authorized":false,"probeState":"detected"}), &json!({})).0,
+            "desktop.linuxStatusNotConnected"
+        );
+        // An unconsumed pending marker without the proven interface is
+        // likewise not pending authorization.
+        assert_eq!(
+            linux_capability_state("remoteDesktopKeyboard", &json!({"available":false,"discoverable":null,"authorized":true,"probeState":"authorization-required"}), &json!({})).0,
+            "desktop.linuxStatusNotConnected"
+        );
     }
 
     #[test]
@@ -1088,15 +1178,17 @@ mod linux_backend_status_tests {
     }
 
     #[test]
-    fn disabled_atspi_and_unauthorized_portal_have_distinct_instructions() {
+    fn disabled_atspi_and_no_session_portal_have_distinct_instructions() {
         let capability = json!({"available": false, "authorized": false, "discoverable": true});
         assert_eq!(
             linux_capability_state("atspi", &capability, &json!({"text":{"enabled":false}})),
             ("desktop.linuxStatusNotConnected", "desktop.linuxChannelDisabledHint")
         );
+        // No live session is not-connected (enablable on demand), not
+        // a pending authorization or a denial.
         assert_eq!(
             linux_capability_state("remoteDesktopKeyboard", &capability, &json!({})),
-            ("desktop.linuxStatusAuthorization", "desktop.linuxAuthorizationRequired")
+            ("desktop.linuxStatusNotConnected", "desktop.linuxCapabilityNotReady")
         );
     }
 
@@ -1107,7 +1199,10 @@ mod linux_backend_status_tests {
         assert_eq!(linux_channel_status("x11", &json!({"x11":{}})), "desktop.linuxStatusNotConnected");
         assert_eq!(linux_channel_status("portal", &json!({"portal":{"enabled":false},"capabilities":{"remoteDesktopKeyboard":{"discoverable":false}}})), "desktop.linuxStatusUnsupported");
         assert_eq!(linux_channel_status("portal", &json!({"portal":{"enabled":false}})), "desktop.linuxStatusNotConnected");
-        assert_eq!(linux_channel_status("portal", &json!({"portal":{"enabled":false},"capabilities":{"remoteDesktopKeyboard":{"discoverable":true}}})), "desktop.linuxStatusAuthorization");
+        assert_eq!(linux_channel_status("portal", &json!({"portal":{"enabled":false},"capabilities":{"remoteDesktopKeyboard":{"discoverable":true,"authorized":false,"probeState":"authorization-required"}}})), "desktop.linuxStatusNotConnected");
+        assert_eq!(linux_channel_status("global", &json!({"global":{"enabled":false},"capabilities":{"globalShortcuts":{"discoverable":true,"authorized":false,"probeState":"detected"}}})), "desktop.linuxStatusNotConnected");
+        assert_eq!(linux_channel_status("portal", &json!({"portal":{"enabled":false},"capabilities":{"remoteDesktopKeyboard":{"discoverable":null,"probeState":"failed"}}})), "desktop.linuxStatusNotConnected");
+        assert_eq!(linux_channel_status("portal", &json!({"portal":{"enabled":false},"capabilities":{"remoteDesktopKeyboard":{"discoverable":true,"probeState":"unavailable"}}})), "desktop.linuxStatusUnsupported");
         assert_eq!(linux_channel_status("portal", &json!({"portal":{"enabled":true,"restoreTokenStored":true}})), "desktop.linuxStatusAvailable");
         assert_eq!(linux_channel_status("text", &json!({"text":{"enabled":false}})), "desktop.linuxStatusNotConnected");
         assert_eq!(linux_channel_status("ibus", &json!({"ibus":{"registered":true,"selected":false}})), "desktop.linuxStatusNotConnected");

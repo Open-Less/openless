@@ -122,6 +122,26 @@ pub(crate) struct Lease {
     session: Arc<Session>,
     stopped: bool,
 }
+/// Acquire the pre-recording clipboard revision used as the privacy baseline.
+///
+/// A single timed-out read leaves the filter unseeded, and the polling
+/// worker then promotes its first successful snapshot to the baseline —
+/// silently swallowing any copy made between recording start and that
+/// first poll. Retry a bounded number of times so a transiently slow
+/// clipboard worker does not open that window. When every attempt fails,
+/// `None` keeps the existing privacy-safe fallback (first poll becomes
+/// the baseline and is never collected).
+fn acquire_baseline(
+    mut snapshot: impl FnMut() -> Option<crate::clipboard::Snapshot>,
+    attempts: usize,
+) -> Option<u64> {
+    for _ in 0..attempts.max(1) {
+        if let Some(snapshot) = snapshot() {
+            return Some(snapshot.revision);
+        }
+    }
+    None
+}
 impl Lease {
     pub(crate) fn start(id: SessionId, enabled: bool) -> Option<Self> {
         if !enabled {
@@ -131,7 +151,7 @@ impl Lease {
         if !backend.dictation_references_enabled() {
             return None;
         }
-        let baseline = crate::clipboard::snapshot().map(|snapshot| snapshot.revision);
+        let baseline = acquire_baseline(crate::clipboard::snapshot, 3);
         let dir = STORE.get()?.as_ref()?.begin(&id.to_string(), 0).ok()?;
         let session = Arc::new(Session {
             backend: Arc::downgrade(&backend),
@@ -158,12 +178,18 @@ impl Lease {
                 let anchor = speech_anchor(&worker);
                 let snapshot = crate::clipboard::snapshot();
                 if snapshot.is_none() && !crate::clipboard::supported() {
+                    // A dead clipboard worker is transient: `snapshot()`
+                    // itself drives service recovery on the next attempt.
+                    // Keep polling (the loop sleeps between attempts) so
+                    // copies are still captured after the worker returns,
+                    // instead of abandoning material capture for the rest
+                    // of the recording. The first successful snapshot after
+                    // recovery still becomes the uncollected baseline.
                     let mut data = worker.data.lock().unwrap();
                     data.notice = Some("captureFailed".into());
                     *worker.feedback.lock().unwrap() =
                         (data.collector.references.len() as u32, data.notice.clone());
-                    worker.collecting.store(false, Ordering::Release);
-                    break;
+                    continue;
                 }
                 if !worker.collecting.load(Ordering::Acquire) {
                     break;
@@ -353,6 +379,30 @@ mod tests {
         assert!(contains_session(id));
         retire(id);
         assert!(!contains_session(id));
+    }
+
+    #[test]
+    fn baseline_retries_past_transient_timeouts_then_captures_new_copies() {
+        use std::cell::Cell;
+        let attempts = Cell::new(0);
+        let baseline = acquire_baseline(
+            || {
+                let attempt = attempts.get() + 1;
+                attempts.set(attempt);
+                (attempt >= 3).then_some(crate::clipboard::Snapshot {
+                    revision: 10,
+                    own: false,
+                    content: Some(ClipboardContent::Text("preexisting".into())),
+                })
+            },
+            3,
+        );
+        assert_eq!(baseline, Some(10));
+        assert_eq!(attempts.get(), 3);
+        // Persistent failure keeps the privacy-safe unseeded fallback:
+        // the first post-start poll becomes the baseline, never collected.
+        let never = acquire_baseline(|| None, 3);
+        assert_eq!(never, None);
     }
 
     #[test]

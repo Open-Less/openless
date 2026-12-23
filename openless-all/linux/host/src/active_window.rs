@@ -40,10 +40,11 @@ impl ActiveAppBackendPriorityHandle {
         }
     }
     pub fn get(&self) -> Vec<LinuxActiveAppBackend> {
-        self.inner
+        let saved = self.inner
             .read()
             .map(|guard| normalize_linux_active_app_backend_priority(&guard))
-            .unwrap_or_else(|_| default_linux_active_app_backend_priority())
+            .unwrap_or_else(|_| default_linux_active_app_backend_priority());
+        crate::backend_options::ordered("active_app", saved, |b| b.id())
     }
 }
 static ACTIVE_APP_BACKEND_PRIORITY: LazyLock<ActiveAppBackendPriorityHandle> =

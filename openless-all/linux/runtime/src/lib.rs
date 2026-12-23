@@ -85,7 +85,10 @@ impl log::Log for StderrLogger {
 }
 
 pub fn run(renderer: Option<Renderer>) {
-    let args: Vec<String> = std::env::args().collect();
+    let args = openless_linux_host::backend_options::initialize(std::env::args().collect()).unwrap_or_else(|err| {
+        eprintln!("OpenLess: {err}");
+        std::process::exit(2);
+    });
     if args.get(1).map(String::as_str) == Some("--ask-pdf-worker") {
         std::process::exit(ask::pdf_worker());
     }

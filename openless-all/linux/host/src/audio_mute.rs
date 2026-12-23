@@ -4,6 +4,49 @@ enum MuteBackend {
     Pactl,
 }
 
+impl MuteBackend {
+    fn from_token(token: &str) -> Option<Self> {
+        match token.trim().to_ascii_lowercase().as_str() {
+            "wpctl" => Some(Self::Wpctl),
+            "pactl" => Some(Self::Pactl),
+            _ => None,
+        }
+    }
+}
+
+fn parse_mute_spec(spec: &str) -> Vec<MuteBackend> {
+    let mut ordered = Vec::new();
+    for token in spec.split(',') {
+        if let Some(backend) = MuteBackend::from_token(token) {
+            if !ordered.contains(&backend) {
+                ordered.push(backend);
+            }
+        }
+    }
+    ordered
+}
+
+/// OPENLESS_LINUX_BACKEND_MUTE accepts a single value or a comma list
+/// (e.g. "pactl"). Named backends come first in the given order; unmentioned
+/// backends are appended in the historical default order. Unknown tokens are
+/// ignored. When the mute feature is disabled, callers never reach the
+/// platform activate() path, so this ordering adds no volume/tool call.
+fn ordered_mute_backends(spec: Option<&str>) -> Vec<MuteBackend> {
+    let mut ordered = spec.map(parse_mute_spec).unwrap_or_default();
+    for backend in [MuteBackend::Wpctl, MuteBackend::Pactl] {
+        if !ordered.contains(&backend) {
+            ordered.push(backend);
+        }
+    }
+    ordered
+}
+
+fn env_mute_backends() -> Vec<MuteBackend> {
+    ordered_mute_backends(
+        crate::backend_options::get("mute"),
+    )
+}
+
 #[derive(Debug)]
 pub struct AudioMuteGuard {
     inner: Option<platform::PlatformMuteGuard>,
@@ -58,7 +101,10 @@ fn parse_wpctl_object_id(output: &str) -> Option<String> {
 
 #[cfg(target_os = "linux")]
 mod platform {
-    use super::{parse_pactl_muted, parse_wpctl_muted, parse_wpctl_object_id, MuteBackend};
+    use super::{
+        env_mute_backends, parse_pactl_muted, parse_wpctl_muted, parse_wpctl_object_id,
+        MuteBackend,
+    };
     use std::{process::Command, sync::Mutex};
 
     // Serialize the read/change/restore sequence per process. Two overlapping
@@ -79,21 +125,41 @@ mod platform {
 
     pub fn activate() -> Result<PlatformMuteGuard, String> {
         let mut outputs = OUTPUTS.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(target) = wpctl_default_sink_id() {
-            let sink = PlatformMuteGuard {
-                backend: MuteBackend::Wpctl,
-                target,
-            };
-            if let Ok(muted) = sink.muted() {
-                return acquire(&mut outputs, sink, muted, |s| s.set(true));
+        let mut last_error = None;
+        for backend in env_mute_backends() {
+            let attempt = (|| -> Result<(PlatformMuteGuard, bool), String> {
+                match backend {
+                    MuteBackend::Wpctl => {
+                        let target = wpctl_default_sink_id()
+                            .ok_or_else(|| "wpctl is unavailable or PipeWire is not running".to_string())?;
+                        let sink = PlatformMuteGuard {
+                            backend: MuteBackend::Wpctl,
+                            target,
+                        };
+                        let muted = sink.muted()?;
+                        Ok((sink, muted))
+                    }
+                    MuteBackend::Pactl => {
+                        let sink = PlatformMuteGuard {
+                            backend: MuteBackend::Pactl,
+                            target: pactl_default_sink()?,
+                        };
+                        let muted = sink.muted()?;
+                        Ok((sink, muted))
+                    }
+                }
+            })();
+            match attempt {
+                Ok((sink, muted)) => {
+                    return acquire(&mut outputs, sink, muted, |s| s.set(true));
+                }
+                // An explicitly ordered backend that is unavailable falls
+                // through to the next one; the last error is reported only
+                // when every backend failed to even read its mute state.
+                Err(error) => last_error = Some(error),
             }
         }
-        let sink = PlatformMuteGuard {
-            backend: MuteBackend::Pactl,
-            target: pactl_default_sink()?,
-        };
-        let muted = sink.muted()?;
-        acquire(&mut outputs, sink, muted, |s| s.set(true))
+        Err(last_error.unwrap_or_else(|| "no audio mute backend is available".into()))
     }
 
     fn acquire(
@@ -403,6 +469,26 @@ mod tests {
             None
         );
         assert_eq!(super::parse_wpctl_object_id("object.id = 42x"), None);
+    }
+
+    #[test]
+    fn env_mute_order_puts_named_backends_first_then_defaults_without_duplicates() {
+        assert_eq!(
+            ordered_mute_backends(Some("pactl")),
+            vec![MuteBackend::Pactl, MuteBackend::Wpctl]
+        );
+        assert_eq!(
+            ordered_mute_backends(Some("wpctl,pactl,wpctl,bogus")),
+            vec![MuteBackend::Wpctl, MuteBackend::Pactl]
+        );
+        assert_eq!(
+            ordered_mute_backends(None),
+            vec![MuteBackend::Wpctl, MuteBackend::Pactl]
+        );
+        assert_eq!(
+            ordered_mute_backends(Some("")),
+            vec![MuteBackend::Wpctl, MuteBackend::Pactl]
+        );
     }
 
     #[test]

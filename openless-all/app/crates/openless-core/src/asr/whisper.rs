@@ -50,6 +50,7 @@ pub struct WhisperBatchASR {
     languages: Vec<String>,
     /// Custom endpoint path (default `/audio/transcriptions`; MiniMax etc. use `/speech_to_text`).
     endpoint_path: Option<String>,
+    retry_count: u8,
     cancelled: std::sync::atomic::AtomicBool,
     buffer: Mutex<Vec<u8>>,
 }
@@ -78,6 +79,7 @@ impl WhisperBatchASR {
             keywords: Vec::new(),
             languages: Vec::new(),
             endpoint_path: None,
+            retry_count: 3,
             cancelled: Default::default(),
             buffer: Mutex::new(Vec::new()),
         }
@@ -148,6 +150,11 @@ impl WhisperBatchASR {
         self
     }
 
+    pub fn with_retry_count(mut self, retry_count: u8) -> Self {
+        self.retry_count = retry_count.min(5);
+        self
+    }
+
     pub fn buffer_duration_ms(&self) -> u64 {
         pcm_duration_ms(&self.buffer.lock())
     }
@@ -184,9 +191,10 @@ impl WhisperBatchASR {
         let chunks = split_pcm_by_duration(pcm, self.max_chunk_duration_ms);
         let mut texts = Vec::with_capacity(chunks.len());
 
-        let mut budget = super::batch_retry::Budget::new(
+        let mut budget = super::batch_retry::Budget::with_retry_count(
             &self.cancelled,
             crate::provider_rules::whisper_transcribe_timeout(duration_ms as f64 / 1000.0),
+            self.retry_count,
         );
         for chunk in chunks {
             texts.push(self.transcribe_chunk(chunk, &mut budget).await?);

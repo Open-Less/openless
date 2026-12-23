@@ -853,7 +853,8 @@ async fn build_cloud_transcription_session(
                 MimoBatchASR::new_orcarouter(api_key, endpoint, effective_model.clone())
             } else {
                 MimoBatchASR::new(api_key, endpoint, effective_model.clone())
-            };
+            }
+            .with_retry_count(context.asr_retry_count);
             (
                 CloudTranscriptionSessionKind::Mimo(Arc::new(provider)),
                 Some(effective_model),
@@ -879,7 +880,8 @@ async fn build_cloud_transcription_session(
             (
                 CloudTranscriptionSessionKind::DashScope(Arc::new(
                     DashScopeMultimodalASR::new(api_key, endpoint, model.clone())
-                        .with_protocol(preparation.bailian_protocol),
+                        .with_protocol(preparation.bailian_protocol)
+                        .with_retry_count(context.asr_retry_count),
                 )),
                 Some(model),
             )
@@ -888,12 +890,16 @@ async fn build_cloud_transcription_session(
             let effective_model = non_blank_owned(model)
                 .unwrap_or_else(|| crate::asr::elevenlabs::DEFAULT_MODEL.to_string());
             (
-                CloudTranscriptionSessionKind::ElevenLabs(Arc::new(ElevenLabsBatchASR::new(
-                    api_key,
-                    non_blank_owned(endpoint)
-                        .unwrap_or_else(|| crate::asr::elevenlabs::DEFAULT_ENDPOINT.to_string()),
-                    effective_model.clone(),
-                ))),
+                CloudTranscriptionSessionKind::ElevenLabs(Arc::new(
+                    ElevenLabsBatchASR::new(
+                        api_key,
+                        non_blank_owned(endpoint).unwrap_or_else(|| {
+                            crate::asr::elevenlabs::DEFAULT_ENDPOINT.to_string()
+                        }),
+                        effective_model.clone(),
+                    )
+                    .with_retry_count(context.asr_retry_count),
+                )),
                 Some(effective_model),
             )
         }
@@ -961,7 +967,8 @@ async fn build_cloud_transcription_session(
                     preparation.advanced_config,
                 ),
             )
-            .with_request_format(crate::provider_rules::whisper_request_format(provider_type));
+            .with_request_format(crate::provider_rules::whisper_request_format(provider_type))
+                .with_retry_count(context.asr_retry_count);
             provider.trace_dictionary(provider_type, &context.polish.hotwords);
             if provider_type == "deepseek" {
                 provider = provider.with_endpoint_path("/tools/asr");

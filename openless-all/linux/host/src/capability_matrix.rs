@@ -2,10 +2,20 @@ use serde_json::{json, Value};
 use std::time::Duration;
 
 fn fact(discoverable: Option<bool>, authorized: Option<bool>, ready: bool) -> Value {
+    // A failed discovery probe dominates: probe failure is neither a
+    // denial (`unavailable`) nor evidence about authorization. Only a
+    // successful probe may distinguish absent interfaces from live ones.
     let probe_state = if ready {
         "verified"
-    } else if discoverable == Some(false) || authorized == Some(false) {
+    } else if discoverable == Some(false) {
         "unavailable"
+    } else if discoverable.is_none() {
+        "failed"
+    } else if authorized == Some(false) {
+        // Proven interface (discoverable reached here as Some(true)) with
+        // no live session: detected, not a denial and not pending
+        // authorization. It may be enabled on demand by explicit action.
+        "detected"
     } else {
         "failed"
     };
@@ -147,6 +157,42 @@ fn provides(xml: Option<&str>, interface: &str, methods: &[&str]) -> Option<bool
     Some(found)
 }
 
+/// Reconcile an authorization-gated capability after discovery.
+///
+/// Interface presence is only known when introspection succeeded:
+/// - `discoverable == Some(true)` with no live session is `detected`:
+///   the interface exists and may be enabled on demand by an explicit
+///   user action, but diagnostics neither request authorization nor
+///   report pending authorization or a denial for the missing session.
+///   This also normalizes any legacy `authorization-required` marker.
+/// - `discoverable == Some(false)` is an absent interface: `unavailable`.
+/// - `discoverable == None` means the probe failed. That is `failed`, not
+///   pending authorization and not a denial, and it carries no evidence
+///   about authorization, so `authorized` is cleared (unless a live
+///   session already proved it) and the capability is not available.
+fn reconcile_discoverable_capability(capability: &mut Value) {
+    match capability["discoverable"].as_bool() {
+        Some(true) if capability["authorized"] == false => {
+            capability["probeState"] = json!("detected");
+            capability["available"] = json!(false);
+        }
+        Some(false) => {
+            capability["probeState"] = json!("unavailable");
+            capability["available"] = json!(false);
+        }
+        None => {
+            // Unknown discovery is never reported available, even if a
+            // stale fact claimed readiness or a live-session flag.
+            capability["probeState"] = json!("failed");
+            capability["available"] = json!(false);
+            if capability["authorized"] != true {
+                capability["authorized"] = json!(null);
+            }
+        }
+        Some(true) => {}
+    }
+}
+
 fn env_present(name: &str) -> bool {
     std::env::var(name).is_ok_and(|s| !s.trim().is_empty())
 }
@@ -284,9 +330,7 @@ pub fn matrix(
     result["remoteDesktopKeyboard"]["discoverable"] = json!(remote);
     result["syntheticCtrlV"]["discoverable"] = json!(remote);
     for id in ["remoteDesktopKeyboard", "syntheticCtrlV", "globalShortcuts"] {
-        if result[id]["authorized"] == false && result[id]["discoverable"] != false {
-            result[id]["probeState"] = json!("authorization-required");
-        }
+        reconcile_discoverable_capability(&mut result[id]);
     }
     let wayland = env_present("WAYLAND_DISPLAY");
     let x11 = env_present("DISPLAY");
@@ -399,6 +443,46 @@ mod tests {
         assert_eq!(fact(Some(true), Some(true), true)["probeState"], "verified");
         assert_eq!(fact(Some(false), None, false)["probeState"], "unavailable");
         assert_eq!(fact(None, None, false)["probeState"], "failed");
+        // A failed probe must not masquerade as unavailable/denied merely
+        // because no session happens to be live.
+        assert_eq!(fact(None, Some(false), false)["probeState"], "failed");
+        // A proven interface with no live session is merely detected:
+        // not unavailable, not pending authorization, not denied.
+        assert_eq!(fact(Some(true), Some(false), false)["probeState"], "detected");
+        assert_eq!(fact(Some(true), Some(false), false)["available"], false);
+    }
+
+    #[test]
+    fn unknown_probe_is_neither_pending_nor_denied_nor_authorized() {
+        // Introspection failed (discoverable=None) and no session is live:
+        // probe failure, with no evidence about authorization.
+        let mut cap = json!({"discoverable": null, "authorized": false,
+            "available": false, "probeState": "unavailable"});
+        reconcile_discoverable_capability(&mut cap);
+        assert_eq!(cap["probeState"], "failed");
+        assert!(cap["authorized"].is_null());
+        assert_eq!(cap["available"], false);
+        // Interface proven present but no session established: detected
+        // only (even a legacy authorization-required marker is
+        // normalized away) -- never pending, never a denial.
+        let mut pending = json!({"discoverable": true, "authorized": false,
+            "available": false, "probeState": "authorization-required"});
+        reconcile_discoverable_capability(&mut pending);
+        assert_eq!(pending["probeState"], "detected");
+        assert_eq!(pending["authorized"], false);
+        assert_eq!(pending["available"], false);
+        // Interface proven absent: unavailable, never pending.
+        let mut absent = json!({"discoverable": false, "authorized": false,
+            "available": false, "probeState": "failed"});
+        reconcile_discoverable_capability(&mut absent);
+        assert_eq!(absent["probeState"], "unavailable");
+        // A live session with no ready target keeps its evidence and its
+        // distinct not-ready state instead of becoming pending/denied.
+        let mut live = json!({"discoverable": true, "authorized": true,
+            "available": false, "probeState": "failed"});
+        reconcile_discoverable_capability(&mut live);
+        assert_eq!(live["probeState"], "failed");
+        assert_eq!(live["authorized"], true);
     }
 
     #[test]
@@ -408,9 +492,9 @@ mod tests {
             "ibus":{"registered":true,"selected":true},"portal":{"enabled":true}});
         for (expected, group, flag) in [
             ("fcitx5", "fcitx", "daemonRunning"),
-            ("remoteDesktopKeyboard", "portal", "enabled"),
             ("atspi", "text", "targetAvailable"),
             ("ibusEngine", "ibus", "selected"),
+            ("remoteDesktopKeyboard", "portal", "enabled"),
         ] {
             assert_eq!(insertion(&data, &[])["recommendedInsertion"], expected);
             data[group][flag] = json!(false);

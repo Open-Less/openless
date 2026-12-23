@@ -124,9 +124,9 @@ pub enum LinuxInsertionBackend {
 impl LinuxInsertionBackend {
     pub const ALL: [Self; 5] = [
         Self::Fcitx5,
-        Self::RemoteDesktop,
         Self::AtSpi,
         Self::Ibus,
+        Self::RemoteDesktop,
         Self::SyntheticCtrlV,
     ];
     /// Stable wire id (also the `linuxInsertionBackendPriority` element).
@@ -196,7 +196,7 @@ pub enum LinuxActiveAppBackend {
     Compositor,
 }
 impl LinuxActiveAppBackend {
-    pub const ALL: [Self; 4] = [Self::Fcitx5, Self::AtSpi2, Self::ForeignToplevel, Self::Compositor];
+    pub const ALL: [Self; 4] = [Self::Fcitx5, Self::AtSpi2, Self::Compositor, Self::ForeignToplevel];
     pub fn id(self) -> &'static str {
         match self {
             Self::Fcitx5 => "fcitx5",
@@ -532,6 +532,10 @@ pub(crate) fn default_true() -> bool {
     true
 }
 
+pub(crate) fn default_asr_retry_count() -> u8 {
+    3
+}
+
 pub(crate) fn default_silence_auto_stop_seconds() -> f32 {
     3.0
 }
@@ -548,7 +552,13 @@ pub(crate) fn default_voice_activation_timeout_seconds() -> u32 {
     crate::voice_activation::DEFAULT_TIMEOUT_SECONDS
 }
 
-/// A backup is approved for a specific channel and protocol, never an entire vendor.
+pub(crate) fn deserialize_asr_retry_count<'de, D>(deserializer: D) -> Result<u8, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    Ok(u8::deserialize(deserializer)?.min(5))
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct BackupChannel {
@@ -652,6 +662,9 @@ pub struct UserPreferences {
     /// the ASR/LLM pair.
     #[serde(default = "default_pipeline_mode")]
     pub pipeline_mode: PipelineMode,
+    /// Number of safe pre-upload ASR retries. Zero disables retries.
+    #[serde(default = "default_asr_retry_count", deserialize_with = "deserialize_asr_retry_count")]
+    pub asr_retry_count: u8,
     /// Master switch for the experimental "multimodal pipeline" (Advanced settings). When off, behavior matches the old version.
     #[serde(default = "default_multimodal_pipeline_enabled")]
     pub multimodal_pipeline_enabled: bool,
@@ -1334,6 +1347,7 @@ impl UserPreferences {
             active_asr_provider: profile.default_asr_provider.clone(),
             active_llm_provider: "ark".into(),
             pipeline_mode: PipelineMode::Traditional,
+            asr_retry_count: default_asr_retry_count(),
             multimodal_pipeline_enabled: false,
             active_omni_provider: "custom".into(),
             llm_thinking_enabled: false,

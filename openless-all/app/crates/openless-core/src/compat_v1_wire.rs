@@ -87,6 +87,8 @@ struct UserPreferencesWire {
     active_llm_provider: Option<String>,
     #[serde(default = "default_pipeline_mode")]
     pipeline_mode: PipelineMode,
+    #[serde(default = "default_asr_retry_count", deserialize_with = "deserialize_asr_retry_count")]
+    asr_retry_count: u8,
     #[serde(default = "default_multimodal_pipeline_enabled")]
     multimodal_pipeline_enabled: bool,
     #[serde(default = "default_active_omni_provider")]
@@ -596,6 +598,7 @@ impl UserPreferencesWire {
                 .active_llm_provider
                 .unwrap_or(defaults.active_llm_provider),
             pipeline_mode: wire.pipeline_mode,
+            asr_retry_count: wire.asr_retry_count.min(5),
             multimodal_pipeline_enabled: wire.multimodal_pipeline_enabled,
             active_omni_provider: wire.active_omni_provider,
             llm_thinking_enabled: wire.llm_thinking_enabled,
