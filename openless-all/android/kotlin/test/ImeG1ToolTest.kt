@@ -109,6 +109,43 @@ class ImeG1ToolTest {
         }
     }
 
+    @Test fun retryAfterTemporaryFailureMountsExactlyOneToolAndExitRetiresIt() {
+        for ((id, title) in listOf("translation" to "翻译", "polish" to "润色")) {
+            Robolectric.buildActivity(Activity::class.java).setup().use { owner ->
+                val activity = owner.get()
+                val port = ImeToolPort("1", { true }) { error("retry must not insert into host") }
+                val transport = ImeD4LiveTest.Transport(tool = true, panel = port, translation = id == "translation")
+                try {
+                    var requests = 0
+                    var exits = 0
+                    val panel = ImeTypingPanel(activity, ImePalette.resolve(false), android.view.View(activity),
+                        {}, {}, { false }, {}, onRequestFeature = { feature ->
+                            assertEquals(id, feature)
+                            if (++requests == 1) null else transport.model
+                        }, onExitFeature = { exits++ })
+                    activity.setContentView(panel)
+                    panel.renderKeyboard(ImeKeyboardLayer.LETTERS, ImeTypingLanguage.PINYIN, ImeLetterCase.LOWER, "Enter", false)
+                    fun visible(v: android.view.View): List<android.view.View> {
+                        if (!v.isShown) return emptyList()
+                        if (v !is android.view.ViewGroup) return listOf(v)
+                        return listOf(v) + (0 until v.childCount).flatMap { visible(v.getChildAt(it)) }
+                    }
+                    panel.openTool(id)
+                    val retry = visible(panel).filterIsInstance<android.widget.TextView>().single { it.text.toString() == "重新打开$title" }
+                    retry.performClick()
+                    assertEquals(2, requests)
+                    assertEquals(0, exits)
+                    assertFalse(retry.isShown)
+                    assertTrue(visible(panel).filterIsInstance<ImeToolEditor>().single().isAttachedToWindow)
+                    panel.closeTransientUi()
+                    assertEquals(1, exits)
+                    assertTrue(visible(panel).none { it is ImeToolEditor })
+                    assertTrue(transport.claims.isEmpty())
+                } finally { transport.model.close() }
+            }
+        }
+    }
+
     @Test fun translationShowsSpellingUntilCandidateIsAdopted() {
         Robolectric.buildActivity(Activity::class.java).setup().use { owner ->
             val activity = owner.get()
