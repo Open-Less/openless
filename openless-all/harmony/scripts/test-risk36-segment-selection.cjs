@@ -210,6 +210,35 @@ async function productionPathTest(useSpace = false) {
   console.log('production path: nihao -> 你 + hao -> 好; one actor-authorized write of 你好');
 }
 
+async function lockedRailTest() {
+  const h = makeController();
+  const c = h.controller;
+  c.raw = 'dehao'; c.revision = '42'; c.knownDocumentRevision = 'd1'; c.sequence = 0;
+  let resolve;
+  c.segmentDecoder = async raw => {
+    if (raw === 'd') return new Promise(done => { resolve = done; });
+    if (raw === "d'e") return new Map([['的', ''], ['大额', ''], ['大鹅', 'e'], ['大额卡', '']]);
+    if (raw === 'hao') return new Map([['好', '']]);
+    return new Map();
+  };
+  assert.equal(c.filterSpelling('dehao', 'hao', syllables.pinyinRemainder), false);
+  assert.ok(c.filterSpelling('dehao', 'd', syllables.pinyinRemainder));
+  await c.tail;
+  c.space(); await c.tail;
+  assert.equal(h.writes, 0);
+  assert.ok(c.filterSpelling('dehao', "d'e", syllables.pinyinRemainder));
+  await new Promise(done => setImmediate(done)); await c.tail;
+  resolve(new Map([['大', '']]));
+  await new Promise(done => setImmediate(done)); await c.tail;
+  assert.deepEqual(c.rows.map(r => r.text), ['大额']);
+  const keyboard = presentation(c);
+  keyboard.publish(c.raw, c.rows, 1);
+  keyboard.selectActorCandidate(keyboard.liveRows[0]); await c.tail;
+  assert.equal(c.raw, '大额hao');
+  assert.equal(h.writes, 0);
+  assert.ok(c.rows.some(r => r.text === '好'));
+}
+
 async function backspaceInvalidationTest() {
   const h = makeController();
   const c = h.controller;
@@ -233,6 +262,7 @@ async function backspaceInvalidationTest() {
   await controllerTest();
   await productionPathTest();
   await productionPathTest(true);
+  await lockedRailTest();
   await backspaceInvalidationTest();
   console.log('risk36 segment selection: PASS');
 })().catch(error => { console.error(error); process.exitCode = 1; });

@@ -51,6 +51,44 @@ export class ImeLiveController {
   private segments: Map<LiveRow, { source: string; tail: string }> = new Map<LiveRow, { source: string; tail: string }>();
   private segmentSource: string = '';
   private segmentRevision: string = '';
+  private railSequence: number = -1;
+  filterSpelling(source: string, path: string | null, remainder: (raw: string, prefix: string) => string | null): boolean {
+    if (this.closed || this.blocked || !this.fullSpelling() || !this.segmentDecoder || !source || source !== this.raw) return false;
+    if (path === null && this.railSequence !== this.sequence) return false;
+    const tail = path === null ? '' : remainder(source, path);
+    if (tail === null) return false;
+    const sequence = ++this.sequence;
+    this.railSequence = path === null ? -1 : sequence;
+    const decode = this.segmentDecoder;
+    this.enqueue(async () => {
+      if (sequence !== this.sequence || source !== this.raw || this.closed || this.blocked) return;
+      this.retireSegments();
+      this.rows = [];
+      this.render(source, [], '');
+      if (path === null) { await this.query(sequence, false); return; }
+      const revision = this.revision;
+      const count = path.split("'").length;
+      // Decode independently of the whole-draft menu. Only complete matches
+      // for the selected path may replace it, never a guessed partial label.
+      decode(path).then((choices: Map<string, string>) => {
+        this.enqueue(async () => {
+          if (this.closed || this.blocked || sequence !== this.sequence || source !== this.raw || revision !== this.revision) return;
+          const rows: LiveRow[] = [];
+          for (const [text, rest] of choices) {
+            if (rest || text.length !== count || !/^[\u3400-\u9fff]+$/.test(text)) continue;
+            const row: LiveRow = { id: `segment:rail:${sequence}:${rows.length}`, text, revision };
+            this.segments.set(row, { source, tail });
+            rows.push(row);
+          }
+          this.segmentSource = source;
+          this.segmentRevision = revision;
+          this.rows = rows;
+          this.render(source, rows, rows.length ? '分音节候选' : '暂无匹配，请调整音节');
+        });
+      }).catch(() => {});
+    });
+    return true;
+  }
   private retirePackSelections(): void { this.packSelections = new Map<string, { raw: string; text: string; revision: string }>(); }
   private retireSegments(): void { this.segments = new Map<LiveRow, { source: string; tail: string }>(); this.segmentSource = ''; this.segmentRevision = ''; this.retirePackSelections(); }
   private spellingSnapshot?: RenderSnapshot;
@@ -214,6 +252,7 @@ export class ImeLiveController {
     if (segment.source !== this.raw || this.segmentSource !== this.raw || row.revision !== this.revision ||
       row.revision !== this.segmentRevision || !this.rows.includes(row) || this.closed || focus !== this.focus ||
       this.knownDocumentRevision !== current.state.document_revision) return true;
+    this.railSequence = -1;
     this.retireSegments();
     this.samples = []; this.draftCursor = -1;
     const hanPrefix = this.raw.match(/^[\u3400-\u9fff]+/)?.[0] || '';
@@ -255,6 +294,11 @@ export class ImeLiveController {
     const result=await this.command({command:'lock_and_commit',revision:row.revision,candidate:row.id,learning:this.learning?{kind:'frequent_word'}:null},true);if(result.events.some(e=>e.event==='rejected')){this.render(this.raw,this.rows,'候选已更新，请重新选择');return;}await this.drain(focus);
   });}
   space(): void {if(this.proConfig.translation){this.input(' ');return;}if(this.blocked)return;const now=Date.now();this.enqueue(async()=>{const before=await this.capture();if(this.doubleSpaceEnabled&&!this.raw&&this.lastSpaceAt>0&&now-this.lastSpaceAt>=0&&now-this.lastSpaceAt<=400&&this.knownDocumentRevision===before.state.document_revision){this.lastSpaceAt=0;await this.refresh(before);const result=await this.command({command:'double_space',language:this.english?'english':'chinese'},true);if(!result.events.some(e=>e.event==='rejected')){await this.drain(this.focus);return;}}
+    if (this.railSequence === this.sequence) {
+      const selected = this.rows[0];
+      if (selected && selected.id.startsWith('segment:rail:')) await this.adoptSegment(selected, before, this.focus);
+      return;
+    }
     // For a converted prefix the raw row is an escape hatch, not the space default.
     // Use the same checked local selection as a tap, never lock mixed text like 你hao.
     if (!this.english && !this.literalDraft && /^[\u3400-\u9fff]+[a-z']+$/.test(this.raw) && this.fullSpelling()) {

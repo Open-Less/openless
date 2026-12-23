@@ -20,7 +20,7 @@ import { IME_TOOL_ORDER, IME_TOOLBAR_DEFAULT, IME_TOOLBAR_SLOTS, imeToolKnown, i
 import { ImeOcrBlock, imeOcrReadiness, recognizePhotoFile } from './ImePhotoOcr';
 import { panelLayout } from './PanelLayout';
 import { maybeSyncContactsVocabulary } from './ContactsVocabSync';
-import { pinyinSyllables, pinyinComplete } from './PinyinSyllables';
+import { pinyinSyllables, pinyinComplete, pinyinRemainder } from './PinyinSyllables';
 
 import nativeHost from 'libopenless_harmony.so';
 import { ImeLiveController, LiveRow, LivePoint, LiveProConfig, LiveSnippet, LiveStudio, LiveHistory } from '../imeactor/ImeLiveController';
@@ -305,7 +305,8 @@ class InputSession {
           this.segmentHandles.clear();
           this.actorPresentation.offer(() => {
             if (this.live !== controller || generation !== this.generation || this.actorSuspended) return;
-            const stable = this.liveRaw === raw && rows.length > 0 && this.exposedLiveRows.length > 0 && rows[0].revision === this.exposedLiveRows[0].revision;
+            const stable = this.liveRaw === raw && rows.length > 0 && this.exposedLiveRows.length > 0 && rows[0].revision === this.exposedLiveRows[0].revision &&
+              !rows[0].id.startsWith('segment:rail:') && !this.exposedLiveRows[0].id.startsWith('segment:rail:');
             const exposed: LiveRow[] = stable ? this.exposedLiveRows.slice() : [];
             const exposedIds = new Set<string>(exposed.map((old: LiveRow) => actorSlotKey(old.id, old.text)));
             const current = new Map<string, LiveRow>();
@@ -880,6 +881,7 @@ class InputSession {
    */
   expandedFilter(source: string, prefix: string | null): void {
     if (prefix === null) {
+      if (this.live && !this.liveQuarantined) this.live.filterSpelling(source, null, pinyinRemainder);
       imeStorage.setOrCreate('expandedFilterPrefix', '');
       imeStorage.setOrCreate('expandedFilterCandidates', [] as string[]);
       imeStorage.setOrCreate('expandedSingleOnly', false);
@@ -887,6 +889,7 @@ class InputSession {
     }
     imeStorage.setOrCreate('expandedFilterPrefix', prefix);
     if (this.live && !this.liveQuarantined) {
+      if (this.live.filterSpelling(source, prefix, pinyinRemainder)) return;
       const decoder = this.liveDecoder;
       if (!decoder || source !== this.liveRaw) return;
       decoder.decode(prefix).then((rows: string[]) => {

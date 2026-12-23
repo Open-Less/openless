@@ -114,7 +114,9 @@ struct Candidates {
       // T9 controls belong to the fixed rail, not the selectable word grid.
       if (this.expanded && this.live && this.rows[i].id.startsWith('t9:')) continue
       if (this.expanded && this.lockedPrefix) {
-        if (this.live || this.lockedRows.length > 0) {
+        if (this.live && this.rows[i].id.startsWith('segment:rail:')) {
+          if (text.length !== this.lockedPrefix.split("'").length) continue
+        } else if (this.live || this.lockedRows.length > 0) {
           if (!this.lockedRows.includes(text)) continue
         } else {
           if (!this.isHanText(text)) continue
