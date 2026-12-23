@@ -814,7 +814,8 @@ class ImeLiveSession(
             if (prefix == null) { query(event); return@enqueue }
             val tail = ImePinyinRecall.remainder(source, prefix) ?: return@enqueue
             candidatePage = CandidatePage(revision, event, focus.get(), 0,
-                listOf(DecodeRange(prefix, 0, tail, single = '\'' !in prefix)))
+                listOf(DecodeRange(prefix, 0, tail, single = '\'' !in prefix,
+                    lockedUnits = 1 + prefix.count { it == '\'' })))
             nextPageLoader()?.invoke()
         }
     }
@@ -1066,7 +1067,8 @@ class ImeLiveSession(
         }
     }
     private data class DecodeRange(val spelling: String, val offset: Int, val tail: String = "",
-                                   val single: Boolean = false, val cached: List<String>? = null)
+                                   val single: Boolean = false, val cached: List<String>? = null,
+                                   val lockedUnits: Int? = null)
 
     // The actor's bounded publish protocol is not the end of the private Rime menu.
     // Drain absolute native ranges, then a separate first-syllable menu even when
@@ -1107,6 +1109,9 @@ class ImeLiveSession(
             }.toMutableMap()
             val append = mutableListOf<ImeLiveRow>()
             fun add(label: String, tail: String) {
+                // A decoder can ignore apostrophes or offer completions. Neither may
+                // consume a different number of syllables than the user locked.
+                if (range.lockedUnits != null && label.length != range.lockedUnits) return
                 if (label.isEmpty() || !label.all(::isPinyinHan) || (range.single && label.length != 1) ||
                     !source.endsWith(tail) || tail.length >= source.length || !known.add(label)) return
                 val row = ImeLiveRow("segment:${lastRows.size + append.size}", label, revision)
@@ -1117,7 +1122,7 @@ class ImeLiveSession(
                 for (label in page.whole) if (known.add(label))
                     append.add(ImeLiveRow("tail:${lastRows.size + append.size}", label, revision))
             } else page.whole.forEach { add(it, range.tail) }
-            if (!range.single && range.tail.isEmpty() && range.spelling == source.dropWhile(::isPinyinHan))
+            if (range.lockedUnits == null && !range.single && range.tail.isEmpty() && range.spelling == source.dropWhile(::isPinyinHan))
                 page.partial.forEach { (label, tail) -> add(label, tail) }
             segments = entries
             lastRows = lastRows + append

@@ -1059,6 +1059,25 @@ class ImeLiveSessionTest {
         } finally { h.model.close() }
     }
 
+    @Test fun forcedInitialAndVowelCannotCollapseOrConsumeFollowingDraft() {
+        val h = Harness(pinyinRecall = { when (it) {
+            "dehao" -> listOf("得好")
+            "d'e" -> listOf("的", "大额", "大额卡")
+            "hao" -> listOf("好")
+            else -> emptyList()
+        } })
+        try {
+            h.model.input("dehao")
+            h.settledView { it.second.any { r -> r.text == "得好" } }
+            h.model.filterBoundary("dehao", "d'e")
+            val rows = h.await { it.second.any { r -> r.text == "大额" } }.second
+            assertEquals(listOf("大额"), rows.map { it.text })
+            h.model.choose(rows.single())
+            h.await { it.first == "大额hao" && it.second.any { r -> r.text == "好" } }
+            assertEquals(0, h.editor.writes)
+        } finally { h.model.close() }
+    }
+
     @Test fun cumulativeRailSelectionConvertsOnlyConfirmedSyllables() {
         val h = Harness(pinyinRecall = { when (it) {
             "woxiangqu" -> listOf("我想去")
