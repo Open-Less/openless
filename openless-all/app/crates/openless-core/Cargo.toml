@@ -10,6 +10,8 @@ publish = false
 [features]
 # Local filesystem adapter for standalone integration-test binaries only.
 test-filesystem = []
+# Host opt-in for the pinned, staged IME character model.
+staged-ime-char-lm = []
 ask-attachments = ["dep:image", "dep:lopdf"]
 
 [dependencies]

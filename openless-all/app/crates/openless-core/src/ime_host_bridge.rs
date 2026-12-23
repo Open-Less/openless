@@ -1206,7 +1206,7 @@ impl<E: HostExecutor> HostBridge<E> {
         }
         let engine = ime_native::NativeImeEngine::new(self.controller.native_engine.mode, packs)
             .map_err(|_| invalid())?;
-        #[cfg(any(target_os = "android", test))]
+        #[cfg(any(feature = "staged-ime-char-lm", test))]
         let engine = {
             let mut engine = engine;
             match crate::ime_compact_lm::staged_android_chars(dir) {

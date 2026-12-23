@@ -394,7 +394,7 @@ fn load_model(
 /// Android stages this exact manifest only for BuildConfig.DEBUG (the JNI
 /// library itself is optimized). Never publish a debug model to other actors.
 /// Native word evidence is off by default: don't parse a second unused table.
-#[cfg(any(target_os = "android", test))]
+#[cfg(any(feature = "staged-ime-char-lm", test))]
 pub(crate) fn staged_android_chars(
     dir: &std::path::Path,
 ) -> Result<Option<Arc<CompactLm>>, String> {
