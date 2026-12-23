@@ -36,6 +36,12 @@ enum class SettingsRouteTheme(val wireValue: String, val label: String) {
     LIGHT("light", "Light"),
     DARK("dark", "Dark");
 
+    fun displayName(chinese: Boolean): String = if (!chinese) label else when (this) {
+        SYSTEM -> "跟随系统"
+        LIGHT -> "浅色"
+        DARK -> "深色"
+    }
+
     companion object {
         fun fromWire(value: String): SettingsRouteTheme? = values().firstOrNull { it.wireValue == value }
     }
@@ -69,6 +75,7 @@ data class SettingsRouteSearchSections(
     val about: List<SettingsRouteSearchRow>,
     val showTrial: Boolean = false,
 ) {
+    val showSave: Boolean get() = appearance.isNotEmpty() || retention.isNotEmpty()
     val hasVisibleSections: Boolean
         get() = showTrial || input.isNotEmpty() || appearance.isNotEmpty() || retention.isNotEmpty() || about.isNotEmpty()
 }
