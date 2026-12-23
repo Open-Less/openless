@@ -793,7 +793,7 @@ class ImeLiveSession(
     }
     // Local segment choices are edits, not host-write grants. Bind the tail to
     // the exact row and source; stale taps cannot adopt a different spelling.
-    private data class Segment(val source: String, val tail: String)
+    private data class Segment(val source: String, val tail: String, val remainingLock: String? = null)
     private var segments = emptyMap<ImeLiveRow, Segment>()
     internal val supportsBoundaries get() = decoder.fullPinyinRecall && !english && !t9Enabled
 
@@ -812,12 +812,18 @@ class ImeLiveSession(
             lastRows = emptyList()
             render(source, lastRows, "", event)
             if (prefix == null) { query(event); return@enqueue }
-            val tail = ImePinyinRecall.remainder(source, prefix) ?: return@enqueue
-            candidatePage = CandidatePage(revision, event, focus.get(), 0,
-                listOf(DecodeRange(prefix, 0, tail, single = '\'' !in prefix,
-                    lockedUnits = 1 + prefix.count { it == '\'' })))
-            nextPageLoader()?.invoke()
+            loadLockedPath(source, prefix, event)
         }
+    }
+
+    private fun loadLockedPath(source: String, prefix: String, event: Long) {
+        // A continuation is not another user action: never invalidate a newer key.
+        if (event != epoch.get() || source != raw || blocked) return
+        val tail = ImePinyinRecall.remainder(source, prefix) ?: return
+        candidatePage = CandidatePage(revision, event, focus.get(), 0,
+            listOf(DecodeRange(prefix, 0, tail, single = '\'' !in prefix,
+                lockedUnits = 1 + prefix.count { it == '\'' })))
+        nextPageLoader()?.invoke()
     }
 
     private fun segmentRows(source: String, choices: Map<String, String>, whole: List<String>): List<ImeLiveRow> {
@@ -844,7 +850,8 @@ class ImeLiveSession(
         refresh(current, paint = false)
         if (segment.tail.isNotEmpty()) {
             render(raw, lastRows, "", event)
-            query(event)
+            if (segment.remainingLock != null) loadLockedPath(raw, segment.remainingLock, event)
+            else query(event)
         } else {
             commitConverted(current, focused)
         }
@@ -1068,7 +1075,7 @@ class ImeLiveSession(
     }
     private data class DecodeRange(val spelling: String, val offset: Int, val tail: String = "",
                                    val single: Boolean = false, val cached: List<String>? = null,
-                                   val lockedUnits: Int? = null)
+                                   val lockedUnits: Int? = null, val remainingLock: String? = null)
 
     // The actor's bounded publish protocol is not the end of the private Rime menu.
     // Drain absolute native ranges, then a separate first-syllable menu even when
@@ -1115,7 +1122,7 @@ class ImeLiveSession(
                 if (label.isEmpty() || !label.all(::isPinyinHan) || (range.single && label.length != 1) ||
                     !source.endsWith(tail) || tail.length >= source.length || !known.add(label)) return
                 val row = ImeLiveRow("segment:${lastRows.size + append.size}", label, revision)
-                entries[row] = Segment(source, tail)
+                entries[row] = Segment(source, tail, range.remainingLock)
                 append.add(row)
             }
             if (range.cached != null) {
@@ -1127,7 +1134,15 @@ class ImeLiveSession(
             segments = entries
             lastRows = lastRows + append
             val rest = ticket.ranges.drop(1)
-            val ranges = page.next?.takeIf { it > range.offset }?.let { listOf(range.copy(offset = it)) + rest } ?: rest
+            var ranges = page.next?.takeIf { it > range.offset }?.let { listOf(range.copy(offset = it)) + rest } ?: rest
+            // No phrase matched the locked path, even after paging. Offer just
+            // its first unit and carry the other explicit choices into selection.
+            if (ranges.isEmpty() && lastRows.isEmpty() && (range.lockedUnits ?: 0) > 1) {
+                val first = range.spelling.substringBefore('\'')
+                val tail = ImePinyinRecall.remainder(source, first)
+                if (!tail.isNullOrEmpty()) ranges = listOf(DecodeRange(first, 0, tail, single = true,
+                    lockedUnits = 1, remainingLock = range.spelling.substringAfter('\'')))
+            }
             candidatePage = if (ranges.isEmpty()) null else CandidatePage(revision, ticket.epoch, ticket.focus, 0, ranges)
             // Empty/duplicate-only native pages must not strand the viewport.
             if (append.isEmpty() && ranges.isNotEmpty()) nextPageLoader()?.invoke()

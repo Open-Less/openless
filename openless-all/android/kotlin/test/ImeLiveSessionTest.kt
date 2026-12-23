@@ -1078,6 +1078,32 @@ class ImeLiveSessionTest {
         } finally { h.model.close() }
     }
 
+    @Test fun missingLockedPhraseFallsBackOneUnitAtATimeWithoutUnlockingSuffix() {
+        val h = Harness(pinyinRecall = { when (it) {
+            "dehao" -> listOf("得好")
+            "d'e" -> listOf("的")
+            "d" -> listOf("大", "大家")
+            "ehao" -> listOf("噩耗")
+            "e" -> listOf("额")
+            "hao" -> listOf("好")
+            else -> emptyList()
+        } })
+        try {
+            h.model.input("dehao")
+            h.settledView { it.second.any { r -> r.text == "得好" } }
+            h.model.filterBoundary("dehao", "d'e")
+            val first = h.await { it.second.any { r -> r.text == "大" } }.second.single()
+            h.model.choose(first)
+            val second = h.await { it.first == "大ehao" && it.second.any { r -> r.text == "额" } }.second.single()
+            h.model.choose(second)
+            val final = h.await { it.first == "大额hao" && it.second.any { r -> r.text == "好" } }
+            assertEquals(0, h.editor.writes)
+            h.model.choose(final.second.first { it.text == "好" })
+            h.await { h.editor.text == "大额好" && it.first.isEmpty() }
+            assertEquals(1, h.editor.writes)
+        } finally { h.model.close() }
+    }
+
     @Test fun cumulativeRailSelectionConvertsOnlyConfirmedSyllables() {
         val h = Harness(pinyinRecall = { when (it) {
             "woxiangqu" -> listOf("我想去")
