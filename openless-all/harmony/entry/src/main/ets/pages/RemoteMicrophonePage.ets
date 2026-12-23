@@ -23,9 +23,10 @@ struct RemoteMicrophonePage {
   @State private target: string = '';
   @State private draft: string = '';
   private fingerprint: string = '';
+  private savedTarget: boolean = false;
   private async disconnectText(): Promise<void> {
     if (!this.target) return;
-    this.target = ''; this.draft = ''; this.fingerprint = '';
+    this.target = ''; this.draft = ''; this.fingerprint = ''; this.savedTarget = false;
     this.state = '已断开连接';
     await disconnectComputer().catch(() => {});
   }
@@ -34,15 +35,26 @@ struct RemoteMicrophonePage {
     const id = this.lifecycle;
     this.busy = true;
     this.state = '发送中…';
+    const target = this.target;
+    const fingerprint = this.fingerprint;
+    const text = this.draft;
+    let attempted = false;
     try {
-      await sendComputerText(this.draft, this.target, this.fingerprint);
+      if (this.savedTarget) {
+        const pairing = await savedPairing(target);
+        if (!this.alive || id !== this.lifecycle || this.target !== target || this.draft !== text) return;
+        if (pairing.cert_sha256 !== fingerprint) throw new Error('changed_device');
+      }
+      attempted = true;
+      await sendComputerText(text, target, fingerprint);
       if (id !== this.lifecycle) return;
       this.draft = '';
       this.state = '电脑已确认上屏';
     } catch (_) {
       if (id !== this.lifecycle) return;
       await this.disconnectText();
-      if (id === this.lifecycle) this.state = '未确认上屏，请检查电脑后重新扫码';
+      if (id === this.lifecycle) this.state = attempted ? '未确认上屏，请检查电脑后重新扫码' :
+        '未发送：无法确认原配对，请解锁或重新扫码';
     } finally { this.busy = false; }
   }
   private listRevision: number = 0;
@@ -98,6 +110,7 @@ struct RemoteMicrophonePage {
       try {
         await saveComputer(pairing);
         if (id !== this.lifecycle) return;
+        this.savedTarget = true;
         const refreshed = await this.loadDevices();
         if (id === this.lifecycle && refreshed) this.state = '已连接并安全记住此电脑，也可从键盘连接';
       } catch (_) { if (id === this.lifecycle) this.state = '已连接，但未能保存到安全存储'; }
@@ -115,6 +128,7 @@ struct RemoteMicrophonePage {
       await connectComputer(pairing);
       if (!this.alive || id !== this.lifecycle) { await disconnectComputer().catch(() => {}); return; }
       this.target = endpoint;
+      this.savedTarget = true;
       this.fingerprint = pairing.cert_sha256 || '';
       this.state = '已连接到电脑';
     } catch (_) {
