@@ -219,6 +219,7 @@ impl Render for HistoryDocumentView {
         }
         col()
             .size_full()
+            .min_h_0()
             .rounded(radius::inner(radius::CARD, 16.))
             .border_1()
             .border_color(p.line)
@@ -616,6 +617,7 @@ impl Workspace {
             let body = col()
                 .id("detail-content")
                 .flex_1()
+                .min_h_0()
                 .overflow_y_scroll()
                 .track_scroll(&self.history.content)
                 .text_size(dp(13.5))
@@ -623,8 +625,14 @@ impl Workspace {
                 .gap(dp(16.))
                 .p(dp(16.))
                 .child(self.polish_panel(&r, w, cx));
+            let copy_hint = self.t(if tab == Tab::Original && source_available(&r) {
+                "history.copyOriginal"
+            } else {
+                "common.copy"
+            });
             col()
                 .flex_1()
+                .min_h_0()
                 .rounded(radius::inner(radius::CARD, 16.))
                 .border_1()
                 .border_color(p.line)
@@ -656,7 +664,7 @@ impl Workspace {
                         .border_t_1()
                         .border_color(p.line)
                         .child(
-                            p.tool("copy-result", "copy", self.t("common.copy"))
+                            p.tool("copy-result", "copy", copy_hint)
                                 .rounded(radius::sm())
                                 .when_else(
                                     text.trim().is_empty(),

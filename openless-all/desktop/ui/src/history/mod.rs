@@ -497,7 +497,7 @@ impl Workspace {
             panels,
             window,
         );
-        col().size_full().child(heading).child(panels)
+        col().size_full().min_h_0().child(heading).child(panels)
     }
 
     fn render_history_list(

@@ -1,9 +1,32 @@
-//! One connection retry per transcription, shared across chunks and hint fallback.
+//! At most one pre-upload connection retry, disabled after any response.
+use std::future::Future;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 use tokio::time::Instant;
 
 const BACKOFF: Duration = Duration::from_millis(150);
+const CANCEL_POLL: Duration = Duration::from_millis(20);
+
+async fn wait_with_cancellation<T>(
+    cancelled: &AtomicBool,
+    deadline: Instant,
+    future: impl Future<Output = T>,
+) -> anyhow::Result<T> {
+    tokio::pin!(future);
+    loop {
+        anyhow::ensure!(!cancelled.load(Ordering::Acquire), "ASR cancelled");
+        anyhow::ensure!(Instant::now() < deadline, "ASR request budget exhausted");
+        tokio::select! {
+            biased;
+            _ = tokio::time::sleep_until(deadline) => anyhow::bail!("ASR request budget exhausted"),
+            _ = tokio::time::sleep(CANCEL_POLL) => {},
+            output = &mut future => {
+                anyhow::ensure!(!cancelled.load(Ordering::Acquire), "ASR cancelled");
+                return Ok(output);
+            }
+        }
+    }
+}
 
 pub(super) struct Budget<'a> {
     cancelled: &'a AtomicBool,
@@ -37,9 +60,15 @@ impl<'a> Budget<'a> {
             return Ok(false);
         }
         self.used = true;
-        tokio::time::sleep(BACKOFF).await;
+        wait_with_cancellation(self.cancelled, self.deadline, tokio::time::sleep(BACKOFF)).await?;
         self.remaining()?;
         Ok(true)
+    }
+
+    fn received_response(&mut self) {
+        // A previous chunk may already have produced billable content.
+        // No later connection failure may reopen the retry budget.
+        self.used = true;
     }
 
     /// Requires a no-redirect client: a connect failure on a redirect could follow
@@ -48,8 +77,12 @@ impl<'a> Budget<'a> {
         &mut self,
         request: reqwest::RequestBuilder,
     ) -> anyhow::Result<Option<reqwest::Response>> {
-        match request.timeout(self.remaining()?).send().await {
-            Ok(response) => Ok(Some(response)),
+        let request = request.timeout(self.remaining()?);
+        match wait_with_cancellation(self.cancelled, self.deadline, request.send()).await? {
+            Ok(response) => {
+                self.received_response();
+                Ok(Some(response))
+            }
             Err(error) => {
                 if self
                     .allow_retry(error.is_connect(), error.is_timeout(), error.is_redirect())
@@ -84,6 +117,38 @@ mod tests {
         }
         assert!(budget.allow_retry(true, false, false).await.unwrap());
         assert!(!budget.allow_retry(true, false, false).await.unwrap());
+    }
+
+    #[tokio::test]
+    async fn response_closes_retry_budget() {
+        let cancelled = AtomicBool::new(false);
+        let mut budget = Budget::new(&cancelled, Duration::from_secs(10));
+        budget.received_response();
+        assert!(!budget.allow_retry(true, false, false).await.unwrap());
+    }
+
+    #[tokio::test]
+    async fn cancellation_interrupts_pending_work() {
+        let cancelled = AtomicBool::new(false);
+        let (result, ()) = tokio::join!(biased;
+            wait_with_cancellation(
+                &cancelled,
+                Instant::now() + Duration::from_secs(10),
+                std::future::pending::<()>(),
+            ),
+            async { cancelled.store(true, Ordering::Release) }
+        );
+        assert!(result.unwrap_err().to_string().contains("cancelled"));
+    }
+
+    #[tokio::test]
+    async fn expired_deadline_prevents_polling_request() {
+        let cancelled = AtomicBool::new(false);
+        let result = wait_with_cancellation(&cancelled, Instant::now(), async {
+            panic!("expired requests must not be polled");
+        })
+        .await;
+        assert!(result.unwrap_err().to_string().contains("budget exhausted"));
     }
 
     #[tokio::test]

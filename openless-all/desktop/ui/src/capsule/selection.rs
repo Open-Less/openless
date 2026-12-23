@@ -189,7 +189,10 @@ impl Draft {
         p: Palette,
         cx: &mut App,
     ) -> anyhow::Result<ToolWindow<Self>> {
-        ToolWindow::open(
+        // Draft-only: transparent window background so the rounded,
+        // clipped root below cuts the window corners. The generic
+        // `ToolWindow::open` (opaque) is unchanged for other callers.
+        ToolWindow::open_transparent(
             lang.t("selectionPolishPreview.title"),
             [605., 462.],
             [390., 315.],
@@ -275,7 +278,22 @@ impl Render for Draft {
         let body = col()
             .size_full()
             .p(dp(22.))
+            .occlude()
+            .rounded(radius::dialog())
+            .overflow_hidden()
             .bg(p.bg)
+            .border_1()
+            .border_color(p.line)
+            .shadow(vec![BoxShadow {
+                offset: point(px(0.), px(10.)),
+                blur_radius: px(32.),
+                spread_radius: px(-8.),
+                color: if p.dark {
+                    black().opacity(0.45)
+                } else {
+                    rgba(0x0f172a26).into()
+                },
+            }])
             .gap(dp(12.))
             .capture_action(cx.listener(|s, _: &crate::Close, w, cx| {
                 cx.stop_propagation();

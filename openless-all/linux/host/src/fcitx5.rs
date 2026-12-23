@@ -977,16 +977,20 @@ fn deliver_materials(ticket: &str, parts: &[openless_core::dictation_references:
     };
     for (index, part) in parts.iter().enumerate() {
         if !wait_material_target(ticket) || !crate::clipboard::owns(&receipt) {
-            let copied = recover(index, &receipt)?;
-            return if dispatched { Ok(InsertOutcome::PasteSent) } else if copied { Ok(InsertOutcome::CopiedFallback) }
-                else { Err(BackendError::new(BackendErrorCode::Cancelled, "material target or offer changed")) };
+            let remaining = parts[index..].iter().map(part_text).collect::<String>();
+            return material_recovery_outcome(dispatched, &remaining, recover(index, &receipt));
         }
+        let mut target_needs_recheck = false;
         let fallback_text: Option<&str> = match part {
             DeliveryPart::Text(text) => Some(text.as_str()),
             DeliveryPart::Image { path, fallback } => {
+                target_needs_recheck = true;
                 if let Some(image_receipt) = crate::clipboard::write_image(path)? {
                     receipt = image_receipt;
-                    if !crate::clipboard::owns(&receipt) { recover(index, &receipt)?; return Ok(InsertOutcome::PasteSent); }
+                    if !wait_material_target(ticket) || !crate::clipboard::owns(&receipt) {
+                        let remaining = parts[index..].iter().map(part_text).collect::<String>();
+                        return material_recovery_outcome(dispatched, &remaining, recover(index, &receipt));
+                    }
                     match send_bool_message("PasteDictationTarget", |message| message.append1(ticket.to_owned())) {
                         Ok(true) => { dispatched = true; image_attempt = true; std::thread::sleep(Duration::from_millis(750)); None }
                         Ok(false) => Some(fallback.as_str()),
@@ -999,13 +1003,23 @@ fn deliver_materials(ticket: &str, parts: &[openless_core::dictation_references:
         };
         let Some(text) = fallback_text else { continue; };
         if text.is_empty() { continue; }
+        if target_needs_recheck && (!wait_material_target(ticket) || !crate::clipboard::owns(&receipt)) {
+            let remaining = parts[index..].iter().map(part_text).collect::<String>();
+            return material_recovery_outcome(dispatched, &remaining, recover(index, &receipt));
+        }
         match send_bool_message("CommitDictationMaterial", |message| message.append2(ticket.to_owned(), text.to_owned())) {
             Ok(true) => {}
-            Ok(false) => { let copied = recover(index, &receipt)?; return if dispatched { Ok(InsertOutcome::PasteSent) } else if copied { Ok(InsertOutcome::CopiedFallback) } else { Err(BackendError::new(BackendErrorCode::Cancelled, "original material range changed")) }; }
+            Ok(false) => {
+                let remaining = parts[index..].iter().map(part_text).collect::<String>();
+                return material_recovery_outcome(dispatched, &remaining, recover(index, &receipt));
+            }
             Err(error) => return Err(unknown_write(error)),
         }
         dispatched = true;
-        if !wait_material_target(ticket) { recover(index + 1, &receipt)?; return Ok(InsertOutcome::PasteSent); }
+        if !wait_material_target(ticket) {
+            let remaining = parts[index + 1..].iter().map(part_text).collect::<String>();
+            return material_recovery_outcome(dispatched, &remaining, recover(index + 1, &receipt));
+        }
     }
     finalize_material_delivery(
         Ok(if image_attempt { InsertOutcome::PasteSent } else { InsertOutcome::Inserted }),
@@ -1018,6 +1032,64 @@ fn deliver_materials(ticket: &str, parts: &[openless_core::dictation_references:
             Ok(())
         },
     )
+}
+
+#[cfg(target_os = "linux")]
+fn material_recovery_outcome(
+    dispatched: bool,
+    remaining: &str,
+    recovery: Result<bool, BackendError>,
+) -> Result<InsertOutcome, BackendError> {
+    // Recovery is a conditional clipboard replacement: on Wayland it reports
+    // Unsupported. Propagating that code after a dispatch would let the
+    // router treat the delivery as a non-write and replay the full text on
+    // another route, duplicating what was already committed. Before any
+    // dispatch the original error is safe to keep.
+    match recovery {
+        Ok(recovered) => material_postimage_recovery(dispatched, remaining, recovered),
+        Err(error) if !dispatched => Err(error),
+        Err(error) if dispatched && remaining.is_empty() => {
+            let _ = error;
+            Ok(InsertOutcome::PasteSent)
+        }
+        Err(error) => Err(unknown_write(format!(
+            "material recovery failed after dispatch: {error}"
+        ))),
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn material_postimage_recovery(
+    dispatched: bool,
+    remaining: &str,
+    recovered: bool,
+) -> Result<InsertOutcome, BackendError> {
+    if remaining.is_empty() {
+        return if dispatched {
+            Ok(InsertOutcome::PasteSent)
+        } else {
+            Err(BackendError::new(
+                BackendErrorCode::Cancelled,
+                "material target changed before the remaining text was recovered",
+            ))
+        };
+    }
+    if recovered {
+        return Ok(if dispatched {
+            InsertOutcome::PasteSent
+        } else {
+            InsertOutcome::CopiedFallback
+        });
+    }
+    if dispatched {
+        return Err(unknown_write(
+            "material post-image surrounding update failed before the remaining text was recovered",
+        ));
+    }
+    Err(BackendError::new(
+        BackendErrorCode::Cancelled,
+        "material target changed before the remaining text was recovered",
+    ))
 }
 
 #[cfg(target_os = "linux")]
@@ -2099,6 +2171,76 @@ mod tests {
         ).await;
         assert!(!copied);
         assert!(result.unwrap_err().is_target_unavailable());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn image_surrounding_update_preserves_pastesent_only_when_no_text_is_lost() {
+        assert_eq!(
+            material_postimage_recovery(true, "", false).unwrap(),
+            InsertOutcome::PasteSent
+        );
+        assert_eq!(
+            material_postimage_recovery(true, "正文", true).unwrap(),
+            InsertOutcome::PasteSent
+        );
+        assert_eq!(
+            material_postimage_recovery(false, "正文", true).unwrap(),
+            InsertOutcome::CopiedFallback
+        );
+        let error = material_postimage_recovery(true, "正文", false).unwrap_err();
+        assert_eq!(error.code, BackendErrorCode::OutcomeUnknown);
+        let error = material_postimage_recovery(false, "正文", false).unwrap_err();
+        assert_eq!(error.code, BackendErrorCode::Cancelled);
+        let error = material_postimage_recovery(false, "", false).unwrap_err();
+        assert_eq!(error.code, BackendErrorCode::Cancelled);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn surrounding_parser_keeps_object_replacement_character_after_image_paste() {
+        // The plugin inserts exactly one U+FFFC for a consumed image paste
+        // (`pasteDictationTarget`): cursor moves past "前" + U+FFFC to 3,
+        // keeping the following "后" in the surrounding text. The parser
+        // must preserve that char and those offsets verbatim so a later
+        // `MaterialTargetStatus` identity check is not widened or shifted.
+        let parsed = parse_surrounding_text("1\u{1f}editor\u{1f}3\u{1f}3\u{1f}前\u{fffc}后").unwrap();
+        assert_eq!(parsed.text, "前\u{fffc}后");
+        assert_eq!(parsed.cursor, 3);
+        assert_eq!(parsed.anchor, 3);
+        // Cursor/anchor are character offsets, not byte offsets: the three
+        // characters above occupy 3 + 3 + 3 = 9 UTF-8 bytes.
+        assert_eq!(parsed.text.chars().count(), 3);
+        assert_eq!(parsed.text.len(), 9);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn recovery_error_after_dispatch_is_outcome_unknown_not_unsupported() {
+        let unsupported = BackendError::new(
+            BackendErrorCode::Unsupported,
+            "Conditional clipboard replacement is unavailable on this Wayland protocol",
+        );
+        let error = material_recovery_outcome(true, "正文", Err(unsupported.clone())).unwrap_err();
+        assert_eq!(error.code, BackendErrorCode::OutcomeUnknown);
+        assert_eq!(
+            error.message.contains("Conditional clipboard replacement"),
+            true
+        );
+        assert_eq!(
+            material_recovery_outcome(true, "", Err(unsupported.clone())).unwrap(),
+            InsertOutcome::PasteSent
+        );
+        let error = material_recovery_outcome(false, "正文", Err(unsupported)).unwrap_err();
+        assert_eq!(error.code, BackendErrorCode::Unsupported);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn failed_recovery_without_a_prior_dispatch_remains_target_changed() {
+        let error = material_postimage_recovery(false, "正文", false).unwrap_err();
+        assert_eq!(error.code, BackendErrorCode::Cancelled);
+        assert!(!error.is_target_unavailable());
     }
 
     #[cfg(target_os = "linux")]
