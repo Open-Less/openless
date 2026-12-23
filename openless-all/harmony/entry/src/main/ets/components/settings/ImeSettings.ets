@@ -274,9 +274,11 @@ export struct ImeSettings {
       else {
         const names = await HarmonyContactNames.queryNames(context);
         if (!this.alive || epoch !== this.epoch || !HarmonyContactNames.permitted(context)) return;
+        if (!names.length) { this.status = '未选择有效姓名，原联系人词库未更改。'; return; }
         HarmonyContactNames.save(context, names);
+        this.status = '已导入 ' + names.length + ' 个本机姓名；不含号码/邮箱，不上传云端。';
       }
-      if (this.alive && epoch === this.epoch) this.status = remove ? '已删除联系人整个本地来源组' : '已导入本机姓名；不含号码/邮箱，不上传云端。';
+      if (remove && this.alive && epoch === this.epoch) this.status = '已删除联系人整个本地来源组';
     } catch (_) { if (this.alive && epoch === this.epoch) this.status = '联系人操作失败，未确认更改'; }
     finally { if (this.alive && epoch === this.epoch) this.busy = false; }
   }
@@ -531,7 +533,7 @@ export struct ImeSettings {
           }, (row: LiveSnippet) => JSON.stringify([row.trigger, row.template, row.category, row.pinned]))
           RowItem({ title: '新增常用语', showChevron: true, onTap: () => this.edit() })
         }
-        SettingsSection({ title: '联系人本地词库', footer: '仅显式授权后读取最多 256 个姓名，不读号码/邮箱，不上传；删除整组可撤销本地来源。' }) {
+        SettingsSection({ title: '联系人本地词库', footer: '仅导入所选姓名，最多 256 个，整组替换原词库。取消或无有效姓名时保留原词库。不保存号码或邮箱，不上传。' }) {
           RowItem({ title: '授权并整组导入姓名', showChevron: true, onTap: () => { this.contacts(false); } })
           RowItem({ title: '删除联系人来源组', onTap: () => { this.open('deleteContacts', '删除联系人来源组', []); } })
         }

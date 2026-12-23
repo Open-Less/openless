@@ -35,14 +35,17 @@ export class HarmonyContactNames {
   static async queryNames(context:common.Context):Promise<string[]>{
     if(!HarmonyContactNames.permitted(context))throw new Error('contact_permission_denied');
     const rows=await contact.selectContacts();
-    if(rows.length===0)throw new Error('contact_picker_cancelled');
+    if(rows.length===0)return [];
     if(!HarmonyContactNames.permitted(context))throw new Error('contact_permission_revoked');
     return normalizeContactNames(rows.slice(0,2048).map((row:contact.Contact):string=>row.name?.fullName||''));
   }
   static clear(context:common.Context):void{const path=HarmonyContactNames.path(context);for(const name of [path,path+'.tmp'])if(exists(name))fs.unlinkSync(name);}
   static save(context:common.Context,names:string[]):void{
     if(!HarmonyContactNames.permitted(context))throw new Error('contact_permission_revoked');
-    const group:ContactNameGroup={source:'contacts_local_v1',generation:util.generateRandomUUID(true),names:normalizeContactNames(names)};
+    const validNames = normalizeContactNames(names);
+    // Clearing an existing group requires an explicit delete, never an empty import.
+    if (!validNames.length) throw new Error('contact_names_empty');
+    const group:ContactNameGroup={source:'contacts_local_v1',generation:util.generateRandomUUID(true),names:validNames};
     const path=HarmonyContactNames.path(context);const temporary=path+'.tmp';
     const file=fs.openSync(temporary,fs.OpenMode.CREATE|fs.OpenMode.WRITE_ONLY|fs.OpenMode.TRUNC);
     try{try{const text=JSON.stringify(group);if(fs.writeSync(file.fd,text)!==new util.TextEncoder().encodeInto(text).byteLength)throw new Error('contact_write_incomplete');fs.fsyncSync(file.fd);}finally{fs.closeSync(file);}fs.renameSync(temporary,path);}

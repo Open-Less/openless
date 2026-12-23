@@ -18,6 +18,7 @@ struct ImeSystemDataPage {
       // The system Picker owns authorization; retain only selected names.
       const names=await HarmonyContactNames.queryNames(context);
       if(!this.alive||epoch!==this.epoch||!HarmonyContactNames.permitted(context))return;
+      if (!names.length) { this.status = '未选择有效姓名，原联系人词库未更改。'; return; }
       HarmonyContactNames.save(context,names);this.status='已导入 '+String(names.length)+' 个本机姓名。新聚焦后用于候选补全；不会自动更新。';
     }catch(_){if(this.alive&&epoch===this.epoch)this.status='未导入：授权或联系人系统服务不可用，原来源组不更改。';}
     finally{if(this.alive&&epoch===this.epoch)this.busy=false;}
