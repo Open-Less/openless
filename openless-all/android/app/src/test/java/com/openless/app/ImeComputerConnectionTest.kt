@@ -184,6 +184,15 @@ class ImeComputerConnectionTest {
         assertEquals(pair.hosts.first(), manual.hosts.single())
     }
 
+    @Test fun multiInterfaceDesktopKeepsPrimaryAndLaterAddresses() {
+        val ips = (1..6).map { "10.0.0.$it" }
+        val raw = "openless-remote://[fd00::9]:9443?pin=042069&fp=$fp&ips="
+        val pair = requireNotNull(client.parse(raw + "fd00::8," + ips.joinToString(",") + ",fd00::9,10.0.0.1"))
+        assertEquals(listOf("fd00::9") + ips + "fd00::8", pair.hosts)
+        assertEquals(9443, pair.port)
+        assertEquals(16, requireNotNull(client.parse(raw + (1..40).joinToString(",") { "10.0.0.$it" })).hosts.size)
+    }
+
     @Test fun rejectUnpinnedAmbiguousOrMalformedPayloads() {
         listOf(uri.substringBefore("&fp="), uri + "&pin=654321", uri + "&fp=$fp", uri + "#secret",
             uri.replace(fp, "zz".repeat(32)), uri.replace("042069", "42069"), uri.replace("8443", "65536"),

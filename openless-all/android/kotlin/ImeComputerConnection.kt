@@ -130,7 +130,10 @@ object ImeComputerConnection {
 
     @Synchronized private fun connect(context: Context, pair: Pairing?): Result {
         if (pair == null) return Result.INVALID_INPUT
-        for (host in pair.hosts) {
+        // Keep the old four-by-three-second TCP budget, but share it among
+        // all advertised interfaces instead of silently dropping the fifth.
+        val started = System.nanoTime()
+        for ((index, host) in pair.hosts.withIndex()) {
             val address = if (':' in host) "[$host]:${pair.port}" else "$host:${pair.port}"
             var candidate: Session? = null
             try {
@@ -142,7 +145,10 @@ object ImeComputerConnection {
                 candidate = session
                 socket.enabledProtocols = socket.supportedProtocols.filter { it == "TLSv1.2" || it == "TLSv1.3" }.toTypedArray()
                 socket.soTimeout = 6000
-                socket.connect(InetSocketAddress(host, pair.port), 3000)
+                val remainingMs = 12_000L - (System.nanoTime() - started) / 1_000_000L
+                if (remainingMs <= 0) return Result.CONNECTION_FAILED
+                val timeout = (remainingMs / (pair.hosts.size - index)).coerceIn(1L, 3000L)
+                socket.connect(InetSocketAddress(host, pair.port), timeout.toInt())
                 socket.startHandshake()
                 session.open()
                 session.send(JSONObject().put("type", "hello").put("deviceName", "OpenLess Android")
@@ -306,8 +312,9 @@ object ImeComputerConnection {
         val primary = manual(raw.removePrefix("openless-remote://").substringBefore('?'),
             fields.getValue("pin"), fields.getValue("fp")) ?: return null
         val extra = fields["ips"].orEmpty().split(',').filter(::literalIp)
-        // The Linux desktop currently provisions IPv4 SANs, even on dual-stack LANs.
-        val hosts = (primary.hosts + extra).distinct().sortedBy { ':' in it }.take(4)
+        // Keep the explicit primary, even on a dual-stack desktop. Prefer
+        // IPv4 only among alternatives, preserving the desktop's order.
+        val hosts = (primary.hosts + extra.sortedBy { ':' in it }).distinct().take(16)
         Pairing(hosts, primary.port, primary.pin, primary.fingerprint)
     }.getOrNull()
 
