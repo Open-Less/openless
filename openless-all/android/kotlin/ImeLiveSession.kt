@@ -817,10 +817,14 @@ class ImeLiveSession(
         }
     }
 
+    // A page may be pending or exhausted with no rows. Its explicit boundary
+    // remains in force until the user changes the spelling or clears the filter.
+    private var lockedMenuEpoch = -1L
     private fun loadLockedPath(source: String, prefix: String, event: Long) {
         // A continuation is not another user action: never invalidate a newer key.
         if (event != epoch.get() || source != raw || blocked) return
         val tail = ImePinyinRecall.remainder(source, prefix) ?: return
+        lockedMenuEpoch = event
         candidatePage = CandidatePage(revision, event, focus.get(), 0,
             listOf(DecodeRange(prefix, 0, tail, single = '\'' !in prefix,
                 lockedUnits = 1 + prefix.count { it == '\'' })))
@@ -1030,6 +1034,11 @@ class ImeLiveSession(
             val preferred = if (needsConversion) lastRows.firstOrNull {
                 it.id != "0" && it.revision == revision && !it.text.equals(raw, ignoreCase = true)
             } else lastRows.firstOrNull()
+            if (preferred == null && lockedMenuEpoch == edit && raw.isNotEmpty()) {
+                if (edit == epoch.get() && candidatePage == null)
+                    render(raw, lastRows, "该分音节暂无候选，可返回上一级或继续输入", edit)
+                return@enqueue
+            }
             // Explicit rail choices outrank speculative whole-sentence conversion.
             // An ordinary unlocked prefix still permits the fast sentence path.
             if (preferred != null && segments[preferred]?.locked == true) {

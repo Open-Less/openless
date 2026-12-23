@@ -1082,6 +1082,25 @@ class ImeLiveSessionTest {
 
     @Test fun spaceRespectsLockedSegmentsInsteadOfRequeryingOriginalSpelling() = lockedPhrase(true)
 
+    @Test fun emptyLockedMenuDoesNotFallThroughToUnsplitSpaceConversion() {
+        val h = Harness(pinyinRecall = { if (it == "dehao") listOf("得好") else emptyList() })
+        try {
+            h.model.input("dehao")
+            h.settledView { it.second.any { r -> r.text == "得好" } }
+            h.model.filterBoundary("dehao", "d")
+            h.settledView { it.first == "dehao" && it.second.isEmpty() }
+            h.model.space()
+            val frame = h.settledView { true }
+            assertEquals(0, h.editor.writes)
+            assertEquals("dehao", frame.first)
+            h.model.filterBoundary("dehao", null)
+            h.settledView { it.second.any { r -> r.text == "得好" } }
+            h.model.space()
+            h.await { it.first.isEmpty() && h.editor.text == "得好" }
+            assertEquals(1, h.editor.writes)
+        } finally { h.model.close() }
+    }
+
     private fun lockedPhrase(space: Boolean) {
         val h = Harness(pinyinRecall = { when (it) {
             "dehao" -> listOf("得好")
