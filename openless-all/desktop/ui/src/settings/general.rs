@@ -889,7 +889,10 @@ impl Workspace {
                 "",
                 v.streaming_insert_save_clipboard,
                 cx,
-            ));
+            ))
+            .when(cfg!(target_os = "linux"), |d| {
+                d.child(self.linux_backend_priority_settings(cx))
+            });
         let startup = self
             .group_card("settings.recording.startupGroupTitle")
             .child(self.switch_row(
