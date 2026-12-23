@@ -10,6 +10,23 @@ import org.junit.Test
 
 class SettingsRouteContractTest {
     @Test
+    fun nestedKeyboardControlsResolveToTheirOwnPageAcrossLocales() {
+        val snapshot = SettingsRouteSnapshot(SettingsRouteTheme.SYSTEM, 30, false, 4L)
+        val cases = mapOf(
+            SettingsRowDestination.Typing to listOf("英文单词提示", "双击空格", "中数自动空格", "自动大写", "SMS code", "自动排版", "word suggestions"),
+            SettingsRowDestination.Hardware to listOf("数字小键盘选词", "语音快捷键", "Ctrl + 空格", "ctrl+space", "Tap Shift", "number pad"),
+            SettingsRowDestination.Feedback to listOf("手写", "滑行输入", "glide typing", "handwriting"),
+            SettingsRowDestination.Schemes to listOf("fuzzy pinyin", "wubi", "本地词库"),
+            SettingsRowDestination.Layout to listOf("单手模式", "number row", "one-handed mode"),
+        )
+        for (chinese in listOf(true, false)) for ((destination, queries) in cases) for (query in queries) {
+            val matches = settingsRouteSearchSections(snapshot, " $query ", chinese = chinese)
+            assertEquals(query, listOf(destination), matches.input.map { it.destination })
+            assertFalse(query, matches.showTrial)
+        }
+    }
+
+    @Test
     fun feedbackKeepsRevisionAndExplainsInvalidDaysInBothLocales() {
         val saved = SettingsRouteFeedback.Saved(42)
         assertEquals("设置已保存（修订版 42）", settingsFeedbackText(saved, true))
