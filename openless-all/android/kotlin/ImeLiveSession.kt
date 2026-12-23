@@ -793,7 +793,8 @@ class ImeLiveSession(
     }
     // Local segment choices are edits, not host-write grants. Bind the tail to
     // the exact row and source; stale taps cannot adopt a different spelling.
-    private data class Segment(val source: String, val tail: String, val remainingLock: String? = null)
+    private data class Segment(val source: String, val tail: String, val remainingLock: String? = null,
+                               val locked: Boolean = false)
     private var segments = emptyMap<ImeLiveRow, Segment>()
     internal val supportsBoundaries get() = decoder.fullPinyinRecall && !english && !t9Enabled
 
@@ -1029,6 +1030,12 @@ class ImeLiveSession(
             val preferred = if (needsConversion) lastRows.firstOrNull {
                 it.id != "0" && it.revision == revision && !it.text.equals(raw, ignoreCase = true)
             } else lastRows.firstOrNull()
+            // Explicit rail choices outrank speculative whole-sentence conversion.
+            // An ordinary unlocked prefix still permits the fast sentence path.
+            if (preferred != null && segments[preferred]?.locked == true) {
+                adoptSegment(preferred, snapshotBefore, edit, owner)
+                return@enqueue
+            }
             if (needsConversion && (preferred == null || preferred.id.startsWith("segment:"))) {
                 if (knownDocumentRevision != snapshotBefore.state.getString("document_revision")) return@enqueue
                 // Retire this edit's speculative queries, never the next queued keystroke.
@@ -1122,7 +1129,7 @@ class ImeLiveSession(
                 if (label.isEmpty() || !label.all(::isPinyinHan) || (range.single && label.length != 1) ||
                     !source.endsWith(tail) || tail.length >= source.length || !known.add(label)) return
                 val row = ImeLiveRow("segment:${lastRows.size + append.size}", label, revision)
-                entries[row] = Segment(source, tail, range.remainingLock)
+                entries[row] = Segment(source, tail, range.remainingLock, locked = range.lockedUnits != null)
                 append.add(row)
             }
             if (range.cached != null) {
