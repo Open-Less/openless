@@ -95,4 +95,4 @@ git diff --check
 | Harmony IPC audit `--check` | **通过**（108/210，无新增Web IPC） |
 | 本批IME Rust模块 `rustfmt --check` / `git diff --check` | **通过**；不将既有全仓库格式债务宣称为已修复 |
 
-最终日志保存在仓库外 `/data-win/openless-cache/agent/scratch/ime14-validation/`。Android Rust host及SDK仍有既有unused/弃用/syscap告警；不宣称零告警。SDK编译、确定性编辑器联调不等同于手机真机验收或已签名APK/HAP交付。
+最终日志保存在仓库外 `${OPENLESS_SCRATCH}/ime14-validation/`。Android Rust host及SDK仍有既有unused/弃用/syscap告警；不宣称零告警。SDK编译、确定性编辑器联调不等同于手机真机验收或已签名APK/HAP交付。

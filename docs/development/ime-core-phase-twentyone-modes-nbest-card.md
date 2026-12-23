@@ -133,7 +133,7 @@ Android 用 Canvas + StaticLayout 输出 1080px PNG，拒绝过高内容而非�
 
 ## 5. 验证
 
-日志根：`/data-win/openless-cache/agent/scratch/ime21-validation/`。
+日志根：`${OPENLESS_SCRATCH}/ime21-validation/`。
 测试 fixture 不等于实体设备、真实付费 provider 或第三方宿主验收。
 
 复现（不设置 CARGO_TARGET_DIR）：

@@ -22,7 +22,7 @@ Five new tests cover both host platforms, invalid tombstones, oversized WALs, no
 
 ## Local validation
 
-Evidence directory: `/data-win/openless-cache/agent/scratch/pr1544-final-merge-audit/`.
+Evidence directory: `${OPENLESS_SCRATCH}/pr1544-final-merge-audit/`.
 Stable-source Rust logs and final Python/Node logs are under `verified/`.
 
 - `cargo test -p openless-core --lib ime`: **534 passed, 0 failed, 3 ignored**; all five new regressions passed.

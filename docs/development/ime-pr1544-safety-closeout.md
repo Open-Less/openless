@@ -32,7 +32,7 @@ Linux TLS accept 冲突保留上游连接总额/每 IP 配额、受限握手及 
 
 ## 本地验证口径
 
-日志根目录：`/data-win/openless-cache/agent/scratch/pr1544-p1-closeout/`。保留外层
+日志根目录：`${OPENLESS_SCRATCH}/pr1544-p1-closeout/`。保留外层
 `CARGO_TARGET_DIR` 与 `RUSTC_WRAPPER=sccache`，不替换 target 缓存，不推 origin。
 
 - 严格 lint 对齐 CI：Core 与鸿蒙 host `cargo clippy --all-targets --locked -- -D warnings`，无 `-A` 放宽。

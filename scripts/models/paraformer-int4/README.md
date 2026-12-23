@@ -10,12 +10,14 @@ an actionable unsupported error; no placeholder remote weight URL is used.
 Use Python 3.13 and an isolated environment outside the checkout:
 
 ```sh
-python3.13 -m venv /data-win/openless-cache/paraformer-build-venv
-/data-win/openless-cache/paraformer-build-venv/bin/pip install -r scripts/models/paraformer-int4/requirements.txt
-PYTHON=/data-win/openless-cache/paraformer-build-venv/bin/python \
+: "${OPENLESS_SCRATCH:?Set an external working directory}"
+: "${OPENLESS_MODEL_DIR:?Set the parent directory of the pa model inputs}"
+python3.13 -m venv "${OPENLESS_SCRATCH}/paraformer-build-venv"
+"${OPENLESS_SCRATCH}/paraformer-build-venv"/bin/pip install -r scripts/models/paraformer-int4/requirements.txt
+PYTHON="${OPENLESS_SCRATCH}/paraformer-build-venv"/bin/python \
   bash scripts/models/paraformer-int4/build.sh \
-  /data-win/openless-cache/ime-train/asr-train/wide-search/pa \
-  /data-win/openless-cache/agent/scratch/paraformer-bundle
+  "${OPENLESS_MODEL_DIR}/pa" \
+  "${OPENLESS_SCRATCH}/paraformer-bundle"
 ```
 
 Input is the **hash-pinned compact INT8** `model.compact.onnx` (73,837,614
@@ -39,7 +41,7 @@ by this change. Both Android and Windows runtime loaders select the INT4 filenam
 
 ## Evidence and limitations
 
-Source: `/data-win/openless-cache/ime-train/asr-train/wide-search/COMPRESSION-REPORT.md`.
+Source: `${OPENLESS_MODEL_DIR}/COMPRESSION-REPORT.md`.
 Model: **43,161,497 bytes** (43.16 decimal MB); tokens: 75,352 bytes.
 Previously verified native sherpa-onnx 1.13.8 reading; one-thread RTF 0.03204,
 clean Chinese CER 4.2278%, +10 dB noise CER 5.6083%, mixed English 20/42 (47.62%).

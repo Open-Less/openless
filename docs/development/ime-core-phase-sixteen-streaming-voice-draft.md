@@ -101,7 +101,7 @@ Android 在第一个 partial 到来前 `acquire()` 绑定实际 InputConnection�
 - Android：完整 Gradle、Robolectric 原生 Editable InputConnection（composing、finish、失焦、静默结束、同光标文本变化、首条partial前撤销、无重复写入）。
 - 鸿蒙：实际 SDK `default@CompileArkTS`，独立 staging compatibleSdkVersion=`6.1.0(23)` / compileSdkVersion=`26.0.1`。不是将 TypeScript 检查冒充 ArkTS 编译。
 
-复现沿用第十五批文档，真实 JNI/C ABI 统一执行 `bash scripts/test-ime-live-integration.sh`，新增鸿蒙低层故障为 `bash scripts/test-ime-speech-preedit.sh`。本次日志：`/data-win/openless-cache/agent/scratch/ime16-e2e-validation/`。不把 host fixture、loopback provider、SDK编译当作手机真机、商业识别/润色质量、签名APK/HAP交付或手机时延矩阵。
+复现沿用第十五批文档，真实 JNI/C ABI 统一执行 `bash scripts/test-ime-live-integration.sh`，新增鸿蒙低层故障为 `bash scripts/test-ime-speech-preedit.sh`。本次日志：`${OPENLESS_SCRATCH}/ime16-e2e-validation/`。不把 host fixture、loopback provider、SDK编译当作手机真机、商业识别/润色质量、签名APK/HAP交付或手机时延矩阵。
 
 ### 最终源码验证
 

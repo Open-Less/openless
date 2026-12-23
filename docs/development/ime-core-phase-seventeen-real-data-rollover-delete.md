@@ -93,7 +93,7 @@ Core `delete_gesture.rs` 持有唯一、有界、内存内 journal：
 
 ## 复现与日志
 
-日志：`/data-win/openless-cache/agent/scratch/ime17-validation/`。
+日志：`${OPENLESS_SCRATCH}/ime17-validation/`。
 
 ```sh
 cd openless-all/app

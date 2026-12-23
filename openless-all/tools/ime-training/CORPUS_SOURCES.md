@@ -6,7 +6,7 @@
 
 - `/data-win/openless-cache/ime-model-training/r5-corpus/SOURCES.md` 记录实际下载来源、预处理及划分。
 - 同目录 `processed/`、`stats.json` 为外部原始证据，不能将其训练文本提交到仓库。
-- `/data-win/openless-cache/agent/scratch/ime-corpus/ime-tx-r5-expanded-model-20261221/model-manifest.json` 为现有外部模型记录，不能把模型提交进仓库。
+- `${OPENLESS_SCRATCH}/ime-corpus/ime-tx-r5-expanded-model-20261221/model-manifest.json` 为现有外部模型记录，不能把模型提交进仓库。
 
 以上路径是既有机器上的定位信息，不是可移植的版本标识。复现时用 README 的本地导入器绑定实际文件及来源 manifest 的完整 SHA-256 和记录数。
 

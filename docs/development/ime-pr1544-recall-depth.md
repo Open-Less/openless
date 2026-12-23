@@ -10,7 +10,7 @@ The replay and optional OLZHNG1 model remain external:
 
 - Replay: `/data-win/openless-cache/ime-train/prod/validation-paired.jsonl`, 4,595 records, SHA-256 `59b8e475ca2a193d84ad0b61a10a607758a8e78c5e66115105dc6b0b1676fed5`.
 - Model: `/data-win/openless-cache/ime-train/openless-compact-zh.bin`, SHA-256 `80a8a9915870b392ec76aae8222937c1b0e8a8d4797683f85b01bdebd345390a`.
-- Generated assets: `/data-win/openless-cache/agent/scratch/pr1544-recall-expanded`.
+- Generated assets: `${OPENLESS_SCRATCH}/pr1544-recall-expanded`.
 
 This is the requested regression/tuning corpus, not an untouched generalization test or a direct comparison against a commercial IME. No reference sentences were added to a dictionary. A broader independent held-out evaluation is still necessary before claiming commercial parity.
 
@@ -38,7 +38,7 @@ The updated replay scans and publishes all 4,595 rows, not just the two selected
 Reproduce from `openless-all/app` (without changing `CARGO_TARGET_DIR`):
 
 ```sh
-OPENLESS_IME_TEST_ASSET_DIR=/data-win/openless-cache/agent/scratch/pr1544-recall-expanded \
+OPENLESS_IME_TEST_ASSET_DIR="${OPENLESS_SCRATCH:?}/pr1544-recall-expanded" \
 OPENLESS_IME_RECALL_REPLAY=/data-win/openless-cache/ime-train/prod/validation-paired.jsonl \
 OPENLESS_TEST_COMPACT_LM=/data-win/openless-cache/ime-train/openless-compact-zh.bin \
   cargo test -p openless-core --lib production_mixed_and_long_recall_replay -- --ignored --nocapture

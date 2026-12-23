@@ -106,7 +106,7 @@ ArkTS 兼容构建移除该**验证副本**的 externalNativeOptions，单独验
 
 ## 本批结果
 
-日志：`/data-win/openless-cache/agent/scratch/ime-upstream-validation/`，不进 Git。
+日志：`${OPENLESS_SCRATCH}/ime-upstream-validation/`，不进 Git。
 
 | 检查 | 结果 / 证据 |
 | --- | --- |

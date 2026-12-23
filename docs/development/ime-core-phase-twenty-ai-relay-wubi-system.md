@@ -73,7 +73,7 @@ Windows/macOS/Linux 的独立原生连接端点，不涉及 iOS。
 
 ## A 批验证记录（62308bb2）
 
-日志目录：`/data-win/openless-cache/agent/scratch/ime20-validation/`。
+日志目录：`${OPENLESS_SCRATCH}/ime20-validation/`。
 
 新增测试：Core 旧配置兼容、元数据边界、召回默认关闭、稳定置顶、精确缩写优先、
 不抢首位、8 条上限、占位符去重、密码/未知字段拒绝；真实 JNI / C ABI 双端协调器回放
@@ -218,7 +218,7 @@ Android 继续使用现有 `ImeLearningPolicy` 的密码/无个性化学习字�
 
 ### B 批验证
 
-日志目录 `/data-win/openless-cache/agent/scratch/ime20b-validation/`。复现命令沿用上文，
+日志目录 `${OPENLESS_SCRATCH}/ime20b-validation/`。复现命令沿用上文，
 `rustfmt --check` 范围为本批新增/修改 Rust 文件（包括 Core、Android Rust、鸿蒙 Rust）。
 
 新增 Core 测试覆盖四操作固定 provider、无隐藏上下文/偏好修改、只生成不写入、preview
@@ -302,7 +302,7 @@ C ABI 检查。完整 Core 随后全部重跑通过。`lib.rs` 新增模块声�
 
 ### C 批验证
 
-日志目录 `/data-win/openless-cache/agent/scratch/ime20c-validation/`。
+日志目录 `${OPENLESS_SCRATCH}/ime20c-validation/`。
 没有覆写外层的 `CARGO_TARGET_DIR`；仍使用 SSD 临时 target 与既有 sccache。
 没有修改 iOS、`PanelLayout.ets` / `KeyHoldGesture.ets` / `SymbolGesture.ets`，没有新增
 `AttributeModifier` 动画调用。所有结论仅覆盖本次五笔实现，不为尚未实现的系统 API / LAN 背书。
@@ -418,7 +418,7 @@ API 23 普通签名不具备通用短信读取通道。当前 SDK `PermissionDef
 
 ### D 批验证记录
 
-日志目录 `/data-win/openless-cache/agent/scratch/ime20d-validation/`。完整复现命令沿用 A/C 批；
+日志目录 `${OPENLESS_SCRATCH}/ime20d-validation/`。完整复现命令沿用 A/C 批；
 Android 首次需解析上述 GMS Maven 依赖，之后全量 `:app:testDebugUnitTest --offline` 可复现。
 新增 `scripts/ime-system-data-wiring-contract.test.mjs` 与
 `openless-all/harmony/scripts/test-ime-system-data.cjs` 已接入 `scripts/test-ime-live-integration.sh`。
@@ -523,7 +523,7 @@ Robolectric `RuntimeEnvironment`；`gradle-final.log` 测试直接访问 protect
 
 ### E 批验证与可复现入口
 
-日志目录 `/data-win/openless-cache/agent/scratch/ime20e-validation/`。沿用外层设置的
+日志目录 `${OPENLESS_SCRATCH}/ime20e-validation/`。沿用外层设置的
 `CARGO_TARGET_DIR` 与 sccache，**没有覆写 target 目录、没有禁用缓存**。原生回放是 host
 动态库 + 真实 loopback TLS + 生产 Core/共享桌面 WS 适配器；OS 麦克风、桌面 ASR/编辑器是
 明确 fixture，不冒充实体手机、跨机 LAN 或真实桌面自动输入验收。
@@ -547,7 +547,7 @@ bash scripts/test-remote-microphone-native.sh
 cd openless-all/android
 ./gradlew :app:testDebugUnitTest --offline
 # 鸿蒙：生产 .ets/pages/profile 同步 SDK staging 后执行：
-cd /data-win/openless-cache/agent/scratch/ime11-harmony-sdk
+cd "${OPENLESS_SCRATCH:?}/ime11-harmony-sdk"
 hvigorw --mode module -p product=default -p module=entry@default -p buildMode=debug default@CompileArkTS --no-daemon
 ```
 
