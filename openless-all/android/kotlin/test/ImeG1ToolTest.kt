@@ -132,7 +132,12 @@ class ImeG1ToolTest {
                     }
                     panel.openTool(id)
                     val retry = visible(panel).filterIsInstance<android.widget.TextView>().single { it.text.toString() == "重新打开$title" }
+                    val back = visible(panel).filterIsInstance<android.widget.TextView>().single { it.text.toString() == "返回键盘" }
                     retry.performClick()
+                    // A queued click from the retired recovery screen must not
+                    // reopen or dismiss the new private editor.
+                    retry.performClick()
+                    back.performClick()
                     assertEquals(2, requests)
                     assertEquals(0, exits)
                     assertFalse(retry.isShown)

@@ -855,8 +855,15 @@ internal class ImeTypingPanel(
     internal val keyboardModePopupShowing: Boolean get() = modePopup != null
     private fun showChoices(items: List<Pair<String, () -> Unit>>) {
         val list=LinearLayout(context).apply { orientation=VERTICAL; setBackgroundColor(palette.surface) }
-        items.forEach { (title,action) -> list.addView(label(title,16f).apply {setOnClickListener{action()}},LayoutParams(LayoutParams.MATCH_PARENT,dp(44))) }
-        showLocal(android.widget.ScrollView(context).apply { addView(list) })
+        val scroll = android.widget.ScrollView(context).apply { addView(list) }
+        items.forEach { (title, action) ->
+            list.addView(label(title, 16f).apply {
+                setOnClickListener {
+                    if (scroll.isShown && scroll.parent === localPanel) action()
+                }
+            }, LayoutParams(LayoutParams.MATCH_PARENT, dp(44)))
+        }
+        showLocal(scroll)
     }
     /**
      * 输入到电脑 as a compact RAISED strip above the keyboard — the same
