@@ -347,6 +347,8 @@ class ImeCameraCaptureCardTest {
         val commit = outcomes.single() as ImePhotoCaptureBus.Outcome.Commit
         assertEquals("第一行\n第三行", commit.text)
         assertFalse(commit.polished)
+        assertFalse(activity.isFinishing)
+        requireNotNull(commit.completion).invoke(ImePhotoCaptureBus.CommitResult.INSERTED)
         assertTrue(activity.isFinishing)
         controller.destroy()
         ImePhotoCaptureBus.resetForTest()
@@ -377,6 +379,8 @@ class ImeCameraCaptureCardTest {
         assertTrue(commit.layoutContext.isBlank())
         assertTrue(seenPrompt.contains("【版面坐标】"))
         assertTrue(seenPrompt.contains("[0.000,0.000,1.000,0.200] 第一行"))
+        assertFalse(activity.isFinishing)
+        requireNotNull(commit.completion).invoke(ImePhotoCaptureBus.CommitResult.INSERTED)
         assertTrue(activity.isFinishing)
         controller.destroy()
 
@@ -389,6 +393,31 @@ class ImeCameraCaptureCardTest {
         ImeOcrPolish.runnerForTest = null
         ImeOcrKeyboardGate.resetForTest()
         ImePhotoCaptureBus.resetForTest()
+    }
+
+    @Test fun explicitSystemCameraCancelWinsOverResidualOutputAndLateSuccess() {
+        ImePhotoCaptureBus.resetForTest()
+        val outcomes = mutableListOf<ImePhotoCaptureBus.Outcome>()
+        ImePhotoCaptureBus.setListener { outcomes.add(it) }
+        val controller = Robolectric.buildActivity(ImeCameraCaptureActivity::class.java).setup()
+        val activity = controller.get()
+        try {
+            val file = ImePhotoCapture.captureFile(activity)
+            file.writeBytes(byteArrayOf(1, 2, 3))
+            ImePhotoCapture.storePendingOutput(file)
+            val cls = ImeCameraCaptureActivity::class.java
+            cls.getDeclaredField("usingSystemCamera").apply { isAccessible = true }.setBoolean(activity, true)
+            val callback = cls.getDeclaredMethod("onActivityResult", Integer.TYPE, Integer.TYPE,
+                android.content.Intent::class.java).apply { isAccessible = true }
+            callback.invoke(activity, 9105, android.app.Activity.RESULT_CANCELED, null)
+            assertTrue(activity.isFinishing)
+            callback.invoke(activity, 9105, android.app.Activity.RESULT_OK, null)
+            ShadowLooper.idleMainLooper()
+            assertTrue(outcomes.single() is ImePhotoCaptureBus.Outcome.Cancelled)
+        } finally {
+            controller.destroy()
+            ImePhotoCaptureBus.resetForTest()
+        }
     }
 
     @Test fun polishCallbackAfterRetakeOrCancelCannotCommitOldPhoto() {

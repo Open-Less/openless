@@ -523,21 +523,20 @@ class ImeCameraCaptureActivity : ComponentActivity() {
     @Deprecated("Legacy result API kept for the system-camera fallback on old devices")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
-        if (requestCode != REQUEST_SYSTEM_CAMERA) return
-        if (resultCode == RESULT_OK) {
-            val output = ImePhotoCapture.pendingOutput()
-            if (output == null || !output.isFile || output.length() == 0L) {
-                fail("照片读取失败，请重拍")
-                return
-            }
-            recognizeFile(output)
+        if (requestCode != REQUEST_SYSTEM_CAMERA || finished || !usingSystemCamera) return
+        usingSystemCamera = false
+        window.decorView.removeCallbacks(systemCameraPoll)
+        // A camera can write a temporary JPEG before the user presses Back.
+        // Only a missing callback uses polling; an explicit cancellation wins.
+        if (resultCode != RESULT_OK) {
+            cancel()
             return
         }
         val output = ImePhotoCapture.pendingOutput()
         if (output != null && output.isFile && output.length() > 0L) {
             recognizeFile(output)
         } else {
-            cancel()
+            fail("照片读取失败，请重拍")
         }
     }
 
@@ -844,7 +843,8 @@ class ImeCameraCaptureActivity : ComponentActivity() {
             runCatching { engine?.close() }
         }
         if (!ocrEngineReady.isDone) ocrEngineReady.complete(null)
-        // The capture card kept the host IME visibility unchanged.
+        // No-op unless the host explicitly hid the IME for this capture.
+        ImeOcrKeyboardGate.restoreAfterCapture()
         super.onDestroy()
     }
 
