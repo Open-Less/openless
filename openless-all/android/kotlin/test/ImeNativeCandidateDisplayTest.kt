@@ -16,6 +16,15 @@ class ImeNativeCandidateDisplayTest {
         assertSame(rows[2], ordered[1])
     }
 
+    @Test fun echoedTailIsNotAConversionAndOtherLabelsKeepTheirHandles() {
+        val keep = listOf(row("1", "你好", 5), row("2", "中文App", 6), row("3", "on", 6), row("4", "你好啊", 6))
+        val mixed = row("5", "你哈on", 6)
+        assertEquals(keep, ImeChineseCandidateOrder.nativeMenu("nihaon", keep + mixed))
+        assertEquals(listOf(mixed), ImeChineseCandidateOrder.nativeMenu("nihaon", listOf(mixed)))
+        val first = row("6", "d", 1)
+        assertEquals(listOf(first), ImeChineseCandidateOrder.nativeMenu("d'", listOf(first, row("7", "d", 2))))
+    }
+
     @Test fun latinFragmentsKeepTheirSlotsAndProviderOrder() {
         val rows = listOf(row("1", "你好啊", 5), row("2", "abcxyz", 5), row("3", "你好", 5), row("4", "hello", 5))
         val ordered = ImeChineseCandidateOrder.nativeSpelling("nihao", rows)

@@ -62,6 +62,26 @@ internal object ImeChineseCandidateOrder {
         return rows.sortedByDescending(::lengthOf)
     }
 
+    /** Keep native IDs intact. Never trim a candidate's text: its grant would still
+     * write the original mixed string. Keep the only available conversion as fallback. */
+    fun nativeMenu(raw: String, rows: List<org.json.JSONObject>): List<org.json.JSONObject> {
+        val ordered = nativeSpelling(raw, rows)
+        if (raw.endsWith('\'')) {
+            val literal = raw.dropLast(1)
+            var seen = false
+            return ordered.filter { row ->
+                if (row.optString("text") != literal) true else if (seen) false else { seen = true; true }
+            }
+        }
+        if (!ordered.any { isChineseCandidate(it.optString("text")) }) return ordered
+        return ordered.filterNot { row ->
+            val text = row.optString("text")
+            val tail = text.takeLastWhile { it in 'a'..'z' }
+            tail.length >= 2 && tail.length < text.length && raw.endsWith(tail) &&
+                text.dropLast(tail.length).all(::isPinyinHan) && row.optInt("consume_end", -1) == raw.length
+        }
+    }
+
     /** Stable display partition using an explicit native consumption boundary.
      * Non-Han rows retain their slots and IDs, including unclassified Latin fragments.
      */

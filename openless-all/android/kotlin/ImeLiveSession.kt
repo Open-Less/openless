@@ -2047,7 +2047,7 @@ class ImeLiveSession(
                     val nativeCandidates = snapshot.getJSONArray("candidates")
                     val providerRows = (0 until nativeCandidates.length()).map { nativeCandidates.getJSONObject(it) }
                     val strip = fullPinyinStrip(raw)
-                    val displayRows = if (strip) ImeChineseCandidateOrder.nativeSpelling(raw, providerRows) else providerRows
+                    val displayRows = if (strip) ImeChineseCandidateOrder.nativeMenu(raw, providerRows) else providerRows
                     val candidates = JSONArray(displayRows)
                     val cachedRows = if (displayRows != providerRows) displayRows.map {
                         ImeLiveRow(it.getString("id"), it.getString("text"), revision)
