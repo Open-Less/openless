@@ -193,6 +193,30 @@ function processView() {
   const Page = Function('store', `const { remoteComputers, saveComputer, forgetComputer, connectComputer, sendComputerText, validComputerText, disconnectComputer } = store; ${pageBody}; return Page;`)(page);
   const screen = new Page();
   screen.getUIContext = () => ({ getRouter: () => ({ getParams: () => ({}) }) });
+  const pendingLists = [];
+  const RacePage = Function('remoteComputers', 'forgetComputer', `${pageBody}; return Page;`)(
+    () => new Promise((resolve, reject) => pendingLists.push({ resolve, reject })), async () => {});
+  const race = new RacePage();
+  race.getUIContext = screen.getUIContext;
+  race.alive = true;
+  const oldList = race.loadDevices();
+  const freshList = race.loadDevices();
+  pendingLists[1].resolve([second]); await freshList;
+  pendingLists[0].resolve([endpoint]); await oldList;
+  assert.deepEqual(race.devices, [second]);
+  const beforeForget = race.loadDevices();
+  await race.forget(second);
+  pendingLists[2].resolve([second]); await beforeForget;
+  assert.deepEqual(race.devices, []);
+  const hidden = race.loadDevices();
+  race.onPageHide();
+  const hiddenStatus = race.state;
+  pendingLists[3].reject(new Error('late')); await hidden;
+  assert.equal(race.state, hiddenStatus);
+  race.onPageShow();
+  pendingLists[4].resolve([endpoint]);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(race.devices, [endpoint]);
   const connect = async address => {
     reply = { ok: true, value: { connected: true } };
     Object.assign(screen, { alive: true, endpoint: address, code: pair.pair_code, pin: fp, scanned: true });

@@ -45,23 +45,37 @@ struct RemoteMicrophonePage {
       if (id === this.lifecycle) this.state = '未确认上屏，请检查电脑后重新扫码';
     } finally { this.busy = false; }
   }
-  private async loadDevices(): Promise<void> {
+  private listRevision: number = 0;
+  private async loadDevices(): Promise<boolean> {
+    const revision = ++this.listRevision;
     try {
-      this.devices = await remoteComputers();
+      const devices = await remoteComputers();
+      if (!this.alive || revision !== this.listRevision) return false;
+      this.devices = devices;
       const params = this.getUIContext().getRouter().getParams() as RemoteParams;
       if (params?.endpoint && this.devices.includes(params.endpoint) && !this.endpoint) this.endpoint = params.endpoint;
-    } catch (_) { this.state = '无法读取电脑列表，请解锁后重试'; }
+      return true;
+    } catch (_) {
+      if (this.alive && revision === this.listRevision) this.state = '无法读取电脑列表，请解锁后重试';
+      return false;
+    }
   }
   private async forget(endpoint: string): Promise<void> {
     if (!this.canPair() && !(this.alive && !this.busy && this.target === endpoint)) return;
+    const id = this.lifecycle;
     this.busy = true;
     try {
       if (this.target === endpoint) await this.disconnectText();
       await forgetComputer(endpoint);
+      if (id !== this.lifecycle) {
+        if (this.alive) await this.loadDevices();
+        return;
+      }
+      this.listRevision++;
       this.devices = this.devices.filter((item: string) => item !== endpoint);
       if (this.endpoint === endpoint) this.resetForm();
       this.state = '已移除电脑和本机配对信息';
-    } catch (_) { this.state = '移除失败，请重试'; }
+    } catch (_) { if (id === this.lifecycle) this.state = '移除失败，请重试'; }
     finally { this.busy = false; }
   }
   private resetForm(): void {
@@ -84,8 +98,8 @@ struct RemoteMicrophonePage {
       try {
         await saveComputer(pairing);
         if (id !== this.lifecycle) return;
-        await this.loadDevices();
-        if (id === this.lifecycle) this.state = '已连接并安全记住此电脑，也可从键盘连接';
+        const refreshed = await this.loadDevices();
+        if (id === this.lifecycle && refreshed) this.state = '已连接并安全记住此电脑，也可从键盘连接';
       } catch (_) { if (id === this.lifecycle) this.state = '已连接，但未能保存到安全存储'; }
     } catch (_) { if (id === this.lifecycle) this.state = '连接失败，请检查局域网和电脑端版本后重新扫码'; }
     finally { this.busy = false; }
@@ -124,13 +138,16 @@ struct RemoteMicrophonePage {
   aboutToDisappear(): void { this.close(); }
   onPageHide(): void { if (!this.scanning) this.close(); }
   onPageShow(): void {
+    const resuming = !this.alive;
     this.alive = true;
+    if (resuming) this.loadDevices();
     this.phase = this.sender?.current() || 'UNBOUND';
     if (this.phase !== 'UNBOUND') this.state = this.phase;
   }
   private canPair(): boolean { return this.alive && !this.target && !this.busy && !this.scanning && this.phase === 'UNBOUND'; }
   private close(): void {
     this.lifecycle++;
+    this.listRevision++;
     this.scanning = false;
     this.alive = false; this.resetForm();
     this.disconnectText();
