@@ -141,6 +141,7 @@ internal class StrokeInputController(private val service: OpenLessImeService) {
             interactionPolicy = service.interactionPolicy(),
             onKeyboardChoice = service::selectKeyboardChoice,
             selectedKeyboard = service::selectedKeyboardChoice,
+            onSystemInputMethod = service::showSystemInputMethodPicker,
         ).also { panel = it; refreshPanel() }
     }
     private fun isCurrentPanel() = service.inputMode == OpenLessImeService.InputMode.STROKE &&

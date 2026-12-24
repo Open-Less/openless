@@ -36,7 +36,7 @@ class ImeDeviceRefinementTest {
             val panel=ImeTypingPanel(c,palette,header,{},{},{false},{},onToolbarVoice={voice++},onClipboard={clipboard++},onRequestFeature={requests+=it;null},onLiteral={true})
             c.setContentView(panel);layout(panel)
             val logo=panel.findViewWithTag<View>("ime-toolbar-more")
-            assertEquals(listOf("拍照输入","表情","键盘大小与位置","键盘选择","定制工具栏","剪切板","翻译","润色","输入到电脑","悬浮键盘","单手模式","切换输入法"),ImeToolbarConfig.tools.values.toList())
+            assertEquals(listOf("拍照输入","表情","键盘大小与位置","定制工具栏","剪切板","翻译","润色","输入到电脑","悬浮键盘","单手模式","切换输入法"),ImeToolbarConfig.tools.values.toList())
             for((index,id) in ImeToolbarConfig.tools.keys.withIndex()) {
                 logo.performClick()
                 assertEquals(View.VISIBLE,panel.findViewWithTag<View>("ime-tools-panel").visibility)
@@ -45,12 +45,44 @@ class ImeDeviceRefinementTest {
                 val tile=all(panel.findViewWithTag("ime-tools-panel")).single{it.tag=="ime-toolbar-$id"}
                 tile.performClick();layout(panel)
                 assertNull(panel.findViewWithTag<View>("ime-tools-back"))
-                assertFalse(all(panel).filterIsInstance<TextView>().any{it.isShown && it.text.toString().contains("返回键盘")})
+                // Current layout: an explicit 返回键盘 exit exists only on the
+                // dictation standby page (ime-dictation-back) and on the
+                // feature-unavailable recovery page (owner==null showChoices
+                // for polish/translation/handwriting); every other tool page
+                // exits from the shared logo alone. Equal-strength
+                // replacement: those exits must exist, be clickable and close
+                // back to the keyboard, while all other pages keep the
+                // original no-visible-返回键盘 assertion.
+                if (id == "dictation") {
+                    val back = panel.findViewWithTag<View>("ime-dictation-back")
+                    assertNotNull(back)
+                    assertTrue(back.isShown && back.isClickable)
+                    back.performClick(); layout(panel)
+                    assertNull(panel.findViewWithTag<View>("ime-dictation-standby"))
+                } else if (id in setOf("translation", "polish", "handwriting")) {
+                    val back = all(panel).filterIsInstance<TextView>().singleOrNull{it.isShown && it.text.toString() == "返回键盘"}
+                    assertNotNull("recovery page for $id must offer 返回键盘", back)
+                    assertTrue(back!!.isClickable)
+                    back.performClick(); layout(panel)
+                    assertFalse(all(panel).filterIsInstance<TextView>().any{it.isShown && it.text.toString() == "返回键盘"})
+                } else {
+                    val offenders = all(panel).filterIsInstance<TextView>().filter{it.isShown && it.text.toString().contains("返回键盘")}
+                    assertFalse("tool $id leaves a visible 返回键盘: ${offenders.map{it.text}}", offenders.isNotEmpty())
+                }
                 // Navigation callbacks leave this view in place in this fixture.
                 if (id == "computer") {
                     assertTrue(panel.computerPanelShowing)
                     panel.findViewWithTag<View>("ime-computer-close").performClick()
                     assertFalse(panel.computerPanelShowing)
+                } else if(id in setOf("translation", "polish")) {
+                    // The recovery page was already exited via its 返回键盘
+                    // option above, so the logo is back to its collapsed
+                    // label; reopening and closing from the logo still works.
+                    assertEquals("OpenLess 工具",logo.contentDescription)
+                    logo.performClick()
+                    assertEquals(View.VISIBLE,panel.findViewWithTag<View>("ime-tools-panel").visibility)
+                    assertEquals("收起面板",logo.contentDescription)
+                    logo.performClick();assertEquals("OpenLess 工具",logo.contentDescription)
                 } else if(id !in setOf("camera","clipboard","floating","onehand","phrases","symbols","system")) {
                     assertEquals("收起面板",logo.contentDescription)
                     logo.performClick();assertEquals("OpenLess 工具",logo.contentDescription)

@@ -825,7 +825,8 @@ internal class ImeTypingPanel(
             onForm = { form ->
                 if (!listening && !processing) { closePanels(); onFeedback(); saveForm(form) }
             },
-            onDismiss = { dismissKeyboardModePopup() })
+            onDismiss = { dismissKeyboardModePopup() },
+            onSystemInputMethod = { if (!listening && !processing) { closePanels(); onFeedback(); onSystemInputMethod() } })
         modePopup = popup
         // Compact card (was 264dp); the transparent scrim fills the host so a
         // tap on blank space outside the card dismisses it. The card, mode
@@ -1232,7 +1233,7 @@ internal class ImeTypingPanel(
         post { if (studioOwner === owner) { pageSymbols = values; paintPageSymbols() } }
     }
     private fun paintPageSymbols(){
-        if(!symbolsVisible){symbolQuickRow.visibility=GONE;compactHeader?.setTopLeftHidden(body.findViewWithTag<View>("ime-kaomoji-panel") != null);return}
+        if(!symbolsVisible){symbolQuickRow.visibility=GONE;compactHeader?.setTopLeftHidden(false);return}
         if(grid.pointerIsActive()||symbolHeld)return
         symbolQuickRow.removeAllViews();symbolQuickRow.visibility=if(hasSubPanel() || compactHeader?.equationVisible == true || mathRows())GONE else VISIBLE
         val values = if (studioOwner == null) listOf("?", "'", "×", ":", ".", "-", "/") else pageSymbols
@@ -1250,7 +1251,7 @@ internal class ImeTypingPanel(
             setTextColor(palette.accent)
             setOnClickListener { if(!listening&&!processing) onAction(ImeKeyAction.ToggleNumbers) }
         }, LayoutParams(dp(48),LayoutParams.MATCH_PARENT))
-        compactHeader?.setTopLeftHidden(symbolQuickRow.visibility == VISIBLE || body.findViewWithTag<View>("ime-kaomoji-panel") != null)
+        compactHeader?.setTopLeftHidden(symbolQuickRow.visibility == VISIBLE)
     }
     private val t9Panel = LinearLayout(context).apply { orientation=VERTICAL; visibility=GONE; setBackgroundColor(palette.surface) }
     fun setExperimentalT9(enabled:Boolean, syllables:List<Candidate>) {
@@ -2356,8 +2357,9 @@ internal class ImeTypingPanel(
         val strip = if (quickChipVisible) compactHeader == null else candidates.isNotEmpty() || !candidatePreedit.isNullOrEmpty()
         val showMath = math && !hasSubPanel() && currentLayer != ImeKeyboardLayer.LETTERS
         symbolQuickRow.visibility = if (symbolsVisible && !hasSubPanel() && compactHeader?.equationVisible != true && compactHeader?.urgentVisible != true && !math) VISIBLE else GONE
-        // Symbol and emoji pages provide their own exit control.
-        compactHeader?.setTopLeftHidden(symbolQuickRow.visibility == VISIBLE || body.findViewWithTag<View>("ime-kaomoji-panel") != null)
+        // The symbol page owns the whole top strip; the emoji panel keeps the
+        // shared logo as a second exit route alongside its own back button.
+        compactHeader?.setTopLeftHidden(symbolQuickRow.visibility == VISIBLE)
         liveSuggestionStrip.visibility = if (liveSuggestionStrip.childCount > 0 && !quickChipVisible && !math) VISIBLE else GONE
         candidateStrip.visibility = if ((!coversCandidates() || showMath) && strip) VISIBLE else GONE
         compactHeader?.setPanelExpanded(hasReplacingPanel() || candidateExpanded || currentLayer == ImeKeyboardLayer.SYMBOLS,

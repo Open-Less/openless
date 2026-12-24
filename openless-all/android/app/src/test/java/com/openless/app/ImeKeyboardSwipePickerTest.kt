@@ -110,7 +110,15 @@ class ImeKeyboardSwipePickerTest {
                 val f = Fixture(owner.get(), t9); f.hold()
                 assertNull(f.panel.findViewWithTag<View>("ime-keyboard-swipe-picker"))
                 val modeList = f.panel.findViewWithTag<ViewGroup>("ime-keyboard-mode-list")
-                assertEquals(ImeKeyboardChoices.all.size, modeList.childCount)
+                // Six real keyboard modes plus the seventh system-selector row,
+                // which is not an ordinary mode (see ImeBottomRowAcceptanceTest).
+                assertEquals("six real modes + seventh system-selector row", ImeKeyboardChoices.all.size + 1, modeList.childCount)
+                val systemRow = modeList.getChildAt(ImeKeyboardChoices.all.size)
+                assertEquals("ime-system-input-method", systemRow.tag.toString())
+                assertTrue(systemRow.isClickable)
+                assertTrue(systemRow.contentDescription?.toString()?.contains("系统选择器") == true)
+                assertNull("seventh row must not be an ordinary keyboard mode", f.panel.findViewWithTag<View>("ime-keyboard-mode-system"))
+                assertTrue(ImeKeyboardChoices.all.none { it.id == "system" })
                 f.select(id)
             }
         }

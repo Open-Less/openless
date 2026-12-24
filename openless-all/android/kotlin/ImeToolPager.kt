@@ -444,7 +444,9 @@ internal class ImeToolPager(
 
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
         super.onSizeChanged(w, h, oldw, oldh)
-        post { showPage(selectedPage, false) }
+        // Snap synchronously to the new page pitch so the viewport never
+        // sits at the old width's offset after a resize.
+        scroll.scrollTo(selectedPage * w, 0)
     }
 
     internal fun showPage(index: Int, animate: Boolean = true) {

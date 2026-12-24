@@ -5,7 +5,11 @@ import android.content.SharedPreferences
 internal object ImeToolbarConfig {
     const val MAX_VISIBLE = 4
     // Keep the old direct-recording "voice" id retired; dictation opens a standby page.
-    val tools = linkedMapOf("camera" to "拍照输入", "kaomoji" to "表情", "resize" to "键盘大小与位置", "modes" to "键盘选择", "customize" to "定制工具栏", "clipboard" to "剪切板", "translation" to "翻译", "polish" to "润色", "computer" to "输入到电脑", "floating" to "悬浮键盘", "onehand" to "单手模式", "system" to "切换输入法")
+    // No "modes" (键盘选择) tile in the common-functions grid: keyboard choice
+    // is reached by long-pressing the 中/英 (or 符号) key, which opens the
+    // compact mode/form popup. The id stays in `labels` so a previously
+    // pinned toolbar slot keeps resolving instead of crashing.
+    val tools = linkedMapOf("camera" to "拍照输入", "kaomoji" to "表情", "resize" to "键盘大小与位置", "customize" to "定制工具栏", "clipboard" to "剪切板", "translation" to "翻译", "polish" to "润色", "computer" to "输入到电脑", "floating" to "悬浮键盘", "onehand" to "单手模式", "system" to "切换输入法")
     val labels = linkedMapOf("camera" to "拍照输入", "symbols" to "常用符号", "polish" to "AI 润色", "translation" to "翻译", "computer" to "输入到电脑", "settings" to "键盘设置", "kaomoji" to "表情", "numbers" to "数字键盘", "language" to "中 / 英", "clipboard" to "剪切板", "modes" to "键盘选择", "floating" to "悬浮键盘", "onehand" to "单手模式", "handwriting" to "手写找字", "system" to "切换输入法", "dictation" to "语音输入")
     fun order(prefs:SharedPreferences):List<String> {
         // "camera" (拍照输入) is appended rather than inserted so an existing

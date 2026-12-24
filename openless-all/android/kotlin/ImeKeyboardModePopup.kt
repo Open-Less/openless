@@ -21,8 +21,8 @@ import android.widget.TextView
  * Compact keyboard-mode/form popup (Xiaoyi IME style): a narrow vertical list
  * of keyboard modes with icon-only keyboard form buttons below. The card is
  * anchored above the active language key (clamped to the host edges) so it
- * opens directly over the key that triggered it. Contains only this IME's own
- * modes/forms — never a switch to another system input method.
+ * opens directly over the key that triggered it. The mode list scrolls; the
+ * four keyboard forms stay pinned at the card bottom (see [attachTo]).
  */
 internal class ImeKeyboardModePopup(
     context: Context,
@@ -32,6 +32,7 @@ internal class ImeKeyboardModePopup(
     private val onMode: (String) -> Unit,
     private val onForm: (ImeKeyboardForm) -> Unit,
     onDismiss: () -> Unit = {},
+    private val onSystemInputMethod: (() -> Unit)? = null,
 ) : LinearLayout(context) {
     // Slide-to-select: the finger that opened this popup keeps ownership;
     // sliding moves the highlight over mode rows / form cells and releasing
@@ -189,6 +190,37 @@ internal class ImeKeyboardModePopup(
             modeColumn.addView(row, LayoutParams(LayoutParams.MATCH_PARENT, dp(28)))
         }
         addView(modeColumn, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
+        onSystemInputMethod?.let { systemAction ->
+            val systemRow = TextView(context).apply {
+                tag = "ime-system-input-method"
+                text = "其他输入法"
+                gravity = Gravity.CENTER
+                maxLines = 1
+                ellipsize = TextUtils.TruncateAt.END
+                includeFontPadding = false
+                setAutoSizeTextTypeUniformWithConfiguration(9, 12, 1, TypedValue.COMPLEX_UNIT_SP)
+                setPadding(dp(4), dp(2), dp(4), dp(2))
+                setTextColor(palette.text)
+                val tint = currentTextColor
+                val glyph = object : android.graphics.drawable.ShapeDrawable() {
+                    override fun draw(canvas: Canvas) {
+                        paint.color = tint
+                        ImeIcons.tool(canvas, paint, "system", bounds.exactCenterX(), bounds.exactCenterY(), bounds.width().toFloat())
+                    }
+                }.apply { setBounds(0, 0, dp(16), dp(16)) }
+                setCompoundDrawablesRelative(glyph, null, null, null)
+                compoundDrawablePadding = dp(4)
+                isClickable = true
+                isFocusable = true
+                contentDescription = "其他输入法，调用系统选择器"
+                background = GradientDrawable().apply {
+                    cornerRadius = dpf(6f)
+                    setColor(palette.key)
+                }
+                setOnClickListener { systemAction() }
+            }
+            modeColumn.addView(systemRow, LayoutParams(LayoutParams.MATCH_PARENT, dp(28)))
+        }
 
         // Divider between the mode list and the form row.
         addView(View(context).apply {

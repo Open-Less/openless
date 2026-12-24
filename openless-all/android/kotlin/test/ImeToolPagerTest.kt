@@ -40,11 +40,42 @@ class ImeToolPagerTest {
     private fun assertPage(pager: ImeToolPager, page: Int) {
         assertEquals(page, pager.selectedPage)
         assertEquals(page * pager.scroll.width, pager.scroll.scrollX)
-        repeat(pager.pageCount) { index ->
-            val dot = pager.findViewWithTag<View>("ime-tool-page-dot-$index")
-            assertEquals(index == page, dot.isSelected)
-            assertEquals(if (index == page) 1f else .25f, (dot as ViewGroup).getChildAt(0).alpha)
+        // The indicator is the horizontal thumb strip (no per-page dots):
+        // its content description reports tab, position and total pages.
+        val indicators = pager.findViewWithTag<View>("ime-tool-page-indicators")
+        assertNotNull(indicators)
+        // Tab 0 spans every common page; only the two trailing option
+        // pages belong to tabs 1/2 (see ImeToolPager.showPage).
+        val tabName = when {
+            page < pager.pageCount - 2 -> "常用功能"
+            page == pager.pageCount - 2 -> "输入方式"
+            else -> "键盘模式"
         }
+        assertEquals("$tabName，第 ${page + 1} 页，共 ${pager.pageCount} 页", indicators.contentDescription)
+    }
+    private fun tapIndicators(pager: ImeToolPager, fraction: Float) {
+        val indicators = pager.findViewWithTag<View>("ime-tool-page-indicators")
+        val start = android.os.SystemClock.uptimeMillis()
+        val x = indicators.width * fraction
+        listOf(MotionEvent.ACTION_DOWN to x, MotionEvent.ACTION_UP to x).forEachIndexed { index, (action, eventX) ->
+            val event = MotionEvent.obtain(start, start + index * 100L, action, eventX, indicators.height / 2f, 0)
+            try { indicators.dispatchTouchEvent(event) } finally { event.recycle() }
+        }
+        shadowOf(android.os.Looper.getMainLooper()).idleFor(Duration.ofSeconds(1))
+        pager.scroll.computeScroll()
+    }
+    private fun dragIndicators(pager: ImeToolPager, fromFraction: Float, toFraction: Float) {
+        val indicators = pager.findViewWithTag<View>("ime-tool-page-indicators")
+        val start = android.os.SystemClock.uptimeMillis()
+        listOf(MotionEvent.ACTION_DOWN to fromFraction,
+            MotionEvent.ACTION_MOVE to (fromFraction + toFraction) / 2,
+            MotionEvent.ACTION_MOVE to toFraction,
+            MotionEvent.ACTION_UP to toFraction).forEachIndexed { index, (action, fraction) ->
+            val event = MotionEvent.obtain(start, start + index * 100L, action, indicators.width * fraction, indicators.height / 2f, 0)
+            try { indicators.dispatchTouchEvent(event) } finally { event.recycle() }
+        }
+        shadowOf(android.os.Looper.getMainLooper()).idleFor(Duration.ofSeconds(1))
+        pager.scroll.computeScroll()
     }
 
     @Test fun modeTabsShowIconsAboveAllLabels() {
@@ -125,13 +156,33 @@ class ImeToolPagerTest {
     @Test fun pagesAlwaysHaveTwoRowsFourColumnsAndViewportWidth() {
         for (count in listOf(1, 8, 9, 16, 17)) {
             val pager = pager(count)
-            assertEquals((count + 7) / 8, pager.pageCount)
-            repeat(pager.pageCount) { index ->
+            val commonPages = (count + 7) / 8
+            // Real layout: common-function pages followed by the input-mode
+            // and keyboard-form option pages reached via the top tabs.
+            assertEquals(commonPages + 2, pager.pageCount)
+            repeat(commonPages) { index ->
                 val page = pager.findViewWithTag<LinearLayout>("ime-tool-page-$index")
                 assertEquals(400, page.width)
                 assertEquals(2, page.childCount)
                 repeat(2) { row -> assertEquals(4, (page.getChildAt(row) as ViewGroup).childCount) }
             }
+            // Option pages carry no ime-tool-page-N grid; their card
+            // structure is covered by modeTabsShowIconsAboveAllLabels via
+            // the tab routes below (inputs on common+1, forms on common+2).
+            pager.showPage(commonPages, false); layout(pager)
+            ImeKeyboardChoices.all.forEach { choice ->
+                val card = pager.findViewWithTag<android.widget.TextView>("ime-tools-input-${choice.id}")
+                assertNotNull("input option ${choice.id}", card)
+                assertTrue(card.text.isNotBlank())
+            }
+            pager.showPage(commonPages + 1, false); layout(pager)
+            listOf("normal", "onehand", "floating", "thumb").forEach { form ->
+                val card = pager.findViewWithTag<android.widget.TextView>("ime-tools-keyboard-form-$form")
+                assertNotNull("keyboard form $form", card)
+                assertTrue(card.text.isNotBlank())
+            }
+            assertEquals(pager.pageCount - 1, pager.selectedPage)
+            pager.showPage(0, false); layout(pager)
             repeat(count) { assertNotNull(pager.findViewWithTag<View>("tool-$it")) }
             assertPage(pager, 0)
         }
@@ -139,9 +190,15 @@ class ImeToolPagerTest {
 
     @Test fun swipesSnapOneWholePageWithIndicatorsAndClampAtEdges() {
         val pager = pager(17)
+        // 17 tools = 3 common pages + 2 option pages = 5 pages total.
+        assertEquals(5, pager.pageCount)
         swipe(pager, 360f, 30f); assertPage(pager, 1)
         swipe(pager, 360f, 30f); assertPage(pager, 2)
-        swipe(pager, 360f, 30f); assertPage(pager, 2)
+        swipe(pager, 360f, 30f); assertPage(pager, 3)
+        swipe(pager, 360f, 30f); assertPage(pager, 4)
+        swipe(pager, 360f, 30f); assertPage(pager, 4)
+        swipe(pager, 30f, 360f); assertPage(pager, 3)
+        swipe(pager, 30f, 360f); assertPage(pager, 2)
         swipe(pager, 30f, 360f); assertPage(pager, 1)
         swipe(pager, 30f, 360f); assertPage(pager, 0)
         swipe(pager, 30f, 360f); assertPage(pager, 0)
@@ -151,11 +208,21 @@ class ImeToolPagerTest {
         val pager = pager(9)
         swipe(pager, 200f, 195f); assertPage(pager, 0)
         swipe(pager, 360f, 30f, cancel = true); assertPage(pager, 0)
-        pager.findViewWithTag<View>("ime-tool-page-dot-1").performClick()
+        // Indicator strip tap navigates (replaces the retired dot tap): a
+        // tap at the middle of the strip selects the middle page.
+        val middleFraction = 1f / (pager.pageCount - 1).coerceAtLeast(1)
+        tapIndicators(pager, middleFraction)
         assertEquals(1, pager.selectedPage)
+        assertPage(pager, 1)
+        // A drag along the strip follows the thumb fraction on move.
+        dragIndicators(pager, middleFraction, 0f)
+        assertPage(pager, 0)
         pager.showPage(1, false)
         assertPage(pager, 1)
         layout(pager, 320)
+        // onSizeChanged posts the re-snap to the new page pitch; drain the
+        // posted runnable before asserting the resized offset.
+        shadowOf(android.os.Looper.getMainLooper()).idleFor(Duration.ofSeconds(1))
         assertPage(pager, 1)
     }
 

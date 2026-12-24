@@ -28,6 +28,7 @@ internal class ImeStrokePanel(
     interactionPolicy: ImeInteractionPolicy = ImeInteractionPolicy.DEFAULT,
     private val onKeyboardChoice: (String) -> Unit = {},
     private val selectedKeyboard: () -> String = { "stroke" },
+    private val onSystemInputMethod: (() -> Unit)? = null,
 ) : LinearLayout(context) {
 
     internal data class Candidate(val label: String, val select: () -> Unit)
@@ -292,7 +293,8 @@ internal class ImeStrokePanel(
             onForm = { form ->
                 if (!blocked && isShown) { dismissKeyboardModePopup(); onFeedback(); saveKeyboardForm(form) }
             },
-            onDismiss = { dismissKeyboardModePopup() })
+            onDismiss = { dismissKeyboardModePopup() },
+            onSystemInputMethod = onSystemInputMethod?.let { action -> ({ dismissKeyboardModePopup(); action() }) })
         modePopup = popup
         val fallbackLift = dp(56)
         val params = FrameLayout.LayoutParams(dp(156), FrameLayout.LayoutParams.WRAP_CONTENT,

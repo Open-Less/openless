@@ -1140,6 +1140,10 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
 
     private var pickerSelection: String? = null
 
+    internal fun showSystemInputMethodPicker() {
+        if (!dictationEditingLocked()) (getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager).showInputMethodPicker()
+    }
+
     internal fun selectedKeyboardChoice(): String {
         if (inputMode == InputMode.STROKE) return "stroke"
         localChineseMode()?.let { return it }
@@ -2136,7 +2140,7 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
             onToolbarVoice = ::startToolbarDictation,
             onToolbarSettings = ::openKeyboardSettings,
             onHideKeyboard = ::hideKeyboardPanel,
-            onSystemInputMethod = { if(!dictationEditingLocked()) (getSystemService(Context.INPUT_METHOD_SERVICE) as android.view.inputmethod.InputMethodManager).showInputMethodPicker() },
+            onSystemInputMethod = ::showSystemInputMethodPicker,
             onLiteral = ::insertTypingLiteral,
             onDirectKey = ::commitDirectKey,
             onLegacyBoundary = { source, prefix ->

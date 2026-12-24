@@ -175,8 +175,9 @@ class ImeBottomRowAcceptanceTest {
     @Test fun longPressLanguageKeyOpensCompactPopupWithModesAboveGreyFormsBelow() {
         val choices = mutableListOf<String>()
         val actions = mutableListOf<ImeKeyAction>()
+        var systemPicker = 0
         val panel = ImeTypingPanel(context, ImePalette.resolve(false), View(context),
-            { actions += it }, {}, { false }, {}, onKeyboardChoice = { choices += it })
+            { actions += it }, {}, { false }, {}, onKeyboardChoice = { choices += it }, onSystemInputMethod = { systemPicker++ })
         panel.renderKeyboard(ImeKeyboardLayer.LETTERS, ImeTypingLanguage.PINYIN, ImeLetterCase.LOWER, "Enter", false)
         panel.measure(View.MeasureSpec.makeMeasureSpec(1080, View.MeasureSpec.EXACTLY),
             View.MeasureSpec.makeMeasureSpec(960, View.MeasureSpec.EXACTLY))
@@ -200,8 +201,26 @@ class ImeBottomRowAcceptanceTest {
         val modeBottom = resolveBottom(modeList.getChildAt(0))
         val formBottom = resolveBottom(formRow.getChildAt(0))
         assertTrue("modes must sit above forms: $modeBottom vs $formBottom", modeBottom <= formBottom)
-        // No system input-method switch entry anywhere in the popup.
-        assertNull(panel.findViewWithTag<View>("ime-system-input-method"))
+        // The mode popup carries the system input-method selector as its last row:
+        // present, visible, clickable, and it must fire only the system action
+        // (never route as an ordinary keyboard mode) and close the popup.
+        val systemRow = panel.findViewWithTag<android.widget.TextView>("ime-system-input-method")
+        assertNotNull("mode popup must contain the system input-method selector", systemRow)
+        assertEquals("其他输入法", systemRow!!.text.toString())
+        // isShown needs an attached window (this fixture is unattached); clickable
+        // plus a successful performClick below is the UI behaviour assertion.
+        assertTrue(systemRow.isClickable)
+        assertTrue(systemRow.contentDescription?.toString()?.contains("系统选择器") == true)
+        assertEquals("ime-system-input-method", modeList.getChildAt(ImeKeyboardChoices.all.size).tag.toString())
+        assertEquals(ImeKeyboardChoices.all.size + 1, modeList.childCount)
+        assertNull(panel.findViewWithTag<View>("ime-keyboard-mode-system"))
+        assertTrue(systemRow.performClick())
+        assertEquals(1, systemPicker)
+        assertTrue(choices.isEmpty())
+        assertNull(panel.findViewWithTag<View>("ime-keyboard-mode-popup"))
+        // Reopen for the mode-selection assertions below.
+        panel.showKeyboardModePopup()
+        assertNotNull(panel.findViewWithTag<View>("ime-keyboard-mode-popup"))
         // Selecting a mode forwards the existing choice callback and closes the popup.
         panel.findViewWithTag<View>("ime-keyboard-mode-wubi").performClick()
         assertEquals(listOf("wubi"), choices)
