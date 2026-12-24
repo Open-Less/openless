@@ -8,6 +8,10 @@ import org.junit.Test
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
+import org.robolectric.annotation.Config
 
 class NativePinyinPreeditTest {
     @Test fun nativeDraftKeepsBoundariesDuringTypingAndBackspace() {
@@ -49,6 +53,8 @@ class NativePinyinPreeditTest {
 /** Requires host JNI cdylib via IME_LIVE_JNI_LIBRARY; otherwise standard Gradle tests skip it.
  * Uses the REAL Rust registry/controller/mailbox, not a fake JSON server. Editor is deterministic.
  */
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [34], application = android.app.Application::class)
 class ImeLiveSessionTest {
     private fun greetingPack() = singleRowPack("nihao", "你好")
 
@@ -791,7 +797,7 @@ class ImeLiveSessionTest {
         partial: (String) -> Map<String, String> = { emptyMap() },
         hostScene: String? = null, pinyinRecall: ((String) -> List<String>)? = null, nativePack: ByteArray? = null,
         afterNativeQuery: (String) -> Unit = {}, contextRank: (List<String>) -> List<String> = { it },
-        published: CompletableFuture<List<String>>? = null, allowContext: Boolean = false) {
+        published: CompletableFuture<List<String>>? = null, allowContext: Boolean = false, idiomLexiconMode: Boolean = false) {
         val scenes = java.util.Collections.synchronizedList(mutableListOf<String>())
         val studioViews=LinkedBlockingQueue<ImeStudioState>()
         fun awaitStudio(predicate:(ImeStudioState)->Boolean):ImeStudioState{var last:ImeStudioState?=null;val until=System.nanoTime()+TimeUnit.SECONDS.toNanos(5);while(System.nanoTime()<until){val state=studioViews.poll(100,TimeUnit.MILLISECONDS)?:continue;last=state;if(predicate(state))return state};error("studio timeout; last=$last")}
@@ -850,12 +856,18 @@ class ImeLiveSessionTest {
         },editor,object:ImeLiveDecoder{
             override val predictionsEnabled = predictions
             override fun recordPair(previous: String, word: String) { pairs.add(previous to word) }
-            override val fullPinyinRecall = pinyinRecall != null || nativePack != null
+            override val fullPinyinRecall = pinyinRecall != null || nativePack != null || idiomLexiconMode
             override fun rankContext(context: String, rows: List<String>) = contextRank(rows)
             override fun partialChoices(raw: String) = partial(raw)
             // Deterministic native predictor fixture, NOT a production dictionary.
             override fun predict(before:String)=CompletableFuture.completedFuture(if (!predictions) emptyList() else when(before){"你好"->listOf("世界");"hello "->listOf("world");else->emptyList()})
-            override fun decode(raw:String):CompletableFuture<List<String>> {decoded.add(raw);pinyinRecall?.let { return CompletableFuture.completedFuture(it(raw)) };return decodeGate?:CompletableFuture.completedFuture(if(!english&&raw in listOf("nihao","ni'hao"))listOf("你好")else if(raw=="zong")listOf("总")else if(raw=="zhong")listOf("中")else if(raw=="hanyu")listOf("汉语")else if(raw=="ning")listOf("宁")else if(raw=="wqiy")listOf("你")else if(raw=="zhang")listOf("张","张三")else if(!english&&raw=="hello")listOf("喝咯")else if(raw=="page")(1..12).map{"候选$it"}else emptyList())}
+            override fun decode(raw:String):CompletableFuture<List<String>> {decoded.add(raw);if (idiomLexiconMode) return idiomDecode(raw);pinyinRecall?.let { return CompletableFuture.completedFuture(it(raw)) };return decodeGate?:CompletableFuture.completedFuture(if(!english&&raw in listOf("nihao","ni'hao"))listOf("你好")else if(raw=="zong")listOf("总")else if(raw=="zhong")listOf("中")else if(raw=="hanyu")listOf("汉语")else if(raw=="ning")listOf("宁")else if(raw=="wqiy")listOf("你")else if(raw=="zhang")listOf("张","张三")else if(!english&&raw=="hello")listOf("喝咯")else if(raw=="page")(1..12).map{"候选$it"}else emptyList())}
+            // Non-primary lanes must not consult the idiom table (same gating the
+            // production decoder applies): no hits here, ever.
+            override fun wholeChoices(raw: String, rows: List<String>): Set<String> =
+                if (idiomLexiconMode) ensureProductionDecoder().wholeChoices(raw, rows) + idiomLexiconRows(raw) else super.wholeChoices(raw, rows)
+            override fun decodeVariant(raw:String):CompletableFuture<List<String>> = if (idiomLexiconMode) CompletableFuture.completedFuture(emptyList()) else decode(raw)
+            override fun decodeGlide(raw:String):CompletableFuture<List<String>> = if (idiomLexiconMode) CompletableFuture.completedFuture(emptyList()) else decode(raw)
             override fun localT9Words(digits:String):List<String> = when(digits){"64426"->listOf("你好");"64"->listOf("你");else->emptyList()}
         },{raw,rows,hint->hints.offer(hint);views.offer(Pair(raw,rows))},onExit,contextEnabled=allowContext,hostScene=hostScene,learning=personalization,calibration=calibration,english=english,proConfig=pro,studio={studioViews.offer(it)},cloudTranslate=cloud,cloudAi=ai,clipboardHistory=history,writerOwner=owner,preserveDraft=preserve,requireNativeFullPinyin=nativePack != null)
         private val lexicon = java.nio.file.Files.createTempDirectory("ime-live-lexicon").toFile().apply {
@@ -878,6 +890,59 @@ class ImeLiveSessionTest {
             val config = JSONObject().put("dataset", "100").put("replica", "auto").put("asset_dir", lexicon.absolutePath)
             if (nativePack != null) config.put("native_asset_dir", lexicon.absolutePath)
             model.start(config.toString()); await { it.first == "" }; lexicon.deleteRecursively()
+        }
+        // Real-assets chain: the production Rime decoder (real JVM asset files +
+        // production IdiomLexicon) feeds candidates; publication, authorization
+        // and the host write still go through the real JNI actor and the FakeEditor
+        // port below. Nothing fabricates a commit: rows render, the user chooses,
+        // and the actor's single grant performs exactly one editor write.
+        internal var productionExecutor: java.util.concurrent.ExecutorService? = null
+        internal var productionDecoder: ImeLiveRimeDecoder? = null
+        internal val idiomLexicon by lazy {
+            IdiomLexicon.Lexicon(openShard = { c -> fileOpener(checkNotNull(checkNotNull(findBundledShardsDir()).parentFile))(c) })
+        }
+        internal fun ensureProductionDecoder(): ImeLiveRimeDecoder {
+            productionDecoder?.let { return it }
+            val executor = java.util.concurrent.Executors.newSingleThreadExecutor { t ->
+                Thread(t, "ime-live-idiom").apply { isDaemon = true }
+            }
+            productionExecutor = executor
+            return ImeLiveRimeDecoder(RuntimeEnvironment.getApplication(),
+                generation = { 1L }, executor = executor).also { productionDecoder = it }
+        }
+        internal fun idiomDecode(raw: String): CompletableFuture<List<String>> {
+            // Real production decoder only (real JNI Rime + production
+            // IdiomLexicon merge). Missing Rime is surfaced by the dedicated
+            // idiom-session class's assumption, never masked as success here.
+            return ensureProductionDecoder().decode(raw)
+        }
+        internal fun idiomLexiconRows(raw: String): List<String> {
+            val hits = if (raw.length >= IdiomLexicon.MIN_CODE_LETTERS && raw.all { it in 'a'..'z' })
+                idiomLexicon.lookup(raw) else emptyList()
+            return IdiomLexicon.mergeWithOrdinaryHead(raw, hits, emptyList())
+        }
+        internal fun closeProduction() {
+            productionDecoder?.let { runCatching { it.close() } }
+            productionDecoder = null
+            productionExecutor?.shutdownNow()
+            productionExecutor = null
+        }
+        /** Test-only helpers, moved out of production [IdiomLexicon]: bundled
+         * shards directory probing and its file opener. Kept in the harness so
+         * ordinary (non-idiom) cases never trigger a lexicon read. */
+        internal fun findBundledShardsDir(start: java.io.File = java.io.File(System.getProperty("user.dir") ?: ".")): java.io.File? {
+            var dir: java.io.File? = start.absoluteFile
+            repeat(12) {
+                val d = dir ?: return null
+                val hit = sequenceOf(d.resolve("assets/lexicon/idiom/shards"), d.resolve("control/assets/lexicon/idiom/shards")).firstOrNull { it.isDirectory }
+                if (hit != null) return hit
+                dir = d.parentFile
+            }
+            return null
+        }
+        internal fun fileOpener(root: java.io.File): (Char) -> java.io.InputStream? = { letter ->
+            val f = root.resolve("shards/${letter.lowercaseChar()}.tsv")
+            if (f.isFile) f.inputStream() else null
         }
         fun settledView(predicate:(Pair<String,List<ImeLiveRow>>)->Boolean):Pair<String,List<ImeLiveRow>> {
             // Fixture decoders complete synchronously, but publication is queued after
@@ -1713,4 +1778,64 @@ class ImeLiveSessionTest {
             h.await {it.first==""};assertEquals(0,h.editor.writes);assertEquals("new",h.editor.text)
         }finally{h.model.close()}
     }
+/** Real-lexicon session cases, separated from the ordinary [ImeLiveSessionTest]
+ * harness so plain-logic cases never force a lexicon read or a production
+ * executor. Requires the real JNI Rime bridge; missing it is an assumption
+ * skip (aborted), never a fabricated real-Rime success. The real JNI actor
+ * and real shard assertions below are unchanged. */
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [34], application = android.app.Application::class)
+class ImeLiveSessionIdiomLexiconTest {
+    @Before fun loadRime() {
+        val library = System.getenv("IME_LIVE_JNI_LIBRARY")
+        assumeTrue("Requires real Rime bridge via IME_LIVE_JNI_LIBRARY", !library.isNullOrEmpty())
+        runCatching { System.load(requireNotNull(library)) }
+        // Honest probe of the REAL Rime bridge: touching OpenLessRime triggers
+        // System.loadLibrary("openless_rime"); initialize must succeed and
+        // report ready. If the host JVM has no loadable Rime bridge this is an
+        // assumption skip (aborted) — never a fabricated real-Rime success and
+        // never a lexicon-only fallback posing as one.
+        val rimeReady = runCatching {
+            OpenLessRime.initialize(RuntimeEnvironment.getApplication())
+            OpenLessRime.isReady
+        }.getOrDefault(false)
+        assumeTrue("Real Rime bridge unavailable in this JVM (openless_rime not loadable/initializable)", rimeReady)
+    }
+    @Test fun idiomAbbreviationsRenderThroughRealActorAndCommitOnce() {
+        // This case needs the REAL Rime bridge (JNI lib).
+        assumeTrue("Requires real Rime bridge via IME_LIVE_JNI_LIBRARY", !System.getenv("IME_LIVE_JNI_LIBRARY").isNullOrEmpty())
+        val h = Harness(idiomLexiconMode = true)
+        try {
+            // First-ever abbd query on a fresh production decoder: the real 'a' shard
+            // is loaded lazily and 按兵不动 surfaces in the front of the strip.
+            // Real Rime rows are unknown to this fixture, so assert front placement
+            // (index <= 1, never behind ordinary rows) rather than an exact seat:
+            // with no ordinary head the idiom leads; with one it follows the head.
+            h.model.input("abbd")
+            val abbd = h.settledView { it.first == "abbd" && it.second.any { r -> r.text == "按兵不动" } }.second
+            assertTrue(abbd.indexOfFirst { it.text == "按兵不动" } <= 1)
+            // Short codes never consult the table: no idiom may appear for "abb".
+            h.model.clearDraft(); h.await { it.first.isEmpty() }
+            h.model.input("abb")
+            val short = h.settledView { it.first == "abb" }.second
+            assertFalse(short.any { it.text == "按兵不动" })
+            // abbs surfaces 哀兵必胜 in the front of the strip the same way.
+            h.model.clearDraft(); h.await { it.first.isEmpty() }
+            h.model.input("abbs")
+            val abbs = h.settledView { it.first == "abbs" && it.second.any { r -> r.text == "哀兵必胜" } }.second
+            assertTrue(abbs.indexOfFirst { it.text == "哀兵必胜" } <= 1)
+            // Selection goes through the real JNI actor and writes exactly once;
+            // replaying the same row afterwards cannot write a second time.
+            val idiom = abbs.first { it.text == "哀兵必胜" }
+            assertEquals(0, h.editor.writes)
+            h.model.choose(idiom)
+            h.await { h.editor.writes == 1 && it.first.isEmpty() }
+            assertEquals("哀兵必胜", h.editor.text)
+            h.model.choose(idiom)
+            h.model.input("x"); h.await { it.first == "x" }
+            assertEquals(1, h.editor.writes)
+            assertEquals("哀兵必胜", h.editor.text)
+        } finally { h.closeProduction(); h.model.close() }
+}
+}
 }
