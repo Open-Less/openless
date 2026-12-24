@@ -17,6 +17,14 @@ function load(source, globals = {}) {
   vm.runInNewContext(compiled.outputText, { exports, console, ...globals });
   return exports;
 }
+// Faithful Layout loaded from real Theme.ets (SM/LG/XL, isWide, dockClearance...).
+// Index.ets and Nav.ets import it; earlier inline stubs only had isWide/SM and
+// were not passed to the first Index load at all, hence `Layout is not defined`.
+const themeExports = {};
+vm.runInNewContext(ts.transpileModule(read('common/Theme.ets'), {
+  compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS },
+}).outputText, { exports: themeExports, console, $r: (...args) => ({ id: args[0] }) });
+const Layout = themeExports.Layout;
 function fakeWindow(width, height, density = 2) {
   const listeners = new Set();
   const keyboardListeners = new Set();
@@ -124,6 +132,7 @@ const Nav = { OVERVIEW: 'overview', known: () => true, start: () => {}, go: () =
 const { Index } = load(pageSource, {
   Boot,
   WindowWatcher,
+  Layout,
   Nav,
   KeyboardAvoidMode: { RESIZE: 'resize' },
   Store: { put },
@@ -132,8 +141,12 @@ const { Index } = load(pageSource, {
 });
 const page = new Index();
 page.aboutToAppear();
-assert.equal(storage.get('bp'), 'md');
-assert.deepEqual(reconciled, ['md'], 'navigation reconciles after publishing the breakpoint');
+// Production intentionally publishes Layout.SM for portrait tablets (single-column
+// phone presentation regardless of width, commit d3addcba2); the 'md' expectation
+// predates that policy. phoneLayout assertion below still proves portrait mode.
+assert.equal(storage.get('bp'), 'sm');
+// watchWindow reconciles twice per publish (after bp, after phoneLayout).
+assert.deepEqual(reconciled, ['sm', 'sm'], 'navigation reconciles after publishing the breakpoint');
 assert.equal(storage.get('phoneLayout'), true);
 assert.deepEqual(
   main.keyboardModes,
@@ -156,7 +169,7 @@ assert.equal(storage.get('detailId'), 'keep-history-detail', 'rotation does not 
 main.resize(1600, 2560);
 assert.equal(storage.get('phoneLayout'), true);
 main.resize(3000, 4000);
-assert.equal(storage.get('bp'), 'xl');
+assert.equal(storage.get('bp'), 'sm', 'portrait publishes SM even at XL physical width');
 assert.equal(storage.get('phoneLayout'), true, 'portrait tablets remain single-column even at XL');
 page.onPageHide();
 assert.equal(storage.get('appForeground'), false);
@@ -181,9 +194,8 @@ assert.equal(released, 1);
     if (!state.has(key)) state.set(key, value);
   } };
   const Store = { put: (key, value) => state.set(key, value) };
-  const { Nav } = load(read('components/Nav.ets'), { AppStorage, Store,
-    Layout: { isWide: bp => bp === 'lg' || bp === 'xl' } });
-  const { Index } = load(pageSource, { AppStorage, Store, Nav, WindowWatcher,
+  const { Nav } = load(read('components/Nav.ets'), { AppStorage, Store, Layout });
+  const { Index } = load(pageSource, { AppStorage, Store, Nav, WindowWatcher, Layout,
     Boot: { mainWindow: fakeWindow(2560, 1600) }, KeyboardAvoidMode: { RESIZE: 'resize' },
     Api: { bridgeOf: () => ({ release() {} }) },
   });
@@ -194,17 +206,19 @@ assert.equal(released, 1);
   assert.equal(state.get('deepLinkRoute'), ' settings-keyboard ', 'not consumed before the page is ready');
   page.aboutToAppear();
   assert.equal(state.get('bp'), 'lg');
-  assert.equal(state.get('route'), 'settings');
+  // Nav deep links now keep keyboard settings destinations as-is (linkedKeyboard
+  // policy; only settings-installation is wide-blocked). Cold link is accepted+consumed.
+  assert.equal(state.get('route'), 'settings-keyboard');
   assert.equal(state.get('deepLinkRoute'), '');
   queue('history'); page.onDeepLink();
   queue('settings-keyboard'); page.onDeepLink();
-  assert.equal(state.get('route'), 'settings', 'warm and cold links normalize for wide layout alike');
+  assert.equal(state.get('route'), 'settings-keyboard', 'warm and cold links open the same keyboard destination');
   assert.equal(state.get('deepLinkRoute'), '');
   page.deepLinkOverlayOpen = true; Store.put('overlayOpen', true);
   page.deepLinkBatchBusy = true; Store.put('vocabBatchBusy', true);
   queue('market'); page.onDeepLink();
   page.deepLinkOverlayOpen = false; Store.put('overlayOpen', false); page.onDeepLink();
-  assert.equal(state.get('route'), 'settings');
+  assert.equal(state.get('route'), 'settings-keyboard');
   assert.equal(state.get('deepLinkRoute'), 'market');
   page.deepLinkBatchBusy = false; Store.put('vocabBatchBusy', false); page.onDeepLink();
   assert.equal(state.get('route'), 'market');
@@ -234,9 +248,7 @@ const columnsHead =
     .replace(/^@Component\n/gm, '')
     .replace(/@Prop\s+|@BuilderParam\s+/g, '')
     .replace('export struct AdaptiveColumns', 'export class AdaptiveColumns') + '\n}\n';
-const { AdaptiveColumns } = load(columnsHead, {
-  Layout: { SM: 'sm', isWide: (bp) => bp === 'lg' || bp === 'xl' },
-});
+const { AdaptiveColumns } = load(columnsHead, { Layout });
 const adaptive = new AdaptiveColumns();
 adaptive.bp = 'xl';
 adaptive.singleColumn = true;
@@ -261,7 +273,10 @@ assert.doesNotMatch(
 );
 assert.match(shell, /shell-content-viewport/);
 assert.match(shell, /shell-floating-dock/);
-assert.match(read('pages/HistoryPage.ets'), /this\.listPane\(\)\s*\}\.width\('100%'\)\.layoutWeight\(1\)\.clip\(true\)\s*if \(!this\.selecting\) this\.historySearch\(\)/);
+// HistoryPage now mounts listPane in wide/single branches and routes search
+// through historyToolbar (batchActions while selecting, else historySearch).
+assert.match(read('pages/HistoryPage.ets'), /this\.listPane\(\)/);
+assert.match(read('pages/HistoryPage.ets'), /if \(this\.selecting\) this\.batchActions\(\)\s*else this\.historySearch\(\)/);
 for (const file of [
   'pages/OverviewPage.ets',
   'pages/SettingsPage.ets',

@@ -18,6 +18,7 @@ import {
   PageScaffold,
   PrimaryButton,
   RowItem,
+  SearchField,
   SectionTitle,
   Segmented,
   SettingSwitch,
@@ -34,6 +35,29 @@ import { symbolOf } from '../components/Icons';
 import { MarketSearchBar } from '../components/library/MarketSearchBar';
 import { Api } from '../data/Api';
 import { Channel, PlatformCapabilities, SettingsSnapshot, TranslationConfig, TranslationLanguage, UserPreferences } from '../data/Types';
+
+/** Chinese/English search aliases for common language codes only. Lookup uses
+ * the primary subtag of TranslationLanguage.code (e.g. zh-CN -> zh); matching
+ * itself only ever reads the real `code` and `nativeName` fields. */
+interface LanguageAliasEntry {
+  code: string;
+  aliases: string[];
+}
+
+const LANGUAGE_ALIASES: LanguageAliasEntry[] = [
+  { code: 'zh', aliases: ['中文', '简体中文', '繁體中文', '繁体中文', '汉语', 'chinese', 'mandarin'] },
+  { code: 'en', aliases: ['英语', '英文', 'english'] },
+  { code: 'ja', aliases: ['日语', '日文', 'japanese', '日本語'] },
+  { code: 'ko', aliases: ['韩语', '韩文', 'korean', '한국어'] },
+  { code: 'fr', aliases: ['法语', '法文', 'french', 'français'] },
+  { code: 'de', aliases: ['德语', '德文', 'german', 'deutsch'] },
+  { code: 'es', aliases: ['西班牙语', '西班牙文', 'spanish', 'español'] },
+  { code: 'ru', aliases: ['俄语', '俄文', 'russian', 'русский'] },
+  { code: 'pt', aliases: ['葡萄牙语', '葡萄牙文', 'portuguese', 'português'] },
+  { code: 'it', aliases: ['意大利语', '意大利文', 'italian', 'italiano'] },
+  { code: 'ar', aliases: ['阿拉伯语', '阿拉伯文', 'arabic', 'العربية'] },
+  { code: 'hi', aliases: ['印地语', '印地文', 'hindi', 'हिन्दी'] }
+];
 
 /** One dictation result kept on the 问答 page for the current session. */
 interface QaTurn {
@@ -60,6 +84,7 @@ export struct TranslationPage {
   @State private prefs: UserPreferences = {};
   @State private config: TranslationConfig = { catalog: [], targetLanguage: '', effective: false, revision: 0, writable: false };
   @State private pickerOpen: boolean = false;
+  @State private pickerQuery: string = '';
   @State private pickerCloseReady: boolean = false;
   @StorageLink('overlayBackRequest') @Watch('onPickerBack') private overlayBackRequest: number = 0;
   @State private draftTarget: string = '';
@@ -145,6 +170,7 @@ export struct TranslationPage {
 
   private onPickerDisappear(): void {
     this.pickerOpen = false;
+    this.pickerQuery = '';
     Nav.releaseOverlay('translation-picker');
   }
 
@@ -158,6 +184,7 @@ export struct TranslationPage {
     this.outputOpen = false;
     this.getUIContext().getFocusController().clearFocus();
     this.pickerError = '';
+    this.pickerQuery = '';
     Nav.acquireOverlay('translation-picker');
     this.pickerOpen = true;
   }
@@ -165,6 +192,7 @@ export struct TranslationPage {
   private cancelPicker(): void {
     if (this.busy) return;
     this.pickerOpen = false;
+    this.pickerQuery = '';
     this.draftTarget = this.config.targetLanguage;
     this.pickerError = '';
   }
@@ -267,8 +295,39 @@ export struct TranslationPage {
 
   private visibleLanguages(): string[] {
     const needle: string = this.query.trim().toLowerCase();
-    return this.targets.filter((name: string) => name.toLowerCase().indexOf(needle) >= 0 ||
-      this.config.catalog.some((item: TranslationLanguage) => item.nativeName === name && item.code.toLowerCase().indexOf(needle) >= 0));
+    return this.targets.filter((name: string) => {
+      const language = this.config.catalog.find((item: TranslationLanguage) => item.nativeName === name);
+      return language !== undefined ? this.languageMatches(language, needle) :
+        name.toLowerCase().indexOf(needle) >= 0;
+    });
+  }
+
+  private visibleCatalog(): TranslationLanguage[] {
+    const needle: string = this.pickerQuery.trim().toLowerCase();
+    return this.config.catalog.filter((language: TranslationLanguage) => this.languageMatches(language, needle));
+  }
+
+  /** Matches a needle against the real TranslationLanguage fields (`code`
+   *  and `nativeName`) plus the small alias table above for common codes, so
+   *  users can search by code, the displayed native name, or a Chinese/English
+   *  name alike. Needle and fields are trim/lowercase-normalized here so the
+   *  check is correct regardless of how the caller prepared the needle. */
+  private languageMatches(language: TranslationLanguage, needle: string): boolean {
+    const normalizedNeedle: string = needle.trim().toLowerCase();
+    if (normalizedNeedle.length === 0) return true;
+    const code: string = language.code.trim().toLowerCase();
+    if (code.indexOf(normalizedNeedle) >= 0) return true;
+    if (language.nativeName.trim().toLowerCase().indexOf(normalizedNeedle) >= 0) return true;
+    const separator: number = code.indexOf('-');
+    const underscore: number = code.indexOf('_');
+    let primaryEnd: number = code.length;
+    if (separator >= 0) primaryEnd = Math.min(primaryEnd, separator);
+    if (underscore >= 0) primaryEnd = Math.min(primaryEnd, underscore);
+    const primary: string = code.substring(0, primaryEnd);
+    const entry: LanguageAliasEntry | undefined =
+      LANGUAGE_ALIASES.find((item: LanguageAliasEntry) => item.code === primary);
+    if (entry === undefined) return false;
+    return entry.aliases.some((alias: string) => alias.trim().toLowerCase().indexOf(normalizedNeedle) >= 0);
   }
 
   private finishDrag(): void {
@@ -512,8 +571,11 @@ export struct TranslationPage {
           .layoutWeight(1).textAlign(TextAlign.Center)
         Row().width(44).height(44)
       }.width('100%')
+      SearchField({ value: this.pickerQuery, placeholder: '搜索可添加的语言…',
+        onInput: (value: string) => { this.pickerQuery = value; } })
+        .id('translation-picker-search')
       Grid() {
-        ForEach(this.config.catalog, (language: TranslationLanguage) => {
+        ForEach(this.visibleCatalog(), (language: TranslationLanguage) => {
           GridItem() {
             Button({ type: ButtonType.Normal }) {
               Row({ space: 8 }) {
@@ -543,6 +605,9 @@ export struct TranslationPage {
         }, (language: TranslationLanguage) => language.code)
       }.columnsTemplate('1fr 1fr').columnsGap(10).rowsGap(10).scrollBar(BarState.Off)
         .layoutWeight(1).width('100%')
+      if (this.visibleCatalog().length === 0) {
+        EmptyHint({ symbol: 'translation', title: '未找到相关目标语言', hint: '换个关键词试试' })
+      }
       if (this.pickerError.length > 0) {
         Text(this.pickerError).fontSize(Type.caption).fontColor(Palette.danger()).width('100%')
       }

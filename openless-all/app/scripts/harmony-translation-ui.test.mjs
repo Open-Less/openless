@@ -66,23 +66,62 @@ test('market keeps list errors separate from local style errors and tolerates au
 test('translation filters the shortlist and add-language catalogue independently and clears both', () => {
   const source = read('pages/ToolPages.ets');
   const helpers = source.slice(source.indexOf('  private visibleLanguages()'), source.indexOf('  build()'));
-  const { Page } = compile('export class Page { ' + helpers + '\n}');
+  // Real-source slice: languageMatches() references LANGUAGE_ALIASES, defined
+  // outside TranslationPage (with its LanguageAliasEntry interface) in ToolPages.ets.
+  const aliasStart = source.indexOf('interface LanguageAliasEntry');
+  const aliasEnd = source.indexOf('/** One dictation result', aliasStart);
+  assert.ok(aliasStart >= 0 && aliasEnd > aliasStart, 'LANGUAGE_ALIASES slice must exist in ToolPages.ets');
+  const aliases = source.slice(aliasStart, aliasEnd);
+  // Environment globals for the sliced helpers: setSearchExpanded calls
+  // getUIContext().animateTo({curve: curves.cubicBezierCurve(...)}, cb) — ArkUI
+  // runs the completion callback, so the stub executes it. Nav releases the picker.
+  // onPickerDisappear is outside this slice, so Nav also needs ownsOverlay-free release only.
+  const { Page } = compile(aliases + '\nexport class Page { ' + helpers + '\n}', {
+    curves: { cubicBezierCurve: (...args) => ({ args }) },
+    Nav: { releaseOverlay: () => {} },
+  });
   const page = new Page();
   page.config = { catalog: [{ nativeName: '日本語', code: 'ja' }, { nativeName: 'English', code: 'en' },
-    { nativeName: 'Deutsch', code: 'de' }] };
-  page.targets = ['日本語', 'English'];
+    { nativeName: 'Deutsch', code: 'de' }, { nativeName: '简体中文', code: 'zh-Hans' },
+    { nativeName: '한국어', code: 'ko' }, { nativeName: 'Français', code: 'fr' }] };
+  page.targets = ['日本語', 'English', '简体中文'];
   page.query = ' JA '; page.pickerQuery = 'deut';
-  page.getUIContext = () => ({ getFocusController: () => ({ clearFocus() {} }) });
+  page.getUIContext = () => ({ animateTo: (_opts, cb) => cb(), getFocusController: () => ({ clearFocus() {} }) });
   assert.deepEqual(Array.from(page.visibleLanguages()), ['日本語']);
   assert.deepEqual(Array.from(page.visibleCatalog(), x => x.code), ['de']);
   page.closeSearch();
   assert.deepEqual(Array.from(page.visibleLanguages()), page.targets);
   assert.equal(page.visibleCatalog().length, 1);
   page.pickerQuery = '';
-  assert.equal(page.visibleCatalog().length, 3);
+  assert.equal(page.visibleCatalog().length, 6);
+  // Chinese/English aliases from the real LANGUAGE_ALIASES table (zh -> primary subtag of zh-Hans):
+  // search the shortlist (query) and the add-language catalogue (pickerQuery) independently.
+  page.query = '中文';
+  assert.deepEqual(Array.from(page.visibleLanguages()), ['简体中文'], 'Chinese alias 中文 matches zh-Hans shortlist entry');
+  page.pickerQuery = 'chinese';
+  assert.deepEqual(Array.from(page.visibleCatalog(), x => x.code), ['zh-Hans'], 'English alias chinese matches zh-Hans catalogue entry');
+  page.query = '英语'; page.pickerQuery = 'german';
+  assert.deepEqual(Array.from(page.visibleLanguages()), ['English'], 'Chinese alias 英语 matches en shortlist entry');
+  assert.deepEqual(Array.from(page.visibleCatalog(), x => x.code), ['de'], 'English alias german matches de catalogue entry');
+  page.query = ''; page.pickerQuery = '';
+  assert.deepEqual(Array.from(page.visibleLanguages()), page.targets);
+  assert.equal(page.visibleCatalog().length, 6);
+  // Independent clearing (old assertions preserved): closeSearch clears only the
+  // shortlist query; pickerQuery clears only on picker disappear/cancel (see below).
+  page.query = ' JA '; page.pickerQuery = 'deut';
+  page.closeSearch();
+  assert.equal(page.query, '');
+  assert.equal(page.pickerQuery, 'deut', 'closeSearch must not clear pickerQuery');
+  assert.deepEqual(Array.from(page.visibleCatalog(), x => x.code), ['de']);
   assert.match(source, /placeholder: '搜索目标语言…', value: \$query/);
-  assert.match(source, /value: \$pickerQuery, placeholder: '搜索可添加的语言…'/);
+  // Kit.SearchField is a @Prop value + onInput callback (Kit.ets: @Prop value;
+  // onInput: (value: string) => void), so the real call is `value: this.pickerQuery`
+  // with an onInput assignment — never the invalid $pickerQuery two-way binding.
+  assert.match(source, /SearchField\(\{ value: this\.pickerQuery, placeholder: '搜索可添加的语言…',\s*onInput: \(value: string\) => \{ this\.pickerQuery = value; \} \}\)/);
+  assert.doesNotMatch(source, /\$pickerQuery/, 'SearchField value is a Prop, not a $$ binding');
   assert.match(source, /onPickerDisappear\(\): void \{\s*this\.pickerOpen = false;\s*this\.pickerQuery = ''/);
+  assert.match(source, /cancelPicker\(\): void \{[\s\S]*?this\.pickerOpen = false;\s*this\.pickerQuery = '';/);
+  assert.match(source, /private openPicker\(clear: boolean = false\): void \{[\s\S]*?this\.pickerQuery = '';/);
 });
 
 test('translation page follows mobile target-language list, output config and bottom search', () => {
@@ -90,20 +129,25 @@ test('translation page follows mobile target-language list, output config and bo
   const start = source.indexOf('@Component\nexport struct TranslationPage');
   const page = source.slice(start, source.indexOf('@Component\nexport struct QaPage'));
   assert.match(page, /MarketSearchBar\(\{ placeholder: '搜索目标语言…'/);
-  assert.ok(page.indexOf('Group({ radius: 24 })') < page.indexOf('MarketSearchBar('));
+  // Group container now uses the sky fill variant; still precedes the bottom search.
+  assert.ok(page.indexOf("Group({ fill: 'sky'") < page.indexOf('MarketSearchBar('));
   assert.match(page, /Text\('默认输出语言'\)/);
   assert.match(page, /ForEach\(this\.visibleLanguages\(\)/);
-  assert.match(page, /symbolOf\('check'\)/);
+  // Selected rows now render the shared CheckMark component (Kit) instead of a raw glyph.
+  assert.match(page, /CheckMark\(/);
   assert.match(page, /Text\('翻译模型'\)/);
   assert.match(page, /Text\(this\.modelStatus\)\.fontSize\(Type\.body\)/);
-  assert.match(page, /onClick\(\(\) => Nav\.go\(Nav\.CREDENTIALS\)\)/);
+  // Translation model row now opens the developer/advanced settings screen.
+  assert.match(page, /Nav\.go\('settings-advanced'\)/);
   assert.doesNotMatch(page, /文字处理渠道|配置文字模型|未验证模型的目标语言支持/);
   assert.doesNotMatch(page, /当前翻译配置|启用翻译目标/);
-  assert.match(page, /SymbolGlyph\(symbolOf\('edit'\)\)/);
+  // Edit affordance is now the bundled edit_pencil / translation_close images.
+  assert.match(page, /app\.media\.edit_pencil/);
+  assert.match(page, /app\.media\.translation_close/);
   assert.match(read('components/Icons.ets'), /id === 'edit'\) return \$r\('sys.symbol.square_and_pencil'\)/);
   for (const mode of ['base', 'dark']) {
     const svg = readFileSync(new URL('../../harmony/entry/src/main/resources/' + mode + '/media/style_edit.svg', import.meta.url), 'utf8');
-    assert.match(svg, /data-l="pencil"/); assert.match(svg, /<path/); assert.doesNotMatch(svg, /<circle/);
+    assert.match(svg, /<path/); assert.doesNotMatch(svg, /<circle/); assert.match(svg, /stroke-width="1\.85"/);
   }
   assert.match(page, /id\('translation-edit'\)/);
   assert.match(page, /onClick\(\(\) => this.toggleEditing\(\)\)/);

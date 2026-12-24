@@ -5,10 +5,33 @@ import ts from 'typescript';
 import { test } from 'node:test';
 const source = readFileSync(new URL('../../harmony/entry/src/main/ets/pages/ToolPages.ets', import.meta.url), 'utf8');
 const start = source.indexOf('@Component\nexport struct TranslationPage');
-const controller = (source.slice(start, source.indexOf('  build()', start)) + '\n}')
+// Real-source slice: languageMatches() references LANGUAGE_ALIASES, defined
+// outside TranslationPage (with its LanguageAliasEntry interface) in ToolPages.ets.
+const aliasStart = source.indexOf('interface LanguageAliasEntry');
+const aliasEnd = source.indexOf('/** One dictation result', aliasStart);
+assert.ok(aliasStart >= 0 && aliasEnd > aliasStart, 'LANGUAGE_ALIASES slice must exist in ToolPages.ets');
+const controller = (source.slice(aliasStart, aliasEnd) + '\n' + source.slice(start, source.indexOf('  build()', start)) + '\n}')
   .replace('@Component\n', '').replace('export struct TranslationPage', 'export class TranslationPage')
   .replace(/@(StorageLink|Watch)\('[^']*'\)\s*/g, '').replace(/@State\s+/g, '');
 const compiled = ts.transpileModule(controller, { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS } }).outputText;
+// Faithful environment globals loaded from real production (not invented logic):
+// Layout from Theme.ets (widePicker uses Layout.LG/XL), PressFeedback from Kit.ets
+// (field initializer `new PressFeedback()`), and Scroller (ArkUI built-in with
+// currentOffset() used in onDidScroll; state tests never scroll, so offset stays 0).
+function loadProductionGlobals() {
+  const themeText = readFileSync(new URL('../../harmony/entry/src/main/ets/common/Theme.ets', import.meta.url), 'utf8');
+  const themeExports = {};
+  vm.runInNewContext(ts.transpileModule(themeText, { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS } }).outputText,
+    { exports: themeExports, console, $r: (...args) => ({ id: args[0] }) });
+  const kitText = readFileSync(new URL('../../harmony/entry/src/main/ets/components/Kit.ets', import.meta.url), 'utf8');
+  const pressText = kitText.slice(kitText.indexOf('export class PressFeedback'), kitText.indexOf('/** Section heading inside a card. */'));
+  const kitExports = {};
+  vm.runInNewContext(ts.transpileModule(pressText, { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS } }).outputText,
+    { exports: kitExports, console, Palette: themeExports.Palette, AppStorage: { get: () => false }, $r: (...args) => ({ id: args[0] }), Color: { Transparent: 'transparent' }, curves: { springMotion: () => ({}) }, Curve: { EaseOut: 'easeOut' } });
+  class Scroller { currentOffset() { return { xOffset: 0, yOffset: 0 }; } }
+  return { Layout: themeExports.Layout, PressFeedback: kitExports.PressFeedback, Scroller };
+}
+const productionGlobals = loadProductionGlobals();
 const catalog = JSON.parse(readFileSync(new URL('../contract/language-catalog.json', import.meta.url), 'utf8'));
 const tick = () => new Promise((resolve) => setImmediate(resolve));
 function harness() {
@@ -33,7 +56,7 @@ function harness() {
   };
   const owners = new Set();
   const Nav = { acquireOverlay: id => owners.add(id), ownsOverlay: id => owners.has(id), releaseOverlay: id => owners.delete(id) };
-  vm.runInNewContext(compiled, { exports, Api, TranslationTargets, Nav });
+  vm.runInNewContext(compiled, { exports, Api, TranslationTargets, Nav, ...productionGlobals });
   const page = new exports.TranslationPage(); page.viewActive = true;
   page.getUIContext = () => ({ getHostContext: () => ({}), getFocusController: () => ({ clearFocus() {} }) });
   return { page, state, Api, owners };
@@ -99,6 +122,15 @@ test('shortlist toggles persist immediately; only default changes use Core CAS',
   assert.deepEqual(state.writes, [['Nederlands', 7]]);
   assert.equal(page.config.revision, 8);
   page.query = 'nl'; assert.deepEqual(Array.from(page.visibleLanguages()), ['Nederlands']);
+  // Chinese/English aliases from the real LANGUAGE_ALIASES slice (primary subtag lookup):
+  page.pickerQuery = '中文'; assert.deepEqual(Array.from(page.visibleCatalog(), x => x.code), ['zh-Hans', 'zh-Hant']);
+  page.pickerQuery = 'chinese'; assert.deepEqual(Array.from(page.visibleCatalog(), x => x.code), ['zh-Hans', 'zh-Hant']);
+  page.pickerQuery = '英语'; assert.deepEqual(Array.from(page.visibleCatalog(), x => x.code), ['en']);
+  page.pickerQuery = 'german'; assert.deepEqual(Array.from(page.visibleCatalog(), x => x.code), ['de']);
+  page.pickerQuery = '';
+  page.query = '中文'; page.targets = ['简体中文', 'English'];
+  assert.deepEqual(Array.from(page.visibleLanguages()), ['简体中文'], 'Chinese alias matches shortlist via visibleLanguages');
+  page.query = 'english'; assert.deepEqual(Array.from(page.visibleLanguages()), ['English'], 'English alias matches shortlist via visibleLanguages');
   page.query = ''; await page.reload(); assert.equal(page.targetName(), 'Nederlands');
   await page.toggleLanguage('Nederlands');
   assert.equal(state.target, 'English', 'removing the default selects the first retained target');
