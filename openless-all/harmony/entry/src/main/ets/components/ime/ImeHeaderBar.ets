@@ -82,10 +82,11 @@ struct Candidates {
     return this.words
   }
   private isHanText(text: string): boolean {
-    return text.length > 0 && Array.from(text).every((ch: string) => {
-      const code = ch.charCodeAt(0)
-      return code >= 0x3400 && code <= 0x9FFF
-    })
+    // Unified_Ideograph, not a contiguous block range: 0x3400-0x9FFF also
+    // covers U+4DC0 (hexagram), and a wide supplementary range would cover
+    // unassigned holes such as U+2EE60 after Extension I. The u flag makes
+    // test() see whole scalar values, so emoji and lone surrogates fail.
+    return text.length > 0 && Array.from(text).every((ch: string) => /^\p{Unified_Ideograph}$/u.test(ch))
   }
   // 单字 mode keeps only the selectable single Chinese characters themselves.
   // Rows that are controls or partial-consumption segments (live ids '0',
