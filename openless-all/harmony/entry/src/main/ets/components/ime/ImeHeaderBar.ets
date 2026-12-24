@@ -820,10 +820,10 @@ export struct ImeHeaderBar {
   }
   @Builder otpChip() {
     // 验证码一键条：候选栏首位，点按逐字上屏并自动消费（见 InputSession.useOtpSuggestion）。
-    Text('验证码：' + this.otp).fontSize('15vp').fontColor(Color.White)
+    Text('验证码已就绪，点按填入').fontSize('15vp').fontColor(Color.White)
       .padding({ left: 14, right: 14, top: 6, bottom: 6 })
       .backgroundColor(ImeTheme.accent).borderRadius(10)
-      .accessibilityText('验证码 ' + this.otp + '，点按逐字上屏')
+      .accessibilityText('验证码已就绪，请勿向他人透露，点按逐字上屏')
       .onClick(() => session.useOtpSuggestion())
   }
   build() {

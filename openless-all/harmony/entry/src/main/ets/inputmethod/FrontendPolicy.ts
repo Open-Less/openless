@@ -95,7 +95,7 @@ export function structuredClipboard(text: string, now: number): ClipboardSuggest
   const rows: ClipboardSuggestion[] = [];
   const otpCode = extractOtpCode(text);
   if (otpCode) {
-    rows.push({ id: 'otp', kind: 'otp', label: '验证码：' + otpCode, value: otpCode, expiresAt: now + 120000 });
+    rows.push({ id: 'otp', kind: 'otp', label: '验证码（请核对）', value: otpCode, expiresAt: now + 120000 });
   } else if (new RegExp(OTP_KEYWORD, 'i').test(text) && !/^https?:\/\//i.test(text.trim())) {
     return []; // Keyword present but no reliable code: stay out of history and previews.
   } else {
