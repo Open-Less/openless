@@ -23,7 +23,13 @@ internal class ImeKaomojiPanel(
         "自然" to listOf("🐶", "🐱", "🐼", "🐰", "🐻", "🐯", "🦊", "🐵", "🌹", "🌻", "🌱", "🍀", "☀️", "🌙", "⭐", "🌈"),
         "美食" to listOf("🍎", "🍊", "🍉", "🍓", "🍒", "🍇", "🍑", "🍍", "🍚", "🍜", "🥟", "🍔", "🍕", "🍰", "☕", "🍻"),
     )
-    private val groups = emoji + linkedMapOf(
+    // Exact duplicates within one category are dropped (order kept). Entries
+    // that differ only by skin-tone modifier (U+1F3FB..U+1F3FF), variation
+    // selector (U+FE0F/U+FE0E) or category are NOT exact duplicates and stay:
+    // distinct() on the raw strings is exactly this, so no normalisation.
+    private val dedupedEmoji: Map<String, List<String>> =
+        emoji.mapValues { (_, values) -> dedupeEmojiCategory(values) }
+    private val groups = dedupedEmoji + linkedMapOf(
         "开心" to listOf("(＾▽＾)", "(*^▽^*)", "(≧▽≦)", "ヽ(・∀・)ﾉ", "(⌒‿⌒)", "(✧∀✧)", "(*≧ω≦*)", "(o´▽`o)"),
         "卖萌" to listOf("(｡･ω･｡)", "(=^･ω･^=)", "(๑•̀ㅂ•́)و✧", "(づ｡◕‿‿◕｡)づ", "(⁄ ⁄•⁄ω⁄•⁄ ⁄)", "(・ω<)", "(◕‿◕)", "ʕ•ᴥ•ʔ"),
         "无奈" to listOf("╮(￣▽￣)╭", "┐(￣ヘ￣)┌", "(；一_一)", "(￣ω￣;)", "(눈_눈)", "(¬_¬)", "(；￣Д￣)", "(ー_ー)"),
@@ -124,4 +130,14 @@ internal class ImeKaomojiPanel(
         }
     }
     private fun dp(value:Int) = (value*resources.displayMetrics.density).toInt()
+
+    internal companion object {
+        /**
+         * Drops exact duplicates within one emoji category, order kept.
+         * Raw-string distinct(): skin-tone variants (👍 vs 👍🏽), variation-
+         * selector variants (☀ vs ☀️) and cross-category repeats differ as
+         * strings (or live in different lists), so they are preserved.
+         */
+        fun dedupeEmojiCategory(values: List<String>): List<String> = values.distinct()
+    }
 }

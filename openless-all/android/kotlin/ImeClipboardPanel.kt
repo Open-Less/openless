@@ -150,6 +150,8 @@ internal class ImeClipboardPanel(
             // the grapheme cut and preserved through the width-fit transformation.
             val shown = previewText(text)
             val preview = ImeEmojiText.safe(if (entry?.pinned == true) "↑  $shown" else shown)
+            // Full [text] (newlines preserved) is what onPaste commits below;
+            // only this preview collapses to one ellipsized line.
             val card = previewButton(preview, "$id-item-$index") {
                 if (currentCard()) {
                     ++actionGeneration
@@ -157,7 +159,7 @@ internal class ImeClipboardPanel(
                 }
             }.apply {
                 gravity = Gravity.START or Gravity.CENTER_VERTICAL
-                maxLines = 2
+                maxLines = 1
                 // ImeGraphemePreviewView owns grapheme-safe width fitting; native
                 // ellipsizing could cut a cluster the transformation already kept.
                 ellipsize = null
@@ -481,7 +483,7 @@ internal class ImeClipboardPanel(
     private fun dp(value: Int) = (value * resources.displayMetrics.density + .5f).toInt()
 
     private companion object {
-        /** Two lines of list text; every cluster stays whole at the cut. */
+        /** Single-line list preview; every cluster stays whole at the cut. */
         const val PREVIEW_GRAPHEMES = 96
     }
 }

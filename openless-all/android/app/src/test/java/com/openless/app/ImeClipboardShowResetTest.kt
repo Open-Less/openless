@@ -93,7 +93,7 @@ class ImeClipboardShowResetTest {
                 assertEquals(ImeGraphemeText.preview(entries[index], 96), card.text.toString())
                 val logical = card.text.toString()
                 val layout = requireNotNull(card.layout)
-                assertTrue(layout.lineCount <= 2)
+                assertTrue(layout.lineCount <= 1)
                 for (line in 0 until layout.lineCount) assertEquals(0, layout.getEllipsisCount(line))
                 val displayed = layout.text.toString()
                 assertTrue(index.toString(), displayed.endsWith("…"))
