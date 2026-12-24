@@ -45,7 +45,7 @@
   "forget": ["Disable and forget grant", "停用并忘记授权", "停用並忘記授權"],
   "linuxRecommended": ["Recommended for insertion", "推荐用于文字插入", "建議用於文字插入", "テキスト挿入に推奨", "텍스트 삽입 권장", "Recomendado para insertar texto", "Recommandé pour l’insertion", "Für Texteingabe empfohlen"],
   "linuxInsertionSent": ["Sent, insertion not confirmed", "已发送，未确认上屏", "已傳送，尚未確認上屏"],
-  "linuxInsertionDispatched": ["Sent", "已发送", "已傳送"],
+  "linuxInsertionDispatched": ["Checking insertion…", "正在确认上屏…", "正在確認上屏…"],
   "capsuleInserting": ["Inserting text…", "正在插入…", "正在插入…"],
   "linuxStreamingHint": ["With a supported Fcitx5 plugin, text appears progressively as preedit at the cursor. Batch recognition can only start displaying text after the result returns. Other backends commit the whole result at once.", "支持此功能的 Fcitx5 插件会在光标处以预编辑方式逐步显示文本。批量识别需等结果返回后才能开始显示。其他后端整段提交。", "支援此功能的 Fcitx5 外掛程式會在游標處以預編輯方式逐步顯示文字。批次辨識須等結果傳回後才能開始顯示。其他後端整段提交。"],
   "linuxSherpaHint": ["Linux uses bundled Sherpa-ONNX (GPU auto-detected, CPU fallback). Download a model before offline recognition.", "Linux 优先使用安装包内置的 Sherpa-ONNX（自动探测 GPU，不可用时回退 CPU），下载模型后即可离线识别。", "Linux 優先使用安裝包內建的 Sherpa-ONNX（自動偵測 GPU，不可用時回退 CPU），下載模型後即可離線辨識。"],

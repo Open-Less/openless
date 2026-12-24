@@ -756,7 +756,7 @@ impl Workspace {
         #[cfg(target_os = "linux")]
         if payload.message.as_deref() == Some("__capsule_inserting__") {
             // Only the host flag bound to this exact session may upgrade
-            // "正在插入…" to "已发送"; never infer sent from phase alone.
+            // "正在插入…" to "正在确认上屏…" (checking insertion); never infer sent from phase alone.
             let dispatched = payload.session_id.as_deref().and_then(|s| {
                 uuid::Uuid::parse_str(s).ok().map(SessionId::from_uuid)
             }).is_some_and(|id| self.desktop.platform.insertion_sent(id));
@@ -902,7 +902,7 @@ impl Workspace {
 
     /// Short poll for the host dispatched flag during Inserting. Fires
     /// `present_capsule` once the flag appears (or the deadline passes) so
-    /// the capsule flips 正在插入… → 已发送 without waiting for verification.
+    /// the capsule flips 正在插入… → 正在确认上屏… (checking insertion) without waiting for verification.
     /// Bound to the exact session; a newer session or owner change aborts it.
     #[cfg(target_os = "linux")]
     fn start_insertion_sent_poll(&mut self, id: SessionId, seq: u64, cx: &mut Context<Self>) {
@@ -1787,7 +1787,7 @@ mod tests {
 
     #[test]
     fn inserting_payload_carries_sentinel_for_session() {
-        // The 已发送 upgrade is decided in present_capsule by polling the
+        // The 正在确认上屏… (checking insertion) upgrade is decided in present_capsule by polling the
         // host flag for this exact session id; the payload itself must stay
         // bound to the session so another session's sent state cannot leak.
         let mut state = State::default();
