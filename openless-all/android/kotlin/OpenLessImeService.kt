@@ -85,6 +85,76 @@ internal class ImeProducerCaptureBinding(private val bridge: OpenLessProducerCap
     }
 }
 
+/**
+ * Pure expiry/validity rules for the undo-delete quick chip (M-1).
+ *
+ * The chip must live exactly [ttlMs] (15s). It is clickable only while all
+ * of these hold: it is the current offer (same epoch), the deadline has not
+ * passed, the editor is still shown, and the current field is neither a
+ * field change nor a sensitive field. Any failed check revokes it, so a
+ * stale click after the deadline, a focus/field switch, or entering a
+ * sensitive (e.g. password) field can never restore deleted text into the
+ * wrong field. Scheduling/expiry do not touch newer suggestions: a stale
+ * timer is a no-op once a newer offer/epoch supersedes it.
+ */
+internal class ImeUndoExpiry(
+    private val postDelayed: (Runnable, Long) -> Unit,
+    private val remove: (Runnable) -> Unit,
+    private val expire: () -> Unit,
+) {
+    companion object { const val TTL_MS: Long = 15_000L }
+
+    private val expiry = Runnable(expire)
+
+    fun schedule(ttlMs: Long = TTL_MS) {
+        cancel()
+        if (ttlMs <= 0L) return
+        postDelayed(expiry, ttlMs)
+    }
+
+    fun cancel() {
+        remove(expiry)
+    }
+}
+
+/**
+ * One undo-delete offer. Value equality is only (epoch, deadline,
+ * sensitive-at-offer): two offers created in the same millisecond compare
+ * equal, so callbacks must use reference identity ([imeUndoOfferIsCurrent]),
+ * never `==`, to tell a stale offer from its replacement.
+ */
+internal data class ImeUndoOffer(
+    val epoch: Long,
+    val expiresAtMs: Long,
+    val sensitiveAtOffer: Boolean,
+)
+
+internal fun imeUndoOfferClickable(
+    offer: ImeUndoOffer?,
+    currentEpoch: Long,
+    nowMs: Long,
+    fieldSensitive: Boolean,
+    inputShown: Boolean,
+    payloadPresent: Boolean,
+): Boolean =
+    offer != null && payloadPresent && offer.epoch == currentEpoch && !offer.sensitiveAtOffer &&
+        !fieldSensitive && inputShown && nowMs < offer.expiresAtMs
+
+/**
+ * Reference-identity guard for undo callbacks (click, dismiss, expiry):
+ * only the still-current offer instance may act. A value-equal replacement
+ * from the same millisecond is a different offer, so a stale captured
+ * callback must neither commit its text nor clear the newer offer.
+ * `null === null` holds, so a dismiss captured with no offer still clears
+ * an empty slot (and no-ops harmlessly).
+ */
+internal fun imeUndoOfferIsCurrent(current: ImeUndoOffer?, captured: ImeUndoOffer?): Boolean =
+    current === captured
+
+/** Expiry cleanup is due only for the undo chip itself at/past its deadline. */
+internal fun imeUndoExpiryDue(offer: ImeUndoOffer?, isUndoDelete: Boolean, nowMs: Long): Boolean =
+    offer != null && isUndoDelete && nowMs >= offer.expiresAtMs
+
 /** Stable system IME surface; the native host optionally supplies scoped voice transport. */
 class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlayStateListener {
     internal enum class InputMode { VOICE, STROKE, CLIPBOARD, ENGLISH }
@@ -854,6 +924,20 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
     private var quickChipLabel: String? = null
     private var quickChipExpiresAtMs: Long = 0L
     private var quickChipIsUndoDelete: Boolean = false
+    // Current undo-delete offer instance; null once revoked (expired, field
+    // switch, sensitive field, or superseded). Clicks, expiry and dismiss
+    // only act while this exact instance still matches (reference identity,
+    // imeUndoOfferIsCurrent): a value-equal same-millisecond replacement is
+    // a different offer and a stale callback must not commit or clear it.
+    private var undoOffer: ImeUndoOffer? = null
+    private val undoExpiry = ImeUndoExpiry(
+        { task, delay -> handler.postDelayed(task, delay) },
+        { handler.removeCallbacks(it) },
+    ) {
+        // Identity-checked by the callback itself (see dismissUndoQuickChip):
+        // only the still-current offer instance may expire.
+        dismissUndoQuickChip(undoOffer)
+    }
     // The word currently being typed on the English keyboard — appended to
     // per letter, trimmed per backspace, cleared at every word boundary
     // (space/return/punctuation/candidate tap/mode or panel switch). Never
@@ -2694,14 +2778,51 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
         // the deleted text into replacement boxes on the undo chip.
         val preview = ImeGraphemeText.preview(deleted, 10)
         quickChipLabel = ui("撤销删除「$preview」", "Undo \"$preview\"")
-        quickChipExpiresAtMs = android.os.SystemClock.elapsedRealtime() + 15_000L
+        val expiresAt = android.os.SystemClock.elapsedRealtime() + ImeUndoExpiry.TTL_MS
+        quickChipExpiresAtMs = expiresAt
         quickChipIsUndoDelete = true
+        undoOffer = ImeUndoOffer(sessionEpoch, expiresAt, sensitiveAtOffer = false)
+        // Actually withdraw the chip at 15s; previously only the deadline was
+        // recorded, so the chip stayed visible (rendered) past its expiry.
+        undoExpiry.schedule(ImeUndoExpiry.TTL_MS)
         renderClipboardQuickChip()
+    }
+
+    /** Revokes only the undo-delete offer, leaving newer suggestions intact. */
+    private fun revokeUndoDeleteChip() {
+        if (!quickChipIsUndoDelete) return
+        undoExpiry.cancel()
+        undoOffer = null
+        quickChipPayload = null
+        quickChipLabel = null
+        quickChipExpiresAtMs = 0L
+        quickChipIsUndoDelete = false
+    }
+
+    /**
+     * Identity-guarded removal of the undo chip: expiry and stale dismiss
+     * run through here so a callback captured for an older offer instance
+     * (value-equal replacement included) can neither withdraw the newer
+     * offer nor hide its chip. Returns true when the deadline had already
+     * passed (expiry); a plain dismiss of the still-current offer returns
+     * false but still withdraws it.
+     */
+    private fun dismissUndoQuickChip(captured: ImeUndoOffer?): Boolean {
+        if (!imeUndoOfferIsCurrent(undoOffer, captured)) return false
+        if (!quickChipIsUndoDelete) return false
+        val due = imeUndoExpiryDue(undoOffer, quickChipIsUndoDelete,
+            android.os.SystemClock.elapsedRealtime())
+        revokeUndoDeleteChip()
+        typingPanel?.setClipboardSuggestion(null, {}, {})
+        return due
     }
 
     private var structuredClipboard = emptyList<ImeStructuredClipboard.Suggestion>()
     private var structuredClipboardEpoch = -1L
     private fun offerClipboardQuickChip(rawText: String) {
+        // A newer clipboard offer supersedes any undo-delete chip (and its timer).
+        undoExpiry.cancel()
+        undoOffer = null
         quickChipPayload = null
         quickChipLabel = null
         structuredClipboard = ImeStructuredClipboard.parse(rawText)
@@ -2725,6 +2846,8 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
     }
 
     private fun dismissQuickChip() {
+        undoExpiry.cancel()
+        undoOffer = null
         quickChipPayload = null
         quickChipLabel = null
         structuredClipboard = emptyList()
@@ -2853,7 +2976,15 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
         if (liveQuarantined || model != null) { panel.setClipboardSuggestion(null, {}, {}); return }
         val now = android.os.SystemClock.elapsedRealtime()
         if (isSensitiveField(currentInputEditorInfo) || !isInputViewShown) {
-            dismissQuickChip()
+            // A sensitive (or hidden) field must also revoke any undo chip
+            // created in the previous field: clear its offer, payload and
+            // timer so no stale undo prompt can linger or be tapped here.
+            if (quickChipIsUndoDelete) {
+                revokeUndoDeleteChip()
+                panel.setClipboardSuggestion(null, {}, {})
+            } else {
+                dismissQuickChip()
+            }
             return
         }
         if (rimePinyinController.hasCompositionWork() || englishComposingWord.isNotEmpty()) {
@@ -2882,22 +3013,57 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
         }
         val payload = quickChipPayload
         val label = quickChipLabel
-        if (payload == null || label == null || now >= quickChipExpiresAtMs ||
-            (!quickChipIsUndoDelete && isSensitiveField(currentInputEditorInfo))
-        ) {
+        if (quickChipIsUndoDelete && undoOffer != null && now >= quickChipExpiresAtMs) {
+            // 15s deadline reached (timer normally fires first): withdraw and
+            // revoke so a late tap cannot restore the deleted text.
+            revokeUndoDeleteChip()
             panel.setClipboardSuggestion(null, {}, {})
             return
         }
+        if (payload == null || label == null || now >= quickChipExpiresAtMs ||
+            isSensitiveField(currentInputEditorInfo)
+        ) {
+            // Includes the undo chip: entering a sensitive field revokes the
+            // offer itself (state cleared above by the sensitive branch),
+            // never just hides the label while leaving it tappable.
+            if (quickChipIsUndoDelete) revokeUndoDeleteChip()
+            panel.setClipboardSuggestion(null, {}, {})
+            return
+        }
+        val undo = undoOffer
         panel.setClipboardSuggestion(
             label,
             onPaste = {
                 val connection = currentInputConnection
+                // Reference identity first: a value-equal replacement created
+                // in the same millisecond is a different offer, so this old
+                // callback's text must never be committed (and it must not
+                // clear the newer offer either).
+                val clickable = quickChipIsUndoDelete && imeUndoOfferIsCurrent(undoOffer, undo) &&
+                    imeUndoOfferClickable(
+                        undo, sessionEpoch, android.os.SystemClock.elapsedRealtime(),
+                        isSensitiveField(currentInputEditorInfo), isInputViewShown,
+                        quickChipPayload != null,
+                    )
+                if (!clickable) {
+                    // Expired, field switched (epoch changed) or sensitive field:
+                    // never restore. Only withdraw our own chip; a superseded
+                    // (incl. value-equal) offer must not clear a newer one.
+                    if (imeUndoOfferIsCurrent(undoOffer, undo)) {
+                        revokeUndoDeleteChip()
+                        typingPanel?.setClipboardSuggestion(null, {}, {})
+                    }
+                    return@setClipboardSuggestion
+                }
                 if (connection != null && connection.commitText(payload, 1)) {
                     performKeyHaptic()
                     dismissQuickChip()
                 }
             },
-            onDismiss = ::dismissQuickChip,
+            // Identity-guarded dismiss: an old callback must not hide or
+            // clear a newer (even value-equal) offer; only the still-current
+            // instance withdraws itself.
+            onDismiss = { dismissUndoQuickChip(undo) },
         )
     }
 
