@@ -333,7 +333,6 @@ impl AudioProcessingWorker {
                             .append(&chunk.pcm_i16_le)
                         {
                             if !logged_archive_write_failure {
-                                logged_archive_write_failure = true;
                                 log::warn!("Linux recording archive write failed: {error}");
                             }
                         }
