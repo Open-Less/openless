@@ -63,20 +63,98 @@ function regressionProbe(code, globals = {}) {
   return new exports.Probe();
 }
 
+// Relocated to the real components (ets/components/ime/ImeHeaderBar.ets,
+// see harmony/tests/ime-candidate-collapse.cjs), not InputMethodPanel.ets:
+// Candidates.candidateSourceChanged collapses panel '候选'->'' on an empty
+// active source; that unmounts ImeExpandedCandidates (InputMethodPanel
+// mounts it only under panel==='候选'), whose real aboutToDisappear resets
+// the singles filter through session.expandedFilter(draft, null). A cleared
+// preedit instead fires ImeExpandedCandidates' @Watch('compositionChanged')
+// on 'preedit' while still mounted, which resets via filter(null) ->
+// session.expandedFilter(draft, null) clearing expandedSingleOnly. The test
+// never calls expandedFilter itself; only the extracted real
+// compositionChanged/aboutToDisappear hooks drive the reset, so removing
+// either production reset makes the corresponding assertion fail.
 test('empty active candidate source or cleared preedit resets expansion before retyping', () => {
+  const headerBar = readFileSync(new URL('ets/components/ime/ImeHeaderBar.ets', root), 'utf8');
+  const candidatesRegion = headerBar.slice(headerBar.indexOf('struct Candidates {'), headerBar.indexOf('export struct ImeExpandedCandidates'));
+  const headerRegion = headerBar.slice(headerBar.indexOf('export struct ImeHeaderBar'));
+  const candidateCode = ['baseLabels','isHanText','isSingleHanCandidate','visibleLabels','resetStrip',
+    'snapshotLabels','loadingChanged','candidateSourceChanged','compositionChanged']
+    .map(name => member(candidatesRegion, name)).join('');
+  const sessionStub = {actorCandidateLabel: row => row.text, nativeRail: () => false};
+  const fakeScroller = () => ({xOffset: 0, yOffset: 0,
+    scrollTo(offset) { this.xOffset = offset.xOffset; this.yOffset = offset.yOffset; }});
   for (const actorActive of [false, true]) {
-    const view = regressionProbe(member(panel,'collapseEmptyCandidates') + member(panel,'resetCandidateScroll'));
-    const scroll = {scrollTo() {}};
-    Object.assign(view, {actorActive, candidateScroller:scroll, expandedScroller:scroll, preedit:'ni',
-      candidates:['你'], actorRows:[{}], expanded:true, singles:true, candidatePage:2});
-    view[actorActive ? 'actorRows' : 'candidates'] = [];
-    view.collapseEmptyCandidates();
-    assert.deepEqual([view.expanded, view.singles, view.candidatePage], [false,false,0]);
-    Object.assign(view, {expanded:true, preedit:'', candidates:['你'], actorRows:[{}]});
-    view.resetCandidateScroll(); view.preedit='hao'; view.resetCandidateScroll();
-    assert.equal(view.expanded,false);
+    const view = regressionProbe(candidateCode, {session: sessionStub});
+    Object.assign(view, {live: actorActive, panel: '候选', expanded: true, chinese: true, loading: false,
+      words: ['你'], rows: [{id: '1', text: '你'}], english: [], lockedPrefix: '', lockedRows: [],
+      singleOnly: true, composition: 'ni', lastComposition: 'ni',
+      previousStripLabels: [], previousBaseCount: 0,
+      stripScroller: fakeScroller(), scroller: fakeScroller()});
+    // Real expanded component harness: extract ImeExpandedCandidates'
+    // aboutToDisappear/filter/compositionChanged verbatim. The session stub
+    // is only the production import alias (inputSession as session) wired to
+    // the real InputSession.expandedFilter; the test never invokes it.
+    const expandedRegion = headerBar.slice(headerBar.indexOf('export struct ImeExpandedCandidates'), headerBar.indexOf('export struct ImeHeaderBar'));
+    const expandedStore = new Map([['expandedFilterPrefix', 'ni'], ['expandedSingleOnly', true], ['expandedFilterCandidates', ['你']]]);
+    const expandedStorage = {get: key => expandedStore.get(key), setOrCreate: (key, value) => expandedStore.set(key, value)};
+    const sessionProbe = regressionProbe(member(session, 'expandedFilter', ''), {imeStorage: expandedStorage});
+    Object.assign(sessionProbe, {live: false, nativeRail: () => false});
+    const sessionAlias = {expandedFilter: (...args) => sessionProbe.expandedFilter(...args), nativeRail: () => false};
+    const expandedCode = ['aboutToDisappear', 'filter', 'compositionChanged']
+      .map(name => member(expandedRegion, name, name === 'aboutToDisappear' ? '' : 'private ')).join('');
+    const expandedView = regressionProbe(expandedCode, {session: sessionAlias, imeStorage: expandedStorage});
+    Object.assign(expandedView, {draft: 'ni', locked: 'ni', singleOnly: true, live: false,
+      t9Lock: '', filterRevision: 0, probe: undefined, scroller: fakeScroller()});
+    // Seed the settled snapshot from the present active source, leave scroll residue.
+    view.candidateSourceChanged();
+    assert.equal(view.panel, '候选');
+    view.stripScroller.scrollTo({xOffset: 50, yOffset: 0});
+    view.scroller.scrollTo({xOffset: 0, yOffset: 120});
+    if (actorActive) view.rows = []; else view.words = [];
+    view.candidateSourceChanged();
+    assert.deepEqual([view.panel, view.stripScroller.xOffset, view.scroller.yOffset], ['', 0, 0]);
+    // panel==='' unmounts ImeExpandedCandidates (mounted only under
+    // panel==='候选'); its real aboutToDisappear must reset the singles
+    // filter. No compositionChanged/selection call is made in this subcase,
+    // so a missing aboutToDisappear reset leaves singleOnly set and fails.
+    expandedView.aboutToDisappear();
+    assert.deepEqual(plain([expandedStore.get('expandedSingleOnly'), expandedStore.get('expandedFilterPrefix'), expandedStore.get('expandedFilterCandidates')]), [false, '', []]);
+    // Re-seed the singles filter for the cleared-preedit watch subcase.
+    expandedStore.set('expandedFilterPrefix', 'ni');
+    expandedStore.set('expandedSingleOnly', true);
+    expandedStore.set('expandedFilterCandidates', ['你']);
+    Object.assign(expandedView, {draft: '', locked: 'ni', singleOnly: true});
+    // Cleared preedit collapses the header candidate panel; retyping must not resurrect it.
+    Object.assign(view, {panel: '候选', words: ['你'], rows: [{id: '1', text: '你'}], composition: '', lastComposition: 'ni'});
+    view.stripScroller.scrollTo({xOffset: 40, yOffset: 0});
+    view.scroller.scrollTo({xOffset: 0, yOffset: 90});
+    view.compositionChanged();
+    assert.deepEqual([view.stripScroller.xOffset, view.scroller.yOffset], [0, 0]);
+    // Cleared preedit fires the mounted expanded component's real
+    // @Watch('compositionChanged'); aboutToDisappear is NOT called here, so
+    // a missing watch-path reset (filter(null) -> expandedFilter) leaves
+    // singleOnly set and fails.
+    expandedView.compositionChanged();
+    assert.deepEqual(plain([expandedStore.get('expandedSingleOnly'), expandedStore.get('expandedFilterPrefix'), expandedStore.get('expandedFilterCandidates')]), [false, '', []]);
+    const headerView = regressionProbe(member(headerRegion, 'compositionChanged'));
+    Object.assign(headerView, {draft: '', panel: '候选', editing: true, tappedBoundary: 1, followCaret() {}});
+    headerView.compositionChanged();
+    headerView.draft = 'hao';
+    headerView.compositionChanged();
+    assert.equal(headerView.panel, '');
   }
-  for (const key of ['actorRows','candidates']) assert.ok(panel.includes(`@LocalStorageLink('${key}') @Watch('collapseEmptyCandidates')`));
+  assert.ok(headerBar.includes("@LocalStorageLink('actorRows') @Watch('candidateSourceChanged')"));
+  assert.ok(headerBar.includes("@LocalStorageProp('candidates') @Watch('candidateSourceChanged')"));
+  assert.ok(headerBar.includes("@LocalStorageProp('actorActive') @Watch('candidateSourceChanged')"));
+  // Wiring guards: expanded component is conditionally mounted on
+  // panel==='候选' and watches preedit, so collapse unmounts it and a
+  // cleared preedit reaches its compositionChanged.
+  assert.ok(panel.includes("if (this.panel === '候选')"));
+  assert.ok(panel.includes('ImeExpandedCandidates({ panel: $panel })'));
+  assert.ok(headerBar.slice(headerBar.indexOf('export struct ImeExpandedCandidates'), headerBar.indexOf('export struct ImeHeaderBar'))
+    .includes("@LocalStorageProp('preedit') @Watch('compositionChanged') draft"));
 });
 
 test('transformed voice reviews drop word offsets and revision, ordinary review retains them', async () => {
