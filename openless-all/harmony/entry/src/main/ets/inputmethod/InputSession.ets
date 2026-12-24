@@ -7,6 +7,7 @@ import { vibrator } from '@kit.SensorServiceKit';
 import { initializeRime, createNativePinyin, prepareNativeLexicon, rimeRequest, RimeState, cloudCandidates, refreshPublicDictionary, PublicDictionaryInfo, scheduleApplyFuzzyPinyin } from './RimeClient';
 import { FUZZY_GROUP_IDS, applyFuzzyGroup, fuzzyGroupsFromMask, normalizeFuzzyMask, parseFuzzyGroups, serializeFuzzyGroups } from './ImeFuzzyPinyin';
 import { ImeVocabulary, optionalPackHit } from '../data/ImeVocabulary';
+import { idiomWordsSync, idiomShardCachedForQuery, initIdiomCache, idiomWordsAsyncValidated, captureIdiomToken, idiomTokenCurrent, idiomFocusChanged } from '../data/ImeIdiomThuocl.ets'; // review294: explicit .ets wrapper (core is ImeIdiomThuoclCore.ts)
 import { preferences } from '@kit.ArkData';
 import { fileIo } from '@kit.CoreFileKit';
 import { RecordingStyle, VoiceClient } from './VoiceClient';
@@ -1252,6 +1253,12 @@ class InputSession {
   private clipboardPreviewId: string = '';
   private clipboardPreviewText: string = '';
   private generation: number = 0;
+  // Monotonic editor-focus identity for validated async callbacks: bumped
+  // on every attach/detach so a callback captured under a previous editor
+  // can never present into the new one. Paired with generation (version)
+  // and the exact encoding (input) as the three-part async gate.
+  private focusId: number = 0;
+  private idiomRefreshSeq: number = 0;
   // Security mode from IME Kit (BASIC=0 / FULL=1 / UNKNOWN=-1). Every
   // restricted capability reads this single fail-closed source.
   private securityMode: number = IME_SECURITY_UNKNOWN;
@@ -1423,6 +1430,7 @@ class InputSession {
       if (!this.vocabularyDirPending) {
         this.vocabularyDirPending = true;
         const context = this.context;
+        initIdiomCache(context.resourceManager);
         imeVocabularyDir(context).then((dir: string) => {
           if (this.context === context) {
             this.vocabularyDirCache = dir;
@@ -1440,7 +1448,42 @@ class InputSession {
     if (!dir || this.candidateBase !== 0) return [];
     const words = this.vocabulary.matches(dir, this.encoding);
     const packHit = optionalPackHit(dir, this.encoding);
-    return packHit && !words.includes(packHit) ? words.concat([packHit]) : words;
+    const withPack = packHit && !words.includes(packHit) ? words.concat([packHit]) : words;
+    // Independent THUOCL idiom pack (rawfile/ime-idiom-thuocl/, ImeIdiomThuocl.ets):
+    // sync hot path over already-cached shards only; never blocks, and a cold
+    // shard only triggers the validated async refresh below. Manual weighting
+    // lives in the core (ImeIdiomThuocl.ts IDIOM_MANUAL_BOOST) and only adds
+    // score; it never filters or monopolises candidates here.
+    const idioms = idiomWordsSync(this.encoding);
+    if (idioms.length === 0 && !idiomShardCachedForQuery(this.encoding)) this.refreshIdiomsAfterColdMiss(this.encoding);
+    return withPack.concat(idioms.filter((w: string): boolean => !withPack.includes(w)));
+  }
+
+  // Cold-first-input refresh: when the sync path above missed because the
+  // shard was not cached yet, load it async and re-present exactly once
+  // for the SAME input — so abbd/abbs show their idiom on the first
+  // keystroke sequence without needing a second press. The callback is
+  // triple-gated (version=generation, input=encoding, focus=focusId) and
+  // re-checked again inside the core token and before presenting; any
+  // mismatch discards it silently and never pollutes newer candidates.
+  // Native actor permission logic is untouched: this only re-runs the
+  // existing presentCandidates -> localWords path (same password/editor-
+  // verified/vocabularyDir gates, same lease check in presentCandidates).
+  private refreshIdiomsAfterColdMiss(input: string): void {
+    if (!input || input.length < 2) return;
+    const seq = ++this.idiomRefreshSeq;
+    const generation = this.generation;
+    const focusId = this.focusId;
+    const client = this.client;
+    idiomFocusChanged(String(focusId));
+    const token = captureIdiomToken(input);
+    idiomWordsAsyncValidated(input, token).then((): void => {
+      if (seq !== this.idiomRefreshSeq) return;
+      if (generation !== this.generation || focusId !== this.focusId || client !== this.client) return;
+      if (this.encoding !== input || !idiomTokenCurrent(token)) return;
+      if (this.live || this.liveQuarantined || this.actorSuspended || this.candidateBase !== 0) return;
+      this.presentCandidates(this.localCandidates.concat(this.cloudChoices));
+    }).catch((): void => {});
   }
 
   private externalValid(handle: CandidateHandle): boolean {
@@ -1448,8 +1491,16 @@ class InputSession {
       const dir = this.vocabularyDir();
       if (!dir) return false;
       const packHit = optionalPackHit(dir, this.encoding);
+      // review294 minimal-fix F3: pre-existing B behaviour gates every
+      // vocabulary handle on the single optional-pack hit. A THUOCL idiom
+      // word is in localWords() but is not that pack hit, so it was
+      // PRESENTED yet never selectable (externalValid=false at tap).
+      // Accept idiom-sourced words (cached-shard sync hits for the current
+      // encoding) alongside the pack hit; localWords() membership (which
+      // itself enforces dir/candidateBase gates) remains required.
+      const isIdiomWord = idiomWordsSync(this.encoding).includes(handle.text);
       return this.localWords().includes(handle.text) &&
-        (!packHit || packHit === handle.text);
+        (!packHit || packHit === handle.text || isIdiomWord);
     }
     return this.cloudChoices.includes(handle.text);
   }
@@ -1895,6 +1946,9 @@ class InputSession {
     client: inputMethodEngine.InputClient): void {
     if (this.client) this.detach();
     this.generation++;
+    this.focusId++;
+    this.idiomRefreshSeq++;
+    idiomFocusChanged(String(this.focusId));
     this.liveQuarantined=false;this.liveCapable=false;this.liveChecking=false;
     imeStorage.setOrCreate('actorBlocked',false);
     const generation = this.generation;
@@ -2145,6 +2199,9 @@ class InputSession {
     this.cancelVoice();
     this.resetObservation();
     this.generation++;
+    this.focusId++;
+    this.idiomRefreshSeq++;
+    idiomFocusChanged(String(this.focusId));
     this.client = undefined;
     this.keyboard = undefined;
     this.context = undefined;
