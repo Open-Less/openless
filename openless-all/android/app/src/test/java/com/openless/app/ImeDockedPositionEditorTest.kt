@@ -26,6 +26,12 @@ class ImeDockedPositionEditorTest {
             MotionEvent.obtain(0, 1, action, 10f, y, 0).also { view.dispatchTouchEvent(it); it.recycle() }
         }
     }
+    // Height semantics: the bottom edge (ime-position-raise) now resizes the
+    // overall keyboard height just like the top edge, and the raise/lift is
+    // owned by the move button (ime-position-move) instead.
+    private fun dragMove(editor: View, delta: Float) {
+        drag(editor.findViewWithTag<View>("ime-position-move"), delta)
+    }
     @Test fun onlyDockedSettingsChangeAndCancelRestoresSnapshotIncludingAbsentKeys() {
         for (stored in listOf(false, true)) Robolectric.buildActivity(Activity::class.java).setup().use { owner ->
             val c = owner.get(); val prefs = c.getSharedPreferences("openless_ime_ui", 0)
@@ -38,10 +44,22 @@ class ImeDockedPositionEditorTest {
             c.setContentView(editor); layout(editor)
             drag(editor.findViewWithTag("ime-position-height"), -10000f)
             assertEquals(420, editor.panelDp)
-            drag(editor.findViewWithTag("ime-position-raise"), -10000f)
+            dragMove(editor, -10000f)
             assertEquals(120, editor.raiseDp)
             assertEquals(before, prefs.all)
             assertEquals(2, previews)
+            // Bottom edge = overall height now: it clamps to the same height
+            // bound and must not touch the raise owned by the move button.
+            drag(editor.findViewWithTag("ime-position-height"), 10000f)
+            assertEquals(220, editor.panelDp)
+            drag(editor.findViewWithTag("ime-position-raise"), -10000f)
+            assertEquals(420, editor.panelDp)
+            assertEquals(120, editor.raiseDp)
+            drag(editor.findViewWithTag("ime-position-raise"), 10000f)
+            assertEquals(220, editor.panelDp)
+            assertEquals(120, editor.raiseDp)
+            assertEquals(before, prefs.all)
+            assertEquals(5, previews)
             editor.findViewWithTag<View>("ime-position-reset").performClick()
             assertEquals(300, editor.panelDp); assertEquals(0, editor.raiseDp)
             editor.findViewWithTag<View>("ime-position-cancel").performClick()
@@ -67,11 +85,20 @@ class ImeDockedPositionEditorTest {
             assertEquals("reset must remain a preview", before, prefs.all)
 
             drag(editor.findViewWithTag("ime-position-height"), -10000f)
-            drag(editor.findViewWithTag("ime-position-raise"), -10000f)
+            dragMove(editor, -10000f)
             assertEquals(420, editor.panelDp)
             assertEquals(120, editor.raiseDp)
             assertEquals("preview changes must not reach IME preferences", before, prefs.all)
             assertTrue(previews >= 3)
+            // Bottom edge path (overall height, bounds + confirm) -- see above.
+            drag(editor.findViewWithTag("ime-position-raise"), 10000f)
+            assertEquals(220, editor.panelDp)
+            assertEquals(120, editor.raiseDp)
+            assertEquals("preview changes must not reach IME preferences", before, prefs.all)
+            drag(editor.findViewWithTag("ime-position-raise"), -10000f)
+            assertEquals(420, editor.panelDp)
+            assertEquals(120, editor.raiseDp)
+            assertEquals("preview changes must not reach IME preferences", before, prefs.all)
 
             editor.findViewWithTag<View>("ime-position-confirm").performClick()
             assertTrue(closed)
@@ -137,9 +164,54 @@ class ImeDockedPositionEditorTest {
             val editor = ImeDockedPositionEditor(c, prefs, {}, { closed = true })
             c.setContentView(editor); layout(editor)
             drag(editor.findViewWithTag("ime-position-height"), 10000f)
+            dragMove(editor, 10000f)
+            assertEquals(220, editor.panelDp)
+            assertEquals(0, editor.raiseDp)
+            // Bottom edge shrinks overall height to the same lower limit and
+            // leaves the move-button raise alone.
             drag(editor.findViewWithTag("ime-position-raise"), 10000f)
+            assertEquals(220, editor.panelDp)
+            assertEquals(0, editor.raiseDp)
             editor.findViewWithTag<View>("ime-position-confirm").performClick()
             assertTrue(closed); assertEquals(220, OpenLessImeService.panelHeightDp(c)); assertEquals(0, OpenLessImeService.raiseHeightDp(c))
+        }
+    }
+    // Regression: move-button raise bounds + cancel/confirm, and shared
+    // height clamping between the top and bottom edges.
+    @Test fun moveButtonRaiseClampsAndCancelConfirmRoundTrip() {
+        assertEquals(120, ImeDockedPositionEditor.raiseForDrag(0, 500))
+        assertEquals(0, ImeDockedPositionEditor.raiseForDrag(80, -500))
+        assertEquals(40, ImeDockedPositionEditor.raiseForDrag(0, 40))
+        assertEquals(420, ImeDockedPositionEditor.heightForDrag(300, 500))
+        assertEquals(220, ImeDockedPositionEditor.heightForDrag(300, -500))
+        Robolectric.buildActivity(Activity::class.java).setup().use { owner ->
+            val c = owner.get(); val prefs = c.getSharedPreferences("openless_ime_ui", 0)
+            prefs.edit().clear().putInt("keyboard_height_dp", 300).putInt("keyboard_raise_dp", 20).apply()
+            var closed = 0
+            val editor = ImeDockedPositionEditor(c, prefs, {}, { closed++ })
+            c.setContentView(editor); layout(editor)
+            dragMove(editor, -10000f)
+            assertEquals(120, editor.raiseDp)
+            assertEquals(300, editor.panelDp)
+            dragMove(editor, 10000f)
+            assertEquals(0, editor.raiseDp)
+            dragMove(editor, -10000f)
+            assertEquals(120, editor.raiseDp)
+            // Cancel restores the persisted raise and touches nothing on disk.
+            editor.findViewWithTag<View>("ime-position-cancel").performClick()
+            assertEquals(1, closed)
+            assertEquals(20, editor.raiseDp)
+            assertEquals(300, editor.panelDp)
+            assertEquals(20, prefs.getInt("keyboard_raise_dp", -1))
+            assertEquals(300, prefs.getInt("keyboard_height_dp", -1))
+            // Confirm via the bottom edge (overall height) persists height only.
+            drag(editor.findViewWithTag("ime-position-raise"), -10000f)
+            assertEquals(420, editor.panelDp)
+            assertEquals(20, editor.raiseDp)
+            editor.findViewWithTag<View>("ime-position-confirm").performClick()
+            assertEquals(2, closed)
+            assertEquals(420, prefs.getInt("keyboard_height_dp", -1))
+            assertEquals(20, prefs.getInt("keyboard_raise_dp", -1))
         }
     }
     @Test fun realServicePreviewsEveryMoveWithoutReplacingGestureOwnerAndFloatingHasNoDockedSpacer() {

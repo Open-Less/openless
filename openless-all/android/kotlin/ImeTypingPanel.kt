@@ -252,6 +252,9 @@ internal class ImeTypingPanel(
     internal val positionEditor get() = localPanel as? ImeDockedPositionEditor
     // LinearLayout owns normal keyboard sizing; the adjustment sheet is a
     // zero-flow child laid over the entire keyboard, including its toolbar.
+    // The transparent strip above the visible keyboard is passed to the
+    // editor as its visible-top inset, so its controls sit on the visible
+    // surface at their real size (no scaling).
     private fun measurePill(widthMeasureSpec: Int) {
         val pillParams = preeditBar.layoutParams as FrameLayout.LayoutParams
         val pillContentWidth = preeditLabel.paint.measureText(preeditLabel.text.toString()).toInt() +
@@ -275,13 +278,21 @@ internal class ImeTypingPanel(
         (candidateStrip.layoutParams as FrameLayout.LayoutParams).leftMargin = if (hasReplacingPanel() || currentLayer != ImeKeyboardLayer.LETTERS) backInset else 0
         (liveSuggestionStrip.layoutParams as FrameLayout.LayoutParams).marginStart = backInset
         super.onMeasure(widthMeasureSpec, heightMeasureSpec)
+        // The editor keeps the panel's full measured extent; only its
+        // internal layout is confined to the visible rect (see onLayout).
         (localPanel as? ImeDockedPositionEditor)?.measure(
             View.MeasureSpec.makeMeasureSpec(measuredWidth, View.MeasureSpec.EXACTLY),
             View.MeasureSpec.makeMeasureSpec(measuredHeight, View.MeasureSpec.EXACTLY))
     }
     override fun onLayout(changed: Boolean, l: Int, t: Int, r: Int, b: Int) {
         super.onLayout(changed, l, t, r, b)
-        (localPanel as? ImeDockedPositionEditor)?.layout(0, 0, width, height)
+        // Lay the editor out over the whole panel (its bounds/size contract
+        // with the shell). Its own syncFrame places every control inside
+        // the visible rect below the transparent top strip, at real size.
+        (localPanel as? ImeDockedPositionEditor)?.apply {
+            visibleTopInsetPx = preeditHeadroomPx
+            layout(0, 0, width, height)
+        }
     }
     private fun hasSubPanel() = toolsPanel.visibility == VISIBLE || localPanel != null ||
         body.findViewWithTag<View>("ime-kaomoji-panel") != null || aiPanelFrame.visibility == VISIBLE ||
@@ -933,7 +944,7 @@ internal class ImeTypingPanel(
         val editor = ImeDockedPositionEditor(context, uxPrefs, {
             applyKeyInset()
             onDimensionsChanged()
-        }, { closePanels() }, palette = palette)
+        }, { closePanels() }, palette = palette, visibleTopInsetPx = preeditHeadroomPx)
         localPanel = editor
         addView(editor, LayoutParams(0, 0))
         candidateStrip.visibility = GONE

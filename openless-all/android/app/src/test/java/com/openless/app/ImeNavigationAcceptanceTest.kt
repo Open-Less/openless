@@ -36,7 +36,12 @@ class ImeNavigationAcceptanceTest {
             all(tools).single { it.contentDescription == "键盘大小与位置" }.performClick()
             assertNotNull(panel.findViewWithTag<View>("ime-position-editor"))
             val prefs = c.getSharedPreferences("openless_ime_ui", Context.MODE_PRIVATE)
-            for ((id, key, expected) in listOf(Triple("height", "keyboard_height_dp", 340), Triple("raise", "keyboard_raise_dp", 40))) {
+            // Height semantics: top/bottom edges resize the overall height;
+            // the raise/lift lives on the move button (ime-position-move).
+            // The handles share one editor, so expectations are cumulative:
+            // height drag 300->340, bottom drag 340->380 (340+40, below the
+            // 420 ceiling; the ceiling itself is exercised below).
+            for ((id, key, expected) in listOf(Triple("height", "keyboard_height_dp", 340), Triple("move", "keyboard_raise_dp", 40), Triple("raise", "keyboard_height_dp", 380))) {
                 val handle = panel.findViewWithTag<View>("ime-position-$id")
                 val moved = 200f - 40 * c.resources.displayMetrics.density
                 val editor = requireNotNull(panel.positionEditor)
@@ -46,18 +51,72 @@ class ImeNavigationAcceptanceTest {
                     send(MotionEvent.ACTION_DOWN, 200f)
                     repeat(12) { send(MotionEvent.ACTION_MOVE, moved) }
                     assertFalse(prefs.contains(key)); assertEquals(baseline + 1, changes)
-                    assertEquals(expected, if (id == "height") editor.panelDp else editor.raiseDp)
+                    assertEquals(expected, if (id == "move") editor.raiseDp else editor.panelDp)
                     send(end, moved)
                     assertEquals(1f, panel.scaleY, 0f); assertEquals(0f, panel.translationY, 0f)
                 }
                 assertFalse(prefs.contains(key))
-                assertEquals(expected, if (id == "height") editor.panelDp else editor.raiseDp)
+                assertEquals(expected, if (id == "move") editor.raiseDp else editor.panelDp)
+                if (id == "raise") {
+                    // Bottom edge = overall height: after the up-drag above the
+                    // panel sits at 380 (340+40) and the move-button raise is
+                    // untouched. An overshooting up-drag clamps at the 420
+                    // ceiling; a downward drag then walks it back inside the
+                    // bounds, and the move button still owns the lift (40 from
+                    // the move segment above; the bottom edge never touches it).
+                    assertEquals(40, editor.raiseDp)
+                    send(MotionEvent.ACTION_DOWN, 200f)
+                    send(MotionEvent.ACTION_MOVE, 200f - 200 * c.resources.displayMetrics.density)
+                    assertEquals(420, editor.panelDp)
+                    assertEquals(40, editor.raiseDp)
+                    send(MotionEvent.ACTION_UP, 200f - 200 * c.resources.displayMetrics.density)
+                    assertEquals(420, editor.panelDp)
+                    assertEquals(40, editor.raiseDp)
+                    send(MotionEvent.ACTION_DOWN, 200f)
+                    send(MotionEvent.ACTION_MOVE, 200f + 40 * c.resources.displayMetrics.density)
+                    assertEquals(380, editor.panelDp)
+                    assertEquals(40, editor.raiseDp)
+                    send(MotionEvent.ACTION_UP, 200f + 40 * c.resources.displayMetrics.density)
+                    assertEquals(380, editor.panelDp)
+                    assertEquals(40, editor.raiseDp)
+                    assertFalse(prefs.contains("keyboard_height_dp"))
+                    assertFalse(prefs.contains("keyboard_raise_dp"))
+                }
             }
-            assertEquals(7,changes) // opening + two previews and one rollback per handle
+            assertEquals(1 + 3 * 3 + 2, changes) // open, three preview/rollback/retry cycles, two extra drags
             assertNull(panel.findViewWithTag<View>("ime-position-ime_floating_x"))
-            panel.findViewWithTag<View>("ime-position-reset").performClick()
+            // Cancel restores the persisted snapshot (absent keys stay absent).
+            panel.findViewWithTag<View>("ime-position-cancel").performClick()
+            assertNull(panel.findViewWithTag<View>("ime-position-editor"))
             assertFalse(prefs.contains("keyboard_height_dp"))
-            assertEquals(8,changes)
+            assertFalse(prefs.contains("keyboard_raise_dp"))
+            assertEquals(13, changes)
+            // Reopen via the toolbar route, drag via the move button and the
+            // bottom edge, then confirm: only clamped height/raise are saved.
+            header.findViewWithTag<View>("ime-toolbar-more").performClick()
+            val reopenedTools = panel.findViewWithTag<View>("ime-tools-panel")
+            all(reopenedTools).single { it.contentDescription == "键盘大小与位置" }.performClick()
+            assertNotNull(panel.findViewWithTag<View>("ime-position-editor"))
+            val reopened = requireNotNull(panel.positionEditor)
+            fun sendTo(handle: View, action: Int, y: Float) = MotionEvent.obtain(0, 1, action, 20f, y, 0).let { handle.dispatchTouchEvent(it); it.recycle() }
+            val moveHandle = panel.findViewWithTag<View>("ime-position-move")
+            sendTo(moveHandle, MotionEvent.ACTION_DOWN, 200f)
+            sendTo(moveHandle, MotionEvent.ACTION_MOVE, 200f - 40 * c.resources.displayMetrics.density)
+            assertEquals(40, reopened.raiseDp)
+            sendTo(moveHandle, MotionEvent.ACTION_UP, 200f - 40 * c.resources.displayMetrics.density)
+            val bottomHandle = panel.findViewWithTag<View>("ime-position-raise")
+            sendTo(bottomHandle, MotionEvent.ACTION_DOWN, 200f)
+            sendTo(bottomHandle, MotionEvent.ACTION_MOVE, 200f - 40 * c.resources.displayMetrics.density)
+            assertEquals(340, reopened.panelDp)
+            assertEquals(40, reopened.raiseDp)
+            sendTo(bottomHandle, MotionEvent.ACTION_UP, 200f - 40 * c.resources.displayMetrics.density)
+            assertFalse(prefs.contains("keyboard_height_dp"))
+            assertFalse(prefs.contains("keyboard_raise_dp"))
+            panel.findViewWithTag<View>("ime-position-confirm").performClick()
+            assertNull(panel.findViewWithTag<View>("ime-position-editor"))
+            assertEquals(340, prefs.getInt("keyboard_height_dp", -1))
+            assertEquals(40, prefs.getInt("keyboard_raise_dp", -1))
+            assertEquals(13 + 1 + 2 + 1, changes) // reopen, move and resize previews, confirm
         }
     }
 
