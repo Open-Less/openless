@@ -314,7 +314,7 @@ internal class ImeTypingPanel(
         localPanel?.tag=="ime-position-editor",(localPanel as? ViewGroup)?.getChildAt(0)?.scrollY ?: 0, toolEditor?.tag as? String, computerPanelFrame.visibility==VISIBLE, computerStrip?.session)
     /** Retire a renderer without ending the model's tool ownership. */
     private var rendererDetached=false
-    fun detachRenderer() { rendererDetached=true;featureOpen=false;cancelInteractions() }
+    fun detachRenderer() { rendererDetached=true;featureOpen=false;clearPreservedToolSource();cancelInteractions() }
     fun restorePresentation(state:Presentation) {
         toolsExpanded=state.tools;featureOpen=state.feature
         if (state.feature && state.editor != null) studioOwner?.let { showToolEditor(it,state.editor=="ime-polish-extension") }
@@ -343,7 +343,27 @@ internal class ImeTypingPanel(
     private fun closePanels() {
         cancelInteractions()
         dismissToolPopups()
-        if (featureOpen) { featureOpen=false; onExitFeature() }
+        // Normal remote-bar expand/collapse only switches panels; do not exit a
+        // live polish/translation session there -- leaveTool exports/clears its
+        // draft. Snapshot the editor text panel-locally instead. Explicit cancel
+        // (tool x) and editor switch (clearExperiment/stopLiveIme, which remove
+        // the editor and run outside this flag they clear) keep cleanup.
+        if (computerSwitchPreserve) {
+            // Snapshot only; reuse the editor's own CharSequence text without
+            // a toString() copy round-trip beyond the single snapshot, and
+            // bind it to the current owner+tool so no other session/tool can
+            // ever replay it.
+            toolEditor?.let {
+                preservedToolSource = it.source.text.toString()
+                preservedToolOwner = studioOwner
+                preservedToolPolish = !it.isTranslation
+            }
+            toolEditor?.let { (it.parent as? ViewGroup)?.removeView(it) }
+        } else {
+            clearPreservedToolSource()
+            if (featureOpen) { featureOpen=false; onExitFeature() }
+            toolEditor?.let { (it.parent as? ViewGroup)?.removeView(it) }
+        }
         grid.cancelTouch(); toolsPanel.visibility=GONE; candidateStrip.closeExpanded()
         dismissKeyboardModePopup()
         val wasSizing = localPanel is ImeDockedPositionEditor
@@ -679,6 +699,11 @@ internal class ImeTypingPanel(
         // Capture toggle state BEFORE closePanels() clears panels: a second
         // tap on 输入到电脑 must close its raised strip, not reopen it.
         val computerWasShowing = id == "computer" && computerPanelFrame.visibility == VISIBLE
+        // Expand/collapse of the ordinary remote bar must not exit a live
+        // polish/translation tool (computerWasShowing included: collapsing
+        // the strip returns focus to that tool). Other tools keep exit.
+        computerSwitchPreserve = id == "computer" && featureOpen && toolEditor != null
+        try {
         closePanels()
         if (computerWasShowing) return
         when(id) {
@@ -719,6 +744,7 @@ internal class ImeTypingPanel(
                 compactHeader?.visibility=VISIBLE; updateGridAccessibility()
             }
         }
+        } finally { computerSwitchPreserve = false }
     }
     // Occupy the key area only. Opening this tool must never start capture or
     // request microphone access; only an explicit tap on this live page can.
@@ -766,8 +792,34 @@ internal class ImeTypingPanel(
     internal val toolExtensionHeightPx: Int get() =
         (if (aiPanelFrame.visibility == VISIBLE) aiPanelFrame.layoutParams.height.coerceAtLeast(0) else 0) +
             computerExtensionHeightPx
+    /** Tool draft kept across a computer-strip switch (see closePanels).
+     *  Guarded by [preservedToolOwner]/[preservedToolPolish]: it may only be
+     *  replayed into that same live session showing that same tool, and is
+     *  cleared on explicit close, model rebuild/switch, tool switch, editor
+     *  switch (clearExperiment) and renderer detach (sensitive-field path
+     *  reaches the panel only via those retire/clear paths). */
+    private var preservedToolSource: String? = null
+    private var preservedToolOwner: ImeLiveSession? = null
+    private var preservedToolPolish: Boolean? = null
+    private fun clearPreservedToolSource() {
+        preservedToolSource = null; preservedToolOwner = null; preservedToolPolish = null
+    }
+    /** True only during an openTool("computer") switch: closePanels() calls in that window preserve the tool draft instead of exiting it. */
+    private var computerSwitchPreserve = false
+
     private fun showToolEditor(model: ImeLiveSession, polish: Boolean) {
         dismissToolPopups()
+        // Restore only under a strict match: same live session object, same
+        // tool (polish vs translation), unclosed/unblocked, and the model
+        // has lost the text (e.g. a pending edit had not drained). Reuse the
+        // preserved String instance as-is; drop it in every mismatch case.
+        val preserved = preservedToolSource
+        val restorable = preserved != null && preserved.isNotEmpty() &&
+            preservedToolOwner === model && preservedToolPolish == polish &&
+            model.acceptsPreservedToolSource() && preserved !== model.toolDraftText &&
+            preserved != model.toolDraftText
+        clearPreservedToolSource()
+        if (restorable) model.editToolSource(preserved!!)
         lateinit var editor: ImeToolEditor
         fun valid() = featureOpen && toolEditor === editor && studioOwner === model && !model.blocked && !listening && !processing && editor.isAttachedToWindow
         editor = ImeToolEditor(context, palette, polish,
@@ -888,6 +940,9 @@ internal class ImeTypingPanel(
      */
     private fun showComputerInputPanel() {
         if (computerPanelFrame.visibility == VISIBLE) { closePanels(); return }
+        // R80: expanding the remote/computer strip only *switches* panels;
+        // openTool("computer") already armed computerSwitchPreserve, so the
+        // closePanels() here preserves any polish/translation draft too.
         closePanels()
         if (ImeComputerConnection.isConnected()) {
             val owner = onRequestFeature("computer")
@@ -987,6 +1042,8 @@ internal class ImeTypingPanel(
     private var studioCanvas:ImeHandwritingView?=null
     private var studioOwner:ImeLiveSession?=null
     fun setStudioOwner(model:ImeLiveSession){
+        // A different model must never inherit a draft preserved for another.
+        if (studioOwner !== model && preservedToolOwner !== model) clearPreservedToolSource()
         studioCanvas?.isEnabled=!model.blocked
         if(studioOwner===model){if(model.blocked){aiInsert?.isEnabled=false;aiReplace?.isEnabled=false;aiGenerate.forEach{it.isEnabled=false}};return};grid.cancelTouch();inkPointer=false;letterInk.reset();studioOwner=model;
         if(ImeLetterGestureMode.read(uxPrefs)==ImeLetterGestureMode.OverlayHandwriting) model.allowHandwriting()
@@ -1202,6 +1259,9 @@ internal class ImeTypingPanel(
         experimentHistory.addView(list)
     }
     fun clearExperiment(preservePresentation:Boolean=false, preserveTouch:Boolean=false) {
+        // Editor switch / sensitive-field retirement (stopLiveIme) lands here:
+        // a preserved draft must never replay into the next editor/session.
+        clearPreservedToolSource()
         localMode = null
         if (hintMode != null) {
             hintMode = null

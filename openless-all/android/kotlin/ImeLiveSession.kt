@@ -149,6 +149,12 @@ class ImeLiveSession(
     @Volatile var blocked: Boolean = false; private set
     @Volatile private var handle = ""
     @Volatile private var raw = ""
+    /** Current tool-source draft text (panel-switch preservation only). */
+    internal val toolDraftText: String get() = raw
+    /** Panel-switch restore guard: only a live, unblocked session may accept
+     *  a draft preserved across a computer-strip switch. Production-called
+     *  from ImeTypingPanel.showToolEditor; not a test hook. */
+    internal fun acceptsPreservedToolSource(): Boolean = !closed.get() && !blocked
     @Volatile var draftCursor = -1; private set
     @Volatile private var lastSpaceAt = 0L
     @Volatile var doubleSpaceEnabled = false
