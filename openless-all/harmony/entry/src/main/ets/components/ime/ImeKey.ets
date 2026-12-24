@@ -4,6 +4,7 @@ import { inputSession as session, imeStorage } from '../../inputmethod/InputSess
 import { ImeMetrics } from './ImeMetrics'
 import { switchKeyboardMode, reportModeNotice } from '../../inputmethod/ImeKeyboardMode'
 import { ImeModeSwitcher } from './ImeModeSwitcher'
+import { ImeToolIcon } from './ImeToolIcon'
 import { display, ComponentContent } from '@kit.ArkUI'
 
 // HM-W2: one explicit family for every key glyph so the whole keyboard renders
@@ -145,6 +146,9 @@ export struct ImeKey {
   // any long-press timer.
   @Prop modeChoice: boolean = false
   @Prop modeTap: boolean = false
+  // Tablet full-width bottom row only: reuse the toolbar kaomoji glyph
+  // (ImeToolIcon -> imeToolGlyph('kaomoji')) instead of painted text.
+  @Prop emojiGlyph: boolean = false
   @Prop currentKeyboard: string = '全键'
   chooseMode: (id: string) => void = () => {}
   onChoice: (value: string) => void = (value: string) => {}
@@ -819,6 +823,10 @@ export struct ImeKey {
           if (this.shiftState === 2) { Rect().width(15).height(2.2).fill('#1CC58E') }
         }.alignItems(HorizontalAlign.Center).justifyContent(FlexAlign.Center)
       }.width('100%').height('100%')
+    } else if (this.emojiGlyph) {
+      Stack({ alignContent: Alignment.Center }) {
+        ImeToolIcon({ glyph: 'kaomoji', iconSize: this.commandSize(), accent: true })
+      }.width('100%').height('100%').accessibilityLevel('no')
     } else if (this.modeTap) {
       Image($r('app.media.ime_keyboard')).width(23).height(23).objectFit(ImageFit.Contain)
         .fillColor(this.ink()).hitTestBehavior(HitTestMode.None)
@@ -1056,6 +1064,17 @@ export struct ImeBottomRow {
         tap: () => session.space() })
       ImeKey({ label: this.zh ? '。' : '.', labelSize: ImeMetrics.PUNCTUATION, punctuation: true, preview: true, glyphScale: this.keyScale(),
         tap: () => session.insertSymbol(this.zh ? '。' : '.') })
+      // Tablet (wide) non-split full keyboard only: this row has 4 keys left
+      // of the space bar but only 3 on the right, so the bar sat right of
+      // centre. Insert the existing emoji entry (same kaomoji glyph and
+      // '表情' panel route as the toolbar) between 。 and 123. Its weight
+      // is exactly left-minus-right (4.95 - 4.0 = 0.95) at wide weights, so
+      // the space bar recentres. Phone / split / T9 rows never pass wide
+      // here, so they are unchanged.
+      if (this.wide) {
+        ImeKey({ label: '表情', emojiGlyph: true, color: '#BEC1C6', weight: 0.95, glyphScale: this.keyScale(),
+          tap: () => { this.panel = '表情' } })
+      }
       ImeKey({ label: '123', labelSize: ImeMetrics.FUNCTION, color: '#BEC1C6', weight: 1.25, glyphScale: this.keyScale(),
         tap: () => { this.panel = '数字' } })
       // Same neutral command cap as the split keyboard.
