@@ -977,7 +977,9 @@ fn deliver_materials(ticket: &str, parts: &[openless_core::dictation_references:
     let mut image_attempt = false;
     let recover = |from: usize, receipt: &crate::clipboard::Receipt| -> Result<bool, BackendError> {
         let remaining = parts[from..].iter().map(part_text).collect::<String>();
-        Ok(!remaining.is_empty() && crate::clipboard::write_text_if_owned(&remaining, receipt)?.is_some())
+        recover_material_text(&remaining, || crate::clipboard::owns(receipt), || {
+            crate::clipboard::write_text_if_owned(&remaining, receipt).map(|result| result.is_some())
+        })
     };
     for (index, part) in parts.iter().enumerate() {
         if !wait_material_target(ticket) || !crate::clipboard::owns(&receipt) {
@@ -1036,6 +1038,23 @@ fn deliver_materials(ticket: &str, parts: &[openless_core::dictation_references:
             Ok(())
         },
     )
+}
+
+#[cfg(target_os = "linux")]
+fn recover_material_text(
+    remaining: &str,
+    owns: impl Fn() -> bool,
+    replace_if_owned: impl FnOnce() -> Result<bool, BackendError>,
+) -> Result<bool, BackendError> {
+    // A newer user copy must not become an Unsupported error and trigger another
+    // clipboard fallback. Keep the atomic ownership check at replacement too.
+    if remaining.is_empty() || !owns() {
+        return Ok(false);
+    }
+    match replace_if_owned() {
+        Err(error) if error.code == BackendErrorCode::Unsupported && !owns() => Ok(false),
+        result => result,
+    }
 }
 
 #[cfg(target_os = "linux")]
@@ -2218,6 +2237,37 @@ mod tests {
         // characters above occupy 3 + 3 + 3 = 9 UTF-8 bytes.
         assert_eq!(parsed.text.chars().count(), 3);
         assert_eq!(parsed.text.len(), 9);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn newer_copy_blocks_material_recovery_before_and_after_dispatch() {
+        use std::cell::Cell;
+        let unsupported = BackendError::new(BackendErrorCode::Unsupported, "conditional replacement unavailable");
+        for dispatched in [false, true] {
+            for first_owns in [false, true] {
+                let owns_calls = Cell::new(0);
+                let replaced = Cell::new(0);
+                let recovery = recover_material_text("正文",
+                    || { let n = owns_calls.get(); owns_calls.set(n + 1); n == 0 && first_owns },
+                    || { replaced.set(replaced.get() + 1); if first_owns { Err(unsupported.clone()) } else { panic!("must not replace a newer copy") } });
+                let error = material_recovery_outcome(dispatched, "正文", recovery).unwrap_err();
+                assert_eq!(error.code, if dispatched { BackendErrorCode::OutcomeUnknown } else { BackendErrorCode::Cancelled });
+                assert_eq!(owns_calls.get(), if first_owns { 2 } else { 1 });
+                assert_eq!(replaced.get(), usize::from(first_owns));
+            }
+        }
+        let owns = Cell::new(0);
+        let kept = recover_material_text("正文", || { owns.set(owns.get() + 1); true }, || Err(unsupported));
+        assert_eq!(owns.get(), 2, "still owned: Unsupported must be preserved after recheck");
+        assert_eq!(kept.unwrap_err().code, BackendErrorCode::Unsupported);
+        let owns = Cell::new(0);
+        let platform = BackendError::new(BackendErrorCode::Platform, "clipboard service failed");
+        let failed = recover_material_text("正文", || { owns.set(owns.get() + 1); true }, || Err(platform));
+        assert_eq!(owns.get(), 1, "Platform errors must not recheck ownership");
+        assert_eq!(failed.unwrap_err().code, BackendErrorCode::Platform);
+        assert!(matches!(recover_material_text("正文", || true, || Ok(true)), Ok(true)));
+        assert!(matches!(recover_material_text("", || panic!("empty suffix"), || panic!("empty suffix")), Ok(false)));
     }
 
     #[cfg(target_os = "linux")]
