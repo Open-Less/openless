@@ -1216,6 +1216,34 @@ class ImeLiveSessionTest {
         } finally { h.model.close() }
     }
 
+    @Test fun translationTrailingPeriodKeepsSegmentDraftWithoutHostWrite() {
+        // Translation keeps '.' in the draft (no punctuationNow host write);
+        // fullPinyinStrip's spelling regex permits one trailing period, so the
+        // private session still offers the segmented choice on its tail.
+        val h = Harness(pro = "{\"translation\":true}",
+            partial = { if (it == "woxiangqubeijing.") mapOf("我想" to "qubeijing.") else emptyMap() },
+            pinyinRecall = { when (it) { "woxiangqubeijing." -> listOf("我想去北京."); "qubeijing." -> listOf("去北京."); else -> emptyList() } })
+        try {
+            assertTrue(h.model.translationEnabled)
+            "woxiangqubeijing.".forEach { h.model.input(it.toString()) }
+            val menu = h.await { view ->
+                view.first == "woxiangqubeijing." &&
+                    view.second.any { it.id.startsWith("segment:") && it.text == "我想" }
+            }
+            assertTrue("whole row keeps the trailing period", menu.second.any { it.text == "我想去北京." })
+            assertEquals(0, h.editor.writes)
+            h.model.choose(menu.second.first { it.id.startsWith("segment:") && it.text == "我想" })
+            val adopted = h.await { it.first == "我想qubeijing." && it.second.any { row -> row.text == "去北京." } }
+            assertEquals("我想qubeijing.", adopted.first)
+            assertEquals(0, h.editor.writes)
+            assertEquals("", h.editor.text)
+            h.model.choose(adopted.second.first { it.text == "去北京." })
+            h.await { it.first.isEmpty() }
+            assertEquals("我想去北京.", h.editor.text)
+            assertEquals(1, h.editor.writes)
+        } finally { h.model.close() }
+    }
+
     private fun aiProvider(handle:String,frame:String):String{
         val outer=JSONObject(OpenLessNative.nativeImeActorLiveCall("dispatch",handle,frame));val response=JSONObject(outer.getString("response"));val events=response.getJSONArray("events")
         val works=(0 until events.length()).map{events.getJSONObject(it)}.filter{it.optString("event")=="ai_work"}

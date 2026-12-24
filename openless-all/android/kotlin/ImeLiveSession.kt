@@ -840,7 +840,8 @@ class ImeLiveSession(
     private fun segmentRows(source: String, choices: Map<String, String>, whole: List<String>): List<ImeLiveRow> {
         val entries = linkedMapOf<ImeLiveRow, Segment>()
         fun add(label: String, tail: String) {
-            if (label.isEmpty() || !label.all(::isPinyinHan) || !source.endsWith(tail) || tail.length >= source.length) return
+            val word = if (translationEnabled && source.endsWith('.') && tail.isEmpty()) label.removeSuffix(".") else label
+            if (word.isEmpty() || !word.all(::isPinyinHan) || !source.endsWith(tail) || tail.length >= source.length) return
             val row = ImeLiveRow("segment:${entries.size}", label, revision)
             entries[row] = Segment(source, tail)
         }
@@ -1633,8 +1634,12 @@ class ImeLiveSession(
         // the next pinyin segment independently instead of treating the entire
         // mixed Chinese/Latin buffer as literal English. These rows only edit
         // this draft; they never carry native editor-write authority.
-        val suffix=source.takeLastWhile { it in 'a'..'z' || it=='\'' }
-        if (suffix.isNotEmpty() && suffix.length < source.length && fullPinyinStrip(suffix) && source.dropLast(suffix.length).all(::isPinyinHan)) {
+        val dotted = translationEnabled && !toolEditor && source.endsWith('.')
+        val stem = if (dotted) source.dropLast(1) else source
+        val spelling = stem.takeLastWhile { it in 'a'..'z' || it == '\'' }
+        val suffix = if (dotted) spelling + "." else spelling
+        if (spelling.isNotEmpty() && (dotted || suffix.length < source.length) &&
+            fullPinyinStrip(suffix) && source.dropLast(suffix.length).all(::isPinyinHan)) {
             val expected = revision
             decodeCurrent(event) { decoder.decode(suffix) }.thenCompose { rows ->
                 ImePinyinRecall.improve(suffix, rows, { !closed.get() && event == epoch.get() }, decoder.wholeChoices(suffix, rows)) { variant ->

@@ -292,11 +292,11 @@ class ImeLiveRimeDecoder(context: Context, private val pinyin: Boolean = true, p
                             if (segmented && !job.prefixOnly) {
                                 // Preserve the native segment BEFORE private confirmation.
                                 // Never infer consumed spelling from a Han character count.
-                                if (!aliased && (job.primary || job.onPage != null) && suffix.isEmpty() && label.isNotEmpty() && label.all(::isPinyinHan)) {
+                                if (!aliased && (job.primary || job.onPage != null) && (suffix.isEmpty() || suffix == ".") && label.isNotEmpty() && label.all(::isPinyinHan)) {
                                     val display = ImePinyinDisplay.from(input, chosen.optString("preedit"))
                                     if (display.text.takeWhile(::isPinyinHan) == label) {
                                         val tail = input.drop(display.hit(label.length))
-                                        if (tail.isNotEmpty() && label !in whole) partial.putIfAbsent(label, tail)
+                                        if (tail.isNotEmpty() && label !in whole) partial.putIfAbsent(label, tail + suffix)
                                     }
                                 }
                                 if (superseded()) break

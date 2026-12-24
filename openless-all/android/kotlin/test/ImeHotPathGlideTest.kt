@@ -275,6 +275,31 @@ class ImeHotPathGlideTest {
         } finally { decoder.close() }
     }
 
+    @Test fun translationTrailingPeriodKeepsWholeRowAndSegmentPartial() {
+        // Decoder level, along the segmented probe above: the private engine
+        // strips a trailing '.' before set_spelling (suffix="."), re-attaches
+        // it to the whole commit, and records the segment partial with the
+        // period kept on its tail. The without-period query keeps the plain tail.
+        val raw = "woxiangqubeijing"
+        val decoder = ImeLiveRimeDecoder(RuntimeEnvironment.getApplication(), initialize = {}, generation = { 1L },
+            request = { op, _, arg -> when (op) {
+                "create_exact" -> JSONObject().put("session", "s")
+                "set_spelling" -> JSONObject().put("revision", 1)
+                "candidates" -> JSONObject().put("revision", 1).put("preedit", "wo xiang qu bei jing")
+                    .put("candidates", JSONArray(listOf("我想")))
+                "select_absolute" -> JSONObject().put("input", raw).put("preedit", "我想qu bei jing")
+                "confirm" -> JSONObject().put("input", "").put("commit", "我想去北京")
+                "destroy" -> JSONObject()
+                else -> error(op)
+            } })
+        try {
+            assertEquals(listOf("我想去北京."), decoder.decode("$raw.").get(3, TimeUnit.SECONDS))
+            assertEquals(mapOf("我想" to "qubeijing."), decoder.partialChoices("$raw."))
+            assertEquals(listOf("我想去北京"), decoder.decode(raw).get(3, TimeUnit.SECONDS))
+            assertEquals(mapOf("我想" to "qubeijing"), decoder.partialChoices(raw))
+        } finally { decoder.close() }
+    }
+
     @Test fun exactProbesComposeOncePerRowAndReadTheMenuOnlyOnce() {
         var menuReads = 0
         var sets = 0
