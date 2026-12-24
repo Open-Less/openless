@@ -15,6 +15,7 @@ import android.view.View
 import android.view.ViewParent
 import android.widget.FrameLayout
 import android.widget.LinearLayout
+import android.widget.ScrollView
 import android.widget.TextView
 
 /**
@@ -39,6 +40,11 @@ internal class ImeKeyboardModePopup(
     // commits the highlighted cell. No movement leaves the popup up for taps.
     private val modeRowViews = mutableListOf<Pair<String, TextView>>()
     private val formCellViews = mutableListOf<Pair<String, View>>()
+    // The mode list lives in this ScrollView so a height-capped card scrolls
+    // the modes instead of squeezing (or clipping) the fixed form footer.
+    private lateinit var modeScrollView: ScrollView
+    private lateinit var modeColumnView: LinearLayout
+    private lateinit var formRowView: LinearLayout
     private val activeModeId = if (selectedMode == "english") "pinyin26" else selectedMode
     private val activeFormId = FormOption.all.firstOrNull { it.matches(selectedForm) }?.id
     private val slideLocation = IntArray(2)
@@ -52,7 +58,15 @@ internal class ImeKeyboardModePopup(
     internal fun slideHighlight(rawX: Float, rawY: Float): Boolean {
         var mode: String? = null
         var form: String? = null
-        for ((id, row) in modeRowViews) {
+        // Rows scrolled out of the mode viewport can project outside the card
+        // (the last row past the footer when unscrolled); only hit rows whose
+        // point is actually inside the visible scroll viewport.
+        val inModeViewport = !::modeScrollView.isInitialized || run {
+            modeScrollView.getLocationOnScreen(slideLocation)
+            rawX >= slideLocation[0] && rawX < slideLocation[0] + modeScrollView.width &&
+                rawY >= slideLocation[1] && rawY < slideLocation[1] + modeScrollView.height
+        }
+        if (inModeViewport) for ((id, row) in modeRowViews) {
             if (!row.isShown || row.width <= 0) continue
             row.getLocationOnScreen(slideLocation)
             if (rawX >= slideLocation[0] && rawX < slideLocation[0] + row.width &&
@@ -145,10 +159,20 @@ internal class ImeKeyboardModePopup(
         elevation = dpf(6f)
         setPadding(dp(4), dp(3), dp(4), dp(3))
 
-        // Top: centred vertical list of keyboard modes (normal rows, no grid).
+        // Top: centred vertical list of keyboard modes (normal rows, no grid)
+        // inside a ScrollView tagged ime-keyboard-mode-scroll; the footer
+        // below stays fixed outside the scroll container.
         val modeColumn = LinearLayout(context).apply {
             tag = "ime-keyboard-mode-list"
             orientation = VERTICAL
+        }
+        modeColumnView = modeColumn
+        modeScrollView = ScrollView(context).apply {
+            tag = "ime-keyboard-mode-scroll"
+            isFillViewport = false
+            isVerticalScrollBarEnabled = true
+            overScrollMode = OVER_SCROLL_IF_CONTENT_SCROLLS
+            addView(modeColumn, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
         }
         val activeMode = activeModeId
         ImeKeyboardChoices.all.forEach { choice ->
@@ -189,7 +213,10 @@ internal class ImeKeyboardModePopup(
             // 28dp row (ETS 38vp row incl. padding) keeps a usable touch point on narrow screens.
             modeColumn.addView(row, LayoutParams(LayoutParams.MATCH_PARENT, dp(28)))
         }
-        addView(modeColumn, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
+        // WRAP_CONTENT (no weight, which would layout to 0 under AT_MOST):
+        // onMeasure caps this region under an AT_MOST height so it is the
+        // part that scrolls when the host caps the card.
+        addView(modeScrollView, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
         onSystemInputMethod?.let { systemAction ->
             val systemRow = TextView(context).apply {
                 tag = "ime-system-input-method"
@@ -270,6 +297,7 @@ internal class ImeKeyboardModePopup(
                 setMargins(dp(2), dp(2), dp(2), dp(2))
             })
         }
+        formRowView = formRow
         addView(formRow, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
     }
 
@@ -278,7 +306,11 @@ internal class ImeKeyboardModePopup(
 
     /**
      * The host supplies a full-width card slot; narrow the card itself so the
-     * icon-only form row stays compact and centred.
+     * icon-only form row stays compact and centred. A height cap shrinks only
+     * the [modeScrollView] region: the divider + fixed form footer are
+     * measured at their natural height first, and the scroll region takes the
+     * remaining height (at least [MIN_MODE_ROW_DP] so a row stays touchable).
+     * Without a cap the card is its natural height (no scroll).
      */
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
         if (MeasureSpec.getMode(widthMeasureSpec) == MeasureSpec.UNSPECIFIED) {
@@ -287,8 +319,74 @@ internal class ImeKeyboardModePopup(
         }
         val maxWidth = (MAX_CARD_WIDTH_DP * resources.displayMetrics.density).toInt()
         val width = minOf(MeasureSpec.getSize(widthMeasureSpec), maxWidth)
-        super.onMeasure(MeasureSpec.makeMeasureSpec(width, MeasureSpec.EXACTLY), heightMeasureSpec)
+        val exactWidth = MeasureSpec.makeMeasureSpec(width, MeasureSpec.EXACTLY)
+        val modeMode = MeasureSpec.getMode(heightMeasureSpec)
+        val heightCap = MeasureSpec.getSize(heightMeasureSpec)
+        // EXACTLY (set by attachTo from the available space above the anchor)
+        // and AT_MOST both act as a cap: the scroll region takes what is left
+        // after the fixed footer, never more than its natural content height
+        // and never less than one touchable row.
+        if (modeMode != MeasureSpec.UNSPECIFIED && heightCap > 0 && ::modeScrollView.isInitialized && ::formRowView.isInitialized) {
+            val density = resources.displayMetrics.density
+            val topBottomPad = paddingTop + paddingBottom
+            val dividerH = dpf(5f).toInt() // 1dp line + 2+2dp margins
+            val footerSpec = MeasureSpec.makeMeasureSpec(width - paddingLeft - paddingRight, MeasureSpec.EXACTLY)
+            formRowView.measure(footerSpec, MeasureSpec.makeMeasureSpec(0, MeasureSpec.UNSPECIFIED))
+            val footerH = formRowView.measuredHeight
+            val minRegion = (MIN_MODE_ROW_DP * density).toInt()
+            val naturalRegion = (modeColumnView.childCount * (MIN_MODE_ROW_DP * density).toInt()).coerceAtLeast(minRegion)
+            val regionH = (heightCap - topBottomPad - dividerH - footerH).coerceIn(minRegion, naturalRegion)
+            val totalH = topBottomPad + regionH + dividerH + footerH
+            measureChildrenCapped(exactWidth, regionH)
+            setMeasuredDimension(width, totalH)
+            return
+        }
+        super.onMeasure(exactWidth, heightMeasureSpec)
     }
+
+    /** Measure children, giving the scroll region a capped height; footer/divider stay natural. */
+    private fun measureChildrenCapped(widthSpec: Int, regionH: Int) {
+        val availableW = width - paddingLeft - paddingRight
+        val availableWSpec = MeasureSpec.makeMeasureSpec(availableW, MeasureSpec.EXACTLY)
+        val modeHSpec = MeasureSpec.makeMeasureSpec(regionH, MeasureSpec.AT_MOST)
+        for (i in 0 until childCount) {
+            val child = getChildAt(i)
+            val lp = child.layoutParams as LayoutParams
+            // NB: 'width' here is the measured width property, which during
+            // onMeasure is still the previous (often 0) value; derive the
+            // available width from the spec size instead.
+            val childW = getChildMeasureSpec(widthSpec, paddingLeft + paddingRight, lp.width).let {
+                MeasureSpec.makeMeasureSpec(MeasureSpec.getSize(widthSpec) - paddingLeft - paddingRight, MeasureSpec.getMode(it))
+            }
+            val childH = if (child === modeScrollView) {
+                getChildMeasureSpec(modeHSpec, 0, lp.height)
+            } else {
+                getChildMeasureSpec(
+                    MeasureSpec.makeMeasureSpec(0, MeasureSpec.UNSPECIFIED), 0, lp.height)
+            }
+            child.measure(childW, childH)
+        }
+    }
+
+    /** Natural (uncapped) card height: padding + mode rows + divider + form footer. */
+    internal fun naturalCardHeightPx(): Int {
+        if (!::modeColumnView.isInitialized || !::formRowView.isInitialized) return measuredHeight
+        val density = resources.displayMetrics.density
+        val modeH = (modeColumnView.childCount * (MIN_MODE_ROW_DP * density).toInt())
+        val dividerH = dpf(5f).toInt()
+        return paddingTop + paddingBottom + modeH + dividerH + formRowView.measuredHeight.coerceAtLeast((36 * density).toInt() + (4 * density).toInt())
+    }
+
+    /** Scroll the mode list so the last row sits at the bottom of its viewport. */
+    internal fun scrollModeListToBottom() {
+        modeScrollView.post {
+            val content = modeColumnView
+            modeScrollView.scrollTo(0, (content.height - modeScrollView.height).coerceAtLeast(0))
+        }
+    }
+
+    /** Current scroll offset of the mode list (0 = top). */
+    internal fun modeScrollY(): Int = if (::modeScrollView.isInitialized) modeScrollView.scrollY else 0
 
     /**
      * Full-bleed transparent scrim wrapping the card; a tap anywhere outside
@@ -324,6 +422,11 @@ internal class ImeKeyboardModePopup(
             if (contentHeight > 0) {
                 val cardBottom = anchorRect.top - gap
                 cardParams.bottomMargin = (contentHeight - cardBottom).coerceAtLeast(0)
+                // Height-cap the card so it never rises above the host top
+                // edge (4dp safe inset retained): a taller card would clip
+                // the footer off-host, so the mode list scrolls instead.
+                val available = (cardBottom - (4 * density).toInt()).coerceAtLeast(1)
+                cardParams.height = available
             }
         }
         val wrap = FrameLayout(host.context).apply {
@@ -334,6 +437,20 @@ internal class ImeKeyboardModePopup(
         }
         host.addView(wrap, FrameLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
         post {
+            // Without an anchor-in-host lift, still cap height to available
+            // space above the fallback bottom inset (or host top when only a
+            // fallback lift is used).
+            if (anchorRect == null && contentHeight > 0) {
+                val available = (contentHeight - (4 * density).toInt() - cardParams.bottomMargin).coerceAtLeast(1)
+                val natural = naturalCardHeightPx()
+                if (cardParams.height <= 0 || cardParams.height > available) {
+                    if (natural > available) {
+                        cardParams.height = available
+                        layoutParams = cardParams
+                        requestLayout()
+                    }
+                }
+            }
             val hostContentHeight = (host.height - host.paddingTop - host.paddingBottom).coerceAtLeast(height)
             val maxLift = (hostContentHeight - height - (4 * density).toInt()).coerceAtLeast(0)
             if (cardParams.bottomMargin > maxLift) {
@@ -471,6 +588,8 @@ internal class ImeKeyboardModePopup(
 
     private companion object {
         const val MAX_CARD_WIDTH_DP = 160
+        // Minimum touchable mode-row height retained while scrolling.
+        const val MIN_MODE_ROW_DP = 28
     }
 
 

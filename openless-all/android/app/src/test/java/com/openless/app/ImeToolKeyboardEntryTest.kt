@@ -127,6 +127,67 @@ class ImeToolKeyboardEntryTest {
         }
     }
 
+    /** UI: narrow 360x300dp host — mode list scrolls to system row, four form keys fixed at bottom. */
+    @Test fun modePopupAtNarrowHeightScrollsToSystemRowFormFooterFixed() {
+        Robolectric.buildActivity(Activity::class.java).setup().use { host ->
+            val c = host.get()
+            c.getSharedPreferences("openless_ime_ui", 0).edit().clear().commit()
+            val density = 2.0f
+            val metrics = c.resources.displayMetrics
+            metrics.density = density; metrics.scaledDensity = density; metrics.densityDpi = 320
+            metrics.widthPixels = 720; metrics.heightPixels = 600
+            val palette = ImePalette.resolve(false)
+            val header = ImeKeyboardHeader(c, palette, TextView(c), null, {}, {}, {}, {})
+            var systemPicker = 0
+            val panel = ImeTypingPanel(c, palette, header, {}, {}, { false }, {},
+                onSystemInputMethod = { systemPicker++ })
+            c.setContentView(panel)
+            panel.renderKeyboard(ImeKeyboardLayer.LETTERS, ImeTypingLanguage.PINYIN, ImeLetterCase.LOWER, "Enter", false)
+            fun size360() {
+                panel.measure(View.MeasureSpec.makeMeasureSpec(720, View.MeasureSpec.EXACTLY), View.MeasureSpec.makeMeasureSpec(600, View.MeasureSpec.EXACTLY))
+                panel.layout(0, 0, 720, 600)
+            }
+            size360()
+            val anchor = panel.findViewWithTag<View>("ime-key-language")
+            assertNotNull(anchor)
+            panel.showKeyboardModePopup(anchor)
+            org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle(); size360()
+            org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle(); size360()
+            val popup = panel.findViewWithTag<View>("ime-keyboard-mode-popup")
+            assertNotNull("mode popup must open at narrow height", popup)
+            val scroll = panel.findViewWithTag<android.widget.ScrollView>("ime-keyboard-mode-scroll")
+            assertNotNull("mode list must be inside a ScrollView at narrow height", scroll)
+            val formList = panel.findViewWithTag<View>("ime-keyboard-form-list")
+            assertNotNull(formList)
+            assertTrue("form-list height >0 at narrow height: ${formList!!.height}", formList.height > 0)
+            for (f in listOf("normal", "thumb", "onehand", "floating")) {
+                val cell = panel.findViewWithTag<View>("ime-keyboard-form-$f")
+                assertNotNull("form-$f at narrow height", cell)
+                assertTrue("form-$f clickable", cell!!.isClickable)
+                assertTrue("form-$f height >=20dp (${cell.height}px)", cell.height >= (20 * density).toInt())
+            }
+            val content = scroll!!.getChildAt(0) as View
+            val maxScroll = (content.height - scroll.height).coerceAtLeast(0)
+            assertTrue("mode list must be scrollable at narrow height (maxScroll=$maxScroll)", maxScroll > 0)
+            scroll.scrollTo(0, maxScroll)
+            size360()
+            val last = panel.findViewWithTag<View>("ime-system-input-method")
+            assertNotNull("system row must exist", last)
+            assertTrue("system row clickable after scroll", last!!.isClickable)
+            fun absB(v: View): IntArray {
+                var l = v.left; var t = v.top; var cur: View? = v.parent as? View
+                while (cur != null) { l += cur.left - cur.scrollX; t += cur.top - cur.scrollY; cur = cur.parent as? View }
+                return intArrayOf(l, t, l + v.width, t + v.height)
+            }
+            val lb = absB(last)
+            assertTrue("system row fully inside 720x600 host at end: ${lb.contentToString()}",
+                lb[0] >= 0 && lb[1] >= 0 && lb[2] <= 720 && lb[3] <= 600)
+            assertTrue("system row height >=20dp: ${last.height}px", last.height >= (20 * density).toInt())
+            assertTrue(last.performClick())
+            assertEquals(1, systemPicker)
+        }
+    }
+
     /** Legacy pinned \"modes\" tool/order/history config must still resolve and persist unchanged. */
     @Test fun legacyModesToolbarOrderAndHistoryConfigArePreserved() {
         val context = RuntimeEnvironment.getApplication()
