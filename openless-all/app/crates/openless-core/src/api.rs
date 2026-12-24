@@ -2122,6 +2122,22 @@ type TextInsertionPreparation = futures_util::future::Shared<
     futures_util::future::BoxFuture<'static, Result<Arc<ActiveTextInsertion>, BackendError>>,
 >;
 
+/// Exact (after trim) raw host message for the no-writable-target case.
+/// Only this message is rewritten; every other error passes through unchanged.
+const NO_WRITABLE_INPUT_TARGET_MESSAGE: &str = "No writable input target; clipboard unchanged";
+const INSERT_NO_WRITABLE_TARGET_MESSAGE: &str = "未找到可写输入框，请检查历史记录；本次输入未能确认已保存。";
+
+fn sanitize_insertion_error(error: BackendError) -> BackendError {
+    if error.code == BackendErrorCode::Unsupported
+        && error.message.trim() == NO_WRITABLE_INPUT_TARGET_MESSAGE
+    {
+        BackendError::new(error.code, INSERT_NO_WRITABLE_TARGET_MESSAGE)
+            .retryable(error.retryable)
+    } else {
+        error
+    }
+}
+
 struct ActiveTextInsertion {
     session_id: SessionId,
     insert_attempts: AtomicU64,
@@ -2542,12 +2558,15 @@ impl ActiveTextInsertion {
             insertion.drained.notify_waiters();
             let _ = result_tx.send(result);
         }));
-        result_rx.await.map_err(|_| {
-            BackendError::new(
-                BackendErrorCode::Internal,
-                "native insertion finalization task did not return a result",
-            )
-        })?
+        result_rx
+            .await
+            .map_err(|_| {
+                BackendError::new(
+                    BackendErrorCode::Internal,
+                    "native insertion finalization task did not return a result",
+                )
+            })?
+            .map_err(sanitize_insertion_error)
     }
 
     async fn finish_committed(&self, final_text: String) -> Result<InsertOutcome, BackendError> {
@@ -12355,6 +12374,14 @@ impl OpenLessBackend {
             } else if error.code == BackendErrorCode::InvalidState && error.is_target_unavailable()
             {
                 "input_target_changed".to_string()
+            } else if error.message.trim() == INSERT_NO_WRITABLE_TARGET_MESSAGE
+                || (error.code == BackendErrorCode::Unsupported
+                    && error.message.trim() == NO_WRITABLE_INPUT_TARGET_MESSAGE)
+            {
+                // Exact raw no-writable-target error (already sanitized on the
+                // insertion path, or arriving raw from another caller): show the
+                // safe text instead of bare `Unsupported` / the raw host string.
+                INSERT_NO_WRITABLE_TARGET_MESSAGE.to_string()
             } else {
                 format!("{:?}", error.code)
             },
@@ -20999,6 +21026,212 @@ mod tests {
         assert!(backend.list_activity().unwrap().is_empty());
 
         let _ = crate::fs_ops::remove_dir_all(data_dir);
+    }
+
+    async fn assert_insert_final_error_is_handled_and_recoverable(
+        native_error: BackendError,
+        expected_message: &str,
+        transcript: &str,
+        secret_marker: &str,
+    ) {
+        let data_dir = TestDataDir::new("unsupported-no-writable-target");
+        let inserter = crate::testing::FixtureTextInserter::failing(native_error);
+        let backend = OpenLessBackend::new(
+            BackendConfig {
+                data_dir: data_dir.path().to_path_buf(),
+                ..BackendConfig::default()
+            },
+            BackendDependencies {
+                host_actions: Arc::new(FakeHost::default()),
+                text_inserter: Arc::new(inserter.clone()),
+                dictation_engine: Arc::new(crate::testing::FixtureDictationEngine::successful(
+                    transcript,
+                    transcript,
+                )),
+                task_spawner: Arc::new(TokioTaskSpawner),
+                credential_store: Arc::new(crate::credentials::InMemoryCredentialStore::default()),
+                services: crate::domains::BackendServices::unsupported(),
+                local_asr_runtime: None,
+                voice_activation_runtime: None,
+                marketplace_config: None,
+                selection_runtime: None,
+                selection_polisher: None,
+                qa_runtime: None,
+            },
+        )
+        .unwrap();
+        let mut events = backend.subscribe();
+        backend.start().await.unwrap();
+        let session_id = backend.start_dictation().await.unwrap();
+        let error = backend.stop_dictation().await.expect_err("insert_final must fail");
+        assert_eq!(error.code, BackendErrorCode::Unsupported);
+        assert_eq!(error.message, expected_message);
+        if expected_message == INSERT_NO_WRITABLE_TARGET_MESSAGE {
+            // The terminal snapshot published by mark_dictation_failed must
+            // carry the safe text, never bare `Unsupported` or the raw host
+            // message.
+            let failed_message = {
+                let mut found = None;
+                while let Ok(event) = events.try_recv() {
+                    if let BackendEventKind::DictationStateChanged(snapshot) = event.kind {
+                        if snapshot.session_id == Some(session_id)
+                            && snapshot.phase == DictationPhase::Failed
+                        {
+                            found = snapshot.message.clone();
+                        }
+                    }
+                }
+                found.expect("Failed snapshot must carry a user-visible message")
+            };
+            assert_eq!(failed_message, INSERT_NO_WRITABLE_TARGET_MESSAGE);
+            assert!(failed_message.contains("未找到可写输入框"));
+            assert!(failed_message.contains("检查历史记录"));
+            assert!(failed_message.contains("未能确认已保存"));
+            assert!(!failed_message.contains("Unsupported"));
+            assert!(
+                !failed_message
+                    .contains("No writable input target; clipboard unchanged")
+            );
+            assert!(!failed_message.contains("your recognized text is saved"));
+        }
+        assert!(!error.message.contains(transcript));
+        assert!(!error.message.contains(secret_marker));
+        assert!(
+            !inserter.actions().iter().any(|action| matches!(action, crate::testing::FixtureInsertionAction::Copy { .. })),
+            "insert_final failure must not copy to clipboard"
+        );
+        let history = backend.list_history().unwrap();
+        assert_eq!(history.len(), 1);
+        assert_eq!(history[0].id, session_id.to_string());
+        assert_eq!(history[0].final_text, transcript);
+        assert_eq!(history[0].raw_transcript, transcript);
+        assert_eq!(history[0].error_code.as_deref(), Some("insertFailed"));
+        assert_eq!(history[0].insert_status, crate::types::HistoryInsertStatus::Failed);
+        assert_eq!(backend.snapshot().dictation.phase, DictationPhase::Idle);
+    }
+
+    #[tokio::test]
+    async fn unsupported_exact_no_writable_target_sanitize_to_safe_snapshot_message() {
+        assert_insert_final_error_is_handled_and_recoverable(
+            BackendError::new(
+                BackendErrorCode::Unsupported,
+                "No writable input target; clipboard unchanged",
+            ),
+            INSERT_NO_WRITABLE_TARGET_MESSAGE,
+            "recoverable transcript secret-no-writable-271",
+            "secret-no-writable-271",
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn unsupported_other_insert_final_error_passes_through_unchanged() {
+        // Not the exact no-writable-target message: sanitize must not rewrite
+        // or generalize it; the raw message reaches the caller unchanged
+        // (it is still persisted to history as a failed insert by the caller).
+        assert_insert_final_error_is_handled_and_recoverable(
+            BackendError::new(
+                BackendErrorCode::Unsupported,
+                "raw host failure with token secret-unknown-295",
+            ),
+            "raw host failure with token secret-unknown-295",
+            "recoverable transcript secret-unknown-295",
+            // The passthrough raw message itself contains the marker; the
+            // helper's not-contains check only applies to the rewritten case,
+            // so pass a marker absent from the message (the transcript).
+            "recoverable transcript secret-unknown-295",
+        )
+        .await;
+    }
+
+    #[test]
+    fn sanitize_only_exact_no_writable_target_message_is_rewritten() {
+        let rewritten = sanitize_insertion_error(BackendError::new(
+            BackendErrorCode::Unsupported,
+            "No writable input target; clipboard unchanged",
+        ));
+        assert_eq!(rewritten.code, BackendErrorCode::Unsupported);
+        assert_eq!(rewritten.message, INSERT_NO_WRITABLE_TARGET_MESSAGE);
+        assert!(rewritten.message.contains("未找到可写输入框"));
+        assert!(rewritten.message.contains("检查历史记录"));
+        assert!(rewritten.message.contains("未能确认已保存"));
+        assert!(!rewritten.message.contains("Unsupported"));
+        assert!(
+            !rewritten
+                .message
+                .contains("No writable input target; clipboard unchanged")
+        );
+
+        // Trim-only variation still counts as the exact message.
+        let spaced = sanitize_insertion_error(BackendError::new(
+            BackendErrorCode::Unsupported,
+            "  No writable input target; clipboard unchanged  ",
+        ));
+        assert_eq!(spaced.message, INSERT_NO_WRITABLE_TARGET_MESSAGE);
+
+        // Everything else passes through unchanged: other messages, a
+        // merely similar message, and the same words under a different code.
+        for other in [
+            BackendError::new(BackendErrorCode::Unsupported, "something else failed"),
+            BackendError::new(
+                BackendErrorCode::Unsupported,
+                "No writable input target; clipboard unchanged!",
+            ),
+            BackendError::new(
+                BackendErrorCode::Platform,
+                "No writable input target; clipboard unchanged",
+            ),
+        ] {
+            let expected_message = other.message.clone();
+            let expected_code = other.code;
+            let expected_retryable = other.retryable;
+            let out = sanitize_insertion_error(other);
+            assert_eq!(out.code, expected_code);
+            assert_eq!(out.message, expected_message);
+            assert_eq!(out.retryable, expected_retryable);
+        }
+    }
+
+    #[tokio::test]
+    async fn mark_dictation_failed_snapshot_sanitize_exact_no_writable_target() {
+        let (backend, _) = backend();
+        backend.start().await.unwrap();
+        let session_id = backend.start_dictation().await.unwrap();
+        backend.mark_dictation_failed(
+            session_id,
+            &BackendError::new(
+                BackendErrorCode::Unsupported,
+                "No writable input target; clipboard unchanged",
+            ),
+        );
+        let snapshot = backend.snapshot();
+        assert_eq!(snapshot.dictation.phase, DictationPhase::Failed);
+        let message = snapshot
+            .dictation
+            .message
+            .as_deref()
+            .expect("failed snapshot must carry a message");
+        assert_eq!(message, INSERT_NO_WRITABLE_TARGET_MESSAGE);
+        assert!(message.contains("未找到可写输入框"));
+        assert!(message.contains("检查历史记录"));
+        assert!(message.contains("未能确认已保存"));
+        assert!(!message.contains("Unsupported"));
+        assert!(!message.contains("No writable input target; clipboard unchanged"));
+    }
+
+    #[tokio::test]
+    async fn mark_dictation_failed_snapshot_keeps_other_errors_unchanged() {
+        let (backend, _) = backend();
+        backend.start().await.unwrap();
+        let session_id = backend.start_dictation().await.unwrap();
+        backend.mark_dictation_failed(
+            session_id,
+            &BackendError::new(BackendErrorCode::Platform, "something else failed"),
+        );
+        let snapshot = backend.snapshot();
+        assert_eq!(snapshot.dictation.phase, DictationPhase::Failed);
+        // Unchanged pre-existing behaviour for other errors: the code name.
+        assert_eq!(snapshot.dictation.message.as_deref(), Some("Platform"));
     }
 
     #[tokio::test]

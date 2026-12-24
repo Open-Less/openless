@@ -244,11 +244,16 @@ impl Overlay {
             incomplete_at_entry && !incomplete_retry_due && !switched && !force_recreate;
         if redraw {
             log::info!(
-                "[capsule] reconcile phase={} session={} desired=true windows={} target_screens={}",
+                "[capsule] reconcile phase={} session={} desired=true windows={} target_screens={} compositor={} display_mode={:?} has_frame={} incomplete={} retry_due={}",
                 frame.state.phase,
                 frame.session_id,
                 self.windows.len(),
-                screens.as_ref().map_or(self.screens.len(), Vec::len)
+                screens.as_ref().map_or(self.screens.len(), Vec::len),
+                cx.compositor_name(),
+                mode,
+                self.frame.is_some(),
+                incomplete_at_entry,
+                incomplete_retry_due
             );
         }
         self.display_mode = Some(mode);
@@ -309,7 +314,14 @@ impl Overlay {
                     cx.new(|_| Panel::new(desktop.clone(), frame.clone(), lang, self.meter.clone()))
                 }) {
                     Ok(handle) => {
-                        log::info!("[capsule] window created target_screen={display:?}");
+                        log::info!(
+                            "[capsule] window created target_screen={display:?} compositor={} bounds={}x{} origin={}x{} focus=false kind=PopUp",
+                            cx.compositor_name(),
+                            f32::from(width).round() as i32,
+                            height.round() as i32,
+                            f32::from(origin.x).round() as i32,
+                            f32::from(origin.y).round() as i32
+                        );
                         self.windows.push(handle)
                     }
                     Err(err) => log::warn!(

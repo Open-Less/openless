@@ -170,6 +170,7 @@ mod platform {
     ) -> Result<PlatformMuteGuard, String> {
         if let Some(active) = outputs.iter_mut().find(|entry| entry.sink == sink) {
             active.users += 1;
+            // Overlapping capture on an already-managed sink: no new write.
         } else {
             if !muted {
                 change(&sink)?;
@@ -183,12 +184,20 @@ mod platform {
         Ok(sink)
     }
 
+    /// Whether dropping the last guard must issue an unmute write: only
+    /// when this process changed the mute state and no users remain.
+    /// A pre-muted sink (`changed=false`) is never written on restore.
     fn release(outputs: &mut Vec<Output>, sink: &PlatformMuteGuard) -> bool {
         let Some(index) = outputs.iter().position(|entry| entry.sink == *sink) else {
             return false;
         };
         outputs[index].users -= 1;
-        outputs[index].users == 0 && outputs.swap_remove(index).changed
+        let users = outputs[index].users;
+        let changed = outputs[index].changed;
+        if users == 0 {
+            outputs.swap_remove(index);
+        }
+        users == 0 && changed
     }
 
     fn restore_with(
@@ -229,6 +238,7 @@ mod platform {
         pub fn restore(self) {
             let mut outputs = OUTPUTS.lock().unwrap_or_else(|e| e.into_inner());
             if !release(&mut outputs, &self) {
+                // No write: shared guard or pre-muted sink.
                 return;
             }
             if let Err(error) = restore_with(
@@ -267,6 +277,7 @@ mod platform {
     }
 
     fn set_wpctl_muted(target: &str, muted: bool) -> Result<(), String> {
+        log::info!("[audio-mute] mute_write_attempted=true tool=\"wpctl\"");
         let value = if muted { "1" } else { "0" };
         let output = Command::new("wpctl")
             .args(["set-mute", target, value])
@@ -323,6 +334,7 @@ mod platform {
     }
 
     fn set_pactl_muted(target: &str, muted: bool) -> Result<(), String> {
+        log::info!("[audio-mute] mute_write_attempted=true tool=\"pactl\"");
         let value = if muted { "1" } else { "0" };
         let output = Command::new("pactl")
             .args(["set-sink-mute", target, value])

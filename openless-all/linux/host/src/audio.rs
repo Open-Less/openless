@@ -258,7 +258,11 @@ impl AudioProcessingWorker {
                 if let Some(queue) = far_end {
                     processor.attach_far_end(queue);
                 }
-                let write_raw =
+                // Hot path: log each archive-write failure kind once per
+                // recording instead of once per audio frame.
+                let mut logged_raw_write_failure = false;
+                let mut logged_archive_write_failure = false;
+                let mut write_raw =
                     |frame: &RawAudioFrame,
                      sink: &Option<Arc<std::sync::Mutex<LinuxWavWriter>>>| {
                         let Some(writer) = sink.as_ref() else {
@@ -270,7 +274,10 @@ impl AudioProcessingWorker {
                             .expect("Linux WAV writer lock poisoned")
                             .append(&pcm)
                         {
-                            log::warn!("Linux raw recording write failed: {error}");
+                            if !logged_raw_write_failure {
+                                logged_raw_write_failure = true;
+                                log::warn!("Linux raw recording write failed: {error}");
+                            }
                         }
                     };
                 while let Ok(frame) = receiver.recv() {
@@ -306,7 +313,10 @@ impl AudioProcessingWorker {
                                     .expect("Linux WAV writer lock poisoned")
                                     .append(&chunk.pcm_i16_le)
                                 {
-                                    log::warn!("Linux recording archive write failed: {error}");
+                                    if !logged_archive_write_failure {
+                                        logged_archive_write_failure = true;
+                                        log::warn!("Linux recording archive write failed: {error}");
+                                    }
                                 }
                             }
                         }
@@ -322,7 +332,10 @@ impl AudioProcessingWorker {
                             .expect("Linux WAV writer lock poisoned")
                             .append(&chunk.pcm_i16_le)
                         {
-                            log::warn!("Linux recording archive write failed: {error}");
+                            if !logged_archive_write_failure {
+                                logged_archive_write_failure = true;
+                                log::warn!("Linux recording archive write failed: {error}");
+                            }
                         }
                     }
                     let _ =
@@ -604,6 +617,16 @@ mod meter_lease_tests {
     }
 
     #[test]
+    fn mute_during_recording_off_never_attempts_a_mute_write() {
+        // Both switches off: no mute write on start (and no guard exists
+        // to restore on stop). An already-stopped startup also skips it.
+        assert!(!super::mute_configured(false, false));
+        assert!(!super::mute_configured(false, true));
+        assert!(!super::mute_configured(true, true));
+        assert!(super::mute_configured(true, false));
+    }
+
+    #[test]
     fn idle_or_expired_meters_cannot_hold_or_reopen_capture() {
         let now=std::time::Instant::now();let deadline=now+super::METER_LEASE;
         assert!(super::meter_live(deadline,now,false));
@@ -619,6 +642,14 @@ pub struct MicrophoneMonitor {
 }
 const METER_LEASE: std::time::Duration = std::time::Duration::from_secs(5);
 fn meter_live(deadline: std::time::Instant, now: std::time::Instant, stopped: bool) -> bool { !stopped && now < deadline }
+
+/// Pure decision for `start_linux_recording`'s mute gate: mute is
+/// configured only when the caller opted in via `mute_during_recording`
+/// and the recording was not already stopped during worker startup.
+/// This is configuration only; it does not claim a write was executed.
+fn mute_configured(mute_during_recording: bool, already_stopped: bool) -> bool {
+    mute_during_recording && !already_stopped
+}
 
 #[cfg(target_os = "linux")]
 impl MicrophoneMonitor {
@@ -865,7 +896,7 @@ impl Drop for LinuxActiveRecording {
             thread.thread().unpark();
         }
         self.media.take();
-        self.mute.take();
+        drop(self.mute.take());
         drop(self.reference.take());
     }
 }
@@ -1103,7 +1134,14 @@ fn start_linux_recording(
     match startup_rx.recv_timeout(std::time::Duration::from_secs(10)) {
         Ok(Ok(())) => {
             // Neither media discovery nor sink control is part of ordinary capture.
-            let (media, mute) = if mute_during_recording && !stop.load(std::sync::atomic::Ordering::Acquire) {
+            // Configuration only: whether mute is requested here. A write
+            // is recorded (boolean + tool type) only at the actual
+            // wpctl/pactl command in audio_mute.
+            let mute_configured = mute_configured(
+                mute_during_recording,
+                stop.load(std::sync::atomic::Ordering::Acquire),
+            );
+            let (media, mute) = if mute_configured {
                 let media = crate::mpris::MediaLease::start(&stop);
                 let mute = match crate::audio_mute::AudioMuteGuard::activate() {
                     Ok(guard) => Some(guard),

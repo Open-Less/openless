@@ -109,6 +109,10 @@ impl SurfaceRole {
 pub struct WaylandWindowState {
     role: SurfaceRole,
     acknowledged_first_configure: bool,
+    // One-shot diagnostic flags (first configure/draw only, never per-frame).
+    logged_first_configure: bool,
+    logged_first_draw: bool,
+    logged_draw_gated: bool,
     pub surface: wl_surface::WlSurface,
     decoration: Option<zxdg_toplevel_decoration_v1::ZxdgToplevelDecorationV1>,
     app_id: Option<String>,
@@ -182,6 +186,9 @@ impl WaylandWindowState {
         Ok(Self {
             role,
             acknowledged_first_configure: false,
+            logged_first_configure: false,
+            logged_first_draw: false,
+            logged_draw_gated: false,
             surface,
             decoration,
             app_id: None,
@@ -333,7 +340,7 @@ impl WaylandWindow {
             if overlay == Some(Overlay::Notification) {
                 // Match the screen-relative origin requested by the shared renderer.
                 let mut anchor = Anchor::Bottom;
-                if let Some(output) = output {
+                if let Some(output) = output.as_ref() {
                     let screen = output.bounds.to_pixels(output.scale.max(1) as f32);
                     let right = (screen.right() - bounds.right()).0.max(0.).round() as i32;
                     let bottom = (screen.bottom() - bounds.bottom()).0.max(0.).round() as i32;
@@ -349,6 +356,14 @@ impl WaylandWindow {
                 surface.set_input_region(Some(&empty));
                 empty.destroy();
             }
+            log::info!(
+                "[capsule-wayland] layer-shell surface created kind={:?} focus={} size={}x{} output_bound={}",
+                params.kind,
+                params.focus,
+                bounds.size.width.0.ceil() as u32,
+                bounds.size.height.0.ceil() as u32,
+                output.is_some()
+            );
             SurfaceRole::Overlay(layer)
         } else {
             if overlay.is_some() {
@@ -359,7 +374,11 @@ impl WaylandWindow {
                 // so Mutter keeps it borderless and visible instead of
                 // the surface disappearing for lack of layer-shell. This
                 // path must never require layer-shell or XWayland.
-                log::debug!("Using xdg_toplevel for the floating window");
+                log::info!(
+                    "[capsule-wayland] xdg-toplevel fallback kind={:?} focus={}",
+                    params.kind,
+                    params.focus
+                );
                 if overlay == Some(Overlay::Notification) {
                     let empty = globals.compositor.create_region(&globals.qh, ());
                     surface.set_input_region(Some(&empty));
@@ -411,7 +430,11 @@ impl WaylandWindow {
             callbacks: Rc::new(RefCell::new(Callbacks::default())),
         });
 
-        // Kick things off
+        // Kick things off with the initial (empty) commit. For a
+        // layer-shell overlay the compositor answers it with a
+        // configure; `configure_overlay` acks it and only then requests
+        // a frame (`draw()` stays gated until then). No frame callback
+        // is requested before that first configure completes.
         surface.commit();
 
         Ok((this, surface.id()))
@@ -435,6 +458,10 @@ impl WaylandWindowStatePtr {
         let mut state = self.state.borrow_mut();
         let first = !state.acknowledged_first_configure;
         state.acknowledged_first_configure = true;
+        let log_first = first && !state.logged_first_configure;
+        if log_first {
+            state.logged_first_configure = true;
+        }
         let mut next = state.bounds.size;
         if width > 0 {
             next.width = px(width as f32);
@@ -444,6 +471,15 @@ impl WaylandWindowStatePtr {
         }
         let resized = state.bounds.size != next;
         drop(state);
+        if log_first {
+            // Numbers only: proves KWin answered the initial commit and
+            // the ack landed (the gate `draw()` waits on).
+            log::info!(
+                "[capsule-wayland] layer configure acked width={} height={}",
+                width,
+                height
+            );
+        }
         if resized {
             self.resize(next);
         }
@@ -1165,7 +1201,27 @@ impl PlatformWindow for WaylandWindow {
     fn draw(&self, scene: &Scene) {
         let mut state = self.borrow_mut();
         if matches!(state.role, SurfaceRole::Overlay(_)) && !state.acknowledged_first_configure {
+            // One-shot: distinguishes "draw gated, configure never acked"
+            // from "first frame painted" in the field log.
+            if !state.logged_draw_gated {
+                state.logged_draw_gated = true;
+                log::info!(
+                    "[capsule-wayland] draw gated awaiting first layer configure bounds={}x{}",
+                    state.bounds.size.width.0.round() as i32,
+                    state.bounds.size.height.0.round() as i32
+                );
+            }
             return;
+        }
+        // First-draw diagnostics are overlay-only: normal toplevels must
+        // not emit a layer "first draw" line.
+        if matches!(state.role, SurfaceRole::Overlay(_)) && !state.logged_first_draw {
+            state.logged_first_draw = true;
+            log::info!(
+                "[capsule-wayland] overlay first draw bounds={}x{}",
+                state.bounds.size.width.0.round() as i32,
+                state.bounds.size.height.0.round() as i32
+            );
         }
         state.renderer.draw(scene);
     }

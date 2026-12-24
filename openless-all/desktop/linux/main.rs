@@ -9,6 +9,73 @@ use std::sync::Arc;
 
 struct Linux(DesktopSession, uuid::Uuid);
 
+/// What a desktop/UI recording callback should do to the cue player.
+///
+/// The stop branch exists to cancel an in-flight cue sound only; it never
+/// starts audible playback. It is therefore safe (and behavior-preserving)
+/// to run it unconditionally on `!active` regardless of `cue`:
+/// cancelling a cue that was never started is a no-op generation bump.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RecordingCueAction {
+    PlayStart,
+    Stop,
+    None,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct RecordingCueDecision {
+    /// Whether audible cue playback is allowed by the caller's switch.
+    allowed: bool,
+    /// Whether this call actually plays a cue (vs. merely stopping one).
+    executed: bool,
+    action: RecordingCueAction,
+}
+
+/// Pure decision for `Platform::recording(active, cue)` in this host.
+/// Mirrors the pre-existing control flow exactly:
+/// `active && cue` plays the start cue; `!active` stops any in-flight cue.
+fn recording_cue_decision(active: bool, cue: bool) -> RecordingCueDecision {
+    if active && cue {
+        RecordingCueDecision { allowed: true, executed: true, action: RecordingCueAction::PlayStart }
+    } else if !active {
+        RecordingCueDecision { allowed: cue, executed: false, action: RecordingCueAction::Stop }
+    } else {
+        RecordingCueDecision { allowed: cue, executed: false, action: RecordingCueAction::None }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// With both switches off (`muteDuringRecording=false` is covered in
+    /// the recorder/host tests; here `audioCueOnRecord=false`), starting
+    /// must not play a cue and stopping must not play one either — the
+    /// stop branch only cancels an in-flight sound.
+    #[test]
+    fn both_switches_off_never_execute_cue_playback_on_start_or_stop() {
+        let start = recording_cue_decision(true, false);
+        assert!(!start.allowed);
+        assert!(!start.executed);
+        assert_eq!(start.action, RecordingCueAction::None);
+        let stop = recording_cue_decision(false, false);
+        assert!(!stop.allowed);
+        assert!(!stop.executed);
+        assert_eq!(stop.action, RecordingCueAction::Stop);
+    }
+
+    #[test]
+    fn cue_enabled_preserves_start_playback_and_stop_cancellation() {
+        let start = recording_cue_decision(true, true);
+        assert!(start.allowed);
+        assert!(start.executed);
+        assert_eq!(start.action, RecordingCueAction::PlayStart);
+        let stop = recording_cue_decision(false, true);
+        assert_eq!(stop.action, RecordingCueAction::Stop);
+        assert!(!stop.executed);
+    }
+}
+
 impl SettingsRuntime for Linux {
     fn prepare(
         &self,
@@ -120,13 +187,24 @@ impl Platform for Linux {
             .monitor(preview.device, preview.level, preview.renewal)
     }
     fn preview_cue(&self) {
+        // Preview is an explicit user action in Settings; it is not gated
+        // by audio_cue_on_record (the switch gates recording cues only).
+        eprintln!("[linux] cue-decision action=\"preview\" stage=\"cue\" cue_allowed=true cue_executed=true");
         openless_linux_host::play_cue_start();
     }
     fn recording(&self, active: bool, cue: bool) {
-        if active && cue {
-            openless_linux_host::play_cue_start();
-        } else if !active {
-            openless_linux_host::play_cue_stop();
+        let decision = recording_cue_decision(active, cue);
+        eprintln!(
+            "[linux] recording-cue action={} stage=\"cue\" audio_cue_on_record={} cue_allowed={} cue_executed={}",
+            if active { "\"start\"" } else { "\"stop\"" },
+            cue,
+            decision.allowed,
+            decision.executed
+        );
+        match decision.action {
+            RecordingCueAction::PlayStart => openless_linux_host::play_cue_start(),
+            RecordingCueAction::Stop => openless_linux_host::play_cue_stop(),
+            RecordingCueAction::None => {}
         }
     }
     fn reference_feedback(&self, id: openless_core::SessionId) -> (u32, Option<String>) {

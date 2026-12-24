@@ -359,6 +359,16 @@ mod tests {
         assert!(!error.is_target_unavailable());
     }
 
+    #[tokio::test]
+    async fn unsupported_no_writable_target_does_not_write_clipboard() {
+        let session = AccessibilitySession::new(None, true);
+        let error = session.finish("不得写剪贴板 transcript-295".into()).await.unwrap_err();
+        assert_eq!(error.code, BackendErrorCode::Unsupported);
+        assert!(error.message.contains("No writable input target"));
+        assert!(error.message.contains("clipboard unchanged"));
+        assert!(!error.message.contains("不得写剪贴板"));
+    }
+
     #[test]
     fn synthetic_paste_is_never_an_automatic_fallback() {
         let priority = InsertionBackendPriorityHandle::default();
