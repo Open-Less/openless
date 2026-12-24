@@ -160,15 +160,39 @@ class ImeToolKeyboardEntryTest {
             val formList = panel.findViewWithTag<View>("ime-keyboard-form-list")
             assertNotNull(formList)
             assertTrue("form-list height >0 at narrow height: ${formList!!.height}", formList.height > 0)
+            // R80: popup <=144dp wide (was 160dp), footer cells ~28dp (was
+            // 36dp), and the mode ScrollView shows no scrollbar while still
+            // scrolling below.
+            assertTrue("popup width <=144dp R80: ${popup.width}px", popup.width <= (144 * density).toInt())
+            assertFalse("R80: no visible vertical scrollbar", scroll!!.isVerticalScrollBarEnabled)
+            assertFalse("R80: no visible horizontal scrollbar", scroll.isHorizontalScrollBarEnabled)
+            assertTrue("form-list height ~30dp R80: ${formList.height}px", formList.height in (28 * density).toInt()..(34 * density).toInt())
             for (f in listOf("normal", "thumb", "onehand", "floating")) {
                 val cell = panel.findViewWithTag<View>("ime-keyboard-form-$f")
                 assertNotNull("form-$f at narrow height", cell)
                 assertTrue("form-$f clickable", cell!!.isClickable)
                 assertTrue("form-$f height >=20dp (${cell.height}px)", cell.height >= (20 * density).toInt())
+                assertTrue("form-$f height ~28dp R80 (${cell.height}px)", cell.height in (26 * density).toInt()..(30 * density).toInt())
             }
-            val content = scroll!!.getChildAt(0) as View
+            val content = scroll!!.getChildAt(0) as ViewGroup
             val maxScroll = (content.height - scroll.height).coerceAtLeast(0)
             assertTrue("mode list must be scrollable at narrow height (maxScroll=$maxScroll)", maxScroll > 0)
+            // No half-rows at either end (360x300dp): the viewport height and
+            // the maximum scroll offset must both be whole multiples of the
+            // uniform mode-row pitch, so the initial screen (scrollY=0) shows
+            // whole rows only and the last screen's first row is whole too.
+            val rowCount = content.childCount
+            assertTrue("mode list must have rows", rowCount > 0)
+            val rowH = content.height / rowCount
+            assertTrue("uniform mode-row pitch: content must divide evenly ($rowH x $rowCount = ${content.height})",
+                rowH > 0 && rowH * rowCount == content.height)
+            assertEquals("initial: scrollY must start row-aligned at the top", 0, scroll.scrollY)
+            assertEquals("initial: viewport height must be whole rows (no half row at bottom)",
+                0, scroll.height % rowH)
+            assertEquals("end: maxScroll must be whole rows (no half row at top of last screen)",
+                0, maxScroll % rowH)
+            assertTrue("four whole rows must fit at 360x300dp (viewport=$rowH x ${scroll.height / rowH})",
+                scroll.height / rowH >= 4)
             scroll.scrollTo(0, maxScroll)
             size360()
             val last = panel.findViewWithTag<View>("ime-system-input-method")

@@ -157,7 +157,9 @@ internal class ImeKeyboardModePopup(
             setStroke(dp(1), palette.separator)
         }
         elevation = dpf(6f)
-        setPadding(dp(4), dp(3), dp(4), dp(3))
+        // 360x300dp budget (see MODE_ROW_DP): vertical padding is 2dp (was
+        // 3dp) so the capped card can fit four whole mode rows.
+        setPadding(dp(4), dp(2), dp(4), dp(2))
 
         // Top: centred vertical list of keyboard modes (normal rows, no grid)
         // inside a ScrollView tagged ime-keyboard-mode-scroll; the footer
@@ -170,7 +172,11 @@ internal class ImeKeyboardModePopup(
         modeScrollView = ScrollView(context).apply {
             tag = "ime-keyboard-mode-scroll"
             isFillViewport = false
-            isVerticalScrollBarEnabled = true
+            // R80: no visible scrollbar on the right edge; touch/drag scrolling
+            // and slide-to-select are unaffected (scrollability is separate
+            // from scrollbar rendering on Android).
+            isVerticalScrollBarEnabled = false
+            isHorizontalScrollBarEnabled = false
             overScrollMode = OVER_SCROLL_IF_CONTENT_SCROLLS
             addView(modeColumn, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
         }
@@ -210,8 +216,9 @@ internal class ImeKeyboardModePopup(
                 setOnClickListener { onMode(choice.id) }
             }
             modeRowViews += choice.id to row
-            // 28dp row (ETS 38vp row incl. padding) keeps a usable touch point on narrow screens.
-            modeColumn.addView(row, LayoutParams(LayoutParams.MATCH_PARENT, dp(28)))
+            // MODE_ROW_DP pitch: four whole rows must fit the 300dp-host cap
+            // (see the constant), while staying a usable touch target.
+            modeColumn.addView(row, LayoutParams(LayoutParams.MATCH_PARENT, dp(MODE_ROW_DP)))
         }
         // WRAP_CONTENT (no weight, which would layout to 0 under AT_MOST):
         // onMeasure caps this region under an AT_MOST height so it is the
@@ -246,7 +253,7 @@ internal class ImeKeyboardModePopup(
                 }
                 setOnClickListener { systemAction() }
             }
-            modeColumn.addView(systemRow, LayoutParams(LayoutParams.MATCH_PARENT, dp(28)))
+            modeColumn.addView(systemRow, LayoutParams(LayoutParams.MATCH_PARENT, dp(MODE_ROW_DP)))
         }
 
         // Divider between the mode list and the form row.
@@ -293,8 +300,12 @@ internal class ImeKeyboardModePopup(
                 setOnClickListener { onForm(form.form) }
             }
             formCellViews += form.id to cell
-            formRow.addView(cell, LayoutParams(0, dp(36), 1f).apply {
-                setMargins(dp(2), dp(2), dp(2), dp(2))
+            // R80: footer cells shrink 36dp -> 28dp tall (side margins stay
+            // 1dp so the four cells still fill the footer width as touch
+            // targets); the freed height goes to the mode scroll region
+            // above under a height cap (see onMeasure), not to decoration.
+            formRow.addView(cell, LayoutParams(0, dp(FORM_CELL_DP), 1f).apply {
+                setMargins(dp(FORM_CELL_MARGIN_DP), dp(FORM_CELL_MARGIN_DP), dp(FORM_CELL_MARGIN_DP), dp(FORM_CELL_MARGIN_DP))
             })
         }
         formRowView = formRow
@@ -309,8 +320,12 @@ internal class ImeKeyboardModePopup(
      * icon-only form row stays compact and centred. A height cap shrinks only
      * the [modeScrollView] region: the divider + fixed form footer are
      * measured at their natural height first, and the scroll region takes the
-     * remaining height (at least [MIN_MODE_ROW_DP] so a row stays touchable).
-     * Without a cap the card is its natural height (no scroll).
+     * remaining height (at least [MODE_ROW_DP] so a row stays touchable).
+     * The scroll region is then snapped DOWN to a whole number of
+     * [MODE_ROW_DP] rows: at scrollY=0 that shows only whole rows, and
+     * because the content height is also a whole number of rows, the
+     * maximum scroll offset is row-aligned too, so the last screen shows
+     * only whole rows. Without a cap the card is its natural height.
      */
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
         if (MeasureSpec.getMode(widthMeasureSpec) == MeasureSpec.UNSPECIFIED) {
@@ -333,9 +348,15 @@ internal class ImeKeyboardModePopup(
             val footerSpec = MeasureSpec.makeMeasureSpec(width - paddingLeft - paddingRight, MeasureSpec.EXACTLY)
             formRowView.measure(footerSpec, MeasureSpec.makeMeasureSpec(0, MeasureSpec.UNSPECIFIED))
             val footerH = formRowView.measuredHeight
-            val minRegion = (MIN_MODE_ROW_DP * density).toInt()
-            val naturalRegion = (modeColumnView.childCount * (MIN_MODE_ROW_DP * density).toInt()).coerceAtLeast(minRegion)
-            val regionH = (heightCap - topBottomPad - dividerH - footerH).coerceIn(minRegion, naturalRegion)
+            val rowPx = (MODE_ROW_DP * density).toInt()
+            val minRegion = rowPx
+            val naturalRegion = (modeColumnView.childCount * rowPx).coerceAtLeast(minRegion)
+            val rawRegion = (heightCap - topBottomPad - dividerH - footerH).coerceIn(minRegion, naturalRegion)
+            // Snap down to whole rows (see MODE_ROW_DP): the leftover pixels
+            // stay unused below the scroll region instead of exposing a
+            // partial next row at scrollY=0 or a partial first row at the
+            // bottom (maxScroll = content - region stays a row multiple).
+            val regionH = (rawRegion / rowPx).coerceAtLeast(1) * rowPx
             val totalH = topBottomPad + regionH + dividerH + footerH
             measureChildrenCapped(exactWidth, regionH)
             setMeasuredDimension(width, totalH)
@@ -372,9 +393,9 @@ internal class ImeKeyboardModePopup(
     internal fun naturalCardHeightPx(): Int {
         if (!::modeColumnView.isInitialized || !::formRowView.isInitialized) return measuredHeight
         val density = resources.displayMetrics.density
-        val modeH = (modeColumnView.childCount * (MIN_MODE_ROW_DP * density).toInt())
+        val modeH = (modeColumnView.childCount * (MODE_ROW_DP * density).toInt())
         val dividerH = dpf(5f).toInt()
-        return paddingTop + paddingBottom + modeH + dividerH + formRowView.measuredHeight.coerceAtLeast((36 * density).toInt() + (4 * density).toInt())
+        return paddingTop + paddingBottom + modeH + dividerH + formRowView.measuredHeight.coerceAtLeast((FORM_CELL_DP * density).toInt() + (2 * FORM_CELL_MARGIN_DP * density).toInt())
     }
 
     /** Scroll the mode list so the last row sits at the bottom of its viewport. */
@@ -497,7 +518,9 @@ internal class ImeKeyboardModePopup(
 
     /** Four 24-unit outline glyphs: full keyboard, split thumb halves, one-hand + arrows, floating window. */
     private fun drawFormIcon(canvas: Canvas, paint: Paint, id: String, cx: Float, cy: Float, extent: Float) {
-        val side = extent * .72f
+        // R80: slightly smaller glyph inside the (already shorter) footer
+        // cell; the cell bounds remain the full touch/slide hit area.
+        val side = extent * .66f
         if (side <= 0f) return
         val scale = side / 24f
         val stroke = dpf(1.55f).coerceAtLeast(1f)
@@ -587,9 +610,23 @@ internal class ImeKeyboardModePopup(
     internal val attached: Boolean get() = parent != null
 
     private companion object {
-        const val MAX_CARD_WIDTH_DP = 160
-        // Minimum touchable mode-row height retained while scrolling.
-        const val MIN_MODE_ROW_DP = 28
+        // R80: slightly narrower than the previous 160dp card.
+        const val MAX_CARD_WIDTH_DP = 144
+        // R80: form footer cell height (was 36dp) and its outer margin;
+        // footer row total is FORM_CELL_DP + 2*FORM_CELL_MARGIN_DP = 30dp.
+        const val FORM_CELL_DP = 28
+        const val FORM_CELL_MARGIN_DP = 1
+        // Mode-row pitch. 300dp-host budget (density-independent, in dp):
+        // the anchor sits above the bottom keyboard row, leaving ~136dp of
+        // card height; fixed overhead is vertical padding 2+2 + divider 5 +
+        // form footer 30 (28dp cells + 1dp margins) = 39dp, leaving ~97dp
+        // for the scroll region. At 28dp rows that is 3.5 rows, so the
+        // fourth row (initial) and first row (scrolled to bottom) showed
+        // as half-rows. At 24dp the region fits four whole rows (96dp,
+        // snapped down in onMeasure) and content 7x24=168dp leaves
+        // maxScroll 72dp = exactly 3 rows, so both ends are row-aligned.
+        // 24dp remains a touchable row for the auto-sized 9..12sp labels.
+        const val MODE_ROW_DP = 24
     }
 
 
