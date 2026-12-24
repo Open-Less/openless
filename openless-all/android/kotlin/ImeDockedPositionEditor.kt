@@ -165,6 +165,41 @@ internal class ImeDockedPositionEditor(
                 OpenLessImeService.MIN_KEYBOARD_RAISE_DP,
                 OpenLessImeService.MAX_KEYBOARD_RAISE_DP,
             )
+        /** Bottom-edge drag geometry: the absolute screen top and both
+         *  sides stay fixed while the bottom edge follows the finger.
+         *  The docked host is bottom-anchored and measures
+         *  `panelPx + raisePx` (Service `RaisedKeyboardHost`), so with the
+         *  window bottom fixed, `topAbs = windowBottomAbs - (panel+raise)Px`:
+         *  keeping the dp sum `panel + raise` constant is exactly what fixes
+         *  the top edge. Dragging the bottom edge down therefore transfers dp
+         *  from raise into panel, dragging it up transfers dp from panel into
+         *  raise. The requested panel is clamped to the intersection of the
+         *  panel bounds with the bounds implied by the raise range at this
+         *  constant sum, so an overshooting finger stops cleanly at the joint
+         *  boundary instead of jittering between the two clamps.
+         *  Pure/deterministic from the drag-start pair, so repeated MOVE
+         *  events past a boundary always resolve to the same pair. */
+        fun bottomDragPanelRaise(startPanelDp: Int, startRaiseDp: Int, dragDownDp: Int): Pair<Int, Int> {
+            val minPanel = OpenLessImeService.MIN_KEYBOARD_HEIGHT_DP
+            val maxPanel = OpenLessImeService.MAX_KEYBOARD_HEIGHT_DP
+            val minRaise = OpenLessImeService.MIN_KEYBOARD_RAISE_DP
+            val maxRaise = OpenLessImeService.MAX_KEYBOARD_RAISE_DP
+            val totalDp = (startPanelDp + startRaiseDp).coerceIn(minPanel + minRaise, maxPanel + maxRaise)
+            val panelLo = maxOf(minPanel, totalDp - maxRaise)
+            val panelHi = minOf(maxPanel, totalDp - minRaise)
+            if (panelHi < panelLo) {
+                val panel = startPanelDp.coerceIn(minPanel, maxPanel)
+                return panel to (totalDp - panel).coerceIn(minRaise, maxRaise)
+            }
+            val panel = (startPanelDp + dragDownDp).coerceIn(panelLo, panelHi)
+            return panel to (totalDp - panel)
+        }
+        /** Finger travel for a bottom-edge drag as dp (positive = finger moved
+         *  down, growing the panel). Rounded, not truncated, so a finger that
+         *  moved an exact number of dp in px lands on that dp at fractional
+         *  densities instead of losing a dp to float truncation. */
+        fun bottomDragDownDp(downRawY: Float, rawY: Float, density: Float): Int =
+            if (density > 0f) ((rawY - downRawY) / density).roundToInt() else 0
         const val STATUS_TOP_DP = 30
         const val STATUS_HEIGHT_DP = 32
         const val EDGE_MARGIN_DP = 24
@@ -310,8 +345,8 @@ internal class ImeDockedPositionEditor(
         val top = handle("ime-position-height", "上下拖动调整键盘高度", true)
         topHandle = top
         addView(top, LayoutParams(LayoutParams.MATCH_PARENT, dp(32), Gravity.TOP))
-        // Bottom edge = overall keyboard height (see handle()); the separate
-        // move button owns the raise/lift drag.
+        // Bottom edge: moves only the bottom edge (panel<->raise transfer at
+        // a constant sum, see handle()); the move button owns whole-keyboard lift.
         val bottom = handle("ime-position-raise", "上下拖动调整整体键盘高度", false)
         bottomHandle = bottom
         addView(bottom, LayoutParams(LayoutParams.MATCH_PARENT, dp(32), Gravity.BOTTOM))
@@ -425,7 +460,7 @@ internal class ImeDockedPositionEditor(
                         }
                         MotionEvent.ACTION_MOVE, MotionEvent.ACTION_UP -> {
                             val next = raiseForDrag(moveStartRaise, ((moveDownY - event.rawY) / density).toInt())
-                            if (next != raiseDp) { raiseDp = next; preview() }
+                            if (next != raiseDp) { raiseDp = next; reset = false; preview() }
                             if (event.actionMasked == MotionEvent.ACTION_UP) {
                                 activeEdge = null; invalidate()
                                 parent?.requestDisallowInterceptTouchEvent(false)
@@ -489,18 +524,32 @@ internal class ImeDockedPositionEditor(
                     parent?.requestDisallowInterceptTouchEvent(true)
                 }
                 MotionEvent.ACTION_MOVE, MotionEvent.ACTION_UP -> {
-                    // Both the top and the bottom edge resize the overall
-                    // keyboard height. The bottom edge used to lift the whole
-                    // keyboard (raise-only); dragging it now grows/shrinks
-                    // panelDp just like the top edge, keeping raiseDp (the
-                    // move button's lift) untouched. The docked host stays
-                    // bottom-anchored (RaisedKeyboardHost), so a taller panel
-                    // extends upwards instead of pushing the bottom edge down.
-                    val delta = ((downY - event.rawY) / density).toInt()
-                    val nextHeight = heightForDrag(startHeight, delta)
-                    if (nextHeight != panelDp) {
-                        panelDp = nextHeight
-                        preview()
+                    if (height) {
+                        // Top edge: resize the panel toward/away from the
+                        // fixed bottom (raise and sides untouched).
+                        val delta = ((downY - event.rawY) / density).toInt()
+                        val nextHeight = heightForDrag(startHeight, delta)
+                        if (nextHeight != panelDp) {
+                            panelDp = nextHeight
+                            reset = false
+                            preview()
+                        }
+                    } else {
+                        // Bottom edge: bottom follows the finger while the
+                        // screen top and sides stay fixed, i.e. the sum
+                        // panel+raise is constant (see bottomDragPanelRaise).
+                        // Drag down: panel grows, raise shrinks by the same
+                        // amount (clamped jointly); drag up: the reverse.
+                        val (nextPanel, nextRaise) = bottomDragPanelRaise(
+                            startHeight, startRaise,
+                            bottomDragDownDp(downY, event.rawY, density),
+                        )
+                        if (nextPanel != panelDp || nextRaise != raiseDp) {
+                            panelDp = nextPanel
+                            raiseDp = nextRaise
+                            reset = false
+                            preview()
+                        }
                     }
                     if (event.actionMasked == MotionEvent.ACTION_UP) parent?.requestDisallowInterceptTouchEvent(false)
                 }

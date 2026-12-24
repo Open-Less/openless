@@ -36,12 +36,13 @@ class ImeNavigationAcceptanceTest {
             all(tools).single { it.contentDescription == "键盘大小与位置" }.performClick()
             assertNotNull(panel.findViewWithTag<View>("ime-position-editor"))
             val prefs = c.getSharedPreferences("openless_ime_ui", Context.MODE_PRIVATE)
-            // Height semantics: top/bottom edges resize the overall height;
-            // the raise/lift lives on the move button (ime-position-move).
+            // Geometry (a278size): top edge resizes the panel, move button
+            // owns whole-keyboard lift, and the bottom edge moves only the
+            // bottom edge at a constant panel+raise sum (absolute top fixed).
             // The handles share one editor, so expectations are cumulative:
             // height drag 300->340, bottom drag 340->380 (340+40, below the
             // 420 ceiling; the ceiling itself is exercised below).
-            for ((id, key, expected) in listOf(Triple("height", "keyboard_height_dp", 340), Triple("move", "keyboard_raise_dp", 40), Triple("raise", "keyboard_height_dp", 380))) {
+            for ((id, key, expected) in listOf(Triple("height", "keyboard_height_dp", 340), Triple("move", "keyboard_raise_dp", 40), Triple("raise", "keyboard_height_dp", 300))) {
                 val handle = panel.findViewWithTag<View>("ime-position-$id")
                 val moved = 200f - 40 * c.resources.displayMetrics.density
                 val editor = requireNotNull(panel.positionEditor)
@@ -58,27 +59,29 @@ class ImeNavigationAcceptanceTest {
                 assertFalse(prefs.contains(key))
                 assertEquals(expected, if (id == "move") editor.raiseDp else editor.panelDp)
                 if (id == "raise") {
-                    // Bottom edge = overall height: after the up-drag above the
-                    // panel sits at 380 (340+40) and the move-button raise is
-                    // untouched. An overshooting up-drag clamps at the 420
-                    // ceiling; a downward drag then walks it back inside the
-                    // bounds, and the move button still owns the lift (40 from
-                    // the move segment above; the bottom edge never touches it).
-                    assertEquals(40, editor.raiseDp)
+                    // Bottom edge (constant sum): after the up-drag above the
+                    // panel sits at 300 (340-40) and the raise at 80 (40+40).
+                    // A huge up-drag joint-clamps at raise=120/panel=260;
+                    // a downward drag then walks it back inside the bounds.
+                    // The absolute top never moves (panel+raise constant).
+                    assertEquals(80, editor.raiseDp)
+                    val totalDp = editor.panelDp + editor.raiseDp
                     send(MotionEvent.ACTION_DOWN, 200f)
                     send(MotionEvent.ACTION_MOVE, 200f - 200 * c.resources.displayMetrics.density)
-                    assertEquals(420, editor.panelDp)
-                    assertEquals(40, editor.raiseDp)
+                    assertEquals(260, editor.panelDp)
+                    assertEquals(120, editor.raiseDp)
+                    assertEquals(totalDp, editor.panelDp + editor.raiseDp)
                     send(MotionEvent.ACTION_UP, 200f - 200 * c.resources.displayMetrics.density)
-                    assertEquals(420, editor.panelDp)
-                    assertEquals(40, editor.raiseDp)
+                    assertEquals(260, editor.panelDp)
+                    assertEquals(120, editor.raiseDp)
                     send(MotionEvent.ACTION_DOWN, 200f)
                     send(MotionEvent.ACTION_MOVE, 200f + 40 * c.resources.displayMetrics.density)
-                    assertEquals(380, editor.panelDp)
-                    assertEquals(40, editor.raiseDp)
+                    assertEquals(300, editor.panelDp)
+                    assertEquals(80, editor.raiseDp)
+                    assertEquals(totalDp, editor.panelDp + editor.raiseDp)
                     send(MotionEvent.ACTION_UP, 200f + 40 * c.resources.displayMetrics.density)
-                    assertEquals(380, editor.panelDp)
-                    assertEquals(40, editor.raiseDp)
+                    assertEquals(300, editor.panelDp)
+                    assertEquals(80, editor.raiseDp)
                     assertFalse(prefs.contains("keyboard_height_dp"))
                     assertFalse(prefs.contains("keyboard_raise_dp"))
                 }
@@ -105,17 +108,18 @@ class ImeNavigationAcceptanceTest {
             assertEquals(40, reopened.raiseDp)
             sendTo(moveHandle, MotionEvent.ACTION_UP, 200f - 40 * c.resources.displayMetrics.density)
             val bottomHandle = panel.findViewWithTag<View>("ime-position-raise")
+            // Bottom edge up 40dp at constant sum 340 (300+40): panel 260, raise 80.
             sendTo(bottomHandle, MotionEvent.ACTION_DOWN, 200f)
             sendTo(bottomHandle, MotionEvent.ACTION_MOVE, 200f - 40 * c.resources.displayMetrics.density)
-            assertEquals(340, reopened.panelDp)
-            assertEquals(40, reopened.raiseDp)
+            assertEquals(260, reopened.panelDp)
+            assertEquals(80, reopened.raiseDp)
             sendTo(bottomHandle, MotionEvent.ACTION_UP, 200f - 40 * c.resources.displayMetrics.density)
             assertFalse(prefs.contains("keyboard_height_dp"))
             assertFalse(prefs.contains("keyboard_raise_dp"))
             panel.findViewWithTag<View>("ime-position-confirm").performClick()
             assertNull(panel.findViewWithTag<View>("ime-position-editor"))
-            assertEquals(340, prefs.getInt("keyboard_height_dp", -1))
-            assertEquals(40, prefs.getInt("keyboard_raise_dp", -1))
+            assertEquals(260, prefs.getInt("keyboard_height_dp", -1))
+            assertEquals(80, prefs.getInt("keyboard_raise_dp", -1))
             assertEquals(13 + 1 + 2 + 1, changes) // reopen, move and resize previews, confirm
         }
     }

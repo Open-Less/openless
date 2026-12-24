@@ -26,9 +26,11 @@ class ImeDockedPositionEditorTest {
             MotionEvent.obtain(0, 1, action, 10f, y, 0).also { view.dispatchTouchEvent(it); it.recycle() }
         }
     }
-    // Height semantics: the bottom edge (ime-position-raise) now resizes the
-    // overall keyboard height just like the top edge, and the raise/lift is
-    // owned by the move button (ime-position-move) instead.
+    // Geometry (a278size): the bottom edge (ime-position-raise) moves only
+    // the bottom edge at a constant panel+raise sum (absolute top/sides
+    // fixed); the top edge resizes the panel; the move button owns lift.
+    private fun absTop(editor: ImeDockedPositionEditor, windowBottomAbs: Int, density: Float): Int =
+        windowBottomAbs - ((editor.panelDp + editor.raiseDp) * density).toInt()
     private fun dragMove(editor: View, delta: Float) {
         drag(editor.findViewWithTag<View>("ime-position-move"), delta)
     }
@@ -48,18 +50,23 @@ class ImeDockedPositionEditorTest {
             assertEquals(120, editor.raiseDp)
             assertEquals(before, prefs.all)
             assertEquals(2, previews)
-            // Bottom edge = overall height now: it clamps to the same height
-            // bound and must not touch the raise owned by the move button.
+            // Bottom edge (constant sum; top edge above already floored the
+            // panel at 220, raise is at the 120 ceiling): dragging up is a
+            // joint clamp no-op (panel 220/raise 120 already), dragging down
+            // transfers dp raise->panel (panel 340/raise 0).
             drag(editor.findViewWithTag("ime-position-height"), 10000f)
             assertEquals(220, editor.panelDp)
             drag(editor.findViewWithTag("ime-position-raise"), -10000f)
-            assertEquals(420, editor.panelDp)
-            assertEquals(120, editor.raiseDp)
-            drag(editor.findViewWithTag("ime-position-raise"), 10000f)
             assertEquals(220, editor.panelDp)
             assertEquals(120, editor.raiseDp)
+            drag(editor.findViewWithTag("ime-position-raise"), 10000f)
+            assertEquals(340, editor.panelDp)
+            assertEquals(0, editor.raiseDp)
             assertEquals(before, prefs.all)
-            assertEquals(5, previews)
+            // previews: top drag, move drag, downward top drag, downward
+            // bottom drag = 4; the upward bottom drag at the joint clamp
+            // (panel 220/raise 120) is a no-op and previews nothing.
+            assertEquals(4, previews)
             editor.findViewWithTag<View>("ime-position-reset").performClick()
             assertEquals(300, editor.panelDp); assertEquals(0, editor.raiseDp)
             editor.findViewWithTag<View>("ime-position-cancel").performClick()
@@ -90,21 +97,31 @@ class ImeDockedPositionEditorTest {
             assertEquals(120, editor.raiseDp)
             assertEquals("preview changes must not reach IME preferences", before, prefs.all)
             assertTrue(previews >= 3)
-            // Bottom edge path (overall height, bounds + confirm) -- see above.
+            // Bottom edge (constant sum 540): the pair already sits at the
+            // joint endpoint panel=420/raise=120, so both directions are
+            // no-ops; lowering the raise first opens a transfer range.
             drag(editor.findViewWithTag("ime-position-raise"), 10000f)
-            assertEquals(220, editor.panelDp)
+            assertEquals(420, editor.panelDp)
             assertEquals(120, editor.raiseDp)
             assertEquals("preview changes must not reach IME preferences", before, prefs.all)
             drag(editor.findViewWithTag("ime-position-raise"), -10000f)
             assertEquals(420, editor.panelDp)
             assertEquals(120, editor.raiseDp)
+            dragMove(editor, 10000f)
+            assertEquals(0, editor.raiseDp)
+            drag(editor.findViewWithTag("ime-position-raise"), -10000f)
+            assertEquals(300, editor.panelDp)
+            assertEquals(120, editor.raiseDp)
             assertEquals("preview changes must not reach IME preferences", before, prefs.all)
 
+            assertTrue(previews >= 5)
             editor.findViewWithTag<View>("ime-position-confirm").performClick()
             assertTrue(closed)
-            assertEquals(420, prefs.getInt("keyboard_height_dp", 0))
+            assertEquals(300, prefs.getInt("keyboard_height_dp", 0))
             assertEquals(120, prefs.getInt("keyboard_raise_dp", 0))
-            assertFalse(prefs.contains("keyboard_side_inset_dp"))
+            // Once a drag leaves the reset defaults the confirm writes the
+            // draft explicitly, including the still-zero side inset.
+            assertEquals(0, prefs.getInt("keyboard_side_inset_dp", -1))
         }
     }
 
@@ -167,8 +184,8 @@ class ImeDockedPositionEditorTest {
             dragMove(editor, 10000f)
             assertEquals(220, editor.panelDp)
             assertEquals(0, editor.raiseDp)
-            // Bottom edge shrinks overall height to the same lower limit and
-            // leaves the move-button raise alone.
+            // Bottom edge at the joint floor (panel 220/raise 0) is a no-op:
+            // no dp can transfer either way at constant sum 220.
             drag(editor.findViewWithTag("ime-position-raise"), 10000f)
             assertEquals(220, editor.panelDp)
             assertEquals(0, editor.raiseDp)
@@ -204,14 +221,59 @@ class ImeDockedPositionEditorTest {
             assertEquals(300, editor.panelDp)
             assertEquals(20, prefs.getInt("keyboard_raise_dp", -1))
             assertEquals(300, prefs.getInt("keyboard_height_dp", -1))
-            // Confirm via the bottom edge (overall height) persists height only.
+            // Confirm via the bottom edge persists BOTH transferred values:
+            // from 300/120 dragging up 10000dp clamps at raise=120/panel=300
+            // already, so first move the raise down, then drag back up.
+            dragMove(editor, 10000f)
+            assertEquals(0, editor.raiseDp)
             drag(editor.findViewWithTag("ime-position-raise"), -10000f)
-            assertEquals(420, editor.panelDp)
-            assertEquals(20, editor.raiseDp)
+            assertEquals(220, editor.panelDp)
+            assertEquals(80, editor.raiseDp)
             editor.findViewWithTag<View>("ime-position-confirm").performClick()
             assertEquals(2, closed)
-            assertEquals(420, prefs.getInt("keyboard_height_dp", -1))
-            assertEquals(20, prefs.getInt("keyboard_raise_dp", -1))
+            assertEquals(220, prefs.getInt("keyboard_height_dp", -1))
+            assertEquals(80, prefs.getInt("keyboard_raise_dp", -1))
+        }
+    }
+    @Test fun bottomDragRealGeometryTopAndSidesFixedBottomFollowsFinger() {
+        Robolectric.buildActivity(Activity::class.java).setup().use { owner ->
+            val c = owner.get(); val prefs = c.getSharedPreferences("openless_ime_ui", 0)
+            prefs.edit().clear().putInt("keyboard_height_dp", 300).putInt("keyboard_raise_dp", 80)
+                .putInt("keyboard_side_inset_dp", 16).apply()
+            var closed = false
+            val editor = ImeDockedPositionEditor(c, prefs, {}, { closed = true })
+            c.setContentView(editor); layout(editor)
+            val density = c.resources.displayMetrics.density
+            val windowBottomAbs = 2400
+            val startTop = absTop(editor, windowBottomAbs, density)
+            val startLeft = editor.findViewWithTag<View>("ime-position-left").left
+            val startRight = editor.findViewWithTag<View>("ime-position-right").right
+            // Down 40dp: panel +40, raise -40, top/sides fixed.
+            drag(editor.findViewWithTag("ime-position-raise"), 40 * density)
+            assertEquals(340, editor.panelDp); assertEquals(40, editor.raiseDp)
+            assertEquals(startTop, absTop(editor, windowBottomAbs, density))
+            assertEquals(startLeft, editor.findViewWithTag<View>("ime-position-left").left)
+            assertEquals(startRight, editor.findViewWithTag<View>("ime-position-right").right)
+            // Up past the raise ceiling: joint clamp, still no top movement.
+            drag(editor.findViewWithTag("ime-position-raise"), -10000f)
+            assertEquals(260, editor.panelDp); assertEquals(120, editor.raiseDp)
+            assertEquals(startTop, absTop(editor, windowBottomAbs, density))
+            // Cancel gesture on the bottom edge rolls back BOTH quantities.
+            val bottom = editor.findViewWithTag<View>("ime-position-raise")
+            fun send(action: Int, y: Float) {
+                val e = MotionEvent.obtain(0, 1, action, 540f, y, 0)
+                try { bottom.dispatchTouchEvent(e) } finally { e.recycle() }
+            }
+            send(MotionEvent.ACTION_DOWN, 500f)
+            send(MotionEvent.ACTION_MOVE, 500f + 30 * density)
+            assertEquals(290, editor.panelDp); assertEquals(90, editor.raiseDp)
+            send(MotionEvent.ACTION_CANCEL, 500f + 30 * density)
+            assertEquals(260, editor.panelDp); assertEquals(120, editor.raiseDp)
+            // Confirm persists both clamped values together.
+            editor.findViewWithTag<View>("ime-position-confirm").performClick()
+            assertTrue(closed)
+            assertEquals(260, prefs.getInt("keyboard_height_dp", -1))
+            assertEquals(120, prefs.getInt("keyboard_raise_dp", -1))
         }
     }
     @Test fun realServicePreviewsEveryMoveWithoutReplacingGestureOwnerAndFloatingHasNoDockedSpacer() {

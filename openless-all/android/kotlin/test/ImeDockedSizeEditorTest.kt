@@ -46,7 +46,7 @@ class ImeDockedSizeEditorTest {
         target
     }
 
-    // --- Pure overall-height math (bottom edge now resizes the whole keyboard) ---
+    // --- Pure height math: top edge resizes panel; bottom edge transfers dp between panel and raise ---
 
     @Test fun overallHeightGrowsWhenBottomEdgeDraggedUpAndShrinksWhenPulledDown() {
         val start = OpenLessImeService.DEFAULT_KEYBOARD_HEIGHT_DP
@@ -64,6 +64,142 @@ class ImeDockedSizeEditorTest {
             OpenLessImeService.MIN_KEYBOARD_HEIGHT_DP,
             ImeDockedPositionEditor.heightForDrag(240, -500),
         )
+    }
+
+    // --- Real bottom-edge geometry (task a278size): top/sides fixed, bottom follows finger ---
+
+    @Test fun bottomDragPureGeometryKeepsSumAndTransfersEqualAmounts() {
+        // Unclamped interior point: down transfers raise->panel, up reverses.
+        val down = ImeDockedPositionEditor.bottomDragPanelRaise(300, 80, 40)
+        assertEquals(340 to 40, down)
+        val up = ImeDockedPositionEditor.bottomDragPanelRaise(300, 80, -40)
+        assertEquals(260 to 120, up)
+        assertEquals(380, down.first + down.second)
+        assertEquals(380, up.first + up.second)
+        // Absolute screen top (windowBottomAbs - (panel+raise)Px) is identical.
+        val windowBottom = 2400
+        assertEquals(windowBottom - 380 * 2, windowBottom - (down.first + down.second) * 2)
+    }
+
+    @Test fun bottomDragPureJointClampStopsAtIntersectionWithoutOvershoot() {
+        // Panel floor side: total 380, panel 220 -> raise 160 is out of range,
+        // so the joint interval stops at panel=260/raise=120 (same as -50).
+        assertEquals(260 to 120, ImeDockedPositionEditor.bottomDragPanelRaise(300, 80, -200))
+        assertEquals(260 to 120, ImeDockedPositionEditor.bottomDragPanelRaise(300, 80, -80))
+        // Raise ceiling side: panel 300/raise 80 dragged up 50 -> raise hits 120, panel 260.
+        assertEquals(260 to 120, ImeDockedPositionEditor.bottomDragPanelRaise(300, 80, -50))
+        // Raise floor side: dragged down past raise=0 -> panel 380/raise 0.
+        assertEquals(380 to 0, ImeDockedPositionEditor.bottomDragPanelRaise(300, 80, 200))
+        // Panel ceiling with a large sum is reachable only until raise floors.
+        assertEquals(420 to 0, ImeDockedPositionEditor.bottomDragPanelRaise(400, 20, 200))
+        // Every overshoot resolves to the same pair (no jitter between clamps).
+        val a = ImeDockedPositionEditor.bottomDragPanelRaise(300, 80, -1000)
+        val b = ImeDockedPositionEditor.bottomDragPanelRaise(300, 80, -999)
+        assertEquals(a, b)
+        assertEquals(380, a.first + a.second)
+    }
+
+    @Test fun bottomEdgeUpDragFromRaiseZeroReallyTransfers() {
+        // Regression: from raise=0 a small upward bottom drag must really
+        // shrink the panel and grow raise (never clamped/threshold-swallowed).
+        assertEquals(290 to 10, ImeDockedPositionEditor.bottomDragPanelRaise(300, 0, -10))
+        assertEquals(300 to 0, ImeDockedPositionEditor.bottomDragPanelRaise(300, 0, 0))
+        assertEquals(300 to 0, ImeDockedPositionEditor.bottomDragPanelRaise(300, 0, 10))
+    }
+
+    @Test fun bottomDragDownDpRoundsAtFractionalDensity() {
+        // 27.5px at 2.75x = exactly 10dp; rounding lands on 10, truncation would give 9.
+        assertEquals(10, ImeDockedPositionEditor.bottomDragDownDp(0f, 27.5f, 2.75f))
+        assertEquals(-10, ImeDockedPositionEditor.bottomDragDownDp(27.5f, 0f, 2.75f))
+        assertEquals(0, ImeDockedPositionEditor.bottomDragDownDp(100f, 100f, 3f))
+        assertEquals(0, ImeDockedPositionEditor.bottomDragDownDp(0f, 10f, 0f))
+    }
+
+    @Test fun bottomDragGestureCancelRollsBackBothPanelAndRaise() {
+        Robolectric.buildActivity(Activity::class.java).setup().use { owner ->
+            val act = owner.get()
+            val prefs = act.getSharedPreferences("openless_ime_ui", Context.MODE_PRIVATE)
+            prefs.edit().putInt(OpenLessImeService.PREF_KEYBOARD_HEIGHT_DP, 300)
+                .putInt(OpenLessImeService.PREF_KEYBOARD_RAISE_DP, 80).commit()
+            val editor = ImeDockedPositionEditor(act, prefs, {}, {}, palette = ImePalette.resolve(false))
+            act.setContentView(editor)
+            layout(editor)
+            val bottom = editor.findViewWithTag<View>("ime-position-raise")!!
+            val startInset = editor.insetDp
+            val centerY = (bottom.top + bottom.bottom) / 2f + editor.top
+            fun send(action: Int, y: Float) {
+                val e = MotionEvent.obtain(0, 0, action, 540f, y, 0)
+                try { editor.dispatchTouchEvent(e) } finally { e.recycle() }
+            }
+            send(MotionEvent.ACTION_DOWN, centerY)
+            send(MotionEvent.ACTION_MOVE, centerY + dp(30).toFloat())
+            assertEquals(330, editor.panelDp)
+            assertEquals(50, editor.raiseDp)
+            assertEquals(startInset, editor.insetDp)
+            send(MotionEvent.ACTION_CANCEL, centerY + dp(30).toFloat())
+            assertEquals("cancel rolls back panel", 300, editor.panelDp)
+            assertEquals("cancel rolls back raise too", 80, editor.raiseDp)
+            assertEquals(300, prefs.getInt(OpenLessImeService.PREF_KEYBOARD_HEIGHT_DP, -1))
+            assertEquals(80, prefs.getInt(OpenLessImeService.PREF_KEYBOARD_RAISE_DP, -1))
+        }
+    }
+
+    @Test fun bottomEdgeUpDragFromRaiseZeroGestureAndConfirmPersist() {
+        Robolectric.buildActivity(Activity::class.java).setup().use { owner ->
+            val act = owner.get()
+            val prefs = act.getSharedPreferences("openless_ime_ui", Context.MODE_PRIVATE)
+            prefs.edit().putInt(OpenLessImeService.PREF_KEYBOARD_HEIGHT_DP, 300)
+                .putInt(OpenLessImeService.PREF_KEYBOARD_RAISE_DP, 0).commit()
+            var closed = 0
+            val editor = ImeDockedPositionEditor(act, prefs, {}, { closed++ }, palette = ImePalette.resolve(false))
+            act.setContentView(editor)
+            layout(editor)
+            assertEquals(0, editor.raiseDp)
+            val bottom = editor.findViewWithTag<View>("ime-position-raise")!!
+            fun send(action: Int, y: Float) {
+                val e = MotionEvent.obtain(0, 0, action, 540f, y, 0)
+                try { bottom.dispatchTouchEvent(e) } finally { e.recycle() }
+            }
+            // Up 10dp from raise=0: panel shrinks, raise grows, top fixed.
+            send(MotionEvent.ACTION_DOWN, 500f)
+            send(MotionEvent.ACTION_MOVE, 500f - dp(10).toFloat())
+            assertEquals(290, editor.panelDp); assertEquals(10, editor.raiseDp)
+            send(MotionEvent.ACTION_CANCEL, 500f - dp(10).toFloat())
+            assertEquals(300, editor.panelDp); assertEquals(0, editor.raiseDp)
+            send(MotionEvent.ACTION_DOWN, 500f)
+            send(MotionEvent.ACTION_MOVE, 500f - dp(10).toFloat())
+            assertEquals(290, editor.panelDp); assertEquals(10, editor.raiseDp)
+            send(MotionEvent.ACTION_UP, 500f - dp(10).toFloat())
+            editor.findViewWithTag<View>("ime-position-confirm")!!.performClick()
+            assertEquals(1, closed)
+            assertEquals(290, prefs.getInt(OpenLessImeService.PREF_KEYBOARD_HEIGHT_DP, -1))
+            assertEquals(10, prefs.getInt(OpenLessImeService.PREF_KEYBOARD_RAISE_DP, -1))
+        }
+    }
+
+    @Test fun topEdgeDragStillResizesPanelOnlyAndLeavesRaiseAndSides() {
+        Robolectric.buildActivity(Activity::class.java).setup().use { owner ->
+            val act = owner.get()
+            val prefs = act.getSharedPreferences("openless_ime_ui", Context.MODE_PRIVATE)
+            prefs.edit().putInt(OpenLessImeService.PREF_KEYBOARD_HEIGHT_DP, 300)
+                .putInt(OpenLessImeService.PREF_KEYBOARD_RAISE_DP, 40)
+                .putInt(ImeDockedPositionEditor.SIDE_INSET_KEY, 16).commit()
+            val editor = ImeDockedPositionEditor(act, prefs, {}, {}, palette = ImePalette.resolve(false))
+            act.setContentView(editor)
+            layout(editor)
+            val top = editor.findViewWithTag<View>("ime-position-height")!!
+            val centerY = (top.top + top.bottom) / 2f + editor.top
+            fun send(action: Int, y: Float) {
+                val e = MotionEvent.obtain(0, 0, action, 540f, y, 0)
+                try { editor.dispatchTouchEvent(e) } finally { e.recycle() }
+            }
+            send(MotionEvent.ACTION_DOWN, centerY)
+            send(MotionEvent.ACTION_MOVE, centerY - dp(40).toFloat())
+            assertEquals("top drag up grows panel", 340, editor.panelDp)
+            assertEquals("top drag leaves raise alone", 40, editor.raiseDp)
+            assertEquals("top drag leaves sides alone", 16, editor.insetDp)
+            send(MotionEvent.ACTION_UP, centerY - dp(40).toFloat())
+        }
     }
 
     // --- Translucent scrim (requirement 1) and no outer rectangle (requirement 2) ---
@@ -282,14 +418,14 @@ class ImeDockedSizeEditorTest {
         }
     }
 
-    // --- Bottom drag = overall height, move button = raise (requirement 4) ---
+    // --- Bottom drag = move only the bottom edge (top/sides fixed, panel<->raise); move button = raise ---
 
-    @Test fun bottomEdgeDragResizesOverallHeightAndLeavesRaiseUnchanged() {
+    @Test fun bottomEdgeDragKeepsTopFixedAndTransfersBetweenPanelAndRaise() {
         Robolectric.buildActivity(Activity::class.java).setup().use { owner ->
             val act = owner.get()
             val prefs = act.getSharedPreferences("openless_ime_ui", Context.MODE_PRIVATE)
             prefs.edit().putInt(OpenLessImeService.PREF_KEYBOARD_HEIGHT_DP, 300)
-                .putInt(OpenLessImeService.PREF_KEYBOARD_RAISE_DP, 0).commit()
+                .putInt(OpenLessImeService.PREF_KEYBOARD_RAISE_DP, 100).commit()
             var closed = 0
             val editor = ImeDockedPositionEditor(act, prefs, {}, { closed++ }, palette = ImePalette.resolve(false))
             act.setContentView(editor)
@@ -298,15 +434,19 @@ class ImeDockedSizeEditorTest {
             val centerY = (bottom.top + bottom.bottom) / 2f + editor.top
             val beforeHeight = editor.panelDp
             val beforeRaise = editor.raiseDp
-            // Drag the bottom edge up by 60dp: overall height grows, raise stays.
-            drag(editor, bottom, centerY, centerY - dp(60).toFloat())
-            assertEquals("bottom drag grows overall height", beforeHeight + 60, editor.panelDp)
-            assertEquals("bottom drag must not change raise/lift", beforeRaise, editor.raiseDp)
-            // Confirm persists the new overall height, not a raise.
+            // Drag the bottom edge DOWN by 60dp in screen space: the bottom
+            // edge follows the finger, the screen top stays fixed, so the
+            // panel grows by 60dp and the raise space below shrinks by 60dp
+            // (sum constant; clamped only by the joint bounds).
+            drag(editor, bottom, centerY, centerY + dp(60).toFloat())
+            assertEquals("bottom drag down grows panel", beforeHeight + 60, editor.panelDp)
+            assertEquals("bottom drag down shrinks raise by the same amount", beforeRaise - 60, editor.raiseDp)
+            assertEquals("panel+raise constant => absolute top fixed", beforeHeight + beforeRaise, editor.panelDp + editor.raiseDp)
+            // Confirm atomically persists BOTH transferred values.
             editor.findViewWithTag<View>("ime-position-confirm")!!.performClick()
             assertEquals(1, closed)
             assertEquals(beforeHeight + 60, prefs.getInt(OpenLessImeService.PREF_KEYBOARD_HEIGHT_DP, -1))
-            assertEquals(beforeRaise, prefs.getInt(OpenLessImeService.PREF_KEYBOARD_RAISE_DP, -1))
+            assertEquals(beforeRaise - 60, prefs.getInt(OpenLessImeService.PREF_KEYBOARD_RAISE_DP, -1))
         }
     }
 
@@ -315,21 +455,26 @@ class ImeDockedSizeEditorTest {
             val act = owner.get()
             val prefs = act.getSharedPreferences("openless_ime_ui", Context.MODE_PRIVATE)
             prefs.edit().putInt(OpenLessImeService.PREF_KEYBOARD_HEIGHT_DP, 300)
-                .putInt(OpenLessImeService.PREF_KEYBOARD_RAISE_DP, 20).commit()
+                .putInt(OpenLessImeService.PREF_KEYBOARD_RAISE_DP, 80).commit()
             var closed = 0
             val editor = ImeDockedPositionEditor(act, prefs, {}, { closed++ }, palette = ImePalette.resolve(false))
             act.setContentView(editor)
             layout(editor)
             val bottom = editor.findViewWithTag<View>("ime-position-raise")!!
             val centerY = (bottom.top + bottom.bottom) / 2f + editor.top
+            // Bottom edge UP 50dp: panel shrinks, raise grows by the same 50dp.
             drag(editor, bottom, centerY, centerY - dp(50).toFloat())
-            assertEquals(350, editor.panelDp)
+            // 80+50 would exceed the 120 raise ceiling: the joint clamp stops
+            // at raise=120/panel=260 (sum still constant), it does not overshoot.
+            assertEquals(260, editor.panelDp)
+            assertEquals(120, editor.raiseDp)
+            assertEquals(380, editor.panelDp + editor.raiseDp)
             editor.findViewWithTag<View>("ime-position-cancel")!!.performClick()
             assertEquals(1, closed)
             assertEquals("cancel rolls back to persisted height", 300, editor.panelDp)
-            assertEquals("cancel rolls back to persisted raise", 20, editor.raiseDp)
+            assertEquals("cancel rolls back to persisted raise", 80, editor.raiseDp)
             assertEquals(300, prefs.getInt(OpenLessImeService.PREF_KEYBOARD_HEIGHT_DP, -1))
-            assertEquals(20, prefs.getInt(OpenLessImeService.PREF_KEYBOARD_RAISE_DP, -1))
+            assertEquals(80, prefs.getInt(OpenLessImeService.PREF_KEYBOARD_RAISE_DP, -1))
         }
     }
 
@@ -380,7 +525,7 @@ class ImeDockedSizeEditorTest {
         bitmap.recycle()
     }
 
-    @Test fun regressionEditorRunsInActivityAndBottomDragDownShrinksHeight() {
+    @Test fun regressionEditorRunsInActivityAndBottomDragDownGrowsPanelAndShrinksRaise() {
         Robolectric.buildActivity(Activity::class.java).setup().use { owner ->
             val act = owner.get()
             assertTrue(
@@ -404,15 +549,18 @@ class ImeDockedSizeEditorTest {
             val beforeRaise = editor.raiseDp
             assertEquals(300, beforeHeight)
             assertEquals(10, beforeRaise)
-            // Drag the bottom edge DOWN by 40dp: overall height shrinks,
-            // raise stays (mirror of the up-drag in the test above).
+            // Drag the bottom edge DOWN by 40dp: panel grows by 40dp and the
+            // raise below shrinks by 40dp, so the absolute top stays fixed.
+            // Start raise is only 10dp, so the joint lower bound (raise>=0)
+            // stops the transfer at panel=310/raise=0 instead of overshooting.
             drag(editor, bottom, centerY, centerY + dp(40).toFloat())
-            assertEquals("bottom edge pulled down shrinks overall height", beforeHeight - 40, editor.panelDp)
-            assertEquals("raise must stay put on an overall-height drag", beforeRaise, editor.raiseDp)
+            assertEquals("bottom edge pulled down grows panel (joint-clamped at raise=0)", beforeHeight + 10, editor.panelDp)
+            assertEquals("raise shrinks by the transferred amount", 0, editor.raiseDp)
+            assertEquals("panel+raise constant => absolute top fixed", beforeHeight + beforeRaise, editor.panelDp + editor.raiseDp)
             editor.findViewWithTag<View>("ime-position-confirm")!!.performClick()
             assertEquals(1, closed)
-            assertEquals(beforeHeight - 40, prefs.getInt(OpenLessImeService.PREF_KEYBOARD_HEIGHT_DP, -1))
-            assertEquals(beforeRaise, prefs.getInt(OpenLessImeService.PREF_KEYBOARD_RAISE_DP, -1))
+            assertEquals(beforeHeight + 10, prefs.getInt(OpenLessImeService.PREF_KEYBOARD_HEIGHT_DP, -1))
+            assertEquals(0, prefs.getInt(OpenLessImeService.PREF_KEYBOARD_RAISE_DP, -1))
             }
             }
             }
