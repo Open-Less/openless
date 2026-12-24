@@ -8,6 +8,7 @@ import { initializeRime, createNativePinyin, prepareNativeLexicon, rimeRequest, 
 import { FUZZY_GROUP_IDS, applyFuzzyGroup, fuzzyGroupsFromMask, normalizeFuzzyMask, parseFuzzyGroups, serializeFuzzyGroups } from './ImeFuzzyPinyin';
 import { ImeVocabulary, optionalPackHit } from '../data/ImeVocabulary';
 import { idiomWordsSync, idiomShardCachedForQuery, initIdiomCache, idiomWordsAsyncValidated, captureIdiomToken, idiomTokenCurrent, idiomFocusChanged } from '../data/ImeIdiomThuocl.ets'; // review294: explicit .ets wrapper (core is ImeIdiomThuoclCore.ts)
+import { medicalWordsSync, medicalFirstWordSync, medicalShardCachedForQuery, initMedicalCache, medicalWordsAsyncValidated, captureMedicalToken, medicalTokenCurrent, medicalFocusChanged } from '../data/ImeMedicalThuocl.ets'; // THUOCL medical pack, default-on recall (core ImeMedicalThuoclCore.ts)
 import { preferences } from '@kit.ArkData';
 import { fileIo } from '@kit.CoreFileKit';
 import { RecordingStyle, VoiceClient } from './VoiceClient';
@@ -1259,6 +1260,7 @@ class InputSession {
   // and the exact encoding (input) as the three-part async gate.
   private focusId: number = 0;
   private idiomRefreshSeq: number = 0;
+  private medicalRefreshSeq: number = 0;
   // Security mode from IME Kit (BASIC=0 / FULL=1 / UNKNOWN=-1). Every
   // restricted capability reads this single fail-closed source.
   private securityMode: number = IME_SECURITY_UNKNOWN;
@@ -1431,6 +1433,7 @@ class InputSession {
         this.vocabularyDirPending = true;
         const context = this.context;
         initIdiomCache(context.resourceManager);
+        initMedicalCache(context.resourceManager);
         imeVocabularyDir(context).then((dir: string) => {
           if (this.context === context) {
             this.vocabularyDirCache = dir;
@@ -1456,7 +1459,15 @@ class InputSession {
     // score; it never filters or monopolises candidates here.
     const idioms = idiomWordsSync(this.encoding);
     if (idioms.length === 0 && !idiomShardCachedForQuery(this.encoding)) this.refreshIdiomsAfterColdMiss(this.encoding);
-    return withPack.concat(idioms.filter((w: string): boolean => !withPack.includes(w)));
+    const withIdiom = withPack.concat(idioms.filter((w: string): boolean => !withPack.includes(w)));
+    // THUOCL medical pack (rawfile/ime-medical-thuocl/, ImeMedicalThuocl.ets):
+    // default-on recall (no switch gates it; a manual flag, if ever passed,
+    // is a score weight only). Appended after ordinary/pack/idiom rows so
+    // nothing ordinary is truncated; overall first place for a qualifying
+    // exact-unique code is applied in presentCandidates() below.
+    const medicals = medicalWordsSync(this.encoding);
+    if (medicals.length === 0 && !medicalShardCachedForQuery(this.encoding)) this.refreshMedicalAfterColdMiss(this.encoding);
+    return withIdiom.concat(medicals.filter((w: string): boolean => !withIdiom.includes(w)));
   }
 
   // Cold-first-input refresh: when the sync path above missed because the
@@ -1477,10 +1488,45 @@ class InputSession {
     const client = this.client;
     idiomFocusChanged(String(focusId));
     const token = captureIdiomToken(input);
-    idiomWordsAsyncValidated(input, token).then((): void => {
+    idiomWordsAsyncValidated(input, token).then((result): void => {
+      // Busy-loop guard: re-enter presentCandidates ONLY for a validated,
+      // non-stale, non-empty result whose shard is now cached. Invalid
+      // codes, empty hits, stale/expired tokens and uncached shards must
+      // never re-enter (present -> localWords -> cold miss would spin).
+      if (!result || result.stale || !result.hits || result.hits.length === 0) return;
       if (seq !== this.idiomRefreshSeq) return;
       if (generation !== this.generation || focusId !== this.focusId || client !== this.client) return;
       if (this.encoding !== input || !idiomTokenCurrent(token)) return;
+      if (!idiomShardCachedForQuery(input)) return;
+      if (this.live || this.liveQuarantined || this.actorSuspended || this.candidateBase !== 0) return;
+      this.presentCandidates(this.localCandidates.concat(this.cloudChoices));
+    }).catch((): void => {});
+  }
+
+  // Cold-first-input refresh for the medical pack, mirroring the idiom
+  // path: triple-gated (generation, focus, encoding + core token) and
+  // re-presented through the same presentCandidates -> localWords path.
+  private refreshMedicalAfterColdMiss(input: string): void {
+    // Android-consistency gate: medical codes shorter than 4 initials
+    // never load a shard, never recall, and never re-enter presentation.
+    if (!input || input.length < 4) return;
+    const seq = ++this.medicalRefreshSeq;
+    const generation = this.generation;
+    const focusId = this.focusId;
+    const client = this.client;
+    medicalFocusChanged(String(focusId));
+    const token = captureMedicalToken(input);
+    medicalWordsAsyncValidated(input, token).then((result): void => {
+      // Busy-loop guard (symmetric with the idiom path): re-enter
+      // presentCandidates ONLY for a validated, non-stale, non-empty
+      // result whose shard is now cached. Invalid codes, empty hits,
+      // stale/expired tokens and uncached shards must never re-enter
+      // (present -> localWords -> cold miss would spin).
+      if (!result || result.stale || !result.hits || result.hits.length === 0) return;
+      if (seq !== this.medicalRefreshSeq) return;
+      if (generation !== this.generation || focusId !== this.focusId || client !== this.client) return;
+      if (this.encoding !== input || !medicalTokenCurrent(token)) return;
+      if (!medicalShardCachedForQuery(input)) return;
       if (this.live || this.liveQuarantined || this.actorSuspended || this.candidateBase !== 0) return;
       this.presentCandidates(this.localCandidates.concat(this.cloudChoices));
     }).catch((): void => {});
@@ -1499,8 +1545,12 @@ class InputSession {
       // encoding) alongside the pack hit; localWords() membership (which
       // itself enforces dir/candidateBase gates) remains required.
       const isIdiomWord = idiomWordsSync(this.encoding).includes(handle.text);
+      // Medical words are presented via localWords() like idioms, so they
+      // must be selectable through the same normal tap path (never
+      // auto-committed without a selection).
+      const isMedicalWord = medicalWordsSync(this.encoding).includes(handle.text);
       return this.localWords().includes(handle.text) &&
-        (!packHit || packHit === handle.text || isIdiomWord);
+        (!packHit || packHit === handle.text || isIdiomWord || isMedicalWord);
     }
     return this.cloudChoices.includes(handle.text);
   }
@@ -1522,7 +1572,14 @@ class InputSession {
           presentationId: this.generation + ':' + lease + ':' + contentKey, consumeStart: -1, consumeEnd: -1 };
       });
       // Keep the default Rime selection first and preserve native tokens.
+      // Exception (THUOCL medical): a qualifying medical first-place word
+      // (exact unique code len>=5, or exact unique 'amxl') outranks the
+      // default Rime token and goes overall first. This only reorders
+      // the already-presented handles; no row is dropped or truncated,
+      // and the pick still goes through selectCandidateHandle().
+      const medicalFirst = medicalFirstWordSync(this.encoding);
       const rank = (h: CandidateHandle): number => {
+        if (medicalFirst && h.text === medicalFirst) return -1;
         if (!h.external && h.token === '0') return 0;
         const index = words.indexOf(h.text);
         return index < 0 ? words.length + 1 : index + 1;
@@ -1530,12 +1587,39 @@ class InputSession {
       if (words.length) incoming.sort((a: CandidateHandle, b: CandidateHandle): number => rank(a) - rank(b));
       // Never rebind an exposed cloud slot to a later same-text local token.
       // A withdrawn slot remains visible but the authority gate below revokes it.
+      // Cold-refresh exception (generic, no word literals): the first
+      // presentation for a lease was already exposed before the medical
+      // shard was cached, so the qualifying medical handle is appended
+      // above. Promote that EXISTING handle (same object/token/contentKey)
+      // to the front only when every pre-interaction gate still holds:
+      // still the first medical hit, first page (candidateBase 0), no
+      // appended page, no paging/filter interaction, not forced-syllable
+      // locked (nativeRailRevision / expandedFilterPrefix), no pending
+      // commit. Word membership comes from medicalWordsSync/localWords,
+      // never a literal. All other handles keep their relative order, so
+      // learned ordering is preserved; re-running is idempotent.
+      const forcedSyllableLocked = (this.nativeRailRevision !== undefined && this.nativeRailRevision >= 0 && this.nativeRailRevision === this.candidateRevision) ||
+        (imeStorage.get<string>('expandedFilterPrefix') || '') !== '';
+      const medicalPromotable = !!medicalFirst &&
+        !forcedSyllableLocked &&
+        this.candidateBase === 0 &&
+        !this.candidatesAppended &&
+        !(imeStorage.get<boolean>('pendingCommit') === true) &&
+        (imeStorage.get<number>('page') || 0) === 0 &&
+        !(imeStorage.get<boolean>('candidatesLoading') === true);
       const exposedTokens = new Set<string>(this.exposedHandles.map((old: CandidateHandle) => JSON.stringify([old.source, old.token])));
       for (const handle of incoming) {
         const identity = JSON.stringify([handle.source, handle.token]);
         if (exposedTokens.has(identity)) continue;
         exposedTokens.add(identity);
         this.exposedHandles.push(handle);
+      }
+      if (medicalPromotable && this.exposedHandles.length > 1 && this.exposedHandles[0].text !== medicalFirst) {
+        const at = this.exposedHandles.findIndex((h: CandidateHandle): boolean => h.text === medicalFirst);
+        if (at > 0) {
+          const hit = this.exposedHandles.splice(at, 1)[0];
+          this.exposedHandles.unshift(hit);
+        }
       }
       const handles = this.exposedHandles.slice();
       const values = handles.map((handle: CandidateHandle) => handle.text);
@@ -1949,6 +2033,8 @@ class InputSession {
     this.focusId++;
     this.idiomRefreshSeq++;
     idiomFocusChanged(String(this.focusId));
+    this.medicalRefreshSeq++;
+    medicalFocusChanged(String(this.focusId));
     this.liveQuarantined=false;this.liveCapable=false;this.liveChecking=false;
     imeStorage.setOrCreate('actorBlocked',false);
     const generation = this.generation;
@@ -2202,6 +2288,8 @@ class InputSession {
     this.focusId++;
     this.idiomRefreshSeq++;
     idiomFocusChanged(String(this.focusId));
+    this.medicalRefreshSeq++;
+    medicalFocusChanged(String(this.focusId));
     this.client = undefined;
     this.keyboard = undefined;
     this.context = undefined;

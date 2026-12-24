@@ -120,7 +120,6 @@ export class IdiomShardCache {
   private generation: number = 0;
   private focusId: string = '';
   private lastInput: string = '';
-  loadCalls: string[] = [];
 
   constructor(loader: (key: string) => Promise<string>, opts?: { cap?: number; priorityInitials?: Set<string> }) {
     this.loader = loader;
@@ -177,7 +176,6 @@ export class IdiomShardCache {
     if (cached) { this.touch(key, cached); return Promise.resolve(cached); }
     const pending = this.inFlight.get(key);
     if (pending) return pending;
-    this.loadCalls.push(key);
     const p: Promise<IdiomEntry[]> = Promise.resolve()
       .then(() => this.loader(key))
       .then((text: string) => {
