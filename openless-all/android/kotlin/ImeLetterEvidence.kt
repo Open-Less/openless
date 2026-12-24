@@ -49,26 +49,67 @@ internal object ImePinyinPrior {
     }
 
     /** Display-only fallback when the bridge returns an unsegmented spelling.
-     * Prefer the fewest complete syllables, then the longest left match. */
-    fun segmented(raw: String, limit: Int = 128): String {
+     * A parse covering the whole input with complete syllables always wins
+     * (fewest syllables, then longest left match); only when no such parse
+     * exists may an unfinished edge syllable (a proper prefix of a real
+     * syllable, e.g. the trailing "n" in "nihaon" or the leading "k" in
+     * "ksi" before the complete "si") appear, and then only at either edge
+     * alongside a complete syllable. So a boundary is shown exactly where a
+     * real syllable starts/ends — never invented inside one, and a residual
+     * parse such as "die r" never preempts the complete "di er". The raw
+     * encoding is untouched; this only feeds display offsets in
+     * [ImePinyinDisplay]. */
+    fun segmented(raw: String, limit: Int = 128): String = segment(raw, limit, false)
+
+    fun forDisplay(raw: String): String = segment(raw, 128, true)
+
+    private fun segment(raw: String, limit: Int, display: Boolean): String {
         if (raw.length !in 2..limit || raw.any { it !in 'a'..'z' }) return raw
-        val cost = IntArray(raw.length + 1) { raw.length + 1 }
-        val ends = IntArray(raw.length)
-        cost[raw.length] = 0
-        for (i in raw.indices.reversed()) {
-            for (j in minOf(i + 6, raw.length) downTo i + 1) {
-                if (cost[j] + 1 < cost[i] && raw.substring(i, j) in syllables) {
-                    cost[i] = cost[j] + 1
-                    ends[i] = j
+        val length = raw.length
+        val cost = IntArray(length + 1)
+        val ends = IntArray(length)
+        val complete = BooleanArray(length + 1)
+        // Two passes over the same arrays (no intermediate Pair/list state):
+        // complete units only, then — only if that found nothing — complete
+        // units plus a partial unit at either edge. Trying the j loop longest
+        // first gives the longest-left match on a cost tie. A partial unit is
+        // only ever accepted at i == 0 or j == length, so it cannot land in
+        // the interior of the accepted parse.
+        fun parse(allowPartialEdge: Boolean): Boolean {
+            cost.fill(length + 1)
+            ends.fill(0)
+            complete.fill(false)
+            cost[length] = 0
+            for (i in length - 1 downTo 0) {
+                for (j in minOf(i + 6, length) downTo i + 1) {
+                    val whole = raw.substring(i, j) in syllables
+                    if (!whole && !(allowPartialEdge &&
+                            (i == 0 || j == length) && raw.substring(i, j) in next)) continue
+                    if (cost[j] > length) continue
+                    val candidate = cost[j] + 1
+                    val candidateComplete = whole || complete[j]
+                    if (candidate < cost[i] ||
+                        (candidate == cost[i] && candidateComplete && !complete[i])
+                    ) {
+                        // Prefer a parse containing a complete syllable; a
+                        // partial unit alone ("ks") must not invent a boundary.
+                        if (!candidateComplete && j < length) continue
+                        cost[i] = candidate
+                        ends[i] = j
+                        complete[i] = candidateComplete
+                    }
                 }
             }
+            return ends[0] != 0 && complete[0]
         }
-        if (ends[0] == 0) return raw
+        if (!parse(allowPartialEdge = false) && !(display && parse(allowPartialEdge = true))) return raw
         return buildString {
             var i = 0
             while (i < raw.length) {
                 if (i > 0) append(' ')
-                append(raw, i, ends[i]); i = ends[i]
+                val j = ends[i]
+                append(raw, i, j)
+                i = j
             }
         }
     }

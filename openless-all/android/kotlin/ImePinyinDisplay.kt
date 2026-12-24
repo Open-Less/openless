@@ -29,7 +29,7 @@ internal class ImePinyinDisplay private constructor(spelling: String, private va
             if (preedit.isNullOrBlank()) return literal()
             val selected = preedit.takeWhile(::isPinyinHan)
             val remaining = preedit.drop(selected.length).trim().replace(separators, " ").trim()
-            val tail = if (' ' in remaining) remaining else ImePinyinPrior.segmented(remaining)
+            val tail = if (' ' in remaining) remaining else ImePinyinPrior.forDisplay(remaining)
             val letters = tail.replace(" ", "")
             if (letters.isEmpty()) return literal()
             if (raw.any { it in '2'..'9' } && raw.all { it in '2'..'9' || it == '\'' } &&
