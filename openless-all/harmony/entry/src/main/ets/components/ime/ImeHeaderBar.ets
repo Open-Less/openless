@@ -37,6 +37,7 @@ function scaleHeaderPathCommands(commands: string, scale: number): string {
 struct Candidates {
   private stripScroller: Scroller = new Scroller()
   private previousStripLabels: CandidateItem[] = []
+  private previousBaseCount: number = 0
   private lastComposition: string = ''
   @Link panel: string
   expanded: boolean = false
@@ -45,6 +46,7 @@ struct Candidates {
   @LocalStorageLink('actorRows') @Watch('candidateSourceChanged') rows: LiveRow[] = []
   @LocalStorageProp('candidateSize') candidateSize: number = 1
   @LocalStorageProp('candidates') @Watch('candidateSourceChanged') words: string[] = []
+  @LocalStorageProp('candidatesLoading') @Watch('loadingChanged') loading: boolean = false
   @LocalStorageProp('englishCandidates') @Watch('candidateSourceChanged') english: string[] = []
   @LocalStorageProp('chinese') chinese: boolean = true
   @LocalStorageProp('preedit') @Watch('compositionChanged') composition: string = ''
@@ -141,14 +143,50 @@ struct Candidates {
     this.suppressedClickAt = Date.now()
     this.pressedIndex = -1
     this.stripScroller.scrollTo({ xOffset: 0, yOffset: 0 })
+    // The expanded grid scrolls on the injected scroller, not the strip one:
+    // reset it too, or the last composition's offset survives a source change.
+    if (this.expanded && this.scroller) this.scroller.scrollTo({ xOffset: 0, yOffset: 0 })
+  }
+  private snapshotLabels(items: CandidateItem[]): CandidateItem[] {
+    return items.map((item: CandidateItem): CandidateItem => ({ text: item.text, index: item.index }))
+  }
+  aboutToAppear(): void {
+    // Watches fire only on changes after mount, so a component mounted with
+    // candidates already present must seed its settled snapshot here;
+    // otherwise the first true clear has no previous labels to compare.
+    this.previousStripLabels = this.snapshotLabels(this.visibleLabels())
+    this.previousBaseCount = this.baseLabels().length
+  }
+  private loadingChanged(): void {
+    if (this.loading) return
+    // Loading end is itself a source-settling event: re-evaluate against the
+    // snapshot preserved through the loading blank window. If the source is
+    // still empty this collapses; if it refilled, this settles the snapshot.
+    this.candidateSourceChanged()
   }
   private candidateSourceChanged(): void {
+    // Loading blank window: upstream cleared the source temporarily while
+    // refilling. Preserve the settled snapshot and scroll position; the
+    // loading-end watch re-evaluates once loading settles.
+    if (this.loading) return
     const next = this.visibleLabels()
     const previous = this.previousStripLabels
+    const previousBaseCount = this.previousBaseCount
     const isAppend = next.length >= previous.length && previous.every((item: CandidateItem, index: number) =>
       item.index === next[index].index && item.text === next[index].text)
     if (previous.length > 0 && !isAppend) this.resetStrip()
-    this.previousStripLabels = next.map((item: CandidateItem): CandidateItem => ({ text: item.text, index: item.index }))
+    this.previousStripLabels = this.snapshotLabels(next)
+    const baseCount = this.baseLabels().length
+    this.previousBaseCount = baseCount
+    // Collapse the expanded panel only when the active source is truly gone:
+    // visible-empty alone (filter probe, single-Han filter) with a non-empty
+    // base keeps the panel, and non-candidate panels are never touched.
+    // previousBaseCount keeps a filter-then-clear sequence detectable even
+    // after the visible snapshot has already emptied under the filter.
+    if (this.expanded && this.panel === '候选' &&
+      (previous.length > 0 || previousBaseCount > 0) && next.length === 0 && baseCount === 0) {
+      this.panel = ''
+    }
   }
   private compositionChanged(): void {
     if (this.lastComposition !== this.composition) this.resetStrip()
