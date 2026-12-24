@@ -140,6 +140,11 @@ class ImeLiveRimeDecoder(context: Context, private val pinyin: Boolean = true, p
     private val idiomLexicon: IdiomLexicon.Lexicon by lazy(LazyThreadSafetyMode.NONE) {
         IdiomLexicon.Lexicon(openShard = { c -> runCatching { app.assets.open("lexicon/idiom/shards/$c.tsv") }.getOrNull() })
     }
+    // Medical lexicon: default-on (no opt-in gate), same lazy single-shard
+    // Rime-lane discipline as the idiom table, own independent instance.
+    private val medicalLexicon: MedicalLexicon.Lexicon by lazy(LazyThreadSafetyMode.NONE) {
+        MedicalLexicon.Lexicon(openShard = { c -> runCatching { app.assets.open("lexicon/medical/shards/$c.tsv") }.getOrNull() })
+    }
     override fun localT9Words(digits: String): List<String> =
         if (!pinyin || isWubi || digits.isEmpty() || digits.any { it !in '0'..'9' }) emptyList()
         else localT9WordsIndex?.decode(digits)?.words.orEmpty()
@@ -323,24 +328,25 @@ class ImeLiveRimeDecoder(context: Context, private val pinyin: Boolean = true, p
                             }
                         }
                         if (superseded()) continue
-                        // Exact-code idioms (full pinyin or >=4-letter 简拼), looked up from
-                        // this Rime lane only. The >=4-letter gate keeps short codes
-                        // untouched; the trailing suffix is re-attached so punctuation
-                        // passes through unchanged.
+                        // Exact-code idioms and medical terms (full pinyin or >=4-letter
+                        // 简拼), looked up from this Rime lane only. The >=4-letter gate
+                        // keeps short codes untouched; the trailing suffix is re-attached
+                        // so punctuation passes through unchanged.
                         // Primary full-pinyin queries only: glide, prefix probes, correction
-                        // /variant lanes, paging and offset pages never touch the idiom table.
-                        val idiomHits: List<IdiomLexicon.Entry> = if (fullPinyinRecall && !isWubi && job.primary && !job.glide && !job.prefixOnly && !job.correction && job.offset == 0) {
-                            val letters = rawInput.replace("'", "")
-                            if (letters.length >= IdiomLexicon.MIN_CODE_LETTERS && letters.all { it in 'a'..'z' })
-                                idiomLexicon.lookup(rawInput)
-                            else emptyList()
-                        } else emptyList()
+                        // /variant lanes, paging and offset pages never touch either table.
+                        val lexiconLane = fullPinyinRecall && !isWubi && job.primary && !job.glide && !job.prefixOnly && !job.correction && job.offset == 0
+                        val lexiconLetters = rawInput.replace("'", "")
+                        val lexiconEligible = lexiconLane && lexiconLetters.length >= IdiomLexicon.MIN_CODE_LETTERS && lexiconLetters.all { it in 'a'..'z' }
+                        val idiomHits: List<IdiomLexicon.Entry> = if (lexiconEligible) idiomLexicon.lookup(rawInput) else emptyList()
+                        val medicalHits: List<IdiomLexicon.Entry> = if (lexiconEligible) medicalLexicon.lookup(rawInput) else emptyList()
                         val merged = if (job.onPage != null || job.prefixOnly || job.glide || job.correction) valid else {
                             val local0 = if (fullPinyinRecall && allowSavedPhrases) ImeLocalTerms.merge(app.imeOptions(), job.raw, valid) else valid
-                            // Same-code rule: an exact 简拼 idiom never takes the ordinary
-                            // first row's seat; it follows immediately after the head.
-                            // Full-pinyin idioms and the no-ordinary-row case lead.
-                            val local = if (idiomHits.isEmpty()) local0 else IdiomLexicon.mergeWithOrdinaryHead(job.raw, idiomHits, local0, suffix)
+                            // Combined placement (see MedicalLexicon.mergeCombined): a
+                            // leading unique/full-pinyin medical hit takes the first seat;
+                            // duplicate same-code idiom 简拼 never displaces the ordinary
+                            // head. Ordinary rows are inserted around, never truncated.
+                            val local = if (idiomHits.isEmpty() && medicalHits.isEmpty()) local0
+                                else MedicalLexicon.mergeCombined(job.raw, medicalHits, idiomHits, local0, suffix)
                             // Gap 1 (decoder side): a word the decoder only reached
                             // as a segmented partial keeps its partial entry and
                             // segmentRows continuation. It must not be marked
@@ -350,8 +356,23 @@ class ImeLiveRimeDecoder(context: Context, private val pinyin: Boolean = true, p
                             if (local !== valid) whole.addAll((local - valid.toSet()).filterNot { it in partial })
                             ImeContactNames.complete(job.raw, local, (ImeContactNames.names(app) + contextCompletions()).distinct())
                         }
-                        val result = if (fullPinyinRecall && (job.primary || job.onPage != null))
+                        val rankedMerged = if (fullPinyinRecall && (job.primary || job.onPage != null))
                             ImePinyinSpace.rankSpelling(job.raw, merged) else merged
+                        // rankSpelling's character budget may demote a long medical word
+                        // for abbreviated codes (no syllable parse); the lexicon's
+                        // explicit leading seat must survive that display ranking.
+                        val medicalLeader = if (!lexiconEligible || medicalHits.isEmpty() || !MedicalLexicon.leads(job.raw, medicalHits)) null else {
+                            val clean = rawInput.replace("'", "")
+                            val leadingWords = (medicalHits.filter { it.fullPinyin == clean } + medicalHits.filter { it.fullPinyin != clean })
+                                .map { it.word + suffix }.distinct()
+                            // Only a full-pinyin medical lead outranks an idiom full-pinyin
+                            // lead for the same typed code; otherwise the idiom lead stays.
+                            val idiomLead = idiomHits.any { it.fullPinyin == clean } || (leadingWords.isNotEmpty() && rankedMerged.firstOrNull() in idiomHits.map { it.word + suffix }.toSet())
+                            if (idiomLead && medicalHits.none { it.fullPinyin == clean }) null
+                            else leadingWords.firstOrNull { it in rankedMerged }
+                        }
+                        val result = if (medicalLeader == null) rankedMerged
+                            else listOf(medicalLeader) + rankedMerged.filter { it != medicalLeader }
                         if (superseded()) continue
                         check(generation() == currentGeneration)
                         val next = if (rows != null && examined > 0 &&

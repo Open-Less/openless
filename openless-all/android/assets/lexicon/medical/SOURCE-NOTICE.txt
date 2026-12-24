@@ -1,0 +1,8 @@
+来源与许可说明（随包分发）
+==========================
+数据源: 清华 THUOCL 开源中文词库 (https://github.com/thunlp/THUOCL)
+版本: commit a30ce79d895d01ab5132a5c74c29703ff7efb4cc
+内容: 医学类条目子集，共 18749 条。条目源自 THUOCL_medical.txt；筛选口径为源数据 categories 列精确包含 medical token（含跨类组合条目），属于机械投影而非完整词库，按简拼首字母分片收录于本目录 shards/<letter>.tsv。
+拼音: 源数据本身不含拼音；包内无调小写、无空格连写的全拼与简拼形式为本地生成表示，数据未经人工校读，多音字以默认读音为准、无语境消歧。
+包内格式: 每行三列、TAB 分隔 — <简拼（每字首字母）><TAB><全拼（无调小写、无空格连写）><TAB><汉字词>。
+许可: MIT License, Copyright (c) 2018 THUNLP。完整文本见同目录 LICENSE-THUOCL.txt；复制/分发须保留版权与许可文本。
