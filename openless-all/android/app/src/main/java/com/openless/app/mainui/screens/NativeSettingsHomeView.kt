@@ -40,29 +40,39 @@ internal class NativeSettingsHomeView(context: Context, private val theme: MainU
             items += Item(row, group, "$zh $en ${t(zh, en)} $subtitle $keywords")
             return row
         }
+        // High-frequency input, speech and polishing first, made prominent via
+        // featured rendering; account next; system and appearance entries
+        // grouped together; diagnostics/developer low-frequency entries last.
+        // Remote pairing lives under Keyboard settings (IME experiments page:
+        // LAN remote microphone pairing row), so only the keyboard row carries
+        // remote/pairing keywords; account and permission rows must not.
+        // (Group titles are not added to search terms: localized titles would
+        // leak substrings into unrelated rows; item keywords cover searching.)
+        val primary = group("常用输入与语音", "Keyboard, speech and polishing")
+        link(primary, Page.KEYBOARD, "键盘设置", "Keyboard settings", t("输入方案、词库与按键反馈", "Input schemes, dictionaries and key feedback"), SettingsGlyph.SLIDERS,
+            color = 0xffff9500.toInt(), keywords = "键盘设置 keyboard settings 输入习惯与键盘功能 键盘 词库 输入方案 拼音 五笔 双拼 模糊音 剪贴板 万象 clipboard phrases typing dictionary schemes layout feedback gestures height haptic sound popup glide handwriting toolbar candidate font floating split 打字习惯 按键反馈 外观与布局 高度 按键震动 按键声音 语音按钮位置 气泡 字号 拼音显示 上滑 长按 延迟 手势 手写 笔锋 工具栏 单手 悬浮 分体 全拼 自动学习 词库同步 公式 联系人 配对 远程 remote LAN 局域网 远程麦克风配对 扫码配对电脑 配对页 LAN远程麦克风 pairing microphone pairing remote microphone scan pairing code 实验 翻译 shuangpin wubi wanxiang fuzzy experimental translation microphone calculator contacts sync",
+            featured = true)
+        link(primary, Page.CHANNELS, "语音、润色与翻译", "Speech, polishing and translation",
+            t("识别引擎、模型与采集权限；润色和翻译共用文本模型", "Recognition engine, models and microphone access; polishing and translation share a text model"), SettingsGlyph.WAVE,
+            keywords = "语音设置 speech settings voice asr llm omni provider polishing 润色 翻译 翻译模型 文本模型 识别 模型 提供商 麦克风 microphone sherpa 语音", featured = true)
         accountRow = link(group("账户", "Account"), Page.ACCOUNT, "账户与云同步", "Account and cloud sync",
             t("GitHub 登录与加密同步状态", "GitHub sign-in and encrypted sync status"), SettingsGlyph.PERSON,
-            keywords = "github account sync e2ee 登录 账户 加密 同步", featured = true)
-        val voice = group("输入与语音", "Input and speech")
-        link(voice, Page.CHANNELS, "语音设置", "Speech settings",
-            t("识别引擎、模型与采集权限", "Recognition engine, models and microphone access"), SettingsGlyph.WAVE,
-            keywords = "asr llm omni provider api 语音 识别 模型 提供商")
-        link(voice, Page.KEYBOARD, "键盘设置", "Keyboard settings", "", SettingsGlyph.SLIDERS,
-            color = 0xffff9500.toInt(), keywords = "typing layout sync shuangpin wubi wanxiang fuzzy clipboard phrases contacts calculator LAN microphone experimental AI translation 打字 全拼 自动学习 词库同步 双拼 五笔 万象 模糊音 剪贴板 公式 联系人 配对 实验 翻译 keyboard height haptic sound popup gesture glide ink handwriting toolbar candidate font floating split 键盘 高度 按键震动 按键声音 语音按钮位置 气泡 字号 拼音显示 上滑 长按 延迟 手势 手写 笔锋 工具栏 单手 悬浮 分体")
-        val general = group("通用", "General")
-        link(general, Page.APPEARANCE, "界面语言与外观", "Language and appearance",
-            t("浅色、深色或跟随系统", "Light, dark or follow system"), SettingsGlyph.APPEARANCE, 0xff5757d6.toInt(),
-            keywords = "theme dark light 主题 外观 深色 浅色")
-        link(general, Page.INPUT, "检查系统权限", "Check system permissions",
+            keywords = "github account sync e2ee 登录 账户 加密 同步 设备 跨设备", featured = true)
+        val device = group("系统与外观", "System and appearance")
+        link(device, Page.INPUT, "检查系统权限", "Check system permissions",
             t("管理输入法、无障碍服务和后台运行权限。", "Manage the keyboard, accessibility and background permissions."), SettingsGlyph.SHIELD,
-            keywords = "permissions microphone notification battery background accessibility keyboard 权限 麦克风 通知 电池 后台 无障碍 输入法")
+            keywords = "permissions microphone notification battery background accessibility keyboard external keyboard hardware devices 权限 麦克风 通知 电池 后台 无障碍 输入法 悬浮球 shizuku 外接键盘 设备")
+        link(device, Page.APPEARANCE, "界面语言与外观", "Language and appearance",
+            t("浅色、深色或跟随系统", "Light, dark or follow system"), SettingsGlyph.APPEARANCE, 0xff5757d6.toInt(),
+            keywords = "theme dark light 主题 外观 深色 浅色 语言")
         val about = group("帮助与关于", "Help and about")
         link(about, Page.HELP, "帮助中心", "Help center", "", SettingsGlyph.INFO, 0xff30b0c7.toInt(), keywords = "help 帮助 文档")
         link(about, Page.RELEASE_NOTES, "版本说明", "Release notes", "", SettingsGlyph.INFO, 0xffff9500.toInt(), keywords = "version release 版本 更新日志")
         link(about, Page.PRIVACY, "隐私与数据", "Privacy and data", "", SettingsGlyph.SHIELD, 0xff34c759.toInt(), keywords = "privacy 隐私 数据")
         link(about, Page.LICENSE, "开源许可", "Open-source licenses", "", SettingsGlyph.SHIELD, 0xff8e8e93.toInt(), keywords = "license 开源 许可")
-        link(about, Page.DEVELOPER, "开发者模式", "Developer mode", "", SettingsGlyph.SLIDERS, 0xff5856d6.toInt(),
-            keywords = "developer advanced api model 开发者 高级 模型 提供商")
+        val diagnostics = group("诊断与高级", "Diagnostics and advanced")
+        link(diagnostics, Page.DEVELOPER, "开发者模式", "Developer mode", "", SettingsGlyph.SLIDERS, 0xff5856d6.toInt(),
+            keywords = "developer advanced api model diagnostics 开发者 高级 诊断 模型 提供商 debug")
         addView(empty, LayoutParams(-1, -2)); empty.visibility = GONE
         addView(MainUiViews.text(context, "OpenLess ${BuildConfig.VERSION_NAME}", 13f, theme.secondaryText).apply {
             gravity = android.view.Gravity.CENTER

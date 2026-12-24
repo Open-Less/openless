@@ -194,8 +194,15 @@ No text|テキストなし
 Audio retained|音声保存済み
 No matching settings|一致する設定がありません
 Account|アカウント
+常用输入与语音|よく使う入力と音声
 GitHub sign-in and encrypted sync status|GitHub ログインと暗号化同期の状態
 Input and speech|入力と音声
+Keyboard, speech and polishing|キーボード、音声と文章調整
+System and appearance|システムと外観
+Input schemes, dictionaries and key feedback|入力方式、辞書、キーの反応
+Diagnostics and advanced|診断と詳細設定
+Speech, polishing and translation|音声、文章調整と翻訳
+Recognition engine, models and microphone access; polishing and translation share a text model|認識エンジン、モデル、マイクの権限。文章調整と翻訳はテキストモデルを共用します
 Recognition engine, models and microphone access|認識エンジン、モデル、マイクの権限
 General|一般
 Light, dark or follow system|ライト、ダーク、またはシステムに合わせる

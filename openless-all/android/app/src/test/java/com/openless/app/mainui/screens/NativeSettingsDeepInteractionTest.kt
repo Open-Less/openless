@@ -37,7 +37,7 @@ class NativeSettingsDeepInteractionTest {
             val routes = mutableListOf<NativeSettingsRoute>()
             val home = NativeSettingsHomeView(owner.get(), MainUiTheme.light(), routes::add)
             all(home).filterIsInstance<MainSettingsRow>().forEach { it.performClick() }
-            assertEquals(listOf(Page.ACCOUNT, Page.CHANNELS, Page.KEYBOARD, Page.APPEARANCE, Page.INPUT, Page.HELP, Page.RELEASE_NOTES, Page.PRIVACY, Page.LICENSE, Page.DEVELOPER), routes.map { it.page })
+            assertEquals(listOf(Page.KEYBOARD, Page.CHANNELS, Page.ACCOUNT, Page.INPUT, Page.APPEARANCE, Page.HELP, Page.RELEASE_NOTES, Page.PRIVACY, Page.LICENSE, Page.DEVELOPER), routes.map { it.page })
             assertTrue(routes.all { it.parent == null })
         }
     }

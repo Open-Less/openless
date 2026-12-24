@@ -147,8 +147,13 @@ private fun SettingsReadyContent(
         if (matchedSections.input.isNotEmpty()) SettingsSection(
             "input", if (chinese) "输入习惯与键盘功能" else "Typing & keyboard", matchedSections.input, onDestination,
         )
+        if (matchedSections.speech.isNotEmpty()) SettingsSection(
+            "speech", if (chinese) "语音、润色与翻译" else "Speech, polishing and translation", matchedSections.speech, onDestination,
+        )
+        if (matchedSections.devices.isNotEmpty()) SettingsSection(
+            "devices", if (chinese) "设备与远程" else "Devices & remote", matchedSections.devices, onDestination,
+        )
         SettingsAppearanceSection(state, draft, onIntent, visible = matchedSections.appearance.isNotEmpty())
-        SettingsRetentionSection(state, draft, onIntent, visible = matchedSections.retention.isNotEmpty())
         if (matchedSections.showSave) {
             if (matchedSections.retention.isEmpty() && draft.validationMessage != null) {
                 BasicText(
@@ -171,6 +176,8 @@ private fun SettingsReadyContent(
             )
         }
         if (matchedSections.about.isNotEmpty()) SettingsSection("about", if (chinese) "隐私与帮助" else "Privacy & help", matchedSections.about, onDestination)
+        // Diagnostics-adjacent retention/debug controls stay last (low frequency).
+        SettingsRetentionSection(state, draft, onIntent, visible = matchedSections.retention.isNotEmpty())
         if (!matchedSections.hasVisibleSections) {
             BasicText(if (chinese) "未找到匹配的设置" else "No settings match this search.", style = tokens.typography.body)
         }

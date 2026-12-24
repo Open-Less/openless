@@ -74,10 +74,12 @@ data class SettingsRouteSearchSections(
     val retention: List<SettingsRouteSearchRow>,
     val about: List<SettingsRouteSearchRow>,
     val showTrial: Boolean = false,
+    val speech: List<SettingsRouteSearchRow> = emptyList(),
+    val devices: List<SettingsRouteSearchRow> = emptyList(),
 ) {
     val showSave: Boolean get() = appearance.isNotEmpty() || retention.isNotEmpty()
     val hasVisibleSections: Boolean
-        get() = showTrial || input.isNotEmpty() || appearance.isNotEmpty() || retention.isNotEmpty() || about.isNotEmpty()
+        get() = showTrial || input.isNotEmpty() || speech.isNotEmpty() || devices.isNotEmpty() || appearance.isNotEmpty() || retention.isNotEmpty() || about.isNotEmpty()
 }
 
 fun settingsRouteSearchSections(
@@ -91,27 +93,42 @@ fun settingsRouteSearchSections(
 
     fun matched(rows: List<SettingsRouteSearchRow>): List<SettingsRouteSearchRow> = rows.filter { it.matches(query) }
 
+    // High-frequency keyboard and speech/polishing first; device and remote
+    // entries grouped together; diagnostics-related retention/debug last via
+    // section order in the UI. Route IDs and destinations are unchanged.
+    val keyboardRows = matched(
+        listOf(
+            input("keyboard", "添加 OpenLess 键盘", "Add OpenLess Keyboard", "install enable 启用 键盘设置", SettingsRowDestination.Keyboard),
+            input("schemes", "输入方案与词库", "Input schemes & dictionaries",
+                "dictionary fuzzy Pinyin Wubi local terms 拼音 模糊音 模糊拼音 九键 双拼 五笔 本地词库 词库", SettingsRowDestination.Schemes),
+            input("layout", "外观与布局", "Appearance & layout",
+                "height toolbar number row one-handed mode floating font size 键盘高度 工具栏 字号 数字行 悬浮 单手模式", SettingsRowDestination.Layout),
+            input("feedback", "按键反馈与手势", "Key feedback & gestures",
+                "sound vibration glide typing handwriting long press 声音 振动 震动 长按 滑动 气泡 滑行输入 手写", SettingsRowDestination.Feedback),
+            input("typing", "打字习惯", "Typing habits",
+                "typing settings 英文与自动排版 英文单词提示 英文句首自动大写 双击空格插入句号 中英自动空格 中数自动空格 短信验证码提示 " +
+                    "word suggestions capitalize sentences double-space for a period automatic spacing SMS code suggestions", SettingsRowDestination.Typing),
+        ),
+    )
+    val speechRows = matched(
+        listOf(
+            input("voice", "语音、润色与翻译", "Speech, polishing and translation",
+                "语音设置 microphone speech voice polishing 润色 润色模型 翻译 文本模型 识别引擎 provider asr llm omni sherpa 麦克风", SettingsRowDestination.Voice),
+        ),
+    )
+    val deviceRows = matched(
+        listOf(
+            input("hardware", "外接键盘", "External keyboard",
+                "hardware 物理键盘 单按 Shift 切换中英文 Ctrl + 空格切换中英文 语音快捷键 数字小键盘选词 " +
+                    "Tap Shift Ctrl + Space Ctrl+Space voice shortcuts Ctrl+Shift+V F4 number pad 设备", SettingsRowDestination.Hardware),
+            input("computer", "连接电脑", "Connect to computer", "pair LAN 输入到电脑 局域网 配对 扫码 远程 设备 remote", SettingsRowDestination.Computer),
+        ),
+    )
     return SettingsRouteSearchSections(
         showTrial = "空白试打 立即试打 Blank typing test Try now".contains(query.trim(), ignoreCase = true),
-        input = matched(
-            listOf(
-                input("keyboard", "添加 OpenLess 键盘", "Add OpenLess Keyboard", "install enable 启用", SettingsRowDestination.Keyboard),
-                input("voice", "语音设置", "Voice settings", "microphone speech 麦克风", SettingsRowDestination.Voice),
-                input("schemes", "输入方案与词库", "Input schemes & dictionaries",
-                    "dictionary fuzzy Pinyin Wubi local terms 拼音 模糊音 模糊拼音 九键 双拼 五笔 本地词库", SettingsRowDestination.Schemes),
-                input("layout", "外观与布局", "Appearance & layout",
-                    "height toolbar number row one-handed mode floating font size 键盘高度 工具栏 字号 数字行 悬浮 单手模式", SettingsRowDestination.Layout),
-                input("feedback", "按键反馈与手势", "Key feedback & gestures",
-                    "sound vibration glide typing handwriting long press 声音 振动 震动 长按 滑动 气泡 滑行输入 手写", SettingsRowDestination.Feedback),
-                input("typing", "打字习惯", "Typing habits",
-                    "typing settings 英文与自动排版 英文单词提示 英文句首自动大写 双击空格插入句号 中英自动空格 中数自动空格 短信验证码提示 " +
-                        "word suggestions capitalize sentences double-space for a period automatic spacing SMS code suggestions", SettingsRowDestination.Typing),
-                input("hardware", "外接键盘", "External keyboard",
-                    "hardware 物理键盘 单按 Shift 切换中英文 Ctrl + 空格切换中英文 语音快捷键 数字小键盘选词 " +
-                        "Tap Shift Ctrl + Space Ctrl+Space voice shortcuts Ctrl+Shift+V F4 number pad", SettingsRowDestination.Hardware),
-                input("computer", "连接电脑", "Connect to computer", "pair LAN 输入到电脑 局域网 配对 扫码", SettingsRowDestination.Computer),
-            ),
-        ),
+        input = keyboardRows,
+        speech = speechRows,
+        devices = deviceRows,
         appearance = matched(
             listOf(
                 SettingsRouteSearchRow(
