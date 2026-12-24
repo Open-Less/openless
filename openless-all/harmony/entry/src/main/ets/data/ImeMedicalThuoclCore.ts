@@ -18,6 +18,12 @@ export const MEDICAL_SPECIAL_WORD: string = '阿莫西林';
 // case, via isFirstPlaceQuery below). Short prefixes must not pollute
 // candidates with prefix hits.
 export const MEDICAL_MIN_QUERY_INITIALS: number = 4;
+// Persisted switch key ('medicalPriority', default false) in the shared
+// ime_cloud_candidates Preferences. It never gates recall: medical hits
+// are recalled whether it is on or off; it only reorders non-leading
+// medical rows behind the leader when true (see reorderCandidatesMedicalPriority).
+export const MEDICAL_PRIORITY_KEY: string = 'medicalPriority';
+export const MEDICAL_PRIORITY_DEFAULT: boolean = false;
 
 export interface MedicalEntry { initialCode: string; fullPinyin: string; word: string; }
 export interface MedicalHit { word: string; score: number; source: string; initialCode: string; fullPinyin: string; kind: string; first?: boolean; }
@@ -270,4 +276,30 @@ export function mergeCandidates(existing: ExistingCandidate[], medicalHits: Medi
 export function firstPlaceWord(hits: MedicalHit[]): string {
   for (const h of hits) if (h && h.first === true) return h.word;
   return '';
+}
+
+// Medical-priority display reorder (switch default off):
+// - disabled: return a copy in the exact original order (byte-identical
+//   sequence; recall and leader/lock/token logic are untouched);
+// - enabled: keep row 0 (the ordinary leader/preferred candidate) first,
+//   move every non-leading medical row (in its original relative order)
+//   immediately behind it, keep all other rows in original relative order;
+// - if the leader itself is medical, return the original order unchanged.
+// Never drops, duplicates or invents rows; <2 rows are returned as-is.
+// Handles are moved as whole objects, so token/selection-index mapping
+// (selectCandidateHandle) stays correct for every row.
+export function reorderCandidatesMedicalPriority<T>(rows: T[], text: (row: T) => string,
+  isMedical: (word: string) => boolean, enabled: boolean): T[] {
+  const out: T[] = rows ? rows.slice() : [];
+  if (enabled !== true || out.length < 2) return out;
+  if (isMedical(text(out[0]))) return out;
+  const boosted: T[] = [];
+  const rest: T[] = [];
+  for (let i = 1; i < out.length; i++) {
+    const row = out[i];
+    if (isMedical(text(row))) boosted.push(row);
+    else rest.push(row);
+  }
+  if (boosted.length === 0) return out;
+  return [out[0]].concat(boosted).concat(rest);
 }

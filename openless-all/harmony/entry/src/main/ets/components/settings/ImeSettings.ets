@@ -470,6 +470,7 @@ export struct ImeSettings {
         SettingsSection({ title: '候选与手写外观' }) {
           ImeSettingSwitch({ label: '显示数字行', checked: this.flag('numberRowEnabled', true), onToggle: (value: boolean) => this.save('numberRowEnabled', value) })
           ImeSettingSwitch({ label: '拼音显示在候选栏', hint: '开启：拼音与候选同行；关闭：拼音浮在候选栏上方；展开候选或横向空间不足时仍在上方', checked: this.flag('preeditCandidates'), onToggle: (value: boolean) => this.save('preeditCandidates', value) })
+          ImeSettingSwitch({ label: '医学词优先', hint: '开启：非首位医学候选提升到首位之后（首位不变）；关闭：保持原排序。医学词始终可召回', checked: this.flag('medicalPriority'), onToggle: (value: boolean) => this.save('medicalPriority', value) })
           RowItem({ title: '候选字号', value: ['小', '标准', '大'][this.num('candidateSize', 1)], onTap: () => this.open('candidateSize', '候选字号', ['小 · 16', '标准 · 18.5', '大 · 22']) })
           RowItem({ title: '手写笔锋粗细', value: String(this.num('inkWidth', 3)), onTap: () => this.open('inkWidth', '手写笔锋', ['纤细 · 1', '标准 · 3', '粗 · 5', '特粗 · 8']) })
           RowItem({ title: '手写颜色', value: ['蓝', '黑', '红'][this.num('inkColor', 0)], onTap: () => this.open('inkColor', '手写颜色', ['蓝', '黑', '红']) })

@@ -113,7 +113,7 @@ test('empty active candidate source or cleared preedit resets expansion before r
   const headerBar = readFileSync(new URL('ets/components/ime/ImeHeaderBar.ets', root), 'utf8');
   const candidatesRegion = headerBar.slice(headerBar.indexOf('struct Candidates {'), headerBar.indexOf('export struct ImeExpandedCandidates'));
   const headerRegion = headerBar.slice(headerBar.indexOf('export struct ImeHeaderBar'));
-  const candidateCode = ['baseLabels','isHanText','isSingleHanCandidate','visibleLabels','resetStrip',
+  const candidateCode = ['baseLabels','clearPressIdentity','isHanText','isSingleHanCandidate','visibleLabels','resetStrip',
     'snapshotLabels','loadingChanged','candidateSourceChanged','compositionChanged']
     .map(name => member(candidatesRegion, name)).join('');
   const sessionStub = {actorCandidateLabel: row => row.text, nativeRail: () => false};

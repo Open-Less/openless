@@ -8,7 +8,7 @@ import { initializeRime, createNativePinyin, prepareNativeLexicon, rimeRequest, 
 import { FUZZY_GROUP_IDS, applyFuzzyGroup, fuzzyGroupsFromMask, normalizeFuzzyMask, parseFuzzyGroups, serializeFuzzyGroups } from './ImeFuzzyPinyin';
 import { ImeVocabulary, optionalPackHit } from '../data/ImeVocabulary';
 import { idiomWordsSync, idiomShardCachedForQuery, initIdiomCache, idiomWordsAsyncValidated, captureIdiomToken, idiomTokenCurrent, idiomFocusChanged } from '../data/ImeIdiomThuocl.ets'; // review294: explicit .ets wrapper (core is ImeIdiomThuoclCore.ts)
-import { medicalWordsSync, medicalFirstWordSync, medicalShardCachedForQuery, initMedicalCache, medicalWordsAsyncValidated, captureMedicalToken, medicalTokenCurrent, medicalFocusChanged } from '../data/ImeMedicalThuocl.ets'; // THUOCL medical pack, default-on recall (core ImeMedicalThuoclCore.ts)
+import { medicalWordsSync, medicalFirstWordSync, medicalShardCachedForQuery, initMedicalCache, medicalWordsAsyncValidated, captureMedicalToken, medicalTokenCurrent, medicalFocusChanged, reorderCandidatesMedicalPriorityArkTs } from '../data/ImeMedicalThuocl.ets'; // THUOCL medical pack, default-on recall (core ImeMedicalThuoclCore.ts)
 import { preferences } from '@kit.ArkData';
 import { fileIo } from '@kit.CoreFileKit';
 import { RecordingStyle, VoiceClient } from './VoiceClient';
@@ -96,6 +96,7 @@ class InputPanelState {
   autoSpaceLetters: boolean = false;
   autoSpaceDigits: boolean = false;
   preeditCandidates: boolean = false;
+  medicalPriority: boolean = false;
   candidateSize: number = 1;
   draftCursor: number = -1;
   expandedSingleOnly: boolean = false;
@@ -1621,6 +1622,32 @@ class InputSession {
           this.exposedHandles.unshift(hit);
         }
       }
+      // Medical-priority display boost (default off, Preferences
+      // 'medicalPriority'): when enabled, non-leading medical rows move
+      // immediately behind the leader; the leader, relative order of all
+      // other rows, handles/tokens and lock/security logic are unchanged.
+      // Membership is the same medicalWordsSync recall the rows came from.
+      // Guarded by the same lock/page/privacy conditions as the existing
+      // medical first-place promotion above (forcedSyllableLocked,
+      // candidateBase 0, no appended page, no pendingCommit/page>0/
+      // candidatesLoading, password/editor-verified) so a locked
+      // (forced-syllable / expanded-filter) segment or an unverified
+      // editor never reorders; handles move whole, so selectCandidate
+      // by index still resolves the displayed handle/token exactly.
+      if (imeStorage.get<boolean>('medicalPriority') === true && this.exposedHandles.length > 1 &&
+        !forcedSyllableLocked && this.candidateBase === 0 &&
+        !this.candidatesAppended &&
+        !(imeStorage.get<boolean>('pendingCommit') === true) &&
+        (imeStorage.get<number>('page') || 0) === 0 &&
+        !(imeStorage.get<boolean>('candidatesLoading') === true) &&
+        imeStorage.get<boolean>('password') !== true &&
+        imeStorage.get<boolean>('editorVerified') === true &&
+        !this.privacyRestricted()) {
+        const medicalWords = medicalWordsSync(this.encoding);
+        this.exposedHandles = reorderCandidatesMedicalPriorityArkTs(this.exposedHandles,
+          (h: CandidateHandle): string => h.text, this.encoding, true,
+          (word: string): boolean => medicalWords.includes(word));
+      }
       const handles = this.exposedHandles.slice();
       const values = handles.map((handle: CandidateHandle) => handle.text);
       this.exposedCandidates = values;
@@ -2007,12 +2034,14 @@ class InputSession {
       await this.settingsWrites;
       const settings = await openImePreferences(context, 'ime_cloud_candidates');
       const preeditCandidates = await settings.get('preeditCandidates', false);
+      const medicalPriority = await settings.get('medicalPriority', false);
       const doubleSpace = await settings.get('doubleSpace', false);
       const autoSpaceLetters = await settings.get('autoSpaceLetters', false);
       const autoSpaceDigits = await settings.get('autoSpaceDigits', false);
       const font = Number(await settings.get('key_font_size', 22));
       if (generation !== this.generation || this.context !== context || this.client !== client) return;
       imeStorage.setOrCreate('preeditCandidates', preeditCandidates === true);
+      imeStorage.setOrCreate('medicalPriority', medicalPriority === true);
       imeStorage.setOrCreate('doubleSpace', doubleSpace === true);
       imeStorage.setOrCreate('autoSpaceLetters', autoSpaceLetters === true);
       imeStorage.setOrCreate('autoSpaceDigits', autoSpaceDigits === true);
@@ -2105,6 +2134,7 @@ class InputSession {
       const actorEnabled = await settings.get('actorEnabled', false);
       const speechDraftEnabled = await settings.get('speechDraftEnabled', false);
       const actorLearning = await settings.get('actorLearning', false);
+      const medicalPriority = await settings.get('medicalPriority', false);
       const actorPro = await settings.get('actorPro', '{}');
       const fuzzyGroupsRaw = await settings.get('pinyin_fuzzy_groups', '');
       const actorCalibration = await settings.get('actorCalibration', false);
@@ -2149,6 +2179,7 @@ class InputSession {
         imeStorage.setOrCreate('actorEnabled',actorEnabled===true);
         imeStorage.setOrCreate('speechDraftEnabled',speechDraftEnabled===true);
         imeStorage.setOrCreate('actorLearning',actorLearning===true);
+        imeStorage.setOrCreate('medicalPriority',medicalPriority===true);
         imeStorage.setOrCreate('actorPro',typeof actorPro==='string'?actorPro:'{}');
         // Fuzzy groups: the dedicated key wins; absent it, derive from
         // the legacy experimental mask so pre-existing per-bit choices

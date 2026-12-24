@@ -7,7 +7,7 @@ import { resourceManager } from '@kit.LocalizationKit';
 import { util } from '@kit.ArkTS';
 import {
   MedicalShardCache, MedicalHit, MedicalOpts, MedicalQueryToken, MedicalAsyncResult,
-  ExistingCandidate, mergeCandidates, firstPlaceWord,
+  ExistingCandidate, mergeCandidates, firstPlaceWord, reorderCandidatesMedicalPriority,
 } from './ImeMedicalThuoclCore';
 
 export const MEDICAL_RAWFILE_DIR: string = 'ime-medical-thuocl';
@@ -81,4 +81,18 @@ export function mergeMedicalCandidatesArkTs(
   existing: ExistingCandidate[], medicalHits: MedicalHit[], opts?: MedicalOpts,
 ): string[] {
   return mergeCandidates(existing, medicalHits, opts);
+}
+
+// Display reorder behind the leader (see core reorderCandidatesMedicalPriority).
+// `isMedicalText` is injectable so InputSession can judge membership with the
+// same medicalWordsSync() recall it already uses; default: THUOCL hits.
+export function reorderCandidatesMedicalPriorityArkTs<T>(rows: T[], text: (row: T) => string,
+  encoding: string, enabled: boolean,
+  isMedicalText?: (word: string) => boolean): T[] {
+  // NB: parenthesize the fallback arrow — an unparenthesized `?? arrow`
+  // is rejected by the TS transpiler used by the recall tests (and is
+  // fragile in ArkTS). ArkTS also does not allow a generic call
+  // expression, so the core type param is inferred here.
+  const medical = isMedicalText ?? ((word: string): boolean => medicalWordsSync(encoding).includes(word));
+  return reorderCandidatesMedicalPriority(rows, text, medical, enabled);
 }

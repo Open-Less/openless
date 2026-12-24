@@ -67,6 +67,17 @@ struct Candidates {
   // Set on any real drag/cancel: the click ArkUI still synthesizes on
   // touch-up must not select whatever chip slid under the finger.
   private suppressedClickAt: number = 0
+  // Press identity snapshot taken on Down: the candidate index plus the
+  // candidate text at that index in the list snapshot at press time.
+  // Up / the synthesized click revalidate both against the current list;
+  // cleared on every terminal path (up, cancel, drag, multi-touch end,
+  // scroll takeover, resetStrip) so no candidate text survives a press.
+  private downCandidateText: string = ''
+  // One-shot rejection armed when a press's identity no longer matches the
+  // current list (or the round was cancelled); consumed by the next
+  // chooseFromClick so the synthesized click cannot select the stale chip.
+  private pressRejected: boolean = false
+  private pressRejectedAt: number = 0
   // Multi-touch: a second finger must never hijack the first finger's tap
   // anchor. Once a second distinct touch lands, the whole round is
   // cancelled until every tracked finger lifts; the next fresh press is a
@@ -82,6 +93,10 @@ struct Candidates {
     if (this.live) return this.rows.map((r: LiveRow) => session.actorCandidateLabel(r))
     if (!this.chinese && this.english.length > 0) return this.english
     return this.words
+  }
+  private clearPressIdentity(): void {
+    this.pressedIndex = -1
+    this.downCandidateText = ''
   }
   private isHanText(text: string): boolean {
     // Unified_Ideograph, not a contiguous block range: 0x3400-0x9FFF also
@@ -141,7 +156,9 @@ struct Candidates {
     this.roundCancelled = false
     this.dragged = false
     this.suppressedClickAt = Date.now()
-    this.pressedIndex = -1
+    this.clearPressIdentity()
+    this.pressRejected = false
+    this.pressRejectedAt = 0
     this.stripScroller.scrollTo({ xOffset: 0, yOffset: 0 })
     // The expanded grid scrolls on the injected scroller, not the strip one:
     // reset it too, or the last composition's offset survives a source change.
@@ -229,7 +246,11 @@ struct Candidates {
         this.roundCancelled = true
         this.downId = -1
         this.dragged = false
-        this.pressedIndex = -1
+        // Do not overwrite the first finger's identity snapshot here; the
+        // round is rejected instead and the snapshot is cleared when the
+        // round ends (last Up/Cancel, scroll takeover, or resetStrip).
+        this.pressRejected = true
+        this.pressRejectedAt = Date.now()
         this.suppressedClickAt = Date.now()
         return
       }
@@ -241,7 +262,9 @@ struct Candidates {
       this.downY = p.y
       this.downAt = Date.now()
       this.dragged = false
+      this.pressRejected = false
       this.pressedIndex = i
+      this.downCandidateText = this.baseLabels()[i] ?? text
       const activeScroller = this.expanded && this.scroller ? this.scroller : this.stripScroller
       const offset = activeScroller.currentOffset()
       this.downScrollX = offset.xOffset
@@ -249,19 +272,19 @@ struct Candidates {
     } else if (e.type === TouchType.Move) {
       if (this.roundCancelled) {
         this.suppressedClickAt = Date.now()
-        this.pressedIndex = -1
+        this.clearPressIdentity()
         return
       }
       if (p.id === this.downId && Math.abs(p.x - this.downX) + Math.abs(p.y - this.downY) > 16) {
         this.dragged = true
         this.suppressedClickAt = Date.now()
-        this.pressedIndex = -1
+        this.clearPressIdentity()
       }
     } else if (e.type === TouchType.Up) {
       this.removeActive(p.id)
       if (this.roundCancelled) {
         this.suppressedClickAt = Date.now()
-        this.pressedIndex = -1
+        this.clearPressIdentity()
         this.dragged = false
         if (this.activeIds.length === 0) this.roundCancelled = false
         return
@@ -271,9 +294,24 @@ struct Candidates {
       const dragged = this.dragged || moved > 16
       this.downId = -1
       this.dragged = false
-      this.pressedIndex = -1
+      const pressed = this.pressedIndex
+      const pressedText = this.downCandidateText
+      this.clearPressIdentity()
       if (dragged) {
         this.suppressedClickAt = Date.now()
+        this.pressRejected = true
+        this.pressRejectedAt = Date.now()
+        return
+      }
+      // Revalidate the press identity against the current list: the same
+      // node may have been rebound between Down and Up. Any mismatch
+      // (index moved, text changed, out of range, list cleared) rejects
+      // this press and arms one-shot suppression of the synthesized click.
+      const current = this.baseLabels()
+      if (pressed < 0 || i !== pressed || text !== pressedText || current[pressed] !== pressedText || current[i] !== pressedText) {
+        this.suppressedClickAt = Date.now()
+        this.pressRejected = true
+        this.pressRejectedAt = Date.now()
         return
       }
       this.choose(i, text)
@@ -281,7 +319,7 @@ struct Candidates {
       this.removeActive(p.id)
       if (this.roundCancelled) {
         this.suppressedClickAt = Date.now()
-        this.pressedIndex = -1
+        this.clearPressIdentity()
         this.dragged = false
         if (this.activeIds.length === 0) this.roundCancelled = false
         return
@@ -289,7 +327,9 @@ struct Candidates {
       this.downId = -1
       this.dragged = false
       this.suppressedClickAt = Date.now()
-      this.pressedIndex = -1
+      this.pressRejected = true
+      this.pressRejectedAt = Date.now()
+      this.clearPressIdentity()
     }
   }
   // Container-level bookkeeping: when the Scroll takes over a drag, the
@@ -311,7 +351,7 @@ struct Candidates {
       this.roundCancelled = false
       this.dragged = false
       this.downId = -1
-      this.pressedIndex = -1
+      this.clearPressIdentity()
     }
   }
   // Scroll takeover: once the content actually moved under a held finger,
@@ -325,7 +365,7 @@ struct Candidates {
     if (Math.abs(offset.xOffset - this.downScrollX) + Math.abs(offset.yOffset - this.downScrollY) <= 16) return
     this.dragged = true
     this.suppressedClickAt = Date.now()
-    this.pressedIndex = -1
+    this.clearPressIdentity()
   }
   // Click entry point distinct from the touch(Up) path: a real tap selects
   // via touch(); a click synthesized by ArkUI on touch-up after a scroll
@@ -335,6 +375,14 @@ struct Candidates {
   // alone gates the synthesized click; accessibility (non-touch)
   // activation outside that short window still selects.
   private chooseFromClick(i: number, text: string): void {
+    // Consume a one-shot press rejection first: the click synthesized by
+    // the rejected/cancelled press must not select. A stale flag whose
+    // synthesized click never arrived expires with the same 400ms window
+    // so a later pure accessibility click is not stuck behind it.
+    if (this.pressRejected) {
+      this.pressRejected = false
+      if (Date.now() - this.pressRejectedAt <= 400) return
+    }
     if (Date.now() - this.suppressedClickAt < 400) return
     this.choose(i, text)
   }
