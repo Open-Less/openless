@@ -673,8 +673,11 @@ impl Workspace {
                 if i < n {
                     let raw_key = bytes[i];
                     let touch = observations.get(i).copied().flatten();
-                    // Score at most raw + 8 physical neighbors, retain raw + two alternatives.
-                    let mut options = [(raw_key, 0.); 3];
+                    // Score at most raw + 8 physical neighbours and retain every
+                    // scored neighbour. Keeping only the two cheapest alternatives
+                    // dropped a genuine neighbour before the trie-child gate could
+                    // consider it; that gate plus BEAM/top-4 still bound the work.
+                    let mut options = [(raw_key, 0.); 9];
                     let mut option_len = 1;
                     if can_edit {
                         if let Some(g) = geometry.filter(|g| g.generation == stamp.layout_gen) {
@@ -688,15 +691,9 @@ impl Workspace {
                                 }
                                 evaluated += 1;
                                 if let Some(cost) = g.substitution(raw_key, k.letter, touch) {
-                                    if option_len < 3 {
-                                        options[option_len] = (k.letter, cost);
-                                        option_len += 1;
-                                    } else {
-                                        let worst = if options[1].1 > options[2].1 { 1 } else { 2 };
-                                        if cost < options[worst].1 {
-                                            options[worst] = (k.letter, cost);
-                                        }
-                                    }
+                                    debug_assert!(option_len < options.len());
+                                    options[option_len] = (k.letter, cost);
+                                    option_len += 1;
                                 }
                             }
                         }
@@ -865,3 +862,116 @@ fn retain_unique_repair(best: &mut Vec<Reading>, reading: Reading) {
 #[cfg(test)]
 #[path = "ime_correction/tests.rs"]
 mod tests;
+
+#[cfg(test)]
+mod neighbor_retention_tests {
+    use super::*;
+
+    fn key(letter: u8, x: f32) -> KeyGeometry {
+        KeyGeometry {
+            letter,
+            center: [x, 0.],
+            hit: Rect {
+                min: [x - 0.4, -0.4],
+                max: [x + 0.4, 0.4],
+            },
+            cluster: 0,
+        }
+    }
+
+    fn stamp() -> Stamp {
+        Stamp {
+            editor_epoch: 1,
+            composition_id: 1,
+            input_rev: 1,
+            layout_gen: 1,
+            schema_gen: 1,
+            model_gen: 1,
+        }
+    }
+
+    /// `j` has three physical neighbours in scan order `u` (d2=0.01),
+    /// `i` (d2=0.04) and the true `h` (d2=0.25). With no touch evidence the
+    /// substitution cost is monotone in d2, so retaining only the two
+    /// cheapest alternatives drops `h` before the trie is consulted.
+    fn geometry() -> Geometry {
+        Geometry::new(
+            vec![
+                key(b'x', 2.),
+                key(b'j', 0.),
+                key(b'u', 0.1),
+                key(b'i', 0.2),
+                key(b'h', 0.5),
+            ],
+            vec![Rect {
+                min: [-0.5, -0.5],
+                max: [2.5, 0.5],
+            }],
+            1,
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn third_cheapest_true_neighbor_is_not_truncated_before_trie() {
+        let trie = Syllables::new(&["x", "hao"]).unwrap();
+        let g = geometry();
+        // Precondition made observable through the real geometry code: `h`
+        // is a genuine neighbour of `j` and strictly dearer than `u`/`i`.
+        let cj = g.substitution(b'j', b'u', None).unwrap();
+        let ci = g.substitution(b'j', b'i', None).unwrap();
+        let ch = g.substitution(b'j', b'h', None).unwrap();
+        assert!(cj < ci && ci < ch, "{cj} {ci} {ch}");
+
+        let mut w = Workspace::default();
+        let r = w.search(
+            "xjao",
+            stamp(),
+            stamp(),
+            &trie,
+            Some(&g),
+            &[],
+            true,
+            Duration::from_secs(1),
+        );
+        assert_eq!(r.fallback, None, "{r:?}");
+        assert!(
+            r.repairs
+                .iter()
+                .any(|x| x.spelling == "xhao" && x.edits == 1 && x.complete),
+            "true neighbour h dropped: {r:?}"
+        );
+        // Bounded-budget observables: search completed inside the existing
+        // arena/arc caps and emitted at most the top-4 unique repairs.
+        assert!(r.repairs.len() <= 4);
+        assert!(w.states.len() <= MAX_STATES);
+        assert!(w.arcs <= 8192, "arcs={}", w.arcs);
+
+        // Exact-match semantics and the <=3 short-code gate are unchanged:
+        // `xhao` is exact, and length-3 `jao` still gets no repair at all.
+        let e = Workspace::default().search(
+            "xhao",
+            stamp(),
+            stamp(),
+            &trie,
+            Some(&g),
+            &[],
+            true,
+            Duration::from_secs(1),
+        );
+        assert_eq!(e.fallback, None);
+        assert!(e.exact.iter().any(|x| x.spelling == "xhao" && x.edits == 0));
+        let s = Workspace::default().search(
+            "jao",
+            stamp(),
+            stamp(),
+            &trie,
+            Some(&g),
+            &[],
+            true,
+            Duration::from_secs(1),
+        );
+        assert_eq!(s.fallback, None);
+        assert!(s.repairs.is_empty(), "{s:?}");
+    }
+}
