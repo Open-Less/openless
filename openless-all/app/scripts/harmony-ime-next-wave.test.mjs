@@ -330,17 +330,43 @@ test('feedback recipes differentiate tap/function/selection/lock and reduced mot
   for(const intent of ['tap','function','selection','lock','error'])assert.equal(p.feedbackDuration(intent,true),0);
 });
 test('clipboard delete confirmation pins IDs, rejects stale owners and never deletes on cancel', () => {
-  const exports={};const dialogs=[];const calls=[];let historyEpoch = 1;
+  // Real component moved from InputMethodPanel to ImeClipboard (see
+  // harmony/entry/src/main/ets/components/ime/ImeClipboard.ets): extract its
+  // real confirm/settle/consume methods and real onClick wiring, driven via
+  // the real getUIContext().showAlertDialog options (primaryButton=取消,
+  // secondaryButton=删除/清空). Fake session below is test-only surface.
+  const clipboard = readFileSync(new URL('ets/components/ime/ImeClipboard.ets', root), 'utf8');
+  assert.ok(clipboard.includes('.onClick(() => this.confirmClipboardRemoval(item.id))'), 'single-delete onClick in ImeClipboard actions');
+  assert.ok(clipboard.includes('.onClick(() => this.confirmClipboardRemoval())'), 'clear-all onClick in ImeClipboard header');
+  const exports={};const dialogs=[];const calls=[];let historyEpoch = 1;let editorEpoch = 7;
   vm.runInNewContext(ts.transpileModule(`export class Probe {
-    frontendEpoch=1;clipboardHistoryReady=true;clipboardItems=[{id:'a'},{id:'b'}];
-    ${member(panel,'confirmClipboardRemoval')}
+    frontendEpoch=1;clipboardHistoryReady=true;entries=[{id:'a'},{id:'b'}];
+    panel='剪贴板';phrases=false;removalSeq=0;pendingRemovalSeq=0;lease=0;
+    ${member(clipboard,'settlePendingRemoval')}
+    ${member(clipboard,'consumePendingRemoval')}
+    ${member(clipboard,'confirmClipboardRemoval')}
+    ${member(clipboard,'aboutToDisappear','')}
   }`,{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.CommonJS}}).outputText,
-    {exports,AlertDialog:{show:options=>dialogs.push(options)},inputSession:{clipboardHistoryEpoch:()=>historyEpoch,deleteClipboardItem:id=>calls.push(['delete',id]),clearClipboardHistory:ids=>calls.push(['clear',Array.from(ids)])}});
-  const probe=new exports.Probe();probe.confirmClipboardRemoval();assert.deepEqual(calls,[]);
-  dialogs.at(-1).primaryButton.action();assert.deepEqual(calls,[]);
-  probe.clipboardItems.push({id:'new'});dialogs.at(-1).secondaryButton.action();assert.deepEqual(calls,[['clear',['a','b']]]);
+    {exports,session:{clipboardHistoryEpoch:()=>historyEpoch,bindingVersion:()=>editorEpoch,deleteClipboardItem:id=>calls.push(['delete',id]),clearClipboardHistory:ids=>calls.push(['clear',Array.from(ids)]),setClipboardPanelVisible:()=>{},cancelClipboardPreview:()=>{}}});
+  const probe=new exports.Probe();probe.getUIContext=()=>({showAlertDialog:options=>dialogs.push(options)});
+  // Page guard at ask time: wrong panel never opens a dialog.
+  probe.panel='';probe.confirmClipboardRemoval('a');assert.equal(dialogs.length,0);probe.panel='剪贴板';
+  probe.confirmClipboardRemoval();assert.deepEqual(calls,[]);
+  dialogs.at(-1).primaryButton.action();assert.deepEqual(calls,[]); /* cancel settles pending token */
+  /* Snapshot: fresh clear request pins ids present now; row added while dialog shows is excluded. */
+  probe.confirmClipboardRemoval();probe.entries.push({id:'new'});dialogs.at(-1).secondaryButton.action();assert.deepEqual(calls,[['clear',['a','b']]]);
   probe.confirmClipboardRemoval('a');probe.frontendEpoch++;dialogs.at(-1).secondaryButton.action();assert.equal(calls.length,1);
   probe.confirmClipboardRemoval('a');historyEpoch++;dialogs.at(-1).secondaryButton.action();assert.equal(calls.length,1);
+  /* Page switch while dialog shows rejects. */
+  probe.confirmClipboardRemoval('a');probe.panel='';dialogs.at(-1).secondaryButton.action();assert.equal(calls.length,1);probe.panel='剪贴板';
+  /* Phrases sub-tab switch while dialog shows rejects. */
+  probe.confirmClipboardRemoval('a');probe.phrases=true;dialogs.at(-1).secondaryButton.action();assert.equal(calls.length,1);probe.phrases=false;
+  /* Editor/session binding invalidation rejects. */
+  probe.confirmClipboardRemoval('a');editorEpoch++;dialogs.at(-1).secondaryButton.action();assert.equal(calls.length,1);
+  /* Leaving the page (real aboutToDisappear) rejects. */
+  probe.confirmClipboardRemoval('a');probe.aboutToDisappear();dialogs.at(-1).secondaryButton.action();assert.equal(calls.length,1);
+  /* Cancel then late confirm on same dialog is dead. */
+  probe.confirmClipboardRemoval('a');dialogs.at(-1).primaryButton.action();dialogs.at(-1).secondaryButton.action();assert.equal(calls.length,1);
   probe.confirmClipboardRemoval('a');dialogs.at(-1).secondaryButton.action();assert.deepEqual(calls.at(-1),['delete','a']);
 });
 test('personal history read is gated again after queued persistence; revoke never starts the read', async () => {
