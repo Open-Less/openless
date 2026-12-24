@@ -32,7 +32,7 @@ class ImeClipboard307Test {
     private val long = "word ".repeat(120).trim() + " natural tail beyond preview"
     private val entries = listOf(short, multi, long)
 
-    @Test fun clipboardPreviewSingleLineButClickCommitsFullText() {
+    @Test fun clipboardPreviewThreeLinesKeepsBreaksEllipsizesLongAndClickCommitsFullText() {
         Robolectric.buildActivity(Activity::class.java).setup().use { owner ->
             val c = owner.get()
             var pasted: String? = null
@@ -44,21 +44,48 @@ class ImeClipboard307Test {
             for (i in entries.indices) {
                 val row = panel.findViewWithTag<TextView>("ime-clip-item-$i")
                 assertNotNull("row $i", row)
-                assertEquals(1, row.maxLines)
-                assertFalse("preview $i must not contain newline", row.text.toString().contains('\n'))
-                assertTrue("preview $i layout one line", requireNotNull(row.layout).lineCount == 1)
-                if (i == 0) assertEquals(short, row.text.toString())
-                if (i == 1) assertEquals(multi.replace('\n', ' '), row.text.toString())
+                // Three-line cap, original breaks preserved (never collapsed).
+                assertEquals(3, row.maxLines)
+                assertEquals(ImeGraphemeText.clipboardPreview(entries[i], 3, 96), row.text.toString())
+                assertTrue("row $i must show at most 3 lines", requireNotNull(row.layout).lineCount <= 3)
+                if (i == 0) {
+                    assertEquals(short, row.text.toString())
+                    assertEquals(1, row.layout.lineCount)
+                }
+                if (i == 1) {
+                    assertEquals(multi, row.text.toString()) // raw newlines kept
+                    assertEquals(listOf("line one", "line two", "line three ünïcode"), row.text.toString().split('\n'))
+                }
                 if (i == 2) {
-                    assertEquals(ImeGraphemeText.preview(long, 96), row.text.toString())
+                    assertTrue(row.text.toString().endsWith("\u2026"))
                     val displayed = row.layout.text.toString()
-                    assertTrue("long preview ellipsized diagonally: $displayed", displayed.endsWith("…"))
+                    assertTrue("long preview ellipsized: $displayed", displayed.endsWith("\u2026"))
                     assertTrue(displayed.length < long.length)
+                    assertTrue(row.layout.lineCount <= 3)
                 }
                 assertTrue(row.performClick())
                 assertEquals("click commits full entry $i", entries[i], pasted)
                 pasted = null
             }
+        }
+    }
+
+    @Test fun clipboardPreviewBeyondThreeLinesEllipsizesButClickCommitsFullOriginal() {
+        Robolectric.buildActivity(Activity::class.java).setup().use { owner ->
+            val c = owner.get()
+            var pasted: String? = null
+            val panel = ImeClipboardPanel(c, ImePalette.resolve(false), View(c), false,
+                { pasted = it }, { _, _, _ -> })
+            c.setContentView(panel)
+            val four = "one\ntwo\nthree\nfour SECRET_TAIL"
+            panel.render(1, listOf(four))
+            layout(panel)
+            val row = panel.findViewWithTag<TextView>("ime-clip-item-0")!!
+            assertEquals("one\ntwo\nthree\u2026", row.text.toString())
+            assertFalse(row.text.toString().contains("SECRET_TAIL"))
+            assertTrue(row.layout.lineCount <= 3)
+            assertTrue(row.performClick())
+            assertEquals(four, pasted)
         }
     }
 

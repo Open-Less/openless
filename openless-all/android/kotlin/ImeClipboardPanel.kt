@@ -144,14 +144,16 @@ internal class ImeClipboardPanel(
         texts.forEachIndexed { index, text ->
             val entry = saved.getOrNull(index)
             val id = if (entry == null) "ime-clip" else "ime-phrase"
-            // Preview text is cut on grapheme boundaries: splitting a surrogate
-            // pair / ZWJ emoji here rendered as garbage while the inserted text
-            // (always [text]) stayed correct. EmojiCompat spans are applied after
-            // the grapheme cut and preserved through the width-fit transformation.
+            // Preview text keeps its line breaks (at most three lines, see
+            // ImeGraphemeText.clipboardPreview) and is cut only on grapheme
+            // boundaries: splitting a surrogate pair / ZWJ emoji rendered as
+            // garbage while the inserted text (always [text]) stayed correct.
+            // EmojiCompat spans are applied after the cut and preserved
+            // through the width-fit transformation.
             val shown = previewText(text)
             val preview = ImeEmojiText.safe(if (entry?.pinned == true) "↑  $shown" else shown)
             // Full [text] (newlines preserved) is what onPaste commits below;
-            // only this preview collapses to one ellipsized line.
+            // only this preview is limited to three lines.
             val card = previewButton(preview, "$id-item-$index") {
                 if (currentCard()) {
                     ++actionGeneration
@@ -159,7 +161,7 @@ internal class ImeClipboardPanel(
                 }
             }.apply {
                 gravity = Gravity.START or Gravity.CENTER_VERTICAL
-                maxLines = 1
+                maxLines = PREVIEW_LINES
                 // ImeGraphemePreviewView owns grapheme-safe width fitting; native
                 // ellipsizing could cut a cluster the transformation already kept.
                 ellipsize = null
@@ -255,7 +257,7 @@ internal class ImeClipboardPanel(
     }
 
     /** Display-only shortening; never used for the value handed to the editor. */
-    private fun previewText(text: String) = ImeGraphemeText.preview(text, PREVIEW_GRAPHEMES)
+    private fun previewText(text: String) = ImeGraphemeText.clipboardPreview(text, PREVIEW_LINES, PREVIEW_GRAPHEMES)
 
     private fun rowCurrent(rendered: Long) = rendered == generation && isShown && !blocked && overlay == null
 
@@ -483,7 +485,8 @@ internal class ImeClipboardPanel(
     private fun dp(value: Int) = (value * resources.displayMetrics.density + .5f).toInt()
 
     private companion object {
-        /** Single-line list preview; every cluster stays whole at the cut. */
+        /** Three-line list preview; every cluster stays whole at the cut. */
+        const val PREVIEW_LINES = 3
         const val PREVIEW_GRAPHEMES = 96
     }
 }

@@ -33,6 +33,38 @@ internal object ImeGraphemeText {
         return if (cut.length == source.length) cut else cut + ellipsis
     }
 
+    /**
+     * Clipboard list preview: at most [maxLines] logical lines, original line
+     * breaks preserved (CRLF/CR normalized to '\n'; never collapsed to spaces
+     * or merged). Content past [maxLines] is dropped and the ellipsis is
+     * appended to the last kept line. A trailing terminator ('a\n') does not
+     * create an extra counted line, so exactly [maxLines] lines plus a
+     * trailing newline stays untruncated. A secondary grapheme cap then
+     * bounds very long lines (one over-long line included) on cluster
+     * boundaries, again signalling the cut with [ellipsis]. Empty and
+     * whitespace-only text passes through unchanged (no trimming).
+     */
+    fun clipboardPreview(
+        text: String,
+        maxLines: Int = 3,
+        maxGraphemes: Int = 96,
+        ellipsis: String = "…",
+    ): String {
+        require(maxLines > 0) { "maxLines must be positive" }
+        require(maxGraphemes > 0) { "maxGraphemes must be positive" }
+        if (text.isEmpty()) return ""
+        val normalized = text.replace("\r\n", "\n").replace('\r', '\n')
+        val segments = normalized.split('\n')
+        val content = if (normalized.endsWith("\n")) segments.dropLast(1) else segments
+        val truncatedByLines = content.size > maxLines
+        val head = if (truncatedByLines) content.take(maxLines).joinToString("\n") else normalized
+        if (graphemeCount(head) > maxGraphemes) {
+            val cut = safePrefix(head, maxGraphemes).trimEnd(' ', '\t', '\n')
+            return cut + ellipsis
+        }
+        return if (truncatedByLines) head + ellipsis else head
+    }
+
     /** Longest prefix of [text] that holds at most [maxGraphemes] whole clusters. */
     fun safePrefix(text: String, maxGraphemes: Int): String {
         if (maxGraphemes <= 0) return ""

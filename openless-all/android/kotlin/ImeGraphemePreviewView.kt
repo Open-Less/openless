@@ -106,6 +106,17 @@ internal object ImeGraphemeFit {
         }
         if (best < 0) return ellipsis
         val end = trimEndIndex(text, ends[best])
+        // If the kept prefix already ends with the logical truncation marker
+        // (clipboardPreview appended it after the line cut), do not add a
+        // second one when the width fit cuts further.
+        if (source.toString().substring(0, end).trimEnd().endsWith(ellipsis)) {
+            val base: CharSequence = if (source is Spanned) {
+                SpannableStringBuilder(source, 0, end)
+            } else {
+                source.subSequence(0, end).toString()
+            }
+            return base
+        }
         return withEllipsis(source, end, ellipsis)
     }
 

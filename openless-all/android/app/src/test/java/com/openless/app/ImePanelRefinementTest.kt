@@ -123,10 +123,10 @@ class ImePanelRefinementTest {
                 val row = panel.findViewWithTag<TextView>("ime-clip-item-$i")
                 scroll.scrollTo(0, (row.parent as ImeSwipeCard).top)
                 assertTrue(row.getGlobalVisibleRect(Rect()))
-                assertEquals(1, row.maxLines)
-                // Short multiline entries collapse whitespace in the preview only.
-                assertEquals(entries[i].replace('\n', ' '), row.text.toString())
-                assertEquals(1, row.layout.lineCount)
+                assertEquals(3, row.maxLines)
+                // Three-line entries keep original breaks in the preview.
+                assertEquals(entries[i], row.text.toString())
+                assertTrue(row.layout.lineCount in 1..3)
                 assertTrue(row.performClick())
                 assertEquals(entries[i], pasted)
             }

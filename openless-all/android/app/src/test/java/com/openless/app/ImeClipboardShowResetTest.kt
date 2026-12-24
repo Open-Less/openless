@@ -90,14 +90,14 @@ class ImeClipboardShowResetTest {
                 val card = panel.findViewWithTag<TextView>("ime-clip-item-$index")
                 assertTrue(card is ImeGraphemePreviewView)
                 // The stored/logical text remains the bounded source preview.
-                assertEquals(ImeGraphemeText.preview(entries[index], 96), card.text.toString())
+                assertEquals(ImeGraphemeText.clipboardPreview(entries[index], 3, 96), card.text.toString())
                 val logical = card.text.toString()
                 val layout = requireNotNull(card.layout)
-                assertTrue(layout.lineCount <= 1)
+                assertTrue(layout.lineCount <= 3)
                 for (line in 0 until layout.lineCount) assertEquals(0, layout.getEllipsisCount(line))
                 val displayed = layout.text.toString()
                 assertTrue(index.toString(), displayed.endsWith("…"))
-                assertTrue(displayed.length < logical.length)
+                assertTrue(displayed.length <= logical.length) // 3-line fit may keep the already-ellipsized logical preview whole
                 assertNoBrokenCluster(displayed)
                 val prefix = displayed.removeSuffix("…").trimEnd()
                 assertEquals(logical.substring(0, prefix.length), prefix)

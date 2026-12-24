@@ -79,6 +79,32 @@ class ImeGraphemeTextTest {
         assertTrue(noLoneSurrogate(preview))
     }
 
+    @Test fun clipboardPreviewKeepsThreeLinesAndOriginalBreaks() {
+        val three = "line one\nline two\nline three"
+        assertEquals(three, ImeGraphemeText.clipboardPreview(three))
+        assertEquals("$three\n", ImeGraphemeText.clipboardPreview("$three\n")) // trailing terminator kept, not a 4th line
+        assertEquals("a\n\nb", ImeGraphemeText.clipboardPreview("a\n\nb"))
+        assertEquals("a\n b \n c ", ImeGraphemeText.clipboardPreview("a\n b \n c "))
+    }
+
+    @Test fun clipboardPreviewEllipsizesBeyondThreeLinesAndLongLines() {
+        assertEquals("1\n2\n3\u2026", ImeGraphemeText.clipboardPreview("1\n2\n3\n4\n5"))
+        assertEquals("1\n2\n3\u2026", ImeGraphemeText.clipboardPreview("1\n2\n3\n4"))
+        val long = ImeGraphemeText.clipboardPreview("word ".repeat(40))
+        assertTrue(long.endsWith("\u2026"))
+        assertEquals(96, ImeGraphemeText.graphemeCount(long.dropLast(1)))
+        val emoji = ImeGraphemeText.clipboardPreview(family.repeat(120))
+        assertTrue(emoji.endsWith("\u2026"))
+        assertTrue(noLoneSurrogate(emoji))
+        assertFalse(emoji.dropLast(1).endsWith("\u200D"))
+    }
+
+    @Test fun clipboardPreviewNormalizesCrLfWithoutCollapsingBreaks() {
+        assertEquals("a\nb\nc", ImeGraphemeText.clipboardPreview("a\r\nb\rc"))
+        assertEquals("", ImeGraphemeText.clipboardPreview(""))
+        assertEquals("  \n  ", ImeGraphemeText.clipboardPreview("  \n  "))
+    }
+
     private fun noLoneSurrogate(value: String): Boolean {
         var index = 0
         while (index < value.length) {
