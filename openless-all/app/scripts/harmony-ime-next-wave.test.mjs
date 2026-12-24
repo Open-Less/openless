@@ -26,12 +26,46 @@ vm.runInNewContext(ts.transpileModule(readFileSync(new URL('ets/inputmethod/Pane
   compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS },
 }).outputText, { exports: display });
 
-test('pinyin label follows decoder boundaries, incomplete input and ambiguous syllables without mutating raw commits', () => {
+test('pinyin label follows decoder boundaries, incomplete input and ambiguous syllables without mutating raw commits', async () => {
   for (const [raw, expected] of [['nihao', "ni'hao"], ['nihaom', "ni'hao'm"], ['zhongguo', "zhong'guo"],
     ["nihao'zhongguo", "ni'hao'zhong'guo"], ['nihao’  xi an', "ni'hao'xi'an"], ['xian', 'xian'], ['xi an', "xi'an"], ["xi'an", "xi'an"], ['ni3', 'ni3'], ['你好', '你好']]) {
     assert.equal(display.displayPinyin(raw), expected);
   }
-  assert.ok(panel.includes('inputSession.commitRawPreedit(this.preedit)'));
+  // Real production entry: InputSession.enter() (Return key) commits the raw
+  // encoding, never the display label. Extract enter, preeditActionRevision,
+  // perform, reserveEdit and writeText verbatim; only the OS/native boundaries
+  // (InputClient.insertText, rimeRequest) are faked, so the committed string is
+  // whatever production actually writes.
+  const raw = 'nihao';
+  const store = new Map(Object.entries({preedit: raw, chinese: true, rimeReady: true, voicePhase: 'idle'}));
+  const imeStorage = {get: k => store.get(k), setOrCreate: (k, v) => store.set(k, v)};
+  const committed = [];
+  const client = {insertText: async text => { committed.push(text); return true; }};
+  const rimeCalls = [];
+  const rimeRequest = async (op, sessionId, arg) => {
+    rimeCalls.push([op, sessionId, arg]);
+    assert.equal(sessionId, 'rime-session-1');
+    if (op === 'external') { assert.equal(arg, '7@' + raw); return {commit: raw}; }
+    assert.equal(op, 'ack'); return {};
+  };
+  const inputMethodEngine = {ENTER_KEY_TYPE_UNSPECIFIED: 0, ENTER_KEY_TYPE_NEWLINE: 1};
+  const code = ['enter', 'preeditActionRevision', 'perform', 'reserveEdit', 'writeText']
+    .map((n, i) => member(session, n, ['', 'private ', 'private ', 'private ', 'private async '][i])).join('');
+  const probe = regressionProbe(code, {imeStorage, inputMethodEngine, rimeRequest, console, setTimeout, clearTimeout});
+  Object.assign(probe, {
+    live: undefined, liveQuarantined: false, client, generation: 0, queueEpoch: 0,
+    queue: Promise.resolve(), pendingEdits: 0, encoding: raw, compositionDigits: '',
+    rimeSession: 'rime-session-1', candidateRevision: 7, action: 0,
+    compatibilityEditor: false, observedText: undefined, selectionBegin: -1, selectionEnd: -1,
+    writeId: 0, playKeySound() {}, published: [],
+    publish(state) { this.published.push(state); },
+  });
+  probe.enter();
+  await probe.queue;
+  assert.deepEqual(committed, [raw], 'Return commits the raw encoding, not the display label');
+  assert.notEqual(committed[0], display.displayPinyin(raw));
+  assert.deepEqual(rimeCalls.map(c => c[0]), ['external', 'ack']);
+  assert.equal(probe.compositionDigits, '');
 });
 
 test('gesture activation and thirds match the overlay at compact, standard and wide sizes', () => {
@@ -623,4 +657,153 @@ test('native permission, reduced motion, privacy UI and explicit import guards r
   const headerBar = readFileSync(new URL('ets/components/ime/ImeHeaderBar.ets', root), 'utf8');
   assert.ok(headerBar.includes(".animation({ duration: this.reducedMotion ? 0 : 180,"));
   assert.ok(panel.includes("import { ImeHeaderBar, ImeExpandedCandidates } from '../components/ime/ImeHeaderBar'"));
+});
+
+// --- Qwerty enter-key tap wiring, commitRawPreedit, preedit-display tap ---
+// Source facts verified against the linked harmony tree (2026 re-check):
+//  * ImeQwertyKeyboard.ets splitBottomRight(): the enter cap is
+//    `tap: () => session.enter()` (split path); the non-split path delegates
+//    to ImeBottomRow in ImeKey.ets, also `tap: () => session.enter()`.
+//  * ImeKey (ImeKey.ets) real tap path (no arbiter): touch(Up) ->
+//    finish(false) -> tapKey() -> this.tap(). Down alone never fires tap.
+//  * InputSession.commitRawPreedit(expectedPreedit) still exists: it gates on
+//    preeditActionRevision (exact match with stored 'preedit' plus chinese/
+//    rimeReady/idle/...), then rimeOperation('external', revision+'@'+raw).
+//  * The preedit display (ImeHeaderBar.pinyinBar) has NO commit semantics:
+//    its .onTouch -> pillTouch() only repositions the caret via
+//    session.movePreeditCursor(raw); a drag >10vp or Cancel aborts.
+const TouchTypeMock = { Down: 0, Move: 1, Up: 2, Cancel: 3 };
+
+test('Qwerty enter cap real tap handling (ImeKey touch->finish->tapKey->tap) calls session.enter', () => {
+  const qwerty = readFileSync(new URL('ets/components/ime/ImeQwertyKeyboard.ets', root), 'utf8');
+  const imeKey = readFileSync(new URL('ets/components/ime/ImeKey.ets', root), 'utf8');
+  // Wiring in the real Qwerty split layout: extract the exact arrow literal
+  // from splitBottomRight and evaluate it against a spy session, so the
+  // tap callback under test is the production source text, not a retype.
+  const splitRegion = qwerty.slice(qwerty.indexOf('@Builder splitBottomRight()'), qwerty.indexOf('@Builder splitHalf'));
+  const arrowMatch = splitRegion.match(/tap: (\(\) => session\.enter\(\))/);
+  assert.ok(arrowMatch, 'split enter cap wires tap to session.enter in ImeQwertyKeyboard.ets');
+  const enterCalls = [];
+  const spySession = { enter: (...args) => enterCalls.push(args), bindingVersion: () => 7 };
+  const tapFromSource = new Function('session', `return (${arrowMatch[1]})`)(spySession);
+  // Real ImeKey tap machinery extracted verbatim: touch/finish/tapKey/disarmHold.
+  const code = ['touch', 'finish', 'tapKey', 'disarmHold'].map(n => member(imeKey, n)).join('');
+  assert.ok(code.includes('this.tapKey()') && code.includes('this.tap()'), 'ImeKey finish->tapKey->tap chain');
+  const makeProbe = () => {
+    const probe = regressionProbe(code, { session: spySession, TouchType: TouchTypeMock, console, setTimeout, clearTimeout });
+    Object.assign(probe, {
+      arbiter: undefined, modeTap: false, modeOpen: false, modeGuardUntil: 0, capPressed: false,
+      pressed: false, pointer: -1, timer: -1, consumed: false, dragging: false, sliding: false,
+      deleteSteps: -1, deleteToken: -1, owner: -1, ignoreGesture: false, label: '↵', hold: '',
+      live: false, startX: 0, start: 0, alternate: '', tap: tapFromSource,
+    });
+    return probe;
+  };
+  const touchEvent = (type, x = 10, y = 10) => ({
+    type, changedTouches: [{ id: 1, x, y, windowX: x, windowY: y }], touches: [{ id: 1 }], stopPropagation() {},
+  });
+  // Down alone must not fire; the subsequent Up (real tap completion) must
+  // route exactly once through finish(false)->tapKey()->tap()->session.enter().
+  const probe = makeProbe();
+  probe.touch(touchEvent(TouchTypeMock.Down));
+  assert.deepEqual(enterCalls, [], 'Down alone does not call session.enter');
+  probe.touch(touchEvent(TouchTypeMock.Up));
+  assert.deepEqual(enterCalls, [[]], 'real tap path calls spy session.enter exactly once, no args');
+  // Cancelled gesture never reaches tapKey.
+  const cancelled = makeProbe();
+  cancelled.touch(touchEvent(TouchTypeMock.Down));
+  cancelled.touch(touchEvent(TouchTypeMock.Cancel));
+  assert.deepEqual(enterCalls, [[]], 'Cancel does not call session.enter');
+});
+
+test('commitRawPreedit passes external revision@raw for a valid preedit and zero-calls for a stale preedit', async () => {
+  const raw = 'nihao';
+  const makeSessionProbe = (store) => {
+    const committed = [];
+    const rimeCalls = [];
+    const rimeRequest = async (op, sessionId, arg) => {
+      rimeCalls.push([op, sessionId, arg]);
+      assert.equal(sessionId, 'rime-session-1');
+      if (op === 'external') return { commit: String(arg).split('@')[1] };
+      return {}; // ack state: no commit, no input
+    };
+    const imeStorage = { get: k => store.get(k), setOrCreate: (k, v) => store.set(k, v) };
+    // member() alone cannot extract rimeOperation: its signature contains a
+    // default-parameter `{}` before the body, so locate `): void {` instead.
+    const voidMember = name => {
+      const start = session.indexOf(`  private ${name}(`); assert.ok(start >= 0, name);
+      const brace = session.indexOf('): void {', start); assert.ok(brace >= 0, name);
+      let end = brace + 9, depth = 1;
+      for (; depth; end++) { if (session[end] === '{') depth++; if (session[end] === '}') depth--; }
+      return session.slice(start, end);
+    };
+    const code = [member(session, 'commitRawPreedit', ''), member(session, 'preeditActionRevision'),
+      voidMember('rimeOperation'), member(session, 'reserveEdit')].join('');
+    assert.ok(code.includes("this.rimeOperation('external', revision.toString() + '@' + raw"), 'commitRawPreedit external payload in source');
+    const probe = regressionProbe(code, { imeStorage, rimeRequest, console, setTimeout, clearTimeout });
+    Object.assign(probe, {
+      live: undefined, liveQuarantined: false, client: {}, generation: 0, queueEpoch: 0,
+      queue: Promise.resolve(), pendingEdits: 0, encoding: raw, compositionDigits: '',
+      rimeSession: 'rime-session-1', candidateRevision: 7, t9Digits: '', published: [],
+      publish(state) { this.published.push(state); },
+      privacyRestricted: () => true,
+      writeText: async (_client, text) => { committed.push(text); return true; },
+    });
+    return { probe, committed, rimeCalls };
+  };
+  const validStore = new Map(Object.entries({ preedit: raw, chinese: true, rimeReady: true, voicePhase: 'idle' }));
+  const valid = makeSessionProbe(validStore);
+  valid.probe.commitRawPreedit(raw);
+  await valid.probe.queue;
+  assert.deepEqual(valid.rimeCalls, [
+    ['external', 'rime-session-1', '7@' + raw],
+    ['ack', 'rime-session-1', undefined],
+  ], 'external receives revision@raw verbatim, then ack');
+  assert.deepEqual(valid.committed, [raw], 'host write receives the raw encoding from rime commit');
+  // Stale/expired preedit: preeditActionRevision returns -1 on mismatch, so
+  // commitRawPreedit returns before any rimeOperation/external call.
+  const staleStore = new Map(Object.entries({ preedit: raw, chinese: true, rimeReady: true, voicePhase: 'idle' }));
+  const stale = makeSessionProbe(staleStore);
+  stale.probe.compositionDigits = '3';
+  stale.probe.commitRawPreedit('henhao'); // old preedit user saw earlier
+  await stale.probe.queue;
+  assert.deepEqual(stale.rimeCalls, [], 'stale preedit: external receiver zero calls');
+  assert.deepEqual(stale.committed, [], 'stale preedit: no host commit');
+  assert.equal(stale.probe.compositionDigits, '3', 'stale preedit leaves composition untouched');
+});
+
+test('preedit display tap (pinyinBar pillTouch) only moves the caret, never commits or enters', () => {
+  const headerBar = readFileSync(new URL('ets/components/ime/ImeHeaderBar.ets', root), 'utf8');
+  const headerRegion = headerBar.slice(headerBar.indexOf('export struct ImeHeaderBar'));
+  assert.ok(headerRegion.includes('.onTouch((e: TouchEvent) => this.pillTouch(e))'), 'pinyinBar display area wires onTouch to pillTouch');
+  const pillCode = member(headerRegion, 'pillTouch');
+  assert.ok(pillCode.includes('session.movePreeditCursor(raw)'), 'pillTouch moves caret via session.movePreeditCursor');
+  assert.ok(!pillCode.includes('session.enter') && !pillCode.includes('commitRawPreedit'), 'pillTouch has no commit/enter semantics in source');
+  const moved = [];
+  const spied = { movePreeditCursor: raw => moved.push(raw), enter: () => { throw Error('display tap must not enter'); } };
+  const code = ['pillTouch', 'boundaries', 'charAdvance', 'displayMap'].map(n => member(headerRegion, n)).join('');
+  const probe = regressionProbe(code, { session: spied, TouchType: TouchTypeMock, pinyinDisplayMap: display.pinyinDisplayMap, console });
+  Object.assign(probe, {
+    draft: 'nihao', charWidths: [], mapCache: null, mapFor: '', pillDownX: -1, pillDownY: -1,
+    tappedBoundary: -1, editing: false,
+    pinyinScroller: { currentOffset: () => ({ xOffset: 0, yOffset: 0 }) },
+  });
+  const tapAt = (downX, upX, upType = TouchTypeMock.Up) => {
+    probe.pillTouch({ type: TouchTypeMock.Down, changedTouches: [{ x: downX, y: 5 }] });
+    probe.pillTouch({ type: upType, changedTouches: [{ x: upX, y: 6 }] });
+  };
+  // Display is "ni'hao"; boundaries are [2,13,24,31.5,...] (11vp/char, 7.5 for ').
+  // Tap at x=25 (within 10vp of Down) snaps to boundary 2 -> displayToRaw[2]=2.
+  probe.pillTouch({ type: TouchTypeMock.Down, changedTouches: [{ x: 24, y: 5 }] });
+  probe.pillTouch({ type: TouchTypeMock.Up, changedTouches: [{ x: 25, y: 6 }] });
+  assert.deepEqual(moved, [2], 'tap on preedit display moves caret to raw position 2');
+  assert.equal(probe.tappedBoundary, 2);
+  assert.equal(probe.editing, true);
+  // A drag beyond 10vp is a scroll, not a tap: no caret move.
+  tapAt(10, 40);
+  assert.deepEqual(moved, [2], 'drag >10vp does not move the caret');
+  // Cancel aborts the pending tap.
+  probe.pillTouch({ type: TouchTypeMock.Down, changedTouches: [{ x: 24, y: 5 }] });
+  probe.pillTouch({ type: TouchTypeMock.Cancel, changedTouches: [{ x: 24, y: 5 }] });
+  assert.deepEqual(moved, [2], 'Cancel does not move the caret');
 });
