@@ -8,6 +8,18 @@ const root = new URL('../../harmony/entry/src/main/', import.meta.url);
 const panel = readFileSync(new URL('ets/pages/InputMethodPanel.ets', root), 'utf8');
 const session = readFileSync(new URL('ets/inputmethod/InputSession.ets', root), 'utf8');
 const plain = value => JSON.parse(JSON.stringify(value));
+const fuzzyPinyin = {};
+vm.runInNewContext(ts.transpileModule(readFileSync(new URL('ets/inputmethod/ImeFuzzyPinyin.ts', root), 'utf8'), {
+  compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS },
+}).outputText, { exports: fuzzyPinyin });
+const imeTools = {};
+vm.runInNewContext(ts.transpileModule(readFileSync(new URL('ets/inputmethod/ImeTools.ets', root), 'utf8'), {
+  compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS },
+}).outputText, { exports: imeTools });
+const nativePinyin = {};
+vm.runInNewContext(ts.transpileModule(readFileSync(new URL('ets/inputmethod/NativePinyin.ts', root), 'utf8'), {
+  compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS },
+}).outputText, { exports: nativePinyin });
 
 const display = {};
 vm.runInNewContext(ts.transpileModule(readFileSync(new URL('ets/inputmethod/PanelPresentation.ts', root), 'utf8'), {
@@ -72,7 +84,9 @@ test('transformed voice reviews drop word offsets and revision, ordinary review 
     const state = {voicePhase:'recording',speechWords:['旧'],speechWordRevision:'old'};
     const view = regressionProbe(member(session,'stopVoice','async '), {imeStorage:{get:k=>state[k],setOrCreate:(k,v)=>state[k]=v}});
     Object.assign(view,{voiceIntent, voiceStreaming:true, voiceAllowed:()=>true, requireFullAccess:()=>true,
-      canInsertVoice:()=>true, voice:{stop:async()=>({polishedText:'新'}), revokeDraft(){}}});
+      canInsertVoice:()=>true, confirmVoice(){}, previewVoice(){}, cancelVoice(){},
+      voiceError(message){state.voicePhase='error';state.status=message;},
+      voice:{stop:async()=>({polishedText:'新'}), revokeDraft(){}}});
     await view.stopVoice();
     assert.equal(state.voicePhase,'review');
     assert.equal(state.speechWords.length,voiceIntent ? 0 : 1);
@@ -173,7 +187,12 @@ test('number pad sends an ASCII decimal through both writers, never the localize
   probe.liveQuarantined = true;
   probe.insertDecimal();
   assert.deepEqual(calls, [['.'], ['.', true]]);
-  assert.match(panel, /Button\('\.'[^\n]*\n[^\n]*\n[^\n]*\n[^\n]*inputSession\.insertDecimal\(\)/);
+  const symbolKeyboard = readFileSync(new URL('ets/components/ime/ImeSymbolKeyboard.ets', root), 'utf8');
+  assert.ok(symbolKeyboard.includes("this.numericKey('.', ImeMetrics.DIGIT, true, () => session.insertDecimal())"));
+  assert.ok(panel.includes("import { ImeSymbolKeyboard, ImeSymbolBar } from '../components/ime/ImeSymbolKeyboard'"));
+  assert.ok(panel.includes("ImeSymbolKeyboard({ panel: $panel, h: this.keyHeight() })"));
+  assert.ok(session.includes("insertDecimal(): void {\n    if (this.liveQuarantined) return;\n    if (!this.live) { this.insert('.'); return; }"));
+  assert.ok(session.includes("this.live.input('.', true);"));
 });
 test('decimal goes through actor claim and host write, not just a draft edit', async () => {
   const exports = {};
@@ -299,7 +318,7 @@ test('common emoji, supplementary Hanzi and combining marks retain actor code-po
 test('queued draft cursor stepping uses latest actor cursor rather than a stale UI snapshot', async () => {
   const exports={};
   vm.runInNewContext(ts.transpileModule(readFileSync(new URL('ets/imeactor/ImeLiveController.ts',root),'utf8'),
-    {compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.CommonJS}}).outputText,{exports,console,Promise,Date,Array,JSON,Math,require: id => { assert.equal(id,'../inputmethod/FrontendPolicy'); return p; }});
+    {compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.CommonJS}}).outputText,{exports,console,Promise,Date,Array,JSON,Math,require: id => { if (id === '../inputmethod/FrontendPolicy') return p; assert.equal(id,'../inputmethod/NativePinyin'); return nativePinyin; }});
   const controller=new exports.ImeLiveController(async()=>{throw Error('no native needed');},{},async()=>[],()=>{},()=>{});
   controller.raw='a\u0301👩🏽‍💻b';controller.draftCursor=0;controller.knownDocumentRevision='doc';
   controller.capture=async()=>({state:{document_revision:'doc'}});controller.query=async()=>{};
@@ -345,16 +364,16 @@ function settingsProbe() {
   const names = ['attach', 'loadClipboardHistory', 'prepareClipboardHistory', 'saveClipboard', 'resetClipboardHistory',
     'deleteClipboardItem', 'pinClipboardItem', 'clearClipboardHistory', 'canMutateClipboard', 'writeSetting'];
   const code = `export class Probe {
-    generation=0; settingsWrites=Promise.resolve(); settingKeysInFlight=new Set(); clipboardRead=0; clipboardHistoryRevision=0;
+    generation=0; settingsWrites=Promise.resolve(); settingKeysInFlight=new Set(); clipboardRead=0; clipboardHistoryRevision=0; clipboardHistoryLoadEpoch=0; clipboardHistoryRetry=0; clipboardEpoch=-1; clipboardLoaded=false; clipboardLoading=undefined; clipboardPanelVisible=false; modeEpoch=0; queueEpoch=0; focusId=0; idiomRefreshSeq=0; medicalRefreshSeq=0; fuzzyLegacyMask=undefined; activeFuzzyGroups=[]; fuzzyGroupsLoaded=false; clipboardPendingText=''; sound=undefined; rimeSession='';
     fullAccess(){return true;} restrictedGrant(){return {generation:this.generation};}
     grantValid(grant){return grant.generation===this.generation;}
     detach(){this.generation++;this.client=undefined;this.cloudSettings=undefined;this.settingKeysInFlight.clear();this.resetClipboardHistory();}
-    resetObservation(){} resetCandidates(){} refreshClipboard(){} maybeStartLive(){} cancelClipboardPreview(){}
-    toolbarActionAllowed(){return true;} readAttributes(){return new Promise(()=>{});}
+    resetObservation(){} resetCandidates(){} refreshClipboard(){} maybeStartLive(){} cancelClipboardPreview(){} resetKeyboardUi(){} cancelVoice(){} cancelFrontend(){} stopClipboardPoll(){} prewarmKeySound(){} toolbarSlots(slots){const r=[];for(let i=0;i<4;i++){const id=slots[i]||'';r.push(this.toolbarActionAllowed(id)&&!r.includes(id)?id:'');}return r;}
+    toolbarActionAllowed(){return true;} readAttributes(){return new Promise(()=>{});} mayManageLocalClipboard(){return this.fullAccess() && this.client !== undefined && this.clipboardLoaded;} clipboardAutoReadEnabled(){return true;} clipboardLongTermGranted(){return false;}
     ${input.members.filter(n => names.includes(n.name?.getText(ast))).map(n => n.getText(ast)).join('\n')}
   }`;
   vm.runInNewContext(ts.transpileModule(code, {compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.CommonJS}}).outputText,
-    {exports, console, ClipboardHistory:loadHistory().constructor,
+    {exports, console, ClipboardHistory:loadHistory().constructor, idiomFocusChanged(){}, medicalFocusChanged(){}, openImePreferences:async (context, name) => context.store, IME_CLIPBOARD_EPOCH_KEY:'clipboard_history_epoch', IME_CLIPBOARD_HISTORY_KEY:'clipboard_history', ...fuzzyPinyin, ...imeTools, JSON, Math, Set, Promise,
       preferences:{removePreferencesFromCache:async()=>{}, getPreferences:async context=>context.store},
       ImeSecurityPolicy:{normalize:value=>value,status:()=>''}, IME_SECURITY_UNKNOWN:0,
       inputMethodEngine:{ENTER_KEY_TYPE_UNSPECIFIED:0},
@@ -436,7 +455,7 @@ test('pending clipboard read and rejection cannot recreate suggestions or status
     const pending=new Promise((resolve,reject)=>{resolveRead=resolve;rejectRead=reject;});
     const code=`export class Probe {
       client={};candidateLease=0;clipboardSuggestions=[];suggestionSequence=0;suggestionTimer=-1;
-      cloudEpoch=0;presentation={cancel(){}};actorPresentation={cancel(){}};
+      cloudEpoch=0;presentation={cancel(){}};actorPresentation={cancel(){}};segmentHandles=new Set();candidateTimer=-1;cloudTimer=-1;
       ${member(session,'endDeletePress','')}
       ${member(session,'cancelClipboardPreview','')}
       requireFullAccess(){return true;}restrictedGrant(){return {};}grantValid(){return true;}
@@ -474,9 +493,30 @@ test('structured actor paste stays with the sole actor writer and never enters t
 });
 test('native permission, reduced motion, privacy UI and explicit import guards remain in production', () => {
   assert.ok(readFileSync(new URL('module.json5',root),'utf8').includes('ohos.permission.VIBRATE'));
-  assert.ok(panel.includes('result === PasteButtonOnClickResult.SUCCESS) inputSession.pasteClipboard(true)'));
-  assert.ok(panel.includes('!this.fullAccess || !this.editorVerified || this.password || this.privacyRestricted'));
+  const clipboard = readFileSync(new URL('ets/components/ime/ImeClipboard.ets', root), 'utf8');
+  const functionPanels = readFileSync(new URL('ets/components/ime/ImeFunctionPanels.ets', root), 'utf8');
+  assert.ok(clipboard.includes('PasteButton({ icon: PasteIconStyle.LINES, text: PasteDescription.PASTE, buttonType: ButtonType.Capsule })'));
+  assert.ok(clipboard.includes('session.grantClipboardFromPasteButton(result === PasteButtonOnClickResult.SUCCESS, detail)'));
+  assert.ok(functionPanels.includes("import { ImeClipboard } from './ImeClipboard'"));
+  assert.ok(functionPanels.includes("else if (this.panel === '剪贴板') { ImeClipboard({ panel: $panel }) }"));
+  assert.ok(panel.includes("import { ImeFunctionPanels, ImeKeyboardResizeOverlay, ImeVoice, AssistantPanel, RemoteComputerPanel } from '../components/ime/ImeFunctionPanels'"));
+  assert.ok(panel.includes('ImeFunctionPanels({ panel: $panel, raisedPanel: $raisedPanel, keyboard: $keyboard, h: this.keyHeight(), draftSlots: $toolbarDraftSlots, draftTools: $toolbarDraftTools })'));
+  // Permission denial preserved in production session, not in split UI: failure does not grant/read.
+  const grant = member(session,'grantClipboardFromPasteButton','');
+  assert.ok(grant.includes('if (!success) {'));
+  assert.ok(grant.includes("imeStorage.setOrCreate('clipboardStatus', errorMessage ? '剪贴板授权失败：' + errorMessage : '未读取系统剪贴板，可继续使用本地记录');"));
+  assert.ok(grant.includes("if (!this.fullAccess()) { imeStorage.setOrCreate('clipboardStatus', '基础模式：系统剪贴板不可用'); return; }"));
+  assert.ok(grant.includes("if (!this.client || imeStorage.get<boolean>('editorVerified') !== true || imeStorage.get<boolean>('password')) {"));
+  assert.ok(grant.includes('this.clipboardSessionGranted = true;'));
+  assert.ok(grant.includes('this.readClipboard(true);'));
+  const paste = member(session,'pasteClipboard','');
+  assert.ok(paste.includes("if (!this.requireFullAccess('剪贴板') || imeStorage.get<boolean>('password') ||"));
+  assert.ok(paste.includes("(previewOnly && !imeStorage.get<boolean>('editorVerified'))) return;"));
+  assert.ok(session.includes("privacyRestricted():boolean{try{return inputMethodEngine.getInputMethodAbility().getSecurityMode()!==inputMethodEngine.SecurityMode.FULL;}catch(_){return true;}}"));
   assert.ok(member(session,'cancelFrontend','').includes('clearClipboardSuggestions()'));
   assert.ok(member(session,'stopClipboardWatch').includes('clearClipboardSuggestions()'));
   for(const match of panel.matchAll(/\.animation\(\{ duration: ([^,]+)/g)) assert.ok(match[1].includes('reducedMotion'));
+  const headerBar = readFileSync(new URL('ets/components/ime/ImeHeaderBar.ets', root), 'utf8');
+  assert.ok(headerBar.includes(".animation({ duration: this.reducedMotion ? 0 : 180,"));
+  assert.ok(panel.includes("import { ImeHeaderBar, ImeExpandedCandidates } from '../components/ime/ImeHeaderBar'"));
 });
