@@ -1692,6 +1692,7 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
         window?.window?.let { ImeNavigationBar.sync(it, ImeSurfaceBackground.bottomColor(content, keyboardPalette())) }
         val draft = buildDraftBar()
         surfaceHost?.render(keyboard, draft, draftEdit)
+        cameraOcrOverlayView?.bringToFront()
         if (panelVoiceHost != null) renderVoiceUi()
         typingPanel?.onLocalCard=localCard
         presentation?.let { typingPanel?.restorePresentation(it) }
@@ -3081,27 +3082,32 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
     }
 
     /**
-     * Toolbar "拍照输入": launches the single translucent floating capture
-     * card ([ImeCameraCaptureActivity]). No keyboard-side popup is shown:
-     * the card itself owns camera preview -> original photo with OCR boxes ->
-     * drag/tap selection -> insert, so the user never leaves the current app
-     * and closing the card returns straight to the original input field.
+     * Toolbar "拍照输入" (task cam295): hosts [ImeCameraOcrOverlayView] as
+     * the topmost child of the IME window — no separate Activity, so the
+     * window never loses focus, the framework never unbinds the IME
+     * session, and the final insert commits through the original ticket
+     * while the live InputConnection is still bound (R71: "拍照直接上屏
+     * 不行" was the Activity focus steal unbinding the session before the
+     * Commit could land). The ticket below still guards cross-field /
+     * sensitive / composing cases; it is created before the overlay so a
+     * synchronous commit can never race ticket creation. The only
+     * Activity ever opened is the translucent CAMERA permission prompt.
      */
     internal fun showCameraOcrOverlay() {
         if (dictationEditingLocked() || liveQuarantined || isSensitiveField(currentInputEditorInfo)) {
             OpenLessNativeNotice.makeText(this, ui("当前输入框不允许拍照输入", "Photo input is unavailable in this field"), Toast.LENGTH_SHORT).show()
             return
         }
-        if (ImePhotoCapture.isLaunchInFlight()) return
-        // Remember which editor photo input was launched from. The capture
-        // card's window has no editor: while it is focused the framework
-        // unbinds this IME's client and clears currentInputConnection AND
-        // currentInputEditorInfo, so a Commit landing later cannot identify
-        // its target editor from live state any more. The ticket carries
-        // the full editor identity plus a token of the launch connection:
-        // a recycled field id in the same package must never receive text
-        // selected for the old field (task 282 cross-field guard).
-        // Never let a previous selection retry under the new ticket.
+        if (cameraOcrOverlayView != null || ImePhotoCapture.isLaunchInFlight()) return
+        val host = surfaceHost ?: run {
+            photoNotice("相机界面暂不可用，请重试", "Camera unavailable; please retry")
+            return
+        }
+        // Remember which editor photo input was launched from. The ticket
+        // carries the full editor identity plus a token of the launch
+        // connection: a recycled field id in the same package must never
+        // receive text selected for the old field (task 282 cross-field
+        // guard). Never let a previous selection retry under the new ticket.
         pendingOcrCommit?.let { finishPendingOcrCommit(ImePhotoCaptureBus.CommitResult.RETRY) }
         val sequence = ++photoCaptureEpoch
         pendingOcrDispatchedUnknown = false
@@ -3112,17 +3118,78 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
             composingAtLaunch = draftEdit != null || liveIme?.hasDraft() == true ||
                 rimePinyinController.hasCompositionWork() || englishComposingWord.isNotEmpty(),
         )
-        ImePhotoCaptureBus.setListener { outcome ->
-            handler.post { handlePhotoCaptureOutcome(outcome, sequence) }
+        // Camera fix (a278cam): do NOT mark launch-in-flight before the
+        // overlay is actually attached. The view constructor can throw
+        // (CameraX/OCR warm-up) and previously left launchInFlight=true
+        // forever, wedging every later camera tap. Mark after addView.
+        val overlay = ImeCameraOcrOverlayView(
+            context = this,
+            palette = keyboardPalette(),
+            englishUi = englishUi,
+            onClose = { removeCameraOcrOverlay() },
+            onCommit = { text, completion -> commitFromOverlay(text, sequence, completion) },
+        )
+        // Topmost child of the IME surface: added last, above the keyboard
+        // and draft rows, covering the whole input window. MATCH_PARENT
+        // height is its own scrim/card sizing, not layout clipping.
+        try {
+            host.addView(overlay, android.view.ViewGroup.LayoutParams(-1, -1))
+        } catch (error: Throwable) {
+            // Roll back sequence/ticket so the guard never wedges.
+            photoCaptureTicket = null
+            photoCaptureEpoch++
+            photoNotice("相机界面暂不可用，请重试", "Camera unavailable; please retry")
+            return
         }
-        OpenLessPermissionBridge.setCameraPermissionListener(null)
-        if (!ImePhotoCapture.launch(this)) {
-            ImePhotoCaptureBus.setListener(null)
-            OpenLessNativeNotice.makeText(this, ui("无法打开相机，请检查相机权限或设备", "Cannot open the camera; check permission or hardware"), Toast.LENGTH_SHORT).show()
+        cameraOcrOverlayView = overlay
+        ImePhotoCapture.launchInFlightMark()
+        overlay.bringToFront()
+        host.requestLayout()
+    }
+
+    /** The in-IME camera overlay currently hosted, if any (test seam). */
+    internal fun cameraOcrOverlayForTest(): ImeCameraOcrOverlayView? = cameraOcrOverlayView
+
+    private var cameraOcrOverlayView: ImeCameraOcrOverlayView? = null
+
+    /**
+     * Synchronous overlay commit entry: handles the (non-polished) Commit
+     * through the same ticket/pending machinery as the old bus path, but
+     * inline while the overlay is still attached and the session is live.
+     * Returns false only when the ticket is already stale (sequence moved
+     * on) so the overlay keeps its selection with nothing staged; every
+     * other refusal completes RETRY/UNCONFIRMED through [completion] and
+     * returns true (the attempt was accepted into pending state).
+     */
+    private fun commitFromOverlay(
+        text: String,
+        sequence: Long,
+        completion: (ImePhotoCaptureBus.CommitResult) -> Unit,
+    ): Boolean {
+        if (sequence != photoCaptureEpoch || sequence != photoCaptureTicket?.sequence) {
+            completion(ImePhotoCaptureBus.CommitResult.RETRY)
+            return false
         }
+        val trimmed = text.trim()
+        if (trimmed.isEmpty()) {
+            completion(ImePhotoCaptureBus.CommitResult.RETRY)
+            return false
+        }
+        commitPhotoOcr(trimmed, completion)
+        return true
+    }
+
+    /** Removes the overlay (if present) and releases its camera/OCR resources. */
+    private fun removeCameraOcrOverlay() {
+        val overlay = cameraOcrOverlayView ?: return
+        cameraOcrOverlayView = null
+        overlay.release()
+        (overlay.parent as? android.view.ViewGroup)?.removeView(overlay)
+        surfaceHost?.requestLayout()
     }
 
     private fun clearPhotoCaptureState() {
+        removeCameraOcrOverlay()
         ImePhotoCapture.onOutcomeConsumed()
         ImePhotoCaptureBus.setListener(null)
         OpenLessPermissionBridge.setCameraPermissionListener(null)
@@ -3292,13 +3359,18 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
                     return
                 }
                 photoNotice("正在润色…", "Polishing…")
-                polishOcrText(text) { result ->
+                polishOcrText(text) { outcomeResult ->
                     handler.post {
-                        val polished = result?.trim().orEmpty()
-                        if (polished.isEmpty() && sequence == photoCaptureEpoch) {
-                            photoNotice("润色失败，使用原文", "Polish failed; using recognised text")
+                        when (outcomeResult) {
+                            is ImeOcrPolishOutcome.Success ->
+                                deliver(outcomeResult.text.trim().ifEmpty { text }, outcome.completion)
+                            is ImeOcrPolishOutcome.Failed -> {
+                                if (sequence == photoCaptureEpoch) {
+                                    photoNotice(ImeOcrPolish.failureMessage(outcomeResult.reason, englishUi), "Polish failed")
+                                }
+                                deliver(text, outcome.completion)
+                            }
                         }
-                        deliver(polished.ifEmpty { text }, outcome.completion)
                     }
                 }
             }
@@ -3317,30 +3389,54 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
         }
     }
 
+    /**
+     * Camera fix (a278cam): forced teardown for a provably switched
+     * editor. Unlike [dismissCameraOcr] (window-hide, keeps overlay for
+     * retry), this always releases the overlay/camera and clears the
+     * per-field pending commit so preview/OCR for field A can never
+     * linger into field B. Callers gate it on a real target change.
+     */
+    private fun tearDownCameraOverlayForEditorSwitch() {
+        pendingOcrCommit?.let { finishPendingOcrCommit(ImePhotoCaptureBus.CommitResult.RETRY) }
+        clearPhotoCaptureState()
+        photoCaptureTicket = null
+        photoCaptureEpoch++
+    }
+
     private fun dismissCameraOcr() {
-        // The floating capture card temporarily covers the IME window; the
-        // IME losing window focus (onFinishInputView / onWindowHidden) must
-        // not clear the pending bus listener while the activity is in flight,
-        // otherwise the user's selection would land nowhere.
-        if (ImePhotoCapture.isLaunchInFlight()) return
+        // While the in-IME overlay is up, losing the input view must not
+        // tear it down under a pending selection (the overlay lives inside
+        // this window; the framework keeps the session bound). Only remove
+        // it once no capture is in flight.
+        if (cameraOcrOverlayView != null || ImePhotoCapture.isLaunchInFlight()) {
+            // Cancel path is driven by the overlay itself (close button);
+            // a bare window hide keeps the overlay attached for retry.
+            return
+        }
         clearPhotoCaptureState()
     }
 
     /** "润色后上屏" reuses the local polish pipeline; no new network surface. */
-    private fun polishOcrText(text: String, done: (String?) -> Unit) {
-        if (text.toByteArray(Charsets.UTF_8).size > 4096) { done(null); return }
+    private fun polishOcrText(text: String, done: (ImeOcrPolishOutcome) -> Unit) {
+        if (text.toByteArray(Charsets.UTF_8).size > 4096) { done(ImeOcrPolishOutcome.Failed(ImeOcrPolishFailure.TEXT_TOO_LONG)); return }
         if (!isBackendReady()) {
             ensureBackendReady()
-            done(null)
+            done(ImeOcrPolishOutcome.Failed(ImeOcrPolishFailure.NOT_CONFIGURED))
+            return
+        }
+        if (!ImeOcrPolish.isNetworkAvailable(this)) {
+            done(ImeOcrPolishOutcome.Failed(ImeOcrPolishFailure.NETWORK_UNAVAILABLE))
             return
         }
         val epoch = sessionEpoch
-        val future = java.util.concurrent.CompletableFuture.supplyAsync<String?> {
+        val future = java.util.concurrent.CompletableFuture.supplyAsync<ImeOcrPolishOutcome> {
             val id = java.util.UUID.randomUUID().toString()
             fun control(action: String, args: org.json.JSONObject = org.json.JSONObject()): String? {
                 args.put("id", id).put("action", action)
                 val response = org.json.JSONObject(OpenLessNative.nativeInvoke("ime_clipboard_polish_control", args.toString()))
-                check(response.optBoolean("ok")) { "OCR polish $action failed" }
+                if (!response.optBoolean("ok")) {
+                    throw IllegalStateException(ImeOcrPolish.classifyNativeError(response.optString("error")).name)
+                }
                 return if (response.isNull("value")) null else response.getString("value")
             }
             try {
@@ -3357,16 +3453,18 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
                 while (polished == null) {
                     if (epoch != sessionEpoch || Thread.currentThread().isInterrupted) break
                     if (System.nanoTime() >= deadline) {
-                        android.util.Log.w("OpenLessIme", "OCR polish timed out after ${OCR_POLISH_TIMEOUT_MS}ms")
+                        android.util.Log.w("OpenLessIme", "OCR polish timed out")
                         break
                     }
                     val polled = control("poll")
                     if (polled.isNullOrBlank()) Thread.sleep(OCR_POLISH_POLL_MS) else polished = polled
                 }
-                polished
+                val cleaned = polished?.trim()?.takeIf(String::isNotBlank)
+                if (cleaned == null) ImeOcrPolishOutcome.Failed(ImeOcrPolishFailure.NO_RESULT)
+                else ImeOcrPolishOutcome.Success(cleaned)
             } catch (error: Exception) {
-                android.util.Log.w("OpenLessIme", "OCR polish failed", error)
-                null
+                android.util.Log.w("OpenLessIme", "OCR polish failed: ${ImeOcrPolish.reasonFor(error).name}")
+                ImeOcrPolishOutcome.Failed(ImeOcrPolish.reasonFor(error))
             } finally {
                 runCatching { control("cancel") }
             }
@@ -3375,8 +3473,13 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
         // must not both invoke `done` (the overlay would insert twice /
         // toggle busy twice). The first caller wins; the loser is dropped.
         val delivered = java.util.concurrent.atomic.AtomicBoolean(false)
-        fun deliverOnce(value: String?) {
-            if (epoch != sessionEpoch) return
+        fun deliverOnce(value: ImeOcrPolishOutcome) {
+            // Never swallow the callback on epoch change: the capture-card
+            // return restarts input (onStartInput bumps sessionEpoch), which
+            // would strand the card in its busy state forever if `done`
+            // were dropped. Deliver the (possibly stale/failed) result once;
+            // the caller's ticket/sequence check still gates the actual
+            // insertion, so focus/session validation is not bypassed.
             if (delivered.compareAndSet(false, true)) done(value)
         }
         // Belt-and-braces: even if the worker wedges inside nativeInvoke,
@@ -3386,13 +3489,17 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
         val watchdog = Runnable {
             if (!future.isDone) {
                 future.cancel(true)
-                deliverOnce(null)
+                deliverOnce(ImeOcrPolishOutcome.Failed(ImeOcrPolishFailure.REQUEST_FAILED))
             }
         }
         handler.postDelayed(watchdog, OCR_POLISH_TIMEOUT_MS + 1_000L)
         future.whenComplete { result, error -> handler.post {
             handler.removeCallbacks(watchdog)
-            deliverOnce(if (error == null) result else null)
+            deliverOnce(when {
+                error == null && result != null -> result
+                error != null -> ImeOcrPolishOutcome.Failed(ImeOcrPolish.reasonFor(error))
+                else -> ImeOcrPolishOutcome.Failed(ImeOcrPolishFailure.NO_RESULT)
+            })
         } }
     }
 
@@ -3772,6 +3879,15 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
             refreshLanguage();actor.repaint();return
         }
         temporaryFeature=null
+        // Camera fix (a278cam): a different editor (or no editor) is a
+        // real target change. The previous fall-through kept the camera
+        // overlay + launchInFlight guard alive across fields, so the
+        // new field inherited field A's preview and the camera button
+        // was wedged ("already in flight"). Tear down; the ticket gate
+        // in flushPendingOcrCommit would have refused the insert
+        // anyway, so no text is lost beyond the held selection, which
+        // is completed as RETRY above.
+        if (!changingPresentationConfiguration) tearDownCameraOverlayForEditorSwitch()
         stopLiveIme(); liveImeSerial++; liveQuarantined = false
         cancelImeSession()
         revokeProducerTarget()
@@ -4124,6 +4240,11 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
         clipOffer = null
         calculation = null
         dismissQuickChip()
+        // Camera fix (a278cam): onFinishInput (not just onFinishInputView)
+        // previously never touched camera state, so a finished session
+        // could leave preview/OCR state for the next field. Tear down
+        // unless this is only a presentation configuration change.
+        if (!changingPresentationConfiguration) tearDownCameraOverlayForEditorSwitch()
         stopLiveIme(); liveImeSerial++
         keyboardHeader?.cancelInteractions()
         typingPanel?.closeTransientUi()

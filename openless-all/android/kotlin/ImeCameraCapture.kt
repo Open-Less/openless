@@ -325,6 +325,16 @@ internal object ImePhotoCapture {
 
     internal fun isLaunchInFlight(): Boolean = launchInFlight
 
+    /**
+     * Marks a capture in flight for the in-IME overlay path (cam295), which
+     * hosts the camera inside the IME window instead of launching
+     * [ImeCameraCaptureActivity]; the duplicate-launch guard and the
+     * terminal cleanup read the same flag.
+     */
+    internal fun launchInFlightMark() {
+        launchInFlight = true
+    }
+
     internal fun launchOnce(context: Context): Boolean {
         // Whether or not permission is already granted, the dedicated
         // activity owns the permission dialog and the preview.

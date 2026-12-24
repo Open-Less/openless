@@ -35,6 +35,7 @@ internal class ImeCameraOcrOverlay(
     private val requestClose: () -> Unit = {},
     private val onTakePhoto: () -> Unit = {},
     private val onPolishWithContext: ((String, ImeOcrLayout, (String?) -> Unit) -> Unit)? = null,
+    private val onPolishOutcome: ((String, ImeOcrLayout, (ImeOcrPolishOutcome) -> Unit) -> Unit)? = null,
 ) : FrameLayout(context) {
 
     private enum class Step { PREVIEW, BUSY, RESULT, BLOCKED }
@@ -358,13 +359,30 @@ internal class ImeCameraOcrOverlay(
             }
         }
         val contextPolish = onPolishWithContext
+        val outcomePolish = onPolishOutcome
         runCatching {
-            if (contextPolish != null) contextPolish(text, layout, done)
+            if (outcomePolish != null) {
+                outcomePolish(text, layout) { outcome ->
+                    post {
+                        busy = false
+                        resultPanel.setBusy(false)
+                        when (outcome) {
+                            is ImeOcrPolishOutcome.Success -> {
+                                val value = outcome.text.trim()
+                                if (value.isEmpty()) notice(ImeOcrPolish.failureMessage(ImeOcrPolishFailure.NO_RESULT, englishUi))
+                                else finish(value)
+                            }
+                            is ImeOcrPolishOutcome.Failed ->
+                                notice(ImeOcrPolish.failureMessage(outcome.reason, englishUi))
+                        }
+                    }
+                }
+            } else if (contextPolish != null) contextPolish(text, layout, done)
             else polish(ImeOcrPolish.buildPrompt(text, layout), done)
         }.onFailure {
             busy = false
             resultPanel.setBusy(false)
-            notice(ui("润色失败，已保留识别结果", "Polish failed; recognised text kept"))
+            notice(ui("润色失败，已保留识别结果，可直接上屏或重试", "Polish failed; recognised text kept — insert it directly or retry"))
         }
     }
 

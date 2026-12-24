@@ -600,14 +600,86 @@ internal class ImeOcrSelection(
  * annotation alongside the recognized text. Any failure returns null so the
  * caller keeps the raw selection instead of losing the user's text.
  */
+/** Discriminable OCR-polish failure reasons. Never carries raw error text, user text or config. */
+internal enum class ImeOcrPolishFailure { NOT_CONFIGURED, NETWORK_UNAVAILABLE, REQUEST_FAILED, NO_RESULT, TEXT_TOO_LONG }
+
+/** Result of one OCR polish attempt; [Outcome.Failed] only holds a [ImeOcrPolishFailure] code. */
+internal sealed interface ImeOcrPolishOutcome {
+    data class Success(val text: String) : ImeOcrPolishOutcome
+    data class Failed(val reason: ImeOcrPolishFailure) : ImeOcrPolishOutcome
+}
+
 internal object ImeOcrPolish {
     private const val CONTROL = "ime_clipboard_polish_control"
     private const val TIMEOUT_MS = 30_000L
     private const val POLL_MS = 80L
     internal const val MAX_PROMPT_BYTES = 12_000
 
-    /** Test seam: receives original text, the full prompt and completion. */
+    /**
+     * Test seam (outcome form): receives original text, the full prompt and
+     * completion. Prefer [runnerOutcomeForTest]; [runnerForTest] is kept as
+     * the legacy String? seam so pre-existing card tests compile unchanged
+     * (a null legacy result maps to a generic REQUEST_FAILED outcome).
+     */
+    @Volatile internal var runnerOutcomeForTest: ((String, String, (ImeOcrPolishOutcome) -> Unit) -> Unit)? = null
     @Volatile internal var runnerForTest: ((String, String, (String?) -> Unit) -> Unit)? = null
+
+    /** Fixed user-facing copy per reason; original is always kept and insertable. */
+    internal fun failureMessage(reason: ImeOcrPolishFailure, english: Boolean = false): String = when (reason) {
+        ImeOcrPolishFailure.NOT_CONFIGURED ->
+            if (english) "Polish isn’t configured; original kept — insert it directly" else "润色未配置，原文已保留，可直接上屏"
+        ImeOcrPolishFailure.NETWORK_UNAVAILABLE ->
+            if (english) "Could not reach the polish service; original kept — insert it directly or retry" else "润色服务不可达，原文已保留，可直接上屏或重试"
+        ImeOcrPolishFailure.REQUEST_FAILED ->
+            if (english) "Polish request failed; original kept — insert it directly or retry" else "润色请求失败，原文已保留，可直接上屏或重试"
+        ImeOcrPolishFailure.NO_RESULT ->
+            if (english) "Polish returned no result; original kept — insert it directly or retry" else "润色无结果，原文已保留，可直接上屏或重试"
+        ImeOcrPolishFailure.TEXT_TOO_LONG ->
+            if (english) "Selection is too long to polish; original kept — insert it directly" else "选中内容过长，无法润色，原文已保留，可直接上屏"
+    }
+
+    /**
+     * Allowlist-maps a native numeric/code error string to a failure code.
+     * Unknown strings become REQUEST_FAILED; raw text is never propagated.
+     */
+    internal fun classifyNativeError(rawError: String?): ImeOcrPolishFailure {
+        val code = rawError?.trim()?.lowercase().orEmpty()
+        if (code.isEmpty()) return ImeOcrPolishFailure.REQUEST_FAILED
+        val notConfigured = listOf(
+            "not_configured", "not configured", "missing_config", "config_missing", "unconfigured",
+            "no_api_key", "missing_api_key", "api_key_missing", "missing_endpoint", "endpoint_missing",
+            "missing_credential", "no_credential", "credential_missing", "not_set_up", "not setup",
+        )
+        if (notConfigured.any(code::contains)) return ImeOcrPolishFailure.NOT_CONFIGURED
+        val network = listOf(
+            "network", "offline", "no_internet", "no internet", "unreachable", "dns", "connect",
+            "socket", "timed out", "timeout", "unknownhost", "connection refused", "broken pipe",
+        )
+        if (network.any(code::contains)) return ImeOcrPolishFailure.NETWORK_UNAVAILABLE
+        return ImeOcrPolishFailure.REQUEST_FAILED
+    }
+
+    /**
+     * Network reachability is deliberately never preflighted here.
+     * Requiring `ACCESS_NETWORK_STATE` / a validated-internet capability would
+     * wrongly block offline, LAN and self-hosted polish endpoints, whose
+     * reachability only the real request can tell. Always true so callers
+     * attempt the request and classify its actual outcome (timeout /
+     * connection failure / HTTP / parse) via [classifyNativeError]/[reasonFor].
+     */
+    internal fun isNetworkAvailable(context: Context): Boolean = true
+
+    /** Carries only a failure code; never a native message (which may echo config or user text). */
+    private class NativeFailure(val reason: ImeOcrPolishFailure) : Exception(reason.name)
+
+    internal fun reasonFor(error: Throwable): ImeOcrPolishFailure = when (error) {
+        is NativeFailure -> error.reason
+        is java.net.UnknownHostException, is java.net.ConnectException, is java.net.SocketTimeoutException,
+        is java.net.SocketException -> ImeOcrPolishFailure.NETWORK_UNAVAILABLE
+        is IllegalStateException -> runCatching { ImeOcrPolishFailure.valueOf(error.message.orEmpty()) }
+            .getOrElse { classifyNativeError(error.message) }
+        else -> ImeOcrPolishFailure.REQUEST_FAILED
+    }
 
     /** Builds the polish prompt carrying per-box normalized `[x,y,w,h]` context. */
     fun buildPrompt(text: String, layout: ImeOcrLayout): String {
@@ -629,25 +701,54 @@ internal object ImeOcrPolish {
         fun cancel() = cancelAction()
     }
 
-    fun polish(text: String, layout: ImeOcrLayout, onDone: (String?) -> Unit): Request {
+    fun polish(text: String, layout: ImeOcrLayout, onDone: (String?) -> Unit): Request =
+        polishOutcome(text, layout, null) { outcome ->
+            onDone((outcome as? ImeOcrPolishOutcome.Success)?.text)
+        }
+
+    fun polishOutcome(
+        text: String,
+        layout: ImeOcrLayout,
+        context: Context?,
+        onDone: (ImeOcrPolishOutcome) -> Unit,
+    ): Request {
         val cancelled = java.util.concurrent.atomic.AtomicBoolean(false)
         val request = Request { cancelled.set(true) }
+        fun deliver(outcome: ImeOcrPolishOutcome) {
+            if (!cancelled.get()) onDone(outcome)
+        }
         val prompt = buildPrompt(text, layout)
-            runnerForTest?.let { runner ->
+            runnerOutcomeForTest?.let { runner ->
                 runCatching { runner(text, prompt) { if (!cancelled.get()) onDone(it) } }
-                    .onFailure { if (!cancelled.get()) onDone(null) }
+                    .onFailure { deliver(ImeOcrPolishOutcome.Failed(reasonFor(it))) }
+                return request
+            }
+            runnerForTest?.let { runner ->
+                runCatching {
+                    runner(text, prompt) { legacy ->
+                        if (!cancelled.get()) {
+                            onDone(
+                                if (legacy == null) ImeOcrPolishOutcome.Failed(ImeOcrPolishFailure.REQUEST_FAILED)
+                                else ImeOcrPolishOutcome.Success(legacy)
+                            )
+                        }
+                    }
+                }.onFailure { deliver(ImeOcrPolishOutcome.Failed(reasonFor(it))) }
                 return request
             }
             if (prompt.toByteArray(Charsets.UTF_8).size > MAX_PROMPT_BYTES) {
-                onDone(null)
+                deliver(ImeOcrPolishOutcome.Failed(ImeOcrPolishFailure.TEXT_TOO_LONG))
                 return request
             }
-            java.util.concurrent.CompletableFuture.supplyAsync {
+            // No network preflight: offline/LAN/self-hosted endpoints must be
+            // attempted; only the native request's real result is classified.
+            // ([context] kept for call-site compatibility.)
+            java.util.concurrent.CompletableFuture.supplyAsync<ImeOcrPolishOutcome> {
             val id = java.util.UUID.randomUUID().toString()
             fun control(action: String, args: org.json.JSONObject = org.json.JSONObject()): String? {
                 args.put("id", id).put("action", action)
                 val response = org.json.JSONObject(OpenLessNative.nativeInvoke(CONTROL, args.toString()))
-                check(response.optBoolean("ok")) { "OCR polish $action failed" }
+                if (!response.optBoolean("ok")) throw NativeFailure(classifyNativeError(response.optString("error")))
                 return if (response.isNull("value")) null else response.getString("value")
             }
             try {
@@ -660,14 +761,22 @@ internal object ImeOcrPolish {
                     val polled = control("poll")
                     if (polled.isNullOrBlank()) Thread.sleep(POLL_MS) else polished = polled
                 }
-                cleanPolished(polished)
+                val cleaned = cleanPolished(polished)
+                if (cleaned == null) ImeOcrPolishOutcome.Failed(ImeOcrPolishFailure.NO_RESULT)
+                else ImeOcrPolishOutcome.Success(cleaned)
             } catch (error: Throwable) {
-                null
+                ImeOcrPolishOutcome.Failed(reasonFor(error))
             } finally {
                 runCatching { control("cancel") }
             }
         }.whenComplete { result, error ->
-            if (!cancelled.get()) onDone(if (error == null) result else null)
+            if (!cancelled.get()) onDone(
+                when {
+                    error == null && result != null -> result
+                    error != null -> ImeOcrPolishOutcome.Failed(reasonFor(error))
+                    else -> ImeOcrPolishOutcome.Failed(ImeOcrPolishFailure.NO_RESULT)
+                }
+            )
         }
         return request
     }

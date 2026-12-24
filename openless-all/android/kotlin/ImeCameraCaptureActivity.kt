@@ -89,6 +89,10 @@ class ImeCameraCaptureActivity : ComponentActivity() {
     @Volatile private var destroyed = false
     private var resultGeneration = 0L
     private var polishRequest: ImeOcrPolish.Request? = null
+    /** True once a Commit is INSERTED-confirmed; onDestroy must not also send Cancelled for the same capture. */
+    private var commitStaged = false
+    /** True while one Commit attempt is in flight; blocks a second delivery until it resolves (anti-duplicate). */
+    private var commitInFlight = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -676,16 +680,22 @@ class ImeCameraCaptureActivity : ComponentActivity() {
         val panel = resultPanel ?: return
         val generation = resultGeneration
         panel.setBusy(true, polishing = true)
-        polishRequest = ImeOcrPolish.polish(text, layout) { result ->
+        polishRequest = ImeOcrPolish.polishOutcome(text, layout, this) { outcome ->
             window.decorView.post {
                 if (finished || generation != resultGeneration || resultPanel !== panel) return@post
                 polishRequest = null
                 panel.setBusy(false)
-                val polishedText = result?.trim().orEmpty()
-                if (polishedText.isEmpty()) {
-                    Toast.makeText(this, "润色失败，已保留识别结果", Toast.LENGTH_SHORT).show()
-                } else {
-                    deliverCommit(polishedText, layout)
+                when (outcome) {
+                    is ImeOcrPolishOutcome.Success -> {
+                        val polishedText = outcome.text.trim()
+                        if (polishedText.isEmpty()) {
+                            Toast.makeText(this, ImeOcrPolish.failureMessage(ImeOcrPolishFailure.NO_RESULT), Toast.LENGTH_LONG).show()
+                        } else {
+                            deliverCommit(polishedText, layout)
+                        }
+                    }
+                    is ImeOcrPolishOutcome.Failed ->
+                        Toast.makeText(this, ImeOcrPolish.failureMessage(outcome.reason), Toast.LENGTH_LONG).show()
                 }
             }
         }
@@ -693,22 +703,41 @@ class ImeCameraCaptureActivity : ComponentActivity() {
 
     private fun deliverCommit(text: String, layout: ImeOcrLayout) {
         val panel = resultPanel ?: return
+        if (finished || commitInFlight || commitStaged) return
         panel.setBusy(true)
+        commitInFlight = true
+        // A completion may fire synchronously inside deliver() (same call
+        // stack): capture it and apply it only after deliver() returns, so
+        // a synchronous RETRY/UNCONFIRMED keeps the card open rather than
+        // racing the stage/finish decision. Async completions keep the
+        // legacy timing: finish only on INSERTED (the service owns the
+        // pending retry while/after the card closes; text is never lost
+        // because RETRY/UNCONFIRMED/undelivered all keep the card open).
+        var inDeliver = true
+        var syncResult: ImePhotoCaptureBus.CommitResult? = null
         val delivered = ImePhotoCaptureBus.deliver(ImePhotoCaptureBus.Outcome.Commit(
             text = text,
             polished = false,
             layoutContext = if (text == layout.text) layout.polishContext() else "",
             completion = { result -> runOnUiThread {
+                if (inDeliver) {
+                    if (syncResult == null) syncResult = result
+                    return@runOnUiThread
+                }
                 if (finished || resultPanel !== panel) return@runOnUiThread
-                panel.setBusy(false)
                 when (result) {
                     ImePhotoCaptureBus.CommitResult.INSERTED -> {
                         finished = true
+                        commitStaged = true
+                        commitInFlight = false
                         ImePhotoCapture.onOutcomeConsumed()
                         closeAndFinish()
                     }
-                    ImePhotoCaptureBus.CommitResult.RETRY ->
+                    ImePhotoCaptureBus.CommitResult.RETRY -> {
+                        commitInFlight = false
+                        panel.setBusy(false)
                         Toast.makeText(this, "输入位置暂不可用，识别结果已保留，可重试", Toast.LENGTH_LONG).show()
+                    }
                     ImePhotoCaptureBus.CommitResult.UNCONFIRMED -> {
                         panel.setBusy(true)
                         Toast.makeText(this, "上屏结果无法确认，已保留识别内容且不会重复提交", Toast.LENGTH_LONG).show()
@@ -716,9 +745,31 @@ class ImeCameraCaptureActivity : ComponentActivity() {
                 }
             } },
         ))
+        inDeliver = false
         if (!delivered) {
+            commitInFlight = false
             panel.setBusy(false)
             Toast.makeText(this, "输入法暂不可用，识别结果已保留，可重试", Toast.LENGTH_LONG).show()
+            return
+        }
+        when (syncResult) {
+            null -> Unit // async completion pending; panel stays busy (anti-duplicate)
+            ImePhotoCaptureBus.CommitResult.INSERTED -> {
+                finished = true
+                commitStaged = true
+                commitInFlight = false
+                ImePhotoCapture.onOutcomeConsumed()
+                closeAndFinish()
+            }
+            ImePhotoCaptureBus.CommitResult.RETRY -> {
+                commitInFlight = false
+                panel.setBusy(false)
+                Toast.makeText(this, "输入位置暂不可用，识别结果已保留，可重试", Toast.LENGTH_LONG).show()
+            }
+            ImePhotoCaptureBus.CommitResult.UNCONFIRMED -> {
+                panel.setBusy(true)
+                Toast.makeText(this, "上屏结果无法确认，已保留识别内容且不会重复提交", Toast.LENGTH_LONG).show()
+            }
         }
     }
 
@@ -824,7 +875,7 @@ class ImeCameraCaptureActivity : ComponentActivity() {
         // If the system destroyed the card before the user committed or
         // cancelled, still release the IME-side in-flight guard/listener.
         invalidatePolishResult()
-        if (!finished) deliver(ImePhotoCaptureBus.Outcome.Cancelled)
+        if (!finished && !commitStaged) deliver(ImePhotoCaptureBus.Outcome.Cancelled)
         window.decorView.removeCallbacks(systemCameraPoll)
         boundPreview = null
         ImePhotoCapture.onOutcomeConsumed()
