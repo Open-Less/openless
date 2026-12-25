@@ -94,6 +94,8 @@ export function structuredClipboard(text: string, now: number): ClipboardSuggest
   if (!text || text.length > 16384 || !Number.isFinite(now)) return [];
   const rows: ClipboardSuggestion[] = [];
   const otpCode = extractOtpCode(text);
+  // Letter-containing codes get no generic preview row (incl. redacted).
+  if (otpCode && /[A-Za-z]/.test(otpCode)) return [];
   if (otpCode) {
     rows.push({ id: 'otp', kind: 'otp', label: '验证码（请核对）', value: otpCode, expiresAt: now + 120000 });
   } else if (new RegExp(OTP_KEYWORD, 'i').test(text) && !/^https?:\/\//i.test(text.trim())) {
