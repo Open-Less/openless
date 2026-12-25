@@ -3,7 +3,7 @@
 mod input;
 pub(crate) use input::InputHistory;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use crate::fs_ops as fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -345,30 +345,17 @@ impl HistoryStore {
             crate::cloud_sync_e2ee_store::gate::ChangeOrigin::User,
             || {
                 let _guard = self.lock_store()?;
-                let (before_ids, kept) = self.write_locked(|tx| {
-                    let mut meta = crate::store::history_rows::load_meta(tx)?;
-                    let before_ids: Vec<String> = meta.iter().map(|row| row.id.clone()).collect();
-                    let ask = session.source == HistorySource::Qa;
-                    meta.insert(0, crate::store::history_rows::Meta::from_session(&session));
-                    if ask {
-                        retain_ask_history(&mut meta, retention_days, max_entries, self.now_utc());
-                    } else {
-                        retain_with_policy(&mut meta, retention_days, max_entries, self.now_utc());
-                    }
-                    let kept: Vec<String> = meta.iter().map(|row| row.id.clone()).collect();
-                    let removed: Vec<String> = before_ids
-                        .iter()
-                        .filter(|id| !kept.iter().any(|kept_id| kept_id == *id))
-                        .cloned()
-                        .collect();
-                    let keep_new = kept.iter().any(|id| id == &session.id);
-                    crate::store::history_rows::delete_many(tx, &removed)?;
-                    if keep_new {
-                        crate::store::history_rows::insert_front(tx, &session)?;
-                    }
-                    Ok((before_ids, kept))
+                let removed = self.write_locked(|tx| {
+                    insert_with_retention(
+                        tx,
+                        &session,
+                        retention_days,
+                        max_entries,
+                        self.now_utc(),
+                        session.source == HistorySource::Qa,
+                    )
                 })?;
-                self.cleanup_pruned_materials(&before_ids, &kept);
+                self.cleanup_pruned_materials(&removed);
                 Ok(())
             },
         )
@@ -386,27 +373,48 @@ impl HistoryStore {
             crate::cloud_sync_e2ee_store::gate::ChangeOrigin::User,
             || {
                 let _guard = self.lock_store()?;
-                let (before_ids, kept) = self.write_locked(|tx| {
-                    let mut sessions = crate::store::history_rows::load_all(tx)?;
-                    let before_ids: Vec<String> = sessions.iter().map(|s| s.id.clone()).collect();
-                    if let Some(existing) = sessions.iter_mut().find(|item| item.id == session.id) {
-                        let mut replacement = session;
-                        if replacement.has_audio_recording.is_none() {
-                            replacement.has_audio_recording = existing.has_audio_recording;
-                        }
-                        if replacement.references.is_empty() && !existing.references.is_empty() {
-                            replacement.references = existing.references.clone();
-                        }
-                        *existing = replacement;
-                    } else {
-                        sessions.insert(0, session);
+                let removed = self.write_locked(|tx| {
+                    let Some(existing) =
+                        crate::store::history_rows::load_by_id(tx, &session.id)?
+                    else {
+                        return insert_with_retention(
+                            tx,
+                            &session,
+                            retention_days,
+                            max_entries,
+                            self.now_utc(),
+                            false,
+                        );
+                    };
+                    let mut replacement = session;
+                    if replacement.has_audio_recording.is_none() {
+                        replacement.has_audio_recording = existing.has_audio_recording;
                     }
-                    retain_with_policy(&mut sessions, retention_days, max_entries, self.now_utc());
-                    crate::store::history_rows::apply_retained(tx, &sessions)?;
-                    let kept: Vec<String> = sessions.iter().map(|row| row.id.clone()).collect();
-                    Ok((before_ids, kept))
+                    if replacement.references.is_empty() && !existing.references.is_empty() {
+                        replacement.references = existing.references.clone();
+                    }
+                    let changed = replacement != existing;
+                    let mut meta = crate::store::history_rows::load_meta(tx)?;
+                    let before_ids: Vec<String> = meta.iter().map(|row| row.id.clone()).collect();
+                    if let Some(slot) = meta.iter_mut().find(|item| item.id == replacement.id) {
+                        *slot = crate::store::history_rows::Meta::from_session(&replacement);
+                    }
+                    let (removed, keep_target) = compute_removed_and_kept(
+                        before_ids,
+                        &mut meta,
+                        &replacement.id,
+                        retention_days,
+                        max_entries,
+                        self.now_utc(),
+                        false,
+                    );
+                    crate::store::history_rows::delete_many(tx, &removed)?;
+                    if keep_target && changed {
+                        crate::store::history_rows::update(tx, &replacement)?;
+                    }
+                    Ok(removed)
                 })?;
-                self.cleanup_pruned_materials(&before_ids, &kept);
+                self.cleanup_pruned_materials(&removed);
                 Ok(())
             },
         )
@@ -425,26 +433,24 @@ impl HistoryStore {
             || {
                 let _guard = self.lock_store()?;
                 let (saved, removed) = self.write_locked(|tx| {
-                    let mut removed = Vec::new();
-                    let mut rows = crate::store::history_rows::load_all(tx)?;
-                    if let Some(row) = rows.iter_mut().find(|row| row.id == entry.id) {
+                    if let Some(mut row) = crate::store::history_rows::load_by_id(tx, &entry.id)? {
                         if row.error_code.as_deref() != Some("recording") {
-                            return Ok((false, removed));
+                            return Ok((false, Vec::new()));
                         }
-                        row.raw_transcript = entry.raw_transcript;
-                        row.duration_ms = entry.duration_ms;
-                        crate::store::history_rows::update(tx, row)?;
-                    } else {
-                        let before = rows.iter().map(|row| row.id.clone()).collect::<Vec<_>>();
-                        rows.insert(0, entry);
-                        retain_with_policy(&mut rows, days, cap, self.now_utc());
-                        crate::store::history_rows::apply_retained(tx, &rows)?;
-                        let kept: Vec<String> = rows.iter().map(|row| row.id.clone()).collect();
-                        removed = before.into_iter().filter(|id| !kept.contains(id)).collect();
+                        if row.raw_transcript != entry.raw_transcript
+                            || row.duration_ms != entry.duration_ms
+                        {
+                            row.raw_transcript = entry.raw_transcript;
+                            row.duration_ms = entry.duration_ms;
+                            crate::store::history_rows::update(tx, &row)?;
+                        }
+                        return Ok((true, Vec::new()));
                     }
+                    let removed =
+                        insert_with_retention(tx, &entry, days, cap, self.now_utc(), false)?;
                     Ok((true, removed))
                 })?;
-                self.cleanup_pruned_materials(&removed, &[]);
+                self.cleanup_pruned_materials(&removed);
                 Ok(saved)
             },
         )
@@ -452,15 +458,27 @@ impl HistoryStore {
 
     pub fn contains(&self, id: &str) -> Result<bool, BackendError> {
         let _guard = self.lock_store()?;
-        Ok(self.read_locked()?.iter().any(|session| session.id == id))
+        if self.doc.is_legacy_fallback() {
+            return Ok(self.read_locked()?.iter().any(|session| session.id == id));
+        }
+        self.doc
+            .read(|conn| crate::store::history_rows::contains(conn, id))
     }
 
     pub fn read_entry(&self, id: &str) -> Result<Option<DictationSession>, BackendError> {
         let _guard = self.lock_store()?;
-        Ok(self
-            .read_locked()?
-            .into_iter()
-            .find(|session| session.id == id))
+        self.read_entry_locked(id)
+    }
+
+    fn read_entry_locked(&self, id: &str) -> Result<Option<DictationSession>, BackendError> {
+        if self.doc.is_legacy_fallback() {
+            return Ok(self
+                .read_locked()?
+                .into_iter()
+                .find(|session| session.id == id));
+        }
+        self.doc
+            .read(|conn| crate::store::history_rows::load_by_id(conn, id))
     }
 
     pub fn recent_within_minutes(
@@ -516,8 +534,7 @@ impl HistoryStore {
             || {
                 let _guard = self.lock_store()?;
                 let (updated, removed_file) = self.write_locked(|tx| {
-                    let mut sessions = crate::store::history_rows::load_all(tx)?;
-                    let Some(slot) = sessions.iter_mut().find(|session| session.id == id) else {
+                    let Some(mut slot) = crate::store::history_rows::load_by_id(tx, id)? else {
                         return Ok((None, None));
                     };
                     let Some(reference) = slot
@@ -525,14 +542,13 @@ impl HistoryStore {
                         .iter_mut()
                         .find(|reference| reference.sequence == sequence)
                     else {
-                        return Ok((Some(slot.clone()), None));
+                        return Ok((Some(slot), None));
                     };
                     let removed_file = reference.stored_file.take();
-                    let updated = slot.clone();
                     if removed_file.is_some() {
-                        crate::store::history_rows::update(tx, &updated)?;
+                        crate::store::history_rows::update(tx, &slot)?;
                     }
-                    Ok((Some(updated), removed_file))
+                    Ok((Some(slot), removed_file))
                 })?;
                 if let (Some(data_dir), Some(file_name)) = (self.data_dir(), removed_file) {
                     if let Some(path) = history_material_file_path(data_dir, id, &file_name) {
@@ -554,10 +570,7 @@ impl HistoryStore {
             || {
                 let _guard = self.lock_store()?;
                 self.write_locked(|tx| {
-                    if !crate::store::history_rows::load_meta(tx)?
-                        .iter()
-                        .any(|row| row.id == updated.id)
-                    {
+                    if !crate::store::history_rows::contains(tx, &updated.id)? {
                         return Ok(false);
                     }
                     crate::store::history_rows::update(tx, &updated)?;
@@ -591,14 +604,12 @@ impl HistoryStore {
         )
     }
 
-    fn cleanup_pruned_materials(&self, before_ids: &[String], kept: &[String]) {
+    fn cleanup_pruned_materials(&self, removed_ids: &[String]) {
         let Some(data_dir) = self.data_dir() else {
             return;
         };
-        for id in before_ids {
-            if !kept.iter().any(|kept_id| kept_id == id) {
-                remove_history_materials(data_dir, id);
-            }
+        for id in removed_ids {
+            remove_history_materials(data_dir, id);
         }
     }
 
@@ -619,13 +630,13 @@ impl HistoryStore {
                 "learningSourceExpired",
             ));
         }
-        let records = self
-            .read_locked()
-            .map_err(|_| BackendError::new(BackendErrorCode::Internal, "learningStoreFailed"))?;
-        let entry = records.iter().find(|entry| entry.id == id).ok_or_else(|| {
-            BackendError::new(BackendErrorCode::InvalidArgument, "learningSourceExpired")
-        })?;
-        operation(entry, revision)
+        let entry = self
+            .read_entry_locked(id)
+            .map_err(|_| BackendError::new(BackendErrorCode::Internal, "learningStoreFailed"))?
+            .ok_or_else(|| {
+                BackendError::new(BackendErrorCode::InvalidArgument, "learningSourceExpired")
+            })?;
+        operation(&entry, revision)
     }
 
     fn lock_store(&self) -> Result<std::sync::MutexGuard<'_, ()>, BackendError> {
@@ -696,6 +707,56 @@ impl RetentionRow for DictationSession {
     fn error_code(&self) -> Option<&str> {
         self.error_code.as_deref()
     }
+}
+
+fn compute_removed_and_kept(
+    before_ids: Vec<String>,
+    meta: &mut Vec<crate::store::history_rows::Meta>,
+    target_id: &str,
+    retention_days: u32,
+    max_entries: Option<u32>,
+    now: chrono::DateTime<chrono::Utc>,
+    ask: bool,
+) -> (Vec<String>, bool) {
+    if ask {
+        retain_ask_history(meta, retention_days, max_entries, now);
+    } else {
+        retain_with_policy(meta, retention_days, max_entries, now);
+    }
+    let kept: HashSet<&str> = meta.iter().map(|row| row.id.as_str()).collect();
+    let keep_target = kept.contains(target_id);
+    let removed = before_ids
+        .into_iter()
+        .filter(|id| !kept.contains(id.as_str()))
+        .collect();
+    (removed, keep_target)
+}
+
+fn insert_with_retention(
+    tx: &rusqlite::Transaction<'_>,
+    session: &DictationSession,
+    retention_days: u32,
+    max_entries: Option<u32>,
+    now: chrono::DateTime<chrono::Utc>,
+    ask: bool,
+) -> Result<Vec<String>, BackendError> {
+    let mut meta = crate::store::history_rows::load_meta(tx)?;
+    let before_ids: Vec<String> = meta.iter().map(|row| row.id.clone()).collect();
+    meta.insert(0, crate::store::history_rows::Meta::from_session(session));
+    let (removed, keep_new) = compute_removed_and_kept(
+        before_ids,
+        &mut meta,
+        &session.id,
+        retention_days,
+        max_entries,
+        now,
+        ask,
+    );
+    crate::store::history_rows::delete_many(tx, &removed)?;
+    if keep_new {
+        crate::store::history_rows::insert_front(tx, session)?;
+    }
+    Ok(removed)
 }
 
 fn retain_with_policy<T: RetentionRow>(
@@ -1105,5 +1166,369 @@ mod tests {
         assert!(!stored_path.exists());
 
         let _ = crate::fs_ops::remove_dir_all(&root);
+    }
+
+    fn install_write_audit(data_dir: &Path) -> rusqlite::Connection {
+        let conn = rusqlite::Connection::open(crate::store::database_path(data_dir)).unwrap();
+        conn.busy_timeout(std::time::Duration::from_secs(5))
+            .unwrap();
+        conn.execute_batch(
+            "CREATE TABLE test_history_writes (
+                 seq INTEGER PRIMARY KEY AUTOINCREMENT,
+                 op  TEXT NOT NULL,
+                 id  TEXT NOT NULL
+             );
+             CREATE TRIGGER test_history_insert AFTER INSERT ON history_session
+             BEGIN
+                 INSERT INTO test_history_writes(op, id) VALUES ('insert', NEW.id);
+             END;
+             CREATE TRIGGER test_history_update AFTER UPDATE ON history_session
+             BEGIN
+                 INSERT INTO test_history_writes(op, id) VALUES ('update', NEW.id);
+             END;
+             CREATE TRIGGER test_history_delete AFTER DELETE ON history_session
+             BEGIN
+                 INSERT INTO test_history_writes(op, id) VALUES ('delete', OLD.id);
+             END;",
+        )
+        .unwrap();
+        conn
+    }
+
+    fn take_write_log(conn: &rusqlite::Connection) -> Vec<(String, String)> {
+        let rows = {
+            let mut stmt = conn
+                .prepare("SELECT op, id FROM test_history_writes ORDER BY seq ASC")
+                .unwrap();
+            stmt.query_map([], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+            })
+            .unwrap()
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap()
+        };
+        conn.execute("DELETE FROM test_history_writes", []).unwrap();
+        rows
+    }
+
+    fn read_row_order(conn: &rusqlite::Connection) -> Vec<(String, i64)> {
+        let mut stmt = conn
+            .prepare("SELECT id, seq FROM history_session ORDER BY seq ASC")
+            .unwrap();
+        stmt.query_map([], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))
+        })
+        .unwrap()
+        .collect::<Result<Vec<_>, _>>()
+        .unwrap()
+    }
+
+    fn seed_material(data_dir: &Path, session_id: &str) -> PathBuf {
+        let path = history_material_file_path(data_dir, session_id, "image-1.png").unwrap();
+        crate::fs_ops::create_dir_all(path.parent().unwrap()).unwrap();
+        crate::fs_ops::write(&path, b"png").unwrap();
+        path
+    }
+
+    #[test]
+    fn read_entry_and_contains_touch_only_the_target_row() {
+        let temp = Temp::new("single-read");
+        let store = temp.store();
+        let now = chrono::Utc::now().to_rfc3339();
+        let mut target = session("target", now.clone());
+        target.has_audio_recording = Some(true);
+        store.append_with_retention(target.clone(), 0, None).unwrap();
+        store.append_with_retention(session("other", now), 0, None).unwrap();
+
+        // Poison an unrelated row payload so any full-table decode would fail.
+        crate::store::debug_set_row_payload(
+            &temp.0,
+            "history_session",
+            "other",
+            r#"{"id":"other","unknown":1}"#,
+        );
+        assert!(store.list().is_err());
+
+        assert!(store.contains("target").unwrap());
+        assert!(store.contains("other").unwrap());
+        assert!(!store.contains("missing").unwrap());
+        assert_eq!(store.read_entry("target").unwrap(), Some(target));
+        assert!(store.read_entry("missing").unwrap().is_none());
+        assert!(store.read_entry("other").is_err());
+    }
+
+    #[test]
+    fn upsert_writes_only_deltas_preserves_order_and_prunes_evicted_materials() {
+        let temp = Temp::new("upsert-delta");
+        let store = temp.store();
+        let fixed = chrono::DateTime::parse_from_rfc3339("2026-08-28T12:00:00+00:00")
+            .unwrap()
+            .with_timezone(&chrono::Utc);
+        store.attach_clock(Arc::new(crate::testing::FixedClock::new(
+            fixed,
+            fixed.date_naive(),
+        )));
+
+        let reference = HistoryReference {
+            sequence: 1,
+            kind: HistoryReferenceKind::Image,
+            image_index: Some(1),
+            name: Some("shot".into()),
+            text: None,
+            url: None,
+            stored_file: Some("image-1.png".into()),
+            rendered_token: None,
+            size_bytes: Some(3),
+        };
+        for index in 0..7 {
+            let mut row = session(&format!("s{index}"), fixed.to_rfc3339());
+            if index == 3 {
+                row.has_audio_recording = Some(true);
+                row.references = vec![reference.clone()];
+            }
+            store.append_with_retention(row, 0, None).unwrap();
+        }
+        let mut stale_recording = session("stale-rec", (fixed - chrono::Duration::days(10)).to_rfc3339());
+        stale_recording.error_code = Some("recording".into());
+        store.append_with_retention(stale_recording, 0, None).unwrap();
+
+        let mut poison = session("poison", fixed.to_rfc3339());
+        poison.source = HistorySource::QuickNote;
+        store.append_with_retention(poison, 0, None).unwrap();
+        crate::store::debug_set_row_payload(
+            &temp.0,
+            "history_session",
+            "poison",
+            r#"{"id":"poison","unknown":1}"#,
+        );
+
+        let mat_s0 = seed_material(&temp.0, "s0");
+        let mat_s3 = seed_material(&temp.0, "s3");
+        let mat_rec = seed_material(&temp.0, "stale-rec");
+        let mat_stale_new = seed_material(&temp.0, "stale-new");
+
+        let audit = install_write_audit(&temp.0);
+        let order_before = read_row_order(&audit);
+
+        // Updating s3 writes only s3, preserves seq/audio/references.
+        let mut replacement = session("s3", fixed.to_rfc3339());
+        replacement.final_text = "updated-s3".into();
+        replacement.has_audio_recording = None;
+        replacement.references = Vec::new();
+        store.upsert_with_retention(replacement, 0, None).unwrap();
+        assert_eq!(
+            take_write_log(&audit),
+            vec![("update".into(), "s3".into())]
+        );
+        assert_eq!(read_row_order(&audit), order_before);
+        let updated_s3 = store.read_entry("s3").unwrap().unwrap();
+        assert_eq!(updated_s3.final_text, "updated-s3");
+        assert_eq!(updated_s3.has_audio_recording, Some(true));
+        assert_eq!(updated_s3.references, vec![reference]);
+
+        // Re-upserting the exact same payload produces zero SQL writes.
+        store.upsert_with_retention(updated_s3, 0, None).unwrap();
+        assert!(take_write_log(&audit).is_empty());
+
+        // Inserting a brand-new stale entry drops it without inserting or deleting its dir.
+        store
+            .upsert_with_retention(
+                session("stale-new", (fixed - chrono::Duration::days(31)).to_rfc3339()),
+                30,
+                None,
+            )
+            .unwrap();
+        assert!(take_write_log(&audit).is_empty());
+        assert!(mat_stale_new.exists());
+
+        // Settling an aged recording row removes it and its material without updating it.
+        let settled_rec = session("stale-rec", (fixed - chrono::Duration::days(10)).to_rfc3339());
+        store.upsert_with_retention(settled_rec, 7, None).unwrap();
+        assert_eq!(
+            take_write_log(&audit),
+            vec![("delete".into(), "stale-rec".into())]
+        );
+        assert!(!mat_rec.exists());
+
+        // Inserting s7 with cap 5 deletes only s2/s1/s0 and inserts s7 at the front.
+        store
+            .upsert_with_retention(session("s7", fixed.to_rfc3339()), 7, Some(5))
+            .unwrap();
+        let mut writes = take_write_log(&audit);
+        writes.sort();
+        assert_eq!(
+            writes,
+            vec![
+                ("delete".into(), "s0".into()),
+                ("delete".into(), "s1".into()),
+                ("delete".into(), "s2".into()),
+                ("insert".into(), "s7".into()),
+            ]
+        );
+        assert!(!mat_s0.exists());
+        assert!(mat_s3.exists());
+        let order_after: Vec<String> = read_row_order(&audit)
+            .into_iter()
+            .map(|(id, _)| id)
+            .collect();
+        assert_eq!(order_after, vec!["s7", "poison", "s6", "s5", "s4", "s3"]);
+    }
+
+    #[test]
+    fn save_recording_checkpoint_updates_only_recording_and_prunes_on_insert() {
+        let temp = Temp::new("checkpoint-delta");
+        let store = temp.store();
+        let fixed = chrono::DateTime::parse_from_rfc3339("2026-08-28T12:00:00+00:00")
+            .unwrap()
+            .with_timezone(&chrono::Utc);
+        store.attach_clock(Arc::new(crate::testing::FixedClock::new(
+            fixed,
+            fixed.date_naive(),
+        )));
+
+        for index in 0..5 {
+            store
+                .append_with_retention(session(&format!("o{index}"), fixed.to_rfc3339()), 0, None)
+                .unwrap();
+        }
+        let mut rec = session("rec", fixed.to_rfc3339());
+        rec.error_code = Some("recording".into());
+        rec.final_text = "keep-final".into();
+        rec.has_audio_recording = Some(true);
+        store.append_with_retention(rec, 0, None).unwrap();
+
+        let mut poison = session("poison", fixed.to_rfc3339());
+        poison.source = HistorySource::QuickNote;
+        store.append_with_retention(poison, 0, None).unwrap();
+        crate::store::debug_set_row_payload(
+            &temp.0,
+            "history_session",
+            "poison",
+            r#"{"id":"poison","unknown":1}"#,
+        );
+
+        let mat_o0 = seed_material(&temp.0, "o0");
+        let audit = install_write_audit(&temp.0);
+
+        // Updating an active recording row touches only that row and preserves other fields.
+        let mut cp = session("rec", fixed.to_rfc3339());
+        cp.raw_transcript = "partial-1".into();
+        cp.duration_ms = Some(2500);
+        cp.final_text = "ignored-final".into();
+        cp.has_audio_recording = None;
+        assert!(store.save_recording_checkpoint(cp.clone(), 7, Some(5)).unwrap());
+        assert_eq!(
+            take_write_log(&audit),
+            vec![("update".into(), "rec".into())]
+        );
+        let stored_rec = store.read_entry("rec").unwrap().unwrap();
+        assert_eq!(stored_rec.raw_transcript, "partial-1");
+        assert_eq!(stored_rec.duration_ms, Some(2500));
+        assert_eq!(stored_rec.final_text, "keep-final");
+        assert_eq!(stored_rec.has_audio_recording, Some(true));
+
+        // Identical checkpoint produces zero SQL writes.
+        assert!(store.save_recording_checkpoint(cp, 7, Some(5)).unwrap());
+        assert!(take_write_log(&audit).is_empty());
+
+        // Terminal rows are never overwritten.
+        let mut terminal = session("o4", fixed.to_rfc3339());
+        terminal.raw_transcript = "should-not-stick".into();
+        assert!(!store.save_recording_checkpoint(terminal, 7, Some(5)).unwrap());
+        assert!(take_write_log(&audit).is_empty());
+        assert_eq!(store.read_entry("o4").unwrap().unwrap().raw_transcript, "raw");
+
+        // Inserting a new recording row is exempt from the ordinary cap.
+        let mut rec2 = session("rec2", fixed.to_rfc3339());
+        rec2.error_code = Some("recording".into());
+        assert!(store.save_recording_checkpoint(rec2, 7, Some(5)).unwrap());
+        assert_eq!(
+            take_write_log(&audit),
+            vec![("insert".into(), "rec2".into())]
+        );
+
+        // Inserting an ordinary row at cap prunes only the oldest ordinary row.
+        assert!(store
+            .save_recording_checkpoint(session("o5", fixed.to_rfc3339()), 7, Some(5))
+            .unwrap());
+        let mut writes = take_write_log(&audit);
+        writes.sort();
+        assert_eq!(
+            writes,
+            vec![
+                ("delete".into(), "o0".into()),
+                ("insert".into(), "o5".into()),
+            ]
+        );
+        assert!(!mat_o0.exists());
+        let order_after: Vec<String> = read_row_order(&audit)
+            .into_iter()
+            .map(|(id, _)| id)
+            .collect();
+        assert_eq!(
+            order_after,
+            vec!["o5", "rec2", "poison", "rec", "o4", "o3", "o2", "o1"]
+        );
+    }
+
+    #[test]
+    fn qa_quick_note_and_source_document_survive_incremental_updates() {
+        let temp = Temp::new("source-and-retention");
+        let fixed = chrono::DateTime::parse_from_rfc3339("2026-08-28T12:00:00+00:00")
+            .unwrap()
+            .with_timezone(&chrono::Utc);
+        let mut qn = session("qn", (fixed - chrono::Duration::days(30)).to_rfc3339());
+        qn.source = HistorySource::QuickNote;
+        let mut qn_json = serde_json::to_string(&qn).unwrap();
+        assert!(qn_json.ends_with('}'));
+        qn_json.pop();
+        qn_json.push_str(
+            r#","future":{"precise":12345678901234567890.12345678901234567890,"escaped":"\u0061"}}"#,
+        );
+        let v0 = session("v0", fixed.to_rfc3339());
+        let v0_json = serde_json::to_string(&v0).unwrap();
+        temp.write("history.json", format!("[{qn_json},{v0_json}]").as_bytes());
+
+        let store = temp.store();
+        store.attach_clock(Arc::new(crate::testing::FixedClock::new(
+            fixed,
+            fixed.date_naive(),
+        )));
+
+        let mut v0_updated = v0;
+        v0_updated.final_text = "v0-updated".into();
+        store.upsert_with_retention(v0_updated, 7, Some(5)).unwrap();
+
+        for index in 0..6 {
+            let mut qa = session(&format!("qa-{index}"), fixed.to_rfc3339());
+            qa.source = HistorySource::Qa;
+            store.append_with_retention(qa, 7, Some(5)).unwrap();
+        }
+        for index in 1..7 {
+            store
+                .append_with_retention(session(&format!("v{index}"), fixed.to_rfc3339()), 7, Some(5))
+                .unwrap();
+        }
+
+        let entries = store.list().unwrap();
+        assert!(entries.iter().any(|entry| entry.id == "qn"));
+        let qa_ids: Vec<&str> = entries
+            .iter()
+            .filter(|entry| entry.source == HistorySource::Qa)
+            .map(|entry| entry.id.as_str())
+            .collect();
+        assert_eq!(qa_ids, vec!["qa-5", "qa-4", "qa-3", "qa-2", "qa-1"]);
+        let voice_ids: Vec<&str> = entries
+            .iter()
+            .filter(|entry| entry.source == HistorySource::Voice)
+            .map(|entry| entry.id.as_str())
+            .collect();
+        assert_eq!(voice_ids, vec!["v6", "v5", "v4", "v3", "v2"]);
+
+        let exported =
+            String::from_utf8(crate::store::debug_document_bytes(&temp.0, "history.json").unwrap())
+                .unwrap();
+        assert!(exported.contains("12345678901234567890.12345678901234567890"));
+        assert!(exported.contains(r#""escaped":"\u0061""#));
     }
 }

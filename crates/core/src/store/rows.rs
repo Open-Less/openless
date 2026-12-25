@@ -146,6 +146,31 @@ pub(crate) mod history {
         }
     }
 
+    pub(crate) fn contains(conn: &Connection, id: &str) -> Result<bool, BackendError> {
+        conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM history_session WHERE id = ?1)",
+            [id],
+            |row| row.get(0),
+        )
+        .map_err(|_| persistence_error("read history entry"))
+    }
+
+    pub(crate) fn load_by_id(
+        conn: &Connection,
+        id: &str,
+    ) -> Result<Option<DictationSession>, BackendError> {
+        use rusqlite::OptionalExtension;
+        let payload: Option<String> = conn
+            .query_row(
+                "SELECT payload FROM history_session WHERE id = ?1",
+                [id],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(|_| persistence_error("read history entry"))?;
+        payload.as_deref().map(|text| decode(text, &[])).transpose()
+    }
+
     pub(crate) fn load_all(conn: &Connection) -> Result<Vec<DictationSession>, BackendError> {
         let mut stmt = conn
             .prepare("SELECT payload FROM history_session ORDER BY seq ASC")
@@ -312,28 +337,6 @@ pub(crate) mod history {
         conn.execute("DELETE FROM history_session WHERE source <> ?1", [keep])
             .map_err(|_| persistence_error("clear history store"))?;
         Ok(removed)
-    }
-
-    /// Retention/upsert delta: leave untouched payloads and sequence keys alone.
-    pub(crate) fn apply_retained(
-        conn: &Connection,
-        sessions: &[DictationSession],
-    ) -> Result<(), BackendError> {
-        let existing = load_all(conn)?;
-        let removed = existing
-            .iter()
-            .filter(|row| !sessions.iter().any(|next| next.id == row.id))
-            .map(|row| row.id.clone())
-            .collect::<Vec<_>>();
-        delete_many(conn, &removed)?;
-        for session in sessions.iter().rev() {
-            match existing.iter().find(|row| row.id == session.id) {
-                Some(previous) if encode(previous)? != encode(session)? => update(conn, session)?,
-                None => insert_front(conn, session)?,
-                _ => {}
-            }
-        }
-        Ok(())
     }
 
     pub(crate) fn replace_all(

@@ -282,9 +282,10 @@ impl OpenLessBackend {
     }
 
     fn history_created_at(&self, session_id: &str) -> String {
-        self.list_history()
+        self.history
+            .read_entry(session_id)
             .ok()
-            .and_then(|entries| entries.into_iter().find(|entry| entry.id == session_id))
+            .flatten()
             .map(|entry| entry.created_at)
             .unwrap_or_else(|| self.clock.now_utc().to_rfc3339())
     }
