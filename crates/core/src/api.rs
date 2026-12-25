@@ -3190,7 +3190,6 @@ pub struct OpenLessBackend {
     capture_stopping_count: Arc<std::sync::atomic::AtomicUsize>,
     pending_persistence_count: Arc<std::sync::atomic::AtomicUsize>,
     persistence_drained: Arc<tokio::sync::Notify>,
-    cloud_sync: Option<crate::cloud_sync::CloudSyncService>,
     encrypted_sync: Option<crate::cloud_sync_e2ee::EncryptedSyncService>,
     encrypted_sync_store: Option<Arc<crate::cloud_sync_e2ee_store::CoreSyncStore>>,
     local_migration_store: Option<Arc<crate::cloud_sync_e2ee_store::CoreSyncStore>>,
@@ -3869,7 +3868,7 @@ impl OpenLessBackend {
         }
         let mut encrypted_sync = None;
         let mut encrypted_sync_store = None;
-        let cloud_sync = if let Some(mut marketplace_config) = deps.marketplace_config.take() {
+        if let Some(mut marketplace_config) = deps.marketplace_config.take() {
             let github_client_id = marketplace_config.github_client_id.clone();
             let sync_config = marketplace_config.encrypted_sync_config.take();
             let mobile_product_whitelist = marketplace_config.mobile_product_whitelist;
@@ -3897,16 +3896,7 @@ impl OpenLessBackend {
                 encrypted_sync = Some(service);
                 encrypted_sync_store = Some(store);
             }
-            Some(crate::cloud_sync::CloudSyncService::new(
-                Arc::clone(&config),
-                marketplace,
-                repositories.clone(),
-                Arc::clone(&settings_write_gate),
-                encrypted_sync.is_none(),
-            ))
-        } else {
-            None
-        };
+        }
         let local_migration_store = if restore_guard.is_some() {
             // Blocked startup must not depend on filesystem or credential availability.
             None
@@ -4115,7 +4105,6 @@ impl OpenLessBackend {
             capture_stopping_count: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
             pending_persistence_count: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
             persistence_drained: Arc::new(tokio::sync::Notify::new()),
-            cloud_sync,
             encrypted_sync,
             encrypted_sync_store,
             local_migration_store,
@@ -5122,43 +5111,6 @@ impl OpenLessBackend {
             history: self.deps.services.qa.ask_history_sink(),
             usage,
         })
-    }
-
-    fn cloud_sync_service(&self) -> Result<&crate::cloud_sync::CloudSyncService, BackendError> {
-        self.cloud_sync.as_ref().ok_or_else(|| {
-            BackendError::new(BackendErrorCode::Unsupported, "官方云同步服务尚未配置。")
-        })
-    }
-
-    /// Read cloud metadata without returning private snapshot contents or GitHub credentials to a UI.
-    pub async fn cloud_sync_status(&self) -> Result<crate::CloudSyncStatus, BackendError> {
-        self.cloud_sync_service()?.status().await
-    }
-
-    pub async fn cloud_sync_upload(
-        &self,
-        base_revision: u64,
-        ui_preferences: crate::CloudSyncUiPreferences,
-    ) -> Result<crate::CloudSyncStatus, BackendError> {
-        self.cloud_sync_service()?
-            .upload(base_revision, ui_preferences)
-            .await
-    }
-
-    /// The caller must obtain the user's confirmation before replacing local portable data.
-    pub async fn cloud_sync_restore(&self) -> Result<crate::CloudSyncRestoreResult, BackendError> {
-        let restored = self.cloud_sync_service()?.restore().await?;
-        self.publish_preferences_changed();
-        self.publish_vocabulary_changed();
-        self.publish_style_packs_changed();
-        Ok(restored)
-    }
-
-    pub async fn cloud_sync_delete(
-        &self,
-        base_revision: u64,
-    ) -> Result<crate::CloudSyncStatus, BackendError> {
-        self.cloud_sync_service()?.delete(base_revision).await
     }
 
     /// Reserve one Less Computer voice-capture session before a host starts

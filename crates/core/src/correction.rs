@@ -69,17 +69,6 @@ impl CorrectionRuleStore {
         })
     }
 
-    pub(crate) fn cloud_sync_access(
-        &self,
-    ) -> Result<(std::sync::MutexGuard<'_, ()>, &Path), BackendError> {
-        Ok((self.lock_store()?, self.path()))
-    }
-
-    /// Records for the legacy coordinated capture; the caller holds the lock.
-    pub(crate) fn records_coordinated(&self) -> Result<Vec<CorrectionRule>, BackendError> {
-        self.read_locked()
-    }
-
     pub fn add(
         &self,
         pattern: String,

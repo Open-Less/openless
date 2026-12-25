@@ -322,30 +322,6 @@ pub struct PreferencesStore {
     document_authority: std::sync::Arc<crate::host_document::permission::DocumentAuthority>,
 }
 
-pub(crate) struct PreferencesAccess<'a> {
-    state: std::sync::MutexGuard<'a, UserPreferences>,
-    authority: &'a crate::host_document::permission::DocumentAuthority,
-    enabled: bool,
-}
-impl std::ops::Deref for PreferencesAccess<'_> {
-    type Target = UserPreferences;
-    fn deref(&self) -> &Self::Target {
-        &self.state
-    }
-}
-impl std::ops::DerefMut for PreferencesAccess<'_> {
-    fn deref_mut(&mut self) -> &mut Self::Target {
-        &mut self.state
-    }
-}
-impl Drop for PreferencesAccess<'_> {
-    fn drop(&mut self) {
-        if self.enabled != self.state.cursor_context_enabled {
-            self.authority.invalidate();
-        }
-    }
-}
-
 impl PreferencesStore {
     /// Opens a preferences document at a host-selected path.
     pub fn open(path: impl Into<PathBuf>, profile: &PlatformProfile) -> Result<Self, BackendError> {
@@ -521,22 +497,6 @@ impl PreferencesStore {
     /// Immutable Host-selected path, used to check a write barrier before taking store locks.
     pub(crate) fn persistence_path(&self) -> &Path {
         &self.path
-    }
-
-    pub(crate) fn cloud_sync_access(&self) -> (PreferencesAccess<'_>, &Path) {
-        let state = self
-            .state
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let enabled = state.cursor_context_enabled;
-        (
-            PreferencesAccess {
-                state,
-                enabled,
-                authority: &self.document_authority,
-            },
-            &self.path,
-        )
     }
 
     pub fn set(&self, preferences: UserPreferences) -> Result<(), BackendError> {

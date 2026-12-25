@@ -29,15 +29,12 @@ pub use channel_failover::is_local_backup_asr;
 pub mod cli;
 mod cloud_providers;
 pub use cloud_providers::parse_temperature;
-pub mod cloud_sync;
 pub mod cloud_sync_e2ee;
 pub mod cloud_sync_e2ee_documents;
 mod cloud_sync_e2ee_protocol;
 pub mod cloud_sync_e2ee_store;
 mod long_recording;
-mod cloud_sync_transaction;
-mod cloud_sync_types;
-mod cloud_sync_validation;
+mod ui_preferences;
 pub mod coding_agent;
 mod correction_observation;
 pub mod coding_agent_guard;
@@ -129,10 +126,7 @@ mod shortcut_types;
 /// Version of the public host-facing DTO/event/lifecycle contract.
 pub const BACKEND_CONTRACT_VERSION: &str = "2.0.0";
 
-pub use cloud_sync::{
-    CloudSyncCounts, CloudSyncRestoreResult, CloudSyncStatus, CloudSyncUiPreferences,
-    SyncFontScale, SyncLocale,
-};
+pub use ui_preferences::{CloudSyncUiPreferences, SyncFontScale, SyncLocale};
 
 pub fn require_backend_contract_version(version: &str) -> Result<(), errors::BackendError> {
     if version == BACKEND_CONTRACT_VERSION {
@@ -323,7 +317,7 @@ pub use local_asr_service::{
     StorageRebind,
 };
 pub use marketplace::{
-    MarketplaceConfig, CLOUD_SYNC_BASE_URL, MARKETPLACE_BASE_URL, MARKETPLACE_GITHUB_TOKEN_ACCOUNT,
+    MarketplaceConfig, MARKETPLACE_BASE_URL, MARKETPLACE_GITHUB_TOKEN_ACCOUNT,
 };
 pub use model_store::{
     extract_archive_safely, merge_hf_tree_pages, merge_hf_tree_pages_with_base, model_mirror_base,

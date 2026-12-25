@@ -20,14 +20,12 @@ use crate::{PreferencesStore, StylePack, StylePackStore};
 
 pub const MARKETPLACE_GITHUB_TOKEN_ACCOUNT: &str = "github.oauth_token";
 pub const MARKETPLACE_BASE_URL: &str = "https://apic.openless.top";
-pub const CLOUD_SYNC_BASE_URL: &str = "https://apic.openless.top:9443";
 
 #[derive(Debug, Clone)]
 pub struct MarketplaceConfig {
     pub(crate) encrypted_sync_config: Option<crate::cloud_sync_e2ee::EncryptedSyncConfig>,
     pub(crate) mobile_product_whitelist: bool,
     pub base_url: reqwest::Url,
-    pub cloud_sync_base_url: reqwest::Url,
     pub github_client_id: String,
     pub github_device_code_url: reqwest::Url,
     pub github_access_token_url: reqwest::Url,
@@ -36,13 +34,6 @@ pub struct MarketplaceConfig {
 
 impl MarketplaceConfig {
     pub fn new(base_url: impl AsRef<str>) -> Result<Self, BackendError> {
-        Self::with_cloud_sync_base_url(base_url, None)
-    }
-
-    pub fn with_cloud_sync_base_url(
-        base_url: impl AsRef<str>,
-        cloud_sync_base_url: Option<&str>,
-    ) -> Result<Self, BackendError> {
         let parse = |value: &str, name: &str| {
             reqwest::Url::parse(value).map_err(|_| {
                 BackendError::new(
@@ -59,10 +50,6 @@ impl MarketplaceConfig {
             encrypted_sync_config: None,
             mobile_product_whitelist: false,
             base_url: parse(base_url.as_ref(), "marketplace")?,
-            cloud_sync_base_url: match cloud_sync_base_url {
-                Some(value) => parse(value, "cloud sync")?,
-                None => parse(base_url.as_ref(), "marketplace")?,
-            },
             github_client_id,
             github_device_code_url: parse(
                 "https://github.com/login/device/code",
@@ -77,8 +64,7 @@ impl MarketplaceConfig {
     }
 
     pub fn production() -> Self {
-        Self::with_cloud_sync_base_url(MARKETPLACE_BASE_URL, Some(CLOUD_SYNC_BASE_URL))
-            .expect("built-in Marketplace URLs are valid")
+        Self::new(MARKETPLACE_BASE_URL).expect("built-in Marketplace URLs are valid")
     }
 
     pub fn with_encrypted_sync(
@@ -291,15 +277,6 @@ impl MarketplaceService {
             BackendError::new(
                 BackendErrorCode::InvalidArgument,
                 "invalid Marketplace request URL",
-            )
-        })
-    }
-
-    pub(crate) fn cloud_sync_url(&self, path: &str) -> Result<reqwest::Url, BackendError> {
-        self.config.cloud_sync_base_url.join(path).map_err(|_| {
-            BackendError::new(
-                BackendErrorCode::InvalidArgument,
-                "invalid cloud sync request URL",
             )
         })
     }

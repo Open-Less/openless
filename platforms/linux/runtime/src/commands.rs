@@ -997,9 +997,7 @@ pub(super) fn dispatch(host: &Host, command: &str, _args: &Value) -> Result<Valu
         | "cloud_sync_e2ee_sign_in_with_token"
         | "cloud_sync_e2ee_begin_sign_in"
         | "cloud_sync_e2ee_get_ui_preferences"
-        | "cloud_sync_e2ee_get_ui_preferences_snapshot"
-        | "cloud_sync_status"
-        | "cloud_sync_restore" => {
+        | "cloud_sync_e2ee_get_ui_preferences_snapshot" => {
             let backend = backend.ok_or_else(|| "后端未就绪".to_string())?;
             let runtime = host
                 .runtime
@@ -1041,19 +1039,9 @@ pub(super) fn dispatch(host: &Host, command: &str, _args: &Value) -> Result<Valu
                         .block_on(backend.cloud_sync_e2ee_get_ui_preferences())
                         .map_err(|error| error.to_string())?,
                 )),
-                "cloud_sync_e2ee_get_ui_preferences_snapshot" => Ok(json_value(
-                    runtime
-                        .block_on(backend.cloud_sync_e2ee_get_ui_preferences_snapshot())
-                        .map_err(|error| error.to_string())?,
-                )),
-                "cloud_sync_status" => Ok(json_value(
-                    runtime
-                        .block_on(backend.cloud_sync_status())
-                        .map_err(|error| error.to_string())?,
-                )),
                 _ => Ok(json_value(
                     runtime
-                        .block_on(backend.cloud_sync_restore())
+                        .block_on(backend.cloud_sync_e2ee_get_ui_preferences_snapshot())
                         .map_err(|error| error.to_string())?,
                 )),
             }
@@ -1248,23 +1236,6 @@ pub(super) fn dispatch(host: &Host, command: &str, _args: &Value) -> Result<Valu
                     .map_err(|error| error.to_string())?,
             ))
         }
-        "cloud_sync_delete" => {
-            let backend = backend.ok_or_else(|| "后端未就绪".to_string())?;
-            let runtime = host
-                .runtime
-                .clone()
-                .ok_or_else(|| "运行时未就绪".to_string())?;
-            let revision = _args
-                .get("baseRevision")
-                .and_then(|value| value.as_u64())
-                .ok_or_else(|| "缺少参数 baseRevision".to_string())?;
-            Ok(json_value(
-                runtime
-                    .block_on(backend.cloud_sync_delete(revision))
-                    .map_err(|error| error.to_string())?,
-            ))
-        }
-
         "check_network" => {
             let runtime = host
                 .runtime
@@ -1731,25 +1702,6 @@ pub(super) fn dispatch(host: &Host, command: &str, _args: &Value) -> Result<Valu
             ))
         }
 
-        "cloud_sync_upload" => {
-            let backend = backend.ok_or_else(|| "后端未就绪".to_string())?;
-            let runtime = host
-                .runtime
-                .clone()
-                .ok_or_else(|| "运行时未就绪".to_string())?;
-            let base_revision = _args
-                .get("baseRevision")
-                .and_then(|value| value.as_u64())
-                .ok_or_else(|| "缺少参数 baseRevision".to_string())?;
-            let ui_preferences: openless_core::CloudSyncUiPreferences =
-                serde_json::from_value(_args.get("uiPreferences").cloned().unwrap_or(Value::Null))
-                    .map_err(|error| error.to_string())?;
-            Ok(json_value(
-                runtime
-                    .block_on(backend.cloud_sync_upload(base_revision, ui_preferences))
-                    .map_err(|error| error.to_string())?,
-            ))
-        }
         "add_learned_vocab" => {
             let backend = backend.ok_or_else(|| "后端未就绪".to_string())?;
             let phrase = required_str(_args, "phrase")?.to_string();

@@ -282,21 +282,6 @@ impl StylePackStore {
         Ok(())
     }
 
-    pub(crate) fn cloud_sync_access(
-        &self,
-    ) -> Result<(std::sync::MutexGuard<'_, Vec<StylePack>>, &Path, &Path), BackendError> {
-        let path = self
-            .doc
-            .as_ref()
-            .map(DocHandle::path)
-            .ok_or_else(|| persistence_error("style pack store has no persistent path"))?;
-        let assets = self
-            .asset_root
-            .as_deref()
-            .ok_or_else(|| persistence_error("style pack asset root unavailable"))?;
-        Ok((self.lock()?, path, assets))
-    }
-
     pub fn list_with_active(&self, active_id: &str) -> Result<Vec<StylePack>, BackendError> {
         let mut packs = self.list()?;
         for pack in &mut packs {

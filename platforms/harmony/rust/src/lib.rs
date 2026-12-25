@@ -252,36 +252,6 @@ fn dispatch(host: &Host, command: &str, args: Value) -> Result<Value, String> {
                 .map_err(|e| e.to_string())?;
             Value::Null
         }
-        "cloud_sync_status" => json!(host
-            .runtime
-            .block_on(b.cloud_sync_status())
-            .map_err(|e| e.to_string())?),
-        "cloud_sync_upload" => json!(host
-            .runtime
-            .block_on(
-                b.cloud_sync_upload(
-                    args["baseRevision"]
-                        .as_u64()
-                        .ok_or("baseRevision required")?,
-                    serde_json::from_value(args["uiPreferences"].clone())
-                        .map_err(|e| e.to_string())?
-                )
-            )
-            .map_err(|e| e.to_string())?),
-        "cloud_sync_restore" => json!(host
-            .runtime
-            .block_on(b.cloud_sync_restore())
-            .map_err(|e| e.to_string())?),
-        "cloud_sync_delete" => json!(host
-            .runtime
-            .block_on(
-                b.cloud_sync_delete(
-                    args["baseRevision"]
-                        .as_u64()
-                        .ok_or("baseRevision required")?
-                )
-            )
-            .map_err(|e| e.to_string())?),
         "__marketplace_download_archive" => {
             use base64::Engine;
             let bytes = host
