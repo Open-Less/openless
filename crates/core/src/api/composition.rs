@@ -229,24 +229,23 @@ impl OpenLessBackend {
         );
         let voice_sessions = Arc::clone(&deps.services.voice_sessions);
         let runtime_start_work = Arc::new(crate::voice_session::RuntimeActivityGate::default());
-        deps.services.selection_voice =
-            Arc::new(crate::selection_voice_service::SelectionVoiceService::new(
-                Arc::clone(&config),
-                BackendEventPublisher::new(Arc::clone(&events)),
-                Arc::clone(&repositories.preferences),
-                Arc::clone(&repositories.history),
-                Arc::clone(&history_revision),
-                Arc::clone(&clock),
-                Arc::clone(&repositories.vocabulary),
-                Arc::clone(&vocabulary_revision),
-                Arc::clone(&repositories.correction_rules),
-                Arc::clone(&repositories.activity),
-                Arc::clone(&deps.credential_store),
-                Arc::clone(&repositories.style_packs),
-                deps.selection_polisher.clone(),
-                Arc::clone(&voice_sessions),
-                deps.selection_runtime.clone(),
-            ));
+        deps.services.selection_voice = Arc::new(crate::selection::SelectionVoiceService::new(
+            Arc::clone(&config),
+            BackendEventPublisher::new(Arc::clone(&events)),
+            Arc::clone(&repositories.preferences),
+            Arc::clone(&repositories.history),
+            Arc::clone(&history_revision),
+            Arc::clone(&clock),
+            Arc::clone(&repositories.vocabulary),
+            Arc::clone(&vocabulary_revision),
+            Arc::clone(&repositories.correction_rules),
+            Arc::clone(&repositories.activity),
+            Arc::clone(&deps.credential_store),
+            Arc::clone(&repositories.style_packs),
+            deps.selection_polisher.clone(),
+            Arc::clone(&voice_sessions),
+            deps.selection_runtime.clone(),
+        ));
         if let Some(process) = deps.services.take_coding_agent_process() {
             let runner = Arc::new(crate::coding_agent::CodingAgentRunner::new(Arc::clone(
                 &process,
@@ -409,26 +408,25 @@ impl OpenLessBackend {
             deps.selection_polisher.take(),
         ) {
             (Some(runtime), Some(polisher)) => {
-                deps.services.selection =
-                    Arc::new(crate::selection_service::SelectionService::new(
-                        crate::selection_service::SelectionServiceDependencies {
-                            config: Arc::clone(&config),
-                            preferences: Arc::clone(&repositories.preferences),
-                            style_packs: Arc::clone(&repositories.style_packs),
-                            runtime,
-                            polisher,
-                            host_actions: Arc::clone(&deps.host_actions),
-                            events: BackendEventPublisher::new(Arc::clone(&events)),
-                            history: Arc::clone(&repositories.history),
-                            history_revision: Arc::clone(&history_revision),
-                            clock: Arc::clone(&clock),
-                            vocabulary: Arc::clone(&repositories.vocabulary),
-                            vocabulary_revision: Arc::clone(&vocabulary_revision),
-                            correction_rules: Arc::clone(&repositories.correction_rules),
-                            activity: Arc::clone(&repositories.activity),
-                            credential_store: Arc::clone(&deps.credential_store),
-                        },
-                    ));
+                deps.services.selection = Arc::new(crate::selection::SelectionService::new(
+                    crate::selection::SelectionServiceDependencies {
+                        config: Arc::clone(&config),
+                        preferences: Arc::clone(&repositories.preferences),
+                        style_packs: Arc::clone(&repositories.style_packs),
+                        runtime,
+                        polisher,
+                        host_actions: Arc::clone(&deps.host_actions),
+                        events: BackendEventPublisher::new(Arc::clone(&events)),
+                        history: Arc::clone(&repositories.history),
+                        history_revision: Arc::clone(&history_revision),
+                        clock: Arc::clone(&clock),
+                        vocabulary: Arc::clone(&repositories.vocabulary),
+                        vocabulary_revision: Arc::clone(&vocabulary_revision),
+                        correction_rules: Arc::clone(&repositories.correction_rules),
+                        activity: Arc::clone(&repositories.activity),
+                        credential_store: Arc::clone(&deps.credential_store),
+                    },
+                ));
             }
             (None, None) => {}
             _ => {

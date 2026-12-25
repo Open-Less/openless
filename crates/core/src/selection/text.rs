@@ -28,38 +28,14 @@ use crate::{
     StylePackStore,
 };
 
-#[derive(Clone)]
-struct ActiveRevision {
-    id: SessionId,
-    cancel_tx: tokio::sync::watch::Sender<bool>,
-}
+use super::history::{original_record, require_original_record, update_original_record};
+use super::{ActiveRevision, RevisionClaim};
 
-impl ActiveRevision {
-    fn new() -> (Self, tokio::sync::watch::Receiver<bool>) {
-        let (cancel_tx, cancel_rx) = tokio::sync::watch::channel(false);
-        (
-            Self {
-                id: SessionId::new(),
-                cancel_tx,
-            },
-            cancel_rx,
-        )
-    }
-
-    fn cancel(&self) {
-        let _ = self.cancel_tx.send(true);
-    }
-}
-
-async fn wait_cancelled(rx: &mut tokio::sync::watch::Receiver<bool>) {
-    if *rx.borrow() {
-        return;
-    }
-    while rx.changed().await.is_ok() {
-        if *rx.borrow() {
-            return;
-        }
-    }
+struct RevisionRequest {
+    claim: RevisionClaim,
+    source_app: Option<String>,
+    style_pack: StylePack,
+    instruction: String,
 }
 
 struct ActiveRevisionGuard {
@@ -579,16 +555,7 @@ impl SelectionServiceInner {
         session_id: SessionId,
         current_text: &str,
         instruction: &str,
-    ) -> Result<
-        (
-            ActiveRevision,
-            tokio::sync::watch::Receiver<bool>,
-            Option<String>,
-            StylePack,
-            String,
-        ),
-        BackendError,
-    > {
+    ) -> Result<RevisionRequest, BackendError> {
         let mut state = self.state.write().expect("selection state lock poisoned");
         if state.snapshot.session_id != Some(session_id) {
             return Err(BackendError::new(
@@ -635,15 +602,14 @@ impl SelectionServiceInner {
                     .get_or_default_active(&preferences.selection_polish_style_pack_id)?
             }
         };
-        let (active, cancel_rx) = ActiveRevision::new();
-        state.active_revision = Some(active.clone());
-        Ok((
-            active,
-            cancel_rx,
-            state.source_app.clone(),
+        let (active, claim) = ActiveRevision::new();
+        state.active_revision = Some(active);
+        Ok(RevisionRequest {
+            claim,
+            source_app: state.source_app.clone(),
             style_pack,
-            trimmed_instruction,
-        ))
+            instruction: trimmed_instruction,
+        })
     }
 
     fn clear_active_revision(&self, session_id: SessionId, revision_id: SessionId) {
@@ -1263,9 +1229,13 @@ impl SelectionApi for SelectionService {
         let inner = Arc::clone(&self.inner);
         Box::pin(async move {
             let _runtime = inner.begin_runtime_work()?;
-            let (active, mut cancel_rx, source_app, style_pack, trimmed_instruction) =
-                inner.begin_revision(session_id, &current_text, &instruction)?;
-            let revision_id = active.id;
+            let RevisionRequest {
+                mut claim,
+                source_app,
+                style_pack,
+                instruction: trimmed_instruction,
+            } = inner.begin_revision(session_id, &current_text, &instruction)?;
+            let revision_id = claim.id;
             let mut guard = ActiveRevisionGuard {
                 inner: Arc::clone(&inner),
                 session_id,
@@ -1274,7 +1244,7 @@ impl SelectionApi for SelectionService {
             };
             let context = tokio::select! {
                 biased;
-                _ = wait_cancelled(&mut cancel_rx) => {
+                _ = claim.cancelled() => {
                     return Err(BackendError::new(
                         BackendErrorCode::Cancelled,
                         "selection revision was cancelled",
@@ -1286,7 +1256,7 @@ impl SelectionApi for SelectionService {
             };
             let (output, polish_ms) = tokio::select! {
                 biased;
-                _ = wait_cancelled(&mut cancel_rx) => {
+                _ = claim.cancelled() => {
                     return Err(BackendError::new(
                         BackendErrorCode::Cancelled,
                         "selection revision was cancelled",
@@ -1451,87 +1421,6 @@ impl TextStreamSink for DiscardTextStreamSink {
     }
 }
 
-pub(crate) fn original_record(
-    profile: &crate::PlatformProfile,
-    id: SessionId,
-    capture: &SelectionCapture,
-    mode: crate::types::PolishMode,
-    source: HistorySource,
-    created_at: String,
-) -> DictationSession {
-    let app = crate::shared_types::split_front_app_opt_with_profile(
-        capture.source_app.as_deref(),
-        profile,
-    );
-    DictationSession {
-        id: id.to_string(),
-        created_at,
-        source,
-        raw_transcript: capture.text.clone(),
-        asr_transcript: None,
-        final_text: String::new(),
-        mode,
-        style_pack_id: None,
-        translation_active: false,
-        polish_source: None,
-        app_bundle_id: app.bundle_id,
-        app_name: app.name,
-        provider_failure: None,
-        insert_status: HistoryInsertStatus::NotRequested,
-        error_code: Some("selectionProcessing".into()),
-        duration_ms: None,
-        dictionary_entry_count: None,
-        has_audio_recording: None,
-        asr_provider: None,
-        asr_model: None,
-        llm_provider: None,
-        llm_model: None,
-        pipeline_mode: None,
-        asr_ms: None,
-        polish_ms: None,
-        references: Vec::new(),
-    }
-}
-
-pub(crate) fn update_original_record(
-    history: &HistoryStore,
-    id: SessionId,
-    result: Option<&str>,
-    status: &str,
-) -> Result<(), BackendError> {
-    if let Some(mut row) = history.read_entry(&id.to_string())? {
-        if let Some(result) = result {
-            row.final_text = result.to_string();
-        }
-        row.error_code = Some(status.to_string());
-        history.update_entry(row)?;
-    } else {
-        return Err(BackendError::new(
-            BackendErrorCode::Persistence,
-            "selectionOriginalUnavailable",
-        ));
-    }
-    Ok(())
-}
-
-pub(crate) fn require_original_record(
-    history: &HistoryStore,
-    id: SessionId,
-    original: &str,
-) -> Result<(), BackendError> {
-    if history
-        .read_entry(&id.to_string())?
-        .is_some_and(|row| row.raw_transcript == original)
-    {
-        Ok(())
-    } else {
-        Err(BackendError::new(
-            BackendErrorCode::Persistence,
-            "selectionOriginalUnavailable",
-        ))
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1592,8 +1481,12 @@ mod tests {
             })
             .await
             .unwrap();
-        let (rev1, _rx1, source_app, style_pack, instruction) =
-            service.inner.begin_revision(s1, "V1", "shorter").unwrap();
+        let RevisionRequest {
+            claim: rev1,
+            source_app,
+            style_pack,
+            instruction,
+        } = service.inner.begin_revision(s1, "V1", "shorter").unwrap();
         let stale_guard = ActiveRevisionGuard {
             inner: Arc::clone(&service.inner),
             session_id: s1,

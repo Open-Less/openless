@@ -19,6 +19,12 @@ enum DraftAction {
     Confirming,
 }
 
+#[derive(Clone, Copy)]
+enum VersionStep {
+    Undo,
+    Redo,
+}
+
 pub(super) struct Preview {
     pub(super) id: SessionId,
     window: ToolWindow<Draft>,
@@ -395,11 +401,16 @@ impl Draft {
         true
     }
 
-    fn step_version(&mut self, redo: bool, w: &mut Window, cx: &mut Context<Self>) {
-        if self.is_busy() {
-            return;
-        }
-        if (redo && !self.can_redo) || (!redo && !self.can_undo) {
+    fn can_step(&self, step: VersionStep) -> bool {
+        !self.is_busy()
+            && match step {
+                VersionStep::Undo => self.can_undo,
+                VersionStep::Redo => self.can_redo,
+            }
+    }
+
+    fn step_version(&mut self, step: VersionStep, w: &mut Window, cx: &mut Context<Self>) {
+        if !self.can_step(step) {
             return;
         }
         match self
@@ -407,7 +418,7 @@ impl Draft {
             .core
             .services()
             .selection
-            .move_preview(self.id, redo)
+            .move_preview(self.id, matches!(step, VersionStep::Redo))
         {
             Ok(revision) => {
                 self.apply_revision(revision.text, revision.can_undo, revision.can_redo, w, cx);
@@ -570,17 +581,22 @@ impl Draft {
         });
     }
 
-    fn version_button(
-        p: Palette,
-        lang: Language,
-        id: &'static str,
-        glyph: &'static str,
-        label_key: &'static str,
-        enabled: bool,
-        redo: bool,
-        cx: &mut Context<Self>,
-    ) -> Stateful<Div> {
-        let hint = lang.t(label_key);
+    fn version_button(&self, step: VersionStep, cx: &mut Context<Self>) -> Stateful<Div> {
+        let p = self.p;
+        let enabled = self.can_step(step);
+        let (id, glyph, label_key) = match step {
+            VersionStep::Undo => (
+                "selection-undo-version",
+                "chevLeft",
+                "selectionPolishPreview.undoVersion",
+            ),
+            VersionStep::Redo => (
+                "selection-redo-version",
+                "chevRight",
+                "selectionPolishPreview.redoVersion",
+            ),
+        };
+        let hint = self.lang.t(label_key);
         row()
             .id(id)
             .named(hint.clone())
@@ -594,7 +610,7 @@ impl Draft {
                     d.cursor_pointer()
                         .hover(move |s| s.bg(p.hover))
                         .active(move |s| s.bg(p.active))
-                        .on_press(cx.listener(move |s, _, w, cx| s.step_version(redo, w, cx)))
+                        .on_press(cx.listener(move |s, _, w, cx| s.step_version(step, w, cx)))
                 },
                 |d| d.opacity(0.35).cursor_default(),
             )
@@ -611,8 +627,6 @@ impl Render for Draft {
         let revising = self.action == DraftAction::Revising;
         let confirming = self.action == DraftAction::Confirming;
         let can_close = self.can_close();
-        let can_undo = !busy && self.can_undo;
-        let can_redo = !busy && self.can_redo;
         let has_instruction = !self.instruction.read(cx).value().trim().is_empty();
         let send_active = !busy && has_instruction;
         let send_name = l.t(if revising {
@@ -702,27 +716,9 @@ impl Render for Draft {
                             .bg(p.surface)
                             .border_1()
                             .border_color(p.line)
-                            .child(Self::version_button(
-                                p,
-                                l,
-                                "selection-undo-version",
-                                "chevLeft",
-                                "selectionPolishPreview.undoVersion",
-                                can_undo,
-                                false,
-                                cx,
-                            ))
+                            .child(self.version_button(VersionStep::Undo, cx))
                             .child(div().w(px(1.)).h(dp(12.)).bg(p.line).flex_shrink_0())
-                            .child(Self::version_button(
-                                p,
-                                l,
-                                "selection-redo-version",
-                                "chevRight",
-                                "selectionPolishPreview.redoVersion",
-                                can_redo,
-                                true,
-                                cx,
-                            )),
+                            .child(self.version_button(VersionStep::Redo, cx)),
                     ),
             )
             .child(

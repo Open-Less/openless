@@ -23,7 +23,7 @@ use crate::edit_plan::{apply_selection_edit_plan, parse_edit_plan_with_priority,
 use crate::errors::{BackendError, BackendErrorCode};
 use crate::events::{BackendEventKind, BackendEventPublisher};
 use crate::ports::{TextPolisher, TextStreamChunk, TextStreamSink};
-use crate::selection_voice_intent::{
+use super::intent::{
     classify_selection_voice_intent_with_provider_result, clean_selection_voice_compose_output,
     clean_selection_voice_translation_output, infer_selection_voice_translation_target,
     selection_voice_instruction_looks_like_translation, SelectionVoiceIntent,
@@ -37,38 +37,13 @@ use crate::types::{
 };
 use crate::{ActivityStore, CorrectionRuleStore, DictionaryStore, HistoryStore, PreferencesStore};
 
-#[derive(Debug, Clone)]
-struct ActivePreviewEdit {
-    request_id: SessionId,
-    cancel_tx: tokio::sync::watch::Sender<bool>,
-}
+use super::history::{original_record, require_original_record, update_original_record};
+use super::{ActiveRevision, RevisionClaim};
 
-impl ActivePreviewEdit {
-    fn new() -> (Self, tokio::sync::watch::Receiver<bool>) {
-        let (cancel_tx, cancel_rx) = tokio::sync::watch::channel(false);
-        (
-            Self {
-                request_id: SessionId::new(),
-                cancel_tx,
-            },
-            cancel_rx,
-        )
-    }
-
-    fn cancel(&self) {
-        let _ = self.cancel_tx.send(true);
-    }
-}
-
-async fn wait_cancelled(rx: &mut tokio::sync::watch::Receiver<bool>) {
-    if *rx.borrow() {
-        return;
-    }
-    while rx.changed().await.is_ok() {
-        if *rx.borrow() {
-            return;
-        }
-    }
+struct PreviewEdit {
+    session_id: SessionId,
+    draft: String,
+    claim: RevisionClaim,
 }
 
 struct ActivePreviewEditGuard {
@@ -97,7 +72,7 @@ impl Drop for ActivePreviewEditGuard {
                         && preview
                             .active_edit
                             .as_ref()
-                            .is_some_and(|active| active.request_id == self.request_id)
+                            .is_some_and(|active| active.id == self.request_id)
                     {
                         preview.active_edit = None;
                     }
@@ -112,14 +87,14 @@ struct StoredPreview {
     owner_session_id: Option<SessionId>,
     revisions: PreviewRevisions,
     summary: Option<String>,
-    active_edit: Option<ActivePreviewEdit>,
+    active_edit: Option<ActiveRevision>,
 }
 
 impl StoredPreview {
     fn cancel_active_edit(&mut self) -> Option<SessionId> {
         let active = self.active_edit.take()?;
         active.cancel();
-        Some(active.request_id)
+        Some(active.id)
     }
 }
 
@@ -369,7 +344,7 @@ impl SelectionVoiceService {
         let original_saved = !capture.text.is_empty();
         if original_saved {
             let prefs = self.persistence.preferences.get();
-            let record = crate::selection_service::original_record(
+            let record = original_record(
                 &self.persistence.config.platform_profile,
                 session_id,
                 &capture,
@@ -437,15 +412,7 @@ impl SelectionVoiceService {
     fn begin_existing_preview_edit(
         &self,
         owner_session_id: Option<SessionId>,
-    ) -> Result<
-        Option<(
-            SessionId,
-            String,
-            SessionId,
-            tokio::sync::watch::Receiver<bool>,
-        )>,
-        BackendError,
-    > {
+    ) -> Result<Option<PreviewEdit>, BackendError> {
         let mut state = self
             .state
             .write()
@@ -470,10 +437,13 @@ impl SelectionVoiceService {
             ));
         }
         let draft = preview.revisions.current().to_string();
-        let (active, cancel_rx) = ActivePreviewEdit::new();
-        let request_id = active.request_id;
+        let (active, claim) = ActiveRevision::new();
         preview.active_edit = Some(active);
-        Ok(Some((session_id, draft, request_id, cancel_rx)))
+        Ok(Some(PreviewEdit {
+            session_id,
+            draft,
+            claim,
+        }))
     }
 
     fn commit_existing_preview_edit(
@@ -505,7 +475,7 @@ impl SelectionVoiceService {
         if !preview
             .active_edit
             .as_ref()
-            .is_some_and(|active| active.request_id == request_id)
+            .is_some_and(|active| active.id == request_id)
         {
             return Err(cancelled("selection voice preview edit was cancelled"));
         }
@@ -1712,9 +1682,13 @@ impl SelectionVoiceApi for SelectionVoiceService {
                 ));
             }
             let owner = Some(request.owner_session_id);
-            if let Some((session_id, draft, request_id, mut cancel_rx)) =
-                service.begin_existing_preview_edit(owner)?
+            if let Some(PreviewEdit {
+                session_id,
+                draft,
+                mut claim,
+            }) = service.begin_existing_preview_edit(owner)?
             {
+                let request_id = claim.id;
                 let mut guard = ActivePreviewEditGuard {
                     state: Arc::clone(&service.state),
                     session_id,
@@ -1724,7 +1698,7 @@ impl SelectionVoiceApi for SelectionVoiceService {
                 };
                 let (text, summary) = tokio::select! {
                     biased;
-                    _ = wait_cancelled(&mut cancel_rx) => {
+                    _ = claim.cancelled() => {
                         return Err(cancelled("selection voice preview edit was cancelled"));
                     }
                     generated = service
@@ -1936,12 +1910,8 @@ impl SelectionVoiceApi for SelectionVoiceService {
                 .as_ref()
                 .filter(|capture| !capture.text.is_empty())
             {
-                crate::selection_service::require_original_record(
-                    &persistence.history,
-                    update.session_id,
-                    &capture.text,
-                )?;
-                crate::selection_service::update_original_record(
+                require_original_record(&persistence.history, update.session_id, &capture.text)?;
+                update_original_record(
                     &persistence.history,
                     update.session_id,
                     Some(&update.text),
@@ -2094,12 +2064,8 @@ impl SelectionVoiceApi for SelectionVoiceService {
             .as_ref()
             .ok_or_else(|| invalid_state("selection voice capture is unavailable"))?;
         if !selection.text.is_empty() {
-            crate::selection_service::require_original_record(
-                &self.persistence.history,
-                session_id,
-                &selection.text,
-            )?;
-            crate::selection_service::update_original_record(
+            require_original_record(&self.persistence.history, session_id, &selection.text)?;
+            update_original_record(
                 &self.persistence.history,
                 session_id,
                 Some(&replacement_text),
@@ -2281,7 +2247,7 @@ impl SelectionVoiceApi for SelectionVoiceService {
                     std::mem::take(&mut state.native_target),
                 )
             };
-            let _ = crate::selection_service::update_original_record(
+            let _ = update_original_record(
                 &persistence.history,
                 active_session,
                 None,
@@ -2409,10 +2375,15 @@ mod tests {
             .await
             .unwrap();
 
-        let (sid1, draft1, req1, _rx1) = service
+        let PreviewEdit {
+            session_id: sid1,
+            draft: draft1,
+            claim,
+        } = service
             .begin_existing_preview_edit(owner)
             .unwrap()
             .expect("must claim existing preview");
+        let req1 = claim.id;
         assert_eq!(sid1, session_id);
         assert_eq!(draft1, "V1");
         let stale_guard = ActivePreviewEditGuard {
@@ -2437,10 +2408,11 @@ mod tests {
         assert!(!preview.can_revert);
 
         // Start req2, then drop stale_guard for req1: req2 must stay active and committable.
-        let (_, _, req2, _rx2) = service
+        let edit = service
             .begin_existing_preview_edit(owner)
             .unwrap()
             .expect("retry after cancel must claim immediately");
+        let req2 = edit.claim.id;
         assert_ne!(req1, req2);
         drop(stale_guard);
         assert_eq!(
