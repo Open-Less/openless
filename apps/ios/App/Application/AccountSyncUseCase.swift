@@ -14,7 +14,15 @@ final class AccountSyncUseCase: ObservableObject {
     var intervalSeconds: Int
   }
 
+  enum PrepareEnableOutcome: Equatable {
+    case create(observedRevision: String?)
+    case unlock
+    case restoreReview
+    case ready
+  }
+
   @Published private(set) var status: AccountStatus?
+  @Published private(set) var disclosure: SyncDisclosurePayload?
   @Published private(set) var flow: DeviceFlow?
   @Published private(set) var busy = false
   @Published private(set) var error: String?
@@ -188,12 +196,19 @@ final class AccountSyncUseCase: ObservableObject {
       let next = try Self.decodeAuthStatus(from: authData)
       guard next.authentication != .unsupported else { throw AccountResponseError.invalid }
 
-      // An unverified Keychain token while offline must not wipe the cached verified username.
-      if next.authentication == .unverified, status?.profileLogin != nil {
+      // An unverified Keychain token while offline must not wipe the cached verified username,
+      // yet we still read local sync status so custom-server / consented state stays accurate.
+      if next.authentication == .unverified, let cached = status, cached.profileLogin != nil {
         isOffline = true
         lastLoadFailed = true
         lastSuccessfulSyncProbeAt = nil
         lastSuccessfulSyncProbeRevision = nil
+        if let syncData = try? await core.send(action: "getSyncStatus", payload: ["refresh": false]),
+           let syncStatus = try? JSONDecoder().decode(EncryptedSyncStatus.self, from: syncData),
+           !isClosed, stateRevision == revision
+        {
+          apply(mergeSyncStatus(syncStatus, into: cached))
+        }
         return
       }
 
@@ -222,6 +237,12 @@ final class AccountSyncUseCase: ObservableObject {
       lastLoadFailed = true
       lastSuccessfulSyncProbeAt = nil
       lastSuccessfulSyncProbeRevision = nil
+      if let syncData = try? await core.send(action: "getSyncStatus", payload: ["refresh": false]),
+         let syncStatus = try? JSONDecoder().decode(EncryptedSyncStatus.self, from: syncData),
+         !isClosed, stateRevision == revision
+      {
+        applySyncStatus(syncStatus)
+      }
       if let coreError = error as? CoreBridgeError {
         self.error = AccountSyncErrorCatalog.message(for: coreError.code)
       } else {
@@ -271,46 +292,244 @@ final class AccountSyncUseCase: ObservableObject {
     error = nil
     defer { busy = false }
 
+    let preserveCustomSync = status?.sync.isCustomServerConfigured == true
+    let previousSync = status?.sync
+
     _ = try await core.send(action: "signOutGithub", payload: [:])
     stateRevision &+= 1
     invalidateLoadDedupe()
-    autoSyncTask?.cancel()
-    autoSyncTask = nil
-    restorePreview = nil
     cache.clear()
+    if !preserveCustomSync {
+      autoSyncTask?.cancel()
+      autoSyncTask = nil
+      restorePreview = nil
+    }
+
+    var nextSync = preserveCustomSync
+      ? (previousSync ?? .init(available: true, allowedDocuments: AccountStatus.mobileWhitelistDocuments))
+      : .init(available: true, allowedDocuments: AccountStatus.mobileWhitelistDocuments)
+    if preserveCustomSync,
+       let syncData = try? await core.send(action: "getSyncStatus", payload: ["refresh": false]),
+       let syncStatus = try? JSONDecoder().decode(EncryptedSyncStatus.self, from: syncData)
+    {
+      nextSync = AccountStatus.Sync(
+        available: nextSync.available,
+        reason: nextSync.reason,
+        allowedDocuments: syncStatus.whitelistedDocuments ?? AccountStatus.mobileWhitelistDocuments,
+        e2ee: syncStatus,
+        customServerConfigured: syncStatus.customServerConfigured,
+        customServerOrigin: syncStatus.customServerOrigin,
+        autoSyncEnabled: syncStatus.enabled,
+        keyRemembered: syncStatus.keyRemembered,
+        consentVersion: syncStatus.consentVersion
+      )
+    }
+
     status = AccountStatus(
       schemaVersion: 2,
       authState: "signed_out",
       account: nil,
       identityState: "unresolved",
       capabilities: .init(encryptedSync: true),
-      sync: .init(available: true, allowedDocuments: AccountStatus.mobileWhitelistDocuments)
+      sync: nextSync
     )
     isOffline = false
   }
 
   // MARK: - 8-Class Whitelist E2EE Cloud Sync Lifecycle
 
-  func setSyncServerOrigin(_ origin: String) async throws {
-    try await mutateSync(action: "setSyncServerOrigin", payload: ["origin": origin.trimmingCharacters(in: .whitespacesAndNewlines)])
-    if !isClosed, status?.profileLogin != nil {
-      await load(forceRefreshSync: true, bypassCooldown: true)
+  @discardableResult
+  func loadDisclosure() async throws -> SyncDisclosurePayload {
+    let data = try await core.send(action: "getSyncDisclosure", payload: [:])
+    let payload = try JSONDecoder().decode(SyncDisclosurePayload.self, from: data)
+    guard !payload.consentVersion.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+      throw AccountResponseError.invalid
+    }
+    disclosure = payload
+    return payload
+  }
+
+  func currentDisclosureScope() -> SyncDisclosureScope? {
+    guard let e2ee = status?.sync.e2ee else { return nil }
+    return SyncDisclosureScope(
+      serviceOrigin: e2ee.serviceOrigin,
+      authMode: e2ee.authMode,
+      accountId: e2ee.account?.githubId,
+      vaultId: e2ee.vaultId
+    )
+  }
+
+  func prepareEnableSync(
+    consentAccepted: Bool = false,
+    consentVersion: String? = nil,
+    scope: SyncDisclosureScope? = nil
+  ) async throws -> PrepareEnableOutcome {
+    guard !isClosed else { throw CancellationError() }
+    guard !busy else { throw ApplicationFailure.busy }
+    busy = true
+    error = nil
+    defer { busy = false }
+
+    var payload: [String: Any] = ["consentAccepted": consentAccepted]
+    if let consentVersion, !consentVersion.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+      payload["consentVersion"] = consentVersion
+    }
+    if let activeScope = scope ?? currentDisclosureScope() {
+      payload["expectedServiceOrigin"] = activeScope.serviceOrigin
+      if let authMode = activeScope.authMode, !authMode.isEmpty {
+        payload["expectedAuthMode"] = authMode
+      }
+      if activeScope.accountId != nil || activeScope.vaultId != nil {
+        payload["expectedScope"] = activeScope.payloadDictionary
+      }
+    }
+
+    do {
+      let data = try await core.send(action: "prepareEnableSync", payload: payload)
+      stateRevision &+= 1
+      invalidateLoadDedupe()
+      let syncStatus = try JSONDecoder().decode(EncryptedSyncStatus.self, from: data)
+      applySyncStatus(syncStatus)
+      switch syncStatus.nextStep {
+      case "create":
+        return .create(observedRevision: syncStatus.remoteRevision)
+      case "unlock":
+        return .unlock
+      case "restore_review":
+        return .restoreReview
+      case "ready":
+        return .ready
+      default:
+        throw AccountResponseError.invalid
+      }
+    } catch let coreError as CoreBridgeError {
+      let message = AccountSyncErrorCatalog.message(for: coreError.code)
+      self.error = message
+      await refreshLocalSyncStatusOnly()
+      throw CoreBridgeError(code: coreError.code, message: message)
+    } catch {
+      self.error = error.localizedDescription
+      await refreshLocalSyncStatusOnly()
+      throw error
+    }
+  }
+
+  func setSyncServerOrigin(_ origin: String, token: String = "", connect: Bool = true) async throws {
+    let trimmedOrigin = origin.trimmingCharacters(in: .whitespacesAndNewlines)
+    let trimmedToken = token.trimmingCharacters(in: .whitespacesAndNewlines)
+    if !trimmedOrigin.isEmpty && trimmedToken.isEmpty {
+      let message = "请填写自建同步服务器的访问 Token。"
+      self.error = message
+      throw CoreBridgeError(code: "invalid_argument", message: message)
+    }
+    if trimmedOrigin.isEmpty && !trimmedToken.isEmpty {
+      let message = "填写访问 Token 时必须同时填写服务器地址。"
+      self.error = message
+      throw CoreBridgeError(code: "invalid_argument", message: message)
+    }
+    try await mutateSync(
+      action: "setSyncServerOrigin",
+      payload: [
+        "origin": trimmedOrigin,
+        "token": trimmedToken,
+        "connect": connect,
+      ]
+    ) {
+      self.restorePreview = nil
+    }
+  }
+
+  func signInWithSyncToken() async throws {
+    try await mutateSync(action: "signInWithSyncToken", payload: [:])
+  }
+
+  func signOutCustomSync() async throws {
+    try await mutateSync(action: "signOutCustomSync", payload: [:]) {
+      self.autoSyncTask?.cancel()
+      self.autoSyncTask = nil
+      self.restorePreview = nil
+    }
+  }
+
+  func setSyncEnabled(_ enabled: Bool) async throws {
+    try await mutateSync(action: "setSyncEnabled", payload: ["enabled": enabled])
+    if enabled {
       scheduleAutoSyncIfNeeded()
     }
   }
 
-  func enableEncryptedSync(password: String) async throws {
+  func enableEncryptedSync(
+    password: String,
+    passwordConfirmation: String? = nil,
+    rememberKey: Bool = false,
+    consentAccepted: Bool = false,
+    consentVersion: String? = nil,
+    observedRevision: String? = nil,
+    expectedStep: String? = nil,
+    scope: SyncDisclosureScope? = nil
+  ) async throws {
     guard SyncPasswordPolicy.meetsBasicRequirements(password) else {
       throw CoreBridgeError(code: "weak_password", message: AccountSyncErrorCatalog.message(for: "weak_password"))
     }
-    try await mutateSync(action: "enableEncryptedSync", payload: ["password": password]) {
-      await self.onSyncDataChanged?()
+    if let passwordConfirmation, passwordConfirmation != password {
+      throw CoreBridgeError(
+        code: "password_confirmation_mismatch",
+        message: AccountSyncErrorCatalog.message(for: "password_confirmation_mismatch")
+      )
+    }
+    let resolvedVersion = consentVersion ?? status?.sync.e2ee?.currentConsentVersion
+    let consentSatisfied = status?.sync.e2ee?.isConsentCurrent == true || consentAccepted
+    guard let resolvedVersion, !resolvedVersion.isEmpty, consentSatisfied else {
+      throw CoreBridgeError(
+        code: "consent_required",
+        message: AccountSyncErrorCatalog.message(for: "consent_required")
+      )
+    }
+    var payload: [String: Any] = [
+      "password": password,
+      "rememberKey": rememberKey,
+      "consentAccepted": consentAccepted,
+      "consentVersion": resolvedVersion,
+    ]
+    if let passwordConfirmation {
+      payload["passwordConfirmation"] = passwordConfirmation
+    }
+    if let observedRevision, !observedRevision.isEmpty {
+      payload["observedRevision"] = observedRevision
+    }
+    if let expectedStep, !expectedStep.isEmpty {
+      payload["expectedStep"] = expectedStep
+    }
+    if let activeScope = scope ?? currentDisclosureScope() {
+      payload["expectedServiceOrigin"] = activeScope.serviceOrigin
+      if let authMode = activeScope.authMode, !authMode.isEmpty {
+        payload["expectedAuthMode"] = authMode
+      }
+      if activeScope.accountId != nil || activeScope.vaultId != nil {
+        payload["expectedScope"] = activeScope.payloadDictionary
+      }
+    }
+    try await mutateSync(action: "enableEncryptedSync", payload: payload) {
+      if self.status?.sync.e2ee?.nextStep != "restore_review" && self.status?.sync.e2ee?.nextStep != "unlock" {
+        await self.onSyncDataChanged?()
+      }
     }
     scheduleAutoSyncIfNeeded()
   }
 
-  func unlockEncryptedSync(password: String) async throws {
-    try await mutateSync(action: "unlockEncryptedSync", payload: ["password": password]) {
+  func unlockEncryptedSync(
+    password: String,
+    rememberKey: Bool = false,
+    enableIfReady: Bool = false
+  ) async throws {
+    try await mutateSync(
+      action: "unlockEncryptedSync",
+      payload: [
+        "password": password,
+        "rememberKey": rememberKey,
+        "enableIfReady": enableIfReady,
+      ]
+    ) {
       await self.onSyncDataChanged?()
     }
     scheduleAutoSyncIfNeeded()
@@ -320,14 +539,30 @@ final class AccountSyncUseCase: ObservableObject {
     try await mutateSync(action: "lockEncryptedSync", payload: [:])
   }
 
-  func changeSyncPassword(oldPassword: String, newPassword: String) async throws {
+  func changeSyncPassword(
+    oldPassword: String,
+    newPassword: String,
+    confirmation: String? = nil,
+    rememberKey: Bool = false
+  ) async throws {
     guard SyncPasswordPolicy.meetsBasicRequirements(newPassword) else {
       throw CoreBridgeError(code: "weak_password", message: AccountSyncErrorCatalog.message(for: "weak_password"))
     }
-    try await mutateSync(action: "changeSyncPassword", payload: [
+    if let confirmation, confirmation != newPassword {
+      throw CoreBridgeError(
+        code: "password_confirmation_mismatch",
+        message: AccountSyncErrorCatalog.message(for: "password_confirmation_mismatch")
+      )
+    }
+    var payload: [String: Any] = [
       "oldPassword": oldPassword,
       "newPassword": newPassword,
-    ])
+      "rememberKey": rememberKey,
+    ]
+    if let confirmation {
+      payload["confirmation"] = confirmation
+    }
+    try await mutateSync(action: "changeSyncPassword", payload: payload)
   }
 
   func syncNow() async throws {
@@ -370,10 +605,14 @@ final class AccountSyncUseCase: ObservableObject {
     let encodedChoices = try JSONEncoder().encode(choices)
     let clearStaleOverride = captureRestoreOverrideCleanup?()
     let rawChoices = (try? JSONSerialization.jsonObject(with: encodedChoices)) ?? []
-    try await mutateSync(action: "resolveSyncConflicts", payload: [
+    var payload: [String: Any] = [
       "choices": rawChoices,
       "mode": mode.rawValue,
-    ]) {
+    ]
+    if let previewID = restorePreview?.previewId, !previewID.isEmpty {
+      payload["previewId"] = previewID
+    }
+    try await mutateSync(action: "resolveSyncConflicts", payload: payload) {
       clearStaleOverride?()
       self.restorePreview = nil
       NotificationCenter.default.post(name: .openlessCoreSyncRestoreCommitted, object: nil)
@@ -525,10 +764,11 @@ final class AccountSyncUseCase: ObservableObject {
 
   private var canAutoSyncPendingChanges: Bool {
     guard !isOffline,
-          let status,
-          status.profileLogin != nil,
-          status.sync.isEnabled,
-          let e2ee = status.sync.e2ee,
+          let sync = status?.sync,
+          sync.hasUsableSyncIdentity,
+          sync.isEnabled,
+          let e2ee = sync.e2ee,
+          e2ee.isConsentCurrent,
           e2ee.isUnlocked,
           e2ee.summaryState == .unlocked
     else {
@@ -582,7 +822,9 @@ final class AccountSyncUseCase: ObservableObject {
   }
 
   private func mergeSyncStatus(_ syncStatus: EncryptedSyncStatus, into base: AccountStatus) -> AccountStatus {
-    AccountStatus(
+    let allowedDocs = (syncStatus.whitelistedDocuments?.isEmpty == false ? syncStatus.whitelistedDocuments : nil)
+      ?? (base.sync.allowedDocuments.isEmpty ? AccountStatus.mobileWhitelistDocuments : base.sync.allowedDocuments)
+    return AccountStatus(
       schemaVersion: base.schemaVersion,
       authState: base.authState,
       account: base.account,
@@ -591,15 +833,15 @@ final class AccountSyncUseCase: ObservableObject {
       sync: AccountStatus.Sync(
         available: base.sync.available,
         reason: base.sync.reason,
-        allowedDocuments: base.sync.allowedDocuments.isEmpty
-          ? AccountStatus.mobileWhitelistDocuments
-          : base.sync.allowedDocuments,
+        allowedDocuments: allowedDocs,
         e2ee: syncStatus,
-        customServerConfigured: base.sync.customServerConfigured,
-        customServerOrigin: base.sync.customServerOrigin,
-        autoSyncEnabled: base.sync.autoSyncEnabled,
-        keyRemembered: base.sync.keyRemembered,
-        consentVersion: syncStatus.consentVersion ?? base.sync.consentVersion
+        customServerConfigured: syncStatus.customServerConfigured ?? base.sync.customServerConfigured,
+        customServerOrigin: syncStatus.customServerConfigured == nil
+          ? base.sync.customServerOrigin
+          : syncStatus.customServerOrigin,
+        autoSyncEnabled: syncStatus.enabled,
+        keyRemembered: syncStatus.keyRemembered ?? base.sync.keyRemembered,
+        consentVersion: syncStatus.consentVersion
       )
     )
   }

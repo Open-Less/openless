@@ -42,6 +42,17 @@ nonisolated struct EncryptedSyncStatus: Codable, Equatable, Sendable {
   let consentVersion: String?
   let backupRetentionDays: Int?
   let nextStep: String?
+  let keyRemembered: Bool?
+  let currentConsentVersion: String?
+  let consentCurrent: Bool?
+  let customServerConfigured: Bool?
+  let customServerOrigin: String?
+  let hasCustomToken: Bool?
+  let hasGithubToken: Bool?
+  let hasSyncIdentity: Bool?
+  let authMode: String?
+  let whitelistedDocuments: [String]?
+  let mobileWhitelistEnabled: Bool?
 
   init(
     sequence: String = "0",
@@ -64,7 +75,18 @@ nonisolated struct EncryptedSyncStatus: Codable, Equatable, Sendable {
     serviceOrigin: String = "",
     consentVersion: String? = nil,
     backupRetentionDays: Int? = nil,
-    nextStep: String? = nil
+    nextStep: String? = nil,
+    keyRemembered: Bool? = nil,
+    currentConsentVersion: String? = nil,
+    consentCurrent: Bool? = nil,
+    customServerConfigured: Bool? = nil,
+    customServerOrigin: String? = nil,
+    hasCustomToken: Bool? = nil,
+    hasGithubToken: Bool? = nil,
+    hasSyncIdentity: Bool? = nil,
+    authMode: String? = nil,
+    whitelistedDocuments: [String]? = nil,
+    mobileWhitelistEnabled: Bool? = nil
   ) {
     self.sequence = sequence
     self.enabled = enabled
@@ -87,12 +109,40 @@ nonisolated struct EncryptedSyncStatus: Codable, Equatable, Sendable {
     self.consentVersion = consentVersion
     self.backupRetentionDays = backupRetentionDays
     self.nextStep = nextStep
+    self.keyRemembered = keyRemembered
+    self.currentConsentVersion = currentConsentVersion
+    self.consentCurrent = consentCurrent
+    self.customServerConfigured = customServerConfigured
+    self.customServerOrigin = customServerOrigin
+    self.hasCustomToken = hasCustomToken
+    self.hasGithubToken = hasGithubToken
+    self.hasSyncIdentity = hasSyncIdentity
+    self.authMode = authMode
+    self.whitelistedDocuments = whitelistedDocuments
+    self.mobileWhitelistEnabled = mobileWhitelistEnabled
   }
 
   var vaultID: String? { vaultId }
   var lastSyncedAt: String? { lastSuccessfulSyncAt }
   var isUnlocked: Bool { keyState == "unlocked" }
   var isSyncing: Bool { syncState == "syncing" }
+  var isCustomServerMode: Bool { customServerConfigured == true }
+  var isConsentCurrent: Bool {
+    if consentCurrent == false { return false }
+    guard let current = currentConsentVersion, !current.isEmpty else {
+      return consentCurrent == true
+    }
+    return consentVersion == current
+  }
+  var hasStaleConsent: Bool {
+    guard let recorded = consentVersion, !recorded.isEmpty else { return false }
+    return !isConsentCurrent
+  }
+  var hasUsableSyncIdentity: Bool {
+    if let hasSyncIdentity { return hasSyncIdentity }
+    if isCustomServerMode { return hasCustomToken == true }
+    return hasGithubToken == true
+  }
   var hasExistingCloudVault: Bool {
     hasCloudSnapshot == true
       || nextStep == "unlock"
@@ -128,6 +178,9 @@ nonisolated struct EncryptedSyncStatus: Codable, Equatable, Sendable {
           return .locked
         }
         return lastSyncedLocalGeneration == nil ? .conflict : .unlocked
+      }
+      if enabled && isConsentCurrent && !isUnlocked {
+        return .locked
       }
       return .disabled
     default:
@@ -200,9 +253,13 @@ nonisolated struct AccountStatus: Codable, Equatable, Sendable {
     var remoteRevision: String? { e2ee?.remoteRevision }
     var lastSyncedAt: String? { e2ee?.lastSuccessfulSyncAt }
     var serviceOrigin: String? { e2ee?.serviceOrigin }
-    var isCustomServerConfigured: Bool { customServerConfigured ?? false }
+    var isCustomServerConfigured: Bool { e2ee?.customServerConfigured ?? customServerConfigured ?? false }
+    var effectiveCustomServerOrigin: String? { e2ee?.customServerOrigin ?? customServerOrigin }
     var isAutoSyncEnabled: Bool { autoSyncEnabled ?? e2ee?.enabled ?? false }
-    var isKeyRemembered: Bool { keyRemembered ?? false }
+    var isKeyRemembered: Bool { e2ee?.keyRemembered ?? keyRemembered ?? false }
+    var isConsentCurrent: Bool { e2ee?.isConsentCurrent ?? false }
+    var hasStaleConsent: Bool { e2ee?.hasStaleConsent ?? false }
+    var hasUsableSyncIdentity: Bool { e2ee?.hasUsableSyncIdentity ?? false }
     var isEnabled: Bool { e2ee?.enabled ?? false }
     var hasExistingCloudVault: Bool { e2ee?.hasExistingCloudVault ?? false }
     var summaryState: EncryptedSyncStatus.SummaryState { e2ee?.summaryState ?? .disabled }
@@ -376,6 +433,86 @@ nonisolated struct SyncConflictItem: Codable, Identifiable, Equatable, Sendable 
   let id: String
   let kind: String
   let reason: String
+  let localLabel: String?
+  let cloudLabel: String?
+
+  init(id: String, kind: String, reason: String, localLabel: String? = nil, cloudLabel: String? = nil) {
+    self.id = id
+    self.kind = kind
+    self.reason = reason
+    self.localLabel = localLabel
+    self.cloudLabel = cloudLabel
+  }
+}
+
+nonisolated struct SyncDisclosureScope: Equatable, Sendable {
+  let serviceOrigin: String
+  let authMode: String?
+  let accountId: String?
+  let vaultId: String?
+
+  var payloadDictionary: [String: Any] {
+    var dict: [String: Any] = ["serviceOrigin": serviceOrigin]
+    if let accountId, !accountId.isEmpty { dict["accountId"] = accountId }
+    if let vaultId, !vaultId.isEmpty { dict["vaultId"] = vaultId }
+    return dict
+  }
+}
+
+nonisolated struct SyncDisclosurePayload: Decodable, Equatable, Sendable {
+  struct Section: Decodable, Identifiable, Equatable, Sendable {
+    let id: String
+    let title: String
+    let body: String
+  }
+
+  struct LocaleContent: Decodable, Equatable, Sendable {
+    let title: String
+    let updatedTitle: String
+    let updatedDescription: String
+    let apiKeyNotice: String
+    let apiProviderUse: String
+    let intro: String
+    let sections: [Section]
+    let draftBoundary: String
+    let checkbox: String
+    let confirm: String
+    let cancel: String
+    let cancelHint: String
+    let firstTimeTitle: String
+    let firstTimeCheckbox: String
+    let firstTimeConfirm: String
+    let firstTimeCancelHint: String
+  }
+
+  let consentVersion: String
+  let whitelistedDocuments: [String]
+  let mobileWhitelistEnabled: Bool
+  let disclosure: [String: LocaleContent]
+
+  func localizedContent(preferredLanguages: [String] = Locale.preferredLanguages) -> LocaleContent? {
+    let prefersChinese = preferredLanguages.first?.lowercased().hasPrefix("zh") ?? true
+    if prefersChinese {
+      return disclosure["zh-CN"] ?? disclosure["en"]
+    }
+    return disclosure["en"] ?? disclosure["zh-CN"]
+  }
+}
+
+nonisolated enum AccountSyncDocumentLabels {
+  static func title(for kind: String) -> String {
+    switch kind {
+    case "StylePacks", "style_packs", "stylePacks": "风格包"
+    case "Dictionary", "dictionary": "词典"
+    case "VocabularyPresets", "vocabulary_presets", "vocabularyPresets": "预设词库"
+    case "Corrections", "corrections": "自动纠错"
+    case "Channels", "channels": "服务商渠道"
+    case "ProviderCredentials", "provider_credentials", "providerCredentials": "API 密钥凭据"
+    case "History", "history": "文本历史记录"
+    case "Activity", "activity": "统计指标"
+    default: kind
+    }
+  }
 }
 
 nonisolated struct SyncConflictChoice: Codable, Equatable, Sendable {
@@ -434,8 +571,11 @@ nonisolated enum AccountSyncErrorCatalog {
     case "password_confirmation_mismatch": "两次输入的同步密码不一致。"
     case "invalid_password_or_ciphertext": "同步密码不正确，或加密数据校验未通过。"
     case "secure_storage_denied": "无法访问系统钥匙串，请检查设备权限或取消记住密钥。"
-    case "revision_conflict", "cloud_deleted", "stale_preview", "sync_documents_source_changed", "stale_task", "metadata_required":
+    case "revision_conflict", "cloud_deleted", "stale_preview", "sync_documents_source_changed", "stale_task":
       "云端或本机状态已更新，请稍后重试。"
+    case "metadata_required": "请先连接并检查云端同步状态。"
+    case "sync_disabled": "云同步当前已关闭，请先开启或继续同步。"
+    case "invalid_argument": "输入参数不完整或格式无效，请检查后重试。"
     case "conflict", "restore_review_required": "云端与本机存在差异，请先审阅恢复与冲突合并。"
     case "account_changed": "同步账户已变更，请稍后重试。"
     case "busy", "runtime_busy": "同步任务正在执行，请稍候。"
@@ -450,7 +590,7 @@ nonisolated enum AccountSyncErrorCatalog {
     case "sync_restore_rolled_back": "恢复未完成，本机数据已自动回滚。"
     case "crypto_worker_failed", "secure_random_unavailable": "本机加密组件暂不可用，请重试。"
     case "payload_too_large": "加密备份超出服务器大小限制。"
-    case "consent_required": "请先确认端到端加密同步范围。"
+    case "consent_required": "请先阅读并同意最新版端到端加密同步告知。"
     case "sync_conflict_choice_required": "请为每项冲突选择保留本机或使用云端。"
     case "invalid_response", "revision_rollback", "sync_documents_invalid",
          "sync_documents_invalid_reference", "sync_documents_duplicate_id",

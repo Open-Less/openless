@@ -474,6 +474,8 @@ impl CoreHost {
                 | "listVocabulary"
                 | "listVocabularyGroups"
                 | "exportKeyboardVocabularySnapshot"
+                | "prepareEnableSync"
+                | "setSyncEnabled"
                 | "enableEncryptedSync"
                 | "unlockEncryptedSync"
                 | "syncNow"
@@ -607,13 +609,18 @@ impl CoreHost {
             "startGithubDeviceFlow" => self.account_sync.start_github_device_flow().await,
             "pollGithubDeviceFlow" => self.account_sync.poll_github_device_flow(args).await,
             "signOutGithub" => self.account_sync.sign_out_github().await,
+            "signOutCustomSync" => self.account_sync.sign_out_custom_sync().await,
+            "getSyncDisclosure" => self.account_sync.get_sync_disclosure(),
             "getSyncStatus" => {
                 let force_refresh = args["refresh"].as_bool().unwrap_or(false);
                 self.account_sync
                     .get_sync_status_with_probe(force_refresh)
                     .await
             }
+            "prepareEnableSync" => self.account_sync.prepare_enable_sync(args).await,
             "setSyncServerOrigin" => self.account_sync.set_sync_server_origin(args).await,
+            "signInWithSyncToken" => self.account_sync.sign_in_with_sync_token().await,
+            "setSyncEnabled" => self.account_sync.set_sync_enabled(args).await,
             "enableEncryptedSync" => self.account_sync.enable_encrypted_sync(args).await,
             "unlockEncryptedSync" => self.account_sync.unlock_encrypted_sync(args).await,
             "lockEncryptedSync" => self.account_sync.lock_encrypted_sync().await,

@@ -7,21 +7,45 @@ struct AccountSettingsScreen: View {
   @ObservedObject var account: AccountSyncUseCase
   let dialogAPI: DialogAPI
 
-  @State private var passwordSheetMode: PasswordSheetMode?
+  @State private var passwordSheetContext: PasswordSheetContext?
+  @State private var disclosureSheetContext: DisclosureSheetContext?
+  @State private var pendingPrepareOutcome: AccountSyncUseCase.PrepareEnableOutcome?
+  @State private var pendingPasswordTransition: (String, String?)?
   @State private var serverSheetPresented = false
   @State private var conflictSheetPresented = false
   @State private var pendingRestorePreviewAfterUnlock = false
   @State private var syncingNow = false
+  @State private var loadingDisclosure = false
+  @State private var preparingEnable = false
   @State private var startingSignIn = false
   @State private var signingOut = false
   @State private var initialLoadInFlight = false
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-  fileprivate enum PasswordSheetMode: String, Identifiable {
+  fileprivate enum PasswordSheetMode: String {
     case enable
     case unlock
     case change
-    var id: String { rawValue }
+  }
+
+  fileprivate struct PasswordSheetContext: Identifiable {
+    let id = UUID()
+    let mode: PasswordSheetMode
+    let observedRevision: String?
+    let enableIfReady: Bool
+
+    init(mode: PasswordSheetMode, observedRevision: String? = nil, enableIfReady: Bool = false) {
+      self.mode = mode
+      self.observedRevision = observedRevision
+      self.enableIfReady = enableIfReady
+    }
+  }
+
+  fileprivate struct DisclosureSheetContext: Identifiable {
+    let id = UUID()
+    let payload: SyncDisclosurePayload
+    let isUpdated: Bool
+    let scope: SyncDisclosureScope?
   }
 
   private var loginName: String? {
@@ -32,10 +56,22 @@ struct AccountSettingsScreen: View {
     account.status?.sync
   }
 
+  private var e2ee: EncryptedSyncStatus? {
+    syncInfo?.e2ee
+  }
+
+  private var isCustomServerMode: Bool {
+    syncInfo?.isCustomServerConfigured == true
+  }
+
+  private var hasUsableSyncIdentity: Bool {
+    syncInfo?.hasUsableSyncIdentity == true
+  }
+
   var body: some View {
     ScrollView {
       VStack(alignment: .leading, spacing: 0) {
-        // 1. GitHub Identity & Device-Code Sign-In Card
+        // 1. GitHub Identity & Device-Code Sign-In Card (Marketplace & Official Sync)
         identitySection
 
         // 2. Active Device Flow Card (On-Demand Polling, Zero Idle Timer)
@@ -46,13 +82,10 @@ struct AccountSettingsScreen: View {
           }
         }
 
-        // 3. 8-Class Whitelist E2EE Cloud Sync Controls
-        AnimatedHeightReveal(isExpanded: loginName != nil) {
-          if loginName != nil {
-            e2eeSyncSection
-              .padding(.top, AppDesign.Space.section)
-          }
-        }
+        // 3. 8-Class Whitelist E2EE Cloud Sync Controls (always reachable so users can
+        // configure self-hosted sync, inspect consent, unlock, or recover without loops)
+        e2eeSyncSection
+          .padding(.top, AppDesign.Space.section)
 
         // 4. 8-Class Whitelist Scope Disclosure
         whitelistScopeSection
@@ -72,7 +105,7 @@ struct AccountSettingsScreen: View {
                 }
                 .font(.caption.weight(.semibold))
                 .foregroundStyle(AppDesign.accent)
-                .disabled(syncingNow || account.busy)
+                .disabled(syncingNow || preparingEnable || loadingDisclosure || account.busy)
               }
               .padding(14)
             }
@@ -87,25 +120,57 @@ struct AccountSettingsScreen: View {
     .opaqueRouteSurface()
     .navigationTitle("账户与同步")
     .navigationBarTitleDisplayMode(.inline)
-    .sheet(item: $passwordSheetMode, onDismiss: {
+    .sheet(item: $disclosureSheetContext, onDismiss: {
+      guard let outcome = pendingPrepareOutcome else { return }
+      pendingPrepareOutcome = nil
+      handlePrepareOutcome(outcome)
+    }) { context in
+      SyncDisclosureSheet(
+        context: context,
+        account: account,
+        dialogAPI: dialogAPI,
+        onPrepared: { outcome in
+          pendingPrepareOutcome = outcome
+        }
+      )
+    }
+    .sheet(item: $passwordSheetContext, onDismiss: {
+      if let transition = pendingPasswordTransition {
+        pendingPasswordTransition = nil
+        switch transition.0 {
+        case "unlock":
+          passwordSheetContext = PasswordSheetContext(mode: .unlock, enableIfReady: true)
+        case "create":
+          passwordSheetContext = PasswordSheetContext(mode: .enable, observedRevision: transition.1)
+        case "restore_review":
+          Task { await openRestorePreview() }
+        default:
+          break
+        }
+        return
+      }
       guard pendingRestorePreviewAfterUnlock else { return }
       pendingRestorePreviewAfterUnlock = false
       Task {
         await openRestorePreview()
       }
-    }) { mode in
+    }) { context in
       SyncPasswordSheet(
-        mode: mode,
+        context: context,
         account: account,
         dialogAPI: dialogAPI,
         onUnlockedNeedsRestore: {
           pendingRestorePreviewAfterUnlock = true
+        },
+        onNeedsStepTransition: { nextStep, observedRevision in
+          pendingPasswordTransition = (nextStep, observedRevision)
         }
       )
     }
     .sheet(isPresented: $serverSheetPresented) {
       SyncServerOriginSheet(
-        initialOrigin: syncInfo?.customServerOrigin ?? syncInfo?.serviceOrigin ?? "",
+        initialOrigin: syncInfo?.effectiveCustomServerOrigin ?? "",
+        isCustomServerConfigured: isCustomServerMode,
         account: account,
         dialogAPI: dialogAPI
       )
@@ -119,7 +184,7 @@ struct AccountSettingsScreen: View {
       if account.status == nil {
         initialLoadInFlight = true
       } else {
-        // Let push transition settle at 120Hz before refreshing sync state in the background.
+        // Let push transition settle at 120Hz before refreshing read-only state.
         try? await Task.sleep(for: .milliseconds(180))
         guard !Task.isCancelled else { return }
       }
@@ -133,7 +198,7 @@ struct AccountSettingsScreen: View {
 
   private var identitySection: some View {
     VStack(alignment: .leading, spacing: 0) {
-      FlatSectionHeader(title: "账号登录")
+      FlatSectionHeader(title: "GitHub 账户")
       DelayedSkeletonContainer(
         isLoading: initialLoadInFlight || (account.status == nil && account.busy),
         hasContent: account.status != nil,
@@ -187,7 +252,7 @@ struct AccountSettingsScreen: View {
             .padding(12)
           } else {
             WidthHoldingActionButton(
-              title: "退出账户…",
+              title: isCustomServerMode ? "退出 GitHub 账户…" : "退出账户…",
               isBusy: signingOut,
               isEnabled: !account.busy,
               style: .glass(tint: AppDesign.danger),
@@ -195,9 +260,12 @@ struct AccountSettingsScreen: View {
               font: .body.weight(.semibold),
               fullWidth: true
             ) {
+              let message = isCustomServerMode
+                ? "仅退出 GitHub 账户（用于风格市场），自建同步服务器 Token 和本地数据会完整保留。"
+                : "退出只移除账户认证，不删除本地词典、历史、设置或提供商密钥。"
               dialogAPI.confirm(
-                title: "退出当前账户？",
-                message: "退出只移除账户认证，不删除本地词典、历史、设置或提供商密钥。",
+                title: isCustomServerMode ? "退出 GitHub 账户？" : "退出当前账户？",
+                message: message,
                 confirmTitle: "退出账户，保留本地数据"
               ) {
                 Task {
@@ -205,7 +273,7 @@ struct AccountSettingsScreen: View {
                   defer { signingOut = false }
                   do {
                     try await account.signOut()
-                    dialogAPI.showToast("已退出账户", tone: .info)
+                    dialogAPI.showToast(isCustomServerMode ? "已退出 GitHub，自建同步已保留" : "已退出账户", tone: .info)
                   } catch {
                     dialogAPI.showToast(error.localizedDescription, tone: .error)
                   }
@@ -224,9 +292,9 @@ struct AccountSettingsScreen: View {
       return "离线缓存身份（连接恢复后自动核验）"
     }
     if loginName != nil {
-      return "已验证账户"
+      return isCustomServerMode ? "用于风格市场（独立于自建同步服务器）" : "已验证账户"
     }
-    return "登录后可开启端到端加密云同步"
+    return "登录后可用于风格市场与官方加密云同步"
   }
 
   // MARK: - Device Code Flow Card
@@ -316,28 +384,49 @@ struct AccountSettingsScreen: View {
 
   private var e2eeSyncSection: some View {
     let summary = syncInfo?.summaryState ?? .disabled
+    let consentCurrent = syncInfo?.isConsentCurrent == true
+    let staleConsent = syncInfo?.hasStaleConsent == true
+    let needsResetOption = e2ee?.recoveryRequired == true
+      || e2ee?.consentVersion != nil
+      || e2ee?.lastError != nil
+
     return VStack(alignment: .leading, spacing: 0) {
       FlatSectionHeader(title: "端到端加密云同步")
       FlatGroupContainer {
+        HStack {
+          Text("同步身份")
+            .font(.body)
+            .foregroundStyle(AppDesign.ink)
+          Spacer()
+          Text(syncIdentityBadgeText)
+            .font(.subheadline)
+            .foregroundStyle(AppDesign.inkSecondary)
+            .lineLimit(1)
+        }
+        .padding(.horizontal, 16)
+        .frame(minHeight: 46)
+
+        FlatRowDivider()
+
         HStack {
           Text("状态")
             .font(.body)
             .foregroundStyle(AppDesign.ink)
           Spacer()
           HStack(spacing: 6) {
-            if summary == .syncing {
+            if summary == .syncing || preparingEnable || loadingDisclosure {
               CompactRingSpinner(color: AppDesign.accent, size: 12)
             }
-            Text(syncStateLabel(summary))
+            Text(syncStateHeadline)
               .font(.subheadline.weight(.medium))
-              .foregroundStyle(syncStateColor(summary))
+              .foregroundStyle(syncStateHeadlineColor)
           }
         }
         .padding(.horizontal, 16)
         .frame(minHeight: 50)
 
-        // Always reserve `"上次同步"` row when signed in so action rows below never jump 47pt on load.
         FlatRowDivider()
+
         HStack {
           Text("上次同步")
             .font(.body)
@@ -352,56 +441,153 @@ struct AccountSettingsScreen: View {
 
         FlatRowDivider()
 
-        switch summary {
-        case .disabled:
-          actionRow(title: "开启端到端加密同步", tint: AppDesign.accent) {
-            passwordSheetMode = .enable
+        if !hasUsableSyncIdentity {
+          Text(
+            isCustomServerMode
+              ? "自建服务器地址已保存，但缺少访问 Token。请重新配置 Token 或切回官方服务器。"
+              : "登录 GitHub 或配置自建同步服务器后即可开启加密云同步。"
+          )
+          .font(.footnote)
+          .foregroundStyle(AppDesign.inkSecondary)
+          .fixedSize(horizontal: false, vertical: true)
+          .padding(.horizontal, 16)
+          .padding(.vertical, 12)
+
+          if isCustomServerMode {
+            FlatRowDivider()
+            actionRow(title: "配置自建服务器 Token", tint: AppDesign.accent) {
+              serverSheetPresented = true
+            }
+            FlatRowDivider()
+            actionRow(title: "恢复官方同步服务器", tint: AppDesign.inkSecondary) {
+              restoreOfficialServer()
+            }
           }
-        case .locked:
-          actionRow(title: "输入密码解锁云同步", tint: AppDesign.accent) {
-            passwordSheetMode = .unlock
+          if needsResetOption {
+            FlatRowDivider()
+            resetLocalSyncRow
           }
-        case .unlocked, .syncing:
-          actionRow(title: "修改同步密码", tint: AppDesign.ink) {
-            passwordSheetMode = .change
+        } else if !consentCurrent {
+          if syncInfo?.isEnabled == true {
+            Text("协议已更新，旧版本确认不会自动沿用，同步已暂停。")
+              .font(.footnote)
+              .foregroundStyle(.orange)
+              .fixedSize(horizontal: false, vertical: true)
+              .padding(.horizontal, 16)
+              .padding(.vertical, 10)
+            FlatRowDivider()
           }
+          actionRow(
+            title: staleConsent ? "审阅更新后的同步告知" : "审阅告知并开启同步",
+            tint: AppDesign.accent
+          ) {
+            Task { await openDisclosureSheet(isUpdated: staleConsent || syncInfo?.isEnabled == true) }
+          }
+          if needsResetOption {
+            FlatRowDivider()
+            resetLocalSyncRow
+          }
+        } else {
+          switch summary {
+          case .disabled:
+            actionRow(
+              title: e2ee?.hasCloudSnapshot == nil ? "检查并继续同步" : "开启端到端加密同步",
+              tint: AppDesign.accent
+            ) {
+              Task { await runPrepareEnable() }
+            }
+          case .locked:
+            actionRow(title: "输入密码解锁云同步", tint: AppDesign.accent) {
+              passwordSheetContext = PasswordSheetContext(
+                mode: .unlock,
+                enableIfReady: syncInfo?.isEnabled != true
+              )
+            }
+            if syncInfo?.isEnabled == true {
+              FlatRowDivider()
+              pauseSyncRow
+            }
+            FlatRowDivider()
+            resetLocalSyncRow
+          case .unlocked, .syncing:
+            actionRow(title: "立即同步", tint: AppDesign.accent) {
+              Task { await runSyncNow() }
+            }
+            FlatRowDivider()
+            actionRow(title: "修改同步密码", tint: AppDesign.ink) {
+              passwordSheetContext = PasswordSheetContext(mode: .change)
+            }
+            FlatRowDivider()
+            actionRow(title: "锁定同步密钥", tint: AppDesign.inkSecondary) {
+              Task {
+                do {
+                  try await account.lockEncryptedSync()
+                  dialogAPI.showToast("已锁定", tone: .info)
+                } catch {
+                  dialogAPI.showToast(error.localizedDescription, tone: .error)
+                }
+              }
+            }
+            if syncInfo?.isEnabled == true {
+              FlatRowDivider()
+              pauseSyncRow
+            }
+          case .conflict:
+            actionRow(
+              title: syncInfo?.isEnabled == true ? "审阅并解决同步冲突" : "审阅并恢复云端数据",
+              tint: .orange
+            ) {
+              Task { await openRestoreOrPrepare() }
+            }
+            FlatRowDivider()
+            resetLocalSyncRow
+          case .error:
+            actionRow(title: "重试同步", tint: AppDesign.accent) {
+              Task {
+                if syncInfo?.isEnabled == true && e2ee?.isUnlocked == true {
+                  await runSyncNow()
+                } else {
+                  await runPrepareEnable()
+                }
+              }
+            }
+            if e2ee?.isUnlocked != true && (syncInfo?.hasExistingCloudVault == true || syncInfo?.isEnabled == true) {
+              FlatRowDivider()
+              actionRow(title: "输入密码解锁云同步", tint: AppDesign.ink) {
+                passwordSheetContext = PasswordSheetContext(
+                  mode: .unlock,
+                  enableIfReady: syncInfo?.isEnabled != true
+                )
+              }
+            }
+            FlatRowDivider()
+            resetLocalSyncRow
+          }
+        }
+
+        if isCustomServerMode && hasUsableSyncIdentity {
           FlatRowDivider()
-          actionRow(title: "锁定同步密钥", tint: AppDesign.inkSecondary) {
+          actionRow(title: "连接自建服务器", tint: AppDesign.ink) {
             Task {
               do {
-                try await account.lockEncryptedSync()
-                dialogAPI.showToast("已锁定", tone: .info)
+                try await account.signInWithSyncToken()
+                dialogAPI.showToast("自建同步服务器已连接", tone: .success)
               } catch {
                 dialogAPI.showToast(error.localizedDescription, tone: .error)
               }
             }
           }
-        case .conflict:
-          actionRow(
-            title: syncInfo?.isEnabled == true ? "审阅并解决同步冲突" : "审阅并恢复云端数据",
-            tint: .orange
-          ) {
-            Task {
-              await openRestorePreview()
-            }
-          }
-        case .error:
-          actionRow(title: "重试同步", tint: AppDesign.accent) {
-            Task {
-              await runSyncNow()
-            }
-          }
           FlatRowDivider()
-          actionRow(title: "重置本机同步状态", tint: AppDesign.danger) {
+          actionRow(title: "退出自建同步", tint: AppDesign.danger) {
             dialogAPI.confirm(
-              title: "重置本机同步状态？",
-              message: "仅重置同步索引，保留本机词典、风格与历史。",
-              confirmTitle: "重置"
+              title: "退出自建同步？",
+              message: "仅清除自建同步 Token 并关闭云同步，GitHub 账户和本地数据会保留。",
+              confirmTitle: "退出自建同步"
             ) {
               Task {
                 do {
-                  try await account.resetLocalSyncState()
-                  dialogAPI.showToast("已重置同步状态", tone: .info)
+                  try await account.signOutCustomSync()
+                  dialogAPI.showToast("已退出自建同步", tone: .info)
                 } catch {
                   dialogAPI.showToast(error.localizedDescription, tone: .error)
                 }
@@ -423,20 +609,101 @@ struct AccountSettingsScreen: View {
     }
   }
 
+  private var pauseSyncRow: some View {
+    actionRow(title: "关闭同步", tint: AppDesign.inkSecondary) {
+      dialogAPI.confirm(
+        title: "关闭加密云同步？",
+        message: "关闭后将停止自动同步，云端加密备份和本机数据都会保留。",
+        confirmTitle: "关闭同步"
+      ) {
+        Task {
+          do {
+            try await account.setSyncEnabled(false)
+            dialogAPI.showToast("已关闭同步", tone: .info)
+          } catch {
+            dialogAPI.showToast(error.localizedDescription, tone: .error)
+          }
+        }
+      }
+    }
+  }
+
+  private var resetLocalSyncRow: some View {
+    actionRow(title: "重置本机同步状态", tint: AppDesign.danger) {
+      dialogAPI.confirm(
+        title: "重置本机同步状态？",
+        message: "仅重置同步索引，保留本机词典、风格与历史。",
+        confirmTitle: "重置"
+      ) {
+        Task {
+          do {
+            try await account.resetLocalSyncState()
+            dialogAPI.showToast("已重置同步状态", tone: .info)
+          } catch {
+            dialogAPI.showToast(error.localizedDescription, tone: .error)
+          }
+        }
+      }
+    }
+  }
+
   // MARK: - Sync Scope Disclosure
 
   private var whitelistScopeSection: some View {
-    VStack(alignment: .leading, spacing: 0) {
+    let docs = syncInfo?.allowedDocuments.isEmpty == false
+      ? (syncInfo?.allowedDocuments ?? AccountStatus.mobileWhitelistDocuments)
+      : AccountStatus.mobileWhitelistDocuments
+    let docNames = docs.map(AccountSyncDocumentLabels.title(for:)).joined(separator: "、")
+    return VStack(alignment: .leading, spacing: 0) {
       FlatSectionHeader(title: "同步范围")
       RigidCardContainer {
-        Text("同步词典、风格、纠错、历史与服务商配置；外观、键盘与录音留在本机。")
-          .font(.footnote)
-          .foregroundStyle(AppDesign.inkSecondary)
-          .fixedSize(horizontal: false, vertical: true)
-          .padding(14)
-          .frame(maxWidth: .infinity, alignment: .leading)
+        VStack(alignment: .leading, spacing: 6) {
+          Text("上传内容（客户端加密）：\(docNames)。包含已登记的 API 密钥和私密文本历史。")
+            .font(.footnote)
+            .foregroundStyle(AppDesign.inkSecondary)
+            .fixedSize(horizontal: false, vertical: true)
+          Text("本机保留：外观偏好、键盘设置、录音文件、同步密码、解密密钥及登录凭据不进入备份。")
+            .font(.footnote)
+            .foregroundStyle(AppDesign.inkSecondary)
+            .fixedSize(horizontal: false, vertical: true)
+        }
+        .padding(14)
+        .frame(maxWidth: .infinity, alignment: .leading)
       }
     }
+  }
+
+  private var syncIdentityBadgeText: String {
+    if isCustomServerMode {
+      return hasUsableSyncIdentity ? "自建服务器 Token" : "自建服务器（缺 Token）"
+    }
+    if hasUsableSyncIdentity {
+      return "官方 GitHub"
+    }
+    return "未配置"
+  }
+
+  private var syncStateHeadline: String {
+    if !hasUsableSyncIdentity {
+      return isCustomServerMode ? "待配置 Token" : "待登录或配置"
+    }
+    if syncInfo?.isConsentCurrent != true {
+      return syncInfo?.hasStaleConsent == true ? "协议已更新 · 待重新确认" : "待确认同步告知"
+    }
+    if syncInfo?.summaryState == .disabled && e2ee?.hasCloudSnapshot == nil {
+      return "已确认 · 待检查云端状态"
+    }
+    return syncStateLabel(syncInfo?.summaryState ?? .disabled)
+  }
+
+  private var syncStateHeadlineColor: Color {
+    if !hasUsableSyncIdentity {
+      return AppDesign.inkSecondary
+    }
+    if syncInfo?.isConsentCurrent != true {
+      return .orange
+    }
+    return syncStateColor(syncInfo?.summaryState ?? .disabled)
   }
 
   private func deviceFlowStatusText(_ flow: AccountSyncUseCase.DeviceFlow) -> String {
@@ -462,7 +729,7 @@ struct AccountSettingsScreen: View {
       .contentShape(Rectangle())
     }
     .buttonStyle(.plain)
-    .disabled(account.busy)
+    .disabled(account.busy || loadingDisclosure || preparingEnable)
   }
 
   private var displayedSyncError: String? {
@@ -475,16 +742,114 @@ struct AccountSettingsScreen: View {
     return nil
   }
 
+  private func restoreOfficialServer() {
+    dialogAPI.confirm(
+      title: "恢复官方同步服务器？",
+      message: "仅清除自建服务器地址和 Token，GitHub 账户和本地数据会保留。",
+      confirmTitle: "恢复官方服务器"
+    ) {
+      Task {
+        do {
+          try await account.setSyncServerOrigin("", token: "", connect: false)
+          dialogAPI.showToast("已恢复官方同步服务器", tone: .info)
+        } catch {
+          dialogAPI.showToast(error.localizedDescription, tone: .error)
+        }
+      }
+    }
+  }
+
+  private func openDisclosureSheet(isUpdated: Bool) async {
+    guard hasUsableSyncIdentity else {
+      dialogAPI.showToast(AccountSyncErrorCatalog.message(for: "sign_in_required"), tone: .info)
+      return
+    }
+    guard !loadingDisclosure else { return }
+    loadingDisclosure = true
+    defer { loadingDisclosure = false }
+    do {
+      let payload = try await account.loadDisclosure()
+      disclosureSheetContext = DisclosureSheetContext(
+        payload: payload,
+        isUpdated: isUpdated,
+        scope: account.currentDisclosureScope()
+      )
+    } catch {
+      dialogAPI.showToast(error.localizedDescription, tone: .error)
+    }
+  }
+
+  private func runPrepareEnable() async {
+    guard !preparingEnable && !account.busy else { return }
+    preparingEnable = true
+    defer { preparingEnable = false }
+    do {
+      let outcome = try await account.prepareEnableSync(consentAccepted: false)
+      handlePrepareOutcome(outcome)
+    } catch let coreError as CoreBridgeError where coreError.code == "consent_required" {
+      await openDisclosureSheet(isUpdated: syncInfo?.hasStaleConsent == true)
+    } catch let coreError as CoreBridgeError where coreError.code == "sign_in_required" {
+      dialogAPI.showToast(AccountSyncErrorCatalog.message(for: "sign_in_required"), tone: .info)
+    } catch let coreError as CoreBridgeError where coreError.code == "account_changed" {
+      await account.load(forceRefreshSync: false, bypassCooldown: true)
+      dialogAPI.showToast(AccountSyncErrorCatalog.message(for: "account_changed"), tone: .error)
+    } catch ApplicationFailure.busy, is CancellationError {
+      return
+    } catch {
+      dialogAPI.showToast(error.localizedDescription, tone: .error)
+    }
+  }
+
+  private func handlePrepareOutcome(_ outcome: AccountSyncUseCase.PrepareEnableOutcome) {
+    switch outcome {
+    case .create(let observedRevision):
+      passwordSheetContext = PasswordSheetContext(mode: .enable, observedRevision: observedRevision)
+    case .unlock:
+      passwordSheetContext = PasswordSheetContext(
+        mode: .unlock,
+        enableIfReady: syncInfo?.isEnabled != true
+      )
+    case .restoreReview:
+      Task { await openRestorePreview() }
+    case .ready:
+      Task {
+        if syncInfo?.isEnabled != true {
+          do {
+            try await account.setSyncEnabled(true)
+            dialogAPI.showToast("已开启同步", tone: .success)
+          } catch {
+            dialogAPI.showToast(error.localizedDescription, tone: .error)
+          }
+        } else {
+          dialogAPI.showToast("云同步已就绪", tone: .success)
+        }
+      }
+    }
+  }
+
+  private func openRestoreOrPrepare() async {
+    if e2ee?.isUnlocked != true {
+      passwordSheetContext = PasswordSheetContext(mode: .unlock, enableIfReady: false)
+      return
+    }
+    if e2ee?.remoteRevision == nil {
+      await runPrepareEnable()
+      return
+    }
+    await openRestorePreview()
+  }
+
   private func retryFromErrorBanner() async {
     if account.flow != nil && !account.isPolling {
       account.resumeDeviceSignInPolling()
       return
     }
-    if loginName != nil,
-       syncInfo?.summaryState == .error
-         || (syncInfo?.isEnabled == true && syncInfo?.e2ee?.isUnlocked == true)
-    {
-      await runSyncNow()
+    if hasUsableSyncIdentity, syncInfo?.isConsentCurrent == true {
+      if syncInfo?.isEnabled == true && e2ee?.isUnlocked == true {
+        await runSyncNow()
+      } else {
+        await runPrepareEnable()
+      }
       return
     }
     await account.load(forceRefreshSync: true, bypassCooldown: true)
@@ -501,9 +866,13 @@ struct AccountSettingsScreen: View {
     } catch let coreError as CoreBridgeError
       where coreError.code == "conflict" || coreError.code == "restore_review_required"
     {
-      await openRestorePreview()
+      await openRestoreOrPrepare()
     } catch let coreError as CoreBridgeError where coreError.code == "unlock_required" {
-      passwordSheetMode = .unlock
+      passwordSheetContext = PasswordSheetContext(mode: .unlock, enableIfReady: syncInfo?.isEnabled != true)
+    } catch let coreError as CoreBridgeError where coreError.code == "consent_required" {
+      await openDisclosureSheet(isUpdated: syncInfo?.hasStaleConsent == true)
+    } catch let coreError as CoreBridgeError where coreError.code == "metadata_required" {
+      await runPrepareEnable()
     } catch ApplicationFailure.busy, is CancellationError {
       return
     } catch {
@@ -515,6 +884,12 @@ struct AccountSettingsScreen: View {
     do {
       _ = try await account.previewSyncConflicts()
       conflictSheetPresented = true
+    } catch let coreError as CoreBridgeError where coreError.code == "unlock_required" {
+      passwordSheetContext = PasswordSheetContext(mode: .unlock, enableIfReady: false)
+    } catch let coreError as CoreBridgeError where coreError.code == "consent_required" {
+      await openDisclosureSheet(isUpdated: syncInfo?.hasStaleConsent == true)
+    } catch let coreError as CoreBridgeError where coreError.code == "metadata_required" {
+      await runPrepareEnable()
     } catch {
       dialogAPI.showToast(error.localizedDescription, tone: .error)
     }
@@ -551,41 +926,197 @@ struct AccountSettingsScreen: View {
   }
 }
 
+// MARK: - V2 Sync Disclosure Sheet (Single Source of Truth from shared/sync-disclosure.json)
+
+private struct SyncDisclosureSheet: View {
+  let context: AccountSettingsScreen.DisclosureSheetContext
+  @ObservedObject var account: AccountSyncUseCase
+  let dialogAPI: DialogAPI
+  let onPrepared: (AccountSyncUseCase.PrepareEnableOutcome) -> Void
+
+  @State private var acknowledged = false
+  @State private var submitting = false
+  @State private var submitError: String?
+  @Environment(\.dismiss) private var dismiss
+
+  private var content: SyncDisclosurePayload.LocaleContent? {
+    context.payload.localizedContent()
+  }
+
+  var body: some View {
+    NavigationStack {
+      Group {
+        if let content {
+          ScrollView {
+            VStack(alignment: .leading, spacing: 14) {
+              if context.isUpdated {
+                Text(content.updatedDescription)
+                  .font(.subheadline)
+                  .foregroundStyle(.orange)
+                  .fixedSize(horizontal: false, vertical: true)
+              }
+
+              Text(content.apiKeyNotice)
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(AppDesign.ink)
+                .fixedSize(horizontal: false, vertical: true)
+
+              Text(content.apiProviderUse)
+                .font(.footnote)
+                .foregroundStyle(AppDesign.inkSecondary)
+                .fixedSize(horizontal: false, vertical: true)
+
+              Text(content.intro)
+                .font(.footnote)
+                .foregroundStyle(AppDesign.inkSecondary)
+                .fixedSize(horizontal: false, vertical: true)
+
+              Text(context.payload.consentVersion)
+                .font(.caption.monospaced())
+                .foregroundStyle(AppDesign.inkTertiary)
+
+              VStack(alignment: .leading, spacing: 10) {
+                Text("移动端同步白名单")
+                  .font(.subheadline.weight(.semibold))
+                  .foregroundStyle(AppDesign.ink)
+                Text(context.payload.whitelistedDocuments.map(AccountSyncDocumentLabels.title(for:)).joined(separator: "、"))
+                  .font(.footnote)
+                  .foregroundStyle(AppDesign.inkSecondary)
+                  .fixedSize(horizontal: false, vertical: true)
+              }
+              .padding(12)
+              .frame(maxWidth: .infinity, alignment: .leading)
+              .background(AppDesign.surface, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+
+              ForEach(content.sections) { section in
+                VStack(alignment: .leading, spacing: 4) {
+                  Text(section.title)
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(AppDesign.ink)
+                  Text(section.body)
+                    .font(.footnote)
+                    .foregroundStyle(AppDesign.inkSecondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                }
+              }
+
+              Text(content.draftBoundary)
+                .font(.footnote)
+                .foregroundStyle(AppDesign.inkSecondary)
+                .fixedSize(horizontal: false, vertical: true)
+
+              Text(context.isUpdated ? content.cancelHint : content.firstTimeCancelHint)
+                .font(.footnote)
+                .foregroundStyle(AppDesign.inkTertiary)
+                .fixedSize(horizontal: false, vertical: true)
+
+              Toggle(isOn: $acknowledged) {
+                Text(context.isUpdated ? content.checkbox : content.firstTimeCheckbox)
+                  .font(.footnote.weight(.medium))
+                  .foregroundStyle(AppDesign.ink)
+                  .fixedSize(horizontal: false, vertical: true)
+              }
+              .tint(AppDesign.accent)
+              .padding(12)
+              .background(AppDesign.surface, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+
+              if let submitError, !submitError.isEmpty {
+                Text(submitError)
+                  .font(.caption)
+                  .foregroundStyle(AppDesign.danger)
+                  .fixedSize(horizontal: false, vertical: true)
+              }
+
+              Button {
+                Task { await confirmConsent() }
+              } label: {
+                HStack(spacing: 8) {
+                  if submitting {
+                    CompactRingSpinner(color: .white, size: 14)
+                  }
+                  Text(context.isUpdated ? content.confirm : content.firstTimeConfirm)
+                    .font(.body.weight(.semibold))
+                }
+                .foregroundStyle(.white)
+                .frame(maxWidth: .infinity)
+                .frame(height: 48)
+                .contentShape(Capsule())
+                .liquidGlassProminent(tint: AppDesign.accent)
+              }
+              .buttonStyle(LiquidGlassPressButtonStyle())
+              .disabled(!acknowledged || submitting)
+              .opacity(acknowledged ? 1.0 : 0.45)
+            }
+            .padding(AppDesign.Space.page)
+          }
+        } else {
+          VStack(spacing: 12) {
+            Text("无法加载云同步告知内容，暂不能开启同步。")
+              .font(.subheadline)
+              .foregroundStyle(AppDesign.danger)
+          }
+          .padding(AppDesign.Space.page)
+        }
+      }
+      .opaqueRouteSurface()
+      .navigationTitle(content.map { context.isUpdated ? $0.updatedTitle : $0.firstTimeTitle } ?? "云同步告知")
+      .navigationBarTitleDisplayMode(.inline)
+      .toolbar {
+        ToolbarItem(placement: .cancellationAction) {
+          Button(content?.cancel ?? "暂不同意") { dismiss() }
+            .disabled(submitting)
+        }
+      }
+    }
+    .sheetContentEntrance()
+    .presentationDetents([.large])
+    .liquidGlassSheetPresentation()
+  }
+
+  private func confirmConsent() async {
+    guard acknowledged && !submitting else { return }
+    submitting = true
+    submitError = nil
+    defer { submitting = false }
+    do {
+      let outcome = try await account.prepareEnableSync(
+        consentAccepted: true,
+        consentVersion: context.payload.consentVersion,
+        scope: context.scope
+      )
+      onPrepared(outcome)
+      dismiss()
+    } catch let coreError as CoreBridgeError where coreError.code == "sign_in_required" || coreError.code == "account_changed" {
+      dialogAPI.showToast(coreError.localizedDescription, tone: .error)
+      dismiss()
+      if coreError.code == "account_changed" {
+        await account.load(forceRefreshSync: false, bypassCooldown: true)
+      }
+    } catch {
+      submitError = error.localizedDescription
+    }
+  }
+}
+
 // MARK: - E2EE Password Sheet (Enable / Unlock / Change)
 
 private struct SyncPasswordSheet: View {
-  enum Mode {
-    case enable, unlock, change
-  }
-
-  let mode: Mode
+  let context: AccountSettingsScreen.PasswordSheetContext
   @ObservedObject var account: AccountSyncUseCase
   let dialogAPI: DialogAPI
   let onUnlockedNeedsRestore: (() -> Void)?
+  let onNeedsStepTransition: ((String, String?) -> Void)?
 
   @State private var oldPassword = ""
   @State private var password = ""
   @State private var confirmPassword = ""
+  @State private var rememberKey = false
   @State private var showPassword = false
   @State private var working = false
   @State private var submitError: String?
   @Environment(\.dismiss) private var dismiss
 
-  init(
-    mode: AccountSettingsScreen.PasswordSheetMode,
-    account: AccountSyncUseCase,
-    dialogAPI: DialogAPI,
-    onUnlockedNeedsRestore: (() -> Void)? = nil
-  ) {
-    switch mode {
-    case .enable: self.mode = .enable
-    case .unlock: self.mode = .unlock
-    case .change: self.mode = .change
-    }
-    self.account = account
-    self.dialogAPI = dialogAPI
-    self.onUnlockedNeedsRestore = onUnlockedNeedsRestore
-  }
+  private var mode: AccountSettingsScreen.PasswordSheetMode { context.mode }
 
   private var title: String {
     switch mode {
@@ -676,12 +1207,14 @@ private struct SyncPasswordSheet: View {
             .autocorrectionDisabled()
             .privacySensitive()
           }
+          Toggle("在此设备上记住密钥", isOn: $rememberKey)
+            .tint(AppDesign.accent)
         } header: {
           Text(mode == .unlock ? "同步密码" : "新同步密码（12–128 位，含大小写字母和数字）")
         } footer: {
           FieldMessageSlot(
             error: submitError,
-            hint: mode == .unlock ? "检测到云端已开启端到端加密同步，请输入原有同步密码解锁并同步数据。" : nil
+            hint: mode == .unlock ? "请输入原有同步密码解锁并同步数据。关闭“记住密钥”时，重启后需再次输入。" : "关闭“记住密钥”时，重启后需重新输入同步密码解锁。"
           )
         }
         .listRowBackground(AppDesign.surface)
@@ -713,11 +1246,33 @@ private struct SyncPasswordSheet: View {
     do {
       switch mode {
       case .enable:
-        try await account.enableEncryptedSync(password: password)
+        try await account.enableEncryptedSync(
+          password: password,
+          passwordConfirmation: confirmPassword,
+          rememberKey: rememberKey,
+          consentAccepted: false,
+          consentVersion: account.status?.sync.e2ee?.currentConsentVersion,
+          observedRevision: context.observedRevision,
+          expectedStep: "create"
+        )
       case .unlock:
-        try await account.unlockEncryptedSync(password: password)
+        try await account.unlockEncryptedSync(
+          password: password,
+          rememberKey: rememberKey,
+          enableIfReady: context.enableIfReady
+        )
       case .change:
-        try await account.changeSyncPassword(oldPassword: oldPassword, newPassword: password)
+        try await account.changeSyncPassword(
+          oldPassword: oldPassword,
+          newPassword: password,
+          confirmation: confirmPassword,
+          rememberKey: rememberKey
+        )
+      }
+      if mode == .enable, let nextStep = account.status?.sync.e2ee?.nextStep, nextStep != "create" {
+        onNeedsStepTransition?(nextStep, account.status?.sync.e2ee?.remoteRevision)
+        dismiss()
+        return
       }
       if (mode == .unlock || mode == .enable), account.status?.sync.summaryState == .conflict {
         onUnlockedNeedsRestore?()
@@ -735,27 +1290,96 @@ private struct SyncPasswordSheet: View {
 
 private struct SyncServerOriginSheet: View {
   @State private var origin: String
+  @State private var token = ""
+  @State private var showToken = false
+  let isCustomServerConfigured: Bool
   @ObservedObject var account: AccountSyncUseCase
   let dialogAPI: DialogAPI
   @State private var saving = false
+  @State private var submitError: String?
   @Environment(\.dismiss) private var dismiss
 
-  init(initialOrigin: String, account: AccountSyncUseCase, dialogAPI: DialogAPI) {
+  init(
+    initialOrigin: String,
+    isCustomServerConfigured: Bool,
+    account: AccountSyncUseCase,
+    dialogAPI: DialogAPI
+  ) {
     _origin = State(initialValue: initialOrigin)
+    self.isCustomServerConfigured = isCustomServerConfigured
     self.account = account
     self.dialogAPI = dialogAPI
+  }
+
+  private var trimmedOrigin: String {
+    origin.trimmingCharacters(in: .whitespacesAndNewlines)
+  }
+
+  private var trimmedToken: String {
+    token.trimmingCharacters(in: .whitespacesAndNewlines)
   }
 
   var body: some View {
     NavigationStack {
       Form {
-        Section("同步服务器地址") {
-          TextField("https://sync.openless.app", text: $origin)
+        Section {
+          TextField("https://sync.example.com", text: $origin)
             .textInputAutocapitalization(.never)
             .autocorrectionDisabled()
             .keyboardType(.URL)
+          HStack(spacing: 8) {
+            Group {
+              if showToken {
+                TextField("自建同步访问 Token", text: $token)
+              } else {
+                SecureField("自建同步访问 Token", text: $token)
+              }
+            }
+            .textInputAutocapitalization(.never)
+            .autocorrectionDisabled()
+            .privacySensitive()
+
+            Button {
+              AppHaptics.selection()
+              showToken.toggle()
+            } label: {
+              KubaiLineIcon(showToken ? .eye : .eyeSlash, size: 17, strokeWidth: 1.85)
+                .foregroundStyle(AppDesign.inkSecondary)
+                .frame(minWidth: 32, minHeight: 36)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+          }
+        } header: {
+          Text("自建同步服务器")
+        } footer: {
+          FieldMessageSlot(
+            error: submitError,
+            hint: "自建服务器 Token 仅保存在本机应用钥匙串中，与 GitHub 风格市场账户完全独立。"
+          )
         }
         .listRowBackground(AppDesign.surface)
+
+        if isCustomServerConfigured {
+          Section {
+            Button("恢复官方同步服务器", role: .destructive) {
+              Task {
+                saving = true
+                submitError = nil
+                defer { saving = false }
+                do {
+                  try await account.setSyncServerOrigin("", token: "", connect: false)
+                  dialogAPI.showToast("已恢复官方同步服务器", tone: .info)
+                  dismiss()
+                } catch {
+                  submitError = error.localizedDescription
+                }
+              }
+            }
+            .disabled(saving)
+          }
+          .listRowBackground(AppDesign.surface)
+        }
       }
       .opaqueRouteSurface()
       .navigationTitle("同步服务器")
@@ -763,27 +1387,29 @@ private struct SyncServerOriginSheet: View {
       .toolbar {
         ToolbarItem(placement: .cancellationAction) {
           Button("取消") { dismiss() }
+            .disabled(saving)
         }
         ToolbarItem(placement: .confirmationAction) {
-          Button("保存") {
+          Button("保存并连接") {
             Task {
               saving = true
+              submitError = nil
               defer { saving = false }
               do {
-                try await account.setSyncServerOrigin(origin)
-                dialogAPI.showToast("已保存", tone: .success)
+                try await account.setSyncServerOrigin(trimmedOrigin, token: trimmedToken, connect: true)
+                dialogAPI.showToast("已连接自定义同步服务器", tone: .success)
                 dismiss()
               } catch {
-                dialogAPI.showToast(error.localizedDescription, tone: .error)
+                submitError = error.localizedDescription
               }
             }
           }
-          .disabled(saving)
+          .disabled(saving || trimmedOrigin.isEmpty || trimmedToken.isEmpty)
         }
       }
     }
     .sheetContentEntrance()
-    .presentationDetents([.medium])
+    .presentationDetents([.medium, .large])
     .liquidGlassSheetPresentation()
   }
 }
@@ -828,7 +1454,7 @@ private struct SyncConflictResolutionSheet: View {
           Section("云端备份") {
             ForEach(nonZeroCounts, id: \.key) { item in
               HStack {
-                Text(localizedConflictKind(item.key))
+                Text(AccountSyncDocumentLabels.title(for: item.key))
                   .foregroundStyle(AppDesign.ink)
                 Spacer()
                 Text("\(item.value) 项")
@@ -844,7 +1470,7 @@ private struct SyncConflictResolutionSheet: View {
           Section("冲突项") {
             ForEach(preview.conflicts) { item in
               VStack(alignment: .leading, spacing: 8) {
-                Text("\(localizedConflictKind(item.kind)) · \(item.id)")
+                Text("\(AccountSyncDocumentLabels.title(for: item.kind)) · \(conflictItemTitle(item))")
                   .font(.subheadline.weight(.semibold))
                 Picker("选择版本", selection: Binding(
                   get: { choices[item.id] ?? "local" },
@@ -894,17 +1520,14 @@ private struct SyncConflictResolutionSheet: View {
     .liquidGlassSheetPresentation()
   }
 
-  private func localizedConflictKind(_ kind: String) -> String {
-    switch kind {
-    case "StylePacks", "style_packs", "stylePacks": return "风格包"
-    case "Dictionary", "dictionary": return "词典"
-    case "VocabularyPresets", "vocabulary_presets", "vocabularyPresets": return "预设词库"
-    case "Corrections", "corrections": return "自动纠错"
-    case "Channels", "channels": return "服务商渠道"
-    case "ProviderCredentials", "provider_credentials", "providerCredentials": return "密钥凭据"
-    case "History", "history": return "历史记录"
-    case "Activity", "activity": return "统计指标"
-    default: return kind
+  private func conflictItemTitle(_ item: SyncConflictItem) -> String {
+    let parts = [item.localLabel, item.cloudLabel].compactMap { label -> String? in
+      guard let label, !label.isEmpty else { return nil }
+      return label
     }
+    if parts.isEmpty {
+      return item.id
+    }
+    return parts.joined(separator: " / ")
   }
 }

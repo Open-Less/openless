@@ -651,7 +651,13 @@ nonisolated final class ApplicationUseCasesTests: XCTestCase {
         "recoveryRequired": false,
         "hasCloudSnapshot": true,
         "serviceOrigin": "https://sync.openless.app",
-        "consentVersion": "encrypted-hybrid-sync-v2",
+        "consentVersion": "test-consent-v2",
+        "currentConsentVersion": "test-consent-v2",
+        "consentCurrent": true,
+        "hasGithubToken": true,
+        "hasCustomToken": false,
+        "hasSyncIdentity": true,
+        "authMode": "github",
         "nextStep": "unlock",
       ])
     }
@@ -669,7 +675,13 @@ nonisolated final class ApplicationUseCasesTests: XCTestCase {
         "recoveryRequired": false,
         "hasCloudSnapshot": true,
         "serviceOrigin": "https://sync.openless.app",
-        "consentVersion": "encrypted-hybrid-sync-v2",
+        "consentVersion": "test-consent-v2",
+        "currentConsentVersion": "test-consent-v2",
+        "consentCurrent": true,
+        "hasGithubToken": true,
+        "hasCustomToken": false,
+        "hasSyncIdentity": true,
+        "authMode": "github",
       ])
     }
 
@@ -785,6 +797,13 @@ nonisolated final class ApplicationUseCasesTests: XCTestCase {
         "recoveryRequired": false,
         "hasCloudSnapshot": true,
         "serviceOrigin": "https://apic.openless.top:9443",
+        "consentVersion": "test-consent-v2",
+        "currentConsentVersion": "test-consent-v2",
+        "consentCurrent": true,
+        "hasGithubToken": true,
+        "hasCustomToken": false,
+        "hasSyncIdentity": true,
+        "authMode": "github",
       ])
     }
 
@@ -852,6 +871,320 @@ nonisolated final class ApplicationUseCasesTests: XCTestCase {
     XCTAssertEqual(core.calls.map(\.action), ["resetLocalSyncState"])
     XCTAssertEqual(useCase.status?.profileLogin, "octocat")
     XCTAssertEqual(useCase.status?.sync.e2ee, resetStatus)
+  }
+
+  @MainActor
+  func testGetSyncStatusWithoutConsentNeverCallsPrepareOrEnable() async throws {
+    let core = MockCoreControlPort()
+    let cache = MockAccountIdentityCachePort()
+    core.handlers["getAuthStatus"] = { _ in
+      try JSONSerialization.data(withJSONObject: [
+        "signedIn": true,
+        "login": "octocat",
+        "githubId": "42",
+        "offlineCached": false,
+      ])
+    }
+    core.handlers["getSyncStatus"] = { _ in
+      try JSONSerialization.data(withJSONObject: [
+        "sequence": "1",
+        "enabled": false,
+        "authState": "signed_out",
+        "keyState": "locked",
+        "syncState": "disabled",
+        "localGeneration": "0",
+        "recoveryRequired": false,
+        "serviceOrigin": "https://sync.example",
+        "consentVersion": "old-v1",
+        "currentConsentVersion": "server-v2",
+        "consentCurrent": false,
+        "hasGithubToken": true,
+        "hasCustomToken": false,
+        "hasSyncIdentity": true,
+        "authMode": "github",
+      ])
+    }
+
+    let useCase = AccountSyncUseCase(core: core, cache: cache)
+    await useCase.load(forceRefreshSync: true)
+    await useCase.syncIfPending()
+
+    XCTAssertEqual(useCase.status?.sync.isConsentCurrent, false)
+    XCTAssertEqual(useCase.status?.sync.hasStaleConsent, true)
+    XCTAssertEqual(useCase.status?.sync.hasUsableSyncIdentity, true)
+    XCTAssertEqual(
+      core.calls.map(\.action),
+      ["getAuthStatus", "getSyncStatus"],
+      "Entering settings must stay strictly read-only without calling prepareEnableSync or mutating sync"
+    )
+
+    // Without matching consent, enableEncryptedSync must reject locally before calling CoreHost.
+    do {
+      try await useCase.enableEncryptedSync(
+        password: "ValidPassword123",
+        passwordConfirmation: "ValidPassword123"
+      )
+      XCTFail("Expected consent_required error")
+    } catch let error as CoreBridgeError {
+      XCTAssertEqual(error.code, "consent_required")
+    }
+    XCTAssertFalse(core.calls.contains(where: { $0.action == "enableEncryptedSync" || $0.action == "prepareEnableSync" }))
+  }
+
+  @MainActor
+  func testPrepareEnableSyncUsesDisclosureVersionAndRoutesOutcomes() async throws {
+    let core = MockCoreControlPort()
+    let cache = MockAccountIdentityCachePort()
+    var nextStep = "create"
+    var recordedConsentAccepted: Bool?
+    var recordedConsentVersion: String?
+    var recordedEnablePayload: [String: Any]?
+
+    core.handlers["getSyncDisclosure"] = { _ in
+      try JSONSerialization.data(withJSONObject: [
+        "consentVersion": "dynamic-v2",
+        "whitelistedDocuments": AccountStatus.mobileWhitelistDocuments,
+        "mobileWhitelistEnabled": true,
+        "disclosure": [
+          "zh-CN": [
+            "title": "标题",
+            "updatedTitle": "更新标题",
+            "updatedDescription": "更新说明",
+            "apiKeyNotice": "API 密钥密文上传",
+            "apiProviderUse": "服务商认证",
+            "intro": "说明",
+            "sections": [["id": "scope", "title": "范围", "body": "含文本历史，排除录音"]],
+            "draftBoundary": "草案边界",
+            "checkbox": "同意更新",
+            "confirm": "确认更新",
+            "cancel": "暂不同意",
+            "cancelHint": "取消提示",
+            "firstTimeTitle": "首次标题",
+            "firstTimeCheckbox": "同意首次",
+            "firstTimeConfirm": "同意并继续",
+            "firstTimeCancelHint": "首次取消提示",
+          ],
+        ],
+      ])
+    }
+
+    core.handlers["prepareEnableSync"] = { payload in
+      recordedConsentAccepted = payload["consentAccepted"] as? Bool
+      recordedConsentVersion = payload["consentVersion"] as? String
+      return try JSONSerialization.data(withJSONObject: [
+        "sequence": "2",
+        "enabled": false,
+        "authState": "signed_in",
+        "keyState": "locked",
+        "syncState": "disabled",
+        "localGeneration": "0",
+        "remoteRevision": "5",
+        "recoveryRequired": false,
+        "hasCloudSnapshot": nextStep != "create",
+        "serviceOrigin": "https://sync.example",
+        "consentVersion": "dynamic-v2",
+        "currentConsentVersion": "dynamic-v2",
+        "consentCurrent": true,
+        "hasGithubToken": true,
+        "hasCustomToken": false,
+        "hasSyncIdentity": true,
+        "authMode": "github",
+        "nextStep": nextStep,
+      ])
+    }
+
+    core.handlers["enableEncryptedSync"] = { payload in
+      recordedEnablePayload = payload
+      return try JSONSerialization.data(withJSONObject: [
+        "sequence": "3",
+        "enabled": true,
+        "authState": "signed_in",
+        "keyState": "unlocked",
+        "syncState": "ready",
+        "localGeneration": "0",
+        "lastSyncedLocalGeneration": "0",
+        "remoteRevision": "6",
+        "recoveryRequired": false,
+        "hasCloudSnapshot": true,
+        "serviceOrigin": "https://sync.example",
+        "consentVersion": "dynamic-v2",
+        "currentConsentVersion": "dynamic-v2",
+        "consentCurrent": true,
+        "hasGithubToken": true,
+        "hasCustomToken": false,
+        "hasSyncIdentity": true,
+        "authMode": "github",
+      ])
+    }
+
+    let useCase = AccountSyncUseCase(core: core, cache: cache)
+    let disclosure = try await useCase.loadDisclosure()
+    XCTAssertEqual(disclosure.consentVersion, "dynamic-v2")
+
+    let createOutcome = try await useCase.prepareEnableSync(
+      consentAccepted: true,
+      consentVersion: disclosure.consentVersion
+    )
+    XCTAssertEqual(createOutcome, .create(observedRevision: "5"))
+    XCTAssertEqual(recordedConsentAccepted, true)
+    XCTAssertEqual(recordedConsentVersion, "dynamic-v2")
+
+    try await useCase.enableEncryptedSync(
+      password: "ValidPassword123",
+      passwordConfirmation: "ValidPassword123",
+      rememberKey: false,
+      consentAccepted: false,
+      consentVersion: disclosure.consentVersion,
+      observedRevision: "5",
+      expectedStep: "create"
+    )
+    XCTAssertEqual(recordedEnablePayload?["rememberKey"] as? Bool, false)
+    XCTAssertEqual(recordedEnablePayload?["passwordConfirmation"] as? String, "ValidPassword123")
+    XCTAssertEqual(recordedEnablePayload?["consentVersion"] as? String, "dynamic-v2")
+    XCTAssertEqual(recordedEnablePayload?["observedRevision"] as? String, "5")
+    XCTAssertEqual(recordedEnablePayload?["expectedStep"] as? String, "create")
+
+    nextStep = "unlock"
+    let unlock = try await useCase.prepareEnableSync()
+    XCTAssertEqual(unlock, .unlock)
+
+    nextStep = "restore_review"
+    let review = try await useCase.prepareEnableSync()
+    XCTAssertEqual(review, .restoreReview)
+  }
+
+  @MainActor
+  func testCustomServerTokenAndGithubMarketplaceStayIsolated() async throws {
+    let core = MockCoreControlPort()
+    let cache = MockAccountIdentityCachePort()
+    var savedServerPayload: [String: Any]?
+    var ghSignedOut = false
+
+    core.handlers["setSyncServerOrigin"] = { payload in
+      savedServerPayload = payload
+      return try JSONSerialization.data(withJSONObject: [
+        "sequence": "2",
+        "enabled": false,
+        "authState": "signed_in",
+        "keyState": "locked",
+        "syncState": "disabled",
+        "localGeneration": "0",
+        "recoveryRequired": false,
+        "serviceOrigin": "https://self.example",
+        "consentVersion": NSNull(),
+        "currentConsentVersion": "dynamic-v2",
+        "consentCurrent": false,
+        "customServerConfigured": true,
+        "customServerOrigin": "https://self.example",
+        "hasCustomToken": true,
+        "hasGithubToken": true,
+        "hasSyncIdentity": true,
+        "authMode": "token",
+      ])
+    }
+    core.handlers["signOutGithub"] = { _ in
+      ghSignedOut = true
+      return Data(#"{"signedIn":false,"syncPreserved":true}"#.utf8)
+    }
+    core.handlers["getSyncStatus"] = { _ in
+      try JSONSerialization.data(withJSONObject: [
+        "sequence": "3",
+        "enabled": true,
+        "authState": "signed_in",
+        "keyState": "unlocked",
+        "syncState": "pending",
+        "localGeneration": "2",
+        "lastSyncedLocalGeneration": "1",
+        "recoveryRequired": false,
+        "hasCloudSnapshot": true,
+        "serviceOrigin": "https://self.example",
+        "consentVersion": "dynamic-v2",
+        "currentConsentVersion": "dynamic-v2",
+        "consentCurrent": true,
+        "customServerConfigured": true,
+        "customServerOrigin": "https://self.example",
+        "hasCustomToken": true,
+        "hasGithubToken": !ghSignedOut,
+        "hasSyncIdentity": true,
+        "authMode": "token",
+      ])
+    }
+    core.handlers["signOutCustomSync"] = { _ in
+      try JSONSerialization.data(withJSONObject: [
+        "sequence": "4",
+        "enabled": false,
+        "authState": "signed_out",
+        "keyState": "locked",
+        "syncState": "sign_in_required",
+        "localGeneration": "2",
+        "recoveryRequired": false,
+        "serviceOrigin": "https://self.example",
+        "consentVersion": "dynamic-v2",
+        "currentConsentVersion": "dynamic-v2",
+        "consentCurrent": true,
+        "customServerConfigured": true,
+        "customServerOrigin": "https://self.example",
+        "hasCustomToken": false,
+        "hasGithubToken": false,
+        "hasSyncIdentity": false,
+        "authMode": "token",
+      ])
+    }
+
+    let useCase = AccountSyncUseCase(core: core, cache: cache)
+    // Reject custom origin without token locally.
+    do {
+      try await useCase.setSyncServerOrigin("https://self.example", token: "")
+      XCTFail("Expected invalid_argument error")
+    } catch let error as CoreBridgeError {
+      XCTAssertEqual(error.code, "invalid_argument")
+    }
+
+    try await useCase.setSyncServerOrigin("https://self.example", token: "tok_123", connect: true)
+    XCTAssertEqual(savedServerPayload?["origin"] as? String, "https://self.example")
+    XCTAssertEqual(savedServerPayload?["token"] as? String, "tok_123")
+    XCTAssertEqual(useCase.status?.sync.isCustomServerConfigured, true)
+    XCTAssertEqual(useCase.status?.sync.hasUsableSyncIdentity, true)
+
+    // Signing out GitHub preserves custom server sync status.
+    try await useCase.signOut()
+    XCTAssertNil(useCase.status?.profileLogin)
+    XCTAssertEqual(useCase.status?.sync.isCustomServerConfigured, true)
+    XCTAssertEqual(useCase.status?.sync.hasUsableSyncIdentity, true)
+    XCTAssertEqual(useCase.status?.sync.isConsentCurrent, true)
+
+    // Auto-sync runs for consented, unlocked custom-server sync even without GitHub login.
+    var syncNowCalls = 0
+    core.handlers["syncNow"] = { _ in
+      syncNowCalls += 1
+      return try JSONSerialization.data(withJSONObject: [
+        "sequence": "4",
+        "enabled": true,
+        "authState": "signed_in",
+        "keyState": "unlocked",
+        "syncState": "ready",
+        "localGeneration": "2",
+        "lastSyncedLocalGeneration": "2",
+        "recoveryRequired": false,
+        "hasCloudSnapshot": true,
+        "serviceOrigin": "https://self.example",
+        "consentVersion": "dynamic-v2",
+        "currentConsentVersion": "dynamic-v2",
+        "consentCurrent": true,
+        "customServerConfigured": true,
+        "customServerOrigin": "https://self.example",
+        "hasCustomToken": true,
+        "hasGithubToken": false,
+        "hasSyncIdentity": true,
+        "authMode": "token",
+      ])
+    }
+    await useCase.syncIfPending()
+    XCTAssertEqual(syncNowCalls, 1)
+
+    // Signing out custom sync clears custom token flag cleanly.
+    try await useCase.signOutCustomSync()
+    XCTAssertEqual(useCase.status?.sync.hasUsableSyncIdentity, false)
   }
 
   func testAccountStatusResolvesGitHubAvatarURLs() {

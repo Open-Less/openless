@@ -150,6 +150,31 @@ nonisolated final class ModelsAndDomainTests: XCTestCase {
       hasCloudSnapshot: true
     )
     XCTAssertEqual(unlockedWithBaseline.summaryState, .unlocked)
+
+    // Consented V2 restarted without remembered key or probe metadata must stay locked, not disabled.
+    let consentedRestartLocked = EncryptedSyncStatus(
+      enabled: true,
+      keyState: "locked",
+      syncState: "disabled",
+      hasCloudSnapshot: nil,
+      consentVersion: "dynamic-v2",
+      currentConsentVersion: "dynamic-v2",
+      consentCurrent: true
+    )
+    XCTAssertTrue(consentedRestartLocked.isConsentCurrent)
+    XCTAssertEqual(consentedRestartLocked.summaryState, .locked)
+
+    let staleConsent = EncryptedSyncStatus(
+      enabled: true,
+      keyState: "locked",
+      syncState: "disabled",
+      consentVersion: "old-v1",
+      currentConsentVersion: "dynamic-v2",
+      consentCurrent: false
+    )
+    XCTAssertFalse(staleConsent.isConsentCurrent)
+    XCTAssertTrue(staleConsent.hasStaleConsent)
+    XCTAssertEqual(staleConsent.summaryState, .disabled)
   }
 
   // MARK: - PCMStartupRecovery
