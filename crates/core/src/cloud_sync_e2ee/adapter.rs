@@ -74,59 +74,21 @@ pub(super) fn build_store(
     }
     let origin = origin.origin().ascii_serialization();
     let root = data_dir.join(root_name);
-    log::debug!(
-        "[e2ee-adapter] build start data_dir={} root={}",
-        data_dir.display(),
-        root.display()
-    );
-    crate::fs_ops::create_dir_all(&root).map_err(|error| {
-        log::error!(
-            "[e2ee-adapter] create encrypted-sync root failed path={} err={error}",
-            root.display()
-        );
-        super::error("local_storage_unavailable")
-    })?;
-    log::debug!("[e2ee-adapter] stage=gate_open");
-    let gate =
-        crate::cloud_sync_e2ee_store::gate::open_for_data_dir(data_dir).map_err(|error| {
-            log::error!("[e2ee-adapter] reopen sync write gate failed: {error:#}");
-            document_error(error)
-        })?;
-    log::debug!("[e2ee-adapter] stage=device_id");
-    let device_id = load_device_id(&root)?;
-    log::debug!(
-        "[e2ee-adapter] stage=device_id_ok id_len={}",
-        device_id.len()
-    );
-    let device = SourceDevice {
-        id: device_id.clone(),
-        os: std::env::consts::OS.into(),
-        arch: std::env::consts::ARCH.into(),
-        app_version: config.app_version,
-    };
-    let local = LocalStorage::new(
-        root.join("protected"),
-        origin.clone(),
-        device_id,
-        credentials.clone(),
-    );
-    log::debug!("[e2ee-adapter] stage=store_new");
-    let store = Arc::new(
-        CoreSyncStore::new(
-            repositories,
-            credentials,
-            data_dir.into(),
-            device,
-            gate,
-            Arc::new(local.clone()),
-            tasks,
-        )
-        .map_err(|error| {
-            log::error!("[e2ee-adapter] CoreSyncStore::new failed: {error:#}");
-            document_error(error)
-        })?,
-    );
-    log::debug!("[e2ee-adapter] stage=store_ok");
+    let (local, store) = open_store(
+        data_dir,
+        repositories,
+        credentials,
+        tasks,
+        &root,
+        "protected",
+        &origin,
+        SourceDevice {
+            id: String::new(),
+            os: std::env::consts::OS.into(),
+            arch: std::env::consts::ARCH.into(),
+            app_version: config.app_version,
+        },
+    )?;
     Ok((origin, local, store))
 }
 
@@ -140,43 +102,92 @@ pub(crate) fn build_local_store(
     tasks: Arc<dyn crate::TaskSpawner>,
 ) -> SyncResult<Arc<CoreSyncStore>> {
     let root = data_dir.join("encrypted-sync");
-    crate::fs_ops::create_dir_all(&root).map_err(|error| {
-        log::error!(
-            "[e2ee-adapter] create local migration root failed path={} err={error}",
-            root.display()
-        );
-        super::error("local_storage_unavailable")
-    })?;
-    let gate =
-        crate::cloud_sync_e2ee_store::gate::open_for_data_dir(data_dir).map_err(document_error)?;
-    let device_id = load_device_id(&root)?;
-    let device = SourceDevice {
-        id: device_id.clone(),
-        os: "android".into(),
-        arch: "unknown".into(),
-        app_version,
-    };
-    let local = LocalStorage::new(
-        root.join("local-migration-protected"),
-        "https://local.openless.invalid".into(),
-        device_id,
-        credentials.clone(),
-    );
-    CoreSyncStore::new(
+    let (_, store) = open_store(
+        data_dir,
         repositories,
         credentials,
-        data_dir.into(),
-        device,
-        gate,
-        Arc::new(local),
         tasks,
-    )
-    .map(Arc::new)
-    .map_err(document_error)
+        &root,
+        "local-migration-protected",
+        "https://local.openless.invalid",
+        SourceDevice {
+            id: String::new(),
+            os: "android".into(),
+            arch: "unknown".into(),
+            app_version,
+        },
+    )?;
+    Ok(store)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn open_store(
+    data_dir: &Path,
+    repositories: crate::BackendRepositories,
+    credentials: Arc<dyn crate::CredentialStore>,
+    tasks: Arc<dyn crate::TaskSpawner>,
+    root: &Path,
+    protected_dir: &str,
+    origin: &str,
+    mut device: SourceDevice,
+) -> SyncResult<(LocalStorage, Arc<CoreSyncStore>)> {
+    crate::fs_ops::create_dir_all(root).map_err(|_| super::error("local_storage_unavailable"))?;
+    let gate = crate::cloud_sync_e2ee_store::gate::open_for_data_dir(data_dir)
+        .map_err(document_error)?;
+    device.id = match load_device_id(root) {
+        Ok(id) => id,
+        Err(error) if is_identity_recovery_error(&error) => {
+            log::warn!("[e2ee-adapter] opening without a device identity until local recovery");
+            String::new()
+        }
+        Err(error) => return Err(error),
+    };
+    // The service and the extension store share one write-once identity.
+    // Neither can derive a key until the recovery transaction binds it.
+    let local = LocalStorage::new(
+        root.join(protected_dir), origin.to_owned(), device.id.clone(), credentials.clone(),
+    );
+    let store = CoreSyncStore::new(
+        repositories, credentials, data_dir.into(), device, gate, Arc::new(local.clone()), tasks,
+    ).map_err(document_error)?;
+    Ok((local, Arc::new(store)))
+}
+
+fn is_identity_recovery_error(error: &crate::BackendError) -> bool {
+    error.message == "recovery_required"
+        || error
+            .details
+            .as_ref()
+            .and_then(|v| v.get("reason"))
+            .and_then(|v| v.as_str())
+            == Some("recovery_required")
+}
+
+fn map_local_storage_error(error: &crate::BackendError, default: DocumentError) -> DocumentError {
+    match error
+        .details
+        .as_ref()
+        .and_then(|v| v.get("reason"))
+        .and_then(|v| v.as_str())
+        .unwrap_or(error.message.as_str())
+    {
+        "recovery_required" => DocumentError::RecoveryRequired,
+        "secure_storage_denied" => DocumentError::Locked,
+        _ => default,
+    }
 }
 
 pub(crate) fn load_device_id(root: &Path) -> SyncResult<String> {
     let device_path = root.join("device-id");
+    if crate::fs_ops::symlink_metadata(&device_path)
+        .is_ok_and(|metadata| metadata.file_type().is_symlink())
+    {
+        log::error!(
+            "[e2ee-adapter] device-id is a symlink path={}; recovery required",
+            device_path.display()
+        );
+        return Err(super::error("recovery_required"));
+    }
     let device_id = match crate::fs_ops::read_to_string(&device_path) {
         Ok(value) => value,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
@@ -195,21 +206,44 @@ pub(crate) fn load_device_id(root: &Path) -> SyncResult<String> {
                     super::error("local_storage_unavailable")
                 })?;
                 let path = entry.path();
-                let owned = entry
-                    .file_name()
-                    .to_str()
-                    .is_none_or(crate::cloud_sync_e2ee_store::gate::is_owned_sync_entry);
-                if owned
-                    && crate::fs_ops::is_dir(&path)
-                    && crate::cloud_sync_e2ee_store::gate::contains_owned_sync_entry(&path)
-                        .map_err(|error| {
+                let file_name = entry.file_name();
+                let name = file_name.to_str();
+                let owned = name.is_none_or(crate::cloud_sync_e2ee_store::gate::is_owned_sync_entry);
+                if !owned || name == Some("quarantine") {
+                    continue;
+                }
+                let metadata = crate::fs_ops::symlink_metadata(&path).map_err(|error| {
+                    log::error!(
+                        "[e2ee-adapter] inspect sync entry failed path={} err={error}",
+                        path.display()
+                    );
+                    super::error("local_storage_unavailable")
+                })?;
+                let is_protected_file = name.is_none_or(|entry_name| {
+                    entry_name.ends_with(".enc")
+                        || (entry_name.starts_with("restore-") && entry_name.ends_with(".bin"))
+                });
+                let has_device_bound_state = if metadata.file_type().is_symlink() {
+                    name.is_none_or(|entry_name| {
+                        matches!(
+                            entry_name,
+                            "protected" | "local-migration-protected" | "cloud-v2"
+                        ) || is_protected_file
+                    })
+                } else if metadata.is_dir() {
+                    crate::cloud_sync_e2ee_store::gate::contains_owned_sync_entry(&path).map_err(
+                        |error| {
                             log::error!(
                                 "[e2ee-adapter] inspect protected dir failed path={} err={error}",
                                 path.display()
                             );
                             super::error("local_storage_unavailable")
-                        })?
-                {
+                        },
+                    )?
+                } else {
+                    is_protected_file
+                };
+                if has_device_bound_state {
                     log::error!(
                         "[e2ee-adapter] device-id missing but ciphertext present under {}; recovery required",
                         path.display()
@@ -256,11 +290,15 @@ pub(crate) fn load_device_id(root: &Path) -> SyncResult<String> {
 }
 
 impl ProtectedExtensionStore for LocalStorage {
+    fn bind_recovered_device(&self, id: &str) -> DocumentResult<()> {
+        LocalStorage::bind_recovered_device(self, id).map_err(|_| DocumentError::RecoveryRequired)
+    }
+
     fn read_scope(&self, scope: SyncScope) -> BoxFuture<'_, DocumentResult<Option<SecretJson>>> {
         Box::pin(async move {
             self.read(&scope_bucket(&scope)?, "extensions")
                 .await
-                .map_err(|_| DocumentError::JournalUnavailable)
+                .map_err(|err| map_local_storage_error(&err, DocumentError::JournalUnavailable))
         })
     }
 
@@ -272,7 +310,7 @@ impl ProtectedExtensionStore for LocalStorage {
         Box::pin(async move {
             self.write(&scope_bucket(&scope)?, "extensions", value)
                 .await
-                .map_err(|_| DocumentError::JournalUnavailable)
+                .map_err(|err| map_local_storage_error(&err, DocumentError::JournalUnavailable))
         })
     }
 
@@ -285,11 +323,11 @@ impl ProtectedExtensionStore for LocalStorage {
                 self.read_ui()
                     .await
                     .map(|value| value.map(|envelope| envelope.value))
-                    .map_err(|_| DocumentError::JournalUnavailable)
+                    .map_err(|err| map_local_storage_error(&err, DocumentError::JournalUnavailable))
             } else {
                 self.read("device", key.storage_name())
                     .await
-                    .map_err(|_| DocumentError::JournalUnavailable)
+                    .map_err(|err| map_local_storage_error(&err, DocumentError::JournalUnavailable))
             }
         })
     }
@@ -299,7 +337,7 @@ impl ProtectedExtensionStore for LocalStorage {
             self.key()
                 .await
                 .map(|_| ())
-                .map_err(|_| DocumentError::Locked)
+                .map_err(|err| map_local_storage_error(&err, DocumentError::Locked))
         })
     }
 
@@ -317,11 +355,11 @@ impl ProtectedExtensionStore for LocalStorage {
                 };
                 self.write("device", key.storage_name(), envelope)
                     .await
-                    .map_err(|_| DocumentError::JournalUnavailable)
+                    .map_err(|err| map_local_storage_error(&err, DocumentError::JournalUnavailable))
             } else {
                 self.write("device", key.storage_name(), value)
                     .await
-                    .map_err(|_| DocumentError::JournalUnavailable)
+                    .map_err(|err| map_local_storage_error(&err, DocumentError::JournalUnavailable))
             }
         })
     }
@@ -331,13 +369,16 @@ impl ProtectedExtensionStore for LocalStorage {
             self.read_ui()
                 .await
                 .map(|value| value.map(|envelope| envelope.revision))
-                .map_err(|_| DocumentError::JournalUnavailable)
+                .map_err(|err| map_local_storage_error(&err, DocumentError::JournalUnavailable))
         })
     }
 
     fn journal_protector(&self) -> BoxFuture<'_, DocumentResult<Arc<dyn JournalProtector>>> {
         Box::pin(async move {
-            let key = self.key().await.map_err(|_| DocumentError::Locked)?;
+            let key = self
+                .key()
+                .await
+                .map_err(|err| map_local_storage_error(&err, DocumentError::Locked))?;
             Ok(Arc::new(CryptoJournalProtector::new(key)) as Arc<dyn JournalProtector>)
         })
     }
@@ -402,5 +443,71 @@ impl SyncServiceData for CoreSyncStore {
     }
     fn changes(&self) -> tokio::sync::watch::Receiver<SyncChange> {
         CoreSyncStore::changes(self)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::load_device_id;
+
+    struct TempDir(std::path::PathBuf);
+    impl TempDir {
+        fn new() -> Self {
+            let path = std::env::temp_dir().join(format!(
+                "openless-e2ee-adapter-test-{}",
+                uuid::Uuid::new_v4()
+            ));
+            crate::fs_ops::create_dir_all(&path).unwrap();
+            Self(path)
+        }
+    }
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = crate::fs_ops::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn load_device_id_refuses_to_create_over_v2_cloud_cache_or_orphan_journal() {
+        // 1. Missing device-id with ONLY protected/cloud-v2/*.enc fails closed.
+        let v2_root = TempDir::new();
+        let v2_dir = v2_root.0.join("protected/cloud-v2");
+        crate::fs_ops::create_dir_all(&v2_dir).unwrap();
+        crate::fs_ops::write(v2_dir.join("account-v2.enc"), b"v2-ciphertext").unwrap();
+        assert_eq!(
+            load_device_id(&v2_root.0).unwrap_err().message,
+            "recovery_required"
+        );
+        assert!(!v2_root.0.join("device-id").exists());
+
+        // 2. Missing device-id with ONLY local-migration-protected/cloud-v2/*.enc fails closed.
+        let local_root = TempDir::new();
+        let local_v2 = local_root.0.join("local-migration-protected/cloud-v2");
+        crate::fs_ops::create_dir_all(&local_v2).unwrap();
+        crate::fs_ops::write(local_v2.join("state.enc"), b"local-v2-ciphertext").unwrap();
+        assert_eq!(
+            load_device_id(&local_root.0).unwrap_err().message,
+            "recovery_required"
+        );
+        assert!(!local_root.0.join("device-id").exists());
+
+        // 3. Missing device-id with an orphaned restore-*.bin journal fails closed.
+        let journal_root = TempDir::new();
+        crate::fs_ops::write(journal_root.0.join("restore-scope1.bin"), b"sealed-journal").unwrap();
+        assert_eq!(
+            load_device_id(&journal_root.0).unwrap_err().message,
+            "recovery_required"
+        );
+        assert!(!journal_root.0.join("device-id").exists());
+
+        // 4. Empty protected/cloud-v2/ or foreign decoys do not block first-time creation.
+        let clean_root = TempDir::new();
+        let clean_v2 = clean_root.0.join("protected/cloud-v2");
+        crate::fs_ops::create_dir_all(&clean_v2).unwrap();
+        crate::fs_ops::write(clean_v2.join("desktop.ini"), b"decoy").unwrap();
+        crate::fs_ops::write(clean_root.0.join("generation.json"), b"{}").unwrap();
+        let created = load_device_id(&clean_root.0).unwrap();
+        assert!(openless_sync_client::types::UuidV4::parse(&created).is_ok());
+        assert_eq!(load_device_id(&clean_root.0).unwrap(), created);
     }
 }

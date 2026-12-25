@@ -31,47 +31,49 @@ fn sync_directory(path: &std::path::Path) -> DocumentResult<()> {
     crate::fs_ops::sync_directory(path).map_err(|_| DocumentError::JournalUnavailable)
 }
 
+pub(super) fn load_sealed_journal_file(
+    path: &std::path::Path,
+) -> DocumentResult<Option<SealedJournal>> {
+    match crate::fs_ops::symlink_metadata(path) {
+        Ok(metadata) if metadata.file_type().is_symlink() => {
+            return Err(DocumentError::RecoveryRequired)
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(_) => return Err(DocumentError::JournalUnavailable),
+        _ => {}
+    }
+    let mut bytes = Vec::new();
+    crate::fs_ops::open_file(path)
+        .map_err(|_| DocumentError::JournalUnavailable)?
+        .take((MAX_JOURNAL_BYTES + 129 + 44) as u64)
+        .read_to_end(&mut bytes)
+        .map_err(|_| DocumentError::JournalUnavailable)?;
+    if bytes.len() < 44
+        || bytes.len() > MAX_JOURNAL_BYTES + 128 + 44
+        || !bytes.starts_with(MAGIC)
+    {
+        return Err(DocumentError::RecoveryRequired);
+    }
+    let operation_id = std::str::from_utf8(&bytes[8..44])
+        .map_err(|_| DocumentError::RecoveryRequired)?
+        .to_string();
+    let id = uuid::Uuid::parse_str(&operation_id).map_err(|_| DocumentError::RecoveryRequired)?;
+    if id.get_version() != Some(uuid::Version::Random) || id.to_string() != operation_id {
+        return Err(DocumentError::RecoveryRequired);
+    }
+    Ok(Some(SealedJournal {
+        operation_id,
+        ciphertext: bytes[44..].to_vec(),
+    }))
+}
+
 impl JournalStore for FileJournalStore {
     fn load(&self, scope: SyncScope) -> BoxFuture<'_, DocumentResult<Option<SealedJournal>>> {
         Box::pin(async move {
             let path = self.path(&scope)?;
-            tokio::task::spawn_blocking(move || {
-                match crate::fs_ops::symlink_metadata(&path) {
-                    Ok(metadata) if metadata.file_type().is_symlink() => {
-                        return Err(DocumentError::RecoveryRequired)
-                    }
-                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-                    Err(_) => return Err(DocumentError::JournalUnavailable),
-                    _ => {}
-                }
-                let mut bytes = Vec::new();
-                crate::fs_ops::open_file(path)
-                    .map_err(|_| DocumentError::JournalUnavailable)?
-                    .take((MAX_JOURNAL_BYTES + 129 + 44) as u64)
-                    .read_to_end(&mut bytes)
-                    .map_err(|_| DocumentError::JournalUnavailable)?;
-                if bytes.len() < 44
-                    || bytes.len() > MAX_JOURNAL_BYTES + 128 + 44
-                    || !bytes.starts_with(MAGIC)
-                {
-                    return Err(DocumentError::RecoveryRequired);
-                }
-                let operation_id = std::str::from_utf8(&bytes[8..44])
-                    .map_err(|_| DocumentError::RecoveryRequired)?
-                    .to_string();
-                let id = uuid::Uuid::parse_str(&operation_id)
-                    .map_err(|_| DocumentError::RecoveryRequired)?;
-                if id.get_version() != Some(uuid::Version::Random) || id.to_string() != operation_id
-                {
-                    return Err(DocumentError::RecoveryRequired);
-                }
-                Ok(Some(SealedJournal {
-                    operation_id,
-                    ciphertext: bytes[44..].to_vec(),
-                }))
-            })
-            .await
-            .map_err(|_| DocumentError::JournalUnavailable)?
+            tokio::task::spawn_blocking(move || load_sealed_journal_file(&path))
+                .await
+                .map_err(|_| DocumentError::JournalUnavailable)?
         })
     }
 

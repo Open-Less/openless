@@ -25,6 +25,9 @@ pub use merge::{
     diff_local_replace_documents, diff_sync_documents, record_missing_tombstones, ConflictChoice,
     ConflictReason, ConflictSide, MergePreview, RedactedConflict,
 };
+pub(crate) use restore::{
+    align_receiver_channel_selection, open_sealed_journal, same_logical_image,
+};
 pub use restore::{
     apply_sync_restore, prepare_sync_restore, recover_sync_restore, CryptoJournalProtector,
     JournalProtector, JournalStore, RecoveryOutcome, RestorePlan, RestoreReceipt, SealedJournal,

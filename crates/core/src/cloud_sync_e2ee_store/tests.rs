@@ -2832,3 +2832,874 @@ async fn retired_receiver_reference_is_removed_from_the_prepared_journal_but_for
     fixture.store.recover_registered().await.unwrap();
     assert!(!fixture.store.is_recovering());
 }
+
+/// Models Desktop/Android host credential stores whose reload/export (`migrate_channels`
+/// -> `selected_provider`) recomputes `active` from `first_enabled_channel` by `(order, id)`.
+#[derive(Clone)]
+struct RecomputingHostCredentials {
+    value: Arc<Mutex<SyncCredentials>>,
+    bound_gate: Arc<Mutex<Option<Arc<SyncWriteGate>>>>,
+    replace_calls: Arc<std::sync::atomic::AtomicUsize>,
+    recompute_active: bool,
+}
+
+impl RecomputingHostCredentials {
+    fn new(initial: SyncCredentials, recompute_active: bool) -> Self {
+        Self {
+            value: Arc::new(Mutex::new(initial)),
+            bound_gate: Arc::new(Mutex::new(None)),
+            replace_calls: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+            recompute_active,
+        }
+    }
+
+    fn projected(&self) -> SyncCredentials {
+        let mut snapshot = self.value.lock().unwrap().clone();
+        if !self.recompute_active {
+            return snapshot;
+        }
+        for namespace in [SyncNamespace::Asr, SyncNamespace::Llm] {
+            let summaries: Vec<crate::credentials::ChannelSummary> = snapshot
+                .channels
+                .iter()
+                .filter(|ch| ch.namespace == namespace)
+                .map(|ch| crate::credentials::ChannelSummary {
+                    id: ch.id.clone(),
+                    name: ch.name.clone(),
+                    provider_type: ch.provider_type.clone(),
+                    enabled: ch.enabled,
+                    order: ch.order,
+                    last_test: None,
+                })
+                .collect();
+            let winner = crate::credentials::first_enabled_channel(&summaries)
+                .map(|ch| ch.id.clone())
+                .unwrap_or_default();
+            for ch in snapshot
+                .channels
+                .iter_mut()
+                .filter(|ch| ch.namespace == namespace)
+            {
+                ch.active = ch.enabled && ch.id == winner;
+            }
+        }
+        snapshot
+    }
+}
+
+impl CredentialStore for RecomputingHostCredentials {
+    fn bind_sync_gate(&self, gate: Arc<SyncWriteGate>) -> Result<(), BackendError> {
+        *self.bound_gate.lock().unwrap() = Some(gate);
+        Ok(())
+    }
+    fn status(
+        &self,
+        _: crate::shared_types::UserPreferences,
+    ) -> BoxFuture<'static, Result<crate::shared_types::CredentialsStatus, BackendError>> {
+        unsupported()
+    }
+    fn read(
+        &self,
+        _: CredentialKey,
+    ) -> BoxFuture<'static, Result<Option<SecretValue>, BackendError>> {
+        unsupported()
+    }
+    fn write(&self, _: CredentialKey, _: SecretValue) -> BoxFuture<'static, Result<(), BackendError>> {
+        unsupported()
+    }
+    fn remove(&self, _: CredentialKey) -> BoxFuture<'static, Result<(), BackendError>> {
+        unsupported()
+    }
+    fn export_sync_credentials_readonly(
+        &self,
+    ) -> BoxFuture<'static, Result<SyncCredentials, BackendError>> {
+        let value = self.projected();
+        Box::pin(async move { Ok(value) })
+    }
+    fn export_sync_credentials(
+        &self,
+        permit: &ExclusivePermit,
+    ) -> BoxFuture<'static, Result<SyncCredentials, BackendError>> {
+        let valid = self
+            .bound_gate
+            .lock()
+            .unwrap()
+            .as_ref()
+            .is_some_and(|gate| permit.belongs_to(gate));
+        let value = self.projected();
+        Box::pin(async move {
+            if !valid {
+                return Err(BackendError::new(
+                    BackendErrorCode::InvalidState,
+                    "unbound sync gate",
+                ));
+            }
+            Ok(value)
+        })
+    }
+    fn replace_sync_credentials(
+        &self,
+        value: SyncCredentials,
+        permit: &ExclusivePermit,
+    ) -> BoxFuture<'static, Result<(), BackendError>> {
+        let valid = self
+            .bound_gate
+            .lock()
+            .unwrap()
+            .as_ref()
+            .is_some_and(|gate| permit.belongs_to(gate));
+        let this = self.clone();
+        Box::pin(async move {
+            if !valid {
+                return Err(BackendError::new(
+                    BackendErrorCode::InvalidState,
+                    "unbound sync gate",
+                ));
+            }
+            this.replace_calls
+                .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+            *this.value.lock().unwrap() = value;
+            Ok(())
+        })
+    }
+}
+
+fn channel_pair(
+    id: &str,
+    provider_type: &str,
+    namespace: SyncNamespace,
+    enabled: bool,
+    order: u32,
+    active: bool,
+    accounts: BTreeMap<String, String>,
+) -> (ChannelRecord, ProviderCredentialRecord) {
+    (
+        ChannelRecord {
+            id: id.into(),
+            namespace,
+            provider_type: provider_type.into(),
+            name: id.into(),
+            enabled,
+            order,
+            active,
+            configuration: BTreeMap::new(),
+        },
+        ProviderCredentialRecord {
+            channel_id: id.into(),
+            namespace,
+            accounts,
+        },
+    )
+}
+
+#[tokio::test]
+async fn issue_1521_windows_seeded_foundry_local_asr_yields_to_active_cloud_asr_and_verifies() {
+    for cloud_order in [0_u32, 5_u32] {
+        let temp = Temp::new();
+        let profile = crate::PlatformProfile::windows();
+        let gate = gate::open_for_data_dir(&temp.0).unwrap();
+        let repo = BackendRepositories::open_with_profile(&temp.0, &profile).unwrap();
+        let (foundry_ch, foundry_cred) = channel_pair(
+            "foundry-local-whisper",
+            "foundry-local-whisper",
+            SyncNamespace::Asr,
+            true,
+            0,
+            true,
+            BTreeMap::new(),
+        );
+        let credentials = RecomputingHostCredentials::new(
+            SyncCredentials {
+                channels: vec![foundry_ch],
+                credentials: vec![foundry_cred],
+            },
+            true,
+        );
+        let extensions = Arc::new(Extensions {
+            values: Mutex::new(BTreeMap::from([(
+                "sync-ui-preferences".into(),
+                ui_preferences("en", "medium"),
+            )])),
+            protector: Arc::new(CryptoJournalProtector::new(Arc::new(
+                DerivedKey::from_secret_bytes(Zeroizing::new([41; 32])),
+            ))),
+            key_requested: AtomicBool::new(false),
+            ui_revision: Mutex::new(Some(uuid::Uuid::new_v4().to_string())),
+        });
+        let device = SourceDevice {
+            id: uuid::Uuid::new_v4().to_string(),
+            os: "windows".into(),
+            arch: "x86_64".into(),
+            app_version: "2.0.3-Beta.4".into(),
+        };
+        let scope = SyncScope {
+            service_origin: "https://sync.example.test".into(),
+            owner_github_id: "42".into(),
+            vault_id: uuid::Uuid::new_v4().to_string(),
+            key_id: uuid::Uuid::new_v4().to_string(),
+            device_id: device.id.clone(),
+        };
+        let store = CoreSyncStore::new(
+            repo.clone(),
+            Arc::new(credentials.clone()),
+            temp.0.clone(),
+            device.clone(),
+            gate,
+            extensions,
+            Arc::new(crate::TokioTaskSpawner),
+        )
+        .unwrap();
+        store.bind_runtime_idle_probe(Arc::new(|| true)).unwrap();
+        let effects = TestEffects::default();
+        *effects.gate.lock().unwrap() = Some(Arc::downgrade(&store.inner.gate));
+        store
+            .bind_runtime_effects(Arc::new(effects))
+            .unwrap();
+
+        let before = store.export_scope(scope.clone()).await.unwrap();
+        // Remote snapshot from another PC/macOS with active Volcengine ASR (lexicographically
+        // AFTER "foundry-local-whisper" and optionally at a higher order).
+        let mut desired = before.documents.documents().clone();
+        desired
+            .documents
+            .retain(|doc| !(doc.kind == DocumentKind::DeviceProfile && doc.id == device.id));
+        set_doc(
+            &mut desired,
+            DocumentKind::Channels,
+            "asr:volcengine",
+            json!({
+                "id": "volcengine",
+                "namespace": "asr",
+                "providerType": "volcengine",
+                "name": "Volcengine",
+                "enabled": true,
+                "order": cloud_order,
+                "active": true,
+                "configuration": {}
+            }),
+        );
+        set_doc(
+            &mut desired,
+            DocumentKind::ProviderCredentials,
+            "asr:volcengine",
+            json!({
+                "channelId": "volcengine",
+                "namespace": "asr",
+                "accounts": {"volcengine.api_key": "fixture-secret-key"}
+            }),
+        );
+
+        let context = RestoreContext {
+            scope: scope.clone(),
+            operation_id: uuid::Uuid::new_v4().to_string(),
+            observed_revision: Revision::new(3),
+            local_generation: before.generation,
+            target_device: device.clone(),
+        };
+        let restored = store
+            .restore_scope(validate(desired), context)
+            .await
+            .expect("Windows fresh install with seeded Foundry ASR must restore cloud ASR cleanly");
+
+        let volc = step3_doc(
+            restored.documents.documents(),
+            DocumentKind::Channels,
+            "asr:volcengine",
+        );
+        assert_eq!(volc.value["active"], true);
+        assert_eq!(volc.value["order"], cloud_order);
+
+        let win_profile = step3_doc(
+            restored.documents.documents(),
+            DocumentKind::DeviceProfile,
+            &device.id,
+        );
+        let foundry = &win_profile.value["channels"][0];
+        assert_eq!(foundry["id"], "foundry-local-whisper");
+        assert_eq!(foundry["active"], false);
+        assert_eq!(foundry["enabled"], true);
+        assert!(foundry["order"].as_u64().unwrap() > u64::from(cloud_order));
+
+        // Subsequent export remains 100% idempotent under host `first_enabled_channel` recomputation.
+        let again = store.export_scope(scope).await.unwrap();
+        assert_eq!(
+            again.documents.documents().documents,
+            restored.documents.documents().documents
+        );
+        assert_eq!(repo.preferences.get().active_asr_provider, "volcengine");
+    }
+}
+
+#[tokio::test]
+async fn issue_1519_interrupted_restore_verifies_local_before_or_after_before_rewriting() {
+    for committed in [false, true] {
+        let temp = Temp::new();
+        let profile = crate::PlatformProfile::windows();
+        let gate = gate::open_for_data_dir(&temp.0).unwrap();
+        let repo = BackendRepositories::open_with_profile(&temp.0, &profile).unwrap();
+        let credentials = RecomputingHostCredentials::new(
+            SyncCredentials {
+                channels: vec![],
+                credentials: vec![],
+            },
+            true,
+        );
+        let extensions = Arc::new(Extensions {
+            values: Mutex::new(BTreeMap::from([(
+                "sync-ui-preferences".into(),
+                ui_preferences("en", "medium"),
+            )])),
+            protector: Arc::new(CryptoJournalProtector::new(Arc::new(
+                DerivedKey::from_secret_bytes(Zeroizing::new([43; 32])),
+            ))),
+            key_requested: AtomicBool::new(false),
+            ui_revision: Mutex::new(Some(uuid::Uuid::new_v4().to_string())),
+        });
+        let device = SourceDevice {
+            id: uuid::Uuid::new_v4().to_string(),
+            os: "windows".into(),
+            arch: "x86_64".into(),
+            app_version: "2.0.3-Beta.4".into(),
+        };
+        let scope = SyncScope {
+            service_origin: "https://sync.example.test".into(),
+            owner_github_id: "42".into(),
+            vault_id: uuid::Uuid::new_v4().to_string(),
+            key_id: uuid::Uuid::new_v4().to_string(),
+            device_id: device.id.clone(),
+        };
+        let store = CoreSyncStore::new(
+            repo.clone(),
+            Arc::new(credentials.clone()),
+            temp.0.clone(),
+            device.clone(),
+            gate,
+            extensions.clone(),
+            Arc::new(crate::TokioTaskSpawner),
+        )
+        .unwrap();
+        store.bind_runtime_idle_probe(Arc::new(|| true)).unwrap();
+        let effects = TestEffects::default();
+        *effects.gate.lock().unwrap() = Some(Arc::downgrade(&store.inner.gate));
+        store
+            .bind_runtime_effects(Arc::new(effects.clone()))
+            .unwrap();
+
+        let captured = store.export_scope(scope.clone()).await.unwrap();
+        let before = captured.documents.documents().clone();
+        let mut after = before.clone();
+        if committed {
+            // Simulate a crash after `after` was already durably applied & journal marked Committed,
+            // leaving only `finish_restore` + journal cleanup pending.
+            after = before.clone();
+        } else {
+            set_doc(&mut after, DocumentKind::Preferences, "themeMode", json!("dark"));
+        }
+
+        let op = uuid::Uuid::new_v4().to_string();
+        let permit = store.inner.gate.try_exclusive().unwrap();
+        let local_before = store.capture_local_rollback_state(&permit).unwrap();
+        let journal = json!({
+            "schemaVersion": 1,
+            "scope": scope,
+            "operationId": op,
+            "observedRevision": captured.documents.observed_revision(),
+            "phase": if committed { "committed" } else { "prepared" },
+            "before": before,
+            "after": after,
+            "localBefore": local_before,
+        });
+        let scope_id = state::scope_id(&scope).unwrap();
+        permit.mark_restore_pending(&op, &scope_id, &scope).unwrap();
+        let ciphertext = extensions
+            .protector
+            .seal(&scope, &op, &serde_json::to_vec(&journal).unwrap())
+            .unwrap();
+        store
+            .journal()
+            .save(
+                scope.clone(),
+                SealedJournal {
+                    operation_id: op.clone(),
+                    ciphertext,
+                },
+            )
+            .await
+            .unwrap();
+        permit.mark_journal_ready(&op, &scope_id).unwrap();
+        drop(permit);
+
+        assert_eq!(
+            credentials
+                .replace_calls
+                .load(std::sync::atomic::Ordering::Acquire),
+            0
+        );
+        // Recovery verifies local state already matches target and completes with reload ONLY
+        // (zero redundant destructive credential/repository rewrites).
+        store.recover_registered().await.unwrap();
+        assert_eq!(
+            credentials
+                .replace_calls
+                .load(std::sync::atomic::Ordering::Acquire),
+            0,
+            "matching local image must settle via verification + reload without destructive rewrite"
+        );
+        assert_eq!(effects.targets.lock().unwrap().len(), 1);
+        assert!(!store.is_recovering());
+        assert!(store.journal().load(scope).await.unwrap().is_none());
+    }
+}
+
+#[tokio::test]
+async fn issue_1519_legacy_unaligned_foundry_journal_recovers_cleanly_after_upgrade() {
+    let temp = Temp::new();
+    let profile = crate::PlatformProfile::windows();
+    let gate = gate::open_for_data_dir(&temp.0).unwrap();
+    let repo = BackendRepositories::open_with_profile(&temp.0, &profile).unwrap();
+    let (foundry_ch, foundry_cred) = channel_pair(
+        "foundry-local-whisper",
+        "foundry-local-whisper",
+        SyncNamespace::Asr,
+        true,
+        0,
+        true,
+        BTreeMap::new(),
+    );
+    let credentials = RecomputingHostCredentials::new(
+        SyncCredentials {
+            channels: vec![foundry_ch],
+            credentials: vec![foundry_cred],
+        },
+        true,
+    );
+    let extensions = Arc::new(Extensions {
+        values: Mutex::new(BTreeMap::from([(
+            "sync-ui-preferences".into(),
+            ui_preferences("en", "medium"),
+        )])),
+        protector: Arc::new(CryptoJournalProtector::new(Arc::new(
+            DerivedKey::from_secret_bytes(Zeroizing::new([45; 32])),
+        ))),
+        key_requested: AtomicBool::new(false),
+        ui_revision: Mutex::new(Some(uuid::Uuid::new_v4().to_string())),
+    });
+    let device = SourceDevice {
+        id: uuid::Uuid::new_v4().to_string(),
+        os: "windows".into(),
+        arch: "x86_64".into(),
+        app_version: "2.0.3-Beta.4".into(),
+    };
+    let scope = SyncScope {
+        service_origin: "https://sync.example.test".into(),
+        owner_github_id: "42".into(),
+        vault_id: uuid::Uuid::new_v4().to_string(),
+        key_id: uuid::Uuid::new_v4().to_string(),
+        device_id: device.id.clone(),
+    };
+    let store = CoreSyncStore::new(
+        repo.clone(),
+        Arc::new(credentials),
+        temp.0.clone(),
+        device.clone(),
+        gate,
+        extensions.clone(),
+        Arc::new(crate::TokioTaskSpawner),
+    )
+    .unwrap();
+    store.bind_runtime_idle_probe(Arc::new(|| true)).unwrap();
+    let effects = TestEffects::default();
+    *effects.gate.lock().unwrap() = Some(Arc::downgrade(&store.inner.gate));
+    store.bind_runtime_effects(Arc::new(effects)).unwrap();
+
+    let captured = store.export_scope(scope.clone()).await.unwrap();
+    let before = captured.documents.documents().clone();
+    // Simulate a Beta.4 committed journal where `after` has `volcengine` active at order 0
+    // AND `foundry-local-whisper` enabled at order 0 (active: false), which previously looped forever.
+    let mut after = before.clone();
+    set_doc(
+        &mut after,
+        DocumentKind::Channels,
+        "asr:volcengine",
+        json!({
+            "id": "volcengine",
+            "namespace": "asr",
+            "providerType": "volcengine",
+            "name": "Volcengine",
+            "enabled": true,
+            "order": 0,
+            "active": true,
+            "configuration": {}
+        }),
+    );
+    set_doc(
+        &mut after,
+        DocumentKind::ProviderCredentials,
+        "asr:volcengine",
+        json!({
+            "channelId": "volcengine",
+            "namespace": "asr",
+            "accounts": {"volcengine.api_key": "fixture-secret-key"}
+        }),
+    );
+    let dev_profile = after
+        .documents
+        .iter_mut()
+        .find(|doc| doc.kind == DocumentKind::DeviceProfile && doc.id == device.id)
+        .unwrap();
+    dev_profile.value["channels"][0]["active"] = json!(false);
+    dev_profile.value["channels"][0]["order"] = json!(0);
+
+    let op = uuid::Uuid::new_v4().to_string();
+    let permit = store.inner.gate.try_exclusive().unwrap();
+    let local_before = store.capture_local_rollback_state(&permit).unwrap();
+    let journal = json!({
+        "schemaVersion": 1,
+        "scope": scope,
+        "operationId": op,
+        "observedRevision": captured.documents.observed_revision(),
+        "phase": "committed",
+        "before": before,
+        "after": after,
+        "localBefore": local_before,
+    });
+    let scope_id = state::scope_id(&scope).unwrap();
+    permit.mark_restore_pending(&op, &scope_id, &scope).unwrap();
+    let ciphertext = extensions
+        .protector
+        .seal(&scope, &op, &serde_json::to_vec(&journal).unwrap())
+        .unwrap();
+    store
+        .journal()
+        .save(
+            scope.clone(),
+            SealedJournal {
+                operation_id: op.clone(),
+                ciphertext,
+            },
+        )
+        .await
+        .unwrap();
+    permit.mark_journal_ready(&op, &scope_id).unwrap();
+    drop(permit);
+
+    store
+        .recover_registered()
+        .await
+        .expect("upgraded recovery must align legacy unaligned Foundry channel order");
+    assert!(!store.is_recovering());
+    assert_eq!(repo.preferences.get().active_asr_provider, "volcengine");
+}
+
+#[tokio::test]
+async fn uncertain_interrupted_restore_quarantines_preserves_evidence_and_candidate_replay_keeps_new_history(
+) {
+    let fixture = Fixture::new();
+    // Add an initial history row with local audio marker before the interrupted restore.
+    let pre_id = uuid::Uuid::new_v4().to_string();
+    let pre_row: crate::types::DictationSession = serde_json::from_value(json!({
+        "id": pre_id,
+        "createdAt": "2026-12-25T00:00:00Z",
+        "rawTranscript": "pre-restore",
+        "finalText": "pre-restore",
+        "mode": "raw",
+        "insertStatus": "inserted",
+        "hasAudioRecording": true
+    }))
+    .unwrap();
+    fixture
+        .repo
+        .history
+        .append_with_retention(pre_row, 0, None)
+        .unwrap();
+
+    let captured = fixture.export().await;
+    let before = captured.documents.documents().clone();
+    let mut after = before.clone();
+    set_doc(&mut after, DocumentKind::Preferences, "themeMode", json!("dark"));
+    persist_pending_journal(
+        &fixture,
+        captured.documents.observed_revision(),
+        &before,
+        &after,
+        false,
+    )
+    .await;
+
+    // Simulate a locked/mismatched wrapping key preventing immediate automatic recovery.
+    let locked_extensions = Arc::new(Extensions {
+        values: Mutex::new(fixture.extensions.values.lock().unwrap().clone()),
+        protector: Arc::new(CryptoJournalProtector::new(Arc::new(
+            DerivedKey::from_secret_bytes(Zeroizing::new([99; 32])),
+        ))),
+        key_requested: AtomicBool::new(false),
+        ui_revision: Mutex::new(fixture.extensions.ui_revision.lock().unwrap().clone()),
+    });
+    let locked_store = CoreSyncStore::new(
+        fixture.repo.clone(),
+        Arc::new(fixture.credentials.clone()),
+        fixture._temp.0.clone(),
+        fixture.store.device(),
+        fixture.store.inner.gate.clone(),
+        locked_extensions,
+        Arc::new(crate::TokioTaskSpawner),
+    )
+    .unwrap();
+    locked_store
+        .bind_runtime_idle_probe(Arc::new(|| true))
+        .unwrap();
+    locked_store
+        .bind_runtime_effects(Arc::new(fixture.effects.clone()))
+        .unwrap();
+
+    // Recovery fails closed without deleting journal or clearing fence.
+    assert_eq!(
+        locked_store.recover_registered().await.unwrap_err(),
+        DocumentError::Locked
+    );
+    let report = locked_store.recovery_report().unwrap();
+    assert_eq!(report.kind, LocalRecoveryKind::PendingRestore);
+    assert!(report.sync_fenced);
+    assert!(!report.local_runtime_available);
+    assert!(report.can_retry_recovery);
+    assert!(report.can_quarantine);
+
+    // Quarantine preserves the journal, generation.json, scope.json, manifest.json, and local snapshot,
+    // immediately unblocking runtime & local editing while keeping cloud sync fenced.
+    let q_record = locked_store.quarantine_uncertain_recovery().await.unwrap();
+    assert!(q_record.preserved_journal);
+    assert!(q_record.preserved_local_snapshot);
+    let q_dir = fixture
+        ._temp
+        .0
+        .join("encrypted-sync/quarantine")
+        .join(&q_record.quarantine_id);
+    assert!(q_dir.join("manifest.json").is_file());
+    assert!(q_dir.join("generation.json").is_file());
+    assert!(q_dir.join("scope.json").is_file());
+    assert!(q_dir.join("local-snapshot").is_dir());
+    assert!(fixture
+        .store
+        .journal()
+        .load(fixture.scope.clone())
+        .await
+        .unwrap()
+        .is_none());
+
+    let post_q_report = locked_store.recovery_report().unwrap();
+    assert_eq!(post_q_report.kind, LocalRecoveryKind::Quarantined);
+    assert!(post_q_report.sync_fenced);
+    assert!(post_q_report.local_runtime_available);
+    assert!(post_q_report.local_editing_available);
+    assert!(post_q_report.can_accept_quarantined_local);
+    assert_eq!(
+        locked_store.generation().unwrap_err(),
+        DocumentError::RecoveryRequired
+    );
+    // Automatic recover_registered must NEVER silently clear a quarantined fence.
+    assert_eq!(
+        locked_store.recover_registered().await.unwrap_err(),
+        DocumentError::RecoveryRequired
+    );
+
+    // Local editing AND new dictation history now succeed immediately!
+    fixture
+        .repo
+        .preferences
+        .update(|prefs| prefs.theme_mode = crate::shared_types::ThemeMode::Light)
+        .unwrap();
+    let post_q_history_id = uuid::Uuid::new_v4().to_string();
+    let post_q_row: crate::types::DictationSession = serde_json::from_value(json!({
+        "id": post_q_history_id,
+        "createdAt": "2026-12-25T01:00:00Z",
+        "rawTranscript": "dictated-after-quarantine",
+        "finalText": "dictated-after-quarantine",
+        "mode": "raw",
+        "insertStatus": "inserted",
+        "hasAudioRecording": true
+    }))
+    .unwrap();
+    fixture
+        .repo
+        .history
+        .append_with_retention(post_q_row, 0, None)
+        .unwrap();
+
+    // Once the real wrapping key is unlocked (fixture.store), inspect & replay candidate from quarantine.
+    let summary = fixture
+        .store
+        .inspect_quarantined_recovery(&q_record.quarantine_id)
+        .await
+        .unwrap();
+    assert!(summary.journal_available);
+    assert!(!summary.durable_phase_committed);
+    assert_eq!(summary.local_match, CandidateImageMatch::Diverged);
+
+    fixture
+        .store
+        .retry_quarantined_recovery(
+            &q_record.quarantine_id,
+            QuarantinedRecoveryChoice::RestoreBeforePreservingHistory,
+        )
+        .await
+        .unwrap();
+
+    // Candidate `before` preferences restored (System), AND post-quarantine history NEVER overwritten!
+    assert_eq!(
+        fixture.repo.preferences.get().theme_mode,
+        crate::shared_types::ThemeMode::System
+    );
+    let history = fixture.repo.history.list().unwrap();
+    assert!(
+        history
+            .iter()
+            .any(|row| row.id == post_q_history_id && row.has_audio_recording == Some(true)),
+        "candidate recovery from quarantine must never overwrite dictation history added after quarantine"
+    );
+    assert!(
+        history
+            .iter()
+            .any(|row| row.id == pre_id && row.has_audio_recording == Some(true)),
+        "pre-restore history audio marker must remain intact"
+    );
+    // Quarantine evidence remains preserved on disk and sync fence is cleanly lifted.
+    assert!(q_dir.join("manifest.json").is_file());
+    assert!(!fixture.store.is_recovering());
+    assert!(fixture.store.generation().unwrap() > captured.generation);
+}
+
+#[tokio::test]
+async fn missing_device_id_over_ciphertext_starts_fenced_and_quarantines_without_losing_data() {
+    let temp = Temp::new();
+    let sync_root = temp.0.join("encrypted-sync");
+    let protected = sync_root.join("protected");
+    crate::fs_ops::create_dir_all(&protected).unwrap();
+    crate::fs_ops::write(protected.join("orphan.enc"), b"existing-ciphertext").unwrap();
+
+    let repo = BackendRepositories::open_with_profile(&temp.0, &crate::PlatformProfile::portable())
+        .unwrap();
+    let credentials = TestCredentials {
+        value: Arc::new(Mutex::new(SyncCredentials {
+            channels: vec![],
+            credentials: vec![],
+        })),
+        failures: Arc::new(Mutex::new(VecDeque::new())),
+        read_barrier: Arc::new(Mutex::new(None)),
+        bound_gate: Arc::new(Mutex::new(None)),
+    };
+    let store = crate::cloud_sync_e2ee::build_local_store(
+        &temp.0,
+        repo.clone(),
+        Arc::new(credentials),
+        "2.0.3-test".into(),
+        Arc::new(crate::TokioTaskSpawner),
+    )
+    .expect("missing device-id over ciphertext must open fenced instead of crashing startup");
+    store.bind_runtime_idle_probe(Arc::new(|| true)).unwrap();
+    let effects = TestEffects::default();
+    *effects.gate.lock().unwrap() = Some(Arc::downgrade(&store.inner.gate));
+    store.bind_runtime_effects(Arc::new(effects)).unwrap();
+
+    // Never fabricates a device-id over existing ciphertext!
+    assert!(!sync_root.join("device-id").exists());
+    assert!(protected.join("orphan.enc").is_file());
+    let report = store.recovery_report().unwrap();
+    assert_eq!(report.kind, LocalRecoveryKind::IdentityUnavailable);
+    assert!(report.sync_fenced);
+    assert!(report.local_runtime_available);
+    assert!(report.local_editing_available);
+    assert_eq!(store.generation().unwrap_err(), DocumentError::RecoveryRequired);
+    assert_eq!(
+        store.recover_registered().await.unwrap_err(),
+        DocumentError::RecoveryRequired
+    );
+
+    // Local editing works immediately while sync stays fenced.
+    repo.preferences
+        .update(|prefs| prefs.theme_mode = crate::shared_types::ThemeMode::Dark)
+        .unwrap();
+
+    // Quarantine moves orphan ciphertext into quarantine/<id>/protected/ before minting fresh device-id.
+    let record = store.quarantine_uncertain_recovery().await.unwrap();
+    assert!(record.preserved_protected_cache);
+    assert!(sync_root
+        .join("quarantine")
+        .join(&record.quarantine_id)
+        .join("protected/orphan.enc")
+        .is_file());
+    let new_device_id = crate::fs_ops::read_to_string(sync_root.join("device-id")).unwrap();
+    assert_eq!(new_device_id, store.device().id);
+    assert!(openless_sync_client::types::UuidV4::parse(&new_device_id).is_ok());
+
+    // Sync stays fenced (Quarantined) until explicit reconciliation.
+    assert!(store.is_recovering());
+    store.reconcile_quarantined_local_state().await.unwrap();
+    assert!(!store.is_recovering());
+    assert_eq!(repo.preferences.get().theme_mode, crate::shared_types::ThemeMode::Dark);
+}
+
+#[tokio::test]
+async fn missing_device_id_over_v2_cloud_cache_never_fabricates_identity_and_quarantines_cleanly() {
+    let temp = Temp::new();
+    let sync_root = temp.0.join("encrypted-sync");
+    let v2_cache_dir = sync_root.join("protected/cloud-v2");
+    crate::fs_ops::create_dir_all(&v2_cache_dir).unwrap();
+    let v2_cache_file = v2_cache_dir.join("account-v2-state.enc");
+    crate::fs_ops::write(&v2_cache_file, b"v2-cloud-cache-ciphertext").unwrap();
+
+    let repo = BackendRepositories::open_with_profile(&temp.0, &crate::PlatformProfile::portable())
+        .unwrap();
+    let credentials = TestCredentials {
+        value: Arc::new(Mutex::new(SyncCredentials {
+            channels: vec![],
+            credentials: vec![],
+        })),
+        failures: Arc::new(Mutex::new(VecDeque::new())),
+        read_barrier: Arc::new(Mutex::new(None)),
+        bound_gate: Arc::new(Mutex::new(None)),
+    };
+    let store = crate::cloud_sync_e2ee::build_local_store(
+        &temp.0,
+        repo.clone(),
+        Arc::new(credentials),
+        "2.0.3-test".into(),
+        Arc::new(crate::TokioTaskSpawner),
+    )
+    .expect("missing device-id over protected/cloud-v2/*.enc must open fenced");
+    store.bind_runtime_idle_probe(Arc::new(|| true)).unwrap();
+    let effects = TestEffects::default();
+    *effects.gate.lock().unwrap() = Some(Arc::downgrade(&store.inner.gate));
+    store.bind_runtime_effects(Arc::new(effects)).unwrap();
+
+    // Missing device-id with ONLY protected/cloud-v2/*.enc must never create device-id.
+    assert!(!sync_root.join("device-id").exists());
+    assert!(v2_cache_file.is_file());
+    let report = store.recovery_report().unwrap();
+    assert_eq!(report.kind, LocalRecoveryKind::IdentityUnavailable);
+    assert!(report.sync_fenced);
+    assert!(report.local_runtime_available);
+    assert!(report.local_editing_available);
+    assert_eq!(store.generation().unwrap_err(), DocumentError::RecoveryRequired);
+
+    // Local editing works while fenced; quarantine preserves protected/cloud-v2/*.enc verbatim.
+    repo.preferences
+        .update(|prefs| prefs.theme_mode = crate::shared_types::ThemeMode::Light)
+        .unwrap();
+    let record = store.quarantine_uncertain_recovery().await.unwrap();
+    assert!(record.preserved_protected_cache);
+    let quarantined_v2 = sync_root
+        .join("quarantine")
+        .join(&record.quarantine_id)
+        .join("protected/cloud-v2/account-v2-state.enc");
+    assert_eq!(
+        crate::fs_ops::read(&quarantined_v2).unwrap(),
+        b"v2-cloud-cache-ciphertext"
+    );
+    let fresh_id = crate::fs_ops::read_to_string(sync_root.join("device-id")).unwrap();
+    assert_eq!(fresh_id, store.device().id);
+    assert!(openless_sync_client::types::UuidV4::parse(&fresh_id).is_ok());
+
+    store.reconcile_quarantined_local_state().await.unwrap();
+    assert!(!store.is_recovering());
+    assert_eq!(repo.preferences.get().theme_mode, crate::shared_types::ThemeMode::Light);
+}

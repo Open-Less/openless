@@ -190,7 +190,7 @@ impl CoreSyncStore {
             history_audio_markers,
         })
     }
-    pub(super) fn restore_local_rollback_state(
+    pub(super) fn restore_local_rollback_preferences_only(
         &self,
         value: &SecretJson,
         permit: &ExclusivePermit,
@@ -199,32 +199,6 @@ impl CoreSyncStore {
         if local.schema_version != 1 {
             return Err(DocumentError::Unsupported);
         }
-        // Logical rollback restores the rows first. Require the same complete identity set,
-        // then restore only this receiver's original metadata, never a cloud media flag.
-        let mut history = self
-            .inner
-            .repositories
-            .history
-            .sync_snapshot(permit)
-            .map_err(|_| DocumentError::CaptureFailed)?;
-        let ids: std::collections::BTreeSet<_> =
-            history.iter().map(|record| record.id.as_str()).collect();
-        if ids.len() != history.len()
-            || history.len() != local.history_audio_markers.len()
-            || !ids
-                .iter()
-                .all(|id| local.history_audio_markers.contains_key(*id))
-        {
-            return Err(DocumentError::RecoveryRequired);
-        }
-        for record in &mut history {
-            record.has_audio_recording = local.history_audio_markers[&record.id];
-        }
-        self.inner
-            .repositories
-            .history
-            .sync_replace_all(&history, permit)
-            .map_err(|_| DocumentError::RecoveryRequired)?;
         let mut current = self
             .inner
             .repositories
@@ -261,6 +235,44 @@ impl CoreSyncStore {
             .map_err(|_| DocumentError::RecoveryRequired)
     }
 
+    pub(super) fn restore_local_rollback_state(
+        &self,
+        value: &SecretJson,
+        permit: &ExclusivePermit,
+    ) -> DocumentResult<()> {
+        let local: LocalRollbackState = typed(value.expose())?;
+        if local.schema_version != 1 {
+            return Err(DocumentError::Unsupported);
+        }
+        // Logical rollback restores the rows first. Require the same complete identity set,
+        // then restore only this receiver's original metadata, never a cloud media flag.
+        let mut history = self
+            .inner
+            .repositories
+            .history
+            .sync_snapshot(permit)
+            .map_err(|_| DocumentError::CaptureFailed)?;
+        let ids: std::collections::BTreeSet<_> =
+            history.iter().map(|record| record.id.as_str()).collect();
+        if ids.len() != history.len()
+            || history.len() != local.history_audio_markers.len()
+            || !ids
+                .iter()
+                .all(|id| local.history_audio_markers.contains_key(*id))
+        {
+            return Err(DocumentError::RecoveryRequired);
+        }
+        for record in &mut history {
+            record.has_audio_recording = local.history_audio_markers[&record.id];
+        }
+        self.inner
+            .repositories
+            .history
+            .sync_replace_all(&history, permit)
+            .map_err(|_| DocumentError::RecoveryRequired)?;
+        self.restore_local_rollback_preferences_only(value, permit)
+    }
+
     async fn preflight_native(
         &self,
         scope: &SyncScope,
@@ -268,9 +280,10 @@ impl CoreSyncStore {
         permit: &ExclusivePermit,
         allow_salvage: bool,
     ) -> DocumentResult<NativeRestore> {
+        let device = self.device();
         let mut state = ScopeState::decode(
             scope,
-            self.inner.extensions.read_scope(scope.clone()).await?,
+            self.extensions().read_scope(scope.clone()).await?,
         )?;
         let store = &self.inner.repositories.preferences;
         let current = if allow_salvage {
@@ -321,10 +334,10 @@ impl CoreSyncStore {
                 DocumentKind::UiPreferences => retained.push(doc.clone()),
                 DocumentKind::Channels => channels.push(typed(&doc.value)?),
                 DocumentKind::ProviderCredentials => credentials.push(typed(&doc.value)?),
-                DocumentKind::DeviceProfile if doc.id == self.inner.device.id => {
+                DocumentKind::DeviceProfile if doc.id == device.id => {
                     let profile: DeviceProfileRecord = typed(&doc.value)?;
-                    if profile.device.os != self.inner.device.os
-                        || profile.device.arch != self.inner.device.arch
+                    if profile.device.os != device.os
+                        || profile.device.arch != device.arch
                     {
                         return Err(DocumentError::Unsupported);
                     }
@@ -538,52 +551,53 @@ impl CoreSyncStore {
             .preflight_native(scope, desired, permit, allow_salvage)
             .await?;
         let repositories = &self.inner.repositories;
+        let replace_stage_err = |stage: &'static str, error: crate::BackendError| {
+            log::warn!("[e2ee-restore] stage=replace_native_{stage} code={:?}", error.code);
+            DocumentError::CaptureFailed
+        };
         // The durable before/after journal and recovery marker already exist here.
         repositories
             .vocabulary
             .sync_replace_all(&prepared.dictionary, permit)
-            .map_err(|_| DocumentError::CaptureFailed)?;
+            .map_err(|error| replace_stage_err("vocabulary", error))?;
         repositories
             .correction_rules
             .sync_replace_all(&prepared.corrections, permit)
-            .map_err(|_| DocumentError::CaptureFailed)?;
+            .map_err(|error| replace_stage_err("corrections", error))?;
         repositories
             .history
             .sync_replace_all(&prepared.history, permit)
-            .map_err(|_| DocumentError::CaptureFailed)?;
+            .map_err(|error| replace_stage_err("history", error))?;
         repositories
             .activity
             .sync_replace_records(&prepared.activity, permit)
-            .map_err(|_| DocumentError::CaptureFailed)?;
+            .map_err(|error| replace_stage_err("activity", error))?;
         crate::vocabulary::save_vocab_presets_for_sync(
             &self.inner.data_dir,
             &prepared.presets,
             permit,
         )
-        .map_err(|_| DocumentError::CaptureFailed)?;
+        .map_err(|error| replace_stage_err("vocab_presets", error))?;
         repositories
             .style_packs
             .sync_replace_all(&prepared.styles, permit)
-            .map_err(|_| DocumentError::CaptureFailed)?;
+            .map_err(|error| replace_stage_err("style_packs", error))?;
         repositories
             .preferences
             .sync_replace_raw(prepared.preferences, permit)
-            .map_err(|_| DocumentError::CaptureFailed)?;
+            .map_err(|error| replace_stage_err("preferences", error))?;
         self.inner
             .credentials
             .replace_sync_credentials(prepared.credentials, permit)
             .await
-            .map_err(|_| DocumentError::CaptureFailed)?;
-        self.inner
-            .extensions
+            .map_err(|error| replace_stage_err("credentials", error))?;
+        self.extensions()
             .write_device(DeviceExtensionKey::UiPreferences, prepared.ui)
             .await?;
-        self.inner
-            .extensions
+        self.extensions()
             .write_device(DeviceExtensionKey::WindowPositions, prepared.windows)
             .await?;
-        self.inner
-            .extensions
+        self.extensions()
             .write_scope(scope.clone(), prepared.state.secret_json()?)
             .await
     }

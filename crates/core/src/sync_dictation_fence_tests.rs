@@ -158,3 +158,198 @@ async fn submitted_dictation_restore_fence_covers_final_history() {
         .iter()
         .any(|row| row.id == id.to_string() && row.final_text == "polished"));
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn sync_metadata_anomaly_does_not_block_dictation_while_active_restore_still_fences() {
+    use crate::cloud_sync_e2ee_documents::{
+        parse_sync_documents, DocumentError, RestoreContext, SyncScope,
+    };
+    use openless_sync_client::types::Revision;
+
+    struct NoopEffects;
+    impl crate::config::RestoreRuntimeEffects for NoopEffects {
+        fn apply_target(
+            &self,
+            _: crate::shared_types::UserPreferences,
+        ) -> BoxFuture<'static, Result<(), BackendError>> {
+            boxed(async { Ok(()) })
+        }
+    }
+
+    struct SyncTestCredentials {
+        gate: Mutex<Option<Arc<crate::cloud_sync_e2ee_store::SyncWriteGate>>>,
+        secrets: Mutex<HashMap<String, SecretValue>>,
+    }
+    impl CredentialStore for SyncTestCredentials {
+        fn bind_sync_gate(
+            &self,
+            gate: Arc<crate::cloud_sync_e2ee_store::SyncWriteGate>,
+        ) -> Result<(), BackendError> {
+            *self.gate.lock().unwrap() = Some(gate);
+            Ok(())
+        }
+        fn status(
+            &self,
+            _: UserPreferences,
+        ) -> BoxFuture<'static, Result<CredentialsStatus, BackendError>> {
+            boxed(async { Ok(CredentialsStatus::default()) })
+        }
+        fn read(
+            &self,
+            _: crate::credentials::CredentialKey,
+        ) -> BoxFuture<'static, Result<Option<SecretValue>, BackendError>> {
+            boxed(async { Ok(None) })
+        }
+        fn write(
+            &self,
+            _: crate::credentials::CredentialKey,
+            _: SecretValue,
+        ) -> BoxFuture<'static, Result<(), BackendError>> {
+            boxed(async { Ok(()) })
+        }
+        fn remove(
+            &self,
+            _: crate::credentials::CredentialKey,
+        ) -> BoxFuture<'static, Result<(), BackendError>> {
+            boxed(async { Ok(()) })
+        }
+        fn export_sync_credentials_readonly(
+            &self,
+        ) -> BoxFuture<'static, Result<crate::credentials::SyncCredentials, BackendError>> {
+            boxed(async {
+                Ok(crate::credentials::SyncCredentials {
+                    channels: vec![],
+                    credentials: vec![],
+                })
+            })
+        }
+        fn export_sync_credentials(
+            &self,
+            _: &crate::cloud_sync_e2ee_store::ExclusivePermit,
+        ) -> BoxFuture<'static, Result<crate::credentials::SyncCredentials, BackendError>> {
+            boxed(async {
+                Ok(crate::credentials::SyncCredentials {
+                    channels: vec![],
+                    credentials: vec![],
+                })
+            })
+        }
+        fn replace_sync_credentials(
+            &self,
+            _: crate::credentials::SyncCredentials,
+            _: &crate::cloud_sync_e2ee_store::ExclusivePermit,
+        ) -> BoxFuture<'static, Result<(), BackendError>> {
+            boxed(async { Ok(()) })
+        }
+        fn read_sync_secret(
+            &self,
+            account: crate::credentials::SyncSecretAccount,
+        ) -> BoxFuture<'static, Result<Option<SecretValue>, BackendError>> {
+            let value = self.secrets.lock().unwrap().get(account.as_str()).cloned();
+            boxed(async move { Ok(value) })
+        }
+        fn write_sync_secret(
+            &self,
+            account: crate::credentials::SyncSecretAccount,
+            value: SecretValue,
+        ) -> BoxFuture<'static, Result<(), BackendError>> {
+            self.secrets
+                .lock()
+                .unwrap()
+                .insert(account.as_str().to_string(), value);
+            boxed(async { Ok(()) })
+        }
+    }
+
+    let data = TestDataDir::new("sync-anomaly-dictation");
+    // Seed a corrupt generation.json (no live restore journal) before backend construction.
+    let sync_dir = data.path().join("encrypted-sync");
+    crate::fs_ops::create_dir_all(&sync_dir).unwrap();
+    crate::fs_ops::write(sync_dir.join("generation.json"), b"{corrupt-json").unwrap();
+
+    let mut deps = BackendDependencies::unsupported();
+    deps.dictation_engine = Arc::new(FakeEngine);
+    deps.credential_store = Arc::new(SyncTestCredentials {
+        gate: Mutex::new(None),
+        secrets: Mutex::new(HashMap::new()),
+    });
+    let backend = Arc::new(
+        OpenLessBackend::new(
+            BackendConfig {
+                data_dir: data.path().into(),
+                ..BackendConfig::default()
+            },
+            deps,
+        )
+        .unwrap(),
+    );
+    backend
+        .bind_restore_runtime_effects(Arc::new(NoopEffects))
+        .unwrap();
+    backend.start().await.unwrap();
+    backend.ensure_runtime_ready().unwrap();
+
+    let report = backend.local_sync_recovery_report().unwrap();
+    assert!(report.sync_fenced);
+    assert!(report.local_runtime_available);
+    assert!(report.local_editing_available);
+
+    // Full dictation + final history persistence must succeed even while sync is fenced.
+    let session = backend
+        .start_dictation_with_options(DictationStartOptions {
+            output_target: DictationOutputTarget::QuickNote,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    backend.stop_dictation_session(session).await.unwrap();
+    assert!(backend
+        .list_history()
+        .unwrap()
+        .iter()
+        .any(|row| row.id == session.to_string() && row.final_text == "polished"));
+
+    // Quarantine and explicitly reconcile so normal atomic restore fencing can be verified.
+    backend.quarantine_local_sync_recovery().await.unwrap();
+    backend.accept_quarantined_local_state().await.unwrap();
+    assert!(!backend.local_sync_recovery_report().unwrap().sync_fenced);
+
+    // Active dictation must still reject concurrent atomic restore with RuntimeBusy.
+    let active = backend
+        .start_dictation_with_options(DictationStartOptions {
+            output_target: DictationOutputTarget::QuickNote,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    let store = backend.local_migration_store.as_ref().unwrap();
+    let device = store.device();
+    let documents = parse_sync_documents(
+        &serde_json::to_vec(&serde_json::json!({
+            "schemaVersion":1, "exportedAt":"2026-12-25T00:00:00Z", "sourceDevice":device,
+            "documents":[], "tombstones":[]
+        }))
+        .unwrap(),
+        Revision::new(0),
+    )
+    .unwrap();
+    let scope = SyncScope {
+        service_origin: "https://sync.example.test".into(),
+        owner_github_id: "42".into(),
+        vault_id: uuid::Uuid::new_v4().to_string(),
+        key_id: uuid::Uuid::new_v4().to_string(),
+        device_id: store.device().id.clone(),
+    };
+    let context = RestoreContext {
+        scope,
+        operation_id: uuid::Uuid::new_v4().to_string(),
+        observed_revision: Revision::new(0),
+        local_generation: store.generation().unwrap(),
+        target_device: store.device(),
+    };
+    assert_eq!(
+        store.restore_scope(documents, context).await.unwrap_err(),
+        DocumentError::RuntimeBusy
+    );
+    backend.stop_dictation_session(active).await.unwrap();
+}

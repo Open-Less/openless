@@ -46,8 +46,13 @@ impl VoiceSessionGate {
     }
 
     pub(crate) fn runtime_restore_idle(&self) -> bool {
-        self.active.lock().is_ok_and(|active| active.is_none())
-            && self.submitted.lock().is_ok_and(|submitted| submitted.is_empty())
+        let Ok(active) = self.active.lock() else {
+            return false;
+        };
+        let Ok(submitted) = self.submitted.lock() else {
+            return false;
+        };
+        active.is_none() && submitted.is_empty()
     }
 
     pub(crate) fn submit(&self, session_id: SessionId) {
@@ -521,6 +526,29 @@ mod tests {
         let task = spawner.tasks.lock().unwrap().pop().unwrap();
         task.await;
         cleanup.await.unwrap();
+        assert!(gate.runtime_restore_idle());
+    }
+
+    #[test]
+    fn runtime_restore_idle_covers_active_to_submitted_transition_without_gap() {
+        let gate = Arc::new(VoiceSessionGate::default());
+        let first = SessionId::new();
+        let second = SessionId::new();
+        gate.acquire(first, VoiceSessionKind::Dictation).unwrap();
+        let hold = gate.hold_resources(first).unwrap();
+        assert!(!gate.runtime_restore_idle());
+
+        gate.submit(first);
+        assert!(gate.microphone_available());
+        assert!(!gate.runtime_restore_idle());
+
+        // Starting a second dictation while the first is submitted works and stays non-idle.
+        gate.acquire(second, VoiceSessionKind::Dictation).unwrap();
+        gate.release(first);
+        assert!(!gate.runtime_restore_idle());
+        drop(hold);
+        assert!(!gate.runtime_restore_idle());
+        gate.release(second);
         assert!(gate.runtime_restore_idle());
     }
 }

@@ -3882,7 +3882,7 @@ impl OpenLessBackend {
             )?);
             deps.services.marketplace = marketplace.clone();
             if let Some(sync_config) = sync_config {
-                let (service, store) = crate::cloud_sync_e2ee::build(
+                match crate::cloud_sync_e2ee::build(
                     sync_config,
                     mobile_product_whitelist,
                     &config.data_dir,
@@ -3892,9 +3892,21 @@ impl OpenLessBackend {
                     github_client_id,
                     BackendEventPublisher::new(Arc::clone(&events)),
                     Arc::clone(&deps.task_spawner),
-                )?;
-                encrypted_sync = Some(service);
-                encrypted_sync_store = Some(store);
+                ) {
+                    Ok((service, store)) => {
+                        encrypted_sync = Some(service);
+                        encrypted_sync_store = Some(store);
+                    }
+                    Err(error) if error.code == BackendErrorCode::Unsupported => {
+                        return Err(error);
+                    }
+                    Err(error) => {
+                        log::warn!(
+                            "[core] encrypted sync unavailable at startup ({:?}); continuing without blocking local runtime",
+                            error.code
+                        );
+                    }
+                }
             }
         }
         let local_migration_store = if restore_guard.is_some() {
@@ -3903,13 +3915,22 @@ impl OpenLessBackend {
         } else if let Some(store) = &encrypted_sync_store {
             Some(Arc::clone(store))
         } else {
-            Some(crate::cloud_sync_e2ee::build_local_store(
+            match crate::cloud_sync_e2ee::build_local_store(
                 &config.data_dir,
                 repositories.clone(),
                 Arc::clone(&deps.credential_store),
                 env!("CARGO_PKG_VERSION").into(),
                 Arc::clone(&deps.task_spawner),
-            )?)
+            ) {
+                Ok(store) => Some(store),
+                Err(error) => {
+                    log::warn!(
+                        "[core] local sync store unavailable at startup ({:?}); continuing without blocking local runtime",
+                        error.code
+                    );
+                    None
+                }
+            }
         };
         match (
             deps.selection_runtime.take(),
@@ -3987,13 +4008,7 @@ impl OpenLessBackend {
         {
             let guard: crate::domains::RuntimeRestoreGuard = if let Some(guard) = restore_guard {
                 guard
-            } else {
-                let store = local_migration_store.as_ref().ok_or_else(|| {
-                    BackendError::new(
-                        BackendErrorCode::InvalidState,
-                        "local migration is unavailable",
-                    )
-                })?;
+            } else if let Some(store) = &local_migration_store {
                 let weak_store = Arc::downgrade(store);
                 Arc::new(move || {
                     let store = weak_store.upgrade().ok_or_else(|| {
@@ -4009,6 +4024,10 @@ impl OpenLessBackend {
                         )
                     })
                 })
+            } else {
+                // Sync store could not initialize (e.g. broken encrypted-sync/ directory);
+                // no atomic restore can run, so never block local dictation/runtime.
+                Arc::new(|| Ok(()))
             };
             voice_sessions.bind_restore_guard(Arc::clone(&guard))?;
             runtime_start_work.bind(Arc::clone(&guard), Arc::clone(&deps.task_spawner))?;
@@ -4135,15 +4154,106 @@ impl OpenLessBackend {
         if let Some(error) = &self.startup_error {
             return Err(error.clone());
         }
-        self.local_migration_store()?
-            .ensure_runtime_available()
-            .map_err(|_| {
+        if let Some(store) = self.local_migration_store.as_deref() {
+            store.ensure_runtime_available().map_err(|_| {
                 BackendError::new(
                     BackendErrorCode::Busy,
                     "encrypted sync restore must finish before starting runtime work",
                 )
             })?;
+        }
         Ok(())
+    }
+
+    pub fn local_sync_recovery_report(
+        &self,
+    ) -> Result<crate::cloud_sync_e2ee_store::LocalRecoveryReport, BackendError> {
+        self.local_migration_store()?
+            .recovery_report()
+            .map_err(crate::cloud_sync_e2ee::document_error)
+    }
+
+    /// Retry local crash-recovery/reconciliation offline without touching the network.
+    pub async fn retry_local_sync_recovery(
+        &self,
+    ) -> Result<crate::cloud_sync_e2ee_store::LocalRecoveryReport, BackendError> {
+        let store = self.local_migration_store()?;
+        store
+            .recover_registered()
+            .await
+            .map_err(crate::cloud_sync_e2ee::document_error)?;
+        self.refresh_runtime_after_local_recovery().await;
+        store
+            .recovery_report()
+            .map_err(crate::cloud_sync_e2ee::document_error)
+    }
+
+    /// Preserve uncertain sync recovery artifacts in quarantine and immediately unblock
+    /// local runtime (dictation) and local editing while keeping cloud sync fenced.
+    pub async fn quarantine_local_sync_recovery(
+        &self,
+    ) -> Result<crate::cloud_sync_e2ee_store::QuarantineRecord, BackendError> {
+        self.local_migration_store()?
+            .quarantine_uncertain_recovery()
+            .await
+            .map_err(crate::cloud_sync_e2ee::document_error)
+    }
+
+    /// Validate local stores & credentials and lift a quarantined cloud sync fence while
+    /// keeping the preserved quarantine directory on disk as evidence.
+    pub async fn accept_quarantined_local_state(
+        &self,
+    ) -> Result<crate::cloud_sync_e2ee_store::LocalRecoveryReport, BackendError> {
+        let store = self.local_migration_store()?;
+        store
+            .reconcile_quarantined_local_state()
+            .await
+            .map_err(crate::cloud_sync_e2ee::document_error)?;
+        self.refresh_runtime_after_local_recovery().await;
+        store
+            .recovery_report()
+            .map_err(crate::cloud_sync_e2ee::document_error)
+    }
+
+    pub async fn inspect_quarantined_sync_recovery(
+        &self,
+        quarantine_id: &str,
+    ) -> Result<crate::cloud_sync_e2ee_store::QuarantinedCandidateSummary, BackendError> {
+        self.local_migration_store()?
+            .inspect_quarantined_recovery(quarantine_id)
+            .await
+            .map_err(crate::cloud_sync_e2ee::document_error)
+    }
+
+    pub async fn retry_quarantined_sync_recovery(
+        &self,
+        quarantine_id: &str,
+        choice: crate::cloud_sync_e2ee_store::QuarantinedRecoveryChoice,
+    ) -> Result<crate::cloud_sync_e2ee_store::LocalRecoveryReport, BackendError> {
+        let store = self.local_migration_store()?;
+        store
+            .retry_quarantined_recovery(quarantine_id, choice)
+            .await
+            .map_err(crate::cloud_sync_e2ee::document_error)?;
+        self.refresh_runtime_after_local_recovery().await;
+        store
+            .recovery_report()
+            .map_err(crate::cloud_sync_e2ee::document_error)
+    }
+
+    async fn refresh_runtime_after_local_recovery(&self) {
+        self.reset_restored_runtime_preferences();
+        let preferences = self.get_preferences();
+        if let Ok(credentials) = crate::provider_resolution::credentials_status(
+            self.deps.credential_store.as_ref(),
+            preferences,
+        )
+        .await
+        {
+            if let Ok(mut state) = self.state.write() {
+                state.credentials = credentials;
+            }
+        }
     }
 
     fn voice_activation_intent(&self) -> (bool, bool, u64) {
@@ -5993,21 +6103,37 @@ impl OpenLessBackend {
         let warmed =
             crate::provider_resolution::credentials_status(self.deps.credential_store.as_ref(), before)
                 .await;
-        if let Some(sync) = &self.encrypted_sync {
+        let recovery_was_pending = self
+            .local_migration_store
+            .as_deref()
+            .is_some_and(|store| store.is_recovering());
+        let recovery_settled = if let Some(sync) = &self.encrypted_sync {
             // Keep Settings available even after a denied/failed warm read.
             // The service records its own retryable recovery/storage error;
-            // runtime admission remains fenced until recovery is complete.
-            let _ = sync.start(Arc::clone(&self.deps.task_spawner)).await;
-        } else {
+            // only an active/unresolved atomic restore fences runtime admission.
+            sync.start(Arc::clone(&self.deps.task_spawner)).await.is_ok()
+        } else if let Some(store) = self.local_migration_store.as_deref() {
             // Local migration has the same crash journal as cloud sync, but it
             // has no service startup hook when the user is signed out.
-            let _ = self.local_migration_store()?.recover_registered().await;
-        }
+            store.recover_registered().await.is_ok()
+        } else {
+            false
+        };
         let preferences = self.get_preferences();
         let status = match warmed {
             // Recovery can replace both preferences and credentials. Recompute
             // from the new in-memory target after it has settled.
-            Ok(_) if self.encrypted_sync.is_some() => {
+            Ok(_)
+                if self.encrypted_sync.is_some()
+                    || (recovery_was_pending && recovery_settled) =>
+            {
+                crate::provider_resolution::credentials_status(
+                    self.deps.credential_store.as_ref(),
+                    preferences.clone(),
+                )
+                .await
+            }
+            Err(_) if recovery_was_pending && recovery_settled => {
                 crate::provider_resolution::credentials_status(
                     self.deps.credential_store.as_ref(),
                     preferences.clone(),
@@ -22497,6 +22623,7 @@ mod tests {
         )
         .unwrap();
         let store = backend.encrypted_sync_store.as_ref().unwrap();
+        assert!(store.is_recovering());
         assert_eq!(
             store.recover_registered().await.unwrap_err(),
             DocumentError::RuntimeBusy
@@ -22511,6 +22638,21 @@ mod tests {
             .unwrap(),
             before
         );
+        // Orphaned ordinary mutation fences sync without permanently blocking local runtime.
+        backend.ensure_runtime_ready().unwrap();
+        // An active exclusive restore or unresolved pending restore MUST block runtime admission.
+        let scope = crate::cloud_sync_e2ee_documents::SyncScope {
+            service_origin: "https://sync.example".into(),
+            owner_github_id: "42".into(),
+            vault_id: uuid::Uuid::new_v4().to_string(),
+            key_id: uuid::Uuid::new_v4().to_string(),
+            device_id: store.device().id.clone(),
+        };
+        let permit = gate.try_exclusive_recovery().unwrap();
+        permit
+            .mark_restore_pending(&uuid::Uuid::new_v4().to_string(), "scope-pending", &scope)
+            .unwrap();
+        drop(permit);
         assert_eq!(
             backend.ensure_runtime_ready().unwrap_err().code,
             BackendErrorCode::Busy
@@ -22528,7 +22670,13 @@ mod tests {
         let backend = runtime_restore_backend();
         let gate = crate::cloud_sync_e2ee_store::gate::open_for_data_dir(backend._data_dir.path())
             .unwrap();
+        // Orphaned ordinary mutation must NOT permanently block dictation or local edits.
         drop(gate.begin_mutation().unwrap());
+        assert!(backend.encrypted_sync_store.as_ref().unwrap().is_recovering());
+        backend.ensure_runtime_ready().unwrap();
+
+        // Active atomic restore (exclusive permit) MUST block all configured runtime starts.
+        let exclusive = gate.try_exclusive_recovery().unwrap();
         assert_eq!(
             backend.start_dictation().await.unwrap_err().code,
             BackendErrorCode::Busy
@@ -22576,6 +22724,107 @@ mod tests {
             BackendErrorCode::Busy
         );
         assert_eq!(backend.snapshot().dictation.phase, DictationPhase::Idle);
+        drop(exclusive);
+
+        // Unresolved pending restore also blocks runtime starts until recovered or quarantined.
+        let store = backend.encrypted_sync_store.as_ref().unwrap();
+        let scope = crate::cloud_sync_e2ee_documents::SyncScope {
+            service_origin: "https://sync.example".into(),
+            owner_github_id: "42".into(),
+            vault_id: uuid::Uuid::new_v4().to_string(),
+            key_id: uuid::Uuid::new_v4().to_string(),
+            device_id: store.device().id.clone(),
+        };
+        let permit = gate.try_exclusive_recovery().unwrap();
+        permit
+            .mark_restore_pending(&uuid::Uuid::new_v4().to_string(), "scope-pending", &scope)
+            .unwrap();
+        drop(permit);
+        assert_eq!(
+            backend.start_dictation().await.unwrap_err().code,
+            BackendErrorCode::Busy
+        );
+        // Preserved quarantine immediately unblocks runtime & local editing while sync stays fenced.
+        backend.quarantine_local_sync_recovery().await.unwrap();
+        backend.ensure_runtime_ready().unwrap();
+        let report = backend.local_sync_recovery_report().unwrap();
+        assert_eq!(
+            report.kind,
+            crate::cloud_sync_e2ee_store::LocalRecoveryKind::Quarantined
+        );
+        assert!(report.sync_fenced);
+        assert!(report.local_runtime_available);
+        assert!(report.local_editing_available);
+    }
+
+    #[tokio::test]
+    async fn startup_and_offline_editing_survive_corrupt_generation_and_missing_device_id() {
+        for corrupt_mode in ["corrupt_generation", "missing_device_id"] {
+            let data_dir = TestDataDir::new(&format!("startup-sync-fault-{corrupt_mode}"));
+            let sync_dir = data_dir.path().join("encrypted-sync");
+            crate::fs_ops::create_dir_all(sync_dir.join("protected")).unwrap();
+            if corrupt_mode == "corrupt_generation" {
+                crate::fs_ops::write(sync_dir.join("generation.json"), b"{not-json").unwrap();
+            } else {
+                crate::fs_ops::write(
+                    sync_dir.join("protected/orphan.enc"),
+                    b"existing-ciphertext",
+                )
+                .unwrap();
+            }
+
+            let mut deps = BackendDependencies::unsupported();
+            deps.dictation_engine = Arc::new(FakeEngine);
+            deps.credential_store =
+                Arc::new(crate::credentials::InMemoryCredentialStore::default());
+            deps.marketplace_config = Some(
+                crate::marketplace::MarketplaceConfig::new("https://market.example")
+                    .unwrap()
+                    .with_encrypted_sync(crate::cloud_sync_e2ee::EncryptedSyncConfig {
+                        service_origin: "https://sync.example".into(),
+                        app_version: "startup-test".into(),
+                    }),
+            );
+            let backend = OpenLessBackend::new(
+                BackendConfig {
+                    data_dir: data_dir.path().into(),
+                    ..BackendConfig::default()
+                },
+                deps,
+            )
+            .expect("sync metadata/identity fault must not brick OpenLessBackend::new");
+            backend.start().await.expect("offline startup must succeed");
+            backend.ensure_runtime_ready().unwrap();
+
+            // Local editing works immediately offline while cloud sync reports RecoveryRequired.
+            let mut prefs = backend.get_preferences();
+            prefs.theme_mode = crate::shared_types::ThemeMode::Dark;
+            backend
+                .update_settings(
+                    prefs,
+                    crate::SettingsUpdateOptions::STRICT,
+                    &crate::NoopSettingsRuntime,
+                )
+                .unwrap();
+            assert_eq!(
+                backend.get_preferences().theme_mode,
+                crate::shared_types::ThemeMode::Dark
+            );
+            let status = backend.cloud_sync_e2ee_status().unwrap();
+            assert!(status.recovery_required);
+            assert_eq!(
+                status.sync_state,
+                crate::cloud_sync_e2ee::SyncState::RecoveryRequired
+            );
+            if corrupt_mode == "missing_device_id" {
+                assert!(!sync_dir.join("device-id").exists());
+            } else {
+                assert_eq!(
+                    crate::fs_ops::read(sync_dir.join("generation.json")).unwrap(),
+                    b"{not-json"
+                );
+            }
+        }
     }
 
     #[tokio::test]

@@ -149,7 +149,7 @@ pub(crate) fn gate_for_path(path: &Path) -> DocumentResult<Option<Arc<SyncWriteG
 
 pub fn recovery_pending_for_path(path: &Path) -> bool {
     match gate_for_path(path) {
-        Ok(Some(gate)) => gate.recovery_required().unwrap_or(true),
+        Ok(Some(gate)) => gate.pending_restore_active(),
         Ok(None) => false,
         Err(_) => true,
     }
@@ -336,6 +336,41 @@ pub struct GateRestoreReceipt {
     pub committed: bool,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct QuarantinedRecoveryMarker {
+    pub quarantine_id: String,
+    pub reason: String,
+    pub created_at: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub previous_operation_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub previous_scope_id: Option<String>,
+    #[serde(default)]
+    pub preserved_journal: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PendingRestoreInfo {
+    pub operation_id: String,
+    pub scope_id: String,
+    pub scope: SyncScope,
+    pub journal_ready: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum GateRecoveryState {
+    Clean,
+    SyncMetadataDirty {
+        metadata_fault: bool,
+        identity_fault: bool,
+        io_fault: bool,
+        incomplete_mutations: usize,
+    },
+    PendingRestore(PendingRestoreInfo),
+    Quarantined(QuarantinedRecoveryMarker),
+}
+
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct PendingRestore {
@@ -353,14 +388,21 @@ struct PersistedState {
     incomplete_mutations: BTreeSet<String>,
     pending_restore: Option<PendingRestore>,
     completed_restores: BTreeMap<String, GateRestoreReceipt>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    quarantined_recovery: Option<QuarantinedRecoveryMarker>,
 }
 
 struct State {
     stored: PersistedState,
-    active: BTreeSet<String>,
+    active_tracked: BTreeSet<String>,
+    active_degraded: BTreeSet<String>,
     exclusive: bool,
     exclusive_lease: Weak<ExclusiveLease>,
     io_fault: bool,
+    degraded_writes_occurred: bool,
+    metadata_fault: bool,
+    metadata_fault_has_journal: bool,
+    identity_fault: bool,
     epoch: u64,
     pending_change: Option<ChangeOrigin>,
 }
@@ -369,7 +411,13 @@ pub struct SyncWriteGate {
     path: PathBuf,
     state: Mutex<State>,
     changes: watch::Sender<SyncChange>,
+    /// Sync recovery fence: true whenever cloud sync cannot trust generation / must recover.
     runtime_blocked: AtomicBool,
+    /// Atomic restore fence: true only while an exclusive restore is running OR an unresolved
+    /// non-quarantined pending restore (or metadata fault alongside a live restore journal) exists.
+    restore_fenced: AtomicBool,
+    /// Unresolved pending restore on disk (inhibits constructor salvage/migration of originals).
+    pending_restore_flag: AtomicBool,
 }
 
 fn contains_existing_sync_state(directory: &Path) -> DocumentResult<bool> {
@@ -393,66 +441,164 @@ fn contains_existing_sync_state(directory: &Path) -> DocumentResult<bool> {
     Ok(false)
 }
 
+fn directory_has_restore_journal(directory: &Path) -> bool {
+    match crate::fs_ops::read_dir(directory) {
+        Ok(entries) => entries.flatten().any(|entry| {
+            entry
+                .file_name()
+                .to_str()
+                .is_some_and(|name| name.starts_with("restore-") && name.ends_with(".bin"))
+        }),
+        Err(_) => false,
+    }
+}
+
+fn default_persisted_state() -> PersistedState {
+    PersistedState {
+        schema_version: 1,
+        generation: Revision::new(0),
+        incomplete_mutations: BTreeSet::new(),
+        pending_restore: None,
+        completed_restores: BTreeMap::new(),
+        quarantined_recovery: None,
+    }
+}
+
+fn has_active_writers(state: &State) -> bool {
+    !state.active_tracked.is_empty() || !state.active_degraded.is_empty()
+}
+
+fn sync_recovery_needed(state: &State) -> bool {
+    state.io_fault
+        || state.degraded_writes_occurred
+        || state.metadata_fault
+        || state.identity_fault
+        || orphaned(state)
+        || state.stored.pending_restore.is_some()
+        || state.stored.quarantined_recovery.is_some()
+}
+
+fn pending_restore_on_disk(state: &State) -> bool {
+    state.stored.pending_restore.is_some()
+        || (state.metadata_fault && state.metadata_fault_has_journal)
+}
+
+fn restore_fence_needed(state: &State) -> bool {
+    state.exclusive || pending_restore_on_disk(state)
+}
+
 impl SyncWriteGate {
     pub fn open(state_path: PathBuf) -> DocumentResult<Arc<Self>> {
         let initialized_path = state_path.with_extension("initialized");
-        let stored = match crate::fs_ops::read(&state_path) {
-            Ok(bytes) => decode(&bytes)?,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                let directory = state_path
-                    .parent()
-                    .ok_or(DocumentError::JournalUnavailable)?;
-                if crate::fs_ops::exists(&initialized_path).unwrap_or(false)
-                    || (directory.file_name().and_then(|name| name.to_str())
-                        == Some("encrypted-sync")
-                        && contains_existing_sync_state(directory)?)
-                {
-                    return Err(DocumentError::RecoveryRequired);
+        let directory = state_path
+            .parent()
+            .ok_or(DocumentError::JournalUnavailable)?;
+
+        let mut io_fault = false;
+        let mut metadata_fault = false;
+        let mut metadata_fault_has_journal = false;
+
+        let is_symlink = crate::fs_ops::symlink_metadata(&state_path)
+            .is_ok_and(|metadata| metadata.file_type().is_symlink());
+
+        let stored = if is_symlink {
+            log::warn!("[e2ee-gate] generation state path is a symlink; opening fenced without touching disk");
+            metadata_fault = true;
+            io_fault = true;
+            metadata_fault_has_journal = directory_has_restore_journal(directory);
+            default_persisted_state()
+        } else {
+            match crate::fs_ops::read(&state_path) {
+                Ok(bytes) => match decode(&bytes) {
+                    Ok(parsed) => parsed,
+                    Err(_) => {
+                        log::warn!("[e2ee-gate] corrupt or unreadable generation state; opening fenced without overwriting");
+                        metadata_fault = true;
+                        io_fault = true;
+                        metadata_fault_has_journal = directory_has_restore_journal(directory);
+                        default_persisted_state()
+                    }
+                },
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                    let existing = crate::fs_ops::exists(&initialized_path).unwrap_or(false)
+                        || (directory.file_name().and_then(|name| name.to_str())
+                            == Some("encrypted-sync")
+                            && contains_existing_sync_state(directory).unwrap_or(true));
+                    if existing {
+                        log::warn!("[e2ee-gate] generation counter missing over existing sync state; opening fenced without resetting");
+                        metadata_fault = true;
+                        io_fault = true;
+                        metadata_fault_has_journal = directory_has_restore_journal(directory);
+                        default_persisted_state()
+                    } else {
+                        let initial = default_persisted_state();
+                        let init_ok = crate::persistence::atomic_write(
+                            &initialized_path,
+                            b"openless-sync-generation-v1",
+                        )
+                        .is_ok();
+                        let persist_ok = init_ok && persist(&state_path, &initial).is_ok();
+                        if !persist_ok {
+                            log::warn!("[e2ee-gate] failed to initialize generation state; opening fenced");
+                            metadata_fault = true;
+                            io_fault = true;
+                            metadata_fault_has_journal = directory_has_restore_journal(directory);
+                        }
+                        initial
+                    }
                 }
-                crate::persistence::atomic_write(&initialized_path, b"openless-sync-generation-v1")
-                    .map_err(|_| DocumentError::JournalUnavailable)?;
-                let state = PersistedState {
-                    schema_version: 1,
-                    generation: Revision::new(0),
-                    incomplete_mutations: BTreeSet::new(),
-                    pending_restore: None,
-                    completed_restores: BTreeMap::new(),
-                };
-                persist(&state_path, &state)?;
-                state
+                Err(_) => {
+                    log::warn!("[e2ee-gate] cannot read generation state; opening fenced without overwriting");
+                    metadata_fault = true;
+                    io_fault = true;
+                    metadata_fault_has_journal = directory_has_restore_journal(directory);
+                    default_persisted_state()
+                }
             }
-            Err(_) => return Err(DocumentError::JournalUnavailable),
         };
-        if !crate::fs_ops::exists(&initialized_path).unwrap_or(false) {
-            crate::persistence::atomic_write(&initialized_path, b"openless-sync-generation-v1")
-                .map_err(|_| DocumentError::JournalUnavailable)?;
+
+        if !metadata_fault && !crate::fs_ops::exists(&initialized_path).unwrap_or(false) {
+            if crate::persistence::atomic_write(&initialized_path, b"openless-sync-generation-v1")
+                .is_err()
+            {
+                io_fault = true;
+            }
         }
+
         let (changes, _) = watch::channel(SyncChange {
             generation: stored.generation,
             origin: ChangeOrigin::Recovery,
         });
-        let runtime_blocked = AtomicBool::new(
-            !stored.incomplete_mutations.is_empty() || stored.pending_restore.is_some(),
-        );
+        let initial_state = State {
+            stored,
+            active_tracked: BTreeSet::new(),
+            active_degraded: BTreeSet::new(),
+            exclusive: false,
+            exclusive_lease: Weak::new(),
+            io_fault,
+            degraded_writes_occurred: false,
+            metadata_fault,
+            metadata_fault_has_journal,
+            identity_fault: false,
+            epoch: 0,
+            pending_change: None,
+        };
+        let runtime_blocked = AtomicBool::new(sync_recovery_needed(&initial_state));
+        let restore_fenced = AtomicBool::new(restore_fence_needed(&initial_state));
+        let pending_restore_flag = AtomicBool::new(pending_restore_on_disk(&initial_state));
         Ok(Arc::new(Self {
             runtime_blocked,
+            restore_fenced,
+            pending_restore_flag,
             path: state_path,
-            state: Mutex::new(State {
-                stored,
-                active: BTreeSet::new(),
-                exclusive: false,
-                exclusive_lease: Weak::new(),
-                io_fault: false,
-                epoch: 0,
-                pending_change: None,
-            }),
+            state: Mutex::new(initial_state),
             changes,
         }))
     }
 
     pub fn generation(&self) -> DocumentResult<Revision> {
         let state = self.lock()?;
-        if state.io_fault || orphaned(&state) {
+        if sync_recovery_needed(&state) {
             return Err(DocumentError::RecoveryRequired);
         }
         Ok(state.stored.generation)
@@ -461,10 +607,10 @@ impl SyncWriteGate {
     /// Optimistic read token; no writes or restore may be in flight at either observation.
     pub fn coherent_generation(&self) -> DocumentResult<(Revision, u64)> {
         let state = self.lock()?;
-        if state.io_fault || orphaned(&state) || state.stored.pending_restore.is_some() {
+        if sync_recovery_needed(&state) {
             return Err(DocumentError::RecoveryRequired);
         }
-        if state.exclusive || !state.active.is_empty() {
+        if state.exclusive || has_active_writers(&state) {
             return Err(DocumentError::SourceChanged);
         }
         Ok((state.stored.generation, state.epoch))
@@ -489,49 +635,152 @@ impl SyncWriteGate {
         Ok(scopes)
     }
 
+    /// True whenever cloud sync requires recovery/reconciliation before trusting local generation.
     pub fn recovery_required(&self) -> DocumentResult<bool> {
         Ok(self.runtime_blocked.load(Ordering::Acquire))
     }
 
+    /// Lock-free check: true only while an atomic restore is running OR an unresolved,
+    /// non-quarantined pending restore blocks runtime work.
+    pub fn restore_fence_active(&self) -> bool {
+        self.restore_fenced.load(Ordering::Acquire)
+    }
+
+    /// Lock-free check: true only while an unresolved pending restore exists on disk.
+    pub fn pending_restore_active(&self) -> bool {
+        self.pending_restore_flag.load(Ordering::Acquire)
+    }
+
+    pub fn recovery_state(&self) -> DocumentResult<GateRecoveryState> {
+        let state = self.lock()?;
+        if let Some(pending) = &state.stored.pending_restore {
+            return Ok(GateRecoveryState::PendingRestore(PendingRestoreInfo {
+                operation_id: pending.operation_id.clone(),
+                scope_id: pending.scope_id.clone(),
+                scope: pending.scope.clone(),
+                journal_ready: pending.journal_ready,
+            }));
+        }
+        if let Some(marker) = &state.stored.quarantined_recovery {
+            return Ok(GateRecoveryState::Quarantined(marker.clone()));
+        }
+        if sync_recovery_needed(&state) {
+            return Ok(GateRecoveryState::SyncMetadataDirty {
+                metadata_fault: state.metadata_fault,
+                identity_fault: state.identity_fault,
+                io_fault: state.io_fault || state.degraded_writes_occurred,
+                incomplete_mutations: state
+                    .stored
+                    .incomplete_mutations
+                    .difference(&state.active_tracked)
+                    .count(),
+            });
+        }
+        Ok(GateRecoveryState::Clean)
+    }
+
+    pub fn pending_restore_info(&self) -> DocumentResult<Option<PendingRestoreInfo>> {
+        let state = self.lock()?;
+        Ok(state.stored.pending_restore.as_ref().map(|pending| {
+            PendingRestoreInfo {
+                operation_id: pending.operation_id.clone(),
+                scope_id: pending.scope_id.clone(),
+                scope: pending.scope.clone(),
+                journal_ready: pending.journal_ready,
+            }
+        }))
+    }
+
+    pub(crate) fn is_metadata_faulted(&self) -> bool {
+        self.state
+            .lock()
+            .map_or(true, |state| state.metadata_fault)
+    }
+
+    pub(crate) fn is_identity_faulted(&self) -> bool {
+        self.state
+            .lock()
+            .map_or(true, |state| state.identity_fault)
+    }
+
+    pub(crate) fn mark_identity_fault(&self) {
+        if let Ok(mut state) = self.state.lock() {
+            state.identity_fault = true;
+            self.refresh_runtime_flag(&state);
+        } else {
+            self.runtime_blocked.store(true, Ordering::Release);
+        }
+    }
+
     fn refresh_runtime_flag(&self, state: &State) {
-        self.runtime_blocked.store(
-            state.io_fault || orphaned(state) || state.stored.pending_restore.is_some(),
-            Ordering::Release,
-        );
+        self.runtime_blocked
+            .store(sync_recovery_needed(state), Ordering::Release);
+        self.restore_fenced
+            .store(restore_fence_needed(state), Ordering::Release);
+        self.pending_restore_flag
+            .store(pending_restore_on_disk(state), Ordering::Release);
     }
 
     /// Acquire before reading data for a read-modify-write. Only commit after its save succeeds.
+    ///
+    /// - Strictly rejects overlapping exclusive atomic restores (`SourceChanged`).
+    /// - Strictly protects unresolved pending restores (`RecoveryRequired`) so a later replay
+    ///   cannot silently overwrite new edits or history.
+    /// - Allows ordinary local edits when only sync metadata/cache is dirty, faulted, or
+    ///   quarantined while keeping mutual exclusion active and preserving the sync fence.
     pub fn begin_mutation(self: &Arc<Self>) -> DocumentResult<MutationPermit> {
         let mut state = self.lock()?;
-        if state.io_fault || orphaned(&state) || state.stored.pending_restore.is_some() {
-            return Err(DocumentError::RecoveryRequired);
-        }
         if state.exclusive {
             return Err(DocumentError::SourceChanged);
         }
+        if pending_restore_on_disk(&state) {
+            return Err(DocumentError::RecoveryRequired);
+        }
         let id = uuid::Uuid::new_v4().to_string();
-        let mut next = state.stored.clone();
-        next.incomplete_mutations.insert(id.clone());
-        self.save(&mut state, next)?;
         state.epoch = state
             .epoch
             .checked_add(1)
             .ok_or(DocumentError::RecoveryRequired)?;
-        state.active.insert(id.clone());
+        if sync_recovery_needed(&state) {
+            state.active_degraded.insert(id.clone());
+            self.refresh_runtime_flag(&state);
+            return Ok(MutationPermit {
+                gate: Arc::clone(self),
+                id,
+                degraded: true,
+                finished: false,
+            });
+        }
+        let mut next = state.stored.clone();
+        next.incomplete_mutations.insert(id.clone());
+        if self.save(&mut state, next).is_err() {
+            // Transient sync generation write fault must not block local editing;
+            // `save` has already fenced cloud sync via `io_fault`.
+            state.active_degraded.insert(id.clone());
+            self.refresh_runtime_flag(&state);
+            return Ok(MutationPermit {
+                gate: Arc::clone(self),
+                id,
+                degraded: true,
+                finished: false,
+            });
+        }
+        state.active_tracked.insert(id.clone());
         self.refresh_runtime_flag(&state);
         Ok(MutationPermit {
             gate: Arc::clone(self),
             id,
+            degraded: false,
             finished: false,
         })
     }
 
     pub fn try_exclusive(self: &Arc<Self>) -> DocumentResult<ExclusivePermit> {
         let mut state = self.lock()?;
-        if state.io_fault || orphaned(&state) || state.stored.pending_restore.is_some() {
+        if sync_recovery_needed(&state) {
             return Err(DocumentError::RecoveryRequired);
         }
-        if state.exclusive || !state.active.is_empty() {
+        if state.exclusive || has_active_writers(&state) {
             return Err(DocumentError::SourceChanged);
         }
         state.epoch = state
@@ -539,6 +788,7 @@ impl SyncWriteGate {
             .checked_add(1)
             .ok_or(DocumentError::RecoveryRequired)?;
         state.exclusive = true;
+        self.refresh_runtime_flag(&state);
         let lease = Arc::new(ExclusiveLease {
             gate: Arc::clone(self),
         });
@@ -549,19 +799,42 @@ impl SyncWriteGate {
     /// For startup journal recovery or a strict full-store reconciliation after an uncertain save.
     pub fn try_exclusive_recovery(self: &Arc<Self>) -> DocumentResult<ExclusivePermit> {
         let mut state = self.lock()?;
-        if state.exclusive || !state.active.is_empty() {
+        if state.exclusive || has_active_writers(&state) {
             return Err(DocumentError::SourceChanged);
         }
-        let stored =
-            decode(&crate::fs_ops::read(&self.path).map_err(|_| DocumentError::JournalUnavailable)?)?;
+        if state.metadata_fault || state.identity_fault {
+            return Err(DocumentError::RecoveryRequired);
+        }
+        let stored = decode(
+            &crate::fs_ops::read(&self.path).map_err(|_| DocumentError::JournalUnavailable)?,
+        )?;
         state.stored = stored;
-        state.io_fault = false;
-        self.refresh_runtime_flag(&state);
         state.epoch = state
             .epoch
             .checked_add(1)
             .ok_or(DocumentError::RecoveryRequired)?;
         state.exclusive = true;
+        self.refresh_runtime_flag(&state);
+        let lease = Arc::new(ExclusiveLease {
+            gate: Arc::clone(self),
+        });
+        state.exclusive_lease = Arc::downgrade(&lease);
+        Ok(ExclusivePermit { lease })
+    }
+
+    /// Exclusive recovery lease that may also run when `generation.json` or `device-id`
+    /// is faulted so uncertain sync artifacts can be isolated into preserved quarantine.
+    pub(crate) fn try_exclusive_for_quarantine(self: &Arc<Self>) -> DocumentResult<ExclusivePermit> {
+        let mut state = self.lock()?;
+        if state.exclusive || has_active_writers(&state) {
+            return Err(DocumentError::SourceChanged);
+        }
+        state.epoch = state
+            .epoch
+            .checked_add(1)
+            .ok_or(DocumentError::RecoveryRequired)?;
+        state.exclusive = true;
+        self.refresh_runtime_flag(&state);
         let lease = Arc::new(ExclusiveLease {
             gate: Arc::clone(self),
         });
@@ -580,6 +853,8 @@ impl SyncWriteGate {
     fn lock(&self) -> DocumentResult<MutexGuard<'_, State>> {
         self.state.lock().map_err(|_| {
             self.runtime_blocked.store(true, Ordering::Release);
+            self.restore_fenced.store(true, Ordering::Release);
+            self.pending_restore_flag.store(true, Ordering::Release);
             DocumentError::RecoveryRequired
         })
     }
@@ -587,7 +862,7 @@ impl SyncWriteGate {
     fn save(&self, state: &mut State, next: PersistedState) -> DocumentResult<()> {
         if let Err(error) = persist(&self.path, &next) {
             state.io_fault = true;
-            self.runtime_blocked.store(true, Ordering::Release);
+            self.refresh_runtime_flag(state);
             return Err(error);
         }
         state.stored = next;
@@ -610,7 +885,7 @@ impl SyncWriteGate {
 }
 
 fn orphaned(state: &State) -> bool {
-    state.stored.incomplete_mutations != state.active
+    state.stored.incomplete_mutations != state.active_tracked
 }
 
 /// Return whether `name` is an OpenLess-managed entry under `encrypted-sync/`.
@@ -623,17 +898,47 @@ pub(crate) fn is_owned_sync_entry(name: &str) -> bool {
             | "unlock-disabled"
             | "protected"
             | "local-migration-protected"
+            | "cloud-v2"
+            | "quarantine"
     ) || (name.starts_with("restore-") && name.ends_with(".bin"))
         || name.ends_with(".enc")
         || (name.starts_with('.') && name.ends_with(".tmp"))
         || name.contains(".tmp-")
 }
 
-/// True when the directory holds anything OpenLess could have written; foreign files are ignored.
+/// True when `directory` holds any OpenLess-managed file directly or inside
+/// owned nested subdirectories (such as `protected/cloud-v2/*.enc`); foreign
+/// files and empty owned subdirectories are ignored, while symlinks or
+/// non-UTF-8 names with owned paths fail closed.
 pub(crate) fn contains_owned_sync_entry(directory: &Path) -> DocumentResult<bool> {
+    contains_owned_sync_entry_depth(directory, 0)
+}
+
+fn contains_owned_sync_entry_depth(directory: &Path, depth: usize) -> DocumentResult<bool> {
+    const MAX_OWNED_SCAN_DEPTH: usize = 4;
     for entry in crate::fs_ops::read_dir(directory).map_err(|_| DocumentError::JournalUnavailable)? {
         let entry = entry.map_err(|_| DocumentError::JournalUnavailable)?;
-        if entry.file_name().to_str().is_none_or(is_owned_sync_entry) {
+        let file_name = entry.file_name();
+        let Some(name) = file_name.to_str() else {
+            return Ok(true);
+        };
+        if !is_owned_sync_entry(name) {
+            continue;
+        }
+        let path = entry.path();
+        let metadata = crate::fs_ops::symlink_metadata(&path)
+            .map_err(|_| DocumentError::JournalUnavailable)?;
+        if metadata.file_type().is_symlink() {
+            return Ok(true);
+        }
+        if metadata.is_dir() {
+            if depth >= MAX_OWNED_SCAN_DEPTH {
+                return Ok(true);
+            }
+            if contains_owned_sync_entry_depth(&path, depth + 1)? {
+                return Ok(true);
+            }
+        } else {
             return Ok(true);
         }
     }
@@ -663,6 +968,7 @@ fn persist(path: &std::path::Path, state: &PersistedState) -> DocumentResult<()>
 pub struct MutationPermit {
     gate: Arc<SyncWriteGate>,
     id: String,
+    degraded: bool,
     finished: bool,
 }
 
@@ -670,8 +976,28 @@ impl MutationPermit {
     pub fn commit(mut self, origin: ChangeOrigin) -> DocumentResult<Revision> {
         let (generation, publish) = {
             let mut state = self.gate.lock()?;
-            if !state.active.contains(&self.id) || state.io_fault {
+            if self.degraded {
+                state.active_degraded.remove(&self.id);
+                if origin != ChangeOrigin::LocalOnly {
+                    state.degraded_writes_occurred = true;
+                }
+                state.epoch = state.epoch.saturating_add(1);
+                self.gate.refresh_runtime_flag(&state);
+                self.finished = true;
+                return Ok(state.stored.generation);
+            }
+            if !state.active_tracked.contains(&self.id) {
                 return Err(DocumentError::RecoveryRequired);
+            }
+            if state.io_fault {
+                state.active_tracked.remove(&self.id);
+                if origin != ChangeOrigin::LocalOnly {
+                    state.degraded_writes_occurred = true;
+                }
+                state.epoch = state.epoch.saturating_add(1);
+                self.gate.refresh_runtime_flag(&state);
+                self.finished = true;
+                return Ok(state.stored.generation);
             }
             let mut next = state.stored.clone();
             if origin != ChangeOrigin::LocalOnly {
@@ -681,13 +1007,24 @@ impl MutationPermit {
                     .map_err(|_| DocumentError::RecoveryRequired)?;
             }
             next.incomplete_mutations.remove(&self.id);
-            self.gate.save(&mut state, next)?;
-            state.active.remove(&self.id);
+            if self.gate.save(&mut state, next).is_err() {
+                // Local repository already committed; keep sync fenced via io_fault +
+                // orphaned incomplete_mutations instead of reporting a local save failure.
+                state.active_tracked.remove(&self.id);
+                if origin != ChangeOrigin::LocalOnly {
+                    state.degraded_writes_occurred = true;
+                }
+                state.epoch = state.epoch.saturating_add(1);
+                self.gate.refresh_runtime_flag(&state);
+                self.finished = true;
+                return Ok(state.stored.generation);
+            }
+            state.active_tracked.remove(&self.id);
             self.gate.refresh_runtime_flag(&state);
             if origin != ChangeOrigin::LocalOnly {
                 state.pending_change = Some(origin);
             }
-            let publish = if state.active.is_empty() {
+            let publish = if !has_active_writers(&state) {
                 state.pending_change.take()
             } else {
                 None
@@ -704,12 +1041,23 @@ impl MutationPermit {
     pub fn abort_unmodified(mut self) -> DocumentResult<()> {
         let (generation, publish) = {
             let mut state = self.gate.lock()?;
+            if self.degraded {
+                state.active_degraded.remove(&self.id);
+                self.gate.refresh_runtime_flag(&state);
+                self.finished = true;
+                return Ok(());
+            }
             let mut next = state.stored.clone();
             next.incomplete_mutations.remove(&self.id);
-            self.gate.save(&mut state, next)?;
-            state.active.remove(&self.id);
+            if self.gate.save(&mut state, next).is_err() {
+                state.active_tracked.remove(&self.id);
+                self.gate.refresh_runtime_flag(&state);
+                self.finished = true;
+                return Ok(());
+            }
+            state.active_tracked.remove(&self.id);
             self.gate.refresh_runtime_flag(&state);
-            let publish = if state.active.is_empty() {
+            let publish = if !has_active_writers(&state) {
                 state.pending_change.take()
             } else {
                 None
@@ -728,10 +1076,14 @@ impl Drop for MutationPermit {
     fn drop(&mut self) {
         if !self.finished {
             if let Ok(mut state) = self.gate.state.lock() {
-                state.active.remove(&self.id);
-                self.gate.refresh_runtime_flag(&state);
+                if self.degraded {
+                    state.active_degraded.remove(&self.id);
+                } else {
+                    state.active_tracked.remove(&self.id);
+                }
+                state.degraded_writes_occurred = true;
                 state.io_fault = true;
-                self.gate.runtime_blocked.store(true, Ordering::Release);
+                self.gate.refresh_runtime_flag(&state);
             }
         }
     }
@@ -758,14 +1110,32 @@ impl ExclusivePermit {
         Ok(self.lease.gate.lock()?.stored.pending_restore.is_some())
     }
 
+    pub(crate) fn is_quarantined(&self) -> DocumentResult<bool> {
+        Ok(self
+            .lease
+            .gate
+            .lock()?
+            .stored
+            .quarantined_recovery
+            .is_some())
+    }
+
     /// Record an observed recovery epoch after all stores and credentials validate.
+    /// Does NOT silently clear a `PendingRestore` or `Quarantined` fence.
     pub(crate) fn accept_reconciled_capture(&self) -> DocumentResult<Revision> {
         let generation = {
             let mut state = self.lease.gate.lock()?;
-            if state.stored.pending_restore.is_some() {
+            if state.stored.pending_restore.is_some()
+                || state.stored.quarantined_recovery.is_some()
+                || state.metadata_fault
+                || state.identity_fault
+            {
                 return Err(DocumentError::RecoveryRequired);
             }
-            if state.stored.incomplete_mutations.is_empty() {
+            let needs_bump = !state.stored.incomplete_mutations.is_empty()
+                || state.io_fault
+                || state.degraded_writes_occurred;
+            if !needs_bump {
                 return Ok(state.stored.generation);
             }
             let mut next = state.stored.clone();
@@ -775,6 +1145,79 @@ impl ExclusivePermit {
                 .map_err(|_| DocumentError::RecoveryRequired)?;
             next.incomplete_mutations.clear();
             self.lease.gate.save(&mut state, next)?;
+            state.io_fault = false;
+            state.degraded_writes_occurred = false;
+            self.lease.gate.refresh_runtime_flag(&state);
+            state.stored.generation
+        };
+        self.lease.gate.publish(generation, ChangeOrigin::Recovery);
+        Ok(generation)
+    }
+
+    /// Persist a preserved quarantine marker after all uncertain artifacts have been
+    /// copied/moved to `encrypted-sync/quarantine/<id>/`. Unblocks local runtime and editing
+    /// while KEEPING the cloud sync fence (`recovery_required == true`) active.
+    pub(crate) fn commit_quarantine(
+        &self,
+        marker: QuarantinedRecoveryMarker,
+        clear_identity_fault: bool,
+    ) -> DocumentResult<Revision> {
+        let mut state = self.lease.gate.lock()?;
+        let initialized_path = self.lease.gate.path.with_extension("initialized");
+        crate::persistence::atomic_write(&initialized_path, b"openless-sync-generation-v1")
+            .map_err(|_| DocumentError::JournalUnavailable)?;
+        let base_generation = if state.metadata_fault {
+            Revision::new(0)
+        } else {
+            state.stored.generation
+        };
+        let next_generation = base_generation
+            .checked_next()
+            .map_err(|_| DocumentError::RecoveryRequired)?;
+        let next = PersistedState {
+            schema_version: 1,
+            generation: next_generation,
+            incomplete_mutations: BTreeSet::new(),
+            pending_restore: None,
+            completed_restores: if state.metadata_fault {
+                BTreeMap::new()
+            } else {
+                state.stored.completed_restores.clone()
+            },
+            quarantined_recovery: Some(marker),
+        };
+        self.lease.gate.save(&mut state, next)?;
+        state.metadata_fault = false;
+        state.metadata_fault_has_journal = false;
+        if clear_identity_fault {
+            state.identity_fault = false;
+        }
+        state.io_fault = false;
+        state.degraded_writes_occurred = false;
+        self.lease.gate.refresh_runtime_flag(&state);
+        Ok(state.stored.generation)
+    }
+
+    /// Explicitly lift the quarantined sync fence after all local stores & credentials validate.
+    pub(crate) fn accept_quarantined_reconciliation(&self) -> DocumentResult<Revision> {
+        let generation = {
+            let mut state = self.lease.gate.lock()?;
+            if state.stored.pending_restore.is_some()
+                || state.metadata_fault
+                || state.identity_fault
+            {
+                return Err(DocumentError::RecoveryRequired);
+            }
+            let mut next = state.stored.clone();
+            next.generation = next
+                .generation
+                .checked_next()
+                .map_err(|_| DocumentError::RecoveryRequired)?;
+            next.incomplete_mutations.clear();
+            next.quarantined_recovery = None;
+            self.lease.gate.save(&mut state, next)?;
+            state.io_fault = false;
+            state.degraded_writes_occurred = false;
             self.lease.gate.refresh_runtime_flag(&state);
             state.stored.generation
         };
@@ -957,9 +1400,9 @@ impl Drop for ExclusiveLease {
                 Some(next) => state.epoch = next,
                 None => {
                     state.io_fault = true;
-                    self.gate.runtime_blocked.store(true, Ordering::Release);
                 }
             }
+            self.gate.refresh_runtime_flag(&state);
         }
     }
 }
@@ -1085,17 +1528,36 @@ mod tests {
             .unwrap();
         drop(gate);
         crate::fs_ops::remove_file(&path).unwrap();
+        let reopened = SyncWriteGate::open(path.clone()).unwrap();
+        assert!(!path.exists(), "lost counter must never recreate generation=0");
+        assert!(reopened.recovery_required().unwrap());
+        assert!(!reopened.restore_fence_active());
+        assert_eq!(reopened.generation().unwrap_err(), DocumentError::RecoveryRequired);
         assert!(matches!(
-            SyncWriteGate::open(path),
+            reopened.try_exclusive(),
             Err(DocumentError::RecoveryRequired)
         ));
+        assert!(matches!(
+            reopened.try_exclusive_recovery(),
+            Err(DocumentError::RecoveryRequired)
+        ));
+        // Local edits still proceed while sync remains strictly fenced.
+        reopened
+            .begin_mutation()
+            .unwrap()
+            .commit(ChangeOrigin::User)
+            .unwrap();
+        assert!(!path.exists());
+        assert!(reopened.recovery_required().unwrap());
+
         let other = Temp::new();
         crate::fs_ops::create_dir(other.0.join("encrypted-sync")).unwrap();
         crate::fs_ops::write(other.0.join("encrypted-sync/fixture.enc"), b"ciphertext").unwrap();
-        assert!(matches!(
-            open_for_data_dir(&other.0),
-            Err(DocumentError::RecoveryRequired)
-        ));
+        let fenced = open_for_data_dir(&other.0).unwrap();
+        assert!(!other.0.join("encrypted-sync/generation.json").exists());
+        assert!(fenced.recovery_required().unwrap());
+        assert_eq!(fenced.generation().unwrap_err(), DocumentError::RecoveryRequired);
+        assert!(!fenced.restore_fence_active());
     }
 
     #[test]
@@ -1112,6 +1574,7 @@ mod tests {
             "generation.json",
             "device-id",
             "protected",
+            "cloud-v2",
             "x.enc",
             "restore-a.bin",
         ] {
@@ -1123,21 +1586,142 @@ mod tests {
     }
 
     #[test]
+    fn v2_cloud_cache_is_recognized_as_owned_sync_entry_without_false_positives() {
+        let temp = Temp::new();
+        let sync_dir = temp.0.join("encrypted-sync");
+        let cloud_v2 = sync_dir.join("protected/cloud-v2");
+        crate::fs_ops::create_dir_all(&cloud_v2).unwrap();
+
+        // Empty cloud-v2 or foreign decoys inside cloud-v2 do not count as ciphertext.
+        assert!(!contains_owned_sync_entry(&sync_dir.join("protected")).unwrap());
+        crate::fs_ops::write(cloud_v2.join("desktop.ini"), b"decoy").unwrap();
+        assert!(!contains_owned_sync_entry(&sync_dir.join("protected")).unwrap());
+
+        // A single V2 ciphertext entry inside protected/cloud-v2/ must be detected.
+        let v2_cache = cloud_v2.join("account-v2.enc");
+        crate::fs_ops::write(&v2_cache, b"v2-ciphertext").unwrap();
+        assert!(contains_owned_sync_entry(&sync_dir.join("protected")).unwrap());
+
+        // Missing generation.json over protected/cloud-v2/*.enc opens fenced without resetting.
+        let fenced = open_for_data_dir(&temp.0).unwrap();
+        assert!(fenced.recovery_required().unwrap());
+        assert_eq!(fenced.generation().unwrap_err(), DocumentError::RecoveryRequired);
+        assert!(!sync_dir.join("generation.json").exists());
+        assert_eq!(crate::fs_ops::read(&v2_cache).unwrap(), b"v2-ciphertext");
+
+        // Direct cloud-v2 directory under encrypted-sync/ is also recognized as owned state.
+        let direct = Temp::new();
+        let direct_v2 = direct.0.join("encrypted-sync/cloud-v2");
+        crate::fs_ops::create_dir_all(&direct_v2).unwrap();
+        crate::fs_ops::write(direct_v2.join("state.enc"), b"v2-direct").unwrap();
+        let direct_gate = open_for_data_dir(&direct.0).unwrap();
+        assert!(direct_gate.recovery_required().unwrap());
+        assert!(!direct.0.join("encrypted-sync/generation.json").exists());
+    }
+
+    #[test]
     fn lost_counter_never_resets_over_a_retained_limited_policy_root() {
         let temp = Temp::new();
         let limited = temp.0.join(crate::cloud_sync_e2ee::LIMITED_LOCAL_ROOT);
         crate::fs_ops::create_dir_all(&limited).unwrap();
         let ciphertext = limited.join("fixture.enc");
         crate::fs_ops::write(&ciphertext, b"retained-limited-ciphertext").unwrap();
-        assert!(matches!(
-            open_for_data_dir(&temp.0),
-            Err(DocumentError::RecoveryRequired)
-        ));
+        let fenced = open_for_data_dir(&temp.0).unwrap();
+        assert!(fenced.recovery_required().unwrap());
+        assert_eq!(fenced.generation().unwrap_err(), DocumentError::RecoveryRequired);
+        assert!(!fenced.restore_fence_active());
         assert!(!temp.0.join("encrypted-sync/generation.json").exists());
         assert_eq!(
             crate::fs_ops::read(ciphertext).unwrap(),
             b"retained-limited-ciphertext"
         );
+    }
+
+    #[test]
+    fn corrupt_generation_with_live_restore_journal_fences_edits_until_quarantined() {
+        let temp = Temp::new();
+        let sync_dir = temp.0.join("encrypted-sync");
+        crate::fs_ops::create_dir_all(&sync_dir).unwrap();
+        crate::fs_ops::write(sync_dir.join("generation.json"), b"{corrupt").unwrap();
+        crate::fs_ops::write(sync_dir.join("restore-scope1.bin"), b"OLSJRNL1broken").unwrap();
+
+        let gate = open_for_data_dir(&temp.0).unwrap();
+        assert!(gate.recovery_required().unwrap());
+        assert!(gate.restore_fence_active());
+        assert!(recovery_pending_for_path(&temp.0.join("preferences.json")));
+        assert!(matches!(
+            gate.begin_mutation(),
+            Err(DocumentError::RecoveryRequired)
+        ));
+        assert_eq!(
+            crate::fs_ops::read(sync_dir.join("generation.json")).unwrap(),
+            b"{corrupt"
+        );
+
+        let permit = gate.try_exclusive_for_quarantine().unwrap();
+        permit
+            .commit_quarantine(
+                QuarantinedRecoveryMarker {
+                    quarantine_id: uuid::Uuid::new_v4().to_string(),
+                    reason: "gate_metadata_fault".into(),
+                    created_at: "2026-12-25T00:00:00Z".into(),
+                    previous_operation_id: None,
+                    previous_scope_id: None,
+                    preserved_journal: true,
+                },
+                false,
+            )
+            .unwrap();
+        drop(permit);
+
+        // Local edits are unblocked while cloud sync remains fenced across reopen.
+        assert!(gate.recovery_required().unwrap());
+        assert!(!gate.restore_fence_active());
+        assert_eq!(gate.generation().unwrap_err(), DocumentError::RecoveryRequired);
+        gate.begin_mutation()
+            .unwrap()
+            .commit(ChangeOrigin::User)
+            .unwrap();
+        drop(gate);
+
+        let reopened = open_for_data_dir(&temp.0).unwrap();
+        assert!(reopened.recovery_required().unwrap());
+        assert!(!reopened.restore_fence_active());
+        let permit = reopened.try_exclusive_recovery().unwrap();
+        assert_eq!(
+            permit.accept_reconciled_capture().unwrap_err(),
+            DocumentError::RecoveryRequired
+        );
+        let generation = permit.accept_quarantined_reconciliation().unwrap();
+        drop(permit);
+        assert!(generation.get() >= 2);
+        assert!(!reopened.recovery_required().unwrap());
+        assert_eq!(reopened.generation().unwrap(), generation);
+    }
+
+    #[test]
+    fn degraded_local_edits_keep_exclusive_mutex_and_bump_generation_on_reconciliation() {
+        let temp = Temp::new();
+        let gate = open_for_data_dir(&temp.0).unwrap();
+        drop(gate.begin_mutation().unwrap());
+        assert!(gate.recovery_required().unwrap());
+        assert!(!gate.restore_fence_active());
+
+        // Local edits proceed while sync is dirty, and still enforce exclusive mutex.
+        let degraded = gate.begin_mutation().unwrap();
+        assert!(matches!(
+            gate.try_exclusive_recovery(),
+            Err(DocumentError::SourceChanged)
+        ));
+        degraded.commit(ChangeOrigin::User).unwrap();
+        assert!(gate.recovery_required().unwrap());
+
+        let permit = gate.try_exclusive_recovery().unwrap();
+        let reconciled = permit.accept_reconciled_capture().unwrap();
+        drop(permit);
+        assert_eq!(reconciled, Revision::new(1));
+        assert!(!gate.recovery_required().unwrap());
+        assert_eq!(gate.generation().unwrap(), Revision::new(1));
     }
 
     #[test]

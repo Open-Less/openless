@@ -27,6 +27,10 @@ impl DeviceExtensionKey {
 }
 
 pub trait ProtectedExtensionStore: Send + Sync {
+    /// Only a previously unbound device can obtain a recovery identity.
+    fn bind_recovered_device(&self, _id: &str) -> DocumentResult<()> {
+        Err(crate::cloud_sync_e2ee_documents::DocumentError::RecoveryRequired)
+    }
     /// Read/write encrypted extension scopes keyed by origin, owner, vault, and device.
     fn read_scope(&self, scope: SyncScope) -> BoxFuture<'_, DocumentResult<Option<SecretJson>>>;
     fn write_scope(&self, scope: SyncScope, value: SecretJson)

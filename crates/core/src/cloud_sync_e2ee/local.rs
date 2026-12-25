@@ -25,7 +25,7 @@ use super::{error, SyncResult};
 pub(crate) struct LocalStorage {
     root: PathBuf,
     origin: String,
-    device_id: String,
+    device_id: Arc<std::sync::OnceLock<String>>,
     credentials: Arc<dyn CredentialStore>,
     cipher: Arc<OnceCell<Arc<DerivedKey>>>,
     remote_cipher: Arc<tokio::sync::Mutex<Option<Arc<DerivedKey>>>>,
@@ -90,12 +90,28 @@ impl LocalStorage {
         Self {
             root,
             origin,
-            device_id,
+            device_id: Arc::new(if device_id.is_empty() {
+                std::sync::OnceLock::new()
+            } else {
+                std::sync::OnceLock::from(device_id)
+            }),
             credentials,
             cipher: Arc::new(OnceCell::new()),
             remote_cipher: Arc::default(),
             io: Arc::new(tokio::sync::Mutex::new(())),
         }
+    }
+
+    pub(super) fn bind_recovered_device(&self, id: &str) -> SyncResult<()> {
+        let bound = self.device_id.get_or_init(|| id.to_owned());
+        if bound != id {
+            return Err(error("recovery_required"));
+        }
+        Ok(())
+    }
+
+    fn device_id(&self) -> SyncResult<&str> {
+        self.device_id.get().map(String::as_str).ok_or_else(|| error("recovery_required"))
     }
 
     pub(crate) fn account_namespace(
@@ -116,6 +132,7 @@ impl LocalStorage {
     }
 
     pub(crate) fn initialized(&self) -> SyncResult<bool> {
+        self.device_id()?;
         fs::exists(self.path("device", "client"))
             .map_err(|_| error("local_storage_unavailable"))
     }
@@ -143,7 +160,7 @@ impl LocalStorage {
         vault: &str,
         key: &str,
     ) -> SyncResult<SyncSecretAccount> {
-        let binding = serde_json::to_vec(&[&self.origin, owner, vault, key, &self.device_id])
+        let binding = serde_json::to_vec(&[&self.origin, owner, vault, key, self.device_id()?])
             .map_err(|_| error("local_storage_unavailable"))?;
         SyncSecretAccount::new(format!(
             "cloud-sync.e2ee.key.{}",
@@ -153,6 +170,7 @@ impl LocalStorage {
     }
 
     pub(crate) async fn reset(&self, damaged: bool) -> SyncResult<()> {
+        self.device_id()?;
         let io = self.io.clone().lock_owned().await;
         // Old cloud caches, device UI preferences, and recovery journals are not
         // part of the current protocol's resettable remote state.
@@ -278,7 +296,7 @@ impl LocalStorage {
                 "openless.local-sync.v1"
             },
             &self.origin,
-            &self.device_id,
+            self.device_id()?,
             owner,
             name,
         ])
@@ -308,6 +326,7 @@ impl LocalStorage {
         name: &str,
     ) -> SyncResult<Option<T>> {
         let io = self.io.clone().lock_owned().await;
+        self.device_id()?;
         let path = self.path(owner, name);
         if !fs::exists(&path)
             .map_err(|_| error("local_storage_unavailable"))?

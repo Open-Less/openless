@@ -13,7 +13,7 @@ impl CoreSyncStore {
     ) -> DocumentResult<ExportedDocuments> {
         let state = ScopeState::decode(
             scope,
-            self.inner.extensions.read_scope(scope.clone()).await?,
+            self.extensions().read_scope(scope.clone()).await?,
         )?;
         let snapshot = self.capture_native(scope, permit, &state).await?;
         self.finish_capture(scope, state, snapshot).await
@@ -26,7 +26,7 @@ impl CoreSyncStore {
         let token = self.inner.gate.coherent_generation()?;
         let state = ScopeState::decode(
             scope,
-            self.inner.extensions.read_scope(scope.clone()).await?,
+            self.extensions().read_scope(scope.clone()).await?,
         )?;
         let captured = self.capture_native_inner(None, &state, token.0).await;
         if self.inner.gate.coherent_generation()? != token {
@@ -106,8 +106,7 @@ impl CoreSyncStore {
         }
         if exported.documents.documents().tombstones != state.tombstones {
             state.tombstones = exported.documents.documents().tombstones.clone();
-            self.inner
-                .extensions
+            self.extensions()
                 .write_scope(scope.clone(), state.secret_json()?)
                 .await?;
         }
@@ -124,7 +123,7 @@ impl CoreSyncStore {
             .await
     }
 
-    async fn capture_native_inner(
+    pub(super) async fn capture_native_inner(
         &self,
         permit: Option<&ExclusivePermit>,
         state: &ScopeState,
@@ -189,14 +188,12 @@ impl CoreSyncStore {
             &builtin_ids,
         )?;
         let ui_preferences = self
-            .inner
-            .extensions
+            .extensions()
             .read_device(DeviceExtensionKey::UiPreferences)
             .await?
             .unwrap_or_else(|| ui_preferences("system", "medium"));
         let window_positions = match self
-            .inner
-            .extensions
+            .extensions()
             .read_device(DeviceExtensionKey::WindowPositions)
             .await?
         {
@@ -233,7 +230,7 @@ impl CoreSyncStore {
             .cloned()
             .collect();
         Ok(ExportSnapshot {
-            source_device: self.inner.device.clone(),
+            source_device: self.device(),
             exported_at: chrono::Utc::now().to_rfc3339(),
             generation,
             base_revision: state.observed_revision,
@@ -267,7 +264,7 @@ impl CoreSyncStore {
         let validated = validate_sync_documents(documents, revision)?;
         let mut state = ScopeState::decode(
             scope,
-            self.inner.extensions.read_scope(scope.clone()).await?,
+            self.extensions().read_scope(scope.clone()).await?,
         )?;
         if revision < state.baseline_revision {
             return Err(DocumentError::StalePreview);
@@ -275,8 +272,7 @@ impl CoreSyncStore {
         state.baseline_revision = revision;
         state.observed_revision = state.observed_revision.max(revision);
         state.baseline = Some(validated.documents().clone());
-        self.inner
-            .extensions
+        self.extensions()
             .write_scope(scope.clone(), state.secret_json()?)
             .await
     }

@@ -5,6 +5,7 @@ pub mod extensions;
 pub mod gate;
 mod journal;
 mod native;
+pub mod recovery;
 mod state;
 
 use std::path::PathBuf;
@@ -30,7 +31,14 @@ use crate::local_migration_bundle::{
 use crate::{BackendRepositories, CredentialStore};
 
 pub use extensions::{DeviceExtensionKey, ProtectedExtensionStore};
-pub use gate::{ChangeOrigin, ExclusivePermit, MutationPermit, SyncChange, SyncWriteGate};
+pub use gate::{
+    ChangeOrigin, ExclusivePermit, GateRecoveryState, MutationPermit, PendingRestoreInfo,
+    QuarantinedRecoveryMarker, SyncChange, SyncWriteGate,
+};
+pub use recovery::{
+    CandidateImageMatch, LocalRecoveryKind, LocalRecoveryReport, QuarantineRecord,
+    QuarantinedCandidateSummary, QuarantinedRecoveryChoice,
+};
 
 #[derive(Clone)]
 pub struct CoreSyncStore {
@@ -41,7 +49,8 @@ struct Inner {
     repositories: BackendRepositories,
     credentials: Arc<dyn CredentialStore>,
     data_dir: PathBuf,
-    device: SourceDevice,
+    device: std::sync::RwLock<SourceDevice>,
+    identity_unavailable: AtomicBool,
     gate: Arc<SyncWriteGate>,
     extensions: Arc<dyn ProtectedExtensionStore>,
     tasks: Arc<dyn crate::TaskSpawner>,
@@ -70,16 +79,22 @@ impl CoreSyncStore {
         credentials
             .bind_sync_gate(Arc::clone(&gate))
             .map_err(|_| DocumentError::Locked)?;
-        repositories
-            .activity
-            .bind_sync_device(&device.id)
-            .map_err(|_| DocumentError::CaptureFailed)?;
+        let unbound = device.id.is_empty();
+        if unbound {
+            gate.mark_identity_fault();
+        } else {
+            repositories
+                .activity
+                .bind_sync_device(&device.id)
+                .map_err(|_| DocumentError::CaptureFailed)?;
+        }
         Ok(Self {
             inner: Arc::new(Inner {
                 repositories,
                 credentials,
                 data_dir,
-                device,
+                device: std::sync::RwLock::new(device),
+                identity_unavailable: AtomicBool::new(unbound),
                 gate,
                 extensions,
                 tasks,
@@ -92,7 +107,44 @@ impl CoreSyncStore {
         })
     }
 
+    pub(crate) fn is_identity_unavailable(&self) -> bool {
+        self.inner.identity_unavailable.load(Ordering::Acquire)
+    }
+
+    pub(super) fn extensions(&self) -> &dyn ProtectedExtensionStore {
+        self.inner.extensions.as_ref()
+    }
+
+    pub(super) fn install_recovered_device_identity(&self, device_id: &str) -> DocumentResult<()> {
+        openless_sync_client::types::UuidV4::parse(device_id)
+            .map_err(|_| DocumentError::InvalidDocument)?;
+        if !self.is_identity_unavailable() {
+            return Err(DocumentError::RecoveryRequired);
+        }
+        self.extensions().bind_recovered_device(device_id)?;
+        self.inner
+            .repositories
+            .activity
+            .bind_sync_device(device_id)
+            .map_err(|_| DocumentError::CaptureFailed)?;
+        {
+            let mut device = self
+                .inner
+                .device
+                .write()
+                .map_err(|_| DocumentError::RecoveryRequired)?;
+            device.id = device_id.to_string();
+        }
+        self.inner
+            .identity_unavailable
+            .store(false, Ordering::Release);
+        Ok(())
+    }
+
     pub fn generation(&self) -> DocumentResult<Revision> {
+        if self.is_identity_unavailable() {
+            return Err(DocumentError::RecoveryRequired);
+        }
         self.inner.gate.generation()
     }
 
@@ -106,7 +158,11 @@ impl CoreSyncStore {
             .map_err(|_| DocumentError::InvalidDocument)
     }
     pub fn device(&self) -> SourceDevice {
-        self.inner.device.clone()
+        self.inner
+            .device
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
     }
 
     /// Latest modification timestamp across the synced documents (excluding history).
@@ -200,18 +256,30 @@ impl CoreSyncStore {
         }
         let effects = self.runtime_effects()?;
         let target = self.inner.repositories.preferences.get();
-        effects
-            .apply_target(target)
-            .await
-            .map_err(|_| DocumentError::CaptureFailed)
+        effects.apply_target(target).await.map_err(|error| {
+            log::warn!(
+                "[e2ee-capture] stage=runtime_effects code={:?}",
+                error.code
+            );
+            DocumentError::CaptureFailed
+        })
     }
 
     pub fn is_recovering(&self) -> bool {
         self.inner.restoring.load(Ordering::Acquire)
+            || self.is_identity_unavailable()
             || self.inner.gate.recovery_required().unwrap_or(true)
     }
+
+    /// True only while an atomic restore is actively running OR an unresolved, non-quarantined
+    /// interrupted restore blocks runtime admission. Sync metadata/cache anomalies never block
+    /// dictation or local runtime.
+    pub fn is_runtime_restore_fenced(&self) -> bool {
+        self.inner.restoring.load(Ordering::Acquire) || self.inner.gate.restore_fence_active()
+    }
+
     pub fn ensure_runtime_available(&self) -> DocumentResult<()> {
-        if self.is_recovering() {
+        if self.is_runtime_restore_fenced() {
             Err(DocumentError::RecoveryRequired)
         } else {
             Ok(())
@@ -257,7 +325,7 @@ impl CoreSyncStore {
             let _metadata = self.inner.metadata.lock().await;
             let state = state::ScopeState::decode(
                 &scope,
-                self.inner.extensions.read_scope(scope.clone()).await?,
+                self.extensions().read_scope(scope.clone()).await?,
             )?;
             let promote = state.retained_documents.iter().any(|doc| {
                 doc.kind == DocumentKind::Preferences
@@ -301,13 +369,14 @@ impl CoreSyncStore {
         &self,
         mut desired: ValidatedSyncDocuments,
     ) -> DocumentResult<ValidatedSyncDocuments> {
+        let device = self.device();
         // V1 accepted the obsolete screenshot shortcut in encrypted device profiles.
         // Retire it on this receiver before journalling and verifying the native image.
         if let Some(preferences) = desired
             .set
             .documents
             .iter_mut()
-            .find(|doc| doc.kind == DocumentKind::DeviceProfile && doc.id == self.inner.device.id)
+            .find(|doc| doc.kind == DocumentKind::DeviceProfile && doc.id == device.id)
             .and_then(|doc| doc.value.get_mut("preferences"))
             .and_then(serde_json::Value::as_object_mut)
         {
@@ -321,6 +390,10 @@ impl CoreSyncStore {
             .set
             .tombstones
             .retain(|mark| self.permits_sync_document(mark.kind, &mark.id));
+        crate::cloud_sync_e2ee_documents::align_receiver_channel_selection(
+            &mut desired.set,
+            &device,
+        )?;
         crate::cloud_sync_e2ee_documents::validate_sync_documents(
             desired.set.clone(),
             desired.revision,
@@ -344,7 +417,7 @@ impl CoreSyncStore {
             let _metadata = store.inner.metadata.lock().await;
             let _runtime = store.begin_runtime_restore()?;
             store.runtime_effects()?;
-            let protector = store.inner.extensions.journal_protector().await?;
+            let protector = store.extensions().journal_protector().await?;
             let journal = store.journal();
             crate::cloud_sync_e2ee_documents::apply_sync_restore(
                 plan,
@@ -391,6 +464,9 @@ impl CoreSyncStore {
     }
 
     pub async fn recover_registered(&self) -> DocumentResult<()> {
+        if self.is_identity_unavailable() || self.inner.gate.is_metadata_faulted() {
+            return Err(DocumentError::RecoveryRequired);
+        }
         let scopes = self.inner.gate.registered_recovery_scopes()?;
         if scopes.is_empty() && !self.inner.gate.recovery_required()? {
             return Ok(());
@@ -401,6 +477,9 @@ impl CoreSyncStore {
             let _metadata = store.inner.metadata.lock().await;
             let _runtime = store.begin_runtime_restore()?;
             store.runtime_effects()?;
+            if store.is_identity_unavailable() || store.inner.gate.is_metadata_faulted() {
+                return Err(DocumentError::RecoveryRequired);
+            }
             let journal = store.journal();
             for scope in scopes {
                 if journal.load(scope.clone()).await?.is_none() {
@@ -409,7 +488,7 @@ impl CoreSyncStore {
                     permit.recover_without_journal(&scope_id)?;
                     permit.forget_completed_scope_without_journal(&scope_id)?;
                 } else {
-                    let protector = store.inner.extensions.journal_protector().await?;
+                    let protector = store.extensions().journal_protector().await?;
                     crate::cloud_sync_e2ee_documents::recover_sync_restore(
                         scope,
                         &store,
@@ -421,6 +500,9 @@ impl CoreSyncStore {
             }
             if store.inner.gate.recovery_required()? {
                 let permit = store.inner.gate.try_exclusive_recovery()?;
+                if permit.is_quarantined()? {
+                    return Err(DocumentError::RecoveryRequired);
+                }
                 store.reconcile_native(&permit).await?;
                 store.apply_runtime_effects(&permit).await?;
                 permit.accept_reconciled_capture()?;
@@ -447,8 +529,11 @@ impl CoreSyncStore {
     }
 
     fn validate_local_scope(&self, scope: &SyncScope) -> DocumentResult<()> {
+        if self.is_identity_unavailable() {
+            return Err(DocumentError::RecoveryRequired);
+        }
         crate::cloud_sync_e2ee_documents::validate_scope(scope)?;
-        if scope.device_id != self.inner.device.id {
+        if scope.device_id != self.device().id {
             return Err(DocumentError::InvalidDocument);
         }
         Ok(())
@@ -584,10 +669,11 @@ impl CoreSyncStore {
             // A first write may require an interactive keychain unlock. No
             // preferences have changed if that request fails or is interrupted.
             store.ensure_runtime_available()?;
-            store.inner.extensions.prepare_device_write().await?;
+            let extensions = store.extensions();
+            extensions.prepare_device_write().await?;
             let permit = store.inner.gate.begin_mutation()?;
             if let Some(expected) = expected_revision {
-                let current = match store.inner.extensions.read_ui_revision().await {
+                let current = match extensions.read_ui_revision().await {
                     Ok(value) => value,
                     Err(error) => {
                         permit.abort_unmodified()?;
@@ -599,9 +685,7 @@ impl CoreSyncStore {
                     return Err(DocumentError::StalePreview);
                 }
             }
-            let previous = match store
-                .inner
-                .extensions
+            let previous = match extensions
                 .read_device(DeviceExtensionKey::UiPreferences)
                 .await
             {
@@ -614,9 +698,7 @@ impl CoreSyncStore {
             if previous.as_ref() == Some(&value) {
                 return permit.abort_unmodified();
             }
-            store
-                .inner
-                .extensions
+            extensions
                 .write_device(DeviceExtensionKey::UiPreferences, value)
                 .await?;
             permit.commit(ChangeOrigin::User).map(|_| ())
@@ -729,8 +811,7 @@ impl RestoreLease for NativeLease {
             let state = state::ScopeState::decode(
                 &self.scope,
                 self.store
-                    .inner
-                    .extensions
+                    .extensions()
                     .read_scope(self.scope.clone())
                     .await?,
             )?;
@@ -1039,7 +1120,7 @@ impl CoreSyncStore {
             operation_id: uuid::Uuid::new_v4().to_string(),
             observed_revision: current.observed_revision(),
             local_generation: generation,
-            target_device: self.inner.device.clone(),
+            target_device: self.device(),
         };
         self.restore_scope_with_android_revision(desired, context, android_revision)
             .await
@@ -1307,7 +1388,7 @@ impl CoreSyncStore {
             owner_github_id: "1".into(),
             vault_id: "00000000-0000-4000-8000-000000000001".into(),
             key_id: "00000000-0000-4000-8000-000000000002".into(),
-            device_id: self.inner.device.id.clone(),
+            device_id: self.device().id.clone(),
         }
     }
 

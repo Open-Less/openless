@@ -71,63 +71,6 @@ fn clear_last_create_error() {
     set_last_create_error(String::new());
 }
 
-/// Repairs an orphaned `encrypted-sync` directory where `device-id` is missing or
-/// malformed while `protected/` or `*.enc` ciphertext exists (e.g. left over from an
-/// earlier reset while `LocalStorage` was still active). Only clears local sync cache
-/// metadata — never touches `openless.sqlite3`, styles, dictionary, history, or recordings.
-fn sanitize_corrupt_sync_dir_before_open(data_dir: &std::path::Path) {
-    let sync_dir = data_dir.join("encrypted-sync");
-    if !sync_dir.is_dir() {
-        return;
-    }
-    let device_id_path = sync_dir.join("device-id");
-    let has_valid_device_id = std::fs::read_to_string(&device_id_path)
-        .ok()
-        .is_some_and(|raw| uuid::Uuid::parse_str(raw.trim()).is_ok());
-    if has_valid_device_id {
-        return;
-    }
-    let has_orphan_ciphertext = std::fs::read_dir(&sync_dir)
-        .ok()
-        .into_iter()
-        .flatten()
-        .flatten()
-        .any(|entry| {
-            let name = entry.file_name();
-            let name_str = name.to_string_lossy();
-            let path = entry.path();
-            if path.is_dir()
-                && matches!(
-                    name_str.as_ref(),
-                    "protected" | "local-migration-protected"
-                )
-            {
-                std::fs::read_dir(&path)
-                    .ok()
-                    .and_then(|mut it| it.next())
-                    .is_some()
-            } else {
-                name_str.ends_with(".enc")
-                    || (name_str.starts_with("restore-") && name_str.ends_with(".bin"))
-            }
-        });
-    if has_orphan_ciphertext || device_id_path.exists() {
-        eprintln!(
-            "[CoreHost] detected corrupt encrypted-sync state without valid device-id at {}; clearing local sync cache to recover boot",
-            sync_dir.display()
-        );
-        let _ = std::fs::remove_dir_all(&sync_dir);
-    }
-}
-
-fn is_recoverable_sync_boot_error(err: &BackendError) -> bool {
-    let msg = err.message.to_ascii_lowercase();
-    msg.contains("recovery_required")
-        || msg.contains("local_storage_unavailable")
-        || msg.contains("sync_journal_unavailable")
-        || msg.contains("device-id")
-}
-
 struct IosHostActions;
 
 impl HostActions for IosHostActions {
@@ -289,8 +232,6 @@ impl CoreHost {
                 )
             })?;
 
-        sanitize_corrupt_sync_dir_before_open(&data_dir);
-
         let broker = Arc::new(NativeBroker::new(callbacks));
         let sessions = Arc::new(SessionRegistry::default());
 
@@ -299,23 +240,12 @@ impl CoreHost {
             .filter(|s| !s.trim().is_empty())
             .unwrap_or_else(|| DEFAULT_SYNC_SERVICE_ORIGIN.to_owned());
 
-        let build_backend = |data_dir: &PathBuf,
-                             cache_dir: &PathBuf,
-                             locale: &str,
-                             app_version: &str,
-                             sync_origin: &str|
-         -> Result<
-            (
-                Arc<OpenLessBackend>,
-                Arc<SharedAuxiliaryTextPolisher>,
-            ),
-            BackendError,
-        > {
+        let (backend, auxiliary_polisher) = {
             let profile = HostProfiles::ios();
             let backend_config = BackendConfig {
                 data_dir: data_dir.clone(),
                 cache_dir: cache_dir.clone(),
-                locale: locale.to_owned(),
+                locale: config.locale.clone(),
                 ..BackendConfig::for_profile(profile)
             };
             let repositories = BackendRepositories::open_with_profile(
@@ -329,8 +259,8 @@ impl CoreHost {
             deps.marketplace_config = Some(
                 MarketplaceConfig::production()
                     .with_encrypted_sync(EncryptedSyncConfig {
-                        service_origin: sync_origin.to_owned(),
-                        app_version: app_version.to_owned(),
+                        service_origin: sync_origin,
+                        app_version: config.app_version.clone(),
                     })
                     .with_mobile_product_whitelist(true),
             );
@@ -410,32 +340,7 @@ impl CoreHost {
             backend.bind_restore_runtime_effects(Arc::new(IosRestoreRuntimeEffects {
                 backend: Arc::downgrade(&backend),
             }))?;
-            Ok((backend, auxiliary_polisher))
-        };
-
-        let (backend, auxiliary_polisher) = match build_backend(
-            &data_dir,
-            &cache_dir,
-            &config.locale,
-            &config.app_version,
-            &sync_origin,
-        ) {
-            Ok(pair) => pair,
-            Err(err) if is_recoverable_sync_boot_error(&err) => {
-                eprintln!(
-                    "[CoreHost] recoverable sync boot error ({:?}): {}; resetting encrypted-sync cache and retrying once",
-                    err.code, err.message
-                );
-                let _ = std::fs::remove_dir_all(data_dir.join("encrypted-sync"));
-                build_backend(
-                    &data_dir,
-                    &cache_dir,
-                    &config.locale,
-                    &config.app_version,
-                    &sync_origin,
-                )?
-            }
-            Err(err) => return Err(err),
+            (backend, auxiliary_polisher)
         };
 
         runtime.block_on(async {
@@ -2375,7 +2280,7 @@ mod tests {
     }
 
     #[test]
-    fn recovers_from_missing_device_id_with_orphan_protected_ciphertext() {
+    fn missing_device_identity_preserves_ciphertext_and_keeps_local_library_available() {
         let root = std::env::temp_dir().join(format!("ol-ios-corrupt-sync-{}", uuid::Uuid::new_v4()));
         let data_dir = root.join("data");
         let cache_dir = root.join("cache");
@@ -2407,9 +2312,9 @@ mod tests {
             },
             Arc::new(IosCredentialStore::in_memory().unwrap()),
         )
-        .expect("CoreHost must self-heal orphan encrypted-sync without device-id");
+        .expect("CoreHost must boot without discarding recovery evidence");
 
-        // Builtin official styles and vocabulary must load normally after self-heal.
+        // Services unrelated to the interrupted sync remain available.
         let styles = host
             .runtime
             .block_on(host.inner.dispatch("listStylePacks", json!({})))
@@ -2423,9 +2328,13 @@ mod tests {
             .expect("listVocabulary must succeed");
         assert!(vocab["items"].is_array());
 
-        let device_id = std::fs::read_to_string(data_dir.join("encrypted-sync").join("device-id"))
-            .expect("device-id recreated");
-        assert!(uuid::Uuid::parse_str(device_id.trim()).is_ok());
+        assert!(!data_dir.join("encrypted-sync/device-id").exists());
+        assert_eq!(
+            std::fs::read(protected_dir.join("9d31f22d.enc")).unwrap(),
+            b"orphan-ciphertext"
+        );
+        let status = host.runtime.block_on(host.inner.dispatch("getSyncStatus", json!({}))).unwrap();
+        assert_eq!(status["recoveryRequired"], true);
 
         host.shutdown();
         let _ = std::fs::remove_dir_all(root);
@@ -2461,14 +2370,19 @@ mod tests {
             std::fs::read_to_string(data_dir.join("encrypted-sync").join("device-id")).unwrap();
         let protected_dir = data_dir.join("encrypted-sync").join("protected");
         std::fs::create_dir_all(&protected_dir).unwrap();
-        std::fs::write(protected_dir.join("sample.enc"), b"ciphertext").unwrap();
+        let cache = protected_dir.join("cloud-v2");
+        std::fs::create_dir_all(&cache).unwrap();
+        std::fs::write(cache.join("sample.enc"), b"ciphertext").unwrap();
+        let device_prefs = protected_dir.join("local.enc");
+        std::fs::write(&device_prefs, b"device settings").unwrap();
 
         let reset = host
             .runtime
             .block_on(host.inner.dispatch("resetLocalSyncState", json!({})))
             .expect("resetLocalSyncState must succeed");
         assert_eq!(reset["reset"], true);
-        assert!(!protected_dir.exists(), "protected cache should be cleared");
+        assert!(!cache.exists(), "current cloud cache should be cleared");
+        assert_eq!(std::fs::read(&device_prefs).unwrap(), b"device settings");
         let preserved_device_id =
             std::fs::read_to_string(data_dir.join("encrypted-sync").join("device-id")).unwrap();
         assert_eq!(preserved_device_id, original_device_id);
