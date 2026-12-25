@@ -183,7 +183,9 @@ impl OpenLessBackend {
                     .expect("backend state lock poisoned")
                     .session(session_id)
                     .map(|snapshot| snapshot.elapsed_ms);
-                self.mark_dictation_failed(session_id, &error);
+                if !self.mark_dictation_failed(session_id, &error) {
+                    return Err(VoiceCaptureLifecycle::cancelled_error());
+                }
                 let archive = if context.output_target == DictationOutputTarget::CloudNote
                     || self.is_cloud_note(session_id)
                 {

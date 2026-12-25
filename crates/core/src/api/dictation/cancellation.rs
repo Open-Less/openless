@@ -57,14 +57,8 @@ impl OpenLessBackend {
             return;
         }
         state.retire_dictation_style(session_id);
-        state.dictation = DictationStateSnapshot::default();
-        state.dictation_context = None;
-        state.dictation_style_selection = None;
-        state.dictation_style_needs_update = false;
-        state.dictation_start_output_target = None;
-        state.silence_monitor = None;
+        state.clear_capture();
         state.transcripts.remove(&session_id);
-        state.recording_fault_cleanup = None;
         hotkey.terminal(std::time::Instant::now());
         self.phase_changed.notify_waiters();
         drop(state);
@@ -137,8 +131,8 @@ impl OpenLessBackend {
         // feedback is real-time. The adapter then calls this method to perform
         // async cancellation/persistence; accepting that already-Failed phase
         // closes the two halves without emitting a second terminal event.
-        if !already_failed {
-            self.mark_dictation_failed(session_id, &error);
+        if !already_failed && !self.mark_dictation_failed(session_id, &error) {
+            return Err(VoiceCaptureLifecycle::cancelled_error());
         }
         let archive = if context.output_target == DictationOutputTarget::CloudNote
             || self.is_cloud_note(session_id)
@@ -174,83 +168,88 @@ impl OpenLessBackend {
         &self,
         session_id: Option<SessionId>,
     ) -> Result<(), BackendError> {
-        if let Some(id) = session_id {
-            let submitted = {
-                let mut state = self.state.write().expect("backend state lock poisoned");
-                if let Some(task) = state.processing_dictations.get_mut(&id) {
-                    task.snapshot.phase = DictationPhase::Cancelled;
-                    self.events.publish(
-                        Some(id),
-                        BackendEventKind::DictationStateChanged(task.snapshot.clone()),
-                    );
-                    Some(task.context.output_target == DictationOutputTarget::QuickNote)
-                } else {
-                    None
-                }
-            };
-            if let Some(preserve_quick_note) = submitted {
-                let history_hold = self.voice_sessions.hold_resources(id).ok();
-                let result = self.cancel_session_adapters(id).await;
-                let _ = self.hide_dictation_feedback(id);
-                self.reset_dictation_session(id);
-                self.cleanup_voice_activation_after_dictation(id).await;
-                let history = self
-                    .settle_cancelled_history_off_thread(
-                        id,
-                        preserve_quick_note,
-                        CancelHistory::Submitted,
-                        history_hold,
-                    )
-                    .await;
-                return result.and(history);
-            }
-        }
-        let (active, preserve_quick_note) = {
-            // Keep the same lock order as reservation and capture handoff.
+        // A submitted recording may move out of capture just as its cancel
+        // arrives. Resolve and claim the terminal state under the same locks
+        // as submission. A newer recording never inherits this cancellation.
+        let (active, preserve_quick_note, submitted, _settling) = {
             let mut hotkey = self
                 .hotkey
                 .lock()
                 .expect("hotkey interpreter lock poisoned");
             let mut state = self.state.write().expect("backend state lock poisoned");
             ensure_running(&state)?;
-            let active = state.dictation.session_id.ok_or_else(|| {
-                BackendError::new(
-                    BackendErrorCode::InvalidState,
-                    "no active dictation session",
+            let (active, submitted) = match session_id {
+                Some(id) if state.processing_dictations.contains_key(&id) => (id, true),
+                requested => {
+                    let current = state.dictation.session_id.ok_or_else(|| {
+                        BackendError::new(
+                            BackendErrorCode::InvalidState,
+                            "no active dictation session",
+                        )
+                    })?;
+                    if requested.is_some_and(|id| id != current) {
+                        return Err(BackendError::new(
+                            BackendErrorCode::InvalidArgument,
+                            "session id does not match the active session",
+                        ));
+                    }
+                    (current, false)
+                }
+            };
+            // Hosts can acknowledge a late Cancel after receiving Completed.
+            // Preserve the idempotent reply without changing the winning result.
+            if state.session(active).is_some_and(|snapshot| {
+                matches!(
+                    snapshot.phase,
+                    DictationPhase::Completed | DictationPhase::Cancelled
                 )
-            })?;
-            if session_id.is_some() && session_id != Some(active) {
-                return Err(BackendError::new(
-                    BackendErrorCode::InvalidArgument,
-                    "session id does not match the active session",
-                ));
+            }) {
+                return Ok(());
             }
+            ensure_active_session(&state, active)?;
             let preserve_quick_note = state
-                .dictation_context
-                .as_ref()
+                .session_context(active)
                 .is_some_and(|context| context.output_target == DictationOutputTarget::QuickNote);
-            hotkey.submitted();
+            // Restore must also wait for activation and cloud-note cleanup.
+            // This gate does not delay a new capture once the native mic closes.
+            let settling = self.runtime_activity.existing_work();
             state.retire_dictation_style(active);
-            state.dictation.phase = DictationPhase::Cancelled;
+            let snapshot = state
+                .session_mut(active)
+                .expect("active session was checked");
+            snapshot.phase = DictationPhase::Cancelled;
             self.main_dictation_trace
                 .record(active, format_args!("stage=terminal phase=cancelled"));
             self.events.publish(
                 Some(active),
-                BackendEventKind::DictationStateChanged(state.dictation.clone()),
+                BackendEventKind::DictationStateChanged(snapshot.clone()),
             );
-            state.dictation = DictationStateSnapshot::default();
-            state.dictation_context = None;
-            state.dictation_style_selection = None;
-            state.dictation_style_needs_update = false;
-            state.dictation_start_output_target = None;
-            state.silence_monitor = None;
-            state.transcripts.remove(&active);
+            if !submitted {
+                hotkey.submitted();
+                state.clear_capture();
+                state.transcripts.remove(&active);
+            }
             self.phase_changed.notify_waiters();
-            (active, preserve_quick_note)
+            (active, preserve_quick_note, submitted, settling)
         };
+        let history_hold = self.voice_sessions.hold_resources(active).ok();
+        if submitted {
+            let result = self.cancel_session_adapters(active).await;
+            let _ = self.hide_dictation_feedback(active);
+            self.reset_dictation_session(active);
+            self.cleanup_voice_activation_after_dictation(active).await;
+            let history = self
+                .settle_cancelled_history_off_thread(
+                    active,
+                    preserve_quick_note,
+                    CancelHistory::Submitted,
+                    history_hold,
+                )
+                .await;
+            return result.and(history);
+        }
         // Revoke native capture now. The session IO gate orders abandoned starters,
         // final checkpoints and cancellation without making audio wait for disk.
-        let history_hold = self.voice_sessions.hold_resources(active).ok();
         let cleanup = self.cancel_session_adapters(active);
         let history_result = self
             .settle_cancelled_history_off_thread(
@@ -263,27 +262,26 @@ impl OpenLessBackend {
         self.trace_main_dictation_history(active, "cancelled");
         let cancel_result = cleanup.await;
         self.cleanup_voice_activation_after_dictation(active).await;
-        // The state can already display cancellation, but native audio/input
-        // cleanup still owns the shared resource. Reject new capture until that
-        // cleanup finishes, including on its error path.
-        self.voice_sessions.release(active);
         let host_result = self.hide_dictation_feedback(active);
-        let first_error = cancel_result
-            .err()
-            .or_else(|| host_result.err())
-            .or_else(|| history_result.err())
-            .or_else(|| self.cleanup_cloud_note(active, false).err());
-        match first_error {
-            Some(error) => Err(error),
-            None => Ok(()),
-        }
+        // Each independent cleanup must run even if an earlier one failed.
+        let note_result = self.cleanup_cloud_note(active, false);
+        cancel_result
+            .and(host_result)
+            .and(history_result)
+            .and(note_result)
     }
 
+    /// Only the first terminal transition may publish an error or settle
+    /// history. A late adapter failure after cancellation has no ownership.
     pub(in crate::api) fn mark_dictation_failed(
         &self,
         session_id: SessionId,
         error: &BackendError,
-    ) {
+    ) -> bool {
+        let mut state = self.state.write().expect("backend state lock poisoned");
+        if ensure_active_session(&state, session_id).is_err() {
+            return false;
+        }
         log::warn!(
             "[dictation] session {} failed: code={:?} reason={:?} status={:?}",
             session_id,
@@ -291,11 +289,10 @@ impl OpenLessBackend {
             error.provider_reason(),
             error.http_status()
         );
-        let mut state = self.state.write().expect("backend state lock poisoned");
         state.retire_dictation_style(session_id);
-        let Some(snapshot) = state.session_mut(session_id) else {
-            return;
-        };
+        let snapshot = state
+            .session_mut(session_id)
+            .expect("active session was checked");
         snapshot.phase = DictationPhase::Failed;
         snapshot.message = Some(if error.is_empty_transcript() {
             "empty_transcript".to_string()
@@ -314,5 +311,6 @@ impl OpenLessBackend {
             BackendEventKind::DictationStateChanged(snapshot),
         );
         self.phase_changed.notify_waiters();
+        true
     }
 }

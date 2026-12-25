@@ -770,7 +770,7 @@ impl OpenLessBackend {
     /// passed to [`Self::submit_less_computer_with_session`], or released with
     /// [`Self::abort_less_computer_capture`].
     pub fn begin_less_computer_capture(&self, session_id: SessionId) -> Result<(), BackendError> {
-        let _runtime = self.runtime_start_work.acquire()?;
+        let _runtime = self.runtime_activity.acquire()?;
         if !self.get_preferences().less_computer_available() {
             return Err(BackendError::new(
                 BackendErrorCode::PermissionDenied,
@@ -840,7 +840,7 @@ impl OpenLessBackend {
         recording_control: Arc<dyn crate::ports::RecordingControlSink>,
         options: LessComputerVoiceOptions,
     ) -> Result<LessComputerVoiceSession, BackendError> {
-        let _runtime = self.runtime_start_work.acquire()?;
+        let _runtime = self.runtime_activity.acquire()?;
         let preferences = self.get_preferences();
         if !preferences.less_computer_available() {
             return Err(BackendError::new(
@@ -1219,7 +1219,7 @@ impl OpenLessBackend {
         session_id: SessionId,
         transcript: String,
     ) -> Result<LessComputerRunResult, BackendError> {
-        let _runtime = self.runtime_start_work.acquire()?;
+        let _runtime = self.runtime_activity.acquire()?;
         let preferences = self.get_preferences();
         if !preferences.less_computer_available() {
             return Err(BackendError::new(

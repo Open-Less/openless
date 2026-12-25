@@ -233,7 +233,7 @@ impl OpenLessBackend {
             Arc::clone(&settings_write_gate),
         );
         let voice_sessions = Arc::clone(&deps.services.voice_sessions);
-        let runtime_start_work = Arc::new(crate::voice_session::RuntimeActivityGate::default());
+        let runtime_activity = Arc::new(crate::voice_session::RuntimeActivityGate::default());
         let selection = Arc::new(crate::selection::SelectionResources {
             config: Arc::clone(&config),
             events: BackendEventPublisher::new(Arc::clone(&events)),
@@ -490,7 +490,7 @@ impl OpenLessBackend {
                 Arc::new(|| Ok(()))
             };
             voice_sessions.bind_restore_guard(Arc::clone(&guard))?;
-            runtime_start_work.bind(Arc::clone(&guard), Arc::clone(&deps.task_spawner))?;
+            runtime_activity.bind(Arc::clone(&guard), Arc::clone(&deps.task_spawner))?;
             deps.services
                 .qa
                 .bind_runtime_restore_guard(Arc::clone(&guard), Arc::clone(&deps.task_spawner))?;
@@ -501,7 +501,7 @@ impl OpenLessBackend {
                 .selection_voice
                 .bind_runtime_restore_guard(guard, Arc::clone(&deps.task_spawner))?;
             let voice = Arc::downgrade(&voice_sessions);
-            let starts = Arc::downgrade(&runtime_start_work);
+            let starts = Arc::downgrade(&runtime_activity);
             let qa = Arc::downgrade(&deps.services.qa);
             let selection = Arc::downgrade(&deps.services.selection);
             let selection_voice = Arc::downgrade(&deps.services.selection_voice);
@@ -594,7 +594,7 @@ impl OpenLessBackend {
             edit_observation_generation: Arc::new(AtomicU64::new(0)),
             text_insertions: Arc::new(Mutex::new(HashMap::new())),
             voice_sessions,
-            runtime_start_work,
+            runtime_activity,
             less_computer_voice_controls: Arc::new(Mutex::new(HashMap::new())),
             voice_activation_handle: Arc::new(Mutex::new(None)),
             voice_activation_generation: Arc::new(AtomicU64::new(0)),

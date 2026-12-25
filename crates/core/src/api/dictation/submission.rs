@@ -179,7 +179,9 @@ impl OpenLessBackend {
         {
             let error =
                 BackendError::new(BackendErrorCode::Provider, "cloud note polishing failed");
-            self.mark_dictation_failed(session_id, &error);
+            if !self.mark_dictation_failed(session_id, &error) {
+                return Err(VoiceCaptureLifecycle::cancelled_error());
+            }
             let _ = self.hide_dictation_feedback(session_id);
             self.reset_dictation_session(session_id);
             self.cleanup_voice_activation_after_dictation(session_id)
@@ -190,7 +192,9 @@ impl OpenLessBackend {
 
         if engine_result.raw_text.trim().is_empty() {
             let error = BackendError::empty_transcript();
-            self.mark_dictation_failed(session_id, &error);
+            if !self.mark_dictation_failed(session_id, &error) {
+                return Err(VoiceCaptureLifecycle::cancelled_error());
+            }
             self.persist_failed_dictation(
                 &context,
                 session_id,
@@ -243,7 +247,7 @@ impl OpenLessBackend {
             engine_result.duration_ms,
         );
 
-        if !self.begin_result_delivery(session_id, context.insertion.enabled) {
+        if context.insertion.enabled && !self.begin_insertion(session_id) {
             self.cleanup_voice_activation_after_dictation(session_id)
                 .await;
             return Err(BackendError::new(
@@ -276,7 +280,9 @@ impl OpenLessBackend {
             {
                 Ok(outcome) => Some(outcome),
                 Err(error) => {
-                    self.mark_dictation_failed(session_id, &error);
+                    if !self.mark_dictation_failed(session_id, &error) {
+                        return Err(VoiceCaptureLifecycle::cancelled_error());
+                    }
                     self.persist_failed_dictation(
                         &context,
                         session_id,
@@ -395,7 +401,7 @@ impl OpenLessBackend {
 
     // Check identity and claim the next phase together. Cancellation or a late
     // adapter callback between two locks must not resurrect a terminal session.
-    fn begin_result_delivery(&self, session_id: SessionId, insert: bool) -> bool {
+    fn begin_insertion(&self, session_id: SessionId) -> bool {
         let mut state = self.state.write().expect("backend state lock poisoned");
         let Some(snapshot) = state.session_mut(session_id) else {
             return false;
@@ -406,11 +412,7 @@ impl OpenLessBackend {
         ) {
             return false;
         }
-        snapshot.phase = if insert {
-            DictationPhase::Inserting
-        } else {
-            DictationPhase::Completed
-        };
+        snapshot.phase = DictationPhase::Inserting;
         self.events.publish(
             Some(session_id),
             BackendEventKind::DictationStateChanged(snapshot.clone()),
@@ -429,12 +431,16 @@ impl OpenLessBackend {
         let Some(snapshot) = state.session_mut(session_id) else {
             return false;
         };
-        let expected = if outcome.is_some() {
-            DictationPhase::Inserting
-        } else {
-            DictationPhase::Completed
+        // No-insertion destinations complete here directly. Publishing a
+        // provisional Completed would allow two terminal notifications.
+        let ready = match outcome {
+            Some(_) => snapshot.phase == DictationPhase::Inserting,
+            None => matches!(
+                snapshot.phase,
+                DictationPhase::Transcribing | DictationPhase::Polishing
+            ),
         };
-        if snapshot.phase != expected {
+        if !ready {
             return false;
         }
         snapshot.phase = DictationPhase::Completed;

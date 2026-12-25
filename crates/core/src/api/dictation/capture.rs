@@ -641,7 +641,10 @@ impl OpenLessBackend {
                             .lock()
                             .expect("text insertion registry lock poisoned")
                             .remove(&session_id);
-                        self.mark_dictation_failed(session_id, &error);
+                        if !self.mark_dictation_failed(session_id, &error) {
+                            self.schedule_pending_audio_capture_discard(pending_capture.take());
+                            return Err(VoiceCaptureLifecycle::cancelled_error());
+                        }
                         self.persist_failed_dictation(
                             &context,
                             session_id,
@@ -706,7 +709,9 @@ impl OpenLessBackend {
         );
         if let Err(error) = starting.await {
             if error.code != BackendErrorCode::Cancelled {
-                self.mark_dictation_failed(session_id, &error);
+                if !self.mark_dictation_failed(session_id, &error) {
+                    return Err(VoiceCaptureLifecycle::cancelled_error());
+                }
                 self.persist_failed_dictation(
                     &context,
                     session_id,

@@ -295,6 +295,18 @@ struct SubmittedDictation {
 }
 
 impl MutableState {
+    fn clear_capture(&mut self) {
+        self.dictation = DictationStateSnapshot::default();
+        self.dictation_context = None;
+        self.dictation_style_selection = None;
+        self.dictation_style_needs_update = false;
+        self.dictation_start_output_target = None;
+        self.dictation_destination_changed = false;
+        self.dictation_translation_requested = None;
+        self.silence_monitor = None;
+        self.recording_fault_cleanup = None;
+    }
+
     fn advance_dictation_style_epoch(&mut self) {
         self.dictation_style_epoch = self
             .dictation_style_epoch
@@ -423,7 +435,7 @@ pub struct OpenLessBackend {
     edit_observation_generation: Arc<AtomicU64>,
     text_insertions: Arc<Mutex<HashMap<SessionId, TextInsertionPreparation>>>,
     voice_sessions: Arc<crate::voice_session::VoiceSessionGate>,
-    runtime_start_work: Arc<crate::voice_session::RuntimeActivityGate>,
+    runtime_activity: Arc<crate::voice_session::RuntimeActivityGate>,
     less_computer_voice_controls: Arc<Mutex<HashMap<SessionId, Arc<VoiceCaptureControl>>>>,
     voice_activation_handle: Arc<Mutex<Option<Arc<dyn crate::ports::VoiceActivationHandle>>>>,
     voice_activation_generation: Arc<AtomicU64>,
@@ -683,7 +695,9 @@ impl OpenLessBackend {
                         context.output_target == DictationOutputTarget::QuickNote
                     });
                 self.events.publish(None, BackendEventKind::BackendStopping);
-                if let Some(active) = active_session {
+                if let Some(active) =
+                    active_session.filter(|id| ensure_active_session(&state, *id).is_ok())
+                {
                     state.retire_dictation_style(active);
                     state.dictation.phase = DictationPhase::Cancelled;
                     self.events.publish(
@@ -692,12 +706,7 @@ impl OpenLessBackend {
                     );
                 }
                 state.running = false;
-                state.dictation = DictationStateSnapshot::default();
-                state.dictation_context = None;
-                state.dictation_style_selection = None;
-                state.dictation_style_needs_update = false;
-                state.dictation_start_output_target = None;
-                state.silence_monitor = None;
+                state.clear_capture();
                 state.transcripts.clear();
                 self.phase_changed.notify_waiters();
                 (active_session, preserve_quick_note, true)

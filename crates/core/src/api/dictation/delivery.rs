@@ -59,19 +59,15 @@ impl OpenLessBackend {
             ensure_active_session(&state, session_id)?;
             let ticket = self.dictation_delivery_queue.claim();
             let snapshot = std::mem::take(&mut state.dictation);
+            state.clear_capture();
             state.processing_dictations.insert(
                 session_id,
                 SubmittedDictation {
-                    snapshot: snapshot.clone(),
+                    snapshot,
                     context: Arc::clone(context),
                     submitted_at: std::time::Instant::now(),
                 },
             );
-            state.dictation_context = None;
-            state.dictation_style_selection = None;
-            state.dictation_style_needs_update = false;
-            state.dictation_start_output_target = None;
-            state.silence_monitor = None;
             hotkey.submitted();
             self.voice_sessions.submit(session_id);
             // Reuse the semantic event; consumers re-read the capture and job snapshots.
@@ -229,7 +225,9 @@ impl OpenLessBackend {
         let error = failure.error;
         let mut recovered = None;
         if error.code != BackendErrorCode::Cancelled {
-            self.mark_dictation_failed(session_id, &error);
+            if !self.mark_dictation_failed(session_id, &error) {
+                return Err(VoiceCaptureLifecycle::cancelled_error());
+            }
             let raw_text = failure
                 .raw_text
                 .filter(|text| !text.trim().is_empty())

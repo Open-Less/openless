@@ -109,7 +109,7 @@ pub struct Capture {
 
 impl OpenLessBackend {
     pub fn reserve_ask_voice(&self, id: SessionId) -> Result<Reservation, BackendError> {
-        let _runtime = self.runtime_start_work.acquire()?;
+        let _runtime = self.runtime_activity.acquire()?;
         let state = self.state.read().expect("backend state lock poisoned");
         ensure_running(&state)?;
         self.voice_sessions
