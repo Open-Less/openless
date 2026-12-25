@@ -1,20 +1,73 @@
-//! Deterministic post-polish user correction rules supporting literals, `{num}`, and regex.
-
-mod engine;
-mod regex_cache;
+//! Deterministic post-polish user correction rule storage and error adaptation.
 
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 use chrono::Utc;
-
-pub use engine::{
-    apply_correction_rules, apply_rule, validate_correction_rule_syntax, validate_rule_syntax,
+use openless_domain::correction::{
+    CorrectionRule, CorrectionRuleError, CorrectionRuleErrorContext, RuleSource,
 };
+
+pub use openless_domain::correction::{apply_correction_rules, apply_rule};
 
 use crate::errors::{BackendError, BackendErrorCode};
 use crate::store::{DocHandle, Scope};
-use crate::types::{CorrectionRule, RuleSource};
+
+/// Validate a non-regex (literal or `{num}` wildcard) correction rule.
+pub fn validate_correction_rule_syntax(
+    pattern: &str,
+    replacement: &str,
+) -> Result<(), BackendError> {
+    openless_domain::correction::validate_correction_rule_syntax(pattern, replacement)
+        .map_err(rule_error_to_backend)
+}
+
+/// Validate a correction rule for either literal/`{num}` or regex mode.
+pub fn validate_rule_syntax(
+    pattern: &str,
+    replacement: &str,
+    is_regex: bool,
+) -> Result<(), BackendError> {
+    openless_domain::correction::validate_rule_syntax(pattern, replacement, is_regex)
+        .map_err(rule_error_to_backend)
+}
+
+fn rule_error_to_backend(error: CorrectionRuleError) -> BackendError {
+    let message = error.to_string();
+    let mut details = serde_json::Map::new();
+    details.insert("kind".into(), serde_json::json!("correction_rule"));
+    details.insert("reason".into(), serde_json::json!(error.reason.as_str()));
+    if let Some(position) = error.position {
+        details.insert("position".into(), serde_json::json!(position));
+    }
+    if let Some(context) = error.context {
+        match context {
+            CorrectionRuleErrorContext::Limit { detail: Some(detail), .. } => {
+                details.insert("detail".into(), serde_json::json!(detail));
+            }
+            CorrectionRuleErrorContext::Limit { detail: None, .. } => {}
+            CorrectionRuleErrorContext::Syntax { detail } => {
+                details.insert("detail".into(), serde_json::json!(detail));
+            }
+            CorrectionRuleErrorContext::CaptureOutOfRange {
+                reference,
+                capture_count,
+            } => {
+                details.insert("reference".into(), serde_json::json!(reference));
+                details.insert("captureCount".into(), serde_json::json!(capture_count));
+            }
+            CorrectionRuleErrorContext::UnknownGroup { reference, hint } => {
+                details.insert("reference".into(), serde_json::json!(reference));
+                if let Some(hint) = hint {
+                    details.insert("hint".into(), serde_json::json!(hint));
+                }
+            }
+        }
+    }
+    let mut backend = BackendError::new(BackendErrorCode::InvalidArgument, message);
+    backend.details = Some(serde_json::Value::Object(details));
+    backend
+}
 
 pub struct CorrectionRuleStore {
     doc: DocHandle,
@@ -243,7 +296,6 @@ impl CorrectionRuleStore {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::types::RuleSource;
 
     #[test]
     fn legacy_rule_defaults_source_and_omits_false_is_regex() {
@@ -257,6 +309,29 @@ mod tests {
         let mut regex_rule = rule;
         regex_rule.is_regex = true;
         assert_eq!(serde_json::to_value(&regex_rule).unwrap()["isRegex"], true);
+    }
+
+    #[test]
+    fn validates_and_adapts_domain_errors_to_backend_error() {
+        let hint = validate_rule_syntax(r"(\d+)", "$1a", true).unwrap_err();
+        assert_eq!(hint.code, BackendErrorCode::InvalidArgument);
+        let details = hint.details.as_ref().unwrap();
+        assert_eq!(details["kind"], "correction_rule");
+        assert_eq!(details["reason"], "unknown_capture_group");
+        assert_eq!(details["reference"], "$1a");
+        assert_eq!(details["hint"], "${1}a");
+        assert_eq!(details["position"], 0);
+
+        let oob = validate_rule_syntax(r"(\d+)粒", "x$2例", true).unwrap_err();
+        let oob_details = oob.details.as_ref().unwrap();
+        assert_eq!(oob_details["reason"], "capture_index_out_of_range");
+        assert_eq!(oob_details["captureCount"], 1);
+        assert_eq!(oob_details["position"], 1);
+
+        let syntax = validate_rule_syntax("(unclosed", "$1", true).unwrap_err();
+        let syntax_details = syntax.details.as_ref().unwrap();
+        assert_eq!(syntax_details["reason"], "invalid_regex");
+        assert!(syntax_details["detail"].as_str().is_some());
     }
 
     #[test]

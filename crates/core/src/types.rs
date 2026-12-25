@@ -162,31 +162,7 @@ impl DictationSession {
     }
 }
 
-/// Origin of a deterministic correction rule.
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
-#[serde(rename_all = "camelCase")]
-pub enum RuleSource {
-    #[default]
-    Manual,
-    Learned,
-}
-
-/// One deterministic text correction shared by dictation and selection flows.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
-pub struct CorrectionRule {
-    pub id: String,
-    pub pattern: String,
-    pub replacement: String,
-    #[serde(default = "default_true")]
-    pub enabled: bool,
-    #[serde(default)]
-    pub created_at: String,
-    #[serde(default)]
-    pub source: RuleSource,
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub is_regex: bool,
-}
+pub use openless_domain::correction::{CorrectionRule, RuleSource};
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
