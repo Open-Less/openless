@@ -1104,62 +1104,42 @@ impl PipelineDictationEngine {
             } else {
                 None
             };
-            let chunked_meta: Arc<
-                Mutex<
-                    Option<(
-                        Option<crate::auxiliary::AsrCallLabel>,
-                        crate::ports::TranscriptMetadata,
-                    )>,
-                >,
-            > = Arc::new(Mutex::new(None));
-            let chunked_failure_label: Arc<Mutex<Option<crate::auxiliary::AsrCallLabel>>> =
-                Arc::new(Mutex::new(None));
             let mut ran_chunked_from_archive = false;
-            let primary_cloud: BoxFuture<
-                'static,
-                Result<crate::ports::TranscriptOutput, BackendError>,
-            > = if let (Some((chunk_archive, chunk_bytes)), Some(chunk_prepared)) =
-                (stable_chunked_archive, prepared.clone())
-            {
-                ran_chunked_from_archive = true;
-                // The deferred buffered session never opened a provider stream in stable mode.
-                let _ = cancel_transcription_once(&session, Arc::clone(&transcription)).await;
-                let session_for_chunks = Arc::clone(&session);
-                let progress_for_chunks = Arc::clone(&progress);
-                let provider_type = context.asr.provider_type.clone();
-                let meta_slot = Arc::clone(&chunked_meta);
-                let failure_label_slot = Arc::clone(&chunked_failure_label);
-                Box::pin(async move {
-                    match retry_transcription_from_archive(
-                        chunk_prepared,
-                        session_for_chunks,
-                        session_id,
-                        progress_for_chunks,
-                        chunk_archive,
-                        chunk_bytes,
-                        &provider_type,
-                        ReplayPlan::ChunkedInitial,
-                        replay_pacing,
-                    )
-                    .await
-                    {
-                        Ok((output, label, metadata)) => {
-                            *meta_slot.lock().expect("chunked meta lock poisoned") =
-                                Some((label, metadata));
-                            Ok(output)
+            let primary_cloud: BoxFuture<'static, Result<AsrAttempt, AsrReplayFailure>> =
+                if let (Some((chunk_archive, chunk_bytes)), Some(chunk_prepared)) =
+                    (stable_chunked_archive, prepared.clone())
+                {
+                    ran_chunked_from_archive = true;
+                    // The deferred buffered session never opened a provider stream in stable mode.
+                    let _ = cancel_transcription_once(&session, Arc::clone(&transcription)).await;
+                    let session_for_chunks = Arc::clone(&session);
+                    let progress_for_chunks = Arc::clone(&progress);
+                    let provider_type = context.asr.provider_type.clone();
+                    Box::pin(async move {
+                        retry_transcription_from_archive(
+                            chunk_prepared,
+                            session_for_chunks,
+                            session_id,
+                            progress_for_chunks,
+                            chunk_archive,
+                            chunk_bytes,
+                            &provider_type,
+                            ReplayPlan::ChunkedInitial,
+                            replay_pacing,
+                        )
+                        .await
+                    })
+                } else {
+                    let primary = Arc::clone(&transcription);
+                    Box::pin(async move {
+                        let result = primary.finish().await;
+                        let label = primary.asr_call_label();
+                        match result {
+                            Ok(output) => Ok((output, label, primary.transcript_metadata())),
+                            Err(error) => Err(AsrReplayFailure::new(error, label)),
                         }
-                        Err(failure) => {
-                            let (error, label) = failure.into_parts();
-                            *failure_label_slot
-                                .lock()
-                                .expect("chunked failure label lock poisoned") = label;
-                            Err(error)
-                        }
-                    }
-                })
-            } else {
-                transcription.finish()
-            };
+                    })
+                };
             let race = match standby {
                 Some(standby) => race_cloud_with_local_standby(primary_cloud, standby).await,
                 None => AsrRace::Cloud {
@@ -1167,16 +1147,7 @@ impl PipelineDictationEngine {
                     standby: None,
                 },
             };
-            let mut asr_metadata = transcription.transcript_metadata();
-            asr_call_label = transcription.asr_call_label().or(asr_call_label);
-            if let Some((label, metadata)) = chunked_meta
-                .lock()
-                .expect("chunked meta lock poisoned")
-                .take()
-            {
-                asr_call_label = label.or(asr_call_label);
-                asr_metadata = metadata;
-            }
+            let mut asr_metadata;
             for notification in transcription.take_progress_notifications() {
                 publish_progress(
                     &session,
@@ -1217,9 +1188,11 @@ impl PipelineDictationEngine {
                     transcript
                 }
                 AsrRace::Cloud {
-                    result: Ok(transcript),
+                    result: Ok((transcript, label, metadata)),
                     standby,
                 } => {
+                    asr_call_label = label.or(asr_call_label);
+                    asr_metadata = metadata;
                     session
                         .transcription_finished
                         .store(true, Ordering::Release);
@@ -1247,16 +1220,11 @@ impl PipelineDictationEngine {
                     }
                 }
                 AsrRace::Cloud {
-                    result: Err(first_error),
+                    result: Err(failure),
                     standby,
                 } => {
-                    if let Some(label) = chunked_failure_label
-                        .lock()
-                        .expect("chunked failure label lock poisoned")
-                        .take()
-                    {
-                        asr_call_label = Some(label);
-                    }
+                    let (first_error, label) = failure.into_parts();
+                    asr_call_label = label.or(asr_call_label);
                     let cancelled = session.cancelled.load(Ordering::Acquire);
                     let prepared = prepared.clone().ok_or_else(|| {
                         BackendError::new(
@@ -2135,7 +2103,7 @@ enum AsrRace {
     /// `standby` is the local transcription still pending, if any, for the
     /// caller to use after a cloud error or to abandon.
     Cloud {
-        result: Result<crate::ports::TranscriptOutput, BackendError>,
+        result: Result<AsrAttempt, AsrReplayFailure>,
         standby: Option<LocalStandby>,
     },
     /// The local model finished first with a usable transcript.
@@ -2146,7 +2114,7 @@ enum AsrRace {
 /// empty answer returns the still-lazy fallback for immediate use. Once the
 /// grace period elapses, the first usable transcript wins.
 async fn race_cloud_with_local_standby(
-    mut cloud: BoxFuture<'static, Result<crate::ports::TranscriptOutput, BackendError>>,
+    mut cloud: BoxFuture<'static, Result<AsrAttempt, AsrReplayFailure>>,
     mut standby: LocalStandby,
 ) -> AsrRace {
     tokio::select! {

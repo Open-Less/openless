@@ -187,11 +187,15 @@ impl TranscriptionEngine for SharedCloudTranscriptionEngine {
 
 const STREAM_INCOMPLETE_TOLERANCE_BYTES: u64 = 32_000;
 
-async fn finalize_streaming_transcript<E, F>(
-    provider_name: &str,
+struct StreamCoverage {
     long_recording: bool,
     stream_complete: bool,
-    coverage: (u64, u64),
+    bytes: (u64, u64),
+}
+
+async fn finalize_streaming_transcript<E, F>(
+    provider_name: &str,
+    coverage: StreamCoverage,
     sender_result: Result<(), E>,
     cancel_fn: impl FnOnce(),
     await_final: F,
@@ -200,7 +204,11 @@ async fn finalize_streaming_transcript<E, F>(
 where
     F: std::future::Future<Output = Result<crate::asr::RawTranscript, E>>,
 {
-    let (sent_bytes, received_bytes) = coverage;
+    let StreamCoverage {
+        long_recording,
+        stream_complete,
+        bytes: (sent_bytes, received_bytes),
+    } = coverage;
     let unsent_bytes = received_bytes.saturating_sub(sent_bytes);
 
     if let Err(error) = sender_result {
@@ -311,9 +319,11 @@ impl TranscriptionSession for CloudTranscriptionSession {
                     let sender_result = provider.send_last_frame().await;
                     finalize_streaming_transcript(
                         "volcengine-asr",
-                        long_recording,
-                        provider.is_stream_complete(),
-                        provider.audio_coverage(),
+                        StreamCoverage {
+                            long_recording,
+                            stream_complete: provider.is_stream_complete(),
+                            bytes: provider.audio_coverage(),
+                        },
                         sender_result,
                         || provider.cancel(),
                         provider.await_final_result(),
@@ -369,9 +379,11 @@ impl TranscriptionSession for CloudTranscriptionSession {
                     let sender_result = provider.send_last_frame().await;
                     finalize_streaming_transcript(
                         "bailian-asr",
-                        long_recording,
-                        provider.is_stream_complete(),
-                        provider.audio_coverage(),
+                        StreamCoverage {
+                            long_recording,
+                            stream_complete: provider.is_stream_complete(),
+                            bytes: provider.audio_coverage(),
+                        },
                         sender_result,
                         || provider.cancel(),
                         provider.await_final_result(),
@@ -383,9 +395,11 @@ impl TranscriptionSession for CloudTranscriptionSession {
                     let sender_result = provider.send_last_frame().await;
                     finalize_streaming_transcript(
                         "qwen3-asr",
-                        long_recording,
-                        provider.is_stream_complete(),
-                        provider.audio_coverage(),
+                        StreamCoverage {
+                            long_recording,
+                            stream_complete: provider.is_stream_complete(),
+                            bytes: provider.audio_coverage(),
+                        },
                         sender_result,
                         || provider.cancel(),
                         provider.await_final_result(),
@@ -397,9 +411,11 @@ impl TranscriptionSession for CloudTranscriptionSession {
                     let sender_result = provider.send_last_frame().await;
                     finalize_streaming_transcript(
                         "stepfun-asr",
-                        long_recording,
-                        provider.is_stream_complete(),
-                        provider.audio_coverage(),
+                        StreamCoverage {
+                            long_recording,
+                            stream_complete: provider.is_stream_complete(),
+                            bytes: provider.audio_coverage(),
+                        },
                         sender_result,
                         || provider.cancel(),
                         provider.await_final_result(),
@@ -411,9 +427,11 @@ impl TranscriptionSession for CloudTranscriptionSession {
                     let sender_result = provider.send_last_frame().await;
                     finalize_streaming_transcript(
                         "xfyun-asr",
-                        long_recording,
-                        provider.is_stream_complete(),
-                        provider.audio_coverage(),
+                        StreamCoverage {
+                            long_recording,
+                            stream_complete: provider.is_stream_complete(),
+                            bytes: provider.audio_coverage(),
+                        },
                         sender_result,
                         || provider.cancel(),
                         provider.await_final_result(),

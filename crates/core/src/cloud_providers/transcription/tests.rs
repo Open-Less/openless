@@ -321,9 +321,11 @@ async fn stream_sender_failure_respects_the_providers_retry_decision() {
         for long in [false, true] {
             let result = finalize_streaming_transcript(
                 "volcengine-asr",
-                long,
-                false,
-                (3200, 3200),
+                StreamCoverage {
+                    long_recording: long,
+                    stream_complete: false,
+                    bytes: (3200, 3200),
+                },
                 Err(VolcengineASRError::ServerError { code }),
                 || {},
                 async { Err(VolcengineASRError::NoFinalResult) },
@@ -344,9 +346,11 @@ async fn finalize_streaming_transcript_enforces_coverage_and_short_salvage_polic
     };
     let err = finalize_streaming_transcript(
         "test-asr",
-        true,
-        false,
-        (32_000, 32_000),
+        StreamCoverage {
+            long_recording: true,
+            stream_complete: false,
+            bytes: (32_000, 32_000),
+        },
         Err("mid-stream disconnect"),
         mark_cancel,
         async {
@@ -364,9 +368,11 @@ async fn finalize_streaming_transcript_enforces_coverage_and_short_salvage_polic
     let canceled_short_gap = Arc::new(AtomicBool::new(false));
     let err = finalize_streaming_transcript(
         "test-asr",
-        false,
-        false,
-        (3_200, 64_000),
+        StreamCoverage {
+            long_recording: false,
+            stream_complete: false,
+            bytes: (3_200, 64_000),
+        },
         Err("tail write failed"),
         || canceled_short_gap.store(true, Ordering::Release),
         async {
@@ -384,9 +390,11 @@ async fn finalize_streaming_transcript_enforces_coverage_and_short_salvage_polic
     assert!(err.message.contains("tail write failed"));
     let salvaged = finalize_streaming_transcript(
         "test-asr",
-        false,
-        false,
-        (32_000, 32_000),
+        StreamCoverage {
+            long_recording: false,
+            stream_complete: false,
+            bytes: (32_000, 32_000),
+        },
         Err("finish ack dropped"),
         || {},
         async {
@@ -402,9 +410,11 @@ async fn finalize_streaming_transcript_enforces_coverage_and_short_salvage_polic
     assert_eq!(salvaged.text, "salvaged short text");
     let empty_failed = finalize_streaming_transcript(
         "test-asr",
-        false,
-        false,
-        (32_000, 32_000),
+        StreamCoverage {
+            long_recording: false,
+            stream_complete: false,
+            bytes: (32_000, 32_000),
+        },
         Err("finish ack dropped"),
         || {},
         async {
@@ -421,9 +431,11 @@ async fn finalize_streaming_transcript_enforces_coverage_and_short_salvage_polic
     assert!(empty_failed.retryable);
     let await_failed = finalize_streaming_transcript(
         "test-asr",
-        false,
-        false,
-        (32_000, 32_000),
+        StreamCoverage {
+            long_recording: false,
+            stream_complete: false,
+            bytes: (32_000, 32_000),
+        },
         Err("finish ack dropped"),
         || {},
         async { Err::<crate::asr::RawTranscript, _>("no final result") },
@@ -435,9 +447,11 @@ async fn finalize_streaming_transcript_enforces_coverage_and_short_salvage_polic
     assert!(await_failed.retryable);
     let silent_ok = finalize_streaming_transcript::<&str, _>(
         "test-asr",
-        false,
-        true,
-        (16_000, 16_000),
+        StreamCoverage {
+            long_recording: false,
+            stream_complete: true,
+            bytes: (16_000, 16_000),
+        },
         Ok(()),
         || {},
         async {
@@ -453,9 +467,11 @@ async fn finalize_streaming_transcript_enforces_coverage_and_short_salvage_polic
     assert_eq!(silent_ok.text, "");
     let empty_incomplete = finalize_streaming_transcript::<&str, _>(
         "test-asr",
-        false,
-        false,
-        (16_000, 16_000),
+        StreamCoverage {
+            long_recording: false,
+            stream_complete: false,
+            bytes: (16_000, 16_000),
+        },
         Ok(()),
         || {},
         async {
@@ -471,9 +487,11 @@ async fn finalize_streaming_transcript_enforces_coverage_and_short_salvage_polic
     assert!(empty_incomplete.retryable);
     let timeout_45000081 = finalize_streaming_transcript(
         "volcengine-asr",
-        false,
-        false,
-        (64_000, 64_000),
+        StreamCoverage {
+            long_recording: false,
+            stream_complete: false,
+            bytes: (64_000, 64_000),
+        },
         Ok(()),
         || {},
         async {
@@ -490,9 +508,11 @@ async fn finalize_streaming_transcript_enforces_coverage_and_short_salvage_polic
     assert!(timeout_45000081.message.contains("45000081"));
     let client_45000001 = finalize_streaming_transcript(
         "volcengine-asr",
-        false,
-        false,
-        (64_000, 64_000),
+        StreamCoverage {
+            long_recording: false,
+            stream_complete: false,
+            bytes: (64_000, 64_000),
+        },
         Ok(()),
         || {},
         async {
