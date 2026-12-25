@@ -1,3 +1,5 @@
+use super::*;
+
 struct DocPermissionCredentials {
     inner: Arc<crate::InMemoryCredentialStore>,
     armed: Arc<AtomicBool>,
@@ -333,11 +335,7 @@ async fn recording_snapshot_revoked_while_provider_credentials_wait_never_dispat
             assert!(!request.contains("<cursor_context>"));
             let (_, body) = request.split_once("\r\n\r\n").unwrap();
             let parsed: serde_json::Value = serde_json::from_str(body).unwrap();
-            let user = parsed["messages"]
-                .as_array()
-                .unwrap()
-                .last()
-                .unwrap()["content"]
+            let user = parsed["messages"].as_array().unwrap().last().unwrap()["content"]
                 .as_str()
                 .unwrap();
             assert!(!user.contains("<document>"));

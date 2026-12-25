@@ -7,7 +7,12 @@ $surfaceFile = Join-Path $repoRoot "platforms/linux/host/src/lib.rs"
 $source = Get-Content -Raw -LiteralPath $surfaceFile
 $linuxManifest = Get-Content -Raw -LiteralPath (Join-Path $repoRoot "platforms/linux/host/Cargo.toml")
 $coreManifest = Get-Content -Raw -LiteralPath (Join-Path $repoRoot "crates/core/Cargo.toml")
-$coreApi = Get-Content -Raw -LiteralPath (Join-Path $repoRoot "crates/core/src/api.rs")
+$apiRoot = Join-Path $repoRoot "crates/core/src/api"
+$coreApi = @(
+    Get-Content -Raw -LiteralPath "$apiRoot.rs"
+    Get-ChildItem -LiteralPath $apiRoot -Filter "*.rs" -File -Recurse |
+        ForEach-Object { Get-Content -Raw -LiteralPath $_.FullName }
+) -join [Environment]::NewLine
 $mainSource = Get-Content -Raw -LiteralPath (Join-Path $repoRoot "apps/desktop/linux/main.rs")
 $mainSource += (Get-ChildItem -LiteralPath (Join-Path $repoRoot "platforms/linux/runtime/src") -Filter "*.rs" | Sort-Object Name | ForEach-Object { Get-Content -Raw -LiteralPath $_.FullName }) -join "`n"
 $backendSource = Get-Content -Raw -LiteralPath (Join-Path $repoRoot "platforms/linux/host/src/backend.rs")

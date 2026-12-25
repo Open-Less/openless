@@ -6,6 +6,7 @@ $coreRoot = Join-Path $appRoot "crates/core/src"
 
 $surfaceFiles = @(
   Join-Path $coreRoot "api.rs"
+  (Get-ChildItem -LiteralPath (Join-Path $coreRoot "api") -Filter "*.rs" -File -Recurse).FullName
   Join-Path $coreRoot "events.rs"
   Join-Path $coreRoot "types.rs"
 )

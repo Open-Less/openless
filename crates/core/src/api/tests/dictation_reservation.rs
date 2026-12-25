@@ -1,3 +1,5 @@
+use super::*;
+
 struct ReservationObservedEngine {
     bound: Arc<Mutex<Option<SessionId>>>,
     starts: Arc<std::sync::atomic::AtomicUsize>,

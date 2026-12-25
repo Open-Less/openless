@@ -333,7 +333,7 @@ impl Workspace {
                 return;
             }
         };
-        let token = source.token.clone();
+        let token = source.feedback_id.clone();
         let id = id.to_owned();
         self.dialog(
             crate::actions::DialogSpec::new(
@@ -381,7 +381,7 @@ impl Workspace {
             },
         );
         let cancel = self.desktop.core.clone();
-        self.on_cancel(move || cancel.cancel_history_learning(&source.token));
+        self.on_cancel(move || cancel.cancel_history_learning(&source.feedback_id));
     }
 
     pub(super) fn learning(&self, id: &str, cx: &Context<Self>) -> Option<Div> {

@@ -1,4 +1,8 @@
 use super::*;
+use super::voice::{
+    discard_voice_capture, own_voice_start, stop_and_discard_recording, AuxiliaryOmniFinish,
+    DiscardTextStream,
+};
 use crate::ports::{NoopHostContextAdapter, RecordingEvent, RecordingProgressSink};
 use crate::silence_auto_stop::{SilenceAutoStop, SilenceDecision};
 use crate::voice_session::{VoiceResourceHold, VoiceSessionGate, VoiceSessionKind};

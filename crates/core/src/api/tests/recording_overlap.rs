@@ -1,3 +1,5 @@
+use super::*;
+
 #[tokio::test]
 async fn submitted_segments_release_capture_and_isolate_success_failure_and_cancel() {
     use crate::ports::{
@@ -976,14 +978,14 @@ async fn async_cloud_startup_enters_recording_immediately_and_preserves_pcm_on_e
         .activate_style_pack(crate::style_packs::BUILTIN_STYLE_PACK_RAW_ID)
         .unwrap();
 
-    let id = tokio::time::timeout(
-        std::time::Duration::from_secs(1),
-        backend.start_dictation(),
-    )
-    .await
-    .expect("start_dictation must not block on cloud ASR connect")
-    .unwrap();
-    assert_eq!(backend.snapshot().dictation.phase, DictationPhase::Recording);
+    let id = tokio::time::timeout(std::time::Duration::from_secs(1), backend.start_dictation())
+        .await
+        .expect("start_dictation must not block on cloud ASR connect")
+        .unwrap();
+    assert_eq!(
+        backend.snapshot().dictation.phase,
+        DictationPhase::Recording
+    );
 
     let owner = Arc::clone(&backend);
     let stopping = tokio::spawn(async move { owner.stop_dictation_session(id).await });
@@ -1008,7 +1010,8 @@ async fn async_cloud_startup_enters_recording_immediately_and_preserves_pcm_on_e
 }
 
 #[tokio::test]
-async fn concurrent_asr_finishes_out_of_order_while_stage_b_preserves_fifo_and_refreshes_prior_turns() {
+async fn concurrent_asr_finishes_out_of_order_while_stage_b_preserves_fifo_and_refreshes_prior_turns(
+) {
     use crate::ports::{
         ActiveRecording, AudioConsumer, AudioRecorder, PolishOutput, RecordingProgressSink,
         TextPolisher, TextStreamSink, TranscriptOutput, TranscriptionEngine, TranscriptionSession,
@@ -1185,8 +1188,14 @@ async fn concurrent_asr_finishes_out_of_order_while_stage_b_preserves_fifo_and_r
         .unwrap()
         .unwrap()
         .unwrap();
-    assert_eq!(r1.polished_text, "polished:raw segment 1 long enough to polish");
-    assert_eq!(r2.polished_text, "polished:raw segment 2 long enough to polish");
+    assert_eq!(
+        r1.polished_text,
+        "polished:raw segment 1 long enough to polish"
+    );
+    assert_eq!(
+        r2.polished_text,
+        "polished:raw segment 2 long enough to polish"
+    );
 
     {
         let recorded = polisher.calls.lock().unwrap();
@@ -1203,6 +1212,43 @@ async fn concurrent_asr_finishes_out_of_order_while_stage_b_preserves_fifo_and_r
             "segment 2 must receive segment 1's newly persisted turn in prior_turns"
         );
     }
+    backend.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn fast_stop_returns_to_ios_before_disk_but_keeps_the_next_delivery_waiting() {
+    let data = TestDataDir::new("deferred-delivery");
+    let backend = Arc::new(backend_with_dictation_engine(
+        data.path().to_owned(),
+        Arc::new(FakeEngine),
+    ));
+    backend.start().await.unwrap();
+    let first = backend.start_dictation().await.unwrap();
+    let (entered, release) = backend.history.pause_next_recording_write();
+    let reply = backend.stop_dictation_session_fast(first).await.unwrap();
+    assert_eq!(reply.polished_text, "polished");
+    entered
+        .await
+        .expect("the history transaction must be running");
+
+    // Use a delivery ticket so this test observes eligibility directly,
+    // independently of the separate lock held by the history transaction.
+    let (next, lease) = backend.dictation_delivery_queue.claim();
+    let mut next = std::pin::pin!(next);
+    let pending = futures_util::poll!(&mut next).is_pending();
+    release.send(()).unwrap();
+    assert!(
+        pending,
+        "a fast reply cannot make stale history eligible for polish"
+    );
+    assert!(next.await);
+    drop(lease);
+    backend.flush_pending_persistence().await;
+    assert!(backend
+        .list_history()
+        .unwrap()
+        .iter()
+        .any(|row| row.id == first.to_string() && row.final_text == "polished"));
     backend.shutdown().await.unwrap();
 }
 
@@ -1340,7 +1386,9 @@ async fn toggle_hotkey_allows_rapid_consecutive_fn_segments_while_previous_is_pr
             // Native pre-arbitrated Fn toggles on down. A raw modifier toggles
             // on clean release. Each physical tap must commit exactly once.
             match tokio::try_join!(down, up)? {
-                (CliDispatchOutcome::Noop, action) | (action, CliDispatchOutcome::Noop) => Ok::<_, BackendError>(action),
+                (CliDispatchOutcome::Noop, action) | (action, CliDispatchOutcome::Noop) => {
+                    Ok::<_, BackendError>(action)
+                }
                 other => panic!("one tap dispatched twice: {other:?}"),
             }
         }

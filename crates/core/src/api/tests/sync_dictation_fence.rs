@@ -1,3 +1,5 @@
+use super::*;
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 3)]
 async fn submitted_dictation_restore_fence_covers_final_history() {
     use crate::cloud_sync_e2ee_documents::{
@@ -149,7 +151,10 @@ async fn submitted_dictation_restore_fence_covers_final_history() {
     *clock.release.0.lock().unwrap() = true;
     clock.release.1.notify_all();
     stopping.await.unwrap().unwrap();
-    assert!(!terminal_voice_idle, "terminal history still owns the voice lease");
+    assert!(
+        !terminal_voice_idle,
+        "terminal history still owns the voice lease"
+    );
     assert_eq!(terminal_restore.unwrap_err(), DocumentError::RuntimeBusy);
     assert!(backend.voice_sessions.runtime_restore_idle());
     assert!(backend
