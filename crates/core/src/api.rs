@@ -4192,25 +4192,26 @@ impl OpenLessBackend {
     /// local runtime (dictation) and local editing while keeping cloud sync fenced.
     pub async fn quarantine_local_sync_recovery(
         &self,
-    ) -> Result<crate::cloud_sync_e2ee_store::QuarantineRecord, BackendError> {
-        let record = self.local_migration_store()?
+    ) -> Result<crate::cloud_sync_e2ee_store::LocalRecoveryReport, BackendError> {
+        self.local_migration_store()?
             .quarantine_uncertain_recovery()
             .await
             .map_err(crate::cloud_sync_e2ee::document_error)?;
         if let Some(sync) = &self.encrypted_sync {
             sync.local_recovery_changed(false).await;
         }
-        Ok(record)
+        self.local_sync_recovery_report()
     }
 
     /// Validate local stores & credentials and lift a quarantined cloud sync fence while
     /// keeping the preserved quarantine directory on disk as evidence.
     pub async fn accept_quarantined_local_state(
         &self,
+        quarantine_id: &str,
     ) -> Result<crate::cloud_sync_e2ee_store::LocalRecoveryReport, BackendError> {
         let store = self.local_migration_store()?;
         store
-            .reconcile_quarantined_local_state()
+            .reconcile_quarantined_local_state(quarantine_id)
             .await
             .map_err(crate::cloud_sync_e2ee::document_error)?;
         self.refresh_runtime_after_local_recovery().await;
@@ -4226,22 +4227,6 @@ impl OpenLessBackend {
         self.local_migration_store()?
             .inspect_quarantined_recovery(quarantine_id)
             .await
-            .map_err(crate::cloud_sync_e2ee::document_error)
-    }
-
-    pub async fn retry_quarantined_sync_recovery(
-        &self,
-        quarantine_id: &str,
-        choice: crate::cloud_sync_e2ee_store::QuarantinedRecoveryChoice,
-    ) -> Result<crate::cloud_sync_e2ee_store::LocalRecoveryReport, BackendError> {
-        let store = self.local_migration_store()?;
-        store
-            .retry_quarantined_recovery(quarantine_id, choice)
-            .await
-            .map_err(crate::cloud_sync_e2ee::document_error)?;
-        self.refresh_runtime_after_local_recovery().await;
-        store
-            .recovery_report()
             .map_err(crate::cloud_sync_e2ee::document_error)
     }
 

@@ -1,4 +1,4 @@
-//! Local sync recovery reporting, preserved quarantine isolation, and candidate replay.
+//! Local sync recovery reporting, preserved quarantine isolation, and read-only inspection.
 //!
 //! When an interrupted local restore or sync metadata/identity anomaly cannot be resolved
 //! automatically, this module isolates the uncertain sync artifacts into
@@ -6,20 +6,19 @@
 //! silently clearing the cloud sync fence. Local runtime (dictation) and local editing
 //! immediately resume while cloud sync stays fenced until explicit reconciliation.
 
-use std::collections::{BTreeMap, BTreeSet};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
-use openless_sync_client::types::{DocumentKind, DocumentSet, LogicalDocument, Revision};
+use openless_sync_client::types::Revision;
 use serde::{Deserialize, Serialize};
 
 use crate::cloud_sync_e2ee_documents::{
-    export_snapshot, open_sealed_journal, same_logical_image, secret_rows, validate_sync_documents,
-    DocumentError, DocumentResult, SecretJson, SyncScope, ValidatedSyncDocuments,
+    export_snapshot, open_sealed_journal, same_logical_image, validate_sync_documents,
+    DocumentError, DocumentResult, SyncScope, ValidatedSyncDocuments,
 };
 
 use super::gate::{GateRecoveryState, QuarantinedRecoveryMarker};
-use super::{journal, native, state, CoreSyncStore, ExclusivePermit};
+use super::{journal, state, CoreSyncStore};
 
 const QUARANTINE_DIR_NAME: &str = "quarantine";
 const MANIFEST_FILE_NAME: &str = "manifest.json";
@@ -48,6 +47,7 @@ pub struct QuarantineRecord {
     pub previous_operation_id: Option<String>,
     pub previous_scope_id: Option<String>,
     pub preserved_journal: bool,
+    pub can_inspect_journal: bool,
     pub preserved_local_snapshot: bool,
     pub preserved_protected_cache: bool,
 }
@@ -66,8 +66,7 @@ pub struct LocalRecoveryReport {
     pub can_retry_recovery: bool,
     pub can_quarantine: bool,
     pub can_accept_quarantined_local: bool,
-    pub active_quarantine_id: Option<String>,
-    pub quarantines: Vec<QuarantineRecord>,
+    pub active_quarantine: Option<QuarantineRecord>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -93,20 +92,6 @@ pub struct QuarantinedCandidateSummary {
     pub journal_available: bool,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum QuarantinedRecoveryChoice {
-    /// Apply the authenticated `before` image from the quarantined journal while preserving
-    /// every local dictation history record created after quarantine.
-    RestoreBeforePreservingHistory,
-    /// Apply the authenticated `after` image from the quarantined journal while preserving
-    /// every local dictation history record created after quarantine.
-    RestoreAfterPreservingHistory,
-    /// Keep the current local state as-is after verifying all local stores and credentials,
-    /// lifting the quarantined sync fence while retaining quarantine evidence on disk.
-    KeepCurrentLocal,
-}
-
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct QuarantineManifest {
@@ -127,7 +112,25 @@ struct QuarantineManifest {
 }
 
 impl QuarantineManifest {
-    fn to_record(&self) -> QuarantineRecord {
+    // A preserved file alone is not enough to authorize an inspection. Missing routing
+    // metadata or a replaced device key leaves only opaque evidence.
+    fn inspection_scope(&self, dir: &Path) -> DocumentResult<SyncScope> {
+        if self.reason == "device_identity_fault" || self.previous_operation_id.is_none() {
+            return Err(DocumentError::RecoveryRequired);
+        }
+        let scope = load_quarantined_scope(dir)?;
+        let scope_id = state::scope_id(&scope)?;
+        let name = format!("restore-{scope_id}.bin");
+        if self.previous_scope_id.as_deref() != Some(&scope_id)
+            || self.journal_file.as_deref() != Some(&name)
+            || !crate::fs_ops::symlink_metadata(dir.join(name)).is_ok_and(|meta| meta.is_file())
+        {
+            return Err(DocumentError::RecoveryRequired);
+        }
+        Ok(scope)
+    }
+
+    fn to_record(&self, dir: &Path) -> QuarantineRecord {
         QuarantineRecord {
             quarantine_id: self.quarantine_id.clone(),
             created_at: self.created_at.clone(),
@@ -135,6 +138,7 @@ impl QuarantineManifest {
             previous_operation_id: self.previous_operation_id.clone(),
             previous_scope_id: self.previous_scope_id.clone(),
             preserved_journal: self.journal_file.is_some(),
+            can_inspect_journal: self.inspection_scope(dir).is_ok(),
             preserved_local_snapshot: self.preserved_local_snapshot,
             preserved_protected_cache: self.preserved_protected_cache,
         }
@@ -196,62 +200,19 @@ fn copy_regular_file_bounded(src: &Path, dst: &Path, max_bytes: u64) -> Document
     Ok(Some(bytes.len() as u64))
 }
 
-fn move_file_into_quarantine(src: &Path, dst: &Path) -> DocumentResult<bool> {
-    let metadata = match crate::fs_ops::symlink_metadata(src) {
-        Ok(meta) => meta,
+// Both paths are inside the same sync root. Move entries as units so a failed move
+// cannot leave a partially copied tree or remove children that were never preserved.
+fn move_into_quarantine(src: &Path, dst: &Path) -> DocumentResult<bool> {
+    match crate::fs_ops::symlink_metadata(src) {
+        Ok(_) => {}
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
         Err(_) => return Err(DocumentError::JournalUnavailable),
-    };
-    if metadata.file_type().is_symlink() {
-        // Never follow a symlink; unlink only the symlink entry itself.
-        let _ = crate::fs_ops::remove_file(src);
-        return Ok(false);
     }
-    if !metadata.is_file() {
-        return Ok(false);
-    }
-    let bytes = crate::fs_ops::read(src).map_err(|_| DocumentError::JournalUnavailable)?;
-    write_private_durable(dst, &bytes)?;
-    crate::fs_ops::remove_file(src).map_err(|_| DocumentError::JournalUnavailable)?;
-    if let Some(parent) = src.parent() {
-        let _ = crate::fs_ops::sync_directory(parent);
+    crate::fs_ops::rename(src, dst).map_err(|_| DocumentError::JournalUnavailable)?;
+    for parent in [dst.parent(), src.parent()].into_iter().flatten() {
+        crate::fs_ops::sync_directory(parent).map_err(|_| DocumentError::JournalUnavailable)?;
     }
     Ok(true)
-}
-
-fn move_dir_into_quarantine(src: &Path, dst: &Path) -> DocumentResult<bool> {
-    let metadata = match crate::fs_ops::symlink_metadata(src) {
-        Ok(meta) => meta,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
-        Err(_) => return Err(DocumentError::JournalUnavailable),
-    };
-    if metadata.file_type().is_symlink() || !metadata.is_dir() {
-        return Ok(false);
-    }
-    crate::fs_ops::create_dir_all(dst).map_err(|_| DocumentError::JournalUnavailable)?;
-    let _ = crate::fs_ops::set_private_directory_permissions(dst);
-    let mut moved_any = false;
-    for entry in crate::fs_ops::read_dir(src).map_err(|_| DocumentError::JournalUnavailable)? {
-        let entry = entry.map_err(|_| DocumentError::JournalUnavailable)?;
-        let src_path = entry.path();
-        let dst_path = dst.join(entry.file_name());
-        let entry_meta = crate::fs_ops::symlink_metadata(&src_path)
-            .map_err(|_| DocumentError::JournalUnavailable)?;
-        if entry_meta.file_type().is_symlink() {
-            let _ = crate::fs_ops::remove_file(&src_path);
-        } else if entry_meta.is_dir() {
-            if move_dir_into_quarantine(&src_path, &dst_path)? {
-                moved_any = true;
-            }
-        } else if entry_meta.is_file() && move_file_into_quarantine(&src_path, &dst_path)? {
-            moved_any = true;
-        }
-    }
-    let _ = crate::fs_ops::remove_dir_all(src);
-    if let Some(parent) = src.parent() {
-        let _ = crate::fs_ops::sync_directory(parent);
-    }
-    Ok(moved_any)
 }
 
 fn preserve_local_snapshot(data_dir: &Path, quarantine_dir: &Path) -> bool {
@@ -296,6 +257,9 @@ fn preserve_local_snapshot(data_dir: &Path, quarantine_dir: &Path) -> bool {
 }
 
 fn load_manifest(dir: &Path) -> Option<QuarantineManifest> {
+    if !crate::fs_ops::symlink_metadata(dir).ok()?.is_dir() {
+        return None;
+    }
     let manifest_path = dir.join(MANIFEST_FILE_NAME);
     let meta = crate::fs_ops::symlink_metadata(&manifest_path).ok()?;
     if meta.file_type().is_symlink() || !meta.is_file() || meta.len() > MAX_MANIFEST_BYTES as u64 {
@@ -303,33 +267,38 @@ fn load_manifest(dir: &Path) -> Option<QuarantineManifest> {
     }
     let bytes = crate::fs_ops::read(&manifest_path).ok()?;
     let manifest: QuarantineManifest = serde_json::from_slice(&bytes).ok()?;
-    if manifest.schema_version != 1 {
+    if manifest.schema_version != 1 || dir.file_name()?.to_str()? != manifest.quarantine_id {
         return None;
     }
     validate_quarantine_id(&manifest.quarantine_id).ok()?;
     Some(manifest)
 }
 
-fn list_quarantines_in(data_dir: &Path) -> Vec<QuarantineRecord> {
-    let root = quarantine_root(data_dir);
-    let Ok(entries) = crate::fs_ops::read_dir(&root) else {
-        return Vec::new();
-    };
-    let mut records = Vec::new();
-    for entry in entries.flatten() {
-        let path = entry.path();
-        let Ok(meta) = crate::fs_ops::symlink_metadata(&path) else {
-            continue;
-        };
-        if meta.file_type().is_symlink() || !meta.is_dir() {
-            continue;
-        }
-        if let Some(manifest) = load_manifest(&path) {
-            records.push(manifest.to_record());
+fn active_record(
+    data_dir: &Path,
+    marker: &QuarantinedRecoveryMarker,
+) -> DocumentResult<QuarantineRecord> {
+    validate_quarantine_id(&marker.quarantine_id)?;
+    let dir = quarantine_root(data_dir).join(&marker.quarantine_id);
+    if let Some(manifest) = load_manifest(&dir) {
+        if manifest.previous_operation_id == marker.previous_operation_id
+            && manifest.previous_scope_id == marker.previous_scope_id
+            && manifest.reason == marker.reason
+        {
+            return Ok(manifest.to_record(&dir));
         }
     }
-    records.sort_by(|a, b| b.created_at.cmp(&a.created_at).then(a.quarantine_id.cmp(&b.quarantine_id)));
-    records
+    Ok(QuarantineRecord {
+        quarantine_id: marker.quarantine_id.clone(),
+        created_at: marker.created_at.clone(),
+        reason: marker.reason.clone(),
+        previous_operation_id: marker.previous_operation_id.clone(),
+        previous_scope_id: marker.previous_scope_id.clone(),
+        preserved_journal: marker.preserved_journal,
+        can_inspect_journal: false,
+        preserved_local_snapshot: false,
+        preserved_protected_cache: false,
+    })
 }
 
 fn load_quarantined_scope(quarantine_dir: &Path) -> DocumentResult<SyncScope> {
@@ -354,118 +323,51 @@ impl CoreSyncStore {
         let local_runtime_available = self.ensure_runtime_available().is_ok();
         let local_editing_available =
             !active_restore_in_progress && !self.inner.gate.restore_fence_active();
-        let quarantines = list_quarantines_in(&self.inner.data_dir);
-        let identity_unavailable = self.is_identity_unavailable();
-
-        let (
-            kind,
-            pending_operation_id,
-            pending_scope_id,
-            pending_journal_ready,
-            can_retry_recovery,
-            can_quarantine,
-            can_accept_quarantined_local,
-            active_quarantine_id,
-        ) = match gate_state {
-            GateRecoveryState::PendingRestore(info) => (
-                LocalRecoveryKind::PendingRestore,
-                Some(info.operation_id),
-                Some(info.scope_id),
-                info.journal_ready,
-                !identity_unavailable,
-                true,
-                false,
-                None,
-            ),
-            GateRecoveryState::Quarantined(marker) => (
-                if identity_unavailable {
-                    LocalRecoveryKind::IdentityUnavailable
-                } else {
-                    LocalRecoveryKind::Quarantined
-                },
-                marker.previous_operation_id,
-                marker.previous_scope_id,
-                marker.preserved_journal,
-                false,
-                identity_unavailable,
-                !identity_unavailable,
-                Some(marker.quarantine_id),
-            ),
-            GateRecoveryState::SyncMetadataDirty {
-                metadata_fault,
-                identity_fault,
-                ..
-            } => {
-                if identity_unavailable || identity_fault {
-                    (
-                        LocalRecoveryKind::IdentityUnavailable,
-                        None,
-                        None,
-                        false,
-                        false,
-                        true,
-                        false,
-                        None,
-                    )
-                } else {
-                    (
-                        LocalRecoveryKind::SyncMetadataDirty,
-                        None,
-                        None,
-                        false,
-                        !metadata_fault,
-                        true,
-                        false,
-                        None,
-                    )
-                }
-            }
-            GateRecoveryState::Clean => {
-                if identity_unavailable {
-                    (
-                        LocalRecoveryKind::IdentityUnavailable,
-                        None,
-                        None,
-                        false,
-                        false,
-                        true,
-                        false,
-                        None,
-                    )
-                } else {
-                    (
-                        LocalRecoveryKind::Healthy,
-                        None,
-                        None,
-                        false,
-                        false,
-                        false,
-                        false,
-                        None,
-                    )
-                }
-            }
-        };
-
-        Ok(LocalRecoveryReport {
-            kind,
+        let identity_unavailable =
+            self.is_identity_unavailable() || self.inner.gate.is_identity_faulted();
+        let mut report = LocalRecoveryReport {
+            kind: LocalRecoveryKind::Healthy,
             sync_fenced,
             active_restore_in_progress,
             local_runtime_available,
             local_editing_available,
-            pending_operation_id,
-            pending_scope_id,
-            pending_journal_ready,
-            can_retry_recovery,
-            can_quarantine,
-            can_accept_quarantined_local,
-            active_quarantine_id,
-            quarantines,
-        })
-    }
-
-    pub fn list_quarantined_recoveries(&self) -> Vec<QuarantineRecord> {
-        list_quarantines_in(&self.inner.data_dir)
+            pending_operation_id: None,
+            pending_scope_id: None,
+            pending_journal_ready: false,
+            can_retry_recovery: false,
+            can_quarantine: false,
+            can_accept_quarantined_local: false,
+            active_quarantine: None,
+        };
+        match gate_state {
+            GateRecoveryState::PendingRestore(info) => {
+                report.kind = LocalRecoveryKind::PendingRestore;
+                report.pending_operation_id = Some(info.operation_id);
+                report.pending_scope_id = Some(info.scope_id);
+                report.pending_journal_ready = info.journal_ready;
+                report.can_retry_recovery = !identity_unavailable;
+                report.can_quarantine = true;
+            }
+            GateRecoveryState::Quarantined(marker) => {
+                report.kind = LocalRecoveryKind::Quarantined;
+                report.active_quarantine = Some(active_record(&self.inner.data_dir, &marker)?);
+                report.can_accept_quarantined_local = !identity_unavailable;
+            }
+            GateRecoveryState::SyncMetadataDirty { metadata_fault, .. } => {
+                report.kind = LocalRecoveryKind::SyncMetadataDirty;
+                report.can_retry_recovery = !metadata_fault && !identity_unavailable;
+                report.can_quarantine = true;
+            }
+            GateRecoveryState::Clean => {}
+        }
+        if identity_unavailable {
+            report.kind = LocalRecoveryKind::IdentityUnavailable;
+            report.can_quarantine = true;
+            if let Some(record) = &mut report.active_quarantine {
+                record.can_inspect_journal = false;
+            }
+        }
+        Ok(report)
     }
 
     /// Isolates an uncertain interrupted local restore, corrupt/missing sync counter, or
@@ -492,21 +394,7 @@ impl CoreSyncStore {
                     return Err(DocumentError::InvalidDocument);
                 }
                 GateRecoveryState::Quarantined(existing) if !identity_fault => {
-                    let existing_dir =
-                        quarantine_root(&store.inner.data_dir).join(&existing.quarantine_id);
-                    if let Some(manifest) = load_manifest(&existing_dir) {
-                        return Ok(manifest.to_record());
-                    }
-                    return Ok(QuarantineRecord {
-                        quarantine_id: existing.quarantine_id.clone(),
-                        created_at: existing.created_at.clone(),
-                        reason: existing.reason.clone(),
-                        previous_operation_id: existing.previous_operation_id.clone(),
-                        previous_scope_id: existing.previous_scope_id.clone(),
-                        preserved_journal: existing.preserved_journal,
-                        preserved_local_snapshot: false,
-                        preserved_protected_cache: false,
-                    });
+                    return active_record(&store.inner.data_dir, existing);
                 }
                 _ => {}
             }
@@ -543,9 +431,14 @@ impl CoreSyncStore {
                 move || -> DocumentResult<(QuarantineRecord, Option<String>)> {
                     let sync_dir = sync_root(&data_dir);
                     let q_dir = quarantine_root(&data_dir).join(&quarantine_id);
-                    crate::fs_ops::create_dir_all(&q_dir)
+                    let root = quarantine_root(&data_dir);
+                    crate::fs_ops::create_dir_all(&root).map_err(|_| DocumentError::JournalUnavailable)?;
+                    if !crate::fs_ops::symlink_metadata(&root).is_ok_and(|meta| meta.is_dir()) {
+                        return Err(DocumentError::JournalUnavailable);
+                    }
+                    crate::fs_ops::create_private_directory(&q_dir)
+                        .and_then(|()| crate::fs_ops::sync_directory(&root))
                         .map_err(|_| DocumentError::JournalUnavailable)?;
-                    let _ = crate::fs_ops::set_private_directory_permissions(&q_dir);
 
                     // 1. Copy generation.json verbatim (if present and regular file).
                     let _ = copy_regular_file_bounded(
@@ -556,11 +449,13 @@ impl CoreSyncStore {
 
                     // 2. Move every live restore-*.bin journal out of encrypted-sync/ into quarantine.
                     let mut journal_file: Option<String> = None;
-                    if let Ok(entries) = crate::fs_ops::read_dir(&sync_dir) {
-                        for entry in entries.flatten() {
+                    {
+                        let entries = crate::fs_ops::read_dir(&sync_dir).map_err(|_| DocumentError::JournalUnavailable)?;
+                        for entry in entries {
+                            let entry = entry.map_err(|_| DocumentError::JournalUnavailable)?;
                             let name = entry.file_name().to_string_lossy().into_owned();
                             if name.starts_with("restore-") && name.ends_with(".bin") {
-                                let moved = move_file_into_quarantine(
+                                let moved = move_into_quarantine(
                                     &entry.path(),
                                     &q_dir.join(&name),
                                 )?;
@@ -577,7 +472,7 @@ impl CoreSyncStore {
                     }
 
                     // 3. Persist non-secret SyncScope routing metadata if a pending scope existed,
-                    //    enabling authenticated candidate inspection/retry after quarantine.
+                    //    enabling authenticated candidate inspection after quarantine.
                     if let Some(scope) = &pending_scope {
                         let scope_bytes = serde_json::to_vec_pretty(scope)
                             .map_err(|_| DocumentError::InvalidDocument)?;
@@ -593,14 +488,14 @@ impl CoreSyncStore {
                     let mut created_device_id = None;
                     if identity_fault {
                         for dir_name in ["protected", "local-migration-protected", "cloud-v2"] {
-                            if move_dir_into_quarantine(
+                            if move_into_quarantine(
                                 &sync_dir.join(dir_name),
                                 &q_dir.join(dir_name),
                             )? {
                                 preserved_protected_cache = true;
                             }
                         }
-                        let _ = move_file_into_quarantine(
+                        let _ = move_into_quarantine(
                             &sync_dir.join("device-id"),
                             &q_dir.join("device-id.corrupt"),
                         )?;
@@ -626,7 +521,7 @@ impl CoreSyncStore {
                         .map_err(|_| DocumentError::InvalidDocument)?;
                     write_private_durable(&q_dir.join(MANIFEST_FILE_NAME), &manifest_bytes)?;
                     let _ = crate::fs_ops::sync_directory(&sync_dir);
-                    Ok((manifest.to_record(), created_device_id))
+                    Ok((manifest.to_record(&q_dir), created_device_id))
                 }
             })
             .await
@@ -664,20 +559,37 @@ impl CoreSyncStore {
         quarantine_id: &str,
     ) -> DocumentResult<QuarantinedCandidateSummary> {
         validate_quarantine_id(quarantine_id)?;
+        let _metadata = self.inner.metadata.lock().await;
+        let GateRecoveryState::Quarantined(marker) = self.inner.gate.recovery_state()? else {
+            return Err(DocumentError::StalePreview);
+        };
+        if marker.quarantine_id != quarantine_id {
+            return Err(DocumentError::StalePreview);
+        }
         let q_dir = quarantine_root(&self.inner.data_dir).join(quarantine_id);
         let manifest = load_manifest(&q_dir).ok_or(DocumentError::RecoveryRequired)?;
         let Some(journal_name) = manifest.journal_file.as_deref() else {
             return Err(DocumentError::RecoveryRequired);
         };
-        let scope = load_quarantined_scope(&q_dir)?;
+        let scope = manifest.inspection_scope(&q_dir)?;
+        self.validate_local_scope(&scope)?;
+        if marker.previous_scope_id != manifest.previous_scope_id
+            || marker.previous_operation_id != manifest.previous_operation_id
+        {
+            return Err(DocumentError::StalePreview);
+        }
         let journal_path = q_dir.join(journal_name);
-        let sealed = tokio::task::spawn_blocking(move || journal::load_sealed_journal_file(&journal_path))
-            .await
-            .map_err(|_| DocumentError::JournalUnavailable)??
-            .ok_or(DocumentError::RecoveryRequired)?;
+        let sealed =
+            tokio::task::spawn_blocking(move || journal::load_sealed_journal_file(&journal_path))
+                .await
+                .map_err(|_| DocumentError::JournalUnavailable)??
+                .ok_or(DocumentError::RecoveryRequired)?;
 
         let protector = self.extensions().journal_protector().await?;
         let opened = open_sealed_journal(&scope, &sealed, protector.as_ref())?;
+        if marker.previous_operation_id.as_deref() != Some(&opened.operation_id) {
+            return Err(DocumentError::StalePreview);
+        }
         let before = self.normalize_receiver_documents(validate_sync_documents(
             opened.before,
             opened.observed_revision,
@@ -713,118 +625,15 @@ impl CoreSyncStore {
         })
     }
 
-    /// Explicitly resolves a quarantined state: either keeping current local data (after
-    /// validating all local stores & credentials) or replaying a chosen authenticated
-    /// candidate (`before` / `after`) while preserving every local dictation history record
-    /// added after quarantine.
-    pub async fn retry_quarantined_recovery(
-        &self,
-        quarantine_id: &str,
-        choice: QuarantinedRecoveryChoice,
-    ) -> DocumentResult<()> {
-        validate_quarantine_id(quarantine_id)?;
-        if choice == QuarantinedRecoveryChoice::KeepCurrentLocal {
-            return self.reconcile_quarantined_local_state().await;
-        }
-        let quarantine_id = quarantine_id.to_string();
-        let store = self.clone();
-        self.spawn_owned(async move {
-            let _metadata = store.inner.metadata.lock().await;
-            let _runtime = store.begin_runtime_restore()?;
-            store.runtime_effects()?;
-            if store.is_identity_unavailable() {
-                return Err(DocumentError::RecoveryRequired);
-            }
-            let q_dir = quarantine_root(&store.inner.data_dir).join(&quarantine_id);
-            let manifest = load_manifest(&q_dir).ok_or(DocumentError::RecoveryRequired)?;
-            let journal_name = manifest
-                .journal_file
-                .as_deref()
-                .ok_or(DocumentError::RecoveryRequired)?;
-            let scope = load_quarantined_scope(&q_dir)?;
-            // Forbid writing under a mismatched device identity.
-            store.validate_local_scope(&scope)?;
-            let journal_path = q_dir.join(journal_name);
-            let sealed = tokio::task::spawn_blocking(move || {
-                journal::load_sealed_journal_file(&journal_path)
-            })
-            .await
-            .map_err(|_| DocumentError::JournalUnavailable)??
-            .ok_or(DocumentError::RecoveryRequired)?;
-
-            let protector = store.extensions().journal_protector().await?;
-            let opened = open_sealed_journal(&scope, &sealed, protector.as_ref())?;
-            let permit = store.inner.gate.try_exclusive_recovery()?;
-            if permit.pending_restore()? {
-                return Err(DocumentError::RecoveryRequired);
-            }
-
-            let candidate_set = match choice {
-                QuarantinedRecoveryChoice::RestoreBeforePreservingHistory => opened.before,
-                QuarantinedRecoveryChoice::RestoreAfterPreservingHistory => opened.after,
-                QuarantinedRecoveryChoice::KeepCurrentLocal => unreachable!(),
-            };
-            let candidate = store.normalize_receiver_documents(validate_sync_documents(
-                candidate_set,
-                opened.observed_revision,
-            )?)?;
-            let candidate = native::canonicalize_native_documents(candidate)?;
-
-            // Preserve all current local dictation history rows so history written after
-            // quarantine is NEVER lost or overwritten.
-            let pre_existing_history_ids: BTreeSet<String> = store
-                .inner
-                .repositories
-                .history
-                .sync_snapshot(&permit)
-                .map_err(|_| DocumentError::CaptureFailed)?
-                .into_iter()
-                .map(|row| row.id)
-                .collect();
-            let desired = store.merge_candidate_preserving_local_history(
-                candidate,
-                &permit,
-                choice == QuarantinedRecoveryChoice::RestoreBeforePreservingHistory,
-                &opened.local_before,
-            )?;
-
-            store.replace_native(&scope, &desired, &permit, true).await?;
-            if choice == QuarantinedRecoveryChoice::RestoreBeforePreservingHistory {
-                store.restore_recovered_history_audio_markers(
-                    &opened.local_before,
-                    &pre_existing_history_ids,
-                    &permit,
-                )?;
-                store.restore_local_rollback_preferences_only(&opened.local_before, &permit)?;
-            }
-            store.apply_runtime_effects(&permit).await?;
-
-            // Verify read-back of the restored native state.
-            let state = state::ScopeState::decode(
-                &scope,
-                store.extensions().read_scope(scope.clone()).await?,
-            )?;
-            let snapshot = store.capture_native(&scope, &permit, &state).await?;
-            let actual = export_snapshot(snapshot)?.documents;
-            if !same_logical_image(actual.documents(), desired.documents()) {
-                log::warn!("[e2ee-recovery] stage=quarantined_candidate_verify mismatch");
-                return Err(DocumentError::RecoveryRequired);
-            }
-
-            permit.accept_quarantined_reconciliation()?;
-            log::info!(
-                "[e2ee-recovery] stage=quarantined_candidate_applied choice={:?}",
-                choice
-            );
-            Ok(())
-        })
-        .await
-    }
-
     /// Validates all local stores and credentials, applies runtime effects, bumps local
     /// generation by +1, and lifts the `Quarantined` sync fence while retaining the
     /// preserved quarantine directory on disk as historical evidence.
-    pub async fn reconcile_quarantined_local_state(&self) -> DocumentResult<()> {
+    pub async fn reconcile_quarantined_local_state(
+        &self,
+        quarantine_id: &str,
+    ) -> DocumentResult<()> {
+        validate_quarantine_id(quarantine_id)?;
+        let quarantine_id = quarantine_id.to_owned();
         if self.is_identity_unavailable() || self.inner.gate.is_metadata_faulted() {
             return Err(DocumentError::RecoveryRequired);
         }
@@ -837,12 +646,12 @@ impl CoreSyncStore {
                 return Err(DocumentError::RecoveryRequired);
             }
             let permit = store.inner.gate.try_exclusive_recovery()?;
-            if permit.pending_restore()? {
-                return Err(DocumentError::RecoveryRequired);
+            if !matches!(store.inner.gate.recovery_state()?, GateRecoveryState::Quarantined(marker) if marker.quarantine_id == quarantine_id) {
+                return Err(DocumentError::StalePreview);
             }
             store.reconcile_native(&permit).await?;
             store.apply_runtime_effects(&permit).await?;
-            permit.accept_quarantined_reconciliation()?;
+            permit.accept_quarantined_reconciliation(&quarantine_id)?;
             log::info!("[e2ee-recovery] stage=quarantined_local_accepted");
             Ok(())
         })
@@ -861,135 +670,5 @@ impl CoreSyncStore {
             .capture_native_inner(None, &state, Revision::new(0))
             .await?;
         Ok(export_snapshot(snapshot)?.documents)
-    }
-
-    fn merge_candidate_preserving_local_history(
-        &self,
-        candidate: ValidatedSyncDocuments,
-        permit: &ExclusivePermit,
-        restore_candidate_missing_history: bool,
-        local_before: &SecretJson,
-    ) -> DocumentResult<ValidatedSyncDocuments> {
-        let current_history = self
-            .inner
-            .repositories
-            .history
-            .sync_snapshot(permit)
-            .map_err(|_| DocumentError::CaptureFailed)?;
-        let mut combined = current_history;
-        let mut seen_ids: BTreeSet<String> = combined.iter().map(|row| row.id.clone()).collect();
-
-        if restore_candidate_missing_history {
-            let rollback_markers: BTreeMap<String, Option<bool>> = local_before
-                .expose()
-                .get("historyAudioMarkers")
-                .and_then(|v| serde_json::from_value(v.clone()).ok())
-                .unwrap_or_default();
-            let mut candidate_rows: Vec<(u64, crate::types::DictationSession)> = candidate
-                .documents()
-                .documents
-                .iter()
-                .filter(|doc| doc.kind == DocumentKind::History)
-                .filter_map(|doc| {
-                    let sort_index = doc
-                        .value
-                        .get("sortIndex")
-                        .and_then(serde_json::Value::as_u64)
-                        .unwrap_or(u64::MAX);
-                    let row: crate::types::DictationSession =
-                        serde_json::from_value(doc.value.clone()).ok()?;
-                    Some((sort_index, row))
-                })
-                .collect();
-            candidate_rows.sort_by_key(|(idx, _)| *idx);
-            for (_, mut row) in candidate_rows {
-                if seen_ids.insert(row.id.clone()) {
-                    row.has_audio_recording = rollback_markers
-                        .get(&row.id)
-                        .copied()
-                        .unwrap_or(Some(false));
-                    combined.push(row);
-                }
-            }
-        }
-
-        let mut set: DocumentSet = candidate.documents().clone();
-        set.documents
-            .retain(|doc| doc.kind != DocumentKind::History);
-        set.tombstones
-            .retain(|mark| mark.kind != DocumentKind::History);
-
-        let serialized_rows = secret_rows(&combined)?;
-        for (sort_index, mut entry) in serialized_rows.into_iter().enumerate() {
-            let obj = entry
-                .expose_mut()
-                .as_object_mut()
-                .ok_or(DocumentError::InvalidDocument)?;
-            obj.insert("sortIndex".into(), serde_json::json!(sort_index));
-            obj.insert("hasAudioRecording".into(), serde_json::Value::Bool(false));
-            if let Some(references) = obj
-                .get_mut("references")
-                .and_then(serde_json::Value::as_array_mut)
-            {
-                for reference in references {
-                    if let Some(ref_obj) = reference.as_object_mut() {
-                        ref_obj.remove("storedFile");
-                    }
-                }
-            }
-            let id = obj
-                .get("id")
-                .and_then(serde_json::Value::as_str)
-                .ok_or(DocumentError::InvalidDocument)?
-                .to_string();
-            set.documents.push(LogicalDocument {
-                id,
-                kind: DocumentKind::History,
-                schema_version: crate::cloud_sync_e2ee_documents::DOCUMENT_SCHEMA_VERSION,
-                value: entry.into_value(),
-            });
-        }
-        validate_sync_documents(set, candidate.observed_revision())
-    }
-
-    fn restore_recovered_history_audio_markers(
-        &self,
-        local_before: &SecretJson,
-        pre_existing_history_ids: &BTreeSet<String>,
-        permit: &ExclusivePermit,
-    ) -> DocumentResult<()> {
-        let markers: BTreeMap<String, Option<bool>> = local_before
-            .expose()
-            .get("historyAudioMarkers")
-            .and_then(|v| serde_json::from_value(v.clone()).ok())
-            .unwrap_or_default();
-        if markers.is_empty() {
-            return Ok(());
-        }
-        let mut history = self
-            .inner
-            .repositories
-            .history
-            .sync_snapshot(permit)
-            .map_err(|_| DocumentError::CaptureFailed)?;
-        let mut changed = false;
-        for row in &mut history {
-            if !pre_existing_history_ids.contains(&row.id) {
-                if let Some(marker) = markers.get(&row.id) {
-                    if row.has_audio_recording != *marker {
-                        row.has_audio_recording = *marker;
-                        changed = true;
-                    }
-                }
-            }
-        }
-        if changed {
-            self.inner
-                .repositories
-                .history
-                .sync_replace_all(&history, permit)
-                .map_err(|_| DocumentError::RecoveryRequired)?;
-        }
-        Ok(())
     }
 }

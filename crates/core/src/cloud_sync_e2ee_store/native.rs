@@ -147,6 +147,10 @@ struct LocalRollbackState {
     active_omni_provider: String,
     /// Receiver-only availability; no audio bytes or paths ever enter the journal.
     history_audio_markers: std::collections::BTreeMap<String, Option<bool>>,
+    /// Only the receiver's encrypted local journal retains archive names. The list uses the
+    /// exact order of the authenticated before-image, never positions from a peer's image.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    history_attachments: Option<std::collections::BTreeMap<String, Vec<Option<String>>>>,
 }
 
 impl CoreSyncStore {
@@ -172,7 +176,22 @@ impl CoreSyncStore {
             .sync_snapshot(permit)
             .map_err(|_| DocumentError::CaptureFailed)?;
         let mut history_audio_markers = std::collections::BTreeMap::new();
+        let mut attachments = std::collections::BTreeMap::new();
         for record in history {
+            if record
+                .references
+                .iter()
+                .any(|reference| reference.stored_file.is_some())
+            {
+                attachments.insert(
+                    record.id.clone(),
+                    record
+                        .references
+                        .into_iter()
+                        .map(|reference| reference.stored_file)
+                        .collect(),
+                );
+            }
             if history_audio_markers
                 .insert(record.id, record.has_audio_recording)
                 .is_some()
@@ -188,17 +207,15 @@ impl CoreSyncStore {
             active_llm_provider: prefs.active_llm_provider,
             active_omni_provider: prefs.active_omni_provider,
             history_audio_markers,
+            history_attachments: Some(attachments),
         })
     }
-    pub(super) fn restore_local_rollback_preferences_only(
+
+    fn restore_local_preferences(
         &self,
-        value: &SecretJson,
+        local: LocalRollbackState,
         permit: &ExclusivePermit,
     ) -> DocumentResult<()> {
-        let local: LocalRollbackState = typed(value.expose())?;
-        if local.schema_version != 1 {
-            return Err(DocumentError::Unsupported);
-        }
         let mut current = self
             .inner
             .repositories
@@ -264,13 +281,22 @@ impl CoreSyncStore {
         }
         for record in &mut history {
             record.has_audio_recording = local.history_audio_markers[&record.id];
+            if let Some(attachments) = &local.history_attachments {
+                let files = attachments.get(&record.id);
+                if files.is_some_and(|files| files.len() != record.references.len()) {
+                    return Err(DocumentError::RecoveryRequired);
+                }
+                for (index, reference) in record.references.iter_mut().enumerate() {
+                    reference.stored_file = files.and_then(|files| files[index].clone());
+                }
+            }
         }
         self.inner
             .repositories
             .history
             .sync_replace_all(&history, permit)
             .map_err(|_| DocumentError::RecoveryRequired)?;
-        self.restore_local_rollback_preferences_only(value, permit)
+        self.restore_local_preferences(local, permit)
     }
 
     async fn preflight_native(
@@ -497,16 +523,32 @@ impl CoreSyncStore {
             .history
             .sync_snapshot(permit)
             .map_err(|_| DocumentError::CaptureFailed)?;
-        let local_media: std::collections::BTreeMap<_, _> = local_history
-            .iter()
-            .map(|record| (record.id.as_str(), record.has_audio_recording))
+        let mut local_media: std::collections::BTreeMap<_, _> = local_history
+            .into_iter()
+            .map(|record| (record.id, (record.has_audio_recording, record.references)))
             .collect();
         let mut history: Vec<DictationSession> = ordered(docs, DocumentKind::History)?;
         for record in &mut history {
-            record.has_audio_recording = local_media
-                .get(record.id.as_str())
-                .copied()
-                .unwrap_or(Some(false));
+            let Some((audio, references)) = local_media.remove(&record.id) else {
+                record.has_audio_recording = Some(false);
+                continue;
+            };
+            record.has_audio_recording = audio;
+            // Only reattach a receiver-owned file to the same logical reference. Neither
+            // list position nor a matching sequence alone identifies an attachment.
+            let mut attachments = std::collections::BTreeMap::new();
+            for mut reference in references {
+                if let Some(file) = reference.stored_file.take() {
+                    attachments.insert(reference.sequence, (reference, file));
+                }
+            }
+            for reference in &mut record.references {
+                if let Some((original, file)) = attachments.remove(&reference.sequence) {
+                    if *reference == original {
+                        reference.stored_file = Some(file);
+                    }
+                }
+            }
         }
         state.retained_documents = retained;
         state.tombstones = desired.documents().tombstones.clone();

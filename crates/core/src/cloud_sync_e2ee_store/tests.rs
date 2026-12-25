@@ -1565,7 +1565,15 @@ async fn ui_revision_cas_rejects_a_pre_restore_writer_even_when_values_are_ident
 #[tokio::test]
 async fn restoring_history_never_replaces_existing_local_media_availability_with_remote_flags() {
     let fixture = Fixture::new();
-    let record:crate::types::DictationSession=serde_json::from_value(json!({"id":"local-recording","createdAt":"2026-09-26T00:00:00Z","source":"quick_note","rawTranscript":"fixture","finalText":"fixture","mode":"raw","insertStatus":"notRequested","hasAudioRecording":true})).unwrap();
+    let record: crate::types::DictationSession = serde_json::from_value(json!({
+        "id":"local-recording","createdAt":"2026-09-26T00:00:00Z","source":"quick_note",
+        "rawTranscript":"fixture","finalText":"fixture","mode":"raw","insertStatus":"notRequested",
+        "hasAudioRecording":true, "references":[
+            {"sequence":1,"kind":"image","imageIndex":1,"storedFile":"image-1.png"},
+            {"sequence":2,"kind":"image","imageIndex":2,"storedFile":"image-2.png"}
+        ]
+    }))
+    .unwrap();
     fixture
         .repo
         .history
@@ -1587,16 +1595,32 @@ async fn restoring_history_never_replaces_existing_local_media_availability_with
             .value["hasAudioRecording"],
         false
     );
-    let desired =
-        validate_sync_documents(before.documents.documents().clone(), Revision::new(3)).unwrap();
+    let mut desired = before.documents.documents().clone();
+    let row = desired
+        .documents
+        .iter_mut()
+        .find(|doc| doc.kind == DocumentKind::History)
+        .unwrap();
+    let references = row.value["references"].as_array_mut().unwrap();
+    assert!(references
+        .iter()
+        .all(|reference| reference.get("storedFile").is_none()));
+    references[1]["name"] = json!("other.png");
+    references.swap(0, 1);
     fixture
         .store
-        .restore_scope(desired, fixture.context(&before))
+        .restore_scope(
+            validate_sync_documents(desired, Revision::new(3)).unwrap(),
+            fixture.context(&before),
+        )
         .await
         .unwrap();
+    let restored = fixture.repo.history.list().unwrap().pop().unwrap();
+    assert_eq!(restored.has_audio_recording, Some(true));
+    assert_eq!(restored.references[0].stored_file, None);
     assert_eq!(
-        fixture.repo.history.list().unwrap()[0].has_audio_recording,
-        Some(true)
+        restored.references[1].stored_file.as_deref(),
+        Some("image-1.png")
     );
 }
 
@@ -1694,7 +1718,11 @@ async fn deleted_history_rollback_restores_all_local_audio_markers_and_keeps_wav
                 write_document(&path, b"fixture local recording remains untouched");
                 recording = Some(path);
             }
-            let row:crate::types::DictationSession=serde_json::from_value(json!({"id":id,"createdAt":"2026-09-26T00:00:00Z","rawTranscript":"fixture","finalText":"fixture","mode":"raw","insertStatus":"inserted","hasAudioRecording":marker})).unwrap();
+            let row: crate::types::DictationSession = serde_json::from_value(json!({
+                "id":id,"createdAt":"2026-09-26T00:00:00Z","rawTranscript":"fixture",
+                "finalText":"fixture","mode":"raw","insertStatus":"inserted","hasAudioRecording":marker,
+                "references":[{"sequence":1,"kind":"image","imageIndex":1,"storedFile":"image-1.png"}]
+            })).unwrap();
             fixture
                 .repo
                 .history
@@ -1755,11 +1783,11 @@ async fn deleted_history_rollback_restores_all_local_audio_markers_and_keeps_wav
             fixture = fixture.reopened();
             fixture.store.recover_registered().await.unwrap();
         }
-        let actual: std::collections::BTreeMap<_, _> = fixture
-            .repo
-            .history
-            .list()
-            .unwrap()
+        let history = fixture.repo.history.list().unwrap();
+        assert!(history
+            .iter()
+            .all(|row| row.references[0].stored_file.as_deref() == Some("image-1.png")));
+        let actual: std::collections::BTreeMap<_, _> = history
             .into_iter()
             .map(|record| (record.id, record.has_audio_recording))
             .collect();
@@ -3392,8 +3420,7 @@ async fn issue_1519_legacy_unaligned_foundry_journal_recovers_cleanly_after_upgr
 }
 
 #[tokio::test]
-async fn uncertain_interrupted_restore_quarantines_preserves_evidence_and_candidate_replay_keeps_new_history(
-) {
+async fn interrupted_restore_quarantine_preserves_evidence_and_all_new_local_edits() {
     let fixture = Fixture::new();
     // Add an initial history row with local audio marker before the interrupted restore.
     let pre_id = uuid::Uuid::new_v4().to_string();
@@ -3467,7 +3494,7 @@ async fn uncertain_interrupted_restore_quarantines_preserves_evidence_and_candid
     // Quarantine preserves the journal, generation.json, scope.json, manifest.json, and local snapshot,
     // immediately unblocking runtime & local editing while keeping cloud sync fenced.
     let q_record = locked_store.quarantine_uncertain_recovery().await.unwrap();
-    assert!(q_record.preserved_journal);
+    assert!(q_record.preserved_journal && q_record.can_inspect_journal);
     assert!(q_record.preserved_local_snapshot);
     let q_dir = fixture
         ._temp
@@ -3525,7 +3552,7 @@ async fn uncertain_interrupted_restore_quarantines_preserves_evidence_and_candid
         .append_with_retention(post_q_row, 0, None)
         .unwrap();
 
-    // Once the real wrapping key is unlocked (fixture.store), inspect & replay candidate from quarantine.
+    // Once the key is unlocked, inspection remains read-only even when local edits diverge.
     let summary = fixture
         .store
         .inspect_quarantined_recovery(&q_record.quarantine_id)
@@ -3535,26 +3562,45 @@ async fn uncertain_interrupted_restore_quarantines_preserves_evidence_and_candid
     assert!(!summary.durable_phase_committed);
     assert_eq!(summary.local_match, CandidateImageMatch::Diverged);
 
+    let stale = uuid::Uuid::new_v4().to_string();
+    assert_eq!(
+        fixture
+            .store
+            .reconcile_quarantined_local_state(&stale)
+            .await,
+        Err(DocumentError::StalePreview)
+    );
+    assert!(fixture.store.is_recovering());
     fixture
         .store
-        .retry_quarantined_recovery(
-            &q_record.quarantine_id,
-            QuarantinedRecoveryChoice::RestoreBeforePreservingHistory,
-        )
+        .reconcile_quarantined_local_state(&q_record.quarantine_id)
         .await
         .unwrap();
-
-    // Candidate `before` preferences restored (System), AND post-quarantine history NEVER overwritten!
+    assert_eq!(
+        fixture
+            .store
+            .reconcile_quarantined_local_state(&q_record.quarantine_id)
+            .await,
+        Err(DocumentError::StalePreview)
+    );
+    assert_eq!(
+        fixture
+            .store
+            .inspect_quarantined_recovery(&q_record.quarantine_id)
+            .await
+            .unwrap_err(),
+        DocumentError::StalePreview
+    );
     assert_eq!(
         fixture.repo.preferences.get().theme_mode,
-        crate::shared_types::ThemeMode::System
+        crate::shared_types::ThemeMode::Light
     );
     let history = fixture.repo.history.list().unwrap();
     assert!(
         history
             .iter()
             .any(|row| row.id == post_q_history_id && row.has_audio_recording == Some(true)),
-        "candidate recovery from quarantine must never overwrite dictation history added after quarantine"
+        "accepting local state must never overwrite dictation history added after quarantine"
     );
     assert!(
         history
@@ -3633,9 +3679,15 @@ async fn missing_device_id_over_ciphertext_starts_fenced_and_quarantines_without
 
     // Sync stays fenced (Quarantined) until explicit reconciliation.
     assert!(store.is_recovering());
-    store.reconcile_quarantined_local_state().await.unwrap();
+    store
+        .reconcile_quarantined_local_state(&record.quarantine_id)
+        .await
+        .unwrap();
     assert!(!store.is_recovering());
-    assert_eq!(repo.preferences.get().theme_mode, crate::shared_types::ThemeMode::Dark);
+    assert_eq!(
+        repo.preferences.get().theme_mode,
+        crate::shared_types::ThemeMode::Dark
+    );
 }
 
 #[tokio::test]
@@ -3699,7 +3751,13 @@ async fn missing_device_id_over_v2_cloud_cache_never_fabricates_identity_and_qua
     assert_eq!(fresh_id, store.device().id);
     assert!(openless_sync_client::types::UuidV4::parse(&fresh_id).is_ok());
 
-    store.reconcile_quarantined_local_state().await.unwrap();
+    store
+        .reconcile_quarantined_local_state(&record.quarantine_id)
+        .await
+        .unwrap();
     assert!(!store.is_recovering());
-    assert_eq!(repo.preferences.get().theme_mode, crate::shared_types::ThemeMode::Light);
+    assert_eq!(
+        repo.preferences.get().theme_mode,
+        crate::shared_types::ThemeMode::Light
+    );
 }

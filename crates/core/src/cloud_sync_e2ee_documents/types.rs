@@ -367,7 +367,11 @@ pub trait RestoreLease: Send {
     }
     fn capture(&mut self) -> BoxFuture<'_, DocumentResult<ExportSnapshot>>;
 
-    fn capture_rollback_state(&mut self) -> BoxFuture<'_, DocumentResult<SecretJson>> {
+    /// During recovery compare the same local metadata fields captured by the original writer.
+    fn capture_rollback_state(
+        &mut self,
+        _matching: Option<&SecretJson>,
+    ) -> BoxFuture<'_, DocumentResult<SecretJson>> {
         Box::pin(async { Ok(SecretJson::default()) })
     }
     fn restore_rollback_state(&mut self, state: &SecretJson) -> BoxFuture<'_, DocumentResult<()>> {

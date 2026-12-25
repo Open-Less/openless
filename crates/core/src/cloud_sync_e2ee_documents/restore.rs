@@ -285,7 +285,7 @@ pub async fn apply_sync_restore(
         phase: Phase::Prepared,
         before: before.documents.set.clone(),
         after: after.set.clone(),
-        local_before: lease.capture_rollback_state().await?,
+        local_before: lease.capture_rollback_state(None).await?,
     };
     lease.mark_recovery_pending(&journal.operation_id)?;
     save_journal(&journal, storage, protector).await?;
@@ -900,7 +900,7 @@ async fn restore_local_rollback_state(
     expected: &SecretJson,
 ) -> DocumentResult<()> {
     lease.restore_rollback_state(expected).await?;
-    if lease.capture_rollback_state().await? != *expected {
+    if lease.capture_rollback_state(Some(expected)).await? != *expected {
         return Err(DocumentError::RecoveryRequired);
     }
     Ok(())
@@ -921,7 +921,7 @@ async fn inspect_local_image(
     let actual = exported.documents.documents();
     if same_logical_image(actual, target.documents()) {
         if let Some(expected_local) = expected_local_before {
-            match lease.capture_rollback_state().await {
+            match lease.capture_rollback_state(Some(expected_local)).await {
                 Ok(current_local) if current_local == *expected_local => {
                     LocalImageMatch::MatchesTarget
                 }

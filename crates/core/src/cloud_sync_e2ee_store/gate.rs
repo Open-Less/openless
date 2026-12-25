@@ -1199,9 +1199,20 @@ impl ExclusivePermit {
     }
 
     /// Explicitly lift the quarantined sync fence after all local stores & credentials validate.
-    pub(crate) fn accept_quarantined_reconciliation(&self) -> DocumentResult<Revision> {
+    pub(crate) fn accept_quarantined_reconciliation(
+        &self,
+        quarantine_id: &str,
+    ) -> DocumentResult<Revision> {
         let generation = {
             let mut state = self.lease.gate.lock()?;
+            if !state
+                .stored
+                .quarantined_recovery
+                .as_ref()
+                .is_some_and(|marker| marker.quarantine_id == quarantine_id)
+            {
+                return Err(DocumentError::StalePreview);
+            }
             if state.stored.pending_restore.is_some()
                 || state.metadata_fault
                 || state.identity_fault
@@ -1659,10 +1670,11 @@ mod tests {
         );
 
         let permit = gate.try_exclusive_for_quarantine().unwrap();
+        let quarantine_id = uuid::Uuid::new_v4().to_string();
         permit
             .commit_quarantine(
                 QuarantinedRecoveryMarker {
-                    quarantine_id: uuid::Uuid::new_v4().to_string(),
+                    quarantine_id: quarantine_id.clone(),
                     reason: "gate_metadata_fault".into(),
                     created_at: "2026-12-25T00:00:00Z".into(),
                     previous_operation_id: None,
@@ -1692,7 +1704,17 @@ mod tests {
             permit.accept_reconciled_capture().unwrap_err(),
             DocumentError::RecoveryRequired
         );
-        let generation = permit.accept_quarantined_reconciliation().unwrap();
+        assert_eq!(
+            permit.accept_quarantined_reconciliation("stale"),
+            Err(DocumentError::StalePreview)
+        );
+        let generation = permit
+            .accept_quarantined_reconciliation(&quarantine_id)
+            .unwrap();
+        assert_eq!(
+            permit.accept_quarantined_reconciliation(&quarantine_id),
+            Err(DocumentError::StalePreview)
+        );
         drop(permit);
         assert!(generation.get() >= 2);
         assert!(!reopened.recovery_required().unwrap());

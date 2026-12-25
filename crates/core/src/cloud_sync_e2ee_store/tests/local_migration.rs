@@ -861,8 +861,11 @@ async fn interrupted_android_replace_fences_writers_until_prepared_or_committed_
         let mut lease = target.store.acquire(scope.clone(), Some(captured.generation)).await.unwrap();
         let desired = validate_sync_documents(after.clone(), captured.documents.observed_revision()).unwrap();
         lease.prepare_target(&desired, None).unwrap();
-        assert_eq!(state.ordinary_write(portable("system")).unwrap_err(), DocumentError::RuntimeBusy);
-        let local_before = lease.capture_rollback_state().await.unwrap();
+        assert_eq!(
+            state.ordinary_write(portable("system")).unwrap_err(),
+            DocumentError::RuntimeBusy
+        );
+        let local_before = lease.capture_rollback_state(None).await.unwrap();
         let journal = json!({"schemaVersion":1,"scope":scope,"operationId":operation,
             "observedRevision":captured.documents.observed_revision(),
             "phase":if committed {"committed"} else {"prepared"},

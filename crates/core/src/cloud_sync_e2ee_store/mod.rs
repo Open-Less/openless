@@ -37,7 +37,7 @@ pub use gate::{
 };
 pub use recovery::{
     CandidateImageMatch, LocalRecoveryKind, LocalRecoveryReport, QuarantineRecord,
-    QuarantinedCandidateSummary, QuarantinedRecoveryChoice,
+    QuarantinedCandidateSummary,
 };
 
 #[derive(Clone)]
@@ -832,8 +832,24 @@ impl RestoreLease for NativeLease {
             Ok(snapshot)
         })
     }
-    fn capture_rollback_state(&mut self) -> BoxFuture<'_, DocumentResult<SecretJson>> {
-        Box::pin(async move { self.store.capture_local_rollback_state(&self.permit) })
+    fn capture_rollback_state(
+        &mut self,
+        matching: Option<&SecretJson>,
+    ) -> BoxFuture<'_, DocumentResult<SecretJson>> {
+        let legacy =
+            matching.is_some_and(|state| state.expose().get("historyAttachments").is_none());
+        Box::pin(async move {
+            let mut current = self.store.capture_local_rollback_state(&self.permit)?;
+            // Journals predating attachment metadata can only verify fields they captured.
+            if legacy {
+                current
+                    .expose_mut()
+                    .as_object_mut()
+                    .ok_or(DocumentError::InvalidDocument)?
+                    .remove("historyAttachments");
+            }
+            Ok(current)
+        })
     }
     fn restore_rollback_state(&mut self, value: &SecretJson) -> BoxFuture<'_, DocumentResult<()>> {
         let value = value.clone();

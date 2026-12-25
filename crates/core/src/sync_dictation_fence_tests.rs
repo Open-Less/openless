@@ -310,8 +310,16 @@ async fn sync_metadata_anomaly_does_not_block_dictation_while_active_restore_sti
         .any(|row| row.id == session.to_string() && row.final_text == "polished"));
 
     // Quarantine and explicitly reconcile so normal atomic restore fencing can be verified.
-    backend.quarantine_local_sync_recovery().await.unwrap();
-    backend.accept_quarantined_local_state().await.unwrap();
+    let record = backend
+        .quarantine_local_sync_recovery()
+        .await
+        .unwrap()
+        .active_quarantine
+        .unwrap();
+    backend
+        .accept_quarantined_local_state(&record.quarantine_id)
+        .await
+        .unwrap();
     assert!(!backend.local_sync_recovery_report().unwrap().sync_fenced);
 
     // Active dictation must still reject concurrent atomic restore with RuntimeBusy.
