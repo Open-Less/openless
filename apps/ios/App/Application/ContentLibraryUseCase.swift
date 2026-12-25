@@ -506,7 +506,8 @@ final class ContentLibraryUseCase: ObservableObject {
     pattern: String,
     replacement: String,
     editingID: String? = nil,
-    enabled: Bool = true
+    enabled: Bool = true,
+    isRegex: Bool? = nil
   ) async throws {
     var payload: [String: Any] = [
       "pattern": pattern.trimmingCharacters(in: .whitespacesAndNewlines),
@@ -515,6 +516,9 @@ final class ContentLibraryUseCase: ObservableObject {
     ]
     if let editingID, !editingID.isEmpty {
       payload["id"] = editingID
+    }
+    if let isRegex {
+      payload["isRegex"] = isRegex
     }
     _ = try await core.send(action: "saveCorrection", payload: payload)
     await syncCorrectionRulesSnapshot()
@@ -1215,6 +1219,7 @@ final class ContentLibraryUseCase: ObservableObject {
       let from: String?
       let to: String?
       let enabled: Bool?
+      let isRegex: Bool?
     }
     struct Wrapped: Decodable {
       let items: [RuleDTO]?
@@ -1238,7 +1243,8 @@ final class ContentLibraryUseCase: ObservableObject {
       guard !pattern.isEmpty else { return nil }
       return CorrectionRuleSnapshot.Rule(
         pattern: pattern,
-        replacement: rawReplacement.trimmingCharacters(in: .whitespacesAndNewlines)
+        replacement: rawReplacement.trimmingCharacters(in: .whitespacesAndNewlines),
+        isRegex: dto.isRegex ?? false
       )
     }
     return CorrectionRuleSnapshot(rules: rules)

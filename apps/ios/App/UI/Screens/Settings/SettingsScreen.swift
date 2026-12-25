@@ -655,7 +655,9 @@ struct SettingsScreen: View {
           : NSLocalizedString("需要恢复同步状态", comment: "")
       }
       guard let status = account.status else { return "账号登录与云同步状态" }
-      let modePrefix = status.sync.isCustomServerConfigured ? "自建同步服务器 · " : ""
+      let modePrefix = status.sync.isCustomServerConfigured
+        ? NSLocalizedString("自建同步服务器", comment: "") + " · "
+        : ""
       if !status.sync.hasUsableSyncIdentity {
         if status.sync.isCustomServerConfigured {
           return "自建同步服务器 · 待配置 Token"
@@ -753,7 +755,7 @@ struct SettingsScreen: View {
     if let legacyLocal = providers.configuration.activeLocalSpeechEngine {
       return legacyLocal == .appleSpeechAnalyzer ? "系统语音" : "本地模型"
     }
-    return "未启用"
+    return NSLocalizedString("未启用", comment: "")
   }
 
   private var inputEntries: [SettingEntry] {

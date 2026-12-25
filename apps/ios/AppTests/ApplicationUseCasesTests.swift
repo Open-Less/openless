@@ -1496,4 +1496,85 @@ nonisolated final class ApplicationUseCasesTests: XCTestCase {
     XCTAssertNil(useCase.quarantinedInspection)
     XCTAssertEqual(core.calls.filter { $0.action == "acceptQuarantinedLocalState" }.count, 1)
   }
+
+  @MainActor
+  func testSaveCorrectionPreservesAndForwardsIsRegexAndSnapshotSkipsNonLiteralRules() async throws {
+    final class CorrectionMailboxSpy: ContentMailboxPort {
+      var snapshots: [CorrectionRuleSnapshot] = []
+      func publishVocabulary(_ snapshot: VocabularySnapshot) throws {}
+      func publishCorrectionRules(_ snapshot: CorrectionRuleSnapshot) throws {
+        snapshots.append(snapshot)
+      }
+    }
+
+    let core = MockCoreControlPort()
+    let mailbox = CorrectionMailboxSpy()
+    core.handlers["listCorrections"] = { _ in
+      Data(
+        #"""
+        {"items":[
+          {"id":"r1","pattern":"(\\d+)\\s*粒","replacement":"$1例","enabled":true,"isRegex":true},
+          {"id":"r2","pattern":"{num}粒","replacement":"{num}例","enabled":true},
+          {"id":"r3","pattern":"open less","replacement":"OpenLess","enabled":true},
+          {"id":"r4","pattern":"disabled","replacement":"ignored","enabled":false,"isRegex":true}
+        ]}
+        """#.utf8
+      )
+    }
+    let useCase = ContentLibraryUseCase(core: core, mailbox: mailbox)
+
+    // Omitting isRegex keeps it absent from payload so Core preserves existing mode on edit.
+    try await useCase.saveCorrection(pattern: #"(\d+)\s*粒"#, replacement: "${1}例", editingID: "r1")
+    let editCall = try XCTUnwrap(core.calls.first(where: { $0.action == "saveCorrection" }))
+    XCTAssertEqual(editCall.payload["id"] as? String, "r1")
+    XCTAssertNil(editCall.payload["isRegex"])
+
+    // Explicit isRegex values are forwarded cleanly.
+    try await useCase.saveCorrection(pattern: #"(\d+)粒"#, replacement: "$1例", isRegex: true)
+    try await useCase.saveCorrection(pattern: "open less", replacement: "OpenLess", isRegex: false)
+    let saveCalls = core.calls.filter { $0.action == "saveCorrection" }
+    XCTAssertEqual(saveCalls.count, 3)
+    XCTAssertEqual(saveCalls[1].payload["isRegex"] as? Bool, true)
+    XCTAssertEqual(saveCalls[2].payload["isRegex"] as? Bool, false)
+
+    let snapshot = try XCTUnwrap(mailbox.snapshots.last)
+    XCTAssertEqual(snapshot.rules.count, 3)
+    XCTAssertEqual(snapshot.rules[0], .init(pattern: #"(\d+)\s*粒"#, replacement: "$1例", isRegex: true))
+    XCTAssertEqual(snapshot.rules[1], .init(pattern: "{num}粒", replacement: "{num}例", isRegex: false))
+    XCTAssertEqual(snapshot.rules[2], .init(pattern: "open less", replacement: "OpenLess", isRegex: false))
+    XCTAssertEqual(
+      snapshot.apply(to: #"open less (\d+)\s*粒 {num}粒"#),
+      #"OpenLess (\d+)\s*粒 {num}粒"#
+    )
+  }
+
+  @MainActor
+  func testSaveCorrectionSurfacesLocalizedRegexBackendError() async {
+    let core = MockCoreControlPort()
+    let mailbox = MockVoiceMailboxPort()
+    core.handlers["saveCorrection"] = { _ in
+      throw CoreBridgeError.fromResponse([
+        "code": "unknown_capture_group",
+        "error": "ignored backend text",
+        "details": [
+          "kind": "correction_rule",
+          "reason": "unknown_capture_group",
+          "position": 0,
+          "reference": "$1a",
+          "hint": "${1}a",
+        ],
+      ])
+    }
+    let useCase = ContentLibraryUseCase(core: core, mailbox: mailbox)
+
+    do {
+      try await useCase.saveCorrection(pattern: #"(\d+)"#, replacement: "$1a", isRegex: true)
+      XCTFail("Expected localized regex error")
+    } catch {
+      let description = error.localizedDescription
+      XCTAssertTrue(description.contains("$1a"), "Expected bad reference in message: \(description)")
+      XCTAssertTrue(description.contains("${1}a"), "Expected hint in message: \(description)")
+      XCTAssertFalse(description.contains("did you mean"), "Expected localized copy: \(description)")
+    }
+  }
 }

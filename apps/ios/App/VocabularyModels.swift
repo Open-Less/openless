@@ -149,8 +149,95 @@ nonisolated struct CoreVocabularyGroupsSnapshot: Codable, Equatable, Sendable {
 
 nonisolated struct CoreCorrectionEntry: Codable, Identifiable, Equatable, Sendable {
   let id: String
-  let fromText: String
-  let toText: String
+  let pattern: String
+  let replacement: String
   let enabled: Bool
   let createdAt: String?
+  let source: String?
+  let isRegex: Bool
+
+  var fromText: String { pattern }
+  var toText: String { replacement }
+
+  init(
+    id: String,
+    pattern: String,
+    replacement: String,
+    enabled: Bool = true,
+    createdAt: String? = nil,
+    source: String? = nil,
+    isRegex: Bool = false
+  ) {
+    self.id = id
+    self.pattern = pattern
+    self.replacement = replacement
+    self.enabled = enabled
+    self.createdAt = createdAt
+    self.source = source
+    self.isRegex = isRegex
+  }
+
+  init(
+    id: String,
+    fromText: String,
+    toText: String,
+    enabled: Bool = true,
+    createdAt: String? = nil,
+    source: String? = nil,
+    isRegex: Bool = false
+  ) {
+    self.init(
+      id: id,
+      pattern: fromText,
+      replacement: toText,
+      enabled: enabled,
+      createdAt: createdAt,
+      source: source,
+      isRegex: isRegex
+    )
+  }
+
+  private enum CodingKeys: String, CodingKey {
+    case id
+    case pattern
+    case replacement
+    case fromText
+    case toText
+    case from
+    case to
+    case enabled
+    case createdAt
+    case source
+    case isRegex
+  }
+
+  init(from decoder: Decoder) throws {
+    let container = try decoder.container(keyedBy: CodingKeys.self)
+    id = try container.decode(String.self, forKey: .id)
+    pattern = try container.decodeIfPresent(String.self, forKey: .pattern)
+      ?? container.decodeIfPresent(String.self, forKey: .fromText)
+      ?? container.decodeIfPresent(String.self, forKey: .from)
+      ?? ""
+    replacement = try container.decodeIfPresent(String.self, forKey: .replacement)
+      ?? container.decodeIfPresent(String.self, forKey: .toText)
+      ?? container.decodeIfPresent(String.self, forKey: .to)
+      ?? ""
+    enabled = try container.decodeIfPresent(Bool.self, forKey: .enabled) ?? true
+    createdAt = try container.decodeIfPresent(String.self, forKey: .createdAt)
+    source = try container.decodeIfPresent(String.self, forKey: .source)
+    isRegex = try container.decodeIfPresent(Bool.self, forKey: .isRegex) ?? false
+  }
+
+  func encode(to encoder: Encoder) throws {
+    var container = encoder.container(keyedBy: CodingKeys.self)
+    try container.encode(id, forKey: .id)
+    try container.encode(pattern, forKey: .pattern)
+    try container.encode(replacement, forKey: .replacement)
+    try container.encode(enabled, forKey: .enabled)
+    try container.encodeIfPresent(createdAt, forKey: .createdAt)
+    try container.encodeIfPresent(source, forKey: .source)
+    if isRegex {
+      try container.encode(true, forKey: .isRegex)
+    }
+  }
 }

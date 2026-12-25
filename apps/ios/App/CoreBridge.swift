@@ -350,10 +350,7 @@ final class CoreBridge: CoreControlPort {
         let valueData = Self.serializeSubPayload(object["value"])
         continuation.resume(returning: valueData)
       } else {
-        let code = (object["code"] as? String) ?? "core_error"
-        let rawMessage = (object["error"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        let message = localizedCoreErrorMessage(rawMessage.isEmpty ? code : rawMessage)
-        continuation.resume(throwing: CoreBridgeError(code: code, message: message))
+        continuation.resume(throwing: CoreBridgeError.fromResponse(object))
       }
 
     case "event":

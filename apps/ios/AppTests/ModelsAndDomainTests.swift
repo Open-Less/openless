@@ -377,4 +377,264 @@ nonisolated final class ModelsAndDomainTests: XCTestCase {
     XCTAssertEqual(driver.deactivateCount, 0, "Idle PiP deactivate must never call AVAudioSession.setActive(false)")
     XCTAssertEqual(permissions.microphoneRequestCount, 0, "Idle PiP must never request microphone permission")
   }
+
+  func testCoreCorrectionEntryPreservesIsRegexAndLegacyJSON() throws {
+    let coreJSON = Data(
+      #"{"id":"c1","pattern":"(\\d+)\\s*粒","replacement":"$1例","enabled":true,"createdAt":"2026-01-01T00:00:00Z","source":"manual","isRegex":true}"#.utf8
+    )
+    let regexEntry = try JSONDecoder().decode(CoreCorrectionEntry.self, from: coreJSON)
+    XCTAssertEqual(regexEntry.pattern, #"(\d+)\s*粒"#)
+    XCTAssertEqual(regexEntry.fromText, #"(\d+)\s*粒"#)
+    XCTAssertEqual(regexEntry.replacement, "$1例")
+    XCTAssertEqual(regexEntry.toText, "$1例")
+    XCTAssertEqual(regexEntry.source, "manual")
+    XCTAssertTrue(regexEntry.isRegex)
+
+    let encodedRegex = try JSONEncoder().encode(regexEntry)
+    let encodedRegexObj = try XCTUnwrap(try JSONSerialization.jsonObject(with: encodedRegex) as? [String: Any])
+    XCTAssertEqual(encodedRegexObj["isRegex"] as? Bool, true)
+
+    let legacyJSON = Data(#"{"id":"c2","fromText":"open less","toText":"OpenLess","enabled":true}"#.utf8)
+    let legacyEntry = try JSONDecoder().decode(CoreCorrectionEntry.self, from: legacyJSON)
+    XCTAssertEqual(legacyEntry.pattern, "open less")
+    XCTAssertEqual(legacyEntry.replacement, "OpenLess")
+    XCTAssertFalse(legacyEntry.isRegex)
+
+    let encodedLegacy = try JSONEncoder().encode(legacyEntry)
+    let encodedLegacyObj = try XCTUnwrap(try JSONSerialization.jsonObject(with: encodedLegacy) as? [String: Any])
+    XCTAssertNil(encodedLegacyObj["isRegex"])
+  }
+
+  func testStructuredCorrectionRuleBridgeErrorsAndLegacyFallbacks() {
+    let structuredCases: [(response: [String: Any], expectedContains: [String])] = [
+      (
+        [
+          "code": "invalid_regex",
+          "error": "ignored english text",
+          "details": [
+            "kind": "correction_rule",
+            "reason": "invalid_regex",
+            "detail": "unclosed group",
+            "extra": "should_not_leak",
+          ],
+        ],
+        ["unclosed group"]
+      ),
+      (
+        [
+          "code": "pattern_too_long",
+          "error": "ignored",
+          "details": ["kind": "correction_rule", "reason": "pattern_too_long", "limit": 512],
+        ],
+        ["512"]
+      ),
+      (
+        [
+          "code": "replacement_too_long",
+          "error": "ignored",
+          "details": ["kind": "correction_rule", "reason": "replacement_too_long", "limit": 16_384],
+        ],
+        ["16384"]
+      ),
+      (
+        [
+          "code": "regex_too_complex",
+          "error": "ignored",
+          "details": ["kind": "correction_rule", "reason": "regex_too_complex", "limit": 262_144],
+        ],
+        ["262144"]
+      ),
+      (
+        [
+          "code": "capture_index_out_of_range",
+          "error": "ignored",
+          "details": [
+            "kind": "correction_rule",
+            "reason": "capture_index_out_of_range",
+            "position": 1,
+            "reference": "$2",
+            "captureCount": 1,
+          ],
+        ],
+        ["$2", "1"]
+      ),
+      (
+        [
+          "code": "unknown_capture_group",
+          "error": "ignored",
+          "details": [
+            "kind": "correction_rule",
+            "reason": "unknown_capture_group",
+            "position": 0,
+            "reference": "$1a",
+            "hint": "${1}a",
+          ],
+        ],
+        ["$1a", "${1}a"]
+      ),
+      (
+        [
+          "code": "unknown_capture_group",
+          "error": "ignored",
+          "details": [
+            "kind": "correction_rule",
+            "reason": "unknown_capture_group",
+            "reference": "${foo}",
+          ],
+        ],
+        ["${foo}"]
+      ),
+      (
+        [
+          "code": "unclosed_replacement_ref",
+          "error": "ignored",
+          "details": ["kind": "correction_rule", "reason": "unclosed_replacement_ref"],
+        ],
+        ["${...}"]
+      ),
+      (
+        [
+          "code": "invalid_replacement_ref",
+          "error": "ignored",
+          "details": ["kind": "correction_rule", "reason": "invalid_replacement_ref"],
+        ],
+        ["${}"]
+      ),
+      (
+        [
+          "code": "unsupported_num_wildcard",
+          "error": "ignored",
+          "details": ["kind": "correction_rule", "reason": "unsupported_num_wildcard"],
+        ],
+        ["{num}"]
+      ),
+      (
+        [
+          "code": "empty_pattern",
+          "error": "ignored",
+          "details": ["kind": "correction_rule", "reason": "empty_pattern"],
+        ],
+        []
+      ),
+      (
+        [
+          "code": "empty_regex",
+          "error": "ignored",
+          "details": ["kind": "correction_rule", "reason": "empty_regex"],
+        ],
+        []
+      ),
+    ]
+
+    for item in structuredCases {
+      let err = CoreBridgeError.fromResponse(item.response)
+      let localized = err.localizedDescription
+      XCTAssertFalse(localized.isEmpty)
+      XCTAssertNotEqual(localized, err.code)
+      XCTAssertFalse(localized.contains("should_not_leak"))
+      for fragment in item.expectedContains {
+        XCTAssertTrue(localized.contains(fragment), "Missing '\(fragment)' in '\(localized)'")
+      }
+      // Single localization & idempotency.
+      XCTAssertEqual(err.errorDescription, localized)
+      XCTAssertEqual(localizedCoreErrorMessage(localized), localized)
+    }
+
+    // Non-correction_rule details must be discarded; invalid numeric types rejected.
+    XCTAssertNil(CorrectionRuleErrorDetails.parse(from: [
+      "kind": "other",
+      "reason": "invalid_regex",
+      "detail": "secret",
+    ]))
+    let sanitized = CorrectionRuleErrorDetails.parse(from: [
+      "kind": "correction_rule",
+      "reason": "pattern_too_long",
+      "limit": true,
+      "position": -1,
+      "captureCount": 1.5,
+      "detail": "   ",
+      "extra": "secret",
+    ])
+    XCTAssertEqual(sanitized, CorrectionRuleErrorDetails(reason: "pattern_too_long"))
+
+    // Legacy errors without details fall back safely without scraping English sentences.
+    let legacyCases: [(code: String, raw: String, expected: String)] = [
+      ("pattern_too_long", "regex pattern exceeds 512 bytes", NSLocalizedString("正则规则过长", comment: "")),
+      ("replacement_too_long", "regex replacement exceeds 16384 bytes", NSLocalizedString("正则替换文本过长", comment: "")),
+      ("regex_too_complex", "regex exceeds complexity limit (262144 bytes)", NSLocalizedString("正则规则过于复杂", comment: "")),
+      ("invalid_regex", "invalid regex pattern: unclosed group", NSLocalizedString("正则规则无效", comment: "")),
+      ("capture_index_out_of_range", "replacement references $2, but the regex defines 1 capture group(s)", NSLocalizedString("替换捕获组编号超出范围", comment: "")),
+      ("unknown_capture_group", "replacement references unknown group $1a; did you mean ${1}a?", NSLocalizedString("替换引用了不存在的捕获组", comment: "")),
+      ("invalid_argument", "pattern is required", NSLocalizedString("请输入纠错匹配内容", comment: "")),
+      ("invalid_argument", "replacement is required", NSLocalizedString("请输入纠错替换内容", comment: "")),
+      ("invalid_argument", "isRegex must be a boolean", NSLocalizedString("正则模式参数无效", comment: "")),
+      ("invalid_argument", "correction rule not found", NSLocalizedString("未找到该纠错规则", comment: "")),
+      ("invalid_argument", "regex pattern is empty", NSLocalizedString("请输入正则表达式", comment: "")),
+      ("invalid_argument", "unsupported correction rule syntax", NSLocalizedString("仅支持字面替换，或一个 {num} 数字通配规则（例如 {num}粒 → {num}例）", comment: "")),
+    ]
+    for item in legacyCases {
+      let err = CoreBridgeError.fromResponse(["code": item.code, "error": item.raw])
+      XCTAssertNil(err.details)
+      XCTAssertEqual(err.localizedDescription, item.expected)
+    }
+  }
+
+  func testProviderFailureMessagesAndHistoryEntryDecoding() throws {
+    let reasons = [
+      "reasoning_no_text",
+      "response_incomplete",
+      "auth_failed",
+      "quota_exhausted",
+      "model_invalid",
+      "network",
+      "timeout",
+      "rate_limited",
+      "endpoint_not_found",
+      "context_too_large",
+      "bad_request",
+      "channel_not_configured",
+    ]
+    var seen = Set<String>()
+    for reason in reasons {
+      let specific = try XCTUnwrap(ProviderFailureMessage.specific(for: reason))
+      XCTAssertNotEqual(specific, ProviderFailureMessage.generic)
+      XCTAssertFalse(specific.contains(reason))
+      XCTAssertTrue(seen.insert(specific).inserted, "Expected distinct copy for '\(reason)'")
+      XCTAssertEqual(ProviderFailureMessage.localized(for: reason), specific)
+    }
+    for unknown in [nil, "", "  ", "unknown_future_reason"] {
+      XCTAssertNil(ProviderFailureMessage.specific(for: unknown))
+      XCTAssertEqual(ProviderFailureMessage.localized(for: unknown), ProviderFailureMessage.generic)
+    }
+
+    let failedJSON = Data(
+      #"{"id":"h1","createdAt":"2026-12-25T10:00:00Z","finalText":"raw","rawTranscript":"raw","errorCode":"polishFailed","providerFailure":"reasoning_no_text"}"#.utf8
+    )
+    let failedEntry = try JSONDecoder().decode(CoreHistoryEntry.self, from: failedJSON)
+    XCTAssertEqual(failedEntry.providerFailure, "reasoning_no_text")
+    XCTAssertEqual(failedEntry.statusTitle, NSLocalizedString("润色未完成，原文已保留", comment: ""))
+    XCTAssertEqual(
+      failedEntry.providerFailureMessage,
+      ProviderFailureMessage.specific(for: "reasoning_no_text")
+    )
+
+    let unknownJSON = Data(
+      #"{"id":"h2","createdAt":"2026-12-25T10:01:00Z","finalText":"raw","rawTranscript":"raw","errorCode":"polishFailed","providerFailure":"unlisted_code"}"#.utf8
+    )
+    let unknownEntry = try JSONDecoder().decode(CoreHistoryEntry.self, from: unknownJSON)
+    XCTAssertNil(unknownEntry.providerFailureMessage)
+
+    let legacyEntry = CoreHistoryEntry(
+      id: "h3",
+      createdAt: "2026-12-25T10:02:00Z",
+      finalText: "raw",
+      rawTranscript: "raw",
+      errorCode: "llmNotConfigured"
+    )
+    XCTAssertEqual(legacyEntry.statusTitle, NSLocalizedString("未配置模型，原文已保留", comment: ""))
+    XCTAssertEqual(
+      legacyEntry.providerFailureMessage,
+      ProviderFailureMessage.specific(for: "channel_not_configured")
+    )
+  }
 }

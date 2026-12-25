@@ -981,7 +981,7 @@ struct AccountSettingsScreen: View {
     dialogAPI.confirm(
       title: "恢复官方同步服务器？",
       message: "仅清除自建服务器地址和 Token，GitHub 账户和本地数据会保留。",
-      confirmTitle: "恢复官方服务器"
+      confirmTitle: "恢复官方同步服务器"
     ) {
       Task {
         do {

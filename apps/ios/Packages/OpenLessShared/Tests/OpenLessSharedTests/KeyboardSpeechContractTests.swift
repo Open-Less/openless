@@ -40,6 +40,46 @@ struct KeyboardSpeechContractTests {
     #expect(snapshot.apply(to: "   \n\t  ") == "")
   }
 
+  @Test("CorrectionRuleSnapshot preserves isRegex JSON compatibility and skips regex and {num} rules offline")
+  func correctionRuleRegexCompatibility() throws {
+    let legacyJSON = Data(#"{"rules":[{"pattern":"open less","replacement":"OpenLess"}],"updatedAt":1750000000}"#.utf8)
+    let legacy = try JSONDecoder().decode(CorrectionRuleSnapshot.self, from: legacyJSON)
+    #expect(legacy.rules == [.init(pattern: "open less", replacement: "OpenLess", isRegex: false)])
+
+    let encodedLegacy = try JSONEncoder().encode(legacy.rules[0])
+    let legacyObject = try #require(try JSONSerialization.jsonObject(with: encodedLegacy) as? [String: Any])
+    #expect(legacyObject["isRegex"] == nil)
+
+    let regexRule = CorrectionRuleSnapshot.Rule(pattern: #"(\d+)\s*粒"#, replacement: "$1例", isRegex: true)
+    let encodedRegex = try JSONEncoder().encode(regexRule)
+    let regexObject = try #require(try JSONSerialization.jsonObject(with: encodedRegex) as? [String: Any])
+    #expect(regexObject["isRegex"] as? Bool == true)
+
+    let (mailbox, dir) = try makeTempMailbox()
+    defer { try? FileManager.default.removeItem(at: dir) }
+
+    let snapshot = CorrectionRuleSnapshot(
+      rules: [
+        regexRule,
+        .init(pattern: "{num}粒", replacement: "{num}例"),
+        .init(pattern: "regex:(a)", replacement: "$1"),
+        .init(pattern: "open less", replacement: "OpenLess"),
+      ],
+      updatedAt: Date(timeIntervalSince1970: 1_750_000_000)
+    )
+    try mailbox.writeCorrectionRules(snapshot)
+    mailbox.close(checkpoint: true)
+
+    let loaded = try #require(try mailbox.correctionRules())
+    #expect(loaded == snapshot)
+    #expect(loaded.rules[0].isRegex == true)
+    #expect(loaded.rules[1].isRegex == false)
+    #expect(loaded.rules[2].isRegex == false)
+    // Regex and {num} rules must not be executed as literals in Swift; literal rules still apply.
+    let output = loaded.apply(to: #"open less (\d+)\s*粒 2粒 {num}粒 regex:(a)"#)
+    #expect(output == #"OpenLess (\d+)\s*粒 2粒 {num}粒 $1"#)
+  }
+
   @Test("Mailbox persists CorrectionRuleSnapshot across checkpoint close and lazy reopen")
   func mailboxCorrectionRulesPersistence() throws {
     let (mailbox, dir) = try makeTempMailbox()

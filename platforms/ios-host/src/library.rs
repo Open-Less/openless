@@ -708,11 +708,22 @@ pub fn save_correction(backend: &OpenLessBackend, args: Value) -> Result<Value, 
         .as_str()
         .map(str::trim)
         .filter(|id| !id.is_empty());
-    let rule = backend.save_correction_rule(
+    let is_regex = match args.get("isRegex") {
+        None | Some(Value::Null) => None,
+        Some(Value::Bool(value)) => Some(*value),
+        Some(_) => {
+            return Err(BackendError::new(
+                BackendErrorCode::InvalidArgument,
+                "isRegex must be a boolean",
+            ));
+        }
+    };
+    let rule = backend.save_correction_rule_with_mode(
         id,
         pattern.into(),
         replacement.into(),
         args["enabled"].as_bool(),
+        is_regex,
     )?;
     Ok(json!({ "rule": rule }))
 }
@@ -1114,4 +1125,101 @@ fn extract_string_ids(args: &Value) -> Result<Vec<String>, BackendError> {
         BackendErrorCode::InvalidArgument,
         "id or ids is required",
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use openless_core::{BackendConfig, BackendDependencies};
+    use std::path::Path;
+
+    fn test_backend(dir: &Path) -> OpenLessBackend {
+        let data_dir = dir.join("data");
+        let cache_dir = dir.join("cache");
+        std::fs::create_dir_all(&data_dir).unwrap();
+        std::fs::create_dir_all(&cache_dir).unwrap();
+        let profile = crate::host_profiles::HostProfiles::ios();
+        OpenLessBackend::new(
+            BackendConfig {
+                data_dir,
+                cache_dir,
+                ..BackendConfig::for_profile(profile)
+            },
+            BackendDependencies::unsupported(),
+        )
+        .expect("create test backend")
+    }
+
+    #[test]
+    fn correction_commands_round_trip_and_preserve_is_regex() {
+        let dir = std::env::temp_dir().join(format!("openless-ios-lib-corr-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let backend = test_backend(&dir);
+
+        // Create legacy literal rule without `isRegex` -> omitted in serialized JSON.
+        let literal = save_correction(
+            &backend,
+            json!({ "pattern": "open less", "replacement": "OpenLess" }),
+        )
+        .unwrap()["rule"]
+            .clone();
+        assert!(literal.get("isRegex").is_none());
+
+        // Create regex rule with explicit `isRegex: true`.
+        let regex_rule = save_correction(
+            &backend,
+            json!({ "pattern": r"(\d+)\s*粒", "replacement": "$1例", "isRegex": true }),
+        )
+        .unwrap()["rule"]
+            .clone();
+        let regex_id = regex_rule["id"].as_str().unwrap().to_owned();
+        assert_eq!(regex_rule["isRegex"], json!(true));
+
+        // Edit without `isRegex` preserves `isRegex: true` and still validates regex capture refs.
+        let invalid_edit = save_correction(
+            &backend,
+            json!({ "id": regex_id, "pattern": r"(\d+)\s*粒", "replacement": "$2例" }),
+        )
+        .unwrap_err();
+        assert_eq!(invalid_edit.code, BackendErrorCode::InvalidArgument);
+        assert_eq!(
+            invalid_edit.details.as_ref().unwrap()["reason"],
+            json!("capture_index_out_of_range")
+        );
+
+        let edited = save_correction(
+            &backend,
+            json!({ "id": regex_id, "pattern": r"(\d+)\s*粒", "replacement": "${1}例" }),
+        )
+        .unwrap()["rule"]
+            .clone();
+        assert_eq!(edited["isRegex"], json!(true));
+
+        // Non-boolean `isRegex` fails explicitly instead of coercing to literal mode.
+        let bad_flag = save_correction(
+            &backend,
+            json!({ "id": regex_id, "pattern": r"(\d+)\s*粒", "replacement": "$1例", "isRegex": "yes" }),
+        )
+        .unwrap_err();
+        assert_eq!(bad_flag.code, BackendErrorCode::InvalidArgument);
+        assert_eq!(bad_flag.message, "isRegex must be a boolean");
+
+        let listed = list_corrections(&backend).unwrap()["items"]
+            .as_array()
+            .unwrap()
+            .clone();
+        let listed_regex = listed.iter().find(|r| r["id"] == regex_id).unwrap();
+        assert_eq!(listed_regex["isRegex"], json!(true));
+
+        // Explicit `isRegex: false` switches back to literal mode and omits `isRegex`.
+        let switched = save_correction(
+            &backend,
+            json!({ "id": regex_id, "pattern": "{num}粒", "replacement": "{num}例", "isRegex": false }),
+        )
+        .unwrap()["rule"]
+            .clone();
+        assert!(switched.get("isRegex").is_none());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

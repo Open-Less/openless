@@ -158,7 +158,9 @@ impl NativeBroker {
                     .and_then(|details| details.get("audioArchived"))
                     .and_then(Value::as_bool)
                     .unwrap_or(false);
-                let wire_code = reason.unwrap_or_else(|| error_code_str(err.code));
+                let wire_code = reason
+                    .or_else(|| err.provider_reason())
+                    .unwrap_or_else(|| error_code_str(err.code));
                 let mut body = json!({
                     "kind": "response",
                     "id": id,
@@ -169,6 +171,9 @@ impl NativeBroker {
                 });
                 if audio_archived {
                     body["audioArchived"] = json!(true);
+                }
+                if let Some(details) = correction_rule_details(err.details.as_ref()) {
+                    body["details"] = details;
                 }
                 body
             }
@@ -305,6 +310,33 @@ pub fn error_code_str(code: BackendErrorCode) -> &'static str {
         BackendErrorCode::VaultLocked => "vault_locked",
         BackendErrorCode::Internal => "internal",
     }
+}
+
+fn correction_rule_details(details: Option<&Value>) -> Option<Value> {
+    let map = details?.as_object()?;
+    if map.get("kind").and_then(Value::as_str) != Some("correction_rule") {
+        return None;
+    }
+    let mut out = serde_json::Map::new();
+    for key in ["reason", "reference", "hint", "detail"] {
+        if let Some(s) = map
+            .get(key)
+            .and_then(Value::as_str)
+            .filter(|s| !s.trim().is_empty())
+        {
+            out.insert(key.into(), json!(s));
+        }
+    }
+    for key in ["position", "captureCount", "limit"] {
+        if let Some(n) = map.get(key).and_then(Value::as_u64) {
+            out.insert(key.into(), json!(n));
+        }
+    }
+    if out.is_empty() {
+        return None;
+    }
+    out.insert("kind".into(), json!("correction_rule"));
+    Some(Value::Object(out))
 }
 
 struct BoundedSessionRing {
@@ -1467,9 +1499,10 @@ impl VoiceController {
         match result {
             Ok(outcome) => {
                 let polish_applied = !outcome.polish_failed
-                    && (outcome.polished_text != outcome.raw_text || outcome.polish_source.is_some());
+                    && (outcome.polished_text != outcome.raw_text
+                        || outcome.polish_source.is_some());
                 let history_id = outcome.session_id.to_string();
-                let payload = json!({
+                let mut payload = json!({
                     "session": label,
                     "rawText": outcome.raw_text,
                     "finalText": outcome.polished_text,
@@ -1479,6 +1512,9 @@ impl VoiceController {
                     "historyId": history_id,
                     "durationMs": outcome.duration_ms,
                 });
+                if let Some(failure) = outcome.provider_failure.as_ref() {
+                    payload["providerFailure"] = json!(failure.as_str());
+                }
                 self.broker.emit_event("dictationFinished", payload.clone());
                 Ok(payload)
             }
@@ -1879,6 +1915,7 @@ impl VoiceController {
                 polish_source: polish_applied.then(|| "core_polish".into()),
                 app_bundle_id: None,
                 app_name: None,
+                provider_failure: None,
                 insert_status: HistoryInsertStatus::Inserted,
                 error_code: None,
                 duration_ms: (duration_ms > 0).then_some(duration_ms),

@@ -6,6 +6,7 @@ nonisolated struct CoreHistoryEntry: Codable, Identifiable, Hashable, Sendable {
   let finalText: String
   let rawTranscript: String
   let errorCode: String?
+  let providerFailure: String?
   let durationMs: UInt64?
   let mode: String?
   let stylePackId: String?
@@ -20,7 +21,7 @@ nonisolated struct CoreHistoryEntry: Codable, Identifiable, Hashable, Sendable {
   private let cachedDate: Date?
 
   private enum CodingKeys: String, CodingKey {
-    case id, createdAt, finalText, rawTranscript, errorCode, durationMs
+    case id, createdAt, finalText, rawTranscript, errorCode, providerFailure, durationMs
     case mode, stylePackId, hasAudioRecording, asrTranscript
     case asrProvider, asrModel, llmProvider, llmModel, characterCount, isPreview
   }
@@ -31,6 +32,7 @@ nonisolated struct CoreHistoryEntry: Codable, Identifiable, Hashable, Sendable {
     finalText: String,
     rawTranscript: String,
     errorCode: String? = nil,
+    providerFailure: String? = nil,
     durationMs: UInt64? = nil,
     mode: String? = nil,
     stylePackId: String? = nil,
@@ -48,6 +50,7 @@ nonisolated struct CoreHistoryEntry: Codable, Identifiable, Hashable, Sendable {
     self.finalText = finalText
     self.rawTranscript = rawTranscript
     self.errorCode = errorCode
+    self.providerFailure = providerFailure
     self.durationMs = durationMs
     self.mode = mode
     self.stylePackId = stylePackId
@@ -69,6 +72,7 @@ nonisolated struct CoreHistoryEntry: Codable, Identifiable, Hashable, Sendable {
     finalText = try c.decode(String.self, forKey: .finalText)
     rawTranscript = try c.decode(String.self, forKey: .rawTranscript)
     errorCode = try c.decodeIfPresent(String.self, forKey: .errorCode)
+    providerFailure = try c.decodeIfPresent(String.self, forKey: .providerFailure)
     durationMs = try c.decodeIfPresent(UInt64.self, forKey: .durationMs)
     mode = try c.decodeIfPresent(String.self, forKey: .mode)
     stylePackId = try c.decodeIfPresent(String.self, forKey: .stylePackId)
@@ -96,16 +100,27 @@ nonisolated struct CoreHistoryEntry: Codable, Identifiable, Hashable, Sendable {
     ].contains(errorCode ?? "")
   }
 
+  var providerFailureMessage: String? {
+    if let specific = ProviderFailureMessage.specific(for: providerFailure) {
+      return specific
+    }
+    if errorCode == "llmNotConfigured" {
+      return ProviderFailureMessage.localized(for: "channel_not_configured")
+    }
+    return nil
+  }
+
   var statusTitle: String {
     switch errorCode {
-    case nil: "已完成"
-    case "recording": "未完成录音"
-    case "cancelled": "已取消"
-    case "transcribeFailed": "识别未完成"
-    case "emptyTranscript": "未识别到文字"
-    case "polishFailed": "润色未完成，原文已保留"
-    case "insertFailed": "文字已保留，输入未完成"
-    default: "未完成"
+    case nil: NSLocalizedString("已完成", comment: "")
+    case "recording": NSLocalizedString("未完成录音", comment: "")
+    case "cancelled": NSLocalizedString("已取消", comment: "")
+    case "transcribeFailed": NSLocalizedString("识别未完成", comment: "")
+    case "emptyTranscript": NSLocalizedString("未识别到文字", comment: "")
+    case "polishFailed": NSLocalizedString("润色未完成，原文已保留", comment: "")
+    case "llmNotConfigured": NSLocalizedString("未配置模型，原文已保留", comment: "")
+    case "insertFailed": NSLocalizedString("文字已保留，输入未完成", comment: "")
+    default: NSLocalizedString("未完成", comment: "")
     }
   }
 }

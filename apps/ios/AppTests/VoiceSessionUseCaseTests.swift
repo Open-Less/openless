@@ -1162,4 +1162,54 @@ nonisolated struct VoiceSessionUseCaseTests {
     #expect(core.replies.last?.ok == false)
     #expect(speech.startedSessions.isEmpty)
   }
+
+  @Test @MainActor
+  func providerFailureReasonPropagatesOnPolishFallbackAndRetry() async throws {
+    let core = MockCoreControlPort()
+    let mailbox = MockVoiceMailboxPort()
+    let staged = MockStagedAudioPort()
+    let voice = VoiceSessionUseCase(
+      core: core, mailbox: mailbox, liveness: MockHostLivenessPort(),
+      audio: MockAudioRuntimePort(), speech: MockNativeSpeechPort(), stagedAudio: staged
+    )
+    let target = InputTarget(documentIdentifier: "doc-failure-reason")
+
+    let firstIntent = KeyboardVoiceIntent(mode: .dictation, stylePackID: "coding", inputTarget: target)
+    let firstName = StreamingStagedAudio.filename(for: firstIntent.sessionID)
+    staged.files[firstName] = URL(fileURLWithPath: "/tmp/\(firstName)")
+    core.handlers["processStagedAudio"] = { _ in
+      Data(#"{"rawText":"hello","finalText":"hello","polishApplied":false,"polishFailed":true,"providerFailure":"reasoning_no_text","historyId":"h-1"}"#.utf8)
+    }
+    await voice.handleIPCCommand(VoiceIPCCommand(
+      action: .processStagedAudio, intent: firstIntent, stagedAudioFilename: firstName
+    ))
+    #expect(voice.lastOutcome?.polishFailed == true)
+    #expect(voice.lastOutcome?.providerFailure == "reasoning_no_text")
+    #expect(voice.lastOutcome?.bestText == "hello")
+    #expect(voice.errorMessage == ProviderFailureMessage.localized(for: "reasoning_no_text"))
+    let draft = try #require(mailbox.storedInsertions.last)
+    #expect(draft.retryIntent == firstIntent)
+
+    let retryIntent = KeyboardVoiceIntent(mode: .dictation, stylePackID: "coding", inputTarget: target)
+    core.handlers["polishText"] = { _ in
+      throw CoreBridgeError(code: "quota_exhausted", message: "quota exceeded")
+    }
+    await voice.handleIPCCommand(VoiceIPCCommand(
+      action: .retryPolish, intent: retryIntent, retryInsertionID: draft.id
+    ))
+    #expect(voice.errorMessage == ProviderFailureMessage.localized(for: "quota_exhausted"))
+    #expect(mailbox.hostStatuses.last?.errorMessage == ProviderFailureMessage.localized(for: "quota_exhausted"))
+    #expect(try mailbox.polishDraft(draft.id)?.rawText == "hello")
+
+    let unknownIntent = KeyboardVoiceIntent(mode: .dictation, stylePackID: "coding", inputTarget: target)
+    let unknownName = StreamingStagedAudio.filename(for: unknownIntent.sessionID)
+    staged.files[unknownName] = URL(fileURLWithPath: "/tmp/\(unknownName)")
+    core.handlers["processStagedAudio"] = { _ in
+      Data(#"{"rawText":"fallback","finalText":"fallback","polishApplied":false,"polishFailed":true,"providerFailure":"future_unknown"}"#.utf8)
+    }
+    await voice.handleIPCCommand(VoiceIPCCommand(
+      action: .processStagedAudio, intent: unknownIntent, stagedAudioFilename: unknownName
+    ))
+    #expect(voice.errorMessage == ProviderFailureMessage.generic)
+  }
 }

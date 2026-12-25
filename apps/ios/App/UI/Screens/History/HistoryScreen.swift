@@ -585,7 +585,7 @@ struct HistoryScreen: View {
 
             Spacer(minLength: 4)
 
-            if entry.errorCode == "polishFailed",
+            if (entry.errorCode == "polishFailed" || entry.errorCode == "llmNotConfigured"),
                !selectionMode,
                providers.configuration.canPolish,
                let styleID = inlineRepolishStyleID(for: entry)
@@ -604,6 +604,14 @@ struct HistoryScreen: View {
               KubaiLineIcon(.waveform, size: 13, strokeWidth: 1.9)
                 .foregroundStyle(AppDesign.accent)
             }
+          }
+
+          if let failureMessage = entry.providerFailureMessage {
+            Text(failureMessage)
+              .font(.caption2)
+              .foregroundStyle(AppDesign.inkSecondary)
+              .fixedSize(horizontal: false, vertical: true)
+              .frame(maxWidth: .infinity, alignment: .leading)
           }
         }
         .padding(14)
@@ -1135,6 +1143,10 @@ struct HistoryDetailView: View {
           FlatSectionHeader(title: "详细信息")
           FlatGroupContainer {
             detailRow(title: "状态", value: liveEntry.statusTitle)
+            if let failureMessage = liveEntry.providerFailureMessage {
+              FlatRowDivider()
+              detailRow(title: NSLocalizedString("失败原因", comment: ""), value: failureMessage)
+            }
             FlatRowDivider()
             detailRow(title: "日期", value: liveEntry.date?.formatted(date: .abbreviated, time: .shortened) ?? liveEntry.createdAt)
             if let ms = liveEntry.durationMs {
@@ -1202,16 +1214,19 @@ struct HistoryDetailView: View {
   }
 
   private func detailRow(title: String, value: String) -> some View {
-    HStack {
+    HStack(alignment: .firstTextBaseline, spacing: 12) {
       Text(title)
         .font(.subheadline)
         .foregroundStyle(AppDesign.inkSecondary)
-      Spacer()
+      Spacer(minLength: 8)
       Text(value)
         .font(.subheadline)
         .foregroundStyle(AppDesign.ink)
+        .multilineTextAlignment(.trailing)
+        .fixedSize(horizontal: false, vertical: true)
     }
     .padding(.horizontal, 16)
+    .padding(.vertical, 10)
     .frame(minHeight: 46)
   }
 

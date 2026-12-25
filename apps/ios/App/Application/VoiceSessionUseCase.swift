@@ -22,6 +22,23 @@ final class VoiceSessionUseCase: ObservableObject {
     let polishApplied: Bool
     let polishFailed: Bool
     let historyId: String?
+    let providerFailure: String?
+
+    init(
+      rawText: String,
+      finalText: String,
+      polishApplied: Bool,
+      polishFailed: Bool,
+      historyId: String?,
+      providerFailure: String? = nil
+    ) {
+      self.rawText = rawText
+      self.finalText = finalText
+      self.polishApplied = polishApplied
+      self.polishFailed = polishFailed
+      self.historyId = historyId
+      self.providerFailure = providerFailure
+    }
 
     var bestText: String {
       polishFailed || finalText.isEmpty ? rawText : finalText
@@ -1046,7 +1063,10 @@ final class VoiceSessionUseCase: ObservableObject {
           return
         }
         let result = try Self.decodeOutcome(from: data)
-        guard result.polishApplied, !result.polishFailed else { throw ApplicationFailure.emptyResult }
+        guard result.polishApplied, !result.polishFailed else {
+          failSession(ProviderFailureMessage.localized(for: result.providerFailure))
+          return
+        }
         _ = try await deliverOutcome(DictationOutcome(
           rawText: draft.rawText, finalText: result.finalText, polishApplied: true,
           polishFailed: false, historyId: draft.historyID
@@ -1055,7 +1075,7 @@ final class VoiceSessionUseCase: ObservableObject {
         guard !Task.isCancelled, activeSessionID == intent.sessionID, cancellingSessionID != intent.sessionID else {
           return
         }
-        failSession("润色未完成，原文已保留")
+        failSession(ProviderFailureMessage.localized(for: (error as? CoreBridgeError)?.code))
       }
       await flushPendingSpeechReleaseIfNeeded()
     }
@@ -1478,8 +1498,12 @@ final class VoiceSessionUseCase: ObservableObject {
       finalText: text,
       polishApplied: outcome.polishApplied,
       polishFailed: outcome.polishFailed,
-      historyId: outcome.historyId
+      historyId: outcome.historyId,
+      providerFailure: outcome.providerFailure
     )
+    errorMessage = outcome.polishFailed
+      ? ProviderFailureMessage.localized(for: outcome.providerFailure)
+      : nil
 
     // Write insertion to Mailbox BEFORE updating shared-memory status so the keyboard's
     // Darwin `.insertionReady` handler claims & inserts immediately in 1 single round-trip
@@ -1597,16 +1621,20 @@ final class VoiceSessionUseCase: ObservableObject {
       let polishApplied: Bool?
       let polishFailed: Bool?
       let historyId: String?
+      let providerFailure: String?
     }
     let minimal = try JSONDecoder().decode(Minimal.self, from: data)
     let raw = minimal.rawText ?? minimal.text ?? ""
     let final = minimal.finalText ?? minimal.text ?? raw
+    let failure = minimal.providerFailure?
+      .trimmingCharacters(in: .whitespacesAndNewlines)
     return DictationOutcome(
       rawText: raw,
       finalText: final,
       polishApplied: minimal.polishApplied ?? (final != raw),
       polishFailed: minimal.polishFailed ?? false,
-      historyId: minimal.historyId
+      historyId: minimal.historyId,
+      providerFailure: (failure?.isEmpty == false) ? failure : nil
     )
   }
 }

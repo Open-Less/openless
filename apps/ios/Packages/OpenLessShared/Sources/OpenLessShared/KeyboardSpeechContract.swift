@@ -43,17 +43,44 @@ public extension KeyboardSpeechTranscribing {
 }
 
 /// Deterministic user correction rules mirrored from `CoreHost` into the App Group Mailbox
-/// so cold zero-jump keyboard dictations apply the same vocabulary/phrase replacements offline.
+/// so cold zero-jump keyboard dictations apply literal phrase replacements offline.
+/// Regex (`isRegex == true`) and `{num}` wildcard rules are preserved verbatim without
+/// introducing a second regex engine in Swift and are skipped during offline literal execution.
 public struct CorrectionRuleSnapshot: Codable, Equatable, Sendable {
   public static let mailboxKey = "keyboard.corrections.v1"
 
   public struct Rule: Codable, Equatable, Sendable {
     public let pattern: String
     public let replacement: String
+    public let isRegex: Bool
 
-    public init(pattern: String, replacement: String) {
+    public init(pattern: String, replacement: String, isRegex: Bool = false) {
       self.pattern = pattern
       self.replacement = replacement
+      self.isRegex = isRegex
+    }
+
+    private enum CodingKeys: String, CodingKey {
+      case pattern
+      case replacement
+      case isRegex
+    }
+
+    public init(from decoder: Decoder) throws {
+      let container = try decoder.container(keyedBy: CodingKeys.self)
+      pattern = try container.decode(String.self, forKey: .pattern)
+      replacement = try container.decode(String.self, forKey: .replacement)
+      isRegex = try container.decodeIfPresent(Bool.self, forKey: .isRegex) ?? false
+    }
+
+    public func encode(to encoder: Encoder) throws {
+      var container = encoder.container(keyedBy: CodingKeys.self)
+      try container.encode(pattern, forKey: .pattern)
+      try container.encode(replacement, forKey: .replacement)
+      // Omit `isRegex` when false to match Core's JSON format and keep legacy snapshots unchanged.
+      if isRegex {
+        try container.encode(true, forKey: .isRegex)
+      }
     }
   }
 
@@ -65,15 +92,16 @@ public struct CorrectionRuleSnapshot: Codable, Equatable, Sendable {
     self.updatedAt = updatedAt
   }
 
-  /// Deterministically applies all non-empty rules (longer patterns first; case-insensitive
+  /// Deterministically applies literal rules (longer patterns first; case-insensitive
   /// for pure ASCII Latin patterns, exact match for CJK or mixed patterns) and trims whitespace.
+  /// Regex and `{num}` wildcard rules are intentionally skipped so they are never treated as literals.
   public func apply(to text: String) -> String {
     let trimmedInput = text.trimmingCharacters(in: .whitespacesAndNewlines)
     guard !trimmedInput.isEmpty else { return "" }
 
     let activeRules = rules
       .enumerated()
-      .filter { !$0.element.pattern.isEmpty }
+      .filter { !$0.element.pattern.isEmpty && !$0.element.isRegex && !$0.element.pattern.contains("{num}") }
       .sorted { lhs, rhs in
         if lhs.element.pattern.count != rhs.element.pattern.count {
           return lhs.element.pattern.count > rhs.element.pattern.count

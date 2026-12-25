@@ -42,10 +42,12 @@ fn rule_error_to_backend(error: CorrectionRuleError) -> BackendError {
     }
     if let Some(context) = error.context {
         match context {
-            CorrectionRuleErrorContext::Limit { detail: Some(detail), .. } => {
-                details.insert("detail".into(), serde_json::json!(detail));
+            CorrectionRuleErrorContext::Limit { limit, detail } => {
+                details.insert("limit".into(), serde_json::json!(limit));
+                if let Some(detail) = detail {
+                    details.insert("detail".into(), serde_json::json!(detail));
+                }
             }
-            CorrectionRuleErrorContext::Limit { detail: None, .. } => {}
             CorrectionRuleErrorContext::Syntax { detail } => {
                 details.insert("detail".into(), serde_json::json!(detail));
             }
