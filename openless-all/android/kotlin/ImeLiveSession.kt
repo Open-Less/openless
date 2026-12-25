@@ -674,6 +674,17 @@ class ImeLiveSession(
         pushState(snapshot)
         command(JSONObject().put("command", "enter_editor").put("editor", snapshot.state.getString("editor"))
             .put("field", "normal").put("allow_learning", learning).put("target", "verified"))
+        // Recovery uses the editor's privacy policy. Finish it on the serial worker
+        // before any context or configuration command can race the journal load.
+        if (learning && !(JSONObject(config).opt("personal_dir") as? String).isNullOrBlank()) {
+            try {
+                call("prepare_personal", "")
+            } catch (_: Exception) {
+                blocked = true
+                render(raw, emptyList(), "个人学习数据恢复失败，请重新聚焦或关闭学习")
+                return@enqueue
+            }
+        }
         if (learning && !toolEditor && capabilities?.optInt("scene_policy_version") == 1 &&
             hostScene in listOf("chat", "search", "address")) {
             command(JSONObject().put("command", "configure_scene").put("scene", hostScene), paint = false)
