@@ -567,7 +567,12 @@ impl OpenLessBackend {
         // Native status warms only through the already-bound sync gate. A
         // pending journal therefore uses the Host's read-only loader before
         // startup recovery/auto-sync tries to capture credentials.
-        if !self.snapshot().running {
+        if !self
+            .state
+            .read()
+            .expect("backend state lock poisoned")
+            .running
+        {
             let catalog = Arc::clone(&self.app_styles.catalog);
             self.deps.task_spawner.spawn(Box::pin(async move {
                 if let Err(error) = catalog.refresh().await {
@@ -631,42 +636,19 @@ impl OpenLessBackend {
         let snapshot = {
             let mut state = self.state.write().expect("backend state lock poisoned");
             state.credentials = credentials;
-            if state.running {
-                return Ok(StartupSnapshot {
-                    contract_version: crate::BACKEND_CONTRACT_VERSION.to_string(),
-                    backend: BackendSnapshot {
-                        running: true,
-                        dictation: state.dictation.clone(),
-                        processing_dictations: state.processing_snapshots(),
-                        vocabulary_revision: self
-                            .input_history
-                            .vocabulary_revision
-                            .load(Ordering::Acquire),
-                        history_revision: self.input_history.revision.load(Ordering::Acquire),
-                        style_pack_revision: self.style_pack_revision.load(Ordering::Acquire),
-                        preferences_revision: self.preferences_revision.load(Ordering::Acquire),
-                        credentials: state.credentials.clone(),
-                    },
-                });
+            let started = !state.running;
+            if started {
+                state.running = true;
+                self.events.publish(None, BackendEventKind::BackendStarted);
             }
-            state.running = true;
-            self.events.publish(None, BackendEventKind::BackendStarted);
-            StartupSnapshot {
+            let snapshot = StartupSnapshot {
                 contract_version: crate::BACKEND_CONTRACT_VERSION.to_string(),
-                backend: BackendSnapshot {
-                    running: true,
-                    dictation: state.dictation.clone(),
-                    processing_dictations: state.processing_snapshots(),
-                    vocabulary_revision: self
-                        .input_history
-                        .vocabulary_revision
-                        .load(Ordering::Acquire),
-                    history_revision: self.input_history.revision.load(Ordering::Acquire),
-                    style_pack_revision: self.style_pack_revision.load(Ordering::Acquire),
-                    preferences_revision: self.preferences_revision.load(Ordering::Acquire),
-                    credentials: state.credentials.clone(),
-                },
+                backend: self.snapshot_locked(&state),
+            };
+            if !started {
+                return Ok(snapshot);
             }
+            snapshot
         };
         if let Err(error) = self.configure_voice_activation().await {
             log::warn!("[voice-activation] startup configuration failed: {error}");
@@ -678,6 +660,7 @@ impl OpenLessBackend {
         let _lifecycle_gate = self.backend_lifecycle_gate.lock().await;
         self.backend_shutdown_requested
             .store(true, Ordering::Release);
+        self.flush_pending_persistence().await;
         let _ = self
             .stop_voice_activation(crate::voice_activation::VoiceActivationStopReason::Disabled)
             .await;
@@ -839,6 +822,10 @@ impl OpenLessBackend {
 
     pub fn snapshot(&self) -> BackendSnapshot {
         let state = self.state.read().expect("backend state lock poisoned");
+        self.snapshot_locked(&state)
+    }
+
+    fn snapshot_locked(&self, state: &MutableState) -> BackendSnapshot {
         BackendSnapshot {
             running: state.running,
             dictation: state.dictation.clone(),

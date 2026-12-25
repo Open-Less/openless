@@ -468,7 +468,14 @@ impl CoreHost {
         if matches!(
             action,
             "bootstrapSnapshot"
-                | "startDictation"
+                | "listHistory"
+                | "getHistoryDetail"
+                | "getHistoryAudioPath"
+                | "retranscribeHistory"
+                | "repolishHistory"
+                | "deleteHistory"
+                | "clearHistory"
+                | "getActivityStats"
                 | "processStagedAudio"
                 | "polishText"
                 | "listVocabulary"
@@ -485,7 +492,11 @@ impl CoreHost {
                 | "retryLocalSyncRecovery"
                 | "quarantineLocalSyncRecovery"
                 | "acceptQuarantinedLocalState"
-        ) {
+        ) || (action == "startDictation"
+            && args["stagedAudioPath"]
+                .as_str()
+                .is_some_and(|s| !s.trim().is_empty()))
+        {
             self.backend.flush_pending_persistence().await;
         }
         match action {
@@ -530,39 +541,15 @@ impl CoreHost {
             "testChannel" => providers::test_channel(&self.backend, args).await,
             "fetchChannelModels" => providers::fetch_channel_models(&self.backend, args).await,
 
-            // History & Activity (ensure any deferred stop_dictation_session_fast commits are visible)
-            "listHistory" => {
-                self.backend.flush_pending_persistence().await;
-                library::list_history(&self.backend, args)
-            }
-            "getHistoryDetail" => {
-                self.backend.flush_pending_persistence().await;
-                library::get_history_detail(&self.backend, args)
-            }
-            "getHistoryAudioPath" => {
-                self.backend.flush_pending_persistence().await;
-                library::get_history_audio_path(&self.backend, args)
-            }
-            "retranscribeHistory" => {
-                self.backend.flush_pending_persistence().await;
-                library::retranscribe_history(&self.backend, args).await
-            }
-            "repolishHistory" => {
-                self.backend.flush_pending_persistence().await;
-                library::repolish_history(&self.backend, args).await
-            }
-            "deleteHistory" => {
-                self.backend.flush_pending_persistence().await;
-                library::delete_history(&self.backend, args)
-            }
-            "clearHistory" => {
-                self.backend.flush_pending_persistence().await;
-                library::clear_history(&self.backend)
-            }
-            "getActivityStats" => {
-                self.backend.flush_pending_persistence().await;
-                library::get_activity_stats(&self.backend)
-            }
+            // History and activity read committed state after the barrier above.
+            "listHistory" => library::list_history(&self.backend, args),
+            "getHistoryDetail" => library::get_history_detail(&self.backend, args),
+            "getHistoryAudioPath" => library::get_history_audio_path(&self.backend, args),
+            "retranscribeHistory" => library::retranscribe_history(&self.backend, args).await,
+            "repolishHistory" => library::repolish_history(&self.backend, args).await,
+            "deleteHistory" => library::delete_history(&self.backend, args),
+            "clearHistory" => library::clear_history(&self.backend),
+            "getActivityStats" => library::get_activity_stats(&self.backend),
 
             // Vocabulary & Corrections
             "listVocabulary" => library::list_vocabulary(&self.backend, args),
@@ -756,11 +743,7 @@ impl CoreHostHandle {
         let deadline = Instant::now() + Duration::from_secs(2);
         self.inner.broker.close();
         let _ = self.runtime.block_on(async {
-            tokio::time::timeout(Duration::from_secs(1), async {
-                self.inner.backend.flush_pending_persistence().await;
-                self.inner.backend.shutdown().await
-            })
-            .await
+            tokio::time::timeout(Duration::from_secs(1), self.inner.backend.shutdown()).await
         });
         self.runtime
             .shutdown_timeout(deadline.saturating_duration_since(Instant::now()));

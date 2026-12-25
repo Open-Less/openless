@@ -142,19 +142,27 @@ impl OpenLessBackend {
         let history_window = providers
             .llm
             .history_window(preferences.polish_context_window_minutes);
-        let recent_history =
-            if options.output_target == DictationOutputTarget::AskComposer || history_window == 0 {
-                Vec::new()
-            } else {
-                self.history
-                    .recent_within_minutes(history_window)
-                    .unwrap_or_else(|error| {
-                        log::warn!(
+        // A previous keyboard result may still be committing to SQLite.
+        // The traditional engine refreshes prior turns in delivery order, so
+        // microphone admission need not block on the history transaction.
+        let defer_history = purpose == DictationContextPurpose::Dictation
+            && traditional
+            && self.pending_persistence_count.load(Ordering::Acquire) != 0;
+        let recent_history = if defer_history
+            || options.output_target == DictationOutputTarget::AskComposer
+            || history_window == 0
+        {
+            Vec::new()
+        } else {
+            self.history
+                .recent_within_minutes(history_window)
+                .unwrap_or_else(|error| {
+                    log::warn!(
                         "failed to capture polish history context; using a single turn: {error}"
                     );
-                        Vec::new()
-                    })
-            };
+                    Vec::new()
+                })
+        };
         let mut context = DictationContext::capture_with_policy(
             &preferences,
             &style_pack,

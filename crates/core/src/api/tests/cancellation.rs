@@ -439,42 +439,6 @@ async fn runtime_restore_selection_cancel_retains_lease_after_waiter_drop() {
     assert!(selection.runtime_restore_idle());
 }
 
-struct ControlledDictationEngine {
-    release_capture_on_stop: bool,
-    cancel_gate: Option<(Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>)>,
-}
-impl DictationEngine for ControlledDictationEngine {
-    fn start(
-        &self,
-        id: SessionId,
-        ctx: Arc<DictationContext>,
-        p: Arc<dyn EngineProgressSink>,
-    ) -> BoxFuture<'static, Result<(), BackendError>> {
-        FakeEngine.start(id, ctx, p)
-    }
-    fn stop_recording(&self, _: SessionId) -> BoxFuture<'static, Result<bool, BackendError>> {
-        let released = self.release_capture_on_stop;
-        boxed(async move { Ok(released) })
-    }
-    fn finish(
-        &self,
-        id: SessionId,
-        p: Arc<dyn EngineProgressSink>,
-    ) -> BoxFuture<'static, Result<EngineResult, EngineFailure>> {
-        FakeEngine.finish(id, p)
-    }
-    fn cancel(&self, _: SessionId) -> BoxFuture<'static, Result<(), BackendError>> {
-        let gate = self.cancel_gate.clone();
-        boxed(async move {
-            if let Some((entered, release)) = gate {
-                entered.notify_one();
-                release.notified().await;
-            }
-            Ok(())
-        })
-    }
-}
-
 struct BlockingFailingSession {
     entered: Arc<tokio::sync::Notify>,
     release: Arc<tokio::sync::Notify>,

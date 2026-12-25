@@ -72,31 +72,6 @@ async fn start_survives_persistent_vault_read_failure() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn delayed_completed_callback_cannot_reset_or_observe_a_new_session() {
-    struct ReleaseAwareEngine;
-    impl DictationEngine for ReleaseAwareEngine {
-        fn start(
-            &self,
-            id: SessionId,
-            context: Arc<DictationContext>,
-            progress: Arc<dyn EngineProgressSink>,
-        ) -> BoxFuture<'static, Result<(), BackendError>> {
-            FakeEngine.start(id, context, progress)
-        }
-        fn stop_recording(&self, _: SessionId) -> BoxFuture<'static, Result<bool, BackendError>> {
-            boxed(async { Ok(true) })
-        }
-        fn finish(
-            &self,
-            id: SessionId,
-            progress: Arc<dyn EngineProgressSink>,
-        ) -> BoxFuture<'static, Result<EngineResult, EngineFailure>> {
-            FakeEngine.finish(id, progress)
-        }
-        fn cancel(&self, id: SessionId) -> BoxFuture<'static, Result<(), BackendError>> {
-            FakeEngine.cancel(id)
-        }
-    }
-
     struct BlockingCommit {
         entered: Arc<tokio::sync::Notify>,
         release: Arc<(Mutex<bool>, std::sync::Condvar)>,
@@ -165,7 +140,7 @@ async fn delayed_completed_callback_cannot_reset_or_observe_a_new_session() {
                 voice_activation_runtime: None,
                 host_actions: host.clone(),
                 text_inserter: Arc::new(FakeInserter),
-                dictation_engine: Arc::new(ReleaseAwareEngine),
+                dictation_engine: Arc::new(ControlledDictationEngine::releasing()),
                 credential_store: Arc::new(crate::credentials::InMemoryCredentialStore::default()),
                 task_spawner: Arc::new(TokioTaskSpawner),
                 services,

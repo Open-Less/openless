@@ -1215,13 +1215,16 @@ async fn concurrent_asr_finishes_out_of_order_while_stage_b_preserves_fifo_and_r
     backend.shutdown().await.unwrap();
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn fast_stop_returns_to_ios_before_disk_but_keeps_the_next_delivery_waiting() {
     let data = TestDataDir::new("deferred-delivery");
     let backend = Arc::new(backend_with_dictation_engine(
         data.path().to_owned(),
-        Arc::new(FakeEngine),
+        Arc::new(ControlledDictationEngine::releasing()),
     ));
+    let mut prefs = backend.get_preferences();
+    prefs.polish_context_window_minutes = 5;
+    backend.set_preferences(prefs).unwrap();
     backend.start().await.unwrap();
     let first = backend.start_dictation().await.unwrap();
     let (entered, release) = backend.history.pause_next_recording_write();
@@ -1231,12 +1234,31 @@ async fn fast_stop_returns_to_ios_before_disk_but_keeps_the_next_delivery_waitin
         .await
         .expect("the history transaction must be running");
 
+    // The keyboard must be able to capture again without waiting for the
+    // history store's synchronous transaction. Only delivery waits.
+    let starting = tokio::spawn({
+        let backend = Arc::clone(&backend);
+        async move {
+            backend
+                .start_dictation_with_options(DictationStartOptions {
+                    audio_source: DictationAudioSource::External,
+                    insert_text: false,
+                    ..Default::default()
+                })
+                .await
+        }
+    });
+    let captured = tokio::time::timeout(std::time::Duration::from_secs(2), starting).await;
     // Use a delivery ticket so this test observes eligibility directly,
     // independently of the separate lock held by the history transaction.
     let (next, lease) = backend.dictation_delivery_queue.claim();
     let mut next = std::pin::pin!(next);
     let pending = futures_util::poll!(&mut next).is_pending();
     release.send(()).unwrap();
+    let second = captured
+        .expect("capture must not await the previous commit")
+        .unwrap()
+        .unwrap();
     assert!(
         pending,
         "a fast reply cannot make stale history eligible for polish"
@@ -1249,6 +1271,7 @@ async fn fast_stop_returns_to_ios_before_disk_but_keeps_the_next_delivery_waitin
         .unwrap()
         .iter()
         .any(|row| row.id == first.to_string() && row.final_text == "polished"));
+    backend.cancel_dictation(Some(second)).await.unwrap();
     backend.shutdown().await.unwrap();
 }
 

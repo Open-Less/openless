@@ -69,8 +69,8 @@ impl OpenLessBackend {
 
     /// Stops a dictation session and returns the completed transcript immediately
     /// while committing history, vocabulary hits, and activity stats asynchronously
-    /// on a background blocking thread. Call `flush_pending_persistence()` before
-    /// reading history/activity or shutting down to observe all committed writes.
+    /// on a background blocking thread. History readers can call
+    /// `flush_pending_persistence()`. Shutdown drains outstanding commits.
     pub async fn stop_dictation_session_fast(
         self: &Arc<Self>,
         session_id: SessionId,
