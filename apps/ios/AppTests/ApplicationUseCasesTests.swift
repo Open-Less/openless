@@ -23,7 +23,7 @@ nonisolated final class ApplicationUseCasesTests: XCTestCase {
             "id": "ios-sensevoice",
             "kind": "asr",
             "name": "SenseVoice Small",
-            "providerType": "ios-sensevoice",
+            "providerType": "sherpa-onnx-local",
             "isLocal": true,
             "configured": true,
             "hasSecret": true,
@@ -131,6 +131,8 @@ nonisolated final class ApplicationUseCasesTests: XCTestCase {
     await useCase.refresh()
 
     XCTAssertEqual(useCase.capabilities.activeProviderID, "ios-sensevoice")
+    XCTAssertEqual(useCase.configuration.activeLocalSpeechEngine, .senseVoice)
+    XCTAssertEqual(useCase.configuration.channels.asr.first?.localSpeechEngine, .senseVoice)
     XCTAssertTrue(useCase.capabilities.isLocalProvider)
     XCTAssertTrue(useCase.capabilities.canPolish)
     XCTAssertTrue(useCase.capabilities.canTranslate)
@@ -279,7 +281,7 @@ nonisolated final class ApplicationUseCasesTests: XCTestCase {
             "id": "ios-sensevoice",
             "kind": "asr",
             "name": "SenseVoice",
-            "providerType": "ios-sensevoice",
+            "providerType": "sherpa-onnx-local",
             "enabled": false,
             "isLocal": true,
             "configured": true,

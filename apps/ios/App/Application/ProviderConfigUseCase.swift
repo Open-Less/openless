@@ -441,7 +441,6 @@ final class ProviderConfigUseCase: ObservableObject {
       activeID = config.active.asr.trimmingCharacters(in: .whitespacesAndNewlines)
       activeTitle = DeveloperProvider.displayTitle(for: legacyProtocol)
       isLocal = LocalSpeechEngineKind.from(providerID: legacyProtocol) != nil
-        || legacyProtocol == "sherpa-onnx-local"
     } else {
       activeID = ""
       activeTitle = ""

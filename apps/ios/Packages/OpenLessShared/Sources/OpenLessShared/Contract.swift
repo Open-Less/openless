@@ -26,7 +26,7 @@ public enum LocalSpeechEngineKind: String, Codable, CaseIterable, Sendable {
     switch providerID {
     case "apple-speech":
       return .appleSpeechAnalyzer
-    case "ios-sensevoice", "sensevoice":
+    case "sherpa-onnx-local", "ios-sensevoice", "sensevoice":
       return .senseVoice
     default:
       return nil

@@ -4,6 +4,14 @@ import Testing
 
 @Suite("Keyboard Speech Contract & Cold Zero-Jump Mailbox")
 struct KeyboardSpeechContractTests {
+  @Test("SenseVoice accepts the host protocol and legacy identifiers")
+  func senseVoiceProviderProtocol() {
+    for name in ["sherpa-onnx-local", "ios-sensevoice", "sensevoice"] {
+      #expect(LocalSpeechEngineKind.from(providerID: name) == .senseVoice)
+    }
+    #expect(LocalSpeechEngineKind.from(providerID: "openai") == nil)
+  }
+
   private func makeTempMailbox() throws -> (Mailbox, URL) {
     let dir = FileManager.default.temporaryDirectory.appendingPathComponent("ol-cold-\(UUID().uuidString)")
     let url = dir.appendingPathComponent("mailbox.sqlite3")

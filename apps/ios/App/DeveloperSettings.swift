@@ -99,10 +99,7 @@ nonisolated struct DeveloperChannel: Codable, Identifiable, Equatable, Hashable,
   }
 
   var isLocalEngine: Bool {
-    isLocal
-      ?? (providerType == "ios-sensevoice"
-        || providerType == "sherpa-onnx-local"
-        || providerType == "apple-speech")
+    isLocal ?? (localSpeechEngine != nil)
   }
 
   var isRealtimeProtocol: Bool {
