@@ -1580,7 +1580,7 @@ class InputSession {
       // and the pick still goes through selectCandidateHandle().
       const medicalFirst = medicalFirstWordSync(this.encoding);
       const rank = (h: CandidateHandle): number => {
-        if (medicalFirst && h.text === medicalFirst) return -1;
+        // Warm and cold shards must both pass medicalPromotable below.
         if (!h.external && h.token === '0') return 0;
         const index = words.indexOf(h.text);
         return index < 0 ? words.length + 1 : index + 1;

@@ -279,6 +279,21 @@ async function main() {
     ' idiomWrapper=' + rel(path.join(ets, 'data/ImeIdiomThuocl.ets')) +
     ' frontendPolicy=' + rel(path.join(ets, 'inputmethod/FrontendPolicy.ts')));
 
+  await check('warm medical leader respects an active syllable filter', async () => {
+    const env = buildSession([]);
+    await initSession(env);
+    const code = 'amxl';
+    await env.medical.medicalWordsAsyncValidated(code, env.medical.captureMedicalToken(code));
+    assert.equal(env.medical.medicalFirstWordSync(code), '阿莫西林');
+    const normal = await publishOrdinary(env, code, 91);
+    assert.equal(normal.displayed[0], '阿莫西林');
+    env.s.exposedCandidates = [];
+    env.imeStorage.setOrCreate('expandedFilterPrefix', 'a');
+    env.s.presentCandidates(ORDINARY.slice());
+    await flush();
+    assert.equal(env.imeStorage.get('candidates')[0], LEAD);
+  });
+
   // ---- Warm env: discovery, hot competition, lock, tap, rejection ----
   const readLogW = [];
   const W = buildSession(readLogW);
