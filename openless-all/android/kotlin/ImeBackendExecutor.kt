@@ -15,6 +15,18 @@ data class ImeBackendWrite(val scope: ImeBackendScope, val token: ImeBackendToke
     val expectedInserted: String? = null, val selectionAfter: Long? = null, val selectionEndAfter: Long? = null)
 enum class ImeBackendResult { APPLIED, NOT_APPLIED, OUTCOME_UNKNOWN, BUSY, DUPLICATE, DISABLED, LIMIT, INVALID_GRANT }
 
+/** Core `daily_double_space` (English, pre-existing trailing space) authorizes a collapsed
+ * caret at `expected.end` but replaces exactly the one scalar before it with ". ".
+ * This is the sole widened daily range; every other field must match that shape exactly.
+ * Document-content conditions (alphabetic stem token, no `. : / @ \` in token) are
+ * rechecked by the Android port against its fresh verified snapshot before mutation. */
+internal fun isEnglishDoubleSpaceWrite(w: ImeBackendWrite): Boolean =
+    w.kind == "punctuation" && w.text == ". " && w.consumeEnd == 0 &&
+    w.expected.start == w.expected.end && w.expected.end >= 1 &&
+    w.replaceStart == w.expected.end - 1 && w.replaceEnd == w.expected.end &&
+    w.expectedInserted == " " && w.selectionAfter == w.replaceStart!! + 2 &&
+    (w.selectionEndAfter == null || w.selectionEndAfter == w.selectionAfter)
+
 /** InputConnection abstraction. All edit methods run on the actual editor execution thread.
  * commitText MUST recompare expected against the real connection immediately before mutation.
  * APPLIED requires complete readback/receipt evidence, NOT a bare Android boolean.
@@ -111,8 +123,8 @@ class ImeBackendExecutor(private val port: ImeInputConnectionPort, private val e
         w.text.codePointCount(0, w.text.length) <= 4096 && when (w.kind) {
             "punctuation", "cursor", "suggestion" -> w.consumeEnd == 0 && w.selectionAfter != null && w.selectionAfter in 0..4096 &&
                 (w.selectionEndAfter == null || w.selectionEndAfter in w.selectionAfter..4096) &&
-                w.replaceStart == w.expected.start && w.replaceEnd == w.expected.end && w.expectedInserted != null &&
-                w.expectedInserted.codePointCount(0,w.expectedInserted.length).toLong() == w.expected.end-w.expected.start &&
+                (((w.replaceStart == w.expected.start && w.replaceEnd == w.expected.end) || isEnglishDoubleSpaceWrite(w)) && w.expectedInserted != null) &&
+                w.expectedInserted.codePointCount(0,w.expectedInserted.length).toLong() == requireNotNull(w.replaceEnd) - requireNotNull(w.replaceStart) &&
                 (if(w.kind=="cursor") w.text.isEmpty() && (w.selectionEndAfter == null || w.selectionEndAfter == w.selectionAfter) else w.text.isNotEmpty())
             "commit" -> w.selectionAfter == null && w.selectionEndAfter == null && w.consumeEnd in 1..4096 && w.text.isNotEmpty() && w.replaceStart == null && w.replaceEnd == null && w.expectedInserted == null
             "undo", "delete" -> (w.kind != "delete" || w.text.isEmpty()) && w.consumeEnd == 0 && w.replaceStart != null && w.replaceEnd != null && w.expectedInserted != null &&

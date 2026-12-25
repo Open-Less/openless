@@ -79,7 +79,16 @@ class AndroidImeLivePort(private val connection: InputConnection, private val ed
         override fun deleteSurroundingText(beforeUtf16: Int, afterUtf16: Int): Boolean = false
         override fun recoveryReady(token: ImeBackendToken) = false
         override fun commitText(expected: ImeBackendState, text: String, stillAuthorized: () -> Boolean) = mutate(expected,expected.start,expected.end,text,null,stillAuthorized)
-        override fun dailyEdit(write: ImeBackendWrite, stillAuthorized: () -> Boolean) = mutate(write.expected,write.expected.start,write.expected.end,write.text,write.expectedInserted,stillAuthorized,write.selectionAfter?.toInt(),write.kind=="cursor",write.selectionEndAfter?.toInt())
+        override fun dailyEdit(write: ImeBackendWrite, stillAuthorized: () -> Boolean): ImeBackendResult {
+            // The executor has already proven this is either the ordinary range
+            // (replace == expected selection) or the sole English double-space
+            // widening. Use the authorized replace range, never expected.start/end
+            // blindly, so 2..3 replaces exactly the prior space.
+            val start = write.replaceStart ?: write.expected.start
+            val end = write.replaceEnd ?: write.expected.end
+            if (isEnglishDoubleSpaceWrite(write) && !englishDoubleSpaceContentQualifies(write)) return ImeBackendResult.NOT_APPLIED
+            return mutate(write.expected,start,end,write.text,write.expectedInserted,stillAuthorized,write.selectionAfter?.toInt(),write.kind=="cursor",write.selectionEndAfter?.toInt())
+        }
         override fun undoCommit(expected: ImeBackendState,start:Long,end:Long,text:String,expectedInserted:String,stillAuthorized:()->Boolean) = mutate(expected,start,end,text,expectedInserted,stillAuthorized)
     }, enabled = true)
     fun readNow(): ImeLiveSnapshot? {
@@ -263,6 +272,25 @@ class AndroidImeLivePort(private val connection: InputConnection, private val ed
         }
         val after=readNow()
         return if(sent&&after!=null&&after.state.getString("document")==expectedText&&after.state.getJSONObject("selection").getInt("start")==caret&&after.state.getJSONObject("selection").getInt("end")==selectionEnd)ImeBackendResult.APPLIED else ImeBackendResult.OUTCOME_UNKNOWN
+    }
+    /** Mirror core `daily_double_space` (daily.rs:438): before the collapsed English
+     * caret, exactly one trailing space; stripping it leaves a stem whose last char is
+     * alphabetic and whose last whitespace-delimited token contains none of `. : / @ \`.
+     * Chinese text ("。") never reaches here because its shape fails isEnglishDoubleSpaceWrite. */
+    private fun englishDoubleSpaceContentQualifies(write: ImeBackendWrite): Boolean {
+        val snap = readNow() ?: return false
+        if (backendState(snap.state) != write.expected) return false
+        val doc = snap.state.getString("document")
+        val caret = write.expected.end.toInt()
+        if (caret < 1 || caret > doc.codePointCount(0, doc.length)) return false
+        val before = doc.substring(0, doc.offsetByCodePoints(0, caret))
+        if (!before.endsWith(" ")) return false
+        val stem = before.dropLast(1)
+        if (stem.isEmpty() || !Character.isAlphabetic(stem.codePointBefore(stem.length))) return false
+        val token = stem.takeLastWhile { !it.isWhitespace() && it != '\u0085' }
+        if (token.isEmpty()) return false
+        if (token.any { it in charArrayOf('.', ':', '/', '@', '\\') }) return false
+        return true
     }
     override fun legacyBackspace(): CompletableFuture<Unit> = legacyBackspace { true }
     override fun legacyBackspace(valid: () -> Boolean): CompletableFuture<Unit> = onMain {
