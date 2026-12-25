@@ -10,11 +10,11 @@ use std::sync::Arc;
 use base64::Engine;
 use serde_json::{json, Value};
 
+use crate::llm_protocol::{LlmRequestFormat, StreamEvent, TextEventStream};
 use crate::polish::{
-    append_utf8_sse_chunk, apply_openai_compatible_thinking_control_with_effort,
-    chat_completions_url, extract_assistant_content, finish_utf8_sse_chunks,
-    openai_model_omits_custom_temperature, openai_model_uses_max_completion_tokens, safe_str_slice,
-    send_with_transient_retry, LLMError,
+    apply_openai_compatible_thinking_control_with_effort, chat_completions_url,
+    extract_assistant_content, openai_model_omits_custom_temperature,
+    openai_model_uses_max_completion_tokens, safe_str_slice, send_with_transient_retry, LLMError,
 };
 
 pub const OMNI_GEMINI_PROVIDER_ID: &str = "gemini";
@@ -238,8 +238,7 @@ impl OpenAICompatibleOmni {
         }
 
         let mut response = response;
-        let mut buffer = String::new();
-        let mut utf8_pending: Vec<u8> = Vec::new();
+        let mut events = TextEventStream::new(LlmRequestFormat::ChatCompletions);
         let mut full_text = String::new();
         let mut cancelled = false;
         // Only the wait for the *first* frame is bounded: once the model has started
@@ -247,12 +246,9 @@ impl OpenAICompatibleOmni {
         // the backstop.
         let mut awaiting_first_frame = true;
         let first_frame_deadline = tokio::time::Instant::now() + first_token_window;
-        let mut finish_reason: Option<String> = None;
         let mut refusal_chars = 0usize;
         let mut event_count = 0usize;
-        let mut saw_reasoning = false;
-        let mut reported_tokens = crate::usage_ledger::ReportedTokens::default();
-        'stream: loop {
+        'stream: while !events.done {
             if should_cancel() {
                 log::info!("[omni] stream cancelled by caller; breaking SSE loop");
                 cancelled = true;
@@ -281,84 +277,51 @@ impl OpenAICompatibleOmni {
                     }
                 }
             };
-            let Some(chunk) = chunk_opt else { break };
-            // Any bytes prove the upstream is alive; from here on only the request timeout
-            // applies, so a long recording is not cut short.
-            awaiting_first_frame = false;
-            append_utf8_sse_chunk(&mut buffer, &mut utf8_pending, &chunk)?;
-            while let Some(idx) = buffer.find("\n\n") {
-                let event = buffer[..idx].to_string();
-                buffer.drain(..idx + 2);
-                for line in event.lines() {
-                    let Some(payload) = line
-                        .strip_prefix("data: ")
-                        .or_else(|| line.strip_prefix("data:"))
-                    else {
-                        continue;
-                    };
-                    let payload = payload.trim();
-                    if payload.is_empty() {
-                        continue;
-                    }
-                    if payload == "[DONE]" {
-                        break 'stream;
-                    }
-                    let value: Value = match serde_json::from_str(payload) {
-                        Ok(value) => value,
-                        Err(error) => {
-                            log::warn!(
-                                "[omni] SSE parse skip: {error}; payload preview: {}",
-                                safe_str_slice(payload, 80)
-                            );
-                            continue;
-                        }
-                    };
+            let reached_eof = match chunk_opt {
+                Some(chunk) => {
+                    // Any bytes prove the upstream is alive; from here on only the request timeout
+                    // applies, so a long recording is not cut short.
+                    awaiting_first_frame = false;
+                    events.push(&chunk)?;
+                    false
+                }
+                None => {
+                    events.finish_input()?;
+                    true
+                }
+            };
+            while !events.done {
+                if should_cancel() {
+                    cancelled = true;
+                    break 'stream;
+                }
+                let Some(event) = events.next_with_observer(|value, _| {
                     event_count += 1;
-                    if let Some(reported) =
-                        crate::usage_ledger::ReportedTokens::from_response(&value)
-                    {
-                        reported_tokens.merge_report(reported);
-                    }
-                    let choice = &value["choices"][0];
-                    if crate::llm_protocol::json_value_has_reasoning_content(&choice["delta"]) {
-                        saw_reasoning = true;
-                    }
-                    if let Some(reason) = choice["finish_reason"].as_str() {
-                        finish_reason = Some(reason.to_string());
-                    }
-                    if let Some(text) = choice["delta"]["refusal"].as_str() {
+                    if let Some(text) = value["choices"][0]["delta"]["refusal"].as_str() {
                         refusal_chars += text.chars().count();
                     }
-                    if let Some(delta) = choice["delta"]["content"].as_str() {
-                        if !delta.is_empty() {
-                            full_text.push_str(delta);
-                            on_delta(delta);
+                    Ok(false)
+                })?
+                else {
+                    break;
+                };
+                match event {
+                    StreamEvent::Text(delta) => {
+                        full_text.push_str(&delta);
+                        if !events.has_abnormal_finish() {
+                            on_delta(&delta);
                         }
                     }
+                    StreamEvent::Done => break 'stream,
+                    StreamEvent::Thinking | StreamEvent::Ignore => {}
                 }
+            }
+            if reached_eof {
+                break;
             }
         }
-        let saw_reasoning =
-            saw_reasoning || reported_tokens.reasoning.is_some_and(|count| count > 0);
         if !cancelled {
-            finish_utf8_sse_chunks(&mut buffer, &mut utf8_pending)?;
-            if let Some(reason) = finish_reason.as_deref() {
-                if reason != "stop" {
-                    if reason == "content_filter" {
-                        return Err(LLMError::ParseError("llmContentFiltered".into()));
-                    }
-                    if reason == "length"
-                        && saw_reasoning
-                        && crate::output_cleaning::clean_polish_output(&full_text)
-                            .trim()
-                            .is_empty()
-                    {
-                        return Err(crate::llm_protocol::reasoning_no_text_error());
-                    }
-                    return Err(LLMError::ParseError("llmResponseIncomplete".into()));
-                }
-            }
-            crate::llm_protocol::ensure_non_reasoning_empty(&full_text, saw_reasoning)?;
+            events.finish_with_text(&full_text)?;
         }
         log::info!(
             "[omni] stream done; total chars={}",
@@ -368,9 +331,9 @@ impl OpenAICompatibleOmni {
             log::warn!(
                 "[omni] empty stream: events={} finish_reason={:?} refusal_chars={} saw_reasoning={}",
                 event_count,
-                finish_reason,
+                events.chat_finish_reason_label(),
                 refusal_chars,
-                saw_reasoning
+                events.saw_reasoning()
             );
             return Err(LLMError::InvalidResponse {
                 status: 200,
@@ -749,6 +712,56 @@ mod tests {
         (provider, release, server)
     }
 
+    async fn close_sse(payload: &str) -> (OpenAICompatibleOmni, tokio::task::JoinHandle<()>) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let payload = payload.to_string();
+        let server = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut request = Vec::new();
+            let mut buffer = [0u8; 4096];
+            loop {
+                let read = stream.read(&mut buffer).await.unwrap();
+                assert_ne!(read, 0, "request ended before body");
+                request.extend_from_slice(&buffer[..read]);
+                if let Some(index) = request.windows(4).position(|bytes| bytes == b"\r\n\r\n") {
+                    let header = String::from_utf8_lossy(&request[..index]).to_ascii_lowercase();
+                    let length: usize = header
+                        .lines()
+                        .find_map(|line| line.strip_prefix("content-length:"))
+                        .unwrap()
+                        .trim()
+                        .parse()
+                        .unwrap();
+                    if request.len() >= index + 4 + length {
+                        break;
+                    }
+                }
+            }
+            stream
+                .write_all(
+                    b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\
+                      Transfer-Encoding: chunked\r\nConnection: close\r\n\r\n",
+                )
+                .await
+                .unwrap();
+            if !payload.is_empty() {
+                let chunk = format!("{:x}\r\n{}\r\n", payload.len(), payload);
+                stream.write_all(chunk.as_bytes()).await.unwrap();
+            }
+            stream.write_all(b"0\r\n\r\n").await.unwrap();
+            stream.flush().await.unwrap();
+        });
+        let mut cfg = config();
+        cfg.base_url = format!("http://{address}/v1");
+        let provider = OpenAICompatibleOmni {
+            config: cfg,
+            client: reqwest::Client::builder().no_proxy().build().unwrap(),
+        };
+        (provider, server)
+    }
+
     #[tokio::test]
     async fn stream_done_finishes_without_waiting_for_http_eof() {
         let (provider, release, server) = open_sse(
@@ -839,6 +852,94 @@ mod tests {
                     "reasoning fields must never be emitted to on_delta"
                 );
             }
+        }
+    }
+
+    #[tokio::test]
+    async fn streaming_handles_same_frame_length_eof_completion_and_truncation() {
+        let reasoning_error = format!(
+            "parse error: {}",
+            crate::llm_protocol::LLM_REASONING_NO_TEXT_ERROR
+        );
+        let cases: [(&str, Result<&str, &str>, &str); 7] = [
+            (
+                concat!(
+                    "data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"secret\"}}]}\n\n",
+                    "data: {\"choices\":[{\"delta\":{\"content\":\"partial\"},\"finish_reason\":\"length\"}]}\n\n",
+                    "data: {\"choices\":[],\"usage\":{\"completion_tokens_details\":{\"reasoning_tokens\":20}}}\n\n",
+                    "data: [DONE]\n\n"
+                ),
+                Err("parse error: llmResponseIncomplete"),
+                "",
+            ),
+            (
+                concat!(
+                    "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"length\"}]}\n\n",
+                    "data: {\"choices\":[],\"usage\":{\"completion_tokens_details\":{\"reasoning_tokens\":20}}}"
+                ),
+                Err(reasoning_error.as_str()),
+                "",
+            ),
+            (
+                concat!(
+                    "data: {\"choices\":[{\"delta\":{\"content\":\"完整\"}}]}\n\n",
+                    "data: {\"choices\":[{\"delta\":{\"content\":\"结果\"},\"finish_reason\":\"stop\"}]}"
+                ),
+                Ok("完整结果"),
+                "完整结果",
+            ),
+            (
+                concat!(
+                    "data: {\"choices\":[{\"delta\":{\"content\":\"无尾空行\"}}]}\n\n",
+                    "data: [DONE]"
+                ),
+                Ok("无尾空行"),
+                "无尾空行",
+            ),
+            (
+                "data: {\"choices\":[{\"delta\":{\"content\":\"中途断开\"}}]}\n\n",
+                Err("parse error: llmResponseIncomplete"),
+                "中途断开",
+            ),
+            (
+                concat!(
+                    "data: {\"choices\":[{\"delta\":{\"content\":\"完整\"},\"finish_reason\":\"stop\"}]}\n\n",
+                    "data: {\"choices\":[],\"usage\":{\"prompt_tokens\":1"
+                ),
+                Err("parse error: llmResponseIncomplete"),
+                "完整",
+            ),
+            (
+                "data: {\"choices\":[{\"delta\":{\"content\":\"截断尾帧\"},\"finish_reason\":\"length\"}]}",
+                Err("parse error: llmResponseIncomplete"),
+                "",
+            ),
+        ];
+
+        for (payload, expected, expected_deltas) in cases {
+            let (provider, server) = close_sse(payload).await;
+            let seen = std::sync::Mutex::new(String::new());
+            let result = tokio::time::timeout(
+                std::time::Duration::from_secs(2),
+                provider.complete_streaming(
+                    "system",
+                    "",
+                    None,
+                    |delta| seen.lock().unwrap().push_str(delta),
+                    || false,
+                ),
+            )
+            .await
+            .expect("stream must terminate");
+            server.await.unwrap();
+
+            match expected {
+                Ok(expected_text) => assert_eq!(result.unwrap(), expected_text, "{payload}"),
+                Err(expected_err) => {
+                    assert_eq!(result.unwrap_err().to_string(), expected_err, "{payload}")
+                }
+            }
+            assert_eq!(*seen.lock().unwrap(), expected_deltas, "{payload}");
         }
     }
 

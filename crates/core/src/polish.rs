@@ -1219,7 +1219,8 @@ impl OpenAICompatibleLLMProvider {
                     .to_string(),
             });
         }
-        let mut events = TextEventStream::new(self.config.protocol.format).require_complete(require_complete);
+        let mut events =
+            TextEventStream::new(self.config.protocol.format).require_complete(require_complete);
         let mut full_text = String::new();
         let mut delta_count = 0usize;
         let mut cancelled = false;
@@ -1239,10 +1240,16 @@ impl OpenAICompatibleLLMProvider {
                     result.map_err(|_| LLMError::Timeout)?.map_err(llm_error_from_reqwest)?
                 }
             };
-            let Some(chunk) = chunk else {
-                break;
+            let reached_eof = match chunk {
+                Some(chunk) => {
+                    events.push(&chunk)?;
+                    false
+                }
+                None => {
+                    events.finish_input()?;
+                    true
+                }
             };
-            events.push(&chunk)?;
             loop {
                 if should_cancel() {
                     cancelled = true;
@@ -1261,15 +1268,17 @@ impl OpenAICompatibleLLMProvider {
                     }
                     delta_count += 1;
                     full_text.push_str(&delta);
-                    on_delta(&delta);
+                    if !events.has_abnormal_finish() {
+                        on_delta(&delta);
+                    }
                 }
             }
-            if cancelled {
+            if cancelled || reached_eof {
                 break;
             }
         }
         if !cancelled {
-            events.finish()?;
+            events.finish_with_text(&full_text)?;
         }
         self.report_usage(request_id, events.reported_tokens());
         let cleaned = clean_polish_output(&full_text);
@@ -1292,9 +1301,6 @@ impl OpenAICompatibleLLMProvider {
             Self::requested_service_tier_label(&body),
             response_tier,
         );
-        if !cancelled {
-            crate::llm_protocol::ensure_non_reasoning_empty(&full_text, events.saw_reasoning())?;
-        }
         if full_text.is_empty() {
             return Err(LLMError::InvalidResponse {
                 status: 200,
@@ -1719,11 +1725,14 @@ impl CodexOAuthLLMProvider {
             while let Some(idx) = buffer.find("\n\n") {
                 let event = buffer[..idx].to_string();
                 buffer.drain(..idx + 2);
+                saw_reasoning |= crate::llm_protocol::inline_thinking_only(&full_text);
+                let has_prior_text = !clean_polish_output(&full_text).trim().is_empty()
+                    || !final_text.trim().is_empty();
                 validate_codex_completion(
                     &event,
                     &mut completed,
                     &mut saw_reasoning,
-                    !full_text.trim().is_empty() || !final_text.trim().is_empty(),
+                    has_prior_text,
                 )?;
                 handle_codex_sse_event(
                     &event,
@@ -1736,21 +1745,26 @@ impl CodexOAuthLLMProvider {
         }
         if !cancelled {
             finish_utf8_sse_chunks(&mut buffer, &mut utf8_pending)?;
-        }
-        if !buffer.trim().is_empty() {
-            validate_codex_completion(
-                &buffer,
-                &mut completed,
-                &mut saw_reasoning,
-                !full_text.trim().is_empty() || !final_text.trim().is_empty(),
-            )?;
-            handle_codex_sse_event(
-                &buffer,
-                &mut full_text,
-                &mut final_text,
-                &mut saw_reasoning,
-                &on_delta,
-            );
+            if !buffer.trim().is_empty() {
+                saw_reasoning |= crate::llm_protocol::inline_thinking_only(&full_text);
+                let has_prior_text = !clean_polish_output(&full_text).trim().is_empty()
+                    || !final_text.trim().is_empty();
+                validate_codex_completion(
+                    &buffer,
+                    &mut completed,
+                    &mut saw_reasoning,
+                    has_prior_text,
+                )?;
+                if completed {
+                    handle_codex_sse_event(
+                        &buffer,
+                        &mut full_text,
+                        &mut final_text,
+                        &mut saw_reasoning,
+                        &on_delta,
+                    );
+                }
+            }
         }
 
         if !completed || cancelled {
@@ -1998,17 +2012,10 @@ fn codex_input_from_chat_messages(messages: &[Value]) -> Vec<Value> {
 
 fn codex_event_has_reasoning(value: &Value) -> bool {
     let event_type = value["type"].as_str().unwrap_or_default();
-    matches!(
-        event_type,
-        "response.reasoning_summary_text.delta"
-            | "response.reasoning_text.delta"
-            | "response.reasoning_summary_part.added"
-    ) || (matches!(
-        event_type,
-        "response.output_item.added" | "response.output_item.done"
-    ) && value["item"]["type"].as_str() == Some("reasoning"))
+    crate::llm_protocol::responses_event_is_reasoning(event_type, value)
         || crate::llm_protocol::json_has_reasoning_tokens(value)
         || crate::llm_protocol::output_items_have_reasoning(&value["response"]["output"])
+        || crate::llm_protocol::output_items_have_reasoning(&value["output"])
 }
 
 fn validate_codex_completion(
@@ -2106,7 +2113,10 @@ fn extract_codex_text_delta(event: &Value) -> Option<&str> {
         .get("type")
         .and_then(|v| v.as_str())
         .unwrap_or_default();
-    if !(event_type.ends_with("output_text.delta") || event_type.ends_with("text.delta")) {
+    if !matches!(
+        event_type,
+        "response.output_text.delta" | "response.text.delta"
+    ) {
         return None;
     }
     event
@@ -2116,7 +2126,11 @@ fn extract_codex_text_delta(event: &Value) -> Option<&str> {
 }
 
 fn extract_codex_response_text(response: &Value) -> Option<String> {
-    if let Some(text) = response.get("output_text").and_then(|v| v.as_str()) {
+    if let Some(text) = response
+        .get("output_text")
+        .and_then(|v| v.as_str())
+        .filter(|text| !text.is_empty())
+    {
         return Some(clean_polish_output(text));
     }
 
@@ -2126,10 +2140,23 @@ fn extract_codex_response_text(response: &Value) -> Option<String> {
         if item.get("type").and_then(|v| v.as_str()) != Some("message") {
             continue;
         }
+        if item
+            .get("role")
+            .and_then(|v| v.as_str())
+            .is_some_and(|role| role != "assistant")
+        {
+            continue;
+        }
         let Some(content) = item.get("content").and_then(|v| v.as_array()) else {
             continue;
         };
         for part in content {
+            if !matches!(
+                part.get("type").and_then(|v| v.as_str()),
+                None | Some("output_text" | "text")
+            ) {
+                continue;
+            }
             let text = part
                 .get("text")
                 .and_then(|v| v.as_str())
@@ -2541,9 +2568,10 @@ pub(crate) fn extract_assistant_content_raw(body: &str) -> Result<String, LLMErr
         .first()
         .ok_or_else(|| LLMError::ParseError("choices array is empty".into()))?;
     let message = first.get("message").unwrap_or(&Value::Null);
-    let has_reasoning = crate::llm_protocol::json_has_reasoning_tokens(&json)
-        || crate::llm_protocol::json_value_has_reasoning_content(message);
     let content = message.get("content").and_then(|c| c.as_str());
+    let has_reasoning = crate::llm_protocol::json_has_reasoning_tokens(&json)
+        || crate::llm_protocol::json_value_has_reasoning_content(message)
+        || content.is_some_and(crate::llm_protocol::inline_thinking_only);
     if let Some(reason) = first["finish_reason"].as_str() {
         if reason != "stop" {
             if reason == "length"
@@ -3039,7 +3067,8 @@ mod tests {
     async fn polish_streaming_handles_multibyte_split_in_http_chunk() {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap();
-        let event = "data: {\"choices\":[{\"delta\":{\"content\":\"你🙂好\"}}]}\n\n";
+        let event =
+            "data: {\"choices\":[{\"delta\":{\"content\":\"你🙂好\"}}]}\n\ndata: [DONE]\n\n";
         let split = split_inside(event, "🙂");
         let first = event.as_bytes()[..split].to_vec();
         let second = event.as_bytes()[split..].to_vec();
@@ -3107,7 +3136,8 @@ mod tests {
     async fn qa_streaming_handles_multibyte_split_in_http_chunk() {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap();
-        let event = "data: {\"choices\":[{\"delta\":{\"content\":\"答🙂案\"}}]}\n\n";
+        let event =
+            "data: {\"choices\":[{\"delta\":{\"content\":\"答🙂案\"}}]}\n\ndata: [DONE]\n\n";
         let split = split_inside(event, "🙂");
         let first = event.as_bytes()[..split].to_vec();
         let second = event.as_bytes()[split..].to_vec();
@@ -3729,21 +3759,23 @@ mod tests {
     async fn streaming_survives_when_total_duration_exceeds_first_token_budget() {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap();
-        let events: Vec<Vec<u8>> = ["一", "二", "三", "四", "五"]
+        let mut events: Vec<Vec<u8>> = ["一", "二", "三", "四", "五"]
             .iter()
             .map(|t| content_event(t))
             .collect();
+        events.push(b"data: [DONE]\n\n".to_vec());
         let server = thread::spawn(move || {
             let (mut stream, _) = listener.accept().unwrap();
             read_http_request(&mut stream);
             let gap = std::time::Duration::from_millis(150);
+            let last_idx = events.len() - 1;
             let plan: Vec<(&[u8], std::time::Duration)> = events
                 .iter()
                 .enumerate()
                 .map(|(index, event)| {
                     (
                         event.as_slice(),
-                        if index == 0 {
+                        if index == 0 || index == last_idx {
                             std::time::Duration::ZERO
                         } else {
                             gap
@@ -5853,5 +5885,224 @@ mod tests {
         assert_eq!(output, "最终文本。");
 
         server.join().unwrap();
+    }
+
+    #[tokio::test]
+    async fn codex_filters_non_body_deltas_and_refusal_parts_while_allowing_visible_text() {
+        for non_body in [
+            json!({"type": "response.reasoning_summary_text.delta", "delta": "secret-summary"}),
+            json!({"type": "response.reasoning_text.delta", "delta": "secret-reasoning"}),
+            json!({"type": "response.refusal.delta", "delta": "cannot-help"}),
+            json!({"type": "response.function_call_arguments.delta", "delta": "{\"a\":1}"}),
+            json!({"type": "response.audio.transcript.delta", "delta": "transcript"}),
+        ] {
+            assert_eq!(extract_codex_text_delta(&non_body), None, "{non_body}");
+        }
+        assert_eq!(
+            extract_codex_text_delta(&json!({"type": "response.output_text.delta", "delta": "ok"})),
+            Some("ok")
+        );
+        assert_eq!(
+            extract_codex_text_delta(&json!({"type": "response.text.delta", "text": "legacy"})),
+            Some("legacy")
+        );
+        assert_eq!(
+            extract_codex_response_text(&json!({
+                "output": [{
+                    "type": "message",
+                    "role": "assistant",
+                    "content": [
+                        {"type": "refusal", "refusal": "nope", "text": "nope"},
+                        {"type": "output_text", "text": "可见正文"}
+                    ]
+                }]
+            })),
+            Some("可见正文".to_string())
+        );
+
+        let auth_path = write_codex_auth_fixture("acct-openless", unix_now_secs() + 3600);
+        let reasoning_error = format!(
+            "parse error: {}",
+            crate::llm_protocol::LLM_REASONING_NO_TEXT_ERROR
+        );
+        let cases: [(&str, Result<&str, &str>, &str); 5] = [
+            (
+                concat!(
+                    "data: {\"type\":\"response.reasoning_summary_text.delta\",\"delta\":\"secret-summary\"}\n\n",
+                    "data: {\"type\":\"response.reasoning_text.delta\",\"delta\":\"secret-reasoning\"}\n\n",
+                    "data: {\"type\":\"response.refusal.delta\",\"delta\":\"refusal\"}\n\n",
+                    "data: {\"type\":\"response.output_text.delta\",\"delta\":\"最终正文\"}\n\n",
+                    "data: {\"type\":\"response.completed\",\"response\":{\"status\":\"completed\",\"output\":[]}}\n\n"
+                ),
+                Ok("最终正文"),
+                "最终正文",
+            ),
+            (
+                concat!(
+                    "data: {\"type\":\"response.reasoning_summary_text.delta\",\"delta\":\"secret\"}\n\n",
+                    "data: {\"type\":\"response.reasoning_text.delta\",\"delta\":\"more-secret\"}\n\n",
+                    "data: {\"type\":\"response.completed\",\"response\":{\"status\":\"completed\",\"output\":[]}}\n\n"
+                ),
+                Err(reasoning_error.as_str()),
+                "",
+            ),
+            (
+                concat!(
+                    "data: {\"type\":\"response.reasoning_text.delta\",\"delta\":\"secret\"}\n\n",
+                    "data: {\"type\":\"response.incomplete\",\"response\":{\"status\":\"incomplete\"}}\n\n"
+                ),
+                Err(reasoning_error.as_str()),
+                "",
+            ),
+            (
+                concat!(
+                    "data: {\"type\":\"response.output_text.delta\",\"delta\":\"无尾空行\"}\n\n",
+                    "data: {\"type\":\"response.completed\",\"response\":{\"status\":\"completed\",\"output\":[]}}"
+                ),
+                Ok("无尾空行"),
+                "无尾空行",
+            ),
+            (
+                concat!(
+                    "data: {\"type\":\"response.output_text.delta\",\"delta\":\"先到\"}\n\n",
+                    "data: {\"type\":\"response.output_text.delta\",\"delta\":\"截断尾帧\"}"
+                ),
+                Err("parse error: llmResponseIncomplete"),
+                "先到",
+            ),
+        ];
+
+        for (payload, expected, expected_deltas) in cases {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let addr = listener.local_addr().unwrap();
+            let body = payload.to_string();
+            let server = thread::spawn(move || {
+                let (mut stream, _) = listener.accept().unwrap();
+                read_http_request(&mut stream);
+                write_chunked_sse_response(&mut stream, &[body.as_bytes()]);
+            });
+
+            let provider = CodexOAuthLLMProvider::new(
+                CodexOAuthConfig::new("gpt-5.5")
+                    .with_base_url(format!("http://{}", addr))
+                    .with_auth_path(auth_path.clone()),
+            );
+            let deltas = StdMutex::new(String::new());
+            let result = provider
+                .polish_streaming(
+                    "原文",
+                    PolishMode::Raw,
+                    &[],
+                    "",
+                    &[],
+                    ChineseScriptPreference::Auto,
+                    OutputLanguagePreference::Auto,
+                    None,
+                    None,
+                    &[],
+                    false,
+                    |delta| deltas.lock().unwrap().push_str(delta),
+                    || false,
+                )
+                .await;
+
+            match expected {
+                Ok(expected_text) => assert_eq!(result.unwrap(), expected_text, "{payload}"),
+                Err(expected_err) => {
+                    assert_eq!(result.unwrap_err().to_string(), expected_err, "{payload}")
+                }
+            }
+            assert_eq!(*deltas.lock().unwrap(), expected_deltas, "{payload}");
+            server.join().unwrap();
+        }
+        let _ = crate::fs_ops::remove_file(auth_path);
+    }
+
+    #[tokio::test]
+    async fn streaming_chat_handles_length_trailing_usage_eof_completion_and_truncation() {
+        let reasoning_error = format!(
+            "parse error: {}",
+            crate::llm_protocol::LLM_REASONING_NO_TEXT_ERROR
+        );
+        let cases: [(&str, Result<&str, &str>, &str); 6] = [
+            (
+                concat!(
+                    "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"length\"}]}\n\n",
+                    "data: {\"choices\":[],\"usage\":{\"completion_tokens_details\":{\"reasoning_tokens\":20}}}\n\n",
+                    "data: [DONE]\n\n"
+                ),
+                Err(reasoning_error.as_str()),
+                "",
+            ),
+            (
+                concat!(
+                    "data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"secret\"}}]}\n\n",
+                    "data: {\"choices\":[{\"delta\":{\"content\":\"partial\"},\"finish_reason\":\"length\"}]}\n\n",
+                    "data: {\"choices\":[],\"usage\":{\"completion_tokens_details\":{\"reasoning_tokens\":20}}}\n\n",
+                    "data: [DONE]\n\n"
+                ),
+                Err("parse error: llmResponseIncomplete"),
+                "",
+            ),
+            (
+                concat!(
+                    "data: {\"choices\":[{\"delta\":{\"content\":\"完整\"}}]}\n\n",
+                    "data: {\"choices\":[{\"delta\":{\"content\":\"结果\"},\"finish_reason\":\"stop\"}]}"
+                ),
+                Ok("完整结果"),
+                "完整结果",
+            ),
+            (
+                concat!(
+                    "data: {\"choices\":[{\"delta\":{\"content\":\"无尾空行\"}}]}\n\n",
+                    "data: [DONE]"
+                ),
+                Ok("无尾空行"),
+                "无尾空行",
+            ),
+            (
+                "data: {\"choices\":[{\"delta\":{\"content\":\"中途断开\"}}]}\n\n",
+                Err("parse error: llmResponseIncomplete"),
+                "中途断开",
+            ),
+            (
+                concat!(
+                    "data: {\"choices\":[{\"delta\":{\"content\":\"完整\"},\"finish_reason\":\"stop\"}]}\n\n",
+                    "data: {\"choices\":[],\"usage\":{\"prompt_tokens\":1"
+                ),
+                Err("parse error: llmResponseIncomplete"),
+                "完整",
+            ),
+        ];
+
+        for (payload, expected, expected_deltas) in cases {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let addr = listener.local_addr().unwrap();
+            let body = payload.to_string();
+            let server = thread::spawn(move || {
+                let (mut stream, _) = listener.accept().unwrap();
+                read_http_request(&mut stream);
+                write_chunked_sse_response(&mut stream, &[body.as_bytes()]);
+            });
+
+            let seen = StdMutex::new(String::new());
+            let result = streaming_test_provider(addr)
+                .chat_completion_messages_streaming(
+                    test_messages(),
+                    StreamingTimeouts::for_input(10),
+                    |delta| seen.lock().unwrap().push_str(delta),
+                    || false,
+                )
+                .await;
+
+            match expected {
+                Ok(expected_text) => assert_eq!(result.unwrap(), expected_text, "{payload}"),
+                Err(expected_err) => {
+                    assert_eq!(result.unwrap_err().to_string(), expected_err, "{payload}")
+                }
+            }
+            assert_eq!(*seen.lock().unwrap(), expected_deltas, "{payload}");
+            server.join().unwrap();
+        }
     }
 }

@@ -466,6 +466,47 @@ pub(crate) fn output_items_have_reasoning(items: &Value) -> bool {
     })
 }
 
+pub(crate) fn responses_event_is_reasoning(kind: &str, value: &Value) -> bool {
+    matches!(
+        kind,
+        "response.reasoning_summary_text.delta"
+            | "response.reasoning_summary_text.done"
+            | "response.reasoning_text.delta"
+            | "response.reasoning_text.done"
+            | "response.reasoning_summary_part.added"
+            | "response.reasoning_summary_part.done"
+    ) || (matches!(
+        kind,
+        "response.output_item.added" | "response.output_item.done"
+    ) && value["item"]["type"].as_str() == Some("reasoning"))
+}
+
+fn output_items_have_text(items: &Value) -> bool {
+    let mut output = String::new();
+    if let Some(items) = items.as_array() {
+        for item in items {
+            if item["type"] == "message"
+                && item["role"].as_str().is_none_or(|role| role == "assistant")
+            {
+                append_blocks(&mut output, &item["content"], "output_text");
+            }
+        }
+    }
+    !crate::output_cleaning::clean_polish_output(&output)
+        .trim()
+        .is_empty()
+}
+
+fn looks_like_json(data: &str) -> bool {
+    data.trim_start().starts_with(['{', '['])
+}
+
+fn is_comment_only_sse(event: &str) -> bool {
+    event
+        .lines()
+        .all(|line| line.trim().is_empty() || line.starts_with(':'))
+}
+
 fn content_blocks_have_reasoning(blocks: &Value) -> bool {
     blocks.as_array().is_some_and(|blocks| {
         blocks.iter().any(|block| {
@@ -575,6 +616,13 @@ pub(crate) enum StreamEvent {
     Ignore,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ChatFinishReason {
+    Stop,
+    Length,
+    Other,
+}
+
 /// Shared SSE framing; incomplete UTF-8 bytes are preserved — decoding per HTTP chunk would be lossy.
 pub(crate) struct TextEventStream {
     format: LlmRequestFormat,
@@ -586,6 +634,8 @@ pub(crate) struct TextEventStream {
     ask_gemini: bool,
     ask_stop: bool,
     pub done: bool,
+    eof: bool,
+    chat_finish_reason: Option<ChatFinishReason>,
     siwc: bool,
     request_id: Option<String>,
     /// Last non-empty `service_tier` seen on a parsed SSE object.
@@ -607,6 +657,8 @@ impl TextEventStream {
             ask_gemini: false,
             ask_stop: false,
             done: false,
+            eof: false,
+            chat_finish_reason: None,
             siwc: false,
             request_id: None,
             response_service_tier: None,
@@ -622,6 +674,22 @@ impl TextEventStream {
                 .reported_tokens
                 .reasoning
                 .is_some_and(|count| count > 0)
+    }
+
+    pub(crate) fn has_abnormal_finish(&self) -> bool {
+        matches!(
+            self.chat_finish_reason,
+            Some(ChatFinishReason::Length | ChatFinishReason::Other)
+        )
+    }
+
+    pub(crate) fn chat_finish_reason_label(&self) -> Option<&'static str> {
+        match self.chat_finish_reason {
+            Some(ChatFinishReason::Stop) => Some("stop"),
+            Some(ChatFinishReason::Length) => Some("length"),
+            Some(ChatFinishReason::Other) => Some("other"),
+            None => None,
+        }
     }
 
     pub(crate) fn require_complete(mut self, required: bool) -> Self {
@@ -642,7 +710,14 @@ impl TextEventStream {
     }
 
     pub fn push(&mut self, chunk: &[u8]) -> Result<(), LLMError> {
+        self.eof = false;
         crate::polish::append_utf8_sse_chunk(&mut self.buffer, &mut self.pending, chunk)
+    }
+
+    pub(crate) fn finish_input(&mut self) -> Result<(), LLMError> {
+        crate::polish::finish_utf8_sse_chunks(&mut self.buffer, &mut self.pending)?;
+        self.eof = true;
+        Ok(())
     }
 
     pub fn reported_tokens(&self) -> crate::usage_ledger::ReportedTokens {
@@ -660,17 +735,24 @@ impl TextEventStream {
         if self.done {
             return Ok(None);
         }
-        let Some(end) = self.buffer.find("\n\n") else {
+        let (event, from_eof) = if let Some(end) = self.buffer.find("\n\n") {
+            let event = self.buffer[..end].to_string();
+            self.buffer.drain(..end + 2);
+            (event, false)
+        } else if self.eof && !self.ask && !self.buffer.trim().is_empty() {
+            (std::mem::take(&mut self.buffer), true)
+        } else {
             return Ok(None);
         };
-        let event = self.buffer[..end].to_string();
-        self.buffer.drain(..end + 2);
         let data = event
             .lines()
             .filter_map(|line| line.strip_prefix("data:").map(str::trim_start))
             .collect::<Vec<_>>()
             .join("\n");
         if data.is_empty() {
+            if from_eof && !is_comment_only_sse(&event) {
+                return Err(response_error("llmResponseIncomplete"));
+            }
             return Ok(Some(StreamEvent::Ignore));
         }
         if !self.ask_gemini
@@ -685,8 +767,21 @@ impl TextEventStream {
         }
         let value: Value = match serde_json::from_str(&data) {
             Ok(value) => value,
-            Err(_) if !self.ask && self.format == LlmRequestFormat::ChatCompletions && !self.require_complete => {
-                return Ok(Some(StreamEvent::Ignore))
+            Err(_) if from_eof => return Err(response_error("llmResponseIncomplete")),
+            Err(_)
+                if !self.ask
+                    && self.format == LlmRequestFormat::ChatCompletions
+                    && !self.require_complete
+                    && !looks_like_json(&data) =>
+            {
+                return Ok(Some(StreamEvent::Ignore));
+            }
+            Err(_)
+                if !self.ask
+                    && self.format == LlmRequestFormat::ChatCompletions
+                    && !self.require_complete =>
+            {
+                return Err(response_error("llmResponseIncomplete"));
             }
             Err(_) => return Err(response_error("invalid LLM SSE JSON")),
         };
@@ -736,165 +831,185 @@ impl TextEventStream {
             return self.next_ask_gemini(&value).map(Some);
         }
         let mut thinking = false;
+        let mut annotated_text = None;
         if self.format == LlmRequestFormat::ChatCompletions {
             let choice = &value["choices"][0];
             if json_value_has_reasoning_content(&choice["delta"]) {
                 self.saw_reasoning = true;
                 thinking = true;
             }
-            if choice["finish_reason"] == "length" {
-                if !self.ask && !self.saw_text && self.saw_reasoning() {
-                    return Err(reasoning_no_text_error());
-                }
-                return Err(response_error("llmResponseIncomplete"));
-            }
-            if choice["finish_reason"] == "content_filter" {
+            let finish_reason = choice["finish_reason"].as_str();
+            if finish_reason == Some("content_filter") {
                 return Err(response_error("llmContentFiltered"));
             }
             if self.ask {
-                if let Some(reason) = choice["finish_reason"].as_str() {
+                if let Some(reason) = finish_reason {
                     if reason != "stop" {
                         return Err(response_error("llmResponseIncomplete"));
                     }
                     self.ask_stop = true;
                 }
-            } else if let Some(annotations) = choice["delta"]["annotations"].as_array() {
-                let mut urls = std::collections::BTreeSet::new();
-                for annotation in annotations {
-                    if let Some(raw) = annotation["url_citation"]["url"].as_str() {
-                        if let Ok(url) = url::Url::parse(raw) {
-                            if matches!(url.scheme(), "https" | "http") {
-                                urls.insert(
-                                    url.to_string()
-                                        .replace(')', "%29")
-                                        .replace('(', "%28")
-                                        .replace('>', "%3E")
-                                        .replace('<', "%3C"),
-                                );
+            } else {
+                if let Some(reason) = finish_reason.filter(|reason| !reason.is_empty()) {
+                    let mapped = match reason {
+                        "stop" => ChatFinishReason::Stop,
+                        "length" => ChatFinishReason::Length,
+                        _ => ChatFinishReason::Other,
+                    };
+                    if !self.has_abnormal_finish() {
+                        self.chat_finish_reason = Some(mapped);
+                    }
+                }
+                if let Some(annotations) = choice["delta"]["annotations"].as_array() {
+                    let mut urls = std::collections::BTreeSet::new();
+                    for annotation in annotations {
+                        if let Some(raw) = annotation["url_citation"]["url"].as_str() {
+                            if let Ok(url) = url::Url::parse(raw) {
+                                if matches!(url.scheme(), "https" | "http") {
+                                    urls.insert(
+                                        url.to_string()
+                                            .replace(')', "%29")
+                                            .replace('(', "%28")
+                                            .replace('>', "%3E")
+                                            .replace('<', "%3C"),
+                                    );
+                                }
                             }
                         }
                     }
-                }
-                if !urls.is_empty() {
-                    let mut text = choice["delta"]["content"]
-                        .as_str()
-                        .unwrap_or("")
-                        .to_string();
-                    text.push_str("\n\n");
-                    for (i, url) in urls.iter().enumerate() {
-                        text.push_str(&format!("[{}](<{}>) ", i + 1, url));
+                    if !urls.is_empty() {
+                        let mut text = choice["delta"]["content"]
+                            .as_str()
+                            .unwrap_or("")
+                            .to_string();
+                        text.push_str("\n\n");
+                        for (i, url) in urls.iter().enumerate() {
+                            text.push_str(&format!("[{}](<{}>) ", i + 1, url));
+                        }
+                        annotated_text = Some(text);
                     }
-                    self.saw_text |= !text.trim().is_empty();
-                    return Ok(Some(StreamEvent::Text(text)));
                 }
             }
         }
-        let text = match self.format {
-            LlmRequestFormat::ChatCompletions => value["choices"][0]["delta"]["content"].as_str(),
-            LlmRequestFormat::Responses => match kind {
-                "response.output_text.delta" => value["delta"].as_str(),
-                "response.completed" => {
-                    if output_items_have_reasoning(&value["response"]["output"]) {
-                        self.saw_reasoning = true;
+        let text = if let Some(text) = annotated_text {
+            Some(text)
+        } else {
+            match self.format {
+                LlmRequestFormat::ChatCompletions => value["choices"][0]["delta"]["content"]
+                    .as_str()
+                    .map(str::to_string),
+                LlmRequestFormat::Responses => match kind {
+                    "response.output_text.delta" => value["delta"].as_str(),
+                    "response.completed" => {
+                        if output_items_have_reasoning(&value["response"]["output"]) {
+                            self.saw_reasoning = true;
+                        }
+                        if value["response"]["status"]
+                            .as_str()
+                            .is_some_and(|s| s != "completed")
+                        {
+                            if !self.ask
+                                && !self.saw_text
+                                && !output_items_have_text(&value["response"]["output"])
+                                && self.saw_reasoning()
+                            {
+                                return Err(reasoning_no_text_error());
+                            }
+                            return Err(response_error("llmResponseIncomplete"));
+                        }
+                        self.done = true;
+                        None
                     }
-                    if value["response"]["status"]
-                        .as_str()
-                        .is_some_and(|s| s != "completed")
-                    {
-                        if !self.ask && !self.saw_text && self.saw_reasoning() {
+                    "response.failed" | "response.incomplete" => {
+                        if output_items_have_reasoning(&value["response"]["output"]) {
+                            self.saw_reasoning = true;
+                        }
+                        if self.siwc {
+                            return Err(LLMError::Siwc(crate::siwc::error("response_incomplete")));
+                        }
+                        if kind == "response.incomplete"
+                            && !self.ask
+                            && !self.saw_text
+                            && !output_items_have_text(&value["response"]["output"])
+                            && self.saw_reasoning()
+                        {
                             return Err(reasoning_no_text_error());
                         }
                         return Err(response_error("llmResponseIncomplete"));
                     }
-                    self.done = true;
-                    None
-                }
-                "response.failed" | "response.incomplete" => {
-                    if output_items_have_reasoning(&value["response"]["output"]) {
+                    kind if responses_event_is_reasoning(kind, &value) => {
                         self.saw_reasoning = true;
+                        thinking = true;
+                        None
                     }
-                    if self.siwc {
-                        return Err(LLMError::Siwc(crate::siwc::error("response_incomplete")));
+                    _ => None,
+                }
+                .map(str::to_string),
+                LlmRequestFormat::Messages => match kind {
+                    "content_block_start" if value["content_block"]["type"] == "text" => {
+                        value["content_block"]["text"].as_str()
                     }
-                    if kind == "response.incomplete"
-                        && !self.ask
-                        && !self.saw_text
-                        && self.saw_reasoning()
+                    "content_block_start"
+                        if matches!(
+                            value["content_block"]["type"].as_str(),
+                            Some("thinking" | "redacted_thinking")
+                        ) =>
                     {
-                        return Err(reasoning_no_text_error());
+                        self.saw_reasoning = true;
+                        thinking = true;
+                        None
                     }
-                    return Err(response_error("llmResponseIncomplete"));
-                }
-                "response.reasoning_summary_text.delta"
-                | "response.reasoning_text.delta"
-                | "response.reasoning_summary_part.added" => {
-                    self.saw_reasoning = true;
-                    thinking = true;
-                    None
-                }
-                "response.output_item.added" | "response.output_item.done"
-                    if value["item"]["type"] == "reasoning" =>
-                {
-                    self.saw_reasoning = true;
-                    thinking = true;
-                    None
-                }
-                _ => None,
-            },
-            LlmRequestFormat::Messages => match kind {
-                "content_block_start" if value["content_block"]["type"] == "text" => {
-                    value["content_block"]["text"].as_str()
-                }
-                "content_block_start"
-                    if matches!(
-                        value["content_block"]["type"].as_str(),
-                        Some("thinking" | "redacted_thinking")
-                    ) =>
-                {
-                    self.saw_reasoning = true;
-                    thinking = true;
-                    None
-                }
-                "content_block_delta" if value["delta"]["type"] == "text_delta" => {
-                    value["delta"]["text"].as_str()
-                }
-                "content_block_delta"
-                    if matches!(
-                        value["delta"]["type"].as_str(),
-                        Some("thinking_delta" | "signature_delta")
-                    ) =>
-                {
-                    self.saw_reasoning = true;
-                    thinking = true;
-                    None
-                }
-                "message_delta" => {
-                    if value["delta"]["stop_reason"].as_str() == Some("max_tokens")
-                        && !self.ask
-                        && !self.saw_text
-                        && self.saw_reasoning()
+                    "content_block_delta" if value["delta"]["type"] == "text_delta" => {
+                        value["delta"]["text"].as_str()
+                    }
+                    "content_block_delta"
+                        if matches!(
+                            value["delta"]["type"].as_str(),
+                            Some("thinking_delta" | "signature_delta")
+                        ) =>
                     {
-                        return Err(reasoning_no_text_error());
+                        self.saw_reasoning = true;
+                        thinking = true;
+                        None
                     }
-                    if check_stop_reason(&value["delta"]["stop_reason"])? {
-                        self.messages_complete = true;
+                    "message_delta" => {
+                        if value["delta"]["stop_reason"].as_str() == Some("max_tokens")
+                            && !self.ask
+                            && !self.saw_text
+                            && self.saw_reasoning()
+                        {
+                            return Err(reasoning_no_text_error());
+                        }
+                        if check_stop_reason(&value["delta"]["stop_reason"])? {
+                            self.messages_complete = true;
+                        }
+                        None
                     }
-                    None
+                    "message_stop" => {
+                        if !self.messages_complete {
+                            return Err(response_error("llmResponseIncomplete"));
+                        }
+                        self.done = true;
+                        None
+                    }
+                    _ => None,
                 }
-                "message_stop" => {
-                    if !self.messages_complete {
-                        return Err(response_error("llmResponseIncomplete"));
-                    }
-                    self.done = true;
-                    None
-                }
-                _ => None,
-            },
+                .map(str::to_string),
+            }
         };
+        if from_eof {
+            let eof_allowed = match self.format {
+                LlmRequestFormat::ChatCompletions => self.done || self.chat_finish_reason.is_some(),
+                LlmRequestFormat::Responses | LlmRequestFormat::Messages => self.done,
+            };
+            if !eof_allowed {
+                return Err(response_error("llmResponseIncomplete"));
+            }
+        }
         Ok(Some(
             if let Some(text) = text.filter(|text| !text.is_empty()) {
                 self.saw_text |= !text.trim().is_empty();
-                StreamEvent::Text(text.to_string())
+                StreamEvent::Text(text)
             } else if self.done {
                 StreamEvent::Done
             } else if thinking && self.ask {
@@ -906,11 +1021,19 @@ impl TextEventStream {
     }
 
     pub fn finish(&mut self) -> Result<(), LLMError> {
-        if self.ask && self.done {
-            return Ok(());
-        }
-        crate::polish::finish_utf8_sse_chunks(&mut self.buffer, &mut self.pending)?;
+        self.finish_inner(None)
+    }
+
+    pub(crate) fn finish_with_text(&mut self, full_text: &str) -> Result<(), LLMError> {
+        self.finish_inner(Some(full_text))
+    }
+
+    fn finish_inner(&mut self, full_text: Option<&str>) -> Result<(), LLMError> {
         if self.ask {
+            if self.done {
+                return Ok(());
+            }
+            crate::polish::finish_utf8_sse_chunks(&mut self.buffer, &mut self.pending)?;
             let completed = if self.ask_gemini {
                 self.ask_stop
             } else {
@@ -921,8 +1044,61 @@ impl TextEventStream {
             }
             return Ok(());
         }
-        if (self.require_complete || self.format != LlmRequestFormat::ChatCompletions) && !self.done {
-            return Err(response_error("llmResponseIncomplete"));
+        if !self.done {
+            self.finish_input()?;
+            while !self.done {
+                let Some(event) = self.next()? else {
+                    break;
+                };
+                if matches!(event, StreamEvent::Text(_)) {
+                    if self.format == LlmRequestFormat::ChatCompletions
+                        && self.has_abnormal_finish()
+                    {
+                        continue;
+                    }
+                    return Err(response_error("llmResponseIncomplete"));
+                }
+            }
+        }
+        match self.format {
+            LlmRequestFormat::ChatCompletions => {
+                let has_visible_text = full_text.map_or(self.saw_text, |text| {
+                    !crate::output_cleaning::clean_polish_output(text)
+                        .trim()
+                        .is_empty()
+                });
+                let has_reasoning =
+                    self.saw_reasoning() || full_text.is_some_and(inline_thinking_only);
+                match self.chat_finish_reason {
+                    Some(ChatFinishReason::Length) => {
+                        if !has_visible_text && has_reasoning {
+                            return Err(reasoning_no_text_error());
+                        }
+                        return Err(response_error("llmResponseIncomplete"));
+                    }
+                    Some(ChatFinishReason::Other) => {
+                        return Err(response_error("llmResponseIncomplete"));
+                    }
+                    Some(ChatFinishReason::Stop) => {}
+                    None if self.done => {}
+                    None => return Err(response_error("llmResponseIncomplete")),
+                }
+                if let Some(text) = full_text {
+                    ensure_non_reasoning_empty(text, self.saw_reasoning())?;
+                } else if !has_visible_text && has_reasoning {
+                    return Err(reasoning_no_text_error());
+                }
+            }
+            LlmRequestFormat::Responses | LlmRequestFormat::Messages => {
+                if !self.done {
+                    return Err(response_error("llmResponseIncomplete"));
+                }
+                if let Some(text) = full_text {
+                    ensure_non_reasoning_empty(text, self.saw_reasoning())?;
+                } else if !self.saw_text && self.saw_reasoning() {
+                    return Err(reasoning_no_text_error());
+                }
+            }
         }
         Ok(())
     }
@@ -1700,11 +1876,13 @@ mod tests {
 
         let mut stream = TextEventStream::new(LlmRequestFormat::ChatCompletions);
         stream
-            .push(b"data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"secret\"}}]}\n\ndata: {\"choices\":[{\"delta\":{},\"finish_reason\":\"length\"}],\"usage\":{\"completion_tokens_details\":{\"reasoning_tokens\":20}}}\n\n")
+            .push(b"data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"secret\"}}]}\n\ndata: {\"choices\":[{\"delta\":{},\"finish_reason\":\"length\"}],\"usage\":{\"completion_tokens_details\":{\"reasoning_tokens\":20}}}\n\ndata: [DONE]\n\n")
             .unwrap();
         assert!(matches!(stream.next().unwrap(), Some(StreamEvent::Ignore)));
+        assert!(matches!(stream.next().unwrap(), Some(StreamEvent::Ignore)));
+        assert!(matches!(stream.next().unwrap(), Some(StreamEvent::Done)));
         assert_eq!(
-            stream.next().err().unwrap().to_string(),
+            stream.finish().unwrap_err().to_string(),
             format!("parse error: {LLM_REASONING_NO_TEXT_ERROR}")
         );
 
@@ -1748,5 +1926,213 @@ mod tests {
             messages_stream.next().err().unwrap().to_string(),
             format!("parse error: {LLM_REASONING_NO_TEXT_ERROR}")
         );
+    }
+
+    #[test]
+    fn chat_length_merges_trailing_usage_and_preserves_same_frame_delta_classification() {
+        let mut trailing_usage = TextEventStream::new(LlmRequestFormat::ChatCompletions);
+        trailing_usage
+            .push(b"data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"length\"}]}\n\ndata: {\"choices\":[],\"usage\":{\"prompt_tokens\":10,\"completion_tokens\":20,\"completion_tokens_details\":{\"reasoning_tokens\":20}}}\n\ndata: [DONE]\n\n")
+            .unwrap();
+        assert!(matches!(
+            trailing_usage.next().unwrap(),
+            Some(StreamEvent::Ignore)
+        ));
+        assert!(trailing_usage.has_abnormal_finish());
+        assert!(matches!(
+            trailing_usage.next().unwrap(),
+            Some(StreamEvent::Ignore)
+        ));
+        assert!(matches!(
+            trailing_usage.next().unwrap(),
+            Some(StreamEvent::Done)
+        ));
+        assert_eq!(trailing_usage.reported_tokens().reasoning, Some(20));
+        assert_eq!(
+            trailing_usage.finish_with_text("").unwrap_err().to_string(),
+            format!("parse error: {LLM_REASONING_NO_TEXT_ERROR}")
+        );
+
+        let mut same_frame_text = TextEventStream::new(LlmRequestFormat::ChatCompletions);
+        same_frame_text
+            .push(b"data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"secret\"}}]}\n\ndata: {\"choices\":[{\"delta\":{\"content\":\"partial\"},\"finish_reason\":\"length\"}]}\n\ndata: {\"choices\":[],\"usage\":{\"completion_tokens_details\":{\"reasoning_tokens\":20}}}\n\ndata: [DONE]\n\n")
+            .unwrap();
+        let mut collected = String::new();
+        while let Some(event) = same_frame_text.next().unwrap() {
+            if let StreamEvent::Text(delta) = event {
+                assert!(same_frame_text.has_abnormal_finish());
+                collected.push_str(&delta);
+            }
+        }
+        assert_eq!(collected, "partial");
+        assert_eq!(
+            same_frame_text
+                .finish_with_text(&collected)
+                .unwrap_err()
+                .to_string(),
+            "parse error: llmResponseIncomplete"
+        );
+
+        let mut same_frame_inline_think = TextEventStream::new(LlmRequestFormat::ChatCompletions);
+        same_frame_inline_think
+            .push(b"data: {\"choices\":[{\"delta\":{\"content\":\"<think>secret</think>\"},\"finish_reason\":\"length\"}]}\n\ndata: [DONE]\n\n")
+            .unwrap();
+        let mut collected = String::new();
+        while let Some(event) = same_frame_inline_think.next().unwrap() {
+            if let StreamEvent::Text(delta) = event {
+                collected.push_str(&delta);
+            }
+        }
+        assert_eq!(
+            same_frame_inline_think
+                .finish_with_text(&collected)
+                .unwrap_err()
+                .to_string(),
+            format!("parse error: {LLM_REASONING_NO_TEXT_ERROR}")
+        );
+    }
+
+    #[test]
+    fn sse_accepts_complete_eof_without_trailing_blank_line_and_rejects_truncation() {
+        for (format, payload, expected_text) in [
+            (
+                LlmRequestFormat::ChatCompletions,
+                "data: {\"choices\":[{\"delta\":{\"content\":\"hel\"}}]}\n\ndata: {\"choices\":[{\"delta\":{\"content\":\"lo\"},\"finish_reason\":\"stop\"}]}",
+                "hello",
+            ),
+            (
+                LlmRequestFormat::ChatCompletions,
+                "data: {\"choices\":[{\"delta\":{\"content\":\"hello\"}}]}\n\ndata: [DONE]",
+                "hello",
+            ),
+            (
+                LlmRequestFormat::ChatCompletions,
+                "data: {\"choices\":[{\"delta\":{\"content\":\"hello\"},\"finish_reason\":\"stop\"}]}\n\ndata: {\"choices\":[],\"usage\":{\"prompt_tokens\":10,\"completion_tokens\":2}}",
+                "hello",
+            ),
+            (
+                LlmRequestFormat::ChatCompletions,
+                "data: {\"choices\":[{\"delta\":{\"content\":\"hello\"},\"finish_reason\":\"stop\"}]}\n\n: keep-alive",
+                "hello",
+            ),
+            (
+                LlmRequestFormat::Responses,
+                "data: {\"type\":\"response.output_text.delta\",\"delta\":\"hello\"}\n\ndata: {\"type\":\"response.completed\",\"response\":{\"status\":\"completed\"}}",
+                "hello",
+            ),
+            (
+                LlmRequestFormat::Messages,
+                "data: {\"type\":\"content_block_delta\",\"delta\":{\"type\":\"text_delta\",\"text\":\"hello\"}}\n\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"}}\n\ndata: {\"type\":\"message_stop\"}",
+                "hello",
+            ),
+        ] {
+            let mut stream = TextEventStream::new(format);
+            stream.push(payload.as_bytes()).unwrap();
+            let mut text = String::new();
+            while let Some(event) = stream.next().unwrap() {
+                if let StreamEvent::Text(delta) = event {
+                    text.push_str(&delta);
+                }
+            }
+            if !stream.done {
+                stream.finish_input().unwrap();
+                while let Some(event) = stream.next().unwrap() {
+                    if let StreamEvent::Text(delta) = event {
+                        text.push_str(&delta);
+                    }
+                }
+            }
+            stream.finish_with_text(&text).expect(payload);
+            assert_eq!(text, expected_text, "{payload}");
+        }
+
+        for (format, payload) in [
+            (
+                LlmRequestFormat::ChatCompletions,
+                "data: {\"choices\":[{\"delta\":{\"content\":\"truncated\"}}]}\n\n",
+            ),
+            (
+                LlmRequestFormat::ChatCompletions,
+                "data: {\"choices\":[{\"delta\":{\"content\":\"truncated\"}}]}",
+            ),
+            (
+                LlmRequestFormat::ChatCompletions,
+                "data: {\"choices\":[{\"delta\":{\"content\":\"ok\"},\"finish_reason\":\"stop\"}]}\n\ndata: {\"choices\":[],\"usage\":{\"prompt_tokens\":1",
+            ),
+            (
+                LlmRequestFormat::ChatCompletions,
+                "data: {\"choices\":[{\"delta\":{\"content\":\"ok\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DO",
+            ),
+            (
+                LlmRequestFormat::ChatCompletions,
+                "data: {\"choices\":[{\"delta\":{\"content\":\"ok\"},\"finish_reason\":\"stop\"}]}\n\ndat",
+            ),
+            (
+                LlmRequestFormat::ChatCompletions,
+                "data: {\"choices\":[{\"delta\":{\"content\":\"ok\"},\"finish_reason\":\"stop\"}]}\n\ndata:",
+            ),
+            (
+                LlmRequestFormat::ChatCompletions,
+                "data: {\"choices\":[{\"delta\":{\"content\":\"ok\"}}]}\n\ndata: {\"choices\":[{\"delta\":\n\ndata: [DONE]\n\n",
+            ),
+            (
+                LlmRequestFormat::ChatCompletions,
+                "data: {\"choices\":[{\"delta\":{\"content\":\"ok\"}}]}\n\n: keep-alive",
+            ),
+            (
+                LlmRequestFormat::ChatCompletions,
+                "data: {\"choices\":[{\"delta\":{\"content\":\"partial\"},\"finish_reason\":\"length\"}]}",
+            ),
+            (
+                LlmRequestFormat::ChatCompletions,
+                "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"tool_calls\"}]}\n\ndata: [DONE]\n\n",
+            ),
+            (
+                LlmRequestFormat::Responses,
+                "data: {\"type\":\"response.output_text.delta\",\"delta\":\"partial\"}",
+            ),
+            (
+                LlmRequestFormat::Messages,
+                "data: {\"type\":\"content_block_delta\",\"delta\":{\"type\":\"text_delta\",\"text\":\"partial\"}}",
+            ),
+        ] {
+            let mut stream = TextEventStream::new(format);
+            let result = (|| -> Result<(), LLMError> {
+                stream.push(payload.as_bytes())?;
+                let mut text = String::new();
+                while let Some(event) = stream.next()? {
+                    if let StreamEvent::Text(delta) = event {
+                        text.push_str(&delta);
+                    }
+                }
+                if !stream.done {
+                    stream.finish_input()?;
+                    while let Some(event) = stream.next()? {
+                        if let StreamEvent::Text(delta) = event {
+                            text.push_str(&delta);
+                        }
+                    }
+                }
+                stream.finish_with_text(&text)
+            })();
+            let err = result.expect_err(&format!("must reject truncated/incomplete: {payload}"));
+            assert_eq!(
+                err.to_string(),
+                "parse error: llmResponseIncomplete",
+                "{payload}"
+            );
+        }
+
+        let mut ask_no_blank =
+            TextEventStream::new(LlmRequestFormat::ChatCompletions).for_ask(false);
+        ask_no_blank
+            .push(b"data: {\"choices\":[{\"delta\":{\"content\":\"ok\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]")
+            .unwrap();
+        while ask_no_blank.next().unwrap().is_some() {}
+        assert!(ask_no_blank
+            .finish()
+            .unwrap_err()
+            .to_string()
+            .contains("llmResponseIncomplete"));
     }
 }
