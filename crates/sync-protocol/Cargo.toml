@@ -10,7 +10,6 @@ publish = false
 argon2 = { version = "0.6.0", features = ["zeroize"] }
 base64 = "0.23.1"
 chacha20poly1305 = "0.11.0"
-chrono = { version = "0.4", default-features = false, features = ["std"] }
 ed25519-dalek = { version = "3.0", default-features = false, features = ["zeroize"] }
 getrandom = "0.4.3"
 hkdf = "0.13"
@@ -20,6 +19,7 @@ serde_json = "1"
 sha2 = "0.11"
 sha3 = { version = "0.12", features = ["zeroize"] }
 thiserror = "2"
+time = { version = "0.3.55", default-features = false, features = ["parsing"] }
 unicode-normalization = "0.1"
 uuid = { version = "1", features = ["v4"] }
 x-wing = { version = "=0.1.1", features = ["zeroize"] }

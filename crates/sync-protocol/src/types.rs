@@ -812,9 +812,9 @@ pub fn validate_timestamp(value: &str) -> Result<()> {
     if value.len() > 64 || !(value.ends_with('Z') || value.ends_with("+00:00")) {
         return Err(Error::InvalidWire("utc timestamp"));
     }
-    let t = chrono::DateTime::parse_from_rfc3339(value)
+    let t = time::OffsetDateTime::parse(value, &time::format_description::well_known::Rfc3339)
         .map_err(|_| Error::InvalidWire("utc timestamp"))?;
-    if t.offset().local_minus_utc() != 0 {
+    if !t.offset().is_utc() {
         return Err(Error::InvalidWire("utc timestamp"));
     }
     Ok(())

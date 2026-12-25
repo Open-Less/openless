@@ -173,3 +173,14 @@ fn optional_current_revision_must_not_be_explicit_null() {
     )
     .is_ok());
 }
+
+#[test]
+fn utc_timestamps_keep_fractional_seconds_and_reject_ambiguous_offsets() {
+    for suffix in ["Z", "+00:00", ".120Z", ".123456789+00:00"] {
+        validate_timestamp(&format!("2026-01-01T00:00:00{suffix}")).unwrap();
+    }
+    for suffix in ["", "-00:00", "+08:00", "Z trailing"] {
+        assert!(validate_timestamp(&format!("2026-01-01T00:00:00{suffix}")).is_err());
+    }
+    assert!(validate_timestamp("2026-02-29T00:00:00Z").is_err());
+}
