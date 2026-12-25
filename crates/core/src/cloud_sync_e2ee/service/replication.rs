@@ -101,7 +101,7 @@ impl EncryptedSyncService {
             };
             self.0
                 .local
-                .write(&self.storage_owner(runtime)?, "baseline", baseline.clone())
+                .write(&self.image_owner(runtime)?, "baseline", baseline.clone())
                 .await?;
             self.0
                 .data
@@ -135,6 +135,10 @@ impl EncryptedSyncService {
         self.upload(runtime, encrypted, captured, None).await
     }
 
+    fn auto_sync_suspended(&self) -> bool {
+        self.0.auto_suspended.load(Ordering::Acquire) || self.0.shutdown.load(Ordering::Acquire)
+    }
+
     pub(crate) async fn start(&self, spawner: Arc<dyn crate::TaskSpawner>) -> SyncResult<()> {
         if self.0.auto_started.swap(true, Ordering::AcqRel) {
             return Ok(());
@@ -150,12 +154,18 @@ impl EncryptedSyncService {
         let service = self.clone();
         let mut changes = self.0.data.changes();
         spawner.spawn(Box::pin(async move {
-            if ready && !service.0.shutdown.load(Ordering::Acquire) {
+            if ready && !service.auto_sync_suspended() {
                 let initialized = {
                     let mut runtime = service.0.runtime.lock().await;
-                    let result = service.initialize_client(&mut runtime).await;
-                    service.finish(&mut runtime, &result);
-                    result.is_ok()
+                    // A queued cold start must not reopen a quarantined client
+                    // or overwrite a sign-out that completed while it waited.
+                    if service.auto_sync_suspended() {
+                        false
+                    } else {
+                        let result = service.initialize_client(&mut runtime).await;
+                        service.finish(&mut runtime, &result);
+                        result.is_ok()
+                    }
                 };
                 if initialized {
                     service.auto_sync(true).await;
@@ -198,9 +208,11 @@ impl EncryptedSyncService {
         let mut delays = [250, 750, 1_500, 3_000].into_iter();
         let mut retry_sequence = None;
         loop {
+            if self.auto_sync_suspended() {
+                return;
+            }
             let mut runtime = self.0.runtime.lock().await;
-            if self.0.shutdown.load(Ordering::Acquire)
-                || self.0.auto_suspended.load(Ordering::Acquire)
+            if self.auto_sync_suspended()
                 || !runtime.settings.enabled
                 || runtime.preview.is_some()
             {
@@ -257,18 +269,41 @@ impl EncryptedSyncService {
         runtime.connection = None;
     }
 
-    pub(crate) async fn local_recovery_changed(&self, ready: bool) {
+    pub(crate) async fn suspend_for_quarantine(&self) {
         self.0.auto_suspended.store(true, Ordering::Release);
         self.0.cancelled.store(true, Ordering::Release);
         let mut runtime = self.0.runtime.lock().await;
         *runtime = Runtime::default();
         self.update(|s| *s = EncryptedSyncStatus::initial(self.remote_origin()));
-        // Never reconnect or replay a pending mutation during an offline repair.
-        let result = if ready {
-            self.initialize_client(&mut runtime).await
-        } else {
-            Err(error("recovery_required"))
-        };
+        self.finish(&mut runtime, &Err::<(), _>(error("recovery_required")));
+    }
+
+    /// Retire all pre-repair baselines and pending writes before the local
+    /// fence can lift. The new epoch and pause are one durable settings write.
+    pub(crate) async fn repair_offline(
+        &self,
+        repair: impl std::future::Future<Output = SyncResult<()>>,
+    ) -> SyncResult<()> {
+        self.0.auto_suspended.store(true, Ordering::Release);
+        self.0.cancelled.store(true, Ordering::Release);
+        let mut runtime = self.0.runtime.lock().await;
+        *runtime = Runtime::default();
+        self.update(|s| *s = EncryptedSyncStatus::initial(self.remote_origin()));
+        let result = async {
+            self.load_client_state(&mut runtime).await?;
+            let settings = &mut runtime.settings;
+            settings.enabled = false;
+            settings.last_success = None;
+            settings.last_generation = None;
+            settings.local_image_epoch = settings
+                .local_image_epoch
+                .checked_add(1)
+                .ok_or_else(|| error("recovery_required"))?;
+            self.save_settings(&runtime).await?;
+            repair.await
+        }
+        .await;
         self.finish(&mut runtime, &result);
+        result
     }
 }

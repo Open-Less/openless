@@ -137,10 +137,18 @@ impl EncryptedSyncService {
         self.begin();
         let result: SyncResult<EnableStep> = async {
             self.initialize(&mut runtime).await?;
+            let reusing_consent =
+                runtime.settings.consent_version.as_deref() == Some(CONSENT_VERSION);
             let expected_owner = expected_scope
                 .as_ref()
                 .and_then(|scope| scope.account_id.clone())
-                .or_else(|| runtime.settings.owner_id.clone());
+                .or_else(|| {
+                    if reusing_consent {
+                        runtime.settings.owner_id.clone()
+                    } else {
+                        None
+                    }
+                });
             if let Some(scope) = &expected_scope {
                 let status = self.status();
                 if scope.service_origin != self.remote_origin()
@@ -151,6 +159,9 @@ impl EncryptedSyncService {
                 }
             }
             self.connect(&mut runtime).await?;
+            if reusing_consent && runtime.settings.consent_version.is_none() {
+                return Err(error("consent_required"));
+            }
             if expected_scope.is_some()
                 && expected_owner
                     .as_deref()
@@ -560,7 +571,12 @@ impl EncryptedSyncService {
         }
         // An interrupted password rotation can have two remembered keys. Lock
         // and sign-out clear both while retaining the encrypted replay record.
-        if let Some(pending) = self.0.local.read::<Pending>(&owner, "pending").await? {
+        if let Some(pending) = self
+            .0
+            .local
+            .read::<Pending>(&self.image_owner(runtime)?, "pending")
+            .await?
+        {
             for key in [pending.key_id.as_ref(), pending.old_key_id.as_ref()]
                 .into_iter()
                 .flatten()

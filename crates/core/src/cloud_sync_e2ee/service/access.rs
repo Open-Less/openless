@@ -138,6 +138,9 @@ impl EncryptedSyncService {
             });
             runtime.settings.enabled = false;
             runtime.settings.remember_key = false;
+            // A disclosure belongs to one service and sign-in mode. Persist the
+            // revocation before changing either store, including on rollback.
+            runtime.settings.consent_version = None;
             runtime.settings.key_preference_epoch = runtime
                 .settings
                 .key_preference_epoch
@@ -372,7 +375,7 @@ impl EncryptedSyncService {
             credential,
             expires_at,
         });
-        let storage_owner = self.storage_owner(runtime)?;
+        let storage_owner = self.image_owner(runtime)?;
         runtime.baseline = self
             .0
             .local
@@ -513,6 +516,20 @@ impl EncryptedSyncService {
         self.end_session(SignOut::Github).await.map(|_| ())
     }
 
+    pub(super) async fn finish_device_sign_out(&self, runtime: &mut Runtime) -> SyncResult<()> {
+        runtime.settings.consent_version = None;
+        runtime.settings.enabled = false;
+        runtime.settings.remember_key = false;
+        runtime.settings.key_preference_epoch = runtime
+            .settings
+            .key_preference_epoch
+            .checked_add(1)
+            .ok_or_else(|| error("recovery_required"))?;
+        self.save_settings(runtime).await?;
+        self.forget_unlock_material(runtime).await?;
+        self.0.local.set_sign_out_pending(false).await
+    }
+
     async fn end_session(&self, target: SignOut) -> SyncResult<EncryptedSyncStatus> {
         if target == SignOut::Sync {
             self.0.auto_suspended.store(true, Ordering::Release);
@@ -536,9 +553,18 @@ impl EncryptedSyncService {
         runtime.settings.enabled = false;
         runtime.settings.remember_key = false;
         let connection = runtime.connection.take();
-        // Credential revocation must still run when journal cleanup fails.
+        // A device with a missing identity can still revoke login credentials.
+        // Remember the key cleanup across a crash or a delayed identity repair.
+        let intent = self.0.local.set_sign_out_pending(true).await;
+        let lockout = self.0.local.set_lockout(true).await;
         let logout_result = if custom {
-            self.write_custom_token(None).await
+            // Never let a pending configuration rollback resurrect a signed-out token.
+            let rollback = self
+                .0
+                .local
+                .remove("device", "server-configuration-pending")
+                .await;
+            self.write_custom_token(None).await.and(rollback)
         } else if target == SignOut::Sync && configured_token.is_err() {
             configured_token.map(|_| ())
         } else {
@@ -548,18 +574,11 @@ impl EncryptedSyncService {
                 .await
                 .map_err(|_| error("secure_storage_denied"))
         };
+        runtime.initialized = false;
         let cleanup_result = async {
-            self.0.local.set_lockout(true).await?;
-            self.initialize(&mut runtime).await?;
-            runtime.settings.enabled = false;
-            runtime.settings.remember_key = false;
-            runtime.settings.key_preference_epoch = runtime
-                .settings
-                .key_preference_epoch
-                .checked_add(1)
-                .ok_or_else(|| error("recovery_required"))?;
-            self.save_settings(&runtime).await?;
-            self.forget_unlock_material(&runtime).await
+            intent?;
+            lockout?;
+            self.load_client_state(&mut runtime).await
         }
         .await;
         if let Some(Connection {
@@ -577,6 +596,7 @@ impl EncryptedSyncService {
         }
         runtime.settings.enabled = false;
         runtime.settings.remember_key = false;
+        runtime.settings.consent_version = None;
         runtime.metadata = None;
         runtime.snapshot = None;
         runtime.baseline = None;
@@ -589,9 +609,17 @@ impl EncryptedSyncService {
             s.remote_revision = None;
             s.pending_operation_id = None;
         });
-        let result = cleanup_result.and(logout_result);
+        let logged_out = logout_result.is_ok();
+        let result = logout_result.and(cleanup_result);
         self.finish(&mut runtime, &result);
-        result.map(|()| self.status())
+        match result {
+            // The identity is unavailable. The durable marker forces cleanup
+            // before a later connection, while the host can drop its profile now.
+            Err(failure) if logged_out && failure.message == "recovery_required" => {
+                Ok(self.status())
+            }
+            result => result.map(|()| self.status()),
+        }
     }
 
     /// Single-shot equivalent of the GitHub device-flow sign-in for a

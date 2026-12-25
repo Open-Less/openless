@@ -4,7 +4,7 @@ mod limited_tests;
 #[cfg(test)]
 mod __runtime_seam_test_marker {}
 
-mod v1_compat;
+mod local_compatibility;
 
 use super::*;
 use crate::host_profiles::HostProfileFactories as _;

@@ -234,7 +234,7 @@ impl EncryptedSyncService {
                     };
                     self.0
                         .local
-                        .write(&self.storage_owner(&runtime)?, "baseline", baseline.clone())
+                        .write(&self.image_owner(&runtime)?, "baseline", baseline.clone())
                         .await?;
                     self.0
                         .data
@@ -333,7 +333,7 @@ impl EncryptedSyncService {
             };
             self.0
                 .local
-                .write(&self.storage_owner(&runtime)?, "baseline", baseline.clone())
+                .write(&self.image_owner(&runtime)?, "baseline", baseline.clone())
                 .await?;
             self.0
                 .data
@@ -358,6 +358,9 @@ impl EncryptedSyncService {
             self.run_once(&mut runtime).await
         }
         .await;
+        if result.is_ok() && runtime.settings.enabled && !self.0.cancelled.load(Ordering::Acquire) {
+            self.0.auto_suspended.store(false, Ordering::Release);
+        }
         self.finish(&mut runtime, &result);
         result.map(|()| self.status())
     }

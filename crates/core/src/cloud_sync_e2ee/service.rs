@@ -408,6 +408,12 @@ impl EncryptedSyncService {
 
     async fn initialize_client(&self, runtime: &mut Runtime) -> SyncResult<()> {
         self.recover_configuration().await?;
+        self.load_client_state(runtime).await
+    }
+
+    // Reading device settings never applies a restore or rolls back an auth change.
+    // This remains available to sign-out even when document recovery is fenced.
+    async fn load_client_state(&self, runtime: &mut Runtime) -> SyncResult<()> {
         if runtime.initialized {
             return Ok(());
         }
@@ -426,6 +432,9 @@ impl EncryptedSyncService {
             runtime.settings.remember_key = false;
             runtime.key = None;
             runtime.preview = None;
+        }
+        if self.0.local.sign_out_pending().await? {
+            self.finish_device_sign_out(runtime).await?;
         }
         runtime.initialized = true;
         Ok(())
@@ -466,6 +475,16 @@ impl EncryptedSyncService {
                 .ok_or_else(|| error("sign_in_required"))?,
             self.owner(runtime)?,
         )
+    }
+
+    /// A repaired local image needs a new merge base under every account.
+    /// The stable account namespace still owns the key and monotonic revision.
+    fn image_owner(&self, runtime: &Runtime) -> SyncResult<String> {
+        let account = self.storage_owner(runtime)?;
+        Ok(match runtime.settings.local_image_epoch {
+            0 => account,
+            epoch => format!("{account}:image-{epoch}"),
+        })
     }
 
     fn unlocked(&self, runtime: &Runtime) -> SyncResult<Arc<DerivedKey>> {

@@ -4180,11 +4180,17 @@ impl OpenLessBackend {
         &self,
     ) -> Result<crate::cloud_sync_e2ee_store::LocalRecoveryReport, BackendError> {
         let store = self.local_migration_store()?;
-        store
-            .recover_registered()
-            .await
-            .map_err(crate::cloud_sync_e2ee::document_error)?;
-        self.refresh_runtime_after_local_recovery().await;
+        let report = self.local_sync_recovery_report()?;
+        if !report.can_retry_recovery {
+            if !report.sync_fenced {
+                return Ok(report);
+            }
+            return Err(crate::cloud_sync_e2ee::document_error(
+                crate::cloud_sync_e2ee_documents::DocumentError::RecoveryRequired,
+            ));
+        }
+        self.complete_offline_recovery(store.recover_registered())
+            .await?;
         store
             .recovery_report()
             .map_err(crate::cloud_sync_e2ee::document_error)
@@ -4200,7 +4206,7 @@ impl OpenLessBackend {
             .await
             .map_err(crate::cloud_sync_e2ee::document_error)?;
         if let Some(sync) = &self.encrypted_sync {
-            sync.local_recovery_changed(false).await;
+            sync.suspend_for_quarantine().await;
         }
         self.local_sync_recovery_report()
     }
@@ -4212,11 +4218,18 @@ impl OpenLessBackend {
         quarantine_id: &str,
     ) -> Result<crate::cloud_sync_e2ee_store::LocalRecoveryReport, BackendError> {
         let store = self.local_migration_store()?;
-        store
-            .reconcile_quarantined_local_state(quarantine_id)
-            .await
-            .map_err(crate::cloud_sync_e2ee::document_error)?;
-        self.refresh_runtime_after_local_recovery().await;
+        let report = self.local_sync_recovery_report()?;
+        if !report.can_accept_quarantined_local
+            || !report
+                .active_quarantine
+                .is_some_and(|current| current.quarantine_id == quarantine_id)
+        {
+            return Err(crate::cloud_sync_e2ee::document_error(
+                crate::cloud_sync_e2ee_documents::DocumentError::StalePreview,
+            ));
+        }
+        self.complete_offline_recovery(store.reconcile_quarantined_local_state(quarantine_id))
+            .await?;
         store
             .recovery_report()
             .map_err(crate::cloud_sync_e2ee::document_error)
@@ -4232,9 +4245,21 @@ impl OpenLessBackend {
             .map_err(crate::cloud_sync_e2ee::document_error)
     }
 
-    async fn refresh_runtime_after_local_recovery(&self) {
+    async fn complete_offline_recovery(
+        &self,
+        operation: impl std::future::Future<
+            Output = crate::cloud_sync_e2ee_documents::DocumentResult<()>,
+        >,
+    ) -> Result<(), BackendError> {
+        let repair = async {
+            operation
+                .await
+                .map_err(crate::cloud_sync_e2ee::document_error)
+        };
         if let Some(sync) = &self.encrypted_sync {
-            sync.local_recovery_changed(true).await;
+            sync.repair_offline(repair).await?;
+        } else {
+            repair.await?;
         }
         self.reset_restored_runtime_preferences();
         let preferences = self.get_preferences();
@@ -4248,6 +4273,7 @@ impl OpenLessBackend {
                 state.credentials = credentials;
             }
         }
+        Ok(())
     }
 
     fn voice_activation_intent(&self) -> (bool, bool, u64) {

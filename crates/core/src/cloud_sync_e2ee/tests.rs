@@ -878,9 +878,13 @@ async fn offline_repair_keeps_the_worker_available_without_replaying_on_its_own(
     let result = fixture.service.start(Arc::new(crate::TokioTaskSpawner)).await;
     assert!(result.is_err());
     assert!(fixture.service.status().recovery_required);
-    fixture.service.local_recovery_changed(false).await;
+    fixture.service.suspend_for_quarantine().await;
     fixture.data.fail_restore.store(false, Ordering::Release);
-    fixture.service.local_recovery_changed(true).await;
+    fixture
+        .service
+        .repair_offline(async { Ok(()) })
+        .await
+        .unwrap();
     assert!(!fixture.service.status().recovery_required);
     assert_eq!(server.state.lock().unwrap().requests, 0);
     fixture.prepare().await;
@@ -888,6 +892,178 @@ async fn offline_repair_keeps_the_worker_available_without_replaying_on_its_own(
     fixture.data.edit("after offline repair");
     wait_for_auto_sync(|| server.state.lock().unwrap().revision == 2).await;
     fixture.service.shutdown().await;
+}
+
+#[tokio::test]
+async fn offline_repair_excludes_old_baseline_and_unknown_writes_across_restart() {
+    let server = Server::start().await;
+    let fixture = Fixture::new(&server).await;
+    fixture.prepare().await;
+    fixture.create(true).await.unwrap();
+    fixture.data.edit("write with lost receipt");
+    server.state.lock().unwrap().drop_response = true;
+    assert_eq!(
+        fixture.service.sync_now().await.unwrap_err().message,
+        "outcome_unknown"
+    );
+    let requests = server.state.lock().unwrap().requests;
+    fixture.service.suspend_for_quarantine().await;
+    fixture.data.edit("private edits after quarantine");
+    fixture
+        .service
+        .repair_offline(async { Ok(()) })
+        .await
+        .unwrap();
+    assert!(!fixture.service.status().enabled);
+    assert_eq!(server.state.lock().unwrap().requests, requests);
+    let local = fixture.local(&server);
+    let namespace =
+        LocalStorage::account_namespace(&server.origin, AuthMode::Github, OWNER).unwrap();
+    let settings: local::ClientSettings = local.read("device", "client").await.unwrap().unwrap();
+    assert!(!settings.enabled && settings.remember_key);
+    assert_eq!(settings.local_image_epoch, 1);
+    for name in ["pending", "baseline", "last-seen-revision"] {
+        assert!(local
+            .read::<Value>(&namespace, name)
+            .await
+            .unwrap()
+            .is_some());
+    }
+    fixture.service.shutdown().await;
+    let reopened = fixture.reopen(&server);
+    let step = reopened
+        .prepare_enable(CONSENT_VERSION.into())
+        .await
+        .unwrap();
+    assert_eq!(step.next_step, EnableStep::RestoreReview);
+    assert!(!step.status.enabled);
+    assert_eq!(
+        reopened.set_enabled(true).await.unwrap_err().message,
+        "restore_review_required"
+    );
+    assert_eq!(server.state.lock().unwrap().put_attempts, 2);
+    reopened.shutdown().await;
+}
+
+#[tokio::test]
+async fn offline_repair_resumes_auto_sync_only_after_reviewing_the_remote_image() {
+    let server = Server::start().await;
+    let fixture = Fixture::new(&server).await;
+    fixture.prepare().await;
+    fixture.create(true).await.unwrap();
+    fixture
+        .service
+        .start(Arc::new(crate::TokioTaskSpawner))
+        .await
+        .unwrap();
+    fixture.service.suspend_for_quarantine().await;
+    fixture
+        .service
+        .repair_offline(async { Ok(()) })
+        .await
+        .unwrap();
+    let next = fixture
+        .service
+        .prepare_enable(CONSENT_VERSION.into())
+        .await
+        .unwrap();
+    assert_eq!(next.next_step, EnableStep::RestoreReview);
+    let preview = fixture.service.preview_restore("1".into()).await.unwrap();
+    let state = fixture
+        .service
+        .apply_restore(preview.preview_id, RestoreMode::Replace, vec![])
+        .await
+        .unwrap();
+    assert!(state.enabled);
+    fixture.data.edit("post-review dictation");
+    wait_for_auto_sync(|| server.state.lock().unwrap().revision == 2).await;
+    fixture.service.shutdown().await;
+    let reopened = fixture.reopen(&server);
+    assert_eq!(
+        reopened
+            .prepare_enable(CONSENT_VERSION.into())
+            .await
+            .unwrap()
+            .next_step,
+        EnableStep::Ready
+    );
+    reopened.shutdown().await;
+}
+
+#[tokio::test]
+async fn server_reconfiguration_revokes_disclosure_even_before_connecting() {
+    let server = Server::start().await;
+    let fixture = Fixture::new(&server).await;
+    fixture.prepare().await;
+    for origin in [Some("https://private.example".to_owned()), None] {
+        let token = if origin.is_some() { "custom" } else { "" };
+        let status = fixture
+            .service
+            .configure_server(origin, token.into())
+            .await
+            .unwrap();
+        assert!(status.consent_version.is_none());
+        let stored: local::ClientSettings = fixture
+            .local(&server)
+            .read("device", "client")
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(stored.consent_version.is_none());
+        assert!(!stored.enabled && !stored.remember_key);
+    }
+}
+
+#[tokio::test]
+async fn sign_out_while_recovery_is_fenced_revokes_the_key_and_disables_restart() {
+    let server = Server::start().await;
+    let fixture = Fixture::new(&server).await;
+    fixture.prepare().await;
+    fixture.create(true).await.unwrap();
+    fixture.service.shutdown().await;
+    fixture.data.fail_restore.store(true, Ordering::Release);
+    let reopened = fixture.reopen(&server);
+    let state = reopened.sign_out().await.unwrap();
+    assert_eq!(state.auth_state, AuthState::SignedOut);
+    assert!(!state.enabled && !state.key_remembered);
+    let local = fixture.local(&server);
+    let stored: local::ClientSettings = local.read("device", "client").await.unwrap().unwrap();
+    assert!(!stored.enabled && !stored.remember_key);
+    assert!(local.locked_out().await.unwrap());
+    let owner = LocalStorage::account_namespace(&server.origin, AuthMode::Github, OWNER).unwrap();
+    assert!(local
+        .remembered(
+            &owner,
+            stored.vault_id.as_ref().unwrap(),
+            stored.key_id.as_ref().unwrap()
+        )
+        .await
+        .unwrap()
+        .is_none());
+    assert!(fixture.data.fail_restore.load(Ordering::Acquire));
+    reopened.shutdown().await;
+}
+
+#[tokio::test]
+async fn deferred_sign_out_is_completed_before_the_next_client_initialization() {
+    let server = Server::start().await;
+    let fixture = Fixture::new(&server).await;
+    fixture.prepare().await;
+    fixture.create(true).await.unwrap();
+    fixture.service.shutdown().await;
+    let local = fixture.local(&server);
+    // A process interruption between token revocation and opening the encrypted client.
+    local.set_sign_out_pending(true).await.unwrap();
+    local.set_lockout(true).await.unwrap();
+    let reopened = fixture.reopen(&server);
+    let next = reopened
+        .prepare_enable(CONSENT_VERSION.into())
+        .await
+        .unwrap();
+    assert_eq!(next.next_step, EnableStep::Unlock);
+    assert!(!next.status.enabled && !next.status.key_remembered);
+    assert!(!local.sign_out_pending().await.unwrap());
+    reopened.shutdown().await;
 }
 
 #[tokio::test]
@@ -2093,6 +2269,18 @@ async fn switching_servers_does_not_reuse_revision_or_unlock_material() {
     fixture
         .data
         .set_custom_server_origin(Some(first.origin.clone()));
+    // The token now points at another service. A new disclosure must be
+    // accepted even when both services resolve to the same numeric identity.
+    assert_eq!(
+        fixture
+            .service
+            .prepare_enable(CONSENT_VERSION.into())
+            .await
+            .unwrap_err()
+            .message,
+        "consent_required"
+    );
+    assert!(fixture.service.status().consent_version.is_none());
     let result = fixture
         .service
         .prepare_enable(CONSENT_VERSION.into())

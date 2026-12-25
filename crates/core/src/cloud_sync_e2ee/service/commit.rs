@@ -44,7 +44,7 @@ impl EncryptedSyncService {
             old_key_id,
             mobile_whitelist_version: self.mobile_whitelist_version(),
         };
-        let owner = self.storage_owner(runtime)?;
+        let owner = self.image_owner(runtime)?;
         self.check_cancelled()?;
         // Once we start persisting a replayable proposal, finish its submit/receipt path.
         // Cancellation here could otherwise leave an unsent operation for the next sync to replay.
@@ -85,7 +85,11 @@ impl EncryptedSyncService {
                     if snapshot.kind != UploadKind::Snapshot {
                         self.0
                             .local
-                            .forget(&owner, snapshot.vault_id.as_str(), snapshot.key_id.as_str())
+                            .forget(
+                                &self.storage_owner(runtime)?,
+                                snapshot.vault_id.as_str(),
+                                snapshot.key_id.as_str(),
+                            )
                             .await?;
                     }
                     if snapshot.kind == UploadKind::Create {
@@ -114,7 +118,7 @@ impl EncryptedSyncService {
         runtime: &mut Runtime,
         policy: ReconcilePolicy<'_>,
     ) -> SyncResult<bool> {
-        let owner = self.storage_owner(runtime)?;
+        let owner = self.image_owner(runtime)?;
         let Some(pending): Option<Pending> = self.0.local.read(&owner, "pending").await? else {
             return Ok(false);
         };
@@ -191,7 +195,7 @@ impl EncryptedSyncService {
     ) -> SyncResult<()> {
         // A cancellation cannot invalidate a receipt for an operation already sent.
         self.verify_account(runtime).await?;
-        let owner = self.storage_owner(runtime)?;
+        let owner = self.image_owner(runtime)?;
         if receipt.operation_id.as_str() != pending.operation_id
             || receipt.vault_id.as_str() != pending.vault_id
         {
@@ -206,7 +210,7 @@ impl EncryptedSyncService {
             if let Some(key_id) = &runtime.settings.key_id {
                 self.0
                     .local
-                    .forget(&owner, &pending.vault_id, key_id)
+                    .forget(&self.storage_owner(runtime)?, &pending.vault_id, key_id)
                     .await?;
             }
             runtime.settings.remember_key = false;
@@ -271,17 +275,21 @@ impl EncryptedSyncService {
             }
             if let Some(old) = &pending.old_key_id {
                 if Some(old) != pending.key_id.as_ref() {
-                    self.0.local.forget(&owner, &pending.vault_id, old).await?;
+                    self.0
+                        .local
+                        .forget(&self.storage_owner(runtime)?, &pending.vault_id, old)
+                        .await?;
                 }
             }
         }
         runtime.settings.last_generation = Some(pending.local_generation.as_str().into());
         runtime.settings.last_success = Some(receipt.committed_at.clone());
-        let seen: Option<Revision> = self.0.local.read(&owner, "last-seen-revision").await?;
+        let account = self.storage_owner(runtime)?;
+        let seen: Option<Revision> = self.0.local.read(&account, "last-seen-revision").await?;
         self.0
             .local
             .write(
-                &owner,
+                &account,
                 "last-seen-revision",
                 seen.map_or(receipt.committed_revision, |seen| {
                     seen.max(receipt.committed_revision)
@@ -313,7 +321,7 @@ impl EncryptedSyncService {
     }
 
     async fn discard_rejected(&self, runtime: &Runtime, pending: &Pending) -> SyncResult<()> {
-        let owner = self.storage_owner(runtime)?;
+        let owner = self.image_owner(runtime)?;
         self.0.local.remove(&owner, "pending").await?;
         let _ = self
             .0
@@ -338,7 +346,7 @@ impl EncryptedSyncService {
         let pending: Option<Pending> = self
             .0
             .local
-            .read(&self.storage_owner(runtime)?, "pending")
+            .read(&self.image_owner(runtime)?, "pending")
             .await?;
         if let Some(pending) = &pending {
             // Once a newer head is observed, the original If-Match can no
@@ -383,14 +391,14 @@ impl EncryptedSyncService {
             self.0
                 .local
                 .write(
-                    &self.storage_owner(runtime)?,
+                    &self.image_owner(runtime)?,
                     &format!("reviewed-uncertain:{}", pending.operation_id),
                     pending.clone(),
                 )
                 .await?;
             self.0
                 .local
-                .remove(&self.storage_owner(runtime)?, "pending")
+                .remove(&self.image_owner(runtime)?, "pending")
                 .await?;
             self.update(|status| status.pending_operation_id = None);
         }
@@ -473,7 +481,7 @@ impl EncryptedSyncService {
             };
             self.0
                 .local
-                .write(&self.storage_owner(&runtime)?, "pending", pending.clone())
+                .write(&self.image_owner(&runtime)?, "pending", pending.clone())
                 .await?;
             self.update(|s| s.pending_operation_id = Some(pending.operation_id.clone()));
             self.current_account(&runtime).await?;

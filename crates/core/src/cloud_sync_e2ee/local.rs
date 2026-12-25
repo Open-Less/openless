@@ -45,6 +45,9 @@ pub(crate) struct ClientSettings {
     pub remember_key: bool,
     #[serde(default)]
     pub key_preference_epoch: u64,
+    /// Changes only on explicit offline repair. Legacy baselines use epoch zero.
+    #[serde(default)]
+    pub local_image_epoch: u64,
     pub last_success: Option<String>,
     pub last_generation: Option<String>,
     pub vault_id: Option<String>,
@@ -71,6 +74,7 @@ impl Default for ClientSettings {
             service_origin: None,
             remember_key: false,
             key_preference_epoch: 0,
+            local_image_epoch: 0,
             last_success: None,
             last_generation: None,
             vault_id: None,
@@ -450,11 +454,19 @@ impl LocalStorage {
 
     /// Persist a durable refusal to auto-unlock across vault/metadata outages.
     pub(crate) async fn set_lockout(&self, locked: bool) -> SyncResult<()> {
+        self.set_marker("unlock-disabled", locked).await
+    }
+
+    pub(crate) async fn set_sign_out_pending(&self, pending: bool) -> SyncResult<()> {
+        self.set_marker("sign-out-pending", pending).await
+    }
+
+    async fn set_marker(&self, name: &str, present: bool) -> SyncResult<()> {
         let io = self.io.clone().lock_owned().await;
-        let path = self.root.join("unlock-disabled");
+        let path = self.root.join(name);
         tokio::task::spawn_blocking(move || {
             let _io = io;
-            if locked {
+            if present {
                 durable_replace(&path, b"locked-v1\n")
             } else {
                 match fs::remove_file(&path) {
@@ -472,8 +484,16 @@ impl LocalStorage {
     }
 
     pub(crate) async fn locked_out(&self) -> SyncResult<bool> {
+        self.has_marker("unlock-disabled").await
+    }
+
+    pub(crate) async fn sign_out_pending(&self) -> SyncResult<bool> {
+        self.has_marker("sign-out-pending").await
+    }
+
+    async fn has_marker(&self, name: &str) -> SyncResult<bool> {
         let io = self.io.clone().lock_owned().await;
-        let path = self.root.join("unlock-disabled");
+        let path = self.root.join(name);
         tokio::task::spawn_blocking(move || {
             let _io = io;
             fs::exists(&path)
