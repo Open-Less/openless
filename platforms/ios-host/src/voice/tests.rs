@@ -326,7 +326,7 @@ async fn make_voice_controller(
     transcription: Arc<dyn TranscriptionEngine>,
     traditional_polisher: Arc<dyn TextPolisher>,
     configure_llm: bool,
-) -> (VoiceController, BrokerFixture, Arc<OpenLessBackend>) {
+) -> (Arc<VoiceController>, BrokerFixture) {
     crate::host_filesystem::install();
     crate::host_profiles::platform_policy::install();
 
@@ -409,13 +409,33 @@ async fn make_voice_controller(
         traditional_polisher,
     ));
     let controller = VoiceController::new(
-        Arc::clone(&backend),
+        backend,
         credentials,
         Arc::clone(&fixture.broker),
         sessions,
         aux_polisher,
     );
-    (controller, fixture, backend)
+    (Arc::new(controller), fixture)
+}
+
+// A fast keyboard result can precede the SQLite commit. Closing the host
+// must drain it before the fixture releases its profile and removes files.
+async fn close_voice_controller(
+    root: PathBuf,
+    controller: Arc<VoiceController>,
+    fixture: BrokerFixture,
+    last_transcript: Option<&str>,
+) {
+    controller.backend.shutdown().await.unwrap();
+    if let Some(expected) = last_transcript {
+        let rows = controller.backend.list_history().unwrap();
+        assert_eq!(
+            rows.first().map(|row| row.final_text.as_str()),
+            Some(expected)
+        );
+    }
+    drop((controller, fixture));
+    std::fs::remove_dir_all(root).unwrap();
 }
 
 #[test]
@@ -560,7 +580,7 @@ async fn staged_audio_cancelled_before_begin_session_never_starts_or_blocks_next
     let root = temp_dir("staged-pre-cancel");
     let transcription = Arc::new(ScriptedTranscriptionEngine::immediate(Ok("next ok".into())));
     let polisher = Arc::new(BlockingPolisher::new(false));
-    let (controller, _fixture, backend) =
+    let (controller, fixture) =
         make_voice_controller(&root, transcription.clone(), polisher, false).await;
 
     let pcm_path = root.join("clip.pcm");
@@ -587,7 +607,7 @@ async fn staged_audio_cancelled_before_begin_session_never_starts_or_blocks_next
         0,
         "pre-cancelled staged audio must never start transcription"
     );
-    assert!(backend.list_history().unwrap().is_empty());
+    assert!(controller.backend.list_history().unwrap().is_empty());
 
     // The very next session must succeed unimpeded.
     let next = controller
@@ -602,7 +622,7 @@ async fn staged_audio_cancelled_before_begin_session_never_starts_or_blocks_next
     assert_eq!(next["finalText"], "next ok");
     assert_eq!(transcription.start_count(), 1);
 
-    let _ = std::fs::remove_dir_all(root);
+    close_voice_controller(root, controller, fixture, Some("next ok")).await;
 }
 
 #[tokio::test]
@@ -616,9 +636,8 @@ async fn staged_audio_cancel_during_async_finish_does_not_lock_and_allows_next_s
         "second session wins",
     ));
     let polisher = Arc::new(BlockingPolisher::new(false));
-    let (controller, fixture, _backend) =
+    let (controller, fixture) =
         make_voice_controller(&root, transcription.clone(), polisher, false).await;
-    let controller = Arc::new(controller);
 
     let pcm_path = root.join("clip.pcm");
     std::fs::write(&pcm_path, vec![0x10u8; 16_000]).unwrap();
@@ -680,7 +699,7 @@ async fn staged_audio_cancel_during_async_finish_does_not_lock_and_allows_next_s
         .unwrap();
     assert_eq!(next["finalText"], "second session wins");
 
-    let _ = std::fs::remove_dir_all(root);
+    close_voice_controller(root, controller, fixture, Some("second session wins")).await;
 }
 
 #[tokio::test]
@@ -688,9 +707,8 @@ async fn polish_text_with_session_is_cancellable_and_isolated_per_session() {
     let root = temp_dir("retry-polish-cancel");
     let transcription = Arc::new(ScriptedTranscriptionEngine::immediate(Ok("unused".into())));
     let polisher = Arc::new(BlockingPolisher::new(true));
-    let (controller, _fixture, _backend) =
+    let (controller, fixture) =
         make_voice_controller(&root, transcription, polisher.clone(), true).await;
-    let controller = Arc::new(controller);
 
     // 1. Cancel before polishText arrives rejects immediately without calling polisher.
     controller
@@ -762,7 +780,7 @@ async fn polish_text_with_session_is_cancellable_and_isolated_per_session() {
         "polisher.cancel(session_id) must be invoked for the cancelled retry session"
     );
 
-    let _ = std::fs::remove_dir_all(root);
+    close_voice_controller(root, controller, fixture, None).await;
 }
 
 #[tokio::test]
@@ -772,8 +790,7 @@ async fn staged_audio_failure_marks_audio_archived_only_when_core_persisted_wav_
         BackendError::new(BackendErrorCode::Provider, "offline"),
     )));
     let polisher = Arc::new(BlockingPolisher::new(false));
-    let (controller, fixture, backend) =
-        make_voice_controller(&root, transcription, polisher, false).await;
+    let (controller, fixture) = make_voice_controller(&root, transcription, polisher, false).await;
 
     let pcm_path = root.join("clip.pcm");
     std::fs::write(&pcm_path, vec![0x22u8; 16_000]).unwrap();
@@ -817,14 +834,16 @@ async fn staged_audio_failure_marks_audio_archived_only_when_core_persisted_wav_
     assert_eq!(details["reason"], "audio_archived");
     let history_id = details["historyId"].as_str().unwrap();
     assert!(
-        backend
+        controller
+            .backend
             .data_dir()
             .join("recordings")
             .join(format!("{history_id}.wav"))
             .is_file(),
         "Core must have flushed the failed recording WAV on disk"
     );
-    assert!(backend
+    assert!(controller
+        .backend
         .list_history()
         .unwrap()
         .iter()
@@ -842,5 +861,5 @@ async fn staged_audio_failure_marks_audio_archived_only_when_core_persisted_wav_
     assert_eq!(response["code"], "audio_archived");
     assert_eq!(response["audioArchived"], true);
 
-    let _ = std::fs::remove_dir_all(root);
+    close_voice_controller(root, controller, fixture, None).await;
 }
