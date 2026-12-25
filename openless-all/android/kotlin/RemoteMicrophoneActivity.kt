@@ -12,6 +12,7 @@ import android.widget.*
 import com.google.mlkit.vision.codescanner.GmsBarcodeScanning
 import org.json.JSONObject
 import java.util.concurrent.Executors
+import java.util.concurrent.RejectedExecutionException
 import java.util.concurrent.atomic.AtomicBoolean
 
 /** Explicit foreground-only remote microphone. Never calls local dictation or ASR. */
@@ -20,6 +21,12 @@ open class RemoteMicrophoneActivity : Activity() {
     private val worker = Executors.newSingleThreadExecutor()
     private val revoker = Executors.newSingleThreadExecutor()
     private val sending = AtomicBoolean(false)
+    // Ordinary-stop gate: claimed before the native "stop" is queued on the
+    // (serial) worker and released only in that queued task's finally, so a
+    // restart cannot begin while a stop is still queued/running. Unbind never
+    // claims it (see stopCapture): a later unbind is never swallowed by an
+    // earlier ordinary stop and goes straight to the revoker.
+    private val stopping = AtomicBoolean(false)
     private val heartbeat = Executors.newSingleThreadScheduledExecutor()
     @Volatile private var bound = false
     @Volatile private var alive = true
@@ -99,19 +106,20 @@ open class RemoteMicrophoneActivity : Activity() {
         }, 5, 5, java.util.concurrent.TimeUnit.SECONDS)
     }
     private fun startCapture() {
+        if (stopping.get()) return // a previous ordinary stop has not completed yet
         if (!sending.compareAndSet(false, true)) return
-        worker.execute {
+        try { worker.execute {
             var audio: AudioRecord? = null
             try {
-                if (!alive || !foreground || !sending.get()) return@execute
+                if (!alive || !foreground || !sending.get() || stopping.get()) return@execute
                 call(action("start"))
-                if (!alive || !foreground || !sending.get()) return@execute
+                if (!alive || !foreground || !sending.get() || stopping.get()) return@execute
                 val minimum = AudioRecord.getMinBufferSize(16000, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT)
                 check(minimum > 0)
                 audio = AudioRecord(MediaRecorder.AudioSource.VOICE_RECOGNITION, 16000, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT, maxOf(6400, minimum))
                 check(audio.state == AudioRecord.STATE_INITIALIZED)
                 recorder = audio
-                if (!alive || !foreground || !sending.get()) return@execute
+                if (!alive || !foreground || !sending.get() || stopping.get()) return@execute
                 audio.startRecording(); report("CONNECTED · 正在向电脑发送麦克风")
                 val buffer = ByteArray(1280)
                 while (sending.get() && alive) {
@@ -132,17 +140,38 @@ open class RemoteMicrophoneActivity : Activity() {
                 }
             }
             finally { sending.set(false); recorder = null; runCatching { audio?.stop() }; audio?.release() }
-        }
+        } } catch (_: RejectedExecutionException) { sending.set(false) }
     }
     /** Stop the OS recorder immediately, BEFORE waiting behind any network work. */
     private fun stopCapture(unbind: Boolean) {
         if (unbind) bound = false
-        sending.set(false); runCatching { recorder?.stop() }
-        val executor = if (unbind) revoker else worker
-        executor.execute {
-            try { call(action(if (unbind) "unbind" else "stop")); report(if (unbind) "UNBOUND · 录音、连接和内存凭据已撤销" else "CONNECTED · 电脑正在识别并上屏") }
-            catch (_: Exception) { if (unbind) report("解绑失败，请重试"); else report("已停止本机采音") }
-            finally { if (unbind) bound = false }
+        // Revoke sending BEFORE recorder.stop(), and (ordinary stop only)
+        // close the stopping gate BEFORE queueing the native stop.
+        sending.set(false)
+        // Unbind is independent: it never claims, waits on, or is deduped by
+        // the ordinary-stop gate, so it always reaches the revoker at once.
+        val claimed = !unbind && stopping.compareAndSet(false, true)
+        runCatching { recorder?.stop() }
+        if (unbind) {
+            try {
+                revoker.execute {
+                    try { call(action("unbind")); report("UNBOUND · 录音、连接和内存凭据已撤销") }
+                    catch (_: Exception) { report("解绑失败，请重试") }
+                    finally { bound = false }
+                }
+            } catch (_: RejectedExecutionException) { bound = false }
+        } else if (claimed) {
+            // Duplicate ordinary stops while one is in flight claim nothing
+            // and queue nothing. The single queued stop runs on the serial
+            // worker after capture has ended (worker guarantee) and releases
+            // the gate in finally, even if the native stop throws.
+            try {
+                worker.execute {
+                    try { call(action("stop")); report("CONNECTED · 电脑正在识别并上屏") }
+                    catch (_: Exception) { report("已停止本机采音") }
+                    finally { stopping.set(false) }
+                }
+            } catch (_: RejectedExecutionException) { stopping.set(false) }
         }
         if (unbind) { code.text.clear(); fingerprint = null }
     }
