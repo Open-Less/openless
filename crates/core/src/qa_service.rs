@@ -79,6 +79,7 @@ struct CancelContext {
     conversation_id: Option<SessionId>,
     expected_preview_session_id: Option<SessionId>,
     bound_preview: Option<BoundEditPreview>,
+    preview_edit_cancel: Option<BoxFuture<'static, Result<(), BackendError>>>,
     host_result: Result<(), BackendError>,
     clear: bool,
 }
@@ -245,6 +246,20 @@ impl QaService {
         stage: QaFailureStage,
         error: &BackendError,
     ) {
+        let edit_owner = {
+            let state = self.state.lock().expect("QA state lock poisoned");
+            (state.snapshot.session_id == Some(session_id)
+                && state.snapshot.edit_instruction_mode
+                && matches!(
+                    state.snapshot.phase,
+                    QaPhase::Recording | QaPhase::Thinking | QaPhase::AwaitingApproval
+                ))
+            .then_some(state.snapshot.conversation_id)
+            .flatten()
+        };
+        if let Some(owner) = edit_owner {
+            self.cancel_preview_edit_best_effort(owner).await;
+        }
         let live_bound_preview = self.live_bound_preview_for_active(session_id).await;
         self.apply_failure(session_id, stage, error, live_bound_preview.as_ref());
     }
@@ -935,7 +950,7 @@ impl QaService {
                                             conversation_id: request.conversation_id,
                                             selection_voice_session_id: result.preview.session_id,
                                         });
-                                        Ok((result.answer_text(), true, result.replaced_existing))
+                                        Ok((result.answer_text(), true, result.preview.can_revert))
                                     }
                                     Err(error) => {
                                         failure_stage = QaFailureStage::TargetBinding;
@@ -1172,6 +1187,7 @@ impl QaService {
             conversation_id,
             expected_preview_session_id,
             bound_preview,
+            preview_edit_owner,
             publish_cancelled,
         ) = {
             let mut state = self.state.lock().expect("QA state lock poisoned");
@@ -1214,24 +1230,31 @@ impl QaService {
             }
             state.snapshot.pending_approval_token = None;
             state.snapshot.last_error = None;
-            let (conversation_id, expected_preview_session_id, bound_preview) = if clear {
-                let conv = state.snapshot.conversation_id.take();
-                let expected = state
-                    .active_edit_preview
-                    .take()
-                    .and_then(|bound| conv.and_then(|cid| bound.expected_session_for(cid)));
-                (conv, expected, None)
-            } else {
-                let bound = (publish_cancelled && state.snapshot.edit_instruction_mode)
-                    .then(|| {
-                        let conv = state.snapshot.conversation_id?;
-                        state
-                            .active_edit_preview
-                            .filter(|bound| bound.expected_session_for(conv).is_some())
-                    })
-                    .flatten();
-                (None, None, bound)
-            };
+            let (conversation_id, expected_preview_session_id, bound_preview, preview_edit_owner) =
+                if clear {
+                    let conv = state.snapshot.conversation_id.take();
+                    let expected = state
+                        .active_edit_preview
+                        .take()
+                        .and_then(|bound| conv.and_then(|cid| bound.expected_session_for(cid)));
+                    let edit_owner = runtime_session_id.and(conv);
+                    (conv, expected, None, edit_owner)
+                } else {
+                    let bound = (publish_cancelled && state.snapshot.edit_instruction_mode)
+                        .then(|| {
+                            let conv = state.snapshot.conversation_id?;
+                            state
+                                .active_edit_preview
+                                .filter(|bound| bound.expected_session_for(conv).is_some())
+                        })
+                        .flatten();
+                    let edit_owner = (publish_cancelled
+                        && runtime_session_id.is_some()
+                        && state.snapshot.edit_instruction_mode)
+                        .then_some(state.snapshot.conversation_id)
+                        .flatten();
+                    (None, None, bound, edit_owner)
+                };
             let cancelled_session_id = (!clear && publish_cancelled)
                 .then_some(active_session_id)
                 .flatten();
@@ -1241,9 +1264,15 @@ impl QaService {
                 conversation_id,
                 expected_preview_session_id,
                 bound_preview,
+                preview_edit_owner,
                 publish_cancelled,
             )
         };
+        let preview_edit_cancel = preview_edit_owner.and_then(|owner| {
+            self.selection_voice
+                .as_ref()
+                .map(|voice| voice.cancel_preview_edit(Some(owner)))
+        });
         if let Some(session_id) = requested_session_id.or(runtime_session_id) {
             self.voice_sessions.release(session_id);
         }
@@ -1275,17 +1304,34 @@ impl QaService {
             conversation_id,
             expected_preview_session_id,
             bound_preview,
+            preview_edit_cancel,
             host_result,
             clear,
         }))
     }
 
     async fn finish_cancel(&self, context: CancelContext) -> Result<(), BackendError> {
-        let runtime_result = if let Some(session_id) = context.runtime_session_id {
-            self.runtime.cancel(session_id).await
-        } else {
-            Ok(())
+        let runtime_cancel = async {
+            if let Some(session_id) = context.runtime_session_id {
+                self.runtime.cancel(session_id).await
+            } else {
+                Ok(())
+            }
         };
+        let preview_edit_cancel = async {
+            if let Some(cancel_edit) = context.preview_edit_cancel {
+                if let Err(error) = cancel_edit.await {
+                    if error.code != BackendErrorCode::Unsupported {
+                        log::warn!(
+                            "failed to cancel in-flight QA preview edit ({:?}): {error}",
+                            error.code
+                        );
+                    }
+                }
+            }
+        };
+        let (runtime_result, ()) =
+            futures_util::future::join(runtime_cancel, preview_edit_cancel).await;
         if context.clear {
             self.clear_edit_preview_if_matches(
                 context.conversation_id,
@@ -1322,6 +1368,23 @@ impl QaService {
         }
         context.host_result?;
         runtime_result
+    }
+
+    async fn cancel_preview_edit_best_effort(&self, conversation_id: SessionId) {
+        let Some(selection_voice) = &self.selection_voice else {
+            return;
+        };
+        if let Err(error) = selection_voice
+            .cancel_preview_edit(Some(conversation_id))
+            .await
+        {
+            if error.code != BackendErrorCode::Unsupported {
+                log::warn!(
+                    "failed to cancel in-flight QA preview edit ({:?}): {error}",
+                    error.code
+                );
+            }
+        }
     }
 
     async fn cancel_runtime_best_effort(&self, session_id: SessionId) {
@@ -1696,7 +1759,7 @@ impl QaApi for QaService {
                 state.snapshot.phase = QaPhase::Completed;
                 state.snapshot.last_error = None;
                 state.snapshot.edit_apply_available = true;
-                state.snapshot.edit_revert_available = false;
+                state.snapshot.edit_revert_available = preview.can_revert;
                 publish_qa_snapshot(
                     &service.event_publisher(),
                     &state.snapshot,

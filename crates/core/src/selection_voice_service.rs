@@ -38,10 +38,89 @@ use crate::types::{
 use crate::{ActivityStore, CorrectionRuleStore, DictionaryStore, HistoryStore, PreferencesStore};
 
 #[derive(Debug, Clone)]
+struct ActivePreviewEdit {
+    request_id: SessionId,
+    cancel_tx: tokio::sync::watch::Sender<bool>,
+}
+
+impl ActivePreviewEdit {
+    fn new() -> (Self, tokio::sync::watch::Receiver<bool>) {
+        let (cancel_tx, cancel_rx) = tokio::sync::watch::channel(false);
+        (
+            Self {
+                request_id: SessionId::new(),
+                cancel_tx,
+            },
+            cancel_rx,
+        )
+    }
+
+    fn cancel(&self) {
+        let _ = self.cancel_tx.send(true);
+    }
+}
+
+async fn wait_cancelled(rx: &mut tokio::sync::watch::Receiver<bool>) {
+    if *rx.borrow() {
+        return;
+    }
+    while rx.changed().await.is_ok() {
+        if *rx.borrow() {
+            return;
+        }
+    }
+}
+
+struct ActivePreviewEditGuard {
+    state: Arc<RwLock<SelectionVoiceState>>,
+    session_id: SessionId,
+    owner_session_id: Option<SessionId>,
+    request_id: SessionId,
+    completed: bool,
+}
+
+impl ActivePreviewEditGuard {
+    fn disarm(&mut self) {
+        self.completed = true;
+    }
+}
+
+impl Drop for ActivePreviewEditGuard {
+    fn drop(&mut self) {
+        if self.completed {
+            return;
+        }
+        if let Ok(mut state) = self.state.write() {
+            if state.session_id == Some(self.session_id) {
+                if let Some(preview) = state.preview.as_mut() {
+                    if preview.owner_session_id == self.owner_session_id
+                        && preview
+                            .active_edit
+                            .as_ref()
+                            .is_some_and(|active| active.request_id == self.request_id)
+                    {
+                        preview.active_edit = None;
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
 struct StoredPreview {
     owner_session_id: Option<SessionId>,
     revisions: PreviewRevisions,
     summary: Option<String>,
+    active_edit: Option<ActivePreviewEdit>,
+}
+
+impl StoredPreview {
+    fn cancel_active_edit(&mut self) -> Option<SessionId> {
+        let active = self.active_edit.take()?;
+        active.cancel();
+        Some(active.request_id)
+    }
 }
 
 #[derive(Default)]
@@ -353,6 +432,97 @@ impl SelectionVoiceService {
         }
         state.original_clipboard_revision = revision;
         Ok(())
+    }
+
+    fn begin_existing_preview_edit(
+        &self,
+        owner_session_id: Option<SessionId>,
+    ) -> Result<
+        Option<(
+            SessionId,
+            String,
+            SessionId,
+            tokio::sync::watch::Receiver<bool>,
+        )>,
+        BackendError,
+    > {
+        let mut state = self
+            .state
+            .write()
+            .expect("selection voice state lock poisoned");
+        if state.phase != SelectionVoicePhase::Preview {
+            return Ok(None);
+        }
+        let Some(session_id) = state.session_id else {
+            return Ok(None);
+        };
+        let Some(preview) = state
+            .preview
+            .as_mut()
+            .filter(|preview| preview.owner_session_id == owner_session_id)
+        else {
+            return Ok(None);
+        };
+        if preview.active_edit.is_some() {
+            return Err(BackendError::new(
+                BackendErrorCode::Busy,
+                "a selection voice preview edit is already in progress",
+            ));
+        }
+        let draft = preview.revisions.current().to_string();
+        let (active, cancel_rx) = ActivePreviewEdit::new();
+        let request_id = active.request_id;
+        preview.active_edit = Some(active);
+        Ok(Some((session_id, draft, request_id, cancel_rx)))
+    }
+
+    fn commit_existing_preview_edit(
+        &self,
+        session_id: SessionId,
+        owner_session_id: Option<SessionId>,
+        request_id: SessionId,
+        text: String,
+        summary: Option<String>,
+    ) -> Result<SelectionVoicePreview, BackendError> {
+        if text.trim().is_empty() {
+            return Err(BackendError::new(
+                BackendErrorCode::InvalidArgument,
+                "selection voice preview must not be empty",
+            ));
+        }
+        let mut state = self
+            .state
+            .write()
+            .expect("selection voice state lock poisoned");
+        if state.session_id != Some(session_id) || state.phase != SelectionVoicePhase::Preview {
+            return Err(cancelled("selection voice preview edit was cancelled"));
+        }
+        let preview = state
+            .preview
+            .as_mut()
+            .filter(|preview| preview.owner_session_id == owner_session_id)
+            .ok_or_else(|| cancelled("selection voice preview owner is stale"))?;
+        if !preview
+            .active_edit
+            .as_ref()
+            .is_some_and(|active| active.request_id == request_id)
+        {
+            return Err(cancelled("selection voice preview edit was cancelled"));
+        }
+        preview.active_edit = None;
+        preview.revisions.push(text);
+        preview.summary = summary;
+        let snapshot = state.snapshot();
+        let updated = snapshot
+            .preview
+            .clone()
+            .ok_or_else(|| invalid_state("selection voice preview is unavailable"))?;
+        drop(state);
+        self.events.publish(
+            Some(session_id),
+            BackendEventKind::SelectionVoiceStateChanged(snapshot),
+        );
+        Ok(updated)
     }
 
     /// Generates draft text for Compose intent and transitions to ReadyToApply.
@@ -1541,16 +1711,31 @@ impl SelectionVoiceApi for SelectionVoiceService {
                 ));
             }
             let owner = Some(request.owner_session_id);
-            if let Some(existing) = service.preview(owner).await? {
-                let (text, summary) = service
-                    .workflow
-                    .generate_preview(existing.session_id, &existing.text, &instruction)
-                    .await?;
-                service.replace_preview(owner, text, summary).await?;
+            if let Some((session_id, draft, request_id, mut cancel_rx)) =
+                service.begin_existing_preview_edit(owner)?
+            {
+                let mut guard = ActivePreviewEditGuard {
+                    state: Arc::clone(&service.state),
+                    session_id,
+                    owner_session_id: owner,
+                    request_id,
+                    completed: false,
+                };
+                let (text, summary) = tokio::select! {
+                    biased;
+                    _ = wait_cancelled(&mut cancel_rx) => {
+                        return Err(cancelled("selection voice preview edit was cancelled"));
+                    }
+                    generated = service
+                        .workflow
+                        .generate_preview(request_id, &draft, &instruction) =>
+                    {
+                        generated?
+                    }
+                };
                 let preview = service
-                    .preview(owner)
-                    .await?
-                    .ok_or_else(|| invalid_state("selection voice preview is unavailable"))?;
+                    .commit_existing_preview_edit(session_id, owner, request_id, text, summary)?;
+                guard.disarm();
                 return Ok(SelectionVoiceEditPreviewResult {
                     preview,
                     replaced_existing: true,
@@ -1633,6 +1818,35 @@ impl SelectionVoiceApi for SelectionVoiceService {
                 replaced_existing: false,
             })
         })
+    }
+
+    fn cancel_preview_edit(
+        &self,
+        owner_session_id: Option<SessionId>,
+    ) -> BoxFuture<'static, Result<(), BackendError>> {
+        let cancelled_request = {
+            let mut state = self
+                .state
+                .write()
+                .expect("selection voice state lock poisoned");
+            if state.phase == SelectionVoicePhase::Preview {
+                state
+                    .preview
+                    .as_mut()
+                    .filter(|preview| preview.owner_session_id == owner_session_id)
+                    .and_then(StoredPreview::cancel_active_edit)
+            } else {
+                None
+            }
+        };
+        let Some(request_id) = cancelled_request else {
+            return Box::pin(async { Ok(()) });
+        };
+        let Some(polisher) = self.workflow.polisher.clone() else {
+            return Box::pin(async { Ok(()) });
+        };
+        self.runtime_work
+            .cleanup(Box::pin(async move { polisher.cancel(request_id).await }))
     }
 
     fn voice_edit_plan(
@@ -1737,6 +1951,7 @@ impl SelectionVoiceApi for SelectionVoiceService {
                 owner_session_id: update.owner_session_id,
                 revisions: PreviewRevisions::new(update.text),
                 summary: update.summary,
+                active_edit: None,
             });
             state.phase = SelectionVoicePhase::Preview;
             voice_sessions.release(update.session_id);
@@ -1771,6 +1986,12 @@ impl SelectionVoiceApi for SelectionVoiceService {
                 return Err(invalid_state("selection voice preview is unavailable"));
             }
             let preview = matching_preview_mut(&mut state, owner_session_id)?;
+            if preview.active_edit.is_some() {
+                return Err(BackendError::new(
+                    BackendErrorCode::Busy,
+                    "a selection voice preview edit is already in progress",
+                ));
+            }
             preview.revisions.push(text);
             preview.summary = summary;
             let session_id = state.session_id;
@@ -1809,6 +2030,12 @@ impl SelectionVoiceApi for SelectionVoiceService {
             return Err(invalid_state("selection voice preview is unavailable"));
         }
         let preview = matching_preview_mut(&mut state, owner_session_id)?;
+        if preview.active_edit.is_some() {
+            return Err(BackendError::new(
+                BackendErrorCode::Busy,
+                "a selection voice preview edit is already in progress",
+            ));
+        }
         preview
             .revisions
             .undo()
@@ -1849,6 +2076,12 @@ impl SelectionVoiceApi for SelectionVoiceService {
         }
         let summary = {
             let preview = matching_preview_mut(&mut state, owner_session_id)?;
+            if preview.active_edit.is_some() {
+                return Err(BackendError::new(
+                    BackendErrorCode::Busy,
+                    "a selection voice preview edit is already in progress",
+                ));
+            }
             preview.revisions.replace_current(replacement_text.clone());
             preview.summary.clone()
         };
@@ -1975,6 +2208,9 @@ impl SelectionVoiceApi for SelectionVoiceService {
                 }
                 state.phase = SelectionVoicePhase::Completed;
                 state.intent_prompt = None;
+                if let Some(preview) = state.preview.as_mut() {
+                    preview.cancel_active_edit();
+                }
                 state.preview = None;
                 state.applying_ticket = None;
                 (state.snapshot(), std::mem::take(&mut state.native_target))
@@ -2003,7 +2239,7 @@ impl SelectionVoiceApi for SelectionVoiceService {
         let target = self.workflow.runtime.clone();
         let applying_work = Arc::clone(&self.applying_work);
         self.runtime_work.cleanup(Box::pin(async move {
-            let (active_session, snapshot, control, native) = {
+            let (active_session, cancelled_edit_request, snapshot, control, native) = {
                 let mut state = state.write().expect("selection voice state lock poisoned");
                 let Some(active_session) = state.session_id else {
                     return Ok(());
@@ -2029,11 +2265,16 @@ impl SelectionVoiceApi for SelectionVoiceService {
                             .remove(&ticket.ticket_id);
                     }
                 }
+                let cancelled_edit_request = state
+                    .preview
+                    .as_mut()
+                    .and_then(StoredPreview::cancel_active_edit);
                 state.phase = SelectionVoicePhase::Cancelled;
                 state.intent_prompt = None;
                 state.preview = None;
                 (
                     active_session,
+                    cancelled_edit_request,
                     state.snapshot(),
                     state.recording_control.take(),
                     std::mem::take(&mut state.native_target),
@@ -2055,6 +2296,13 @@ impl SelectionVoiceApi for SelectionVoiceService {
                 let _ = runtime.cancel(active_session).await;
             }
             if let Some(polisher) = polisher {
+                if let Some(request_id) = cancelled_edit_request {
+                    if let Err(error) = polisher.cancel(request_id).await {
+                        log::warn!(
+                            "failed to cancel selection voice preview edit request: {error}"
+                        );
+                    }
+                }
                 if let Err(error) = polisher.cancel(active_session).await {
                     log::warn!("failed to cancel selection voice model request: {error}");
                 }
@@ -2093,4 +2341,120 @@ fn invalid_state(message: &'static str) -> BackendError {
 
 fn cancelled(message: &'static str) -> BackendError {
     BackendError::new(BackendErrorCode::Cancelled, message)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ports::InsertOutcome;
+    use crate::testing::{FixtureSelectionRuntime, FixtureTextPolisher};
+
+    fn test_service(data_dir: &std::path::Path) -> SelectionVoiceService {
+        openless_adapters_storage::filesystem::install();
+        let config = Arc::new(crate::BackendConfig {
+            data_dir: data_dir.to_path_buf(),
+            ..crate::BackendConfig::default()
+        });
+        let repos = crate::BackendRepositories::open(data_dir, &config.platform_profile).unwrap();
+        let events = BackendEventPublisher::new(Arc::new(crate::events::EventBus::new(32)));
+        SelectionVoiceService::new(
+            config,
+            events,
+            repos.preferences,
+            repos.history,
+            Arc::new(AtomicU64::new(0)),
+            Arc::new(crate::config::SystemClock),
+            repos.vocabulary,
+            Arc::new(AtomicU64::new(0)),
+            repos.correction_rules,
+            repos.activity,
+            Arc::new(crate::credentials::UnsupportedCredentialStore),
+            repos.style_packs,
+            Some(Arc::new(FixtureTextPolisher::successful("unused"))),
+            Arc::new(crate::voice_session::VoiceSessionGate::default()),
+            Some(Arc::new(FixtureSelectionRuntime::successful(
+                SelectionCapture {
+                    text: "source".into(),
+                    source_app: Some("Editor".into()),
+                },
+                InsertOutcome::Inserted,
+            ))),
+        )
+    }
+
+    #[tokio::test]
+    async fn late_commit_and_stale_guard_drop_cannot_pollute_preview_or_clear_newer_edit() {
+        let data_dir = std::env::temp_dir().join(format!(
+            "openless-selection-voice-unit-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        let service = test_service(&data_dir);
+        let owner = Some(SessionId::new());
+        let session_id = service
+            .begin(SelectionCapture {
+                text: "source".into(),
+                source_app: Some("Editor".into()),
+            })
+            .await
+            .unwrap();
+        service.mark_processing(session_id).await.unwrap();
+        service
+            .set_preview(SelectionVoicePreviewUpdate {
+                session_id,
+                owner_session_id: owner,
+                text: "V1".into(),
+                summary: None,
+            })
+            .await
+            .unwrap();
+
+        let (sid1, draft1, req1, _rx1) = service
+            .begin_existing_preview_edit(owner)
+            .unwrap()
+            .expect("must claim existing preview");
+        assert_eq!(sid1, session_id);
+        assert_eq!(draft1, "V1");
+        let stale_guard = ActivePreviewEditGuard {
+            state: Arc::clone(&service.state),
+            session_id,
+            owner_session_id: owner,
+            request_id: req1,
+            completed: false,
+        };
+
+        // Cancelling the edit invalidates req1 without dropping the preview.
+        service.cancel_preview_edit(owner).await.unwrap();
+        assert_eq!(
+            service
+                .commit_existing_preview_edit(session_id, owner, req1, "LATE".into(), None)
+                .unwrap_err()
+                .code,
+            BackendErrorCode::Cancelled
+        );
+        let preview = service.preview(owner).await.unwrap().unwrap();
+        assert_eq!(preview.text, "V1");
+        assert!(!preview.can_revert);
+
+        // Start req2, then drop stale_guard for req1: req2 must stay active and committable.
+        let (_, _, req2, _rx2) = service
+            .begin_existing_preview_edit(owner)
+            .unwrap()
+            .expect("retry after cancel must claim immediately");
+        assert_ne!(req1, req2);
+        drop(stale_guard);
+        assert_eq!(
+            service
+                .commit_existing_preview_edit(session_id, owner, req1, "LATE2".into(), None)
+                .unwrap_err()
+                .code,
+            BackendErrorCode::Cancelled
+        );
+        let committed = service
+            .commit_existing_preview_edit(session_id, owner, req2, "V2".into(), None)
+            .unwrap();
+        assert_eq!(committed.text, "V2");
+        assert!(committed.can_revert);
+
+        let _ = std::fs::remove_dir_all(data_dir);
+    }
 }

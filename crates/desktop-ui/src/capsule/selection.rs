@@ -113,7 +113,7 @@ impl Workspace {
             .map(|rev| (rev.can_undo, rev.can_redo))
             .unwrap_or((false, false));
         let cancel_on_drop = Arc::new(AtomicBool::new(true));
-        match Draft::open_with_error(
+        let opened = Draft::open_with_error(
             self.desktop.clone(),
             DraftPayload {
                 id,
@@ -127,16 +127,42 @@ impl Workspace {
             self.lang,
             self.p,
             cx,
-        ) {
+        );
+        self.finish_selection_preview_open(id, opened, cancel_on_drop, cx);
+    }
+
+    fn finish_selection_preview_open(
+        &mut self,
+        id: SessionId,
+        opened: anyhow::Result<ToolWindow<Draft>>,
+        cancel_on_drop: Arc<AtomicBool>,
+        cx: &mut Context<Self>,
+    ) {
+        match opened {
             Ok(window) => {
                 self.overlay.selection = Some(Preview {
                     id,
                     window,
                     cancel_on_drop,
                 });
+                if self.overlay.selection_pending == Some(id) {
+                    self.overlay.selection_pending = None;
+                }
+                let session_id = id.to_string();
+                if self.overlay.frame.as_ref().is_some_and(|f| {
+                    f.state.selection_polish && !f.leaving && f.session_id == session_id
+                }) {
+                    self.dismiss_after(0, cx);
+                }
             }
             Err(e) => {
                 self.toast(e.to_string(), true, cx);
+                if let Ok(runtime) = tokio::runtime::Handle::try_current() {
+                    let core = self.desktop.core.clone();
+                    runtime.spawn(async move {
+                        let _ = core.services().selection.cancel(Some(id)).await;
+                    });
+                }
             }
         }
     }
@@ -197,7 +223,7 @@ impl Workspace {
                 }
             };
         let cancel_on_drop = Arc::new(AtomicBool::new(true));
-        match Draft::open(
+        let opened = Draft::open(
             self.desktop.clone(),
             id,
             selection.source_text.clone().unwrap_or_default(),
@@ -208,30 +234,8 @@ impl Workspace {
             self.lang,
             self.p,
             cx,
-        ) {
-            Ok(window) => {
-                self.overlay.selection = Some(Preview {
-                    id,
-                    window,
-                    cancel_on_drop,
-                });
-                if self
-                    .overlay
-                    .frame
-                    .as_ref()
-                    .is_some_and(|f| f.state.selection_polish && !f.leaving)
-                {
-                    self.dismiss_after(0, cx);
-                }
-            }
-            Err(e) => {
-                self.toast(e.to_string(), true, cx);
-                let core = self.desktop.core.clone();
-                tokio::spawn(async move {
-                    let _ = core.services().selection.cancel(Some(id)).await;
-                });
-            }
-        }
+        );
+        self.finish_selection_preview_open(id, opened, cancel_on_drop, cx);
     }
 }
 

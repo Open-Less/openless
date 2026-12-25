@@ -148,6 +148,9 @@ impl QaRuntimeAdapter for RecordingQaRuntime {
 
 struct ScriptedPolisher {
     prompts: Mutex<Vec<String>>,
+    seen_sessions: Mutex<Vec<SessionId>>,
+    cancelled_sessions: Mutex<Vec<SessionId>>,
+    active_sessions: Arc<Mutex<std::collections::HashSet<SessionId>>>,
     outputs: Mutex<std::collections::VecDeque<Result<String, BackendError>>>,
     block_next: AtomicBool,
     entered: Arc<tokio::sync::Notify>,
@@ -158,11 +161,28 @@ impl Default for ScriptedPolisher {
     fn default() -> Self {
         Self {
             prompts: Mutex::new(Vec::new()),
+            seen_sessions: Mutex::new(Vec::new()),
+            cancelled_sessions: Mutex::new(Vec::new()),
+            active_sessions: Arc::new(Mutex::new(std::collections::HashSet::new())),
             outputs: Mutex::new(std::collections::VecDeque::new()),
             block_next: AtomicBool::new(false),
             entered: Arc::new(tokio::sync::Notify::new()),
             release: Arc::new(tokio::sync::Notify::new()),
         }
+    }
+}
+
+struct ActivePolisherSession {
+    active_sessions: Arc<Mutex<std::collections::HashSet<SessionId>>>,
+    session_id: SessionId,
+}
+
+impl Drop for ActivePolisherSession {
+    fn drop(&mut self) {
+        self.active_sessions
+            .lock()
+            .unwrap()
+            .remove(&self.session_id);
     }
 }
 
@@ -181,11 +201,20 @@ impl ScriptedPolisher {
 impl TextPolisher for ScriptedPolisher {
     fn polish(
         &self,
-        _session_id: SessionId,
+        session_id: SessionId,
         _context: Arc<DictationContext>,
         input: String,
         _stream: Arc<dyn TextStreamSink>,
     ) -> BoxFuture<'static, Result<PolishOutput, BackendError>> {
+        if !self.active_sessions.lock().unwrap().insert(session_id) {
+            return Box::pin(async {
+                Err(BackendError::new(
+                    BackendErrorCode::Busy,
+                    "polish request already exists for this session",
+                ))
+            });
+        }
+        self.seen_sessions.lock().unwrap().push(session_id);
         self.prompts.lock().unwrap().push(input);
         let result = self
             .outputs
@@ -196,7 +225,12 @@ impl TextPolisher for ScriptedPolisher {
         let block = self.block_next.swap(false, Ordering::SeqCst);
         let entered = Arc::clone(&self.entered);
         let release = Arc::clone(&self.release);
+        let active_guard = ActivePolisherSession {
+            active_sessions: Arc::clone(&self.active_sessions),
+            session_id,
+        };
         Box::pin(async move {
+            let _active_guard = active_guard;
             if block {
                 entered.notify_one();
                 release.notified().await;
@@ -205,7 +239,8 @@ impl TextPolisher for ScriptedPolisher {
         })
     }
 
-    fn cancel(&self, _session_id: SessionId) -> BoxFuture<'static, Result<(), BackendError>> {
+    fn cancel(&self, session_id: SessionId) -> BoxFuture<'static, Result<(), BackendError>> {
+        self.cancelled_sessions.lock().unwrap().push(session_id);
         Box::pin(async { Ok(()) })
     }
 }
@@ -1080,6 +1115,269 @@ async fn cancelled_inflight_followup_pops_pending_user_and_restores_apply_and_re
         .unwrap();
     assert_eq!(ticket.session_id, sel_id);
     assert_eq!(ticket.owner_session_id, Some(conv_id));
+    let _ = std::fs::remove_dir_all(data_dir);
+}
+
+#[tokio::test]
+async fn cancel_during_model_await_blocks_late_pollution_cancels_polisher_and_allows_immediate_retry(
+) {
+    let runtime = Arc::new(RecordingQaRuntime::default());
+    let polisher = Arc::new(ScriptedPolisher::default());
+    let (backend, data_dir) = backend(runtime.clone(), polisher.clone());
+    let (sel_id, conv_id) = start_translated_preview(&backend, &polisher).await;
+
+    polisher.push_rewrite("V2 concise.");
+    backend
+        .services()
+        .qa
+        .submit_text("再精简一些".into())
+        .await
+        .unwrap();
+
+    // Block truly inside polisher.polish().await with a SUCCESSFUL late rewrite queued.
+    polisher.block_next.store(true, Ordering::SeqCst);
+    polisher.push_rewrite("LATE POLLUTED RESULT");
+    let qa = Arc::clone(&backend.services().qa);
+    let followup = tokio::spawn(async move { qa.submit_text("慢速后续指令".into()).await });
+    wait_notified(&polisher.entered, "model await for follow-up").await;
+
+    let cancelled_request_id = *polisher
+        .seen_sessions
+        .lock()
+        .unwrap()
+        .last()
+        .expect("polisher must have seen the follow-up request");
+    let cancelled_turn = backend
+        .services()
+        .qa
+        .snapshot()
+        .await
+        .unwrap()
+        .session_id
+        .unwrap();
+
+    // Non-clear cancel must cancel the preview's polisher request without dropping the preview.
+    backend
+        .services()
+        .qa
+        .cancel(Some(cancelled_turn))
+        .await
+        .unwrap();
+    // Must exit with Cancelled immediately without waiting for the blocked model response.
+    assert_eq!(
+        tokio::time::timeout(WAIT_LIMIT, followup)
+            .await
+            .expect("cancelled follow-up must return promptly")
+            .unwrap()
+            .unwrap_err()
+            .code,
+        BackendErrorCode::Cancelled
+    );
+    polisher.release.notify_one();
+
+    assert!(
+        polisher
+            .cancelled_sessions
+            .lock()
+            .unwrap()
+            .contains(&cancelled_request_id),
+        "non-clear QA cancel must forward polisher.cancel for the in-flight preview edit"
+    );
+    let preview = backend
+        .services()
+        .selection_voice
+        .preview(Some(conv_id))
+        .await
+        .unwrap()
+        .expect("non-clear cancel must never drop the live preview");
+    assert_eq!(preview.session_id, sel_id);
+    assert_eq!(preview.text, "V2 concise.");
+    assert!(preview.can_revert);
+
+    let cancelled_snap = backend.services().qa.snapshot().await.unwrap();
+    assert_eq!(cancelled_snap.phase, QaPhase::Cancelled);
+    assert!(cancelled_snap.edit_apply_available);
+    assert!(cancelled_snap.edit_revert_available);
+    assert_eq!(
+        cancelled_snap.messages.last().unwrap().content,
+        "V2 concise."
+    );
+
+    // Immediate retry must succeed without Busy, edit V2 (never late pollution), and use a fresh request id.
+    polisher.push_rewrite("Retried V3.");
+    backend
+        .services()
+        .qa
+        .submit_text("立即重试".into())
+        .await
+        .unwrap();
+    let retry_request_id = *polisher.seen_sessions.lock().unwrap().last().unwrap();
+    assert_ne!(retry_request_id, cancelled_request_id);
+    let last_prompt = polisher.prompts.lock().unwrap().last().unwrap().clone();
+    assert!(last_prompt.contains("V2 concise."));
+    assert!(!last_prompt.contains("LATE POLLUTED RESULT"));
+
+    // Verify revision stack contains ONLY [V1, V2, Retried V3] (no polluted entry).
+    let retry_turn = backend
+        .services()
+        .qa
+        .snapshot()
+        .await
+        .unwrap()
+        .session_id
+        .unwrap();
+    backend
+        .services()
+        .qa
+        .revert_edit_preview(retry_turn)
+        .await
+        .unwrap();
+    assert_eq!(
+        backend
+            .services()
+            .selection_voice
+            .preview(Some(conv_id))
+            .await
+            .unwrap()
+            .unwrap()
+            .text,
+        "V2 concise."
+    );
+    backend
+        .services()
+        .qa
+        .revert_edit_preview(retry_turn)
+        .await
+        .unwrap();
+    let at_v1 = backend
+        .services()
+        .selection_voice
+        .preview(Some(conv_id))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(at_v1.text, "This is the translated English draft.");
+    assert!(!at_v1.can_revert);
+
+    let _ = std::fs::remove_dir_all(data_dir);
+}
+
+#[tokio::test]
+async fn multi_step_qa_revert_tracks_can_revert_from_v3_to_v2_to_v1() {
+    let runtime = Arc::new(RecordingQaRuntime::default());
+    let polisher = Arc::new(ScriptedPolisher::default());
+    let (backend, data_dir) = backend(runtime.clone(), polisher.clone());
+    let (_sel_id, conv_id) = start_translated_preview(&backend, &polisher).await;
+
+    polisher.push_rewrite("V2 concise.");
+    backend
+        .services()
+        .qa
+        .submit_text("再精简一些".into())
+        .await
+        .unwrap();
+
+    polisher.push_rewrite("V3 polished.");
+    backend
+        .services()
+        .qa
+        .submit_text("更正式一些".into())
+        .await
+        .unwrap();
+
+    let v3_snap = backend.services().qa.snapshot().await.unwrap();
+    let v3_turn = v3_snap.session_id.unwrap();
+    assert!(v3_snap.edit_apply_available);
+    assert!(v3_snap.edit_revert_available);
+
+    // V3 -> V2: V1 is still below V2, so edit_revert_available must stay true.
+    backend
+        .services()
+        .qa
+        .revert_edit_preview(v3_turn)
+        .await
+        .unwrap();
+    let v2_snap = backend.services().qa.snapshot().await.unwrap();
+    assert_eq!(v2_snap.phase, QaPhase::Completed);
+    assert_eq!(v2_snap.messages.last().unwrap().content, "V2 concise.");
+    assert!(v2_snap.edit_apply_available);
+    assert!(v2_snap.edit_revert_available);
+    let v2_preview = backend
+        .services()
+        .selection_voice
+        .preview(Some(conv_id))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(v2_preview.text, "V2 concise.");
+    assert!(v2_preview.can_revert);
+    let v2_event = backend
+        .replay_events_after(0)
+        .events
+        .into_iter()
+        .rev()
+        .find_map(|event| match event.kind {
+            crate::events::BackendEventKind::QaState(state)
+                if state.kind == crate::events::QaStateKind::Answer =>
+            {
+                Some(state)
+            }
+            _ => None,
+        })
+        .expect("revert to V2 must emit answer state event");
+    assert_eq!(v2_event.edit_revert_available, Some(true));
+
+    // V2 -> V1: root reached, so edit_revert_available must become false.
+    backend
+        .services()
+        .qa
+        .revert_edit_preview(v3_turn)
+        .await
+        .unwrap();
+    let v1_snap = backend.services().qa.snapshot().await.unwrap();
+    assert_eq!(v1_snap.phase, QaPhase::Completed);
+    assert_eq!(
+        v1_snap.messages.last().unwrap().content,
+        "This is the translated English draft."
+    );
+    assert!(v1_snap.edit_apply_available);
+    assert!(!v1_snap.edit_revert_available);
+    let v1_preview = backend
+        .services()
+        .selection_voice
+        .preview(Some(conv_id))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(v1_preview.text, "This is the translated English draft.");
+    assert!(!v1_preview.can_revert);
+    let v1_event = backend
+        .replay_events_after(0)
+        .events
+        .into_iter()
+        .rev()
+        .find_map(|event| match event.kind {
+            crate::events::BackendEventKind::QaState(state)
+                if state.kind == crate::events::QaStateKind::Answer =>
+            {
+                Some(state)
+            }
+            _ => None,
+        })
+        .expect("revert to V1 must emit answer state event");
+    assert_eq!(v1_event.edit_revert_available, Some(false));
+
+    assert_eq!(
+        backend
+            .services()
+            .qa
+            .revert_edit_preview(v3_turn)
+            .await
+            .unwrap_err()
+            .code,
+        BackendErrorCode::InvalidState
+    );
+
     let _ = std::fs::remove_dir_all(data_dir);
 }
 

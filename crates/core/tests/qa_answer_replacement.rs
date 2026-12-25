@@ -181,7 +181,9 @@ async fn delayed_preview_revert_cannot_replace_a_new_qa_turn_or_conversation() {
         let reverted = qa.snapshot().await.unwrap();
         assert_eq!(reverted.session_id, current.session_id);
         assert_eq!(reverted.messages.last().unwrap().content, text);
-        assert!(!reverted.edit_revert_available);
+        // Without reopen, revisions [1, 2, 3, 4] revert to 3 with [1, 2] still
+        // revertible; after reopen, [3, 4] reverts to root 3.
+        assert_eq!(reverted.edit_revert_available, !reopen);
         qa.dismiss().await.unwrap();
         drop(backend);
         std::fs::remove_dir_all(data_dir).unwrap();

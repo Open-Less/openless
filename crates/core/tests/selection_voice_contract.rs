@@ -1334,3 +1334,239 @@ async fn preview_revert_supports_multi_step_history_and_fork_truncation() {
 
     let _ = std::fs::remove_dir_all(data_dir);
 }
+
+#[tokio::test]
+async fn cancel_preview_edit_blocks_late_model_output_enforces_busy_and_allows_retry() {
+    struct BlockingEditPolisher {
+        active: Arc<Mutex<std::collections::HashSet<SessionId>>>,
+        seen: Mutex<Vec<SessionId>>,
+        cancelled: Mutex<Vec<SessionId>>,
+        outcomes: Mutex<VecDeque<(bool, Result<PolishOutput, BackendError>)>>,
+        entered: Arc<tokio::sync::Notify>,
+        release: Arc<tokio::sync::Notify>,
+    }
+
+    struct ActiveGuard {
+        active: Arc<Mutex<std::collections::HashSet<SessionId>>>,
+        id: SessionId,
+    }
+
+    impl Drop for ActiveGuard {
+        fn drop(&mut self) {
+            self.active.lock().unwrap().remove(&self.id);
+        }
+    }
+
+    impl TextPolisher for BlockingEditPolisher {
+        fn polish(
+            &self,
+            session_id: SessionId,
+            _context: Arc<DictationContext>,
+            _raw_text: String,
+            _partials: Arc<dyn TextStreamSink>,
+        ) -> BoxFuture<'static, Result<PolishOutput, BackendError>> {
+            if !self.active.lock().unwrap().insert(session_id) {
+                return Box::pin(async {
+                    Err(BackendError::new(
+                        BackendErrorCode::Busy,
+                        "polish request already exists for this session",
+                    ))
+                });
+            }
+            self.seen.lock().unwrap().push(session_id);
+            let (block, result) = self
+                .outcomes
+                .lock()
+                .unwrap()
+                .pop_front()
+                .expect("missing scripted polisher outcome");
+            let entered = Arc::clone(&self.entered);
+            let release = Arc::clone(&self.release);
+            let guard = ActiveGuard {
+                active: Arc::clone(&self.active),
+                id: session_id,
+            };
+            Box::pin(async move {
+                let _guard = guard;
+                if block {
+                    entered.notify_one();
+                    release.notified().await;
+                }
+                result
+            })
+        }
+
+        fn cancel(&self, session_id: SessionId) -> BoxFuture<'static, Result<(), BackendError>> {
+            self.cancelled.lock().unwrap().push(session_id);
+            Box::pin(async { Ok(()) })
+        }
+    }
+
+    openless_adapters_storage::filesystem::install();
+    let data_dir = std::env::temp_dir().join(format!(
+        "openless-selection-voice-cancel-edit-{}",
+        uuid::Uuid::new_v4().simple()
+    ));
+    let polisher = Arc::new(BlockingEditPolisher {
+        active: Arc::new(Mutex::new(std::collections::HashSet::new())),
+        seen: Mutex::new(Vec::new()),
+        cancelled: Mutex::new(Vec::new()),
+        outcomes: Mutex::new(VecDeque::from([
+            (
+                false,
+                Ok(PolishOutput::text(
+                    "<edit_plan><full_rewrite><text>V1</text></full_rewrite></edit_plan>",
+                )),
+            ),
+            (
+                true,
+                Ok(PolishOutput::text(
+                    "<edit_plan><full_rewrite><text>LATE POLLUTION</text></full_rewrite></edit_plan>",
+                )),
+            ),
+            (
+                false,
+                Ok(PolishOutput::text(
+                    "<edit_plan><full_rewrite><text>V2 clean</text></full_rewrite></edit_plan>",
+                )),
+            ),
+        ])),
+        entered: Arc::new(tokio::sync::Notify::new()),
+        release: Arc::new(tokio::sync::Notify::new()),
+    });
+    let mut deps = BackendDependencies::unsupported();
+    deps.selection_runtime = Some(Arc::new(FixtureSelectionRuntime::successful(
+        SelectionCapture {
+            text: "source".into(),
+            source_app: Some("Editor".into()),
+        },
+        InsertOutcome::Inserted,
+    )));
+    deps.selection_polisher = Some(polisher.clone());
+    let backend = OpenLessBackend::new(
+        BackendConfig {
+            data_dir: data_dir.clone(),
+            ..BackendConfig::default()
+        },
+        deps,
+    )
+    .unwrap();
+
+    let voice = Arc::clone(&backend.services().selection_voice);
+    let owner = SessionId::new();
+    let first = voice
+        .edit_preview(SelectionVoiceEditRequest {
+            owner_session_id: owner,
+            capture: SelectionCapture {
+                text: "source".into(),
+                source_app: Some("Editor".into()),
+            },
+            instruction: "first".into(),
+        })
+        .await
+        .unwrap();
+    assert_eq!(first.preview.text, "V1");
+    assert!(!first.preview.can_revert);
+
+    let inflight = tokio::spawn({
+        let voice = Arc::clone(&voice);
+        async move {
+            voice
+                .edit_preview(SelectionVoiceEditRequest {
+                    owner_session_id: owner,
+                    capture: SelectionCapture {
+                        text: String::new(),
+                        source_app: Some("Editor".into()),
+                    },
+                    instruction: "slow follow-up".into(),
+                })
+                .await
+        }
+    });
+    tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        polisher.entered.notified(),
+    )
+    .await
+    .unwrap();
+
+    // Concurrent edit/replace/revert/apply while edit is in-flight must reject with Busy.
+    assert_eq!(
+        voice
+            .edit_preview(SelectionVoiceEditRequest {
+                owner_session_id: owner,
+                capture: SelectionCapture {
+                    text: String::new(),
+                    source_app: Some("Editor".into()),
+                },
+                instruction: "duplicate".into(),
+            })
+            .await
+            .unwrap_err()
+            .code,
+        BackendErrorCode::Busy
+    );
+    assert_eq!(
+        voice
+            .replace_preview(Some(owner), "manual".into(), None)
+            .await
+            .unwrap_err()
+            .code,
+        BackendErrorCode::Busy
+    );
+    assert_eq!(
+        voice.revert_preview(Some(owner)).unwrap_err().code,
+        BackendErrorCode::Busy
+    );
+    assert_eq!(
+        voice
+            .begin_preview_apply(Some(owner), "V1".into())
+            .unwrap_err()
+            .code,
+        BackendErrorCode::Busy
+    );
+
+    let cancelled_req = *polisher.seen.lock().unwrap().last().unwrap();
+    voice.cancel_preview_edit(Some(owner)).await.unwrap();
+    assert_eq!(
+        tokio::time::timeout(std::time::Duration::from_secs(5), inflight)
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap_err()
+            .code,
+        BackendErrorCode::Cancelled
+    );
+    polisher.release.notify_one();
+    assert_eq!(
+        polisher.cancelled.lock().unwrap().as_slice(),
+        &[cancelled_req]
+    );
+
+    // Preview survives intact without late pollution.
+    let kept = voice.preview(Some(owner)).await.unwrap().unwrap();
+    assert_eq!(kept.session_id, first.preview.session_id);
+    assert_eq!(kept.text, "V1");
+    assert!(!kept.can_revert);
+
+    // Immediate retry succeeds without Busy and builds cleanly on V1.
+    let retried = voice
+        .edit_preview(SelectionVoiceEditRequest {
+            owner_session_id: owner,
+            capture: SelectionCapture {
+                text: String::new(),
+                source_app: Some("Editor".into()),
+            },
+            instruction: "retry".into(),
+        })
+        .await
+        .unwrap();
+    assert!(retried.replaced_existing);
+    assert_eq!(retried.preview.text, "V2 clean");
+    assert!(retried.preview.can_revert);
+    let reverted = voice.revert_preview(Some(owner)).unwrap();
+    assert_eq!(reverted.text, "V1");
+    assert!(!reverted.can_revert);
+
+    let _ = std::fs::remove_dir_all(data_dir);
+}

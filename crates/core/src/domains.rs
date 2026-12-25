@@ -954,11 +954,19 @@ pub trait SelectionVoiceApi: Send + Sync {
         owner_session_id: Option<SessionId>,
     ) -> BoxFuture<'static, Result<SelectionVoiceEditAction, BackendError>>;
     /// Create the first QA-owned preview or revise the current one. The result
-    /// tells the QA host whether a one-step revert is now available.
+    /// tells the QA host whether a revert is now available.
     fn edit_preview(
         &self,
         request: SelectionVoiceEditRequest,
     ) -> BoxFuture<'static, Result<SelectionVoiceEditPreviewResult, BackendError>>;
+    /// Cancel an in-flight revision for an existing preview without closing the
+    /// preview or releasing its native target.
+    fn cancel_preview_edit(
+        &self,
+        _owner_session_id: Option<SessionId>,
+    ) -> BoxFuture<'static, Result<(), BackendError>> {
+        unsupported("selection voice")
+    }
     /// Generate and validate one deterministic EditPlan. This method never
     /// performs native insertion.
     fn voice_edit_plan(

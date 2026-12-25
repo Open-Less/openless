@@ -95,13 +95,6 @@ fn classify_selection_error(error: &BackendError) -> (Phase, &'static str, Selec
             SelectionErrorCopy::Locale("qa.failures.invalid_edit_plan"),
         );
     }
-    if error.is_target_unavailable() {
-        return (
-            default_phase,
-            "target_unavailable",
-            SelectionErrorCopy::Locale("qa.failures.target_unavailable"),
-        );
-    }
     match msg {
         "selectionPolishNoSelection"
         | "selected text must not be empty"
@@ -172,6 +165,9 @@ fn classify_selection_error(error: &BackendError) -> (Phase, &'static str, Selec
             SelectionErrorCopy::Locale("qa.failures.empty_instruction"),
         ),
         "selection voice model returned empty text"
+        | "selection revision returned empty text"
+        | "LLM provider returned empty polish output"
+        | "Omni provider returned empty polish output"
         | "voice edit plan produced an empty preview"
         | "translation produced empty text"
         | "compose produced empty text"
@@ -201,6 +197,11 @@ fn classify_selection_error(error: &BackendError) -> (Phase, &'static str, Selec
             Phase::Cancelled,
             "empty_transcript",
             SelectionErrorCopy::Locale("capsule.emptyTranscript"),
+        ),
+        _ if error.is_target_unavailable() => (
+            default_phase,
+            "target_unavailable",
+            SelectionErrorCopy::Locale("qa.failures.target_unavailable"),
         ),
         _ if msg == "selectionInputTooLarge"
             || msg.contains("llmResponseIncomplete")
@@ -440,6 +441,39 @@ mod tests {
         let (_, msg) = map_selection_error(en, &provider_hint);
         assert_eq!(selection_error_category(&provider_hint), "provider");
         assert!(!msg.contains("raw body secret"));
+    }
+
+    #[test]
+    fn result_in_history_wins_over_target_unavailable_and_empty_outputs_map() {
+        let zh = Language::new("zh-CN");
+        let en = Language::new("en");
+
+        let history_error =
+            BackendError::new(BackendErrorCode::InvalidState, "selectionResultInHistory")
+                .target_unavailable();
+        assert_eq!(
+            selection_error_category(&history_error),
+            "result_in_history"
+        );
+        let (phase_zh, msg_zh) = map_selection_error(zh, &history_error);
+        let (phase_en, msg_en) = map_selection_error(en, &history_error);
+        assert_eq!(phase_zh, Phase::Error);
+        assert_eq!(phase_en, Phase::Error);
+        assert!(msg_zh.contains("历史记录"));
+        assert!(msg_en.contains("history"));
+        assert_ne!(msg_en, en.t("qa.failures.target_unavailable"));
+
+        for message in [
+            "selection revision returned empty text",
+            "LLM provider returned empty polish output",
+            "Omni provider returned empty polish output",
+        ] {
+            let error = BackendError::new(BackendErrorCode::Provider, message);
+            let (phase, msg) = map_selection_error(en, &error);
+            assert_eq!(phase, Phase::Error);
+            assert_eq!(selection_error_category(&error), "empty_output");
+            assert_eq!(msg, en.t("qa.failures.empty_output"));
+        }
     }
 
     #[test]
