@@ -114,6 +114,10 @@ pub(super) fn edit_preview_capture(
     }
 }
 
+pub(super) struct PreviewMismatch {
+    pub(super) stray: Option<SessionId>,
+}
+
 /// Validate the result returned by `SelectionVoiceApi::edit_preview`.
 ///
 /// On mismatch, returns an optional stray session ID that was newly created
@@ -122,17 +126,17 @@ pub(super) fn verify_edit_preview_result(
     result: &SelectionVoiceEditPreviewResult,
     conversation_id: SessionId,
     expected_existing: Option<SessionId>,
-) -> Result<(), (Option<SessionId>, BackendError)> {
+) -> Result<(), PreviewMismatch> {
     if let Some(expected) = expected_existing {
         if !result.replaced_existing || result.preview.session_id != expected {
             let stray =
                 (result.preview.session_id != expected).then_some(result.preview.session_id);
-            return Err((stray, target_changed_error()));
+            return Err(PreviewMismatch { stray });
         }
     }
     if result.preview.owner_session_id != Some(conversation_id) {
         let stray = (!result.replaced_existing).then_some(result.preview.session_id);
-        return Err((stray, target_changed_error()));
+        return Err(PreviewMismatch { stray });
     }
     Ok(())
 }

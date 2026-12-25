@@ -912,17 +912,17 @@ impl QaService {
                         }
                         Err(error) => Err(error),
                         Ok(result) => {
-                            if let Err((stray_id, error)) = edit_session::verify_edit_preview_result(
+                            if let Err(mismatch) = edit_session::verify_edit_preview_result(
                                 &result,
                                 request.conversation_id,
                                 expected_existing,
                             ) {
                                 failure_stage = QaFailureStage::TargetBinding;
-                                if let Some(stray_id) = stray_id {
+                                if let Some(stray_id) = mismatch.stray {
                                     self.cancel_selection_voice_session_best_effort(stray_id)
                                         .await;
                                 }
-                                Err(error)
+                                Err(edit_session::target_changed_error())
                             } else if !self.is_current_thinking(session_id) {
                                 failure_stage = QaFailureStage::TargetBinding;
                                 if !result.replaced_existing {
@@ -1218,15 +1218,16 @@ impl QaService {
             if publish_cancelled {
                 state.snapshot.phase = QaPhase::Cancelled;
                 state.snapshot.activity = None;
-                if !clear && runtime_session_id.is_some() && state.snapshot.edit_instruction_mode {
-                    if state
+                if !clear
+                    && runtime_session_id.is_some()
+                    && state.snapshot.edit_instruction_mode
+                    && state
                         .snapshot
                         .messages
                         .last()
                         .is_some_and(|message| message.role == "user")
-                    {
-                        state.snapshot.messages.pop();
-                    }
+                {
+                    state.snapshot.messages.pop();
                 }
             }
             state.snapshot.pending_approval_token = None;
