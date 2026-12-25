@@ -95,14 +95,14 @@ impl RemoteInputRuntimeAdapter for LinuxRemoteInputRuntime {
             let handle = start_server(config.port, data_dir, backend?).await?;
             let binding = RemoteInputServerBinding {
                 port: handle.bound_port,
-                urls: access_urls(handle.bound_port),
+                urls: access_urls(handle.bound_port, &handle.local_ips),
                 urls_stale: false,
                 ca_fingerprint_sha256: Some(handle.ca_fingerprint_sha256.clone()),
                 mdns_service_type: Some(
                     openless_core::REMOTE_INPUT_MDNS_SERVICE_TYPE.to_string(),
                 ),
                 mdns_advertised: handle.mdns_advertised,
-                local_ips: local_lan_ips(),
+                local_ips: handle.local_ips.clone(),
             };
             *server.lock().await = Some(handle);
             Ok(binding)
@@ -229,6 +229,7 @@ struct LinuxRemoteServerHandle {
     connections_shutdown: tokio::sync::watch::Sender<bool>,
     join: tokio::task::JoinHandle<()>,
     bound_port: u16,
+    local_ips: Vec<String>,
     ca_fingerprint_sha256: String,
     mdns_advertised: bool,
 }
@@ -278,6 +279,7 @@ impl LinuxRemoteServerHandle {
 #[cfg(not(target_os = "linux"))]
 struct LinuxRemoteServerHandle {
     bound_port: u16,
+    local_ips: Vec<String>,
     ca_fingerprint_sha256: String,
     mdns_advertised: bool,
 }
@@ -298,26 +300,6 @@ struct WebState {
 #[cfg(target_os = "linux")]
 #[derive(Clone, Copy)]
 struct PeerIp(IpAddr);
-
-#[cfg(target_os = "linux")]
-fn local_lan_ipv4s() -> Vec<String> {
-    let mut addresses = local_ip_address::list_afinet_netifas()
-        .unwrap_or_default()
-        .into_iter()
-        .filter_map(|(_, address)| match address {
-            IpAddr::V4(address) if is_private_lan(address) => Some(address.to_string()),
-            _ => None,
-        })
-        .collect::<Vec<_>>();
-    addresses.sort();
-    addresses.dedup();
-    addresses
-}
-
-#[cfg(not(target_os = "linux"))]
-fn local_lan_ipv4s() -> Vec<String> {
-    Vec::new()
-}
 
 #[cfg(target_os = "linux")]
 fn local_lan_ips() -> Vec<String> {
@@ -639,9 +621,10 @@ fn is_private_lan(address: Ipv4Addr) -> bool {
             || (octets[0] == 192 && octets[1] == 168))
 }
 
-fn access_urls(port: u16) -> Vec<String> {
-    local_lan_ipv4s()
-        .into_iter()
+fn access_urls(port: u16, ips: &[String]) -> Vec<String> {
+    ips.iter()
+        .filter_map(|ip| ip.parse::<std::net::Ipv4Addr>().ok())
+        .filter(std::net::Ipv4Addr::is_private)
         .map(|address| format!("https://{address}:{port}"))
         .collect()
 }
@@ -763,18 +746,18 @@ async fn bounded_handshake<T>(work:impl std::future::Future<Output=T>,shutdown:&
     tokio::select!{biased;_=shutdown.changed()=>None,result=tokio::time::timeout(deadline,work)=>result.ok()}
 }
 #[cfg(target_os = "linux")]
+fn server_names(ips: &[String]) -> Vec<String> {
+    let mut names = vec!["localhost".to_string(), "127.0.0.1".to_string()];
+    names.extend_from_slice(ips);
+    names
+}
+
+#[cfg(target_os = "linux")]
 async fn start_server(
     port: u16,
     data_dir: PathBuf,
     backend: Arc<openless_core::OpenLessBackend>,
 ) -> Result<LinuxRemoteServerHandle, BackendError> {
-    let mut sans = vec!["localhost".to_string(), "127.0.0.1".to_string()];
-    sans.extend(local_lan_ipv4s());
-    let identity = tls_identity::load_or_create(&data_dir.join("remote-input"), &sans)
-        .map_err(remote_platform_error)?;
-    let ca_fingerprint_sha256 = identity.ca_fingerprint_sha256;
-    let cert_der = identity.trust_cert;
-    let acceptor = TlsAcceptor::from(identity.server_config);
     let listener = match TcpListener::bind(SocketAddr::from(([0u8; 16], port))).await {
         Ok(listener) => listener,
         Err(error) if error.kind() == std::io::ErrorKind::AddrInUse => {
@@ -784,11 +767,20 @@ async fn start_server(
             .await
             .map_err(|error| remote_platform_error(format!("remote input bind failed: {error}")))?,
     };
-    let bound_port = listener
-        .local_addr()
-        .map(|address| address.port())
-        .unwrap_or(port);
-    let mdns_shutdown = start_mdns_responder(bound_port, local_lan_ips());
+    // Use one interface snapshot for the leaf certificate, discovery and pairing.
+    let bound = listener.local_addr().map_err(|error| remote_platform_error(error.to_string()))?;
+    let bound_port = bound.port();
+    let mut local_ips = local_lan_ips();
+    if bound.is_ipv4() {
+        local_ips.retain(|ip| ip.parse::<Ipv4Addr>().is_ok());
+    }
+    let sans = server_names(&local_ips);
+    let identity = tls_identity::load_or_create(&data_dir.join("remote-input"), &sans)
+        .map_err(remote_platform_error)?;
+    let ca_fingerprint_sha256 = identity.ca_fingerprint_sha256;
+    let cert_der = identity.trust_cert;
+    let acceptor = TlsAcceptor::from(identity.server_config);
+    let mdns_shutdown = start_mdns_responder(bound_port, local_ips.clone());
     let mdns_advertised = mdns_shutdown.is_some();
     let (connections_shutdown, receiver) = tokio::sync::watch::channel(false);
     let state = Arc::new(WebState {
@@ -833,6 +825,7 @@ async fn start_server(
         connections_shutdown,
         join,
         bound_port,
+        local_ips,
         ca_fingerprint_sha256,
         mdns_advertised,
     })
@@ -1346,9 +1339,21 @@ mod tests {
 
     #[test]
     fn access_urls_include_only_private_lan_addresses() {
-        assert!(access_urls(8443)
-            .iter()
-            .all(|url| url.starts_with("https://") && url.ends_with(":8443")));
+        let ips = ["192.168.1.2", "203.0.113.3", "fd00::1"].map(String::from);
+        assert_eq!(access_urls(8443, &ips), ["https://192.168.1.2:8443"]);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn advertised_ipv6_is_covered_by_the_server_identity() {
+        let dir = tempfile::tempdir().unwrap();
+        let ips = ["192.168.1.2", "fd00::1", "2001:db8::7"].map(String::from);
+        let old = tls_identity::load_or_create(dir.path(), &server_names(&ips[..1])).unwrap();
+        let names = server_names(&ips);
+        assert_eq!(&names[2..], &ips);
+        // load_or_create verifies the leaf against each requested name with rustls.
+        let new = tls_identity::load_or_create(dir.path(), &names).unwrap();
+        assert_eq!(old.trust_cert, new.trust_cert);
     }
 
     #[test]
