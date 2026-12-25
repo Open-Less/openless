@@ -8,6 +8,7 @@ use std::sync::{
     Arc, Mutex, OnceLock,
 };
 use std::time::{Duration, Instant};
+use tokio::sync::{Notify, Semaphore};
 
 pub(crate) type Probe<'a, T> = Box<dyn FnOnce() -> Option<T> + 'a>;
 
@@ -26,7 +27,7 @@ pub(crate) enum WriteVerification {
     Unknown,
 }
 
-pub(crate) type Verifier = Arc<dyn Fn(&str) -> WriteVerification + Send + Sync>;
+pub(crate) type Verifier = Arc<dyn Fn(&str, &dyn Fn() -> bool) -> WriteVerification + Send + Sync>;
 
 /// Short-lived, session-bound "real finish dispatched" flag. Set only after
 /// a route's `session.finish` returned Ok (Inserted|PasteSent) and before
@@ -39,8 +40,11 @@ fn insertion_sent() -> &'static Mutex<std::collections::HashMap<SessionId, Insta
     SENT.get_or_init(|| Mutex::new(std::collections::HashMap::new()))
 }
 /// Mark `id` as dispatched. Only callable after a real Ok finish.
-pub(crate) fn mark_insertion_sent(id: SessionId) {
+fn mark_insertion_sent(id: SessionId, cancelled: &AtomicBool) {
     let mut sent = insertion_sent().lock().unwrap();
+    if cancelled.load(Ordering::Acquire) {
+        return;
+    }
     let now = Instant::now();
     sent.retain(|_, at| now.duration_since(*at) < INSERTION_SENT_TTL);
     sent.insert(id, now);
@@ -60,6 +64,25 @@ pub fn insertion_sent_for(id: SessionId) -> bool {
 }
 pub(crate) fn clear_insertion_sent(id: SessionId) {
     insertion_sent().lock().unwrap().remove(&id);
+}
+
+// 24 x 60 ms of polling delays plus some IPC headroom. This is a
+// confirmation budget, never a timeout on the actual insertion.
+const READBACK_TIMEOUT: Duration = Duration::from_secs(2);
+static READBACK_SLOTS: Semaphore = Semaphore::const_new(4);
+
+struct StopReadback(Arc<AtomicBool>);
+impl Drop for StopReadback {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::Release);
+    }
+}
+
+struct SentGuard(SessionId);
+impl Drop for SentGuard {
+    fn drop(&mut self) {
+        clear_insertion_sent(self.0);
+    }
 }
 
 struct Routes {
@@ -131,6 +154,8 @@ impl TextInserter for Routes {
                 sessions,
                 verify,
                 cancelled: Default::default(),
+                cancel_readback: Default::default(),
+                readback_slots: &READBACK_SLOTS,
                 finished: Default::default(),
                 streamed: Default::default(),
             }) as Arc<dyn TextInsertionSession>)
@@ -145,6 +170,8 @@ struct Session {
     sessions: Vec<Arc<dyn TextInsertionSession>>,
     verify: Option<Verifier>,
     cancelled: Arc<AtomicBool>,
+    cancel_readback: Arc<Notify>,
+    readback_slots: &'static Semaphore,
     finished: Arc<AtomicBool>,
     streamed: Arc<AtomicBool>,
 }
@@ -156,10 +183,40 @@ impl Session {
         let Some(verify) = self.verify.clone() else {
             return WriteVerification::Unknown;
         };
+        // Never queue behind a stuck verifier. Dropping the JoinSet aborts
+        // queued work, but cannot interrupt an already running blocking call.
+        // That call must own its slot until it actually returns.
+        let Ok(slot) = self.readback_slots.try_acquire() else {
+            return WriteVerification::Unknown;
+        };
+        let deadline = tokio::time::Instant::now() + READBACK_TIMEOUT;
+        let cancelled = self.cancelled.clone();
+        let stopped = Arc::new(AtomicBool::new(false));
+        let _stop = StopReadback(stopped.clone());
         let text = text.to_owned();
-        tokio::task::spawn_blocking(move || verify(&text))
-            .await
-            .unwrap_or(WriteVerification::Unknown)
+        let mut jobs = tokio::task::JoinSet::new();
+        jobs.spawn_blocking(move || {
+            let _slot = slot;
+            let stop = || {
+                stopped.load(Ordering::Acquire)
+                    || cancelled.load(Ordering::Acquire)
+                    || tokio::time::Instant::now() >= deadline
+                    || crate::session_lifecycle::capture_blocked()
+            };
+            if stop() {
+                return WriteVerification::Unknown;
+            }
+            verify(&text, &stop)
+        });
+        tokio::select! {
+            biased;
+            _ = self.cancel_readback.notified() => WriteVerification::Unknown,
+            _ = tokio::time::sleep_until(deadline) => WriteVerification::Unknown,
+            result = jobs.join_next() => match result {
+                Some(Ok(v)) if tokio::time::Instant::now() < deadline => v,
+                _ => WriteVerification::Unknown,
+            },
+        }
     }
 }
 impl TextInsertionSession for Session {
@@ -213,9 +270,6 @@ impl TextInsertionSession for Session {
                     ));
                 }
                 let result = session.finish(text.clone()).await;
-                if matches!(&result, Ok(InsertOutcome::Inserted | InsertOutcome::PasteSent)) {
-                    mark_insertion_sent(this.session_id);
-                }
                 let last_route = index + 1 == routes;
                 let streamed = this.streamed.load(Ordering::Acquire);
                 // An unchanged snapshot cannot exclude a pending IME commit.
@@ -225,6 +279,8 @@ impl TextInsertionSession for Session {
                         || (e.code == BackendErrorCode::InvalidState && e.is_target_unavailable()));
                 last = Some(match result {
                     Ok(InsertOutcome::Inserted | InsertOutcome::PasteSent) => {
+                        mark_insertion_sent(this.session_id, &this.cancelled);
+                        let _sent = SentGuard(this.session_id);
                         // PasteSent is the existing dispatch-only receipt. No
                         // verifier, a timeout or a focus change is not proof.
                         // Focus loss / lock screen must not be read as
@@ -244,7 +300,6 @@ impl TextInsertionSession for Session {
                         let believed = verification == WriteVerification::Written
                             && !this.cancelled.load(Ordering::Acquire)
                             && !crate::session_lifecycle::capture_blocked();
-                        clear_insertion_sent(this.session_id);
                         Ok(if believed {
                             InsertOutcome::Inserted
                         } else {
@@ -271,6 +326,8 @@ impl TextInsertionSession for Session {
     }
     fn cancel(&self) -> BoxFuture<'static, Result<(), BackendError>> {
         self.cancelled.store(true, Ordering::Release);
+        // Only one finish can win; notify_one also covers cancel before await.
+        self.cancel_readback.notify_one();
         clear_insertion_sent(self.session_id);
         let sessions = self.sessions.clone();
         let session_id = self.session_id;
@@ -475,6 +532,8 @@ mod tests {
                 ],
                 verify: None,
                 cancelled: Arc::new(AtomicBool::new(true)),
+                cancel_readback: Default::default(),
+                readback_slots: &READBACK_SLOTS,
                 finished: Default::default(),
                 streamed: Default::default(),
             };
@@ -504,7 +563,7 @@ mod tests {
         }
         fn verifier(self: &Arc<Self>) -> Option<Verifier> {
             let this = self.clone();
-            Some(Arc::new(move |_: &str| {
+            Some(Arc::new(move |_: &str, _: &dyn Fn() -> bool| {
                 let mut answers = this.answers.lock().unwrap();
                 if answers.is_empty() {
                     this.fallback
@@ -535,6 +594,8 @@ mod tests {
                 sessions,
                 verify,
                 cancelled: Default::default(),
+                cancel_readback: Default::default(),
+                readback_slots: &READBACK_SLOTS,
                 finished: Default::default(),
                 streamed: Arc::new(AtomicBool::new(streamed)),
             },
@@ -645,7 +706,9 @@ mod tests {
         let a = SessionId::new();
         let b = SessionId::new();
         assert!(!insertion_sent_for(a));
-        mark_insertion_sent(a);
+        mark_insertion_sent(a, &AtomicBool::new(true));
+        assert!(!insertion_sent_for(a));
+        mark_insertion_sent(a, &AtomicBool::new(false));
         assert!(insertion_sent_for(a));
         assert!(!insertion_sent_for(b), "flag is bound to its session id");
         clear_insertion_sent(a);
@@ -661,16 +724,97 @@ mod tests {
         let id = SessionId::new();
         let during = Arc::new(Mutex::new(None));
         let seen = during.clone();
-        let verify: Option<Verifier> = Some(Arc::new(move |_: &str| {
+        let verify: Option<Verifier> = Some(Arc::new(move |_: &str, _: &dyn Fn() -> bool| {
             *seen.lock().unwrap() = Some(insertion_sent_for(id));
             WriteVerification::Written
         }) as Verifier);
         let (mut session, calls) = session(&[None, None], verify, false);
         session.session_id = id;
         session.sessions[0] = Arc::new(Fake(None, calls.clone(), InsertOutcome::PasteSent));
-        assert_eq!(session.finish("text".into()).await, Ok(InsertOutcome::Inserted));
-        assert_eq!(*during.lock().unwrap(), Some(true), "real Ok finish marks sent before read-back");
-        assert!(!insertion_sent_for(id), "flag cleared once verification completes");
+        assert_eq!(
+            session.finish("text".into()).await,
+            Ok(InsertOutcome::Inserted)
+        );
+        assert_eq!(
+            *during.lock().unwrap(),
+            Some(true),
+            "real Ok finish marks sent before read-back"
+        );
+        assert!(
+            !insertion_sent_for(id),
+            "flag cleared once verification completes"
+        );
+    }
+
+    #[tokio::test]
+    async fn blocked_readback_times_out_cancels_or_drops_without_retry() {
+        use tokio::time::timeout;
+        // Isolate saturation checks from other tests running in parallel.
+        static SLOT: Semaphore = Semaphore::const_new(1);
+        enum Exit {
+            Timeout,
+            Cancel,
+            Drop,
+        }
+        for exit in [Exit::Timeout, Exit::Cancel, Exit::Drop] {
+            let entered = Arc::new(Notify::new());
+            let signal = entered.clone();
+            let (release, wait) = std::sync::mpsc::channel::<()>();
+            let wait = Mutex::new(wait);
+            let stopped = Arc::new(AtomicBool::new(false));
+            let observed = stopped.clone();
+            let verify: Verifier = Arc::new(move |_, stop| {
+                signal.notify_one();
+                // Finite even if a test assertion fails before release.
+                let _ = wait.lock().unwrap().recv_timeout(Duration::from_secs(5));
+                observed.store(stop(), Ordering::Release);
+                WriteVerification::Written
+            });
+            let (mut route, calls) = session(&[None, None], Some(verify), false);
+            route.readback_slots = &SLOT;
+            let id = route.session_id;
+            let mut finish = route.finish("fake".into());
+            let start = tokio::time::Instant::now();
+            tokio::select! {
+                _ = entered.notified() => {}
+                result = &mut finish => panic!("unexpected early receipt: {result:?}"),
+                _ = tokio::time::sleep(Duration::from_secs(1)) => panic!("no read-back"),
+            }
+            assert!(insertion_sent_for(id));
+            let short = Duration::from_millis(500);
+            match exit {
+                Exit::Timeout => {
+                    let result = timeout(READBACK_TIMEOUT + short, finish).await.unwrap();
+                    assert_eq!(result, Ok(InsertOutcome::PasteSent));
+                    assert!(start.elapsed() >= READBACK_TIMEOUT);
+                }
+                Exit::Cancel => {
+                    timeout(short, route.cancel()).await.unwrap().unwrap();
+                    assert!(!insertion_sent_for(id));
+                    let result = timeout(short, finish).await.unwrap();
+                    assert_eq!(result, Ok(InsertOutcome::PasteSent));
+                }
+                Exit::Drop => drop(finish),
+            }
+            assert!(!insertion_sent_for(id));
+            assert_eq!(calls.load(Ordering::Relaxed), 1);
+
+            // A still-running job keeps its slot. No queue or optimistic success.
+            assert_eq!(SLOT.available_permits(), 0);
+            let verify: Verifier = Arc::new(|_, _| WriteVerification::Written);
+            let (mut next, next_calls) = session(&[None, None], Some(verify), false);
+            next.readback_slots = &SLOT;
+            let result = timeout(short, next.finish("other".into())).await.unwrap();
+            assert_eq!(result, Ok(InsertOutcome::PasteSent));
+            assert_eq!(next_calls.load(Ordering::Relaxed), 1);
+            assert!(!insertion_sent_for(next.session_id));
+
+            release.send(()).unwrap();
+            let _returned = timeout(short, SLOT.acquire()).await.unwrap().unwrap();
+            assert!(stopped.load(Ordering::Acquire));
+            assert!(!insertion_sent_for(id));
+            assert_eq!(calls.load(Ordering::Relaxed), 1);
+        }
     }
 
     #[tokio::test]
@@ -711,6 +855,8 @@ mod tests {
             sessions: vec![Arc::new(Copied(calls.clone())) as Arc<dyn TextInsertionSession>],
             verify: script.verifier(),
             cancelled: Default::default(),
+            cancel_readback: Default::default(),
+            readback_slots: &READBACK_SLOTS,
             finished: Default::default(),
             streamed: Default::default(),
         };

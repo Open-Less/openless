@@ -103,7 +103,8 @@ impl TextInserter for LinuxTextInserter {
             .ok()
             .map(|(target, writable)| (Arc::new(target), writable));
         let verify: Option<routes::Verifier> = accessible.clone().map(|(target, _)| {
-            Arc::new(move |text: &str| target.verify(text)) as routes::Verifier
+            Arc::new(move |text: &str, stop: &dyn Fn() -> bool| target.verify(text, stop))
+                as routes::Verifier
         });
         // A read-only verification capability must never add a write route.
         let accessible_target = accessible

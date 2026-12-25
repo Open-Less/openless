@@ -1061,7 +1061,11 @@ impl InsertionTarget {
     /// writes: `Unknown` for every ambiguous read (focus moved, app rewrote the text,
     /// caret relocated, no AT-SPI text) so a second route can never duplicate
     /// the text. Only the span at the captured caret is read.
-    pub(crate) fn verify(&self, expected: &str) -> crate::routes::WriteVerification {
+    pub(crate) fn verify(
+        &self,
+        expected: &str,
+        stop: &dyn Fn() -> bool,
+    ) -> crate::routes::WriteVerification {
         use crate::routes::WriteVerification;
         let Ok(len) = i32::try_from(expected.chars().count()) else {
             return WriteVerification::Unknown;
@@ -1076,7 +1080,7 @@ impl InsertionTarget {
             if attempt > 0 {
                 std::thread::sleep(Self::VERIFY_POLL_DELAY);
             }
-            if self.target.validate_interfaces(true, false).is_err() {
+            if stop() || self.target.validate_interfaces(true, false).is_err() || stop() {
                 return WriteVerification::Unknown;
             }
             let Ok(position) = self.target.position() else {
@@ -1094,16 +1098,22 @@ impl InsertionTarget {
             let end = start.saturating_add(len);
             if position.caret != end
                 || position.selection.is_some()
+                || stop()
                 || self.target.validate_interfaces(true, false).is_err()
+                || stop()
             {
                 return WriteVerification::Unknown;
             }
             let span: Result<(String,), _> =
-                self.target.proxy().method_call(TEXT, "GetText", (start, end));
+                self.target
+                    .proxy()
+                    .method_call(TEXT, "GetText", (start, end));
             return match span {
                 Ok((span,))
                     if span == expected
+                        && !stop()
                         && self.target.position().ok() == Some(position)
+                        && !stop()
                         && self.target.validate_interfaces(true, false).is_ok() =>
                 {
                     WriteVerification::Written
