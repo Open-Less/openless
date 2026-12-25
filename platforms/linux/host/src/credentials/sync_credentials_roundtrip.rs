@@ -7,6 +7,7 @@ fn restore_omni_channels_without_an_active_item_roundtrips_after_reload() {
         SyncChannel, SyncCredentialRecord, SyncCredentials, SyncNamespace,
     };
     let root = std::env::temp_dir().join(format!("openless-omni-restore-{}", uuid::Uuid::new_v4()));
+    openless_adapters_storage::filesystem::install();
     let runtime = tokio::runtime::Runtime::new().unwrap();
     let store = LinuxCredentialStore::open(&root).unwrap();
     let gate = openless_core::cloud_sync_e2ee_store::gate::SyncWriteGate::open(
@@ -171,6 +172,7 @@ fn export_replace_roundtrip_keeps_channels_and_secrets() {
         )
         .unwrap();
 
+    openless_adapters_storage::filesystem::install();
     let gate = openless_core::cloud_sync_e2ee_store::gate::SyncWriteGate::open(
         root.join("generation.json"),
     )
@@ -270,6 +272,7 @@ fn replace_keeps_marketplace_token_visible() {
         .block_on(store.write(token_key.clone(), SecretValue::new("gho_test")))
         .unwrap();
 
+    openless_adapters_storage::filesystem::install();
     let gate = openless_core::cloud_sync_e2ee_store::gate::SyncWriteGate::open(
         root.join("generation.json"),
     )

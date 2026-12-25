@@ -8,7 +8,7 @@ if (( $# != 1 )); then
 fi
 app=$(realpath "$1")
 test -x "$app"
-for tool in dbus-run-session xvfb-run openbox xdotool xprop xclip xmessage gnome-keyring-daemon \
+for tool in dbus-daemon dbus-run-session xvfb-run openbox xdotool xprop xclip xmessage gnome-keyring-daemon \
     pulseaudio pactl pacat gdbus python3; do
   command -v "$tool" >/dev/null || { echo "Missing $tool" >&2; exit 2; }
 done
@@ -25,7 +25,7 @@ app=$1
 cleanup() {
   if (( $? )); then
     grep -E "WARN|invalid|\[hotkey\]" app.log 2>/dev/null | tail -18 || true
-    for f in editor app.log editor.log status.json history.json access.json keyring.log; do
+    for f in editor app.log editor.log status.json history.json access.json keyring.log sysbus.log login1.log; do
       if [[ -f $f ]]; then echo "=== $f ==="; tail -c 1400 "$f"; echo; fi
     done
   fi
@@ -34,6 +34,71 @@ cleanup() {
 }
 trap cleanup EXIT
 mkdir -m 700 pulse
+export DBUS_SYSTEM_BUS_ADDRESS="unix:path=$HOME/system-bus.sock"
+# Isolate the system bus with a minimal active, unlocked login1 session so
+# desktop session fencing does not depend on the host runner's logind state.
+dbus-daemon --session --nofork --nopidfile --address="$DBUS_SYSTEM_BUS_ADDRESS" >sysbus.log 2>&1 &
+python3 -u - >login1.log 2>&1 <<'LOGIN1' &
+import dbus, dbus.service, os, time
+from dbus.mainloop.glib import DBusGMainLoop
+from gi.repository import GLib
+
+DBusGMainLoop(set_as_default=True)
+LOGIN1 = "org.freedesktop.login1"
+MANAGER = "org.freedesktop.login1.Manager"
+SESSION_IFACE = "org.freedesktop.login1.Session"
+PROPS = "org.freedesktop.DBus.Properties"
+SESSION_PATH = "/org/freedesktop/login1/session/fixture"
+USER_PATH = "/org/freedesktop/login1/user/fixture"
+
+class Manager(dbus.service.Object):
+    @dbus.service.method(MANAGER, in_signature="u", out_signature="o")
+    def GetSessionByPID(self, _pid):
+        return dbus.ObjectPath(SESSION_PATH)
+
+    @dbus.service.method(MANAGER, in_signature="s", out_signature="o")
+    def GetSession(self, _session_id):
+        return dbus.ObjectPath(SESSION_PATH)
+
+    @dbus.service.method(MANAGER, in_signature="ssss", out_signature="h")
+    def Inhibit(self, _what, _who, _why, _mode):
+        raise dbus.DBusException("sleep inhibitor unavailable in fixture", name="org.freedesktop.DBus.Error.Failed")
+
+    @dbus.service.method(PROPS, in_signature="ss", out_signature="v")
+    def Get(self, interface, key):
+        if (interface, key) == (MANAGER, "PreparingForSleep"):
+            return dbus.Boolean(False)
+        if (interface, key) == (MANAGER, "InhibitDelayMaxUSec"):
+            return dbus.UInt64(500_000)
+        raise dbus.DBusException(f"unknown property {interface}.{key}", name="org.freedesktop.DBus.Error.InvalidArgs")
+
+class Session(dbus.service.Object):
+    @dbus.service.method(PROPS, in_signature="ss", out_signature="v")
+    def Get(self, interface, key):
+        if (interface, key) == (SESSION_IFACE, "User"):
+            return dbus.Struct((dbus.UInt32(os.geteuid()), dbus.ObjectPath(USER_PATH)), signature="uo")
+        if (interface, key) == (SESSION_IFACE, "Active"):
+            return dbus.Boolean(True)
+        if (interface, key) == (SESSION_IFACE, "LockedHint"):
+            return dbus.Boolean(False)
+        raise dbus.DBusException(f"unknown property {interface}.{key}", name="org.freedesktop.DBus.Error.InvalidArgs")
+
+bus = None
+for _ in range(50):
+    try:
+        bus = dbus.bus.BusConnection(os.environ["DBUS_SYSTEM_BUS_ADDRESS"])
+        break
+    except dbus.DBusException:
+        time.sleep(0.05)
+if bus is None:
+    raise RuntimeError("private system bus did not start")
+bus.set_exit_on_disconnect(False)
+_manager = Manager(bus, "/org/freedesktop/login1")
+_session = Session(bus, SESSION_PATH)
+reply = bus.request_name(LOGIN1, dbus.bus.NAME_FLAG_DO_NOT_QUEUE)
+assert reply == dbus.bus.REQUEST_NAME_REPLY_PRIMARY_OWNER, reply
+GLib.MainLoop().run()
+LOGIN1
 printf fixture | gnome-keyring-daemon --unlock --components=secrets --foreground >keyring.log 2>&1 &
 wallet=$!
 openbox >wm.log 2>&1 &
@@ -41,12 +106,16 @@ pulseaudio -n --daemonize=no --exit-idle-time=-1 -L module-native-protocol-unix 
   -L 'module-null-sink sink_name=ol_qa' >pulse.log 2>&1 &
 for i in {1..60}; do
   if pactl info >/dev/null 2>&1 && xprop -root _NET_SUPPORTING_WM_CHECK | grep -q 'window id' &&
+     gdbus call --system --dest org.freedesktop.DBus --object-path /org/freedesktop/DBus \
+       --method org.freedesktop.DBus.NameHasOwner org.freedesktop.login1 2>/dev/null | grep -q true &&
      gdbus call --session --dest org.freedesktop.DBus --object-path /org/freedesktop/DBus \
        --method org.freedesktop.DBus.NameHasOwner org.freedesktop.secrets | grep -q true; then
     break
   fi
   sleep .1
 done
+gdbus call --system --dest org.freedesktop.DBus --object-path /org/freedesktop/DBus \
+  --method org.freedesktop.DBus.NameHasOwner org.freedesktop.login1 | grep -q true
 pactl load-module module-remap-source master=ol_qa.monitor source_name=ol_fixture \
   source_properties=device.description=OpenLessFixture >/dev/null
 pactl set-default-source ol_fixture
