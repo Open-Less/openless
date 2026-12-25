@@ -148,6 +148,61 @@ async fn omni_verify_reports_other_bad_requests_without_retrying() {
 }
 
 #[tokio::test]
+async fn realtime_readiness_matches_provider_setup_for_restored_options() {
+    use crate::omni::realtime_options::RealtimeOptions;
+    use crate::provider_rules::{omni_configured, CredentialConfiguration};
+
+    let channel = "restored";
+    let protocol = crate::provider_rules::OPENAI_REALTIME_OMNI_PROVIDER_ID;
+    let context = DictationContext {
+        omni: ProviderInvocation::new(channel, protocol),
+        ..DictationContext::default()
+    };
+    for (options, with_key, expected) in [
+        ("", true, true),
+        ("{}", false, false),
+        (r#"{"authMode":"headers"}"#, false, true),
+        (r#"{"authMode":"api-key"}"#, false, false),
+        (r#"{"authMode":"future"}"#, true, false),
+        (r#"{"authMode":"headers","unknown":1}"#, true, false),
+    ] {
+        let store = InMemoryCredentialStore::default();
+        if with_key {
+            write_channel_secret(
+                &store,
+                CredentialNamespace::Omni,
+                channel,
+                OMNI_API_KEY_ACCOUNT,
+                "fixture",
+            )
+            .await;
+        }
+        if !options.is_empty() {
+            write_channel_secret(
+                &store,
+                CredentialNamespace::Omni,
+                channel,
+                OMNI_REALTIME_OPTIONS_ACCOUNT,
+                options,
+            )
+            .await;
+        }
+        let facts = CredentialConfiguration {
+            omni_api_key: with_key,
+            omni_realtime_auth_mode: RealtimeOptions::stored_auth_mode(options),
+            ..Default::default()
+        };
+        let runtime = build_omni_provider(&store, &context).await.is_ok();
+        assert_eq!(runtime, expected, "provider setup: {options}");
+        assert_eq!(
+            omni_configured(protocol, &facts),
+            runtime,
+            "status: {options}"
+        );
+    }
+}
+
+#[tokio::test]
 async fn omni_provider_reads_only_the_provider_frozen_in_the_context() {
     let store = InMemoryCredentialStore::default();
     for (account, frozen, other) in [

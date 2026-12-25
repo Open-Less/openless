@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::polish::LLMError;
 
-pub use openless_domain::channel::RealtimeAuthMode;
+pub use openless_domain::channel::{RealtimeAuthMode, StoredRealtimeAuthMode};
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -56,7 +56,7 @@ pub struct RealtimeOptions {
 impl Default for RealtimeOptions {
     fn default() -> Self {
         Self {
-            auth_mode: RealtimeAuthMode::Bearer,
+            auth_mode: RealtimeAuthMode::default(),
             reasoning_effort: RealtimeReasoningEffort::Auto,
             reasoning_fallback: true,
         }
@@ -76,11 +76,11 @@ impl RealtimeOptions {
         serde_json::from_str(value).map_err(|_| invalid_options())
     }
 
-    /// Malformed or absent options never opt the channel out of key authentication.
-    pub fn stored_auth_mode(raw: &str) -> RealtimeAuthMode {
-        Self::parse(raw)
-            .map(|options| options.auth_mode)
-            .unwrap_or_default()
+    pub fn stored_auth_mode(raw: &str) -> StoredRealtimeAuthMode {
+        match Self::parse(raw) {
+            Ok(options) => StoredRealtimeAuthMode::Valid(options.auth_mode),
+            Err(_) => StoredRealtimeAuthMode::InvalidOptions,
+        }
     }
 
     pub(crate) fn authenticated_headers(

@@ -403,6 +403,31 @@ mod tests {
                     .hydrate(key(OMNI_API_KEY_ACCOUNT), SecretValue::new("fixture"))
                     .unwrap();
                 assert!(omni_ready(&store).await);
+
+                // Restoring unknown options must not make a broken Realtime route look usable.
+                let malformed = r#"{"authMode":"future"}"#;
+                store
+                    .hydrate(
+                        key(OMNI_REALTIME_OPTIONS_ACCOUNT),
+                        SecretValue::new(malformed),
+                    )
+                    .unwrap();
+                assert!(RealtimeOptions::parse(malformed).is_err());
+                assert_eq!(omni_ready(&store).await, provider == "openai");
+                assert_eq!(
+                    store
+                        .read(key(OMNI_REALTIME_OPTIONS_ACCOUNT))
+                        .await
+                        .unwrap()
+                        .unwrap()
+                        .expose_secret(),
+                    malformed
+                );
+                store
+                    .remove(key(OMNI_REALTIME_OPTIONS_ACCOUNT))
+                    .await
+                    .unwrap();
+                assert!(omni_ready(&store).await);
                 assert!(
                     !store
                         .status(UserPreferences::default())

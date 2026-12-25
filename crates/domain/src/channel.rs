@@ -23,6 +23,26 @@ impl RealtimeAuthMode {
     }
 }
 
+/// A missing setting uses the normal default. Unreadable settings cannot
+/// establish readiness, even if a key is present.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StoredRealtimeAuthMode {
+    Valid(RealtimeAuthMode),
+    InvalidOptions,
+}
+
+impl Default for StoredRealtimeAuthMode {
+    fn default() -> Self {
+        Self::Valid(RealtimeAuthMode::default())
+    }
+}
+
+impl StoredRealtimeAuthMode {
+    pub fn is_ready(self, has_key: bool) -> bool {
+        matches!(self, Self::Valid(mode) if has_key || !mode.requires_key())
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ChannelSummary {

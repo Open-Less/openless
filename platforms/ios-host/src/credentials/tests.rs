@@ -1129,9 +1129,37 @@ fn status_reports_pipeline_mode_and_gates_omni_and_disabled_channels() {
             multimodal_pipeline_enabled: true,
             ..UserPreferences::default()
         };
-        let multi_status = store.status(multi_prefs).await.unwrap();
+        let multi_status = store.status(multi_prefs.clone()).await.unwrap();
         assert_eq!(multi_status.pipeline_mode, PipelineMode::Multimodal);
         assert!(multi_status.omni_configured);
+
+        let options = CredentialKey::new(
+            CredentialNamespace::Omni,
+            Some("openai-realtime".into()),
+            openless_core::credentials::OMNI_REALTIME_OPTIONS_ACCOUNT,
+        )
+        .unwrap();
+        for (raw, ready) in [
+            (r#"{"authMode":"unknown"}"#.to_owned(), false),
+            (" ".repeat(8_192), true),
+            (" ".repeat(8_193), false),
+        ] {
+            store
+                .write(options.clone(), SecretValue::new(raw.clone()))
+                .await
+                .unwrap();
+            let status = store.status(multi_prefs.clone()).await.unwrap();
+            assert_eq!(
+                status.omni_configured,
+                ready,
+                "options length {}",
+                raw.len()
+            );
+            let saved = store.read(options.clone()).await.unwrap().unwrap();
+            assert_eq!(saved.expose_secret(), raw);
+        }
+        store.remove(options).await.unwrap();
+        assert!(store.status(multi_prefs).await.unwrap().omni_configured);
     });
 }
 

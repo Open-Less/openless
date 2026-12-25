@@ -8,7 +8,7 @@ use openless_core::cloud_sync_e2ee_documents::registry::{
 };
 use openless_core::credentials::{
     ChannelKind, ChannelSummary, CredentialKey, CredentialMetadata, CredentialNamespace,
-    ProviderSlot, SyncNamespace,
+    ProviderSlot, SyncNamespace, OMNI_REALTIME_OPTIONS_ACCOUNT,
 };
 use openless_core::errors::{BackendError, BackendErrorCode};
 use openless_core::omni::realtime_options::RealtimeOptions;
@@ -720,32 +720,25 @@ pub(super) fn build_credential_configuration(
     namespace: CredentialNamespace,
     channel_id: &str,
 ) -> CredentialConfiguration {
-    let has = |account: &str| {
-        doc.values.iter().any(|(k, v)| {
-            k.namespace == namespace
-                && k.provider_id.as_deref() == Some(channel_id)
-                && k.account == account
-                && !v.trim().is_empty()
-        })
-    };
-    let get = |account: &str| {
+    let raw = |account: &str| {
         doc.values
             .iter()
-            .find(|(k, v)| {
-                k.namespace == namespace
-                    && k.provider_id.as_deref() == Some(channel_id)
-                    && k.account == account
-                    && !v.trim().is_empty()
+            .find(|(key, _)| {
+                key.namespace == namespace
+                    && key.provider_id.as_deref() == Some(channel_id)
+                    && key.account == account
             })
-            .map(|(_, v)| v.clone())
+            .map(|(_, value)| value.as_str())
     };
+    let non_blank = |account| raw(account).filter(|value| !value.trim().is_empty());
+    let has = |account| non_blank(account).is_some();
 
     CredentialConfiguration {
         asr_api_key: has("asr.api_key"),
         asr_endpoint: has("asr.endpoint"),
         asr_model: has("asr.model"),
-        volcengine_service: get("volcengine.service"),
-        volcengine_auth_mode: get("volcengine.auth_mode"),
+        volcengine_service: non_blank("volcengine.service").map(str::to_owned),
+        volcengine_auth_mode: non_blank("volcengine.auth_mode").map(str::to_owned),
         volcengine_app_key: has("volcengine.app_key"),
         volcengine_access_key: has("volcengine.access_key"),
         volcengine_api_key: has("volcengine.api_key"),
@@ -766,13 +759,13 @@ pub(super) fn build_credential_configuration(
                     .iter()
                     .find(|channel| channel.id == channel_id)
                     .map_or(channel_id, |channel| channel.provider_type.as_str()),
-                get("ark.endpoint").as_deref(),
+                non_blank("ark.endpoint"),
             ),
         llm_model: has("ark.model_id"),
         codex_oauth: false,
         omni_api_key: has("omni.api_key"),
-        omni_realtime_auth_mode: get("omni.realtime_options")
-            .as_deref()
+        // The protocol checks its byte limit before interpreting blank options.
+        omni_realtime_auth_mode: raw(OMNI_REALTIME_OPTIONS_ACCOUNT)
             .map(RealtimeOptions::stored_auth_mode)
             .unwrap_or_default(),
         omni_endpoint: has("omni.endpoint"),

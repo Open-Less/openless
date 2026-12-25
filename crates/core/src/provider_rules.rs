@@ -462,7 +462,7 @@ pub struct CredentialConfiguration {
     pub llm_model: bool,
     pub codex_oauth: bool,
     pub omni_api_key: bool,
-    pub omni_realtime_auth_mode: openless_domain::channel::RealtimeAuthMode,
+    pub omni_realtime_auth_mode: openless_domain::channel::StoredRealtimeAuthMode,
     pub omni_endpoint: bool,
     pub omni_model: bool,
 }
@@ -550,8 +550,9 @@ pub fn auth_requirement_satisfied(
 ) -> bool {
     if descriptor.kind == ProviderKind::Omni
         && is_realtime_omni_provider(descriptor.provider_type.as_str())
-        && configuration.omni_realtime_auth_mode.requires_key()
-        && !configuration.omni_api_key
+        && !configuration
+            .omni_realtime_auth_mode
+            .is_ready(configuration.omni_api_key)
     {
         return false;
     }
@@ -1664,7 +1665,9 @@ mod tests {
             }
         ));
         let headers = CredentialConfiguration {
-            omni_realtime_auth_mode: openless_domain::channel::RealtimeAuthMode::Headers,
+            omni_realtime_auth_mode: openless_domain::channel::StoredRealtimeAuthMode::Valid(
+                openless_domain::channel::RealtimeAuthMode::Headers,
+            ),
             ..CredentialConfiguration::default()
         };
         assert!(omni_configured(OPENAI_REALTIME_OMNI_PROVIDER_ID, &headers));
