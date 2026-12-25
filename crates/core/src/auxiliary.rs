@@ -257,12 +257,6 @@ impl AuxiliaryService {
         )
     }
 
-    async fn capture_retranscription_context(
-        &self,
-    ) -> Result<Arc<DictationContext>, BackendError> {
-        self.capture_retranscription_context_with(None, None).await
-    }
-
     async fn capture_retranscription_context_with(
         &self,
         style_pack_id: Option<&str>,
@@ -495,40 +489,10 @@ impl AuxiliaryApi for AuxiliaryService {
                     "PCM must contain 16-bit little-endian samples",
                 )));
             }
-            let context = service
-                .capture_retranscription_context()
-                .await
-                .map_err(RetranscriptionFailure::without_asr)?;
-            let fallback_label =
-                AsrCallLabel::new(context.asr.provider_type.clone(), context.asr.model.clone());
             let total_bytes = pcm.len() as u64;
-            let segments =
-                crate::long_recording::replay_segments(&context.asr.provider_type, total_bytes);
-            let chunked = segments.len() > 1;
-            let mut combined = RetranscriptionResult {
-                text: String::new(),
-                source_text: None,
-                duration_ms: 0,
-                channel: RetranscriptionChannel::Asr,
-                asr: fallback_label.clone(),
-            };
-            for (offset, seg_len) in segments {
-                let start = offset as usize;
-                let end = start + seg_len as usize;
-                let output =
-                    retranscribe_segment(&service, &context, &fallback_label, &pcm[start..end])
-                        .await?;
-                if !combined.text.is_empty() && !output.text.is_empty() {
-                    combined.text.push('\n');
-                }
-                combined.text.push_str(&output.text);
-                combined.duration_ms += output.duration_ms;
-                combined.asr = output.asr;
-            }
-            if chunked {
-                combined.duration_ms = crate::long_recording::duration_ms(total_bytes);
-            }
-            Ok(combined)
+            service
+                .retranscribe_asr_segments(None, None, total_bytes, AsrAudioSource::Memory(pcm))
+                .await
         })
     }
 
@@ -558,11 +522,11 @@ impl AuxiliaryApi for AuxiliaryService {
             match retranscription_channel(request.pipeline_mode.as_deref()) {
                 RetranscriptionChannel::Asr => {
                     service
-                        .retranscribe_with_asr_from_archive(
-                            request.archive,
+                        .retranscribe_asr_segments(
                             request.style_pack_id.as_deref(),
                             request.front_app,
                             total_bytes,
+                            AsrAudioSource::Archive(request.archive),
                         )
                         .await
                 }
@@ -579,12 +543,12 @@ impl AuxiliaryApi for AuxiliaryService {
 }
 
 impl AuxiliaryService {
-    async fn retranscribe_with_asr_from_archive(
+    async fn retranscribe_asr_segments(
         &self,
-        archive: Arc<dyn crate::ports::RecordingArchive>,
         style_pack_id: Option<&str>,
         front_app: Option<String>,
         total_bytes: u64,
+        source: AsrAudioSource,
     ) -> Result<RetranscriptionResult, RetranscriptionFailure> {
         let context = self
             .capture_retranscription_context_with(style_pack_id, front_app)
@@ -603,29 +567,26 @@ impl AuxiliaryService {
             asr: fallback_label.clone(),
         };
         for (offset, seg_len) in segments {
-            let seg_len = usize::try_from(seg_len).map_err(|_| {
-                RetranscriptionFailure::with_asr(
-                    BackendError::new(
-                        BackendErrorCode::Persistence,
-                        "recording archive exceeds addressable size",
-                    ),
-                    fallback_label.clone(),
-                )
-            })?;
-            let pcm = archive
-                .read_pcm_range(offset, seg_len)
-                .await
-                .map_err(|error| RetranscriptionFailure::with_asr(error, fallback_label.clone()))?;
-            if pcm.len() != seg_len {
-                return Err(RetranscriptionFailure::with_asr(
-                    BackendError::new(
-                        BackendErrorCode::Persistence,
-                        "recording archive returned an incomplete segment",
-                    ),
-                    fallback_label.clone(),
-                ));
-            }
-            let output = retranscribe_segment(self, &context, &fallback_label, &pcm).await?;
+            let output = match &source {
+                AsrAudioSource::Memory(pcm) => {
+                    let start = offset as usize;
+                    retranscribe_segment(
+                        self,
+                        &context,
+                        &fallback_label,
+                        &pcm[start..start + seg_len as usize],
+                    )
+                    .await?
+                }
+                AsrAudioSource::Archive(archive) => {
+                    let pcm = read_archive_segment(archive, offset, seg_len)
+                        .await
+                        .map_err(|error| {
+                            RetranscriptionFailure::with_asr(error, fallback_label.clone())
+                        })?;
+                    retranscribe_segment(self, &context, &fallback_label, &pcm).await?
+                }
+            };
             if !combined.text.is_empty() && !output.text.is_empty() {
                 combined.text.push('\n');
             }
@@ -673,23 +634,9 @@ impl AuxiliaryService {
         let mut texts = Vec::new();
         let mut sources = Vec::new();
         for (offset, seg_len) in segments {
-            let seg_len = usize::try_from(seg_len).map_err(|_| {
-                RetranscriptionFailure::without_asr(BackendError::new(
-                    BackendErrorCode::Persistence,
-                    "recording archive exceeds addressable size",
-                ))
-            })?;
-            let chunk = request
-                .archive
-                .read_pcm_range(offset, seg_len)
+            let chunk = read_archive_segment(&request.archive, offset, seg_len)
                 .await
                 .map_err(RetranscriptionFailure::without_asr)?;
-            if chunk.len() != seg_len {
-                return Err(RetranscriptionFailure::without_asr(BackendError::new(
-                    BackendErrorCode::Persistence,
-                    "recording archive returned an incomplete segment",
-                )));
-            }
             let wav = crate::audio::encode_dictation_wav(&chunk)
                 .map_err(RetranscriptionFailure::without_asr)?;
             let (text, source) = crate::cloud_providers::retranscribe_omni_dictation_from_wav(
@@ -713,6 +660,32 @@ impl AuxiliaryService {
             asr: provider_label,
         })
     }
+}
+
+enum AsrAudioSource {
+    Memory(Vec<u8>),
+    Archive(Arc<dyn crate::ports::RecordingArchive>),
+}
+
+async fn read_archive_segment(
+    archive: &Arc<dyn crate::ports::RecordingArchive>,
+    offset: u64,
+    seg_len: u64,
+) -> Result<Vec<u8>, BackendError> {
+    let seg_len = usize::try_from(seg_len).map_err(|_| {
+        BackendError::new(
+            BackendErrorCode::Persistence,
+            "recording archive exceeds addressable size",
+        )
+    })?;
+    let chunk = archive.read_pcm_range(offset, seg_len).await?;
+    if chunk.len() != seg_len {
+        return Err(BackendError::new(
+            BackendErrorCode::Persistence,
+            "recording archive returned an incomplete segment",
+        ));
+    }
+    Ok(chunk)
 }
 
 async fn retranscribe_segment(

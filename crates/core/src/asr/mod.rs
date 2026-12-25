@@ -48,30 +48,33 @@ pub enum RealtimeAsrError {
     FinalResultTimeout,
 }
 
-/// PCM byte rate for canonical 16 kHz / 16-bit / mono dictation streams.
-const STREAM_PCM_BYTES_PER_MS: u64 = 32;
+use openless_domain::recording::DICTATION_BYTES_PER_MS;
 
-/// Authoritative replay speed multiplier matching each streaming ASR client's
-/// internal [`stream_send::PacedSendClock`].
+/// Authoritative replay speed multiplier shared by streaming ASR send workers
+/// and buffered/archived replay loops.
 pub(crate) fn stream_replay_rate_multiplier(provider: &str) -> Option<u64> {
     match provider {
-        "iflytek" => Some(1),
-        "volcengine" | "bailian-qwen3-realtime" | "stepfun-realtime" | "bailian" => Some(2),
+        xfyun::PROVIDER_ID => Some(1),
+        volcengine::PROVIDER_ID
+        | qwen_realtime::PROVIDER_ID
+        | stepfun_realtime::PROVIDER_ID
+        | bailian::PROVIDER_ID => Some(2),
         _ => None,
     }
 }
 
-/// Minimum delay between consecutive buffered/archived PCM sends for `provider`.
+/// Minimum delay between consecutive PCM sends for `provider`.
 pub(crate) fn stream_replay_interval(
     provider: &str,
     byte_len: usize,
 ) -> Option<std::time::Duration> {
     let rate = stream_replay_rate_multiplier(provider)?;
-    Some(stream_send::paced_send_interval(
-        byte_len,
-        STREAM_PCM_BYTES_PER_MS,
-        rate,
-    ))
+    let denom = DICTATION_BYTES_PER_MS.saturating_mul(rate).max(1);
+    let micros = (byte_len as u64)
+        .saturating_mul(1_000)
+        .div_ceil(denom)
+        .max(1);
+    Some(std::time::Duration::from_micros(micros))
 }
 
 pub(super) mod stream_send {
@@ -87,19 +90,6 @@ pub(super) mod stream_send {
     pub(in crate::asr) type WsStream = WebSocketStream<MaybeTlsStream<TcpStream>>;
     pub(in crate::asr) type WsSink = futures_util::stream::SplitSink<WsStream, Message>;
     pub(in crate::asr) type SharedWriter = Arc<AsyncMutex<Option<WsSink>>>;
-
-    pub(in crate::asr) fn paced_send_interval(
-        byte_len: usize,
-        bytes_per_ms: u64,
-        rate_multiplier: u64,
-    ) -> Duration {
-        let denom = bytes_per_ms.saturating_mul(rate_multiplier).max(1);
-        let micros = (byte_len as u64)
-            .saturating_mul(1_000)
-            .div_ceil(denom)
-            .max(1);
-        Duration::from_micros(micros)
-    }
 
     pub(in crate::asr) enum WsSendError {
         NotOpen,
@@ -163,12 +153,11 @@ pub(super) mod stream_send {
         pub(in crate::asr) fn mark_sent(
             &mut self,
             scheduled_start: tokio::time::Instant,
+            provider: &str,
             byte_len: usize,
-            bytes_per_ms: u64,
-            rate_multiplier: u64,
         ) {
-            let interval = paced_send_interval(byte_len, bytes_per_ms, rate_multiplier);
-            self.next_send_at = Some((scheduled_start + interval).max(tokio::time::Instant::now()));
+            self.next_send_at = super::stream_replay_interval(provider, byte_len)
+                .map(|interval| (scheduled_start + interval).max(tokio::time::Instant::now()));
         }
     }
 

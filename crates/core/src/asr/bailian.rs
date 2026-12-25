@@ -22,6 +22,8 @@ use super::stream_send::{send_ws_message_with_timeout, PacedSendClock, SharedWri
 use super::{AudioConsumer, RawTranscript};
 use crate::ports::{TextStreamChunk, TextStreamSink};
 
+use openless_domain::recording::DICTATION_BYTES_PER_MS;
+
 pub const PROVIDER_ID: &str = "bailian";
 pub const DEFAULT_ENDPOINT: &str = "wss://dashscope.aliyuncs.com/api-ws/v1/inference/";
 pub const DEFAULT_MODEL: &str = "fun-asr-realtime";
@@ -29,7 +31,6 @@ pub const DEFAULT_MODEL: &str = "fun-asr-realtime";
 /// 100 ms of 16 kHz / 16-bit / mono PCM.
 pub const TARGET_AUDIO_CHUNK_BYTES: usize = 3_200;
 const TARGET_AUDIO_CHUNK_BYTES_8K: usize = 1_600;
-const BYTES_PER_MS: u64 = 32;
 const FINAL_RESULT_TIMEOUT: Duration = Duration::from_secs(12);
 const FRAME_SEND_TIMEOUT: Duration = Duration::from_secs(5);
 /// Handshake timeout for the WebSocket connection.
@@ -325,7 +326,7 @@ impl BailianRealtimeASR {
                             let mut st = this.state.lock();
                             st.bytes_sent_input = st.bytes_sent_input.saturating_add(input_bytes);
                         }
-                        clock.mark_sent(scheduled_start, input_bytes as usize, BYTES_PER_MS, 2);
+                        clock.mark_sent(scheduled_start, PROVIDER_ID, input_bytes as usize);
                     }
                     SendItem::Finish(done) => {
                         let result = send_ws_message_with_timeout(
@@ -651,7 +652,7 @@ impl BailianRealtimeASR {
                 merge_segments(&segments)
             };
             let duration_ms = if st.bytes_received > 0 {
-                st.bytes_received / BYTES_PER_MS
+                st.bytes_received / DICTATION_BYTES_PER_MS
             } else {
                 st.start
                     .map(|start| start.elapsed().as_millis() as u64)
@@ -704,7 +705,7 @@ impl BailianRealtimeASR {
                         merge_segments(&segments)
                     };
                     let duration_ms = if st.bytes_received > 0 {
-                        st.bytes_received / BYTES_PER_MS
+                        st.bytes_received / DICTATION_BYTES_PER_MS
                     } else {
                         st.start
                             .map(|start| start.elapsed().as_millis() as u64)

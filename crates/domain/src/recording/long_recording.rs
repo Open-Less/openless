@@ -1,18 +1,20 @@
 //! Bounded recovery work for recordings longer than five minutes.
 
-pub(crate) const THRESHOLD_MS: u64 = 5 * 60 * 1_000;
-pub(crate) const RECOVERY_CHUNK_BYTES: usize = crate::DICTATION_SAMPLE_RATE as usize * 2 * 60;
+use super::{DICTATION_BYTES_PER_MS, DICTATION_SAMPLE_RATE};
+
+pub const THRESHOLD_MS: u64 = 5 * 60 * 1_000;
+pub const RECOVERY_CHUNK_BYTES: usize = DICTATION_SAMPLE_RATE as usize * 2 * 60;
 /// Minimum tail length (1 second of 16 kHz / 16-bit / mono PCM). Shorter tails
 /// are rebalanced with the preceding segment instead of opening a tiny ASR session.
-pub(crate) const MIN_RECOVERY_TAIL_BYTES: usize = crate::DICTATION_SAMPLE_RATE as usize * 2;
-pub(crate) const POLISH_CHUNK_CHARS: usize = 4_000;
+pub const MIN_RECOVERY_TAIL_BYTES: usize = DICTATION_SAMPLE_RATE as usize * 2;
+pub const POLISH_CHUNK_CHARS: usize = 4_000;
 
-pub(crate) fn is_long(bytes: u64) -> bool {
-    bytes > THRESHOLD_MS * u64::from(crate::DICTATION_SAMPLE_RATE) * 2 / 1_000
+pub fn is_long(bytes: u64) -> bool {
+    bytes > THRESHOLD_MS * DICTATION_BYTES_PER_MS
 }
 
-pub(crate) fn duration_ms(bytes: u64) -> u64 {
-    bytes.saturating_mul(1_000) / (u64::from(crate::DICTATION_SAMPLE_RATE) * 2)
+pub fn duration_ms(bytes: u64) -> u64 {
+    bytes / DICTATION_BYTES_PER_MS
 }
 
 /// Plans contiguous, sample-aligned `(offset, len)` segments for replaying or
@@ -24,7 +26,7 @@ pub(crate) fn duration_ms(bytes: u64) -> u64 {
 /// When the trailing remainder is smaller than `MIN_RECOVERY_TAIL_BYTES`, the
 /// last two segments are rebalanced into two halves so every segment stays
 /// within `[1s, 60s]` and zero bytes are dropped.
-pub(crate) fn replay_segments(provider_type: &str, total_bytes: u64) -> Vec<(u64, u64)> {
+pub fn replay_segments(provider_type: &str, total_bytes: u64) -> Vec<(u64, u64)> {
     if total_bytes == 0 {
         return Vec::new();
     }
@@ -65,12 +67,12 @@ pub(crate) fn replay_segments(provider_type: &str, total_bytes: u64) -> Vec<(u64
 
 /// Whether an initial stable-mode (record-then-upload) request should segment
 /// before calling the provider, rather than sending one stream and segmenting only on recovery.
-pub(crate) fn chunks_initial_stable_replay(provider_type: &str, total_bytes: u64) -> bool {
+pub fn chunks_initial_stable_replay(provider_type: &str, total_bytes: u64) -> bool {
     provider_type == "volcengine" && total_bytes > RECOVERY_CHUNK_BYTES as u64
 }
 
 /// Split long text into bounded chunks along sentence or paragraph boundaries.
-pub(crate) fn text_chunks(text: &str) -> Vec<&str> {
+pub fn text_chunks(text: &str) -> Vec<&str> {
     let mut chunks = Vec::new();
     let mut rest = text;
     while !rest.is_empty() {
@@ -99,7 +101,7 @@ mod tests {
 
     #[test]
     fn exactly_five_minutes_is_normal_and_half_hour_exceeds_the_threshold() {
-        let per_second = u64::from(crate::DICTATION_SAMPLE_RATE) * 2;
+        let per_second = u64::from(DICTATION_SAMPLE_RATE) * 2;
         assert_eq!(duration_ms(300 * per_second), THRESHOLD_MS);
         assert!(duration_ms(300 * per_second + 32) > THRESHOLD_MS);
         assert_eq!(duration_ms(31 * 60 * per_second), 31 * 60 * 1_000);
@@ -107,7 +109,7 @@ mod tests {
 
     #[test]
     fn replay_segments_rebalance_subsecond_tails_without_dropping_bytes() {
-        let per_second = u64::from(crate::DICTATION_SAMPLE_RATE) * 2;
+        let per_second = u64::from(DICTATION_SAMPLE_RATE) * 2;
         let max_chunk = RECOVERY_CHUNK_BYTES as u64;
         let min_tail = MIN_RECOVERY_TAIL_BYTES as u64;
 

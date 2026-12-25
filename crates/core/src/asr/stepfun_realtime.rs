@@ -21,6 +21,8 @@ use super::stream_send::{send_ws_message_with_timeout, PacedSendClock, SharedWri
 use super::{AudioConsumer, RawTranscript};
 use crate::ports::{TextStreamChunk, TextStreamSink};
 
+use openless_domain::recording::DICTATION_BYTES_PER_MS;
+
 pub const PROVIDER_ID: &str = "stepfun-realtime";
 pub const DEFAULT_ENDPOINT: &str = "wss://api.stepfun.com/v1/realtime/asr/stream";
 pub const DEFAULT_MODEL: &str = "stepaudio-2.5-asr-stream";
@@ -28,7 +30,6 @@ pub const DEFAULT_MODEL: &str = "stepaudio-2.5-asr-stream";
 const REALTIME_PATH: &str = "/realtime/asr/stream";
 
 pub const TARGET_AUDIO_CHUNK_BYTES: usize = 3_200;
-const BYTES_PER_MS: u64 = 32;
 const FINAL_RESULT_TIMEOUT: Duration = Duration::from_secs(12);
 const SESSION_READY_TIMEOUT: Duration = Duration::from_secs(5);
 const WRITE_TIMEOUT: Duration = Duration::from_secs(5);
@@ -275,9 +276,8 @@ impl StepfunRealtimeASR {
                         }
                         clock.mark_sent(
                             scheduled_start,
+                            PROVIDER_ID,
                             input_bytes.max(1) as usize,
-                            BYTES_PER_MS,
-                            2,
                         );
                     }
                     Err(ws_err) => {
@@ -390,7 +390,10 @@ impl StepfunRealtimeASR {
             let mut tail = std::mem::take(&mut st.audio_scratch);
             let tail_input_bytes = tail.len() as u64;
             let contains_non_silent_audio = contains_non_silent_pcm(&tail);
-            tail.resize(tail.len() + (SILENCE_TAIL_MS * BYTES_PER_MS) as usize, 0);
+            tail.resize(
+                tail.len() + (SILENCE_TAIL_MS * DICTATION_BYTES_PER_MS) as usize,
+                0,
+            );
             st.finishing = true;
             st.tail_write_pending = true;
 
@@ -716,7 +719,7 @@ impl StepfunRealtimeASR {
             }
             let text = join_segments(&segments);
             let duration_ms = if st.bytes_received > 0 {
-                st.bytes_received / BYTES_PER_MS
+                st.bytes_received / DICTATION_BYTES_PER_MS
             } else {
                 st.start
                     .map(|start| start.elapsed().as_millis() as u64)
@@ -774,7 +777,7 @@ impl StepfunRealtimeASR {
                     }
                     let text = join_segments(&segments);
                     let duration_ms = if st.bytes_received > 0 {
-                        st.bytes_received / BYTES_PER_MS
+                        st.bytes_received / DICTATION_BYTES_PER_MS
                     } else {
                         st.start
                             .map(|start| start.elapsed().as_millis() as u64)

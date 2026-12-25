@@ -20,6 +20,10 @@ use super::stream_send::{send_ws_message_with_timeout, PacedSendClock, SharedWri
 use super::{AudioConsumer, DictionaryHotword, RawTranscript};
 use crate::ports::{TextStreamChunk, TextStreamSink};
 
+use openless_domain::recording::DICTATION_BYTES_PER_MS;
+
+pub const PROVIDER_ID: &str = "volcengine";
+
 /// Volcengine bigmodel streaming ASR endpoint shared by both auth modes.
 const ENDPOINT_APP_ID_TOKEN: &str = "wss://openspeech.bytedance.com/api/v3/sauc/bigmodel_async";
 const ENDPOINT_API_KEY: &str = "wss://openspeech.bytedance.com/api/v3/sauc/bigmodel_async";
@@ -27,8 +31,6 @@ const ENDPOINT_API_KEY: &str = "wss://openspeech.bytedance.com/api/v3/sauc/bigmo
 const ENDPOINT_AGENT_PLAN: &str = "wss://openspeech.bytedance.com/api/v3/plan/sauc/bigmodel_async";
 /// 200 ms of 16 kHz / 16-bit / mono PCM.
 pub const TARGET_AUDIO_CHUNK_BYTES: usize = 6_400;
-const BYTES_PER_MS: f64 = 32.0;
-const BYTES_PER_MS_U64: u64 = 32;
 const FRAME_SEND_TIMEOUT: Duration = Duration::from_secs(5);
 const HOTWORD_CAP: usize = 80;
 const FINAL_RESULT_TIMEOUT: Duration = Duration::from_secs(12);
@@ -336,7 +338,7 @@ impl VolcengineStreamingASR {
                             st.bytes_written = st.bytes_written.saturating_add(chunk_len as u64);
                             st.frames_written = st.frames_written.saturating_add(1);
                         }
-                        clock.mark_sent(slot, chunk_len, BYTES_PER_MS_U64, 2);
+                        clock.mark_sent(slot, PROVIDER_ID, chunk_len);
                     }
                     SendItem::End { final_seq, done } => {
                         let frame = frame::build(
@@ -636,7 +638,7 @@ impl VolcengineStreamingASR {
             let st = self.state.lock();
             (st.frames_written, st.bytes_written, st.bytes_received)
         };
-        let duration_ms = (written_bytes as f64 / BYTES_PER_MS) as u64;
+        let duration_ms = written_bytes / DICTATION_BYTES_PER_MS;
         log::info!(
             "[asr] 发送总结：{} written frames, {}/{} bytes (~{} ms)",
             written_frames,

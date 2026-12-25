@@ -20,13 +20,14 @@ use super::stream_send::{send_ws_message_with_timeout, PacedSendClock, SharedWri
 use super::{AudioConsumer, RawTranscript};
 use crate::ports::{TextStreamChunk, TextStreamSink};
 
+use openless_domain::recording::DICTATION_BYTES_PER_MS;
+
 pub const PROVIDER_ID: &str = "bailian-qwen3-realtime";
 pub const DEFAULT_ENDPOINT: &str = "wss://dashscope.aliyuncs.com/api-ws/v1/realtime";
 pub const DEFAULT_MODEL: &str = "qwen3-asr-flash-realtime";
 
 /// 100 ms of 16 kHz / 16-bit / mono PCM.
 pub const TARGET_AUDIO_CHUNK_BYTES: usize = 3_200;
-const BYTES_PER_MS: u64 = 32;
 const FINAL_RESULT_TIMEOUT: Duration = Duration::from_secs(12);
 const SESSION_READY_TIMEOUT: Duration = Duration::from_secs(5);
 const WRITE_TIMEOUT: Duration = Duration::from_secs(5);
@@ -237,7 +238,7 @@ impl Qwen3RealtimeASR {
                             st.bytes_sent_input =
                                 st.bytes_sent_input.saturating_add(chunk_len as u64);
                         }
-                        clock.mark_sent(scheduled_start, chunk_len, BYTES_PER_MS, 2);
+                        clock.mark_sent(scheduled_start, PROVIDER_ID, chunk_len);
                     }
                     SendItem::Finish(done) => {
                         let result = send_ws_message_with_timeout(
@@ -598,7 +599,7 @@ impl Qwen3RealtimeASR {
             }
             let text = join_segments(&segments);
             let duration_ms = if st.bytes_received > 0 {
-                st.bytes_received / BYTES_PER_MS
+                st.bytes_received / DICTATION_BYTES_PER_MS
             } else {
                 st.start
                     .map(|start| start.elapsed().as_millis() as u64)
@@ -656,7 +657,7 @@ impl Qwen3RealtimeASR {
                     }
                     let text = join_segments(&segments);
                     let duration_ms = if st.bytes_received > 0 {
-                        st.bytes_received / BYTES_PER_MS
+                        st.bytes_received / DICTATION_BYTES_PER_MS
                     } else {
                         st.start
                             .map(|start| start.elapsed().as_millis() as u64)

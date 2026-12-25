@@ -4,7 +4,7 @@
 mod echo;
 pub use echo::ReferenceAudioBuffer;
 
-pub const DICTATION_SAMPLE_RATE: u32 = 16_000;
+pub use openless_domain::recording::DICTATION_SAMPLE_RATE;
 const LEVEL_RMS_GAIN: f32 = 4.0;
 
 #[derive(Debug, Clone, PartialEq)]

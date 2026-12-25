@@ -22,11 +22,12 @@ use super::stream_send::{send_ws_message_with_timeout, PacedSendClock, SharedWri
 use super::{AudioConsumer, RawTranscript};
 use crate::ports::{TextStreamChunk, TextStreamSink};
 
+use openless_domain::recording::DICTATION_BYTES_PER_MS;
+
 pub const PROVIDER_ID: &str = "iflytek";
 pub const DEFAULT_ENDPOINT: &str = "wss://rtasr.xfyun.cn/v1/ws";
 /// RTASR docs recommendation: 1280 bytes every 40ms (16k/16-bit/mono = 32000 B/s).
 pub const TARGET_AUDIO_CHUNK_BYTES: usize = 1_280;
-const BYTES_PER_MS: u64 = 32;
 const FRAME_SEND_TIMEOUT: Duration = Duration::from_secs(5);
 const FINAL_RESULT_TIMEOUT: Duration = Duration::from_secs(12);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
@@ -241,7 +242,7 @@ impl XfyunStreamingASR {
                         if let Some(this) = weak_self_for_worker.upgrade() {
                             this.state.lock().bytes_written += chunk_len as u64;
                         }
-                        clock.mark_sent(scheduled_start, chunk_len, BYTES_PER_MS, 1);
+                        clock.mark_sent(scheduled_start, PROVIDER_ID, chunk_len);
                     }
                     SendItem::End(ack_tx) => {
                         let result = send_ws_message_with_timeout(
@@ -569,7 +570,7 @@ impl XfyunStreamingASR {
                     };
                     let audio_bytes = st.bytes_written.max(st.bytes_received);
                     let duration_ms = if audio_bytes > 0 {
-                        audio_bytes / BYTES_PER_MS
+                        audio_bytes / DICTATION_BYTES_PER_MS
                     } else {
                         st.start
                             .map(|start| start.elapsed().as_millis() as u64)

@@ -32,7 +32,7 @@ pub use cloud_providers::parse_temperature;
 pub mod cloud_sync_e2ee;
 pub mod cloud_sync_e2ee_documents;
 pub mod cloud_sync_e2ee_store;
-mod long_recording;
+use openless_domain::recording::long_recording;
 mod ui_preferences;
 pub mod coding_agent;
 mod correction_observation;

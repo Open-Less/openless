@@ -1,6 +1,11 @@
 //! Feedback is frozen with the session. Delayed UI events cannot change the
 //! policy of the next recording.
 
+pub mod long_recording;
+mod pcm;
+
+pub use pcm::{DICTATION_BYTES_PER_MS, DICTATION_SAMPLE_RATE};
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum StartCue {
     #[default]
