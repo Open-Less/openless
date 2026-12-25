@@ -779,7 +779,7 @@ impl OpenLessBackend {
     pub fn asr_usage(&self) -> Result<AsrUsage, BackendError> {
         let mut usage = AsrUsage::default();
         let mut latest: Option<(String, bool)> = None;
-        for entry in self.history.list()? {
+        for entry in self.list_history()? {
             // Recording drafts and terminal ASR failures retain the provider
             // selected at start-up, but they never produced a recognition.
             if matches!(

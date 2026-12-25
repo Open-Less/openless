@@ -51,17 +51,7 @@ impl PolishMode {
     }
 }
 
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
-#[serde(rename_all = "snake_case")]
-pub enum HistorySource {
-    #[default]
-    Voice,
-    Qa,
-    QuickNote,
-    SelectionPolish,
-    SelectionVoiceEdit,
-    VoiceEdit,
-}
+pub use openless_domain::history::HistorySource;
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]

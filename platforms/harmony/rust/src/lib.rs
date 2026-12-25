@@ -443,12 +443,11 @@ fn dispatch(host: &Host, command: &str, args: Value) -> Result<Value, String> {
             if b.snapshot().dictation.session_id.is_some() {
                 return Err("stop the active recording before clearing history".into());
             }
-            let entries = b.list_history().map_err(|e| e.to_string())?;
-            b.clear_history().map_err(|e| e.to_string())?;
-            for entry in entries {
-                if entry.source != openless_core::HistorySource::QuickNote {
-                    history::remove_audio(host, &entry.id)?;
-                }
+            for id in b
+                .clear_history_with_removed_ids()
+                .map_err(|e| e.to_string())?
+            {
+                history::remove_audio(host, &id)?;
             }
             Value::Null
         }

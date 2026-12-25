@@ -127,11 +127,11 @@ pub(crate) mod history {
     use super::*;
 
     /// Lightweight projection used by the retention policy.
-    #[derive(Clone, Debug)]
+    #[derive(Clone, Debug, Eq, PartialEq)]
     pub(crate) struct Meta {
         pub(crate) id: String,
         pub(crate) created_at: String,
-        pub(crate) source: HistorySource,
+        pub(crate) source: Option<HistorySource>,
         pub(crate) error_code: Option<String>,
     }
 
@@ -140,7 +140,7 @@ pub(crate) mod history {
             Self {
                 id: session.id.clone(),
                 created_at: session.created_at.clone(),
-                source: session.source,
+                source: Some(session.source),
                 error_code: session.error_code.clone(),
             }
         }
@@ -155,66 +155,90 @@ pub(crate) mod history {
         .map_err(|_| persistence_error("read history entry"))
     }
 
+    fn payload_by_id(conn: &Connection, id: &str) -> Result<Option<String>, BackendError> {
+        use rusqlite::OptionalExtension;
+        conn.query_row(
+            "SELECT payload FROM history_session WHERE id = ?1",
+            [id],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(|_| persistence_error("read history entry"))
+    }
+
+    fn decode_entry(id: &str, payload: &str) -> Result<DictationSession, BackendError> {
+        let entry: DictationSession = decode(payload, &[])?;
+        if entry.id != id {
+            return Err(persistence_error("history entry identity mismatch"));
+        }
+        Ok(entry)
+    }
+
     pub(crate) fn load_by_id(
         conn: &Connection,
         id: &str,
     ) -> Result<Option<DictationSession>, BackendError> {
-        use rusqlite::OptionalExtension;
-        let payload: Option<String> = conn
-            .query_row(
-                "SELECT payload FROM history_session WHERE id = ?1",
-                [id],
-                |row| row.get(0),
-            )
-            .optional()
-            .map_err(|_| persistence_error("read history entry"))?;
-        payload.as_deref().map(|text| decode(text, &[])).transpose()
+        payload_by_id(conn, id)?
+            .map(|raw| decode_entry(id, &raw))
+            .transpose()
+    }
+
+    /// Only decode rows selected for eviction. A stale projection, damaged
+    /// payload or newer client field must never authorize deleting the only copy.
+    pub(crate) fn verified_for_removal(
+        conn: &Connection,
+        meta: &Meta,
+    ) -> Result<bool, BackendError> {
+        let Some(payload) = payload_by_id(conn, &meta.id)? else {
+            return Ok(false);
+        };
+        Ok(decode_entry(&meta.id, &payload).is_ok_and(|entry| Meta::from_session(&entry) == *meta))
+    }
+
+    pub(crate) enum View {
+        Snapshot,
+        Display,
+        Recent { cutoff_ms: i64, limit: usize },
     }
 
     pub(crate) fn load_all(conn: &Connection) -> Result<Vec<DictationSession>, BackendError> {
-        let mut stmt = conn
-            .prepare("SELECT payload FROM history_session ORDER BY seq ASC")
-            .map_err(|_| persistence_error("read history store"))?;
-        let payloads = stmt
-            .query_map([], |row| row.get::<_, String>(0))
-            .map_err(|_| persistence_error("read history store"))?
-            .collect::<Result<Vec<_>, _>>()
-            .map_err(|_| persistence_error("read history store"))?;
-        payloads
-            .iter()
-            .map(|payload| decode(payload, &[]))
-            .collect()
+        sessions(conn, View::Snapshot)
     }
 
-    /// Fast bounded query for recent polish context turns without decoding all
-    /// 200 historical sessions through full lossless JSON validation.
-    pub(crate) fn load_recent_since(
+    /// Full exports must be lossless. A UI or polish read can omit an
+    /// incompatible row, but must never hide a database read failure.
+    pub(crate) fn sessions(
         conn: &Connection,
-        cutoff_ms: i64,
-        limit: usize,
+        view: View,
     ) -> Result<Vec<DictationSession>, BackendError> {
-        let mut stmt = conn
-            .prepare(
-                "SELECT payload FROM history_session \
-                 WHERE created_at_ms >= ?1 \
-                 ORDER BY seq ASC \
-                 LIMIT ?2",
-            )
-            .map_err(|_| persistence_error("read history store"))?;
-        let payloads = stmt
-            .query_map(rusqlite::params![cutoff_ms, limit as i64], |row| {
-                row.get::<_, String>(0)
-            })
-            .map_err(|_| persistence_error("read history store"))?
-            .collect::<Result<Vec<_>, _>>()
-            .map_err(|_| persistence_error("read history store"))?;
-        payloads
-            .iter()
-            .map(|payload| {
-                serde_json::from_str::<DictationSession>(payload)
-                    .map_err(|_| persistence_error("decode history row"))
-            })
-            .collect()
+        let read_error = |_| persistence_error("read history store");
+        let sql = match view {
+            View::Recent { .. } => "SELECT id, payload FROM history_session WHERE created_at_ms >= ?1 ORDER BY seq LIMIT ?2",
+            _ => "SELECT id, payload FROM history_session ORDER BY seq",
+        };
+        let mut statement = conn.prepare(sql).map_err(read_error)?;
+        let mut rows = match view {
+            View::Recent { cutoff_ms, limit } => {
+                statement.query(rusqlite::params![cutoff_ms, limit as i64])
+            }
+            _ => statement.query([]),
+        }
+        .map_err(read_error)?;
+        let mut sessions = Vec::new();
+        let mut skipped = 0;
+        while let Some(row) = rows.next().map_err(read_error)? {
+            let id: String = row.get(0).map_err(read_error)?;
+            let payload: String = row.get(1).map_err(read_error)?;
+            match decode_entry(&id, &payload) {
+                Ok(entry) => sessions.push(entry),
+                Err(error) if matches!(view, View::Snapshot) => return Err(error),
+                Err(_) => skipped += 1,
+            }
+        }
+        if skipped != 0 {
+            log::warn!("[history] preserved {skipped} unreadable records outside the current view");
+        }
+        Ok(sessions)
     }
 
     pub(crate) fn load_meta(conn: &Connection) -> Result<Vec<Meta>, BackendError> {
@@ -238,8 +262,7 @@ pub(crate) mod history {
             .map(|(id, created_at, source, error_code)| Meta {
                 id,
                 created_at,
-                source: serde_json::from_value(Value::String(source))
-                    .unwrap_or(HistorySource::Voice),
+                source: serde_json::from_value(Value::String(source)).ok(),
                 error_code,
             })
             .collect())
@@ -318,25 +341,6 @@ pub(crate) mod history {
             delete(conn, id)?;
         }
         Ok(())
-    }
-
-    /// Keeps only rows whose source is `keep`, used by "clear history".
-    pub(crate) fn delete_except_source(
-        conn: &Connection,
-        keep: &str,
-    ) -> Result<Vec<String>, BackendError> {
-        let mut stmt = conn
-            .prepare("SELECT id FROM history_session WHERE source <> ?1")
-            .map_err(|_| persistence_error("read history store"))?;
-        let removed = stmt
-            .query_map([keep], |row| row.get::<_, String>(0))
-            .map_err(|_| persistence_error("read history store"))?
-            .collect::<Result<Vec<String>, _>>()
-            .map_err(|_| persistence_error("read history store"))?;
-        drop(stmt);
-        conn.execute("DELETE FROM history_session WHERE source <> ?1", [keep])
-            .map_err(|_| persistence_error("clear history store"))?;
-        Ok(removed)
     }
 
     pub(crate) fn replace_all(

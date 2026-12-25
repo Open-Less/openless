@@ -4,7 +4,7 @@ use super::*;
 
 impl OpenLessBackend {
     pub fn list_history(&self) -> Result<Vec<DictationSession>, BackendError> {
-        self.history.list()
+        self.history.list_visible()
     }
 
     pub fn enable_main_dictation_trace(&self) {
