@@ -1928,117 +1928,6 @@ struct SubmittedDictation {
     submitted_at: std::time::Instant,
 }
 
-/// Strict FIFO delivery queue keyed by submission order.
-///
-/// Segments run Stage A (ASR finalization) concurrently, then wait for their
-/// ticket here before refreshing `prior_turns`, preparing deferred text
-/// insertion, polishing, inserting, and persisting history. Early failures or
-/// cancellations retire their ticket without allowing later segments to
-/// overtake an earlier in-flight segment.
-#[derive(Default)]
-struct OrderedDeliveryQueue {
-    state: Mutex<OrderedDeliveryState>,
-    notify: tokio::sync::Notify,
-}
-
-#[derive(Default)]
-struct OrderedDeliveryState {
-    next_ticket: u64,
-    head: u64,
-    retired: std::collections::BTreeSet<u64>,
-}
-
-struct DeliveryWaiter {
-    queue: Arc<OrderedDeliveryQueue>,
-    ticket: u64,
-}
-
-struct DeliveryReleaseGuard {
-    queue: Arc<OrderedDeliveryQueue>,
-    ticket: u64,
-    released: bool,
-}
-
-impl OrderedDeliveryQueue {
-    fn claim(self: &Arc<Self>) -> (DeliveryWaiter, DeliveryReleaseGuard) {
-        let ticket = {
-            let mut state = self.state.lock().expect("delivery queue lock poisoned");
-            let ticket = state.next_ticket;
-            state.next_ticket = state
-                .next_ticket
-                .checked_add(1)
-                .expect("delivery queue ticket overflow");
-            ticket
-        };
-        (
-            DeliveryWaiter {
-                queue: Arc::clone(self),
-                ticket,
-            },
-            DeliveryReleaseGuard {
-                queue: Arc::clone(self),
-                ticket,
-                released: false,
-            },
-        )
-    }
-
-    fn retire(&self, ticket: u64) {
-        let advanced = {
-            let mut state = self.state.lock().expect("delivery queue lock poisoned");
-            if ticket < state.head {
-                false
-            } else if ticket == state.head {
-                state.head += 1;
-                loop {
-                    let head = state.head;
-                    if !state.retired.remove(&head) {
-                        break;
-                    }
-                    state.head += 1;
-                }
-                true
-            } else {
-                state.retired.insert(ticket);
-                false
-            }
-        };
-        if advanced {
-            self.notify.notify_waiters();
-        }
-    }
-}
-
-impl DeliveryWaiter {
-    async fn wait_for_turn(&self) {
-        loop {
-            let notified = self.queue.notify.notified();
-            tokio::pin!(notified);
-            notified.as_mut().enable();
-            {
-                let state = self
-                    .queue
-                    .state
-                    .lock()
-                    .expect("delivery queue lock poisoned");
-                if state.head >= self.ticket {
-                    return;
-                }
-            }
-            notified.await;
-        }
-    }
-}
-
-impl Drop for DeliveryReleaseGuard {
-    fn drop(&mut self) {
-        if !self.released {
-            self.released = true;
-            self.queue.retire(self.ticket);
-        }
-    }
-}
-
 struct CaptureStoppingGuard {
     count: Arc<std::sync::atomic::AtomicUsize>,
     phase_changed: Arc<tokio::sync::Notify>,
@@ -3188,7 +3077,7 @@ pub struct OpenLessBackend {
     settings_write_gate: Arc<Mutex<()>>,
     // Serialize channel ownership changes through runtime cleanup, not status reads.
     local_asr_channel_gate: tokio::sync::Mutex<()>,
-    dictation_delivery_queue: Arc<OrderedDeliveryQueue>,
+    dictation_delivery_queue: openless_application::dictation::DeliveryOrder,
     capture_stopping_count: Arc<std::sync::atomic::AtomicUsize>,
     pending_persistence_count: Arc<std::sync::atomic::AtomicUsize>,
     persistence_drained: Arc<tokio::sync::Notify>,
@@ -4122,7 +4011,7 @@ impl OpenLessBackend {
             provider_credentials_revision: Default::default(),
             settings_write_gate,
             local_asr_channel_gate: tokio::sync::Mutex::new(()),
-            dictation_delivery_queue: Arc::new(OrderedDeliveryQueue::default()),
+            dictation_delivery_queue: Default::default(),
             capture_stopping_count: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
             pending_persistence_count: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
             persistence_drained: Arc::new(tokio::sync::Notify::new()),
@@ -9595,7 +9484,11 @@ impl OpenLessBackend {
                     _ = delivery_cancel.cancelled() => {
                         return Err(VoiceCaptureLifecycle::cancelled_error());
                     }
-                    _ = delivery_waiter.wait_for_turn() => {}
+                    active = delivery_waiter => {
+                        if !active {
+                            return Err(VoiceCaptureLifecycle::cancelled_error());
+                        }
+                    }
                 }
                 if delivery_cancel.is_cancelled() {
                     return Err(VoiceCaptureLifecycle::cancelled_error());
