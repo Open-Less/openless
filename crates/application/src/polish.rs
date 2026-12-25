@@ -21,11 +21,11 @@ pub type DeltaSink<'a> = Box<dyn Fn(&str) + Send + Sync + 'a>;
 /// copy of every token. An unrelated echo gets exactly one history-free retry.
 pub async fn deliver<'a, 't, E, Response>(
     raw: &str,
-    candidates: impl Iterator<Item = &'t str>,
+    candidates: impl Iterator<Item = (&'t str, &'t str)>,
     compile: impl Fn(bool) -> CompiledPrompt,
-    clean: fn(&str) -> String,
+    outputs: impl FnOnce(&str) -> (Option<String>, String),
     publish: &'a (dyn Fn(&str) + Send + Sync),
-    cancelled: impl Fn() -> bool,
+    ensure_active: impl Fn() -> Result<(), E>,
     send: impl Fn(CompiledPrompt, DeltaSink<'a>) -> Response,
 ) -> Result<String, E>
 where
@@ -46,17 +46,18 @@ where
         }),
     )
     .await?;
-    if cancelled() {
-        return Ok(complete);
+    ensure_active()?;
+    let prior: Vec<_> = candidates.collect();
+    let (source, text) = outputs(&complete);
+    let echoes_history = |value: &str| history_echo_detected(raw, value, &prior);
+    let retry = echoes_history(&text) || source.as_deref().is_some_and(echoes_history);
+    ensure_active()?;
+    if retry {
+        let retry = compile(false);
+        debug_assert!(!retry.includes_history);
+        return send(retry, Box::new(publish)).await;
     }
-    let prior: Vec<_> = candidates.filter(|s| !s.trim().is_empty()).collect();
-    if history_echo_detected(raw, &clean(&complete), &prior) {
-        if !cancelled() {
-            let retry = compile(false);
-            debug_assert!(!retry.includes_history);
-            return send(retry, Box::new(publish)).await;
-        }
-    } else if streamed.load(Ordering::Acquire) && !cancelled() {
+    if streamed.load(Ordering::Acquire) {
         publish(&complete);
     }
     Ok(complete)

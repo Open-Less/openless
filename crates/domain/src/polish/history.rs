@@ -20,7 +20,11 @@ const MAX_NORMALIZED_CHARS: usize = 2_048;
 /// Returns `true` when `output` appears to echo (or splice in) a prior history
 /// item instead of polishing `raw_input`. Legitimate exact/near repeats and
 /// heavy filler removal from `raw_input` are allowed through.
-pub fn history_echo_detected(raw_input: &str, output: &str, history_candidates: &[&str]) -> bool {
+pub fn history_echo_detected(
+    raw_input: &str,
+    output: &str,
+    history_candidates: &[(&str, &str)],
+) -> bool {
     if history_candidates.is_empty() {
         return false;
     }
@@ -33,15 +37,34 @@ pub fn history_echo_detected(raw_input: &str, output: &str, history_candidates: 
     let raw_bigrams = char_bigrams(&raw);
     let mut sim_out_raw_cache: Option<f64> = None;
 
-    for candidate in history_candidates {
-        let history = normalize_chars(candidate);
-        if history.len() < MIN_HISTORY_ECHO_CHARS {
+    for &(prior_raw, prior_polished) in history_candidates {
+        // A repeated utterance can legitimately produce the same translation,
+        // even when the translation shares no characters with the input.
+        let prior = normalize_chars(prior_raw);
+        if !prior.is_empty()
+            && (raw == prior
+                || (prior.len() >= MIN_HISTORY_ECHO_CHARS
+                    && (contains_slice(&raw, &prior)
+                        || bigram_containment(&prior, &raw_bigrams)
+                            >= FULL_ECHO_MAX_RAW_CONTAINMENT
+                        || similarity_at_least(
+                            &raw,
+                            &prior,
+                            FULL_ECHO_MAX_RAW_HISTORY_SIMILARITY,
+                        )
+                        .is_some())))
+        {
             continue;
         }
-        if is_full_echo(&raw, &out, &history, &raw_bigrams, &mut sim_out_raw_cache)
-            || is_mixed_echo(&raw, &out, &history, &raw_bigrams)
-        {
-            return true;
+        for history in [prior, normalize_chars(prior_polished)] {
+            if history.len() < MIN_HISTORY_ECHO_CHARS {
+                continue;
+            }
+            if is_full_echo(&raw, &out, &history, &raw_bigrams, &mut sim_out_raw_cache)
+                || is_mixed_echo(&raw, &out, &history, &raw_bigrams)
+            {
+                return true;
+            }
         }
     }
     false
@@ -143,7 +166,7 @@ mod tests {
 
     #[test]
     fn detects_full_echo_of_prior_polished_or_raw_turn() {
-        let candidates = ["去买一张明天飞上海的机票", "去买一张明天飞上海的机票。"];
+        let candidates = [("去买一张明天飞上海的机票", "去买一张明天飞上海的机票。")];
         let current_raw =
             "今天直播间这款产品原价两百九十九现在只需要九十九块钱大家赶紧点击下方链接下单购买";
         assert!(history_echo_detected(
@@ -160,7 +183,7 @@ mod tests {
 
     #[test]
     fn detects_mixed_output_splicing_prior_turn() {
-        let candidates = ["帮我买一张去上海的机票。"];
+        let candidates = [("", "帮我买一张去上海的机票。")];
         assert!(history_echo_detected(
             "今天下午三点在会议室讨论版本发布",
             "帮我买一张去上海的机票。今天下午三点在会议室讨论版本发布。",
@@ -170,7 +193,7 @@ mod tests {
 
     #[test]
     fn detects_unrelated_history_echo_for_short_filler_input() {
-        let candidates = ["帮我订明天去北京的高铁票"];
+        let candidates = [("", "帮我订明天去北京的高铁票")];
         assert!(history_echo_detected(
             "嗯",
             "帮我订明天去北京的高铁票。",
@@ -180,7 +203,7 @@ mod tests {
 
     #[test]
     fn allows_legitimate_exact_repeat_near_repeat_and_extension() {
-        let candidates = ["帮我买一张去上海的机票。"];
+        let candidates = [("", "帮我买一张去上海的机票。")];
         assert!(!history_echo_detected(
             "帮我买一张去上海的机票",
             "帮我买一张去上海的机票。",
@@ -194,7 +217,7 @@ mod tests {
         assert!(!history_echo_detected(
             "帮我打开一下设置界面",
             "帮我打开设置界面。",
-            &["帮我打开设置界面。"]
+            &[("", "帮我打开设置界面。")]
         ));
     }
 
@@ -203,11 +226,38 @@ mod tests {
         assert!(!history_echo_detected(
             "嗯那个就是我觉得我明天要开会讨论一下那个项目方案吧",
             "我明天要开会讨论项目方案。",
-            &["我明天要开会讨论项目方案。"]
+            &[("", "我明天要开会讨论项目方案。")]
         ));
-        assert!(!history_echo_detected("你好", "好的", &["好的"]));
-        assert!(!history_echo_detected("", "帮我买机票", &["帮我买机票"]));
-        assert!(!history_echo_detected("新内容", "", &["帮我买机票"]));
+        assert!(!history_echo_detected("你好", "好的", &[("", "好的")]));
+        assert!(!history_echo_detected(
+            "",
+            "帮我买机票",
+            &[("", "帮我买机票")]
+        ));
+        assert!(!history_echo_detected("新内容", "", &[("", "帮我买机票")]));
         assert!(!history_echo_detected("新内容", "新内容。", &[]));
+    }
+
+    #[test]
+    fn repeated_sources_keep_their_own_translation_but_not_another_turns() {
+        let paired = [
+            (
+                "请帮我确认这个软件的开发进度和发布计划",
+                "請幫我確認這個軟體的開發進度和發布計劃",
+            ),
+            ("明天早上七点", "Tomorrow at seven"),
+        ];
+        assert!(!history_echo_detected(paired[0].0, paired[0].1, &paired));
+        assert!(!history_echo_detected(
+            "请帮我确认这个软件的开发进度和发布计划，列成表格",
+            paired[0].1,
+            &paired
+        ));
+        assert!(history_echo_detected(paired[0].0, paired[1].1, &paired));
+        assert!(history_echo_detected(
+            "编译器报类型错误",
+            paired[0].1,
+            &paired
+        ));
     }
 }

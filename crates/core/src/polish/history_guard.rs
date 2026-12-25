@@ -8,30 +8,53 @@ use crate::output_cleaning::clean_polish_output;
 use crate::prompt_compose::CompiledPrompt;
 use crate::shared_types::{ChineseScriptPreference, OutputLanguagePreference};
 
-pub(crate) async fn for_context<'a, E, Response>(
+pub(crate) async fn for_context<'a, Response>(
     context: &DictationContext,
     raw: &str,
     publish: &'a (dyn Fn(&str) + Send + Sync),
     cancelled: impl Fn() -> bool,
     send: impl Fn(CompiledPrompt, DeltaSink<'a>) -> Response,
-) -> Result<String, E>
+) -> Result<String, crate::BackendError>
 where
-    Response: Future<Output = Result<String, E>>,
+    Response: Future<Output = Result<String, crate::BackendError>>,
 {
     let candidates = context
         .active_prior_turns()
         .iter()
-        .flat_map(|turn| [turn.raw_text.as_str(), turn.polished_text.as_str()]);
+        .map(|turn| (turn.raw_text.as_str(), turn.polished_text.as_str()));
     deliver(
         raw,
         candidates,
         |include| context.compile_polish(raw, include),
-        clean_polish_output,
+        |value| {
+            let cleaned = clean_polish_output(value);
+            if context.polish.translation_active {
+                if let Some(parts) = crate::split_polish_translate_output(&cleaned) {
+                    return parts;
+                }
+            }
+            (None, cleaned)
+        },
         publish,
-        cancelled,
+        || ensure_active(&cancelled),
         send,
     )
     .await
+    .and_then(|text| {
+        ensure_active(&cancelled)?;
+        Ok(text)
+    })
+}
+
+fn ensure_active(cancelled: &impl Fn() -> bool) -> Result<(), crate::BackendError> {
+    if cancelled() {
+        Err(crate::BackendError::new(
+            crate::BackendErrorCode::Cancelled,
+            "polish cancelled",
+        ))
+    } else {
+        Ok(())
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -55,7 +78,7 @@ where
 {
     let candidates = prior_turns
         .iter()
-        .flat_map(|(input, output)| [input.as_str(), output.as_str()]);
+        .map(|(input, output)| (input.as_str(), output.as_str()));
     deliver(
         raw,
         candidates,
@@ -73,9 +96,15 @@ where
                 edit_plan_input,
             )
         },
-        clean_polish_output,
+        |value| (None, clean_polish_output(value)),
         publish,
-        cancelled,
+        || {
+            if cancelled() {
+                Err(super::LLMError::Network("cancelled".into()))
+            } else {
+                Ok(())
+            }
+        },
         send,
     )
     .await
@@ -198,14 +227,17 @@ mod tests {
                     assert_eq!(emitted.lock().unwrap().is_empty(), has_history);
                     send("发布计划。");
                     std::future::ready(if fails {
-                        Err("provider")
+                        Err(crate::BackendError::new(
+                            crate::BackendErrorCode::Provider,
+                            "test",
+                        ))
                     } else {
                         Ok("现在讨论发布计划。".to_string())
                     })
                 },
             )
             .await;
-            assert_eq!(result.is_err(), fails);
+            assert_eq!(result.is_err(), fails || cancelled);
             assert_eq!(
                 *emitted.lock().unwrap(),
                 if cancelled || fails {
@@ -245,7 +277,7 @@ mod tests {
                         current
                     };
                     send(text);
-                    std::future::ready(Ok::<_, ()>(text.to_string()))
+                    std::future::ready(Ok(text.to_string()))
                 },
             )
             .await
@@ -254,5 +286,70 @@ mod tests {
             assert_eq!(result, current);
             assert_eq!(*emitted.lock().unwrap(), current);
         }
+    }
+
+    #[tokio::test]
+    async fn translated_turns_compare_visible_sections_and_respect_repeated_sources() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let mut context = DictationContext::default();
+        context.polish.context_window_minutes = 5;
+        context.polish.translation_active = true;
+        context.polish.translation_target_language = "English".into();
+        let raw = "明天早上七点";
+        let translated = "Seven";
+        context.polish.prior_turns = vec![crate::dictation_context::PolishHistoryTurn {
+            raw_text: raw.into(),
+            polished_text: translated.into(),
+        }];
+        for (input, count) in [(raw, 1), ("切换到深色主题", 2)] {
+            let attempts = AtomicUsize::new(0);
+            let result = for_context(
+                &context,
+                input,
+                &|_| {},
+                || false,
+                |prompt, _| {
+                    attempts.fetch_add(1, Ordering::Relaxed);
+                    let answer = if prompt.includes_history {
+                        translated
+                    } else {
+                        "Dark theme"
+                    };
+                    std::future::ready(Ok(format!(
+                        "[[OPENLESS_POLISHED_SOURCE]]\n{input}\n[[OPENLESS_TRANSLATION]]\n{answer}"
+                    )))
+                },
+            )
+            .await
+            .unwrap();
+            assert_eq!(attempts.load(Ordering::Relaxed), count);
+            assert!(result.ends_with(if count == 1 { translated } else { "Dark theme" }));
+        }
+    }
+
+    #[tokio::test]
+    async fn cancellation_after_transport_never_returns_unchecked_text() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let mut context = DictationContext::default();
+        context.polish.context_window_minutes = 5;
+        context.polish.prior_turns = vec![crate::dictation_context::PolishHistoryTurn {
+            raw_text: "old".into(),
+            polished_text: "An unrelated earlier answer".into(),
+        }];
+        let cancelled = AtomicBool::new(false);
+        let error = for_context(
+            &context,
+            "新问题",
+            &|_| panic!("cancelled output leaked"),
+            || cancelled.load(Ordering::Acquire),
+            |_, send| {
+                send("An unrelated earlier answer");
+                cancelled.store(true, Ordering::Release);
+                std::future::ready(Ok("An unrelated earlier answer".into()))
+            },
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(error.code, crate::BackendErrorCode::Cancelled);
     }
 }
