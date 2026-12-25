@@ -955,24 +955,7 @@ pub fn eligible_polish_context_turns(
         .collect()
 }
 
-/// Providers that recognize on this device: no network is involved, so a
-/// session on one of them treats polish as optional (see dictation_engine).
-pub(crate) fn is_local_asr_provider(provider: &str) -> bool {
-    matches!(
-        provider,
-        "apple-speech"
-            | "local-qwen3"
-            | "local-qwen3-mlx"
-            | "local-qwen3-c"
-            | "local-whisper"
-            | "apple-whisper"
-            | "foundry-local"
-            | "foundry-whisper"
-            | "foundry-local-whisper"
-            | "sherpa-onnx"
-            | "sherpa-onnx-local"
-    ) || crate::experimental_asr::ExperimentalAsrModel::from_provider(provider).is_some()
-}
+pub(crate) use openless_domain::channel::is_on_device_asr as is_local_asr_provider;
 
 /// The sherpa-onnx model a failed cloud ASR call falls back to: only when the
 /// user enabled it, this host supports Sherpa, the session uses one of the
@@ -988,7 +971,7 @@ pub(crate) fn local_asr_fallback(
     if preferences.pipeline_mode == PipelineMode::Deepseek
         || !preferences.local_asr_fallback_enabled
         || !supports_sherpa_fallback
-        || !crate::cloud_providers::SHARED_CLOUD_ASR_PROVIDER_TYPES
+        || !openless_domain::channel::SHARED_CLOUD_ASR_PROVIDER_TYPES
             .contains(&asr.provider_type.as_str())
     {
         return None;
@@ -1103,7 +1086,7 @@ mod tests {
     }
 
     fn cloud_asr() -> ProviderInvocation {
-        let cloud = crate::cloud_providers::SHARED_CLOUD_ASR_PROVIDER_TYPES[0];
+        let cloud = openless_domain::channel::SHARED_CLOUD_ASR_PROVIDER_TYPES[0];
         let mut asr = ProviderInvocation::new("my-cloud-channel", cloud);
         asr.prompt = Some("OpenLess.".into());
         asr

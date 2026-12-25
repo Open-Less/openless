@@ -7,15 +7,17 @@ use crate::credentials::ProviderType;
 use crate::domains::ProviderKind;
 use crate::errors::{BackendError, BackendErrorCode};
 
-pub const OPENAI_COMPATIBLE_ASR_PROVIDER_ID: &str = "openai-compatible";
-pub const ZENMUX_ASR_PROVIDER_ID: &str = "zenmux";
-pub const VOLCENGINE_ASR_PROVIDER_ID: &str = "volcengine";
+pub use openless_domain::channel::{
+    APPLE_SPEECH_PROVIDER_ID, DASHSCOPE_REALTIME_LEGACY_OMNI_PROVIDER_ID,
+    DASHSCOPE_REALTIME_OMNI_PROVIDER_ID, OPENAI_COMPATIBLE_ASR_PROVIDER_ID,
+    OPENAI_REALTIME_OMNI_PROVIDER_ID, VOLCENGINE_ASR_PROVIDER_ID, ZENMUX_ASR_PROVIDER_ID,
+};
+use openless_domain::channel::{
+    is_local_asr_runtime_provider, ASR_PROVIDER_TYPES, LLM_PROVIDER_TYPES, OMNI_PROVIDER_TYPES,
+};
 
 /// Explicit Realtime transport; the existing `openai` Omni provider keeps Chat Completions.
-pub const OPENAI_REALTIME_OMNI_PROVIDER_ID: &str = "openai-realtime";
 pub const OPENAI_REALTIME_OMNI_MODELS: &[&str] = &["gpt-realtime-2.1", "gpt-realtime-2.1-mini"];
-pub const DASHSCOPE_REALTIME_OMNI_PROVIDER_ID: &str = "dashscope-realtime";
-pub const DASHSCOPE_REALTIME_LEGACY_OMNI_PROVIDER_ID: &str = "dashscope-realtime-legacy";
 pub const DASHSCOPE_REALTIME_OMNI_MODELS: &[&str] = &[
     "qwen3.5-omni-flash-realtime",
     "qwen3.5-omni-plus-realtime",
@@ -52,79 +54,6 @@ const ELEVENLABS_PROVIDER_ID: &str = "elevenlabs";
 const XFYUN_PROVIDER_ID: &str = "iflytek";
 const TENCENT_CLOUD_PROVIDER_ID: &str = "tencent-cloud";
 const GEMINI_PROVIDER_ID: &str = "gemini";
-
-const ASR_PROVIDER_TYPES: &[(&str, &str)] = &[
-    ("volcengine", "asrVolcengine"),
-    ("elevenlabs", "asrElevenLabs"),
-    ("bailian", "asrBailian"),
-    ("bailian-qwen3-realtime", "asrBailianQwen3"),
-    ("bailian-fun-asr-flash", "asrBailianFunAsrFlash"),
-    ("siliconflow", "asrSiliconflow"),
-    ("stepfun", "asrStepfun"),
-    ("zhipu", "asrZhipu"),
-    ("minimax", "asrMinimax"),
-    ("groq", "asrGroq"),
-    ("whisper", "asrWhisper"),
-    ("deepseek", "deepseek"),
-    ("openrouter", "asrOpenrouter"),
-    ("orcarouter", "orcarouter"),
-    ("zenmux", "asrZenmux"),
-    (OPENAI_COMPATIBLE_ASR_PROVIDER_ID, "asrOpenAiCompatible"),
-    ("xiaomi-mimo-asr", "asrXiaomiMimo"),
-    (XFYUN_PROVIDER_ID, "asrIflytek"),
-    (TENCENT_CLOUD_PROVIDER_ID, "asrTencentCloud"),
-    (GEMINI_PROVIDER_ID, "asrGemini"),
-    ("foundry-local-whisper", "asrFoundryLocalWhisper"),
-    ("local-whisper", "asrLocalWhisper"),
-    ("sherpa-onnx-local", "asrSherpaOnnxLocal"),
-    ("experimental-textstream", "asrExperimentalTextStream"),
-    ("experimental-sensevoice", "asrExperimentalSenseVoice"),
-    ("experimental-embedding-gemma", "asrExperimentalGemma"),
-    ("local-qwen3-mlx", "asrLocalQwen3Mlx"),
-    ("local-qwen3-c", "asrLocalQwen3C"),
-    ("local-qwen3", "asrLocalQwen3"),
-    ("apple-speech", "asrAppleSpeech"),
-];
-
-const LLM_PROVIDER_TYPES: &[(&str, &str)] = &[
-    ("ark", "ark"),
-    ("deepseek", "deepseek"),
-    ("siliconflow", "siliconflow"),
-    ("atlascloud", "atlascloud"),
-    ("openai", "openai"),
-    ("gemini", "gemini"),
-    (crate::polish::CODEX_OAUTH_PROVIDER_ID, "codexOAuth"),
-    (crate::siwc::PROVIDER_ID, "chatgptSiwc"),
-    ("mimo", "mimo"),
-    ("cometapi", "cometapi"),
-    ("openrouterFree", "openrouterFree"),
-    ("requesty", "requesty"),
-    ("api-route", "apiRoute"),
-    ("orcarouter", "orcarouter"),
-    ("alibabaCoding", "alibabaCoding"),
-    ("codingPlanX", "codingPlanX"),
-    ("minimax", "minimax"),
-    ("stepfun", "stepfun"),
-    ("opencode", "opencode"),
-    ("tencentTokenHub", "tencentTokenHub"),
-    ("lmstudio", "lmstudio"),
-    ("custom", "customChatCompletions"),
-    ("custom_responses", "customResponses"),
-    ("custom_messages", "customMessages"),
-];
-
-const OMNI_PROVIDER_TYPES: &[(&str, &str)] = &[
-    ("openai", "omniOpenai"),
-    (OPENAI_REALTIME_OMNI_PROVIDER_ID, "omniOpenaiRealtime"),
-    (DASHSCOPE_REALTIME_OMNI_PROVIDER_ID, "omniDashscopeRealtime"),
-    (
-        DASHSCOPE_REALTIME_LEGACY_OMNI_PROVIDER_ID,
-        "omniDashscopeRealtimeLegacy",
-    ),
-    ("gemini", "omniGemini"),
-    ("dashscope-omni", "omniDashscope"),
-    ("custom", "custom"),
-];
 
 const BAILIAN_MODELS: &[&str] = &[
     crate::asr::bailian::DEFAULT_MODEL,
@@ -345,13 +274,13 @@ fn provider_descriptor_with_label(
     let provider_type = ProviderType::new(provider_type).ok()?;
     let id = provider_type.as_str().to_string();
     let (default_endpoint, default_model, auth_requirement, validation_probe) = match kind {
-        ProviderKind::Asr if id == "apple-speech" => (
+        ProviderKind::Asr if id == APPLE_SPEECH_PROVIDER_ID => (
             None,
             None,
             AuthRequirement::None,
             ValidationProbe::AsrNativeSilence,
         ),
-        ProviderKind::Asr if is_local_asr_provider(&id) => (
+        ProviderKind::Asr if is_local_asr_runtime_provider(&id) => (
             None,
             crate::experimental_asr::ExperimentalAsrModel::from_provider(&id).map(|m| m.model_id()),
             AuthRequirement::None,
@@ -464,21 +393,6 @@ pub fn validation_probe_for(
         .unwrap_or(ValidationProbe::Unsupported)
 }
 
-fn is_local_asr_provider(provider_type: &str) -> bool {
-    matches!(
-        provider_type,
-        "foundry-local-whisper"
-            | "local-whisper"
-            | "sherpa-onnx-local"
-            | "experimental-textstream"
-            | "experimental-sensevoice"
-            | "experimental-embedding-gemma"
-            | "local-qwen3-mlx"
-            | "local-qwen3-c"
-            | "local-qwen3"
-    )
-}
-
 fn static_models(kind: ProviderKind, provider_type: &str) -> &'static [&'static str] {
     match (kind, provider_type) {
         (ProviderKind::Asr, "bailian") => BAILIAN_MODELS,
@@ -581,9 +495,9 @@ pub fn credentials_status(
 }
 
 pub fn volcengine_configured(configuration: &CredentialConfiguration) -> bool {
-    use crate::asr::volcengine::VolcengineAuthMode;
+    use openless_domain::channel::{VolcengineAuthMode, VolcengineService};
 
-    let Ok(service) = crate::asr::volcengine::VolcengineService::parse(
+    let Ok(service) = VolcengineService::parse(
         configuration
             .volcengine_service
             .as_deref()
@@ -1386,7 +1300,9 @@ pub fn volc_resource_history_label(resource_id: &str) -> Option<String> {
 pub fn native_transcribe_timeout(provider_type: &str, duration_ms: u64) -> Duration {
     let (numerator, denominator, extra, minimum) = match provider_type {
         "local-whisper" | "apple-whisper" => (1_u64, 2_000_u64, 10, 15),
-        "local-qwen3" | "local-qwen3-mlx" | "local-qwen3-c" | "apple-speech" => (3, 5_000, 10, 30),
+        "local-qwen3" | "local-qwen3-mlx" | "local-qwen3-c" | APPLE_SPEECH_PROVIDER_ID => {
+            (3, 5_000, 10, 30)
+        }
         _ => (1, 1_000, 20, 30),
     };
     let seconds = duration_ms
@@ -2095,11 +2011,124 @@ mod tests {
     }
 
     #[test]
+    fn shared_cloud_protocols_exclude_apple_speech_and_register_transport_ids() {
+        use crate::cloud_providers::{
+            SHARED_CLOUD_ASR_PROVIDER_TYPES as shared_asr,
+            SHARED_CLOUD_LLM_PROVIDER_TYPES as shared_llm,
+        };
+        for id in [
+            crate::asr::bailian::PROVIDER_ID,
+            crate::asr::qwen_realtime::PROVIDER_ID,
+            crate::asr::dashscope_multimodal::PROVIDER_ID,
+            crate::asr::elevenlabs::PROVIDER_ID,
+            crate::asr::mimo::PROVIDER_ID,
+            crate::asr::mimo::ORCAROUTER_PROVIDER_ID,
+            crate::asr::xfyun::PROVIDER_ID,
+            crate::asr::tencent_cloud::PROVIDER_ID,
+            crate::asr::gemini::PROVIDER_ID,
+        ] {
+            assert!(shared_asr.contains(&id), "{id}");
+        }
+        assert!(shared_llm.contains(&crate::polish::CODEX_OAUTH_PROVIDER_ID));
+        assert!(shared_llm.contains(&crate::siwc::PROVIDER_ID));
+        assert!(shared_llm.contains(&crate::asr::mimo::ORCAROUTER_PROVIDER_ID));
+        let apple = provider_descriptor(ProviderKind::Asr, APPLE_SPEECH_PROVIDER_ID).unwrap();
+        assert_eq!(apple.provider_type.as_str(), "apple-speech");
+        assert_eq!(apple.label_key, "asrAppleSpeech");
+        assert_eq!(apple.auth_requirement, AuthRequirement::None);
+        assert_eq!(apple.validation_probe, ValidationProbe::AsrNativeSilence);
+        assert!(apple.default_endpoint.is_none());
+        assert!(apple.default_model.is_none());
+        assert!(apple.static_models.is_empty());
+        assert!(!shared_asr.contains(&APPLE_SPEECH_PROVIDER_ID));
+        assert!(asr_configured(
+            APPLE_SPEECH_PROVIDER_ID,
+            &CredentialConfiguration::default(),
+            None
+        ));
+        assert!(!asr_configured(
+            APPLE_SPEECH_PROVIDER_ID,
+            &CredentialConfiguration::default(),
+            Some(false)
+        ));
+    }
+
+    #[test]
+    fn volcengine_manual_api_key_and_agent_plan_follow_auth_mode_rules() {
+        for service in [None, Some(""), Some("standard")] {
+            let api_key_only = CredentialConfiguration {
+                volcengine_service: service.map(str::to_owned),
+                volcengine_auth_mode: Some("api_key".into()),
+                volcengine_api_key: true,
+                ..CredentialConfiguration::default()
+            };
+            assert!(volcengine_configured(&api_key_only), "{service:?}");
+            assert!(asr_configured("volcengine", &api_key_only, None));
+
+            let generic_key_only = CredentialConfiguration {
+                volcengine_service: service.map(str::to_owned),
+                volcengine_auth_mode: Some("api_key".into()),
+                asr_api_key: true,
+                ..CredentialConfiguration::default()
+            };
+            assert!(!volcengine_configured(&generic_key_only), "{service:?}");
+            assert!(!asr_configured("volcengine", &generic_key_only, None));
+
+            for mode in [None, Some("app_id_token")] {
+                let wrong_key = CredentialConfiguration {
+                    volcengine_service: service.map(str::to_owned),
+                    volcengine_auth_mode: mode.map(str::to_owned),
+                    volcengine_api_key: true,
+                    ..CredentialConfiguration::default()
+                };
+                assert!(!volcengine_configured(&wrong_key), "{service:?}/{mode:?}");
+
+                let pair = CredentialConfiguration {
+                    volcengine_service: service.map(str::to_owned),
+                    volcengine_auth_mode: mode.map(str::to_owned),
+                    volcengine_app_key: true,
+                    volcengine_access_key: true,
+                    ..CredentialConfiguration::default()
+                };
+                assert!(volcengine_configured(&pair), "{service:?}/{mode:?}");
+            }
+        }
+
+        for mode in [None, Some("app_id_token"), Some("api_key")] {
+            let pair_ignored = CredentialConfiguration {
+                volcengine_service: Some("agent_plan".into()),
+                volcengine_auth_mode: mode.map(str::to_owned),
+                volcengine_app_key: true,
+                volcengine_access_key: true,
+                ..CredentialConfiguration::default()
+            };
+            assert!(!volcengine_configured(&pair_ignored), "{mode:?}");
+
+            let plan_key = CredentialConfiguration {
+                volcengine_service: Some("agent_plan".into()),
+                volcengine_auth_mode: mode.map(str::to_owned),
+                volcengine_api_key: true,
+                ..CredentialConfiguration::default()
+            };
+            assert!(volcengine_configured(&plan_key), "{mode:?}");
+        }
+
+        let invalid_service = CredentialConfiguration {
+            volcengine_service: Some("unknown".into()),
+            volcengine_auth_mode: Some("api_key".into()),
+            volcengine_app_key: true,
+            volcengine_access_key: true,
+            volcengine_api_key: true,
+            ..CredentialConfiguration::default()
+        };
+        assert!(!volcengine_configured(&invalid_service));
+    }
+
+    #[test]
     fn serialized_provider_catalog_matches_the_native_contract() {
-        let fixture: Vec<ProviderDescriptor> = serde_json::from_str(include_str!(
-            "../tests/fixtures/provider-descriptors.json"
-        ))
-        .unwrap();
+        let fixture: Vec<ProviderDescriptor> =
+            serde_json::from_str(include_str!("../tests/fixtures/provider-descriptors.json"))
+                .unwrap();
         let actual = [ProviderKind::Llm, ProviderKind::Asr, ProviderKind::Omni]
             .into_iter()
             .flat_map(provider_descriptors)

@@ -1,5 +1,11 @@
 //! Channel identity is the credential scope. The provider type selects a protocol.
 
+mod catalog;
+mod volcengine;
+
+pub use catalog::*;
+pub use volcengine::{VolcengineAuthMode, VolcengineService};
+
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ChannelSummary {

@@ -691,9 +691,9 @@ impl CredentialMetadata {
             let channels = self.channels.entry(kind).or_default();
             let legacy_provider_type =
                 match slot {
-                    ProviderSlot::Asr => crate::cloud_providers::SHARED_CLOUD_ASR_PROVIDER_TYPES
+                    ProviderSlot::Asr => openless_domain::channel::SHARED_CLOUD_ASR_PROVIDER_TYPES
                         .contains(&provider_id),
-                    ProviderSlot::Llm => crate::cloud_providers::SHARED_CLOUD_LLM_PROVIDER_TYPES
+                    ProviderSlot::Llm => openless_domain::channel::SHARED_CLOUD_LLM_PROVIDER_TYPES
                         .contains(&provider_id),
                     ProviderSlot::Omni => false,
                 };

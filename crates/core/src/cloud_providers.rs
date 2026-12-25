@@ -44,65 +44,9 @@ use crate::provider_rules::{
 };
 use crate::types::SessionId;
 
-pub const SHARED_CLOUD_ASR_PROVIDER_TYPES: &[&str] = &[
-    "volcengine",
-    "elevenlabs",
-    "bailian",
-    "bailian-qwen3-realtime",
-    "bailian-fun-asr-flash",
-    "siliconflow",
-    "stepfun",
-    "zhipu",
-    "groq",
-    "whisper",
-    "deepseek",
-    "openrouter",
-    "orcarouter",
-    "zenmux",
-    "minimax",
-    "openai-compatible",
-    "xiaomi-mimo-asr",
-    "iflytek",
-    "tencent-cloud",
-    "gemini",
-];
-
-pub const SHARED_CLOUD_LLM_PROVIDER_TYPES: &[&str] = &[
-    "ark",
-    "deepseek",
-    "siliconflow",
-    "atlascloud",
-    "openai",
-    "gemini",
-    crate::polish::CODEX_OAUTH_PROVIDER_ID,
-    crate::siwc::PROVIDER_ID,
-    "mimo",
-    "cometapi",
-    "openrouterFree",
-    "requesty",
-    "api-route",
-    "orcarouter",
-    "alibabaCoding",
-    "codingPlanX",
-    "minimax",
-    "stepfun",
-    "opencode",
-    "tencentTokenHub",
-    "lmstudio",
-    "custom",
-    "custom_responses",
-    "custom_messages",
-];
-
-pub const SHARED_OMNI_PROVIDER_TYPES: &[&str] = &[
-    "openai",
-    crate::provider_rules::OPENAI_REALTIME_OMNI_PROVIDER_ID,
-    crate::provider_rules::DASHSCOPE_REALTIME_OMNI_PROVIDER_ID,
-    crate::provider_rules::DASHSCOPE_REALTIME_LEGACY_OMNI_PROVIDER_ID,
-    "gemini",
-    "dashscope-omni",
-    "custom",
-];
+pub use openless_domain::channel::{
+    SHARED_CLOUD_ASR_PROVIDER_TYPES, SHARED_CLOUD_LLM_PROVIDER_TYPES, SHARED_OMNI_PROVIDER_TYPES,
+};
 
 #[derive(Clone)]
 pub struct SharedCloudTranscriptionEngine {

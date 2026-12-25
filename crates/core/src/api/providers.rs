@@ -582,7 +582,7 @@ impl OpenLessBackend {
             .provider_selection(ProviderSlot::Asr, &preferences.active_asr_provider)
             .await?;
         if let Selection::Disabled { provider_type } = &selected {
-            if crate::cloud_providers::SHARED_CLOUD_ASR_PROVIDER_TYPES
+            if openless_domain::channel::SHARED_CLOUD_ASR_PROVIDER_TYPES
                 .contains(&provider_type.as_str())
             {
                 if let Some(local) = self.local_asr_switch_target(preferences) {
@@ -598,7 +598,7 @@ impl OpenLessBackend {
             binding.provider_type,
         )
         .await?;
-        if crate::cloud_providers::SHARED_CLOUD_ASR_PROVIDER_TYPES
+        if openless_domain::channel::SHARED_CLOUD_ASR_PROVIDER_TYPES
             .contains(&provider.provider_type.as_str())
         {
             if let Some(local) = self.local_asr_switch_target(preferences) {

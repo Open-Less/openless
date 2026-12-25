@@ -9,7 +9,7 @@
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
-use crate::cloud_providers::{SHARED_CLOUD_ASR_PROVIDER_TYPES, SHARED_CLOUD_LLM_PROVIDER_TYPES};
+use openless_domain::channel::{SHARED_CLOUD_ASR_PROVIDER_TYPES, SHARED_CLOUD_LLM_PROVIDER_TYPES};
 use crate::credentials::{
     first_enabled_channel, ChannelKind, ChannelSummary, CredentialStore, ProviderSlot,
 };
@@ -17,26 +17,7 @@ use crate::dictation_context::{DictationAudioSource, DictationContext, ProviderI
 use crate::errors::{BackendError, BackendErrorCode};
 use crate::shared_types::{BackupChannel, PipelineMode, UserPreferences};
 
-/// On-device ASR engines that can take part in a backup chain, as the primary
-/// or as an approved backup. Experimental engines stay out.
-const LOCAL_BACKUP_ASR_PROVIDER_TYPES: &[&str] = &[
-    "local-qwen3",
-    "local-qwen3-mlx",
-    "local-qwen3-c",
-    "local-whisper",
-    "apple-whisper",
-    "foundry-local",
-    "foundry-whisper",
-    "foundry-local-whisper",
-    "sherpa-onnx",
-    "sherpa-onnx-local",
-];
-
-/// Whether `provider_type` is an on-device ASR engine that may take part in a
-/// backup chain. Hosts use it to offer local engines in their backup pickers.
-pub fn is_local_backup_asr(provider_type: &str) -> bool {
-    LOCAL_BACKUP_ASR_PROVIDER_TYPES.contains(&provider_type)
-}
+pub use openless_domain::channel::is_local_backup_asr;
 
 fn backup_capable_asr(provider_type: &str) -> bool {
     SHARED_CLOUD_ASR_PROVIDER_TYPES.contains(&provider_type) || is_local_backup_asr(provider_type)
