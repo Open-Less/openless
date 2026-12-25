@@ -22,8 +22,12 @@ class ImeLiveRimeDecoder(context: Context, private val pinyin: Boolean = true, p
     private val phrases by lazy { ImeQuickPhrases(app) }
     override fun rankSaved(raw: String, rows: List<String>) =
         if (allowSavedPhrases && fullPinyinRecall) phrases.rank(raw, rows) else rows
-    override fun localTerm(raw: String): String? =
-        if (fullPinyinRecall && allowSavedPhrases) ImeLocalTerms.hitWord(app.imeOptions(), raw) else null
+    override fun localTerm(raw: String): String? {
+        if (!fullPinyinRecall) return null
+        if (allowSavedPhrases) ImeLocalTerms.hitWord(app.imeOptions(), raw)?.let { return it }
+        if (raw.length < IdiomLexicon.MIN_CODE_LETTERS || raw.any { it !in 'a'..'z' }) return null
+        return medicalLexicon.nativeLeader(raw)
+    }
     private data class Menu(val raw: String, val preedit: String, val partial: Map<String, String>, val whole: Set<String>, val next: Int?)
     override fun nextOffset(raw: String) = menu?.takeIf { it.raw == raw }?.next
     override fun decodePage(raw: String, offset: Int, single: Boolean): CompletableFuture<ImeDecodedPage> {
@@ -140,9 +144,8 @@ class ImeLiveRimeDecoder(context: Context, private val pinyin: Boolean = true, p
     private val idiomLexicon: IdiomLexicon.Lexicon by lazy(LazyThreadSafetyMode.NONE) {
         IdiomLexicon.Lexicon(openShard = { c -> runCatching { app.assets.open("lexicon/idiom/shards/$c.tsv") }.getOrNull() })
     }
-    // Medical lexicon: default-on (no opt-in gate), same lazy single-shard
-    // Rime-lane discipline as the idiom table, own independent instance.
-    private val medicalLexicon: MedicalLexicon.Lexicon by lazy(LazyThreadSafetyMode.NONE) {
+    // Shared by the native candidate actor and the legacy decoder worker.
+    private val medicalLexicon: MedicalLexicon.Lexicon by lazy {
         MedicalLexicon.Lexicon(openShard = { c -> runCatching { app.assets.open("lexicon/medical/shards/$c.tsv") }.getOrNull() })
     }
     override fun localT9Words(digits: String): List<String> =

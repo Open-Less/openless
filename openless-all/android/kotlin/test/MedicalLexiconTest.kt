@@ -34,6 +34,21 @@ import java.util.concurrent.TimeUnit
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34], application = android.app.Application::class)
 class MedicalLexiconTest {
+    @Test fun nativeTermsUseRealShardsWithoutLegacyRequestsOrLearning() {
+        val app = RuntimeEnvironment.getApplication()
+        var calls = 0
+        val decoder = ImeLiveRimeDecoder(app, initialize = { calls++ },
+            request = { _, _, _ -> calls++; JSONObject() }, executor = DirectExecutor())
+        for (code in listOf("amoxilin", "amxl", "ysejsg")) {
+            val expected = if (code == "ysejsg") "盐酸二甲双胍" else "阿莫西林"
+            assertEquals(expected, decoder.localTerm(code))
+            assertEquals(expected, decoder.localTerm(code)) // recheck at selection
+        }
+        for (code in listOf("amoxili", "am", "abdz", "axlwrg", "amo'xilin", "amxl1"))
+            assertEquals(null, decoder.localTerm(code))
+        assertEquals(null, ImeLiveRimeDecoder(app, scheme = "wubi86").localTerm("amxl"))
+        assertEquals(0, calls)
+    }
 
     /** Synchronous executor drained by the test; the decoder's Rime lane runs
      * inline, exactly like IdiomLexiconTest. */

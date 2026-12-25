@@ -9,8 +9,7 @@ import java.io.InputStream
  * Reuses [IdiomLexicon]'s three-column shard parsing, access-order LRU shard
  * cache and exact-match lookup, but on its own independent [Lexicon] instance
  * pointing at assets/lexicon/medical/shards/. Loading stays lazy and
- * single-shard: the decoder calls [Lexicon.lookup] only from its existing
- * Rime lane, never the UI thread, and never preloads the whole library.
+ * single-shard: both candidate workers share a bounded cache, with no preload.
  *
  * Recall rules (exact matches only; prefix queries never recall a word):
  *  - an exact full-pinyin hit leads, as with idioms;
@@ -40,6 +39,15 @@ object MedicalLexicon {
         /** Exact full-pinyin or exact 简拼 match only; codes with fewer than
          * [IdiomLexicon.MIN_CODE_LETTERS] letters never touch the shard. */
         fun lookup(code: String): List<IdiomLexicon.Entry> = delegate.lookup(code)
+
+        // The native strip has one promotion slot. Leave ambiguous spellings,
+        // short homophones and explicit syllable boundaries to the native ranker.
+        fun nativeLeader(code: String): String? {
+            if (code.any { it !in 'a'..'z' }) return null
+            val hits = lookup(code)
+            val hit = hits.singleOrNull() ?: return null
+            return hit.word.takeIf { it.length >= 3 && leads(code, hits) }
+        }
     }
 
     private fun cleaned(code: String): String =
