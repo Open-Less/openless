@@ -132,6 +132,16 @@ internal object RimePrediction {
         return englishCommon[last.lowercase()].orEmpty().take(6)
     }
 
+    // Only the English lane appends decoder results without reranking the prefix.
+    class EnglishRows(before: String, actor: List<String>) {
+        private fun rows(words: List<String>) = words
+            .filter { it.isNotBlank() && it.all { c -> c.isLetter() } }
+            .distinct().take(6)
+        val initial = rows(englishNext(before) + actor)
+        val needsSupplement = initial.size < 6
+        fun withSupplement(words: List<String>) = if (needsSupplement) rows(initial + words) else initial
+    }
+
     private fun String.takeWhileLastWord(): String {
         var end = length
         while (end > 0 && !this[end - 1].isLetter()) end--

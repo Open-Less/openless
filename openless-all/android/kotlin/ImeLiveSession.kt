@@ -2056,19 +2056,15 @@ class ImeLiveSession(
         val version = revision
         val personal = if (contextEnabled && learning && !english && !toolEditor && before.lastOrNull() in '一'..'鿿')
             runCatching { decoder.personalNext(before) }.getOrDefault(emptyList()) else emptyList()
+        val englishRows = if (english) RimePrediction.EnglishRows(before, actor) else null
         fun publish(rime: List<String>) {
-            // English drafts never had a next-word layer: RimePrediction.next()
-            // short-circuits non-Han tails to (rime+actor), so merge the local
-            // English bigrams explicitly when the session is English.
-            val merged = if (english) {
-                (RimePrediction.englishNext(before) + actor + rime)
-                    .filter { it.isNotBlank() && it.all { c -> c.isLetter() } }
-                    .distinct().take(6)
-            } else RimePrediction.next(before, actor, rime, personal)
+            val merged = englishRows?.withSupplement(rime)
+                ?: RimePrediction.next(before, actor, rime, personal)
             lastRows = merged.map { ImeLiveRow("prediction", it, version) }
             render(raw,lastRows,if(lastRows.isEmpty()) "事务输入就绪" else "下一词建议", event)
         }
         publish(emptyList())
+        if (englishRows?.needsSupplement == false) return
         // A late or empty Rime result must not erase local suggestions or a newer draft.
         // The guard used to require the identical list object, which the actor's
         // own state frame (inside command()) could replace before the async
