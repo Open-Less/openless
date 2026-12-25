@@ -13,7 +13,7 @@ use std::collections::BTreeSet;
 
 use serde_json::Value;
 
-use crate::cloud_sync_e2ee_protocol::types::{
+use openless_sync_client::types::{
     DocumentKind, DocumentSet, LogicalDocument, Revision,
 };
 
@@ -320,7 +320,7 @@ pub fn excluded_setting_documents(set: &DocumentSet) -> Vec<&LogicalDocument> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::cloud_sync_e2ee_protocol::types::{SourceDevice, Tombstone};
+    use openless_sync_client::types::{SourceDevice, Tombstone};
     use serde_json::json;
 
     fn device(id: &str, os: &str) -> SourceDevice {

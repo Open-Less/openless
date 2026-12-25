@@ -651,7 +651,7 @@ nonisolated final class ApplicationUseCasesTests: XCTestCase {
         "recoveryRequired": false,
         "hasCloudSnapshot": true,
         "serviceOrigin": "https://sync.openless.app",
-        "consentVersion": "encrypted-full-snapshot-v2",
+        "consentVersion": "encrypted-hybrid-sync-v2",
         "nextStep": "unlock",
       ])
     }
@@ -669,7 +669,7 @@ nonisolated final class ApplicationUseCasesTests: XCTestCase {
         "recoveryRequired": false,
         "hasCloudSnapshot": true,
         "serviceOrigin": "https://sync.openless.app",
-        "consentVersion": "encrypted-full-snapshot-v2",
+        "consentVersion": "encrypted-hybrid-sync-v2",
       ])
     }
 

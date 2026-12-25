@@ -398,7 +398,7 @@ fn legacy_usage_bundle(bytes: &[u8]) -> Vec<u8> {
     let mut set: DocumentSet = serde_json::from_str(&documents).unwrap();
     usage(&mut set, "sender-history", "SENDER_PRIVATE_TEXT", 99);
     set.tombstones
-        .push(crate::cloud_sync_e2ee_protocol::types::Tombstone {
+        .push(openless_sync_client::types::Tombstone {
             id: "receiver-history".into(),
             kind: DocumentKind::History,
             deleted_at: "2026-09-26T00:00:00Z".into(),

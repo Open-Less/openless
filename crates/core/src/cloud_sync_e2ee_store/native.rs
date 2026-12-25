@@ -2,7 +2,7 @@
 use super::{state::ScopeState, CoreSyncStore, DeviceExtensionKey, ExclusivePermit};
 use crate::cloud_sync_e2ee_documents::registry::{preference_field, PreferenceClass};
 use crate::cloud_sync_e2ee_documents::*;
-use crate::cloud_sync_e2ee_protocol::types::{DocumentKind, LogicalDocument};
+use openless_sync_client::types::{DocumentKind, LogicalDocument};
 use crate::credentials::SyncCredentials;
 use crate::types::{
     CorrectionRule, DictationSession, DictionaryEntry, VocabPreset, VocabPresetStore,

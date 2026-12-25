@@ -9,7 +9,7 @@ use serde_json::{json, Value};
 use zeroize::Zeroizing;
 
 use super::*;
-use crate::cloud_sync_e2ee_protocol::{
+use openless_sync_client::{
     crypto::DerivedKey,
     types::{DocumentKind, Revision},
 };

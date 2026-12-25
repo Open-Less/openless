@@ -12,17 +12,17 @@ use std::{
 
 use futures_util::future::BoxFuture;
 use serde::{Deserialize, Serialize};
+use openless_sync_client::{
+    crypto::{self, DerivedKey, EncryptContext, NormalizedPassword},
+    transport::{
+        canonical_origin, Metadata, MetadataResult, OperationStatus, ProxyPolicy, SyncSession,
+        Transport,
+    },
+    types::*,
+};
 
 use crate::cloud_sync_e2ee_documents::{
     self as documents, ExportedDocuments, RestoreContext, SyncScope, ValidatedSyncDocuments,
-};
-use crate::cloud_sync_e2ee_protocol::{
-    crypto::{self, DerivedKey, EncryptContext, NormalizedPassword},
-    transport::{
-        canonical_origin, Metadata, MetadataResult, OperationStatus, PreparedOperation,
-        ProxyPolicy, SyncSession, Transport,
-    },
-    types::*,
 };
 use crate::credentials::{CredentialKey, CredentialNamespace, CLOUD_SYNC_CUSTOM_TOKEN_ACCOUNT};
 use crate::events::{BackendEventKind, BackendEventPublisher};
@@ -64,12 +64,6 @@ pub(crate) trait SyncServiceData: Send + Sync {
     /// (a fixed snapshot from backend construction) cannot provide by itself.
     fn custom_server_origin(&self) -> Option<String>;
     fn set_custom_server_origin(&self, origin: Option<String>) -> SyncResult<()>;
-    fn legacy_baseline_matches(
-        &self,
-        scope: SyncScope,
-        documents: DocumentSet,
-        revision: Revision,
-    ) -> BoxFuture<'_, SyncResult<bool>>;
     fn changes(
         &self,
     ) -> tokio::sync::watch::Receiver<crate::cloud_sync_e2ee_store::gate::SyncChange>;
@@ -325,7 +319,9 @@ impl EncryptedSyncService {
                         .map_err(|_| error("sign_in_required"))?
                         == *token
             }
-            ConnectionCredential::CustomToken(token) => custom.as_ref() == Some(token),
+            ConnectionCredential::CustomToken(token) => {
+                self.0.data.custom_server_origin().is_some() && custom.as_ref() == Some(token)
+            }
         })
     }
 
@@ -369,6 +365,20 @@ impl EncryptedSyncService {
                 retry_after_seconds,
             }
         });
+        let expired = failure.as_ref().is_some_and(|failure| {
+            matches!(
+                failure.code.as_str(),
+                "sign_in_required" | "account_changed"
+            )
+        });
+        if expired {
+            runtime.connection = None;
+            runtime.key = None;
+            runtime.preview = None;
+            runtime.baseline = None;
+            runtime.snapshot = None;
+            runtime.metadata = None;
+        }
         if let Some(seconds) = failure.as_ref().and_then(|v| v.retry_after_seconds) {
             runtime.retry_at = Some(Instant::now() + Duration::from_secs(u64::from(seconds)));
         }
@@ -391,6 +401,12 @@ impl EncryptedSyncService {
                 s.sync_state = match failure.code.as_str() {
                     "sign_in_required" | "account_changed" => {
                         s.auth_state = AuthState::Expired;
+                        s.account = None;
+                        s.has_cloud_snapshot = None;
+                        s.vault_id = None;
+                        s.key_id = None;
+                        s.remote_revision = None;
+                        s.pending_operation_id = None;
                         SyncState::SignInRequired
                     }
                     "unlock_required" | "invalid_password_or_ciphertext" => {
@@ -451,10 +467,8 @@ impl EncryptedSyncService {
                 .read("device", "client")
                 .await?
                 .ok_or_else(|| error("recovery_required"))?;
-            match runtime.settings.version {
-                1 => self.migrate_legacy(runtime).await?,
-                2 => {}
-                _ => return Err(error("recovery_required")),
+            if runtime.settings.version != PROTOCOL_VERSION {
+                return Err(error("recovery_required"));
             }
         }
         if self.0.local.locked_out().await? {
@@ -464,156 +478,6 @@ impl EncryptedSyncService {
         }
         runtime.initialized = true;
         Ok(())
-    }
-
-    async fn migrate_legacy(&self, runtime: &mut Runtime) -> SyncResult<()> {
-        let old = runtime.settings.clone();
-        if self
-            .0
-            .local
-            .read::<ClientSettings>("device", "legacy-client-v1")
-            .await?
-            .is_none()
-        {
-            self.0
-                .local
-                .write("device", "legacy-client-v1", old.clone())
-                .await?;
-        }
-        let mut trusted = None;
-        if let Some(owner) = old.owner_id.as_deref() {
-            let baseline: Option<Baseline> = self.0.local.read(owner, "baseline").await?;
-            let pending: Option<Pending> = self.0.local.read(owner, "pending").await?;
-            let pending_origin = pending
-                .as_ref()
-                .map(|pending| {
-                    PreparedOperation::from_pending_record(pending.record.as_bytes())
-                        .and_then(|operation| {
-                            operation.migration_origin(
-                                owner,
-                                &pending.operation_id,
-                                &pending.vault_id,
-                            )
-                        })
-                        .map_err(|_| error("recovery_required"))
-                })
-                .transpose()?;
-            if let (Some(origin), Some(pending)) = (pending_origin.as_ref(), pending.as_ref()) {
-                let namespace = LocalStorage::account_namespace(origin, owner)?;
-                self.0
-                    .local
-                    .write(&namespace, "pending", pending.clone())
-                    .await?;
-                if !pending.deleted {
-                    let name = format!("proposal:{}", pending.operation_id);
-                    let proposal: DocumentSet = self
-                        .0
-                        .local
-                        .read(owner, &name)
-                        .await?
-                        .ok_or_else(|| error("recovery_required"))?;
-                    self.0.local.write(&namespace, &name, proposal).await?;
-                }
-            }
-            let seen: Option<Revision> = self.0.local.read(owner, "last-seen-revision").await?;
-            if let Some(baseline) = baseline.as_ref() {
-                if old.vault_id.as_deref() == Some(baseline.vault_id.as_str()) {
-                    if let Some(key) = old.key_id.as_deref() {
-                        let mut candidates =
-                            vec![self.0.config.origin.clone(), self.remote_origin()];
-                        candidates.extend(pending_origin.clone());
-                        let mut candidates: Vec<_> = candidates
-                            .iter()
-                            .filter_map(|origin| canonical_origin(origin).ok())
-                            .collect();
-                        candidates.sort();
-                        candidates.dedup();
-                        let mut matches = Vec::new();
-                        for origin in candidates {
-                            if pending_origin
-                                .as_ref()
-                                .is_some_and(|pending| pending != &origin)
-                            {
-                                continue;
-                            }
-                            let scope = SyncScope {
-                                service_origin: origin.clone(),
-                                owner_github_id: owner.into(),
-                                vault_id: baseline.vault_id.as_str().into(),
-                                key_id: key.into(),
-                                device_id: self.0.data.device().id.clone(),
-                            };
-                            if self
-                                .0
-                                .data
-                                .legacy_baseline_matches(
-                                    scope,
-                                    baseline.documents.clone(),
-                                    baseline.revision,
-                                )
-                                .await?
-                            {
-                                matches.push(origin);
-                            }
-                        }
-                        // A higher unscoped observation could belong to another server.
-                        if matches.len() == 1 && seen.is_none_or(|seen| seen <= baseline.revision) {
-                            trusted = matches.pop();
-                        }
-                    }
-                }
-            }
-            if let Some(origin) = trusted.as_ref() {
-                let namespace = LocalStorage::account_namespace(origin, owner)?;
-                for name in ["baseline", "last-seen-revision"] {
-                    if let Some(value) = self.0.local.read::<serde_json::Value>(owner, name).await?
-                    {
-                        self.0.local.write(&namespace, name, value).await?;
-                    }
-                }
-                let mut bindings = Vec::new();
-                if let (Some(vault), Some(key)) = (old.vault_id.as_ref(), old.key_id.as_ref()) {
-                    bindings.push((vault.clone(), key.clone()));
-                }
-                if let Some(pending) = pending.as_ref() {
-                    for key in [pending.key_id.as_ref(), pending.old_key_id.as_ref()]
-                        .into_iter()
-                        .flatten()
-                    {
-                        bindings.push((pending.vault_id.clone(), key.clone()));
-                    }
-                }
-                bindings.sort();
-                bindings.dedup();
-                let locked_out = self.0.local.locked_out().await?;
-                for (vault, key_id) in bindings {
-                    if !locked_out {
-                        if let Some(key) = self.0.local.remembered(owner, &vault, &key_id).await? {
-                            self.0
-                                .local
-                                .remember(&namespace, &vault, &key_id, &key, true)
-                                .await?;
-                        }
-                    }
-                    self.0.local.forget(owner, &vault, &key_id).await?;
-                }
-            }
-        }
-        if let Some(origin) = trusted {
-            runtime.settings.service_origin = Some(origin);
-            runtime.settings.version = 2;
-        } else {
-            // Preferences are not provenance: keep legacy evidence but require a reviewed unlock.
-            runtime.settings = ClientSettings {
-                prompted: old.prompted,
-                key_preference_epoch: old
-                    .key_preference_epoch
-                    .checked_add(1)
-                    .ok_or_else(|| error("recovery_required"))?,
-                ..Default::default()
-            };
-        }
-        self.save_settings(runtime).await
     }
 
     async fn write_custom_token(&self, token: Option<&str>) -> SyncResult<()> {
@@ -770,6 +634,19 @@ impl EncryptedSyncService {
         custom_token: Option<SecretValue>,
         expected_owner: Option<&str>,
     ) -> SyncResult<()> {
+        let mode = if custom_token.is_some() {
+            AuthMode::Token
+        } else {
+            AuthMode::Github
+        };
+        // Fail before discovery or credential exchange if the split settings
+        // and secure store do not agree about which identity this origin uses.
+        if self.0.data.custom_server_origin().is_some() != custom_token.is_some() {
+            return Err(error("sign_in_required"));
+        }
+        if expected_owner.is_some() && runtime.settings.auth_mode != Some(mode) {
+            return Err(error("account_changed"));
+        }
         let valid = if let Some(connection) = &runtime.connection {
             let credential_unchanged = match (&connection.credential, &custom_token) {
                 (ConnectionCredential::CustomToken(existing), Some(current)) => existing == current,
@@ -784,7 +661,11 @@ impl EncryptedSyncService {
             let origin_matches = connection.transport.service_origin().trim_end_matches('/')
                 == origin.trim_end_matches('/');
             let proxy_matches = connection.transport.proxy_policy() == proxy_policy;
-            expires && origin_matches && proxy_matches && credential_unchanged
+            expires
+                && origin_matches
+                && proxy_matches
+                && credential_unchanged
+                && runtime.settings.auth_mode == Some(mode)
         } else {
             false
         };
@@ -798,14 +679,9 @@ impl EncryptedSyncService {
             return Ok(());
         }
         #[cfg(not(test))]
-        let transport =
-            match Transport::new(&origin, &self.0.config.github_client_id, proxy_policy).await {
-                Ok(transport) => transport,
-                Err(e) => {
-                    log::warn!("[e2ee-token] Transport::new failed: {e:?}");
-                    return Err(protocol_error(e));
-                }
-            };
+        let transport = Transport::new(&origin, &self.0.config.github_client_id, proxy_policy)
+            .await
+            .map_err(protocol_error)?;
         #[cfg(test)]
         let transport = if origin.starts_with("http://127.0.0.1:") {
             Transport::for_test_with_proxy_policy(
@@ -822,20 +698,10 @@ impl EncryptedSyncService {
         };
         let (session, credential, account) = if let Some(token) = custom_token {
             self.check_cancelled()?;
-            log::warn!(
-                "[e2ee-token] calling exchange_with_token against {}",
-                origin
-            );
-            let session = match transport.exchange_with_token(token.expose_secret()).await {
-                Ok(session) => {
-                    log::warn!("[e2ee-token] exchange_with_token succeeded");
-                    session
-                }
-                Err(e) => {
-                    log::warn!("[e2ee-token] exchange_with_token failed: {e:?}");
-                    return Err(protocol_error(e));
-                }
-            };
+            let session = transport
+                .exchange_with_token(token.expose_secret())
+                .await
+                .map_err(protocol_error)?;
             if transport.service_origin().trim_end_matches('/') != origin.trim_end_matches('/') {
                 return Err(error("account_changed"));
             }
@@ -882,6 +748,7 @@ impl EncryptedSyncService {
         let backup_retention_days = transport.capabilities().max_backup_retention_days;
         let owner = account.github_id.as_str().to_string();
         if runtime.settings.owner_id.as_deref() != Some(&owner)
+            || runtime.settings.auth_mode != Some(mode)
             || runtime.settings.service_origin.as_deref() != Some(origin.as_str())
         {
             if runtime.settings.owner_id.is_some() {
@@ -910,6 +777,7 @@ impl EncryptedSyncService {
             runtime.snapshot = None;
         }
         runtime.settings.owner_id = Some(owner.clone());
+        runtime.settings.auth_mode = Some(mode);
         runtime.settings.service_origin = Some(origin);
         self.save_settings(runtime).await?;
         let expires_at = Instant::now() + Duration::from_secs(u64::from(session.expires_in()));
@@ -1030,6 +898,10 @@ impl EncryptedSyncService {
                 .service_origin
                 .as_deref()
                 .ok_or_else(|| error("sign_in_required"))?,
+            runtime
+                .settings
+                .auth_mode
+                .ok_or_else(|| error("sign_in_required"))?,
             self.owner(runtime)?,
         )
     }
@@ -1038,7 +910,7 @@ impl EncryptedSyncService {
         runtime.key.clone().ok_or_else(|| error("unlock_required"))
     }
 
-    async fn download(&self, runtime: &mut Runtime) -> SyncResult<SnapshotUpload> {
+    async fn download(&self, runtime: &mut Runtime) -> SyncResult<crypto::SnapshotChain> {
         self.current_account(runtime).await?;
         let connection = runtime
             .connection
@@ -1046,7 +918,7 @@ impl EncryptedSyncService {
             .ok_or_else(|| error("sign_in_required"))?;
         let snapshot = connection
             .transport
-            .snapshot(&connection.session, self.metadata(runtime)?)
+            .download(&connection.session, self.metadata(runtime)?)
             .await
             .map_err(protocol_error)?;
         self.current_account(runtime).await?;
@@ -1056,13 +928,14 @@ impl EncryptedSyncService {
     async fn decrypt(
         &self,
         runtime: &Runtime,
-        snapshot: SnapshotUpload,
+        snapshot: crypto::SnapshotChain,
         key: Arc<DerivedKey>,
     ) -> SyncResult<ValidatedSyncDocuments> {
         let metadata = self.metadata(runtime)?.value().clone();
         let owner = GithubId::parse(self.owner(runtime)?).map_err(protocol_error)?;
         tokio::task::spawn_blocking(move || {
-            let set = crypto::decrypt_snapshot(&snapshot, &metadata, &owner, &key)
+            let set = snapshot
+                .decrypt(&metadata, &owner, &key)
                 .map_err(protocol_error)?;
             documents::validate_sync_documents(set, metadata.revision).map_err(document_error)
         })
@@ -1139,6 +1012,7 @@ impl EncryptedSyncService {
             let key = Arc::new(key);
             // Merely retrieving/deriving a key cannot set keyState=unlocked.
             let decrypted = self.decrypt(runtime, snapshot.clone(), key.clone()).await?;
+            let snapshot = snapshot.into_tip();
             self.current_account(runtime).await?;
             runtime.snapshot = Some(snapshot.clone());
             runtime.key = Some(key);
@@ -1267,14 +1141,6 @@ impl EncryptedSyncService {
             Ok(step)
         }
         .await;
-        match &result {
-            Ok(step) => log::warn!("[e2ee-token] prepare_enable: succeeded, next_step={step:?}"),
-            Err(e) => log::warn!(
-                "[e2ee-token] prepare_enable: failed code={:?} message={}",
-                e.code,
-                e.message
-            ),
-        }
         self.finish(&mut runtime, &result);
         result.map(|next_step| EnablePreparation {
             next_step,
@@ -1296,14 +1162,14 @@ impl EncryptedSyncService {
             self.connect(&mut runtime).await?;
             self.require_consent(&mut runtime).await?;
             self.refresh_metadata(&mut runtime).await?;
-            let snapshot = self.download(&mut runtime).await?;
-            let encoded = snapshot.clone();
+            let encoded = self.download(&mut runtime).await?;
+            let snapshot = encoded.tip().clone();
             let metadata = self.metadata(&runtime)?.value().clone();
             let owner = GithubId::parse(self.owner(&runtime)?).map_err(protocol_error)?;
             let (key, documents) = tokio::task::spawn_blocking(move || {
-                let (key, set) =
-                    crypto::decrypt_snapshot_with_password(&encoded, &metadata, &owner, password)
-                        .map_err(protocol_error)?;
+                let (key, set) = encoded
+                    .unlock(&metadata, &owner, password)
+                    .map_err(protocol_error)?;
                 let documents = documents::validate_sync_documents(set, metadata.revision)
                     .map_err(document_error)?;
                 Ok::<_, BackendError>((Arc::new(key), documents))
@@ -1355,7 +1221,6 @@ impl EncryptedSyncService {
         if consent_version != CONSENT_VERSION {
             return Err(error("consent_required"));
         }
-        log::warn!("[e2ee-token] create: entered, observed_revision={observed_revision}");
         let observed = Revision::parse(&observed_revision).map_err(protocol_error)?;
         let password =
             NormalizedPassword::confirmed_new(password, confirmation).map_err(protocol_error)?;
@@ -1368,14 +1233,7 @@ impl EncryptedSyncService {
             self.reconcile_for_review(&mut runtime).await?;
             self.refresh_metadata(&mut runtime).await?;
             let metadata = self.metadata(&runtime)?.value();
-            log::warn!(
-                "[e2ee-token] create: server state={:?} server_revision={} observed={}",
-                metadata.state,
-                metadata.revision.as_str(),
-                observed.as_str()
-            );
             if metadata.state == VaultState::Active || metadata.revision != observed {
-                log::warn!("[e2ee-token] create: revision_conflict (state or revision mismatch)");
                 return Err(error("revision_conflict"));
             }
             self.retire_reviewed_pending(&mut runtime, None).await?;
@@ -2002,7 +1860,7 @@ impl EncryptedSyncService {
             let key = self.unlocked(&runtime)?;
             let snapshot = self.download(&mut runtime).await?;
             let remote = self.decrypt(&runtime, snapshot.clone(), key).await?;
-            runtime.snapshot = Some(snapshot);
+            runtime.snapshot = Some(snapshot.into_tip());
             self.current_account(&runtime).await?;
             self.make_preview(&mut runtime, remote).await
         }
@@ -2304,7 +2162,7 @@ impl EncryptedSyncService {
             None => {
                 let snapshot = self.download(runtime).await?;
                 let remote = self.decrypt(runtime, snapshot.clone(), key.clone()).await?;
-                (snapshot, remote)
+                (snapshot.into_tip(), remote)
             }
         };
         let remote = self.sync_documents_at(
@@ -2396,8 +2254,10 @@ impl EncryptedSyncService {
             kind: UploadKind::Snapshot,
             kdf: snapshot.kdf.clone(),
         };
+        let parent = remote_full.documents().clone();
         let encrypted = tokio::task::spawn_blocking(move || {
-            crypto::encrypt_snapshot(&documents, &context, &key).map_err(protocol_error)
+            crypto::encrypt_update(&parent, &snapshot, &documents, &context, &key)
+                .map_err(protocol_error)
         })
         .await
         .map_err(|_| error("crypto_worker_failed"))??;
@@ -2419,7 +2279,8 @@ impl EncryptedSyncService {
         let result = async {
             self.run_once(&mut runtime).await?;
             self.refresh_metadata(&mut runtime).await?;
-            let previous = self.download(&mut runtime).await?;
+            let prior = self.download(&mut runtime).await?;
+            let previous = prior.tip().clone();
             let metadata = self.metadata(&runtime)?.value().clone();
             if !runtime.baseline.as_ref().is_some_and(|baseline| {
                 baseline.revision == metadata.revision && baseline.vault_id == previous.vault_id
@@ -2444,21 +2305,16 @@ impl EncryptedSyncService {
             } else {
                 scoped
             };
-            let prior = previous.clone();
             let content = captured.documents.documents().clone();
             let (snapshot, key) = tokio::task::spawn_blocking(move || {
-                let (_, _) = crypto::decrypt_snapshot_with_password(
-                    &prior,
-                    &metadata,
-                    &prior.owner_github_id,
-                    current_password,
-                )
-                .map_err(protocol_error)?;
+                prior
+                    .unlock(&metadata, &metadata.owner_github_id, current_password)
+                    .map_err(protocol_error)?;
                 let password = NormalizedPassword::confirmed_new(new_password, confirmation)
                     .map_err(protocol_error)?;
                 let context = EncryptContext {
-                    owner_github_id: prior.owner_github_id.clone(),
-                    vault_id: prior.vault_id.clone(),
+                    owner_github_id: prior.tip().owner_github_id.clone(),
+                    vault_id: prior.tip().vault_id.clone(),
                     key_id: UuidV4::random().map_err(protocol_error)?,
                     base_revision: metadata.revision,
                     operation_id: UuidV4::random().map_err(protocol_error)?,
@@ -3276,12 +3132,12 @@ mod conflict_labels_tests {
     }
 }
 
-fn definite_rejection(error: &crate::cloud_sync_e2ee_protocol::Error) -> bool {
+fn definite_rejection(error: &openless_sync_client::Error) -> bool {
     // Only for the first submit of a freshly generated operation ID. A retry of
     // an older unknown request cannot use a CAS rejection as proof of failure.
     matches!(
         error,
-        crate::cloud_sync_e2ee_protocol::Error::Api {
+        openless_sync_client::Error::Api {
             status: 400..=499,
             ..
         }
@@ -3291,7 +3147,7 @@ fn definite_rejection(error: &crate::cloud_sync_e2ee_protocol::Error) -> bool {
 #[cfg(test)]
 mod sync_policy_tests {
     use super::*;
-    use crate::cloud_sync_e2ee_protocol::types::LogicalDocument;
+    use openless_sync_client::types::LogicalDocument;
     use serde_json::json;
 
     fn sample_device(id: &str, os: &str) -> SourceDevice {

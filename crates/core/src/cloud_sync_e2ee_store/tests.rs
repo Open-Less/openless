@@ -9,7 +9,7 @@ mod v1_compat;
 use super::*;
 use crate::host_profiles::HostProfileFactories as _;
 use crate::cloud_sync_e2ee_documents::*;
-use crate::cloud_sync_e2ee_protocol::{
+use openless_sync_client::{
     crypto::DerivedKey,
     types::{DocumentKind, LogicalDocument},
 };
@@ -1721,7 +1721,7 @@ async fn deleted_history_rollback_restores_all_local_audio_markers_and_keeps_wav
         for id in expected.keys() {
             desired
                 .tombstones
-                .push(crate::cloud_sync_e2ee_protocol::types::Tombstone {
+                .push(openless_sync_client::types::Tombstone {
                     id: id.clone(),
                     kind: DocumentKind::History,
                     deleted_at: "2026-09-26T01:00:00Z".into(),
@@ -2435,7 +2435,7 @@ async fn four_tier_extensions_export_restore_and_generation_follow_declared_sync
         set_doc(&mut desired, DocumentKind::Preferences, "hostRules", json!([{"rule":"remote"}]));
         for key in ["visible", "localRules", "roSync"] {
             if tombstone {
-                desired.tombstones.push(crate::cloud_sync_e2ee_protocol::types::Tombstone {
+                desired.tombstones.push(openless_sync_client::types::Tombstone {
                     id:key.into(), kind:DocumentKind::Preferences,
                     deleted_at:"2026-11-30T00:00:00Z".into(), base_revision:Revision::new(0),
                 });

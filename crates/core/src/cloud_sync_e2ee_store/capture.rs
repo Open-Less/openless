@@ -1,7 +1,7 @@
 use std::collections::BTreeSet;
 
 use crate::cloud_sync_e2ee_documents::*;
-use crate::cloud_sync_e2ee_protocol::types::{DocumentSet, Revision, Tombstone};
+use openless_sync_client::types::{DocumentSet, Revision, Tombstone};
 
 use super::{state::ScopeState, CoreSyncStore, DeviceExtensionKey, ExclusivePermit};
 

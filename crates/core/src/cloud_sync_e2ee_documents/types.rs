@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use zeroize::Zeroize;
 
-use crate::cloud_sync_e2ee_protocol::types::{
+use openless_sync_client::types::{
     DocumentKind, DocumentSet, LogicalDocument, Revision, SourceDevice, Tombstone,
 };
 

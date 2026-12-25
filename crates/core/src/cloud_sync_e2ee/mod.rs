@@ -24,7 +24,7 @@ pub struct EncryptedSyncConfig {
     pub app_version: String,
 }
 
-use crate::cloud_sync_e2ee_protocol as protocol;
+use openless_sync_client as protocol;
 use crate::{BackendError, BackendErrorCode};
 
 pub(crate) type SyncResult<T> = Result<T, BackendError>;

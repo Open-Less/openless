@@ -3,7 +3,7 @@ async fn submitted_dictation_restore_fence_covers_final_history() {
     use crate::cloud_sync_e2ee_documents::{
         parse_sync_documents, DocumentError, RestoreContext, SyncScope,
     };
-    use crate::cloud_sync_e2ee_protocol::types::Revision;
+    use openless_sync_client::types::Revision;
     use std::sync::{atomic::AtomicBool, Condvar};
 
     struct SubmittedEngine {

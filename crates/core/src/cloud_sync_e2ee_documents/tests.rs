@@ -2,7 +2,7 @@ use serde_json::{json, Value};
 use std::collections::BTreeMap;
 
 use super::*;
-use crate::cloud_sync_e2ee_protocol::types::{
+use openless_sync_client::types::{
     DocumentKind, LogicalDocument, Revision, SourceDevice, Tombstone,
 };
 

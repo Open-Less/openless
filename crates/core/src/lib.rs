@@ -31,7 +31,6 @@ mod cloud_providers;
 pub use cloud_providers::parse_temperature;
 pub mod cloud_sync_e2ee;
 pub mod cloud_sync_e2ee_documents;
-mod cloud_sync_e2ee_protocol;
 pub mod cloud_sync_e2ee_store;
 mod long_recording;
 mod ui_preferences;

@@ -12,6 +12,7 @@ use std::{
 
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 use futures_util::future::BoxFuture;
+use openless_sync_client::types::*;
 use serde_json::{json, Value};
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
@@ -26,7 +27,6 @@ use super::{
 use crate::cloud_sync_e2ee_documents::{
     self as documents, ExportedDocuments, RestoreContext, SyncScope, ValidatedSyncDocuments,
 };
-use crate::cloud_sync_e2ee_protocol::types::*;
 use crate::cloud_sync_e2ee_store::gate::{ChangeOrigin, SyncChange};
 use crate::credentials::SyncSecretAccount;
 use crate::{
@@ -140,7 +140,6 @@ struct Data {
     capture_gate: Mutex<Option<Arc<crate::cloud_sync_e2ee_store::gate::SyncWriteGate>>>,
     export_attempts: AtomicU64,
     custom_origin: Mutex<Option<String>>,
-    trusted_legacy_origin: Mutex<Option<String>>,
     baseline_revision: AtomicU64,
     origin_write_failures: Mutex<u64>,
 }
@@ -192,7 +191,6 @@ impl Data {
             capture_gate: Mutex::new(None),
             export_attempts: AtomicU64::new(0),
             custom_origin: Mutex::new(None),
-            trusted_legacy_origin: Mutex::new(None),
             baseline_revision: AtomicU64::new(0),
             origin_write_failures: Mutex::new(0),
         })
@@ -307,23 +305,6 @@ impl SyncServiceData for Data {
         Data::set_custom_server_origin(self, origin);
         Ok(())
     }
-    fn legacy_baseline_matches(
-        &self,
-        scope: SyncScope,
-        documents: DocumentSet,
-        revision: Revision,
-    ) -> BoxFuture<'_, SyncResult<bool>> {
-        let matches = self.trusted_legacy_origin.lock().unwrap().as_deref()
-            == Some(scope.service_origin.as_str())
-            && self
-                .baseline
-                .lock()
-                .unwrap()
-                .as_ref()
-                .is_some_and(|baseline| baseline.documents() == &documents)
-            && self.baseline_revision.load(Ordering::Acquire) == revision.get();
-        Box::pin(async move { Ok(matches) })
-    }
     fn changes(&self) -> tokio::sync::watch::Receiver<SyncChange> {
         self.changes.subscribe()
     }
@@ -331,6 +312,7 @@ impl SyncServiceData for Data {
 
 #[derive(Default)]
 struct Remote {
+    token_mode: bool,
     snapshot: Option<Value>,
     revision: u64,
     receipt: Option<Value>,
@@ -363,6 +345,11 @@ impl Drop for Server {
     }
 }
 impl Server {
+    async fn token() -> Self {
+        let server = Self::start().await;
+        server.state.lock().unwrap().token_mode = true;
+        server
+    }
     async fn start() -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let origin = format!("http://{}", listener.local_addr().unwrap());
@@ -408,18 +395,18 @@ impl Server {
                     bytes.extend_from_slice(&buffer[..size]);
                 }
                 let body = &bytes[header_end..header_end + length];
-                if method == "DELETE" && path == "/v1/auth/session" {
+                if method == "DELETE" && path == "/v2/auth/session" {
                     socket.write_all(b"HTTP/1.1 204 No Content\r\nCache-Control: no-store\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").await.unwrap();
                     continue;
                 }
                 let drop_metadata = method == "GET"
-                    && path == "/v1/me/vault"
+                    && path == "/v2/me/vault"
                     && std::mem::take(&mut shared.lock().unwrap().drop_metadata_response);
                 if drop_metadata {
                     shared.lock().unwrap().requests += 1;
                     continue;
                 }
-                if method == "GET" && path == "/v1/me/vault" {
+                if method == "GET" && path == "/v2/me/vault" {
                     let delay = shared.lock().unwrap().delay_metadata.take();
                     if let Some((arrived, allow)) = delay {
                         arrived.notify_one();
@@ -427,7 +414,7 @@ impl Server {
                     }
                 }
                 let hidden_receipt =
-                    path.starts_with("/v1/me/operations/") && shared.lock().unwrap().hide_receipts;
+                    path.starts_with("/v2/me/operations/") && shared.lock().unwrap().hide_receipts;
                 if hidden_receipt {
                     let body = serde_json::to_vec(&json!({"error":{"code":"operation_not_found","message":"fixture receipt expired","requestId":"dddddddd-dddd-4ddd-8ddd-dddddddddddd"}})).unwrap();
                     let reply = format!("HTTP/1.1 404 Not Found\r\nContent-Type: application/json\r\nCache-Control: no-store\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len());
@@ -435,7 +422,8 @@ impl Server {
                     socket.write_all(&body).await.unwrap();
                     continue;
                 }
-                let rejected = if method == "PUT" || (method == "DELETE" && path == "/v1/me/vault") {
+                let rejected = if method == "PUT" || (method == "DELETE" && path == "/v2/me/vault")
+                {
                     let mut state = shared.lock().unwrap();
                     if method == "PUT" {
                         state.put_attempts += 1;
@@ -467,37 +455,42 @@ impl Server {
                     let owner = remote.owner.clone();
                     let mut disconnect = false;
                     let response = match (method, path) {
-                        ("GET", "/v1/capabilities") => {
-                            json!({"protocolVersion":1,"cryptoProfile":"argon2id-xchacha20poly1305-v1","githubClientId":CLIENT,"maxHttpBodyBytes":25165824,"maxCiphertextBytes":16777232,"maxPlaintextJsonBytes":15728640,"idempotencyRetentionSeconds":604800,"maxBackupRetentionDays":30})
+                        ("GET", "/v2/capabilities") => {
+                            let (mode, client) = if remote.token_mode {
+                                ("token", "self-hosted")
+                            } else {
+                                ("github", CLIENT)
+                            };
+                            json!({"protocolVersion":2,"cryptoProfile":CRYPTO_PROFILE,"authMode":mode,"githubClientId":client,"maxHttpBodyBytes":25165824,"maxCiphertextBytes":16777232,"maxPlaintextJsonBytes":15728640,"idempotencyRetentionSeconds":604800,"maxBackupRetentionDays":30})
                         }
                         ("GET", "/github/user") => {
                             json!({"id":owner.parse::<u64>().unwrap(),"login":"fixture-user"})
                         }
-                        ("POST", "/v1/auth/github") => {
+                        ("POST", "/v2/auth/github") => {
                             remote.github_auth_requests += 1;
-                            json!({"protocolVersion":1,"accessToken":"a".repeat(43),"tokenType":"Bearer","expiresIn":900,"account":{"githubId":owner,"login":"fixture-user"}})
+                            json!({"protocolVersion":2,"accessToken":"a".repeat(43),"tokenType":"Bearer","expiresIn":900,"account":{"githubId":owner,"login":"fixture-user"}})
                         }
-                        ("POST", "/v1/auth/token") => {
+                        ("POST", "/v2/auth/token") => {
                             remote.token_auth_requests += 1;
-                            json!({"protocolVersion":1,"accessToken":"b".repeat(43),"tokenType":"Bearer","expiresIn":900,"account":{"githubId":owner,"login":"fixture-token-user"}})
+                            json!({"protocolVersion":2,"accessToken":"b".repeat(43),"tokenType":"Bearer","expiresIn":900,"account":{"githubId":owner,"login":"fixture-token-user"}})
                         }
-                        ("GET", "/v1/me/vault") => match &remote.snapshot {
+                        ("GET", "/v2/me/vault") => match &remote.snapshot {
                             None if remote.deletes > 0 => {
                                 let receipt = remote.receipt.as_ref().unwrap();
-                                json!({"protocolVersion":1,"state":"deleted","ownerGithubId":owner,"revision":remote.revision.to_string(),"vaultId":receipt["vaultId"],"keyId":null,"updatedAt":receipt["committedAt"],"payloadSchemaVersion":null,"ciphertextBytes":0,"ciphertextSha256":null,"lastOperationId":receipt["operationId"]})
+                                json!({"protocolVersion":2,"state":"deleted","ownerGithubId":owner,"revision":remote.revision.to_string(),"vaultId":receipt["vaultId"],"keyId":null,"updatedAt":receipt["committedAt"],"payloadSchemaVersion":null,"ciphertextBytes":0,"ciphertextSha256":null,"lastOperationId":receipt["operationId"]})
                             }
                             None => {
-                                json!({"protocolVersion":1,"state":"empty","ownerGithubId":owner,"revision":"0","vaultId":null,"keyId":null,"updatedAt":null,"payloadSchemaVersion":null,"ciphertextBytes":0,"ciphertextSha256":null,"lastOperationId":null})
+                                json!({"protocolVersion":2,"state":"empty","ownerGithubId":owner,"revision":"0","vaultId":null,"keyId":null,"updatedAt":null,"payloadSchemaVersion":null,"ciphertextBytes":0,"ciphertextSha256":null,"lastOperationId":null})
                             }
                             Some(s) => {
-                                json!({"protocolVersion":1,"state":"active","ownerGithubId":owner,"revision":remote.revision.to_string(),"vaultId":s["vaultId"],"keyId":s["keyId"],"updatedAt":"2026-09-25T12:00:00Z","payloadSchemaVersion":1,"ciphertextBytes":URL_SAFE_NO_PAD.decode(s["ciphertext"].as_str().unwrap()).unwrap().len(),"ciphertextSha256":s["ciphertextSha256"],"lastOperationId":s["operationId"]})
+                                json!({"protocolVersion":2,"state":"active","ownerGithubId":owner,"revision":remote.revision.to_string(),"vaultId":s["vaultId"],"keyId":s["keyId"],"updatedAt":"2026-09-25T12:00:00Z","payloadSchemaVersion":1,"ciphertextBytes":URL_SAFE_NO_PAD.decode(s["ciphertext"].as_str().unwrap()).unwrap().len(),"ciphertextSha256":s["ciphertextSha256"],"lastOperationId":s["operationId"]})
                             }
                         },
-                        ("GET", "/v1/me/vault/snapshot") => {
+                        ("GET", "/v2/me/vault/snapshot") => {
                             remote.snapshot_reads += 1;
                             remote.snapshot.clone().unwrap()
-                        },
-                        ("PUT", "/v1/me/vault/snapshot") => {
+                        }
+                        ("PUT", "/v2/me/vault/snapshot") => {
                             let value: Value = serde_json::from_slice(body).unwrap();
                             assert_eq!(
                                 headers["if-match"],
@@ -513,7 +506,7 @@ impl Server {
                             disconnect = std::mem::take(&mut remote.drop_response);
                             receipt
                         }
-                        ("DELETE", "/v1/me/vault") => {
+                        ("DELETE", "/v2/me/vault") => {
                             let value: Value = serde_json::from_slice(body).unwrap();
                             assert_eq!(headers["idempotency-key"], value["operationId"]);
                             assert_eq!(value["baseRevision"], remote.revision.to_string());
@@ -526,7 +519,7 @@ impl Server {
                             disconnect = std::mem::take(&mut remote.drop_response);
                             receipt
                         }
-                        ("GET", path) if path.starts_with("/v1/me/operations/") => {
+                        ("GET", path) if path.starts_with("/v2/me/operations/") => {
                             remote.receipt.clone().unwrap()
                         }
                         _ => panic!("unexpected fixture request: {method} {path}"),
@@ -590,6 +583,41 @@ async fn materialized_preference_receipt_invalidates_ui_once() {
         1
     );
     fixture.service.shutdown().await;
+}
+
+#[tokio::test]
+async fn earlier_client_cache_is_never_consent_and_local_extensions_survive_v2_reset() {
+    use sha2::{Digest, Sha256};
+
+    let server = Server::start().await;
+    let fixture = Fixture::new(&server).await;
+    let local = fixture.local(&server);
+    let original = json!({"locale": "zh-CN", "future": {"enabled": true}});
+    local
+        .write("device", "local-preferences", original.clone())
+        .await
+        .unwrap();
+    let legacy = fixture.root.join("protected").join(format!(
+        "{}.enc",
+        hex::encode(Sha256::digest(b"device\0client"))
+    ));
+    let old_bytes = b"opaque previous client state";
+    crate::fs_ops::write(&legacy, old_bytes).unwrap();
+    assert!(!local.initialized().unwrap());
+    assert_eq!(
+        fixture.service.sync_now().await.unwrap_err().message,
+        "consent_required"
+    );
+    assert_eq!(server.state.lock().unwrap().requests, 0);
+    fixture.prepare().await;
+    fixture.service.reset_local_state().await.unwrap();
+    assert_eq!(crate::fs_ops::read(&legacy).unwrap(), old_bytes);
+    let actual: Value = local
+        .read("device", "local-preferences")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(actual, original);
 }
 
 #[tokio::test]
@@ -738,6 +766,10 @@ impl Fixture {
             .await
     }
     async fn set_custom_token(&self, token: &str) {
+        if self.data.custom_server_origin().is_none() {
+            self.data
+                .set_custom_server_origin(Some(self.service.status().service_origin));
+        }
         self.vault
             .write(
                 CredentialKey::new(
@@ -1139,7 +1171,7 @@ async fn local_encrypted_sync_keeps_server_opaque_and_merges_upgrade_fields_on_c
     assert_eq!(remote.puts.len(), 3);
     for request in &remote.puts {
         let envelope: Value = serde_json::from_slice(request).unwrap();
-        assert_eq!(envelope["protocolVersion"], 1);
+        assert_eq!(envelope["protocolVersion"], 2);
         assert!(envelope["ciphertext"]
             .as_str()
             .is_some_and(|text| !text.is_empty()));
@@ -1711,7 +1743,7 @@ async fn round2_sync_key_deletion_failure_must_not_prevent_account_sign_out() {
 
 #[tokio::test]
 async fn custom_token_sign_in_takes_priority_over_github_and_never_calls_github_auth() {
-    let server = Server::start().await;
+    let server = Server::token().await;
     let fixture = Fixture::new(&server).await;
     fixture.set_custom_token("fixture-custom-token").await;
     let status = fixture.service.sign_in_with_custom_token().await.unwrap();
@@ -1743,7 +1775,7 @@ async fn sign_in_with_custom_token_fails_clearly_without_a_saved_token() {
 
 #[tokio::test]
 async fn custom_token_credential_change_forces_reconnect_not_stale_cache() {
-    let server = Server::start().await;
+    let server = Server::token().await;
     let fixture = Fixture::new(&server).await;
     fixture.set_custom_token("token-a").await;
     fixture.prepare().await;
@@ -1757,8 +1789,8 @@ async fn custom_token_credential_change_forces_reconnect_not_stale_cache() {
 
 #[tokio::test]
 async fn custom_server_origin_change_forces_reconnect_not_stale_cache() {
-    let first_server = Server::start().await;
-    let replacement_server = Server::start().await;
+    let first_server = Server::token().await;
+    let replacement_server = Server::token().await;
     let fixture = Fixture::new(&first_server).await;
     fixture.set_custom_token("fixture-custom-token").await;
     fixture.prepare().await;
@@ -1782,7 +1814,7 @@ async fn custom_server_origin_change_forces_reconnect_not_stale_cache() {
 
 #[tokio::test]
 async fn sign_out_with_custom_token_forgets_only_the_custom_token_not_github() {
-    let server = Server::start().await;
+    let server = Server::token().await;
     let fixture = Fixture::new(&server).await;
     fixture.set_custom_token("fixture-custom-token").await;
     fixture.prepare().await;
@@ -1822,7 +1854,7 @@ mod setup_prompt_tests;
 
 #[tokio::test]
 async fn custom_token_read_failure_never_authenticates_with_github() {
-    let server = Server::start().await;
+    let server = Server::token().await;
     let fixture = Fixture::new(&server).await;
     fixture.set_custom_token("custom-token").await;
     fixture
@@ -1838,8 +1870,8 @@ async fn custom_token_read_failure_never_authenticates_with_github() {
 
 #[tokio::test]
 async fn switching_servers_does_not_reuse_revision_or_unlock_material() {
-    let first = Server::start().await;
-    let second = Server::start().await;
+    let first = Server::token().await;
+    let second = Server::token().await;
     let fixture = Fixture::new(&first).await;
     fixture.set_custom_token("token-a").await;
     fixture.prepare().await;
@@ -1858,13 +1890,34 @@ async fn switching_servers_does_not_reuse_revision_or_unlock_material() {
     assert_eq!(result.next_step, EnableStep::Create);
     assert_eq!(result.status.key_state, KeyState::Locked);
     assert!(!result.status.enabled);
-    fixture.data.set_custom_server_origin(None);
+    fixture
+        .data
+        .set_custom_server_origin(Some(first.origin.clone()));
     let result = fixture
         .service
         .prepare_enable(CONSENT_VERSION.into())
         .await
         .unwrap();
     assert_eq!(result.next_step, EnableStep::Unlock);
+}
+
+#[tokio::test]
+async fn orphaned_token_never_selects_a_default_server_or_github_identity() {
+    let server = Server::token().await;
+    let fixture = Fixture::new(&server).await;
+    fixture.set_custom_token("private-fixture-token").await;
+    fixture.data.set_custom_server_origin(None);
+    let failure = fixture
+        .service
+        .prepare_enable(CONSENT_VERSION.into())
+        .await
+        .unwrap_err();
+    assert_eq!(failure.message, "sign_in_required");
+    assert_eq!(server.state.lock().unwrap().requests, 0);
+    assert_ne!(
+        LocalStorage::account_namespace(&server.origin, AuthMode::Github, OWNER).unwrap(),
+        LocalStorage::account_namespace(&server.origin, AuthMode::Token, OWNER).unwrap()
+    );
 }
 
 #[tokio::test]
@@ -1888,7 +1941,7 @@ async fn configured_custom_origin_without_token_never_uses_github() {
 
 #[tokio::test]
 async fn custom_token_connections_follow_the_captured_proxy_setting() {
-    let server = Server::start().await;
+    let server = Server::token().await;
     let fixture = Fixture::new(&server).await;
     fixture.set_custom_token("custom-token").await;
     fixture
@@ -1912,7 +1965,7 @@ async fn custom_token_connections_follow_the_captured_proxy_setting() {
 
 #[tokio::test]
 async fn configuration_failure_rolls_back_both_stores_and_stays_disabled() {
-    let server = Server::start().await;
+    let server = Server::token().await;
     let fixture = Fixture::new(&server).await;
     fixture.set_custom_token("old-token").await;
     fixture
@@ -1942,7 +1995,7 @@ async fn configuration_failure_rolls_back_both_stores_and_stays_disabled() {
 
 #[tokio::test]
 async fn failed_configuration_rollback_is_recovered_before_authentication() {
-    let server = Server::start().await;
+    let server = Server::token().await;
     let fixture = Fixture::new(&server).await;
     fixture.set_custom_token("old-token").await;
     fixture
@@ -1976,7 +2029,7 @@ async fn failed_configuration_rollback_is_recovered_before_authentication() {
 
 #[tokio::test]
 async fn cancelled_configuration_is_recovered_and_cannot_race_authentication() {
-    let server = Server::start().await;
+    let server = Server::token().await;
     let fixture = Fixture::new(&server).await;
     fixture.set_custom_token("old-token").await;
     fixture
@@ -2019,7 +2072,7 @@ async fn cancelled_configuration_is_recovered_and_cannot_race_authentication() {
 
 #[tokio::test]
 async fn custom_sign_out_without_cached_connection_preserves_marketplace() {
-    let server = Server::start().await;
+    let server = Server::token().await;
     let fixture = Fixture::new(&server).await;
     fixture.set_custom_token("custom-token").await;
     fixture.service.sign_out().await.unwrap();
@@ -2032,272 +2085,6 @@ async fn custom_sign_out_without_cached_connection_preserves_marketplace() {
             .unwrap()
             .expose_secret(),
         "fixture-github-token"
-    );
-}
-
-async fn seed_legacy_state(fixture: &Fixture, server: &Server) -> LocalStorage {
-    let local = fixture.local(server);
-    let namespace = LocalStorage::account_namespace(&server.origin, OWNER).unwrap();
-    let mut settings: local::ClientSettings =
-        local.read("device", "client").await.unwrap().unwrap();
-    let mut names = vec![
-        "baseline".to_string(),
-        "pending".to_string(),
-        "last-seen-revision".to_string(),
-    ];
-    if let Some(value) = local
-        .read::<serde_json::Value>(&namespace, "pending")
-        .await
-        .unwrap()
-    {
-        names.push(format!(
-            "proposal:{}",
-            value["operationId"].as_str().unwrap()
-        ));
-    }
-    for name in names {
-        if let Some(value) = local
-            .read::<serde_json::Value>(&namespace, &name)
-            .await
-            .unwrap()
-        {
-            local.write(OWNER, &name, value).await.unwrap();
-            local.remove(&namespace, &name).await.unwrap();
-        }
-    }
-    if let (Some(vault), Some(key_id)) = (&settings.vault_id, &settings.key_id) {
-        if let Some(key) = local.remembered(&namespace, vault, key_id).await.unwrap() {
-            local
-                .remember(OWNER, vault, key_id, &key, true)
-                .await
-                .unwrap();
-            local.forget(&namespace, vault, key_id).await.unwrap();
-        }
-    }
-    settings.version = 1;
-    settings.service_origin = None;
-    local.write("device", "client", settings).await.unwrap();
-    local
-}
-
-#[tokio::test]
-async fn proven_legacy_baseline_and_remembered_key_migrate_without_reencrypting_device_store() {
-    let server = Server::start().await;
-    let fixture = Fixture::new(&server).await;
-    fixture.prepare().await;
-    fixture.create(true).await.unwrap();
-    fixture.service.shutdown().await;
-    let local = seed_legacy_state(&fixture, &server).await;
-    *fixture.data.trusted_legacy_origin.lock().unwrap() = Some(server.origin.clone());
-    let reopened = fixture.reopen(&server);
-    reopened.sync_now().await.unwrap();
-    assert_eq!(reopened.status().key_state, KeyState::Unlocked);
-    let settings: local::ClientSettings = local.read("device", "client").await.unwrap().unwrap();
-    assert_eq!(settings.version, 2);
-    assert_eq!(settings.service_origin, Some(server.origin.clone()));
-    assert!(local
-        .read::<serde_json::Value>(OWNER, "baseline")
-        .await
-        .unwrap()
-        .is_some());
-    let namespace = LocalStorage::account_namespace(&server.origin, OWNER).unwrap();
-    assert!(local
-        .read::<serde_json::Value>(&namespace, "baseline")
-        .await
-        .unwrap()
-        .is_some());
-    let (vault, key) = (settings.vault_id.unwrap(), settings.key_id.unwrap());
-    assert!(local
-        .remembered(&namespace, &vault, &key)
-        .await
-        .unwrap()
-        .is_some());
-    assert!(local
-        .remembered(OWNER, &vault, &key)
-        .await
-        .unwrap()
-        .is_none());
-}
-
-#[tokio::test]
-async fn unproven_legacy_state_is_preserved_without_startup_upload() {
-    let server = Server::start().await;
-    let fixture = Fixture::new(&server).await;
-    fixture.prepare().await;
-    fixture.create(true).await.unwrap();
-    fixture.service.shutdown().await;
-    let local = seed_legacy_state(&fixture, &server).await;
-    let original: serde_json::Value = local.read(OWNER, "baseline").await.unwrap().unwrap();
-    let requests = server.state.lock().unwrap().requests;
-    let reopened = fixture.reopen(&server);
-    reopened
-        .start(Arc::new(crate::TokioTaskSpawner))
-        .await
-        .unwrap();
-    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-    assert!(!reopened.status().enabled);
-    assert_eq!(reopened.status().key_state, KeyState::Locked);
-    assert_eq!(server.state.lock().unwrap().requests, requests);
-    assert_eq!(
-        local
-            .read::<serde_json::Value>(OWNER, "baseline")
-            .await
-            .unwrap()
-            .unwrap(),
-        original
-    );
-    assert!(local
-        .read::<local::ClientSettings>("device", "legacy-client-v1")
-        .await
-        .unwrap()
-        .is_some());
-    reopened.shutdown().await;
-}
-
-#[tokio::test]
-async fn legacy_unknown_operation_keeps_exact_bytes_and_stays_on_its_original_server() {
-    let first = Server::start().await;
-    let second = Server::start().await;
-    let fixture = Fixture::new(&first).await;
-    fixture.set_custom_token("token-a").await;
-    fixture.prepare().await;
-    first.state.lock().unwrap().drop_response = true;
-    assert_eq!(
-        fixture.create(true).await.unwrap_err().message,
-        "outcome_unknown"
-    );
-    fixture.service.shutdown().await;
-    let local = seed_legacy_state(&fixture, &first).await;
-    let original: serde_json::Value = local.read(OWNER, "pending").await.unwrap().unwrap();
-    fixture.set_custom_token("token-b").await;
-    fixture
-        .data
-        .set_custom_server_origin(Some(second.origin.clone()));
-    let reopened = fixture.reopen(&first);
-    assert_eq!(
-        reopened
-            .prepare_enable(CONSENT_VERSION.into())
-            .await
-            .unwrap()
-            .next_step,
-        EnableStep::Create
-    );
-    let original_namespace = LocalStorage::account_namespace(&first.origin, OWNER).unwrap();
-    assert_eq!(
-        local
-            .read::<serde_json::Value>(&original_namespace, "pending")
-            .await
-            .unwrap()
-            .unwrap(),
-        original
-    );
-    let new_namespace = LocalStorage::account_namespace(&second.origin, OWNER).unwrap();
-    assert!(local
-        .read::<serde_json::Value>(&new_namespace, "pending")
-        .await
-        .unwrap()
-        .is_none());
-    fixture.data.set_custom_server_origin(None);
-    fixture.set_custom_token("token-a").await;
-    assert_eq!(
-        reopened.sync_now().await.unwrap_err().message,
-        "consent_required"
-    );
-    reopened
-        .prepare_enable(CONSENT_VERSION.into())
-        .await
-        .unwrap();
-    reopened.sync_now().await.unwrap();
-    assert!(local
-        .read::<serde_json::Value>(&original_namespace, "pending")
-        .await
-        .unwrap()
-        .is_none());
-}
-
-#[tokio::test]
-async fn unscoped_revision_above_proven_baseline_does_not_enable_legacy_auto_sync() {
-    let server = Server::start().await;
-    let fixture = Fixture::new(&server).await;
-    fixture.prepare().await;
-    fixture.create(true).await.unwrap();
-    fixture.service.shutdown().await;
-    let local = seed_legacy_state(&fixture, &server).await;
-    local
-        .write(OWNER, "last-seen-revision", Revision::new(999))
-        .await
-        .unwrap();
-    *fixture.data.trusted_legacy_origin.lock().unwrap() = Some(server.origin.clone());
-    let requests = server.state.lock().unwrap().requests;
-    let reopened = fixture.reopen(&server);
-    reopened
-        .start(Arc::new(crate::TokioTaskSpawner))
-        .await
-        .unwrap();
-    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-    assert!(!reopened.status().enabled);
-    assert_eq!(server.state.lock().unwrap().requests, requests);
-    let namespace = LocalStorage::account_namespace(&server.origin, OWNER).unwrap();
-    assert!(local
-        .read::<Revision>(&namespace, "last-seen-revision")
-        .await
-        .unwrap()
-        .is_none());
-    assert_eq!(
-        local
-            .read::<Revision>(OWNER, "last-seen-revision")
-            .await
-            .unwrap(),
-        Some(Revision::new(999))
-    );
-    reopened.shutdown().await;
-}
-
-#[tokio::test]
-async fn failed_legacy_key_migration_preserves_v1_state_and_retries_without_network() {
-    let server = Server::start().await;
-    let fixture = Fixture::new(&server).await;
-    fixture.prepare().await;
-    fixture.create(true).await.unwrap();
-    fixture.service.shutdown().await;
-    let local = seed_legacy_state(&fixture, &server).await;
-    *fixture.data.trusted_legacy_origin.lock().unwrap() = Some(server.origin.clone());
-    fixture.vault.deny_write_sync.store(true, Ordering::Release);
-    let requests = server.state.lock().unwrap().requests;
-    let reopened = fixture.reopen(&server);
-    assert_eq!(
-        reopened
-            .start(Arc::new(crate::TokioTaskSpawner))
-            .await
-            .unwrap_err()
-            .message,
-        "secure_storage_denied"
-    );
-    assert_eq!(server.state.lock().unwrap().requests, requests);
-    let settings: local::ClientSettings = local.read("device", "client").await.unwrap().unwrap();
-    assert_eq!(settings.version, 1);
-    assert!(local
-        .remembered(
-            OWNER,
-            settings.vault_id.as_deref().unwrap(),
-            settings.key_id.as_deref().unwrap()
-        )
-        .await
-        .unwrap()
-        .is_some());
-    fixture
-        .vault
-        .deny_write_sync
-        .store(false, Ordering::Release);
-    fixture.reopen(&server).sync_now().await.unwrap();
-    assert_eq!(
-        local
-            .read::<local::ClientSettings>("device", "client")
-            .await
-            .unwrap()
-            .unwrap()
-            .version,
-        2
     );
 }
 
@@ -2343,7 +2130,8 @@ async fn outdated_consent_blocks_startup_manual_and_review_pending_replay_until_
     );
     fixture.service.shutdown().await;
     let local = fixture.local(&server);
-    let namespace = LocalStorage::account_namespace(&server.origin, OWNER).unwrap();
+    let namespace =
+        LocalStorage::account_namespace(&server.origin, AuthMode::Github, OWNER).unwrap();
     let pending: serde_json::Value = local.read(&namespace, "pending").await.unwrap().unwrap();
     let mut settings: local::ClientSettings =
         local.read("device", "client").await.unwrap().unwrap();
@@ -2586,7 +2374,8 @@ async fn confirmed_delete_preserves_an_unresolved_upload_without_resubmitting_it
     fixture.service.shutdown().await;
     let local = fixture.local(&server);
     mark_consent_outdated(&local).await;
-    let namespace = LocalStorage::account_namespace(&server.origin, OWNER).unwrap();
+    let namespace =
+        LocalStorage::account_namespace(&server.origin, AuthMode::Github, OWNER).unwrap();
     let pending: Value = local.read(&namespace, "pending").await.unwrap().unwrap();
     server.state.lock().unwrap().hide_receipts = true;
     let reopened = fixture.reopen(&server);

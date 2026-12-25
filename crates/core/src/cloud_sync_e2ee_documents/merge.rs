@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
-use crate::cloud_sync_e2ee_protocol::types::{
+use openless_sync_client::types::{
     DocumentKind, DocumentSet, LogicalDocument, Revision, Tombstone,
 };
 

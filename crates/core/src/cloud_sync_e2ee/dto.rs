@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
-pub const CONSENT_VERSION: &str = "encrypted-full-snapshot-v2";
+pub const CONSENT_VERSION: &str = "encrypted-hybrid-sync-v2";
 
 pub const MOBILE_PRODUCT_SYNC_DOCUMENTS: &[&str] = &[
     "stylePacks",

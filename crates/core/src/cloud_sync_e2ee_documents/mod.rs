@@ -10,7 +10,7 @@ mod restore;
 mod types;
 mod validate;
 
-pub use crate::cloud_sync_e2ee_protocol::types::{
+pub use openless_sync_client::types::{
     DocumentKind, DocumentSet, LogicalDocument, Revision, SourceDevice, Tombstone,
 };
 pub use export::{
@@ -57,7 +57,7 @@ fn is_legacy_leaked_device_asr_doc_id(id: &str) -> bool {
 /// validation so existing vaults remain valid across every decrypt/unlock/merge path
 /// and never propagate machine-local models to other devices.
 pub(super) fn strip_legacy_leaked_device_channels(
-    set: &mut crate::cloud_sync_e2ee_protocol::types::DocumentSet,
+    set: &mut openless_sync_client::types::DocumentSet,
 ) {
     let mut leaked_ids = std::collections::BTreeSet::new();
     for doc in &set.documents {
@@ -90,9 +90,9 @@ pub(super) fn strip_legacy_leaked_device_channels(
 
 pub fn parse_redacted_sync_documents(
     bytes: &[u8],
-    observed_revision: crate::cloud_sync_e2ee_protocol::types::Revision,
+    observed_revision: openless_sync_client::types::Revision,
 ) -> DocumentResult<ValidatedSyncDocuments> {
-    let mut set = crate::cloud_sync_e2ee_protocol::types::DocumentSet::from_json_bytes(bytes)
+    let mut set = openless_sync_client::types::DocumentSet::from_json_bytes(bytes)
         .map_err(|_| DocumentError::InvalidDocument)?;
     strip_legacy_leaked_device_channels(&mut set);
     let channel_ids: Vec<_> = set
@@ -109,7 +109,7 @@ pub fn parse_redacted_sync_documents(
             return Err(DocumentError::InvalidDocument);
         }
         set.documents
-            .push(crate::cloud_sync_e2ee_protocol::types::LogicalDocument {
+            .push(openless_sync_client::types::LogicalDocument {
                 id: channel_id.clone(),
                 kind: DocumentKind::ProviderCredentials,
                 schema_version: DOCUMENT_SCHEMA_VERSION,
@@ -130,8 +130,8 @@ pub fn parse_redacted_sync_documents(
 
 /// Revalidate a logical set after a bundle adapter restores target-device-only fields.
 pub fn revalidate_sync_documents(
-    documents: crate::cloud_sync_e2ee_protocol::types::DocumentSet,
-    observed_revision: crate::cloud_sync_e2ee_protocol::types::Revision,
+    documents: openless_sync_client::types::DocumentSet,
+    observed_revision: openless_sync_client::types::Revision,
 ) -> DocumentResult<ValidatedSyncDocuments> {
     validate_sync_documents(documents, observed_revision)
 }
@@ -139,9 +139,9 @@ pub fn revalidate_sync_documents(
 /// Parses and validates a bounded logical document set.
 pub fn parse_sync_documents(
     bytes: &[u8],
-    observed_revision: crate::cloud_sync_e2ee_protocol::types::Revision,
+    observed_revision: openless_sync_client::types::Revision,
 ) -> DocumentResult<ValidatedSyncDocuments> {
-    let mut set = crate::cloud_sync_e2ee_protocol::types::DocumentSet::from_json_bytes(bytes)
+    let mut set = openless_sync_client::types::DocumentSet::from_json_bytes(bytes)
         .map_err(|_| DocumentError::InvalidDocument)?;
     strip_legacy_leaked_device_channels(&mut set);
     validate_sync_documents(set, observed_revision)

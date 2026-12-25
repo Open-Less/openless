@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::{json, Map, Value};
 
-use crate::cloud_sync_e2ee_protocol::types::{DocumentKind, DocumentSet, LogicalDocument};
+use openless_sync_client::types::{DocumentKind, DocumentSet, LogicalDocument};
 use crate::credentials::{CredentialKey, CredentialNamespace, CredentialStore};
 
 use super::registry::{

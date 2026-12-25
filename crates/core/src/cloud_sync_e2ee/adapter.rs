@@ -7,7 +7,7 @@ use crate::cloud_sync_e2ee_documents::{
     CryptoJournalProtector, DocumentError, DocumentResult, ExportedDocuments, JournalProtector,
     RestoreContext, SecretJson, SyncScope, ValidatedSyncDocuments,
 };
-use crate::cloud_sync_e2ee_protocol::types::{DocumentSet, Revision, SourceDevice};
+use openless_sync_client::types::{DocumentSet, Revision, SourceDevice};
 use crate::cloud_sync_e2ee_store::{
     extensions::{DeviceExtensionKey, ProtectedExtensionStore},
     gate::SyncChange,
@@ -245,7 +245,7 @@ pub(crate) fn load_device_id(root: &Path) -> SyncResult<String> {
             return Err(super::error("local_storage_unavailable"));
         }
     };
-    crate::cloud_sync_e2ee_protocol::types::UuidV4::parse(&device_id).map_err(|error| {
+    openless_sync_client::types::UuidV4::parse(&device_id).map_err(|error| {
         log::error!(
             "[e2ee-adapter] device-id is not a UuidV4 path={} err={error}",
             device_path.display()
@@ -399,18 +399,6 @@ impl SyncServiceData for CoreSyncStore {
     fn set_custom_server_origin(&self, origin: Option<String>) -> SyncResult<()> {
         CoreSyncStore::set_custom_server_origin(self, origin)
             .map_err(|_| super::error("local_storage_unavailable"))
-    }
-    fn legacy_baseline_matches(
-        &self,
-        scope: SyncScope,
-        documents: DocumentSet,
-        revision: Revision,
-    ) -> BoxFuture<'_, SyncResult<bool>> {
-        Box::pin(async move {
-            CoreSyncStore::legacy_baseline_matches(self, scope, documents, revision)
-                .await
-                .map_err(document_error)
-        })
     }
     fn changes(&self) -> tokio::sync::watch::Receiver<SyncChange> {
         CoreSyncStore::changes(self)

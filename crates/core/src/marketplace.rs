@@ -438,8 +438,8 @@ impl MarketplaceService {
     /// Resolves the numeric GitHub account ID used to bind encrypted sync snapshots.
     pub(crate) async fn sync_identity(
         &self,
-    ) -> Result<(SecretValue, crate::cloud_sync_e2ee_protocol::types::Account), BackendError> {
-        use crate::cloud_sync_e2ee_protocol::types::{Account, GithubId};
+    ) -> Result<(SecretValue, openless_sync_client::types::Account), BackendError> {
+        use openless_sync_client::types::{Account, GithubId};
         let (token, identity) = self
             .fetch_github_identity()
             .await

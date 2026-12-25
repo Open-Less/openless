@@ -2,7 +2,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use crate::cloud_sync_e2ee_documents::{DocumentError, DocumentResult, SecretJson, SyncScope};
-use crate::cloud_sync_e2ee_protocol::types::{DocumentSet, LogicalDocument, Revision, Tombstone};
+use openless_sync_client::types::{DocumentSet, LogicalDocument, Revision, Tombstone};
 
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]

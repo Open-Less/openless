@@ -6,7 +6,7 @@ use std::collections::BTreeSet;
 use zeroize::Zeroizing;
 
 use super::*;
-use crate::cloud_sync_e2ee_protocol::types::{DocumentKind, DocumentSet, Revision};
+use openless_sync_client::types::{DocumentKind, DocumentSet, Revision};
 
 pub const LIMITED_SYNC_NAMESPACE: &str = "confirmed-vocabulary-mode-style-references-v1";
 const STYLE_REFERENCE: &str = "marketStyleReference";
@@ -310,7 +310,7 @@ impl LimitedSyncDocuments {
         scope: &SyncScope,
         revision: Revision,
     ) -> DocumentResult<Self> {
-        crate::cloud_sync_e2ee_protocol::types::validate_secret_json(bytes, MAX_JSON_BYTES)
+        openless_sync_client::types::validate_secret_json(bytes, MAX_JSON_BYTES)
             .map_err(|_| DocumentError::InvalidDocument)?;
         let envelope: Envelope =
             serde_json::from_slice(bytes).map_err(|_| DocumentError::InvalidDocument)?;

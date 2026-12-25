@@ -14,9 +14,10 @@ use sha2::{Digest, Sha256};
 use tokio::sync::OnceCell;
 use zeroize::Zeroizing;
 
-use crate::cloud_sync_e2ee_protocol::crypto::{open_local, seal_local, DerivedKey};
 use crate::credentials::SyncSecretAccount;
 use crate::{CredentialStore, SecretValue};
+use openless_sync_client::crypto::{open_local, seal_local, DerivedKey};
+use openless_sync_client::types::{AuthMode, PROTOCOL_VERSION};
 
 use super::{error, SyncResult};
 
@@ -37,6 +38,7 @@ pub(crate) struct ClientSettings {
     pub enabled: bool,
     pub consent_version: Option<String>,
     pub owner_id: Option<String>,
+    pub auth_mode: Option<AuthMode>,
     #[serde(default)]
     pub service_origin: Option<String>,
     pub remember_key: bool,
@@ -60,10 +62,11 @@ pub(crate) struct UiEnvelope {
 impl Default for ClientSettings {
     fn default() -> Self {
         Self {
-            version: 2,
+            version: PROTOCOL_VERSION,
             enabled: false,
             consent_version: None,
             owner_id: None,
+            auth_mode: None,
             service_origin: None,
             remember_key: false,
             key_preference_epoch: 0,
@@ -93,10 +96,21 @@ impl LocalStorage {
         }
     }
 
-    pub(crate) fn account_namespace(origin: &str, owner: &str) -> SyncResult<String> {
-        let binding =
-            serde_json::to_vec(&[origin, owner]).map_err(|_| error("local_storage_unavailable"))?;
-        Ok(format!("remote-v2:{}", hex::encode(Sha256::digest(binding))))
+    pub(crate) fn account_namespace(
+        origin: &str,
+        mode: AuthMode,
+        owner: &str,
+    ) -> SyncResult<String> {
+        let binding = serde_json::to_vec(&(origin, mode, owner))
+            .map_err(|_| error("local_storage_unavailable"))?;
+        Ok(format!(
+            "account-v2:{}",
+            hex::encode(Sha256::digest(binding))
+        ))
+    }
+
+    fn remote_cache(&self) -> PathBuf {
+        self.root.join("cloud-v2")
     }
 
     pub(crate) fn initialized(&self) -> SyncResult<bool> {
@@ -113,7 +127,7 @@ impl LocalStorage {
             })?;
         if let Some(value) = &value {
             if value.schema_version != 1
-                || crate::cloud_sync_e2ee_protocol::types::UuidV4::parse(&value.revision).is_err()
+                || openless_sync_client::types::UuidV4::parse(&value.revision).is_err()
             {
                 return Err(error("recovery_required"));
             }
@@ -138,9 +152,9 @@ impl LocalStorage {
 
     pub(crate) async fn reset(&self) -> SyncResult<()> {
         let io = self.io.clone().lock_owned().await;
-        let root = self.root.clone();
-        // Only the encrypted client cache belongs to this service. The parent
-        // contains restore journals that still use the device wrapping key.
+        // Old cloud caches, device UI preferences, and recovery journals are not
+        // part of the current protocol's resettable remote state.
+        let root = self.remote_cache();
         tokio::task::spawn_blocking(move || {
             let _io = io;
             match fs::remove_dir_all(&root) {
@@ -178,19 +192,17 @@ impl LocalStorage {
                     None => {
                         let root = self.root.clone();
                         let has_state = tokio::task::spawn_blocking(move || {
-                            if !crate::fs_ops::exists(&root).unwrap_or(false) {
-                                return Ok(false);
-                            }
-                            let files = fs::read_dir(root)
-                                .map_err(|_| error("local_storage_unavailable"))?;
-                            for file in files {
-                                let file = file.map_err(|_| error("local_storage_unavailable"))?;
-                                if file
-                                    .path()
-                                    .extension()
-                                    .is_some_and(|extension| extension == "enc")
-                                {
-                                    return Ok(true);
+                            for directory in [root.join("cloud-v2"), root] {
+                                let files = match fs::read_dir(directory) {
+                                    Ok(files) => files,
+                                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+                                    Err(_) => return Err(error("local_storage_unavailable")),
+                                };
+                                for file in files {
+                                    let entry = file.map_err(|_| error("local_storage_unavailable"))?;
+                                    if entry.path().extension().is_some_and(|ext| ext == "enc") {
+                                        return Ok(true);
+                                    }
                                 }
                             }
                             Ok(false)
@@ -233,7 +245,11 @@ impl LocalStorage {
 
     fn aad(&self, owner: &str, name: &str) -> SyncResult<Vec<u8>> {
         serde_json::to_vec(&[
-            "openless.local-sync.v1",
+            if Self::is_remote_cache(owner, name) {
+                "openless.remote-cache.v2"
+            } else {
+                "openless.local-sync.v1"
+            },
             &self.origin,
             &self.device_id,
             owner,
@@ -242,9 +258,18 @@ impl LocalStorage {
         .map_err(|_| error("local_storage_unavailable"))
     }
 
+    fn is_remote_cache(owner: &str, name: &str) -> bool {
+        (owner == "device" && name == "client") || owner.starts_with("account-v2:")
+    }
+
     fn path(&self, owner: &str, name: &str) -> PathBuf {
         let id = format!("{owner}\0{name}");
-        self.root.join(format!(
+        let root = if Self::is_remote_cache(owner, name) {
+            self.remote_cache()
+        } else {
+            self.root.clone()
+        };
+        root.join(format!(
             "{}.enc",
             hex::encode(Sha256::digest(id.as_bytes()))
         ))

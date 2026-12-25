@@ -7,7 +7,7 @@ use futures_util::future::BoxFuture;
 use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
 
-use crate::cloud_sync_e2ee_protocol::{
+use openless_sync_client::{
     crypto::{self, DerivedKey},
     types::{DocumentSet, Revision},
 };
@@ -187,7 +187,7 @@ pub async fn apply_sync_restore(
     }
     let mut after = plan.desired.set.clone();
     let local_profile = before.documents.set.documents.iter().find(|doc| {
-        doc.kind == crate::cloud_sync_e2ee_protocol::types::DocumentKind::DeviceProfile
+        doc.kind == openless_sync_client::types::DocumentKind::DeviceProfile
             && doc.id == plan.context.target_device.id
     });
     if let Some(profile) = local_profile {
@@ -250,9 +250,9 @@ pub async fn apply_sync_restore(
 fn materialize_receiver_fields(
     after: &mut DocumentSet,
     before: &DocumentSet,
-    target: &crate::cloud_sync_e2ee_protocol::types::SourceDevice,
+    target: &openless_sync_client::types::SourceDevice,
 ) -> DocumentResult<()> {
-    use crate::cloud_sync_e2ee_protocol::types::DocumentKind;
+    use openless_sync_client::types::DocumentKind;
     for old in &before.documents {
         let required = matches!(
             old.kind,
@@ -331,7 +331,7 @@ fn preserve_applicable_asr_selection(
     before: &DocumentSet,
     target_device_id: &str,
 ) -> DocumentResult<()> {
-    use crate::cloud_sync_e2ee_protocol::types::DocumentKind;
+    use openless_sync_client::types::DocumentKind;
     let foreign_local_active = after
         .documents
         .iter()

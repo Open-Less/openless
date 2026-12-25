@@ -6445,6 +6445,7 @@ dependencies = [
  "openless-application",
  "openless-domain",
  "openless-host-profiles",
+ "openless-sync-client",
  "parking_lot",
  "rand 0.10.5",
  "regex",

@@ -11,7 +11,7 @@ use crate::cloud_sync_e2ee_documents::{
     revalidate_sync_documents, serialize_sync_documents, DocumentKind, Revision,
     SyncDocumentSource, ValidatedSyncDocuments,
 };
-use crate::cloud_sync_e2ee_protocol::types::LogicalDocument;
+use openless_sync_client::types::LogicalDocument;
 
 use super::crypto;
 use super::types::*;

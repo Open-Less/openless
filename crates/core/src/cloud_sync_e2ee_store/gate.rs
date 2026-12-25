@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::watch;
 
 use crate::cloud_sync_e2ee_documents::{DocumentError, DocumentResult, SyncScope};
-use crate::cloud_sync_e2ee_protocol::types::Revision;
+use openless_sync_client::types::Revision;
 
 static GATES: OnceLock<Mutex<BTreeMap<PathBuf, Weak<SyncWriteGate>>>> = OnceLock::new();
 

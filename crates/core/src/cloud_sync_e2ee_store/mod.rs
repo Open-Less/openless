@@ -20,7 +20,7 @@ use crate::cloud_sync_e2ee_documents::{
     ConflictChoice, DocumentError, DocumentKind, DocumentResult, ExportedDocuments, RestoreBackend,
     RestoreContext, RestoreLease, SecretJson, SyncScope, ValidatedSyncDocuments,
 };
-use crate::cloud_sync_e2ee_protocol::types::{
+use openless_sync_client::types::{
     DocumentSet, LogicalDocument, Revision, SourceDevice,
 };
 use crate::local_migration_bundle::{
@@ -146,19 +146,6 @@ impl CoreSyncStore {
             .repositories
             .preferences
             .update(|prefs| prefs.sync_custom_server_origin = origin)
-    }
-
-    pub(crate) async fn legacy_baseline_matches(
-        &self,
-        scope: SyncScope,
-        documents: DocumentSet,
-        revision: Revision,
-    ) -> DocumentResult<bool> {
-        let state = state::ScopeState::decode(
-            &scope,
-            self.inner.extensions.read_scope(scope.clone()).await?,
-        )?;
-        Ok(state.baseline_revision == revision && state.baseline.as_ref() == Some(&documents))
     }
 
     pub fn changes(&self) -> tokio::sync::watch::Receiver<SyncChange> {

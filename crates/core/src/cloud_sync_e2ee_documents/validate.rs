@@ -7,7 +7,7 @@ use base64::{engine::general_purpose::STANDARD, Engine};
 use serde::de::DeserializeOwned;
 use serde_json::{Map, Value};
 
-use crate::cloud_sync_e2ee_protocol::types::{
+use openless_sync_client::types::{
     DocumentKind, DocumentSet, LogicalDocument, Revision, SourceDevice,
 };
 
