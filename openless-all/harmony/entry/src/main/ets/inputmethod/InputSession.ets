@@ -1182,14 +1182,17 @@ class InputSession {
     });
   }
   private applyFuzzyOnQueue(generation:number,queueEpoch:number):void{
-    if(!this.fuzzyGroupsLoaded||!this.context||this.rimeSession.startsWith('native:'))return;
+    const session = this.rimeSession;
+    if(!this.fuzzyGroupsLoaded||!this.context||!session||session.startsWith('native:'))return;
     const context=this.context;
     const groups=this.activeFuzzyGroups.slice();
     const revision=++this.fuzzyAppliedRevision;
+    const current = (): boolean => generation === this.generation && queueEpoch === this.queueEpoch &&
+      revision === this.fuzzyAppliedRevision && session === this.rimeSession;
     this.queue=this.queue.then(async():Promise<void>=>{
-      if(generation!==this.generation||queueEpoch!==this.queueEpoch||revision!==this.fuzzyAppliedRevision)return;
+      if (!current()) return;
       await initializeRime(context.filesDir,context.resourceManager,'rime-user',context.cacheDir);
-      if(generation!==this.generation||queueEpoch!==this.queueEpoch||revision!==this.fuzzyAppliedRevision)return;
+      if (!current()) return;
       scheduleApplyFuzzyPinyin(context.filesDir,groups);
     }).catch(()=>{});
   }
