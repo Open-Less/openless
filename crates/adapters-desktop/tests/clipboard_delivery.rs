@@ -486,6 +486,7 @@ struct RichClipboard {
     coordinator:
         Option<Arc<openless_desktop_host::insertion::lease::LeaseCoordinator<RichLeaseBackend>>>,
     lease_window: Duration,
+    synchronous_waits: usize,
 }
 
 struct RichLeaseBackend(Arc<Mutex<RichBoard>>);
@@ -532,6 +533,7 @@ impl RichClipboard {
             receipt: None,
             coordinator: None,
             lease_window: Duration::from_millis(60),
+            synchronous_waits: 0,
         }
     }
 
@@ -548,6 +550,7 @@ impl RichClipboard {
             receipt: None,
             coordinator: Some(Arc::clone(coordinator)),
             lease_window,
+            synchronous_waits: 0,
         }
     }
 }
@@ -663,7 +666,9 @@ impl ClipboardDelivery for RichClipboard {
         Ok(())
     }
 
-    fn wait_for_consumption(&mut self) {}
+    fn wait_for_consumption(&mut self) {
+        self.synchronous_waits += 1;
+    }
 
     fn wait_for_active_lease(&mut self) {
         if let Some(coord) = &self.coordinator {
@@ -851,6 +856,38 @@ fn windows_crlf_normalization_on_readback_does_not_fail_retention_or_ownership()
         board.lock().unwrap().state,
         RichState::Text("line1\r\nline2".into())
     );
+}
+
+#[test]
+fn short_dictation_returns_before_the_paste_window_and_capture_preserves_the_original() {
+    use openless_desktop_host::insertion::lease::{LeaseCoordinator, DEFAULT_CONSUMPTION_WINDOW};
+
+    for text in ["cargo test", "检查当前分支", "fix 这段 Rust 代码"] {
+        let board = Arc::new(Mutex::new(RichBoard {
+            state: RichState::Text("previous".into()),
+            ..Default::default()
+        }));
+        let coordinator = LeaseCoordinator::new(Arc::new(RichLeaseBackend(Arc::clone(&board))));
+        let mut clipboard =
+            RichClipboard::with_coordinator(&board, &coordinator, DEFAULT_CONSUMPTION_WINDOW);
+        let result =
+            clipboard_delivery::insert_with_certainty(&mut clipboard, text, true, None, || true);
+        assert_eq!(result.status, InsertStatus::PasteSent);
+        assert!(result.dispatch_confirmed);
+        assert_eq!(clipboard.synchronous_waits, 0);
+        assert!(coordinator.has_active_consuming_lease());
+        assert_eq!(board.lock().unwrap().dispatched, [text]);
+        {
+            // A subsequent selection still needs the original clipboard, even
+            // if the background restore has not acquired the lock yet.
+            let _capture = clipboard_delivery::acquire_capture_lock(&mut clipboard);
+            assert_eq!(
+                board.lock().unwrap().state,
+                RichState::Text("previous".into())
+            );
+        }
+        coordinator.flush_on_exit();
+    }
 }
 
 #[test]

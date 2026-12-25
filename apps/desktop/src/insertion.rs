@@ -148,7 +148,6 @@ impl Default for TextInserter {
 struct NativeClipboardDelivery {
     shortcut: PasteShortcut,
     receipt: Option<WriteReceipt>,
-    use_deferred_lease: bool,
 }
 
 impl NativeClipboardDelivery {
@@ -156,7 +155,6 @@ impl NativeClipboardDelivery {
         Self {
             shortcut,
             receipt: None,
-            use_deferred_lease: !cfg!(test),
         }
     }
 }
@@ -270,39 +268,31 @@ impl clipboard_delivery::ClipboardDelivery for NativeClipboardDelivery {
     }
 
     fn wait_for_active_lease(&mut self) {
-        if self.use_deferred_lease {
-            lease_coordinator().wait_for_active_lease();
-        }
+        lease_coordinator().wait_for_active_lease();
     }
 
     fn has_active_consuming_lease(&mut self) -> bool {
-        self.use_deferred_lease && lease_coordinator().has_active_consuming_lease()
+        lease_coordinator().has_active_consuming_lease()
     }
 
     fn inspect_inherited_backup(&mut self) -> Option<(ClipboardSnapshot, u64)> {
-        self.use_deferred_lease
-            .then(|| lease_coordinator().inspect_inherited_backup())
-            .flatten()
+        lease_coordinator().inspect_inherited_backup()
     }
 
     fn clear_expired_lease(&mut self) {
-        if self.use_deferred_lease {
-            lease_coordinator().clear_lease();
-        }
+        lease_coordinator().clear_lease();
     }
 
     fn settle_expired_lease_unless(&mut self, skip_if_revision: Option<u64>) {
-        if self.use_deferred_lease {
-            lease_coordinator().settle_expired_restore_unless(skip_if_revision);
-        }
+        lease_coordinator().settle_expired_restore_unless(skip_if_revision);
     }
 
     fn supports_deferred_lease(&self) -> bool {
-        self.use_deferred_lease
+        true
     }
 
     fn handoff_deferred_lease(&mut self, lease: DeferredPasteLease) -> bool {
-        self.use_deferred_lease && lease_coordinator().register(lease)
+        lease_coordinator().register(lease)
     }
 }
 
@@ -403,33 +393,14 @@ fn restore_snapshot(snapshot: &ClipboardSnapshot, expected: u64) -> Result<Optio
     }
 }
 
-fn acquire_settled_capture_lock() -> parking_lot::MutexGuard<'static, ()> {
-    #[cfg(test)]
-    {
-        clipboard_delivery::lock()
-    }
-    #[cfg(not(test))]
-    {
-        loop {
-            lease_coordinator().wait_for_active_lease();
-            let guard = clipboard_delivery::lock();
-            if lease_coordinator().has_active_consuming_lease() {
-                drop(guard);
-                continue;
-            }
-            lease_coordinator().settle_expired_restore_unless(None);
-            return guard;
-        }
-    }
-}
-
 pub(crate) fn capture_selection_via_clipboard_with_receipt(
 ) -> Result<(Option<String>, Option<u64>), String> {
     use openless_desktop_host::selection::clipboard_capture::{
         capture_with_restore, ClipboardPollOutcome,
     };
 
-    let _delivery = acquire_settled_capture_lock();
+    let mut clipboard = NativeClipboardDelivery::new(PasteShortcut::CtrlV);
+    let _delivery = clipboard_delivery::acquire_capture_lock(&mut clipboard);
 
     let mut capture = SelectionCopy::default();
     let (post_ok, outcome) = capture_with_restore(&mut capture)?;

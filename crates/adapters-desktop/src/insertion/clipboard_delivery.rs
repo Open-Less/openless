@@ -157,6 +157,16 @@ pub(crate) fn acquire_settled_lock(
     }
 }
 
+/// Before capturing a new selection, settle any previous temporary paste.
+/// The guard also prevents a new paste from racing the capture and restore.
+pub fn acquire_capture_lock(
+    clipboard: &mut impl ClipboardDelivery,
+) -> parking_lot::MutexGuard<'static, ()> {
+    let guard = acquire_settled_lock(clipboard);
+    clipboard.settle_expired_lease_unless(None);
+    guard
+}
+
 pub fn copy_with(
     clipboard: &mut impl ClipboardDelivery,
     text: &str,
