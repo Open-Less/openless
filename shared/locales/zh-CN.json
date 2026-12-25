@@ -676,7 +676,11 @@
     "resultLabel": "润色结果",
     "sourcePrefix": "原文：",
     "applyError": "未能应用：",
-    "confirmReplace": "确认并替换"
+    "confirmReplace": "确认并替换",
+    "instructionLabel": "修改指令",
+    "instructionPlaceholder": "输入修改要求…（回车发送）",
+    "undoVersion": "上一版本",
+    "redoVersion": "下一版本"
   },
   "selectionVoiceIntent": {
     "title": "你想做什么？",
@@ -740,7 +744,27 @@
     "editApplyReplace": "预览并确认插入",
     "editApplyUnavailable": "没有可替换的编辑结果",
     "editRevertPrevious": "保留上一版本",
-    "editInstructionMode": "编辑指令"
+    "editInstructionMode": "编辑指令",
+    "failures": {
+      "preview_unavailable": "之前的编辑预览已失效，请重新选中文本开始编辑。",
+      "cannot_revert": "没有可回退的上一版本。",
+      "target_changed": "编辑目标已变化或过期，请重新选中文本开始编辑。",
+      "target_unavailable": "原编辑目标不可用，请重新选中文本后重试。",
+      "invalid_edit_plan": "无法解析模型返回的编辑方案，请换种说法或重试。",
+      "empty_output": "模型返回了空结果，请换种说法或重试。",
+      "empty_instruction": "请输入编辑指令后重试。",
+      "busy": "已有请求正在处理，请等待完成或取消后再试。",
+      "vault_locked": "凭据已锁定，请解锁或重新登录后重试。",
+      "accessibility_required": "需要辅助功能权限才能读取和替换选区，请在系统设置中授权后重试。",
+      "secure_input_blocked": "当前处于安全输入或密码框中，为保护隐私已阻止选区编辑。",
+      "permission_denied": "缺少执行此操作所需的权限，请在系统设置中检查后重试。",
+      "unsupported": "当前设备不支持此操作。",
+      "cancelled": "请求已取消。",
+      "platform": "系统操作失败，请检查权限和当前应用焦点后重试。",
+      "invalid_argument": "请求参数无效，请检查输入后重试。",
+      "invalid_state": "当前会话状态已失效，请重新发起后再试。",
+      "request_failed": "请求未能完成，请稍后重试。"
+    }
   },
   "nav": {
     "overview": "概览",

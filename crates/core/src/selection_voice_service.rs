@@ -3,6 +3,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock, Weak};
 
 use futures_util::future::BoxFuture;
+use openless_domain::selection::PreviewRevisions;
 
 use crate::config::Clock;
 use crate::correction::apply_correction_rules;
@@ -39,8 +40,7 @@ use crate::{ActivityStore, CorrectionRuleStore, DictionaryStore, HistoryStore, P
 #[derive(Debug, Clone)]
 struct StoredPreview {
     owner_session_id: Option<SessionId>,
-    text: String,
-    previous_text: Option<String>,
+    revisions: PreviewRevisions,
     summary: Option<String>,
 }
 
@@ -85,10 +85,10 @@ impl SelectionVoiceState {
             session_id,
             owner_session_id: preview.owner_session_id,
             source_text: selection.text.clone(),
-            text: preview.text.clone(),
+            text: preview.revisions.current().to_string(),
             summary: preview.summary.clone(),
             source_app: selection.source_app.clone(),
-            can_revert: preview.previous_text.is_some(),
+            can_revert: preview.revisions.can_undo(),
         })
     }
 
@@ -1735,8 +1735,7 @@ impl SelectionVoiceApi for SelectionVoiceService {
             }
             state.preview = Some(StoredPreview {
                 owner_session_id: update.owner_session_id,
-                text: update.text,
-                previous_text: None,
+                revisions: PreviewRevisions::new(update.text),
                 summary: update.summary,
             });
             state.phase = SelectionVoicePhase::Preview;
@@ -1772,7 +1771,7 @@ impl SelectionVoiceApi for SelectionVoiceService {
                 return Err(invalid_state("selection voice preview is unavailable"));
             }
             let preview = matching_preview_mut(&mut state, owner_session_id)?;
-            preview.previous_text = Some(std::mem::replace(&mut preview.text, text));
+            preview.revisions.push(text);
             preview.summary = summary;
             let session_id = state.session_id;
             let snapshot = state.snapshot();
@@ -1810,11 +1809,10 @@ impl SelectionVoiceApi for SelectionVoiceService {
             return Err(invalid_state("selection voice preview is unavailable"));
         }
         let preview = matching_preview_mut(&mut state, owner_session_id)?;
-        let previous = preview
-            .previous_text
-            .take()
+        preview
+            .revisions
+            .undo()
             .ok_or_else(|| invalid_state("selection voice preview cannot be reverted"))?;
-        preview.text = previous;
         preview.summary = None;
         let snapshot = state.snapshot();
         let preview = snapshot
@@ -1851,7 +1849,7 @@ impl SelectionVoiceApi for SelectionVoiceService {
         }
         let summary = {
             let preview = matching_preview_mut(&mut state, owner_session_id)?;
-            preview.text = replacement_text.clone();
+            preview.revisions.replace_current(replacement_text.clone());
             preview.summary.clone()
         };
         let session_id = state

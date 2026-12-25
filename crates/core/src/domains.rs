@@ -532,6 +532,8 @@ pub struct SelectionPolishRequest {
     pub instruction: Option<String>,
 }
 
+pub use openless_domain::selection::PreviewRevision as SelectionRevision;
+
 pub trait SelectionApi: Send + Sync {
     /// Bind restore admission before the service is exposed to runtime callers.
     /// Legacy custom services remain source compatible, but conservatively do
@@ -553,6 +555,30 @@ pub trait SelectionApi: Send + Sync {
         &self,
         request: SelectionPolishRequest,
     ) -> BoxFuture<'static, Result<SessionId, BackendError>>;
+    fn revise_preview(
+        &self,
+        _session_id: SessionId,
+        _current_text: String,
+        _instruction: String,
+    ) -> BoxFuture<'static, Result<SelectionRevision, BackendError>> {
+        unsupported("selection")
+    }
+    fn move_preview(
+        &self,
+        _session_id: SessionId,
+        _redo: bool,
+    ) -> Result<SelectionRevision, BackendError> {
+        Err(BackendError::new(
+            BackendErrorCode::Unsupported,
+            "selection service is not configured",
+        ))
+    }
+    fn current_preview(&self, _session_id: SessionId) -> Result<SelectionRevision, BackendError> {
+        Err(BackendError::new(
+            BackendErrorCode::Unsupported,
+            "selection service is not configured",
+        ))
+    }
     fn confirm(
         &self,
         session_id: SessionId,
@@ -2533,5 +2559,58 @@ mod tests {
         let serialized = serde_json::to_string(&status).unwrap();
         assert!(!serialized.contains("pin"));
         assert!(!serialized.contains("pairing"));
+    }
+
+    #[tokio::test]
+    async fn selection_revision_methods_default_to_unsupported_on_test_doubles() {
+        struct MinimalSelectionDouble;
+
+        impl SelectionApi for MinimalSelectionDouble {
+            fn snapshot(&self) -> BoxFuture<'static, Result<SelectionSnapshot, BackendError>> {
+                unsupported("selection")
+            }
+            fn begin_polish(
+                &self,
+                _: SelectionPolishRequest,
+            ) -> BoxFuture<'static, Result<SessionId, BackendError>> {
+                unsupported("selection")
+            }
+            fn confirm(
+                &self,
+                _: SessionId,
+                _: Option<String>,
+            ) -> BoxFuture<'static, Result<(), BackendError>> {
+                unsupported("selection")
+            }
+            fn cancel(&self, _: Option<SessionId>) -> BoxFuture<'static, Result<(), BackendError>> {
+                unsupported("selection")
+            }
+            fn revert(&self, _: SessionId) -> BoxFuture<'static, Result<(), BackendError>> {
+                unsupported("selection")
+            }
+        }
+
+        let services = BackendServices::unsupported();
+        let session_id = SessionId::new();
+        for api in [
+            services.selection.as_ref(),
+            &MinimalSelectionDouble as &dyn SelectionApi,
+        ] {
+            assert_eq!(
+                api.revise_preview(session_id, "draft".into(), "shorter".into())
+                    .await
+                    .unwrap_err()
+                    .code,
+                BackendErrorCode::Unsupported
+            );
+            assert_eq!(
+                api.move_preview(session_id, false).unwrap_err().code,
+                BackendErrorCode::Unsupported
+            );
+            assert_eq!(
+                api.current_preview(session_id).unwrap_err().code,
+                BackendErrorCode::Unsupported
+            );
+        }
     }
 }

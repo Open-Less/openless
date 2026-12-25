@@ -676,7 +676,11 @@
     "resultLabel": "Texto mejorado",
     "sourcePrefix": "Original: ",
     "applyError": "No se pudo aplicar: ",
-    "confirmReplace": "Confirmar y reemplazar"
+    "confirmReplace": "Confirmar y reemplazar",
+    "instructionLabel": "Instrucción de edición",
+    "instructionPlaceholder": "Describe un cambio… (Intro para enviar)",
+    "undoVersion": "Versión anterior",
+    "redoVersion": "Versión siguiente"
   },
   "selectionVoiceIntent": {
     "title": "¿Qué quieres hacer?",
@@ -740,7 +744,27 @@
     "editApplyReplace": "Ver vista previa y confirmar inserción",
     "editApplyUnavailable": "No hay ningún resultado que aplicar",
     "editRevertPrevious": "Conservar la versión anterior",
-    "editInstructionMode": "Instrucción de edición"
+    "editInstructionMode": "Instrucción de edición",
+    "failures": {
+      "preview_unavailable": "La vista previa anterior ya no está disponible. Selecciona texto de nuevo para iniciar otra edición.",
+      "cannot_revert": "No hay una versión anterior a la que volver.",
+      "target_changed": "El destino de edición cambió o caducó. Selecciona texto de nuevo para iniciar otra edición.",
+      "target_unavailable": "El destino de edición original no está disponible. Selecciona texto de nuevo y reintenta.",
+      "invalid_edit_plan": "No se pudo interpretar el plan de edición del modelo. Reformula la instrucción o reintenta.",
+      "empty_output": "El modelo devolvió un resultado vacío. Reformula la instrucción o reintenta.",
+      "empty_instruction": "Introduce una instrucción de edición e inténtalo de nuevo.",
+      "busy": "Ya hay otra solicitud en curso. Espera a que termine o cancélala antes de reintentar.",
+      "vault_locked": "Las credenciales están bloqueadas. Desbloquea el almacén o vuelve a iniciar sesión.",
+      "accessibility_required": "Se requiere permiso de Accesibilidad para leer y reemplazar selecciones. Concédelo en Ajustes del Sistema y reintenta.",
+      "secure_input_blocked": "La entrada segura o un campo de contraseña está activo; la edición de selección se bloqueó por privacidad.",
+      "permission_denied": "No hay permiso suficiente para esta acción. Revisa Ajustes del Sistema e inténtalo de nuevo.",
+      "unsupported": "Esta acción no es compatible con este dispositivo.",
+      "cancelled": "La solicitud se canceló.",
+      "platform": "Falló una operación del sistema. Revisa los permisos y el foco de la app.",
+      "invalid_argument": "La solicitud no es válida. Revisa tu entrada e inténtalo de nuevo.",
+      "invalid_state": "El estado de la sesión ya no es válido. Inicia una nueva sesión e inténtalo de nuevo.",
+      "request_failed": "No se pudo completar la solicitud. Inténtalo de nuevo."
+    }
   },
   "nav": {
     "overview": "Resumen",

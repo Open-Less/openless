@@ -1276,3 +1276,61 @@ async fn strong_compose_cue_wins_even_when_phrased_as_question() {
     voice.cancel(Some(session_id)).await.unwrap();
     let _ = std::fs::remove_dir_all(data_dir);
 }
+
+#[tokio::test]
+async fn preview_revert_supports_multi_step_history_and_fork_truncation() {
+    let (backend, data_dir) = backend();
+    let voice = &backend.services().selection_voice;
+    let session_id = voice
+        .begin(SelectionCapture {
+            text: "source".to_string(),
+            source_app: None,
+        })
+        .await
+        .unwrap();
+    voice.mark_processing(session_id).await.unwrap();
+    let owner = Some(session_id);
+    voice
+        .set_preview(SelectionVoicePreviewUpdate {
+            session_id,
+            owner_session_id: owner,
+            text: "V1".to_string(),
+            summary: Some("s1".to_string()),
+        })
+        .await
+        .unwrap();
+    voice
+        .replace_preview(owner, "V2".to_string(), Some("s2".to_string()))
+        .await
+        .unwrap();
+    voice
+        .replace_preview(owner, "V3".to_string(), Some("s3".to_string()))
+        .await
+        .unwrap();
+
+    // Multi-step revert walks V3 -> V2 -> V1.
+    let v2 = voice.revert_preview(owner).unwrap();
+    assert_eq!(v2.text, "V2");
+    assert!(v2.can_revert);
+    assert!(v2.summary.is_none());
+
+    // Fork from V2 drops V3 and allows reverting back through V2 to V1.
+    voice
+        .replace_preview(owner, "V4".to_string(), Some("s4".to_string()))
+        .await
+        .unwrap();
+    let back_to_v2 = voice.revert_preview(owner).unwrap();
+    assert_eq!(back_to_v2.text, "V2");
+    assert!(back_to_v2.can_revert);
+
+    let back_to_v1 = voice.revert_preview(owner).unwrap();
+    assert_eq!(back_to_v1.text, "V1");
+    assert!(!back_to_v1.can_revert);
+
+    assert_eq!(
+        voice.revert_preview(owner).unwrap_err().code,
+        BackendErrorCode::InvalidState
+    );
+
+    let _ = std::fs::remove_dir_all(data_dir);
+}

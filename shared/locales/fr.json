@@ -676,7 +676,11 @@
     "resultLabel": "Texte amélioré",
     "sourcePrefix": "Original : ",
     "applyError": "Impossible d’appliquer : ",
-    "confirmReplace": "Confirmer et remplacer"
+    "confirmReplace": "Confirmer et remplacer",
+    "instructionLabel": "Instruction de modification",
+    "instructionPlaceholder": "Décrivez un changement… (Entrée pour envoyer)",
+    "undoVersion": "Version précédente",
+    "redoVersion": "Version suivante"
   },
   "selectionVoiceIntent": {
     "title": "Que souhaitez-vous faire ?",
@@ -740,7 +744,27 @@
     "editApplyReplace": "Aperçu et confirmation de l’insertion",
     "editApplyUnavailable": "Aucun résultat à appliquer",
     "editRevertPrevious": "Conserver la version précédente",
-    "editInstructionMode": "Instruction de modification"
+    "editInstructionMode": "Instruction de modification",
+    "failures": {
+      "preview_unavailable": "L’aperçu de modification précédent n’est plus disponible. Sélectionnez à nouveau du texte pour recommencer.",
+      "cannot_revert": "Aucune version précédente vers laquelle revenir.",
+      "target_changed": "La cible de modification a changé ou expiré. Sélectionnez à nouveau du texte pour recommencer.",
+      "target_unavailable": "La cible de modification d’origine n’est plus disponible. Sélectionnez à nouveau du texte et réessayez.",
+      "invalid_edit_plan": "Impossible d’analyser le plan de modification du modèle. Reformulez votre instruction ou réessayez.",
+      "empty_output": "Le modèle a renvoyé un résultat vide. Reformulez votre instruction ou réessayez.",
+      "empty_instruction": "Saisissez une instruction de modification et réessayez.",
+      "busy": "Une autre requête est déjà en cours. Patientez ou annulez-la avant de réessayer.",
+      "vault_locked": "Les identifiants sont verrouillés. Déverrouillez votre coffre ou reconnectez-vous.",
+      "accessibility_required": "L’autorisation d’Accessibilité est requise pour lire et remplacer les sélections. Accordez-la dans Réglages Système.",
+      "secure_input_blocked": "La saisie sécurisée ou un champ de mot de passe est actif ; l’édition de sélection est bloquée par confidentialité.",
+      "permission_denied": "Autorisation refusée pour cette action. Vérifiez Réglages Système et réessayez.",
+      "unsupported": "Cette action n’est pas prise en charge sur cet appareil.",
+      "cancelled": "La requête a été annulée.",
+      "platform": "Une opération système a échoué. Vérifiez les autorisations et le focus de l’application.",
+      "invalid_argument": "La requête est invalide. Vérifiez votre saisie et réessayez.",
+      "invalid_state": "L’état de la session n’est plus valide. Démarrez une nouvelle session et réessayez.",
+      "request_failed": "La requête n’a pas pu être terminée. Veuillez réessayer."
+    }
   },
   "nav": {
     "overview": "Vue d’ensemble",

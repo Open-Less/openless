@@ -3,3 +3,4 @@
 pub mod channel;
 pub mod correction;
 pub mod recording;
+pub mod selection;

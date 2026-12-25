@@ -676,7 +676,11 @@
     "resultLabel": "Polished result",
     "sourcePrefix": "Original: ",
     "applyError": "Could not apply: ",
-    "confirmReplace": "Confirm & replace"
+    "confirmReplace": "Confirm & replace",
+    "instructionLabel": "Edit instruction",
+    "instructionPlaceholder": "Describe a change… (Enter to send)",
+    "undoVersion": "Previous version",
+    "redoVersion": "Next version"
   },
   "selectionVoiceIntent": {
     "title": "What would you like to do?",
@@ -740,7 +744,27 @@
     "editApplyReplace": "Preview and confirm insert",
     "editApplyUnavailable": "No edit result to apply",
     "editRevertPrevious": "Keep previous version",
-    "editInstructionMode": "Edit instruction"
+    "editInstructionMode": "Edit instruction",
+    "failures": {
+      "preview_unavailable": "The previous edit preview is no longer available. Select text again to start a new edit.",
+      "cannot_revert": "No previous draft is available to revert to.",
+      "target_changed": "The edit target changed or expired. Select text again to start a new edit.",
+      "target_unavailable": "The original edit target is unavailable. Select text again and retry.",
+      "invalid_edit_plan": "Could not parse the model's edit plan. Try rephrasing your instruction or retry.",
+      "empty_output": "The model returned an empty result. Try rephrasing your instruction or retry.",
+      "empty_instruction": "Enter an edit instruction and try again.",
+      "busy": "Another request is already in progress. Wait for it to finish or cancel it and try again.",
+      "vault_locked": "Credentials are locked. Unlock your vault or sign in again and retry.",
+      "accessibility_required": "Accessibility permission is required to read and replace selections. Grant it in System Settings and retry.",
+      "secure_input_blocked": "Secure input or a password field is active; selection editing is blocked for privacy.",
+      "permission_denied": "Permission is required for this action. Check System Settings and try again.",
+      "unsupported": "This action is not supported on this device.",
+      "cancelled": "The request was cancelled.",
+      "platform": "A host operation failed. Check permissions and app focus, then try again.",
+      "invalid_argument": "The request was invalid. Check your input and try again.",
+      "invalid_state": "The session state is no longer valid. Start a new session and try again.",
+      "request_failed": "The request could not be completed. Please try again."
+    }
   },
   "nav": {
     "overview": "Overview",

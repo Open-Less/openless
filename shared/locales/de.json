@@ -676,7 +676,11 @@
     "resultLabel": "Überarbeitetes Ergebnis",
     "sourcePrefix": "Original: ",
     "applyError": "Anwenden fehlgeschlagen: ",
-    "confirmReplace": "Bestätigen und ersetzen"
+    "confirmReplace": "Bestätigen und ersetzen",
+    "instructionLabel": "Änderungsanweisung",
+    "instructionPlaceholder": "Änderung beschreiben… (Eingabe zum Senden)",
+    "undoVersion": "Vorherige Version",
+    "redoVersion": "Nächste Version"
   },
   "selectionVoiceIntent": {
     "title": "Was möchtest du tun?",
@@ -740,7 +744,27 @@
     "editApplyReplace": "Einfügen prüfen und bestätigen",
     "editApplyUnavailable": "Kein bearbeitetes Ergebnis zum Anwenden",
     "editRevertPrevious": "Vorherige Version behalten",
-    "editInstructionMode": "Bearbeitungsanweisung"
+    "editInstructionMode": "Bearbeitungsanweisung",
+    "failures": {
+      "preview_unavailable": "Die vorherige Bearbeitungsvorschau ist nicht mehr verfügbar. Markiere den Text erneut.",
+      "cannot_revert": "Kein vorheriger Entwurf zum Zurücksetzen vorhanden.",
+      "target_changed": "Das Bearbeitungsziel hat sich geändert oder ist abgelaufen. Markiere den Text erneut.",
+      "target_unavailable": "Das ursprüngliche Bearbeitungsziel ist nicht verfügbar. Markiere den Text erneut.",
+      "invalid_edit_plan": "Der Bearbeitungsplan des Modells konnte nicht verarbeitet werden. Formuliere deine Anweisung um oder versuche es erneut.",
+      "empty_output": "Das Modell hat ein leeres Ergebnis zurückgegeben. Formuliere die Anweisung um oder versuche es erneut.",
+      "empty_instruction": "Gib eine Bearbeitungsanweisung ein und versuche es erneut.",
+      "busy": "Eine andere Anfrage läuft bereits. Warte, bis sie beendet ist, oder brich sie ab.",
+      "vault_locked": "Zugangsdaten sind gesperrt. Entsperre deinen Tresor oder melde dich erneut an.",
+      "accessibility_required": "Für das Lesen und Ersetzen von Auswahltext wird die Bedienungshilfen-Freigabe benötigt. Aktiviere sie in den Systemeinstellungen.",
+      "secure_input_blocked": "Sichere Eingabe oder ein Passwortfeld ist aktiv; die Auswahlbearbeitung ist zum Schutz der Privatsphäre gesperrt.",
+      "permission_denied": "Für diese Aktion fehlt eine Berechtigung. Prüfe die Systemeinstellungen.",
+      "unsupported": "Diese Aktion wird auf diesem Gerät nicht unterstützt.",
+      "cancelled": "Die Anfrage wurde abgebrochen.",
+      "platform": "Ein Systemvorgang ist fehlgeschlagen. Prüfe Berechtigungen und App-Fokus.",
+      "invalid_argument": "Die Anfrage war ungültig. Prüfe deine Eingabe und versuche es erneut.",
+      "invalid_state": "Der Sitzungsstatus ist nicht mehr gültig. Starte eine neue Sitzung.",
+      "request_failed": "Die Anfrage konnte nicht abgeschlossen werden. Versuche es erneut."
+    }
   },
   "nav": {
     "overview": "Übersicht",

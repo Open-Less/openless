@@ -676,7 +676,11 @@
     "resultLabel": "다듬기 결과",
     "sourcePrefix": "원문: ",
     "applyError": "적용하지 못했습니다: ",
-    "confirmReplace": "확인 후 교체"
+    "confirmReplace": "확인 후 교체",
+    "instructionLabel": "수정 지시",
+    "instructionPlaceholder": "수정할 내용 입력… (Enter로 전송)",
+    "undoVersion": "이전 버전",
+    "redoVersion": "다음 버전"
   },
   "selectionVoiceIntent": {
     "title": "어떻게 하시겠어요?",
@@ -740,7 +744,27 @@
     "editApplyReplace": "미리보기 후 삽입 확인",
     "editApplyUnavailable": "적용할 편집 결과가 없습니다",
     "editRevertPrevious": "이전 버전 유지",
-    "editInstructionMode": "편집 지시"
+    "editInstructionMode": "편집 지시",
+    "failures": {
+      "preview_unavailable": "이전 편집 미리보기를 사용할 수 없습니다. 텍스트를 다시 선택해 새 편집을 시작하세요.",
+      "cannot_revert": "되돌릴 이전 초안이 없습니다.",
+      "target_changed": "편집 대상이 변경되었거나 만료되었습니다. 텍스트를 다시 선택해 새 편집을 시작하세요.",
+      "target_unavailable": "원본 편집 대상을 사용할 수 없습니다. 텍스트를 다시 선택해 시도하세요.",
+      "invalid_edit_plan": "모델의 편집 계획을 해석할 수 없습니다. 지시를 바꿔 다시 시도하세요.",
+      "empty_output": "모델이 빈 결과를 반환했습니다. 지시를 바꿔 다시 시도하세요.",
+      "empty_instruction": "편집 지시를 입력한 뒤 다시 시도하세요.",
+      "busy": "다른 요청을 처리 중입니다. 완료되거나 취소한 뒤 다시 시도하세요.",
+      "vault_locked": "자격 증명이 잠겨 있습니다. 잠금을 해제하거나 다시 로그인한 뒤 시도하세요.",
+      "accessibility_required": "선택 영역을 읽고 바꾸려면 손쉬운 사용 권한이 필요합니다. 시스템 설정에서 허용한 뒤 다시 시도하세요.",
+      "secure_input_blocked": "보안 입력 또는 비밀번호 필드가 활성화되어 개인정보 보호를 위해 선택 편집이 차단되었습니다.",
+      "permission_denied": "이 작업에 필요한 권한이 없습니다. 시스템 설정을 확인한 뒤 다시 시도하세요.",
+      "unsupported": "이 기기에서는 이 작업을 지원하지 않습니다.",
+      "cancelled": "요청이 취소되었습니다.",
+      "platform": "시스템 작업에 실패했습니다. 권한과 앱 포커스를 확인한 뒤 다시 시도하세요.",
+      "invalid_argument": "요청이 올바르지 않습니다. 입력 내용을 확인한 뒤 다시 시도하세요.",
+      "invalid_state": "세션 상태가 더 이상 유효하지 않습니다. 새 세션을 시작해 다시 시도하세요.",
+      "request_failed": "요청을 완료할 수 없습니다. 다시 시도해 주세요."
+    }
   },
   "nav": {
     "overview": "개요",

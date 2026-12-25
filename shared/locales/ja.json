@@ -676,7 +676,11 @@
     "resultLabel": "推敲結果",
     "sourcePrefix": "原文：",
     "applyError": "適用できません：",
-    "confirmReplace": "確認して置き換え"
+    "confirmReplace": "確認して置き換え",
+    "instructionLabel": "編集指示",
+    "instructionPlaceholder": "修正内容を入力…（Enter で送信）",
+    "undoVersion": "前のバージョン",
+    "redoVersion": "次のバージョン"
   },
   "selectionVoiceIntent": {
     "title": "どうしますか？",
@@ -740,7 +744,27 @@
     "editApplyReplace": "プレビューして挿入を確認",
     "editApplyUnavailable": "適用できる編集結果がありません",
     "editRevertPrevious": "前のバージョンを保持",
-    "editInstructionMode": "編集指示"
+    "editInstructionMode": "編集指示",
+    "failures": {
+      "preview_unavailable": "前回の編集プレビューは利用できません。テキストを選択し直して新しく編集してください。",
+      "cannot_revert": "戻せる以前のバージョンがありません。",
+      "target_changed": "編集対象が変更されたか期限切れです。テキストを選択し直してください。",
+      "target_unavailable": "元の編集対象にアクセスできません。テキストを選択し直して再試行してください。",
+      "invalid_edit_plan": "モデルの編集計画を解析できませんでした。指示を言い換えるか再試行してください。",
+      "empty_output": "モデルから空の結果が返されました。指示を言い換えるか再試行してください。",
+      "empty_instruction": "編集指示を入力して再試行してください。",
+      "busy": "別のリクエストを処理中です。完了を待つかキャンセルしてから再試行してください。",
+      "vault_locked": "認証情報がロックされています。ロック解除または再ログインしてからお試しください。",
+      "accessibility_required": "選択範囲の読み取りと置換にはアクセシビリティ権限が必要です。システム設定で許可してから再試行してください。",
+      "secure_input_blocked": "安全な入力またはパスワード欄が有効なため、プライバシー保護により選択編集を停止しています。",
+      "permission_denied": "この操作に必要な権限がありません。システム設定を確認して再試行してください。",
+      "unsupported": "このデバイスではこの操作に対応していません。",
+      "cancelled": "リクエストはキャンセルされました。",
+      "platform": "システム操作に失敗しました。権限とアプリのフォーカスを確認して再試行してください。",
+      "invalid_argument": "リクエストの内容が無効です。入力を確認して再試行してください。",
+      "invalid_state": "セッションの状態が無効になりました。新しくやり直してください。",
+      "request_failed": "リクエストを完了できませんでした。もう一度お試しください。"
+    }
   },
   "nav": {
     "overview": "概要",

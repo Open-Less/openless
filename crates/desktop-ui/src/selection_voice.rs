@@ -69,8 +69,16 @@ fn localized_selection_message(lang: Language, zh: &'static str, en: &'static st
     if lang.code.starts_with("zh") { zh } else { en }.into()
 }
 
-pub(crate) fn map_selection_error(lang: Language, error: &BackendError) -> (Phase, SharedString) {
-    let phase = if matches!(
+enum SelectionErrorCopy {
+    Locale(&'static str),
+    NoSelection,
+    UncertainWrite,
+    Capacity,
+    Localized { zh: &'static str, en: &'static str },
+}
+
+fn classify_selection_error(error: &BackendError) -> (Phase, &'static str, SelectionErrorCopy) {
+    let default_phase = if matches!(
         error.code,
         BackendErrorCode::Cancelled | BackendErrorCode::InvalidArgument
     ) {
@@ -78,80 +86,230 @@ pub(crate) fn map_selection_error(lang: Language, error: &BackendError) -> (Phas
     } else {
         Phase::Error
     };
-    let message = match error.message.as_str() {
-        "selectionPolishNoSelection" | "selected text must not be empty" => {
-            return (Phase::Cancelled, no_selection_message(lang));
-        }
-        "selectionPolishWriteUnconfirmed" => return (Phase::Error, uncertain_write_message(lang)),
-        "selectionPolishAccessibilityRequired" => localized_selection_message(
-            lang,
-            "需要辅助功能权限才能读取和替换选区，请在系统设置中授权",
-            "Accessibility permission is required to read and replace selections; grant it in System Settings.",
+    let msg = error.message.as_str();
+
+    if msg.contains("---model_output---") || msg.contains("invalid EditPlan") {
+        return (
+            Phase::Error,
+            "invalid_edit_plan",
+            SelectionErrorCopy::Locale("qa.failures.invalid_edit_plan"),
+        );
+    }
+    if error.is_target_unavailable() {
+        return (
+            default_phase,
+            "target_unavailable",
+            SelectionErrorCopy::Locale("qa.failures.target_unavailable"),
+        );
+    }
+    match msg {
+        "selectionPolishNoSelection"
+        | "selected text must not be empty"
+        | "no selection is available for editing"
+        | "askSelectionRequired" => (
+            Phase::Cancelled,
+            "no_selection",
+            SelectionErrorCopy::NoSelection,
         ),
-        "selectionPolishSecureInputBlocked" => localized_selection_message(
-            lang,
-            "当前处于密码框或安全输入模式，为保护隐私未读取选区",
-            "Secure input or a password field is active; selection was not read.",
+        "selectionPolishWriteUnconfirmed" => (
+            Phase::Error,
+            "outcome_unknown",
+            SelectionErrorCopy::UncertainWrite,
         ),
-        "selectionPolishSelectionTooLong" => localized_selection_message(
-            lang,
-            "无法完整读取选区，未替换",
-            "Could not read the full selection; nothing replaced.",
+        "selectionPolishAccessibilityRequired" => (
+            default_phase,
+            "accessibility_required",
+            SelectionErrorCopy::Locale("qa.failures.accessibility_required"),
         ),
-        "selectionPolishTargetUnavailable" => localized_selection_message(
-            lang,
-            "目标输入框不可用，请重新选择",
-            "Target field is unavailable; select text again.",
+        "selectionPolishSecureInputBlocked" => (
+            default_phase,
+            "secure_input_blocked",
+            SelectionErrorCopy::Locale("qa.failures.secure_input_blocked"),
         ),
-        "selectionPolishTargetChanged" | "selectionPolishSelectionChanged" => {
-            return (
-                Phase::Cancelled,
-                localized_selection_message(
-                    lang,
-                    "选区已变化，未替换",
-                    "Selection changed; nothing replaced.",
-                ),
-            );
-        }
-        "selectionOriginalCopyFailed" | "selectionOriginalUnavailable" => {
-            localized_selection_message(
-                lang,
-                "无法保护原文，已停止，未替换",
-                "Could not protect the original text; nothing replaced.",
-            )
-        }
-        "selectionResultInHistory" => localized_selection_message(
-            lang,
-            "无法替换原文，结果已保存在历史记录",
-            "Could not replace text; the result is saved in history.",
+        "selectionPolishSelectionTooLong" => (
+            default_phase,
+            "selection_too_long",
+            SelectionErrorCopy::Localized {
+                zh: "无法完整读取选区，未替换",
+                en: "Could not read the full selection; nothing replaced.",
+            },
         ),
-        "transcription provider returned an empty transcript" => {
-            return (Phase::Cancelled, lang.t("capsule.emptyTranscript"));
-        }
-        msg if msg == "selectionInputTooLarge"
+        "selectionPolishTargetUnavailable" => (
+            default_phase,
+            "target_unavailable",
+            SelectionErrorCopy::Locale("qa.failures.target_unavailable"),
+        ),
+        "selectionPolishTargetChanged"
+        | "selectionPolishSelectionChanged"
+        | "selection_edit_target_changed"
+        | "selection edit target belongs to a stale Selection Voice session"
+        | "selection voice preview owner is stale"
+        | "selection voice session is stale"
+        | "selection session is stale"
+        | "selection session is no longer active" => (
+            Phase::Cancelled,
+            "target_changed",
+            SelectionErrorCopy::Locale("qa.failures.target_changed"),
+        ),
+        "selection preview is not awaiting confirmation"
+        | "selection source is unavailable"
+        | "selection voice preview is unavailable"
+        | "qa_edit_preview_unavailable"
+        | "QA preview was closed" => (
+            Phase::Error,
+            "preview_unavailable",
+            SelectionErrorCopy::Locale("qa.failures.preview_unavailable"),
+        ),
+        "selection voice preview cannot be reverted" | "selection session is not revertible" => (
+            Phase::Error,
+            "cannot_revert",
+            SelectionErrorCopy::Locale("qa.failures.cannot_revert"),
+        ),
+        "selection voice instruction must not be empty"
+        | "voice edit instruction must not be empty" => (
+            Phase::Cancelled,
+            "empty_instruction",
+            SelectionErrorCopy::Locale("qa.failures.empty_instruction"),
+        ),
+        "selection voice model returned empty text"
+        | "voice edit plan produced an empty preview"
+        | "translation produced empty text"
+        | "compose produced empty text"
+        | "preview text must not be empty"
+        | "llmReasoningNoText" => (
+            Phase::Error,
+            "empty_output",
+            SelectionErrorCopy::Locale("qa.failures.empty_output"),
+        ),
+        "selectionOriginalCopyFailed" | "selectionOriginalUnavailable" => (
+            default_phase,
+            "original_unavailable",
+            SelectionErrorCopy::Localized {
+                zh: "无法保护原文，已停止，未替换",
+                en: "Could not protect the original text; nothing replaced.",
+            },
+        ),
+        "selectionResultInHistory" => (
+            default_phase,
+            "result_in_history",
+            SelectionErrorCopy::Localized {
+                zh: "无法替换原文，结果已保存在历史记录",
+                en: "Could not replace text; the result is saved in history.",
+            },
+        ),
+        "transcription provider returned an empty transcript" => (
+            Phase::Cancelled,
+            "empty_transcript",
+            SelectionErrorCopy::Locale("capsule.emptyTranscript"),
+        ),
+        _ if msg == "selectionInputTooLarge"
             || msg.contains("llmResponseIncomplete")
             || msg.contains("context_length")
             || msg.contains("maximum context")
-            || msg.contains("413") =>
+            || msg.contains("413")
+            || error.http_status() == Some(413)
+            || error.provider_reason() == Some("context_too_large") =>
         {
-            return (Phase::Error, capacity_failure_message(lang));
+            (
+                Phase::Error,
+                "input_too_large",
+                SelectionErrorCopy::Capacity,
+            )
         }
-        _ if error.code == BackendErrorCode::OutcomeUnknown => {
-            return (Phase::Error, uncertain_write_message(lang));
-        }
-        _ if error.code == BackendErrorCode::Persistence => localized_selection_message(
-            lang,
-            "无法保存原文，已停止，未替换",
-            "Could not save the original text; nothing replaced.",
+        _ if error.code == BackendErrorCode::OutcomeUnknown => (
+            Phase::Error,
+            "outcome_unknown",
+            SelectionErrorCopy::UncertainWrite,
         ),
-        other => lang
-            .find(other)
-            .unwrap_or_else(|| lang.t("capsule.selectionPolish.failed")),
+        _ if error.code == BackendErrorCode::Persistence => (
+            Phase::Error,
+            "persistence",
+            SelectionErrorCopy::Localized {
+                zh: "无法保存原文，已停止，未替换",
+                en: "Could not save the original text; nothing replaced.",
+            },
+        ),
+        _ => match error.code {
+            BackendErrorCode::Busy => (
+                Phase::Error,
+                "busy",
+                SelectionErrorCopy::Locale("qa.failures.busy"),
+            ),
+            BackendErrorCode::VaultLocked => (
+                Phase::Error,
+                "vault_locked",
+                SelectionErrorCopy::Locale("qa.failures.vault_locked"),
+            ),
+            BackendErrorCode::PermissionDenied => (
+                Phase::Error,
+                "permission_denied",
+                SelectionErrorCopy::Locale("qa.failures.permission_denied"),
+            ),
+            BackendErrorCode::Unsupported => (
+                Phase::Error,
+                "unsupported",
+                SelectionErrorCopy::Locale("qa.failures.unsupported"),
+            ),
+            BackendErrorCode::Cancelled => (
+                Phase::Cancelled,
+                "cancelled",
+                SelectionErrorCopy::Locale("qa.failures.cancelled"),
+            ),
+            BackendErrorCode::Platform => (
+                Phase::Error,
+                "platform",
+                SelectionErrorCopy::Locale("qa.failures.platform"),
+            ),
+            BackendErrorCode::InvalidArgument => (
+                Phase::Cancelled,
+                "invalid_argument",
+                SelectionErrorCopy::Locale("qa.failures.invalid_argument"),
+            ),
+            BackendErrorCode::InvalidState => (
+                Phase::Error,
+                "invalid_state",
+                SelectionErrorCopy::Locale("qa.failures.invalid_state"),
+            ),
+            BackendErrorCode::Provider | BackendErrorCode::Internal => (
+                Phase::Error,
+                "request_failed",
+                SelectionErrorCopy::Locale("qa.failures.request_failed"),
+            ),
+            BackendErrorCode::OutcomeUnknown | BackendErrorCode::Persistence => unreachable!(),
+        },
+    }
+}
+
+pub(crate) fn selection_error_category(error: &BackendError) -> &'static str {
+    let (_, category, _) = classify_selection_error(error);
+    if category == "request_failed"
+        && error.code == BackendErrorCode::Provider
+        && (error.provider_reason().is_some() || error.http_status().is_some())
+    {
+        return "provider";
+    }
+    category
+}
+
+pub(crate) fn map_selection_error(lang: Language, error: &BackendError) -> (Phase, SharedString) {
+    let (phase, category, copy) = classify_selection_error(error);
+    if category == "request_failed"
+        && error.code == BackendErrorCode::Provider
+        && (error.provider_reason().is_some() || error.http_status().is_some())
+    {
+        return (phase, crate::error_map::format_provider_error(&lang, error));
+    }
+    let message = match copy {
+        SelectionErrorCopy::Locale(key) => lang.t(key),
+        SelectionErrorCopy::NoSelection => no_selection_message(lang),
+        SelectionErrorCopy::UncertainWrite => uncertain_write_message(lang),
+        SelectionErrorCopy::Capacity => capacity_failure_message(lang),
+        SelectionErrorCopy::Localized { zh, en } => localized_selection_message(lang, zh, en),
     };
     (phase, message)
 }
 
-fn is_silent_cancel(error: &BackendError) -> bool {
+pub(crate) fn is_silent_cancel(error: &BackendError) -> bool {
     error.code == BackendErrorCode::Cancelled
         && matches!(
             error.message.as_str(),
@@ -198,7 +356,12 @@ impl Workspace {
 
     fn selection_error(&mut self, error: BackendError, cx: &mut Context<Self>) {
         let (phase, text) = map_selection_error(self.lang, &error);
-        log::warn!("Selection polish failed ({:?}): {}", error.code, error.message);
+        log::warn!(
+            "Selection polish failed (category={}, code={:?}, retryable={})",
+            selection_error_category(&error),
+            error.code,
+            error.retryable
+        );
         self.selection_notice_with_phase(phase, text, cx);
     }
 }
@@ -246,5 +409,145 @@ mod tests {
             BackendErrorCode::Cancelled,
             "selection capture revoked",
         )));
+    }
+
+    #[test]
+    fn never_leaks_model_output_or_raw_error_message() {
+        let en = Language::new("en");
+        let plan_error = BackendError::new(
+            BackendErrorCode::Provider,
+            "invalid EditPlan\n---model_output---\nPRIVATE_BODY sk-secret-123",
+        );
+        let (phase, msg) = map_selection_error(en, &plan_error);
+        assert_eq!(phase, Phase::Error);
+        assert_eq!(selection_error_category(&plan_error), "invalid_edit_plan");
+        assert_eq!(msg, en.t("qa.failures.invalid_edit_plan"));
+        assert!(!msg.contains("PRIVATE_BODY"));
+        assert!(!msg.contains("sk-secret-123"));
+
+        let raw_provider = BackendError::new(
+            BackendErrorCode::Provider,
+            "Authorization: Bearer super-secret-token",
+        );
+        let (_, msg) = map_selection_error(en, &raw_provider);
+        assert_eq!(selection_error_category(&raw_provider), "request_failed");
+        assert_eq!(msg, en.t("qa.failures.request_failed"));
+        assert!(!msg.contains("super-secret-token"));
+
+        let provider_hint = BackendError::new(BackendErrorCode::Provider, "raw body secret")
+            .with_provider_reason("auth_failed")
+            .with_http_status(401);
+        let (_, msg) = map_selection_error(en, &provider_hint);
+        assert_eq!(selection_error_category(&provider_hint), "provider");
+        assert!(!msg.contains("raw body secret"));
+    }
+
+    #[test]
+    fn maps_revision_and_session_failures_to_localized_keys() {
+        let en = Language::new("en");
+        let cases = [
+            (
+                BackendError::new(
+                    BackendErrorCode::InvalidState,
+                    "selection preview is not awaiting confirmation",
+                ),
+                "preview_unavailable",
+                "qa.failures.preview_unavailable",
+                Phase::Error,
+            ),
+            (
+                BackendError::new(
+                    BackendErrorCode::InvalidState,
+                    "selection voice preview cannot be reverted",
+                ),
+                "cannot_revert",
+                "qa.failures.cannot_revert",
+                Phase::Error,
+            ),
+            (
+                BackendError::new(BackendErrorCode::Cancelled, "selection session is stale"),
+                "target_changed",
+                "qa.failures.target_changed",
+                Phase::Cancelled,
+            ),
+            (
+                BackendError::new(
+                    BackendErrorCode::InvalidArgument,
+                    "selection voice instruction must not be empty",
+                ),
+                "empty_instruction",
+                "qa.failures.empty_instruction",
+                Phase::Cancelled,
+            ),
+            (
+                BackendError::new(
+                    BackendErrorCode::Provider,
+                    "selection voice model returned empty text",
+                ),
+                "empty_output",
+                "qa.failures.empty_output",
+                Phase::Error,
+            ),
+            (
+                BackendError::new(BackendErrorCode::Busy, "busy"),
+                "busy",
+                "qa.failures.busy",
+                Phase::Error,
+            ),
+            (
+                BackendError::new(BackendErrorCode::VaultLocked, "locked"),
+                "vault_locked",
+                "qa.failures.vault_locked",
+                Phase::Error,
+            ),
+            (
+                BackendError::new(BackendErrorCode::PermissionDenied, "denied"),
+                "permission_denied",
+                "qa.failures.permission_denied",
+                Phase::Error,
+            ),
+            (
+                BackendError::new(BackendErrorCode::Unsupported, "unsupported"),
+                "unsupported",
+                "qa.failures.unsupported",
+                Phase::Error,
+            ),
+            (
+                BackendError::new(BackendErrorCode::Cancelled, "cancelled"),
+                "cancelled",
+                "qa.failures.cancelled",
+                Phase::Cancelled,
+            ),
+            (
+                BackendError::new(BackendErrorCode::Platform, "platform"),
+                "platform",
+                "qa.failures.platform",
+                Phase::Error,
+            ),
+            (
+                BackendError::new(BackendErrorCode::InvalidArgument, "bad arg"),
+                "invalid_argument",
+                "qa.failures.invalid_argument",
+                Phase::Cancelled,
+            ),
+            (
+                BackendError::new(BackendErrorCode::InvalidState, "bad state"),
+                "invalid_state",
+                "qa.failures.invalid_state",
+                Phase::Error,
+            ),
+            (
+                BackendError::new(BackendErrorCode::Platform, "ax").target_unavailable(),
+                "target_unavailable",
+                "qa.failures.target_unavailable",
+                Phase::Error,
+            ),
+        ];
+        for (error, category, key, expected_phase) in cases {
+            let (phase, msg) = map_selection_error(en, &error);
+            assert_eq!(phase, expected_phase);
+            assert_eq!(selection_error_category(&error), category);
+            assert_eq!(msg, en.t(key));
+        }
     }
 }

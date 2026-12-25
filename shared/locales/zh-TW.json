@@ -676,7 +676,11 @@
     "resultLabel": "潤色結果",
     "sourcePrefix": "原文：",
     "applyError": "未能應用：",
-    "confirmReplace": "確認並替換"
+    "confirmReplace": "確認並替換",
+    "instructionLabel": "修改指令",
+    "instructionPlaceholder": "輸入修改要求…（按 Enter 傳送）",
+    "undoVersion": "上一版本",
+    "redoVersion": "下一版本"
   },
   "selectionVoiceIntent": {
     "title": "你想做什麼？",
@@ -740,7 +744,27 @@
     "editApplyReplace": "確認並替換選區",
     "editApplyUnavailable": "沒有可替換的編輯結果",
     "editRevertPrevious": "保留上一版本",
-    "editInstructionMode": "編輯指令"
+    "editInstructionMode": "編輯指令",
+    "failures": {
+      "preview_unavailable": "先前的編輯預覽已失效，請重新選取文字開始編輯。",
+      "cannot_revert": "沒有可還原的上一版本。",
+      "target_changed": "編輯目標已變更或逾期，請重新選取文字開始編輯。",
+      "target_unavailable": "原編輯目標無法使用，請重新選取文字後重試。",
+      "invalid_edit_plan": "無法解析模型回傳的編輯方案，請調整指令或重試。",
+      "empty_output": "模型回傳了空結果，請調整指令或重試。",
+      "empty_instruction": "請輸入編輯指令後重試。",
+      "busy": "已有請求正在處理，請等待完成或取消後再試。",
+      "vault_locked": "憑證已鎖定，請解鎖或重新登入後重試。",
+      "accessibility_required": "需要輔助使用權限才能讀取與取代選取文字，請在系統設定中授權後重試。",
+      "secure_input_blocked": "目前處於安全輸入或密碼欄位中，為保護隱私已停用選取編輯。",
+      "permission_denied": "缺少執行此操作所需的權限，請在系統設定中檢查後重試。",
+      "unsupported": "目前裝置不支援此操作。",
+      "cancelled": "請求已取消。",
+      "platform": "系統操作失敗，請檢查權限與目前應用程式焦點後重試。",
+      "invalid_argument": "請求參數無效，請檢查輸入後重試。",
+      "invalid_state": "目前工作階段狀態已失效，請重新開始後再試。",
+      "request_failed": "請求未能完成，請稍後重試。"
+    }
   },
   "nav": {
     "overview": "概覽",
