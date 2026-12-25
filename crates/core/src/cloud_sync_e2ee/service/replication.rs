@@ -1,0 +1,274 @@
+//! Automatic change delivery and the single reconciliation path used by manual retries.
+
+use super::*;
+
+impl EncryptedSyncService {
+    pub(crate) async fn sync_now(&self) -> SyncResult<EncryptedSyncStatus> {
+        let mut runtime = self.0.runtime.try_lock().map_err(|_| error("busy"))?;
+        self.begin();
+        let result = self.run_once(&mut runtime).await;
+        self.finish(&mut runtime, &result);
+        result.map(|()| self.status())
+    }
+
+    pub(super) async fn run_once(&self, runtime: &mut Runtime) -> SyncResult<()> {
+        self.require_consent(runtime).await?;
+        self.connect(runtime).await?;
+        self.reconcile(runtime).await?;
+        self.check_cancelled()?;
+        if !runtime.settings.enabled {
+            return Ok(());
+        }
+        if runtime.settings.consent_version.as_deref() != Some(CONSENT_VERSION) {
+            return Err(error("consent_required"));
+        }
+        self.refresh_metadata(runtime).await?;
+        if self.metadata(runtime)?.value().state != VaultState::Active {
+            self.save_settings(runtime).await?;
+            return Err(error("cloud_deleted"));
+        }
+        let prefetched = self.try_remembered(runtime).await?;
+        let key = self.unlocked(runtime)?;
+        let (snapshot, remote_full) = match prefetched {
+            Some(pair) => pair,
+            None => {
+                let snapshot = self.download(runtime).await?;
+                let remote = self.decrypt(runtime, snapshot.clone(), key.clone()).await?;
+                (snapshot.into_tip(), remote)
+            }
+        };
+        let remote = self.sync_documents_at(
+            remote_full.documents().clone(),
+            remote_full.observed_revision(),
+        )?;
+        self.check_cancelled()?;
+        runtime.snapshot = Some(snapshot.clone());
+        let baseline = self.baseline_documents(runtime)?;
+        if baseline.is_none() {
+            self.make_preview(runtime, remote_full).await?;
+            return Err(error("restore_review_required"));
+        }
+        let scope = self.active_scope(runtime)?;
+        let mut captured = self.export_local(scope.clone()).await?;
+        let mut captured_sync = self.sync_documents_at(
+            captured.documents.documents().clone(),
+            captured.documents.observed_revision(),
+        )?;
+        self.check_cancelled()?;
+        let merge = documents::diff_sync_documents(baseline.as_ref(), &captured_sync, &remote)
+            .map_err(document_error)?;
+        if !merge.conflicts().is_empty() {
+            self.make_preview(runtime, remote_full).await?;
+            return Err(error("conflict"));
+        }
+        let desired_sync = merge.resolve(&[]).map_err(document_error)?;
+        let desired_sync = self.reconcile_upload_style_references(&desired_sync, &remote_full)?;
+        self.current_account(runtime).await?;
+        if !same_documents(captured_sync.documents(), desired_sync.documents()) {
+            let desired = self.prepare_local_restore(
+                &desired_sync,
+                captured.documents.documents(),
+                remote.observed_revision(),
+            )?;
+            let context = RestoreContext {
+                scope: scope.clone(),
+                operation_id: uuid::Uuid::new_v4().to_string(),
+                observed_revision: remote.observed_revision(),
+                local_generation: captured.generation,
+                target_device: self.0.data.device(),
+            };
+            captured = self.0.data.restore(desired, context).await?;
+            captured_sync = self.sync_documents_at(
+                captured.documents.documents().clone(),
+                captured.documents.observed_revision(),
+            )?;
+            self.emit_restored(&scope, &captured);
+        }
+        let upload_docs = self.prepare_upload(&captured_sync, remote_full.documents())?;
+        if same_documents(
+            upload_docs.documents(),
+            if self.0.config.mobile_product_whitelist {
+                remote_full.documents()
+            } else {
+                remote.documents()
+            },
+        ) {
+            let baseline = Baseline {
+                revision: remote.observed_revision(),
+                vault_id: snapshot.vault_id.clone(),
+                documents: remote_full.documents().clone(),
+                mobile_whitelist_version: self.mobile_whitelist_version(),
+            };
+            self.0
+                .local
+                .write(&self.storage_owner(runtime)?, "baseline", baseline.clone())
+                .await?;
+            self.0
+                .data
+                .baseline(scope, remote.documents().clone(), baseline.revision)
+                .await?;
+            runtime.baseline = Some(baseline);
+            runtime.settings.last_generation = Some(captured.generation.as_str().into());
+            runtime.settings.last_success = Some(chrono::Utc::now().to_rfc3339());
+            self.save_settings(runtime).await?;
+            return Ok(());
+        }
+        self.current_account(runtime).await?;
+        let documents = upload_docs.documents().clone();
+        captured.documents = upload_docs;
+        let context = EncryptContext {
+            owner_github_id: snapshot.owner_github_id.clone(),
+            vault_id: snapshot.vault_id.clone(),
+            key_id: snapshot.key_id.clone(),
+            base_revision: self.metadata(runtime)?.value().revision,
+            operation_id: UuidV4::random().map_err(protocol_error)?,
+            kind: UploadKind::Snapshot,
+            kdf: snapshot.kdf.clone(),
+        };
+        let parent = remote_full.documents().clone();
+        let encrypted = tokio::task::spawn_blocking(move || {
+            crypto::encrypt_update(&parent, &snapshot, &documents, &context, &key)
+                .map_err(protocol_error)
+        })
+        .await
+        .map_err(|_| error("crypto_worker_failed"))??;
+        self.upload(runtime, encrypted, captured, None).await
+    }
+
+    pub(crate) async fn start(&self, spawner: Arc<dyn crate::TaskSpawner>) -> SyncResult<()> {
+        if self.0.auto_started.swap(true, Ordering::AcqRel) {
+            return Ok(());
+        }
+        // A local transaction may have changed preferences or credentials.
+        // Opening the remote cache, by contrast, may wait for a system vault.
+        let recovery = self.0.data.recover().await;
+        let ready = recovery.is_ok();
+        if !ready {
+            let mut runtime = self.0.runtime.lock().await;
+            self.finish(&mut runtime, &recovery);
+        }
+        let service = self.clone();
+        let mut changes = self.0.data.changes();
+        spawner.spawn(Box::pin(async move {
+            if ready && !service.0.shutdown.load(Ordering::Acquire) {
+                let initialized = {
+                    let mut runtime = service.0.runtime.lock().await;
+                    let result = service.initialize_client(&mut runtime).await;
+                    service.finish(&mut runtime, &result);
+                    result.is_ok()
+                };
+                if initialized {
+                    service.auto_sync(true).await;
+                }
+            }
+            // Keep observing after a failed cold unlock. An explicit recovery
+            // or enable can resume the same worker without a process restart.
+            loop {
+                let mut forced = tokio::select! {
+                    changed = changes.changed() => { if changed.is_err() { break; } false },
+                    _ = service.0.wake.notified() => true,
+                };
+                if service.0.shutdown.load(Ordering::Acquire) { break; }
+                let first = Instant::now();
+                let mut deadline = tokio::time::Instant::now() + Duration::from_millis(750);
+                loop {
+                    tokio::select! {
+                        _ = tokio::time::sleep_until(deadline) => break,
+                        changed = changes.changed() => {
+                            if changed.is_err() { return; }
+                            let elapsed = first.elapsed();
+                            if elapsed >= Duration::from_secs(5) { break; }
+                            deadline = tokio::time::Instant::now() + Duration::from_millis(750).min(Duration::from_secs(5) - elapsed);
+                        },
+                        _ = service.0.wake.notified() => { if service.0.shutdown.load(Ordering::Acquire) { return; } forced = true; },
+                    }
+                }
+                let change = *changes.borrow_and_update();
+                if forced || matches!(change.origin, crate::cloud_sync_e2ee_store::gate::ChangeOrigin::User) { service.auto_sync(false).await; }
+            }
+        }));
+        recovery
+    }
+
+    async fn auto_sync(&self, startup: bool) {
+        // A LocalOnly writer can overlap the debounce/capture boundary without
+        // emitting another dirty generation when it finishes. Retain this
+        // trigger briefly instead of losing it after SourceChanged. This budget
+        // applies only to local contention, never transport/CAS/unknown results.
+        let mut delays = [250, 750, 1_500, 3_000].into_iter();
+        let mut retry_sequence = None;
+        loop {
+            let mut runtime = self.0.runtime.lock().await;
+            if self.0.shutdown.load(Ordering::Acquire)
+                || self.0.auto_suspended.load(Ordering::Acquire)
+                || !runtime.settings.enabled
+                || runtime.preview.is_some()
+            {
+                return;
+            }
+            if retry_sequence.is_some_and(|sequence| {
+                self.0.cancelled.load(Ordering::Acquire)
+                    || self.0.sequence.load(Ordering::Acquire) != sequence
+            }) {
+                return;
+            }
+            if runtime.key.is_none() && !(startup && runtime.settings.remember_key) {
+                return;
+            }
+            if runtime.retry_at.is_some_and(|at| at > Instant::now()) {
+                return;
+            }
+            self.begin();
+            let result = self.run_once(&mut runtime).await;
+            let local_busy = result.as_ref().err().is_some_and(|failure| {
+                failure.code == crate::BackendErrorCode::Busy
+                    && matches!(
+                        failure.message.as_str(),
+                        "sync_documents_source_changed" | "runtime_busy"
+                    )
+            });
+            self.finish(&mut runtime, &result);
+            let completed_sequence = self.0.sequence.load(Ordering::Acquire);
+            // Pause/lock/manual work must be able to acquire the runtime during
+            // the delay. Every retry revalidates the current service state.
+            drop(runtime);
+            #[cfg(test)]
+            self.0.runtime_release_count.fetch_add(1, Ordering::Release);
+            if !local_busy || self.0.cancelled.load(Ordering::Acquire) {
+                return;
+            }
+            let Some(delay) = delays.next() else {
+                return;
+            };
+            // A later manual operation owns its own outcome. In particular an
+            // old local retry must never reconcile that operation's unknown PUT.
+            retry_sequence = Some(completed_sequence);
+            tokio::time::sleep(Duration::from_millis(delay)).await;
+        }
+    }
+
+    pub(crate) async fn shutdown(&self) {
+        self.0.shutdown.store(true, Ordering::Release);
+        self.0.cancelled.store(true, Ordering::Release);
+        self.0.wake.notify_waiters();
+        let mut runtime = self.0.runtime.lock().await;
+        runtime.key = None;
+        runtime.preview = None;
+        runtime.connection = None;
+    }
+
+    pub(crate) async fn local_recovery_changed(&self, ready: bool) {
+        self.0.auto_suspended.store(true, Ordering::Release);
+        self.0.cancelled.store(true, Ordering::Release);
+        let mut runtime = self.0.runtime.lock().await;
+        *runtime = Runtime::default();
+        self.update(|s| *s = EncryptedSyncStatus::initial(self.remote_origin()));
+        // Never reconnect or replay a pending mutation during an offline repair.
+        let result = if ready {
+            self.initialize_client(&mut runtime).await
+        } else {
+            Err(error("recovery_required"))
+        };
+        self.finish(&mut runtime, &result);
+    }
+}
