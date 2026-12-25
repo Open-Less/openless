@@ -724,48 +724,54 @@ impl WaylandWindowStatePtr {
         }
     }
 
+    // Leave and GlobalRemove may arrive in either order. A repeated removal
+    // must not rescale the window or retain a detached primary display.
+    pub(super) fn set_surface_output(&self, id: ObjectId, output: Option<Output>) {
+        let mut state = self.state.borrow_mut();
+        if state.outputs.get(&id) == output.as_ref() {
+            return;
+        }
+        if state
+            .display
+            .as_ref()
+            .is_some_and(|(current, _)| *current == id)
+        {
+            state.display = None;
+        }
+        if let Some(output) = output {
+            state.outputs.insert(id, output);
+        } else {
+            state.outputs.remove(&id);
+        }
+        let scale = state.primary_output_scale();
+        // The client can still hold a destroyed window until deferred drop_window.
+        if state.surface.is_alive()
+            && state.surface.version() < wl_surface::EVT_PREFERRED_BUFFER_SCALE_SINCE
+        {
+            state.surface.set_buffer_scale(scale);
+            drop(state);
+            self.rescale(scale as f32);
+        }
+    }
+
     #[allow(clippy::mutable_key_type)]
     pub fn handle_surface_event(
         &self,
         event: wl_surface::Event,
         outputs: HashMap<ObjectId, Output>,
     ) {
-        let mut state = self.state.borrow_mut();
-
         match event {
             wl_surface::Event::Enter { output } => {
                 let id = output.id();
-
-                let Some(output) = outputs.get(&id) else {
-                    return;
-                };
-
-                state.outputs.insert(id, output.clone());
-
-                let scale = state.primary_output_scale();
-
-                // We use `PreferredBufferScale` instead to set the scale if it's available
-                if state.surface.version() < wl_surface::EVT_PREFERRED_BUFFER_SCALE_SINCE {
-                    state.surface.set_buffer_scale(scale);
-                    drop(state);
-                    self.rescale(scale as f32);
+                if let Some(output) = outputs.get(&id) {
+                    self.set_surface_output(id, Some(output.clone()));
                 }
             }
-            wl_surface::Event::Leave { output } => {
-                state.outputs.remove(&output.id());
-
-                let scale = state.primary_output_scale();
-
-                // We use `PreferredBufferScale` instead to set the scale if it's available
-                if state.surface.version() < wl_surface::EVT_PREFERRED_BUFFER_SCALE_SINCE {
-                    state.surface.set_buffer_scale(scale);
-                    drop(state);
-                    self.rescale(scale as f32);
-                }
-            }
+            wl_surface::Event::Leave { output } => self.set_surface_output(output.id(), None),
             wl_surface::Event::PreferredBufferScale { factor } => {
+                let state = self.state.borrow();
                 // We use `WpFractionalScale` instead to set the scale if it's available
-                if state.globals.fractional_scale_manager.is_none() {
+                if state.surface.is_alive() && state.globals.fractional_scale_manager.is_none() {
                     state.surface.set_buffer_scale(factor);
                     drop(state);
                     self.rescale(factor as f32);

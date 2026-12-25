@@ -80,7 +80,8 @@ pub struct Overlay {
     selection_pending: Option<SessionId>,
     windows: Vec<WindowHandle<Panel>>,
     window_retry: Option<Instant>,
-    window_retry_scheduled: Option<Instant>,
+    #[cfg(target_os = "linux")]
+    window_recovery: window_recovery::WindowRecovery,
     owner: Option<SessionId>,
     audio: Option<SessionId>,
     #[cfg(target_os = "linux")]
@@ -99,10 +100,10 @@ pub struct Overlay {
     jobs: Vec<State>,
     epoch: u64,
     preview: bool,
-    /// Linux: session currently being polled for the host's dispatched flag
-    /// while its phase is Inserting (verification still pending).
+    /// Session and start epoch: leaving and returning to the same session
+    /// must not let an old timer update or clear its replacement.
     #[cfg(target_os = "linux")]
-    insertion_poll: Option<SessionId>,
+    insertion_poll: Option<(SessionId, u64)>,
 }
 
 #[cfg(target_os = "linux")]
@@ -175,6 +176,18 @@ impl Overlay {
     pub(crate) fn selection_active(&self) -> bool {
         self.selection.is_some()
     }
+    #[cfg(target_os = "linux")]
+    fn window_recovery_stamp(&self) -> Option<Instant> {
+        // Complete sets also carry a topology check timestamp, not a retry.
+        if self.preview
+            || self.frame.as_ref().is_none_or(|frame| frame.leaving)
+            || capsule_windows_complete(self.windows.len(), self.screens.len())
+        {
+            return None;
+        }
+        self.window_retry
+    }
+
     fn close(&mut self, cx: &mut App) {
         style_menu::refresh();
         for handle in self.windows.drain(..) {
@@ -185,7 +198,8 @@ impl Overlay {
         self.frame = None;
         self.screens.clear();
         self.window_retry = None;
-        self.window_retry_scheduled = None;
+        #[cfg(target_os = "linux")]
+        self.window_recovery.reset();
         self.display_mode = None;
         self.aurora_stage = None;
         self.meter.set(0.);
@@ -214,6 +228,11 @@ impl Overlay {
             .frame
             .as_ref()
             .is_none_or(|old| old.session_id != frame.session_id);
+        #[cfg(target_os = "linux")]
+        if switched {
+            self.window_retry = None;
+            self.window_recovery.reset();
+        }
         let aurora = uses_aurora_stage(&frame);
         let incomplete_at_entry = !capsule_windows_complete(self.windows.len(), self.screens.len());
         let incomplete_retry_due = incomplete_at_entry
@@ -227,8 +246,7 @@ impl Overlay {
         let relocated = switched
             || self.display_mode != Some(mode)
             || self.aurora_stage != Some(aurora)
-            || (incomplete_at_entry && incomplete_retry_due)
-            || self.windows.is_empty()
+            || incomplete_retry_due
             || force_recreate;
         let screens = relocated.then(|| {
             platform::targets(mode, cx)
@@ -273,6 +291,9 @@ impl Overlay {
             return;
         }
         if redraw {
+            // Supersede an older timer, but don't refill the budget on failure.
+            #[cfg(target_os = "linux")]
+            self.window_recovery.cancel();
             if let Some(screens) = screens {
                 self.screens = screens
             }
@@ -333,7 +354,8 @@ impl Overlay {
             }
             if capsule_windows_complete(self.windows.len(), self.screens.len()) {
                 self.window_retry = None;
-                self.window_retry_scheduled = None;
+                #[cfg(target_os = "linux")]
+                self.window_recovery.reset();
             } else if incomplete_retry_due || force_recreate {
                 self.window_retry = Some(Instant::now());
             } else if self.window_retry.is_none() {
@@ -598,58 +620,39 @@ impl Workspace {
     #[cfg(target_os = "linux")]
     fn schedule_window_recovery(&mut self, cx: &mut Context<Self>) {
         let overlay = &mut self.overlay;
-        if overlay.preview
-            || overlay.frame.is_none()
-            || overlay.frame.as_ref().is_some_and(|f| f.leaving)
-        {
-            return;
-        }
-        let incomplete = !capsule_windows_complete(overlay.windows.len(), overlay.screens.len());
-        // A topology revalidation stamp on a complete set needs no timer;
-        // only a genuinely incomplete set retries.
-        if !incomplete {
-            return;
-        }
-        let Some(stamp) = overlay.window_retry else {
+        let Some(stamp) = overlay.window_recovery_stamp() else {
             return;
         };
-        if overlay.window_retry_scheduled == Some(stamp) {
+        let Some(generation) = overlay.window_recovery.schedule(stamp) else {
             return;
-        }
-        overlay.window_retry_scheduled = Some(stamp);
+        };
         let delay = INCOMPLETE_WINDOW_RETRY.saturating_sub(stamp.elapsed());
-        let view = cx.weak_entity();
         cx.spawn(async move |view, cx| {
             if !delay.is_zero() {
                 Timer::after(delay).await;
             }
             let _ = view.update(cx, |s, cx| {
-                let retry = {
-                    let overlay = &mut s.overlay;
-                    let still_incomplete =
-                        !capsule_windows_complete(overlay.windows.len(), overlay.screens.len());
-                    let stamp_current = overlay.window_retry == Some(stamp);
-                    overlay.window_retry_scheduled = None;
-                    if overlay.preview
-                        || !still_incomplete
-                        || !stamp_current
-                        || overlay.frame.is_none()
-                        || overlay.frame.as_ref().is_some_and(|f| f.leaving)
-                    {
-                        None
-                    } else {
-                        overlay.frame.clone().map(|frame| {
-                            log::info!(
-                                "[capsule] deferred window recovery session={:?} windows={}",
-                                overlay.owner,
-                                overlay.windows.len()
-                            );
-                            (*frame).clone()
-                        })
-                    }
+                let overlay = &mut s.overlay;
+                let current = overlay.window_recovery_stamp();
+                if !overlay.window_recovery.begin(generation, current) {
+                    return;
+                }
+                let Some(frame) = overlay.frame.clone() else {
+                    return;
                 };
-                if let Some(frame) = retry {
-                    s.overlay.show(frame, &s.desktop, &s.prefs, s.lang, cx);
+                log::info!(
+                    "[capsule] deferred window recovery session={:?} windows={}",
+                    overlay.owner,
+                    overlay.windows.len()
+                );
+                overlay.show((*frame).clone(), &s.desktop, &s.prefs, s.lang, cx);
+                // Only an active recording can wait for a waking compositor
+                // without another event. External events still work after the cap.
+                if frame.state.phase == "recording"
+                    && overlay.audio.is_some()
+                    && overlay.owner == overlay.audio
+                {
+                    s.schedule_window_recovery(cx);
                 }
             });
         })
@@ -672,22 +675,14 @@ impl Workspace {
         let retry_due = overlay
             .window_retry
             .is_none_or(|at| at.elapsed() >= INCOMPLETE_WINDOW_RETRY);
-        if complete && !retry_due {
-            return;
-        }
-        if !complete && !retry_due {
+        if !retry_due {
             return;
         }
         let current_targets = platform::targets(display_mode(&self.prefs), cx)
-            .iter()
-            .map(|display| display.id())
+            .into_iter()
+            .map(|display| (display.id(), platform::work_area(display.as_ref())))
             .collect::<Vec<_>>();
-        let stored_targets = overlay
-            .screens
-            .iter()
-            .map(|(display, _)| *display)
-            .collect::<Vec<_>>();
-        if complete && current_targets == stored_targets {
+        if complete && current_targets == overlay.screens {
             // Stamp the check so steady-state meter events do not re-query
             // display targets every tick; revalidated after the interval.
             overlay.window_retry = Some(Instant::now());
@@ -698,8 +693,6 @@ impl Workspace {
             // capture and let show() rebuild against current targets.
             overlay.screens.clear();
             overlay.window_retry = None;
-        } else if !retry_due {
-            return;
         }
         if let Some(frame) = overlay.frame.clone() {
             overlay.show((*frame).clone(), &self.desktop, &self.prefs, self.lang, cx);
@@ -743,7 +736,6 @@ impl Workspace {
                 // next show() past the throttle instead of waiting out a
                 // stamp left by an unrelated shortfall.
                 overlay.window_retry = None;
-                overlay.window_retry_scheduled = None;
                 if let Some(frame) = overlay.frame.clone() {
                     log::info!(
                         "[capsule] recreating capsule after meter handle loss session={:?}",
@@ -765,28 +757,25 @@ impl Workspace {
     }
 
     fn present_capsule(&mut self, mut payload: CapsulePayload, seq: u64, cx: &mut Context<Self>) {
+        let session = payload
+            .session_id
+            .as_deref()
+            .and_then(|s| uuid::Uuid::parse_str(s).ok())
+            .map(SessionId::from_uuid);
         #[cfg(target_os = "linux")]
-        if payload.message.as_deref() == Some("__capsule_inserting__") {
+        let poll = if payload.message.as_deref() == Some("__capsule_inserting__") {
             // Only the host flag bound to this exact session may upgrade
             // "正在插入…" to "正在确认上屏…" (checking insertion); never infer sent from phase alone.
-            let dispatched = payload.session_id.as_deref().and_then(|s| {
-                uuid::Uuid::parse_str(s).ok().map(SessionId::from_uuid)
-            }).is_some_and(|id| self.desktop.platform.insertion_sent(id));
+            let dispatched = session.is_some_and(|id| self.desktop.platform.insertion_sent(id));
             payload.message = Some(self.t(if dispatched {
                 "desktop.linuxInsertionDispatched"
             } else {
                 "desktop.capsuleInserting"
             }).to_string());
-            // Start polling on the first Inserting frame: the host flag is
-            // set only after the real finish returns, which may land after
-            // this frame. The poll re-checks the exact session id.
-            if let Some(id) = payload.session_id.as_deref().and_then(|s| {
-                    uuid::Uuid::parse_str(s).ok().map(SessionId::from_uuid)
-                })
-            {
-                self.start_insertion_sent_poll(id, seq, cx);
-            }
-        }
+            session.filter(|_| !dispatched)
+        } else {
+            None
+        };
         #[cfg(not(target_os = "linux"))]
         if payload.message.as_deref() == Some("__capsule_inserting__") {
             payload.message = Some(self.t("desktop.capsuleInserting").to_string());
@@ -819,11 +808,6 @@ impl Workspace {
             .message
             .as_deref()
             .is_some_and(|text| !text.trim().is_empty());
-        let session = payload
-            .session_id
-            .as_deref()
-            .and_then(|s| uuid::Uuid::parse_str(s).ok())
-            .map(SessionId::from_uuid);
         if !selection_notice {
             let needs_seed = session != self.overlay.owner
                 || self
@@ -858,10 +842,9 @@ impl Workspace {
             }
         }
         #[cfg(target_os = "linux")]
-        if !matches!(payload.message.as_deref(), Some("__capsule_inserting__")) {
-            // Any non-Inserting payload ends the verification wait; drop the
-            // poll so it cannot flip a later (e.g. terminal Done) frame. The
-            // poll also re-checks owner/frame identity on every tick.
+        if let Some(id) = poll {
+            self.start_insertion_sent_poll(id, cx);
+        } else {
             self.overlay.insertion_poll = None;
         }
         let mut frame = make_frame(payload, seq, &self.prefs);
@@ -896,7 +879,6 @@ impl Workspace {
             // The probe found dead handles; force the recreate below past
             // the incomplete-window throttle.
             self.overlay.window_retry = None;
-            self.overlay.window_retry_scheduled = None;
         }
         self.overlay.epoch += 1;
         self.overlay
@@ -912,36 +894,40 @@ impl Workspace {
         }
     }
 
-    /// Short poll for the host dispatched flag during Inserting. Fires
-    /// `present_capsule` once the flag appears (or the deadline passes) so
-    /// the capsule flips 正在插入… → 正在确认上屏… (checking insertion) without waiting for verification.
-    /// Bound to the exact session; a newer session or owner change aborts it.
+    /// A real finish can land after the first Inserting frame. Upgrade only
+    /// its label, preserving the latest sequence, metadata and dismissal epoch.
     #[cfg(target_os = "linux")]
-    fn start_insertion_sent_poll(&mut self, id: SessionId, seq: u64, cx: &mut Context<Self>) {
-        if self.overlay.insertion_poll == Some(id) {
+    fn start_insertion_sent_poll(&mut self, id: SessionId, cx: &mut Context<Self>) {
+        if self.overlay.insertion_poll.is_some_and(|(active, _)| active == id) {
             return;
         }
-        self.overlay.insertion_poll = Some(id);
+        let poll = (id, self.overlay.epoch);
+        self.overlay.insertion_poll = Some(poll);
+        let session_id = id.to_string();
         cx.spawn(async move |view, cx| {
             for _ in 0..30 {
                 Timer::after(Duration::from_millis(50)).await;
                 let hit = view.update(cx, |s, cx| {
-                    if s.overlay.insertion_poll != Some(id)
+                    let Some(frame) = s.overlay.frame.as_mut() else {
+                        return true;
+                    };
+                    if s.overlay.insertion_poll != Some(poll)
                         || s.overlay.owner != Some(id)
                         || s.overlay.preview
-                        || s.overlay.frame.as_ref().is_none_or(|f| {
-                            f.leaving || f.session_id != id.to_string()
-                        })
+                        || frame.leaving
+                        || frame.session_id != session_id
+                        || frame.state.phase != "polishing"
+                        || frame.state.selection_polish
+                        || frame.state.qa
+                        || frame.state.text.as_str() != s.lang.t("desktop.capsuleInserting").as_ref()
                     {
                         return true; // abort: superseded / gone
                     }
                     if s.desktop.platform.insertion_sent(id) {
-                        let mut p = payload(&State::default());
-                        p.state = Phase::Polishing;
-                        p.session_id = Some(id.to_string());
-                        p.message = Some("__capsule_inserting__".to_string());
-                        s.present_capsule(p, seq, cx);
-                        return true; // shown; present already re-polls idempotently
+                        Rc::make_mut(frame).state.text =
+                            s.lang.t("desktop.linuxInsertionDispatched").to_string();
+                        s.overlay.refresh(s.lang, cx);
+                        return true;
                     }
                     false
                 }).unwrap_or(true);
@@ -950,7 +936,7 @@ impl Workspace {
                 }
             }
             let _ = view.update(cx, |s, cx| {
-                if s.overlay.insertion_poll == Some(id) {
+                if s.overlay.insertion_poll == Some(poll) {
                     s.overlay.insertion_poll = None;
                 }
             });
@@ -1175,7 +1161,6 @@ impl Workspace {
                                 // frames): fall through to present_capsule,
                                 // which recreates past the throttle.
                                 self.overlay.window_retry = None;
-                                self.overlay.window_retry_scheduled = None;
                             } else if self.meter_only(state, cx) {
                                 return;
                             }
@@ -1793,7 +1778,7 @@ mod tests {
         assert_eq!(caption.text("识别", false), "识别");
     }
     use super::{
-        capsule_windows_complete, make_frame, payload, terminal_capsule_phase,
+        D, SessionId, capsule_windows_complete, make_frame, payload, terminal_capsule_phase,
         uses_aurora_stage,
     };
 

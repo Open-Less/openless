@@ -289,15 +289,17 @@ impl TextAccess {
         if before.position.selection.is_some(){return Err(unavailable());}
         Ok(KeyboardTarget{target,before})
     }
-    pub(crate) fn capture_insertion(&self) -> Result<InsertionTarget, BackendError> {
+    // A focused editable field may expose Text but not the EditableText
+    // *write* interface. Keep all role, focus and privacy checks for reading.
+    pub(crate) fn capture_insertion(&self) -> Result<(InsertionTarget, bool), BackendError> {
         let target = self.focused_target()?;
-        target.validate()?;
+        let writable = target.text_interfaces(true)?;
         let position = target.position()?;
         if position.selection.is_some() {
             return Err(unavailable());
         }
         target.validate_focus()?;
-        Ok(InsertionTarget { target, position })
+        Ok((InsertionTarget { target, position }, writable))
     }
     pub(crate) fn focused_app(
         &self,
@@ -1074,7 +1076,7 @@ impl InsertionTarget {
             if attempt > 0 {
                 std::thread::sleep(Self::VERIFY_POLL_DELAY);
             }
-            if self.target.validate().is_err() {
+            if self.target.validate_interfaces(true, false).is_err() {
                 return WriteVerification::Unknown;
             }
             let Ok(position) = self.target.position() else {
@@ -1092,14 +1094,18 @@ impl InsertionTarget {
             let end = start.saturating_add(len);
             if position.caret != end
                 || position.selection.is_some()
-                || self.target.validate().is_err()
+                || self.target.validate_interfaces(true, false).is_err()
             {
                 return WriteVerification::Unknown;
             }
             let span: Result<(String,), _> =
                 self.target.proxy().method_call(TEXT, "GetText", (start, end));
             return match span {
-                Ok((span,)) if span == expected && self.target.validate_focus().is_ok() => {
+                Ok((span,))
+                    if span == expected
+                        && self.target.position().ok() == Some(position)
+                        && self.target.validate_interfaces(true, false).is_ok() =>
+                {
                     WriteVerification::Written
                 }
                 _ => WriteVerification::Unknown,

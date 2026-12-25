@@ -101,14 +101,17 @@ impl TextInserter for LinuxTextInserter {
             .accessibility
             .capture_insertion()
             .ok()
-            .map(Arc::new);
-        let verify: Option<routes::Verifier> = accessible.clone().map(|target| {
+            .map(|(target, writable)| (Arc::new(target), writable));
+        let verify: Option<routes::Verifier> = accessible.clone().map(|(target, _)| {
             Arc::new(move |text: &str| target.verify(text)) as routes::Verifier
         });
-        let accessible_target = accessible.map(|target| CapturedTextTarget {
-            inserter: Arc::new(FrozenInserter(Some(target.clone()) )),
-            host_context: target,
-        });
+        // A read-only verification capability must never add a write route.
+        let accessible_target = accessible
+            .filter(|(_, writable)| *writable)
+            .map(|(target, _)| CapturedTextTarget {
+                inserter: Arc::new(FrozenInserter(Some(target.clone()))),
+                host_context: target,
+            });
         let accessible_target = std::sync::Arc::new(std::sync::Mutex::new(accessible_target));
         // Insertion priority is the user's drag-reordered
         // `linuxInsertionBackendPriority` (default: fcitx5 ->
