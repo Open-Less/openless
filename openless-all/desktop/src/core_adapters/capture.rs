@@ -38,13 +38,14 @@ impl NativeAudioConsumer for AudioConsumerBridge {
 
 enum NativeStagedCapture {
     Cold(StagedRecorder),
+    Smart(SmartMicStagedRecorder),
     #[allow(dead_code)]
     Warm(WarmStagedRecorder),
 }
 
 impl NativeStagedCapture {
     fn is_cold(&self) -> bool {
-        matches!(self, Self::Cold(_))
+        matches!(self, Self::Cold(_) | Self::Smart(_))
     }
 }
 
@@ -97,6 +98,11 @@ enum NativeCommittedCapture {
         archive_active: bool,
         reconfigure_voice_activation: bool,
     },
+    Smart {
+        recorder: SmartMicRecorder,
+        runtime_errors: std::sync::mpsc::Receiver<RecorderError>,
+        archive_active: bool,
+    },
     Warm {
         capture: WarmActiveCapture,
         runtime_errors: std::sync::mpsc::Receiver<RecorderError>,
@@ -109,6 +115,7 @@ impl NativeStagedCapture {
         self,
         consumer: Arc<dyn NativeAudioConsumer>,
         level_handler: Arc<dyn Fn(f32) + Send + Sync>,
+        status_handler: SmartMicStatusHandler,
         archives: crate::recorder::ArchiveTargets,
         processing: openless_core::AudioProcessingConfig,
     ) -> Result<NativeCommittedCapture, RecorderError> {
@@ -121,6 +128,15 @@ impl NativeStagedCapture {
                     runtime_errors,
                     archive_active,
                     reconfigure_voice_activation: false,
+                })
+            }
+            Self::Smart(staged) => {
+                let (recorder, runtime_errors, archive_active) =
+                    staged.commit(consumer, level_handler, status_handler, archives)?;
+                Ok(NativeCommittedCapture::Smart {
+                    recorder,
+                    runtime_errors,
+                    archive_active,
                 })
             }
             Self::Warm(staged) => {
@@ -192,6 +208,7 @@ impl NativeStagedCapture {
     fn discard(self) -> Result<(), RecorderError> {
         match self {
             Self::Cold(staged) => staged.discard(),
+            Self::Smart(staged) => staged.discard(),
             Self::Warm(staged) => staged.discard(),
         }
     }
@@ -203,6 +220,7 @@ struct NativePendingAudioCapture {
     warm_hub: Arc<WarmCaptureHub>,
     staged: Option<NativeStagedCapture>,
     cold_capture_reservation: Option<ColdCaptureReservation>,
+    pending_smart_fallback: Option<openless_core::SmartMicStatus>,
 }
 
 #[cfg(windows)]
@@ -218,12 +236,14 @@ pub(super) fn handoff(
         warm_hub,
         staged: Some(NativeStagedCapture::Warm(staged)),
         cold_capture_reservation: None,
+        pending_smart_fallback: None,
     })
 }
 
 struct NativeActiveRecording {
     reference_lease: Option<crate::dictation_references::RecordingLease>,
     recorder: Option<Recorder>,
+    smart_recorder: Option<SmartMicRecorder>,
     warm_capture: Option<WarmActiveCapture>,
     cold_capture_hub: Option<Arc<WarmCaptureHub>>,
     resume_warm_hub: Option<Arc<WarmCaptureHub>>,
@@ -247,6 +267,7 @@ impl PendingAudioCapture for NativePendingAudioCapture {
             warm_hub,
             staged,
             cold_capture_reservation,
+            pending_smart_fallback,
         } = *self;
         let Some(staged) = staged else {
             return Box::pin(async {
@@ -345,6 +366,10 @@ impl PendingAudioCapture for NativePendingAudioCapture {
                 });
                 let consumer: Arc<dyn NativeAudioConsumer> =
                     Arc::new(AudioConsumerBridge { inner: consumer });
+                let status_progress = Arc::clone(&progress);
+                let status_handler: SmartMicStatusHandler = Arc::new(move |status| {
+                    let _ = status_progress.publish(openless_core::RecordingEvent::SmartMic(status));
+                });
                 let mute = recording_plan
                     .mute_during_recording
                     .then(crate::audio_mute::AudioMuteGuard::activate)
@@ -363,6 +388,7 @@ impl PendingAudioCapture for NativePendingAudioCapture {
                             .commit(
                                 consumer,
                                 level_handler,
+                                Arc::clone(&status_handler),
                                 archives.clone(),
                                 recording_plan.audio_processing,
                             )
@@ -395,6 +421,7 @@ impl PendingAudioCapture for NativePendingAudioCapture {
                 };
                 let (
                     recorder,
+                    smart_recorder,
                     warm_capture,
                     cold_capture_hub,
                     runtime_errors,
@@ -410,17 +437,33 @@ impl PendingAudioCapture for NativePendingAudioCapture {
                     } => (
                         Some(recorder),
                         None,
+                        None,
                         Some(Arc::clone(&warm_hub)),
                         Some(runtime_errors),
                         archive_active,
                         Some(Arc::clone(&warm_hub)),
                         reconfigure_voice_activation,
                     ),
+                    NativeCommittedCapture::Smart {
+                        recorder,
+                        runtime_errors,
+                        archive_active,
+                    } => (
+                        None,
+                        Some(recorder),
+                        None,
+                        Some(Arc::clone(&warm_hub)),
+                        Some(runtime_errors),
+                        archive_active,
+                        Some(Arc::clone(&warm_hub)),
+                        false,
+                    ),
                     NativeCommittedCapture::Warm {
                         capture,
                         runtime_errors,
                         archive_active,
                     } => (
+                        None,
                         None,
                         Some(capture),
                         None,
@@ -430,9 +473,17 @@ impl PendingAudioCapture for NativePendingAudioCapture {
                         false,
                     ),
                 };
+                if let Some(fallback_status) = pending_smart_fallback {
+                    status_handler(fallback_status);
+                }
                 let archive_status = recorder
                     .as_ref()
                     .and_then(Recorder::archive_status)
+                    .or_else(|| {
+                        smart_recorder
+                            .as_ref()
+                            .and_then(SmartMicRecorder::archive_status)
+                    })
                     .or_else(|| {
                         warm_capture
                             .as_ref()
@@ -442,6 +493,9 @@ impl PendingAudioCapture for NativePendingAudioCapture {
                 if recording_plan.archive_required && !archive_active {
                     if let Some(recorder) = recorder {
                         recorder.stop();
+                    }
+                    if let Some(recorder) = smart_recorder {
+                        recorder.cancel();
                     }
                     if let Some(capture) = warm_capture {
                         capture.stop();
@@ -481,6 +535,7 @@ impl PendingAudioCapture for NativePendingAudioCapture {
                 let recording = Box::new(NativeActiveRecording {
                     reference_lease,
                     recorder,
+                    smart_recorder,
                     warm_capture,
                     cold_capture_hub,
                     resume_warm_hub,
@@ -833,13 +888,14 @@ impl ActiveRecording for NativeActiveRecording {
                 },
             );
             let recorder = self.recorder.take();
+            let smart_recorder = self.smart_recorder.take();
             let warm_capture = self.warm_capture.take();
             let archive = self.archive.clone();
             let cold_capture_hub = self.cold_capture_hub.take();
             let resume_warm_hub = self.resume_warm_hub.take();
             let backend = Arc::clone(&self.backend);
             let reconfigure_voice_activation = self.reconfigure_voice_activation;
-            if recorder.is_none() && warm_capture.is_none() {
+            if recorder.is_none() && smart_recorder.is_none() && warm_capture.is_none() {
                 return Err(BackendError::new(
                     BackendErrorCode::InvalidState,
                     "desktop recorder was already stopped",
@@ -849,6 +905,9 @@ impl ActiveRecording for NativeActiveRecording {
                 operation.mark(Event::Entered);
                 if let Some(recorder) = recorder {
                     recorder.stop();
+                }
+                if let Some(smart_recorder) = smart_recorder {
+                    smart_recorder.stop();
                 }
                 let has_warm_capture = warm_capture.is_some();
                 if let Some(warm_capture) = warm_capture {
@@ -924,6 +983,74 @@ impl NativeAudioRecorder {
         request: CaptureStartRequest,
     ) -> Result<Box<dyn PendingAudioCapture>, BackendError> {
         self.warm_hub.end_preview();
+        if request.smart_microphone.enabled {
+            self.warm_hub
+                .begin_cold_capture_and_suspend()
+                .map_err(map_recorder_error)?;
+            let max_buffer_bytes = (request.pre_roll_ms as usize)
+                .saturating_mul(32)
+                .clamp(64_000, 128_000);
+            match SmartMicStagedRecorder::start(
+                request.microphone_device_name.clone(),
+                request.smart_microphone.clone(),
+                max_buffer_bytes,
+                request.audio_processing,
+            ) {
+                Ok(SmartMicStagedStartOutcome::Started(staged)) => {
+                    log::info!(
+                        "[audio-startup] press={} capture={} mode=smart_mic arm_done_us={}",
+                        request.press_id,
+                        staged.capture_id(),
+                        request.pressed_at.elapsed().as_micros()
+                    );
+                    return Ok(Box::new(NativePendingAudioCapture {
+                        app: Arc::clone(&self.app),
+                        backend: Arc::clone(&self.backend),
+                        warm_hub: Arc::clone(&self.warm_hub),
+                        staged: Some(NativeStagedCapture::Smart(staged)),
+                        cold_capture_reservation: Some(ColdCaptureReservation::new(
+                            Arc::clone(&self.warm_hub),
+                            true,
+                        )),
+                        pending_smart_fallback: None,
+                    }));
+                }
+                Ok(SmartMicStagedStartOutcome::FallbackToStandard { total_count }) => {
+                    let fallback_device = request.microphone_device_name.clone();
+                    let staged = match Recorder::start_staged_with_processing(
+                        request.microphone_device_name,
+                        max_buffer_bytes,
+                        request.audio_processing,
+                    ) {
+                        Ok(staged) => staged,
+                        Err(error) => {
+                            release_cold_capture_and_resume(&self.warm_hub);
+                            return Err(map_recorder_error(error));
+                        }
+                    };
+                    return Ok(Box::new(NativePendingAudioCapture {
+                        app: Arc::clone(&self.app),
+                        backend: Arc::clone(&self.backend),
+                        warm_hub: Arc::clone(&self.warm_hub),
+                        staged: Some(NativeStagedCapture::Cold(staged)),
+                        cold_capture_reservation: Some(ColdCaptureReservation::new(
+                            Arc::clone(&self.warm_hub),
+                            true,
+                        )),
+                        pending_smart_fallback: Some(
+                            openless_core::SmartMicStatus::standard_fallback(
+                                fallback_device,
+                                total_count,
+                            ),
+                        ),
+                    }));
+                }
+                Err(error) => {
+                    release_cold_capture_and_resume(&self.warm_hub);
+                    return Err(map_recorder_error(error));
+                }
+            }
+        }
         #[cfg(windows)]
         if request.low_latency {
             if let Ok(staged) = self.warm_hub.arm(
@@ -942,6 +1069,7 @@ impl NativeAudioRecorder {
                     warm_hub: Arc::clone(&self.warm_hub),
                     staged: Some(NativeStagedCapture::Warm(staged)),
                     cold_capture_reservation: None,
+                    pending_smart_fallback: None,
                 }));
             }
             log::warn!("[recorder] warm capture unavailable; falling back to press-time staging");
@@ -984,6 +1112,7 @@ impl NativeAudioRecorder {
                 Arc::clone(&self.warm_hub),
                 !request.low_latency,
             )),
+            pending_smart_fallback: None,
         }))
     }
 }
@@ -1112,27 +1241,97 @@ impl AudioRecorder for NativeAudioRecorder {
                         context.output_target == openless_core::DictationOutputTarget::ForegroundApp
                     })
                     .and_then(|backend| crate::dictation_references::start(session_id, &backend));
-                let start_result = Recorder::start_with_archive_targets(
-                    microphone,
-                    consumer,
-                    level_handler,
-                    archives,
-                    recording_plan.audio_processing,
-                    None,
-                );
-                let (recorder, runtime_errors, archive_active) = match start_result {
-                    Ok(started) => started,
-                    Err(error) => {
-                        if let Some(path) = &archive_path {
-                            let _ = std::fs::remove_file(path);
+                let (recorder, smart_recorder, runtime_errors, archive_active) =
+                    if recording_plan.smart_microphone.enabled {
+                        let status_progress = Arc::clone(&progress);
+                        let status_handler: SmartMicStatusHandler = Arc::new(move |status| {
+                            let _ = status_progress
+                                .publish(openless_core::RecordingEvent::SmartMic(status));
+                        });
+                        match SmartMicRecorder::start(
+                            microphone.clone(),
+                            recording_plan.smart_microphone.clone(),
+                            Arc::clone(&consumer),
+                            Arc::clone(&level_handler),
+                            Some(Arc::clone(&status_handler)),
+                            archives.clone(),
+                            recording_plan.audio_processing,
+                            None,
+                        ) {
+                            Ok(SmartMicStartOutcome::Started {
+                                recorder,
+                                runtime_errors,
+                                archive_active,
+                            }) => (None, Some(recorder), runtime_errors, archive_active),
+                            Ok(SmartMicStartOutcome::FallbackToStandard { total_count }) => {
+                                let fallback_name = microphone.clone();
+                                let start_result = Recorder::start_with_archive_targets(
+                                    microphone,
+                                    consumer,
+                                    level_handler,
+                                    archives,
+                                    recording_plan.audio_processing,
+                                    None,
+                                );
+                                match start_result {
+                                    Ok((recorder, runtime_errors, archive_active)) => {
+                                        status_handler(
+                                            openless_core::SmartMicStatus::standard_fallback(
+                                                fallback_name,
+                                                total_count,
+                                            ),
+                                        );
+                                        (Some(recorder), None, runtime_errors, archive_active)
+                                    }
+                                    Err(error) => {
+                                        if let Some(path) = &archive_path {
+                                            let _ = std::fs::remove_file(path);
+                                        }
+                                        worker_resume_warm_hub.end_cold_capture();
+                                        worker_resume_warm_hub.resume_after_cold_capture();
+                                        return Err(map_recorder_error(error));
+                                    }
+                                }
+                            }
+                            Err(error) => {
+                                if let Some(path) = &archive_path {
+                                    let _ = std::fs::remove_file(path);
+                                }
+                                worker_resume_warm_hub.end_cold_capture();
+                                worker_resume_warm_hub.resume_after_cold_capture();
+                                return Err(map_recorder_error(error));
+                            }
                         }
-                        worker_resume_warm_hub.end_cold_capture();
-                        worker_resume_warm_hub.resume_after_cold_capture();
-                        return Err(map_recorder_error(error));
-                    }
-                };
+                    } else {
+                        let start_result = Recorder::start_with_archive_targets(
+                            microphone,
+                            consumer,
+                            level_handler,
+                            archives,
+                            recording_plan.audio_processing,
+                            None,
+                        );
+                        match start_result {
+                            Ok((recorder, runtime_errors, archive_active)) => {
+                                (Some(recorder), None, runtime_errors, archive_active)
+                            }
+                            Err(error) => {
+                                if let Some(path) = &archive_path {
+                                    let _ = std::fs::remove_file(path);
+                                }
+                                worker_resume_warm_hub.end_cold_capture();
+                                worker_resume_warm_hub.resume_after_cold_capture();
+                                return Err(map_recorder_error(error));
+                            }
+                        }
+                    };
                 if recording_plan.archive_required && !archive_active {
-                    recorder.stop();
+                    if let Some(recorder) = recorder {
+                        recorder.stop();
+                    }
+                    if let Some(recorder) = smart_recorder {
+                        recorder.cancel();
+                    }
                     if let Some(path) = &archive_path {
                         let _ = std::fs::remove_file(path);
                     }
@@ -1143,7 +1342,14 @@ impl AudioRecorder for NativeAudioRecorder {
                         "速记录音文件无法创建，已阻止开始录音以避免丢失内容",
                     ));
                 }
-                let archive_status = recorder.archive_status();
+                let archive_status = recorder
+                    .as_ref()
+                    .and_then(Recorder::archive_status)
+                    .or_else(|| {
+                        smart_recorder
+                            .as_ref()
+                            .and_then(SmartMicRecorder::archive_status)
+                    });
                 *archive_status_slot.lock() = archive_status.clone();
                 if prune_recordings_before_capture {
                     if let Err(error) = crate::persistence::prune_recordings(
@@ -1155,7 +1361,8 @@ impl AudioRecorder for NativeAudioRecorder {
                 }
                 let recording = Box::new(NativeActiveRecording {
                     reference_lease,
-                    recorder: Some(recorder),
+                    recorder,
+                    smart_recorder,
                     warm_capture: None,
                     cold_capture_hub: Some(Arc::clone(&warm_hub)),
                     resume_warm_hub: Some(worker_resume_warm_hub),

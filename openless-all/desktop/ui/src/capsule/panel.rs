@@ -18,6 +18,8 @@ struct BadgeCache {
     style_title: Option<SharedString>,
     translation_title: Option<SharedString>,
     ref_title: Option<SharedString>,
+    smart_mic_title: Option<SharedString>,
+    smart_mic_fallback: bool,
     rear_title: Option<SharedString>,
 }
 
@@ -56,6 +58,28 @@ impl BadgeCache {
                 }
             }
         });
+        let smart_mic_fallback = state.smart_mic_fallback;
+        let smart_mic_title = (state.phase == "recording"
+            && (state.smart_mic_device.is_some() || state.smart_mic_fallback))
+            .then(|| {
+                let device = state
+                    .smart_mic_device
+                    .as_deref()
+                    .filter(|s| !s.trim().is_empty())
+                    .map(|s| s.to_owned())
+                    .unwrap_or_else(|| lang.t("settings.recording.microphoneSystemDefault").to_string());
+                if !state.smart_mic_fallback {
+                    SharedString::from(device)
+                } else {
+                    let tag = if state.smart_mic_fallback_reason.as_deref() == Some("singleDevice")
+                    {
+                        lang.t("desktop.smartMicBadgeSingle")
+                    } else {
+                        lang.t("desktop.smartMicBadgeFallback")
+                    };
+                    SharedString::from(format!("{device} · {tag}"))
+                }
+            });
         let rear_title = (frame.processing_count > 0).then(|| {
             let text = if frame.processing_translation {
                 lang.t("capsule.translating")
@@ -72,6 +96,8 @@ impl BadgeCache {
             style_title,
             translation_title,
             ref_title,
+            smart_mic_title,
+            smart_mic_fallback,
             rear_title,
         }
     }
@@ -636,6 +662,22 @@ impl Panel {
                 );
             }
         }
+        if let Some(title) = self.badge_cache.smart_mic_title.clone() {
+            let fallback = self.badge_cache.smart_mic_fallback;
+            let tint = if fallback {
+                Hsla::from(rgb(if p.dark { 0xf59e0b } else { 0xb45309 }))
+            } else {
+                p.text
+            };
+            row = row.child(
+                badge("smart-mic")
+                    .max_w(px(195.))
+                    .overflow_hidden()
+                    .when(fallback, |d| d.border_color(tint.opacity(0.45)))
+                    .child(icon("mic", 13., tint))
+                    .child(line(title, 12., tint)),
+            );
+        }
         if let Some(title) = self.badge_cache.ref_title.clone() {
             row = row.child(
                 badge("refs")
@@ -807,7 +849,8 @@ impl Render for Panel {
         let has_badge = state.translation_active
             || state.skip_auto_style
             || state.reference_count > 0
-            || state.reference_notice.is_some();
+            || state.reference_notice.is_some()
+            || self.badge_cache.smart_mic_title.is_some();
         let badge_y = if aurora {
             if self.rail.aurora_visible(now) {
                 super::rail::AURORA_BADGE_Y

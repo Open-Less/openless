@@ -398,6 +398,7 @@ impl MicrophoneMonitor {
                 press_id: 0,
                 pressed_at: std::time::Instant::now(),
                 microphone_device_name: device,
+                smart_microphone: Default::default(),
                 low_latency: false,
                 pre_roll_ms: 0,
                 audio_processing: Default::default(),

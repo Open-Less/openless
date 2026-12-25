@@ -3693,6 +3693,13 @@ fn build_wav_header(data_size: u32) -> [u8; 44] {
     h
 }
 
+#[path = "recorder/smart_mic.rs"]
+pub(crate) mod smart_mic;
+pub(crate) use smart_mic::{
+    SmartMicRecorder, SmartMicStagedRecorder, SmartMicStagedStartOutcome, SmartMicStartOutcome,
+    SmartMicStatusHandler,
+};
+
 #[cfg(test)]
 #[path = "recorder/tests.rs"]
 mod tests;
