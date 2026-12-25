@@ -667,7 +667,14 @@
       "replaced": "교체됨",
       "noSelection": "선택된 텍스트 없음",
       "failed": "다듬기 실패"
-    }
+    },
+    "insertedRawFallback": "원문 삽입 · 다듬기 실패",
+    "pasteSentRawFallback": "원문 붙여넣기 · 다듬기 실패",
+    "copiedRawFallback": "원문 복사 · 다듬기 실패",
+    "savedRawFallback": "원문 저장 · 다듬기 실패",
+    "styleSwitchMissingLlmTitle": "{{style}}(으)로 전환 · LLM 미설정",
+    "styleSwitchMissingLlmBody": "사용 가능한 언어 모델 채널이 없어 받아쓰기는 원문 그대로 출력됩니다.",
+    "styleSwitchConfigureLlm": "LLM 설정"
   },
   "selectionPolishPreview": {
     "title": "선택 영역 다듬기 미리보기",
@@ -1157,7 +1164,8 @@
       "emptyTranscript": "음성이 인식되지 않음",
       "transcribeFailed": "인식 실패",
       "polishFailed": "처리 실패",
-      "insertFailed": "삽입 실패"
+      "insertFailed": "삽입 실패",
+      "llmNotConfigured": "언어 모델 미설정"
     },
     "audioRetranscribeHint": "원본 녹음이 보존되어 재생하거나 다시 인식할 수 있습니다.",
     "audioPlayableHint": "원본 녹음이 보존되었습니다.",
@@ -1212,7 +1220,17 @@
     "confirmClearLocal": "Permanently clear history on this device? OpenLess also attempts to remove the associated recordings. Quick Notes and cumulative activity are kept. If encrypted sync is enabled, deletion of synced text can reach other devices.",
     "confirmDeleteLocal": "Permanently delete this entry? OpenLess also attempts to remove any associated recording from this device. If encrypted sync is enabled, deletion of synced text can reach other devices.",
     "cleared": "History cleared",
-    "deleted": "Entry deleted"
+    "deleted": "Entry deleted",
+    "failedBadge": {
+      "llmNotConfigured": "LLM 미설정 · 원문",
+      "polishFailed": "다듬기 실패 · 원문"
+    },
+    "failedHint": {
+      "llmNotConfigured": "언어 모델 채널이 설정되지 않아 원문을 유지했습니다. 설정 후 다시 다듬을 수 있습니다.",
+      "polishFailed": "다듬기 요청이 실패하여 원문을 유지했습니다. 채널을 확인한 뒤 다시 시도하세요.",
+      "insertOutcomeUnknown": "대상 앱이 텍스트를 받았는지 확인하지 못했습니다. 다시 보내기 전에 입력창을 확인하세요.",
+      "insertTargetChanged": "대상 입력창이 바뀌었거나 사용할 수 없어 새 창에 쓰지 않았습니다. 기록에 저장되었습니다."
+    }
   },
   "vocabLearning": {
     "open": "단어 기억하기",
@@ -1294,7 +1312,10 @@
       "deleteLearnedTarget": "{{count}} automatically collected rules",
       "deleteScope": "Target: {{target}}. Remove these rules from this device? If encrypted sync is enabled, the deletion can sync to other devices. This cannot be undone.",
       "deleteIncomplete": "Retry to delete the remaining correction rules ({{count}}).",
-      "deleted": "Correction rules deleted"
+      "deleted": "Correction rules deleted",
+      "regexToggle": "정규식",
+      "regexHint": "정규식 모드: 캡처 참조에는 $1 / ${name}, 문자 그대로의 $에는 $$를 사용하세요.",
+      "invalidRegex": "정규식 규칙이 올바르지 않습니다: {{detail}}"
     },
     "presets": {
       "title": "시나리오 프리셋",

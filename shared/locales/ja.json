@@ -667,7 +667,14 @@
       "replaced": "置き換えました",
       "noSelection": "テキスト未選択",
       "failed": "推敲に失敗"
-    }
+    },
+    "insertedRawFallback": "原文を挿入 · 整形失敗",
+    "pasteSentRawFallback": "原文を貼付 · 整形失敗",
+    "copiedRawFallback": "原文をコピー · 整形失敗",
+    "savedRawFallback": "原文を保存 · 整形失敗",
+    "styleSwitchMissingLlmTitle": "「{{style}}」に切替 · LLM未設定",
+    "styleSwitchMissingLlmBody": "利用可能な言語モデルチャネルがないため、音声入力は原文のまま出力されます。",
+    "styleSwitchConfigureLlm": "LLMを設定"
   },
   "selectionPolishPreview": {
     "title": "選択範囲の推敲プレビュー",
@@ -1157,7 +1164,8 @@
       "emptyTranscript": "音声が認識されませんでした",
       "transcribeFailed": "文字起こしに失敗しました",
       "polishFailed": "処理に失敗しました",
-      "insertFailed": "挿入に失敗しました"
+      "insertFailed": "挿入に失敗しました",
+      "llmNotConfigured": "言語モデル未設定"
     },
     "audioRetranscribeHint": "元の録音は保存されています。再生または再認識できます。",
     "audioPlayableHint": "元の録音は保存されています。",
@@ -1212,7 +1220,17 @@
     "confirmClearLocal": "Permanently clear history on this device? OpenLess also attempts to remove the associated recordings. Quick Notes and cumulative activity are kept. If encrypted sync is enabled, deletion of synced text can reach other devices.",
     "confirmDeleteLocal": "Permanently delete this entry? OpenLess also attempts to remove any associated recording from this device. If encrypted sync is enabled, deletion of synced text can reach other devices.",
     "cleared": "History cleared",
-    "deleted": "Entry deleted"
+    "deleted": "Entry deleted",
+    "failedBadge": {
+      "llmNotConfigured": "LLM未設定 · 原文",
+      "polishFailed": "整形失敗 · 原文"
+    },
+    "failedHint": {
+      "llmNotConfigured": "利用可能な言語モデルが設定されていないため原文を保持しました。設定後に再整形できます。",
+      "polishFailed": "整形リクエストに失敗したため原文を保持しました。チャネルを確認して再試行してください。",
+      "insertOutcomeUnknown": "入力先がテキストを受け取ったか確認できませんでした。再送前に入力欄を確認してください。",
+      "insertTargetChanged": "入力先が切り替わったか無効になったため、新しいウィンドウには書き込んでいません。履歴に保存済みです。"
+    }
   },
   "vocabLearning": {
     "open": "単語を覚える",
@@ -1294,7 +1312,10 @@
       "deleteLearnedTarget": "{{count}} automatically collected rules",
       "deleteScope": "Target: {{target}}. Remove these rules from this device? If encrypted sync is enabled, the deletion can sync to other devices. This cannot be undone.",
       "deleteIncomplete": "Retry to delete the remaining correction rules ({{count}}).",
-      "deleted": "Correction rules deleted"
+      "deleted": "Correction rules deleted",
+      "regexToggle": "正規表現",
+      "regexHint": "正規表現モード：キャプチャ参照は $1 / ${name}、文字どおりの $ は $$ を使用してください。",
+      "invalidRegex": "正規表現ルールが無効です：{{detail}}"
     },
     "presets": {
       "title": "シーンプリセット",

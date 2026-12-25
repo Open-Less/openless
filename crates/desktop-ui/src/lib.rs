@@ -148,6 +148,11 @@ pub enum HostMessage {
     RecordingControl(openless_core::SessionId, bool),
     RecordingEscape(openless_core::SessionId),
     StyleMenu(openless_capsule::style_menu::Event),
+    StyleSwitched {
+        pack_id: String,
+        name: String,
+        missing_llm: bool,
+    },
     SelectionEdge(openless_core::SelectionVoiceHotkeyEdge),
     SelectionNotice(openless_core::CapsuleState, SharedString),
     SelectionConfirmClosed(openless_core::SessionId),
@@ -512,6 +517,49 @@ fn awake(
                         }
                     }
                     HostMessage::StyleMenu(event) => s.overlay.style_menu_event(event, cx),
+                    HostMessage::StyleSwitched {
+                        pack_id,
+                        name,
+                        missing_llm,
+                    } => {
+                        // A later shortcut may have selected another style while
+                        // the first call was waiting for the credential store.
+                        if s.desktop.core.get_preferences().active_style_pack_id != pack_id {
+                            return;
+                        }
+                        if !missing_llm {
+                            s.resolve_notification("style-missing-llm", cx);
+                            return;
+                        }
+                        let snapshot = s.desktop.core.snapshot();
+                        if snapshot.dictation.phase != openless_core::DictationPhase::Idle
+                            || !snapshot.processing_dictations.is_empty()
+                        {
+                            return;
+                        }
+                        let label = s
+                            .styles
+                            .iter()
+                            .find(|pack| pack.id == pack_id)
+                            .map(|pack| s.style_label(pack))
+                            .unwrap_or_else(|| name.into());
+                        let spec = crate::notifications::NotificationSpec::new(
+                            s.lang.fmt(
+                                "capsule.styleSwitchMissingLlmTitle",
+                                &[("style", label.to_string())],
+                            ),
+                            s.t("capsule.styleSwitchMissingLlmBody"),
+                            crate::notifications::NotifKind::Warning,
+                        )
+                        .key("style-missing-llm")
+                        .action(
+                            crate::notifications::NotifAction::primary(
+                                s.t("capsule.styleSwitchConfigureLlm"),
+                                std::rc::Rc::new(|s, _, cx| s.open_settings("services", "llm", cx)),
+                            ),
+                        );
+                        s.notify(spec, cx);
+                    }
                     HostMessage::OnMain(_) => unreachable!(),
                     HostMessage::Action(HostAction::OpenExternalUrl(url)) => cx.open_url(&url),
                     HostMessage::Action(HostAction::ShowQa | HostAction::HideQa) => {}

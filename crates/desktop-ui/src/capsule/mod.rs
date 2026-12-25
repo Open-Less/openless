@@ -893,18 +893,38 @@ impl Workspace {
                 status.state = Phase::Done;
                 status.session_id = Some(result.session_id.to_string());
                 use openless_core::types::InsertStatus;
-                match result.inserted {
-                    InsertStatus::Inserted => {
-                        status.inserted_chars = Some(result.polished_text.chars().count() as u32)
-                    }
-                    InsertStatus::PasteSent => {
-                        status.message = Some(self.t("history.pasteSent").to_string())
-                    }
-                    InsertStatus::CopiedFallback => {
-                        status.message = Some(self.t("common.copied").to_string())
-                    }
-                    InsertStatus::NotRequested => {
-                        status.message = Some(self.t("common.saved").to_string())
+                if result.polish_failed {
+                    let delivered = self.t(match result.inserted {
+                        InsertStatus::Inserted => "capsule.insertedRawFallback",
+                        InsertStatus::PasteSent => "capsule.pasteSentRawFallback",
+                        InsertStatus::CopiedFallback => "capsule.copiedRawFallback",
+                        InsertStatus::NotRequested => "capsule.savedRawFallback",
+                    });
+                    status.message = Some(match result.provider_failure {
+                        Some(failure) => format!(
+                            "{delivered} · {}",
+                            crate::error_map::format_channel_test_error(
+                                &self.lang,
+                                failure.as_str()
+                            )
+                        ),
+                        None => delivered.to_string(),
+                    });
+                } else {
+                    match result.inserted {
+                        InsertStatus::Inserted => {
+                            status.inserted_chars =
+                                Some(result.polished_text.chars().count() as u32)
+                        }
+                        InsertStatus::PasteSent => {
+                            status.message = Some(self.t("history.pasteSent").to_string())
+                        }
+                        InsertStatus::CopiedFallback => {
+                            status.message = Some(self.t("common.copied").to_string())
+                        }
+                        InsertStatus::NotRequested => {
+                            status.message = Some(self.t("common.saved").to_string())
+                        }
                     }
                 }
                 status.elapsed_ms = result.duration_ms;

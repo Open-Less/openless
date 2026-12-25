@@ -198,14 +198,25 @@ fn report<T>(core: &OpenLessBackend, result: Result<T, BackendError>) {
     }
 }
 
-async fn action(core: Arc<OpenLessBackend>, action: Shortcut) {
+async fn action(
+    core: Arc<OpenLessBackend>,
+    action: Shortcut,
+    send: Option<async_channel::Sender<HostMessage>>,
+) {
     match action {
         Shortcut::Dictate | Shortcut::Select => unreachable!(),
         Shortcut::Open => {
             let _ = core.request_host_action(HostAction::FocusMain);
         }
-        Shortcut::Previous => report(&core, core.activate_previous_style_pack()),
-        Shortcut::Style(id) => report(&core, core.activate_style_pack(&id)),
+        Shortcut::Previous => match core.activate_previous_style_pack() {
+            Ok(Some(pack)) => notify_style_switch(&core, send.as_ref(), pack).await,
+            Ok(None) => {}
+            Err(err) => report(&core, Err::<(), _>(err)),
+        },
+        Shortcut::Style(id) => match core.activate_style_pack(&id) {
+            Ok(pack) => notify_style_switch(&core, send.as_ref(), pack).await,
+            Err(err) => report(&core, Err::<(), _>(err)),
+        },
         Shortcut::Translate => report(
             &core,
             core.update_dictation_translation_requested(true).await,
@@ -243,6 +254,28 @@ async fn action(core: Arc<OpenLessBackend>, action: Shortcut) {
             _ => {}
         },
     }
+}
+
+async fn notify_style_switch(
+    core: &OpenLessBackend,
+    send: Option<&async_channel::Sender<HostMessage>>,
+    pack: openless_core::StylePack,
+) {
+    let Some(send) = send else {
+        return;
+    };
+    let snapshot = core.snapshot();
+    if snapshot.dictation.phase != DictationPhase::Idle
+        || !snapshot.processing_dictations.is_empty()
+    {
+        return;
+    }
+    let missing_llm = core.style_pack_missing_llm(&pack).await;
+    let _ = send.try_send(HostMessage::StyleSwitched {
+        pack_id: pack.id,
+        name: pack.name,
+        missing_llm,
+    });
 }
 
 impl Platform {
@@ -327,7 +360,7 @@ impl Platform {
                 (Shortcut::Dictate | Shortcut::Select, _) => {}
                 (_, Combo::Pressed { .. }) => {
                     if let Some(core) = weak.upgrade() {
-                        runtime::spawn(action(core, command.clone()));
+                        runtime::spawn(action(core, command.clone(), Some(send.clone())));
                     }
                 }
                 _ => {}
@@ -516,7 +549,7 @@ impl Platform {
                     });
                 }
                 HotkeyEvent::TranslationModifierPressed => {
-                    runtime::spawn(action(core, Shortcut::Translate));
+                    runtime::spawn(action(core, Shortcut::Translate, None));
                 }
                 HotkeyEvent::SelectionPolishShortcutPressed => {
                     let _ = send.try_send(HostMessage::SelectionEdge(SelectionEdge::Pressed {

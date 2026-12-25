@@ -584,6 +584,9 @@ impl Workspace {
                 cx.notify();
             }
             Event::CredentialsChanged(status) => {
+                if status.polish_ready() {
+                    self.resolve_notification("style-missing-llm", cx);
+                }
                 self.services = status;
                 self.refresh_channels(cx);
                 cx.notify();

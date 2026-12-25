@@ -464,6 +464,9 @@ impl Workspace {
         r.raw_transcript.len().hash(&mut h);
         r.references.len().hash(&mut h);
         r.error_code.hash(&mut h);
+        r.provider_failure
+            .map(|failure| failure.as_str())
+            .hash(&mut h);
         r.style_pack_id.hash(&mut h);
         tab.hash(&mut h);
         has_audio.hash(&mut h);
@@ -501,6 +504,96 @@ impl Workspace {
         let r = self.records[record_index].clone();
         let id = &r.id;
         let style = self.history_style(&r);
+        let status_badge = history_error_badge(&r, self.lang, p);
+        let fallback_notice = (!r.final_text.trim().is_empty())
+            .then(|| r.error_code.as_deref())
+            .flatten()
+            .and_then(|code| match code {
+                "llmNotConfigured" => {
+                    let amber = Hsla::from(rgb(if p.dark { 0xfbbf24 } else { 0xd97706 }));
+                    Some(
+                        row()
+                            .flex_shrink_0()
+                            .gap(dp(10.))
+                            .px(dp(12.))
+                            .py(dp(8.))
+                            .rounded(radius::inner(radius::CARD, 12.))
+                            .bg(amber.opacity(if p.dark { 0.14 } else { 0.10 }))
+                            .border_1()
+                            .border_color(amber.opacity(0.28))
+                            .child(icon("info", 14., amber))
+                            .child(
+                                paragraph(
+                                    self.t("history.failedHint.llmNotConfigured"),
+                                    12.,
+                                    p.text,
+                                )
+                                .flex_1(),
+                            )
+                            .child(
+                                p.button(
+                                    "history-configure-llm",
+                                    self.t("capsule.styleSwitchConfigureLlm"),
+                                )
+                                .on_press(
+                                    self.click(cx, |s, _, cx| {
+                                        s.open_settings("services", "llm", cx)
+                                    }),
+                                ),
+                            ),
+                    )
+                }
+                "polishFailed" if !r.raw_transcript.trim().is_empty() => {
+                    let amber = Hsla::from(rgb(if p.dark { 0xfbbf24 } else { 0xd97706 }));
+                    let repolish_id = r.id.clone();
+                    Some(
+                        row()
+                            .flex_shrink_0()
+                            .gap(dp(10.))
+                            .px(dp(12.))
+                            .py(dp(8.))
+                            .rounded(radius::inner(radius::CARD, 12.))
+                            .bg(amber.opacity(if p.dark { 0.14 } else { 0.10 }))
+                            .border_1()
+                            .border_color(amber.opacity(0.28))
+                            .child(icon("alert", 14., amber))
+                            .child(
+                                paragraph(super::polish_failure_hint(&r, self.lang), 12., p.text)
+                                    .flex_1(),
+                            )
+                            .child(
+                                p.button("history-retry-polish", self.t("history.repolish.title"))
+                                    .on_press(self.click(cx, move |s, _, cx| {
+                                        let original = s
+                                            .records
+                                            .iter()
+                                            .find(|v| v.id == repolish_id)
+                                            .and_then(|v| v.style_pack_id.as_ref());
+                                        let enabled =
+                                            || s.styles.iter().filter(|pack| pack.enabled);
+                                        let pack = enabled()
+                                            .find(|pack| Some(&pack.id) == original)
+                                            .or_else(|| {
+                                                enabled().find(|pack| {
+                                                    pack.id == s.prefs.active_style_pack_id
+                                                })
+                                            })
+                                            .or_else(|| enabled().next())
+                                            .map(|p| p.id.clone())
+                                            .unwrap_or_default();
+                                        s.history.polish.get_or_insert_with(|| Polishing {
+                                            pack,
+                                            ..Default::default()
+                                        });
+                                        s.history.tab = Tab::Polish;
+                                        s.history.content.set_offset(Point::default());
+                                        cx.notify();
+                                    })),
+                            ),
+                    )
+                }
+                _ => None,
+            });
         let has_audio = r.has_audio_recording == Some(true) && !self.history.audio_missing;
         let meta = row()
             .gap(dp(10.))
@@ -523,6 +616,12 @@ impl Workspace {
                     .truncate()
                     .hover_if_truncated_inset(p, 11., FontWeight::NORMAL, 16., style.clone()),
             )
+            .when_some(status_badge, |d, (text, bg, fg, hint)| {
+                let badge = div()
+                    .id("history-detail-status-badge")
+                    .child(p.badge(text).bg(bg).text_color(fg));
+                d.child(badge.when_some(hint, |el, tip| el.hover_label(tip)))
+            })
             .when(r.pipeline_mode.as_deref() == Some("multimodal"), |d| {
                 d.child(
                     p.badge(self.t("history.multimodalPipeline"))
@@ -722,6 +821,9 @@ impl Workspace {
             .child(crate::motion::Disclosure {
                 id: "history-audio-slot".into(),
                 body: audio_player.map(|player| div().pt(dp(12.)).child(player)),
+            })
+            .when_some(fallback_notice, |d, el| {
+                d.child(div().pt(dp(10.)).child(el))
             })
             .when(asr.is_some() || polish.is_some(), |d| {
                 d.child(

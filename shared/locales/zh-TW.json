@@ -667,7 +667,14 @@
       "replaced": "已替換",
       "noSelection": "未選取文字",
       "failed": "潤色失敗"
-    }
+    },
+    "insertedRawFallback": "已插入原文 · 潤色失敗",
+    "pasteSentRawFallback": "已貼上原文 · 潤色失敗",
+    "copiedRawFallback": "已複製原文 · 潤色失敗",
+    "savedRawFallback": "已儲存原文 · 潤色失敗",
+    "styleSwitchMissingLlmTitle": "已切換至「{{style}}」· 未設定語言模型",
+    "styleSwitchMissingLlmBody": "目前沒有可用的語言模型渠道，口述時將保留原文輸出。",
+    "styleSwitchConfigureLlm": "設定語言模型"
   },
   "selectionPolishPreview": {
     "title": "選區潤色預覽",
@@ -1157,7 +1164,8 @@
       "emptyTranscript": "未辨識到語音",
       "transcribeFailed": "辨識失敗",
       "polishFailed": "處理失敗",
-      "insertFailed": "插入失敗"
+      "insertFailed": "插入失敗",
+      "llmNotConfigured": "未設定語言模型"
     },
     "audioRetranscribeHint": "已保留原錄音，可播放或重新轉錄。",
     "audioPlayableHint": "已保留原錄音。",
@@ -1212,7 +1220,17 @@
     "confirmClearLocal": "永久清空本機歷史記錄？OpenLess 也會嘗試刪除相關錄音。速記與累計活動資料會保留。若已開啟加密同步，已同步的文字記錄也可能從其他裝置刪除。",
     "confirmDeleteLocal": "永久刪除這筆記錄？OpenLess 也會嘗試刪除本機上的相關錄音。若已開啟加密同步，已同步的文字記錄也可能從其他裝置刪除。",
     "cleared": "已清空歷史",
-    "deleted": "已刪除記錄"
+    "deleted": "已刪除記錄",
+    "failedBadge": {
+      "llmNotConfigured": "未設定模型 · 原文",
+      "polishFailed": "潤色失敗 · 原文"
+    },
+    "failedHint": {
+      "llmNotConfigured": "未設定可用的語言模型渠道，本次已保留原文輸出。前往設定後可重新潤色。",
+      "polishFailed": "潤色請求失敗，已保留並輸出原文。可檢查語言模型渠道後重新潤色。",
+      "insertOutcomeUnknown": "未能確認目標應用程式是否已接收文字，請先檢查輸入框再決定是否重送。",
+      "insertTargetChanged": "目標輸入框已切換或失效，文字未寫入新視窗，已保留在歷史記錄中。"
+    }
   },
   "vocabLearning": {
     "open": "記住詞彙",
@@ -1294,7 +1312,10 @@
       "deleteLearnedTarget": "{{count}} 條自動收集的規則",
       "deleteScope": "刪除目標：{{target}}。從本機刪除這些規則？若已開啟加密同步，刪除可能同步到其他裝置。此操作無法復原。",
       "deleteIncomplete": "請重試以刪除剩餘的 {{count}} 條糾正規則。",
-      "deleted": "已刪除糾正規則"
+      "deleted": "已刪除糾正規則",
+      "regexToggle": "正則",
+      "regexHint": "正則模式：用 $1 / ${name} 引用擷取群組，用 $$ 表示字面 $。",
+      "invalidRegex": "正則規則無效：{{detail}}"
     },
     "presets": {
       "title": "場景預設",

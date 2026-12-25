@@ -667,7 +667,14 @@
       "replaced": "Reemplazado",
       "noSelection": "Sin texto seleccionado",
       "failed": "Error al mejorar"
-    }
+    },
+    "insertedRawFallback": "Original insertado · Pulido fallido",
+    "pasteSentRawFallback": "Original pegado · Pulido fallido",
+    "copiedRawFallback": "Original copiado · Pulido fallido",
+    "savedRawFallback": "Original guardado · Pulido fallido",
+    "styleSwitchMissingLlmTitle": "Cambiado a {{style}} · Sin LLM",
+    "styleSwitchMissingLlmBody": "No hay ningún canal de modelo de lenguaje disponible; se mantendrá el texto original.",
+    "styleSwitchConfigureLlm": "Configurar LLM"
   },
   "selectionPolishPreview": {
     "title": "Vista previa del texto mejorado",
@@ -1157,7 +1164,8 @@
       "emptyTranscript": "No se reconoció voz",
       "transcribeFailed": "Error de transcripción",
       "polishFailed": "Error de procesamiento",
-      "insertFailed": "Error de inserción"
+      "insertFailed": "Error de inserción",
+      "llmNotConfigured": "LLM no configurado"
     },
     "audioRetranscribeHint": "Grabación original conservada. Puedes reproducirla o volver a transcribirla.",
     "audioPlayableHint": "Grabación original conservada.",
@@ -1212,7 +1220,17 @@
     "confirmClearLocal": "Permanently clear history on this device? OpenLess also attempts to remove the associated recordings. Quick Notes and cumulative activity are kept. If encrypted sync is enabled, deletion of synced text can reach other devices.",
     "confirmDeleteLocal": "Permanently delete this entry? OpenLess also attempts to remove any associated recording from this device. If encrypted sync is enabled, deletion of synced text can reach other devices.",
     "cleared": "History cleared",
-    "deleted": "Entry deleted"
+    "deleted": "Entry deleted",
+    "failedBadge": {
+      "llmNotConfigured": "Sin LLM · Original",
+      "polishFailed": "Pulido fallido · Original"
+    },
+    "failedHint": {
+      "llmNotConfigured": "No había un canal de modelo configurado, así que se conservó el texto original. Configura uno en Ajustes para volver a pulir.",
+      "polishFailed": "El pulido falló y se conservó el texto original. Revisa el canal del modelo y vuelve a intentarlo.",
+      "insertOutcomeUnknown": "No se pudo confirmar si la aplicación destino recibió el texto. Comprueba el campo antes de reenviar.",
+      "insertTargetChanged": "El campo destino cambió o dejó de estar disponible. No se escribió nada en la nueva ventana; quedó guardado en el historial."
+    }
   },
   "vocabLearning": {
     "open": "Recordar una palabra",
@@ -1294,7 +1312,10 @@
       "deleteLearnedTarget": "{{count}} automatically collected rules",
       "deleteScope": "Target: {{target}}. Remove these rules from this device? If encrypted sync is enabled, the deletion can sync to other devices. This cannot be undone.",
       "deleteIncomplete": "Retry to delete the remaining correction rules ({{count}}).",
-      "deleted": "Correction rules deleted"
+      "deleted": "Correction rules deleted",
+      "regexToggle": "Regex",
+      "regexHint": "Modo regex: usa $1 / ${name} para capturas y $$ para un $ literal.",
+      "invalidRegex": "Regla regex no válida: {{detail}}"
     },
     "presets": {
       "title": "Preajustes por contexto",

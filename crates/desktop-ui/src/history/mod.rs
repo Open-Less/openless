@@ -217,6 +217,88 @@ fn source_available(record: &DictationSession) -> bool {
     ) && !record.raw_transcript.is_empty()
 }
 
+pub(super) fn history_error_badge(
+    r: &DictationSession,
+    lang: Language,
+    p: Palette,
+) -> Option<(SharedString, Hsla, Hsla, Option<SharedString>)> {
+    let code = r.error_code.as_deref()?;
+    let amber = Hsla::from(rgb(if p.dark { 0xfbbf24 } else { 0xd97706 }));
+    let bg_alpha = if p.dark { 0.18 } else { 0.12 };
+    match code {
+        "llmNotConfigured" => Some((
+            lang.t("history.failedBadge.llmNotConfigured"),
+            amber.opacity(bg_alpha),
+            amber,
+            Some(lang.t("history.failedHint.llmNotConfigured")),
+        )),
+        "polishFailed" => {
+            if r.final_text.trim().is_empty() {
+                Some((
+                    lang.t("history.failedStatus.polishFailed"),
+                    p.red.opacity(bg_alpha),
+                    p.red,
+                    Some(polish_failure_hint(r, lang)),
+                ))
+            } else {
+                Some((
+                    lang.t("history.failedBadge.polishFailed"),
+                    amber.opacity(bg_alpha),
+                    amber,
+                    Some(polish_failure_hint(r, lang)),
+                ))
+            }
+        }
+        "transcribeFailed" => Some((
+            lang.t("history.failedStatus.transcribeFailed"),
+            p.red.opacity(bg_alpha),
+            p.red,
+            provider_failure_hint(r, lang),
+        )),
+        "recordingFailed" => Some((
+            lang.t("history.failedStatus.recordingFailed"),
+            p.red.opacity(bg_alpha),
+            p.red,
+            None,
+        )),
+        "emptyTranscript" => Some((
+            lang.t("history.failedStatus.emptyTranscript"),
+            p.surface,
+            p.muted,
+            None,
+        )),
+        "insertOutcomeUnknown" => Some((
+            lang.t("history.failedStatus.insertFailed"),
+            amber.opacity(bg_alpha),
+            amber,
+            Some(lang.t("history.failedHint.insertOutcomeUnknown")),
+        )),
+        "insertTargetChanged" => Some((
+            lang.t("history.failedStatus.insertFailed"),
+            amber.opacity(bg_alpha),
+            amber,
+            Some(lang.t("history.failedHint.insertTargetChanged")),
+        )),
+        "insertFailed" => Some((
+            lang.t("history.failedStatus.insertFailed"),
+            p.red.opacity(bg_alpha),
+            p.red,
+            None,
+        )),
+        "cancelled" => Some((lang.t("quickNote.cancelledTitle"), p.surface, p.muted, None)),
+        _ => None,
+    }
+}
+
+fn provider_failure_hint(r: &DictationSession, lang: Language) -> Option<SharedString> {
+    r.provider_failure
+        .map(|failure| crate::error_map::format_channel_test_hint(&lang, failure.as_str()))
+}
+
+fn polish_failure_hint(r: &DictationSession, lang: Language) -> SharedString {
+    provider_failure_hint(r, lang).unwrap_or_else(|| lang.t("history.failedHint.polishFailed"))
+}
+
 fn image_label(l: Language, n: u32) -> SharedString {
     let digit = |i: u32| {
         "零一二三四五六七八九"
@@ -861,19 +943,27 @@ impl Workspace {
                     )
                     .child({
                         let style_label = self.history_style(r);
-                        row().min_w_0().child(
-                            p.badge(style_label.clone())
-                                .max_w_full()
-                                .min_w_0()
-                                .truncate()
-                                .hover_if_truncated_inset(
-                                    p,
-                                    11.,
-                                    FontWeight::NORMAL,
-                                    16.,
-                                    style_label,
-                                ),
-                        )
+                        let status_badge = history_error_badge(r, self.lang, p);
+                        row()
+                            .min_w_0()
+                            .gap(dp(6.))
+                            .flex_wrap()
+                            .child(
+                                p.badge(style_label.clone())
+                                    .max_w_full()
+                                    .min_w_0()
+                                    .truncate()
+                                    .hover_if_truncated_inset(
+                                        p,
+                                        11.,
+                                        FontWeight::NORMAL,
+                                        16.,
+                                        style_label,
+                                    ),
+                            )
+                            .when_some(status_badge, |d, (text, bg, fg, _)| {
+                                d.child(p.badge(text).bg(bg).text_color(fg))
+                            })
                     }),
             )
             .on_press(Self::ws_click(ws, move |s, w, cx| {
