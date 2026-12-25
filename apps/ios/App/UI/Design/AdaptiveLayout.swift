@@ -568,24 +568,25 @@ struct AdaptiveTraitObserver: UIViewRepresentable {
         UIResponder.keyboardWillChangeFrameNotification,
         UIResponder.keyboardWillHideNotification,
       ]
+      let frameKey = UIResponder.keyboardFrameEndUserInfoKey
       for name in names {
+        let hiding = name == UIResponder.keyboardWillHideNotification
         let token = center.addObserver(forName: name, object: nil, queue: .main) { [weak self] note in
+          let endFrame = note.userInfo?[frameKey] as? CGRect
           Task { @MainActor [weak self] in
-            self?.handleKeyboardNotification(note)
+            self?.handleKeyboardFrame(endFrame, hiding: hiding)
           }
         }
         keyboardNotificationTokens.append(token)
       }
     }
 
-    private func handleKeyboardNotification(_ notification: Notification) {
-      if notification.name == UIResponder.keyboardWillHideNotification {
+    private func handleKeyboardFrame(_ endFrame: CGRect?, hiding: Bool) {
+      if hiding {
         publishKeyboardHeight(0)
         return
       }
-      guard let window,
-            let endFrame = notification.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? CGRect
-      else {
+      guard let window, let endFrame else {
         reportDockedKeyboardFromGuide()
         return
       }
