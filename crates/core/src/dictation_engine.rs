@@ -2421,14 +2421,15 @@ async fn retry_transcription_from_archive(
     plan: ReplayPlan,
     replay_pacing: bool,
 ) -> Result<AsrAttempt, AsrReplayFailure> {
-    let segments = crate::long_recording::replay_segments(provider_type, total_bytes);
-    if segments.len() <= 1 {
-        let Some(&(offset, total)) = segments.first() else {
-            return Err(AsrReplayFailure::without_label(BackendError::new(
-                BackendErrorCode::Persistence,
-                "longRecordingArchiveIncomplete",
-            )));
-        };
+    let mut segments = crate::long_recording::replay_segments(provider_type, total_bytes);
+    let Some(first) = segments.next() else {
+        return Err(AsrReplayFailure::without_label(BackendError::new(
+            BackendErrorCode::Persistence,
+            "longRecordingArchiveIncomplete",
+        )));
+    };
+    let Some(second) = segments.next() else {
+        let (offset, total) = first;
         let len = usize::try_from(total).map_err(|_| {
             AsrReplayFailure::without_label(BackendError::new(
                 BackendErrorCode::Persistence,
@@ -2457,11 +2458,11 @@ async fn retry_transcription_from_archive(
             replay_pacing,
         )
         .await;
-    }
+    };
     let mut text = String::new();
     let mut label = None;
     let mut metadata = crate::ports::TranscriptMetadata::default();
-    for (offset, seg_len) in segments {
+    for (offset, seg_len) in [first, second].into_iter().chain(segments) {
         if session.cancelled.load(Ordering::Acquire) {
             return Err(AsrReplayFailure::new(
                 cancelled_error("dictation was cancelled before retry segment read"),
@@ -7411,6 +7412,335 @@ mod tests {
                 961_600
             )
         );
+    }
+
+    #[tokio::test]
+    async fn retry_transcription_from_archive_handles_extreme_u64_errors_and_cancellation_lazily() {
+        struct ScriptedHugeArchive {
+            total_bytes: u64,
+            fail_at_call: usize,
+            range_calls: Mutex<Vec<(u64, usize)>>,
+        }
+        impl RecordingArchive for ScriptedHugeArchive {
+            fn is_available(&self) -> bool {
+                true
+            }
+            fn pcm_byte_len(&self) -> BoxFuture<'static, Result<u64, BackendError>> {
+                let len = self.total_bytes;
+                Box::pin(async move { Ok(len) })
+            }
+            fn read_pcm(&self) -> BoxFuture<'static, Result<Vec<u8>, BackendError>> {
+                Box::pin(async {
+                    Err(BackendError::new(
+                        BackendErrorCode::Internal,
+                        "retry must use read_pcm_range",
+                    ))
+                })
+            }
+            fn read_pcm_range(
+                &self,
+                offset: u64,
+                len: usize,
+            ) -> BoxFuture<'static, Result<Vec<u8>, BackendError>> {
+                let mut calls = self.range_calls.lock().unwrap();
+                let call_index = calls.len();
+                calls.push((offset, len));
+                let fail_at = self.fail_at_call;
+                Box::pin(async move {
+                    if call_index == fail_at {
+                        Err(BackendError::new(BackendErrorCode::Persistence, "boom-range"))
+                    } else {
+                        Ok(vec![1u8; len])
+                    }
+                })
+            }
+            fn discard(&self) -> BoxFuture<'static, Result<(), BackendError>> {
+                Box::pin(async { Ok(()) })
+            }
+        }
+        struct LabeledSession {
+            label: crate::auxiliary::AsrCallLabel,
+            cancel_session: Option<Arc<PipelineSession>>,
+        }
+        impl AudioConsumer for LabeledSession {
+            fn consume_pcm_chunk(&self, _pcm: &[u8]) {}
+        }
+        impl TranscriptionSession for LabeledSession {
+            fn asr_call_label(&self) -> Option<crate::auxiliary::AsrCallLabel> {
+                Some(self.label.clone())
+            }
+            fn finish(&self) -> BoxFuture<'static, Result<TranscriptOutput, BackendError>> {
+                if let Some(session) = &self.cancel_session {
+                    session.cancelled.store(true, Ordering::Release);
+                }
+                Box::pin(async {
+                    Ok(TranscriptOutput {
+                        text: "seg1".into(),
+                        duration_ms: 60_000,
+                    })
+                })
+            }
+            fn cancel(&self) -> BoxFuture<'static, Result<(), BackendError>> {
+                Box::pin(async { Ok(()) })
+            }
+        }
+        struct LabeledPrepared {
+            label: crate::auxiliary::AsrCallLabel,
+            cancel_after_first: Option<Arc<PipelineSession>>,
+        }
+        impl PreparedTranscription for LabeledPrepared {
+            fn start(
+                &self,
+                _partials: Arc<dyn TextStreamSink>,
+            ) -> BoxFuture<'static, Result<Arc<dyn TranscriptionSession>, BackendError>> {
+                let label = self.label.clone();
+                let cancel_session = self.cancel_after_first.clone();
+                Box::pin(async move {
+                    Ok(Arc::new(LabeledSession {
+                        label,
+                        cancel_session,
+                    }) as Arc<dyn TranscriptionSession>)
+                })
+            }
+        }
+
+        let chunk = crate::long_recording::RECOVERY_CHUNK_BYTES;
+        let progress: Arc<dyn EngineProgressSink> = Arc::new(RecordingProgress::default());
+
+        for provider in ["volcengine", "whisper"] {
+            let expected_label =
+                crate::auxiliary::AsrCallLabel::new(provider, Some("v1".into()));
+
+            // Empty archive returns incomplete error without issuing range reads.
+            let empty_archive = Arc::new(ScriptedHugeArchive {
+                total_bytes: 0,
+                fail_at_call: usize::MAX,
+                range_calls: Mutex::new(Vec::new()),
+            });
+            let session = Arc::new(PipelineSession::new(raw_dictation_context()));
+            let (err, label) = retry_transcription_from_archive(
+                Arc::new(LabeledPrepared {
+                    label: expected_label.clone(),
+                    cancel_after_first: None,
+                }),
+                session,
+                SessionId::new(),
+                Arc::clone(&progress),
+                empty_archive.clone(),
+                0,
+                provider,
+                ReplayPlan::Retry,
+                false,
+            )
+            .await
+            .unwrap_err()
+            .into_parts();
+            assert_eq!(err.code, BackendErrorCode::Persistence);
+            assert_eq!(err.message, "longRecordingArchiveIncomplete");
+            assert!(label.is_none());
+            assert!(empty_archive.range_calls.lock().unwrap().is_empty());
+
+            // Pre-cancelled huge archive returns Cancelled without issuing range reads.
+            let cancelled_archive = Arc::new(ScriptedHugeArchive {
+                total_bytes: u64::MAX,
+                fail_at_call: 0,
+                range_calls: Mutex::new(Vec::new()),
+            });
+            let session = Arc::new(PipelineSession::new(raw_dictation_context()));
+            session.cancelled.store(true, Ordering::Release);
+            let (err, label) = retry_transcription_from_archive(
+                Arc::new(LabeledPrepared {
+                    label: expected_label.clone(),
+                    cancel_after_first: None,
+                }),
+                session,
+                SessionId::new(),
+                Arc::clone(&progress),
+                cancelled_archive.clone(),
+                u64::MAX,
+                provider,
+                ReplayPlan::Retry,
+                false,
+            )
+            .await
+            .unwrap_err()
+            .into_parts();
+            assert_eq!(err.code, BackendErrorCode::Cancelled);
+            assert!(label.is_none());
+            assert!(cancelled_archive.range_calls.lock().unwrap().is_empty());
+
+            // Read error on first segment stops immediately after one ranged read.
+            let first_fail = Arc::new(ScriptedHugeArchive {
+                total_bytes: u64::MAX,
+                fail_at_call: 0,
+                range_calls: Mutex::new(Vec::new()),
+            });
+            let session = Arc::new(PipelineSession::new(raw_dictation_context()));
+            let (err, label) = retry_transcription_from_archive(
+                Arc::new(LabeledPrepared {
+                    label: expected_label.clone(),
+                    cancel_after_first: None,
+                }),
+                session,
+                SessionId::new(),
+                Arc::clone(&progress),
+                first_fail.clone(),
+                u64::MAX,
+                provider,
+                ReplayPlan::Retry,
+                false,
+            )
+            .await
+            .unwrap_err()
+            .into_parts();
+            assert_eq!(err.code, BackendErrorCode::Persistence);
+            assert_eq!(err.message, "boom-range");
+            assert!(label.is_none());
+            assert_eq!(*first_fail.range_calls.lock().unwrap(), vec![(0, chunk)]);
+
+            // Read error on second segment preserves the label from the first segment.
+            let second_fail = Arc::new(ScriptedHugeArchive {
+                total_bytes: u64::MAX,
+                fail_at_call: 1,
+                range_calls: Mutex::new(Vec::new()),
+            });
+            let session = Arc::new(PipelineSession::new(raw_dictation_context()));
+            let (err, label) = retry_transcription_from_archive(
+                Arc::new(LabeledPrepared {
+                    label: expected_label.clone(),
+                    cancel_after_first: None,
+                }),
+                session,
+                SessionId::new(),
+                Arc::clone(&progress),
+                second_fail.clone(),
+                u64::MAX,
+                provider,
+                ReplayPlan::Retry,
+                false,
+            )
+            .await
+            .unwrap_err()
+            .into_parts();
+            assert_eq!(err.code, BackendErrorCode::Persistence);
+            assert_eq!(err.message, "boom-range");
+            assert_eq!(label, Some(expected_label.clone()));
+            assert_eq!(
+                *second_fail.range_calls.lock().unwrap(),
+                vec![(0, chunk), (chunk as u64, chunk)]
+            );
+
+            // Cancellation triggered during segment 1 stops before segment 2 and preserves segment 1's label.
+            let cancel_second = Arc::new(ScriptedHugeArchive {
+                total_bytes: u64::MAX,
+                fail_at_call: usize::MAX,
+                range_calls: Mutex::new(Vec::new()),
+            });
+            let session = Arc::new(PipelineSession::new(raw_dictation_context()));
+            let (err, label) = retry_transcription_from_archive(
+                Arc::new(LabeledPrepared {
+                    label: expected_label.clone(),
+                    cancel_after_first: Some(Arc::clone(&session)),
+                }),
+                session,
+                SessionId::new(),
+                Arc::clone(&progress),
+                cancel_second.clone(),
+                u64::MAX,
+                provider,
+                ReplayPlan::Retry,
+                false,
+            )
+            .await
+            .unwrap_err()
+            .into_parts();
+            assert_eq!(err.code, BackendErrorCode::Cancelled);
+            assert_eq!(label, Some(expected_label));
+            assert_eq!(*cancel_second.range_calls.lock().unwrap(), vec![(0, chunk)]);
+        }
+    }
+
+    #[tokio::test]
+    async fn local_standby_handles_extreme_u64_archive_without_eager_allocation() {
+        struct FailingHugeStandbyArchive {
+            range_calls: Mutex<Vec<(u64, usize)>>,
+        }
+        impl RecordingArchive for FailingHugeStandbyArchive {
+            fn is_available(&self) -> bool {
+                true
+            }
+            fn pcm_byte_len(&self) -> BoxFuture<'static, Result<u64, BackendError>> {
+                Box::pin(async { Ok(u64::MAX) })
+            }
+            fn read_pcm(&self) -> BoxFuture<'static, Result<Vec<u8>, BackendError>> {
+                Box::pin(async {
+                    Err(BackendError::new(
+                        BackendErrorCode::Internal,
+                        "local standby must use read_pcm_range",
+                    ))
+                })
+            }
+            fn read_pcm_range(
+                &self,
+                offset: u64,
+                len: usize,
+            ) -> BoxFuture<'static, Result<Vec<u8>, BackendError>> {
+                self.range_calls.lock().unwrap().push((offset, len));
+                Box::pin(async {
+                    Err(BackendError::new(BackendErrorCode::Persistence, "boom-range"))
+                })
+            }
+            fn discard(&self) -> BoxFuture<'static, Result<(), BackendError>> {
+                Box::pin(async { Ok(()) })
+            }
+        }
+
+        let chunk = crate::long_recording::RECOVERY_CHUNK_BYTES;
+        for provider in ["volcengine", "whisper-local"] {
+            let archive = Arc::new(FailingHugeStandbyArchive {
+                range_calls: Mutex::new(Vec::new()),
+            });
+            let engine = Arc::new(RoutedTranscriber {
+                outputs: Mutex::new(std::collections::HashMap::new()),
+                started: Arc::new(Mutex::new(Vec::new())),
+                delays: std::collections::HashMap::new(),
+            });
+            let mut context = (*raw_dictation_context()).clone();
+            let mut fallback = context.asr.clone();
+            fallback.provider_type = provider.into();
+            context.asr_fallback = Some(fallback);
+            let context = Arc::new(context);
+            let session = Arc::new(PipelineSession::new(Arc::clone(&context)));
+            let standby =
+                LocalStandby::new(engine, context, session, SessionId::new(), archive.clone());
+            assert!(standby.result().await.is_none());
+            assert_eq!(*archive.range_calls.lock().unwrap(), vec![(0, chunk)]);
+
+            let cancelled_archive = Arc::new(FailingHugeStandbyArchive {
+                range_calls: Mutex::new(Vec::new()),
+            });
+            let engine = Arc::new(RoutedTranscriber {
+                outputs: Mutex::new(std::collections::HashMap::new()),
+                started: Arc::new(Mutex::new(Vec::new())),
+                delays: std::collections::HashMap::new(),
+            });
+            let mut context = (*raw_dictation_context()).clone();
+            let mut fallback = context.asr.clone();
+            fallback.provider_type = provider.into();
+            context.asr_fallback = Some(fallback);
+            let context = Arc::new(context);
+            let session = Arc::new(PipelineSession::new(Arc::clone(&context)));
+            session.cancelled.store(true, Ordering::Release);
+            let standby = LocalStandby::new(
+                engine,
+                context,
+                session,
+                SessionId::new(),
+                cancelled_archive.clone(),
+            );
+            assert!(standby.result().await.is_none());
+            assert!(cancelled_archive.range_calls.lock().unwrap().is_empty());
+        }
     }
 
     mod auxiliary_capture;

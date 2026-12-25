@@ -558,7 +558,7 @@ impl AuxiliaryService {
             AsrCallLabel::new(context.asr.provider_type.clone(), context.asr.model.clone());
         let segments =
             crate::long_recording::replay_segments(&context.asr.provider_type, total_bytes);
-        let chunked = segments.len() > 1;
+        let chunked = segments.has_multiple();
         let mut combined = RetranscriptionResult {
             text: String::new(),
             source_text: None,
@@ -604,7 +604,7 @@ impl AuxiliaryService {
         &self,
         request: RetranscriptionRequest,
         total_bytes: u64,
-        segments: Vec<(u64, u64)>,
+        segments: crate::long_recording::ReplaySegments,
     ) -> Result<RetranscriptionResult, RetranscriptionFailure> {
         let context = self
             .capture_omni_retranscription_context(
@@ -2081,5 +2081,132 @@ mod tests {
             .unwrap();
         assert_eq!(chunks_received.load(Ordering::Acquire), 1);
         assert_eq!(cancels.load(Ordering::Acquire), 1);
+    }
+
+    #[tokio::test]
+    async fn retranscribe_archive_handles_extreme_u64_lazily_on_asr_and_omni_channels() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        struct FailingHugeArchive {
+            total_bytes: u64,
+            read_pcm_calls: AtomicUsize,
+            range_calls: std::sync::Mutex<Vec<(u64, usize)>>,
+        }
+        impl crate::ports::RecordingArchive for FailingHugeArchive {
+            fn is_available(&self) -> bool {
+                true
+            }
+            fn pcm_byte_len(&self) -> BoxFuture<'static, Result<u64, BackendError>> {
+                let len = self.total_bytes;
+                Box::pin(async move { Ok(len) })
+            }
+            fn read_pcm(&self) -> BoxFuture<'static, Result<Vec<u8>, BackendError>> {
+                self.read_pcm_calls.fetch_add(1, Ordering::AcqRel);
+                Box::pin(async {
+                    Err(BackendError::new(
+                        BackendErrorCode::Internal,
+                        "retranscribe_archive must use read_pcm_range",
+                    ))
+                })
+            }
+            fn read_pcm_range(
+                &self,
+                offset: u64,
+                len: usize,
+            ) -> BoxFuture<'static, Result<Vec<u8>, BackendError>> {
+                self.range_calls.lock().unwrap().push((offset, len));
+                Box::pin(async {
+                    Err(BackendError::new(BackendErrorCode::Persistence, "boom-range"))
+                })
+            }
+            fn discard(&self) -> BoxFuture<'static, Result<(), BackendError>> {
+                Box::pin(async { Ok(()) })
+            }
+        }
+
+        let chunk = crate::long_recording::RECOVERY_CHUNK_BYTES;
+        for provider in ["volcengine", "groq"] {
+            let (dir, mut service) = service(
+                Arc::new(FixtureTextPolisher::successful("unused")),
+                Arc::new(FixtureTranscriptionEngine::successful("unused", 0)),
+            );
+            service.preferences = Arc::new(
+                PreferencesStore::open(
+                    dir.path().join("preferences.json"),
+                    &crate::PlatformProfile::portable(),
+                )
+                .unwrap(),
+            );
+            service
+                .preferences
+                .update(|prefs| prefs.active_asr_provider = provider.into())
+                .unwrap();
+
+            let archive = Arc::new(FailingHugeArchive {
+                total_bytes: u64::MAX - 1,
+                read_pcm_calls: AtomicUsize::new(0),
+                range_calls: std::sync::Mutex::new(Vec::new()),
+            });
+            let failure = service
+                .retranscribe_archive(RetranscriptionRequest {
+                    archive: archive.clone(),
+                    pipeline_mode: None,
+                    style_pack_id: None,
+                    omni_provider_id: None,
+                    translation_active: false,
+                    front_app: None,
+                })
+                .await
+                .unwrap_err();
+            assert_eq!(failure.error.code, BackendErrorCode::Persistence);
+            assert_eq!(failure.error.message, "boom-range");
+            assert_eq!(
+                failure.attempted_asr.as_ref().map(|label| label.provider.as_str()),
+                Some(provider)
+            );
+            assert_eq!(archive.read_pcm_calls.load(Ordering::Acquire), 0);
+            assert_eq!(*archive.range_calls.lock().unwrap(), vec![(0, chunk)]);
+        }
+
+        let credentials = Arc::new(InMemoryCredentialStore::default());
+        write_omni_secret(
+            &credentials,
+            "dashscope-omni",
+            crate::credentials::OMNI_API_KEY_ACCOUNT,
+            "omni-secret",
+        )
+        .await;
+        write_omni_secret(
+            &credentials,
+            "dashscope-omni",
+            crate::credentials::OMNI_ENDPOINT_ACCOUNT,
+            "http://127.0.0.1:9",
+        )
+        .await;
+        let (_dir, service) = service_with_credentials(
+            Arc::new(FixtureTextPolisher::successful("unused")),
+            Arc::new(FixtureTranscriptionEngine::successful("unused", 0)),
+            credentials,
+        );
+        let omni_archive = Arc::new(FailingHugeArchive {
+            total_bytes: u64::MAX - 1,
+            read_pcm_calls: AtomicUsize::new(0),
+            range_calls: std::sync::Mutex::new(Vec::new()),
+        });
+        let failure = service
+            .retranscribe_archive(RetranscriptionRequest {
+                archive: omni_archive.clone(),
+                pipeline_mode: Some("multimodal".into()),
+                style_pack_id: Some(BUILTIN_STYLE_PACK_LIGHT_ID.into()),
+                omni_provider_id: Some("dashscope-omni".into()),
+                translation_active: false,
+                front_app: None,
+            })
+            .await
+            .unwrap_err();
+        assert_eq!(failure.error.code, BackendErrorCode::Persistence);
+        assert_eq!(failure.error.message, "boom-range");
+        assert_eq!(omni_archive.read_pcm_calls.load(Ordering::Acquire), 0);
+        assert_eq!(*omni_archive.range_calls.lock().unwrap(), vec![(0, chunk)]);
     }
 }
