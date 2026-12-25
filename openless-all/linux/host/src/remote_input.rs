@@ -359,7 +359,7 @@ fn start_avahi_publisher(port: u16) -> Option<MdnsShutdown> {
     }
     let mut child = tokio::process::Command::new("avahi-publish-service")
         .arg(format!("OpenLess-Remote@{port}"))
-        .arg(openless_core::REMOTE_INPUT_MDNS_SERVICE_TYPE.trim_end_matches('.'))
+        .arg(avahi_service_type())
         .arg(port.to_string())
         .arg("openless=remote1")
         .stdin(std::process::Stdio::null())
@@ -377,6 +377,21 @@ fn start_avahi_publisher(port: u16) -> Option<MdnsShutdown> {
         }
         _ => None,
     }
+}
+
+#[cfg(target_os = "linux")]
+fn avahi_service_type() -> &'static str {
+    // Avahi accepts the domain separately, unlike the raw DNS-SD responder.
+    openless_core::REMOTE_INPUT_MDNS_SERVICE_TYPE.trim_end_matches('.').trim_end_matches(".local")
+}
+
+#[cfg(target_os = "linux")]
+fn avahi_service_args(message: dbus::Message, port: u16) -> dbus::Message {
+    // AddService takes nine top-level arguments (iiussssqaay), not structs.
+    message.append3(-1i32, -1i32, 0u32)
+        .append2(format!("OpenLess-Remote@{port}"), avahi_service_type())
+        .append2("", "") // default domain and host
+        .append2(port, vec![b"openless=remote1".to_vec()])
 }
 
 /// Register the service with a running avahi-daemon over the system D-Bus
@@ -404,23 +419,14 @@ fn publish_via_avahi_dbus(port: u16) -> Option<MdnsShutdown> {
         .ok()?
         .read1()
         .ok()?;
-    let service = openless_core::REMOTE_INPUT_MDNS_SERVICE_TYPE.trim_end_matches('.');
-    let txt: Vec<Vec<u8>> = vec![b"openless=remote1".to_vec()];
     connection
         .send_with_reply_and_block(
-            dbus::Message::new_method_call(
+            avahi_service_args(dbus::Message::new_method_call(
                 AVAHI_DEST,
                 &group_path,
                 AVAHI_GROUP_IFACE,
                 "AddService",
-            )
-            .expect("static Avahi method call")
-            // interface=-1 (all), protocol=-1 (unspecified), flags=0,
-            // name, type, domain="" (default .local), host="" (default),
-            // port, TXT records.
-            .append1((-1i32, -1i32, 0u32, format!("OpenLess-Remote@{port}")))
-            .append1((service.to_string(), String::new(), String::new()))
-            .append1((port, txt)),
+            ).expect("static Avahi method call"), port),
             Duration::from_secs(5),
         )
         .ok()?;
@@ -1672,6 +1678,23 @@ mod tests {
 
 #[cfg(all(test, target_os = "linux"))]
 mod mdns_bind_tests {
+    #[test]
+    fn avahi_add_service_has_flat_arguments() {
+        let call = dbus::Message::new_method_call("org.freedesktop.Avahi", "/test",
+            "org.freedesktop.Avahi.EntryGroup", "AddService").unwrap();
+        let msg = super::avahi_service_args(call, 1234);
+        let mut args = msg.iter_init();
+        assert_eq!(args.read::<i32>().unwrap(), -1);
+        assert_eq!(args.read::<i32>().unwrap(), -1);
+        assert_eq!(args.read::<u32>().unwrap(), 0);
+        for expected in ["OpenLess-Remote@1234", "_openless-remote._tcp", "", ""] {
+            assert_eq!(args.read::<String>().unwrap(), expected);
+        }
+        assert_eq!(args.read::<u16>().unwrap(), 1234);
+        assert_eq!(args.read::<Vec<Vec<u8>>>().unwrap(), vec![b"openless=remote1".to_vec()]);
+        assert_eq!(args.arg_type(), dbus::arg::ArgType::Invalid);
+    }
+
     #[test]
     fn mdns_membership_requires_one_success_and_attempts_all_ipv4_interfaces() {
         use std::io::ErrorKind;
