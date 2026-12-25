@@ -1864,7 +1864,7 @@ fn wav_archiver_write_failure_truncates_partial_frame_and_latches_error() {
     {
         let mut archiver = WavArchiver::create(&path).unwrap();
         archiver.append(&[1, 2, 3, 4]).unwrap();
-        archiver.file = std::fs::File::open(&path).unwrap();
+        archiver.file = Some(std::fs::File::open(&path).unwrap());
         let err = archiver.append(&[5, 6, 7, 8]).unwrap_err();
         assert!(!err.is_empty());
         assert_eq!(archiver.append(&[9, 10]).unwrap_err(), err);
@@ -1885,11 +1885,12 @@ fn wav_archiver_failure_finalizes_retained_prefix_without_clearing_error() {
         archiver.append(&pcm).unwrap();
         let before = std::fs::read(&path).unwrap();
         assert_eq!(&before[40..44], &0u32.to_le_bytes());
-        archiver.file = std::fs::File::open(&path).unwrap();
+        archiver.file = Some(std::fs::File::open(&path).unwrap());
         let original_error = archiver.append(&[3, 4]).unwrap_err();
-        archiver.file = std::fs::OpenOptions::new().write(true).open(&path).unwrap();
-        archiver.file.seek(SeekFrom::End(0)).unwrap();
-        archiver.file.write_all(&[0x7f]).unwrap();
+        let mut raw_file = std::fs::OpenOptions::new().write(true).open(&path).unwrap();
+        raw_file.seek(SeekFrom::End(0)).unwrap();
+        raw_file.write_all(&[0x7f]).unwrap();
+        archiver.file = Some(raw_file);
         assert_eq!(archiver.append(&[5, 6]).unwrap_err(), original_error);
         if explicit_finalize {
             assert_eq!(archiver.finalize().unwrap_err(), original_error);
@@ -1912,10 +1913,10 @@ fn wav_archiver_header_repair_keeps_the_first_failure() {
     let path = archive_test_path("openless-archive-header-repair");
     let mut archiver = WavArchiver::create(&path).unwrap();
     archiver.append(&[1, 2, 3, 4]).unwrap();
-    archiver.file = std::fs::File::open(&path).unwrap();
+    archiver.file = Some(std::fs::File::open(&path).unwrap());
     let original_error = archiver.append(&[5, 6]).unwrap_err();
     assert_eq!(archiver.checkpoint_header().unwrap_err(), original_error);
-    archiver.file = std::fs::OpenOptions::new().write(true).open(&path).unwrap();
+    archiver.file = Some(std::fs::OpenOptions::new().write(true).open(&path).unwrap());
     assert_eq!(archiver.finalize().unwrap_err(), original_error);
     drop(archiver);
     let wav = std::fs::read(&path).unwrap();
@@ -1940,4 +1941,186 @@ fn wav_archive_writer_drop_finishes_and_backfills_wav_header() {
     assert_eq!(&wav[44..], &[11, 22, 33, 44, 55, 66]);
     assert_eq!(u32::from_le_bytes(wav[40..44].try_into().unwrap()), 6);
     std::fs::remove_file(path).unwrap();
+}
+
+#[test]
+fn wav_archive_removes_empty_placeholder_when_stopped_before_first_frame() {
+    let empty_path = archive_test_path("openless-archive-empty");
+    let writer = WavArchiveWriter::create(&empty_path).unwrap();
+    let status = writer.status();
+    assert!(empty_path.exists());
+    writer.finish();
+    assert_eq!(status.written_bytes(), 0);
+    assert!(status.is_ok());
+    assert!(!empty_path.exists());
+
+    let overflow_path = archive_test_path("openless-archive-empty-overflow");
+    let writer = WavArchiveWriter::create_with_max_queue(&overflow_path, 8).unwrap();
+    let status = writer.status();
+    writer.append(&[1; 16]);
+    writer.finish();
+    assert_eq!(status.written_bytes(), 0);
+    assert!(!status.is_ok());
+    assert!(status.error().is_some());
+    assert!(!overflow_path.exists());
+}
+
+#[test]
+fn audio_processing_queue_full_and_disconnect_latch_archive_error() {
+    let frame = || RawAudioFrame {
+        captured_at: Instant::now(),
+        samples: vec![0.25; 160],
+        channels: 1,
+        input_sample_rate: TARGET_SAMPLE_RATE,
+        generation: 0,
+    };
+
+    // Overflow before any frame is archived removes the empty placeholder and keeps the error.
+    let empty_path = archive_test_path("openless-processing-full-empty");
+    let writer = WavArchiveWriter::create(&empty_path).unwrap();
+    let status = writer.status();
+    let state = StreamState::new();
+    state.register_archive_status(status.clone());
+    let stop_flag = AtomicBool::new(false);
+    let (error_tx, error_rx) = channel();
+    let (tx, _rx) = sync_channel(1);
+    let sender = AudioProcessingSender {
+        sender: tx,
+        backlog: Arc::new(AudioProcessingBacklog::default()),
+    };
+    enqueue_audio_frame(&sender, frame(), &state, &stop_flag, &error_tx);
+    enqueue_audio_frame(&sender, frame(), &state, &stop_flag, &error_tx);
+    assert!(!state.accepting_audio.load(Ordering::Acquire));
+    assert!(stop_flag.load(Ordering::Acquire));
+    let RecorderError::EngineFailed(err_msg) = error_rx.try_recv().unwrap() else {
+        panic!("expected EngineFailed on processing queue overflow");
+    };
+    assert!(err_msg.contains("backlog exceeded limit"), "{err_msg}");
+    assert_eq!(status.error().as_deref(), Some(err_msg.as_str()));
+    let late_status = WavArchiveStatus::default();
+    state.register_archive_status(late_status.clone());
+    assert_eq!(late_status.error().as_deref(), Some(err_msg.as_str()));
+    writer.finish();
+    assert!(!empty_path.exists());
+
+    // Overflow after frames were written keeps the retained prefix while flagging incompleteness.
+    let prefix_path = archive_test_path("openless-processing-full-prefix");
+    let writer = WavArchiveWriter::create(&prefix_path).unwrap();
+    let status = writer.status();
+    writer.append(&[1, 2, 3, 4]);
+    let state = StreamState::new();
+    state.register_archive_status(status.clone());
+    state.record_archive_error("audio processing backlog exceeded limit");
+    writer.finish();
+    assert!(!status.is_ok());
+    let wav = std::fs::read(&prefix_path).unwrap();
+    assert_eq!(&wav[44..], &[1, 2, 3, 4]);
+    std::fs::remove_file(prefix_path).unwrap();
+
+    // Worker disconnect while accepting audio also latches the archive error.
+    let disconnect_status = WavArchiveStatus::default();
+    let state = StreamState::new();
+    state.register_archive_status(disconnect_status.clone());
+    let stop_flag = AtomicBool::new(false);
+    let (error_tx, error_rx) = channel();
+    let (tx, rx) = sync_channel(1);
+    drop(rx);
+    let sender = AudioProcessingSender {
+        sender: tx,
+        backlog: Arc::new(AudioProcessingBacklog::default()),
+    };
+    enqueue_audio_frame(&sender, frame(), &state, &stop_flag, &error_tx);
+    assert!(matches!(
+        error_rx.try_recv(),
+        Ok(RecorderError::EngineFailed(msg)) if msg == "audio processing worker disconnected"
+    ));
+    assert_eq!(
+        disconnect_status.error().as_deref(),
+        Some("audio processing worker disconnected")
+    );
+}
+
+#[test]
+fn cold_capture_stop_after_real_frame_reliably_archives_pcm() {
+    let path = archive_test_path("openless-cold-real-frame");
+    let writer = Arc::new(WavArchiveWriter::create(&path).unwrap());
+    let status = writer.status();
+    let consumer = Arc::new(RecordingConsumer::default());
+    let (worker, sender) = AudioProcessingWorker::start(
+        openless_core::AudioProcessingConfig::default(),
+        Arc::clone(&consumer) as Arc<dyn AudioConsumer>,
+        Arc::new(|_| {}),
+        Some(Arc::clone(&writer)),
+        Arc::new(StreamState::new()),
+    )
+    .unwrap();
+    sender
+        .send(AudioProcessingMessage::Frame(RawAudioFrame {
+            captured_at: Instant::now(),
+            samples: vec![0.25, -0.25, 0.5, -0.5],
+            channels: 1,
+            input_sample_rate: TARGET_SAMPLE_RATE,
+            generation: 0,
+        }))
+        .unwrap();
+    drop(sender);
+    worker.finish();
+    writer.finish();
+
+    let delivered = consumer.chunks.lock().unwrap().concat();
+    assert!(!delivered.is_empty());
+    assert!(status.is_ok());
+    assert_eq!(status.written_bytes(), delivered.len() as u64);
+    let wav = std::fs::read(&path).unwrap();
+    assert_eq!(
+        openless_core::audio::decode_dictation_wav(&wav).unwrap(),
+        delivered
+    );
+    std::fs::remove_file(path).unwrap();
+}
+
+#[test]
+fn warm_stop_after_runtime_error_latches_archive_error_only_when_frames_were_dropped() {
+    for drop_error in [None, Some("audio processing backlog exceeded limit")] {
+        let hub = WarmCaptureHub::new();
+        let state = Arc::new(StreamState::new());
+        if let Some(message) = drop_error {
+            state.record_archive_error(message);
+        }
+        let stop_flag = Arc::new(AtomicBool::new(false));
+        let worker_stop = Arc::clone(&stop_flag);
+        let worker = thread::spawn(move || {
+            while !worker_stop.load(Ordering::Acquire) {
+                thread::park_timeout(Duration::from_millis(10));
+            }
+        });
+        *hub.recorder.lock() = Some(Recorder {
+            stop_flag,
+            join_handle: Mutex::new(Some(worker)),
+            archive_writer: None,
+            raw_archive_writer: None,
+            state,
+        });
+        let path = archive_test_path("openless-warm-runtime-error");
+        let writer = Arc::new(WavArchiveWriter::create(&path).unwrap());
+        let status = writer.status();
+        writer.append(&[1, 2, 3, 4]);
+        hub.sink.arm(7, false).unwrap();
+        hub.sink
+            .promote(
+                7,
+                Arc::new(RecordingConsumer::default()),
+                Arc::new(|_| {}),
+                Some(writer),
+                None,
+            )
+            .unwrap();
+
+        hub.stop_after_runtime_error(0, RecorderError::NoInputDevice);
+
+        assert_eq!(status.error().as_deref(), drop_error);
+        let wav = std::fs::read(&path).unwrap();
+        assert_eq!(&wav[44..], &[1, 2, 3, 4]);
+        std::fs::remove_file(path).unwrap();
+    }
 }

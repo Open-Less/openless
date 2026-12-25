@@ -1430,10 +1430,23 @@ impl WarmCaptureHub {
             return;
         }
         self.stream_generation.fetch_add(1, Ordering::AcqRel);
+        let recorder_state = self
+            .recorder
+            .lock()
+            .as_ref()
+            .map(|recorder| Arc::clone(&recorder.state));
         self.stop_recorder();
+        let drop_error = recorder_state
+            .as_ref()
+            .and_then(|state| state.archive_drop_error());
         let staging_claims = self.sink.staging_claim_ids();
         self.runtime_fallback_claims.lock().extend(staging_claims);
         let archives = self.sink.clear();
+        if let Some(drop_error) = &drop_error {
+            for archive in &archives {
+                archive.status().record_error(drop_error.clone());
+            }
+        }
         self.notify_runtime_error(error.clone());
         let active_activation_generation = *self.sink.activation_generation.lock();
         let activation_handler = {
@@ -1616,13 +1629,24 @@ impl WarmCaptureHub {
                 recorder.drain_pending_audio();
             }
         }
+        let drop_error = self
+            .recorder
+            .lock()
+            .as_ref()
+            .and_then(|recorder| recorder.state.archive_drop_error());
         let target = self.sink.take_claim(press_id);
         self.runtime_errors.lock().remove(&press_id);
         if let Some(target) = target {
             if let Some(archive) = target.archive {
+                if let Some(error) = &drop_error {
+                    archive.status().record_error(error.clone());
+                }
                 archive.finish();
             }
             if let Some(raw_archive) = target.raw_archive {
+                if let Some(error) = &drop_error {
+                    raw_archive.status().record_error(error.clone());
+                }
                 raw_archive.finish();
             }
         }
@@ -1861,6 +1885,12 @@ impl Recorder {
                 }
             });
         let write_processed = archives.write_processed;
+        if let Some(writer) = archive_writer.as_ref() {
+            state.register_archive_status(writer.status());
+        }
+        if let Some(writer) = raw_writer.as_ref() {
+            state.register_archive_status(writer.status());
+        }
         let archive_active = archive_writer.is_some();
         let archive_for_thread = archive_writer.clone();
         let raw_for_thread = raw_writer.clone();
@@ -2091,6 +2121,14 @@ impl StagedRecorder {
             archives.write_processed,
         )));
         let archive_active = archive_writer.is_some();
+        if let Some(recorder) = self.recorder.as_ref() {
+            if let Some(writer) = archive_writer.as_ref() {
+                recorder.state.register_archive_status(writer.status());
+            }
+            if let Some(writer) = raw_writer.as_ref() {
+                recorder.state.register_archive_status(writer.status());
+            }
+        }
         if let Err(error) =
             self.sink
                 .promote(consumer, level_handler, archive_writer.clone(), raw_tap)
@@ -2672,32 +2710,13 @@ fn build_stream_for_format(
                         }
                         let frame = read_frame();
                         *state.last_callback_time.lock() = Some(Instant::now());
-                        match frame_tx.try_send(AudioProcessingMessage::Frame(frame)) {
-                            Ok(()) => {}
-                            Err(TrySendError::Disconnected(_)) => {
-                                if state.accepting_audio.swap(false, Ordering::AcqRel) {
-                                    let _ = runtime_error_for_callback.send(
-                                        RecorderError::EngineFailed("audio processing worker disconnected".into()),
-                                    );
-                                }
-                                stop_flag.store(true, Ordering::Release);
-                                state.wake_owner();
-                            }
-                            Err(TrySendError::Full(_)) => {
-                                if state.accepting_audio.swap(false, Ordering::AcqRel) {
-                                    let _ = runtime_error_for_callback.send(
-                                        RecorderError::EngineFailed(
-                                            format!("audio processing backlog exceeded limit: queued_us={} queued_bytes={} callback_samples={} sample_rate={} channels={}",
-                                                frame_tx.backlog.micros.load(Ordering::Acquire),
-                                                frame_tx.backlog.bytes.load(Ordering::Acquire),
-                                                data.len(), input_sr, channels),
-                                        ),
-                                    );
-                                }
-                                stop_flag.store(true, Ordering::Release);
-                                state.wake_owner();
-                            }
-                        }
+                        enqueue_audio_frame(
+                            &frame_tx,
+                            frame,
+                            &state,
+                            &stop_flag,
+                            &runtime_error_for_callback,
+                        );
                     },
                     err_cb,
                     None,
@@ -3122,9 +3141,50 @@ fn activate_input_reopen(
     }
 }
 
+fn enqueue_audio_frame(
+    frame_tx: &AudioProcessingSender,
+    frame: RawAudioFrame,
+    state: &StreamState,
+    stop_flag: &AtomicBool,
+    runtime_error_tx: &Sender<RecorderError>,
+) {
+    let callback_samples = frame.samples.len();
+    let input_sr = frame.input_sample_rate;
+    let channels = frame.channels;
+    match frame_tx.try_send(AudioProcessingMessage::Frame(frame)) {
+        Ok(()) => {}
+        Err(TrySendError::Disconnected(_)) => {
+            if state.accepting_audio.swap(false, Ordering::AcqRel) {
+                let message = "audio processing worker disconnected";
+                state.record_archive_error(message);
+                let _ = runtime_error_tx.send(RecorderError::EngineFailed(message.into()));
+            }
+            stop_flag.store(true, Ordering::Release);
+            state.wake_owner();
+        }
+        Err(TrySendError::Full(_)) => {
+            if state.accepting_audio.swap(false, Ordering::AcqRel) {
+                let message = format!(
+                    "audio processing backlog exceeded limit: queued_us={} queued_bytes={} callback_samples={} sample_rate={} channels={}",
+                    frame_tx.backlog.micros.load(Ordering::Acquire),
+                    frame_tx.backlog.bytes.load(Ordering::Acquire),
+                    callback_samples,
+                    input_sr,
+                    channels,
+                );
+                state.record_archive_error(message.clone());
+                let _ = runtime_error_tx.send(RecorderError::EngineFailed(message));
+            }
+            stop_flag.store(true, Ordering::Release);
+            state.wake_owner();
+        }
+    }
+}
+
 struct AudioProcessingWorker {
     join_handle: Option<JoinHandle<()>>,
     shutdown: AudioProcessingSender,
+    state: Arc<StreamState>,
 }
 
 impl AudioProcessingWorker {
@@ -3168,9 +3228,11 @@ impl AudioProcessingWorker {
             sender,
             backlog: Arc::clone(&backlog),
         };
+        let state_for_worker = Arc::clone(&state);
         let join_handle = thread::Builder::new()
             .name("openless-audio-processor".into())
             .spawn(move || {
+                let state = state_for_worker;
 
                 let new_processor = || {
                     let mut processor = openless_core::AudioProcessor::new(processing);
@@ -3337,19 +3399,36 @@ impl AudioProcessingWorker {
             Self {
                 join_handle: Some(join_handle),
                 shutdown: sender.clone(),
+                state,
             },
             sender,
         ))
     }
 
     fn finish(mut self) {
-        let _ = self.shutdown.send(AudioProcessingMessage::Shutdown);
+        if self
+            .shutdown
+            .send(AudioProcessingMessage::Shutdown)
+            .is_err()
+        {
+            self.state
+                .record_archive_error("audio processing worker stopped before final drain");
+        }
         if let Some(handle) = self.join_handle.take() {
             if let Err(error) = handle.join() {
+                self.state.record_archive_error(format!(
+                    "audio processing worker join failed: {error:?}"
+                ));
                 log::warn!("audio processor thread join failed: {:?}", error);
             }
         }
     }
+}
+
+#[derive(Default)]
+struct ArchiveStatusTracker {
+    statuses: Vec<WavArchiveStatus>,
+    drop_error: Option<String>,
 }
 
 struct StreamState {
@@ -3360,6 +3439,7 @@ struct StreamState {
     first_raw_pcm_us: AtomicU64,
     first_output_pcm_us: AtomicU64,
     processor_sender: Mutex<Option<AudioProcessingSender>>,
+    archive_tracker: Mutex<ArchiveStatusTracker>,
     accepting_audio: AtomicBool,
     peak_input_rms_milli: AtomicUsize,
     peak_output_rms_milli: AtomicUsize,
@@ -3382,6 +3462,7 @@ impl StreamState {
             first_raw_pcm_us: AtomicU64::new(0),
             first_output_pcm_us: AtomicU64::new(0),
             processor_sender: Mutex::new(None),
+            archive_tracker: Mutex::new(ArchiveStatusTracker::default()),
             accepting_audio: AtomicBool::new(true),
             peak_input_rms_milli: AtomicUsize::new(0),
             peak_output_rms_milli: AtomicUsize::new(0),
@@ -3393,6 +3474,29 @@ impl StreamState {
             current_stream_generation: AtomicU64::new(0),
             last_stream_generation: AtomicU64::new(0),
         }
+    }
+
+    fn register_archive_status(&self, status: WavArchiveStatus) {
+        let mut tracker = self.archive_tracker.lock();
+        if let Some(error) = &tracker.drop_error {
+            status.record_error(error.clone());
+        }
+        tracker.statuses.push(status);
+    }
+
+    fn record_archive_error(&self, message: impl Into<String>) {
+        let mut tracker = self.archive_tracker.lock();
+        let error = tracker
+            .drop_error
+            .get_or_insert_with(|| message.into())
+            .clone();
+        for status in &tracker.statuses {
+            status.record_error(error.clone());
+        }
+    }
+
+    fn archive_drop_error(&self) -> Option<String> {
+        self.archive_tracker.lock().drop_error.clone()
     }
 
     fn wake_owner(&self) {
@@ -3482,7 +3586,8 @@ fn update_peak(slot: &AtomicUsize, current: f32) {
 }
 
 struct WavArchiver {
-    file: std::fs::File,
+    file: Option<std::fs::File>,
+    path: PathBuf,
     data_bytes: u64,
     last_checkpoint_bytes: u64,
     failed: Option<String>,
@@ -3498,7 +3603,8 @@ impl WavArchiver {
         use std::io::Write;
         file.write_all(&build_wav_header(0))?;
         Ok(Self {
-            file,
+            file: Some(file),
+            path: path.to_path_buf(),
             data_bytes: 0,
             last_checkpoint_bytes: 0,
             failed: None,
@@ -3510,10 +3616,14 @@ impl WavArchiver {
         if let Some(error) = &self.failed {
             return Err(error.clone());
         }
+        let Some(file) = self.file.as_mut() else {
+            let message = "wav archive file is already closed".to_string();
+            return Err(self.failed.get_or_insert(message).clone());
+        };
         use std::io::Write;
-        if let Err(error) = self.file.write_all(pcm_bytes) {
-            let _ = self.file.set_len(44 + self.data_bytes);
-            let _ = self.file.sync_data();
+        if let Err(error) = file.write_all(pcm_bytes) {
+            let _ = file.set_len(44 + self.data_bytes);
+            let _ = file.sync_data();
             let message = format!("wav archive write failed: {error}");
             self.failed = Some(message.clone());
             return Err(message);
@@ -3531,12 +3641,16 @@ impl WavArchiver {
             let message = "wav archive exceeds 4 GiB RIFF limit".to_string();
             return Err(self.failed.get_or_insert(message).clone());
         };
+        let Some(file) = self.file.as_mut() else {
+            let message = "wav archive file is already closed".to_string();
+            return Err(self.failed.get_or_insert(message).clone());
+        };
         use std::io::{Seek, SeekFrom, Write};
         let result = (|| -> std::io::Result<()> {
-            self.file.seek(SeekFrom::Start(0))?;
-            self.file.write_all(&header)?;
-            self.file.seek(SeekFrom::Start(44 + self.data_bytes))?;
-            self.file.sync_data()?;
+            file.seek(SeekFrom::Start(0))?;
+            file.write_all(&header)?;
+            file.seek(SeekFrom::Start(44 + self.data_bytes))?;
+            file.sync_data()?;
             Ok(())
         })();
         match result {
@@ -3556,19 +3670,36 @@ impl WavArchiver {
             return self.failed.clone().map_or(Ok(()), Err);
         }
         self.finalized = true;
-        if self.failed.is_some()
-            && self.file.metadata().map(|metadata| metadata.len()).ok()
-                != Some(44 + self.data_bytes)
-        {
-            if let Err(error) = self.file.set_len(44 + self.data_bytes) {
-                log::warn!("[recordings] failed to truncate retained PCM: {error}");
-                return self.failed.clone().map_or(Ok(()), Err);
+        if self.data_bytes == 0 {
+            drop(self.file.take());
+            if let Err(error) = std::fs::remove_file(&self.path) {
+                if error.kind() != std::io::ErrorKind::NotFound {
+                    let message = format!("wav archive empty cleanup failed: {error}");
+                    log::warn!("[recordings] {message}");
+                    self.failed.get_or_insert(message);
+                }
+            }
+            return self.failed.clone().map_or(Ok(()), Err);
+        }
+        let len_mismatch = self
+            .file
+            .as_ref()
+            .and_then(|file| file.metadata().map(|metadata| metadata.len()).ok())
+            != Some(44 + self.data_bytes);
+        if self.failed.is_some() && len_mismatch {
+            if let Some(file) = self.file.as_ref() {
+                if let Err(error) = file.set_len(44 + self.data_bytes) {
+                    log::warn!("[recordings] failed to truncate retained PCM: {error}");
+                    return self.failed.clone().map_or(Ok(()), Err);
+                }
             }
         }
         let _ = self.checkpoint_header();
-        if let Err(error) = self.file.sync_all() {
-            self.failed
-                .get_or_insert_with(|| format!("wav archive sync failed: {error}"));
+        if let Some(file) = self.file.as_ref() {
+            if let Err(error) = file.sync_all() {
+                self.failed
+                    .get_or_insert_with(|| format!("wav archive sync failed: {error}"));
+            }
         }
         self.failed.clone().map_or(Ok(()), Err)
     }
