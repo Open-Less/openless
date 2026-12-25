@@ -7,13 +7,14 @@ macro_rules! failure_codes {
         #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
         pub enum ProviderFailure {
             $(#[serde(rename = $code)] $variant,)+
-            #[serde(other)]
-            Unknown,
+            #[serde(rename = "validation_failed", other)]
+            ValidationFailed,
         }
         impl ProviderFailure {
             pub fn from_code(code: &str) -> Option<Self> {
                 match code {
                     $($code => Some(Self::$variant),)+
+                    "validation_failed" => Some(Self::ValidationFailed),
                     _ => None,
                 }
             }
@@ -21,7 +22,7 @@ macro_rules! failure_codes {
             pub const fn as_str(self) -> &'static str {
                 match self {
                     $(Self::$variant => $code,)+
-                    Self::Unknown => "validation_failed",
+                    Self::ValidationFailed => "validation_failed",
                 }
             }
         }
@@ -58,5 +59,4 @@ failure_codes! {
     Unsupported => "unsupported",
     ContentFiltered => "content_filtered",
     NoFinalResult => "no_final_result",
-    ValidationFailed => "validation_failed",
 }

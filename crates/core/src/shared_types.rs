@@ -3173,6 +3173,7 @@ mod tests {
             polish_source: None,
             app_bundle_id: None,
             app_name: None,
+            provider_failure: None,
             insert_status: InsertStatus::Inserted,
             error_code: None,
             duration_ms: Some(1200),

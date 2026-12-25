@@ -927,6 +927,7 @@ mod tests {
                 session_id: id,
                 raw_text: "private".into(),
                 polished_text: "自己的结果".into(),
+                provider_failure: None,
                 polish_failed: false,
                 polish_source: None,
                 duration_ms: 1,

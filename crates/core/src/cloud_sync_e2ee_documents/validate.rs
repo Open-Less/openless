@@ -597,6 +597,7 @@ fn validate_history(doc: &LogicalDocument) -> DocumentResult<()> {
             "appName",
             "insertStatus",
             "errorCode",
+            "providerFailure",
             "durationMs",
             "dictionaryEntryCount",
             "hasAudioRecording",
@@ -651,6 +652,7 @@ fn validate_history(doc: &LogicalDocument) -> DocumentResult<()> {
             "appBundleId",
             "appName",
             "errorCode",
+            "providerFailure",
             "asrProvider",
             "asrModel",
             "llmProvider",
@@ -663,6 +665,18 @@ fn validate_history(doc: &LogicalDocument) -> DocumentResult<()> {
         &["durationMs", "dictionaryEntryCount", "asrMs", "polishMs"],
     )?;
     optional_bool(row, &["translationActive", "hasAudioRecording"])?;
+    if let Some(value) = row.get("providerFailure").and_then(Value::as_str) {
+        // New clients can add bounded reason codes. A provider response or
+        // diagnostic string must never become part of this public field.
+        if value.is_empty()
+            || value.len() > 64
+            || !value
+                .bytes()
+                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'_')
+        {
+            return Err(DocumentError::InvalidDocument);
+        }
+    }
     if row.get("hasAudioRecording") == Some(&Value::Bool(true)) {
         return Err(DocumentError::ExcludedField);
     }

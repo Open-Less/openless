@@ -802,6 +802,7 @@ mod tests {
                     polished_text: tag,
                     polish_source: None,
                     duration_ms: 0,
+                    provider_failure: None,
                     polish_failed: false,
                     asr_ms: None,
                     polish_ms: None,

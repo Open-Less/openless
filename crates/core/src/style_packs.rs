@@ -844,6 +844,12 @@ fn role_card_dictation_prompt(prompt: &str) -> String {
     format!("{prompt}\n\n{DICTATION_REVISION_RULES}")
 }
 
+pub(crate) fn requires_llm(mode: PolishMode, prompt: &str, passthrough: Option<&str>) -> bool {
+    mode != PolishMode::Raw
+        || (passthrough != Some(prompt)
+            && prompt != default_style_system_prompt_for_mode(PolishMode::Raw))
+}
+
 pub fn default_style_system_prompt_for_mode(mode: PolishMode) -> String {
     match mode {
         PolishMode::Light => return LIGHT_BUILTIN_PROMPT.to_string(),

@@ -164,6 +164,7 @@ mod tests {
                     session_id: openless_core::SessionId::new(),
                     raw_text: secret.into(),
                     polished_text: secret.into(),
+                    provider_failure: None,
                     polish_failed: false,
                     polish_source: None,
                     duration_ms: 1,

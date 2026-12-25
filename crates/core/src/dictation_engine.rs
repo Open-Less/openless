@@ -1721,7 +1721,9 @@ impl PipelineDictationEngine {
                 || crate::dictation_context::is_local_asr_provider(
                     &backup_asr.as_ref().unwrap_or(&context.asr).provider_type,
                 );
-            let (polish_output, mut polish_failed, polish_ms, polish_returned_ok) = if uses_polisher {
+            let mut provider_failure = None;
+            let (polish_output, mut polish_failed, polish_ms, polish_returned_ok) = if uses_polisher
+            {
                 publish_progress(
                     &session,
                     session_id,
@@ -1801,11 +1803,17 @@ impl PipelineDictationEngine {
                     Ok(text) => (text, false, true),
                     // Offline after local recognition: the raw transcript is the
                     // expected output. A rejected key or quota is still reported.
-                    Err(error) if can_fallback_to_raw(policy, &error) => (
-                        crate::ports::PolishOutput::text(materials.raw_fallback_text()),
-                        !(local_asr_used && error.retryable && !translation_active),
-                        false,
-                    ),
+                    Err(error) if can_fallback_to_raw(policy, &error) => {
+                        let failed = !(local_asr_used && error.retryable && !translation_active);
+                        if failed {
+                            provider_failure = error.provider_failure();
+                        }
+                        (
+                            crate::ports::PolishOutput::text(materials.raw_fallback_text()),
+                            failed,
+                            false,
+                        )
+                    }
                     Err(error) => {
                         let polish_ms = Some(polish_started.elapsed().as_millis() as u64);
                         let cancelled = session.cancelled.load(Ordering::Acquire);
@@ -1924,6 +1932,7 @@ impl PipelineDictationEngine {
                 polished_text: polish_output.text,
                 polish_source: polish_output.source_text,
                 duration_ms: transcript.duration_ms,
+                provider_failure,
                 polish_failed,
                 asr_ms,
                 polish_ms,

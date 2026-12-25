@@ -126,6 +126,8 @@ pub struct DictationSession {
     pub app_name: Option<String>,
     pub insert_status: HistoryInsertStatus,
     pub error_code: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider_failure: Option<crate::ProviderFailure>,
     pub duration_ms: Option<u64>,
     pub dictionary_entry_count: Option<u32>,
     #[serde(default)]
@@ -281,6 +283,8 @@ pub struct DictationResult {
     /// the original transcript or retry without acquiring the microphone again.
     #[serde(default)]
     pub polish_failed: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider_failure: Option<crate::ProviderFailure>,
     #[serde(default)]
     pub polish_source: Option<String>,
     #[serde(default)]
@@ -505,6 +509,7 @@ mod tests {
             session_id: session,
             raw_text: "raw".to_string(),
             polished_text: "polished".to_string(),
+            provider_failure: None,
             polish_failed: false,
             polish_source: None,
             duration_ms: 1200,

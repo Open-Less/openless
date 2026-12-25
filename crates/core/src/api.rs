@@ -1440,10 +1440,7 @@ impl LessComputerVoiceSession {
                         session_id,
                         &feedback,
                         mode,
-                        BackendError::new(
-                            BackendErrorCode::Provider,
-                            "transcription provider returned an empty transcript",
-                        ),
+                        BackendError::empty_transcript(),
                     )
                     .await);
                 }
@@ -1604,10 +1601,7 @@ impl VoiceTranscriptionSession {
                         }
                     };
                     if transcript.is_empty() {
-                        return Err(BackendError::new(
-                            BackendErrorCode::Provider,
-                            "transcription provider returned an empty transcript",
-                        ));
+                        return Err(BackendError::empty_transcript());
                     }
                     Ok(transcript)
                 }
@@ -1707,10 +1701,7 @@ impl QaVoiceCaptureSession {
                             let output = transcription.finish().await?;
                             let transcript = output.text.trim().to_string();
                             if transcript.is_empty() {
-                                return Err(BackendError::new(
-                                    BackendErrorCode::Provider,
-                                    "transcription provider returned an empty transcript",
-                                ));
+                                return Err(BackendError::empty_transcript());
                             }
                             Ok(QaVoiceCaptureResult {
                                 transcript: Some(transcript),
@@ -2675,6 +2666,33 @@ impl ActiveTextInsertion {
     }
 }
 
+#[derive(Default)]
+struct FailedDictation<'a> {
+    error_code: &'static str,
+    raw_text: String,
+    final_text: String,
+    polish_source: Option<String>,
+    duration_ms: Option<u64>,
+    asr_ms: Option<u64>,
+    polish_ms: Option<u64>,
+    has_audio_recording: Option<bool>,
+    llm_used: bool,
+    asr_call_label: Option<crate::auxiliary::AsrCallLabel>,
+    llm_call_label: Option<crate::polish::LlmCallLabel>,
+    captured_references: Option<&'a [crate::dictation_references::Reference]>,
+    provider_failure: Option<crate::ProviderFailure>,
+}
+
+fn insertion_failure_code(error: &BackendError) -> &'static str {
+    if error.code == BackendErrorCode::OutcomeUnknown {
+        "insertOutcomeUnknown"
+    } else if error.is_target_unavailable() {
+        "insertTargetChanged"
+    } else {
+        "insertFailed"
+    }
+}
+
 fn recording_history_entry(
     context: &DictationContext,
     session_id: SessionId,
@@ -2699,6 +2717,7 @@ fn recording_history_entry(
         polish_source: None,
         app_bundle_id: front_app.bundle_id,
         app_name: front_app.name,
+        provider_failure: None,
         insert_status: HistoryInsertStatus::NotRequested,
         error_code: Some("recording".into()),
         duration_ms: None,
@@ -7533,6 +7552,29 @@ impl OpenLessBackend {
         Ok(pack)
     }
 
+    /// Whether using `pack` requires a language model channel that is not
+    /// currently configured. Untouched built-in Raw, Multimodal mode, and
+    /// configured channels all return `false`.
+    pub async fn style_pack_missing_llm(&self, pack: &StylePack) -> bool {
+        let preferences = self.get_preferences();
+        let pipeline_mode = crate::shared_types::effective_pipeline_mode(
+            preferences.multimodal_pipeline_enabled,
+            preferences.pipeline_mode,
+        );
+        if pipeline_mode == crate::shared_types::PipelineMode::Multimodal {
+            return false;
+        }
+        crate::style_packs::requires_llm(
+            pack.base_mode,
+            &crate::style_packs::dictation_style_prompt(pack),
+            None,
+        ) && !crate::provider_resolution::active_llm_ready(
+            &self.deps.credential_store,
+            &preferences,
+        )
+        .await
+    }
+
     pub fn create_style_pack(&self, pack: StylePack) -> Result<StylePack, BackendError> {
         let pack = self.style_packs.create(pack)?;
         self.sync_preferences_after_style_pack_change()?;
@@ -7844,6 +7886,7 @@ impl OpenLessBackend {
         }
         entry.final_text = text;
         entry.error_code = None;
+        entry.provider_failure = None;
         if style_pack_id.is_some() {
             entry.style_pack_id = style_pack_id;
         }
@@ -7889,6 +7932,7 @@ impl OpenLessBackend {
         entry.final_text = text;
         entry.polish_source = source_text;
         entry.error_code = None;
+        entry.provider_failure = None;
         match channel {
             crate::auxiliary::RetranscriptionChannel::Omni => {
                 entry.asr_provider = None;
@@ -8988,23 +9032,11 @@ impl OpenLessBackend {
                         self.persist_failed_dictation(
                             &context,
                             session_id,
-                            if error.code == BackendErrorCode::OutcomeUnknown {
-                                "insertOutcomeUnknown"
-                            } else if error.is_target_unavailable() {
-                                "insertTargetChanged"
-                            } else {
-                                "insertFailed"
+                            FailedDictation {
+                                error_code: insertion_failure_code(&error),
+                                has_audio_recording: Some(false),
+                                ..Default::default()
                             },
-                            String::new(),
-                            String::new(),
-                            None,
-                            None,
-                            None,
-                            None,
-                            Some(false),
-                            false,
-                            None,
-                            None,
                         );
                         let _ = self.hide_dictation_feedback(session_id);
                         self.schedule_pending_audio_capture_discard(pending_capture.take());
@@ -9060,20 +9092,16 @@ impl OpenLessBackend {
                 self.persist_failed_dictation(
                     &context,
                     session_id,
-                    "transcribeFailed",
-                    String::new(),
-                    String::new(),
-                    None,
-                    None,
-                    None,
-                    None,
-                    Some(false),
-                    false,
-                    None,
-                    None,
+                    FailedDictation {
+                        error_code: "transcribeFailed",
+                        has_audio_recording: Some(false),
+                        provider_failure: error.provider_failure(),
+                        ..Default::default()
+                    },
                 );
             } else {
-                self.reconcile_aborted_recording_draft(session_id, &context).await;
+                self.reconcile_aborted_recording_draft(session_id, &context)
+                    .await;
             }
             let _ = self.cancel_session_adapters(session_id).await;
             let _ = self.hide_dictation_feedback(session_id);
@@ -9397,19 +9425,15 @@ impl OpenLessBackend {
                 self.persist_failed_dictation(
                     &context,
                     session_id,
-                    "polishFailed",
-                    String::new(),
-                    String::new(),
-                    None,
-                    duration_ms,
-                    None,
-                    None,
-                    archive
-                        .as_ref()
-                        .map(|archive| archive.is_available() && archive.write_error().is_none()),
-                    false,
-                    None,
-                    None,
+                    FailedDictation {
+                        error_code: "polishFailed",
+                        duration_ms,
+                        has_audio_recording: archive.as_ref().map(|archive| {
+                            archive.is_available() && archive.write_error().is_none()
+                        }),
+                        provider_failure: error.provider_failure(),
+                        ..Default::default()
+                    },
                 );
                 let _ = self.hide_dictation_feedback(session_id);
                 self.reset_dictation_session(session_id);
@@ -9610,7 +9634,12 @@ impl OpenLessBackend {
                         });
                     let (error_code, final_text, llm_used) = match failure.stage {
                         EngineFailureStage::Transcribing => {
-                            ("transcribeFailed", String::new(), false)
+                            let code = if error.is_empty_transcript() {
+                                "emptyTranscript"
+                            } else {
+                                "transcribeFailed"
+                            };
+                            (code, String::new(), false)
                         }
                         EngineFailureStage::Polishing => {
                             // An external keyboard owns insertion. Keep its transcript even when
@@ -9624,6 +9653,7 @@ impl OpenLessBackend {
                                     session_id,
                                     raw_text: raw_text.clone(),
                                     polished_text: raw_text.clone(),
+                                    provider_failure: error.provider_failure(),
                                     polish_failed: true,
                                     polish_source: None,
                                     duration_ms: failure.duration_ms.unwrap_or_default(),
@@ -9636,17 +9666,20 @@ impl OpenLessBackend {
                     self.persist_failed_dictation(
                         &context,
                         session_id,
-                        error_code,
-                        raw_text,
-                        final_text,
-                        None,
-                        failure.duration_ms,
-                        failure.asr_ms,
-                        failure.polish_ms,
-                        failure.has_audio_recording,
-                        llm_used,
-                        asr_call_label,
-                        llm_call_label,
+                        FailedDictation {
+                            error_code,
+                            raw_text,
+                            final_text,
+                            duration_ms: failure.duration_ms,
+                            asr_ms: failure.asr_ms,
+                            polish_ms: failure.polish_ms,
+                            has_audio_recording: failure.has_audio_recording,
+                            llm_used,
+                            asr_call_label,
+                            llm_call_label,
+                            provider_failure: error.provider_failure(),
+                            ..Default::default()
+                        },
                     );
                 }
                 // A failed finish can leave provider/recorder state in the engine.
@@ -9690,25 +9723,21 @@ impl OpenLessBackend {
         }
 
         if engine_result.raw_text.trim().is_empty() {
-            let error = BackendError::new(
-                BackendErrorCode::Provider,
-                "transcription provider returned an empty transcript",
-            );
+            let error = BackendError::empty_transcript();
             self.mark_dictation_failed(session_id, &error);
             self.persist_failed_dictation(
                 &context,
                 session_id,
-                "emptyTranscript",
-                engine_result.raw_text.clone(),
-                String::new(),
-                None,
-                Some(engine_result.duration_ms),
-                engine_result.asr_ms,
-                None,
-                engine_result.has_audio_recording,
-                false,
-                engine_result.asr_call_label.clone(),
-                engine_result.llm_call_label.clone(),
+                FailedDictation {
+                    error_code: "emptyTranscript",
+                    raw_text: engine_result.raw_text.clone(),
+                    duration_ms: Some(engine_result.duration_ms),
+                    asr_ms: engine_result.asr_ms,
+                    has_audio_recording: engine_result.has_audio_recording,
+                    asr_call_label: engine_result.asr_call_label.clone(),
+                    llm_call_label: engine_result.llm_call_label.clone(),
+                    ..Default::default()
+                },
             );
             let _ = self.cancel_text_insertion(session_id).await;
             let _ = self.hide_dictation_feedback(session_id);
@@ -9799,28 +9828,25 @@ impl OpenLessBackend {
                 Ok(outcome) => Some(outcome),
                 Err(error) => {
                     self.mark_dictation_failed(session_id, &error);
-                    self.persist_failed_dictation_with_references(
+                    self.persist_failed_dictation(
                         &context,
                         session_id,
-                        if error.code == BackendErrorCode::OutcomeUnknown {
-                            "insertOutcomeUnknown"
-                        } else if error.is_target_unavailable() {
-                            "insertTargetChanged"
-                        } else {
-                            "insertFailed"
+                        FailedDictation {
+                            error_code: insertion_failure_code(&error),
+                            raw_text: engine_result.raw_text.clone(),
+                            final_text: engine_result.polished_text.clone(),
+                            polish_source: engine_result.polish_source.clone(),
+                            duration_ms: Some(engine_result.duration_ms),
+                            asr_ms: engine_result.asr_ms,
+                            polish_ms: engine_result.polish_ms,
+                            has_audio_recording: engine_result.has_audio_recording,
+                            llm_used: context.uses_llm_polisher()
+                                && !context.skips_polish_for_short_text(&engine_result.raw_text),
+                            asr_call_label: engine_result.asr_call_label.clone(),
+                            llm_call_label: engine_result.llm_call_label.clone(),
+                            captured_references: Some(&references),
+                            provider_failure: engine_result.provider_failure,
                         },
-                        engine_result.raw_text.clone(),
-                        engine_result.polished_text.clone(),
-                        engine_result.polish_source.clone(),
-                        Some(engine_result.duration_ms),
-                        engine_result.asr_ms,
-                        engine_result.polish_ms,
-                        engine_result.has_audio_recording,
-                        context.uses_llm_polisher()
-                            && !context.skips_polish_for_short_text(&engine_result.raw_text),
-                        engine_result.asr_call_label.clone(),
-                        engine_result.llm_call_label.clone(),
-                        Some(&references),
                     );
                     let _ = self.cancel_text_insertion(session_id).await;
                     let _ = self.hide_dictation_feedback(session_id);
@@ -9844,6 +9870,7 @@ impl OpenLessBackend {
             session_id,
             raw_text: engine_result.raw_text.clone(),
             polished_text: engine_result.polished_text.clone(),
+            provider_failure: engine_result.provider_failure,
             polish_failed: engine_result.polish_failed,
             polish_source: engine_result.polish_source.clone(),
             duration_ms: engine_result.duration_ms,
@@ -10199,10 +10226,19 @@ impl OpenLessBackend {
             polish_source: result.polish_source.clone(),
             app_bundle_id: front_app.bundle_id,
             app_name: front_app.name,
+            provider_failure: engine_result.provider_failure,
             insert_status,
-            error_code: engine_result
-                .polish_failed
-                .then(|| "polishFailed".to_string()),
+            error_code: if engine_result.polish_failed {
+                Some("polishFailed".to_string())
+            } else if context.unconfigured_llm_raw.is_some()
+                && context.is_plain_dictation_output()
+                && !context.polish.translation_active
+                && !context.uses_llm_polisher()
+            {
+                Some("llmNotConfigured".to_string())
+            } else {
+                None
+            },
             duration_ms: Some(result.duration_ms),
             dictionary_entry_count,
             has_audio_recording: engine_result.has_audio_recording,
@@ -10249,26 +10285,13 @@ impl OpenLessBackend {
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn persist_failed_dictation(
         &self,
         context: &DictationContext,
         session_id: SessionId,
-        error_code: &str,
-        raw_text: String,
-        final_text: String,
-        polish_source: Option<String>,
-        duration_ms: Option<u64>,
-        asr_ms: Option<u64>,
-        polish_ms: Option<u64>,
-        has_audio_recording: Option<bool>,
-        llm_used: bool,
-        asr_call_label: Option<crate::auxiliary::AsrCallLabel>,
-        llm_call_label: Option<crate::polish::LlmCallLabel>,
+        failure: FailedDictation<'_>,
     ) {
-        self.persist_failed_dictation_with_references(
-            context,
-            session_id,
+        let FailedDictation {
             error_code,
             raw_text,
             final_text,
@@ -10280,28 +10303,9 @@ impl OpenLessBackend {
             llm_used,
             asr_call_label,
             llm_call_label,
-            None,
-        );
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    fn persist_failed_dictation_with_references(
-        &self,
-        context: &DictationContext,
-        session_id: SessionId,
-        error_code: &str,
-        raw_text: String,
-        final_text: String,
-        polish_source: Option<String>,
-        duration_ms: Option<u64>,
-        asr_ms: Option<u64>,
-        polish_ms: Option<u64>,
-        has_audio_recording: Option<bool>,
-        llm_used: bool,
-        asr_call_label: Option<crate::auxiliary::AsrCallLabel>,
-        llm_call_label: Option<crate::polish::LlmCallLabel>,
-        captured_references: Option<&[crate::dictation_references::Reference]>,
-    ) {
+            captured_references,
+            provider_failure,
+        } = failure;
         let gate = self.history.recording_io(session_id);
         let _io = gate.lock().expect("recording IO poisoned");
         if matches!(
@@ -10352,6 +10356,7 @@ impl OpenLessBackend {
             polish_source,
             app_bundle_id: front_app.bundle_id,
             app_name: front_app.name,
+            provider_failure,
             insert_status: if context.insertion.enabled {
                 HistoryInsertStatus::Failed
             } else {
@@ -10625,19 +10630,15 @@ impl OpenLessBackend {
         self.persist_failed_dictation(
             &context,
             session_id,
-            "recordingFailed",
-            raw_text,
-            String::new(),
-            None,
-            Some(duration_ms),
-            None,
-            None,
-            archive
-                .as_ref()
-                .map(|archive| archive.is_available() && archive.write_error().is_none()),
-            false,
-            None,
-            None,
+            FailedDictation {
+                error_code: "recordingFailed",
+                raw_text,
+                duration_ms: Some(duration_ms),
+                has_audio_recording: archive
+                    .as_ref()
+                    .map(|archive| archive.is_available() && archive.write_error().is_none()),
+                ..Default::default()
+            },
         );
         let _ = self.hide_dictation_feedback(session_id);
         self.reset_dictation_session(session_id);
@@ -10874,19 +10875,19 @@ impl OpenLessBackend {
         let history_window = providers
             .llm
             .history_window(preferences.polish_context_window_minutes);
-        let recent_history =
-            if options.output_target == DictationOutputTarget::AskComposer || history_window == 0 {
-                Vec::new()
-            } else {
-                match self.history.recent_within_minutes(history_window) {
-                    Ok(sessions) => sessions,
-                    Err(error) => {
-                        log::warn!(
+        let recent_history = if options.output_target == DictationOutputTarget::AskComposer
+            || history_window == 0
+        {
+            Vec::new()
+        } else {
+            self.history
+                .recent_within_minutes(history_window)
+                .unwrap_or_else(|error| {
+                    log::warn!(
                         "failed to capture polish history context; using a single turn: {error}"
                     );
                     Vec::new()
-                }
-            }
+                })
         };
         let mut context = DictationContext::capture_with_policy(
             &preferences,
@@ -10968,11 +10969,10 @@ impl OpenLessBackend {
             && traditional
             && deferred_llm_error.is_none()
             && context.uses_llm_polisher()
-            && !crate::cloud_providers::llm_channel_configured(
+            && !crate::provider_resolution::llm_ready(
                 self.deps.credential_store.as_ref(),
-                &context.llm.provider_id,
-                &context.llm.provider_type,
-                context.llm.model.as_deref(),
+                &context.llm,
+                &preferences,
             )
             .await
         {
@@ -11001,7 +11001,7 @@ impl OpenLessBackend {
             .into_iter()
             .filter(|rule| rule.enabled)
             .collect();
-        // Must follow llm_channel_configured and every other capture await.
+        // Freeze the session only after all readiness and host capture awaits.
         // Retain the invalid token so a later grant cannot revive old data.
         context.discard_invalid_document_context();
         Ok(context)
@@ -11116,10 +11116,11 @@ impl OpenLessBackend {
 
     fn mark_dictation_failed(&self, session_id: SessionId, error: &BackendError) {
         log::warn!(
-            "[dictation] session {} failed: code={:?} message={}",
+            "[dictation] session {} failed: code={:?} reason={:?} status={:?}",
             session_id,
             error.code,
-            error.message
+            error.provider_reason(),
+            error.http_status()
         );
         let mut state = self.state.write().expect("backend state lock poisoned");
         state.retire_dictation_style(session_id);
@@ -11127,16 +11128,13 @@ impl OpenLessBackend {
             return;
         };
         snapshot.phase = DictationPhase::Failed;
-        snapshot.message = Some(
-            if error.message == "transcription provider returned an empty transcript" {
-                "empty_transcript".to_string()
-            } else if error.code == BackendErrorCode::InvalidState && error.is_target_unavailable()
-            {
-                "input_target_changed".to_string()
-            } else {
-                format!("{:?}", error.code)
-            },
-        );
+        snapshot.message = Some(if error.is_empty_transcript() {
+            "empty_transcript".to_string()
+        } else if error.code == BackendErrorCode::InvalidState && error.is_target_unavailable() {
+            "input_target_changed".to_string()
+        } else {
+            format!("{:?}", error.code)
+        });
         self.main_dictation_trace.record(
             session_id,
             format_args!("stage=terminal phase=failed code={:?}", error.code),
@@ -12062,6 +12060,7 @@ mod tests {
                     polished_text: "polished".to_string(),
                     polish_source: None,
                     duration_ms: 1000,
+                    provider_failure: None,
                     polish_failed: false,
                     asr_ms: None,
                     polish_ms: None,
@@ -12255,6 +12254,7 @@ mod tests {
                     polished_text: "polished".to_string(),
                     polish_source: None,
                     duration_ms: 1000,
+                    provider_failure: None,
                     polish_failed: false,
                     asr_ms: None,
                     polish_ms: None,
@@ -14214,6 +14214,7 @@ mod tests {
             polish_source: None,
             app_bundle_id: None,
             app_name: None,
+            provider_failure: None,
             insert_status: crate::types::HistoryInsertStatus::Inserted,
             error_code: None,
             duration_ms: Some(1000),
@@ -18872,7 +18873,7 @@ mod tests {
                 25,
             )),
             Arc::new(crate::testing::FixtureTextPolisher::failing(
-                BackendError::new(BackendErrorCode::Provider, "fixture polish failure"),
+                crate::llm_protocol::reasoning_no_text_error().into_backend(),
             )),
         );
         let backend = OpenLessBackend::new(
@@ -18922,8 +18923,17 @@ mod tests {
 
         assert_eq!(result.polished_text, "raw fallback");
         assert!(result.polish_failed);
+        assert_eq!(
+            result.provider_failure,
+            Some(crate::ProviderFailure::ReasoningNoText)
+        );
         let history = backend.list_history().unwrap();
         assert_eq!(history.len(), 1);
+        assert_eq!(history[0].provider_failure, result.provider_failure);
+        assert_eq!(
+            serde_json::to_value(&history[0]).unwrap()["providerFailure"],
+            "reasoning_no_text"
+        );
         assert_eq!(history[0].error_code.as_deref(), Some("polishFailed"));
         assert!(history[0].asr_ms.is_some());
         assert!(history[0].polish_ms.is_some());
@@ -18988,10 +18998,43 @@ mod tests {
         assert!(!result.polish_failed);
         let history = backend.list_history().unwrap();
         assert_eq!(history.len(), 1);
-        assert_eq!(history[0].error_code, None);
+        assert_eq!(history[0].error_code.as_deref(), Some("llmNotConfigured"));
         assert_eq!(history[0].polish_ms, None);
 
         let _ = crate::fs_ops::remove_dir_all(data_dir);
+    }
+
+    #[tokio::test]
+    async fn style_pack_missing_llm_matches_runtime_rules() {
+        let (backend, _) = backend();
+        let raw = crate::style_packs::builtin_style_pack_for_mode(crate::types::PolishMode::Raw);
+        let light =
+            crate::style_packs::builtin_style_pack_for_mode(crate::types::PolishMode::Light);
+
+        assert!(!backend.style_pack_missing_llm(&raw).await);
+        assert!(backend.style_pack_missing_llm(&light).await);
+
+        let mut prefs = backend.get_preferences();
+        prefs.pipeline_mode = crate::shared_types::PipelineMode::Multimodal;
+        prefs.multimodal_pipeline_enabled = true;
+        backend.set_preferences(prefs.clone()).unwrap();
+        assert!(!backend.style_pack_missing_llm(&light).await);
+
+        prefs.pipeline_mode = crate::shared_types::PipelineMode::Traditional;
+        backend.set_preferences(prefs).unwrap();
+        backend
+            .set_credential(
+                CredentialKey::new(
+                    crate::credentials::CredentialNamespace::Llm,
+                    Some("ark".to_string()),
+                    crate::credentials::LLM_API_KEY_ACCOUNT,
+                )
+                .unwrap(),
+                SecretValue::new("fixture-key"),
+            )
+            .await
+            .unwrap();
+        assert!(!backend.style_pack_missing_llm(&light).await);
     }
 
     #[tokio::test]
@@ -20039,6 +20082,17 @@ mod tests {
         preferences.working_languages = vec!["简体中文".into()];
         backend.set_preferences(preferences).unwrap();
         backend.start().await.unwrap();
+        if let Some((pattern, is_regex)) = correction {
+            backend
+                .save_correction_rule_with_mode(
+                    None,
+                    pattern.into(),
+                    "修正结果".into(),
+                    Some(true),
+                    Some(is_regex),
+                )
+                .unwrap();
+        }
         let mut events = backend.subscribe();
         let session_id = backend
             .start_dictation_with_options(DictationStartOptions {
@@ -20231,11 +20285,6 @@ mod tests {
         preferences.working_languages = vec!["简体中文".into()];
         backend.set_preferences(preferences).unwrap();
         backend.start().await.unwrap();
-        if let Some((pattern, is_regex)) = correction {
-            backend.save_correction_rule_with_mode(
-                None, pattern.into(), "修正结果".into(), Some(true), Some(is_regex),
-            ).unwrap();
-        }
         let mut events = backend.subscribe();
         let session_id = backend
             .start_dictation_with_options(DictationStartOptions {
@@ -21483,6 +21532,7 @@ mod tests {
                         polished_text: String::new(),
                         polish_source: None,
                         duration_ms: 0,
+                        provider_failure: None,
                         polish_failed: false,
                         asr_ms: None,
                         polish_ms: None,
@@ -21658,6 +21708,7 @@ mod tests {
                         polished_text: String::new(),
                         polish_source: None,
                         duration_ms: 0,
+                        provider_failure: None,
                         polish_failed: false,
                         asr_ms: None,
                         polish_ms: None,
@@ -23156,6 +23207,7 @@ mod tests {
                         polished_text: "long polished text".to_string(),
                         polish_source: None,
                         duration_ms: 300_001,
+                        provider_failure: None,
                         polish_failed: false,
                         asr_ms: Some(50),
                         polish_ms: Some(25),

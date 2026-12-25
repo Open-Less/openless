@@ -832,10 +832,11 @@ impl DictationContext {
     pub fn uses_llm_polisher(&self) -> bool {
         self.output_target != DictationOutputTarget::Qa
             && (self.polish.translation_active
-                || self.polish.mode != PolishMode::Raw
-                || (self.polish.style_system_prompt
-                    != crate::style_packs::default_style_system_prompt_for_mode(PolishMode::Raw)
-                    && self.raw_passthrough_prompt.as_ref() != Some(&self.polish.style_system_prompt)))
+                || crate::style_packs::requires_llm(
+                    self.polish.mode,
+                    &self.polish.style_system_prompt,
+                    self.raw_passthrough_prompt.as_deref(),
+                ))
     }
 
     /// Plain dictation whose polished text is simply inserted or saved. Voice Edit
@@ -1586,6 +1587,7 @@ mod tests {
             polish_source: None,
             app_bundle_id: None,
             app_name: None,
+            provider_failure: None,
             insert_status: crate::types::HistoryInsertStatus::Inserted,
             error_code: None,
             duration_ms: Some(1_000),

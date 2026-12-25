@@ -808,6 +808,7 @@ impl FixtureDictationEngine {
                 polished_text: polished_text.into(),
                 polish_source,
                 duration_ms,
+                provider_failure: None,
                 polish_failed: false,
                 asr_ms: None,
                 polish_ms: None,

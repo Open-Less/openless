@@ -586,6 +586,7 @@ fn persist_history(
         polish_source: Some("voice_edit_session".to_string()),
         app_bundle_id: None,
         app_name: None,
+        provider_failure: None,
         insert_status,
         error_code: if insert_status == HistoryInsertStatus::NotRequested {
             Some("selectionProcessing".into())

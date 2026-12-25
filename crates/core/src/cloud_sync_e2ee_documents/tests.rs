@@ -1081,6 +1081,34 @@ fn history_set(rows: &[(&str, &str, &str)]) -> ValidatedSyncDocuments {
     export_snapshot(data).unwrap().documents
 }
 
+#[test]
+fn history_provider_failure_accepts_only_codes_and_never_exposes_unknown_diagnostics() {
+    let history = history_set(&[("one", "2026-09-26T00:00:00Z", "transcript")]);
+    for (value, valid) in [
+        ("reasoning_no_text", true),
+        ("later_provider_code", true),
+        ("", false),
+        ("Authorization: credential", false),
+        ("server response", false),
+    ] {
+        let mut data = history.documents().clone();
+        let row = data
+            .documents
+            .iter_mut()
+            .find(|doc| doc.kind == DocumentKind::History)
+            .unwrap();
+        row.value["providerFailure"] = json!(value);
+        assert_eq!(
+            validate_sync_documents(data, Revision::new(1)).is_ok(),
+            valid
+        );
+    }
+    let unknown: crate::ProviderFailure =
+        serde_json::from_value(json!("later_provider_code")).unwrap();
+    assert_eq!(unknown.as_str(), "validation_failed");
+    assert_eq!(json!(unknown), "validation_failed");
+}
+
 fn correction_row(id: &str, pattern: &str, replacement: &str, created_at: &str) -> SecretJson {
     SecretJson::new(json!({
         "id": id,

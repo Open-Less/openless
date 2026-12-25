@@ -25,25 +25,118 @@ pub(crate) async fn credentials_status(
     let mut status = store.status(preferences).await?;
     status.pipeline_mode = mode;
     status.omni_configured &= mode == PipelineMode::Multimodal;
-    let Some(service) = store.siwc() else {
-        return Ok(status);
-    };
-    let selected = store
-        .provider_selection(ProviderSlot::Llm, &fallback)
-        .await?;
-    if selected.provider_type() == crate::siwc::PROVIDER_ID {
-        let id = selected.channel_id();
-        let session = service
-            .status(id)
-            .await
-            .map_err(crate::siwc::SiwcError::into_backend)?;
-        status.llm_configured = matches!(session.state.as_str(), "connected" | "usage_limited")
-            && read_model(store, ProviderSlot::Llm, Some(id.into()))
-                .await?
-                .is_some();
-        status.ark_configured = status.llm_configured;
+    if status.active_llm_provider == crate::siwc::PROVIDER_ID || store.siwc().is_some() {
+        let selected = store
+            .provider_selection(ProviderSlot::Llm, &fallback)
+            .await?;
+        if selected.provider_type() == crate::siwc::PROVIDER_ID {
+            let id = selected.channel_id();
+            let model = read_model(store, ProviderSlot::Llm, Some(id.into())).await?;
+            status.llm_configured = linked_account_ready(store, id, model.as_deref()).await?;
+            status.ark_configured = status.llm_configured;
+        }
     }
     Ok(status)
+}
+
+async fn linked_account_ready(
+    store: &dyn CredentialStore,
+    id: &str,
+    model: Option<&str>,
+) -> Result<bool, BackendError> {
+    let Some(service) = store.siwc() else {
+        return Ok(false);
+    };
+    if model.is_none_or(|value| value.trim().is_empty()) {
+        return Ok(false);
+    }
+    let session = service
+        .status(id)
+        .await
+        .map_err(crate::siwc::SiwcError::into_backend)?;
+    Ok(matches!(
+        session.state.as_str(),
+        "connected" | "usage_limited"
+    ))
+}
+
+/// Evaluate the exact route captured for this submission. Host OAuth status
+/// is the same local probe used by the settings and onboarding snapshots.
+pub(crate) async fn llm_ready(
+    store: &dyn CredentialStore,
+    route: &ProviderInvocation,
+    preferences: &UserPreferences,
+) -> bool {
+    use crate::credentials::{LLM_API_KEY_ACCOUNT, LLM_ENDPOINT_ACCOUNT};
+    use crate::provider_rules::{api_key_required, llm_configured, CredentialConfiguration};
+    let id = route.provider_id.trim();
+    let protocol = route.provider_type.trim();
+    if id.is_empty() || protocol.is_empty() {
+        return false;
+    }
+    if id == crate::deepseek_suite::CHANNEL_ID
+        && preferences.pipeline_mode == PipelineMode::Deepseek
+    {
+        return crate::deepseek_suite::DeepSeekSuiteConfig::load(store)
+            .await
+            .is_ok_and(|config| config.configured());
+    }
+    if protocol == crate::siwc::PROVIDER_ID {
+        return linked_account_ready(store, id, route.model.as_deref())
+            .await
+            .unwrap_or(false);
+    }
+    if protocol == crate::polish::CODEX_OAUTH_PROVIDER_ID {
+        return store
+            .status(preferences.clone())
+            .await
+            .is_ok_and(|status| status.active_llm_provider == protocol && status.llm_configured);
+    }
+    let read = |account: &'static str| async move {
+        let key = CredentialKey::new(CredentialNamespace::Llm, Some(id.to_owned()), account)?;
+        optional(store.read(key).await)
+    };
+    let (Ok(key), Ok(endpoint)) = (
+        read(LLM_API_KEY_ACCOUNT).await,
+        read(LLM_ENDPOINT_ACCOUNT).await,
+    ) else {
+        return false;
+    };
+    let endpoint = endpoint
+        .as_ref()
+        .map(|v| v.expose_secret().trim())
+        .filter(|s| !s.is_empty());
+    llm_configured(
+        protocol,
+        &CredentialConfiguration {
+            llm_api_key: key.is_some_and(|value| !value.expose_secret().trim().is_empty()),
+            llm_endpoint: endpoint.is_some(),
+            llm_api_key_required: api_key_required(crate::ProviderKind::Llm, protocol, endpoint),
+            llm_model: route
+                .model
+                .as_deref()
+                .is_some_and(|value| !value.trim().is_empty()),
+            ..Default::default()
+        },
+    )
+}
+
+pub(crate) async fn active_llm_ready(
+    store: &Arc<dyn CredentialStore>,
+    preferences: &UserPreferences,
+) -> bool {
+    let route = if preferences.pipeline_mode == PipelineMode::Deepseek {
+        crate::deepseek_suite::invocation(false)
+    } else {
+        let Ok(route) =
+            resolve_session_provider(store, ProviderSlot::Llm, &preferences.active_llm_provider)
+                .await
+        else {
+            return false;
+        };
+        route
+    };
+    llm_ready(store.as_ref(), &route, preferences).await
 }
 
 pub(crate) async fn directory_selection<S: CredentialStore + ?Sized>(
@@ -220,6 +313,40 @@ mod tests {
         ChannelKind, ChannelMutation, ChannelMutationResult, ChannelSummary, CredentialDirectory,
         CredentialMetadata, CredentialMetadataStore, InMemoryCredentialStore, SecretValue,
     };
+
+    #[tokio::test]
+    async fn llm_readiness_requires_the_actual_account_model_or_api_key() {
+        let store = InMemoryCredentialStore::default();
+        let prefs = UserPreferences::default();
+        let ark = ProviderInvocation::new("cloud", "ark");
+        assert!(!llm_ready(&store, &ark, &prefs).await);
+        let key = CredentialKey::new(
+            CredentialNamespace::Llm,
+            Some("cloud".into()),
+            crate::credentials::LLM_API_KEY_ACCOUNT,
+        )
+        .unwrap();
+        store
+            .write(key, SecretValue::new("fixture-key"))
+            .await
+            .unwrap();
+        assert!(llm_ready(&store, &ark, &prefs).await);
+        assert!(!llm_ready(&store, &ProviderInvocation::new("", "ark"), &prefs).await);
+        let mut local = ProviderInvocation::new("local", "lmstudio");
+        assert!(!llm_ready(&store, &local, &prefs).await);
+        local.model = Some("loaded".into());
+        assert!(llm_ready(&store, &local, &prefs).await);
+        let codex = ProviderInvocation::new("linked", crate::polish::CODEX_OAUTH_PROVIDER_ID);
+        assert!(!llm_ready(&store, &codex, &prefs).await);
+        let mut status = store.status(prefs.clone()).await.unwrap();
+        status.active_llm_provider = codex.provider_type.clone();
+        status.llm_configured = true;
+        store.set_status(status);
+        assert!(llm_ready(&store, &codex, &prefs).await);
+        let mut unlinked = ProviderInvocation::new("linked", crate::siwc::PROVIDER_ID);
+        unlinked.model = Some("available-model".into());
+        assert!(!llm_ready(&store, &unlinked, &prefs).await);
+    }
 
     async fn restored_store(enabled: bool, stale: &str) -> Arc<InMemoryCredentialStore> {
         let store = Arc::new(InMemoryCredentialStore::default());

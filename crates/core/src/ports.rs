@@ -287,6 +287,7 @@ pub struct EngineResult {
     pub polish_source: Option<String>,
     pub duration_ms: u64,
     pub polish_failed: bool,
+    pub provider_failure: Option<crate::ProviderFailure>,
     pub asr_ms: Option<u64>,
     pub polish_ms: Option<u64>,
     pub has_audio_recording: Option<bool>,

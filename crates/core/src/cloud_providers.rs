@@ -1643,70 +1643,6 @@ where
     }
 }
 
-/// Return whether the session's LLM channel has enough configuration to send a request.
-pub(crate) async fn llm_channel_configured(
-    credentials: &dyn CredentialStore,
-    channel_id: &str,
-    provider_type: &str,
-    model: Option<&str>,
-) -> bool {
-    if channel_id == crate::deepseek_suite::CHANNEL_ID {
-        return crate::deepseek_suite::DeepSeekSuiteConfig::load(credentials)
-            .await
-            .is_ok_and(|config| config.configured());
-    }
-    let channel_id = channel_id.trim();
-    let provider_type = provider_type.trim();
-    if channel_id.is_empty() || provider_type.is_empty() {
-        return false;
-    }
-    let has_model = model.map(str::trim).is_some_and(|value| !value.is_empty())
-        || default_llm_model(provider_type).is_some();
-    if !has_model {
-        return false;
-    }
-    if provider_type == crate::siwc::PROVIDER_ID {
-        return credentials.siwc().is_some();
-    }
-    if provider_type == crate::polish::CODEX_OAUTH_PROVIDER_ID {
-        return true;
-    }
-    let Ok(api_key) = read_channel_credential(
-        credentials,
-        CredentialNamespace::Llm,
-        channel_id,
-        LLM_API_KEY_ACCOUNT,
-    )
-    .await
-    else {
-        return false;
-    };
-    let Ok(endpoint) = read_channel_credential(
-        credentials,
-        CredentialNamespace::Llm,
-        channel_id,
-        LLM_ENDPOINT_ACCOUNT,
-    )
-    .await
-    else {
-        return false;
-    };
-    let api_key_blank = api_key.is_none_or(|value| value.trim().is_empty());
-    if api_key_blank
-        && crate::provider_rules::api_key_required(
-            crate::ProviderKind::Llm,
-            provider_type,
-            endpoint.as_deref(),
-        )
-    {
-        return false;
-    }
-    endpoint
-        .and_then(non_blank_owned)
-        .or_else(|| default_llm_endpoint(provider_type).map(str::to_string))
-        .is_some()
-}
-
 async fn build_cloud_polisher_provider(
     credentials: &dyn CredentialStore,
     context: &DictationContext,
@@ -3410,6 +3346,7 @@ impl DictationEngine for SharedOmniDictationEngine {
                 asr_call_label: None,
                 llm_call_label: None,
                 duration_ms,
+                provider_failure: None,
                 polish_failed,
                 asr_ms: None,
                 polish_ms,
@@ -5102,32 +5039,6 @@ mod tests {
             .await
             .unwrap_err();
         assert_eq!(error.code, BackendErrorCode::Unsupported);
-    }
-
-    #[tokio::test]
-    async fn llm_channel_configured_matches_polisher_requirements() {
-        let store = InMemoryCredentialStore::default();
-        assert!(!llm_channel_configured(&store, "ark", "ark", None).await);
-        write_channel_secret(
-            &store,
-            CredentialNamespace::Llm,
-            "ark",
-            LLM_API_KEY_ACCOUNT,
-            "fixture-key",
-        )
-        .await;
-        assert!(llm_channel_configured(&store, "ark", "ark", None).await);
-
-        assert!(
-            !llm_channel_configured(&store, "lmstudio-channel", "lmstudio", None).await,
-            "LM Studio without a model is unconfigured"
-        );
-        assert!(
-            llm_channel_configured(&store, "lmstudio-channel", "lmstudio", Some("local-model"))
-                .await
-        );
-
-        assert!(!llm_channel_configured(&store, "", "ark", None).await);
     }
 
     #[tokio::test]

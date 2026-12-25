@@ -722,22 +722,9 @@ impl OpenLessBackend {
         }
         // Same test the dictation context applies: a polish channel that is
         // turned off or not configured means raw output.
-        let polish_usable = match self
-            .resolve_session_provider(ProviderSlot::Llm, &preferences.active_llm_provider)
+        if crate::provider_resolution::active_llm_ready(&self.deps.credential_store, &preferences)
             .await
         {
-            Ok(llm) => {
-                crate::cloud_providers::llm_channel_configured(
-                    self.deps.credential_store.as_ref(),
-                    &llm.provider_id,
-                    &llm.provider_type,
-                    llm.model.as_deref(),
-                )
-                .await
-            }
-            Err(_) => false,
-        };
-        if polish_usable {
             AsrRoute::Local
         } else {
             AsrRoute::LocalRaw
