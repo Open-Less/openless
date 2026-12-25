@@ -38,11 +38,43 @@ class AndroidImeLivePort(private val connection: InputConnection, private val ed
     private var selectionEnd = -1
     private var claim: ((ImeLiveSnapshot) -> Boolean)? = null
     private var receipt = ImeLiveReceipt("not_applied", null, "")
+    // Batch depth owned by this adapter and evidence from its last mutate().
+    // On API 33+ a real InputConnection returns false from the outermost
+    // endBatchEdit() even after a fully verified commit (nested ends return
+    // true). Only that exact situation is normalized below; an exception, a
+    // retired/invalid connection, or an unverified inner commit is not.
+    private var batchDepth = 0
+    // Single evidence that the in-batch mutate() was fully verified (APPLIED
+    // already requires sent==true plus exact readback). Cleared at begin and
+    // in end's finally so an exception cannot pollute the next gesture.
+    private var lastMutateVerified = false
     private val backend = ImeBackendExecutor(object : ImeInputConnectionPort {
         override fun onEditorThread() = Looper.myLooper() == Looper.getMainLooper()
         override fun inspect() = readNow()?.state?.let(::backendState) ?: ImeBackendState("0","0",0,0,"unknown",false,false)
-        override fun beginBatchEdit() = connection.beginBatchEdit()
-        override fun endBatchEdit() = connection.endBatchEdit()
+        override fun beginBatchEdit(): Boolean {
+            lastMutateVerified = false
+            val began = connection.beginBatchEdit()
+            if (began) batchDepth++
+            return began
+        }
+        override fun endBatchEdit(): Boolean {
+            val outermost = batchDepth == 1
+            val verified = lastMutateVerified
+            try {
+                val ended = connection.endBatchEdit()
+                if (ended) return true
+                // Narrow normalization: API 33+ outermost end only, this adapter
+                // entered exactly one batch, its inner mutate() returned APPLIED
+                // with complete readback proof, and the connection is still alive
+                // in a normal field. Anything else keeps returning false so the
+                // generic executor still downgrades a issued mutation to unknown.
+                return android.os.Build.VERSION.SDK_INT >= 33 && outermost &&
+                    verified && alive() && normalField()
+            } finally {
+                if (batchDepth > 0) batchDepth--
+                lastMutateVerified = false
+            }
+        }
         override fun setComposingText(text: String): Boolean = false
         override fun deleteSurroundingText(beforeUtf16: Int, afterUtf16: Int): Boolean = false
         override fun recoveryReady(token: ImeBackendToken) = false
@@ -191,6 +223,17 @@ class AndroidImeLivePort(private val connection: InputConnection, private val ed
         } finally { this.claim=null;writing=false }
     }
     private fun mutate(expected:ImeBackendState,start:Long,end:Long,text:String,inserted:String?,stillAuthorized:()->Boolean,selectionAfter:Int?=null,cursorOnly:Boolean=false,selectionEndAfter:Int?=null):ImeBackendResult {
+        lastMutateVerified=false
+        val result=mutateVerified(expected,start,end,text,inserted,stillAuthorized,selectionAfter,cursorOnly,selectionEndAfter)
+        // Evidence for endBatchEdit normalization: APPLIED from mutateVerified
+        // already requires sent==true plus exact document/selection readback
+        // (or the cursor-only equivalent). NOT_APPLIED/OUTCOME_UNKNOWN leave
+        // the flag clear, so a false outer end is never masked for them. A
+        // throw from mutateVerified also leaves it clear.
+        lastMutateVerified = result==ImeBackendResult.APPLIED
+        return result
+    }
+    private fun mutateVerified(expected:ImeBackendState,start:Long,end:Long,text:String,inserted:String?,stillAuthorized:()->Boolean,selectionAfter:Int?=null,cursorOnly:Boolean=false,selectionEndAfter:Int?=null):ImeBackendResult {
         val before=readNow()?:return ImeBackendResult.NOT_APPLIED
         if(backendState(before.state)!=expected||!stillAuthorized())return ImeBackendResult.NOT_APPLIED
         val doc=before.state.getString("document");val a=doc.offsetByCodePoints(0,start.toInt());val b=doc.offsetByCodePoints(0,end.toInt())
