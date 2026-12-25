@@ -1611,17 +1611,34 @@ impl EncryptedSyncService {
         runtime.preview = None;
         let result = async {
             self.0.local.set_lockout(true).await?;
-            self.initialize(&mut runtime).await?;
+            // A local restore journal or an incomplete server preference change
+            // must be resolved first. A damaged remote cache cannot gate its own reset.
+            self.0.data.recover().await?;
+            self.recover_configuration().await?;
+            let mut damaged = false;
+            match self
+                .0
+                .local
+                .read::<ClientSettings>("device", "client")
+                .await
+            {
+                Ok(Some(settings)) if settings.version == PROTOCOL_VERSION => {
+                    runtime.settings = settings;
+                }
+                Ok(None) => {}
+                Ok(Some(_)) => damaged = true,
+                Err(failure) if failure.message == "recovery_required" => damaged = true,
+                Err(failure) => return Err(failure),
+            }
             runtime.settings.enabled = false;
             runtime.settings.remember_key = false;
-            // An orphaned cache can have ciphertext but no client settings or
-            // wrapping key. Don't try to create a new encrypted client file
-            // just to delete it again.
-            if self.0.local.initialized()? {
-                self.save_settings(&runtime).await?;
+            if let Err(failure) = self.forget_unlock_material(&runtime).await {
+                if failure.message != "recovery_required" {
+                    return Err(failure);
+                }
+                damaged = true;
             }
-            self.forget_unlock_material(&runtime).await?;
-            self.0.local.reset().await?;
+            self.0.local.reset(damaged).await?;
             *runtime = Runtime {
                 initialized: true,
                 ..Runtime::default()
@@ -1753,9 +1770,8 @@ impl EncryptedSyncService {
             local.documents.documents().clone(),
             local.documents.observed_revision(),
         )?;
-        let baseline = self.baseline_for_remote(runtime, &remote)?;
-        let merged = self
-            .diff_documents(baseline.as_ref(), &local_sync, &remote)
+        let baseline = self.baseline_documents(runtime)?;
+        let merged = documents::diff_sync_documents(baseline.as_ref(), &local_sync, &remote)
             .map_err(document_error)?;
         // Only style names are displayable metadata. Do not forward document
         // values (credentials, prompts, history or icon contents) to the review UI.
@@ -2028,7 +2044,7 @@ impl EncryptedSyncService {
                             },
                         })
                         .collect();
-                    self.diff_documents(preview.baseline.as_ref(), &local_sync, &remote)
+                    documents::diff_sync_documents(preview.baseline.as_ref(), &local_sync, &remote)
                         .map_err(document_error)?
                         .resolve(&choices)
                         .map_err(document_error)?
@@ -2171,7 +2187,7 @@ impl EncryptedSyncService {
         )?;
         self.check_cancelled()?;
         runtime.snapshot = Some(snapshot.clone());
-        let baseline = self.baseline_for_remote(runtime, &remote)?;
+        let baseline = self.baseline_documents(runtime)?;
         if baseline.is_none() {
             self.make_preview(runtime, remote_full).await?;
             return Err(error("restore_review_required"));
@@ -2183,8 +2199,7 @@ impl EncryptedSyncService {
             captured.documents.observed_revision(),
         )?;
         self.check_cancelled()?;
-        let merge = self
-            .diff_documents(baseline.as_ref(), &captured_sync, &remote)
+        let merge = documents::diff_sync_documents(baseline.as_ref(), &captured_sync, &remote)
             .map_err(document_error)?;
         if !merge.conflicts().is_empty() {
             self.make_preview(runtime, remote_full).await?;
@@ -2347,11 +2362,11 @@ impl EncryptedSyncService {
                 .await;
             if result.is_err() {
                 let epoch = runtime.settings.key_preference_epoch;
-                let remember = runtime.settings.remember_key;
                 runtime.key = old_key;
                 runtime.settings = old_settings;
+                // The pending operation owns the proposed key preference until
+                // a verified receipt commits it. A rejection keeps the old one.
                 runtime.settings.key_preference_epoch = epoch;
-                runtime.settings.remember_key = remember;
                 self.save_settings(&runtime).await?;
             }
             result
@@ -2937,34 +2952,7 @@ impl EncryptedSyncService {
             documents::mobile_whitelist::project_mobile_whitelist(set, revision)
                 .map_err(document_error)
         } else {
-            strip_history_documents(set, revision)
-        }
-    }
-
-    fn diff_documents(
-        &self,
-        baseline: Option<&ValidatedSyncDocuments>,
-        local: &ValidatedSyncDocuments,
-        remote: &ValidatedSyncDocuments,
-    ) -> documents::DocumentResult<documents::MergePreview> {
-        if self.0.config.mobile_product_whitelist {
-            documents::mobile_whitelist::diff_mobile_documents(baseline, local, remote)
-        } else {
-            documents::diff_sync_documents(baseline, local, remote)
-        }
-    }
-
-    fn baseline_for_remote(
-        &self,
-        runtime: &Runtime,
-        remote_sync: &ValidatedSyncDocuments,
-    ) -> SyncResult<Option<ValidatedSyncDocuments>> {
-        let baseline = self.baseline_documents(runtime)?;
-        if self.0.config.mobile_product_whitelist {
-            documents::mobile_whitelist::normalize_baseline_for_remote(baseline, remote_sync)
-                .map_err(document_error)
-        } else {
-            Ok(baseline)
+            documents::validate_sync_documents(set, revision).map_err(document_error)
         }
     }
 
@@ -2975,13 +2963,11 @@ impl EncryptedSyncService {
         revision: Revision,
     ) -> SyncResult<ValidatedSyncDocuments> {
         if self.0.config.mobile_product_whitelist {
-            documents::mobile_whitelist::overlay_local_settings_for_restore(
-                desired_sync,
-                local_raw,
-            )
-            .map_err(document_error)
+            documents::mobile_whitelist::overlay_local_settings_for_restore(desired_sync, local_raw)
+                .map_err(document_error)
         } else {
-            attach_local_history(desired_sync.documents().clone(), local_raw, revision)
+            documents::validate_sync_documents(desired_sync.documents().clone(), revision)
+                .map_err(document_error)
         }
     }
 
@@ -3024,48 +3010,6 @@ fn wire_name(value: &impl Serialize) -> String {
         .ok()
         .and_then(|v| v.as_str().map(str::to_owned))
         .unwrap_or_else(|| "unknown".into())
-}
-
-fn strip_history_set(mut set: DocumentSet) -> DocumentSet {
-    set.documents.retain(|doc| doc.kind != DocumentKind::History);
-    set.tombstones
-        .retain(|mark| mark.kind != DocumentKind::History);
-    set
-}
-
-fn strip_history_documents(
-    set: DocumentSet,
-    revision: Revision,
-) -> SyncResult<ValidatedSyncDocuments> {
-    documents::validate_sync_documents(strip_history_set(set), revision).map_err(document_error)
-}
-
-fn attach_local_history(
-    mut desired: DocumentSet,
-    local: &DocumentSet,
-    revision: Revision,
-) -> SyncResult<ValidatedSyncDocuments> {
-    desired
-        .documents
-        .retain(|doc| doc.kind != DocumentKind::History);
-    desired
-        .tombstones
-        .retain(|mark| mark.kind != DocumentKind::History);
-    desired.documents.extend(
-        local
-            .documents
-            .iter()
-            .filter(|doc| doc.kind == DocumentKind::History)
-            .cloned(),
-    );
-    desired.tombstones.extend(
-        local
-            .tombstones
-            .iter()
-            .filter(|mark| mark.kind == DocumentKind::History)
-            .cloned(),
-    );
-    documents::validate_sync_documents(desired, revision).map_err(document_error)
 }
 
 fn build_keep_local_upload(
@@ -3197,7 +3141,7 @@ mod sync_policy_tests {
     }
 
     #[test]
-    fn keep_local_upload_strips_history_and_preserves_other_platform_device_profile() {
+    fn keep_local_upload_preserves_history_and_other_platform_device_profile() {
         let mac = sample_device("11111111-1111-4111-8111-111111111111", "macos");
         let win = sample_device("22222222-2222-4222-8222-222222222222", "windows");
         let rev = Revision::parse("5").unwrap();
@@ -3248,14 +3192,8 @@ mod sync_policy_tests {
             tombstones: vec![],
         };
 
-        let local_sync = strip_history_documents(local_raw.clone(), rev).unwrap();
-        let remote_sync = strip_history_documents(remote_raw, rev).unwrap();
-        assert!(!local_sync
-            .documents()
-            .documents
-            .iter()
-            .any(|d| d.kind == DocumentKind::History));
-
+        let local_sync = documents::validate_sync_documents(local_raw, rev).unwrap();
+        let remote_sync = documents::validate_sync_documents(remote_raw, rev).unwrap();
         let upload = build_keep_local_upload(&local_sync, &remote_sync, &mac.id).unwrap();
         let docs = &upload.documents().documents;
         assert!(docs
@@ -3267,17 +3205,6 @@ mod sync_policy_tests {
         assert!(docs
             .iter()
             .any(|d| d.kind == DocumentKind::DeviceProfile && d.id == win.id));
-        assert!(!docs.iter().any(|d| d.kind == DocumentKind::History));
-
-        let restored = attach_local_history(remote_sync.documents().clone(), &local_raw, rev).unwrap();
-        assert_eq!(
-            restored
-                .documents()
-                .documents
-                .iter()
-                .filter(|d| d.kind == DocumentKind::History)
-                .count(),
-            1
-        );
+        assert!(docs.iter().any(|d| d.kind == DocumentKind::History));
     }
 }

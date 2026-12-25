@@ -82,67 +82,6 @@ pub fn is_mobile_only_snapshot(snapshot: &ValidatedSyncDocuments) -> bool {
             .all(|mark| is_mobile_whitelisted(mark.kind))
 }
 
-/// Desktop clients currently strip `DocumentKind::History` before uploading.
-/// If a mobile client previously uploaded `History` into its baseline and a
-/// desktop peer later advances the vault without `History` docs or tombstones,
-/// three-way merge would report `MissingTombstone`. Normalize the baseline so
-/// mobile preserves local history cleanly while still performing full
-/// tombstone-aware merge whenever the remote snapshot carries history.
-pub fn normalize_baseline_for_remote(
-    baseline: Option<ValidatedSyncDocuments>,
-    remote: &ValidatedSyncDocuments,
-) -> DocumentResult<Option<ValidatedSyncDocuments>> {
-    let Some(baseline) = baseline else {
-        return Ok(None);
-    };
-    if has_history(remote.documents()) {
-        return Ok(Some(baseline));
-    }
-    let baseline_has_history = baseline
-        .documents()
-        .documents
-        .iter()
-        .any(|doc| doc.kind == DocumentKind::History);
-    if !baseline_has_history {
-        return Ok(Some(baseline));
-    }
-    let revision = baseline.observed_revision();
-    let mut set = baseline.documents().clone();
-    // A peer omitting history cannot acknowledge or supersede deletions.
-    set.documents.retain(|doc| doc.kind != DocumentKind::History);
-    Ok(Some(validate_sync_documents(set, revision)?))
-}
-
-fn has_history(set: &DocumentSet) -> bool {
-    set.documents
-        .iter()
-        .any(|doc| doc.kind == DocumentKind::History)
-        || set
-            .tombstones
-            .iter()
-            .any(|mark| mark.kind == DocumentKind::History)
-}
-
-/// A desktop peer can omit the entire history class. Carry known deletions
-/// through the merge without manufacturing changes to the actual cloud head.
-pub(crate) fn diff_mobile_documents(
-    baseline: Option<&ValidatedSyncDocuments>,
-    local: &ValidatedSyncDocuments,
-    remote: &ValidatedSyncDocuments,
-) -> DocumentResult<super::MergePreview> {
-    let history_marks = baseline
-        .into_iter()
-        .flat_map(|base| &base.documents().tombstones)
-        .filter(|mark| mark.kind == DocumentKind::History);
-    if has_history(remote.documents()) || history_marks.clone().next().is_none() {
-        return super::diff_sync_documents(baseline, local, remote);
-    }
-    let mut projected = remote.documents().clone();
-    projected.tombstones.extend(history_marks.cloned());
-    let projected = validate_sync_documents(projected, remote.observed_revision())?;
-    super::diff_sync_documents(baseline, local, &projected)
-}
-
 /// Builds the upload snapshot from mobile's 8-class result while carrying
 /// forward remote desktop's 3 isolated setting classes (`Preferences`,
 /// `UiPreferences`, `DeviceProfile` and their tombstones) verbatim.
@@ -648,67 +587,6 @@ mod tests {
         assert!(docs.iter().any(|d| d.kind == DocumentKind::UiPreferences && d.id == "locale" && d.value == json!("zh-CN")));
         assert!(docs.iter().any(|d| d.kind == DocumentKind::DeviceProfile && d.id == ios.id));
         assert!(docs.iter().any(|d| d.kind == DocumentKind::StylePacks && d.id == "remote-style"));
-    }
-
-    #[test]
-    fn stripped_peer_history_normalization_avoids_missing_tombstone() {
-        let ios = device("11111111-1111-4111-8111-111111111111", "ios");
-        let mac = device("22222222-2222-4222-8222-222222222222", "macos");
-        let rev = Revision::new(6);
-        let history_doc = LogicalDocument {
-            id: "44444444-4444-4444-8444-444444444444".into(),
-            kind: DocumentKind::History,
-            schema_version: 1,
-            value: json!({
-                "id": "44444444-4444-4444-8444-444444444444",
-                "createdAt": "2026-12-09T09:30:00Z",
-                "rawTranscript": "ios note",
-                "finalText": "iOS note.",
-                "mode": "light",
-                "insertStatus": "inserted",
-                "hasAudioRecording": false,
-                "sortIndex": 0
-            }),
-        };
-        let deleted = Tombstone {
-            id: "55555555-5555-4555-8555-555555555555".into(),
-            kind: DocumentKind::History,
-            deleted_at: "2026-12-09T09:31:00Z".into(),
-            base_revision: Revision::new(4),
-        };
-        let baseline = project_mobile_whitelist(
-            base_set(
-                ios.clone(),
-                vec![history_doc.clone()],
-                vec![deleted.clone()],
-            ),
-            Revision::new(5),
-        )
-        .unwrap();
-        let local = project_mobile_whitelist(
-            base_set(ios, vec![history_doc], vec![deleted.clone()]),
-            rev,
-        )
-        .unwrap();
-        let remote = project_mobile_whitelist(base_set(mac, vec![], vec![]), rev).unwrap();
-        let normalized = normalize_baseline_for_remote(Some(baseline), &remote).unwrap();
-        assert_eq!(
-            normalized.as_ref().unwrap().documents().tombstones.as_slice(),
-            std::slice::from_ref(&deleted)
-        );
-        let merged = diff_mobile_documents(normalized.as_ref(), &local, &remote).unwrap();
-        assert!(merged.conflicts().is_empty());
-        let resolved = merged.resolve(&[]).unwrap();
-        assert_eq!(resolved.documents().tombstones, [deleted]);
-        assert_eq!(
-            resolved
-                .documents()
-                .documents
-                .iter()
-                .filter(|d| d.kind == DocumentKind::History)
-                .count(),
-            1
-        );
     }
 
     #[test]

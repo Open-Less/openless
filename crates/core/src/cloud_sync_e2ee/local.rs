@@ -28,6 +28,7 @@ pub(crate) struct LocalStorage {
     device_id: String,
     credentials: Arc<dyn CredentialStore>,
     cipher: Arc<OnceCell<Arc<DerivedKey>>>,
+    remote_cipher: Arc<tokio::sync::Mutex<Option<Arc<DerivedKey>>>>,
     io: Arc<tokio::sync::Mutex<()>>,
 }
 
@@ -92,6 +93,7 @@ impl LocalStorage {
             device_id,
             credentials,
             cipher: Arc::new(OnceCell::new()),
+            remote_cipher: Arc::default(),
             io: Arc::new(tokio::sync::Mutex::new(())),
         }
     }
@@ -150,14 +152,24 @@ impl LocalStorage {
         .map_err(|_| error("local_storage_unavailable"))
     }
 
-    pub(crate) async fn reset(&self) -> SyncResult<()> {
+    pub(crate) async fn reset(&self, damaged: bool) -> SyncResult<()> {
         let io = self.io.clone().lock_owned().await;
         // Old cloud caches, device UI preferences, and recovery journals are not
         // part of the current protocol's resettable remote state.
         let root = self.remote_cache();
+        self.remote_cipher.lock().await.take();
         tokio::task::spawn_blocking(move || {
             let _io = io;
-            match fs::remove_dir_all(&root) {
+            // Preserve unverified replay records for recovery. Only the caller's
+            // explicit reset can move a damaged V2 cache out of the active slot.
+            let result = if damaged {
+                let isolated =
+                    root.with_file_name(format!("isolated-cloud-{}", uuid::Uuid::new_v4()));
+                fs::rename(&root, isolated)
+            } else {
+                fs::remove_dir_all(&root)
+            };
+            match result {
                 Ok(()) => sync_directory(
                     root.parent()
                         .ok_or_else(|| error("local_storage_unavailable"))?,
@@ -172,75 +184,90 @@ impl LocalStorage {
 
     pub(crate) async fn key(&self) -> SyncResult<Arc<DerivedKey>> {
         self.cipher
-            .get_or_try_init(|| async {
-                let aad = self.aad("device", "storage-key")?;
-                let account = SyncSecretAccount::new(format!(
-                    "cloud-sync.e2ee.local.{}",
-                    hex::encode(Sha256::digest(aad))
-                ))
-                .map_err(|_| error("local_storage_unavailable"))?;
-                let value = self
-                    .credentials
-                    .read_sync_secret(account.clone())
+            .get_or_try_init(|| self.load_key("storage-key", self.root.clone()))
+            .await
+            .cloned()
+    }
+
+    async fn document_key(&self, owner: &str, name: &str) -> SyncResult<Arc<DerivedKey>> {
+        if !Self::is_remote_cache(owner, name) {
+            return self.key().await;
+        }
+        // Never use an older device journal or inactive cloud cache as evidence
+        // for the existence of a V2 key. Each key owns exactly one directory.
+        let mut slot = self.remote_cipher.lock().await;
+        if let Some(key) = slot.as_ref() {
+            return Ok(key.clone());
+        }
+        let key = self
+            .load_key("cloud-v2-wrapping-key", self.remote_cache())
+            .await?;
+        *slot = Some(key.clone());
+        Ok(key)
+    }
+
+    async fn load_key(&self, purpose: &str, root: PathBuf) -> SyncResult<Arc<DerivedKey>> {
+        let aad = self.aad("device", purpose)?;
+        let account = SyncSecretAccount::new(format!(
+            "cloud-sync.e2ee.local.{}",
+            hex::encode(Sha256::digest(aad))
+        ))
+        .map_err(|_| error("local_storage_unavailable"))?;
+        let value = self
+            .credentials
+            .read_sync_secret(account.clone())
+            .await
+            .map_err(|_| {
+                log::warn!("[e2ee-local] stage=wrapping_key_read code=secure_storage_denied");
+                error("secure_storage_denied")
+            })?;
+        let bytes = match value {
+            Some(value) => decode_key(value.expose_secret())?,
+            None => {
+                let has_state = tokio::task::spawn_blocking(move || {
+                    let files = match fs::read_dir(root) {
+                        Ok(files) => files,
+                        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+                        Err(_) => return Err(error("local_storage_unavailable")),
+                    };
+                    for file in files {
+                        let entry = file.map_err(|_| error("local_storage_unavailable"))?;
+                        if entry.path().extension().is_some_and(|ext| ext == "enc") {
+                            return Ok(true);
+                        }
+                    }
+                    Ok(false)
+                })
+                .await
+                .map_err(|_| error("local_storage_unavailable"))??;
+                if has_state {
+                    return Err(error("recovery_required"));
+                }
+                let mut bytes = Zeroizing::new([0_u8; 32]);
+                getrandom::fill(&mut *bytes).map_err(|_| error("secure_random_unavailable"))?;
+                self.credentials
+                    .write_sync_secret(
+                        account.clone(),
+                        SecretValue::new(URL_SAFE_NO_PAD.encode(&bytes[..])),
+                    )
                     .await
                     .map_err(|_| {
                         log::warn!("[e2ee-local] stage=wrapping_key_read code=secure_storage_denied");
                         error("secure_storage_denied")
                     })?;
-                let bytes = match value {
-                    Some(value) => decode_key(value.expose_secret())?,
-                    None => {
-                        let root = self.root.clone();
-                        let has_state = tokio::task::spawn_blocking(move || {
-                            for directory in [root.join("cloud-v2"), root] {
-                                let files = match fs::read_dir(directory) {
-                                    Ok(files) => files,
-                                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
-                                    Err(_) => return Err(error("local_storage_unavailable")),
-                                };
-                                for file in files {
-                                    let entry = file.map_err(|_| error("local_storage_unavailable"))?;
-                                    if entry.path().extension().is_some_and(|ext| ext == "enc") {
-                                        return Ok(true);
-                                    }
-                                }
-                            }
-                            Ok(false)
-                        })
-                        .await
-                        .map_err(|_| error("local_storage_unavailable"))??;
-                        if has_state {
-                            return Err(error("recovery_required"));
-                        }
-                        let mut bytes = Zeroizing::new([0_u8; 32]);
-                        getrandom::fill(&mut *bytes)
-                            .map_err(|_| error("secure_random_unavailable"))?;
-                        self.credentials
-                            .write_sync_secret(
-                                account.clone(),
-                                SecretValue::new(URL_SAFE_NO_PAD.encode(&bytes[..])),
-                            )
-                            .await
-                            .map_err(|_| {
-                                log::warn!("[e2ee-local] stage=wrapping_key_write code=secure_storage_denied");
-                                error("secure_storage_denied")
-                            })?;
-                        let verified = self
-                            .credentials
-                            .read_sync_secret(account)
-                            .await
-                            .map_err(|_| error("secure_storage_denied"))?
-                            .ok_or_else(|| error("secure_storage_denied"))?;
-                        if decode_key(verified.expose_secret())?.as_ref() != bytes.as_ref() {
-                            return Err(error("secure_storage_denied"));
-                        }
-                        bytes
-                    }
-                };
-                Ok(Arc::new(DerivedKey::from_secret_bytes(bytes)))
-            })
-            .await
-            .cloned()
+                let verified = self
+                    .credentials
+                    .read_sync_secret(account)
+                    .await
+                    .map_err(|_| error("secure_storage_denied"))?
+                    .ok_or_else(|| error("secure_storage_denied"))?;
+                if decode_key(verified.expose_secret())?.as_ref() != bytes.as_ref() {
+                    return Err(error("secure_storage_denied"));
+                }
+                bytes
+            }
+        };
+        Ok(Arc::new(DerivedKey::from_secret_bytes(bytes)))
     }
 
     fn aad(&self, owner: &str, name: &str) -> SyncResult<Vec<u8>> {
@@ -287,7 +314,7 @@ impl LocalStorage {
         {
             return Ok(None);
         }
-        let key = self.key().await?;
+        let key = self.document_key(owner, name).await?;
         let aad = self.aad(owner, name)?;
         tokio::task::spawn_blocking(move || {
             let _io = io;
@@ -320,8 +347,8 @@ impl LocalStorage {
         name: &str,
         value: T,
     ) -> SyncResult<()> {
-        let key = self.key().await?;
         let io = self.io.clone().lock_owned().await;
+        let key = self.document_key(owner, name).await?;
         let aad = self.aad(owner, name)?;
         let path = self.path(owner, name);
         tokio::task::spawn_blocking(move || {

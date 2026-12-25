@@ -621,6 +621,59 @@ async fn earlier_client_cache_is_never_consent_and_local_extensions_survive_v2_r
 }
 
 #[tokio::test]
+async fn damaged_remote_cache_can_be_isolated_without_clearing_device_data_or_restore_evidence() {
+    for missing_key in [false, true] {
+        let server = Server::start().await;
+        let fixture = Fixture::new(&server).await;
+        fixture.prepare().await;
+        let protected = fixture.root.join("protected");
+        let cache = protected.join("cloud-v2");
+        let old = protected.join("old-client.enc");
+        crate::fs_ops::write(&old, b"legacy ciphertext").unwrap();
+        if missing_key {
+            fixture.vault.secrets.lock().unwrap().clear();
+        } else {
+            let path = crate::fs_ops::read_dir(&cache)
+                .unwrap()
+                .next()
+                .unwrap()
+                .unwrap()
+                .path();
+            crate::fs_ops::write(path, b"damaged cache").unwrap();
+        }
+        let restarted = fixture.reopen(&server);
+        let failure = restarted
+            .prepare_enable(CONSENT_VERSION.into())
+            .await
+            .unwrap_err();
+        assert_eq!(failure.message, "recovery_required");
+        fixture.data.fail_restore.store(true, Ordering::Release);
+        assert!(restarted.reset_local_state().await.is_err());
+        assert!(cache.exists());
+        fixture.data.fail_restore.store(false, Ordering::Release);
+        fixture.vault.deny.store(true, Ordering::Release);
+        let locked = fixture.reopen(&server);
+        assert!(locked.reset_local_state().await.is_err());
+        assert!(cache.exists());
+        fixture.vault.deny.store(false, Ordering::Release);
+        let status = restarted.reset_local_state().await.unwrap();
+        assert!(!status.enabled && !status.key_remembered);
+        assert!(status.consent_version.is_none());
+        assert_eq!(crate::fs_ops::read(&old).unwrap(), b"legacy ciphertext");
+        assert!(!cache.exists());
+        assert!(crate::fs_ops::read_dir(&protected).unwrap().any(|item| item
+            .unwrap()
+            .file_name()
+            .to_string_lossy()
+            .starts_with("isolated-cloud-")));
+        let after = fixture.reopen(&server);
+        let next = after.prepare_enable(CONSENT_VERSION.into()).await.unwrap();
+        assert_eq!(next.next_step, EnableStep::Create);
+        assert!(server.state.lock().unwrap().puts.is_empty());
+    }
+}
+
+#[tokio::test]
 async fn reset_forgets_unlock_key_and_live_session_without_signing_out() {
     let server = Server::start().await;
     let fixture = Fixture::new(&server).await;
@@ -664,6 +717,9 @@ impl Drop for Fixture {
 }
 impl Fixture {
     async fn new(server: &Server) -> Self {
+        Self::with_scope(server, false).await
+    }
+    async fn with_scope(server: &Server, mobile_product_whitelist: bool) -> Self {
         let root =
             std::env::temp_dir().join(format!("openless-e2ee-service-{}", uuid::Uuid::new_v4()));
         let repos =
@@ -703,7 +759,7 @@ impl Fixture {
             SyncServiceConfig {
                 origin: server.origin.clone(),
                 github_client_id: CLIENT.into(),
-                mobile_product_whitelist: false,
+                mobile_product_whitelist,
             },
             Arc::clone(&marketplace),
             local,
@@ -1097,6 +1153,79 @@ async fn auto_sync_local_retry_cannot_reconcile_a_later_manual_unknown_upload() 
 }
 
 #[tokio::test]
+async fn history_round_trips_and_deletions_converge_without_overwriting_mobile_settings() {
+    let server = Server::start().await;
+    let desktop = Fixture::new(&server).await;
+    let phone = Fixture::with_scope(&server, true).await;
+    let id = "33333333-3333-4333-8333-333333333333";
+    desktop
+        .data
+        .documents
+        .lock()
+        .unwrap()
+        .documents
+        .push(LogicalDocument {
+            id: id.into(),
+            kind: DocumentKind::History,
+            schema_version: 1,
+            value: json!({
+                "id":id, "createdAt":"2026-11-30T16:40:00Z", "rawTranscript":"private note",
+                "finalText":"private note", "mode":"raw", "insertStatus":"inserted",
+                "hasAudioRecording":false, "sortIndex":0
+            }),
+        });
+    desktop.prepare().await;
+    desktop.create(true).await.unwrap();
+    phone.data.edit("local mobile setting");
+    phone
+        .service
+        .prepare_enable(CONSENT_VERSION.into())
+        .await
+        .unwrap();
+    phone.service.unlock(PASSWORD.into(), false).await.unwrap();
+    let preview = phone.service.preview_restore("1".into()).await.unwrap();
+    phone
+        .service
+        .apply_restore(preview.preview_id, RestoreMode::Replace, vec![])
+        .await
+        .unwrap();
+    {
+        let mut data = phone.data.documents.lock().unwrap();
+        let history = data
+            .documents
+            .iter()
+            .find(|doc| doc.id == id)
+            .expect("desktop history");
+        assert_eq!(history.value["finalText"], "private note");
+        assert_eq!(history.value["hasAudioRecording"], false);
+        let setting = data
+            .documents
+            .iter()
+            .find(|doc| doc.id == "futureLayout")
+            .unwrap();
+        assert_eq!(setting.value, "local mobile setting");
+        data.documents.retain(|doc| doc.id != id);
+    }
+    phone.data.generation.fetch_add(1, Ordering::AcqRel);
+    phone.service.sync_now().await.unwrap();
+    desktop.service.sync_now().await.unwrap();
+    let data = desktop.data.documents.lock().unwrap();
+    assert!(!data.documents.iter().any(|doc| doc.id == id));
+    assert!(data.tombstones.iter().any(|mark| mark.id == id));
+    let setting = data
+        .documents
+        .iter()
+        .find(|doc| doc.id == "futureLayout")
+        .unwrap();
+    assert_eq!(setting.value, "private-fixture-history");
+    for upload in &server.state.lock().unwrap().puts {
+        let wire = std::str::from_utf8(upload).unwrap();
+        assert!(!wire.contains("private note"));
+        assert!(!wire.contains("local mobile setting"));
+    }
+}
+
+#[tokio::test]
 async fn local_encrypted_sync_keeps_server_opaque_and_merges_upgrade_fields_on_client() {
     let server = Server::start().await;
     let first = Fixture::new(&server).await;
@@ -1366,6 +1495,41 @@ async fn denied_system_key_storage_aborts_before_private_upload() {
         .is_err());
     assert!(server.state.lock().unwrap().puts.is_empty());
     assert!(fixture.vault.secrets.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn rejected_rotation_retains_the_actual_key_preference_across_restart() {
+    for remember in [true, false] {
+        let server = Server::start().await;
+        let fixture = Fixture::new(&server).await;
+        fixture.prepare().await;
+        fixture.create(remember).await.unwrap();
+        let original = fixture.service.status();
+        let new_password = "TestChange2026!Secret";
+        server.state.lock().unwrap().reject_upload = true;
+        let failure = fixture
+            .service
+            .change_password(
+                PASSWORD.into(),
+                new_password.into(),
+                new_password.into(),
+                !remember,
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(failure.message, "revision_conflict");
+        let current = fixture.service.status();
+        assert_eq!(current.key_remembered, remember);
+        assert_eq!(current.key_id, original.key_id);
+        assert!(current.pending_operation_id.is_none());
+        let next = fixture
+            .reopen(&server)
+            .prepare_enable(CONSENT_VERSION.into())
+            .await
+            .unwrap();
+        assert_eq!(next.status.key_remembered, remember);
+        assert_eq!(next.status.key_state == KeyState::Unlocked, remember);
+    }
 }
 
 #[tokio::test]
