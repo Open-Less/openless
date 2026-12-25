@@ -385,7 +385,7 @@ struct DeveloperSettingsScreen: View {
               if idx > 0 {
                 FlatRowDivider()
               }
-              channelRow(channel: channel, kind: kind, isActive: channel.id == activeID)
+              channelRow(channel: channel, kind: kind, isActive: channel.isEnabled && channel.id == activeID)
             }
           }
         }
@@ -394,7 +394,7 @@ struct DeveloperSettingsScreen: View {
   }
 
   private func channelRow(channel: DeveloperChannel, kind: ProviderKind, isActive: Bool) -> some View {
-    let isSenseVoice = channel.id == LocalSpeechEngineKind.senseVoice.providerID
+    let isSenseVoice = channel.localSpeechEngine == .senseVoice
     let svStatus = voice.senseVoiceModelStatus
 
     return HStack(spacing: 12) {

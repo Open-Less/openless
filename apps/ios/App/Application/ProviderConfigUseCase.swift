@@ -429,9 +429,24 @@ final class ProviderConfigUseCase: ObservableObject {
 
   private func publishProjection(for config: DeveloperConfiguration) throws {
     let activeProvider = config.effectiveActiveProvider
-    let activeID = activeProvider?.id ?? config.active.asr
-    let activeTitle = activeProvider?.title ?? DeveloperProvider.displayTitle(for: activeID)
-    let isLocal = !config.isOmni && (activeProvider?.isLocalEngine ?? (activeID == "ios-sensevoice" || activeID == "apple-speech"))
+    let activeID: String
+    let activeTitle: String
+    let isLocal: Bool
+    if let activeProvider {
+      activeID = activeProvider.id
+      activeTitle = activeProvider.title
+      isLocal = !config.isOmni && activeProvider.isLocalEngine
+    } else if let legacyProtocol = config.activeASRProviderType {
+      // Legacy payload with no channel records at all.
+      activeID = config.active.asr.trimmingCharacters(in: .whitespacesAndNewlines)
+      activeTitle = DeveloperProvider.displayTitle(for: legacyProtocol)
+      isLocal = LocalSpeechEngineKind.from(providerID: legacyProtocol) != nil
+        || legacyProtocol == "sherpa-onnx-local"
+    } else {
+      activeID = ""
+      activeTitle = ""
+      isLocal = false
+    }
 
     let resolvedCanPolish = wireCanPolish ?? config.canPolish
     let resolvedCanTranslate = wireCanTranslate ?? config.canTranslate
@@ -449,7 +464,7 @@ final class ProviderConfigUseCase: ObservableObject {
       defaultTranslationLanguage: cachedDefaultTranslation
     )
 
-    let projectedCapabilities = projection.project() ?? .defaultLocal
+    guard let projectedCapabilities = projection.project() else { return }
     let capabilitiesChanged = !hasPublishedProjection || projectedCapabilities != capabilities
     if capabilitiesChanged {
       try mailbox.publishCapabilities(projectedCapabilities)
@@ -484,7 +499,8 @@ final class ProviderConfigUseCase: ObservableObject {
       let id: String
       let kind: String?
       let name: String?
-      let providerType: String
+      let providerType: String?
+      let enabled: Bool?
       let isLocal: Bool?
       let configured: Bool?
       let hasSecret: Bool?
@@ -495,16 +511,20 @@ final class ProviderConfigUseCase: ObservableObject {
         let keys = ProviderConfigUseCase.credentialKeys(for: resolvedKind)
         let endpoint = configuration?[keys.endpoint] ?? ""
         let model = configuration?[keys.model] ?? ""
+        let rawType = providerType?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        // Legacy fallback: only use channel ID when protocol metadata is missing or blank.
+        let resolvedType = rawType.isEmpty ? id : rawType
         return DeveloperChannel(
           id: id,
           kind: resolvedKind,
-          providerType: providerType,
+          providerType: resolvedType,
           name: name,
           endpoint: endpoint,
           model: model,
           hasAPIKey: hasSecret ?? (isLocal == true),
           supported: true,
-          isLocal: isLocal
+          isLocal: isLocal,
+          enabled: enabled
         )
       }
     }
@@ -528,9 +548,9 @@ final class ProviderConfigUseCase: ObservableObject {
       let asrChannels = wire.asr.map { $0.toDeveloperChannel(fallbackKind: .asr) }
       let llmChannels = wire.llm.map { $0.toDeveloperChannel(fallbackKind: .llm) }
       let omniChannels = wire.omni.map { $0.toDeveloperChannel(fallbackKind: .omni) }
-      let activeAsrConfigured = wire.asr.first(where: { $0.id == wire.activeAsrProvider })?.configured ?? true
-      let activeLlmConfigured = wire.llm.first(where: { $0.id == wire.activeLlmProvider })?.configured ?? false
-      let activeOmniConfigured = wire.omni.first(where: { $0.id == wire.activeOmniProvider })?.configured ?? false
+      let activeAsrConfigured = wire.asr.first(where: { $0.id == wire.activeAsrProvider && ($0.enabled ?? true) })?.configured ?? false
+      let activeLlmConfigured = wire.llm.first(where: { $0.id == wire.activeLlmProvider && ($0.enabled ?? true) })?.configured ?? false
+      let activeOmniConfigured = wire.omni.first(where: { $0.id == wire.activeOmniProvider && ($0.enabled ?? true) })?.configured ?? false
       let isMulti = wire.pipelineMode == "multimodal"
       return DeveloperConfiguration(
         developerMode: configuration.developerMode,
@@ -549,10 +569,14 @@ final class ProviderConfigUseCase: ObservableObject {
     }
 
     if let direct = try? JSONDecoder().decode(DeveloperConfiguration.self, from: data) {
+      wireCanPolish = nil
+      wireCanTranslate = nil
       return direct
     }
     struct Wrapped: Decodable { let configuration: DeveloperConfiguration }
     if let wrapped = try? JSONDecoder().decode(Wrapped.self, from: data) {
+      wireCanPolish = nil
+      wireCanTranslate = nil
       return wrapped.configuration
     }
     throw CoreBridgeError(code: "invalid_response", message: "无法读取语音服务配置")

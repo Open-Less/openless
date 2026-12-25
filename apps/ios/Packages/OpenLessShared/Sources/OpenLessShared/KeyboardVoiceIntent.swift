@@ -100,9 +100,21 @@ public struct KeyboardVoiceCapabilities: Codable, Equatable, Sendable {
     )
   }
 
+  public var hasActiveProvider: Bool {
+    !activeProviderID.isEmpty
+  }
+
   public var isValid: Bool {
-    guard !activeProviderID.isEmpty, activeProviderID.utf8.count <= 128,
-          !activeProviderTitle.isEmpty, activeProviderTitle.utf8.count <= 160,
+    let providerValid: Bool
+    if activeProviderID.isEmpty {
+      // Explicit disabled/unselected snapshot: ID/Title are empty and isLocalProvider must be false.
+      providerValid = activeProviderTitle.isEmpty && !isLocalProvider
+    } else {
+      providerValid = activeProviderID.utf8.count <= 128
+        && !activeProviderTitle.isEmpty
+        && activeProviderTitle.utf8.count <= 160
+    }
+    guard providerValid,
           availableStyles.count <= 256,
           translationTargets.count <= 128,
           Set(availableStyles.map(\.id)).count == availableStyles.count
@@ -116,7 +128,7 @@ public struct KeyboardVoiceCapabilities: Codable, Equatable, Sendable {
   }
 
   public func allows(_ intent: KeyboardVoiceIntent) -> Bool {
-    guard isValid else { return false }
+    guard isValid, hasActiveProvider else { return false }
     if let style = intent.stylePackID,
        !style.isEmpty,
        style != "builtin.raw",

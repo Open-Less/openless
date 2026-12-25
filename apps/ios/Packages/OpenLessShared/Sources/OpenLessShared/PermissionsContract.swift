@@ -74,12 +74,27 @@ public enum SpeechRecognitionPolicy: Sendable {
     engine == .appleSpeechAnalyzer
   }
 
+  /// Evaluates Apple Speech permission strictly from the resolved ASR channel protocol.
+  /// Returns `false` in Omni mode or when no active ASR protocol is selected (e.g. all disabled).
+  public static func requiresAppleSpeechPermission(
+    activeASRProviderType: String?,
+    usesOmni: Bool
+  ) -> Bool {
+    guard !usesOmni else { return false }
+    guard let providerType = activeASRProviderType?.trimmingCharacters(in: .whitespacesAndNewlines),
+          !providerType.isEmpty else {
+      return false
+    }
+    return LocalSpeechEngineKind.from(providerID: providerType) == .appleSpeechAnalyzer
+  }
+
+  /// Legacy compatibility helper for callers that only have a bare provider identifier without
+  /// separate protocol metadata.
   public static func requiresAppleSpeechPermission(
     activeASRProviderID: String,
     usesOmni: Bool
   ) -> Bool {
-    guard !usesOmni else { return false }
-    return LocalSpeechEngineKind.from(providerID: activeASRProviderID) == .appleSpeechAnalyzer
+    requiresAppleSpeechPermission(activeASRProviderType: activeASRProviderID, usesOmni: usesOmni)
   }
 }
 

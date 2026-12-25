@@ -714,13 +714,19 @@ struct SettingsScreen: View {
     if providers.configuration.isOmni {
       return providers.configuration.activeOmni?.title ?? "全模态"
     }
-    if let activeASR = providers.configuration.activeASR, !activeASR.isLocalEngine {
+    if let activeASR = providers.configuration.activeASR {
+      if !activeASR.isLocalEngine {
+        return activeASR.title
+      }
+      if let coreLocal = activeASR.localSpeechEngine {
+        return coreLocal == .appleSpeechAnalyzer ? "系统语音" : "本地模型"
+      }
       return activeASR.title
     }
-    if let coreLocal = LocalSpeechEngineKind.from(providerID: providers.configuration.active.asr) {
-      return coreLocal == .appleSpeechAnalyzer ? "系统语音" : "本地模型"
+    if let legacyLocal = providers.configuration.activeLocalSpeechEngine {
+      return legacyLocal == .appleSpeechAnalyzer ? "系统语音" : "本地模型"
     }
-    return voice.preferences.preferredLocalEngine == .appleSpeechAnalyzer ? "系统语音" : "本地模型"
+    return "未启用"
   }
 
   private var inputEntries: [SettingEntry] {

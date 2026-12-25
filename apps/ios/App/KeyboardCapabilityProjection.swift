@@ -47,10 +47,11 @@ nonisolated struct KeyboardCapabilityProjection: Equatable, Sendable {
   }
 
   func project(now: Date = Date()) -> KeyboardVoiceCapabilities? {
-    let sanitizedProviderID = activeProviderID.trimmingCharacters(in: .whitespacesAndNewlines)
-    let providerID = sanitizedProviderID.isEmpty ? LocalSpeechEngineKind.senseVoice.providerID : sanitizedProviderID
+    let providerID = activeProviderID.trimmingCharacters(in: .whitespacesAndNewlines)
     let sanitizedTitle = activeProviderTitle.trimmingCharacters(in: .whitespacesAndNewlines)
-    let providerTitle = sanitizedTitle.isEmpty ? providerID : sanitizedTitle
+    // Preserve disabled/unselected snapshots instead of resurrecting a local engine.
+    let providerTitle = providerID.isEmpty ? "" : (sanitizedTitle.isEmpty ? providerID : sanitizedTitle)
+    let resolvedIsLocal = providerID.isEmpty ? false : isLocalProvider
 
     var seenStyleIDs: Set<String> = []
     var availableStyles: [KeyboardStyleOption] = []
@@ -97,7 +98,7 @@ nonisolated struct KeyboardCapabilityProjection: Equatable, Sendable {
     let capabilities = KeyboardVoiceCapabilities(
       activeProviderID: providerID,
       activeProviderTitle: providerTitle,
-      isLocalProvider: isLocalProvider,
+      isLocalProvider: resolvedIsLocal,
       canPolish: canPolish,
       canTranslate: canTranslate && !cleanTargets.isEmpty,
       activeStyleID: resolvedActiveStyle.id,

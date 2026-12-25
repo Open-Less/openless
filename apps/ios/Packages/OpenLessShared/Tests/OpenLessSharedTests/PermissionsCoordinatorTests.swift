@@ -286,11 +286,20 @@ struct PermissionsCoordinatorTests {
     #expect(probe.counts().speechReq == 0)
   }
 
-  @Test("SpeechRecognitionPolicy requires Apple Speech authorization strictly for apple-speech only")
+  @Test("SpeechRecognitionPolicy requires Apple Speech authorization strictly for apple-speech protocol")
   func speechRecognitionPolicyDistinguishesEngines() {
     #expect(SpeechRecognitionPolicy.requiresAppleSpeechPermission(for: .appleSpeechAnalyzer))
     #expect(!SpeechRecognitionPolicy.requiresAppleSpeechPermission(for: .senseVoice))
 
+    #expect(SpeechRecognitionPolicy.requiresAppleSpeechPermission(activeASRProviderType: "apple-speech", usesOmni: false))
+    #expect(!SpeechRecognitionPolicy.requiresAppleSpeechPermission(activeASRProviderType: "ios-sensevoice", usesOmni: false))
+    #expect(!SpeechRecognitionPolicy.requiresAppleSpeechPermission(activeASRProviderType: "sensevoice", usesOmni: false))
+    #expect(!SpeechRecognitionPolicy.requiresAppleSpeechPermission(activeASRProviderType: "volcengine", usesOmni: false))
+    #expect(!SpeechRecognitionPolicy.requiresAppleSpeechPermission(activeASRProviderType: nil, usesOmni: false))
+    #expect(!SpeechRecognitionPolicy.requiresAppleSpeechPermission(activeASRProviderType: "", usesOmni: false))
+    #expect(!SpeechRecognitionPolicy.requiresAppleSpeechPermission(activeASRProviderType: "apple-speech", usesOmni: true))
+
+    // Legacy ID-only overload remains compatible when no separate protocol field exists.
     #expect(SpeechRecognitionPolicy.requiresAppleSpeechPermission(activeASRProviderID: "apple-speech", usesOmni: false))
     #expect(!SpeechRecognitionPolicy.requiresAppleSpeechPermission(activeASRProviderID: "ios-sensevoice", usesOmni: false))
     #expect(!SpeechRecognitionPolicy.requiresAppleSpeechPermission(activeASRProviderID: "sensevoice", usesOmni: false))

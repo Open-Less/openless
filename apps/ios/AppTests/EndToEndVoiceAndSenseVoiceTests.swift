@@ -1262,6 +1262,65 @@ nonisolated final class EndToEndVoiceAndSenseVoiceTests: XCTestCase {
     XCTAssertEqual(voice.phase, .failed("音频输入设备已断开，请重试。"))
     XCTAssertEqual(mailbox.hostStatuses.last?.phase, .failed("音频输入设备已断开，请重试。"))
   }
+
+  @MainActor
+  func testAllDisabledCapabilitiesBlockKeyboardVoiceWithoutAppleFallback() async throws {
+    let tempDir = try Self.makeTempDir("all-disabled-kb")
+    defer { try? FileManager.default.removeItem(at: tempDir) }
+
+    let mailbox = try Mailbox(url: tempDir.appendingPathComponent("mailbox.sqlite3"))
+    defer { mailbox.close(checkpoint: false) }
+    try mailbox.writePreferences(KeyboardPreferences(captureStrategy: .automatic))
+
+    let disabled = KeyboardVoiceCapabilities(
+      activeProviderID: "",
+      activeProviderTitle: "",
+      isLocalProvider: false,
+      canPolish: false,
+      canTranslate: false,
+      activeStyleID: "builtin.raw",
+      activeStyleTitle: "原文",
+      availableStyles: [KeyboardStyleOption(id: "builtin.raw", title: "原文")],
+      defaultTranslationLanguage: "English",
+      translationTargets: ["English"],
+      autoPolishEnabled: false
+    )
+    try mailbox.writeCapabilities(disabled)
+
+    let capture = CountingMockAudioCapturePort(stagedDir: tempDir)
+    let liveness = ToggleableMockLiveness()
+    liveness.isHot = false
+    let context = RecordingMockKeyboardContext(hostBundleHint: "com.apple.mobilesafari", trackContext: true)
+    let opener = RecordingMockURLOpener()
+    let transcriber = MockKeyboardSpeechTranscriber(result: "不应触发本地识别")
+
+    let suiteName = "openless.disabled.kb.\(UUID().uuidString)"
+    let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+    defer { defaults.removePersistentDomain(forName: suiteName) }
+
+    let coordinator = KeyboardVoiceCoordinator(
+      mailboxProvider: { mailbox },
+      livenessProvider: { liveness },
+      capturePort: capture,
+      localTranscriber: transcriber,
+      appGroupIdentifierProvider: { "group.openless.test" },
+      defaults: defaults
+    )
+    coordinator.contextProvider = context
+    coordinator.urlOpener = opener
+    coordinator.refreshSharedState()
+
+    XCTAssertEqual(coordinator.capabilities.activeProviderID, "")
+    XCTAssertFalse(coordinator.capabilities.isLocalProvider)
+
+    await coordinator.startVoice(mode: .dictation, targetLanguage: nil)
+    let startCount = await capture.startCount
+    let transcribeCount = await transcriber.callCount
+    XCTAssertEqual(startCount, 0)
+    XCTAssertEqual(transcribeCount, 0)
+    XCTAssertTrue(opener.openedURLs.isEmpty)
+    XCTAssertEqual(coordinator.phase, .failed("请先在主应用中启用语音识别服务"))
+  }
 }
 
 // MARK: - Test Doubles

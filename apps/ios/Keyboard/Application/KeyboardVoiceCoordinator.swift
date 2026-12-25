@@ -418,6 +418,10 @@ final class KeyboardVoiceCoordinator: ObservableObject {
       failVoice(ContractError.unavailable.localizedDescription)
       return
     }
+    guard capabilities.hasActiveProvider else {
+      failVoice("请先在主应用中启用语音识别服务")
+      return
+    }
 
     let resolvedMode = mode ?? activeMode
     if resolvedMode == .translation && !capabilities.canTranslate {
@@ -525,6 +529,11 @@ final class KeyboardVoiceCoordinator: ObservableObject {
       guard let mailbox = mailboxProvider() else {
         StreamingStagedAudio.remove(at: stagedURL)
         failVoice(ContractError.unavailable.localizedDescription)
+        return
+      }
+      guard capabilities.hasActiveProvider else {
+        StreamingStagedAudio.remove(at: stagedURL)
+        failVoice("请先在主应用中启用语音识别服务")
         return
       }
 

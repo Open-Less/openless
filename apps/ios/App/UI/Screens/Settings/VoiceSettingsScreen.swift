@@ -14,15 +14,7 @@ struct VoiceSettingsScreen: View {
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
   private var selectedEngine: LocalSpeechEngineKind? {
-    if providers.configuration.isOmni {
-      return nil
-    }
-    if let coreLocal = LocalSpeechEngineKind.from(providerID: providers.configuration.active.asr) {
-      return coreLocal
-    }
-    return providers.configuration.activeASR?.isLocalEngine == true
-      ? voice.preferences.preferredLocalEngine
-      : nil
+    providers.configuration.activeLocalSpeechEngine
   }
 
   var body: some View {
@@ -395,7 +387,10 @@ struct VoiceSettingsScreen: View {
       if providers.configuration.isOmni {
         try await providers.setPipelineMode(.traditional)
       }
-      try await providers.setActiveProvider(kind: .asr, channelID: engine.providerID)
+      try await providers.setActiveProvider(
+        kind: .asr,
+        channelID: providers.configuration.asrChannelID(for: engine)
+      )
       await voice.selectLocalEngine(engine)
       dialogAPI.showToast("已切换至 \(title)", tone: .success)
     } catch {
@@ -421,7 +416,7 @@ struct VoiceSettingsScreen: View {
           if wasSelected {
             try await providers.setActiveProvider(
               kind: .asr,
-              channelID: LocalSpeechEngineKind.appleSpeechAnalyzer.providerID
+              channelID: providers.configuration.asrChannelID(for: .appleSpeechAnalyzer)
             )
             await voice.selectLocalEngine(.appleSpeechAnalyzer)
           }

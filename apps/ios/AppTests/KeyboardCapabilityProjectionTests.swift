@@ -81,4 +81,26 @@ nonisolated final class KeyboardCapabilityProjectionTests: XCTestCase {
     XCTAssertEqual(caps?.canTranslate, false)
     XCTAssertEqual(caps?.availableStyles.map(\.id), ["builtin.raw"])
   }
+
+  func testAllDisabledProjectionPreservesEmptyProviderWithoutResurrectingLocalEngine() {
+    let projection = KeyboardCapabilityProjection(
+      activeProviderID: "   ",
+      activeProviderTitle: "Apple Speech",
+      isLocalProvider: true,
+      canPolish: false,
+      canTranslate: false,
+      autoPolishEnabled: false,
+      activeStylePackID: "builtin.raw",
+      styles: [.init(id: "builtin.raw", name: "原文", enabled: true)],
+      translationTargets: ["English"]
+    )
+
+    let caps = projection.project()
+    XCTAssertNotNil(caps)
+    XCTAssertEqual(caps?.activeProviderID, "")
+    XCTAssertEqual(caps?.activeProviderTitle, "")
+    XCTAssertEqual(caps?.isLocalProvider, false)
+    XCTAssertEqual(caps?.hasActiveProvider, false)
+    XCTAssertEqual(caps?.isValid, true)
+  }
 }

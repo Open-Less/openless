@@ -1094,4 +1094,72 @@ nonisolated struct VoiceSessionUseCaseTests {
     #expect(fm.fileExists(atPath: outsideURL.path))
     mailbox3.close(checkpoint: true)
   }
+
+  @Test @MainActor
+  func testSyncLocalEngineUsesProtocolAndUnknownTranscribeProviderNeverResurrectsApple() async {
+    let core = MockCoreControlPort()
+    let mailbox = MockVoiceMailboxPort()
+    let speech = MockNativeSpeechPort()
+    let useCase = VoiceSessionUseCase(
+      core: core,
+      mailbox: mailbox,
+      liveness: MockHostLivenessPort(),
+      audio: MockAudioRuntimePort(),
+      speech: speech,
+      stagedAudio: MockStagedAudioPort()
+    )
+
+    mailbox.preferences.preferredLocalEngine = .senseVoice
+    useCase.reloadPreferences()
+
+    // ID collides with "apple-speech", but protocol is cloud "volcengine" -> must NOT switch to Apple.
+    let cloudAlias = DeveloperConfiguration(
+      developerMode: false,
+      preferences: .init(pipelineMode: "traditional", multimodalPipelineEnabled: false),
+      polishEnabled: false,
+      channels: .init(
+        asr: [DeveloperChannel(id: "apple-speech", kind: .asr, providerType: "volcengine", isLocal: false, enabled: true)],
+        llm: []
+      ),
+      active: .init(asr: "apple-speech", llm: "", omni: ""),
+      providerDescriptors: [],
+      omniConfigurations: [],
+      credentialsStatus: .init(asrConfigured: true, llmConfigured: false, omniConfigured: false)
+    )
+    useCase.syncLocalEngineFromCore(cloudAlias)
+    #expect(useCase.preferences.preferredLocalEngine == .senseVoice)
+
+    // Custom ID backed by "apple-speech" protocol -> MUST switch to Apple.
+    let appleAlias = DeveloperConfiguration(
+      developerMode: false,
+      preferences: .init(pipelineMode: "traditional", multimodalPipelineEnabled: false),
+      polishEnabled: false,
+      channels: .init(
+        asr: [DeveloperChannel(id: "custom-apple", kind: .asr, providerType: "apple-speech", isLocal: true, enabled: true)],
+        llm: []
+      ),
+      active: .init(asr: "custom-apple", llm: "", omni: ""),
+      providerDescriptors: [],
+      omniConfigurations: [],
+      credentialsStatus: .init(asrConfigured: true, llmConfigured: false, omniConfigured: false)
+    )
+    useCase.syncLocalEngineFromCore(appleAlias)
+    #expect(useCase.preferences.preferredLocalEngine == .appleSpeechAnalyzer)
+
+    // Unknown or blank nativeTranscribeStart provider must fail instead of falling back to preferredLocalEngine.
+    let auxID = UUID()
+    #expect(useCase.beginNativeTranscribeStart(sessionID: auxID, auxiliary: true))
+    let accepted = await useCase.startReservedTranscription(
+      requestID: "req-unknown",
+      sessionID: auxID,
+      provider: "",
+      language: "auto",
+      hotwords: [],
+      auxiliary: true
+    )
+    #expect(!accepted)
+    #expect(core.replies.last?.requestID == "req-unknown")
+    #expect(core.replies.last?.ok == false)
+    #expect(speech.startedSessions.isEmpty)
+  }
 }

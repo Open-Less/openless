@@ -163,6 +163,247 @@ nonisolated final class ApplicationUseCasesTests: XCTestCase {
     XCTAssertFalse(useCase.capabilities.autoPolishEnabled)
   }
 
+  @MainActor
+  func testProviderConfigSeparatesChannelIDFromProtocolAndPreservesAllDisabledState() async throws {
+    let core = MockCoreControlPort()
+    let mailbox = MockVoiceMailboxPort()
+    let speech = MockNativeSpeechPort()
+    let useCase = ProviderConfigUseCase(core: core, mailbox: mailbox, speech: speech)
+
+    // 1. Channel ID collides with "apple-speech" while protocol is cloud "volcengine".
+    core.handlers["listProviders"] = { _ in
+      try JSONSerialization.data(withJSONObject: [
+        "asr": [
+          [
+            "id": "apple-speech",
+            "kind": "asr",
+            "name": "Volcengine Alias",
+            "providerType": "volcengine",
+            "enabled": true,
+            "isLocal": false,
+            "configured": true,
+            "hasSecret": true,
+            "configuration": ["asr.model": "bigmodel"],
+          ],
+          [
+            "id": "apple-alt",
+            "kind": "asr",
+            "name": "Apple Alt",
+            "providerType": "apple-speech",
+            "enabled": true,
+            "isLocal": true,
+            "configured": true,
+            "hasSecret": true,
+            "configuration": [:],
+          ],
+        ],
+        "llm": [],
+        "omni": [],
+        "activeAsrProvider": "apple-speech",
+        "activeLlmProvider": "",
+        "activeOmniProvider": "",
+        "pipelineMode": "traditional",
+        "autoPolishEnabled": false,
+        "canPolish": false,
+        "canTranslate": false,
+      ])
+    }
+    await useCase.refresh()
+    XCTAssertEqual(useCase.capabilities.activeProviderID, "apple-speech")
+    XCTAssertFalse(useCase.capabilities.isLocalProvider)
+    XCTAssertEqual(useCase.configuration.activeASRProviderType, "volcengine")
+    XCTAssertNil(useCase.configuration.activeLocalSpeechEngine)
+    XCTAssertFalse(SpeechRecognitionPolicy.requiresAppleSpeechPermission(
+      activeASRProviderType: useCase.configuration.activeASRProviderType,
+      usesOmni: useCase.configuration.isOmni
+    ))
+    XCTAssertEqual(useCase.runtimeSummary?.activeASR?.channelID, "apple-speech")
+    XCTAssertEqual(useCase.runtimeSummary?.activeASR?.providerType, "volcengine")
+    XCTAssertEqual(useCase.configuration.asrChannelID(for: .appleSpeechAnalyzer), "apple-alt")
+
+    // 2. Custom channel ID backed by "apple-speech" protocol requires Apple Speech permission.
+    core.handlers["listProviders"] = { _ in
+      try JSONSerialization.data(withJSONObject: [
+        "asr": [
+          [
+            "id": "apple-alt",
+            "kind": "asr",
+            "name": "Apple Alt",
+            "providerType": "apple-speech",
+            "enabled": true,
+            "isLocal": true,
+            "configured": true,
+            "hasSecret": true,
+            "configuration": [:],
+          ],
+        ],
+        "llm": [],
+        "omni": [],
+        "activeAsrProvider": "apple-alt",
+        "activeLlmProvider": "",
+        "activeOmniProvider": "",
+        "pipelineMode": "traditional",
+        "autoPolishEnabled": false,
+        "canPolish": false,
+        "canTranslate": false,
+      ])
+    }
+    await useCase.refresh()
+    XCTAssertEqual(useCase.capabilities.activeProviderID, "apple-alt")
+    XCTAssertTrue(useCase.capabilities.isLocalProvider)
+    XCTAssertEqual(useCase.configuration.activeASRProviderType, "apple-speech")
+    XCTAssertEqual(useCase.configuration.activeLocalSpeechEngine, .appleSpeechAnalyzer)
+    XCTAssertTrue(SpeechRecognitionPolicy.requiresAppleSpeechPermission(
+      activeASRProviderType: useCase.configuration.activeASRProviderType,
+      usesOmni: useCase.configuration.isOmni
+    ))
+    XCTAssertEqual(useCase.runtimeSummary?.activeASR?.channelID, "apple-alt")
+    XCTAssertEqual(useCase.runtimeSummary?.activeASR?.providerType, "apple-speech")
+
+    // 3. All ASR channels disabled: activeASR is nil, ID/Title empty, isLocalProvider false, never resurrects Apple.
+    core.handlers["listProviders"] = { _ in
+      try JSONSerialization.data(withJSONObject: [
+        "asr": [
+          [
+            "id": "apple-speech",
+            "kind": "asr",
+            "name": "Apple Speech",
+            "providerType": "apple-speech",
+            "enabled": false,
+            "isLocal": true,
+            "configured": true,
+            "hasSecret": true,
+            "configuration": [:],
+          ],
+          [
+            "id": "ios-sensevoice",
+            "kind": "asr",
+            "name": "SenseVoice",
+            "providerType": "ios-sensevoice",
+            "enabled": false,
+            "isLocal": true,
+            "configured": true,
+            "hasSecret": true,
+            "configuration": [:],
+          ],
+        ],
+        "llm": [],
+        "omni": [],
+        "activeAsrProvider": "",
+        "activeLlmProvider": "",
+        "activeOmniProvider": "",
+        "pipelineMode": "traditional",
+        "autoPolishEnabled": false,
+        "canPolish": false,
+        "canTranslate": false,
+      ])
+    }
+    await useCase.refresh()
+    XCTAssertNil(useCase.configuration.activeASR)
+    XCTAssertNil(useCase.configuration.activeASRProviderType)
+    XCTAssertNil(useCase.configuration.activeLocalSpeechEngine)
+    XCTAssertFalse(useCase.configuration.credentialsStatus.asrConfigured)
+    XCTAssertEqual(useCase.capabilities.activeProviderID, "")
+    XCTAssertEqual(useCase.capabilities.activeProviderTitle, "")
+    XCTAssertFalse(useCase.capabilities.isLocalProvider)
+    XCTAssertFalse(useCase.capabilities.hasActiveProvider)
+    XCTAssertNil(useCase.runtimeSummary?.activeASR)
+    XCTAssertEqual(useCase.runtimeSummary?.requiresHostProcessing, true)
+    XCTAssertFalse(SpeechRecognitionPolicy.requiresAppleSpeechPermission(
+      activeASRProviderType: useCase.configuration.activeASRProviderType,
+      usesOmni: useCase.configuration.isOmni
+    ))
+
+    // 4. Omni mode with no active Omni channel must never leak active.asr.
+    core.handlers["listProviders"] = { _ in
+      try JSONSerialization.data(withJSONObject: [
+        "asr": [
+          [
+            "id": "apple-speech",
+            "kind": "asr",
+            "name": "Apple Speech",
+            "providerType": "apple-speech",
+            "enabled": true,
+            "isLocal": true,
+            "configured": true,
+            "hasSecret": true,
+            "configuration": [:],
+          ],
+        ],
+        "llm": [],
+        "omni": [],
+        "activeAsrProvider": "apple-speech",
+        "activeLlmProvider": "",
+        "activeOmniProvider": "",
+        "pipelineMode": "multimodal",
+        "autoPolishEnabled": false,
+        "canPolish": false,
+        "canTranslate": false,
+      ])
+    }
+    await useCase.refresh()
+    XCTAssertTrue(useCase.configuration.isOmni)
+    XCTAssertEqual(useCase.capabilities.activeProviderID, "")
+    XCTAssertEqual(useCase.capabilities.activeProviderTitle, "")
+    XCTAssertFalse(useCase.capabilities.isLocalProvider)
+    XCTAssertFalse(SpeechRecognitionPolicy.requiresAppleSpeechPermission(
+      activeASRProviderType: useCase.configuration.activeASRProviderType,
+      usesOmni: useCase.configuration.isOmni
+    ))
+
+    // 5. Legacy channel missing providerType falls back to channel ID solely when protocol is absent.
+    core.handlers["listProviders"] = { _ in
+      try JSONSerialization.data(withJSONObject: [
+        "asr": [
+          [
+            "id": "ios-sensevoice",
+            "kind": "asr",
+            "name": "Legacy SenseVoice",
+            "isLocal": true,
+            "configured": true,
+            "hasSecret": true,
+            "configuration": [:],
+          ],
+        ],
+        "llm": [],
+        "omni": [],
+        "activeAsrProvider": "ios-sensevoice",
+        "activeLlmProvider": "",
+        "activeOmniProvider": "",
+        "pipelineMode": "traditional",
+        "autoPolishEnabled": false,
+        "canPolish": false,
+        "canTranslate": false,
+      ])
+    }
+    await useCase.refresh()
+    XCTAssertEqual(useCase.configuration.activeASRProviderType, "ios-sensevoice")
+    XCTAssertEqual(useCase.configuration.activeLocalSpeechEngine, .senseVoice)
+    XCTAssertTrue(useCase.capabilities.isLocalProvider)
+
+    // 6. Direct DeveloperConfiguration decode resets stale wire capability flags.
+    core.handlers["listProviders"] = { _ in
+      try JSONEncoder().encode(DeveloperConfiguration(
+        developerMode: false,
+        preferences: .init(pipelineMode: "traditional", multimodalPipelineEnabled: false),
+        polishEnabled: false,
+        channels: .init(
+          asr: [DeveloperChannel(id: "sv-wire", kind: .asr, providerType: "ios-sensevoice", isLocal: true, enabled: true)],
+          llm: []
+        ),
+        active: .init(asr: "sv-wire", llm: "", omni: ""),
+        providerDescriptors: [],
+        omniConfigurations: [],
+        credentialsStatus: .init(asrConfigured: true, llmConfigured: false, omniConfigured: false)
+      ))
+    }
+    await useCase.refresh()
+    XCTAssertEqual(useCase.capabilities.activeProviderID, "sv-wire")
+    XCTAssertTrue(useCase.capabilities.isLocalProvider)
+    XCTAssertFalse(useCase.capabilities.canPolish)
+    XCTAssertFalse(useCase.capabilities.canTranslate)
+  }
+
   // MARK: - ContentLibraryUseCase
 
   @MainActor

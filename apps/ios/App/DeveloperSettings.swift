@@ -1,4 +1,5 @@
 import Foundation
+import OpenLessShared
 
 nonisolated enum PipelineMode: String, Codable, CaseIterable, Sendable {
   case traditional
@@ -29,6 +30,11 @@ nonisolated struct DeveloperChannel: Codable, Identifiable, Equatable, Hashable,
   let supported: Bool?
   let isLocal: Bool?
   let isRealtime: Bool?
+  let enabled: Bool?
+
+  private enum CodingKeys: String, CodingKey {
+    case id, kind, providerType, name, endpoint, model, hasAPIKey, supported, isLocal, isRealtime, enabled
+  }
 
   init(
     id: String,
@@ -40,7 +46,8 @@ nonisolated struct DeveloperChannel: Codable, Identifiable, Equatable, Hashable,
     hasAPIKey: Bool = false,
     supported: Bool? = true,
     isLocal: Bool? = nil,
-    isRealtime: Bool? = nil
+    isRealtime: Bool? = nil,
+    enabled: Bool? = nil
   ) {
     self.id = id
     self.kind = kind
@@ -52,6 +59,36 @@ nonisolated struct DeveloperChannel: Codable, Identifiable, Equatable, Hashable,
     self.supported = supported
     self.isLocal = isLocal
     self.isRealtime = isRealtime
+    self.enabled = enabled
+  }
+
+  init(from decoder: Decoder) throws {
+    let c = try decoder.container(keyedBy: CodingKeys.self)
+    let id = try c.decode(String.self, forKey: .id)
+    self.id = id
+    kind = try c.decodeIfPresent(ProviderKind.self, forKey: .kind)
+    let rawType = try c.decodeIfPresent(String.self, forKey: .providerType)?
+      .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+    // Legacy fallback: only use channel ID when protocol metadata is missing or blank.
+    providerType = rawType.isEmpty ? id : rawType
+    name = try c.decodeIfPresent(String.self, forKey: .name)
+    endpoint = try c.decodeIfPresent(String.self, forKey: .endpoint) ?? ""
+    model = try c.decodeIfPresent(String.self, forKey: .model) ?? ""
+    hasAPIKey = try c.decodeIfPresent(Bool.self, forKey: .hasAPIKey) ?? false
+    supported = try c.decodeIfPresent(Bool.self, forKey: .supported)
+    isLocal = try c.decodeIfPresent(Bool.self, forKey: .isLocal)
+    isRealtime = try c.decodeIfPresent(Bool.self, forKey: .isRealtime)
+    enabled = try c.decodeIfPresent(Bool.self, forKey: .enabled)
+  }
+
+  var isEnabled: Bool {
+    enabled ?? true
+  }
+
+  var localSpeechEngine: LocalSpeechEngineKind? {
+    let protocolName = providerType.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !protocolName.isEmpty else { return nil }
+    return LocalSpeechEngineKind.from(providerID: protocolName)
   }
 
   var title: String {
@@ -179,15 +216,51 @@ nonisolated struct DeveloperConfiguration: Codable, Equatable, Sendable {
   }
 
   var activeASR: DeveloperChannel? {
-    channels.asr.first { $0.id == active.asr }
+    let id = active.asr.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !id.isEmpty else { return nil }
+    return channels.asr.first { $0.id == id && $0.isEnabled }
   }
 
   var activeLLM: DeveloperChannel? {
-    channels.llm.first { $0.id == active.llm }
+    let id = active.llm.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !id.isEmpty else { return nil }
+    return channels.llm.first { $0.id == id && $0.isEnabled }
   }
 
   var activeOmni: DeveloperChannel? {
-    omniConfigurations.first { $0.id == active.omni }
+    let id = active.omni.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !id.isEmpty else { return nil }
+    return omniConfigurations.first { $0.id == id && $0.isEnabled }
+  }
+
+  /// Protocol of the active ASR channel. Falls back to `active.asr` only when no channel
+  /// rows exist at all (legacy payload without channel metadata).
+  var activeASRProviderType: String? {
+    guard !isOmni else { return nil }
+    let id = active.asr.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !id.isEmpty else { return nil }
+    if let channel = channels.asr.first(where: { $0.id == id }) {
+      return channel.isEnabled ? channel.providerType : nil
+    }
+    return channels.asr.isEmpty ? id : nil
+  }
+
+  var activeLocalSpeechEngine: LocalSpeechEngineKind? {
+    guard let providerType = activeASRProviderType?.trimmingCharacters(in: .whitespacesAndNewlines),
+          !providerType.isEmpty else {
+      return nil
+    }
+    return LocalSpeechEngineKind.from(providerID: providerType)
+  }
+
+  func asrChannelID(for localEngine: LocalSpeechEngineKind) -> String {
+    if let enabled = channels.asr.first(where: { $0.isEnabled && $0.localSpeechEngine == localEngine }) {
+      return enabled.id
+    }
+    if let any = channels.asr.first(where: { $0.localSpeechEngine == localEngine }) {
+      return any.id
+    }
+    return localEngine.providerID
   }
 
   var effectiveActiveProvider: DeveloperChannel? {

@@ -198,11 +198,9 @@ final class VoiceSessionUseCase: ObservableObject {
   }
 
   /// Keeps `preferences.preferredLocalEngine` synchronized with CoreHost's authoritative active ASR
-  /// channel (for example after switching in Developer Settings or after E2EE cloud sync).
+  /// channel protocol (for example after switching in Developer Settings or after E2EE cloud sync).
   func syncLocalEngineFromCore(_ config: DeveloperConfiguration) {
-    guard !config.isOmni,
-          let localKind = LocalSpeechEngineKind.from(providerID: config.active.asr)
-    else {
+    guard let localKind = config.activeLocalSpeechEngine else {
       return
     }
     if preferences.preferredLocalEngine != localKind {
@@ -1274,7 +1272,19 @@ final class VoiceSessionUseCase: ObservableObject {
     hotwords: [String],
     auxiliary: Bool
   ) async -> Bool {
-    let engine = LocalSpeechEngineKind.from(providerID: provider) ?? preferences.preferredLocalEngine
+    guard let engine = LocalSpeechEngineKind.from(providerID: provider) else {
+      if activeAuxiliarySessionID == sessionID {
+        activeAuxiliarySessionID = nil
+        await flushPendingSpeechReleaseIfNeeded()
+      }
+      core.reply(
+        requestID: requestID,
+        ok: false,
+        value: nil,
+        error: VoiceFailure.unsupportedLanguage.localizedDescription
+      )
+      return false
+    }
     let locale = (language.flatMap { $0 == "auto" ? nil : Locale(identifier: $0) }) ?? selectedSpeechLocale.locale
     do {
       guard !Task.isCancelled, ownsNativeTranscribeSession(sessionID) else { throw VoiceFailure.cancelled }

@@ -357,4 +357,60 @@ struct KeyboardDomainPolicyTests {
     #expect(KeyboardVoiceCapabilities.defaultLocal.translationTargets.contains("简体中文"))
     #expect(!KeyboardVoiceCapabilities.defaultLocal.translationTargets.contains("中文"))
   }
+
+  @Test("Disabled capabilities snapshot stays valid, rejects intents, and forbids mismatched flags")
+  func disabledCapabilitiesContract() throws {
+    let disabled = KeyboardVoiceCapabilities(
+      activeProviderID: "",
+      activeProviderTitle: "",
+      isLocalProvider: false,
+      canPolish: false,
+      canTranslate: false,
+      activeStyleID: "builtin.raw",
+      activeStyleTitle: "原文",
+      availableStyles: [.init(id: "builtin.raw", title: "原文")],
+      defaultTranslationLanguage: "English",
+      translationTargets: ["English"],
+      autoPolishEnabled: false
+    )
+    #expect(disabled.isValid)
+    #expect(!disabled.hasActiveProvider)
+    #expect(!disabled.allows(KeyboardVoiceIntent(mode: .dictation)))
+
+    let decoded = try JSONDecoder().decode(KeyboardVoiceCapabilities.self, from: JSONEncoder().encode(disabled))
+    #expect(decoded.activeProviderID == "")
+    #expect(decoded.activeProviderTitle == "")
+    #expect(!decoded.isLocalProvider)
+    #expect(decoded.isValid)
+
+    let badTitle = KeyboardVoiceCapabilities(
+      activeProviderID: "",
+      activeProviderTitle: "Apple",
+      isLocalProvider: false,
+      canPolish: false,
+      canTranslate: false,
+      activeStyleID: "builtin.raw",
+      activeStyleTitle: "原文",
+      availableStyles: [.init(id: "builtin.raw", title: "原文")],
+      defaultTranslationLanguage: "English",
+      translationTargets: ["English"],
+      autoPolishEnabled: false
+    )
+    #expect(!badTitle.isValid)
+
+    let badLocal = KeyboardVoiceCapabilities(
+      activeProviderID: "",
+      activeProviderTitle: "",
+      isLocalProvider: true,
+      canPolish: false,
+      canTranslate: false,
+      activeStyleID: "builtin.raw",
+      activeStyleTitle: "原文",
+      availableStyles: [.init(id: "builtin.raw", title: "原文")],
+      defaultTranslationLanguage: "English",
+      translationTargets: ["English"],
+      autoPolishEnabled: false
+    )
+    #expect(!badLocal.isValid)
+  }
 }

@@ -293,9 +293,17 @@ final class ApplicationServices {
       notify: SharedContainer.post
     )
     let initialPreferences = (try? mailboxAdapter.loadPreferences()) ?? KeyboardPreferences()
-    let initialSpeechRequired = SpeechRecognitionPolicy.requiresAppleSpeechPermission(
-      for: initialPreferences.preferredLocalEngine
-    )
+    let initialCapabilities = try? mailboxAdapter.currentCapabilities()
+    let initialSpeechRequired: Bool
+    if let initialCapabilities, initialCapabilities.isValid,
+       !initialCapabilities.hasActiveProvider || !initialCapabilities.isLocalProvider
+    {
+      initialSpeechRequired = false
+    } else {
+      initialSpeechRequired = SpeechRecognitionPolicy.requiresAppleSpeechPermission(
+        for: initialPreferences.preferredLocalEngine
+      )
+    }
     let permissionStore = IOSPermissionStore.live(speechRecognitionRequired: initialSpeechRequired)
     self.permissions = permissionStore
 
@@ -406,7 +414,7 @@ final class ApplicationServices {
       guard let self, !self.isClosed else { return }
       self.voice.syncLocalEngineFromCore(config)
       let needsAppleSpeech = SpeechRecognitionPolicy.requiresAppleSpeechPermission(
-        activeASRProviderID: config.active.asr,
+        activeASRProviderType: config.activeASRProviderType,
         usesOmni: config.isOmni
       )
       self.providerPermissionSyncTask?.cancel()
@@ -416,9 +424,7 @@ final class ApplicationServices {
         guard !self.isClosed, !Task.isCancelled else { return }
         await self.voice.refreshEngineAvailability()
       }
-      if !config.isOmni,
-         config.active.asr == LocalSpeechEngineKind.senseVoice.providerID
-      {
+      if config.activeLocalSpeechEngine == .senseVoice {
         self.voice.scheduleSenseVoicePrewarmIfNeeded()
       } else {
         self.voice.cancelSenseVoicePrewarm()
