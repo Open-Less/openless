@@ -461,7 +461,26 @@ fn uncertain_commit_retains_verified_candidate_and_core_gate_blocks_new_writes()
             candidate["providers"]["llm"][&id]["apiKey"],
             "uncertain-new"
         );
-        assert!(f.put(&id, "ark.api_key", "must-not-write").is_err());
+        let blocked = f.put(&id, "ark.api_key", "must-not-write").unwrap_err();
+        assert!(blocked.contains("uncertain"));
+        assert_eq!(
+            f.read_root()["providers"]["llm"][&id]["apiKey"],
+            "uncertain-new"
+        );
+        // A separate handle bound to the same gate (without restart reconciliation)
+        // must also be fenced by persisted `incomplete_mutations`.
+        let peer = AndroidCredentials::with_crypto(&f.root, f.crypto.clone());
+        peer.bind_sync_gate(f.gate()).unwrap();
+        let peer_key =
+            CredentialKey::new(CredentialNamespace::Llm, Some(id.clone()), "ark.api_key").unwrap();
+        assert_eq!(
+            f.host
+                .runtime
+                .block_on(peer.write(peer_key, SecretValue::new("peer-must-not-write")))
+                .unwrap_err()
+                .code,
+            BackendErrorCode::OutcomeUnknown
+        );
         assert_eq!(
             f.read_root()["providers"]["llm"][&id]["apiKey"],
             "uncertain-new"
@@ -2119,6 +2138,11 @@ fn uncertain_user_mutation_recovers_across_real_restart_and_rejects_corrupt_pend
         assert!(err.contains("uncertain"));
         assert!(f.gate().recovery_required().unwrap());
         assert!(f.put(&id, "ark.api_key", "blocked-before-restart").is_err());
+        assert_eq!(
+            f.read_secret(CredentialNamespace::Llm, &id, "ark.api_key")
+                .as_deref(),
+            Some("uncertain-user-secret")
+        );
 
         // Real restart without manually deleting `encrypted-sync/`:
         // NativeGraph's RestoreRuntimeEffects + AndroidCredentials::export_sync_credentials
@@ -2163,6 +2187,47 @@ fn uncertain_user_mutation_recovers_across_real_restart_and_rejects_corrupt_pend
     assert_eq!(
         std::fs::read(f.store.storage.disk.pending()).unwrap(),
         b"corrupt-pending-bytes"
+    );
+}
+
+#[test]
+fn sync_metadata_fault_allows_clean_local_credential_edit_but_fences_uncertain_commit() {
+    let root = Fixture::unique_root("sync-metadata-fault");
+    let sync_dir = root.join("encrypted-sync");
+    std::fs::create_dir_all(&sync_dir).unwrap();
+    std::fs::write(sync_dir.join("generation.json"), b"{corrupt-sync-metadata").unwrap();
+
+    let f = Fixture::open_at(root, Arc::new(FakeCrypto::default()));
+    assert!(f.gate().recovery_required().unwrap());
+    assert!(matches!(
+        f.gate().recovery_state().unwrap(),
+        openless_core::cloud_sync_e2ee_store::GateRecoveryState::SyncMetadataDirty {
+            metadata_fault: true,
+            incomplete_mutations: 0,
+            ..
+        }
+    ));
+
+    // Pure sync metadata fault without orphaned mutations does not block clean local edits.
+    let id = f.create("llm", "openai");
+    f.put(&id, "ark.api_key", "local-edit-works").unwrap();
+    assert_eq!(
+        f.read_secret(CredentialNamespace::Llm, &id, "ark.api_key")
+            .as_deref(),
+        Some("local-edit-works")
+    );
+
+    // Even in degraded mode (incomplete_mutations == 0), an uncertain credential commit latches
+    // in-process protection so subsequent writes cannot overwrite the unconfirmed candidate.
+    *f.store.storage.disk.fault.lock().unwrap() = Some(Stage::AfterRename);
+    let err = f.put(&id, "ark.api_key", "degraded-uncertain").unwrap_err();
+    assert!(err.contains("uncertain"));
+    let blocked = f.put(&id, "ark.api_key", "must-not-overwrite").unwrap_err();
+    assert!(blocked.contains("uncertain"));
+    assert_eq!(
+        f.read_secret(CredentialNamespace::Llm, &id, "ark.api_key")
+            .as_deref(),
+        Some("degraded-uncertain")
     );
 }
 

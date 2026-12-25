@@ -43,6 +43,12 @@ fn gate_error(error: openless_core::cloud_sync_e2ee_documents::DocumentError) ->
         )
     }
 }
+fn uncertain_commit_error() -> BackendError {
+    BackendError::new(
+        BackendErrorCode::OutcomeUnknown,
+        "v2 credential commit outcome is uncertain; verified recovery retained",
+    )
+}
 struct Root(Value);
 impl Drop for Root {
     fn drop(&mut self) {
@@ -62,9 +68,14 @@ fn default_root() -> Result<Root, BackendError> {
     validate_root(&root)?;
     Ok(Root(root))
 }
+enum CommitState {
+    Ready,
+    Uncertain,
+}
+
 struct Storage {
     disk: Disk,
-    operation: Mutex<()>,
+    operation: Mutex<CommitState>,
     gate: Mutex<Option<Arc<SyncWriteGate>>>,
 }
 impl Storage {
@@ -136,6 +147,31 @@ impl Storage {
         }
     }
 
+    /// Sync metadata failures alone do not invalidate local credentials. An
+    /// ambiguous disk commit must be reconciled before the next write.
+    fn ensure_mutation_allowed(
+        state: &CommitState,
+        gate: &SyncWriteGate,
+    ) -> Result<(), BackendError> {
+        use openless_core::cloud_sync_e2ee_documents::DocumentError;
+        use openless_core::cloud_sync_e2ee_store::GateRecoveryState;
+        if matches!(state, CommitState::Uncertain) {
+            return Err(uncertain_commit_error());
+        }
+        match gate.recovery_state().map_err(gate_error)? {
+            GateRecoveryState::PendingRestore(_) => {
+                Err(gate_error(DocumentError::RecoveryRequired))
+            }
+            GateRecoveryState::SyncMetadataDirty {
+                incomplete_mutations,
+                ..
+            } if incomplete_mutations > 0 => Err(gate_error(DocumentError::RecoveryRequired)),
+            GateRecoveryState::Clean
+            | GateRecoveryState::SyncMetadataDirty { .. }
+            | GateRecoveryState::Quarantined(_) => Ok(()),
+        }
+    }
+
     fn mutate<T>(
         &self,
         change: impl FnOnce(&mut Value) -> Result<(T, bool), BackendError>,
@@ -153,8 +189,9 @@ impl Storage {
             })?;
         // Acquire both locks before writing any mutation journal. Failing to
         // open the lock file cannot leave an orphaned Core mutation.
-        let _operation = self.operation.lock().map_err(|_| failure())?;
+        let mut state = self.operation.lock().map_err(|_| failure())?;
         let _file_lock = self.disk.lock_exclusive()?;
+        Self::ensure_mutation_allowed(&state, &gate)?;
         let mut root = match self.read_resolved()? {
             Some(resolved) => {
                 if resolved.action != MigrationAction::None {
@@ -183,10 +220,10 @@ impl Storage {
                 permit.abort_unmodified().map_err(gate_error)?;
                 Err(error)
             }
-            Err(_) => Err(BackendError::new(
-                BackendErrorCode::OutcomeUnknown,
-                "v2 credential commit outcome is uncertain; verified recovery retained",
-            )),
+            Err(_) => {
+                *state = CommitState::Uncertain;
+                Err(uncertain_commit_error())
+            }
         }
     }
     fn export_sync_credentials(
@@ -277,7 +314,7 @@ impl AndroidCredentials {
     fn with_roots_and_crypto(roots: CredentialRoots, crypto: Arc<dyn Crypto>) -> Self {
         let storage = Arc::new(Storage {
             disk: Disk::new(roots, crypto),
-            operation: Mutex::new(()),
+            operation: Mutex::new(CommitState::Ready),
             gate: Mutex::new(None),
         });
         Self {
