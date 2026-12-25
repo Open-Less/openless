@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize};
 
 pub use engine::{
     apply_correction_rules, apply_rule, validate_correction_rule_syntax, validate_rule_syntax,
+    CorrectionStream,
 };
 
 fn default_true() -> bool {

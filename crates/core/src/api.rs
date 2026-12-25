@@ -2169,6 +2169,7 @@ struct ActiveTextInsertion {
 
 #[derive(Default)]
 struct ActiveTextInsertionState {
+    corrections: openless_domain::correction::CorrectionStream,
     stream: crate::streaming_insert::StreamingInsertState,
     /// A native write may have landed. No reconciliation or clipboard fallback is safe.
     uncertain_write: Option<BackendError>,
@@ -2218,7 +2219,10 @@ impl ActiveTextInsertion {
                 .auto_enter_after_insert_delay_ms
                 .min(crate::shared_types::AUTO_ENTER_AFTER_INSERT_MAX_DELAY_MS),
             composition_input,
-            state: Mutex::new(ActiveTextInsertionState::default()),
+            state: Mutex::new(ActiveTextInsertionState {
+                corrections: openless_domain::correction::CorrectionStream::new(&context.correction_rules),
+                ..Default::default()
+            }),
             drained: tokio::sync::Notify::new(),
             task_spawner,
             cancel_token,
@@ -2340,6 +2344,9 @@ impl ActiveTextInsertion {
             crate::streaming_insert::apply_chinese_script_preference(&delta.text, self.script);
         let should_spawn = {
             let mut state = self.state.lock().expect("text insertion lock poisoned");
+            if state.corrections.waits_for_final() {
+                return;
+            }
             state.stream.push_delta(delta.offset, &text);
             if state.scheduled || state.stream.pending.is_empty() || state.stream.failed.is_some() {
                 false
@@ -2355,16 +2362,6 @@ impl ActiveTextInsertion {
         }
     }
 
-    fn has_written_text(&self) -> bool {
-        !self
-            .state
-            .lock()
-            .expect("text insertion lock poisoned")
-            .stream
-            .typed_text
-            .is_empty()
-    }
-
     async fn flush_loop(self: Arc<Self>) {
         loop {
             tokio::time::sleep(std::time::Duration::from_millis(
@@ -2378,7 +2375,12 @@ impl ActiveTextInsertion {
                     self.drained.notify_waiters();
                     return;
                 }
-                let delta = state.stream.take_ready_prefix();
+                let ActiveTextInsertionState { stream, corrections, .. } = &mut *state;
+                let stable = corrections.stable_prefix_len(&stream.pending);
+                let delta = stream.take_prefix_through(stable);
+                if corrections.waits_for_final() {
+                    stream.pending.clear();
+                }
                 if delta.is_empty() {
                     // Whitespace alone waits for another delta, not another timer
                     // tick. Final reconciliation will flush a trailing suffix.
@@ -9802,15 +9804,11 @@ impl OpenLessBackend {
             &engine_result.polished_text, &references, |text| crate::streaming_insert::apply_chinese_script_preference(text, context.polish.chinese_script_preference),
         );
         let correction_rules = &context.correction_rules;
-        let streamed_text_is_visible = self
-            .text_insertions
-            .lock()
-            .expect("text insertion registry lock poisoned")
-            .get(&session_id)
-            .and_then(|preparation| preparation.peek())
-            .and_then(|result| result.as_ref().ok())
-            .is_some_and(|insertion| insertion.has_written_text());
-        if !correction_rules.is_empty() && !streamed_text_is_visible {
+        // The pipeline already applied the rules before passing ASR text to the polisher.
+        // A raw passthrough or failure fallback must not expand an identical result twice.
+        let already_corrected = engine_result.asr_transcript.is_some()
+            && engine_result.raw_text == engine_result.polished_text;
+        if !correction_rules.is_empty() && !already_corrected {
             engine_result.polished_text = crate::dictation_references::map_speech(
                 &engine_result.polished_text, &references, |text| apply_correction_rules(text, correction_rules),
             );
@@ -19932,7 +19930,7 @@ mod tests {
         );
     }
 
-    async fn assert_streaming_polish_deltas_flush_before_final_insert(translation: bool) {
+    async fn assert_streaming_polish_delivery(translation: bool, correction: Option<(&str, bool)>) {
         use crate::testing::{FixtureDictationEngine, FixtureInsertionAction, FixtureTextInserter};
 
         let data_dir = TestDataDir::new("streaming-insert");
@@ -20008,6 +20006,14 @@ mod tests {
         assert!(deltas[2].is_final);
         assert_eq!(deltas[2].text, output);
         let history = backend.list_history().unwrap();
+        if correction.is_some() {
+            assert_eq!(history[0].final_text, "修正结果");
+            assert_eq!(inserter.actions(), vec![
+                FixtureInsertionAction::Prepare(session_id),
+                FixtureInsertionAction::Insert { session_id, text: "修正结果".into() }
+            ]);
+            return;
+        }
         assert_eq!(history[0].final_text, output);
         assert_eq!(history[0].translation_active, translation);
 
@@ -20029,12 +20035,18 @@ mod tests {
 
     #[tokio::test]
     async fn streaming_polish_deltas_flush_before_the_final_insert() {
-        assert_streaming_polish_deltas_flush_before_final_insert(false).await;
+        assert_streaming_polish_delivery(false, None).await;
     }
 
     #[tokio::test]
     async fn streaming_translation_deltas_flush_without_duplicate_final_text() {
-        assert_streaming_polish_deltas_flush_before_final_insert(true).await;
+        assert_streaming_polish_delivery(true, None).await;
+    }
+
+    #[tokio::test]
+    async fn post_polish_corrections_span_stream_chunks_and_reach_both_target_and_history() {
+        assert_streaming_polish_delivery(false, Some(("你好", false))).await;
+        assert_streaming_polish_delivery(false, Some(("你(好)$", true))).await;
     }
 
     #[derive(Clone, Copy, PartialEq, Eq)]
@@ -20162,6 +20174,11 @@ mod tests {
         preferences.working_languages = vec!["简体中文".into()];
         backend.set_preferences(preferences).unwrap();
         backend.start().await.unwrap();
+        if let Some((pattern, is_regex)) = correction {
+            backend.save_correction_rule_with_mode(
+                None, pattern.into(), "修正结果".into(), Some(true), Some(is_regex),
+            ).unwrap();
+        }
         let mut events = backend.subscribe();
         let session_id = backend
             .start_dictation_with_options(DictationStartOptions {

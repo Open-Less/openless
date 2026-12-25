@@ -101,6 +101,60 @@ pub fn validate_rule_syntax(
     Ok(())
 }
 
+/// A native text stream cannot retract a prefix safely. A regex or number token may
+/// depend on the entire utterance. For literals, allow output until the first possible
+/// match, including one that could be created by a preceding rule's replacement.
+#[derive(Default)]
+pub struct CorrectionStream {
+    literals: Vec<String>,
+    wait_for_final: bool,
+}
+
+impl CorrectionStream {
+    pub fn new(rules: &[CorrectionRule]) -> Self {
+        let mut stream = Self::default();
+        for rule in rules.iter().filter(|rule| rule.enabled) {
+            let pattern = rule.pattern.trim();
+            match parse_rule_spec(pattern, &rule.replacement, rule.is_regex) {
+                Ok(RuleSpec::Literal(literal)) => stream.literals.push(literal.to_owned()),
+                Ok(_) => {
+                    stream.wait_for_final = true;
+                    break;
+                }
+                Err(_) => {}
+            }
+        }
+        stream
+    }
+
+    pub fn waits_for_final(&self) -> bool {
+        self.wait_for_final
+    }
+
+    /// Returns a UTF-8 byte offset. The caller retains the suffix for the next chunk.
+    pub fn stable_prefix_len(&mut self, mut text: &str) -> usize {
+        if self.wait_for_final {
+            return 0;
+        }
+        for pattern in &self.literals {
+            if let Some(start) = text.find(pattern) {
+                text = &text[..start];
+                self.wait_for_final = true;
+            } else if let Some((size, _)) = pattern
+                .char_indices()
+                .rev()
+                .find(|&(size, _)| size > 0 && text.ends_with(&pattern[..size]))
+            {
+                text = &text[..text.len() - size];
+            }
+            if text.is_empty() {
+                break;
+            }
+        }
+        text.len()
+    }
+}
+
 /// Apply all enabled correction rules sequentially, leaving text untouched for
 /// disabled, invalid, or over-budget rules.
 pub fn apply_correction_rules(text: &str, rules: &[CorrectionRule]) -> String {
@@ -138,14 +192,22 @@ fn apply_one(text: &str, pattern: &str, replacement: &str, is_regex: bool) -> Op
     }
 }
 
+struct ReplacementSize {
+    literal_bytes: usize,
+    captures: Vec<usize>,
+}
+
 /// Validates `$ref` / `${ref}` capture syntax against `regex` so invalid references
 /// fail loudly instead of silently expanding to `""` in `Captures::expand`.
 fn validate_replacement_refs(
     replacement: &str,
     regex: &Regex,
-) -> Result<usize, CorrectionRuleError> {
+) -> Result<ReplacementSize, CorrectionRuleError> {
     let bytes = replacement.as_bytes();
-    let mut refs = 0usize;
+    let mut size = ReplacementSize {
+        literal_bytes: bytes.len(),
+        captures: Vec::new(),
+    };
     let mut i = 0usize;
 
     while i < bytes.len() {
@@ -154,7 +216,10 @@ fn validate_replacement_refs(
             continue;
         }
         match bytes.get(i + 1) {
-            Some(b'$') => i += 2,
+            Some(b'$') => {
+                size.literal_bytes -= 1;
+                i += 2;
+            }
             Some(b'{') => {
                 let start = i + 2;
                 let Some(rel_end) = bytes[start..].iter().position(|&b| b == b'}') else {
@@ -170,9 +235,10 @@ fn validate_replacement_refs(
                         Some(i),
                     ));
                 }
-                check_capture_ref(regex, name, true, i)?;
-                refs += 1;
-                i = start + rel_end + 1;
+                size.captures.push(check_capture_ref(regex, name, true, i)?);
+                let end = start + rel_end + 1;
+                size.literal_bytes -= end - i;
+                i = end;
             }
             Some(&next) if next.is_ascii_alphanumeric() || next == b'_' => {
                 let start = i + 1;
@@ -181,14 +247,19 @@ fn validate_replacement_refs(
                 {
                     end += 1;
                 }
-                check_capture_ref(regex, &replacement[start..end], false, i)?;
-                refs += 1;
+                size.captures.push(check_capture_ref(
+                    regex,
+                    &replacement[start..end],
+                    false,
+                    i,
+                )?);
+                size.literal_bytes -= end - i;
                 i = end;
             }
             _ => i += 1,
         }
     }
-    Ok(refs)
+    Ok(size)
 }
 
 fn check_capture_ref(
@@ -196,7 +267,7 @@ fn check_capture_ref(
     name: &str,
     braced: bool,
     position: usize,
-) -> Result<(), CorrectionRuleError> {
+) -> Result<usize, CorrectionRuleError> {
     let reference = if braced {
         format!("${{{name}}}")
     } else {
@@ -204,16 +275,23 @@ fn check_capture_ref(
     };
     let captures_len = regex.captures_len();
     if name.bytes().all(|b| b.is_ascii_digit()) {
-        if name.parse::<usize>().is_ok_and(|idx| idx < captures_len) {
-            return Ok(());
+        if let Some(index) = name
+            .parse::<usize>()
+            .ok()
+            .filter(|index| *index < captures_len)
+        {
+            return Ok(index);
         }
         let count = captures_len.saturating_sub(1);
         return Err(CorrectionRuleError::capture_out_of_range(
             position, reference, count,
         ));
     }
-    if regex.capture_names().any(|candidate| candidate == Some(name)) {
-        return Ok(());
+    if let Some(index) = regex
+        .capture_names()
+        .position(|candidate| candidate == Some(name))
+    {
+        return Ok(index);
     }
     let hint = (!braced)
         .then(|| {
@@ -392,17 +470,19 @@ fn apply_regex_rule(text: &str, pattern: &str, replacement: &str) -> Option<Stri
             }
         }
     } else {
-        let capture_refs = validate_replacement_refs(replacement, &regex).ok()?;
+        let size = validate_replacement_refs(replacement, &regex).ok()?;
         let mut expanded = String::new();
         for caps in regex.captures_iter(text) {
             let Some(whole) = caps.get(0) else { continue };
             let remaining = remaining_budget(output.as_ref(), cursor, whole.start(), budget);
-            // Bound worst-case single-match amplification before `caps.expand` allocates.
-            if capture_refs
-                .saturating_mul(whole.len())
-                .saturating_add(replacement.len())
-                > remaining
-            {
+            // Account for repeated, optional and empty captures before allocating output.
+            let expanded_bytes = size
+                .captures
+                .iter()
+                .fold(size.literal_bytes, |len, &index| {
+                    len.saturating_add(caps.get(index).map_or(0, |capture| capture.len()))
+                });
+            if expanded_bytes > remaining {
                 return None;
             }
             expanded.clear();
@@ -573,6 +653,27 @@ mod tests {
             apply_correction_rules(&big, &[regex_rule("(.*)", &"$1".repeat(20))]),
             big
         );
+    }
+
+    #[test]
+    fn streaming_only_releases_text_that_cannot_change_across_rule_or_chunk_boundaries() {
+        let mut literal_guard = CorrectionStream::new(&[literal("OpenLess", "Open Less")]);
+        assert_eq!(literal_guard.stable_prefix_len("你好 Open"), "你好 ".len());
+        assert_eq!(literal_guard.stable_prefix_len("OpenAI"), "OpenAI".len());
+        assert_eq!(literal_guard.stable_prefix_len("aOpenLess"), 1);
+        assert!(literal_guard.waits_for_final());
+        let mut chain = CorrectionStream::new(&[literal("b", "c"), literal("ac", "X")]);
+        assert_eq!(chain.stable_prefix_len("前缀ab"), "前缀".len());
+        for rule in [regex_rule(".+$", "x"), literal("{num}个", "{num}条")] {
+            assert!(CorrectionStream::new(&[rule]).waits_for_final());
+        }
+    }
+
+    #[test]
+    fn expansion_budget_counts_only_the_referenced_capture_bytes() {
+        let text = "a".repeat(100_000);
+        let rule = regex_rule("^(?<a>a+)(b)?()()()$", "${a}!$2$3$4$5$$");
+        assert_eq!(apply_correction_rules(&text, &[rule]), format!("{text}!$"));
     }
 
     #[test]

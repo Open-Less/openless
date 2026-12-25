@@ -60,7 +60,11 @@ impl StreamingInsertState {
     /// cannot turn indentation into separate synthetic Space keystrokes.
     /// Final reconciliation writes any remaining suffix, even if it is all spaces.
     pub fn take_ready_prefix(&mut self) -> String {
-        let end = self.pending.trim_end_matches(' ').len();
+        self.take_prefix_through(self.pending.len())
+    }
+
+    pub(crate) fn take_prefix_through(&mut self, stable_bytes: usize) -> String {
+        let end = self.pending[..stable_bytes].trim_end_matches(' ').len();
         let suffix = self.pending.split_off(end);
         std::mem::replace(&mut self.pending, suffix)
     }
