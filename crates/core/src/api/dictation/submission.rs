@@ -154,7 +154,7 @@ impl OpenLessBackend {
             Ok(result) => result,
             Err(failure) => {
                 return self
-                    .recover_engine_failure(session_id, &context, failure)
+                    .recover_engine_failure(session_id, &context, *failure)
                     .await
             }
         };

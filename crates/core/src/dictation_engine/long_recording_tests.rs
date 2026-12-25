@@ -1014,8 +1014,10 @@ async fn zero_frame_archive_is_discarded_without_promote_or_demote_across_target
             asr.clone(),
             Arc::new(Polisher::default()),
         );
-        let mut context = DictationContext::default();
-        context.output_target = target;
+        let mut context = DictationContext {
+            output_target: target,
+            ..Default::default()
+        };
         context.recording.archive_successful_recording = archive_successful;
         // Record-then-upload must reject an empty capture before starting any ASR session.
         // Live streaming can open a provider before the first callback arrives.
@@ -1039,7 +1041,7 @@ async fn zero_frame_archive_is_discarded_without_promote_or_demote_across_target
 
 #[tokio::test]
 async fn cancelled_quick_note_discards_zero_frame_archive_and_keeps_valid_one() {
-    for (pcm, expected_discards) in [(Vec::new(), 1usize), (vec![1, 0].repeat(1_600), 0)] {
+    for (pcm, expected_discards) in [(Vec::new(), 1usize), ([1, 0].repeat(1_600), 0)] {
         let archive = TrackedArchive::new(pcm, None, false);
         let engine = PipelineDictationEngine::new(
             Arc::new(TrackedRecorder(archive.clone())),
@@ -1050,8 +1052,10 @@ async fn cancelled_quick_note_discards_zero_frame_archive_and_keeps_valid_one() 
             }),
             Arc::new(Polisher::default()),
         );
-        let mut context = DictationContext::default();
-        context.output_target = DictationOutputTarget::QuickNote;
+        let mut context = DictationContext {
+            output_target: DictationOutputTarget::QuickNote,
+            ..Default::default()
+        };
         context.recording.transcribe_after_stop = true;
         let id = SessionId::new();
         engine
@@ -1068,7 +1072,7 @@ async fn cancelled_quick_note_discards_zero_frame_archive_and_keeps_valid_one() 
 async fn write_error_archive_is_not_promoted_or_marked_recoverable_and_unknown_length_is_preserved()
 {
     // Write error: neither promoted nor demoted, not discarded, marked non-recoverable.
-    let write_err = TrackedArchive::new(vec![1, 0].repeat(1_600), Some("disk full".into()), false);
+    let write_err = TrackedArchive::new([1, 0].repeat(1_600), Some("disk full".into()), false);
     let engine = PipelineDictationEngine::new(
         Arc::new(TrackedRecorder(write_err.clone())),
         Arc::new(Asr {
@@ -1078,8 +1082,10 @@ async fn write_error_archive_is_not_promoted_or_marked_recoverable_and_unknown_l
         }),
         Arc::new(Polisher::default()),
     );
-    let mut context = DictationContext::default();
-    context.output_target = DictationOutputTarget::QuickNote;
+    let context = DictationContext {
+        output_target: DictationOutputTarget::QuickNote,
+        ..Default::default()
+    };
     let progress = Arc::new(Progress::default());
     let id = SessionId::new();
     engine
@@ -1093,7 +1099,7 @@ async fn write_error_archive_is_not_promoted_or_marked_recoverable_and_unknown_l
     assert_eq!(write_err.discards.load(Ordering::Acquire), 0);
 
     // Unknown length backend (pcm_byte_len returns Unsupported): never discarded, stays recoverable.
-    let unknown = TrackedArchive::new(vec![1, 0].repeat(1_600), None, true);
+    let unknown = TrackedArchive::new([1, 0].repeat(1_600), None, true);
     let engine = PipelineDictationEngine::new(
         Arc::new(TrackedRecorder(unknown.clone())),
         Arc::new(Asr {

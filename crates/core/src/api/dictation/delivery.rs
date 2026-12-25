@@ -185,7 +185,7 @@ impl OpenLessBackend {
         session_id: SessionId,
         resources: Arc<VoiceResourceHold>,
         before_polish: BeforePolishHook,
-    ) -> Result<EngineResult, EngineFailure> {
+    ) -> Result<EngineResult, Box<EngineFailure>> {
         let finishing = Arc::clone(&self.deps.dictation_engine).finish_with_polish_gate(
             session_id,
             self.engine_progress_sink(),
@@ -215,6 +215,7 @@ impl OpenLessBackend {
         .await
         .map_err(crate::ports::EngineFailure::from)
         .and_then(std::convert::identity)
+        .map_err(Box::new)
     }
 
     pub(super) async fn recover_engine_failure(
