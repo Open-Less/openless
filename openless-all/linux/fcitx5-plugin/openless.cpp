@@ -413,9 +413,7 @@ public:
         eventHandlers_.push_back(instance_->watchEvent(EventType::InputContextSurroundingTextUpdated,
             EventWatcherPhase::PreInputMethod, [this](Event &event) {
                 if (!previewIc_ || static_cast<InputContextEvent &>(event).inputContext() != previewIc_) return;
-                const auto &s = previewIc_->surroundingText();
-                if (s.cursor() != s.anchor() ||
-                    (!s.isValid() && !previewWithoutSurrounding(previewTicket_, previewIc_))) clearPreview();
+                if (!previewPositionMatches(previewTicket_, previewIc_, previewOriginal_)) clearPreview();
             }));
         eventHandlers_.push_back(instance_->watchEvent(EventType::InputContextFocusIn,
             EventWatcherPhase::PreInputMethod, [this](Event &event) {
@@ -687,6 +685,7 @@ public:
         auto *ic = previewIc_;
         const bool ours = ownsPreview(ic);
         previewIc_ = nullptr;
+        previewOriginal_ = false;
         previewTicket_.clear();
         previewText_.clear();
         if (ours) {
@@ -733,14 +732,26 @@ public:
         return followEligible_.count(ticket) && originalFocus(ticket) &&
             dictationFocus_.at(ticket).startedWithoutSurrounding && withoutSurrounding(ic);
     }
+    bool previewPositionMatches(const std::string &ticket, InputContext *ic, bool original) {
+        const auto &s = ic->surroundingText();
+        if (s.cursor() != s.anchor()) return false;
+        if (!s.isValid()) return previewWithoutSurrounding(ticket, ic);
+        if (!original) return true;
+        const auto &initial = dictationInitial_.at(ticket);
+        return initial.valid && initial.cursor == s.cursor() && initial.anchor == s.anchor() &&
+            initial.text == s.text();
+    }
     bool updateOriginalDictationPreedit(const std::string &ticket, const std::string &text) {
         if (!text.empty() && !originalFocus(ticket)) {
             if (previewTicket_ == ticket) clearPreview();
             return false;
         }
-        return updateDictationPreedit(ticket, text);
+        return updateDictationPreeditImpl(ticket, text, true);
     }
     bool updateDictationPreedit(const std::string &ticket, const std::string &text) {
+        return updateDictationPreeditImpl(ticket, text, false);
+    }
+    bool updateDictationPreeditImpl(const std::string &ticket, const std::string &text, bool original) {
         const auto source = dictationTargets_.find(ticket);
         if (source == dictationTargets_.end() || materialTargets_.count(ticket)) return false;
         if (text.empty()) {
@@ -763,16 +774,16 @@ public:
             clearPreview();
             return false;
         }
-        const auto position = materialPosition(ic);
         MaterialPosition checked;
-        if (position.cursor != position.anchor ||
-            (!replaceMaterialPosition(position, "", checked) && !previewWithoutSurrounding(ticket, ic))) {
+        if (!previewPositionMatches(ticket, ic, original) ||
+            (ic->surroundingText().isValid() && !replaceMaterialPosition(materialPosition(ic), "", checked))) {
             clearPreview();
             return false;
         }
         Text shown(text, previewFormat());
         shown.setCursor(static_cast<int>(text.size()));
         previewIc_ = ic;
+        previewOriginal_ = original;
         previewTicket_ = ticket;
         previewText_ = text;
         ic->inputPanel().setClientPreedit(shown);
@@ -1903,6 +1914,7 @@ private:
     openless_hotkeys::CaptureKeys captureKeys_;
     openless_hotkeys::PressLatch physicalDictation_, physicalTranslation_;
     InputContext *previewIc_ = nullptr;
+    bool previewOriginal_ = false;
     std::string previewTicket_, previewText_;
     struct DictationFocus { bool continuous; bool startedWithoutSurrounding; };
     std::unordered_map<std::string, DictationFocus> dictationFocus_;

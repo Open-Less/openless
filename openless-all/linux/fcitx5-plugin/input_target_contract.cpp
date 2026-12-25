@@ -178,9 +178,21 @@ int main() {
             assert(plugin.commitLocalDictationTarget("follow", "new field"));
             assert(!plugin.commitLocalDictationTarget("follow", "duplicate"));
             assert(!plugin.commitDictationTarget("follow", "mixed duplicate"));
-            assert(plugin.captureFocusedDictationTarget("caret"));
             editor.surroundingText().setCursor(1, 1);
+            assert(plugin.captureFocusedDictationTarget("caret"));
+            assert(plugin.updateOriginalDictationPreedit("caret", "draft"));
+            editor.surroundingText().setCursor(2, 2);
+            editor.updateSurroundingText();
+            assert(editor.inputPanel().clientPreedit().empty() && editor.previews.back().empty());
+            assert(!plugin.updateOriginalDictationPreedit("caret", "stale"));
             assert(!plugin.commitOriginalDictationTarget("caret", "moved"));
+            assert(editor.committed == std::vector<std::string>{"new field"});
+            // The same ticket may still explicitly follow the live caret.
+            assert(plugin.updateDictationPreedit("caret", "following"));
+            editor.surroundingText().setCursor(3, 3);
+            editor.updateSurroundingText();
+            assert(editor.inputPanel().clientPreedit().toString() == "following");
+            assert(plugin.updateDictationPreedit("caret", "moved"));
             assert(plugin.commitLocalDictationTarget("caret", "moved"));
             assert(plugin.captureFocusedDictationTarget("edited"));
             editor.surroundingText().setText("abcd", 4, 4);
@@ -319,6 +331,14 @@ int main() {
             assert(!plugin.captureFocusedDictationTarget("inline"));
             assert(!plugin.updateDictationPreedit("inline", "late"));
             assert(panel.clientPreedit().empty() && editor.committed.empty());
+            // A client can change its caret before notifying surrounding-text watchers.
+            assert(plugin.captureFocusedDictationTarget("unnotified-caret"));
+            assert(plugin.updateOriginalDictationPreedit("unnotified-caret", "draft"));
+            editor.surroundingText().setCursor(1, 1);
+            assert(!plugin.updateOriginalDictationPreedit("unnotified-caret", "stale"));
+            assert(panel.clientPreedit().empty() && editor.previews.back().empty());
+            assert(editor.committed.empty());
+            assert(plugin.cancelDictationTarget("unnotified-caret"));
             assert(plugin.captureFocusedDictationTarget("final"));
             assert(plugin.updateOriginalDictationPreedit("final", "draft"));
             assert(plugin.commitOriginalDictationTarget("final", "corrected"));
