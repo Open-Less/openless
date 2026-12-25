@@ -462,6 +462,7 @@ pub struct CredentialConfiguration {
     pub llm_model: bool,
     pub codex_oauth: bool,
     pub omni_api_key: bool,
+    pub omni_realtime_auth_mode: openless_domain::channel::RealtimeAuthMode,
     pub omni_endpoint: bool,
     pub omni_model: bool,
 }
@@ -524,8 +525,10 @@ pub fn asr_configured(
     configuration: &CredentialConfiguration,
     local_runtime_configured: Option<bool>,
 ) -> bool {
-    if let Some(configured) = local_runtime_configured {
-        return configured;
+    if let Some(ready) =
+        local_runtime_configured.filter(|_| openless_domain::channel::is_on_device_asr(provider_id))
+    {
+        return ready;
     }
     provider_descriptor(ProviderKind::Asr, provider_id)
         .is_some_and(|descriptor| auth_requirement_satisfied(&descriptor, configuration))
@@ -537,12 +540,6 @@ pub fn llm_configured(provider_id: &str, configuration: &CredentialConfiguration
 }
 
 pub fn omni_configured(provider_id: &str, configuration: &CredentialConfiguration) -> bool {
-    // Hosts without the typed Realtime-auth UI retain the default Bearer-key
-    // requirement. A host that explicitly selected headers-only auth may supply
-    // its verified auth readiness through omni_api_key for this status check.
-    if is_realtime_omni_provider(provider_id) && !configuration.omni_api_key {
-        return false;
-    }
     provider_descriptor(ProviderKind::Omni, provider_id)
         .is_some_and(|descriptor| auth_requirement_satisfied(&descriptor, configuration))
 }
@@ -551,6 +548,13 @@ pub fn auth_requirement_satisfied(
     descriptor: &ProviderDescriptor,
     configuration: &CredentialConfiguration,
 ) -> bool {
+    if descriptor.kind == ProviderKind::Omni
+        && is_realtime_omni_provider(descriptor.provider_type.as_str())
+        && configuration.omni_realtime_auth_mode.requires_key()
+        && !configuration.omni_api_key
+    {
+        return false;
+    }
     let (api_key, endpoint, model) = match descriptor.kind {
         ProviderKind::Asr => (
             configuration.asr_api_key,
@@ -1616,6 +1620,21 @@ mod tests {
     }
 
     #[test]
+    fn a_host_local_runtime_flag_cannot_override_cloud_credentials() {
+        let mut config = CredentialConfiguration::default();
+        assert!(!asr_configured("volcengine", &config, Some(true)));
+        config.volcengine_app_key = true;
+        config.volcengine_access_key = true;
+        assert!(asr_configured("volcengine", &config, Some(false)));
+        assert!(!asr_configured(
+            APPLE_SPEECH_PROVIDER_ID,
+            &config,
+            Some(false)
+        ));
+        assert!(asr_configured("sherpa-onnx-local", &config, Some(true)));
+    }
+
+    #[test]
     fn openai_realtime_is_an_explicit_omni_provider_without_changing_openai_defaults() {
         let realtime =
             provider_descriptor(ProviderKind::Omni, OPENAI_REALTIME_OMNI_PROVIDER_ID).unwrap();
@@ -1644,6 +1663,12 @@ mod tests {
                 ..CredentialConfiguration::default()
             }
         ));
+        let headers = CredentialConfiguration {
+            omni_realtime_auth_mode: openless_domain::channel::RealtimeAuthMode::Headers,
+            ..CredentialConfiguration::default()
+        };
+        assert!(omni_configured(OPENAI_REALTIME_OMNI_PROVIDER_ID, &headers));
+        assert!(!omni_configured("openai", &headers));
         assert!(provider_descriptor(ProviderKind::Asr, OPENAI_REALTIME_OMNI_PROVIDER_ID).is_none());
         assert!(!provider_descriptors(ProviderKind::Llm)
             .iter()

@@ -8,6 +8,21 @@ mod volcengine;
 pub use catalog::*;
 pub use volcengine::{VolcengineAuthMode, VolcengineService};
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum RealtimeAuthMode {
+    #[default]
+    Bearer,
+    ApiKey,
+    Headers,
+}
+
+impl RealtimeAuthMode {
+    pub fn requires_key(self) -> bool {
+        self != Self::Headers
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ChannelSummary {

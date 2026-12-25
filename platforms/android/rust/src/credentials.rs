@@ -1,4 +1,4 @@
-use openless_core::omni::realtime_options::{RealtimeAuthMode, RealtimeOptions};
+use openless_core::omni::realtime_options::RealtimeOptions;
 mod disk;
 #[cfg(test)]
 mod tests;
@@ -1164,6 +1164,12 @@ fn write_key(
     }
     Ok(((), changed))
 }
+fn selected_entry<'a>(root: &'a Value, slot: ProviderSlot, selection: &Selection) -> &'a Value {
+    match selection {
+        Selection::Active(binding) => entry(root, slot, &binding.channel_id),
+        Selection::Disabled { .. } | Selection::Unconfigured => &Value::Null,
+    }
+}
 fn status_with_models(
     root: &Value,
     prefs: UserPreferences,
@@ -1171,15 +1177,19 @@ fn status_with_models(
 ) -> Result<CredentialsStatus, BackendError> {
     use openless_core::provider_rules::*;
     let meta = metadata(root)?;
-    let asr = meta.selected_provider(ProviderSlot::Asr);
-    let llm = meta.selected_provider(ProviderSlot::Llm);
-    let omni = meta.active_provider(ProviderSlot::Omni);
-    let a = entry(root, ProviderSlot::Asr, &asr);
-    let l = entry(root, ProviderSlot::Llm, &llm);
-    let o = entry(root, ProviderSlot::Omni, &omni);
+    let asr = meta.selection(ProviderSlot::Asr, &prefs.active_asr_provider);
+    let llm = meta.selection(ProviderSlot::Llm, &prefs.active_llm_provider);
+    let omni = meta.selection(ProviderSlot::Omni, &prefs.active_omni_provider);
+    let a = selected_entry(root, ProviderSlot::Asr, &asr);
+    let l = selected_entry(root, ProviderSlot::Llm, &llm);
+    let o = selected_entry(root, ProviderSlot::Omni, &omni);
+    let asr_type = asr.provider_type();
+    let llm_type = llm.provider_type();
+    let omni_type = omni.provider_type();
+    if llm_type == openless_core::siwc::PROVIDER_ID {
+        return unsupported();
+    }
     let present = |v: &Value, key: &str| v[key].as_str().is_some_and(|s| !s.trim().is_empty());
-    let asr_type = a["providerType"].as_str().unwrap_or(&asr);
-    let llm_type = l["providerType"].as_str().unwrap_or(&llm);
     let config = CredentialConfiguration {
         asr_api_key: present(a, "apiKey"),
         asr_endpoint: present(a, "baseURL"),
@@ -1203,54 +1213,39 @@ fn status_with_models(
             l["baseURL"].as_str(),
         ),
         llm_model: present(l, "model"),
-        omni_api_key: present(o, "apiKey")
-            || (is_realtime_omni_provider(&omni)
-                && !o["realtimeOptions"].is_null()
-                && RealtimeOptions::parse(&o["realtimeOptions"].to_string())
-                    .is_ok_and(|options| options.auth_mode == RealtimeAuthMode::Headers)),
+        omni_api_key: present(o, "apiKey"),
+        omni_realtime_auth_mode: if o["realtimeOptions"].is_null() {
+            Default::default()
+        } else {
+            RealtimeOptions::stored_auth_mode(&o["realtimeOptions"].to_string())
+        },
         omni_endpoint: present(o, "baseURL"),
         omni_model: present(o, "model"),
         ..Default::default()
     };
-    let local = if provider_descriptor(openless_core::ProviderKind::Asr, asr_type)
-        .is_some_and(|d| d.auth_requirement == AuthRequirement::None)
-    {
-        Some(if let Some(models) = models {
-            if matches!(asr_type, "sherpa-onnx-local" | "sherpa-onnx")
-                && models
-                    .runtime
-                    .engine_available(openless_core::LocalAsrRuntime::SherpaOnnx)
-            {
-                let target = openless_core::LocalAsrTarget::parse(
-                    openless_core::LocalAsrRuntime::SherpaOnnx,
-                    prefs.sherpa_onnx_model.clone(),
-                )?;
-                models.store.is_installed(&target)?
-            } else {
-                false
-            }
-        } else {
-            false
-        })
-    } else {
-        None
+    let local_ready = match (asr_type, models) {
+        ("sherpa-onnx-local" | "sherpa-onnx", Some(models))
+            if models
+                .runtime
+                .engine_available(openless_core::LocalAsrRuntime::SherpaOnnx) =>
+        {
+            let target = openless_core::LocalAsrTarget::parse(
+                openless_core::LocalAsrRuntime::SherpaOnnx,
+                prefs.sherpa_onnx_model,
+            )?;
+            models.store.is_installed(&target)?
+        }
+        _ => false,
     };
-    if llm_type == openless_core::siwc::PROVIDER_ID {
-        return unsupported();
-    }
-    let llm_configured = llm_configured(llm_type, &config);
-    let asr_configured = asr_configured(asr_type, &config, local);
-    Ok(CredentialsStatus {
-        active_asr_provider: asr,
-        active_llm_provider: llm,
-        pipeline_mode: openless_core::shared_types::effective_pipeline_mode(
-            prefs.multimodal_pipeline_enabled,
-            prefs.pipeline_mode,
-        ),
-        asr_configured,
-        llm_configured,
-        omni_configured: omni_configured(&omni, &config),
-        volcengine_configured: volcengine_configured(&config),
-        ark_configured: llm_configured,
-    })
+    let pipeline_mode = openless_core::shared_types::effective_pipeline_mode(
+        prefs.multimodal_pipeline_enabled,
+        prefs.pipeline_mode,
+    );
+    Ok(credentials_status(
+        pipeline_mode,
+        (asr_type, &config),
+        (llm_type, &config),
+        (omni_type, &config),
+        Some(local_ready),
+    ))
 }

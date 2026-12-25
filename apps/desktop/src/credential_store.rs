@@ -672,11 +672,8 @@ fn credential_configuration(
         ),
         llm_model: configured(&snap.ark_model_id),
         codex_oauth,
-        omni_api_key: configured(&snap.omni_api_key)
-            || (openless_core::provider_rules::is_realtime_omni_provider(
-                &snap.active_omni_provider,
-            ) && snap.omni_realtime_auth_mode.unwrap_or_default()
-                == openless_core::omni::realtime_options::RealtimeAuthMode::Headers),
+        omni_api_key: configured(&snap.omni_api_key),
+        omni_realtime_auth_mode: snap.omni_realtime_auth_mode.unwrap_or_default(),
         omni_endpoint: configured(&snap.omni_endpoint),
         omni_model: configured(&snap.omni_model),
     }

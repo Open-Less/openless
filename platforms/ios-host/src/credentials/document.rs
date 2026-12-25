@@ -11,12 +11,12 @@ use openless_core::credentials::{
     ProviderSlot, SyncNamespace,
 };
 use openless_core::errors::{BackendError, BackendErrorCode};
-use openless_core::omni::realtime_options::{RealtimeAuthMode, RealtimeOptions};
+use openless_core::omni::realtime_options::RealtimeOptions;
 use openless_core::provider_rules::{self, CredentialConfiguration};
 use openless_core::shared_types::{effective_pipeline_mode, CredentialsStatus, UserPreferences};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::{Map, Value};
-use zeroize::{Zeroize, Zeroizing};
+use zeroize::Zeroize;
 
 use super::{
     APPLE_SPEECH_CHANNEL_ID, APPLE_SPEECH_PROVIDER_TYPE, IOS_SENSEVOICE_CHANNEL_ID,
@@ -740,22 +740,6 @@ pub(super) fn build_credential_configuration(
             .map(|(_, v)| v.clone())
     };
 
-    let omni_headers_only_auth = namespace == CredentialNamespace::Omni
-        && get("omni.realtime_options")
-            .and_then(|raw| RealtimeOptions::parse(&raw).ok())
-            .is_some_and(|opts| opts.auth_mode == RealtimeAuthMode::Headers)
-        && get("omni.extra_headers")
-            .map(Zeroizing::new)
-            .and_then(|raw| {
-                let mut headers = serde_json::from_str::<BTreeMap<String, String>>(&raw).ok()?;
-                let non_empty = !headers.is_empty();
-                for value in headers.values_mut() {
-                    value.zeroize();
-                }
-                Some(non_empty)
-            })
-            .unwrap_or(false);
-
     CredentialConfiguration {
         asr_api_key: has("asr.api_key"),
         asr_endpoint: has("asr.endpoint"),
@@ -786,7 +770,11 @@ pub(super) fn build_credential_configuration(
             ),
         llm_model: has("ark.model_id"),
         codex_oauth: false,
-        omni_api_key: has("omni.api_key") || omni_headers_only_auth,
+        omni_api_key: has("omni.api_key"),
+        omni_realtime_auth_mode: get("omni.realtime_options")
+            .as_deref()
+            .map(RealtimeOptions::stored_auth_mode)
+            .unwrap_or_default(),
         omni_endpoint: has("omni.endpoint"),
         omni_model: has("omni.model"),
     }
@@ -807,8 +795,7 @@ pub(super) fn compute_status(
     let local_ready = matches!(
         asr.provider_type(),
         IOS_SENSEVOICE_PROVIDER_TYPE | APPLE_SPEECH_PROVIDER_TYPE
-    )
-    .then_some(true);
+    );
     let asr_cfg = build_credential_configuration(doc, CredentialNamespace::Asr, asr.channel_id());
     let llm_cfg = build_credential_configuration(doc, CredentialNamespace::Llm, llm.channel_id());
     let omni_cfg =
@@ -818,7 +805,7 @@ pub(super) fn compute_status(
         (asr.provider_type(), &asr_cfg),
         (llm.provider_type(), &llm_cfg),
         (omni.provider_type(), &omni_cfg),
-        local_ready,
+        Some(local_ready),
     )
 }
 

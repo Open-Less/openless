@@ -181,6 +181,27 @@ impl Fixture {
     fn gate(&self) -> Arc<SyncWriteGate> {
         self.store.storage.gate.lock().unwrap().clone().unwrap()
     }
+    fn status(&self, prefs: UserPreferences) -> CredentialsStatus {
+        self.host
+            .runtime
+            .block_on(self.store.status(prefs))
+            .unwrap()
+    }
+
+    fn assert_omni_modes(&self) {
+        use openless_core::shared_types::PipelineMode;
+        let ordinary = self.status(UserPreferences::default());
+        assert_eq!(ordinary.pipeline_mode, PipelineMode::Traditional);
+        assert!(!ordinary.omni_configured);
+        let multimodal = self.status(UserPreferences {
+            pipeline_mode: PipelineMode::Multimodal,
+            multimodal_pipeline_enabled: true,
+            ..UserPreferences::default()
+        });
+        assert_eq!(multimodal.pipeline_mode, PipelineMode::Multimodal);
+        assert!(multimodal.omni_configured);
+    }
+
     fn call(&self, command: &str, args: Value) -> Result<Value, String> {
         crate::dispatch(&self.host, command, args)
     }
@@ -403,6 +424,132 @@ fn status_uses_real_provider_type_and_shared_multifield_rules() {
     assert!(f
         .call("set_active_asr_provider", json!({"provider":local}))
         .is_err());
+
+    // Enabled channel selection wins over stale preferences and exposes provider_type.
+    let second_asr = f.create("asr", "volcengine");
+    assert_ne!(second_asr, id);
+    f.call(
+        "reorder_channels",
+        json!({"kind":"asr", "ids":[second_asr, local, id]}),
+    )
+    .unwrap();
+    f.put(&second_asr, "volcengine.app_key", "fixture-app-2")
+        .unwrap();
+    f.put(&second_asr, "volcengine.access_key", "fixture-access-2")
+        .unwrap();
+    let stale_prefs = UserPreferences {
+        active_asr_provider: "openai-compatible".into(),
+        active_llm_provider: "ark".into(),
+        ..UserPreferences::default()
+    };
+    let selected = f.status(stale_prefs.clone());
+    assert_eq!(selected.active_asr_provider, "volcengine");
+    assert!(selected.asr_configured);
+    assert!(selected.volcengine_configured);
+
+    // Custom local-endpoint LLM needs no API key via shared api_key_required rules,
+    // and disabling it blocks fallback to stale preferences.
+    let custom_llm = f.create("llm", "custom");
+    f.put(&custom_llm, "ark.endpoint", "http://127.0.0.1:8080/v1")
+        .unwrap();
+    f.put(&custom_llm, "ark.model_id", "local-model").unwrap();
+    let llm_ready = f.status(stale_prefs);
+    assert_eq!(llm_ready.active_llm_provider, "custom");
+    assert!(llm_ready.llm_configured);
+    assert!(llm_ready.ark_configured);
+
+    f.call(
+        "set_channel_enabled",
+        json!({"kind":"asr","id":second_asr,"enabled":false}),
+    )
+    .unwrap();
+    f.call(
+        "set_channel_enabled",
+        json!({"kind":"asr","id":local,"enabled":false}),
+    )
+    .unwrap();
+    f.call(
+        "set_channel_enabled",
+        json!({"kind":"llm","id":custom_llm,"enabled":false}),
+    )
+    .unwrap();
+    let disabled_prefs = UserPreferences {
+        active_asr_provider: "volcengine".into(),
+        active_llm_provider: "ark".into(),
+        ..UserPreferences::default()
+    };
+    let disabled = f.status(disabled_prefs);
+    assert!(!disabled.asr_configured);
+    assert!(!disabled.volcengine_configured);
+    assert!(!disabled.llm_configured);
+    assert!(!disabled.ark_configured);
+
+    assert!(disabled.active_asr_provider.is_empty());
+    assert!(disabled.active_llm_provider.is_empty());
+}
+
+#[test]
+fn realtime_auth_readiness_follows_pipeline_mode() {
+    let f = Fixture::new("realtime-ready");
+    // Realtime headers auth is gated in Traditional mode and ready in Multimodal mode.
+    f.put(
+        "openai-realtime",
+        "omni.endpoint",
+        "wss://gateway.example/realtime",
+    )
+    .unwrap();
+    f.put("openai-realtime", "omni.model", "fixture-model")
+        .unwrap();
+    f.put(
+        "openai-realtime",
+        OMNI_REALTIME_OPTIONS_ACCOUNT,
+        r#"{"authMode":"headers"}"#,
+    )
+    .unwrap();
+    f.store
+        .storage
+        .mutate(|root| {
+            root["omni"]["active"] = json!("openai-realtime");
+            Ok(((), true))
+        })
+        .unwrap();
+    f.assert_omni_modes();
+}
+
+#[test]
+fn only_active_siwc_requires_host_support() {
+    let f = Fixture::new("siwc-disabled");
+    // Disabled-only SIWC channel is reported unconfigured; active SIWC remains unsupported.
+    f.store
+        .storage
+        .mutate(|root| {
+            root["providers"]["llm"]["siwc-only"] = json!({
+                "providerType": openless_core::siwc::PROVIDER_ID,
+                "order": 0,
+                "enabled": false,
+                "displayName": "Disabled SIWC"
+            });
+            Ok(((), true))
+        })
+        .unwrap();
+    let disabled_siwc = f.status(UserPreferences::default());
+    assert!(disabled_siwc.active_llm_provider.is_empty());
+    assert!(!disabled_siwc.llm_configured);
+    f.store
+        .storage
+        .mutate(|root| {
+            root["providers"]["llm"]["siwc-only"]["enabled"] = json!(true);
+            Ok(((), true))
+        })
+        .unwrap();
+    assert_eq!(
+        f.host
+            .runtime
+            .block_on(f.store.status(UserPreferences::default()))
+            .unwrap_err()
+            .code,
+        BackendErrorCode::Unsupported
+    );
 }
 #[test]
 fn seal_failure_and_preverification_fault_leave_old_image_and_gate_usable() {
@@ -873,7 +1020,7 @@ fn realtime_options_survive_reopen_and_remain_scoped_to_omni() {
         RealtimeOptions::parse(value.expose_secret())
             .unwrap()
             .auth_mode,
-        RealtimeAuthMode::Headers
+        openless_core::omni::realtime_options::RealtimeAuthMode::Headers
     );
     f.call(
         "remove_credential",
@@ -945,10 +1092,13 @@ fn legacy_base64_migrates_losslessly_to_v2_and_survives_restart() {
     let mut f = Fixture::open_at(root, crypto);
 
     // Cold-start backend.start() warms status and migrates legacy base64 into a verified v2 envelope.
+    // Under default Traditional pipeline mode, Core gates `omniConfigured` to false while preserving
+    // the migrated Omni channel configuration losslessly for Multimodal mode.
     let status = f.call("get_credentials", json!({})).unwrap();
+    assert_eq!(status["pipelineMode"], "traditional");
     assert_eq!(status["asrConfigured"], true);
     assert_eq!(status["llmConfigured"], true);
-    assert_eq!(status["omniConfigured"], true);
+    assert_eq!(status["omniConfigured"], false);
     assert!(f.crypto.migrated.load(Ordering::SeqCst));
     assert!(!f.store.storage.disk.pending().exists());
     assert!(!f.store.storage.disk.temporary().exists());
@@ -982,13 +1132,51 @@ fn legacy_base64_migrates_losslessly_to_v2_and_survives_restart() {
     let decrypted = f.read_root();
     assert!(decrypted.get("marketplace").is_none());
     assert_eq!(decrypted["futureNativeField"]["keep"], "yes");
+    assert_eq!(decrypted["omni"], legacy_fixture_payload()["omni"]);
+    assert_eq!(
+        decrypted["providers"]["asr"]["volcengine"]["appKey"],
+        "fixture-legacy-app-key"
+    );
+    assert_eq!(
+        decrypted["providers"]["asr"]["volcengine"]["accessKey"],
+        "fixture-legacy-access-key"
+    );
+    assert_eq!(
+        decrypted["providers"]["llm"]["ark"]["baseURL"],
+        "https://example.invalid/v3"
+    );
+    assert_eq!(
+        decrypted["providers"]["llm"]["ark"]["model"],
+        "ep-legacy-model"
+    );
 
-    // Simulate process restart against the migrated v2 envelope and same Keystore.
+    let check_migration = |fixture: &Fixture| {
+        fixture.assert_omni_modes();
+        assert_eq!(
+            fixture
+                .host
+                .runtime
+                .block_on(fixture.store.active_provider(ProviderSlot::Omni))
+                .unwrap(),
+            "custom"
+        );
+        for (account, value) in [
+            ("omni.api_key", "fixture-legacy-omni-secret"),
+            ("omni.endpoint", "https://omni.example.invalid/v1"),
+            ("omni.model", "omni-model"),
+        ] {
+            assert_eq!(
+                fixture
+                    .read_secret(CredentialNamespace::Omni, "custom", account)
+                    .as_deref(),
+                Some(value)
+            );
+        }
+    };
+    check_migration(&f);
     f = f.restart();
-    let restarted_status = f.call("get_credentials", json!({})).unwrap();
-    assert_eq!(restarted_status["asrConfigured"], true);
-    assert_eq!(restarted_status["llmConfigured"], true);
-    assert_eq!(restarted_status["omniConfigured"], true);
+    check_migration(&f);
+    assert_eq!(f.call("get_credentials", json!({})).unwrap(), status);
 
     let llm_secret = f
         .host

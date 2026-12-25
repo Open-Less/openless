@@ -182,8 +182,7 @@ pub async fn list_providers(
                 credentials.channel_public_summary(SyncNamespace::Asr, &ch.id);
             let local = crate::voice::native_provider_wire_name(&ch.provider_type).is_some();
             let cfg = credentials.credential_configuration(CredentialNamespace::Asr, &ch.id);
-            let configured =
-                provider_rules::asr_configured(&ch.provider_type, &cfg, local.then_some(true));
+            let configured = provider_rules::asr_configured(&ch.provider_type, &cfg, Some(local));
             json!({
                 "id": ch.id,
                 "kind": "asr",

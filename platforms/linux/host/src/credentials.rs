@@ -694,22 +694,17 @@ impl CredentialStore for LinuxCredentialStore {
                 openless_core::credentials::VOLCENGINE_SERVICE_ACCOUNT,
             )?
             .map(SecretValue::into_exposed);
-            let headers_auth =
-                openless_core::provider_rules::is_realtime_omni_provider(active_omni_provider)
-                    && setting(
-                        CredentialNamespace::Omni,
-                        active_omni_provider,
-                        openless_core::credentials::OMNI_REALTIME_OPTIONS_ACCOUNT,
-                    )?
-                    .is_some_and(|raw| {
-                        openless_core::omni::realtime_options::RealtimeOptions::parse(
-                            raw.expose_secret(),
-                        )
-                        .is_ok_and(|options| {
-                            options.auth_mode
-                                == openless_core::omni::realtime_options::RealtimeAuthMode::Headers
-                        })
-                    });
+            let omni_realtime_auth_mode = setting(
+                CredentialNamespace::Omni,
+                active_omni_provider,
+                openless_core::credentials::OMNI_REALTIME_OPTIONS_ACCOUNT,
+            )?
+            .map(|value| {
+                openless_core::omni::realtime_options::RealtimeOptions::stored_auth_mode(
+                    value.expose_secret(),
+                )
+            })
+            .unwrap_or_default();
             let configuration = openless_core::provider_rules::CredentialConfiguration {
                 asr_api_key: has(
                     CredentialNamespace::Asr,
@@ -792,12 +787,12 @@ impl CredentialStore for LinuxCredentialStore {
                     LLM_MODEL_ACCOUNT,
                 ),
                 codex_oauth: false,
-                omni_api_key: headers_auth
-                    || has(
-                        CredentialNamespace::Omni,
-                        active_omni_provider,
-                        OMNI_API_KEY_ACCOUNT,
-                    ),
+                omni_realtime_auth_mode,
+                omni_api_key: has(
+                    CredentialNamespace::Omni,
+                    active_omni_provider,
+                    OMNI_API_KEY_ACCOUNT,
+                ),
                 omni_endpoint: has(
                     CredentialNamespace::Omni,
                     active_omni_provider,
@@ -809,16 +804,6 @@ impl CredentialStore for LinuxCredentialStore {
                     OMNI_MODEL_ACCOUNT,
                 ),
             };
-            let local_asr_configured = match asr.provider_type() {
-                "local-qwen3"
-                | "local-qwen3-c"
-                | "local-qwen3-mlx"
-                | "local-whisper"
-                | "apple-speech"
-                | "foundry-local-whisper"
-                | "sherpa-onnx-local" => Some(false),
-                _ => None,
-            };
             store.ensure_current(&state)?;
             Ok(openless_core::provider_rules::credentials_status(
                 openless_core::shared_types::effective_pipeline_mode(
@@ -828,7 +813,7 @@ impl CredentialStore for LinuxCredentialStore {
                 (asr.provider_type(), &configuration),
                 (llm.provider_type(), &configuration),
                 (omni.provider_type(), &configuration),
-                local_asr_configured,
+                Some(false),
             ))
         })
     }

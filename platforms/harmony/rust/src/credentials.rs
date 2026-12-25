@@ -1,8 +1,7 @@
 use futures_util::future::BoxFuture;
 use openless_core::{
-    credentials::*,
-    omni::realtime_options::{RealtimeAuthMode, RealtimeOptions},
-    BackendError, BackendErrorCode, CredentialsStatus, UserPreferences,
+    credentials::*, omni::realtime_options::RealtimeOptions, BackendError, BackendErrorCode,
+    CredentialsStatus, UserPreferences,
 };
 use std::{
     collections::HashMap,
@@ -51,11 +50,7 @@ impl CredentialMetadataStore for DiskMetadata {
         let values = self.values.clone();
         Box::pin(async move {
             Ok(values.lock().map_err(failure)?.iter().any(|(key, value)| {
-                key.provider_id.as_deref() == Some(&id)
-                    && !value.expose_secret().is_empty()
-                    && !(kind == ChannelKind::Llm
-                        && key.namespace == CredentialNamespace::Llm
-                        && key.account == openless_core::llm_protocol::CONTEXT_WINDOW_ACCOUNT)
+                key.keeps_draft(kind, &id) && !value.expose_secret().is_empty()
             }))
         })
     }
@@ -119,84 +114,72 @@ impl CredentialStore for HarmonyCredentials {
         let values = self.values.clone();
         Box::pin(async move {
             let meta = metadata.load_metadata().await?;
-            let asr = meta.active_provider(ProviderSlot::Asr);
-            let llm = meta.active_provider(ProviderSlot::Llm);
-            let omni = meta.active_provider(ProviderSlot::Omni);
+            let asr = meta.selection(ProviderSlot::Asr, &prefs.active_asr_provider);
+            let llm = meta.selection(ProviderSlot::Llm, &prefs.active_llm_provider);
+            let omni = meta.selection(ProviderSlot::Omni, &prefs.active_omni_provider);
             let values = values.lock().map_err(failure)?;
-            let get = |provider: &str, account: &str| {
-                values
-                    .iter()
-                    .find(|(key, _)| {
-                        key.provider_id.as_deref().unwrap_or("") == provider
-                            && key.account == account
-                    })
-                    .map(|(_, v)| v.expose_secret().to_owned())
+            let get = |namespace: CredentialNamespace, selection: &Selection, account: &str| {
+                match selection {
+                    Selection::Active(binding) => values
+                        .iter()
+                        .find(|(key, _)| {
+                            key.namespace == namespace
+                                && key.provider_id.as_deref() == Some(binding.channel_id.as_str())
+                                && key.account == account
+                        })
+                        .map(|(_, v)| v.expose_secret()),
+                    Selection::Disabled { .. } | Selection::Unconfigured => None,
+                }
             };
-            let has = |provider: &str, account: &str| {
-                get(provider, account).is_some_and(|v| !v.trim().is_empty())
+            let has = |namespace: CredentialNamespace, selection: &Selection, account: &str| {
+                get(namespace, selection, account).is_some_and(|v| !v.trim().is_empty())
             };
-            let omni_headers_auth = openless_core::provider_rules::is_realtime_omni_provider(&omni)
-                && get(&omni, OMNI_REALTIME_OPTIONS_ACCOUNT).is_some_and(|value| {
-                    RealtimeOptions::parse(&value)
-                        .is_ok_and(|options| options.auth_mode == RealtimeAuthMode::Headers)
-                });
+            let asr_ns = CredentialNamespace::Asr;
+            let llm_ns = CredentialNamespace::Llm;
+            let omni_ns = CredentialNamespace::Omni;
+            let llm_endpoint = get(llm_ns, &llm, "ark.endpoint");
             let config = openless_core::provider_rules::CredentialConfiguration {
-                asr_api_key: has(&asr, "asr.api_key"),
-                asr_endpoint: has(&asr, "asr.endpoint"),
-                asr_model: has(&asr, "asr.model"),
-                volcengine_service: get(&asr, "volcengine.service"),
-                volcengine_auth_mode: get(&asr, "volcengine.auth_mode"),
-                volcengine_app_key: has(&asr, "volcengine.app_key"),
-                volcengine_access_key: has(&asr, "volcengine.access_key"),
-                volcengine_api_key: has(&asr, "volcengine.api_key"),
-                volcengine_resource_id: has(&asr, "volcengine.resource_id"),
-                xfyun_app_id: has(&asr, "xfyun.app_id"),
-                xfyun_api_key: has(&asr, "xfyun.api_key"),
-                tencent_cloud_app_id: has(&asr, "tencent_cloud.app_id"),
-                tencent_cloud_secret_id: has(&asr, "tencent_cloud.secret_id"),
-                tencent_cloud_secret_key: has(&asr, "tencent_cloud.secret_key"),
-                llm_api_key: has(&llm, "ark.api_key"),
-                llm_endpoint: has(&llm, "ark.endpoint"),
-                llm_model: has(&llm, "ark.model_id"),
-                llm_api_key_required: true,
-                // Core's readiness check accepts an explicitly selected headers-only mode.
-                omni_api_key: omni_headers_auth || has(&omni, OMNI_API_KEY_ACCOUNT),
-                omni_endpoint: has(&omni, "omni.endpoint"),
-                omni_model: has(&omni, "omni.model"),
+                asr_api_key: has(asr_ns, &asr, "asr.api_key"),
+                asr_endpoint: has(asr_ns, &asr, "asr.endpoint"),
+                asr_model: has(asr_ns, &asr, "asr.model"),
+                volcengine_service: get(asr_ns, &asr, "volcengine.service").map(str::to_owned),
+                volcengine_auth_mode: get(asr_ns, &asr, "volcengine.auth_mode").map(str::to_owned),
+                volcengine_app_key: has(asr_ns, &asr, "volcengine.app_key"),
+                volcengine_access_key: has(asr_ns, &asr, "volcengine.access_key"),
+                volcengine_api_key: has(asr_ns, &asr, "volcengine.api_key"),
+                volcengine_resource_id: has(asr_ns, &asr, "volcengine.resource_id"),
+                xfyun_app_id: has(asr_ns, &asr, "xfyun.app_id"),
+                xfyun_api_key: has(asr_ns, &asr, "xfyun.api_key"),
+                tencent_cloud_app_id: has(asr_ns, &asr, "tencent_cloud.app_id"),
+                tencent_cloud_secret_id: has(asr_ns, &asr, "tencent_cloud.secret_id"),
+                tencent_cloud_secret_key: has(asr_ns, &asr, "tencent_cloud.secret_key"),
+                llm_api_key: has(llm_ns, &llm, "ark.api_key"),
+                llm_endpoint: llm_endpoint.is_some_and(|v| !v.trim().is_empty()),
+                llm_model: has(llm_ns, &llm, "ark.model_id"),
+                llm_api_key_required: openless_core::provider_rules::api_key_required(
+                    openless_core::ProviderKind::Llm,
+                    llm.provider_type(),
+                    llm_endpoint,
+                ),
+                omni_api_key: has(omni_ns, &omni, OMNI_API_KEY_ACCOUNT),
+                omni_realtime_auth_mode: get(omni_ns, &omni, OMNI_REALTIME_OPTIONS_ACCOUNT)
+                    .map(RealtimeOptions::stored_auth_mode)
+                    .unwrap_or_default(),
+                omni_endpoint: has(omni_ns, &omni, "omni.endpoint"),
+                omni_model: has(omni_ns, &omni, "omni.model"),
                 ..Default::default()
-            };
-            let provider_type = |kind, id: &str| {
-                meta.list_channels(kind)
-                    .into_iter()
-                    .find(|c| c.id == id)
-                    .map(|c| c.provider_type)
-                    .unwrap_or_else(|| id.into())
             };
             let pipeline_mode = openless_core::shared_types::effective_pipeline_mode(
                 prefs.multimodal_pipeline_enabled,
                 prefs.pipeline_mode,
             );
-            let asr_configured = openless_core::provider_rules::asr_configured(
-                &provider_type(ChannelKind::Asr, &asr),
-                &config,
-                Some(false),
-            );
-            let llm_configured = openless_core::provider_rules::llm_configured(
-                &provider_type(ChannelKind::Llm, &llm),
-                &config,
-            );
-            Ok(CredentialsStatus {
-                active_asr_provider: asr,
-                active_llm_provider: llm,
+            Ok(openless_core::provider_rules::credentials_status(
                 pipeline_mode,
-                asr_configured,
-                llm_configured,
-                omni_configured: openless_core::provider_rules::omni_configured(&omni, &config),
-                volcengine_configured: openless_core::provider_rules::volcengine_configured(
-                    &config,
-                ),
-                ark_configured: llm_configured,
-            })
+                (asr.provider_type(), &config),
+                (llm.provider_type(), &config),
+                (omni.provider_type(), &config),
+                Some(false),
+            ))
         })
     }
     fn read(
@@ -303,20 +286,20 @@ impl CredentialStore for HarmonyCredentials {
         let values = self.values.clone();
         let dirty = self.dirty.clone();
         let removed = match &m {
-            ChannelMutation::Delete { id, .. } | ChannelMutation::DeleteIfBlank { id, .. } => {
-                Some(id.clone())
+            ChannelMutation::Delete { kind, id } | ChannelMutation::DeleteIfBlank { kind, id } => {
+                Some((*kind, id.clone()))
             }
             _ => None,
         };
         Box::pin(async move {
             let result = d.mutate_channel(m).await?;
-            if let Some(id) =
+            if let Some((kind, id)) =
                 removed.filter(|_| !matches!(result, ChannelMutationResult::DeletedIfBlank(false)))
             {
                 let mut values = values.lock().map_err(failure)?;
                 let keys: Vec<_> = values
                     .keys()
-                    .filter(|key| key.provider_id.as_deref() == Some(&id))
+                    .filter(|key| key.belongs_to_channel(kind, &id))
                     .cloned()
                     .collect();
                 let mut dirty = dirty.lock().map_err(failure)?;
@@ -346,6 +329,18 @@ impl CredentialStore for HarmonyCredentials {
 mod tests {
     use super::*;
 
+    async fn omni_ready(store: &HarmonyCredentials) -> bool {
+        store
+            .status(UserPreferences {
+                pipeline_mode: openless_core::shared_types::PipelineMode::Multimodal,
+                multimodal_pipeline_enabled: true,
+                ..UserPreferences::default()
+            })
+            .await
+            .unwrap()
+            .omni_configured
+    }
+
     #[test]
     fn realtime_headers_auth_is_ready_without_a_main_key() {
         let root = std::env::temp_dir().join(format!(
@@ -359,13 +354,6 @@ mod tests {
         std::fs::create_dir_all(&root).unwrap();
         tokio::runtime::Runtime::new().unwrap().block_on(async {
             let store = HarmonyCredentials::new(root.join("channels.json"));
-            let ready = || async {
-                store
-                    .status(UserPreferences::default())
-                    .await
-                    .unwrap()
-                    .omni_configured
-            };
             for provider in ["openai-realtime", "openai"] {
                 store
                     .set_active_provider(ProviderSlot::Omni, provider.into())
@@ -387,7 +375,7 @@ mod tests {
                         .hydrate(key(account), SecretValue::new(value))
                         .unwrap();
                 }
-                assert!(!ready().await);
+                assert!(!omni_ready(&store).await);
                 store
                     .write(
                         key(OMNI_REALTIME_OPTIONS_ACCOUNT),
@@ -395,7 +383,14 @@ mod tests {
                     )
                     .await
                     .unwrap();
-                assert_eq!(ready().await, provider == "openai-realtime");
+                assert_eq!(omni_ready(&store).await, provider == "openai-realtime");
+                assert!(
+                    !store
+                        .status(UserPreferences::default())
+                        .await
+                        .unwrap()
+                        .omni_configured
+                );
                 store
                     .write(
                         key(OMNI_REALTIME_OPTIONS_ACCOUNT),
@@ -403,11 +398,18 @@ mod tests {
                     )
                     .await
                     .unwrap();
-                assert!(!ready().await);
+                assert!(!omni_ready(&store).await);
                 store
                     .hydrate(key(OMNI_API_KEY_ACCOUNT), SecretValue::new("fixture"))
                     .unwrap();
-                assert!(ready().await);
+                assert!(omni_ready(&store).await);
+                assert!(
+                    !store
+                        .status(UserPreferences::default())
+                        .await
+                        .unwrap()
+                        .omni_configured
+                );
             }
         });
         std::fs::remove_dir_all(root).unwrap();
@@ -489,6 +491,11 @@ mod tests {
                 "omni.api_key",
             )
             .unwrap();
+            assert!(!omni_ready(&store).await);
+            store
+                .write(unscoped.clone(), SecretValue::new("fixture-current"))
+                .await
+                .unwrap();
             assert!(
                 !store
                     .status(UserPreferences::default())
@@ -496,17 +503,7 @@ mod tests {
                     .unwrap()
                     .omni_configured
             );
-            store
-                .write(unscoped.clone(), SecretValue::new("fixture-current"))
-                .await
-                .unwrap();
-            assert!(
-                store
-                    .status(UserPreferences::default())
-                    .await
-                    .unwrap()
-                    .omni_configured
-            );
+            assert!(omni_ready(&store).await);
             assert_eq!(
                 store
                     .read(scoped.clone())
@@ -543,12 +540,13 @@ mod tests {
                         .unwrap();
                 }
                 assert!(
-                    restored
+                    !restored
                         .status(UserPreferences::default())
                         .await
                         .unwrap()
                         .omni_configured
                 );
+                assert!(omni_ready(&restored).await);
                 assert_eq!(
                     restored
                         .read(scoped.clone())
@@ -564,22 +562,17 @@ mod tests {
                 .hydrate(unscoped.clone(), SecretValue::new("fixture-legacy"))
                 .unwrap();
             assert!(
-                legacy
+                !legacy
                     .status(UserPreferences::default())
                     .await
                     .unwrap()
                     .omni_configured
             );
+            assert!(omni_ready(&legacy).await);
             assert!(legacy.read(scoped.clone()).await.unwrap().is_some());
             store.remove(unscoped.clone()).await.unwrap();
             assert!(store.read(scoped).await.unwrap().is_none());
-            assert!(
-                !store
-                    .status(UserPreferences::default())
-                    .await
-                    .unwrap()
-                    .omni_configured
-            );
+            assert!(!omni_ready(&store).await);
             store
                 .set_active_provider(ProviderSlot::Omni, "gemini".into())
                 .await
@@ -736,7 +729,8 @@ mod tests {
                 "10"
             );
 
-            // An ASR channel sharing the same id cannot discard an LLM channel's context limit.
+            // A blank ASR draft sharing the same id is deleted cleanly without discarding
+            // an LLM channel's context limit or emitting a dirty record for LLM.
             let ChannelMutationResult::Created(shared_asr) = store
                 .mutate_channel(ChannelMutation::Create {
                     kind: ChannelKind::Asr,
@@ -766,6 +760,7 @@ mod tests {
                 .write(shared_limit.clone(), SecretValue::new("15"))
                 .await
                 .unwrap();
+            store.acknowledge_dirty().unwrap();
             assert_eq!(
                 store
                     .mutate_channel(ChannelMutation::DeleteIfBlank {
@@ -774,7 +769,7 @@ mod tests {
                     })
                     .await
                     .unwrap(),
-                ChannelMutationResult::DeletedIfBlank(false)
+                ChannelMutationResult::DeletedIfBlank(true)
             );
             assert_eq!(
                 store
@@ -785,6 +780,181 @@ mod tests {
                     .expose_secret(),
                 "15"
             );
+            assert!(store
+                .dirty_records()
+                .unwrap()
+                .as_array()
+                .unwrap()
+                .is_empty());
+        });
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn status_uses_selection_shared_api_key_rules_and_isolates_same_id_deletes() {
+        let root = std::env::temp_dir().join(format!(
+            "openless-harmony-selection-isolation-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&root).unwrap();
+        tokio::runtime::Runtime::new().unwrap().block_on(async {
+            let store = HarmonyCredentials::new(root.join("channels.json"));
+            let ChannelMutationResult::Created(asr_id) = store
+                .mutate_channel(ChannelMutation::Create {
+                    kind: ChannelKind::Asr,
+                    provider_type: "openai-compatible".into(),
+                    name: "ASR".into(),
+                })
+                .await
+                .unwrap()
+            else {
+                panic!("expected created asr channel")
+            };
+            let ChannelMutationResult::Created(llm_id) = store
+                .mutate_channel(ChannelMutation::Create {
+                    kind: ChannelKind::Llm,
+                    provider_type: "openai-compatible".into(),
+                    name: "LLM".into(),
+                })
+                .await
+                .unwrap()
+            else {
+                panic!("expected created llm channel")
+            };
+            assert_eq!(asr_id, llm_id);
+            let asr_key = CredentialKey::new(
+                CredentialNamespace::Asr,
+                Some(asr_id.clone()),
+                "asr.api_key",
+            )
+            .unwrap();
+            let llm_endpoint = CredentialKey::new(
+                CredentialNamespace::Llm,
+                Some(llm_id.clone()),
+                "ark.endpoint",
+            )
+            .unwrap();
+            let llm_model = CredentialKey::new(
+                CredentialNamespace::Llm,
+                Some(llm_id.clone()),
+                "ark.model_id",
+            )
+            .unwrap();
+            let llm_key = CredentialKey::new(
+                CredentialNamespace::Llm,
+                Some(llm_id.clone()),
+                "ark.api_key",
+            )
+            .unwrap();
+            let omni_key = CredentialKey::new(
+                CredentialNamespace::Omni,
+                Some(asr_id.clone()),
+                OMNI_API_KEY_ACCOUNT,
+            )
+            .unwrap();
+            store
+                .write(asr_key.clone(), SecretValue::new("fixture-asr-key"))
+                .await
+                .unwrap();
+            for (account, value) in [
+                ("asr.endpoint", "https://fixture.invalid/v1"),
+                ("asr.model", "fixture"),
+            ] {
+                store
+                    .hydrate(
+                        CredentialKey::new(CredentialNamespace::Asr, Some(asr_id.clone()), account)
+                            .unwrap(),
+                        SecretValue::new(value),
+                    )
+                    .unwrap();
+            }
+            store
+                .write(llm_endpoint, SecretValue::new("http://127.0.0.1:8080/v1"))
+                .await
+                .unwrap();
+            store
+                .write(llm_model, SecretValue::new("local-model"))
+                .await
+                .unwrap();
+            store
+                .write(omni_key.clone(), SecretValue::new("fixture-omni-key"))
+                .await
+                .unwrap();
+
+            // Shared api_key_required allows local custom endpoint without an API key,
+            // and enabled channels win over stale preference fallbacks.
+            let stale_prefs = UserPreferences {
+                active_asr_provider: "stale-asr".into(),
+                active_llm_provider: "ark".into(),
+                ..UserPreferences::default()
+            };
+            let enabled = store.status(stale_prefs).await.unwrap();
+            assert_eq!(enabled.active_asr_provider, "openai-compatible");
+            assert!(enabled.asr_configured);
+            assert_eq!(enabled.active_llm_provider, "openai-compatible");
+            assert!(enabled.llm_configured);
+            assert!(enabled.ark_configured);
+
+            // Disabling all channels blocks fallback to stale preferences even when
+            // legacy secrets exist under the preference ID.
+            store
+                .hydrate(
+                    CredentialKey::new(CredentialNamespace::Llm, Some("ark".into()), "ark.api_key")
+                        .unwrap(),
+                    SecretValue::new("legacy-ark-key"),
+                )
+                .unwrap();
+            store
+                .mutate_channel(ChannelMutation::SetEnabled {
+                    kind: ChannelKind::Llm,
+                    id: llm_id.clone(),
+                    enabled: false,
+                })
+                .await
+                .unwrap();
+            let disabled = store
+                .status(UserPreferences {
+                    active_llm_provider: "ark".into(),
+                    ..UserPreferences::default()
+                })
+                .await
+                .unwrap();
+            assert!(!disabled.llm_configured);
+            assert!(!disabled.ark_configured);
+
+            // Deleting the ASR channel removes only ASR keys, keeping LLM and Omni keys intact.
+            store
+                .write(llm_key.clone(), SecretValue::new("fixture-llm-key"))
+                .await
+                .unwrap();
+            store.acknowledge_dirty().unwrap();
+            store
+                .mutate_channel(ChannelMutation::Delete {
+                    kind: ChannelKind::Asr,
+                    id: asr_id,
+                })
+                .await
+                .unwrap();
+            assert!(store.read(asr_key).await.unwrap().is_none());
+            assert_eq!(
+                store.read(llm_key).await.unwrap().unwrap().expose_secret(),
+                "fixture-llm-key"
+            );
+            assert_eq!(
+                store.read(omni_key).await.unwrap().unwrap().expose_secret(),
+                "fixture-omni-key"
+            );
+            let dirty = store.dirty_records().unwrap();
+            let rows = dirty.as_array().unwrap();
+            assert_eq!(rows.len(), 3);
+            assert!(rows
+                .iter()
+                .all(|row| row["account"].as_str().unwrap().starts_with("asr.")
+                    && row["value"].is_null()));
         });
         std::fs::remove_dir_all(root).unwrap();
     }

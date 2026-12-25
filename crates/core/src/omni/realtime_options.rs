@@ -7,14 +7,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::polish::LLMError;
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum RealtimeAuthMode {
-    #[default]
-    Bearer,
-    ApiKey,
-    Headers,
-}
+pub use openless_domain::channel::RealtimeAuthMode;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -83,13 +76,20 @@ impl RealtimeOptions {
         serde_json::from_str(value).map_err(|_| invalid_options())
     }
 
+    /// Malformed or absent options never opt the channel out of key authentication.
+    pub fn stored_auth_mode(raw: &str) -> RealtimeAuthMode {
+        Self::parse(raw)
+            .map(|options| options.auth_mode)
+            .unwrap_or_default()
+    }
+
     pub(crate) fn authenticated_headers(
         &self,
         key: &str,
         extra: &HashMap<String, String>,
     ) -> Result<HashMap<String, String>, LLMError> {
         let mut headers = validate_headers(extra.clone())?;
-        if self.auth_mode != RealtimeAuthMode::Headers {
+        if self.auth_mode.requires_key() {
             headers.remove("authorization");
             headers.remove("api-key");
             if key.trim().is_empty() {

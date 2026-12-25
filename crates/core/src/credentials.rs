@@ -320,7 +320,8 @@ pub struct CredentialKey {
 }
 
 impl CredentialKey {
-    fn belongs_to_channel(&self, kind: ChannelKind, id: &str) -> bool {
+    /// Returns true when this key is scoped to the channel identified by `kind` and `id`.
+    pub fn belongs_to_channel(&self, kind: ChannelKind, id: &str) -> bool {
         let namespace = match kind {
             ChannelKind::Asr => CredentialNamespace::Asr,
             ChannelKind::Llm => CredentialNamespace::Llm,
@@ -328,7 +329,8 @@ impl CredentialKey {
         self.namespace == namespace && self.provider_id.as_deref() == Some(id)
     }
 
-    fn keeps_draft(&self, kind: ChannelKind, id: &str) -> bool {
+    /// Returns true when this key represents channel data that prevents blank-draft cleanup.
+    pub fn keeps_draft(&self, kind: ChannelKind, id: &str) -> bool {
         self.belongs_to_channel(kind, id)
             && self.account != crate::llm_protocol::CONTEXT_WINDOW_ACCOUNT
     }
