@@ -206,30 +206,32 @@ public final class HostLivenessProbe: Sendable {
     default:
       return quick
     }
-    let clampedTimeout = max(0.005, min(timeout, 0.250))
-    let responded = await withTaskGroup(of: Bool.self) { group in
-      let stream = AsyncStream<Bool> { continuation in
-        let token = center.observe(.hostPong, appGroupIdentifier: groupID, queue: .global(qos: .userInteractive)) {
-          continuation.yield(true)
-          continuation.finish()
-        }
-        continuation.onTermination = { _ in
-          token.cancel()
-        }
+    guard !Task.isCancelled else { return .stale(heartbeat) }
+    let arbiter = PingPongArbiter()
+    let token = center.observe(.hostPong, appGroupIdentifier: groupID, queue: .global(qos: .userInteractive)) {
+      arbiter.recordResponse()
+    }
+    defer { token.cancel() }
+
+    let responded = await withTaskCancellationHandler {
+      await withCheckedContinuation { (continuation: CheckedContinuation<Bool, Never>) in
+        let clampedTimeout = max(0.005, min(timeout, 0.250))
+        let timeoutNanoseconds = UInt64(clampedTimeout * 1_000_000_000)
+        let deadlineNanos = DispatchTime.now().uptimeNanoseconds + timeoutNanoseconds
+        let timeout = DispatchWorkItem { arbiter.settle(responded: false) }
+        guard arbiter.install(
+          continuation: continuation,
+          timeout: timeout,
+          deadlineNanos: deadlineNanos
+        ) else { return }
+        DispatchQueue.global(qos: .userInteractive).asyncAfter(
+          deadline: .now() + .nanoseconds(Int(timeoutNanoseconds)),
+          execute: timeout
+        )
         center.post(.hostPing, appGroupIdentifier: groupID)
       }
-
-      group.addTask {
-        for await ok in stream { return ok }
-        return false
-      }
-      group.addTask {
-        try? await Task.sleep(nanoseconds: UInt64(clampedTimeout * 1_000_000_000))
-        return false
-      }
-      let first = await group.next() ?? false
-      group.cancelAll()
-      return first
+    } onCancel: {
+      arbiter.settle(responded: false)
     }
 
     if responded {
@@ -253,5 +255,67 @@ public final class HostLivenessProbe: Sendable {
         center.post(.hostPong, appGroupIdentifier: groupID)
       }
     }
+  }
+}
+
+/// Settles a single ping-pong handshake exactly once.
+/// The first response within the deadline, the timeout, or task cancellation wins regardless of
+/// which Swift task/queue happens to be scheduled first afterwards.
+private final class PingPongArbiter: @unchecked Sendable {
+  private let lock = NSLock()
+  private var continuation: CheckedContinuation<Bool, Never>?
+  private var timeout: DispatchWorkItem?
+  private var deadlineNanos: UInt64?
+  private var result: Bool?
+
+  /// Installs the waiter and deadline before posting the ping. Returns `false` (after resuming
+  /// it immediately) when the handshake was already settled, e.g. by cancellation before suspension.
+  func install(
+    continuation: CheckedContinuation<Bool, Never>,
+    timeout: DispatchWorkItem,
+    deadlineNanos: UInt64
+  ) -> Bool {
+    lock.lock()
+    if let result {
+      lock.unlock()
+      timeout.cancel()
+      continuation.resume(returning: result)
+      return false
+    }
+    self.continuation = continuation
+    self.timeout = timeout
+    self.deadlineNanos = deadlineNanos
+    lock.unlock()
+    return true
+  }
+
+  func recordResponse() {
+    lock.lock()
+    guard result == nil, let deadlineNanos else {
+      lock.unlock()
+      return
+    }
+    settleLocked(responded: DispatchTime.now().uptimeNanoseconds <= deadlineNanos)
+  }
+
+  func settle(responded: Bool) {
+    lock.lock()
+    settleLocked(responded: responded)
+  }
+
+  private func settleLocked(responded: Bool) {
+    guard result == nil else {
+      lock.unlock()
+      return
+    }
+    result = responded
+    let continuation = self.continuation
+    self.continuation = nil
+    let timeout = self.timeout
+    self.timeout = nil
+    deadlineNanos = nil
+    lock.unlock()
+    timeout?.cancel()
+    continuation?.resume(returning: responded)
   }
 }

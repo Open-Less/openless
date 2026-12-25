@@ -1,3 +1,4 @@
+import Dispatch
 import Foundation
 import Testing
 @testable import OpenLessShared
@@ -131,5 +132,94 @@ struct AppGroupAndLivenessTests {
     let elapsed = ContinuousClock.now - start
     #expect(silent == .stale(agedHeartbeat))
     #expect(elapsed < .milliseconds(150))
+  }
+
+  @Test("HostLivenessProbe rejects a pong arriving after the deadline without poisoning later probes")
+  func latePongRejected() async throws {
+    let dir = FileManager.default.temporaryDirectory.appendingPathComponent("ol-late-pong-\(UUID().uuidString)")
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let groupID = "group.test.openless.\(UUID().uuidString)"
+    let loc = AppGroupResolver.Location(identifier: groupID, directory: dir)
+    let probe = HostLivenessProbe(location: loc, pidChecker: { _ in true })
+    let center = DarwinNotificationCenter()
+
+    let hb = HostHeartbeat(isAlive: true, foreground: false, pipActive: true, captureReady: true)
+    try probe.writeHeartbeat(hb)
+
+    let pingToken = center.observe(.hostPing, appGroupIdentifier: groupID, queue: .global(qos: .userInteractive)) {
+      DispatchQueue.global(qos: .userInteractive).asyncAfter(deadline: .now() + .milliseconds(60)) {
+        center.post(.hostPong, appGroupIdentifier: groupID)
+      }
+    }
+
+    let start = ContinuousClock.now
+    let late = await probe.probeResponsiveness(timeout: 0.020, center: center)
+    let elapsed = ContinuousClock.now - start
+    #expect(late == .stale(hb))
+    #expect(!late.isReadyForInstantCapture)
+    #expect(elapsed < .milliseconds(150))
+
+    pingToken.cancel()
+    // Let the already-scheduled late pong fire after the timed-out probe has returned.
+    try await Task.sleep(for: .milliseconds(80))
+
+    let responder = probe.registerHostPingResponder(center: center, isAwake: { true })
+    defer { responder?.cancel() }
+    let responsive = await probe.probeResponsiveness(timeout: 0.100, center: center)
+    #expect(responsive == .alive(hb))
+    #expect(responsive.isReadyForInstantCapture)
+  }
+
+  @Test("Cancelling probeResponsiveness returns stale promptly and releases the pong observer")
+  func cancellationBoundary() async throws {
+    let dir = FileManager.default.temporaryDirectory.appendingPathComponent("ol-cancel-\(UUID().uuidString)")
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let groupID = "group.test.openless.\(UUID().uuidString)"
+    let loc = AppGroupResolver.Location(identifier: groupID, directory: dir)
+    let probe = HostLivenessProbe(location: loc, pidChecker: { _ in true })
+    let center = DarwinNotificationCenter()
+
+    let hb = HostHeartbeat(isAlive: true, foreground: false, pipActive: true, captureReady: true)
+    try probe.writeHeartbeat(hb)
+
+    let pingReceived = AsyncStream<Void> { continuation in
+      let token = center.observe(.hostPing, appGroupIdentifier: groupID, queue: .global(qos: .userInteractive)) {
+        continuation.yield(())
+        continuation.finish()
+      }
+      continuation.onTermination = { _ in token.cancel() }
+    }
+
+    let probeTask = Task {
+      await probe.probeResponsiveness(timeout: 0.250, center: center)
+    }
+    let pinged = await withTaskGroup(of: Bool.self) { group in
+      group.addTask {
+        for await _ in pingReceived { return true }
+        return false
+      }
+      group.addTask {
+        try? await Task.sleep(for: .seconds(2))
+        return false
+      }
+      let first = await group.next() ?? false
+      group.cancelAll()
+      return first
+    }
+    #expect(pinged)
+
+    let cancelStart = ContinuousClock.now
+    probeTask.cancel()
+    let cancelled = await probeTask.value
+    let elapsed = ContinuousClock.now - cancelStart
+    #expect(cancelled == .stale(hb))
+    #expect(!cancelled.isReadyForInstantCapture)
+    #expect(elapsed < .milliseconds(200))
+
+    let responder = probe.registerHostPingResponder(center: center, isAwake: { true })
+    defer { responder?.cancel() }
+    let responsive = await probe.probeResponsiveness(timeout: 0.100, center: center)
+    #expect(responsive == .alive(hb))
+    #expect(responsive.isReadyForInstantCapture)
   }
 }

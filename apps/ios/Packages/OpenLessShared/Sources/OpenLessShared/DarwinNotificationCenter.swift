@@ -85,15 +85,15 @@ public final class DarwinNotificationCenter: @unchecked Sendable {
     handler: @escaping @Sendable () -> Void
   ) -> DarwinNotificationToken {
     let tokenID = UUID()
-    let shouldRegisterCF: Bool
 
+    // Keep the registration table and the CoreFoundation observer add/remove atomic.
+    // Otherwise a finishing token could remove a newly re-added observer for the same
+    // notification name, leaving the table populated while callbacks are never delivered.
     lock.lock()
     var bucket = registrations[name] ?? [:]
-    shouldRegisterCF = bucket.isEmpty
+    let shouldRegisterCF = bucket.isEmpty
     bucket[tokenID] = Registration(queue: queue, handler: handler)
     registrations[name] = bucket
-    lock.unlock()
-
     if shouldRegisterCF {
       let center = CFNotificationCenterGetDarwinNotifyCenter()
       let observerPtr = Unmanaged.passUnretained(self).toOpaque()
@@ -106,6 +106,7 @@ public final class DarwinNotificationCenter: @unchecked Sendable {
         .deliverImmediately
       )
     }
+    lock.unlock()
 
     return DarwinNotificationToken { [weak self] in
       self?.remove(name: name, tokenID: tokenID)
@@ -113,28 +114,21 @@ public final class DarwinNotificationCenter: @unchecked Sendable {
   }
 
   private func remove(name: String, tokenID: UUID) {
-    let shouldUnregisterCF: Bool
-
     lock.lock()
-    if var bucket = registrations[name] {
-      bucket[tokenID] = nil
-      if bucket.isEmpty {
-        registrations[name] = nil
-        shouldUnregisterCF = true
-      } else {
-        registrations[name] = bucket
-        shouldUnregisterCF = false
-      }
-    } else {
-      shouldUnregisterCF = false
+    guard var bucket = registrations[name] else {
+      lock.unlock()
+      return
     }
-    lock.unlock()
-
-    if shouldUnregisterCF {
+    bucket[tokenID] = nil
+    if bucket.isEmpty {
+      registrations[name] = nil
       let center = CFNotificationCenterGetDarwinNotifyCenter()
       let observerPtr = Unmanaged.passUnretained(self).toOpaque()
       CFNotificationCenterRemoveObserver(center, observerPtr, CFNotificationName(name as CFString), nil)
+    } else {
+      registrations[name] = bucket
     }
+    lock.unlock()
   }
 
   fileprivate func dispatch(name: String) {
