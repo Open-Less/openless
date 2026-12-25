@@ -15613,6 +15613,62 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn draft_switch_applies_privacy_before_discard_and_respects_external_edits() {
+        let (backend, _) = backend();
+        let id = backend
+            .create_channel(ChannelKind::Llm, "ark".into(), "My draft".into())
+            .await
+            .unwrap();
+        let key = CredentialKey::new(
+            crate::CredentialNamespace::Llm,
+            Some(id.clone()),
+            crate::llm_protocol::CONTEXT_WINDOW_ACCOUNT,
+        )
+        .unwrap();
+        let saved = || backend.read_credential(key.clone());
+        let mut applied = None;
+        backend
+            .switch_llm_draft_provider(&id, "custom", &mut applied)
+            .await
+            .unwrap();
+        assert_eq!(applied, Some(0));
+        assert!(!backend
+            .delete_channel_if_blank(ChannelKind::Llm, id.clone())
+            .await
+            .unwrap());
+        assert_eq!(saved().await.unwrap().unwrap().expose_secret(), "0");
+        backend
+            .switch_llm_draft_provider(&id, "ark", &mut applied)
+            .await
+            .unwrap();
+        assert_eq!(applied, None);
+        assert!(saved().await.unwrap().is_none());
+        backend
+            .switch_llm_draft_provider(&id, "lmstudio", &mut applied)
+            .await
+            .unwrap();
+        assert!(backend
+            .switch_llm_draft_provider(&id, " ", &mut applied)
+            .await
+            .is_err());
+        assert_eq!(saved().await.unwrap().unwrap().expose_secret(), "0");
+        backend
+            .set_credential(key.clone(), SecretValue::new("15"))
+            .await
+            .unwrap();
+        backend
+            .switch_llm_draft_provider(&id, "ark", &mut applied)
+            .await
+            .unwrap();
+        assert_eq!(saved().await.unwrap().unwrap().expose_secret(), "15");
+        backend
+            .switch_llm_draft_provider(&id, "custom_messages", &mut applied)
+            .await
+            .unwrap();
+        assert_eq!(saved().await.unwrap().unwrap().expose_secret(), "15");
+    }
+
+    #[tokio::test]
     async fn channel_context_window_does_not_promote_or_retain_empty_drafts() {
         let (backend, _) = backend();
         let store = &backend.deps.credential_store;

@@ -1033,7 +1033,7 @@ impl CredentialMetadata {
         let active = self
             .channels
             .get(&kind)
-            .and_then(|channels| first_enabled_channel(channels))
+            .and_then(first_enabled_channel)
             .map(|channel| channel.id.clone())
             .unwrap_or_default();
         self.active_providers.insert(slot, active);

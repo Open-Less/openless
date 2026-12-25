@@ -154,42 +154,32 @@ pub(super) fn format_context_window_limit(limit: Option<u32>) -> String {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(super) struct ContextWindowDraft {
     pub user_override: bool,
-    pub pending_default: Option<u32>,
     pub applied_default: Option<u32>,
 }
 
 impl ContextWindowDraft {
-    pub fn on_load(
-        draft: bool,
-        is_llm_channel: bool,
-        provider_id: &str,
-        vault_value: &str,
-        carried: Self,
-    ) -> Self {
+    pub fn for_created(is_llm_channel: bool, provider_id: &str) -> Self {
+        Self {
+            user_override: false,
+            applied_default: is_llm_channel
+                .then(|| llm_protocol::default_channel_context_limit(provider_id))
+                .flatten(),
+        }
+    }
+
+    pub fn on_load(draft: bool, is_llm_channel: bool, vault_value: &str, carried: Self) -> Self {
         if !draft || !is_llm_channel {
             return Self::default();
         }
         if carried.user_override {
             return Self {
                 user_override: true,
-                pending_default: None,
                 applied_default: None,
             };
         }
-        let vault_trimmed = vault_value.trim();
-        if vault_trimmed.is_empty() {
+        if carried.is_owned_vault_value(vault_value) {
             Self {
                 user_override: false,
-                pending_default: llm_protocol::default_channel_context_limit(provider_id),
-                applied_default: None,
-            }
-        } else if carried
-            .applied_default
-            .is_some_and(|applied| vault_trimmed == applied.to_string())
-        {
-            Self {
-                user_override: false,
-                pending_default: None,
                 applied_default: carried.applied_default,
             }
         } else {
@@ -197,63 +187,30 @@ impl ContextWindowDraft {
         }
     }
 
-    pub fn initial_display_value(&self, vault_value: &str) -> String {
-        if vault_value.trim().is_empty()
-            && !self.user_override
-            && let Some(default) = self.pending_default
-        {
-            return default.to_string();
-        }
-        vault_value.to_owned()
+    fn is_owned_vault_value(&self, vault_value: &str) -> bool {
+        self.applied_default
+            .is_some_and(|applied| vault_value.trim() == applied.to_string())
     }
 
     pub fn mark_user_override(&mut self) {
         self.user_override = true;
-        self.pending_default = None;
-    }
-
-    pub fn provider_switch_vault_action(
-        &self,
-        draft: bool,
-        is_llm_channel: bool,
-        next_provider_id: &str,
-        current_vault_value: &str,
-    ) -> Option<Option<u32>> {
-        if !draft || !is_llm_channel || self.user_override {
-            return None;
-        }
-        let applied = self.applied_default?;
-        if current_vault_value.trim() != applied.to_string() {
-            return None;
-        }
-        let next_default = llm_protocol::default_channel_context_limit(next_provider_id);
-        if next_default == Some(applied) {
-            None
-        } else {
-            Some(next_default)
-        }
-    }
-
-    pub fn default_to_persist(&self, include_default: bool) -> Option<String> {
-        if include_default && !self.user_override {
-            self.pending_default.map(|minutes| minutes.to_string())
-        } else {
-            None
-        }
-    }
-
-    pub fn on_default_persisted(&mut self, value: u32) {
-        if !self.user_override {
-            self.pending_default = None;
-            self.applied_default = Some(value);
-        }
-    }
-
-    pub fn on_user_value_persisted(&mut self) {
-        self.user_override = true;
-        self.pending_default = None;
         self.applied_default = None;
     }
+
+    fn automatic_default(&mut self, draft: bool, kind: Kind) -> Option<&mut Option<u32>> {
+        (draft && kind == Kind::Llm && !self.user_override).then_some(&mut self.applied_default)
+    }
+}
+
+enum ProviderSwitchOutcome {
+    Switched {
+        scope: Scope,
+        failed: bool,
+        context_window: ContextWindowDraft,
+    },
+    Failed {
+        wrote_before: Option<u32>,
+    },
 }
 
 type Values = BTreeMap<&'static str, SecretValue>;
@@ -277,33 +234,24 @@ pub(super) struct Editor {
     debounce: Option<Task<()>>,
 }
 impl Editor {
-    fn channel_name(&self) -> &str {
-        match &self.scope {
-            Scope::Channel(_, value) => &value.name,
-            _ => "",
-        }
+    fn saved_value(&self, key: &str) -> String {
+        self.saved
+            .get(key)
+            .map_or_else(String::new, |value| value.expose_secret().to_owned())
     }
-    fn can_persist_default(&self) -> bool {
-        self.touched || !self.channel_name().trim().is_empty()
-    }
-    fn has_persistable_context_window_default(&self) -> bool {
-        self.context_window
-            .default_to_persist(self.can_persist_default())
-            .is_some()
-    }
-    pub fn initial_input_value(&self, key: &str) -> String {
-        let raw = self.saved.get(key).map_or("", SecretValue::expose_secret);
-        if key == llm_protocol::CONTEXT_WINDOW_ACCOUNT {
-            self.context_window.initial_display_value(raw)
-        } else {
-            raw.to_owned()
-        }
+    fn apply_context_window_write(&mut self, minutes: u32) {
+        self.context_window.applied_default = Some(minutes);
+        self.saved.insert(
+            llm_protocol::CONTEXT_WINDOW_ACCOUNT,
+            SecretValue::new(format_context_window_limit(Some(minutes))),
+        );
+        self.fields.clear();
     }
     pub fn value(&self, key: &str, cx: &App) -> String {
         self.fields
             .get(key)
             .map(|state| state.read(cx).value().to_string())
-            .unwrap_or_else(|| self.initial_input_value(key))
+            .unwrap_or_else(|| self.saved_value(key))
     }
     pub fn json(&self, key: &str, cx: &App) -> serde_json::Value {
         serde_json::from_str(&self.value(key, cx)).unwrap_or_else(|_| serde_json::json!({}))
@@ -312,7 +260,7 @@ impl Editor {
         self.pending || self.next.is_some()
     }
     pub fn dirty(&self) -> bool {
-        self.saving || !self.changes.is_empty() || self.has_persistable_context_window_default()
+        self.saving || !self.changes.is_empty()
     }
     async fn load(
         core: &OpenLessBackend,
@@ -356,7 +304,6 @@ impl Editor {
         let context_window = ContextWindowDraft::on_load(
             draft,
             scope.kind() == Some(Kind::Llm),
-            scope.provider_id(),
             context_window_vault,
             context_window_state,
         );
@@ -501,6 +448,7 @@ impl Workspace {
                 let id = core
                     .create_channel(kind, preset.clone(), String::new())
                     .await?;
+                let context_window = ContextWindowDraft::for_created(kind == Kind::Llm, &preset);
                 let scope = Scope::Channel(
                     kind,
                     ChannelSummary {
@@ -512,7 +460,7 @@ impl Workspace {
                         last_test: None,
                     },
                 );
-                let result = Editor::load(&core, scope, true, ContextWindowDraft::default()).await;
+                let result = Editor::load(&core, scope, true, context_window).await;
                 if result.is_err() {
                     let _ = core.delete_channel_if_blank(kind, id).await;
                 }
@@ -641,7 +589,7 @@ impl Workspace {
             if key == deepseek_suite::CONFIG_ACCOUNT {
                 continue;
             }
-            let initial_value = editor.initial_input_value(key);
+            let initial_value = editor.saved_value(key);
             let hint = match key {
                 "name" => self.lang.t("settings.channels.namePlaceholder"),
                 "volcengine.resource_id" => {
@@ -713,7 +661,6 @@ impl Workspace {
         else {
             return;
         };
-        editor.context_window.mark_user_override();
         let same = field.read(cx).value().as_ref() == value.as_str();
         if !same {
             field.update(cx, |state, cx| state.set_value(value, w, cx));
@@ -787,10 +734,7 @@ impl Workspace {
         if editor.saving || editor.pending {
             return;
         }
-        let include_default = !matches!(editor.next, Some(Next::Provider(_) | Next::Delete))
-            && editor.can_persist_default();
-        let pending_default = editor.context_window.default_to_persist(include_default);
-        if editor.changes.is_empty() && pending_default.is_none() {
+        if editor.changes.is_empty() {
             if let Some(action) = editor.next.take() {
                 self.after_channel(action, cx)
             }
@@ -807,8 +751,6 @@ impl Workspace {
         let generation = state.generation;
         let mut updates = Vec::new();
         let changed = std::mem::take(&mut editor.changes);
-        let wrote_context_window = changed.contains(llm_protocol::CONTEXT_WINDOW_ACCOUNT);
-        let mut writing_default = None;
         let mut desired = Values::new();
         if scope == Scope::Suite {
             let config = deepseek_suite::DeepSeekSuiteConfig {
@@ -830,13 +772,6 @@ impl Workspace {
                 };
                 desired.insert(key, SecretValue::new(text));
             }
-            if !wrote_context_window && let Some(default_text) = pending_default {
-                writing_default = parse_context_window_limit(&default_text).ok().flatten();
-                desired.insert(
-                    llm_protocol::CONTEXT_WINDOW_ACCOUNT,
-                    SecretValue::new(default_text),
-                );
-            }
         }
         for (key, value) in desired {
             let original = editor.saved.get(key).map_or("", SecretValue::expose_secret);
@@ -845,11 +780,6 @@ impl Workspace {
             }
         }
         if updates.is_empty() {
-            if wrote_context_window {
-                editor.context_window.on_user_value_persisted();
-            } else if let Some(minutes) = writing_default {
-                editor.context_window.on_default_persisted(minutes);
-            }
             if let Some(action) = editor.next.take() {
                 self.after_channel(action, cx)
             }
@@ -918,13 +848,6 @@ impl Workspace {
                         {
                             channel.name = value.expose_secret().to_owned();
                         }
-                        if wrote_context_window {
-                            editor.context_window.on_user_value_persisted();
-                        } else if let Some(minutes) = writing_default
-                            && values.contains_key(llm_protocol::CONTEXT_WINDOW_ACCOUNT)
-                        {
-                            editor.context_window.on_default_persisted(minutes);
-                        }
                         editor.saved.extend(values);
                         s.flush_channel(cx);
                     }
@@ -949,7 +872,6 @@ impl Workspace {
                 s.confirmed(cx);
                 if let Some(editor) = &mut s.settings.services.editor {
                     editor.changes.clear();
-                    editor.context_window.pending_default = None;
                     editor.next = None;
                     editor.debounce = None;
                 }
@@ -1100,21 +1022,41 @@ impl Workspace {
         self.work(
             cx,
             async move {
-                let mut failed = false;
-                let scope = match scope {
+                let (scope, failed) = match scope {
                     Scope::Channel(kind, mut value) => {
-                        core.set_channel_provider_type(kind, value.id.clone(), id.clone())
-                            .await?;
+                        let previous_limit = context_window.applied_default;
+                        let switched =
+                            if let Some(limit) = context_window.automatic_default(draft, kind) {
+                                core.switch_llm_draft_provider(&value.id, &id, limit).await
+                            } else {
+                                core.set_channel_provider_type(kind, value.id.clone(), id.clone())
+                                    .await
+                            };
+                        if switched.is_err() {
+                            // A late cleanup failure can occur after the protocol
+                            // was saved. Re-open its actual settings in that case.
+                            if let Ok(channels) = core.list_channels(kind).await
+                                && let Some(saved) = channels.into_iter().find(|c| c.id == value.id)
+                            {
+                                return Ok(ProviderSwitchOutcome::Switched {
+                                    scope: Scope::Channel(kind, saved),
+                                    failed: true,
+                                    context_window,
+                                });
+                            }
+                            return Ok(ProviderSwitchOutcome::Failed {
+                                wrote_before: context_window
+                                    .applied_default
+                                    .filter(|n| Some(*n) != previous_limit),
+                            });
+                        }
                         value.provider_type = id;
+                        let mut failed = false;
                         if value.name.trim().is_empty() {
                             // Give blank drafts a visible name so they survive
                             // `delete_channel_if_blank` when the user leaves.
                             if core
-                                .rename_channel(
-                                    kind,
-                                    value.id.clone(),
-                                    default_name.clone(),
-                                )
+                                .rename_channel(kind, value.id.clone(), default_name.clone())
                                 .await
                                 .is_ok()
                             {
@@ -1123,67 +1065,44 @@ impl Workspace {
                                 failed = true
                             }
                         }
-                        if draft
-                            && kind == Kind::Llm
-                            && !context_window.user_override
-                            && context_window.applied_default.is_some()
-                        {
-                            match read(&core, Some(&value.id), llm_protocol::CONTEXT_WINDOW_ACCOUNT)
-                                .await
-                            {
-                                Ok(current) => {
-                                    let current_vault =
-                                        current.map(SecretValue::into_exposed).unwrap_or_default();
-                                    if let Some(next_limit) = context_window
-                                        .provider_switch_vault_action(
-                                            draft,
-                                            true,
-                                            &value.provider_type,
-                                            &current_vault,
-                                        )
-                                    {
-                                        if write(
-                                            &core,
-                                            Some(&value.id),
-                                            llm_protocol::CONTEXT_WINDOW_ACCOUNT,
-                                            format_context_window_limit(next_limit),
-                                        )
-                                        .await
-                                        .is_ok()
-                                        {
-                                            context_window.applied_default = next_limit;
-                                        } else {
-                                            failed = true;
-                                        }
-                                    }
-                                }
-                                Err(_) => failed = true,
-                            }
-                        }
                         let scope = Scope::Channel(kind, value);
                         if defaults(&core, &scope).await.is_err() {
                             failed = true;
                         }
-                        scope
+                        (scope, failed)
                     }
                     Scope::Omni(_) => {
                         let scope = Scope::Omni(id.clone());
-                        if id != "custom" {
-                            defaults(&core, &scope).await?
+                        if id != "custom" && defaults(&core, &scope).await.is_err() {
+                            return Ok(ProviderSwitchOutcome::Failed { wrote_before: None });
                         }
-                        core.set_active_provider(ProviderSlot::Omni, id).await?;
-                        scope
+                        if core
+                            .set_active_provider(ProviderSlot::Omni, id)
+                            .await
+                            .is_err()
+                        {
+                            return Ok(ProviderSwitchOutcome::Failed { wrote_before: None });
+                        }
+                        (scope, false)
                     }
                     Scope::Suite => unreachable!(),
                 };
-                Ok((scope, failed, context_window))
+                Ok(ProviderSwitchOutcome::Switched {
+                    scope,
+                    failed,
+                    context_window,
+                })
             },
             move |s, result, cx| {
                 if generation != s.settings.services.generation {
                     return;
                 }
                 match result {
-                    Ok((scope, failed, context_window)) => {
+                    Ok(ProviderSwitchOutcome::Switched {
+                        scope,
+                        failed,
+                        context_window,
+                    }) => {
                         if let Scope::Omni(id) = &scope {
                             s.edit("/activeOmniProvider", id.clone(), cx);
                         }
@@ -1193,9 +1112,18 @@ impl Workspace {
                             s.toast(s.t("channelEditor.saveFailed"), true, cx)
                         }
                     }
+                    Ok(ProviderSwitchOutcome::Failed { wrote_before }) => {
+                        if let Some(editor) = s.settings.services.editor.as_mut() {
+                            editor.pending = false;
+                            if let Some(minutes) = wrote_before {
+                                editor.apply_context_window_write(minutes);
+                            }
+                        }
+                        s.toast(s.t("common.operationFailed"), true, cx)
+                    }
                     Err(_) => {
                         if let Some(editor) = s.settings.services.editor.as_mut() {
-                            editor.pending = false
+                            editor.pending = false;
                         }
                         s.toast(s.t("common.operationFailed"), true, cx)
                     }
@@ -1390,118 +1318,21 @@ mod tests {
     }
 
     #[::core::prelude::v1::test]
-    fn existing_channels_and_non_llm_scopes_never_receive_draft_defaults() {
-        let existing =
-            ContextWindowDraft::on_load(false, true, "custom", "", ContextWindowDraft::default());
-        assert_eq!(existing, ContextWindowDraft::default());
-        assert_eq!(existing.initial_display_value(""), "");
-        assert_eq!(existing.default_to_persist(true), None);
-        assert_eq!(
-            existing.provider_switch_vault_action(false, true, "ark", "0"),
-            None
-        );
-
-        let omni =
-            ContextWindowDraft::on_load(true, false, "custom", "", ContextWindowDraft::default());
-        assert_eq!(omni, ContextWindowDraft::default());
-        assert_eq!(omni.default_to_persist(true), None);
-    }
-
-    #[::core::prelude::v1::test]
-    fn draft_defaults_apply_without_polluting_blank_draft_or_overriding_user() {
-        let default_for_custom = llm_protocol::default_channel_context_limit("custom");
-        let default_for_lmstudio = llm_protocol::default_channel_context_limit("lmstudio");
-        let default_for_ark = llm_protocol::default_channel_context_limit("ark");
-
-        // Fresh custom draft displays default when vault is empty, persists only when allowed.
-        let mut custom =
-            ContextWindowDraft::on_load(true, true, "custom", "", ContextWindowDraft::default());
-        assert_eq!(custom.pending_default, default_for_custom);
-        assert_eq!(custom.applied_default, None);
-        assert_eq!(
-            custom.initial_display_value(""),
-            default_for_custom.map_or_else(String::new, |v| v.to_string())
-        );
-        assert_eq!(custom.default_to_persist(false), None);
-        assert_eq!(
-            custom.default_to_persist(true),
-            default_for_custom.map(|v| v.to_string())
-        );
-
-        // Switching back to a non-default provider before persisting restores inherit.
-        let back_to_ark = ContextWindowDraft::on_load(true, true, "ark", "", custom.clone());
-        assert_eq!(back_to_ark.pending_default, default_for_ark);
-        assert_eq!(back_to_ark.initial_display_value(""), "");
-
-        // After a non-blank save persists the draft default, switching back reverts the vault.
-        if let Some(default_value) = default_for_custom {
-            custom.on_default_persisted(default_value);
-            assert_eq!(custom.pending_default, None);
-            assert_eq!(custom.applied_default, Some(default_value));
-            let vault_text = default_value.to_string();
-            let switch_to_ark = custom.provider_switch_vault_action(true, true, "ark", &vault_text);
-            if default_for_ark == Some(default_value) {
-                assert_eq!(switch_to_ark, None);
-            } else {
-                assert_eq!(switch_to_ark, Some(default_for_ark));
-            }
-            if default_for_lmstudio == Some(default_value) {
-                assert_eq!(
-                    custom.provider_switch_vault_action(true, true, "lmstudio", &vault_text),
-                    None
-                );
-            }
-            // External vault change is left untouched.
-            assert_eq!(
-                custom.provider_switch_vault_action(true, true, "ark", "12"),
-                None
-            );
+    fn defaults_belong_only_to_new_unedited_llm_drafts() {
+        let mut draft = ContextWindowDraft::for_created(true, "ark");
+        assert!(draft.automatic_default(false, Kind::Llm).is_none());
+        assert!(draft.automatic_default(true, Kind::Asr).is_none());
+        *draft.automatic_default(true, Kind::Llm).unwrap() = Some(0);
+        let mut reopened = ContextWindowDraft::on_load(true, true, "0", draft);
+        assert_eq!(reopened.applied_default, Some(0));
+        reopened.mark_user_override();
+        for explicit in ["", "0", "15"] {
+            let mut edited = ContextWindowDraft::on_load(true, true, explicit, reopened.clone());
+            assert!(edited.automatic_default(true, Kind::Llm).is_none());
         }
-
-        // User explicitly selecting inherit is preserved across provider switches.
-        let mut explicit_inherit =
-            ContextWindowDraft::on_load(true, true, "custom", "", ContextWindowDraft::default());
-        explicit_inherit.mark_user_override();
-        assert_eq!(explicit_inherit.pending_default, None);
-        assert_eq!(explicit_inherit.default_to_persist(true), None);
-        let after_switch =
-            ContextWindowDraft::on_load(true, true, "lmstudio", "", explicit_inherit.clone());
-        assert!(after_switch.user_override);
-        assert_eq!(after_switch.pending_default, None);
-        assert_eq!(after_switch.initial_display_value(""), "");
+        let auto = ContextWindowDraft::for_created(true, "custom");
         assert_eq!(
-            after_switch.provider_switch_vault_action(true, true, "ark", "0"),
-            None
-        );
-
-        // User explicitly saving a number clears applied_default and stays sticky.
-        let mut explicit_value = custom;
-        explicit_value.on_user_value_persisted();
-        assert!(explicit_value.user_override);
-        assert_eq!(explicit_value.applied_default, None);
-        assert_eq!(
-            explicit_value.provider_switch_vault_action(true, true, "ark", "5"),
-            None
-        );
-    }
-
-    #[::core::prelude::v1::test]
-    fn on_load_does_not_claim_unexpected_preexisting_vault_value() {
-        let loaded = ContextWindowDraft::on_load(
-            true,
-            true,
-            "custom",
-            "10",
-            ContextWindowDraft {
-                user_override: false,
-                pending_default: None,
-                applied_default: Some(0),
-            },
-        );
-        assert_eq!(loaded, ContextWindowDraft::default());
-        assert_eq!(loaded.initial_display_value("10"), "10");
-        assert_eq!(
-            loaded.provider_switch_vault_action(true, true, "ark", "10"),
+            ContextWindowDraft::on_load(true, true, "15", auto).applied_default,
             None
         );
     }

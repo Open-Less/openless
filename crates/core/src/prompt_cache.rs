@@ -171,7 +171,7 @@ fn affinity(config: &OpenAICompatibleConfig, body: &Value) -> Option<String> {
         config.provider_id.trim().as_bytes(),
         config.channel_id.trim().as_bytes(),
         api_key_digest.as_slice(),
-        config.model.as_str().as_bytes(),
+        config.model.as_bytes(),
         prefix.as_bytes(),
     ] {
         hash.update((part.len() as u64).to_be_bytes());

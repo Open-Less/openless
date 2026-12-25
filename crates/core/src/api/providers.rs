@@ -190,6 +190,48 @@ impl OpenLessBackend {
         Ok(id)
     }
 
+    /// Change an unfinished LLM draft while preserving explicit user choices.
+    /// The caller supplies the last automatic value it owns. A user-edited
+    /// draft uses the ordinary provider switch instead.
+    pub async fn switch_llm_draft_provider(
+        &self,
+        id: &str,
+        next: &str,
+        owned_limit: &mut Option<u32>,
+    ) -> Result<(), BackendError> {
+        use crate::llm_protocol::{
+            default_channel_context_limit, parse_context_limit, CONTEXT_WINDOW_ACCOUNT,
+        };
+        let key = CredentialKey::new(
+            crate::CredentialNamespace::Llm,
+            Some(id.into()),
+            CONTEXT_WINDOW_ACCOUNT,
+        )?;
+        let read_limit = || async {
+            let value = self.read_credential(key.clone()).await?;
+            parse_context_limit(value.as_ref().map_or("", SecretValue::expose_secret))
+        };
+        let next_limit = default_channel_context_limit(next);
+        let changing_default = *owned_limit != next_limit;
+        let automatic = changing_default && read_limit().await? == *owned_limit;
+        // Write the tighter policy while still on the old route. A failed
+        // protocol change must never leave an active route with more history.
+        if let Some(limit) = next_limit.filter(|_| automatic) {
+            self.set_credential(key.clone(), SecretValue::new(limit.to_string()))
+                .await?;
+            *owned_limit = next_limit;
+        }
+        self.set_channel_provider_type(ChannelKind::Llm, id.to_owned(), next.to_owned())
+            .await?;
+        if automatic && next_limit.is_none() {
+            if read_limit().await? == *owned_limit {
+                self.remove_credential(key).await?;
+            }
+            *owned_limit = None;
+        }
+        Ok(())
+    }
+
     pub async fn set_channel_provider_type(
         &self,
         kind: ChannelKind,
