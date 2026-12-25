@@ -6,11 +6,14 @@ mod archive;
 mod capture;
 
 use archive::SessionArchive;
+#[cfg(target_os = "android")]
+use openless_core::DictationOutputTarget;
+#[cfg(any(target_os = "android", test))]
+use openless_core::RecordingArchive;
 use futures_util::future::BoxFuture;
 use openless_core::{
     ActiveRecording, AudioConsumer, AudioRecorder, BackendError, BackendErrorCode,
-    DictationContext, DictationOutputTarget, RecordingArchive, RecordingEvent,
-    RecordingProgressSink, SessionId,
+    DictationContext, RecordingEvent, RecordingProgressSink, SessionId,
 };
 use std::{
     collections::{HashMap, HashSet, VecDeque},
@@ -394,16 +397,19 @@ impl Drop for StartupGuard {
     }
 }
 
+#[cfg(target_os = "android")]
 struct ActiveCapture {
     stop: Arc<AtomicBool>,
     done: Option<mpsc::Receiver<Result<(), BackendError>>>,
     archive: Option<Arc<SessionArchive>>,
 }
+#[cfg(target_os = "android")]
 impl Drop for ActiveCapture {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::Release);
     }
 }
+#[cfg(target_os = "android")]
 impl ActiveRecording for ActiveCapture {
     fn archive(&self) -> Option<Arc<dyn RecordingArchive>> {
         self.archive
@@ -453,7 +459,6 @@ impl AudioRecorder for NativeRecorder {
             truth: Some(Arc::clone(&truth)),
         };
         Box::pin(async move {
-            let mut startup_guard = startup_guard;
             validate_plan(&context)?;
             if !root.is_absolute() {
                 return Err(persistence("recording data root must be absolute"));
@@ -461,7 +466,7 @@ impl AudioRecorder for NativeRecorder {
             authorize(session_id)?;
             #[cfg(not(target_os = "android"))]
             {
-                let _ = (root, fault, released, consumer, progress);
+                let _ = (root, fault, released, consumer, progress, startup_guard);
                 return Err(BackendError::new(
                     BackendErrorCode::Unsupported,
                     "Android AudioRecord requires Android",
@@ -469,6 +474,7 @@ impl AudioRecorder for NativeRecorder {
             }
             #[cfg(target_os = "android")]
             {
+                let mut startup_guard = startup_guard;
                 let worker_stop = Arc::clone(&stop);
                 let (startup_tx, startup_rx) = mpsc::sync_channel(1);
                 let (done_tx, done_rx) = mpsc::channel();
@@ -611,6 +617,7 @@ impl AudioRecorder for NativeRecorder {
     }
 }
 
+#[cfg(target_os = "android")]
 fn await_acceptance(
     accept: mpsc::Receiver<()>,
     archive: Option<&SessionArchive>,
