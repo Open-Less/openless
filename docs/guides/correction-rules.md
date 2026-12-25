@@ -25,11 +25,11 @@ Literal rules cannot include `{num}` in the replacement text.
 
 ### 3. Regular Expressions (Optional `isRegex`)
 
-Regex rules opt in via the dedicated boolean field `isRegex` (defaults to `false` and is omitted from JSON when `false`). The `pattern` text is never rewritten or prefixed. Toggle **Regex** on the desktop Corrections page when adding or editing a rule; saved regex rules display a **Regex** badge.
+On desktop, turn on **Regex** when editing a correction rule. On iPhone, open the vocabulary menu, choose **Correction Rules** and enable **Regular Expression** in the rule editor. Existing rules use literal or numeric matching until you opt in. Leave the replacement empty to remove matched text.
 
 Rules use the linear-time Rust `regex` engine and support inline flags such as `(?i)` (case-insensitive) and `(?m)` (multiline). Backreferences (e.g. `\1`) and look-around assertions (e.g. `(?=...)`, `(?!...)`) are **not** supported.
 
-Replacement syntax:
+A replacement can insert the matched text or a capture group.
 
 - `$0` inserts the entire match
 - `$1`, `$2`, or `${1}` inserts a numbered capture group
@@ -42,9 +42,9 @@ Replacement syntax:
 | --- | --- | --- |
 | `(\d+)\s*粒` | `$1例` | `12 粒样品` → `12例样品` |
 | `(?i)(?-u:\b)open\s+less(?-u:\b)` | `OpenLess` | `和open LESS记录` → `和OpenLess记录` |
-| `(?<val>\d+)\s*USD` | `$${val} USD` | `50 USD` → `$50 USD` |
+| `(?<val>\d+)\s*USD` | `$$${val} USD` | `50 USD` → `$50 USD` |
 
-Tip: Rust `regex` treats CJK characters as `\w` by default. For mixed CJK/ASCII text, use `(?-u:\b)` for ASCII word boundaries.
+In the currency example, `$$` prints a dollar sign and `${val}` inserts the captured digits. Rust `regex` treats CJK characters as `\w` by default. For mixed CJK/ASCII text, use `(?-u:\b)` for ASCII word boundaries.
 
 Outer whitespace on patterns and replacements is trimmed when saved. Use `\s` or `[ ]` when a regex needs leading or trailing spaces.
 
@@ -59,7 +59,7 @@ Regex rules and their replacement references are validated when saved:
 - Out-of-range numbered capture references (e.g. `$2` with only one capture group)
 - Unknown named capture groups (including a `${1}a` hint when `$1a` is written)
 
-Compiled regexes are cached in a bounded LRU cache (up to 128 entries). Execution enforces deterministic output expansion budgets (at most 4x input or +64 KiB, capped at input + 4 MiB) and checks worst-case expansion before calling `Captures::expand`. Over-budget rules leave the input unchanged and log a warning without recording user text.
+OpenLess caches up to 128 compiled expressions and evicts the least recently used entry first. Each rule can produce up to the larger of four times its input size or its input size plus 64 KiB, with an upper limit of 4 MiB of additional text. If a rule exceeds this limit, OpenLess skips that rule and keeps the changes made by earlier rules.
 
 ## Compatibility and Cross-Platform Notes
 

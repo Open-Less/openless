@@ -118,6 +118,7 @@ Desktop hosts provide a standalone **Ask** window and selected-text rewrite work
 
 ### Dictionary & Optional Cursor Context
 
+- **Correction rules** replace recurring recognition errors. Start with literal text, use `{num}` for numbers, or enable regular expressions. See [matching and replacement examples](docs/guides/correction-rules.md).
 - **Personal Dictionary**: Add names, domain terms, and acronyms under **Dictionary**. Enabled entries are sent as ASR hotwords (where supported) and injected into the polish prompt.
 - **Learn from Corrections (experimental, opt-in)**: Under **Settings → Experiments & Extensions**, OpenLess can observe post-insertion edits in supported editors and suggest new terms for explicit confirmation (never silently added, never uploaded).
 - **Cursor Context (opt-in, off by default)**: Under **Settings → Privacy → Data storage**, OpenLess can read a few hundred characters around the caret (macOS / Windows UIA / Android IME `InputConnection`) to disambiguate homophones. Password fields, Secure Input, password managers, and terminals are always excluded.
@@ -126,7 +127,7 @@ Desktop hosts provide a standalone **Ask** window and selected-text rewrite work
 
 - **History**: Inspect every recording's raw transcript and polished result in **History**.
 - **Mobile Remote Input**: Turn on Remote Input on desktop, verify the local HTTPS certificate SHA-256 fingerprint on your phone, enter the pairing code, and dictate from your phone straight to your computer's cursor. See [docs/guides/remote-input.md](docs/guides/remote-input.md).
-- **Encrypted Cloud Sync**: Sign in with GitHub under **Settings → Cloud Services**, review the scope disclosure, and set a sync passphrase. Settings, registered service keys, and history text are end-to-end encrypted locally before upload; keep your sync passphrase safe.
+- **Encrypted Cloud Sync V2** is opt-in under **Settings → Cloud Services**. For the built-in service, sign in with GitHub, review and confirm the scope, then set or enter a sync passphrase. OpenLess encrypts registered service keys, private history text and supported settings on your device before upload. Recordings, model weights and login tokens stay on your device. Leave sync off if you want to exclude keys or history. Keep your sync passphrase safe.
 
 ### Changing Hotkeys
 
