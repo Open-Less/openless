@@ -1,5 +1,6 @@
 mod disclosure;
 mod review;
+mod state;
 mod surface;
 
 use crate::{
@@ -38,6 +39,9 @@ pub(super) struct Cloud {
     remember: bool,
     error: Option<SharedString>,
     review: Option<review::Review>,
+    observed_origin: Option<String>,
+    signed_out_custom_origin: Option<String>,
+    unverified_custom_origin: Option<String>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -120,6 +124,7 @@ enum Operation {
         origin: Option<String>,
         token: String,
     },
+    TokenSignIn,
 }
 async fn preview(core: &OpenLessBackend, status: &Status, enable: bool) -> anyhow::Result<Pending> {
     let revision = status
@@ -146,6 +151,9 @@ async fn prepare(
     let scope = Scope::new(&status);
     match setup.next_step {
         EnableStep::Create => {
+            if intent != Intent::Enable && status.has_cloud_snapshot == Some(false) {
+                anyhow::bail!("cloud_deleted");
+            }
             anyhow::ensure!(
                 intent == Intent::Enable && status.has_cloud_snapshot == Some(false),
                 "invalid_response"
@@ -250,6 +258,7 @@ async fn execute(
                 status
             }
         }
+        Operation::TokenSignIn => core.cloud_sync_e2ee_sign_in_with_token().await?,
     };
     if status.sync_state == SyncState::Conflict {
         return Ok(Some(preview(&core, &status, false).await?));
@@ -265,15 +274,48 @@ impl Cloud {
         self.review = None;
         self.error = None;
     }
+
+    pub(super) fn sync_origin(&mut self, origin: &str) -> bool {
+        let changed = self
+            .observed_origin
+            .as_deref()
+            .is_some_and(|prev| !state::same_origin(prev, origin));
+        if changed {
+            self.next = None;
+            self.review = None;
+            self.error = None;
+        }
+        if self
+            .signed_out_custom_origin
+            .as_deref()
+            .is_some_and(|saved| !state::same_origin(saved, origin))
+        {
+            self.signed_out_custom_origin = None;
+        }
+        if self
+            .unverified_custom_origin
+            .as_deref()
+            .is_some_and(|saved| !state::same_origin(saved, origin))
+        {
+            self.unverified_custom_origin = None;
+        }
+        self.observed_origin = Some(origin.to_owned());
+        changed
+    }
 }
 impl Workspace {
     pub(super) fn cloud_on_focus(&mut self, cx: &mut Context<Self>) {
-        if self.setup_open() || self.settings.cloud.busy || self.settings.cloud.market_loading {
+        if self.settings.cloud.busy || self.settings.cloud.market_loading {
             return;
         }
+        self.refresh_preferences();
         self.refresh_cloud(cx);
+        if self.setup_open() {
+            return;
+        }
         let core = self.desktop.core.clone();
         let Ok(status) = core.cloud_sync_e2ee_status() else { return };
+        self.settings.cloud.sync_origin(&status.service_origin);
         // Metadata inspection is only supported for an existing, older consent.
         // The explicit enable action below still owns consent renewal and all writes.
         if status.consent_version.as_deref().is_none_or(|v| v == CONSENT_VERSION)
@@ -324,6 +366,15 @@ impl Workspace {
             self.schedule_cloud_prompt(cx);
         }
         match event {
+            Event::PreferencesChanged(_) => {
+                if let Ok(status) = self.desktop.core.cloud_sync_e2ee_status() {
+                    if self.settings.cloud.sync_origin(&status.service_origin)
+                        && self.page == Page::Settings
+                    {
+                        cx.notify();
+                    }
+                }
+            }
             Event::CloudSyncStateChanged(e) => {
                 if let Ok(status) = self.desktop.core.cloud_sync_e2ee_status() {
                     let scope = Scope::new(&status);
@@ -332,6 +383,13 @@ impl Workspace {
                         || e.vault_id != scope.vault
                     {
                         return;
+                    }
+                    self.settings.cloud.sync_origin(&status.service_origin);
+                    if matches!(status.auth_state, AuthState::Expired | AuthState::SignedOut)
+                        && status.task_id.is_none()
+                    {
+                        self.settings.cloud.next = None;
+                        self.settings.cloud.review = None;
                     }
                     self.settings.cloud.working = status.task_id;
                     let on_cloud =
@@ -414,16 +472,24 @@ impl Workspace {
         let apply = matches!(op, Operation::Apply { .. });
         let sync_op = matches!(op, Operation::Sync);
         let logout = matches!(op, Operation::Logout);
+        let token_sign_in = matches!(op, Operation::TokenSignIn);
+        let prepare_op = matches!(op, Operation::Prepare(_));
+        let server_target = match &op {
+            Operation::Server { origin, .. } => Some(origin.clone()),
+            _ => None,
+        };
+        let expected_scope = scope.clone();
+        let clear_marketplace_login = logout
+            && state::should_clear_marketplace_login_on_logout(
+                self.prefs.sync_custom_server_origin.as_deref(),
+                &scope.origin,
+            );
         let progress_id = (sync_op || apply)
             .then(|| self.start_progress_toast(self.t("desktop.syncingProgress"), cx));
         self.work(cx, execute(core, op, scope), move |s, result, cx| {
             s.settings.cloud.busy = false;
-            s.settings.cloud.working = s
-                .desktop
-                .core
-                .cloud_sync_e2ee_status()
-                .ok()
-                .and_then(|status| status.task_id);
+            let live_status = s.desktop.core.cloud_sync_e2ee_status().ok();
+            s.settings.cloud.working = live_status.as_ref().and_then(|status| status.task_id.clone());
             let owner = modal.is_some_and(|id| s.modal_id() == id && s.has_dialog());
             match result {
                 Ok(next) => {
@@ -432,12 +498,43 @@ impl Workspace {
                     }
                     s.settings.cloud.review = None;
                     s.resolve_notification("cloud-sync-attention", cx);
+                    if let Some(target) = server_target {
+                        s.settings.cloud.signed_out_custom_origin = None;
+                        if let Some(st) = live_status.as_ref() {
+                            s.settings.cloud.sync_origin(&st.service_origin);
+                        }
+                        if target.is_none()
+                            || live_status
+                                .as_ref()
+                                .is_some_and(|st| st.auth_state == AuthState::SignedIn)
+                        {
+                            s.settings.cloud.unverified_custom_origin = None;
+                        }
+                        s.refresh_preferences();
+                    }
+                    if token_sign_in {
+                        s.settings.cloud.signed_out_custom_origin = None;
+                        s.settings.cloud.unverified_custom_origin = None;
+                    } else if prepare_op {
+                        s.settings.cloud.unverified_custom_origin = None;
+                    }
                     if next.is_none() {
                         if apply {
                             s.reload(cx)
                         }
                         if logout {
-                            s.edit("/marketplaceDevLogin", "", cx)
+                            s.refresh_preferences();
+                            if clear_marketplace_login {
+                                s.settings.cloud.signed_out_custom_origin = None;
+                                s.edit("/marketplaceDevLogin", "", cx);
+                            } else {
+                                s.settings.cloud.signed_out_custom_origin = Some(
+                                    live_status
+                                        .as_ref()
+                                        .map(|st| st.service_origin.clone())
+                                        .unwrap_or_else(|| expected_scope.origin.clone()),
+                                );
+                            }
                         }
                         if s.settings.cloud.working.is_none() {
                             let done_msg = s.t(if apply {
@@ -500,6 +597,35 @@ impl Workspace {
                         } else {
                             error.to_string()
                         };
+                    let server_op = server_target.is_some();
+                    let scope_changed = if server_op {
+                        s.refresh_preferences();
+                        if let Some(st) = live_status.as_ref() {
+                            let origin_changed =
+                                !state::same_origin(&st.service_origin, &expected_scope.origin);
+                            s.settings.cloud.sync_origin(&st.service_origin);
+                            if origin_changed {
+                                s.settings.cloud.unverified_custom_origin =
+                                    Some(st.service_origin.clone());
+                            }
+                            if origin_changed
+                                || !matches!(
+                                    key.as_str(),
+                                    "unsupported_protocol"
+                                        | "secure_storage_denied"
+                                        | "busy"
+                                        | "account_changed"
+                                )
+                            {
+                                s.settings.cloud.signed_out_custom_origin = None;
+                            }
+                            Scope::new(st) != expected_scope
+                        } else {
+                            false
+                        }
+                    } else {
+                        false
+                    };
                     let label = error_message(s.lang, &key);
                     if let Some(pid) = progress_id {
                         let _ = s.finish_progress_toast(
@@ -514,13 +640,19 @@ impl Workspace {
                             cx,
                         );
                     }
-                    if owner {
+                    if owner && !scope_changed {
                         s.problem(label, cx)
                     } else if key == "cancelled" {
+                        if owner {
+                            s.confirmed(cx);
+                        }
                         if progress_id.is_none() {
                             s.toast(label, false, cx)
                         }
                     } else {
+                        if owner {
+                            s.confirmed(cx);
+                        }
                         let on_cloud = s.page == Page::Settings
                             && matches!(
                                 s.settings.section,
@@ -530,6 +662,9 @@ impl Workspace {
                         if !on_cloud {
                             s.notify_sync_attention(label, cx);
                         }
+                    }
+                    if matches!(key.as_str(), "sign_in_required" | "account_changed") {
+                        s.refresh_cloud(cx);
                     }
                 }
             }
@@ -566,11 +701,21 @@ impl Workspace {
             return;
         };
         let scope = Scope::new(&status);
-        if status.consent_version.as_deref() == Some(CONSENT_VERSION) {
+        if !state::needs_disclosure(
+            &status,
+            intent,
+            self.settings.cloud.unverified_custom_origin.as_deref(),
+        ) {
             self.cloud_operation(Operation::Prepare(intent), scope, cx);
             return;
         }
-        self.sync_disclosure(intent, scope, status.enabled, w, cx)
+        self.sync_disclosure(
+            intent,
+            scope,
+            status.enabled && status.consent_version.is_some(),
+            w,
+            cx,
+        )
     }
     fn review_check(&self, key: &'static str, cx: &Context<Self>) -> Stateful<Div> {
         let p = self.p;

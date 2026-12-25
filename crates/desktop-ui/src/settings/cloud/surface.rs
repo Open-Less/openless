@@ -367,12 +367,22 @@ impl Workspace {
                 ),
             );
         };
-        if let Some(account) = status.account.as_ref() {
+        self.settings.cloud.sync_origin(&status.service_origin);
+        let (target, access) = state::resolve_access(state::AccessInput {
+            status: &status,
+            custom_server_origin: self.prefs.sync_custom_server_origin.as_deref(),
+            marketplace_signed_in: self.settings.cloud.marketplace,
+            market_loading: self.settings.cloud.market_loading,
+            signed_out_custom_origin: self.settings.cloud.signed_out_custom_origin.as_deref(),
+        });
+        let signed = access.is_session_signed_in();
+        if signed && let Some(account) = status.account.as_ref() {
             self.prefetch_avatar(&account.login, Some(&account.github_id), cx);
         }
         let scope = Scope::new(&status);
         if !self.has_dialog()
             && let Some(pending) = self.settings.cloud.next.take()
+            && signed
         {
             match pending.sheet {
                 _ if pending.scope != scope => {
@@ -387,11 +397,16 @@ impl Workspace {
                 other => self.sync_password(other, pending.scope, w, cx),
             }
         }
-        let signed = status.auth_state == AuthState::SignedIn;
-        let unlocked = status.key_state == KeyState::Unlocked;
+        let unlocked = signed && status.key_state == KeyState::Unlocked;
         let busy = self.settings.cloud.busy || status.sync_state == SyncState::Syncing;
         let task = status.task_id.is_some();
-        let consent_current = status.consent_version.as_deref() == Some(CONSENT_VERSION);
+        let consent_current = status.consent_version.as_deref() == Some(CONSENT_VERSION)
+            && !self
+                .settings
+                .cloud
+                .unverified_custom_origin
+                .as_deref()
+                .is_some_and(|origin| state::same_origin(origin, &status.service_origin));
         let login = status
             .account
             .as_ref()
@@ -447,89 +462,23 @@ impl Workspace {
                             }
                         },
                     )
-                    .disabled(!signed || busy || status.recovery_required),
+                    .disabled(!access.can_toggle() || busy || status.recovery_required),
                 ),
             );
-        if !signed {
-            card = card.child(
-                self.empty_state(
-                    "cloud-sync-signed-out",
-                    EmptySize::Card,
-                    EmptyKind::NoAccess,
-                    self.t("emptyStates.noAccess.cloudSyncSignedOutTitle"),
-                )
-                .icon("lock")
-                .primary(EmptyAction::new(
-                    "authorize",
-                    self.t("emptyStates.noAccess.cloudSyncSignIn"),
-                    self.click(cx, |s, w, cx| {
-                        if s.prefs.sync_custom_server_origin.is_some() {
-                            s.edit_sync_server(w, cx)
-                        } else {
-                            s.sign_in(w, cx)
-                        }
-                    }),
-                )),
-            );
-        } else {
-            let title = if status.service_origin == DEFAULT_SYNC_SERVICE_ORIGIN {
-                login
-            } else {
-                format!("{login} · {}", status.service_origin)
-            };
-            let op = |key: &'static str, enabled: bool, action: fn() -> Operation| {
-                let scope = scope.clone();
-                p.button(key, self.t(key)).when_else(
-                    !busy && enabled,
-                    |d| {
-                        d.on_press(self.click(cx, move |s, _, cx| {
-                            s.cloud_operation(action(), scope.clone(), cx)
-                        }))
-                    },
-                    |d| d.cursor_default().opacity(0.45),
-                )
-            };
-            card = card.child(
-                row()
-                    .justify_between()
-                    .gap(dp(10.))
-                    .child(
-                        row()
-                            .gap(dp(8.))
-                            .min_w_0()
-                            .child(
-                                row()
-                                    .size(dp(24.))
-                                    .justify_center()
-                                    .flex_shrink_0()
-                                    .when_else(
-                                        status.account.is_some(),
-                                        |d| {
-                                            d.child(self.github_avatar(
-                                                &status.account.as_ref().unwrap().login,
-                                                24.,
-                                            ))
-                                        },
-                                        |d| d.child(icon("user", 15., p.muted)),
-                                    ),
-                            )
-                            .child(label(self.t("cloudSyncE2ee.account"), 13., p.secondary))
-                            .child(p.truncated(title, 13., FontWeight::SEMIBOLD, p.ink)),
-                    )
-                    .child(op("cloudSyncE2ee.signOut", true, || Operation::Logout)),
-            );
-            let state_text = self.t(match status.sync_state {
-                SyncState::Disabled => "cloudSyncE2ee.states.disabled",
-                SyncState::SignInRequired => "cloudSyncE2ee.states.sign_in_required",
-                SyncState::UnlockRequired => "cloudSyncE2ee.states.unlock_required",
-                SyncState::Ready => "cloudSyncE2ee.states.ready",
-                SyncState::Pending => "cloudSyncE2ee.states.pending",
-                SyncState::Syncing => "cloudSyncE2ee.states.syncing",
-                SyncState::Conflict => "cloudSyncE2ee.states.conflict",
-                SyncState::Failed => "cloudSyncE2ee.states.failed",
-                SyncState::OutcomeUnknown => "cloudSyncE2ee.states.outcome_unknown",
-                SyncState::RecoveryRequired => "cloudSyncE2ee.states.recovery_required",
-            });
+        let op = |key: &'static str, enabled: bool, action: fn() -> Operation| {
+            let scope = scope.clone();
+            p.button(key, self.t(key)).when_else(
+                !busy && enabled,
+                |d| {
+                    d.on_press(self.click(cx, move |s, _, cx| {
+                        s.cloud_operation(action(), scope.clone(), cx)
+                    }))
+                },
+                |d| d.cursor_default().opacity(0.45),
+            )
+        };
+        let status_box = |unlocked: bool, status_origin: Option<String>| {
+            let state_text = self.t(state::status_state_key(&status, access, consent_current));
             let snapshot = match status.has_cloud_snapshot {
                 Some(true) => "cloudSyncE2ee.hasSnapshot",
                 Some(false) => "cloudSyncE2ee.noSnapshot",
@@ -554,7 +503,7 @@ impl Workspace {
                     p.muted,
                 ))
             });
-            let status_box = col()
+            col()
                 .p(dp(12.))
                 .rounded(radius::inner(radius::CARD, 16.))
                 .bg(p.surface)
@@ -564,7 +513,21 @@ impl Workspace {
                         .flex_wrap()
                         .gap(dp(8.))
                         .child(
-                            label(state_text, 13.5, p.ink).font_weight(FontWeight::SEMIBOLD),
+                            col()
+                                .gap(dp(2.))
+                                .min_w_0()
+                                .child(
+                                    label(state_text, 13.5, p.ink)
+                                        .font_weight(FontWeight::SEMIBOLD),
+                                )
+                                .when_some(status_origin, |d, origin| {
+                                    d.child(p.truncated(
+                                        origin,
+                                        12.,
+                                        FontWeight::NORMAL,
+                                        p.muted,
+                                    ))
+                                }),
                         )
                         .child(
                             row()
@@ -600,113 +563,318 @@ impl Workspace {
                                 )
                             })
                     }),
-                });
-            card = card.child(status_box);
-            let mut controls = row().flex_wrap().gap(dp(8.));
-            if (!status.enabled || !consent_current) && !status.recovery_required {
-                controls = controls.child(
-                    p.primary("setup", self.t("cloudSyncE2ee.enable"))
-                        .when_else(
-                            !busy,
-                            |d| {
-                                d.on_press(self.click(cx, |s, w, cx| {
-                                    s.open_sync_step(Intent::Enable, w, cx)
-                                }))
-                            },
-                            |d| d.cursor_default().opacity(0.45),
-                        ),
+                })
+        };
+        match access {
+            state::AuthAccess::CheckingHostCredential => {
+                card = card.child(crate::skeleton::settings_rows_sized(
+                    "cloud-sync-check-skel",
+                    p,
+                    1,
+                    33.,
+                    0.,
+                    0.,
+                ));
+            }
+            state::AuthAccess::HostCredentialUnavailable | state::AuthAccess::OriginMismatch => {
+                let refresh_prefs = access == state::AuthAccess::OriginMismatch;
+                card = card.child(
+                    self.empty_state(
+                        "cloud-sync-unavailable",
+                        EmptySize::Card,
+                        EmptyKind::Failed,
+                        self.t("emptyStates.failed.cloudSyncUnavailableTitle"),
+                    )
+                    .icon("circle-alert")
+                    .primary(
+                        EmptyAction::new(
+                            "retry-cloud-sync-status",
+                            self.t("emptyStates.tryAgain"),
+                            self.click(cx, move |s, _, cx| {
+                                if refresh_prefs {
+                                    s.refresh_preferences();
+                                }
+                                s.refresh_cloud(cx);
+                            }),
+                        )
+                        .retry(busy),
+                    ),
                 );
             }
-            if !unlocked && status.has_cloud_snapshot == Some(true) {
-                controls = controls.child(
-                    p.button("unlock", self.t("cloudSyncE2ee.unlock"))
-                        .when_else(
-                            !busy && !status.recovery_required,
-                            |d| {
-                                d.on_press(self.click(cx, |s, w, cx| {
-                                    s.open_sync_step(Intent::Unlock, w, cx)
-                                }))
-                            },
-                            |d| d.cursor_default().opacity(0.45),
-                        ),
+            state::AuthAccess::SignedOut => {
+                card = card.child(
+                    self.empty_state(
+                        "cloud-sync-signed-out",
+                        EmptySize::Card,
+                        EmptyKind::NoAccess,
+                        self.t("emptyStates.noAccess.cloudSyncSignedOutTitle"),
+                    )
+                    .icon("lock")
+                    .primary(EmptyAction::new(
+                        "authorize",
+                        self.t("emptyStates.noAccess.cloudSyncSignIn"),
+                        self.click(cx, move |s, w, cx| match target {
+                            state::AuthTarget::CustomServer => s.edit_sync_server(w, cx),
+                            state::AuthTarget::Github => s.sign_in(w, cx),
+                        }),
+                    )),
                 );
             }
-            // Normal changes are synchronized by Core. A cancelled transfer or an
-            // unconfirmed upload needs an explicit recovery path.
-            let cancelled = status.last_error.as_ref().is_some_and(|e| e.code == "cancelled");
-            if consent_current && !status.recovery_required {
-                if status.pending_operation_id.is_some() {
-                    controls = controls.child(op("cloudSyncE2ee.checkPending", true, || Operation::Sync));
-                } else if cancelled && status.enabled && unlocked && status.sync_state == SyncState::Pending {
-                    controls = controls.child(op("common.retry", true, || Operation::Sync));
+            state::AuthAccess::ReauthRequired {
+                host_credential_available,
+            } => {
+                let mut empty = self
+                    .empty_state(
+                        "cloud-sync-signed-out",
+                        EmptySize::Card,
+                        EmptyKind::NoAccess,
+                        self.t("emptyStates.noAccess.cloudSyncSignedOutTitle"),
+                    )
+                    .icon("lock")
+                    .primary(EmptyAction::new(
+                        "authorize",
+                        self.t("emptyStates.noAccess.cloudSyncSignIn"),
+                        self.click(cx, move |s, w, cx| match target {
+                            state::AuthTarget::CustomServer => s.edit_sync_server(w, cx),
+                            state::AuthTarget::Github => s.sign_in(w, cx),
+                        }),
+                    ));
+                if target == state::AuthTarget::Github
+                    && host_credential_available
+                    && !status.recovery_required
+                {
+                    empty = empty.secondary(EmptyAction::new(
+                        "setup",
+                        self.t("cloudSyncE2ee.enable"),
+                        self.click(cx, |s, w, cx| s.open_sync_step(Intent::Enable, w, cx)),
+                    ));
                 }
+                card = card.child(empty);
             }
-            if status.has_cloud_snapshot == Some(true) {
-                controls = controls.child(
-                    p.button("restore", self.t("cloudSyncE2ee.restore"))
-                        .when_else(
-                            !busy && !status.recovery_required,
-                            |d| {
-                                d.on_press(self.click(cx, |s, w, cx| {
-                                    s.open_sync_step(Intent::Restore, w, cx)
-                                }))
-                            },
-                            |d| d.cursor_default().opacity(0.45),
-                        ),
-                );
-            }
-            if unlocked {
-                let scope = scope.clone();
-                controls = controls
-                    .child(op("cloudSyncE2ee.lock", !status.recovery_required, || {
-                        Operation::Lock
-                    }))
-                    .child(
-                        p.button("password", self.t("cloudSyncE2ee.changePassword"))
+            state::AuthAccess::GithubCredentialAvailable
+            | state::AuthAccess::CustomTokenConfigured => {
+                let is_custom = target == state::AuthTarget::CustomServer;
+                card = card.child(status_box(
+                    false,
+                    is_custom.then(|| status.service_origin.clone()),
+                ));
+                let mut controls = row().flex_wrap().gap(dp(8.));
+                if is_custom {
+                    let scope = scope.clone();
+                    controls = controls.child(
+                        p.primary("authorize", self.t("emptyStates.noAccess.cloudSyncSignIn"))
                             .when_else(
-                                !busy && !status.recovery_required,
+                                !busy,
                                 |d| {
-                                    d.on_press(self.click(cx, move |s, w, cx| {
-                                        s.sync_password(Sheet::Password, scope.clone(), w, cx)
+                                    d.on_press(self.click(cx, move |s, _, cx| {
+                                        s.cloud_operation(
+                                            Operation::TokenSignIn,
+                                            scope.clone(),
+                                            cx,
+                                        )
                                     }))
                                 },
                                 |d| d.cursor_default().opacity(0.45),
                             ),
                     );
-            }
-            if status.has_cloud_snapshot == Some(true)
-                && status.pending_operation_id.is_none()
-                && status.vault_id.is_some()
-            {
-                let observed = status.clone();
-                controls = controls.child(
-                    p.button("delete-vault", self.t("cloudSyncE2ee.delete"))
-                        .text_color(p.red)
-                        .child(icon("trash", 14., p.red))
+                }
+                if (!status.enabled || !consent_current) && !status.recovery_required {
+                    let setup_btn = if is_custom {
+                        p.button("setup", self.t("cloudSyncE2ee.enable"))
+                    } else {
+                        p.primary("setup", self.t("cloudSyncE2ee.enable"))
+                    };
+                    controls = controls.child(setup_btn.when_else(
+                        !busy,
+                        |d| {
+                            d.on_press(self.click(cx, |s, w, cx| {
+                                s.open_sync_step(Intent::Enable, w, cx)
+                            }))
+                        },
+                        |d| d.cursor_default().opacity(0.45),
+                    ));
+                }
+                if state::can_offer_unlock(&status, consent_current) {
+                    controls = controls.child(
+                        p.button("unlock", self.t("cloudSyncE2ee.unlock"))
+                            .when_else(
+                                !busy && !status.recovery_required,
+                                |d| {
+                                    d.on_press(self.click(cx, |s, w, cx| {
+                                        s.open_sync_step(Intent::Unlock, w, cx)
+                                    }))
+                                },
+                                |d| d.cursor_default().opacity(0.45),
+                            ),
+                    );
+                }
+                if is_custom {
+                    controls = controls.child(
+                        p.button(
+                            "change-server-inline",
+                            self.t("cloudSyncE2ee.customServerTitle"),
+                        )
+                        .child(icon("pencil", 14., p.muted))
                         .when_else(
-                            !busy && !status.recovery_required,
-                            |d| {
-                                d.on_press(self.click(cx, move |s, w, cx| {
-                                    s.sync_delete(&observed, w, cx)
-                                }))
-                            },
+                            !busy,
+                            |d| d.on_press(self.click(cx, |s, w, cx| s.edit_sync_server(w, cx))),
                             |d| d.cursor_default().opacity(0.45),
                         ),
-                );
+                    );
+                }
+                card = card.child(controls);
+                card = card.child(paragraph(
+                    self.t("cloudSyncE2ee.passwordWarning"),
+                    12.,
+                    p.muted,
+                ));
             }
-            card = card.child(controls);
-            card = card.child(paragraph(
-                self.t("cloudSyncE2ee.passwordWarning"),
-                12.,
-                p.muted,
-            ));
+            state::AuthAccess::SessionSignedIn => {
+                let title = if status.service_origin == DEFAULT_SYNC_SERVICE_ORIGIN {
+                    login
+                } else {
+                    format!("{login} · {}", status.service_origin)
+                };
+                card = card.child(
+                    row()
+                        .justify_between()
+                        .gap(dp(10.))
+                        .child(
+                            row()
+                                .gap(dp(8.))
+                                .min_w_0()
+                                .child(
+                                    row()
+                                        .size(dp(24.))
+                                        .justify_center()
+                                        .flex_shrink_0()
+                                        .when_else(
+                                            status.account.is_some(),
+                                            |d| {
+                                                d.child(self.github_avatar(
+                                                    &status.account.as_ref().unwrap().login,
+                                                    24.,
+                                                ))
+                                            },
+                                            |d| d.child(icon("user", 15., p.muted)),
+                                        ),
+                                )
+                                .child(label(self.t("cloudSyncE2ee.account"), 13., p.secondary))
+                                .child(p.truncated(title, 13., FontWeight::SEMIBOLD, p.ink)),
+                        )
+                        .child(op("cloudSyncE2ee.signOut", true, || Operation::Logout)),
+                );
+                card = card.child(status_box(unlocked, None));
+                let mut controls = row().flex_wrap().gap(dp(8.));
+                if (!status.enabled || !consent_current) && !status.recovery_required {
+                    controls = controls.child(
+                        p.primary("setup", self.t("cloudSyncE2ee.enable"))
+                            .when_else(
+                                !busy,
+                                |d| {
+                                    d.on_press(self.click(cx, |s, w, cx| {
+                                        s.open_sync_step(Intent::Enable, w, cx)
+                                    }))
+                                },
+                                |d| d.cursor_default().opacity(0.45),
+                            ),
+                    );
+                }
+                if state::can_offer_unlock(&status, consent_current) {
+                    controls = controls.child(
+                        p.button("unlock", self.t("cloudSyncE2ee.unlock"))
+                            .when_else(
+                                !busy && !status.recovery_required,
+                                |d| {
+                                    d.on_press(self.click(cx, |s, w, cx| {
+                                        s.open_sync_step(Intent::Unlock, w, cx)
+                                    }))
+                                },
+                                |d| d.cursor_default().opacity(0.45),
+                            ),
+                    );
+                }
+                // Normal changes are synchronized by Core. A cancelled transfer or an
+                // unconfirmed upload needs an explicit recovery path.
+                let cancelled = status.last_error.as_ref().is_some_and(|e| e.code == "cancelled");
+                if consent_current && !status.recovery_required {
+                    if status.pending_operation_id.is_some() {
+                        controls = controls.child(op("cloudSyncE2ee.checkPending", true, || Operation::Sync));
+                    } else if cancelled && status.enabled && unlocked && status.sync_state == SyncState::Pending {
+                        controls = controls.child(op("common.retry", true, || Operation::Sync));
+                    }
+                }
+                if status.has_cloud_snapshot == Some(true) {
+                    controls = controls.child(
+                        p.button("restore", self.t("cloudSyncE2ee.restore"))
+                            .when_else(
+                                !busy && !status.recovery_required,
+                                |d| {
+                                    d.on_press(self.click(cx, |s, w, cx| {
+                                        s.open_sync_step(Intent::Restore, w, cx)
+                                    }))
+                                },
+                                |d| d.cursor_default().opacity(0.45),
+                            ),
+                    );
+                }
+                if unlocked {
+                    let scope = scope.clone();
+                    controls = controls
+                        .child(op("cloudSyncE2ee.lock", !status.recovery_required, || {
+                            Operation::Lock
+                        }))
+                        .child(
+                            p.button("password", self.t("cloudSyncE2ee.changePassword"))
+                                .when_else(
+                                    !busy && !status.recovery_required,
+                                    |d| {
+                                        d.on_press(self.click(cx, move |s, w, cx| {
+                                            s.sync_password(Sheet::Password, scope.clone(), w, cx)
+                                        }))
+                                    },
+                                    |d| d.cursor_default().opacity(0.45),
+                                ),
+                        );
+                }
+                if status.has_cloud_snapshot == Some(true)
+                    && status.pending_operation_id.is_none()
+                    && status.vault_id.is_some()
+                {
+                    let observed = status.clone();
+                    controls = controls.child(
+                        p.button("delete-vault", self.t("cloudSyncE2ee.delete"))
+                            .text_color(p.red)
+                            .child(icon("trash", 14., p.red))
+                            .when_else(
+                                !busy && !status.recovery_required,
+                                |d| {
+                                    d.on_press(self.click(cx, move |s, w, cx| {
+                                        s.sync_delete(&observed, w, cx)
+                                    }))
+                                },
+                                |d| d.cursor_default().opacity(0.45),
+                            ),
+                    );
+                }
+                card = card.child(controls);
+                card = card.child(paragraph(
+                    self.t("cloudSyncE2ee.passwordWarning"),
+                    12.,
+                    p.muted,
+                ));
+            }
         }
-        let active_error = status
-            .last_error
-            .as_ref()
-            .filter(|e| e.code != "cancelled")
-            .map(|e| (error_message(self.lang, &e.code), e.retry_after_seconds))
-            .or_else(|| self.settings.cloud.error.clone().map(|msg| (msg, None)));
+        let active_error = if access == state::AuthAccess::OriginMismatch {
+            None
+        } else {
+            status
+                .last_error
+                .as_ref()
+                .filter(|e| e.code != "cancelled")
+                .map(|e| (error_message(self.lang, &e.code), e.retry_after_seconds))
+                .or_else(|| self.settings.cloud.error.clone().map(|msg| (msg, None)))
+        };
         let error_banner = active_error.map(|(message, retry_after)| {
             let scope = scope.clone();
             let can_retry = signed

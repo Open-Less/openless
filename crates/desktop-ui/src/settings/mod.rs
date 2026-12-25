@@ -131,7 +131,7 @@ impl Workspace {
         if section == "services" {
             self.services_enter(cx)
         }
-        if (section == "cloudServices" || id == "customSyncServer") && !self.setup_open() {
+        if section == "cloudServices" || id == "customSyncServer" {
             self.cloud_on_focus(cx);
         }
         if section == "privacy" {
