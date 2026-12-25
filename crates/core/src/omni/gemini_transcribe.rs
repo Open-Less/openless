@@ -168,17 +168,24 @@ impl TextStreamSink for DiscardLivePreview {
 }
 
 fn sanitize_transcription_error(error: anyhow::Error) -> LLMError {
-    let message = if let Some(error) = error.downcast_ref::<reqwest::Error>() {
-        format!(
-            "Gemini transcription request failed ({})",
-            crate::net::request_error_kind(error)
-        )
-    } else if let Some(status) = extract_http_status(&error.to_string()) {
-        format!("Gemini transcription request failed (HTTP {status})")
-    } else {
-        "Gemini transcription request failed".into()
-    };
-    LLMError::Network(message)
+    if let Some(request) = error.downcast_ref::<reqwest::Error>() {
+        if let Some(status) = request.status() {
+            return LLMError::InvalidResponse {
+                status: status.as_u16(),
+                body: String::new(),
+            };
+        }
+        if request.is_timeout() {
+            return LLMError::Timeout;
+        }
+    }
+    if let Some(status) = extract_http_status(&error.to_string()) {
+        return LLMError::InvalidResponse {
+            status,
+            body: String::new(),
+        };
+    }
+    LLMError::Network("Gemini transcription request failed".into())
 }
 
 fn extract_http_status(message: &str) -> Option<u16> {

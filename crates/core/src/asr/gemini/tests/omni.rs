@@ -97,6 +97,10 @@ async fn omni_verify_preserves_http_errors() {
         .await
         .unwrap_err();
     assert_eq!(error.message, "providerHttpStatus:401");
+    assert_eq!(error.http_status(), Some(401));
+    assert_eq!(error.provider_reason(), Some("auth_failed"));
+    assert!(!error.retryable);
+    assert!(!format!("{error:?}").contains("secret"));
     server.join().unwrap();
 }
 

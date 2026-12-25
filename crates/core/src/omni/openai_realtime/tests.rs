@@ -300,14 +300,19 @@ fn setup_and_finalization_keep_ga_text_contract_and_hide_upstream_error_payloads
         "partial",
     )
     .unwrap_err()
-    .to_string();
-    assert!(limited.contains("output limit"));
+    .into_backend();
+    assert_eq!(limited.provider_reason(), Some("response_incomplete"));
     assert!(protocol::final_text(&json!({"status":"completed", "output":[{"content":[{"type":"output_text","text":"different"}]}]}), "partial").is_err());
-    let error =
-        protocol::server_error(&json!({"code":"rate_limit_exceeded", "message":"PRIVATE_PAYLOAD"}))
-            .to_string();
-    assert!(!error.contains("PRIVATE_PAYLOAD"));
-    assert!(error.contains("rate limit"));
+    for (code, reason) in [
+        ("insufficient_quota", "quota_exhausted"),
+        ("rate_limit_exceeded", "rate_limited"),
+    ] {
+        let error = protocol::server_error(&json!({"code":code, "message":"PRIVATE_PAYLOAD"}))
+            .into_backend();
+        assert_eq!(error.http_status(), Some(429));
+        assert_eq!(error.provider_reason(), Some(reason));
+        assert!(!format!("{error:?}").contains("PRIVATE_PAYLOAD"));
+    }
 }
 
 #[tokio::test]
@@ -604,9 +609,10 @@ async fn setup_rejection_is_an_error_even_if_audio_and_stop_were_already_queued(
         .await
         .unwrap();
     active.consume_pcm_chunk(&audio(1, 16_000));
-    let error = active.finish("prompt").await.unwrap_err().to_string();
-    assert!(error.contains("authentication"));
-    assert!(!error.contains("PRIVATE_CREDENTIAL_OR_TEXT"));
+    let error = active.finish("prompt").await.unwrap_err().into_backend();
+    assert_eq!(error.provider_reason(), Some("auth_failed"));
+    assert_eq!(error.http_status(), Some(401));
+    assert!(!format!("{error:?}").contains("PRIVATE_CREDENTIAL_OR_TEXT"));
     server.await.unwrap();
 }
 

@@ -140,22 +140,19 @@ pub(super) fn server_error(error: &Value) -> LLMError {
         .as_str()
         .or_else(|| error["type"].as_str())
         .unwrap_or("");
-    let (status, message) = match code {
-        "invalid_api_key" | "authentication_error" | "permission_denied" => {
-            (401, "Realtime authentication or model access failed")
-        }
+    // Only recognized constants may cross the boundary. Quota and throttling
+    // both use 429, but only throttling may be resolved by waiting.
+    let (status, signal) = match code {
+        "invalid_api_key" | "authentication_error" | "permission_denied" => (401, ""),
         "insufficient_quota" | "credit_balance_exhausted" | "billing_hard_limit_reached" => {
-            (429, "Realtime API quota is exhausted")
+            (429, "insufficient_quota")
         }
-        "rate_limit_exceeded" | "rate_limit_error" => (429, "Realtime rate limit reached"),
-        _ => (
-            400,
-            "Realtime rejected the request; check model and session configuration",
-        ),
+        "rate_limit_exceeded" | "rate_limit_error" => (429, ""),
+        _ => (400, ""),
     };
     LLMError::InvalidResponse {
         status,
-        body: message.into(),
+        body: signal.into(),
     }
 }
 
@@ -164,15 +161,7 @@ pub(super) fn final_text(response: &Value, accumulated: &str) -> Result<String, 
         if response["status"] == "failed" && response["status_details"]["error"].is_object() {
             return Err(server_error(&response["status_details"]["error"]));
         }
-        let message = if response["status_details"]["reason"] == "max_output_tokens" {
-            "Realtime reached its output limit; partial text was not accepted"
-        } else {
-            "Realtime returned an incomplete response; partial text was not accepted"
-        };
-        return Err(LLMError::InvalidResponse {
-            status: 200,
-            body: message.into(),
-        });
+        return Err(LLMError::ParseError("llmResponseIncomplete".into()));
     }
     if response["output"]
         .as_array()
