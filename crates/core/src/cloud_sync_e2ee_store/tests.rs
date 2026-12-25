@@ -1,5 +1,4 @@
 #![cfg(test)]
-#[path = "limited_tests.rs"]
 mod limited_tests;
 #[cfg(test)]
 mod __runtime_seam_test_marker {}

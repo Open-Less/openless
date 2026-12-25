@@ -6,7 +6,6 @@ use crate::prompt_compose::assemble_polish_system_prompt;
 use crate::shared_types::UserPreferences;
 use crate::types::PolishMode;
 
-#[path = "builtin_styles/legacy_dictation.rs"]
 mod legacy_dictation;
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]

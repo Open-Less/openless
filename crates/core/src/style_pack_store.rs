@@ -1375,5 +1375,4 @@ mod tests {
 }
 
 #[cfg(test)]
-#[path = "style_pack_store_tests.rs"]
 mod contract_tests;

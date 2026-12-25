@@ -32,7 +32,6 @@ const MIN_VALID_PCM_BYTES: u64 = 3_200;
 const STABLE_SPILL_THRESHOLD_BYTES: usize = 8 * 1024 * 1024;
 
 #[cfg(test)]
-#[path = "long_recording_tests.rs"]
 mod long_recording_tests;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

@@ -46,7 +46,7 @@ export function checkDependencyGraph(metadata) {
     for (const dep of pkg.dependencies) {
       if (dep.kind === 'dev') continue;
       const edge = pkg.name + ' -> ' + dep.name;
-      if ((pkg.name === 'openless-domain' || pkg.name === 'openless-sync-protocol') && domainTech.has(dep.name)) {
+      if (['openless-domain', 'openless-application', 'openless-sync-protocol'].includes(pkg.name) && domainTech.has(dep.name)) {
         throw new Error('Inner layer depends on infrastructure: ' + edge);
       }
       if (!dep.path) continue;
@@ -77,6 +77,22 @@ export function checkDependencyGraph(metadata) {
   for (const name of graph.keys()) visit(name);
 }
 
+// The shared host profile fixture must use the unit-test instance of Core types.
+// Production features and their tests otherwise use ordinary module paths.
+export function checkCoreBoundary(file, source) {
+  if (/^crates\/(domain|application)\/src\//.test(file) &&
+      /\bstd::(?:fs\b|process::Command\b|net::(?:TcpStream|TcpListener|UdpSocket)\b)/.test(source)) {
+    throw new Error('Use a host port for infrastructure in ' + file);
+  }
+  if (!file.startsWith('crates/core/src/')) return;
+  const allowFixture = file === 'crates/core/src/lib.rs'
+    ? source.replace(/#\[cfg\(test\)\]\s*#\[path\s*=\s*"\.\.\/\.\.\/\.\.\/platforms\/shared\/src\/lib\.rs"\]\s*mod host_profiles;/, '')
+    : source;
+  if (/#\s*\[\s*path\s*=|\binclude!\s*\(/.test(allowFixture)) {
+    throw new Error('Core features must use their owning module directory: ' + file);
+  }
+}
+
 function checkRepository(files) {
   for (const path of retired) {
     if (files.some(file => file === path || file.startsWith(path + '/'))) throw new Error('Retired product path: ' + path);
@@ -104,6 +120,7 @@ function checkRepository(files) {
     }
     if (!file.endsWith('.rs') || /^(vendor|services)\//.test(file)) continue;
     const source = readFileSync(join(REPO_ROOT, file), 'utf8');
+    checkCoreBoundary(file, source);
     const paths = [...source.matchAll(/\bpath\s*=\s*"([^"]+\.rs)"/g)];
     if (paths.length && !/^(apps\/desktop|crates\/(core|adapters-desktop|desktop-ui)|platforms)\//.test(file)) {
       throw new Error('Cross-directory Rust module in ' + file);
@@ -125,7 +142,7 @@ function checkRepository(files) {
     }
     legacyPaths += paths.length;
   }
-  if (legacyPaths > 70) throw new Error('Legacy Rust module references grew to ' + legacyPaths);
+  if (legacyPaths > 58) throw new Error('Legacy Rust module references grew to ' + legacyPaths);
   process.stdout.write('[arch] Legacy path references remaining: ' + legacyPaths + '\n');
 }
 

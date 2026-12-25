@@ -1,6 +1,5 @@
 //! Framework-independent audio normalization used by native recorder adapters.
 
-#[path = "audio/echo.rs"]
 mod echo;
 pub use echo::ReferenceAudioBuffer;
 
@@ -877,7 +876,6 @@ fn quantize_to_i16_le(samples: &[f32]) -> (Vec<u8>, f32) {
 }
 
 #[cfg(test)]
-#[path = "audio/dsp_tests.rs"]
 mod dsp_tests;
 
 #[cfg(test)]

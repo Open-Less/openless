@@ -2225,7 +2225,6 @@ async fn sign_out_with_custom_token_forgets_only_the_custom_token_not_github() {
     );
 }
 
-#[path = "setup_prompt_tests.rs"]
 mod setup_prompt_tests;
 
 #[tokio::test]

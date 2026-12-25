@@ -880,7 +880,7 @@ fn v1_projection_fixture_matches_released_1_1_and_restores_only_equivalent_conte
         normalize_synced_builtin_pack, released_intent_v1_1_pack, StylePackKind,
     };
     let fixture: serde_json::Value = serde_json::from_str(include_str!(
-        "../tests/fixtures/intent-reconstruction-v1-projection.json"
+        "../../tests/fixtures/intent-reconstruction-v1-projection.json"
     ))
     .unwrap();
     let mut expected = serde_json::to_value(released_intent_v1_1_pack()).unwrap();
@@ -1131,7 +1131,7 @@ fn shared_intent_installs_for_independent_stores_as_clean_style_spec() {
     let expected = builtin_intent_pack();
     assert_eq!(expected.version, "2.1.0");
     assert_eq!(expected.prompt, expected.selection_prompt);
-    let body = include_str!("builtin_styles/intent-reconstruction-shared-v1.md").trim_end();
+    let body = include_str!("../builtin_styles/intent-reconstruction-shared-v1.md").trim_end();
     assert_eq!(expected.prompt, body);
     assert!(body.contains("内部确认最终意思") && body.contains("保留每个仍然有效的否定"));
     assert!(body.contains("# 输出红线"));
