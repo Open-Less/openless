@@ -276,6 +276,17 @@ impl Fixture {
             .await
     }
 
+    async fn configure_polisher(&self) {
+        self.credentials
+            .write(
+                CredentialKey::new(CredentialNamespace::Llm, Some("ark".into()), "ark.api_key")
+                    .unwrap(),
+                SecretValue::new("fixture-key"),
+            )
+            .await
+            .unwrap();
+    }
+
     async fn with_engine(
         build_engine: impl FnOnce(Arc<DelayedCredentials>) -> Arc<dyn openless_core::DictationEngine>,
     ) -> Self {
@@ -498,6 +509,7 @@ async fn skip_auto_style_unchanged_sessions_support_engines_without_context_upda
 
     let engine = FixtureDictationEngine::successful("spoken", "polished");
     let fixture = Fixture::with_engine(|_| Arc::new(StartOnlyEngine(engine.clone()))).await;
+    fixture.configure_polisher().await;
     fixture.credentials.waited.store(true, Ordering::Release);
     for initial_skip in [false, true, false] {
         let id = fixture.backend.start_dictation_with_options(DictationStartOptions {
@@ -640,17 +652,22 @@ async fn skip_auto_style_initial_choice_survives_host_and_credential_awaits() {
                 let fixture = Fixture::with_engine(|_| Arc::new(engine.clone())).await;
                 fixture.focus.lock().unwrap().current = "VS Code";
                 fixture.host_capture.armed.store(true, Ordering::Release);
-                fixture.credentials.write(
-                    CredentialKey::new(CredentialNamespace::Llm, Some("ark".into()), "ark.api_key").unwrap(),
-                    SecretValue::new("fixture-key"),
-                ).await.unwrap();
+                fixture.configure_polisher().await;
                 let backend = &fixture.backend;
-                let polish = backend.create_style_pack(StylePack {
-                    name: "polish".into(), prompt: "frozen polish".into(), ..Default::default()
-                }).unwrap();
-                let automatic = backend.create_style_pack(StylePack {
-                    name: "automatic".into(), prompt: "frozen automatic".into(), ..Default::default()
-                }).unwrap();
+                let polish = backend
+                    .create_style_pack(StylePack {
+                        name: "polish".into(),
+                        prompt: "frozen polish".into(),
+                        ..Default::default()
+                    })
+                    .unwrap();
+                let automatic = backend
+                    .create_style_pack(StylePack {
+                        name: "automatic".into(),
+                        prompt: "frozen automatic".into(),
+                        ..Default::default()
+                    })
+                    .unwrap();
                 backend.activate_style_pack(&polish.id).unwrap();
                 backend.set_app_style_assignment(AppStyleAssignment::Category {
                     category: "coding".into(), style_pack_id: Some(automatic.id.clone()),
@@ -760,17 +777,22 @@ async fn skip_auto_style_starting_toggle_and_picker_keep_frozen_alternatives() {
     let engine = FixtureDictationEngine::successful("spoken", "polished");
     let fixture = Fixture::with_engine(|_| Arc::new(engine.clone())).await;
     fixture.focus.lock().unwrap().current = "VS Code";
-    fixture.credentials.write(
-        CredentialKey::new(CredentialNamespace::Llm, Some("ark".into()), "ark.api_key").unwrap(),
-        SecretValue::new("fixture-key"),
-    ).await.unwrap();
+    fixture.configure_polisher().await;
     let backend = &fixture.backend;
-    let polish = backend.create_style_pack(StylePack {
-        name: "polish".into(), prompt: "frozen polish".into(), ..Default::default()
-    }).unwrap();
-    let automatic = backend.create_style_pack(StylePack {
-        name: "automatic".into(), prompt: "frozen automatic".into(), ..Default::default()
-    }).unwrap();
+    let polish = backend
+        .create_style_pack(StylePack {
+            name: "polish".into(),
+            prompt: "frozen polish".into(),
+            ..Default::default()
+        })
+        .unwrap();
+    let automatic = backend
+        .create_style_pack(StylePack {
+            name: "automatic".into(),
+            prompt: "frozen automatic".into(),
+            ..Default::default()
+        })
+        .unwrap();
     backend.activate_style_pack(&polish.id).unwrap();
     backend.set_app_style_assignment(AppStyleAssignment::Category {
         category: "coding".into(), style_pack_id: Some(automatic.id.clone()),
@@ -989,6 +1011,7 @@ async fn skip_auto_style_parallel_segments_keep_live_caret_and_independent_style
             release: release.clone(),
         });
         let fixture = Fixture::with_position_engine(|_| engine, true).await;
+        fixture.configure_polisher().await;
         fixture.credentials.waited.store(true, Ordering::Release);
         fixture.focus.lock().unwrap().position = initial;
         let first = fixture.backend.start_dictation().await.unwrap();

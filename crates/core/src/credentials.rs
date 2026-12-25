@@ -728,21 +728,13 @@ impl CredentialMetadata {
         let mut reordered = false;
         if let Some(kind) = slot.channel_kind() {
             let channels = self.channels.entry(kind).or_default();
-            let legacy_provider_type =
-                match slot {
-                    ProviderSlot::Asr => openless_domain::channel::SHARED_CLOUD_ASR_PROVIDER_TYPES
-                        .contains(&provider_id),
-                    ProviderSlot::Llm => openless_domain::channel::SHARED_CLOUD_LLM_PROVIDER_TYPES
-                        .contains(&provider_id),
-                    ProviderSlot::Omni => false,
-                };
-            if !channels.is_empty()
-                && !channels.iter().any(|channel| channel.id == provider_id)
-                && !legacy_provider_type
-            {
-                return Err(unknown_channel(kind, provider_id));
-            }
-            if let Some(selected) = channels.iter().find(|channel| channel.id == provider_id) {
+            // A legacy provider name is a valid scope only before the first
+            // channel exists. Never acknowledge an invisible pointer change.
+            if !channels.is_empty() {
+                let selected = channels
+                    .iter()
+                    .find(|channel| channel.id == provider_id)
+                    .ok_or_else(|| unknown_channel(kind, provider_id))?;
                 if !selected.enabled {
                     return Err(BackendError::new(
                         BackendErrorCode::InvalidState,
@@ -1490,7 +1482,7 @@ mod tests {
             "",
             0,
         );
-        for id in ["local-qwen3-mlx", "local-channel"] {
+        for id in ["local-qwen3-mlx", "local-channel", "volcengine"] {
             assert!(metadata
                 .select_active_provider(ProviderSlot::Asr, id.into())
                 .is_err());

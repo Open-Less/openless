@@ -904,6 +904,13 @@ async fn local_asr_activation_owns_channel_creation_and_enabling() {
                     .unwrap();
             }
             let previous = backend.list_channels(ChannelKind::Asr).await.unwrap();
+            let previous_route = backend.active_provider(ProviderSlot::Asr).await.unwrap();
+            let expected_route = if cloud_exists {
+                cloud.clone()
+            } else {
+                backend.get_preferences().active_asr_provider
+            };
+            assert_eq!(previous_route, expected_route);
             let request = LocalAsrActivationRequest {
                 target: LocalAsrTarget::parse(runtime_kind, model_id).unwrap(),
                 provider_id: provider_id.into(),
@@ -917,7 +924,7 @@ async fn local_asr_activation_owns_channel_creation_and_enabling() {
                 );
                 assert_eq!(
                     backend.active_provider(ProviderSlot::Asr).await.unwrap(),
-                    cloud
+                    previous_route
                 );
                 let store =
                     ModelStore::new(ModelStoreConfig::new(data_dir.join("models")).unwrap())
@@ -1450,10 +1457,35 @@ async fn switching_models_releases_old_inference_but_does_not_load_the_selection
             "preload:whisper-small",
         ]
     );
-    backend
+    // A legacy provider type must not fabricate an active channel when a
+    // managed directory already owns this slot. Retire only on a real switch.
+    let previous = backend.active_provider(ProviderSlot::Asr).await.unwrap();
+    let channels = backend.list_channels(ChannelKind::Asr).await.unwrap();
+    assert!(backend
         .set_active_provider(ProviderSlot::Asr, "volcengine".into())
         .await
+        .is_err());
+    assert_eq!(
+        backend.active_provider(ProviderSlot::Asr).await.unwrap(),
+        previous
+    );
+    assert_eq!(
+        backend.list_channels(ChannelKind::Asr).await.unwrap(),
+        channels
+    );
+    assert!(!runtime.loaded_models.lock().unwrap().is_empty());
+    let cloud = backend
+        .create_channel(ChannelKind::Asr, "volcengine".into(), "Cloud".into())
+        .await
         .unwrap();
+    backend
+        .set_active_provider(ProviderSlot::Asr, cloud.clone())
+        .await
+        .unwrap();
+    assert_eq!(
+        backend.active_provider(ProviderSlot::Asr).await.unwrap(),
+        cloud
+    );
     assert!(runtime.loaded_models.lock().unwrap().is_empty());
     assert_eq!(
         runtime.operations.lock().unwrap().last().unwrap(),
