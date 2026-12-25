@@ -1,26 +1,15 @@
-# OpenLess 阶段交接 · 2026-12-22
+# OpenLess 重构进度 · 2026-12-25
 
-**Phase 0–2 的实现已集中在 `refactor/openless-clean-architecture`，目标分支为 `beta`。本轮到此暂停。** 下次继续用该分支和同一份暂缓草稿 PR，直接进入 [Phase 3 第一项](TASK_POOL.md)。实机验收与发布仍未完成。
+**Phase 3 进行中。** 保留既有隔离工作树、`refactor/openless-clean-architecture` 与 [暂缓草稿 #1712](https://github.com/Open-Less/openless/pull/1712)。原 Beta 为 `2179aa270`，接手时远端为 `b64c7fb4a`，比 `f15c999e3` 多一笔交接文档。按 [目标](GOAL.md) 和 [任务池](TASK_POOL.md) 继续，Phase 4 不在本次范围。
 
-## 接手只需三步
+### 本地进展
 
-1. 核对工作树，保留现场。Beta 基线为 `2179aa270`，桌面集成为 `418fd19dd`，最后一笔功能修正为 `8d02508d7`。后续以分支最新提交为准，不要重建工作树或重置到基线。
-2. 阅读 [目标和兼容边界](GOAL.md) 与[剩余任务](TASK_POOL.md)。模块归属按需查[架构地图](../architecture.md)和 [ADR](ADR/)。
-3. 从 [`resolve_session_provider`](../../crates/core/src/provider_resolution.rs) 及同文件现有测试开始，沿 [Core 调用方](../../crates/core/src/api.rs) 对照[渠道目录](../../crates/core/src/provider_rules.rs)。先核验恢复旧配置、禁用全部渠道、渠道重排和模型覆盖，再让运行时、引导、设置和概览共用同一解析结果。
+- `2ba0f01dc` 将渠道顺序、禁用与旧指针选择放入 [领域规则](../../crates/domain/src/channel.rs)。凭据按 ID 读取，协议按类型路由。启动、状态事件、连接验证、概览与引导采用相同就绪判定，历史 Omni 只读原渠道模型。业务编排见 [渠道用例](../../crates/core/src/api/providers.rs)。
+- 测试先复现旧指针导致的连接测试与运行时不一致、火山 API Key 读取错误及 iOS 误报 Apple 语音。修复后 Mac 上桌面凭据 16 项、iOS Host 43 项通过（1 项性能基准忽略）。解锁救回旧凭据时将旧选择落实到合并顺序，避免内建渠道抢占。
+- [远端基线 CI](https://github.com/Open-Less/openless/actions/runs/50978908542) 有 8 项通过，6 项具体失败及汇总门禁失败。修复分于 `0ffa4ceef`（进程隔离的文件端口）、`e8af08bfe`（缓存契约）、`2ececcfce`（Windows）、`406dde5cc`（Linux）与 `314d08838`（iOS）。本地单线程文件契约 7 项、缓存和工作流脚本通过。宿主探测保留原 20 ms 上限。新提交未推送，不能视为远端 CI 已通过。
+- 开始时云同步子模块为 `90edeacc2`，市场为 `071630f08`。两个已有子模块分支均为 `refactor/openless-v2`。保留其工作树，不重置或重新检出。
 
-```sh
-git status --short --branch --ignore-submodules=none
-git log -5 --oneline
-git submodule status
-cargo test --locked -p openless-core --lib provider_resolution
-```
-
-[云同步](../../services/cloud-sync/) 锁定 `90edeacc2`，远端 `main` 可取。[市场](../../services/marketplace/) 锁定 `071630f08`，已在私仓 `refactor/openless-v2` 分支。两者都已在空仓库中按提交单独拉取验证。主仓常规构建无需市场权限。仅新检出且要修改服务时执行以下命令，私仓默认跳过，需具备读取权限。已有服务工作树应保留自己的分支与修改。
-
-```sh
-git submodule update --init --checkout -- services/cloud-sync
-git submodule update --init --checkout -- services/marketplace
-```
+## 已完成的 Phase 0–2
 
 ## 本轮交付了什么
 
@@ -33,7 +22,7 @@ git submodule update --init --checkout -- services/marketplace
 
 [浏览器配对](../guides/remote-input.md)用一次性短码和可撤销会话。市场已修复作者映射、移除旧同步路由并更新依赖。**客户端仍有 V1 同步，V2 尚未实现。** 未切换生产服务、删除云端数据或发布版本。保留所有本地数据、凭据和配置。
 
-## 验证范围与缺口
+## Phase 0–2 的验证范围与当时的缺口
 
 | 范围 | 已验证 | 留给对应宿主的验收 |
 | --- | --- | --- |
