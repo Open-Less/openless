@@ -2,7 +2,7 @@ import { inputMethodEngine } from '@kit.IMEKit';
 import { systemDateTime } from '@kit.BasicServicesKit';
 import { HarmonySpeechPreedit, SpeechPreviewEvidence } from './HarmonySpeechPreedit';
 import { LivePort, LiveGrant, LiveSnapshot, LiveReceipt, LiveState } from './ImeLiveController';
-import { ImeBackendExecutor, InputSessionPort, BackendState, BackendToken, BackendResult, BackendScope, BackendWrite } from './ImeBackendExecutor';
+import { ImeBackendExecutor, InputSessionPort, BackendState, BackendToken, BackendResult, BackendScope, BackendWrite, englishDoubleSpaceContextOk, isEnglishDoubleSpaceShape } from './ImeBackendExecutor';
 
 export interface LiveObservation { begin: number; end: number; text?: string; }
 // Must come from an editor-native semantic snapshot, never from string readback.
@@ -121,11 +121,14 @@ export class HarmonyImeLivePort implements LivePort, InputSessionPort {
   async recoveryReady(_token: BackendToken): Promise<boolean> {return false;}
   async commitText(expected: BackendState,text: string,guard:()=>boolean):Promise<BackendResult>{return this.mutate(expected,expected.start,expected.end,text,undefined,guard);}
   async undoCommit(expected:BackendState,start:number,end:number,text:string,inserted:string,guard:()=>boolean):Promise<BackendResult>{return this.mutate(expected,start,end,text,inserted,guard);}
-  async dailyEdit(write:BackendWrite,guard:()=>boolean):Promise<BackendResult>{return this.mutate(write.expected,write.expected.start,write.expected.end,write.text,write.expectedInserted,guard,write.selectionAfter,write.kind==='cursor',write.selectionEndAfter);}
-  private async mutate(expected:BackendState,start:number,end:number,text:string,inserted:string|undefined,guard:()=>boolean,selectionAfter?:number,cursorOnly:boolean=false,selectionEndAfter?:number):Promise<BackendResult>{
+  async dailyEdit(write:BackendWrite,guard:()=>boolean):Promise<BackendResult>{return this.mutate(write.expected,write.replaceStart!==undefined?write.replaceStart:write.expected.start,write.replaceEnd!==undefined?write.replaceEnd:write.expected.end,write.text,write.expectedInserted,guard,write.selectionAfter,write.kind==='cursor',write.selectionEndAfter,isEnglishDoubleSpaceShape(write));}
+  private async mutate(expected:BackendState,start:number,end:number,text:string,inserted:string|undefined,guard:()=>boolean,selectionAfter?:number,cursorOnly:boolean=false,selectionEndAfter?:number,englishDoubleSpace:boolean=false):Promise<BackendResult>{
     const before=this.readNow();if(!before||!guard()||!this.same(this.backendState(before.state),expected))return 'not_applied';
     const chars=Array.from(before.state.document);const selected=chars.slice(start,end).join('');
     this.replaced=selected;if(inserted!==undefined&&selected!==inserted)return 'not_applied';
+    // English double-space: re-validate the live document on code-point offsets before writing.
+    // caret==end (collapsed expected selection), replaced span is exactly the one preceding space.
+    if(englishDoubleSpace&&!englishDoubleSpaceContextOk(before.state.document,end))return 'not_applied';
     if(chars.slice(0,start).join('').length+text.length+chars.slice(end).join('').length>4096)return 'not_applied';
     if(!this.claim||!await this.claim(before))return 'not_applied';
     const latest=this.readNow();if(!latest||!this.alive()||!guard()||JSON.stringify(latest.state)!==JSON.stringify(before.state))return 'not_applied';

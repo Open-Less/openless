@@ -34,6 +34,29 @@ function stateEqual(a: BackendState, b: BackendState): boolean {
     a.end === b.end && a.field === b.field && a.composing === b.composing && a.verified === b.verified;
 }
 function scalars(text: string): number { return Array.from(text).length; }
+// English double-space (daily.rs daily_double_space, English branch): caret is a collapsed
+// selection, the single ASCII space before it is replaced by ". ", caret lands at caret+1.
+// All offsets are Unicode scalar (code point) counts; Array.from iterates code points.
+export function englishDoubleSpaceContextOk(document: string, caret: number): boolean {
+  const chars = Array.from(document);
+  if (!Number.isInteger(caret) || caret < 1 || caret > chars.length) return false;
+  if (chars[caret - 1] !== ' ') return false;
+  const stem = chars.slice(0, caret - 1);
+  const last = stem[stem.length - 1];
+  if (last === undefined || !/^\p{Alphabetic}$/u.test(last)) return false;
+  const tokens = stem.join('').split(/\s+/u).filter((t) => t.length > 0);
+  const token = tokens[tokens.length - 1];
+  return token !== undefined && !/[.:\/@\\]/.test(token);
+}
+export function isEnglishDoubleSpaceShape(w: BackendWrite): boolean {
+  return w.kind === 'punctuation' && w.consumeEnd === 0 && w.text === '. ' &&
+    w.expected !== undefined && w.expected.start === w.expected.end && Number.isInteger(w.expected.start) &&
+    w.expected.start >= 1 && w.expected.start <= 4096 &&
+    w.replaceStart === w.expected.start - 1 && w.replaceEnd === w.expected.end &&
+    w.expectedInserted === ' ' &&
+    w.selectionAfter === w.expected.start + 1 && w.selectionAfter <= 4096 &&
+    (w.selectionEndAfter === undefined || w.selectionEndAfter === w.selectionAfter);
+}
 
 export class ImeBackendExecutor {
   private running: boolean = false;
@@ -106,7 +129,7 @@ export class ImeBackendExecutor {
       w.expected.start >= 0 && w.expected.end >= w.expected.start && w.expected.end <= 0xffffffff &&
       Number.isInteger(w.consumeEnd) && w.text.length <= 8192 && scalars(w.text) <= 4096 &&
       ((w.kind === 'cursor' || w.kind === 'punctuation' || w.kind === 'suggestion') ?
-      (w.consumeEnd === 0 && Number.isInteger(w.selectionAfter) && w.selectionAfter !== undefined && w.selectionAfter >= 0 && w.selectionAfter <= 4096 && (w.selectionEndAfter === undefined || (Number.isInteger(w.selectionEndAfter) && w.selectionEndAfter >= w.selectionAfter && w.selectionEndAfter <= 4096)) && w.replaceStart === w.expected.start && w.replaceEnd === w.expected.end && w.expectedInserted !== undefined && Array.from(w.expectedInserted).length === w.expected.end-w.expected.start && (w.kind === 'cursor' ? w.text.length === 0 && (w.selectionEndAfter === undefined || w.selectionEndAfter === w.selectionAfter) : w.text.length > 0)) : (w.kind === undefined || w.kind === 'commit') ? (w.consumeEnd >= 1 && w.consumeEnd <= 4096 && w.text.length > 0 && w.selectionAfter === undefined && w.selectionEndAfter === undefined && w.replaceStart === undefined && w.replaceEnd === undefined && w.expectedInserted === undefined) :
+      (isEnglishDoubleSpaceShape(w) || (w.consumeEnd === 0 && Number.isInteger(w.selectionAfter) && w.selectionAfter !== undefined && w.selectionAfter >= 0 && w.selectionAfter <= 4096 && (w.selectionEndAfter === undefined || (Number.isInteger(w.selectionEndAfter) && w.selectionEndAfter >= w.selectionAfter && w.selectionEndAfter <= 4096)) && w.replaceStart === w.expected.start && w.replaceEnd === w.expected.end && w.expectedInserted !== undefined && Array.from(w.expectedInserted).length === w.expected.end-w.expected.start && (w.kind === 'cursor' ? w.text.length === 0 && (w.selectionEndAfter === undefined || w.selectionEndAfter === w.selectionAfter) : w.text.length > 0))) : (w.kind === undefined || w.kind === 'commit') ? (w.consumeEnd >= 1 && w.consumeEnd <= 4096 && w.text.length > 0 && w.selectionAfter === undefined && w.selectionEndAfter === undefined && w.replaceStart === undefined && w.replaceEnd === undefined && w.expectedInserted === undefined) :
       ((w.kind === 'undo' || (w.kind === 'delete' && w.text.length === 0)) && w.consumeEnd === 0 && Number.isInteger(w.replaceStart) && Number.isInteger(w.replaceEnd) && w.replaceStart !== undefined && w.replaceEnd !== undefined && w.expectedInserted !== undefined &&
         w.replaceStart >= 0 && w.replaceEnd > w.replaceStart && w.replaceEnd <= 0xffffffff && ((w.kind === 'undo' && w.expected.start === w.expected.end && w.expected.end === w.replaceEnd) || (w.kind === 'delete' && w.expected.start >= w.replaceStart && w.expected.end <= w.replaceEnd && (w.replaceStart === 0 || w.expected.end === w.replaceEnd))) &&
         w.expectedInserted.length <= 8192 && scalars(w.expectedInserted) === w.replaceEnd - w.replaceStart));
