@@ -1,4 +1,5 @@
 mod restore;
+mod sync;
 mod transactions;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -81,6 +82,7 @@ pub struct LinuxCredentialStore {
     state: Arc<Mutex<Arc<PersistedCredentialMetadata>>>,
     access: Arc<parking_lot::RwLock<()>>,
     wallet_writer: Arc<parking_lot::Mutex<()>>,
+    sync_gate: Arc<sync::SyncGateSlot>,
 }
 
 // Metadata is locked only for the local file commit. Secret Service round
@@ -112,6 +114,7 @@ impl LinuxCredentialStore {
             state: Arc::new(Mutex::new(Arc::new(state))),
             access: Arc::default(),
             wallet_writer: Arc::default(),
+            sync_gate: Arc::new(sync::SyncGateSlot::new()),
         })
     }
 
@@ -127,7 +130,17 @@ impl LinuxCredentialStore {
                 "active provider id must not be blank",
             ));
         }
-        self.update_metadata(|state| state.metadata.select_active_provider(slot, provider_id))
+        let mutation = sync::SyncMutation::begin(&self.sync_gate)?;
+        let outcome = self.update_metadata_if_changed(|state| {
+            mutation.ensure_binding_stable()?;
+            let revision = state.metadata.revision();
+            state
+                .metadata
+                .select_active_provider(slot, provider_id)?;
+            let changed = state.metadata.revision() != revision;
+            Ok(((), changed))
+        });
+        mutation.finish_changed_result(outcome, openless_core::credentials::ChangeOrigin::User)
     }
 
     fn mutate_channel_with(
@@ -135,41 +148,99 @@ impl LinuxCredentialStore {
         mutation: ChannelMutation,
         mut remove: impl FnMut(WalletKey<'_>) -> Result<(), BackendError>,
     ) -> Result<ChannelMutationResult, BackendError> {
+        use openless_core::credentials::ChangeOrigin;
         match &mutation {
             ChannelMutation::Delete { kind, id } => {
                 let transaction = self.wallet_transaction()?;
-                let state = self.snapshot()?;
+                let sync_mutation = sync::SyncMutation::begin(&self.sync_gate)?;
+                let state = match self.snapshot() {
+                    Ok(state) => state,
+                    Err(error) => return sync_mutation.finish_partial_error(error, false),
+                };
                 // Validate the channel before the first destructive operation.
-                state
+                if let Err(error) = state
                     .metadata
                     .clone()
-                    .apply_channel_mutation(mutation.clone(), |_| false)?;
-                let keys = state.channel_keys(namespace_for_kind(*kind), id);
-                for key in keys {
-                    transaction.apply(key, false, &mut remove)?;
+                    .apply_channel_mutation(mutation.clone(), |_| false)
+                {
+                    return sync_mutation.finish_partial_error(error, false);
                 }
-                self.update_metadata(|state| {
+                let keys = state.channel_keys(namespace_for_kind(*kind), id);
+                let mut any_confirmed = false;
+                for key in keys {
+                    if let Err(error) = transaction.apply_checked(
+                        key,
+                        false,
+                        &sync_mutation,
+                        any_confirmed,
+                        |_| (),
+                        &mut remove,
+                    ) {
+                        return sync_mutation.finish_partial_error(error, any_confirmed);
+                    }
+                    any_confirmed = true;
+                }
+                let outcome = self.update_metadata(|state| {
+                    sync_mutation.binding_lost_error(any_confirmed)?;
                     state.metadata.apply_channel_mutation(mutation, |_| false)
-                })
+                });
+                match outcome {
+                    Ok(result) => {
+                        sync_mutation.commit(ChangeOrigin::User)?;
+                        Ok(result)
+                    }
+                    Err(error) => sync_mutation.finish_partial_error(error, any_confirmed),
+                }
             }
             ChannelMutation::DeleteIfBlank { kind, .. } => {
                 let namespace = namespace_for_kind(*kind);
                 let _transaction = self.wallet_transaction()?;
-                self.update_metadata(|state| {
+                let sync_mutation = sync::SyncMutation::begin(&self.sync_gate)?;
+                let outcome = self.update_metadata_if_changed(|state| {
+                    sync_mutation.ensure_binding_stable()?;
                     let entries = state
                         .keys
                         .iter()
                         .chain(state.uncertain_keys.iter().map(|entry| &entry.key));
-                    state.metadata.apply_channel_mutation(mutation, |id| {
+                    let result = state.metadata.apply_channel_mutation(mutation, |id| {
                         entries.clone().any(|key| {
                             key.namespace == namespace && key.provider_id.as_deref() == Some(id)
                         })
-                    })
-                })
+                    })?;
+                    let changed = !matches!(result, ChannelMutationResult::DeletedIfBlank(false));
+                    Ok((result, changed))
+                });
+                sync_mutation.finish_changed_result(outcome, ChangeOrigin::User)
             }
-            _ => self.update_metadata(|state| {
-                state.metadata.apply_channel_mutation(mutation, |_| false)
-            }),
+            _ => {
+                let kind = sync::mutation_kind(&mutation);
+                let slot = sync::slot_for_kind(kind);
+                let sync_mutation = sync::SyncMutation::begin(&self.sync_gate)?;
+                let mut sync_changed = false;
+                let outcome = self.update_metadata_if_changed(|state| {
+                    sync_mutation.ensure_binding_stable()?;
+                    let before_sync = sync::channel_sync_state(&state.metadata, kind);
+                    let before_raw = state.metadata.raw_channels(kind).to_vec();
+                    let before_active = state.metadata.active_provider(slot);
+                    let result = state
+                        .metadata
+                        .apply_channel_mutation(mutation, |_| false)?;
+                    let after_sync = sync::channel_sync_state(&state.metadata, kind);
+                    let after_raw = state.metadata.raw_channels(kind);
+                    let after_active = state.metadata.active_provider(slot);
+                    sync_changed = before_sync != after_sync;
+                    let changed = sync_changed
+                        || before_raw.as_slice() != after_raw
+                        || before_active != after_active;
+                    Ok((result, changed))
+                });
+                let origin = if sync_changed {
+                    ChangeOrigin::User
+                } else {
+                    ChangeOrigin::LocalOnly
+                };
+                sync_mutation.finish_changed_result(outcome, origin)
+            }
         }
     }
 
@@ -240,18 +311,36 @@ impl LinuxCredentialStore {
         if initial.legacy_migrated {
             return Ok(());
         }
+        let sync_mutation = sync::SyncMutation::begin(&self.sync_gate)?;
         let mut imported_keys = Vec::new();
         for (key, value) in source.secrets {
             if initial.occupied(&key) {
                 continue;
             }
             let destination = initial.wallet_key(&key);
-            if read(destination)?.is_none() {
-                write(destination, &value)?;
+            match read(destination) {
+                Ok(None) => {
+                    if let Err(error) = write(destination, &value) {
+                        return sync_mutation.finish_result(
+                            Err(error),
+                            openless_core::credentials::ChangeOrigin::LocalOnly,
+                        );
+                    }
+                }
+                Ok(Some(_)) => {}
+                Err(error) => {
+                    return sync_mutation.finish_result(
+                        Err(error),
+                        openless_core::credentials::ChangeOrigin::LocalOnly,
+                    );
+                }
             }
             imported_keys.push(key);
         }
-        self.update_metadata(|state| {
+        let mut sync_changed = false;
+        let outcome = self.update_metadata(|state| {
+            sync_mutation.ensure_binding_stable()?;
+            let before_sync = sync::full_sync_state(&state.metadata, &state.keys);
             let mut asr = state.metadata.list_channels(ChannelKind::Asr);
             let mut llm = state.metadata.list_channels(ChannelKind::Llm);
             // A channel may have been configured while we waited for the wallet.
@@ -278,14 +367,148 @@ impl LinuxCredentialStore {
                 state.metadata.revision().saturating_add(1),
             );
             state.legacy_migrated = true;
+            sync_changed = before_sync != sync::full_sync_state(&state.metadata, &state.keys);
             Ok(())
-        })
+        });
+        let origin = if sync_changed {
+            openless_core::credentials::ChangeOrigin::User
+        } else {
+            openless_core::credentials::ChangeOrigin::LocalOnly
+        };
+        sync_mutation.finish_result(outcome, origin)
+    }
+
+    fn export_sync_credentials_with(
+        &self,
+        secrets: &impl Wallet,
+    ) -> Result<openless_core::credentials::SyncCredentials, BackendError> {
+        let state = self.snapshot()?;
+        use openless_core::credentials::{
+            SyncChannel, SyncCredentialRecord, SyncCredentials, SyncNamespace,
+        };
+        // A missing or ambiguous local value must never be exported as
+        // an empty account and propagated to the other devices.
+        if state
+            .uncertain_keys
+            .iter()
+            .any(|entry| sync_key(&entry.key))
+        {
+            return Err(transactions::unknown());
+        }
+        if self.wallet_writer.is_locked() {
+            return Err(busy());
+        }
+        let export_account = |key: &CredentialKey| {
+            let value = secrets.read_key(state.wallet_key(key));
+            self.ensure_current(&state)?;
+            committed_secret(value?).map(SecretValue::into_exposed)
+        };
+        let mut snapshot = SyncCredentials {
+            channels: Vec::new(),
+            credentials: Vec::new(),
+        };
+        for (kind, namespace, slot) in [
+            (ChannelKind::Asr, SyncNamespace::Asr, ProviderSlot::Asr),
+            (ChannelKind::Llm, SyncNamespace::Llm, ProviderSlot::Llm),
+        ] {
+            let active = state.metadata.active_provider(slot);
+            for channel in state.metadata.list_channels(kind) {
+                snapshot.channels.push(SyncChannel {
+                    id: channel.id.clone(),
+                    namespace,
+                    provider_type: channel.provider_type.clone(),
+                    name: channel.name.clone(),
+                    enabled: channel.enabled,
+                    order: channel.order,
+                    active: channel.id == active,
+                    configuration: state
+                        .channel_configuration
+                        .get(&format!("{}:{}", namespace.as_str(), channel.id))
+                        .cloned()
+                        .unwrap_or_default(),
+                });
+                let mut accounts = std::collections::BTreeMap::new();
+                for key in state.keys.iter().filter(|key| {
+                    key.namespace == credential_namespace(namespace)
+                        && key.provider_id.as_deref() == Some(channel.id.as_str())
+                }) {
+                    accounts.insert(key.account.clone(), export_account(key)?);
+                }
+                snapshot.credentials.push(SyncCredentialRecord {
+                    channel_id: channel.id.clone(),
+                    namespace,
+                    accounts,
+                });
+            }
+        }
+        let active_omni = state.metadata.active_provider(ProviderSlot::Omni);
+        let mut omni_channels = state.omni_channels.clone();
+        if omni_channels.is_empty() {
+            let mut ids: Vec<String> = state
+                .keys
+                .iter()
+                .filter(|key| key.namespace == CredentialNamespace::Omni)
+                .filter_map(|key| key.provider_id.clone())
+                .collect();
+            if !active_omni.is_empty() {
+                ids.push(active_omni.clone());
+            }
+            ids.sort();
+            ids.dedup();
+            for (order, id) in ids.into_iter().enumerate() {
+                omni_channels.push(StoredOmniChannel {
+                    provider_type: id.clone(),
+                    name: id.clone(),
+                    enabled: true,
+                    order: order as u32,
+                    id,
+                });
+            }
+        }
+        for channel in &omni_channels {
+            snapshot.channels.push(SyncChannel {
+                id: channel.id.clone(),
+                namespace: SyncNamespace::Omni,
+                provider_type: channel.provider_type.clone(),
+                name: channel.name.clone(),
+                enabled: channel.enabled,
+                order: channel.order,
+                active: channel.id == active_omni,
+                configuration: state
+                    .channel_configuration
+                    .get(&format!("omni:{}", channel.id))
+                    .cloned()
+                    .unwrap_or_default(),
+            });
+            let mut accounts = std::collections::BTreeMap::new();
+            for key in state.keys.iter().filter(|key| {
+                key.namespace == CredentialNamespace::Omni
+                    && key.provider_id.as_deref() == Some(channel.id.as_str())
+            }) {
+                accounts.insert(key.account.clone(), export_account(key)?);
+            }
+            snapshot.credentials.push(SyncCredentialRecord {
+                channel_id: channel.id.clone(),
+                namespace: SyncNamespace::Omni,
+                accounts,
+            });
+        }
+        self.ensure_current(&state)?;
+        snapshot.validate()?;
+        Ok(snapshot)
     }
 }
 
 impl CredentialStore for LinuxCredentialStore {
     fn siwc(&self) -> Option<Arc<openless_core::siwc::SiwcService>> {
         Some(self.siwc.clone())
+    }
+
+    fn bind_sync_gate(
+        &self,
+        gate: Arc<openless_core::credentials::SyncWriteGate>,
+    ) -> Result<(), BackendError> {
+        self.sync_gate.bind(gate)
     }
 
     fn read_sync_secret(
@@ -334,138 +557,38 @@ impl CredentialStore for LinuxCredentialStore {
     ) -> BoxFuture<'static, Result<openless_core::credentials::SyncCredentials, BackendError>> {
         let store = self.clone();
         blocking(move || {
-            let state = store.snapshot()?;
-            let secrets = &store.secrets;
-            use openless_core::credentials::{
-                SyncChannel, SyncCredentialRecord, SyncCredentials, SyncNamespace,
-            };
-            // A missing or ambiguous local value must never be exported as
-            // an empty account and propagated to the other devices.
-            if state
-                .uncertain_keys
-                .iter()
-                .any(|entry| sync_key(&entry.key))
-            {
-                return Err(transactions::unknown());
-            }
-            if store.wallet_writer.is_locked() {
-                return Err(busy());
-            }
-            let export_account = |key: &CredentialKey| {
-                let value = secrets.read_key(state.wallet_key(key));
-                store.ensure_current(&state)?;
-                committed_secret(value?).map(SecretValue::into_exposed)
-            };
-            let mut snapshot = SyncCredentials {
-                channels: Vec::new(),
-                credentials: Vec::new(),
-            };
-            for (kind, namespace, slot) in [
-                (ChannelKind::Asr, SyncNamespace::Asr, ProviderSlot::Asr),
-                (ChannelKind::Llm, SyncNamespace::Llm, ProviderSlot::Llm),
-            ] {
-                let active = state.metadata.active_provider(slot);
-                for channel in state.metadata.list_channels(kind) {
-                    snapshot.channels.push(SyncChannel {
-                        id: channel.id.clone(),
-                        namespace,
-                        provider_type: channel.provider_type.clone(),
-                        name: channel.name.clone(),
-                        enabled: channel.enabled,
-                        order: channel.order,
-                        active: channel.id == active,
-                        configuration: state
-                            .channel_configuration
-                            .get(&format!("{}:{}", namespace.as_str(), channel.id))
-                            .cloned()
-                            .unwrap_or_default(),
-                    });
-                    let mut accounts = std::collections::BTreeMap::new();
-                    for key in state.keys.iter().filter(|key| {
-                        key.namespace == credential_namespace(namespace)
-                            && key.provider_id.as_deref() == Some(channel.id.as_str())
-                    }) {
-                        accounts.insert(key.account.clone(), export_account(key)?);
-                    }
-                    snapshot.credentials.push(SyncCredentialRecord {
-                        channel_id: channel.id.clone(),
-                        namespace,
-                        accounts,
-                    });
-                }
-            }
-            let active_omni = state.metadata.active_provider(ProviderSlot::Omni);
-            let mut omni_channels = state.omni_channels.clone();
-            if omni_channels.is_empty() {
-                let mut ids: Vec<String> = state
-                    .keys
-                    .iter()
-                    .filter(|key| key.namespace == CredentialNamespace::Omni)
-                    .filter_map(|key| key.provider_id.clone())
-                    .collect();
-                if !active_omni.is_empty() {
-                    ids.push(active_omni.clone());
-                }
-                ids.sort();
-                ids.dedup();
-                for (order, id) in ids.into_iter().enumerate() {
-                    omni_channels.push(StoredOmniChannel {
-                        provider_type: id.clone(),
-                        name: id.clone(),
-                        enabled: true,
-                        order: order as u32,
-                        id,
-                    });
-                }
-            }
-            for channel in &omni_channels {
-                snapshot.channels.push(SyncChannel {
-                    id: channel.id.clone(),
-                    namespace: SyncNamespace::Omni,
-                    provider_type: channel.provider_type.clone(),
-                    name: channel.name.clone(),
-                    enabled: channel.enabled,
-                    order: channel.order,
-                    active: channel.id == active_omni,
-                    configuration: state
-                        .channel_configuration
-                        .get(&format!("omni:{}", channel.id))
-                        .cloned()
-                        .unwrap_or_default(),
-                });
-                let mut accounts = std::collections::BTreeMap::new();
-                for key in state.keys.iter().filter(|key| {
-                    key.namespace == CredentialNamespace::Omni
-                        && key.provider_id.as_deref() == Some(channel.id.as_str())
-                }) {
-                    accounts.insert(key.account.clone(), export_account(key)?);
-                }
-                snapshot.credentials.push(SyncCredentialRecord {
-                    channel_id: channel.id.clone(),
-                    namespace: SyncNamespace::Omni,
-                    accounts,
-                });
-            }
-            store.ensure_current(&state)?;
-            snapshot.validate()?;
-            Ok(snapshot)
+            sync::with_export_guard(&store.sync_gate, || {
+                store.export_sync_credentials_with(&store.secrets)
+            })
         })
     }
 
     fn export_sync_credentials(
         &self,
-        _permit: &openless_core::credentials::ExclusivePermit,
+        permit: &openless_core::credentials::ExclusivePermit,
     ) -> BoxFuture<'static, Result<openless_core::credentials::SyncCredentials, BackendError>> {
-        self.export_sync_credentials_readonly()
+        if let Err(error) = self.sync_gate.require_exclusive(permit) {
+            return Box::pin(async move { Err(error) });
+        }
+        let store = self.clone();
+        let permit = permit.clone();
+        blocking(move || {
+            store.sync_gate.require_exclusive(&permit)?;
+            store.export_sync_credentials_with(&store.secrets)
+        })
     }
 
     fn replace_sync_credentials(
         &self,
         snapshot: openless_core::credentials::SyncCredentials,
-        _permit: &openless_core::credentials::ExclusivePermit,
+        permit: &openless_core::credentials::ExclusivePermit,
     ) -> BoxFuture<'static, Result<(), BackendError>> {
+        if let Err(error) = self.sync_gate.require_exclusive(permit) {
+            return Box::pin(async move { Err(error) });
+        }
         let store = self.clone();
-        blocking(move || store.restore(snapshot, &store.secrets))
+        let permit = permit.clone();
+        blocking(move || store.restore_with_permit(snapshot, &store.secrets, Some(&permit)))
     }
 
     fn status(

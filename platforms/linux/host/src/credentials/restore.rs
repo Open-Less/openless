@@ -13,11 +13,29 @@ pub(super) struct Inactive {
 }
 
 impl LinuxCredentialStore {
+    #[cfg(test)]
     pub(super) fn restore(
         &self,
         snapshot: SyncCredentials,
         wallet: &impl Wallet,
     ) -> Result<(), BackendError> {
+        self.restore_with_permit(snapshot, wallet, None)
+    }
+
+    pub(super) fn restore_with_permit(
+        &self,
+        snapshot: SyncCredentials,
+        wallet: &impl Wallet,
+        permit: Option<&openless_core::credentials::ExclusivePermit>,
+    ) -> Result<(), BackendError> {
+        if let Some(permit) = permit {
+            self.sync_gate.require_exclusive(permit)?;
+        } else if self.sync_gate.current().is_some() {
+            return Err(BackendError::new(
+                BackendErrorCode::InvalidState,
+                "Linux credential restore requires an exclusive sync permit",
+            ));
+        }
         snapshot.validate()?;
         let mut entries = Vec::new();
         for record in &snapshot.credentials {
@@ -31,6 +49,9 @@ impl LinuxCredentialStore {
             }
         }
         let _writer = self.wallet_transaction()?;
+        if permit.is_none() && self.sync_gate.current().is_some() {
+            return Err(busy());
+        }
         let before = self.snapshot()?;
         if before
             .uncertain_keys

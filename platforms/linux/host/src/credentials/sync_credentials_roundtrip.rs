@@ -14,6 +14,7 @@ fn restore_omni_channels_without_an_active_item_roundtrips_after_reload() {
         root.join("generation.json"),
     )
     .unwrap();
+    store.bind_sync_gate(Arc::clone(&gate)).unwrap();
     let permit = gate.try_exclusive().unwrap();
     let mut snapshot = SyncCredentials {
         channels: vec![],
@@ -177,12 +178,13 @@ fn export_replace_roundtrip_keeps_channels_and_secrets() {
         root.join("generation.json"),
     )
     .unwrap();
+    store.bind_sync_gate(Arc::clone(&gate)).unwrap();
     let permit: ExclusivePermit = gate.try_exclusive().unwrap();
     let snapshot = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
         .unwrap()
-        .block_on(store.export_sync_credentials_readonly())
+        .block_on(store.export_sync_credentials(&permit))
         .expect("export must succeed");
     assert!(
         !snapshot.channels.is_empty(),
@@ -198,7 +200,7 @@ fn export_replace_roundtrip_keeps_channels_and_secrets() {
         .expect("replace must succeed");
 
     let again = runtime
-        .block_on(store.export_sync_credentials_readonly())
+        .block_on(store.export_sync_credentials(&permit))
         .expect("re-export must succeed");
     assert_eq!(
         snapshot.channels.len(),
@@ -228,7 +230,7 @@ fn export_replace_roundtrip_keeps_channels_and_secrets() {
         .unwrap()
         .is_none());
     store.secrets.write_key(account, None).unwrap();
-    let Err(missing) = runtime.block_on(store.export_sync_credentials_readonly()) else {
+    let Err(missing) = runtime.block_on(store.export_sync_credentials(&permit)) else {
         panic!("missing committed key produced an empty account")
     };
     assert_eq!(missing.code, BackendErrorCode::Persistence);
@@ -277,6 +279,7 @@ fn replace_keeps_marketplace_token_visible() {
         root.join("generation.json"),
     )
     .unwrap();
+    store.bind_sync_gate(Arc::clone(&gate)).unwrap();
     let permit: ExclusivePermit = gate.try_exclusive().unwrap();
     let empty = openless_core::credentials::SyncCredentials {
         channels: Vec::new(),

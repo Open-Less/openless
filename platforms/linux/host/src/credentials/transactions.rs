@@ -187,6 +187,14 @@ impl LinuxCredentialStore {
         &self,
         update: impl FnOnce(&mut PersistedCredentialMetadata) -> Result<T, BackendError>,
     ) -> Result<T, BackendError> {
+        self.update_metadata_if_changed(|state| update(state).map(|value| (value, true)))
+            .map(|(value, _)| value)
+    }
+
+    pub(super) fn update_metadata_if_changed<T>(
+        &self,
+        update: impl FnOnce(&mut PersistedCredentialMetadata) -> Result<(T, bool), BackendError>,
+    ) -> Result<(T, bool), BackendError> {
         let _writer = self.access.try_write_for(ACCESS_WAIT).ok_or_else(busy)?;
         let mut next = self
             .state
@@ -194,7 +202,10 @@ impl LinuxCredentialStore {
             .expect("credential metadata lock poisoned")
             .as_ref()
             .clone();
-        let result = update(&mut next)?;
+        let (result, changed) = update(&mut next)?;
+        if !changed {
+            return Ok((result, false));
+        }
         let commit = next.persist(&self.metadata_path);
         if commit.is_ok()
             || commit
@@ -207,7 +218,7 @@ impl LinuxCredentialStore {
                 .expect("credential metadata lock poisoned") = Arc::new(next);
         }
         commit?;
-        Ok(result)
+        Ok((result, true))
     }
 
     pub(super) fn read_with(
@@ -230,10 +241,20 @@ impl LinuxCredentialStore {
         self.ensure_current(&state)?;
         if let Some(intent) = pending {
             if intent.present == value.is_some() {
-                self.update_metadata(|next| {
+                let tracked = sync_key(&key);
+                let sync_mutation =
+                    sync::SyncMutation::begin_recovery_confirmation(&self.sync_gate, tracked)?;
+                let commit = self.update_metadata(|next| {
+                    sync_mutation.ensure_binding_stable()?;
                     next.confirm(key, intent.present);
                     Ok(())
-                })?;
+                });
+                let origin = if tracked {
+                    openless_core::credentials::ChangeOrigin::User
+                } else {
+                    openless_core::credentials::ChangeOrigin::LocalOnly
+                };
+                sync_mutation.finish_result(commit, origin)?;
             }
             Ok(value)
         } else {
@@ -259,12 +280,35 @@ impl LinuxCredentialStore {
     ) -> BoxFuture<'static, Result<(), BackendError>> {
         let store = self.clone();
         blocking(move || {
-            store
-                .wallet_transaction()?
-                .apply(key, value.is_some(), |actual| {
-                    store.secrets.write_key(actual, value.as_ref())
-                })
+            store.store_key_with(key, value, |actual, value| {
+                store.secrets.write_key(actual, value)
+            })
         })
+    }
+
+    pub(super) fn store_key_with(
+        &self,
+        key: CredentialKey,
+        value: Option<SecretValue>,
+        change: impl FnOnce(WalletKey<'_>, Option<&SecretValue>) -> Result<(), BackendError>,
+    ) -> Result<(), BackendError> {
+        let transaction = self.wallet_transaction()?;
+        let sync_mutation = sync::SyncMutation::begin_if(&self.sync_gate, sync::may_affect_sync(&key))?;
+        let mut resolved_sync = false;
+        let outcome = transaction.apply_checked(
+            key,
+            value.is_some(),
+            &sync_mutation,
+            false,
+            |resolved| resolved_sync = sync_key(resolved),
+            |actual| change(actual, value.as_ref()),
+        );
+        let origin = if resolved_sync {
+            openless_core::credentials::ChangeOrigin::User
+        } else {
+            openless_core::credentials::ChangeOrigin::LocalOnly
+        };
+        sync_mutation.finish_result(outcome, origin)
     }
 }
 
@@ -276,13 +320,28 @@ pub(super) struct WalletTransaction<'a> {
 }
 
 impl WalletTransaction<'_> {
+    #[cfg(test)]
     pub(super) fn apply(
         &self,
         key: CredentialKey,
         present: bool,
         change: impl FnOnce(WalletKey<'_>) -> Result<(), BackendError>,
     ) -> Result<(), BackendError> {
+        let sync_mutation = sync::SyncMutation::untracked(&self.store.sync_gate);
+        self.apply_checked(key, present, &sync_mutation, false, |_| (), change)
+    }
+
+    pub(super) fn apply_checked(
+        &self,
+        key: CredentialKey,
+        present: bool,
+        sync_mutation: &sync::SyncMutation<'_>,
+        prior_committed: bool,
+        on_resolved: impl FnOnce(&CredentialKey),
+        change: impl FnOnce(WalletKey<'_>) -> Result<(), BackendError>,
+    ) -> Result<(), BackendError> {
         let (key, generation, previous) = self.store.update_metadata(|state| {
+            sync_mutation.binding_lost_error(prior_committed)?;
             let key = state.resolve_omni_key(key);
             let previous = state
                 .uncertain_keys
@@ -296,6 +355,7 @@ impl WalletTransaction<'_> {
             let generation = state.wallet_key(&key).generation;
             Ok((key, generation, previous))
         })?;
+        on_resolved(&key);
 
         let result = change(WalletKey {
             key: &key,
@@ -309,6 +369,7 @@ impl WalletTransaction<'_> {
         }
         self.store
             .update_metadata(|state| {
+                sync_mutation.ensure_binding_stable()?;
                 if result.is_ok() {
                     state.confirm(key, present);
                 } else {
