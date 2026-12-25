@@ -357,6 +357,7 @@ fn validate_document(doc: &LogicalDocument) -> DocumentResult<()> {
                     "id",
                     "pattern",
                     "replacement",
+                    "isRegex",
                     "enabled",
                     "createdAt",
                     "source",
@@ -366,8 +367,14 @@ fn validate_document(doc: &LogicalDocument) -> DocumentResult<()> {
             if required_text(row, "id")? != doc.id {
                 return Err(DocumentError::InvalidReference);
             }
-            required_text(row, "pattern")?;
-            required_text(row, "replacement")?;
+            let pattern = required_text(row, "pattern")?;
+            let replacement = required_text(row, "replacement")?;
+            if let Some(mode) = row.get("isRegex") {
+                if mode.as_bool().ok_or(DocumentError::InvalidDocument)? {
+                    crate::correction::validate_rule_syntax(pattern, replacement, true)
+                        .map_err(|_| DocumentError::InvalidDocument)?;
+                }
+            }
             optional_text(row, &["createdAt"])?;
             optional_bool(row, &["enabled"])?;
             if let Some(value) = row.get("source") {

@@ -8344,6 +8344,19 @@ impl OpenLessBackend {
         Ok(rule)
     }
 
+    pub fn add_correction_rule_with_mode(
+        &self,
+        pattern: String,
+        replacement: String,
+        is_regex: bool,
+    ) -> Result<CorrectionRule, BackendError> {
+        let rule = self
+            .correction_rules
+            .add_with_mode(pattern, replacement, is_regex)?;
+        self.publish_vocabulary_changed();
+        Ok(rule)
+    }
+
     pub fn remove_correction_rules(
         &self,
         ids: &std::collections::HashSet<String>,
@@ -8365,6 +8378,21 @@ impl OpenLessBackend {
         let rule = self
             .correction_rules
             .save(id, pattern, replacement, enabled)?;
+        self.publish_vocabulary_changed();
+        Ok(rule)
+    }
+
+    pub fn save_correction_rule_with_mode(
+        &self,
+        id: Option<&str>,
+        pattern: String,
+        replacement: String,
+        enabled: Option<bool>,
+        is_regex: Option<bool>,
+    ) -> Result<CorrectionRule, BackendError> {
+        let rule = self
+            .correction_rules
+            .save_with_mode(id, pattern, replacement, enabled, is_regex)?;
         self.publish_vocabulary_changed();
         Ok(rule)
     }

@@ -1092,6 +1092,27 @@ fn correction_row(id: &str, pattern: &str, replacement: &str, created_at: &str) 
     }))
 }
 
+#[test]
+fn regex_rules_round_trip_with_deletion_and_reject_invalid_mode_or_expression() {
+    let mut data = snapshot();
+    data.corrections.push(SecretJson::new(json!({
+        "id": "remove", "pattern": r"\s+foo\b", "replacement": "", "isRegex": true,
+        "enabled": true, "source": "manual", "createdAt": "2026-09-26T00:00:00Z"
+    })));
+    let mut set = export_snapshot(data).unwrap().documents.documents().clone();
+    let index = set.documents.iter().position(|d| d.kind == DocumentKind::Corrections).unwrap();
+    let rule: crate::CorrectionRule = serde_json::from_value(set.documents[index].value.clone()).unwrap();
+    assert!(rule.is_regex);
+    assert_eq!(crate::correction::apply_correction_rules("ok foo", &[rule]), "ok");
+    for invalid in [json!(null), json!("true")] {
+        set.documents[index].value["isRegex"] = invalid;
+        assert!(validate_sync_documents(set.clone(), Revision::new(4)).is_err());
+    }
+    set.documents[index].value["isRegex"] = json!(true);
+    set.documents[index].value["pattern"] = json!("(");
+    assert!(validate_sync_documents(set, Revision::new(4)).is_err());
+}
+
 fn corrections_set(rows: &[(&str, &str, &str, &str)]) -> ValidatedSyncDocuments {
     let mut data = snapshot();
     data.corrections = rows

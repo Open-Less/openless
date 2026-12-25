@@ -184,6 +184,8 @@ pub struct CorrectionRule {
     pub created_at: String,
     #[serde(default)]
     pub source: RuleSource,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub is_regex: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]

@@ -79,6 +79,8 @@ pub struct Vocabulary {
     loading: bool,
     error: Option<SharedString>,
     rule_error: Option<SharedString>,
+    rule_is_regex: bool,
+    editing_rule_id: Option<String>,
     dirty: bool,
     loaded: bool,
     selecting: bool,

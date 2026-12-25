@@ -343,6 +343,7 @@ impl CloudSyncService {
                 enabled: rule.enabled,
                 created_at: rule.created_at.clone(),
                 source: rule.source,
+                is_regex: false,
             })
             .collect();
         for rule in &corrections {
