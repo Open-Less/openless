@@ -5,7 +5,9 @@ import org.json.JSONObject
 import java.io.File
 
 internal object OpenLessRime {
-    init { System.loadLibrary("openless_rime") }
+    // Native lexicon staging must not load the legacy decoder. Keep its JNI
+    // entry point and load it once, only when a legacy request is made.
+    private val legacyLibrary = lazy { System.loadLibrary("openless_rime") }
     @Volatile var isReady = false
         private set
     @Volatile var lastInitError: String? = null
@@ -16,7 +18,7 @@ internal object OpenLessRime {
     private var nextDictionaryCheck = 0L
     @Volatile var sessionGeneration = 0L
         private set
-    external fun nativeRequest(operation: String, session: String, argument: String): String
+    private external fun nativeRequest(operation: String, session: String, argument: String): String
 
     fun preloadAsync(context: Context) {
         if (isReady) return
@@ -171,6 +173,7 @@ internal object OpenLessRime {
         }
     }
     fun request(operation: String, session: String = "", argument: String = ""): JSONObject {
+        legacyLibrary.value
         val response = JSONObject(nativeRequest(operation, session, argument))
         check(response.optBoolean("ok")) { response.optString("error", "Rime request failed") }
         return response
