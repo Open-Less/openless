@@ -1,54 +1,105 @@
 use std::sync::Arc;
 
 use crate::credentials::{
-    first_enabled_channel, ChannelKind, CredentialKey, CredentialNamespace, CredentialStore,
-    ProviderChannelId, ProviderSlot, ProviderType, OMNI_MODEL_ACCOUNT,
+    CredentialKey, CredentialNamespace, CredentialStore, ProviderBinding, ProviderChannelId,
+    ProviderSlot, ProviderType, Selection, ASR_MODEL_ACCOUNT, LLM_MODEL_ACCOUNT,
+    OMNI_MODEL_ACCOUNT,
 };
 use crate::dictation_context::ProviderInvocation;
 use crate::errors::{BackendError, BackendErrorCode};
 use crate::shared_types::{effective_pipeline_mode, PipelineMode, UserPreferences};
+
+/// All foreground, startup and onboarding status snapshots apply the same account policy.
+pub(crate) async fn credentials_status(
+    store: &dyn CredentialStore,
+    preferences: UserPreferences,
+) -> Result<crate::CredentialsStatus, BackendError> {
+    if preferences.pipeline_mode == PipelineMode::Deepseek {
+        return crate::deepseek_suite::credentials_status(store, preferences).await;
+    }
+    let mode = effective_pipeline_mode(
+        preferences.multimodal_pipeline_enabled,
+        preferences.pipeline_mode,
+    );
+    let fallback = preferences.active_llm_provider.clone();
+    let mut status = store.status(preferences).await?;
+    status.pipeline_mode = mode;
+    status.omni_configured &= mode == PipelineMode::Multimodal;
+    let Some(service) = store.siwc() else {
+        return Ok(status);
+    };
+    let selected = store
+        .provider_selection(ProviderSlot::Llm, &fallback)
+        .await?;
+    if selected.provider_type() == crate::siwc::PROVIDER_ID {
+        let id = selected.channel_id();
+        let session = service
+            .status(id)
+            .await
+            .map_err(crate::siwc::SiwcError::into_backend)?;
+        status.llm_configured = matches!(session.state.as_str(), "connected" | "usage_limited")
+            && read_model(store, ProviderSlot::Llm, Some(id.into()))
+                .await?
+                .is_some();
+        status.ark_configured = status.llm_configured;
+    }
+    Ok(status)
+}
+
+pub(crate) async fn directory_selection<S: CredentialStore + ?Sized>(
+    store: &S,
+    slot: ProviderSlot,
+    preference: &str,
+) -> Result<Selection, BackendError> {
+    if let Some(kind) = slot.channel_kind() {
+        let channels = optional(store.list_channels(kind).await)?;
+        if !channels.is_empty() {
+            return Ok(Selection::resolve(&channels, "", ""));
+        }
+    }
+    let legacy = optional(store.active_provider(slot).await)?;
+    Ok(Selection::resolve(&[], &legacy, preference))
+}
+
+// Older hosts may not implement a directory or model override. A locked or
+// unreadable vault must never be treated as a missing value.
+fn optional<T: Default>(result: Result<T, BackendError>) -> Result<T, BackendError> {
+    match result {
+        Err(error) if error.code == BackendErrorCode::Unsupported => Ok(T::default()),
+        other => other,
+    }
+}
+
+pub(crate) fn require_binding(selection: Selection) -> Result<ProviderBinding, BackendError> {
+    match selection {
+        Selection::Active(binding) => Ok(binding),
+        Selection::Disabled { .. } => Err(BackendError::new(
+            BackendErrorCode::InvalidState,
+            "no provider channel is enabled",
+        )),
+        Selection::Unconfigured => Err(BackendError::new(
+            BackendErrorCode::Provider,
+            "provider channel is not configured",
+        )),
+    }
+}
 
 pub(crate) async fn resolve_session_provider(
     credential_store: &Arc<dyn CredentialStore>,
     slot: ProviderSlot,
     preference_fallback: &str,
 ) -> Result<ProviderInvocation, BackendError> {
-    let channel_kind = match slot {
-        ProviderSlot::Asr => Some(ChannelKind::Asr),
-        ProviderSlot::Llm => Some(ChannelKind::Llm),
-        ProviderSlot::Omni => None,
-    };
-    let selected_channel = if let Some(kind) = channel_kind {
-        match credential_store.list_channels(kind).await {
-            Ok(channels) if !channels.is_empty() => {
-                Some(first_enabled_channel(&channels).cloned().ok_or_else(|| {
-                    BackendError::new(
-                        BackendErrorCode::InvalidState,
-                        "no provider channel is enabled",
-                    )
-                })?)
-            }
-            Ok(_) => None,
-            Err(error) if error.code == BackendErrorCode::Unsupported => None,
-            Err(error) => return Err(error),
-        }
-    } else {
-        None
-    };
-    let (provider_id, provider_type) = if let Some(channel) = selected_channel {
-        (channel.id, channel.provider_type)
-    } else {
-        let legacy_id = match credential_store.active_provider(slot).await {
-            Ok(provider) if !provider.trim().is_empty() => provider,
-            Ok(_) => preference_fallback.to_string(),
-            Err(error) if error.code == BackendErrorCode::Unsupported => {
-                preference_fallback.to_string()
-            }
-            Err(error) => return Err(error),
-        };
-        (legacy_id.clone(), legacy_id)
-    };
-    channel_invocation(credential_store, slot, provider_id, provider_type).await
+    let selected = credential_store
+        .provider_selection(slot, preference_fallback)
+        .await?;
+    let binding = require_binding(selected)?;
+    channel_invocation(
+        credential_store,
+        slot,
+        binding.channel_id,
+        binding.provider_type,
+    )
+    .await
 }
 
 pub(crate) async fn channel_invocation(
@@ -57,65 +108,45 @@ pub(crate) async fn channel_invocation(
     provider_id: String,
     provider_type: String,
 ) -> Result<ProviderInvocation, BackendError> {
-    let provider_id = ProviderChannelId::new(provider_id)?;
-    let provider_type = ProviderType::new(provider_type)?;
-    let (namespace, channel_id, account) = match slot {
-        ProviderSlot::Asr => (
-            CredentialNamespace::Asr,
-            Some(provider_id.as_str().to_string()),
-            "asr.model",
-        ),
-        ProviderSlot::Llm => (
-            CredentialNamespace::Llm,
-            Some(provider_id.as_str().to_string()),
-            "ark.model_id",
-        ),
-        ProviderSlot::Omni => (CredentialNamespace::Omni, None, "omni.model"),
-    };
-    let model = if slot == ProviderSlot::Omni {
-        let scoped_key = CredentialKey::new(
-            CredentialNamespace::Omni,
-            Some(provider_id.as_str().to_string()),
-            "omni.model",
-        )?;
-        let scoped = match credential_store.read(scoped_key).await {
-            Ok(value) => value
-                .map(crate::credentials::SecretValue::into_exposed)
-                .filter(|value| !value.trim().is_empty()),
-            Err(error) if error.code == BackendErrorCode::Unsupported => None,
-            Err(error) => return Err(error),
-        };
-        if scoped.is_some() {
-            scoped
-        } else {
-            let legacy_key = CredentialKey::new(CredentialNamespace::Omni, None, "omni.model")?;
-            match credential_store.read(legacy_key).await {
-                Ok(value) => value
-                    .map(crate::credentials::SecretValue::into_exposed)
-                    .filter(|value| !value.trim().is_empty()),
-                Err(error) if error.code == BackendErrorCode::Unsupported => None,
-                Err(error) => return Err(error),
-            }
-        }
-    } else {
-        let model_key = CredentialKey::new(namespace, channel_id, account)?;
-        match credential_store.read(model_key).await {
-            Ok(value) => value
-                .map(crate::credentials::SecretValue::into_exposed)
-                .filter(|value| !value.trim().is_empty()),
-            Err(error) if error.code == BackendErrorCode::Unsupported => None,
-            Err(error) => return Err(error),
-        }
-    };
+    let mut invocation =
+        scoped_invocation(credential_store.as_ref(), slot, provider_id, provider_type).await?;
+    // An unscoped Omni key belongs to the active provider only. A historical
+    // or explicitly addressed channel must not inherit its model.
+    if slot == ProviderSlot::Omni && invocation.model.is_none() {
+        invocation.model = read_model(credential_store.as_ref(), slot, None).await?;
+    }
+    Ok(invocation)
+}
+
+pub(crate) async fn scoped_invocation(
+    store: &dyn CredentialStore,
+    slot: ProviderSlot,
+    provider_id: String,
+    provider_type: String,
+) -> Result<ProviderInvocation, BackendError> {
+    let id = ProviderChannelId::new(provider_id)?.into_inner();
+    let protocol = ProviderType::new(provider_type)?.into_inner();
+    let model = read_model(store, slot, Some(id.clone())).await?;
     Ok(ProviderInvocation {
-        provider_id: provider_id.into_inner(),
-        provider_type: provider_type.into_inner(),
         model,
-        language: None,
-        prompt: None,
-        runtime: None,
-        keep_loaded_secs: None,
+        ..ProviderInvocation::new(id, protocol)
     })
+}
+
+async fn read_model(
+    store: &dyn CredentialStore,
+    slot: ProviderSlot,
+    scope: Option<String>,
+) -> Result<Option<String>, BackendError> {
+    let (namespace, account) = match slot {
+        ProviderSlot::Asr => (CredentialNamespace::Asr, ASR_MODEL_ACCOUNT),
+        ProviderSlot::Llm => (CredentialNamespace::Llm, LLM_MODEL_ACCOUNT),
+        ProviderSlot::Omni => (CredentialNamespace::Omni, OMNI_MODEL_ACCOUNT),
+    };
+    let key = CredentialKey::new(namespace, scope, account)?;
+    Ok(optional(store.read(key).await)?
+        .map(crate::credentials::SecretValue::into_exposed)
+        .filter(|value| !value.trim().is_empty()))
 }
 
 pub(crate) async fn resolve_selection_text_provider(
@@ -150,65 +181,27 @@ pub(crate) async fn resolve_active_omni_provider_invocation(
     credential_store: &Arc<dyn CredentialStore>,
     preference_fallback: &str,
 ) -> Result<ProviderInvocation, BackendError> {
-    let mut invocation = resolve_session_provider(
-        credential_store,
-        ProviderSlot::Omni,
-        preference_fallback,
-    )
-    .await?;
-    if invocation
-        .model
-        .as_deref()
-        .is_none_or(|model| model.trim().is_empty())
-    {
-        invocation.model = read_scoped_omni_model(credential_store, &invocation.provider_id).await?;
-    }
-    Ok(invocation)
+    resolve_session_provider(credential_store, ProviderSlot::Omni, preference_fallback).await
 }
 
 pub(crate) async fn resolve_omni_provider_invocation(
     credential_store: &Arc<dyn CredentialStore>,
     provider_id: &str,
 ) -> Result<ProviderInvocation, BackendError> {
-    let channel_id = ProviderChannelId::new(provider_id)?;
-    let provider_type = ProviderType::new(provider_id)?;
-    // An unscoped read targets the active channel. Leave the recorded channel's
-    // model unset so the provider builder can apply its own default.
-    let model = read_scoped_omni_model(credential_store, channel_id.as_str()).await?;
-    Ok(ProviderInvocation {
-        provider_id: channel_id.into_inner(),
-        provider_type: provider_type.into_inner(),
-        model,
-        language: None,
-        prompt: None,
-        runtime: None,
-        keep_loaded_secs: None,
-    })
-}
-
-async fn read_scoped_omni_model(
-    credential_store: &Arc<dyn CredentialStore>,
-    provider_id: &str,
-) -> Result<Option<String>, BackendError> {
-    let key = CredentialKey::new(
-        CredentialNamespace::Omni,
-        Some(provider_id.to_string()),
-        OMNI_MODEL_ACCOUNT,
-    )?;
-    match credential_store.read(key).await {
-        Ok(value) => Ok(value
-            .map(crate::credentials::SecretValue::into_exposed)
-            .filter(|model| !model.trim().is_empty())),
-        Err(error) if error.code == BackendErrorCode::Unsupported => Ok(None),
-        Err(error) => Err(error),
-    }
+    scoped_invocation(
+        credential_store.as_ref(),
+        ProviderSlot::Omni,
+        provider_id.into(),
+        provider_id.into(),
+    )
+    .await
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::credentials::{
-        ChannelMutation, ChannelMutationResult, ChannelSummary, CredentialDirectory,
+        ChannelKind, ChannelMutation, ChannelMutationResult, ChannelSummary, CredentialDirectory,
         CredentialMetadata, CredentialMetadataStore, InMemoryCredentialStore, SecretValue,
     };
 

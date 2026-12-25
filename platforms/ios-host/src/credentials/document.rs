@@ -13,9 +13,7 @@ use openless_core::credentials::{
 use openless_core::errors::{BackendError, BackendErrorCode};
 use openless_core::omni::realtime_options::{RealtimeAuthMode, RealtimeOptions};
 use openless_core::provider_rules::{self, CredentialConfiguration};
-use openless_core::shared_types::{
-    effective_pipeline_mode, CredentialsStatus, PipelineMode, UserPreferences,
-};
+use openless_core::shared_types::{effective_pipeline_mode, CredentialsStatus, UserPreferences};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::{Map, Value};
 use zeroize::{Zeroize, Zeroizing};
@@ -408,7 +406,7 @@ impl VaultDocument {
             }
         }
 
-        let mut active_asr = self.metadata.inner().active_provider(ProviderSlot::Asr);
+        let mut active_asr = self.metadata.inner().selected_provider(ProviderSlot::Asr);
         let legacy_active_asr = legacy.metadata.inner().active_provider(ProviderSlot::Asr);
         let legacy_asr_valid = !legacy_active_asr.is_empty()
             && !is_foreign_local_asr_channel(&legacy_active_asr, &legacy_active_asr)
@@ -428,7 +426,7 @@ impl VaultDocument {
             metadata_changed = true;
         }
 
-        let mut active_llm = self.metadata.inner().active_provider(ProviderSlot::Llm);
+        let mut active_llm = self.metadata.inner().selected_provider(ProviderSlot::Llm);
         let legacy_active_llm = legacy.metadata.inner().active_provider(ProviderSlot::Llm);
         if active_llm.is_empty() && !legacy_active_llm.is_empty() {
             active_llm = legacy_active_llm;
@@ -448,6 +446,10 @@ impl VaultDocument {
                 .revision()
                 .max(legacy.metadata.revision())
                 .saturating_add(1);
+            // Imported channels have an independent order space. Apply the
+            // migration winner once so a tie with a seeded row cannot steal it.
+            openless_core::credentials::promote_channel(&mut asr_channels, &active_asr);
+            openless_core::credentials::promote_channel(&mut llm_channels, &active_llm);
             self.metadata.replace_inner(CredentialMetadata::from_parts(
                 asr_channels,
                 llm_channels,
@@ -496,6 +498,34 @@ impl VaultDocument {
         }
 
         changed
+    }
+
+    pub(super) fn selection(
+        &self,
+        slot: ProviderSlot,
+        fallback: &str,
+    ) -> openless_core::credentials::Selection {
+        use openless_core::credentials::Selection;
+        let mut selection = self.metadata.inner().selection(slot, fallback);
+        if slot == ProviderSlot::Omni {
+            if let Selection::Active(binding) = &mut selection {
+                if let Some(row) = self
+                    .omni_channels
+                    .iter()
+                    .find(|row| row.id == binding.channel_id)
+                {
+                    if !row.provider_type.is_empty() {
+                        binding.provider_type.clone_from(&row.provider_type);
+                    }
+                    if !row.enabled {
+                        return Selection::Disabled {
+                            provider_type: binding.provider_type.clone(),
+                        };
+                    }
+                }
+            }
+        }
+        selection
     }
 
     pub(super) fn list_omni_channels(&self) -> Vec<OmniChannelRecord> {
@@ -770,78 +800,25 @@ pub(super) fn compute_status(
         preferences.pipeline_mode,
     );
 
-    let asr_channels = doc.metadata.inner().list_channels(ChannelKind::Asr);
-    let active_asr_id = {
-        let id = doc.metadata.inner().active_provider(ProviderSlot::Asr);
-        if id.is_empty() {
-            preferences.active_asr_provider.clone()
-        } else {
-            id
-        }
-    };
-    let active_asr_record = asr_channels.iter().find(|c| c.id == active_asr_id);
-    let active_asr_enabled = active_asr_record.is_none_or(|c| c.enabled);
-    let active_asr_type = active_asr_record
-        .map(|c| c.provider_type.as_str())
-        .unwrap_or(active_asr_id.as_str());
-
-    let llm_channels = doc.metadata.inner().list_channels(ChannelKind::Llm);
-    let active_llm_id = {
-        let id = doc.metadata.inner().active_provider(ProviderSlot::Llm);
-        if id.is_empty() {
-            preferences.active_llm_provider.clone()
-        } else {
-            id
-        }
-    };
-    let active_llm_record = llm_channels.iter().find(|c| c.id == active_llm_id);
-    let active_llm_enabled = active_llm_record.is_none_or(|c| c.enabled);
-    let active_llm_type = active_llm_record
-        .map(|c| c.provider_type.as_str())
-        .unwrap_or(active_llm_id.as_str());
-
-    let active_omni_id = {
-        let id = doc.metadata.inner().active_provider(ProviderSlot::Omni);
-        if id.is_empty() {
-            preferences.active_omni_provider.clone()
-        } else {
-            id
-        }
-    };
-    let active_omni_record = doc.omni_channels.iter().find(|c| c.id == active_omni_id);
-    let active_omni_enabled = active_omni_record.is_none_or(|c| c.enabled);
-    let active_omni_type = active_omni_record
-        .map(|c| c.provider_type.as_str())
-        .filter(|t| !t.is_empty())
-        .unwrap_or(active_omni_id.as_str());
-
+    let asr = doc.selection(ProviderSlot::Asr, &preferences.active_asr_provider);
+    let llm = doc.selection(ProviderSlot::Llm, &preferences.active_llm_provider);
+    let omni = doc.selection(ProviderSlot::Omni, &preferences.active_omni_provider);
     let local_ready = matches!(
-        active_asr_type,
+        asr.provider_type(),
         IOS_SENSEVOICE_PROVIDER_TYPE | APPLE_SPEECH_PROVIDER_TYPE
     )
     .then_some(true);
-    let asr_cfg = build_credential_configuration(doc, CredentialNamespace::Asr, &active_asr_id);
-    let asr_configured = active_asr_enabled
-        && provider_rules::asr_configured(active_asr_type, &asr_cfg, local_ready);
-
-    let llm_cfg = build_credential_configuration(doc, CredentialNamespace::Llm, &active_llm_id);
-    let llm_configured = !active_llm_id.is_empty()
-        && active_llm_enabled
-        && provider_rules::llm_configured(active_llm_type, &llm_cfg);
-
-    let omni_cfg = build_credential_configuration(doc, CredentialNamespace::Omni, &active_omni_id);
-    let omni_configured = pipeline_mode == PipelineMode::Multimodal
-        && !active_omni_id.is_empty()
-        && active_omni_enabled
-        && provider_rules::omni_configured(active_omni_type, &omni_cfg);
-
-    CredentialsStatus {
-        asr_configured,
-        llm_configured,
+    let asr_cfg = build_credential_configuration(doc, CredentialNamespace::Asr, asr.channel_id());
+    let llm_cfg = build_credential_configuration(doc, CredentialNamespace::Llm, llm.channel_id());
+    let omni_cfg =
+        build_credential_configuration(doc, CredentialNamespace::Omni, omni.channel_id());
+    provider_rules::credentials_status(
         pipeline_mode,
-        omni_configured,
-        ..CredentialsStatus::default()
-    }
+        (asr.provider_type(), &asr_cfg),
+        (llm.provider_type(), &llm_cfg),
+        (omni.provider_type(), &omni_cfg),
+        local_ready,
+    )
 }
 
 pub(super) fn channel_public_summary(

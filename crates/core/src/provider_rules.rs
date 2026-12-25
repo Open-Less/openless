@@ -552,6 +552,34 @@ pub struct CredentialConfiguration {
     pub omni_model: bool,
 }
 
+/// Host adapters provide facts for the selected scope, never a secret or a channel ID.
+/// The same protocol and pipeline rules feed settings, onboarding and runtime readiness.
+pub fn credentials_status(
+    pipeline_mode: crate::shared_types::PipelineMode,
+    asr: (&str, &CredentialConfiguration),
+    llm: (&str, &CredentialConfiguration),
+    omni: (&str, &CredentialConfiguration),
+    local_asr_ready: Option<bool>,
+) -> crate::CredentialsStatus {
+    let (asr_type, asr_credentials) = asr;
+    let (llm_type, llm_credentials) = llm;
+    let (omni_type, omni_credentials) = omni;
+    let llm_ready = !llm_type.is_empty() && llm_configured(llm_type, llm_credentials);
+    crate::CredentialsStatus {
+        active_asr_provider: asr_type.into(),
+        active_llm_provider: llm_type.into(),
+        pipeline_mode,
+        asr_configured: !asr_type.is_empty()
+            && asr_configured(asr_type, asr_credentials, local_asr_ready),
+        llm_configured: llm_ready,
+        omni_configured: pipeline_mode == crate::shared_types::PipelineMode::Multimodal
+            && !omni_type.is_empty()
+            && omni_configured(omni_type, omni_credentials),
+        volcengine_configured: asr_type == "volcengine" && volcengine_configured(asr_credentials),
+        ark_configured: llm_ready,
+    }
+}
+
 pub fn volcengine_configured(configuration: &CredentialConfiguration) -> bool {
     use crate::asr::volcengine::VolcengineAuthMode;
 

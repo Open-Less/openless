@@ -337,11 +337,11 @@ impl Workspace {
             "mode" => main = main.child(self.guide_mode(cx)),
             "recognition" | "polish" => {
                 let (route, configured) = if step == "polish" {
-                    ("llm", self.services.llm_configured)
+                    ("llm", self.services.polish_ready())
                 } else if self.multimodal() {
-                    ("omni", self.services.omni_configured)
+                    ("omni", self.services.recognition_ready())
                 } else {
-                    ("asr", self.services.asr_configured)
+                    ("asr", self.services.recognition_ready())
                 };
                 let setup_docs_url = self.guide_setup_docs_url();
                 let deepseek_key_label = || -> SharedString {

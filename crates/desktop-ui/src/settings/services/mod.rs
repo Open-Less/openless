@@ -72,6 +72,13 @@ struct Directory {
     llm: Vec<list::Channel>,
 }
 impl Directory {
+    fn active_id(&self, kind: Kind) -> Option<&str> {
+        openless_core::credentials::first_enabled_channel(
+            self.rows(kind).iter().map(|row| &row.value),
+        )
+        .map(|channel| channel.id.as_str())
+    }
+
     fn rows(&self, kind: Kind) -> &[list::Channel] {
         if kind == Kind::Llm {
             &self.llm
@@ -380,35 +387,24 @@ impl Workspace {
                 .w_full()
                 .flex_wrap()
                 .children(
-                tabs.into_iter()
-                    .filter(|id| {
-                        *id != "models"
-                            || cfg!(target_os = "macos")
-                            || self
-                                .desktop
-                                .core
-                                .platform_profile()
-                                .capabilities
-                                .supports_local_asr
-                    })
-                    .map(|id| {
-                        let title = self.t(&format!("modal.serviceViews.{id}"));
-                        let available =
-                            self.uses_view(id) || (id == "models" && cfg!(target_os = "macos"));
-                        let missing =
-                            match id {
-                                "llm" => !self
-                                    .settings
-                                    .services
-                                    .directory
-                                    .llm
-                                    .iter()
-                                    .any(|v| v.value.enabled),
-                                "asr" => {
-                                    !self.settings.services.directory.asr.iter().any(|v| {
-                                        v.value.enabled && !retired(&v.value.provider_type)
-                                    })
-                                }
+                    tabs.into_iter()
+                        .filter(|id| {
+                            *id != "models"
+                                || cfg!(target_os = "macos")
+                                || self
+                                    .desktop
+                                    .core
+                                    .platform_profile()
+                                    .capabilities
+                                    .supports_local_asr
+                        })
+                        .map(|id| {
+                            let title = self.t(&format!("modal.serviceViews.{id}"));
+                            let available =
+                                self.uses_view(id) || (id == "models" && cfg!(target_os = "macos"));
+                            let missing = match id {
+                                "llm" => !self.services.llm_configured,
+                                "asr" => !self.services.asr_configured,
                                 _ => false,
                             } && available
                                 && self.settings.services.loaded;

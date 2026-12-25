@@ -286,13 +286,16 @@ impl IosCredentialStore {
             .project(|doc| build_credential_configuration(doc, namespace, channel_id))
     }
 
-    pub fn cached_endpoint(
-        &self,
-        namespace: CredentialNamespace,
-        channel_id: &str,
-    ) -> Option<String> {
-        self.vault
-            .project(|doc| cached_endpoint(doc, namespace, channel_id))
+    pub fn selected_endpoint(&self, slot: ProviderSlot, fallback: &str) -> Option<String> {
+        let namespace = match slot {
+            ProviderSlot::Llm => CredentialNamespace::Llm,
+            ProviderSlot::Omni => CredentialNamespace::Omni,
+            ProviderSlot::Asr => return None,
+        };
+        self.vault.project(|doc| {
+            let selected = doc.selection(slot, fallback);
+            cached_endpoint(doc, namespace, selected.channel_id())
+        })
     }
 
     #[cfg(test)]
@@ -508,12 +511,23 @@ impl CredentialStore for IosCredentialStore {
         })
     }
 
+    fn provider_selection<'a>(
+        &'a self,
+        slot: ProviderSlot,
+        preference: &'a str,
+    ) -> BoxFuture<'a, Result<openless_core::credentials::Selection, BackendError>> {
+        let fallback = preference.to_owned();
+        read_async(Arc::clone(&self.vault), move |doc| {
+            doc.selection(slot, &fallback)
+        })
+    }
+
     fn active_provider(
         &self,
         slot: ProviderSlot,
     ) -> BoxFuture<'static, Result<String, BackendError>> {
         read_async(Arc::clone(&self.vault), move |doc| {
-            doc.metadata.inner().active_provider(slot)
+            doc.selection(slot, "").channel_id().into()
         })
     }
 

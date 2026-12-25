@@ -14,8 +14,8 @@ use openless_core::{OpenLessBackend, SettingsUpdateOptions};
 use serde_json::{json, Value};
 
 use crate::credentials::{
-    IosCredentialStore, OmniChannelRecord, APPLE_SPEECH_CHANNEL_ID, APPLE_SPEECH_PROVIDER_TYPE,
-    IOS_SENSEVOICE_CHANNEL_ID, IOS_SENSEVOICE_PROVIDER_TYPE,
+    IosCredentialStore, OmniChannelRecord, APPLE_SPEECH_CHANNEL_ID, IOS_SENSEVOICE_CHANNEL_ID,
+    IOS_SENSEVOICE_PROVIDER_TYPE,
 };
 use crate::voice::evaluate_polish_translate_capabilities;
 
@@ -27,45 +27,18 @@ pub async fn ensure_initial_provider_defaults(
     credentials: &IosCredentialStore,
 ) -> Result<(), BackendError> {
     credentials.ensure_local_asr_channels().await?;
-    let channels = credentials.list_channels(ChannelKind::Asr).await?;
-    let current_active = credentials.active_provider(ProviderSlot::Asr).await?;
-    let (prefs, revision) = backend.settings_snapshot();
-
-    let active_valid =
-        !current_active.is_empty() && channels.iter().any(|c| c.id == current_active && c.enabled);
-
-    if active_valid {
-        // Keep preferences mirrored to the authoritative active channel without changing selection.
-        if prefs.active_asr_provider != current_active {
-            let mut next = prefs;
-            next.active_asr_provider = current_active;
-            let _ = backend.update_settings(
-                next,
-                SettingsUpdateOptions::SETTINGS_DOCUMENT.at_revision(revision),
-                &openless_core::NoopSettingsRuntime,
-            );
-        }
-        return Ok(());
+    let selected = backend.active_provider(ProviderSlot::Asr).await?;
+    let (mut prefs, revision) = backend.settings_snapshot();
+    // Local channels are seeded by the vault. An empty selection after seeding
+    // means the user explicitly disabled every row, including Apple Speech.
+    if !selected.is_empty() && prefs.active_asr_provider != selected {
+        prefs.active_asr_provider = selected;
+        backend.update_settings(
+            prefs,
+            SettingsUpdateOptions::SETTINGS_DOCUMENT.at_revision(revision),
+            &openless_core::NoopSettingsRuntime,
+        )?;
     }
-
-    // If preferences already recorded a valid channel ID (e.g. restored before directory init),
-    // honor it instead of overriding with the cold-boot default.
-    if !prefs.active_asr_provider.is_empty()
-        && channels
-            .iter()
-            .any(|c| c.id == prefs.active_asr_provider && c.enabled)
-    {
-        backend
-            .set_active_provider(ProviderSlot::Asr, prefs.active_asr_provider)
-            .await?;
-        return Ok(());
-    }
-
-    // True first cold boot: default to Apple system speech (`apple-speech`).
-    // SenseVoice is downloaded on demand so fresh installs stay lean with zero model RAM overhead.
-    backend
-        .set_active_provider(ProviderSlot::Asr, APPLE_SPEECH_CHANNEL_ID.into())
-        .await?;
     Ok(())
 }
 
@@ -125,16 +98,6 @@ fn parse_credential_namespace(kind: &str) -> Result<CredentialNamespace, Backend
     }
 }
 
-fn is_local_asr(provider_type: &str, channel_id: &str) -> bool {
-    matches!(
-        provider_type,
-        IOS_SENSEVOICE_PROVIDER_TYPE | APPLE_SPEECH_PROVIDER_TYPE
-    ) || matches!(
-        channel_id,
-        IOS_SENSEVOICE_CHANNEL_ID | APPLE_SPEECH_CHANNEL_ID
-    )
-}
-
 fn auto_polish_enabled_for_preferences(backend: &OpenLessBackend) -> bool {
     let prefs = backend.get_preferences();
     if let Ok(pack) = backend.get_active_style_pack(&prefs.active_style_pack_id) {
@@ -155,9 +118,9 @@ pub async fn list_providers(
 ) -> Result<Value, BackendError> {
     credentials.ensure_local_asr_channels().await?;
     let prefs = backend.get_preferences();
-    let active_asr = credentials.active_provider(ProviderSlot::Asr).await?;
-    let active_llm = credentials.active_provider(ProviderSlot::Llm).await?;
-    let active_omni = credentials.active_provider(ProviderSlot::Omni).await?;
+    let active_asr = backend.active_provider(ProviderSlot::Asr).await?;
+    let active_llm = backend.active_provider(ProviderSlot::Llm).await?;
+    let active_omni = backend.active_provider(ProviderSlot::Omni).await?;
 
     let asr_channels = credentials.list_channels(ChannelKind::Asr).await?;
     let llm_channels = credentials.list_channels(ChannelKind::Llm).await?;
@@ -168,7 +131,7 @@ pub async fn list_providers(
         .map(|ch| {
             let (public_cfg, has_secret) =
                 credentials.channel_public_summary(SyncNamespace::Asr, &ch.id);
-            let local = is_local_asr(&ch.provider_type, &ch.id);
+            let local = crate::voice::native_provider_wire_name(&ch.provider_type).is_some();
             let cfg = credentials.credential_configuration(CredentialNamespace::Asr, &ch.id);
             let configured =
                 provider_rules::asr_configured(&ch.provider_type, &cfg, local.then_some(true));
@@ -243,8 +206,7 @@ pub async fn list_providers(
 
     let pipeline_mode =
         effective_pipeline_mode(prefs.multimodal_pipeline_enabled, prefs.pipeline_mode);
-    let (can_polish, can_translate) =
-        evaluate_polish_translate_capabilities(backend, credentials).await;
+    let (can_polish, can_translate) = evaluate_polish_translate_capabilities(backend).await;
     let auto_polish = auto_polish_enabled_for_preferences(backend);
 
     Ok(json!({
@@ -254,7 +216,7 @@ pub async fn list_providers(
         "activeAsrProvider": active_asr,
         "activeLlmProvider": active_llm,
         "activeOmniProvider": active_omni,
-        "pipelineMode": if pipeline_mode == PipelineMode::Multimodal { "multimodal" } else { "traditional" },
+        "pipelineMode": pipeline_mode,
         "autoPolishEnabled": auto_polish,
         "canPolish": can_polish,
         "canTranslate": can_translate,
@@ -267,9 +229,9 @@ pub async fn get_provider_summary(
 ) -> Result<Value, BackendError> {
     credentials.ensure_local_asr_channels().await?;
     let prefs = backend.get_preferences();
-    let active_asr_id = credentials.active_provider(ProviderSlot::Asr).await?;
-    let active_llm_id = credentials.active_provider(ProviderSlot::Llm).await?;
-    let active_omni_id = credentials.active_provider(ProviderSlot::Omni).await?;
+    let active_asr_id = backend.active_provider(ProviderSlot::Asr).await?;
+    let active_llm_id = backend.active_provider(ProviderSlot::Llm).await?;
+    let active_omni_id = backend.active_provider(ProviderSlot::Omni).await?;
 
     let asr_channels = credentials.list_channels(ChannelKind::Asr).await?;
     let llm_channels = credentials.list_channels(ChannelKind::Llm).await?;
@@ -278,8 +240,7 @@ pub async fn get_provider_summary(
     let pipeline_mode =
         effective_pipeline_mode(prefs.multimodal_pipeline_enabled, prefs.pipeline_mode);
     let uses_omni = pipeline_mode == PipelineMode::Multimodal;
-    let (can_polish, can_translate) =
-        evaluate_polish_translate_capabilities(backend, credentials).await;
+    let (can_polish, can_translate) = evaluate_polish_translate_capabilities(backend).await;
     let auto_polish = auto_polish_enabled_for_preferences(backend);
 
     let active_asr = asr_channels
@@ -292,7 +253,7 @@ pub async fn get_provider_summary(
                 "providerType": ch.provider_type,
                 "name": ch.name,
                 "model": cfg.get("asr.model").cloned().unwrap_or_default(),
-                "isLocal": is_local_asr(&ch.provider_type, &ch.id),
+                "isLocal": crate::voice::native_provider_wire_name(&ch.provider_type).is_some(),
             })
         });
     let active_llm = llm_channels
@@ -337,14 +298,10 @@ pub async fn get_provider_summary(
         (
             ch.id.clone(),
             title,
-            is_local_asr(&ch.provider_type, &ch.id),
+            crate::voice::native_provider_wire_name(&ch.provider_type).is_some(),
         )
     } else {
-        (
-            APPLE_SPEECH_CHANNEL_ID.into(),
-            "Apple 语音识别".into(),
-            true,
-        )
+        (String::new(), String::new(), false)
     };
 
     let styles = backend
@@ -387,7 +344,7 @@ pub async fn get_provider_summary(
         "availableStyles": available_styles,
         "defaultTranslationLanguage": default_translation_language,
         "translationTargets": translation_targets,
-        "pipelineMode": if uses_omni { "multimodal" } else { "traditional" },
+        "pipelineMode": pipeline_mode,
     }))
 }
 

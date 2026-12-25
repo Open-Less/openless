@@ -184,10 +184,7 @@ impl Workspace {
         if self.page != Page::Overview || self.has_dialog() || startup.dismissed {
             return;
         }
-        let configured = match self.services.pipeline_mode {
-            PipelineMode::Multimodal => self.services.omni_configured,
-            _ => self.services.llm_configured && self.services.asr_configured,
-        };
+        let configured = self.services.setup_complete();
         let new = !startup.finished
             && startup
                 .progress
@@ -394,7 +391,6 @@ impl Workspace {
             "recognition" | "polish" => {
                 let core = self.desktop.core.clone();
                 let current = step.to_owned();
-                let multi = self.multimodal();
                 self.guide.checking = true;
                 self.work(
                     cx,
@@ -406,12 +402,9 @@ impl Workspace {
                         }
                         match result {
                             Ok(status)
-                                if if current == "polish" {
-                                    status.llm_configured
-                                } else if multi {
-                                    status.omni_configured
-                                } else {
-                                    status.asr_configured
+                                if match current.as_str() {
+                                    "polish" => status.polish_ready(),
+                                    _ => status.recognition_ready(),
                                 } =>
                             {
                                 s.services = status;

@@ -4,7 +4,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::OnceLock;
 
 use openless_core::credentials::{
-    ChannelMutation, ChannelMutationResult, CredentialKey, SecretValue,
+    ChannelKind, ChannelMutation, ChannelMutationResult, CredentialKey, CredentialNamespace,
+    CredentialStore, SecretValue,
 };
 use openless_core::ports::PolishOutput;
 use openless_core::{
@@ -13,6 +14,19 @@ use openless_core::{
 };
 
 use crate::credentials::MemoryVaultStorage;
+
+#[test]
+fn native_speech_routing_depends_only_on_protocol() {
+    assert_eq!(
+        native_provider_wire_name("apple-speech"),
+        Some(APPLE_SPEECH_CHANNEL_ID)
+    );
+    assert_eq!(native_provider_wire_name("volcengine"), None);
+    assert_eq!(
+        native_provider_wire_name(IOS_SENSEVOICE_PROVIDER_TYPE),
+        Some(IOS_SENSEVOICE_CHANNEL_ID)
+    );
+}
 
 fn temp_dir(label: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!(

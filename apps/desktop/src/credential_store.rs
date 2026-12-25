@@ -150,8 +150,10 @@ impl openless_core::CredentialStore for SystemCredentialStore {
                 preferences.multimodal_pipeline_enabled,
                 preferences.pipeline_mode,
             );
+            let sherpa_model = preferences.sherpa_onnx_model.clone();
             let snapshot = CredentialsVault::configuration_snapshot_async(
                 pipeline_mode == openless_core::shared_types::PipelineMode::Multimodal,
+                preferences,
             )
             .await
             .map_err(credential_persistence_error)?;
@@ -164,7 +166,7 @@ impl openless_core::CredentialStore for SystemCredentialStore {
                     build_credentials_status(
                         snapshot,
                         pipeline_mode,
-                        preferences.sherpa_onnx_model,
+                        sherpa_model,
                         model_store.as_deref(),
                     )
                 })
@@ -179,7 +181,7 @@ impl openless_core::CredentialStore for SystemCredentialStore {
                 Ok(build_credentials_status(
                     snapshot,
                     pipeline_mode,
-                    preferences.sherpa_onnx_model,
+                    sherpa_model,
                     model_store.as_deref(),
                 ))
             }
@@ -353,27 +355,13 @@ fn build_credentials_status(
         active_llm_provider == openless_core::polish::CODEX_OAUTH_PROVIDER_ID
             && CodexOAuthCredentials::load_default().is_ok(),
     );
-    let volcengine_configured =
-        openless_core::provider_rules::volcengine_configured(&configuration);
-    let asr_configured = openless_core::provider_rules::asr_configured(
-        &active_asr_provider,
-        &configuration,
-        local_asr_configured(&active_asr_provider, model_store, Some(&sherpa_model)),
-    );
-    let llm_configured =
-        openless_core::provider_rules::llm_configured(&active_llm_provider, &configuration);
-    let omni_configured = pipeline_mode == openless_core::shared_types::PipelineMode::Multimodal
-        && omni_configured_for_active_provider(&snap);
-    CredentialsStatus {
-        active_asr_provider,
-        active_llm_provider,
+    openless_core::provider_rules::credentials_status(
         pipeline_mode,
-        asr_configured,
-        llm_configured,
-        omni_configured,
-        volcengine_configured,
-        ark_configured: llm_configured,
-    }
+        (&active_asr_provider, &configuration),
+        (&active_llm_provider, &configuration),
+        (&snap.active_omni_provider, &configuration),
+        local_asr_configured(&active_asr_provider, model_store, Some(&sherpa_model)),
+    )
 }
 
 fn read_vault_credential_async(
@@ -641,24 +629,6 @@ fn configured(field: &Option<String>) -> bool {
         .unwrap_or(false)
 }
 
-pub(crate) fn omni_configured_for_active_provider(snap: &CredentialsSnapshot) -> bool {
-    let realtime =
-        openless_core::provider_rules::is_realtime_omni_provider(&snap.active_omni_provider);
-    let explicit_headers = realtime
-        && snap.omni_realtime_auth_mode.unwrap_or_default()
-            == openless_core::omni::realtime_options::RealtimeAuthMode::Headers;
-    let mut configuration = credential_configuration(snap, "", false);
-    if explicit_headers {
-        configuration.omni_api_key = true;
-    }
-    let descriptor_configured =
-        openless_core::provider_rules::omni_configured(&snap.active_omni_provider, &configuration);
-    if !descriptor_configured || !realtime {
-        return descriptor_configured;
-    }
-    explicit_headers || configured(&snap.omni_api_key)
-}
-
 fn credential_configuration(
     snap: &CredentialsSnapshot,
     llm_provider: &str,
@@ -692,7 +662,11 @@ fn credential_configuration(
         ),
         llm_model: configured(&snap.ark_model_id),
         codex_oauth,
-        omni_api_key: configured(&snap.omni_api_key),
+        omni_api_key: configured(&snap.omni_api_key)
+            || (openless_core::provider_rules::is_realtime_omni_provider(
+                &snap.active_omni_provider,
+            ) && snap.omni_realtime_auth_mode.unwrap_or_default()
+                == openless_core::omni::realtime_options::RealtimeAuthMode::Headers),
         omni_endpoint: configured(&snap.omni_endpoint),
         omni_model: configured(&snap.omni_model),
     }

@@ -1041,6 +1041,42 @@ fn sync_restore_preserves_local_sensevoice_selection_and_local_channel_records()
 }
 
 #[test]
+fn restored_status_uses_the_enabled_channel_protocol_and_never_resurrects_apple() {
+    let mut doc = document::VaultDocument::empty_migrated();
+    for enabled in [true, false] {
+        doc.metadata.replace_inner(CredentialMetadata::from_parts(
+            vec![openless_core::ChannelSummary {
+                id: "old-cloud-id".into(),
+                name: "Speech".into(),
+                provider_type: APPLE_SPEECH_PROVIDER_TYPE.into(),
+                enabled,
+                order: 2,
+                last_test: None,
+            }],
+            vec![],
+            "stale",
+            "",
+            "",
+            1,
+        ));
+        let prefs = UserPreferences {
+            active_asr_provider: APPLE_SPEECH_CHANNEL_ID.into(),
+            ..UserPreferences::default()
+        };
+        let status = document::compute_status(&doc, &prefs);
+        assert_eq!(status.asr_configured, enabled);
+        assert_eq!(
+            status.active_asr_provider,
+            if enabled {
+                APPLE_SPEECH_PROVIDER_TYPE
+            } else {
+                ""
+            }
+        );
+    }
+}
+
+#[test]
 fn status_reports_pipeline_mode_and_gates_omni_and_disabled_channels() {
     let store = IosCredentialStore::in_memory().unwrap();
     block_on(async {
@@ -1203,7 +1239,7 @@ fn background_reads_do_not_block_on_inflight_keychain_writes() {
 
     // Concurrent background reads must complete immediately without blocking on save().
     assert_eq!(
-        store.cached_endpoint(CredentialNamespace::Llm, "openai"),
+        store.selected_endpoint(ProviderSlot::Llm, "openai"),
         Some("https://api.openai.com/v1".into())
     );
     assert_eq!(

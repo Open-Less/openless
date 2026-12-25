@@ -992,11 +992,20 @@ impl CredentialsVault {
 
     pub(crate) fn configuration_snapshot_async(
         include_omni: bool,
+        preferences: openless_core::UserPreferences,
     ) -> BoxFuture<'static, Result<CredentialConfigurationSnapshot>> {
-        read_credentials_async(move |root| Ok(configuration_snapshot_from_root(root, include_omni)))
+        read_credentials_async(move |root| {
+            Ok(configuration_snapshot_from_root(
+                root,
+                include_omni,
+                &preferences,
+            ))
+        })
     }
 
-    pub(crate) fn get_async(account: CredentialAccount) -> BoxFuture<'static, Result<Option<String>>> {
+    pub(crate) fn get_async(
+        account: CredentialAccount,
+    ) -> BoxFuture<'static, Result<Option<String>>> {
         read_credentials_async(move |root| Ok(lookup_account(root, account)))
     }
 

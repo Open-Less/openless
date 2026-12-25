@@ -14,7 +14,7 @@ use parking_lot::Mutex;
 
 use super::accounts::{
     apply_credential_metadata, configuration_snapshot_with, credential_metadata,
-    credentials_snapshot, llm_extra_headers_json, llm_temperature_string, lookup_account,
+    llm_extra_headers_json, llm_temperature_string, lookup_account,
     lookup_marketplace_github_token, lookup_omni_account, omni_extra_headers,
     omni_extra_headers_json, omni_realtime_options_json, omni_temperature_string,
     parse_extra_headers_json, parse_llm_temperature, parse_omni_extra_headers_for_provider,
@@ -879,7 +879,9 @@ fn debug_formatting_and_error_diagnostics_never_leak_secrets_or_paths() {
         },
     );
     write_marketplace_github_token(&mut root, Some(canary.into()));
-    let snap = credentials_snapshot(&root, true);
+    let snap = configuration_snapshot_with(true, || Ok(root.clone()))
+        .unwrap()
+        .credentials;
 
     assert!(!format!("{root:?}").contains(canary));
     assert!(!format!("{snap:?}").contains(canary));
@@ -962,6 +964,51 @@ fn debug_formatting_and_error_diagnostics_never_leak_secrets_or_paths() {
 // =========================================================================
 // 5. Channel migration, accounts, Omni & Encrypted Sync regressions
 // =========================================================================
+
+#[test]
+fn restored_volcengine_api_key_stays_bound_to_the_enabled_channel() {
+    let mut root = root_with_secret("inactive");
+    root.providers
+        .asr
+        .get_mut("stable-channel")
+        .unwrap()
+        .channel
+        .enabled = false;
+    root.providers.asr.insert(
+        "foundry-local-whisper".into(),
+        CredsAsrEntry {
+            channel: ChannelMeta {
+                providerType: Some("volcengine".into()),
+                order: Some(2),
+                ..Default::default()
+            },
+            authMode: Some("api_key".into()),
+            volcengineApiKey: Some("configured".into()),
+            model: Some("bigasr".into()),
+            ..Default::default()
+        },
+    );
+    for enabled in [true, false] {
+        root.providers
+            .asr
+            .get_mut("foundry-local-whisper")
+            .unwrap()
+            .channel
+            .enabled = enabled;
+        let snapshot = configuration_snapshot_with(false, || Ok(root.clone())).unwrap();
+        assert_eq!(
+            snapshot.active_asr_provider,
+            if enabled { "volcengine" } else { "" }
+        );
+        assert_eq!(
+            snapshot.credentials.asr_model.as_deref(),
+            enabled.then_some("bigasr")
+        );
+        assert_eq!(snapshot.credentials.volcengine_api_key.is_some(), enabled);
+        assert!(snapshot.credentials.asr_api_key.is_none());
+        assert_eq!(root.active.asr, "stable-channel");
+    }
+}
 
 #[test]
 fn channel_migration_and_metadata_cas_preserve_identities_and_secrets() {

@@ -1989,6 +1989,26 @@ pub struct CredentialsStatus {
     pub ark_configured: bool,
 }
 
+impl CredentialsStatus {
+    pub fn recognition_ready(&self) -> bool {
+        match self.pipeline_mode {
+            PipelineMode::Multimodal => self.omni_configured,
+            PipelineMode::Traditional | PipelineMode::Deepseek => self.asr_configured,
+        }
+    }
+
+    pub fn polish_ready(&self) -> bool {
+        match self.pipeline_mode {
+            PipelineMode::Multimodal => self.omni_configured,
+            PipelineMode::Traditional | PipelineMode::Deepseek => self.llm_configured,
+        }
+    }
+
+    pub fn setup_complete(&self) -> bool {
+        self.recognition_ready() && self.polish_ready()
+    }
+}
+
 /// Today's metrics shown on the Overview tab.
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]

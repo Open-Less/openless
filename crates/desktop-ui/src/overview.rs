@@ -324,9 +324,8 @@ impl Workspace {
         self.ready.hash(&mut h);
         self.history_unavailable.hash(&mut h);
         (self.services.pipeline_mode == PipelineMode::Multimodal).hash(&mut h);
-        self.services.omni_configured.hash(&mut h);
-        self.services.asr_configured.hash(&mut h);
-        self.services.llm_configured.hash(&mut h);
+        self.services.recognition_ready().hash(&mut h);
+        self.services.polish_ready().hash(&mut h);
         self.prefs.stacked_row_layout.hash(&mut h);
         self.lang.code.hash(&mut h);
         self.p.dark.hash(&mut h);
@@ -463,14 +462,17 @@ impl Workspace {
         let wrap_titles = metrics.iter().any(|(_, key, _, _)| {
             p.text_width(w, self.t(key), label_size, FontWeight::NORMAL) > tile_inner - 19.
         });
-        let services = row().hover_group("overview-services").gap(dp(8.)).when_else(
-            self.services.pipeline_mode == PipelineMode::Multimodal,
-            |d| d.child(status("omni", "sparkle", self.services.omni_configured)),
-            |d| {
-                d.child(status("asr", "mic", self.services.asr_configured))
-                    .child(status("llm", "text", self.services.llm_configured))
-            },
-        );
+        let services = row()
+            .hover_group("overview-services")
+            .gap(dp(8.))
+            .when_else(
+                self.services.pipeline_mode == PipelineMode::Multimodal,
+                |d| d.child(status("omni", "sparkle", self.services.recognition_ready())),
+                |d| {
+                    d.child(status("asr", "mic", self.services.recognition_ready()))
+                        .child(status("llm", "text", self.services.polish_ready()))
+                },
+            );
         col()
             .w_full()
             .when(!stacked, |d| d.h_full())

@@ -11,7 +11,7 @@ use std::time::Duration;
 
 use futures_util::future::BoxFuture;
 use openless_core::correction::apply_correction_rules;
-use openless_core::credentials::{ChannelKind, CredentialNamespace, CredentialStore, ProviderSlot};
+use openless_core::credentials::ProviderSlot;
 use openless_core::dictation_context::{
     DictationAudioSource, DictationContext, DictationOutputTarget, DictationStartOptions,
 };
@@ -961,15 +961,11 @@ impl TranscriptionSession for NativeTranscriptionSession {
     }
 }
 
-pub fn native_provider_wire_name(provider_type: &str, provider_id: &str) -> Option<&'static str> {
+pub fn native_provider_wire_name(provider_type: &str) -> Option<&'static str> {
     match provider_type {
         IOS_SENSEVOICE_PROVIDER_TYPE | IOS_SENSEVOICE_CHANNEL_ID => Some(IOS_SENSEVOICE_CHANNEL_ID),
         APPLE_SPEECH_PROVIDER_TYPE => Some(APPLE_SPEECH_CHANNEL_ID),
-        _ => match provider_id {
-            IOS_SENSEVOICE_CHANNEL_ID => Some(IOS_SENSEVOICE_CHANNEL_ID),
-            APPLE_SPEECH_CHANNEL_ID => Some(APPLE_SPEECH_CHANNEL_ID),
-            _ => None,
-        },
+        _ => None,
     }
 }
 
@@ -984,16 +980,15 @@ impl TranscriptionEngine for NativeTranscriptionEngine {
         let sessions = Arc::clone(&self.sessions);
         Box::pin(async move {
             let provider =
-                native_provider_wire_name(&context.asr.provider_type, &context.asr.provider_id)
-                    .ok_or_else(|| {
-                        BackendError::new(
-                            BackendErrorCode::Unsupported,
-                            format!(
-                                "unsupported native iOS transcription provider: {}",
-                                context.asr.provider_type
-                            ),
-                        )
-                    })?;
+                native_provider_wire_name(&context.asr.provider_type).ok_or_else(|| {
+                    BackendError::new(
+                        BackendErrorCode::Unsupported,
+                        format!(
+                            "unsupported native iOS transcription provider: {}",
+                            context.asr.provider_type
+                        ),
+                    )
+                })?;
             let session_label = sessions.client_label(session_id);
             let is_auxiliary = context.llm.provider_id == "auxiliary-unused-llm"
                 && !sessions.is_registered(session_id);
@@ -1046,108 +1041,14 @@ impl TextStreamSink for DiscardTextStream {
     }
 }
 
-/// Evaluates whether polish and translation intents can be executed using the
-/// ACTIVE pipeline mode's configured providers (Traditional -> enabled LLM channel;
-/// Multimodal -> enabled Omni channel). Never advertises false cross-pipeline capability.
-pub async fn evaluate_polish_translate_capabilities(
-    backend: &OpenLessBackend,
-    credentials: &IosCredentialStore,
-) -> (bool, bool) {
-    let prefs = backend.get_preferences();
-    let mode = effective_pipeline_mode(prefs.multimodal_pipeline_enabled, prefs.pipeline_mode);
-    match mode {
-        PipelineMode::Traditional | PipelineMode::Deepseek => {
-            if let Ok(status) = credentials.status(prefs.clone()).await {
-                if status.llm_configured {
-                    return (true, true);
-                }
-            }
-            if let Ok(llm_channels) = credentials.list_channels(ChannelKind::Llm).await {
-                for ch in llm_channels.into_iter().filter(|c| c.enabled) {
-                    let cfg = credentials.credential_configuration(CredentialNamespace::Llm, &ch.id);
-                    if provider_rules::llm_configured(&ch.provider_type, &cfg) {
-                        return (true, true);
-                    }
-                }
-            }
-            (false, false)
-        }
-        PipelineMode::Multimodal => {
-            if let Ok(status) = credentials.status(prefs.clone()).await {
-                if status.omni_configured {
-                    return (true, true);
-                }
-            }
-            for omni in credentials
-                .list_omni_channels()
-                .into_iter()
-                .filter(|c| c.enabled)
-            {
-                let ptype = if omni.provider_type.is_empty() {
-                    omni.id.as_str()
-                } else {
-                    omni.provider_type.as_str()
-                };
-                let cfg = credentials.credential_configuration(CredentialNamespace::Omni, &omni.id);
-                if provider_rules::omni_configured(ptype, &cfg) {
-                    return (true, true);
-                }
-            }
-            (false, false)
-        }
-    }
-}
-
-/// Ensures the active pipeline mode has a usable configured LLM (Traditional) or
-/// Omni (Multimodal) channel selected before polish or translation runs.
-async fn ensure_usable_polish_slot(
-    backend: &OpenLessBackend,
-    credentials: &IosCredentialStore,
-) -> Result<(), BackendError> {
-    let prefs = backend.get_preferences();
-    let mode = effective_pipeline_mode(prefs.multimodal_pipeline_enabled, prefs.pipeline_mode);
-    match mode {
-        PipelineMode::Traditional | PipelineMode::Deepseek => {
-            if let Ok(status) = credentials.status(prefs.clone()).await {
-                if status.llm_configured {
-                    return Ok(());
-                }
-            }
-            if let Ok(llm_channels) = credentials.list_channels(ChannelKind::Llm).await {
-                for ch in llm_channels.into_iter().filter(|c| c.enabled) {
-                    let cfg = credentials.credential_configuration(CredentialNamespace::Llm, &ch.id);
-                    if provider_rules::llm_configured(&ch.provider_type, &cfg) {
-                        let _ = backend.set_active_provider(ProviderSlot::Llm, ch.id).await;
-                        return Ok(());
-                    }
-                }
-            }
-        }
-        PipelineMode::Multimodal => {
-            if let Ok(status) = credentials.status(prefs.clone()).await {
-                if status.omni_configured {
-                    return Ok(());
-                }
-            }
-            for omni in credentials
-                .list_omni_channels()
-                .into_iter()
-                .filter(|c| c.enabled)
-            {
-                let ptype = if omni.provider_type.is_empty() {
-                    omni.id.as_str()
-                } else {
-                    omni.provider_type.as_str()
-                };
-                let cfg = credentials.credential_configuration(CredentialNamespace::Omni, &omni.id);
-                if provider_rules::omni_configured(ptype, &cfg) {
-                    let _ = backend.set_active_provider(ProviderSlot::Omni, omni.id).await;
-                    return Ok(());
-                }
-            }
-        }
-    }
-    Ok(())
+/// Capability checks are read-only. An unconfigured primary cannot silently
+/// transfer the user's text to a different, unapproved channel.
+pub async fn evaluate_polish_translate_capabilities(backend: &OpenLessBackend) -> (bool, bool) {
+    let ready = backend
+        .get_credentials_status()
+        .await
+        .is_ok_and(|status| status.polish_ready());
+    (ready, ready)
 }
 
 fn style_pack_uses_llm(pack: &openless_core::style_packs::StylePack) -> bool {
@@ -1400,17 +1301,13 @@ impl VoiceController {
         let is_translation =
             self.is_effective_translation(is_translation, resolved_target_language.as_deref());
         if is_translation {
-            let (_, can_translate) =
-                evaluate_polish_translate_capabilities(&self.backend, &self.credentials).await;
+            let (_, can_translate) = evaluate_polish_translate_capabilities(&self.backend).await;
             if !can_translate {
                 return Err(BackendError::new(
                     BackendErrorCode::InvalidState,
                     "translation requires a configured LLM or Omni provider",
                 ));
             }
-            ensure_usable_polish_slot(&self.backend, &self.credentials).await?;
-        } else if style_pack_id.as_deref() != Some("builtin.raw") {
-            let _ = ensure_usable_polish_slot(&self.backend, &self.credentials).await;
         }
 
         if let (Some(audio_path), Some(op)) = (staged_audio_path, staged_op) {
@@ -1465,12 +1362,13 @@ impl VoiceController {
         let prefs = self.backend.get_preferences();
         let mode = effective_pipeline_mode(prefs.multimodal_pipeline_enabled, prefs.pipeline_mode);
         let endpoint = match mode {
-            PipelineMode::Traditional | PipelineMode::Deepseek => self
+            PipelineMode::Traditional => self
                 .credentials
-                .cached_endpoint(CredentialNamespace::Llm, &prefs.active_llm_provider),
+                .selected_endpoint(ProviderSlot::Llm, &prefs.active_llm_provider),
+            PipelineMode::Deepseek => Some(openless_core::deepseek_suite::ENDPOINT.into()),
             PipelineMode::Multimodal => self
                 .credentials
-                .cached_endpoint(CredentialNamespace::Omni, &prefs.active_omni_provider),
+                .selected_endpoint(ProviderSlot::Omni, &prefs.active_omni_provider),
         };
         let Some(base_url) = endpoint else {
             return;
@@ -1661,8 +1559,7 @@ impl VoiceController {
         let is_translation =
             self.is_effective_translation(is_translation, resolved_target_language.as_deref());
         if is_translation {
-            let (_, can_translate) =
-                evaluate_polish_translate_capabilities(&self.backend, &self.credentials).await;
+            let (_, can_translate) = evaluate_polish_translate_capabilities(&self.backend).await;
             op.check_cancelled()?;
             if !can_translate {
                 return Err(BackendError::new(
@@ -1670,12 +1567,8 @@ impl VoiceController {
                     "translation requires a configured LLM or Omni provider",
                 ));
             }
-            ensure_usable_polish_slot(&self.backend, &self.credentials).await?;
-            op.check_cancelled()?;
-        } else if style_pack_id.as_deref() != Some("builtin.raw") {
-            let _ = ensure_usable_polish_slot(&self.backend, &self.credentials).await;
-            op.check_cancelled()?;
         }
+        op.check_cancelled()?;
 
         self.process_staged_audio_inner(
             client_session,
@@ -1842,7 +1735,7 @@ impl VoiceController {
         let target = resolve_explicit_translation_target(&self.backend, target_language);
         let is_translation = self.is_effective_translation(is_translation, target.as_deref());
         let (can_polish, can_translate) =
-            evaluate_polish_translate_capabilities(&self.backend, &self.credentials).await;
+            evaluate_polish_translate_capabilities(&self.backend).await;
         if let Some(ref op) = polish_op {
             op.check_cancelled()?;
         }
@@ -1852,13 +1745,6 @@ impl VoiceController {
                 "translation requires a configured LLM or Omni provider",
             ));
         }
-        if is_translation || can_polish {
-            let _ = ensure_usable_polish_slot(&self.backend, &self.credentials).await;
-            if let Some(ref op) = polish_op {
-                op.check_cancelled()?;
-            }
-        }
-
         let prefs = self.backend.get_preferences();
         let effective_style_id = style_pack_id
             .clone()

@@ -476,49 +476,18 @@ impl CredentialStore for LinuxCredentialStore {
         blocking(move || {
             let state = store.snapshot()?;
             let secrets = &store.secrets;
-            let active_channel = |kind, slot, fallback: String| {
-                let active = state.metadata.selected_provider(slot);
-                if state.metadata.list_channels(kind).is_empty() {
-                    non_empty(active).unwrap_or(fallback)
-                } else {
-                    active
-                }
-            };
-            let active_asr_provider = active_channel(
-                ChannelKind::Asr,
-                ProviderSlot::Asr,
-                preferences.active_asr_provider,
-            );
-            let active_llm_provider = active_channel(
-                ChannelKind::Llm,
-                ProviderSlot::Llm,
-                preferences.active_llm_provider,
-            );
-            let active_omni_provider =
-                non_empty(state.metadata.active_provider(ProviderSlot::Omni))
-                    .unwrap_or(preferences.active_omni_provider);
-            let provider_type = |kind, active: &str| {
-                state
-                    .metadata
-                    .list_channels(kind)
-                    .into_iter()
-                    .find(|channel| channel.id == active)
-                    .map(|channel| channel.provider_type)
-                    .unwrap_or_else(|| active.to_string())
-            };
-            let asr_provider_type = provider_type(ChannelKind::Asr, &active_asr_provider);
-            let llm_provider_type = provider_type(ChannelKind::Llm, &active_llm_provider);
+            let asr = state.metadata.selection(ProviderSlot::Asr, &preferences.active_asr_provider);
+            let llm = state.metadata.selection(ProviderSlot::Llm, &preferences.active_llm_provider);
+            let omni = state.metadata.selection(ProviderSlot::Omni, &preferences.active_omni_provider);
+            let active_asr_provider = asr.channel_id();
+            let active_llm_provider = llm.channel_id();
+            let active_omni_provider = omni.channel_id();
             let has = |namespace, provider: &str, account: &str| {
                 state.keys.iter().any(|key| {
                     key.namespace == namespace
                         && key.provider_id.as_deref().is_none_or(|id| id == provider)
                         && key.account == account
                 })
-            };
-            let volcengine_provider = if asr_provider_type == "volcengine" {
-                active_asr_provider.as_str()
-            } else {
-                "volcengine"
             };
             let setting = |namespace, provider: &str, account: &str| {
                 if provider.trim().is_empty() || !has(namespace, provider, account) {
@@ -529,27 +498,27 @@ impl CredentialStore for LinuxCredentialStore {
             };
             let llm_endpoint = setting(
                 CredentialNamespace::Llm,
-                &active_llm_provider,
+                active_llm_provider,
                 LLM_ENDPOINT_ACCOUNT,
             )?
             .map(SecretValue::into_exposed);
             let volcengine_auth_mode = setting(
                 CredentialNamespace::Asr,
-                volcengine_provider,
+                active_asr_provider,
                 VOLCENGINE_AUTH_MODE_ACCOUNT,
             )?
             .map(SecretValue::into_exposed);
             let volcengine_service = setting(
                 CredentialNamespace::Asr,
-                volcengine_provider,
+                active_asr_provider,
                 openless_core::credentials::VOLCENGINE_SERVICE_ACCOUNT,
             )?
             .map(SecretValue::into_exposed);
             let headers_auth =
-                openless_core::provider_rules::is_realtime_omni_provider(&active_omni_provider)
+                openless_core::provider_rules::is_realtime_omni_provider(active_omni_provider)
                     && setting(
                         CredentialNamespace::Omni,
-                        &active_omni_provider,
+                        active_omni_provider,
                         openless_core::credentials::OMNI_REALTIME_OPTIONS_ACCOUNT,
                     )?
                     .is_some_and(|raw| {
@@ -564,69 +533,69 @@ impl CredentialStore for LinuxCredentialStore {
             let configuration = openless_core::provider_rules::CredentialConfiguration {
                 asr_api_key: has(
                     CredentialNamespace::Asr,
-                    &active_asr_provider,
+                    active_asr_provider,
                     ASR_API_KEY_ACCOUNT,
                 ),
                 asr_endpoint: has(
                     CredentialNamespace::Asr,
-                    &active_asr_provider,
+                    active_asr_provider,
                     ASR_ENDPOINT_ACCOUNT,
                 ),
                 asr_model: has(
                     CredentialNamespace::Asr,
-                    &active_asr_provider,
+                    active_asr_provider,
                     ASR_MODEL_ACCOUNT,
                 ),
                 volcengine_service,
                 volcengine_auth_mode,
                 volcengine_app_key: has(
                     CredentialNamespace::Asr,
-                    volcengine_provider,
+                    active_asr_provider,
                     VOLCENGINE_APP_KEY_ACCOUNT,
                 ),
                 volcengine_access_key: has(
                     CredentialNamespace::Asr,
-                    volcengine_provider,
+                    active_asr_provider,
                     VOLCENGINE_ACCESS_KEY_ACCOUNT,
                 ),
                 volcengine_api_key: has(
                     CredentialNamespace::Asr,
-                    volcengine_provider,
+                    active_asr_provider,
                     VOLCENGINE_API_KEY_ACCOUNT,
                 ),
                 volcengine_resource_id: has(
                     CredentialNamespace::Asr,
-                    volcengine_provider,
+                    active_asr_provider,
                     VOLCENGINE_RESOURCE_ID_ACCOUNT,
                 ),
                 xfyun_app_id: has(
                     CredentialNamespace::Asr,
-                    &active_asr_provider,
+                    active_asr_provider,
                     XFYUN_APP_ID_ACCOUNT,
                 ),
                 xfyun_api_key: has(
                     CredentialNamespace::Asr,
-                    &active_asr_provider,
+                    active_asr_provider,
                     XFYUN_API_KEY_ACCOUNT,
                 ),
                 tencent_cloud_app_id: has(
                     CredentialNamespace::Asr,
-                    &active_asr_provider,
+                    active_asr_provider,
                     TENCENT_CLOUD_APP_ID_ACCOUNT,
                 ),
                 tencent_cloud_secret_id: has(
                     CredentialNamespace::Asr,
-                    &active_asr_provider,
+                    active_asr_provider,
                     TENCENT_CLOUD_SECRET_ID_ACCOUNT,
                 ),
                 tencent_cloud_secret_key: has(
                     CredentialNamespace::Asr,
-                    &active_asr_provider,
+                    active_asr_provider,
                     TENCENT_CLOUD_SECRET_KEY_ACCOUNT,
                 ),
                 llm_api_key: has(
                     CredentialNamespace::Llm,
-                    &active_llm_provider,
+                    active_llm_provider,
                     LLM_API_KEY_ACCOUNT,
                 ),
                 llm_endpoint: llm_endpoint
@@ -634,33 +603,33 @@ impl CredentialStore for LinuxCredentialStore {
                     .is_some_and(|value| !value.trim().is_empty()),
                 llm_api_key_required: openless_core::provider_rules::api_key_required(
                     openless_core::ProviderKind::Llm,
-                    &llm_provider_type,
+                    llm.provider_type(),
                     llm_endpoint.as_deref(),
                 ),
                 llm_model: has(
                     CredentialNamespace::Llm,
-                    &active_llm_provider,
+                    active_llm_provider,
                     LLM_MODEL_ACCOUNT,
                 ),
                 codex_oauth: false,
                 omni_api_key: headers_auth
                     || has(
                         CredentialNamespace::Omni,
-                        &active_omni_provider,
+                        active_omni_provider,
                         OMNI_API_KEY_ACCOUNT,
                     ),
                 omni_endpoint: has(
                     CredentialNamespace::Omni,
-                    &active_omni_provider,
+                    active_omni_provider,
                     OMNI_ENDPOINT_ACCOUNT,
                 ),
                 omni_model: has(
                     CredentialNamespace::Omni,
-                    &active_omni_provider,
+                    active_omni_provider,
                     OMNI_MODEL_ACCOUNT,
                 ),
             };
-            let local_asr_configured = match asr_provider_type.as_str() {
+            let local_asr_configured = match asr.provider_type() {
                 "local-qwen3"
                 | "local-qwen3-c"
                 | "local-qwen3-mlx"
@@ -670,32 +639,17 @@ impl CredentialStore for LinuxCredentialStore {
                 | "sherpa-onnx-local" => Some(false),
                 _ => None,
             };
-            let asr_configured = openless_core::provider_rules::asr_configured(
-                &asr_provider_type,
-                &configuration,
-                local_asr_configured,
-            );
-            let llm_configured =
-                openless_core::provider_rules::llm_configured(&llm_provider_type, &configuration);
             store.ensure_current(&state)?;
-            Ok(CredentialsStatus {
-                active_asr_provider,
-                active_llm_provider,
-                pipeline_mode: openless_core::shared_types::effective_pipeline_mode(
+            Ok(openless_core::provider_rules::credentials_status(
+                openless_core::shared_types::effective_pipeline_mode(
                     preferences.multimodal_pipeline_enabled,
                     preferences.pipeline_mode,
                 ),
-                asr_configured,
-                llm_configured,
-                omni_configured: openless_core::provider_rules::omni_configured(
-                    &active_omni_provider,
-                    &configuration,
-                ),
-                volcengine_configured: openless_core::provider_rules::volcengine_configured(
-                    &configuration,
-                ),
-                ark_configured: llm_configured,
-            })
+                (asr.provider_type(), &configuration),
+                (llm.provider_type(), &configuration),
+                (omni.provider_type(), &configuration),
+                local_asr_configured,
+            ))
         })
     }
 
@@ -756,7 +710,7 @@ impl CredentialStore for LinuxCredentialStore {
             .lock()
             .expect("credential metadata lock poisoned")
             .metadata
-            .active_provider(slot);
+            .selected_provider(slot);
         Box::pin(async move { Ok(provider) })
     }
 

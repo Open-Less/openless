@@ -7,10 +7,9 @@ use futures_util::future::BoxFuture;
 
 use crate::cloud_providers::{SharedCloudTextPolisher, SharedCloudTranscriptionEngine};
 use crate::credentials::{
-    ChannelKind, CredentialKey, CredentialNamespace, CredentialStore, ProviderSlot,
-    ASR_API_KEY_ACCOUNT, ASR_ENDPOINT_ACCOUNT, ASR_MODEL_ACCOUNT, LLM_API_KEY_ACCOUNT,
-    LLM_ENDPOINT_ACCOUNT, LLM_EXTRA_HEADERS_ACCOUNT, LLM_MODEL_ACCOUNT, OMNI_API_KEY_ACCOUNT,
-    OMNI_ENDPOINT_ACCOUNT, OMNI_EXTRA_HEADERS_ACCOUNT, OMNI_MODEL_ACCOUNT,
+    CredentialKey, CredentialNamespace, CredentialStore, ProviderSlot, ASR_API_KEY_ACCOUNT,
+    ASR_ENDPOINT_ACCOUNT, LLM_API_KEY_ACCOUNT, LLM_ENDPOINT_ACCOUNT, LLM_EXTRA_HEADERS_ACCOUNT,
+    OMNI_API_KEY_ACCOUNT, OMNI_ENDPOINT_ACCOUNT, OMNI_EXTRA_HEADERS_ACCOUNT,
     OMNI_REALTIME_OPTIONS_ACCOUNT,
 };
 use crate::dictation_context::{DictationContext, ProviderInvocation};
@@ -76,83 +75,81 @@ impl ProviderService {
     }
 
     async fn resolve(&self, request: ProviderRequest) -> Result<ResolvedProvider, BackendError> {
-        let (namespace, slot, channel_kind) = match request.kind {
-            ProviderKind::Asr => (
-                CredentialNamespace::Asr,
-                ProviderSlot::Asr,
-                ChannelKind::Asr,
-            ),
-            ProviderKind::Llm => (
-                CredentialNamespace::Llm,
-                ProviderSlot::Llm,
-                ChannelKind::Llm,
-            ),
-            ProviderKind::Omni => (
-                CredentialNamespace::Omni,
-                ProviderSlot::Omni,
-                ChannelKind::Llm,
-            ),
-        };
-        let channel_is_explicit = request.channel_id.is_some();
-        let provider_id = match request.channel_id {
-            Some(id) if !id.trim().is_empty() => id,
-            Some(_) => return Err(invalid_request("provider channel id must not be blank")),
-            None => {
-                let id = self.credentials.active_provider(slot).await?;
-                if id.trim().is_empty() {
-                    return Err(provider_error("provider channel is not configured"));
-                }
-                id
-            }
-        };
-
-        if request.kind == ProviderKind::Omni
-            && provider_descriptor(ProviderKind::Omni, &provider_id).is_none()
-        {
-            return Err(invalid_request("unknown Omni provider scope"));
-        }
-
-        let provider_type = if request.kind == ProviderKind::Omni {
-            provider_id.clone()
-        } else {
-            let channels = self.credentials.list_channels(channel_kind).await?;
-            let channel = channels
-                .into_iter()
-                .find(|channel| channel.id == provider_id);
-            if channel_is_explicit && channel.is_none() {
-                return Err(provider_error("provider channel is not configured"));
-            }
-            channel
-                .map(|channel| channel.provider_type)
-                .filter(|value| !value.trim().is_empty())
-                .unwrap_or_else(|| provider_id.clone())
-        };
-        if provider_type.trim().is_empty() {
-            return Err(invalid_request("provider type must not be blank"));
-        }
-
-        let (model_account, key_account, endpoint_account, extra_headers_account) =
+        use crate::provider_resolution::{require_binding, scoped_invocation};
+        let (namespace, slot, key_account, endpoint_account, extra_headers_account) =
             match request.kind {
                 ProviderKind::Asr => (
-                    ASR_MODEL_ACCOUNT,
+                    CredentialNamespace::Asr,
+                    ProviderSlot::Asr,
                     ASR_API_KEY_ACCOUNT,
                     ASR_ENDPOINT_ACCOUNT,
                     None,
                 ),
                 ProviderKind::Llm => (
-                    LLM_MODEL_ACCOUNT,
+                    CredentialNamespace::Llm,
+                    ProviderSlot::Llm,
                     LLM_API_KEY_ACCOUNT,
                     LLM_ENDPOINT_ACCOUNT,
                     Some(LLM_EXTRA_HEADERS_ACCOUNT),
                 ),
                 ProviderKind::Omni => (
-                    OMNI_MODEL_ACCOUNT,
+                    CredentialNamespace::Omni,
+                    ProviderSlot::Omni,
                     OMNI_API_KEY_ACCOUNT,
                     OMNI_ENDPOINT_ACCOUNT,
                     Some(OMNI_EXTRA_HEADERS_ACCOUNT),
                 ),
             };
-        let model = self.read(namespace, &provider_id, model_account).await?;
+        // Settings may test an inactive channel explicitly. An implicit probe
+        // must inspect exactly the same binding as the next dictation.
+        let explicit = request.channel_id.is_some();
+        let binding = match request.channel_id {
+            Some(id) if id.trim().is_empty() => {
+                return Err(invalid_request("provider channel id must not be blank"))
+            }
+            Some(id) => match slot.channel_kind() {
+                Some(kind) => self
+                    .credentials
+                    .list_channels(kind)
+                    .await?
+                    .iter()
+                    .find(|channel| channel.id == id)
+                    .map(crate::credentials::ProviderBinding::from)
+                    .ok_or_else(|| provider_error("provider channel is not configured"))?,
+                None => crate::credentials::ProviderBinding {
+                    channel_id: id.clone(),
+                    provider_type: id,
+                },
+            },
+            None => require_binding(self.credentials.provider_selection(slot, "").await?)?,
+        };
+        if slot == ProviderSlot::Omni
+            && provider_descriptor(ProviderKind::Omni, &binding.provider_type).is_none()
+        {
+            return Err(invalid_request("unknown Omni provider scope"));
+        }
+        let ProviderInvocation {
+            provider_id,
+            provider_type,
+            model,
+            ..
+        } = if explicit {
+            scoped_invocation(
+                self.credentials.as_ref(),
+                slot,
+                binding.channel_id,
+                binding.provider_type,
+            )
+            .await?
+        } else {
+            crate::provider_resolution::channel_invocation(
+                &self.credentials,
+                slot,
+                binding.channel_id,
+                binding.provider_type,
+            )
+            .await?
+        };
         let api_key = self.read(namespace, &provider_id, key_account).await?;
         let endpoint = self.read(namespace, &provider_id, endpoint_account).await?;
         let extra_headers = match extra_headers_account {
@@ -1010,7 +1007,8 @@ impl TextStreamSink for DiscardTextStream {
 mod tests {
     use super::*;
     use crate::credentials::{
-        ChannelMutation, ChannelMutationResult, InMemoryCredentialStore, SecretValue,
+        ChannelKind, ChannelMutation, ChannelMutationResult, InMemoryCredentialStore, SecretValue,
+        ASR_MODEL_ACCOUNT, LLM_MODEL_ACCOUNT,
     };
     use crate::provider_transport::{ProviderCancellation, ProviderTransportError};
     use crate::testing::FakeProviderTransport;
@@ -1730,6 +1728,80 @@ mod tests {
         let credential_store: Arc<dyn CredentialStore> = credentials.clone();
         let service = ProviderService::new(credential_store, Arc::new(crate::TokioTaskSpawner));
         (service, credentials)
+    }
+
+    #[tokio::test]
+    async fn provider_resolution_uses_the_same_restored_channel_for_checks_and_dictation() {
+        use crate::credentials::{ChannelSummary, CredentialMetadata, CredentialMetadataStore};
+
+        let (service, store) = service_with_channel().await;
+        let request = ProviderRequest {
+            thinking_enabled: false,
+            kind: ProviderKind::Asr,
+            channel_id: None,
+        };
+        let channel = ChannelSummary {
+            id: "foundry-local-whisper".into(),
+            provider_type: "volcengine".into(),
+            name: "Cloud".into(),
+            enabled: true,
+            order: 0,
+            last_test: None,
+        };
+        store
+            .write(
+                CredentialKey::new(
+                    CredentialNamespace::Asr,
+                    Some(channel.id.clone()),
+                    ASR_MODEL_ACCOUNT,
+                )
+                .unwrap(),
+                SecretValue::new("selected-model"),
+            )
+            .await
+            .unwrap();
+        for enabled in [true, false] {
+            store
+                .save_metadata(CredentialMetadata::from_parts(
+                    vec![ChannelSummary {
+                        enabled,
+                        ..channel.clone()
+                    }],
+                    vec![],
+                    "apple-speech",
+                    "",
+                    "",
+                    0,
+                ))
+                .await
+                .unwrap();
+            let check = service.resolve(request.clone()).await;
+            let runtime = crate::provider_resolution::resolve_session_provider(
+                &service.credentials,
+                ProviderSlot::Asr,
+                "apple-speech",
+            )
+            .await;
+            if enabled {
+                let check = check.unwrap();
+                let runtime = runtime.unwrap();
+                assert_eq!(check.provider_id, runtime.provider_id);
+                assert_eq!(check.provider_type, runtime.provider_type);
+                assert_eq!(check.model, runtime.model);
+                assert_eq!(check.model.as_deref(), Some("selected-model"));
+            } else {
+                assert!(check.is_err());
+                assert!(runtime.is_err());
+                let explicit = service
+                    .resolve(ProviderRequest {
+                        channel_id: Some(channel.id.clone()),
+                        ..request.clone()
+                    })
+                    .await
+                    .unwrap();
+                assert_eq!(explicit.provider_type, "volcengine");
+            }
+        }
     }
 
     #[tokio::test]

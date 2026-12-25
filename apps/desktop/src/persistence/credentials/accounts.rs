@@ -545,18 +545,26 @@ pub(super) fn resolved_active_asr_provider(root: &CredsRoot) -> String {
 pub(super) fn configuration_snapshot_from_root(
     root: &CredsRoot,
     include_omni: bool,
+    preferences: &openless_core::UserPreferences,
 ) -> CredentialConfigurationSnapshot {
-    let llm_id = &root.active.llm;
+    use openless_core::ProviderSlot;
+    let metadata = credential_metadata(root);
+    let asr = metadata.selection(ProviderSlot::Asr, &preferences.active_asr_provider);
+    let llm = metadata.selection(ProviderSlot::Llm, &preferences.active_llm_provider);
+    let omni = metadata.selection(ProviderSlot::Omni, &preferences.active_omni_provider);
+    let lookup = |account| {
+        lookup_account_for(
+            root,
+            asr.channel_id(),
+            llm.channel_id(),
+            omni.channel_id(),
+            account,
+        )
+    };
     CredentialConfigurationSnapshot {
-        active_asr_provider: resolved_active_asr_provider(root),
-        active_llm_provider: root
-            .providers
-            .llm
-            .get(llm_id)
-            .map(|entry| channel_provider_type(llm_id, entry))
-            .unwrap_or(llm_id)
-            .to_owned(),
-        credentials: credentials_snapshot(root, include_omni),
+        active_asr_provider: asr.provider_type().into(),
+        active_llm_provider: llm.provider_type().into(),
+        credentials: credentials_snapshot(root, include_omni, omni.channel_id(), lookup),
     }
 }
 
@@ -566,43 +574,54 @@ pub(super) fn configuration_snapshot_with(
     load: impl FnOnce() -> Result<CredsRoot>,
 ) -> Result<CredentialConfigurationSnapshot> {
     let root = load()?;
-    Ok(configuration_snapshot_from_root(&root, include_omni))
+    Ok(configuration_snapshot_from_root(
+        &root,
+        include_omni,
+        &openless_core::UserPreferences::default_for_profile(
+            &crate::build_identity::platform_profile(),
+        ),
+    ))
 }
 
-pub(super) fn credentials_snapshot(root: &CredsRoot, include_omni: bool) -> CredentialsSnapshot {
+fn credentials_snapshot(
+    root: &CredsRoot,
+    include_omni: bool,
+    omni_id: &str,
+    lookup: impl Fn(CredentialAccount) -> Option<String>,
+) -> CredentialsSnapshot {
     CredentialsSnapshot {
-        volcengine_app_key: lookup_account(root, CredentialAccount::VolcengineAppKey),
-        volcengine_access_key: lookup_account(root, CredentialAccount::VolcengineAccessKey),
-        volcengine_resource_id: lookup_account(root, CredentialAccount::VolcengineResourceId),
-        volcengine_service: lookup_account(root, CredentialAccount::VolcengineService),
-        volcengine_auth_mode: lookup_account(root, CredentialAccount::VolcengineAuthMode),
-        volcengine_api_key: lookup_account(root, CredentialAccount::VolcengineApiKey),
-        asr_api_key: lookup_account(root, CredentialAccount::AsrApiKey),
-        asr_endpoint: lookup_account(root, CredentialAccount::AsrEndpoint),
-        asr_model: lookup_account(root, CredentialAccount::AsrModel),
-        xfyun_app_id: lookup_account(root, CredentialAccount::XfyunAppId),
-        xfyun_api_key: lookup_account(root, CredentialAccount::XfyunApiKey),
-        tencent_cloud_app_id: lookup_account(root, CredentialAccount::TencentCloudAppId),
-        tencent_cloud_secret_id: lookup_account(root, CredentialAccount::TencentCloudSecretId),
-        tencent_cloud_secret_key: lookup_account(root, CredentialAccount::TencentCloudSecretKey),
-        ark_api_key: lookup_account(root, CredentialAccount::ArkApiKey),
-        ark_model_id: lookup_account(root, CredentialAccount::ArkModelId),
-        ark_endpoint: lookup_account(root, CredentialAccount::ArkEndpoint),
-        active_omni_provider: root.omni.active.clone(),
+        volcengine_app_key: lookup(CredentialAccount::VolcengineAppKey),
+        volcengine_access_key: lookup(CredentialAccount::VolcengineAccessKey),
+        volcengine_resource_id: lookup(CredentialAccount::VolcengineResourceId),
+        volcengine_service: lookup(CredentialAccount::VolcengineService),
+        volcengine_auth_mode: lookup(CredentialAccount::VolcengineAuthMode),
+        volcengine_api_key: lookup(CredentialAccount::VolcengineApiKey),
+        asr_api_key: lookup(CredentialAccount::AsrApiKey),
+        asr_endpoint: lookup(CredentialAccount::AsrEndpoint),
+        asr_model: lookup(CredentialAccount::AsrModel),
+        xfyun_app_id: lookup(CredentialAccount::XfyunAppId),
+        xfyun_api_key: lookup(CredentialAccount::XfyunApiKey),
+        tencent_cloud_app_id: lookup(CredentialAccount::TencentCloudAppId),
+        tencent_cloud_secret_id: lookup(CredentialAccount::TencentCloudSecretId),
+        tencent_cloud_secret_key: lookup(CredentialAccount::TencentCloudSecretKey),
+        ark_api_key: lookup(CredentialAccount::ArkApiKey),
+        ark_model_id: lookup(CredentialAccount::ArkModelId),
+        ark_endpoint: lookup(CredentialAccount::ArkEndpoint),
+        active_omni_provider: omni_id.to_owned(),
         omni_api_key: include_omni
-            .then(|| lookup_account(root, CredentialAccount::OmniApiKey))
+            .then(|| lookup(CredentialAccount::OmniApiKey))
             .flatten(),
         omni_endpoint: include_omni
-            .then(|| lookup_account(root, CredentialAccount::OmniEndpoint))
+            .then(|| lookup(CredentialAccount::OmniEndpoint))
             .flatten(),
         omni_model: include_omni
-            .then(|| lookup_account(root, CredentialAccount::OmniModel))
+            .then(|| lookup(CredentialAccount::OmniModel))
             .flatten(),
         omni_realtime_auth_mode: include_omni
             .then(|| {
                 root.omni
                     .providers
-                    .get(&root.omni.active)
+                    .get(omni_id)
                     .and_then(|entry| entry.realtimeOptions.as_ref())
                     .map(|options| options.auth_mode)
             })

@@ -9,12 +9,11 @@ pub(super) struct Channel {
     model: String,
 }
 pub(super) async fn load(core: &OpenLessBackend, kind: Kind) -> anyhow::Result<Vec<Channel>> {
-    let mut rows = core.list_channels(kind).await?;
-    rows.sort_by_key(|v| (!v.enabled, v.order));
+    let rows = core.list_channels(kind).await?;
     let account = if kind == Kind::Asr {
-        "asr.model"
+        openless_core::credentials::ASR_MODEL_ACCOUNT
     } else {
-        "ark.model_id"
+        openless_core::credentials::LLM_MODEL_ACCOUNT
     };
     let mut result = Vec::with_capacity(rows.len());
     for value in rows {
@@ -364,10 +363,7 @@ impl Workspace {
         let state = &self.settings.services;
         let p = self.p;
         let rows = state.directory.rows(kind);
-        let active = rows
-            .iter()
-            .find(|v| v.value.enabled && !retired(&v.value.provider_type))
-            .map(|v| v.value.id.as_str());
+        let active = state.directory.active_id(kind);
         let key = if kind == Kind::Llm {
             "settings.channels.llmTitle"
         } else {

@@ -190,24 +190,20 @@ pub fn is_retired_asr_provider(provider: &str, retired_types: &[&str]) -> bool {
     retired_types.contains(&provider)
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ChannelSummary {
-    pub id: String,
-    pub name: String,
-    pub provider_type: String,
-    pub enabled: bool,
-    pub order: u32,
-    pub last_test: Option<ChannelTestSummary>,
-}
+use openless_domain::channel::normalize_channel_order;
+pub use openless_domain::channel::{
+    first_enabled_channel, promote_channel, ChannelSummary, ChannelTestSummary, ProviderBinding,
+    Selection,
+};
 
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ChannelTestSummary {
-    pub ok: bool,
-    pub latency_ms: Option<u32>,
-    pub at: i64,
-    pub error: Option<String>,
+impl ProviderSlot {
+    pub(crate) fn channel_kind(self) -> Option<ChannelKind> {
+        match self {
+            Self::Asr => Some(ChannelKind::Asr),
+            Self::Llm => Some(ChannelKind::Llm),
+            Self::Omni => None,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -428,6 +424,17 @@ pub trait CredentialStore: Send + Sync {
 
     fn remove(&self, key: CredentialKey) -> BoxFuture<'static, Result<(), BackendError>>;
 
+    /// Hosts with a native metadata snapshot can resolve all fields in one read.
+    fn provider_selection<'a>(
+        &'a self,
+        slot: ProviderSlot,
+        preference: &'a str,
+    ) -> BoxFuture<'a, Result<Selection, BackendError>> {
+        Box::pin(crate::provider_resolution::directory_selection(
+            self, slot, preference,
+        ))
+    }
+
     fn list_channels(
         &self,
         _kind: ChannelKind,
@@ -502,7 +509,7 @@ impl CredentialDirectory {
     }
 
     pub async fn active_provider(&self, slot: ProviderSlot) -> Result<String, BackendError> {
-        Ok(self.store.load_metadata().await?.active_provider(slot))
+        Ok(self.store.load_metadata().await?.selected_provider(slot))
     }
 
     pub async fn mutate_channel(
@@ -647,22 +654,17 @@ impl CredentialMetadata {
             .unwrap_or_default()
     }
 
-    /// Returns the channel selected by the enabled channel order. Stores without
-    /// channel configuration retain their legacy active provider value.
+    /// Resolve a request from this snapshot without changing the persisted legacy pointer.
+    pub fn selection(&self, slot: ProviderSlot, preference: &str) -> Selection {
+        let channels = slot
+            .channel_kind()
+            .map_or(&[][..], |kind| self.raw_channels(kind));
+        let legacy = self.active_providers.get(&slot).map_or("", String::as_str);
+        Selection::resolve(channels, legacy, preference)
+    }
+
     pub fn selected_provider(&self, slot: ProviderSlot) -> String {
-        let kind = match slot {
-            ProviderSlot::Asr => Some(ChannelKind::Asr),
-            ProviderSlot::Llm => Some(ChannelKind::Llm),
-            ProviderSlot::Omni => None,
-        };
-        if let Some(channels) = kind.and_then(|kind| self.channels.get(&kind)) {
-            if !channels.is_empty() {
-                return first_enabled_channel(channels)
-                    .map(|channel| channel.id.clone())
-                    .unwrap_or_default();
-            }
-        }
-        self.active_provider(slot)
+        self.selection(slot, "").channel_id().to_owned()
     }
 
     fn assign_active_provider(&mut self, slot: ProviderSlot, provider_id: String) {
@@ -684,13 +686,8 @@ impl CredentialMetadata {
                 "provider channel id must not be blank",
             ));
         }
-        let kind = match slot {
-            ProviderSlot::Asr => Some(ChannelKind::Asr),
-            ProviderSlot::Llm => Some(ChannelKind::Llm),
-            ProviderSlot::Omni => None,
-        };
         let mut reordered = false;
-        if let Some(kind) = kind {
+        if let Some(kind) = slot.channel_kind() {
             let channels = self.channels.entry(kind).or_default();
             let legacy_provider_type =
                 match slot {
@@ -713,28 +710,7 @@ impl CredentialMetadata {
                         "the selected provider channel is disabled",
                     ));
                 }
-                normalize_channel_order(channels);
-                let previous = channels
-                    .iter()
-                    .map(|channel| channel.id.clone())
-                    .collect::<Vec<_>>();
-                let mut ids = vec![provider_id.to_string()];
-                ids.extend(
-                    channels
-                        .iter()
-                        .filter(|channel| channel.id != provider_id)
-                        .map(|channel| channel.id.clone()),
-                );
-                for (order, id) in ids.iter().enumerate() {
-                    if let Some(channel) = channels.iter_mut().find(|channel| &channel.id == id) {
-                        channel.order = order as u32;
-                    }
-                }
-                normalize_channel_order(channels);
-                reordered = channels
-                    .iter()
-                    .map(|channel| channel.id.as_str())
-                    .ne(previous.iter().map(String::as_str));
+                reordered = promote_channel(channels, provider_id);
             }
         }
         let revision = self.revision;
@@ -1029,19 +1005,6 @@ impl CredentialMetadata {
     }
 }
 
-/// Shared selection rule for status, channel UI and new request contexts.
-/// Use the channel id for credentials and its provider_type for protocol routing.
-pub(crate) fn first_enabled_channel(channels: &[ChannelSummary]) -> Option<&ChannelSummary> {
-    channels
-        .iter()
-        .filter(|channel| channel.enabled)
-        .min_by(|left, right| {
-            left.order
-                .cmp(&right.order)
-                .then_with(|| left.id.cmp(&right.id))
-        })
-}
-
 fn slot_for_kind(kind: ChannelKind) -> ProviderSlot {
     match kind {
         ChannelKind::Asr => ProviderSlot::Asr,
@@ -1168,7 +1131,7 @@ impl CredentialStore for InMemoryCredentialStore {
             .metadata
             .read()
             .expect("credential metadata lock poisoned")
-            .active_provider(slot);
+            .selected_provider(slot);
         Box::pin(async move { Ok(provider) })
     }
 
@@ -1253,13 +1216,6 @@ fn allocate_channel_id(channels: &[ChannelSummary], provider_type: &str) -> Stri
         }
     }
     unreachable!("channel id space exhausted")
-}
-
-fn normalize_channel_order(channels: &mut [ChannelSummary]) {
-    channels.sort_by_key(|channel| (!channel.enabled, channel.order, channel.id.clone()));
-    for (order, channel) in channels.iter_mut().enumerate() {
-        channel.order = order as u32;
-    }
 }
 
 pub struct UnsupportedCredentialStore;
