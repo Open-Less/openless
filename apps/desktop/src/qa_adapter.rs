@@ -189,12 +189,31 @@ impl NativeQaRuntimeAdapter {
         })
     }
 
+    fn ensure_session_current(
+        &self,
+        session_id: SessionId,
+        session: &Arc<QaRuntimeSession>,
+    ) -> Result<(), BackendError> {
+        let sessions = self.sessions.lock();
+        if session.cancelled.load(Ordering::Acquire)
+            || !sessions
+                .get(&session_id)
+                .is_some_and(|current| Arc::ptr_eq(current, session))
+        {
+            return Err(Self::cancelled_error());
+        }
+        Ok(())
+    }
+
     async fn prepare_context(
         &self,
         session_id: SessionId,
         session: &Arc<QaRuntimeSession>,
     ) -> Result<(), BackendError> {
         let result = async {
+            if session.prebound_target.is_some() {
+                return self.ensure_session_current(session_id, session);
+            }
             let context = self
                 .backend()?
                 .capture_host_dictation_context(DictationStartOptions {
@@ -202,14 +221,7 @@ impl NativeQaRuntimeAdapter {
                     ..DictationStartOptions::default()
                 })
                 .await?;
-            let sessions = self.sessions.lock();
-            if session.cancelled.load(Ordering::Acquire)
-                || !sessions
-                    .get(&session_id)
-                    .is_some_and(|current| Arc::ptr_eq(current, session))
-            {
-                return Err(Self::cancelled_error());
-            }
+            self.ensure_session_current(session_id, session)?;
             *session.context.lock() = Some(context);
             Ok(())
         }
@@ -486,16 +498,19 @@ impl QaRuntimeAdapter for NativeQaRuntimeAdapter {
                     "QA runtime session is no longer active",
                 )
             })?;
-            let context = session.context()?;
+            let raw_transcript_override = if session.voice_turn {
+                let context = session.context()?;
+                (context.pipeline_mode == openless_core::shared_types::PipelineMode::Multimodal)
+                    .then(String::new)
+            } else {
+                None
+            };
             Ok(QaRuntimeCompletion {
                 duration_ms: session
                     .voice_turn
                     .then(|| session.duration_ms.load(Ordering::Acquire)),
                 front_app: session.front_app.clone(),
-                raw_transcript_override: (session.voice_turn
-                    && context.pipeline_mode
-                        == openless_core::shared_types::PipelineMode::Multimodal)
-                    .then(String::new),
+                raw_transcript_override,
             })
         })
     }
@@ -583,15 +598,7 @@ mod tests {
             Arc::new(QaHostContext::default()),
         );
         let session_id = SessionId::new();
-        let preparing = tokio::spawn(adapter.prepare_selection_edit(
-            session_id,
-            SessionId::new(),
-            SelectionCapture {
-                text: "original selection".into(),
-                source_app: Some("Editor".into()),
-            },
-            "shorten".into(),
-        ));
+        let preparing = tokio::spawn(adapter.prepare_text(session_id, "question".into()));
         tokio::time::timeout(std::time::Duration::from_secs(5), pending.entered.acquire())
             .await
             .expect("host context capture must begin")
@@ -674,5 +681,152 @@ mod tests {
             .bind_selection_voice_target(qa_session_id, SessionId::new())
             .unwrap_err();
         assert_eq!(error.code, BackendErrorCode::Cancelled);
+    }
+
+    #[tokio::test]
+    async fn prebound_selection_edit_skips_host_context_capture_and_keeps_cancel_isolation() {
+        struct CountingHostContext {
+            calls: Arc<AtomicU64>,
+        }
+        impl openless_core::HostContextAdapter for CountingHostContext {
+            fn capture(
+                &self,
+                _include_cursor: bool,
+            ) -> BoxFuture<'static, Result<openless_core::HostContextCapture, BackendError>>
+            {
+                let calls = Arc::clone(&self.calls);
+                Box::pin(async move {
+                    calls.fetch_add(1, Ordering::AcqRel);
+                    Ok(openless_core::HostContextCapture::default())
+                })
+            }
+        }
+
+        let capture_calls = Arc::new(AtomicU64::new(0));
+        crate::filesystem::install();
+        let data_dir =
+            std::env::temp_dir().join(format!("openless-qa-edit-ctx-{}", SessionId::new()));
+        let mut dependencies = openless_core::BackendDependencies::unsupported();
+        dependencies.services.host_context = Arc::new(CountingHostContext {
+            calls: Arc::clone(&capture_calls),
+        });
+        let backend = Arc::new(
+            openless_core::OpenLessBackend::new(
+                openless_core::BackendConfig {
+                    data_dir: data_dir.clone(),
+                    ..Default::default()
+                },
+                dependencies,
+            )
+            .unwrap(),
+        );
+        let llm = backend
+            .create_channel(
+                openless_core::ChannelKind::Llm,
+                "openai-compatible".into(),
+                "Disabled text".into(),
+            )
+            .await
+            .unwrap();
+        backend
+            .set_channel_enabled(openless_core::ChannelKind::Llm, llm, false)
+            .await
+            .unwrap();
+        backend
+            .set_active_provider(openless_core::ProviderSlot::Omni, "qwen-omni".into())
+            .await
+            .unwrap();
+        let mut preferences = backend.get_preferences();
+        preferences.cursor_context_enabled = true;
+        preferences.multimodal_pipeline_enabled = true;
+        preferences.pipeline_mode = openless_core::shared_types::PipelineMode::Multimodal;
+        backend
+            .update_settings(
+                preferences,
+                openless_core::SettingsUpdateOptions::SETTINGS_DOCUMENT,
+                &openless_core::NoopSettingsRuntime,
+            )
+            .unwrap();
+
+        let adapter = NativeQaRuntimeAdapter::new(
+            Arc::new(Mutex::new(Some(Arc::downgrade(&backend)))),
+            Arc::new(openless_core::UnsupportedCredentialStore),
+            Arc::new(QaHostContext::default()),
+        );
+        let text_err = adapter
+            .prepare_text(SessionId::new(), "question".into())
+            .await
+            .unwrap_err();
+        assert_eq!(text_err.code, BackendErrorCode::InvalidState);
+        assert_eq!(capture_calls.load(Ordering::Acquire), 1);
+
+        let qa_id = SessionId::new();
+        let sel_id = SessionId::new();
+        let prepared = adapter
+            .prepare_selection_edit(
+                qa_id,
+                sel_id,
+                SelectionCapture {
+                    text: "original".into(),
+                    source_app: None,
+                },
+                "shorten".into(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(capture_calls.load(Ordering::Acquire), 1);
+        assert_eq!(prepared.selection_text.as_deref(), Some("original"));
+        assert_eq!(prepared.selection_source_app, None);
+        adapter.bind_selection_voice_target(qa_id, sel_id).unwrap();
+
+        struct DiscardProgress;
+        impl QaProgressSink for DiscardProgress {
+            fn publish(&self, _: SessionId, _: QaProgress) -> Result<(), BackendError> {
+                Ok(())
+            }
+        }
+        let answer_err = adapter
+            .answer(
+                QaTurnRequest {
+                    session_id: qa_id,
+                    conversation_id: qa_id,
+                    input: prepared,
+                    messages: Vec::new(),
+                },
+                Arc::new(DiscardProgress),
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(answer_err.code, BackendErrorCode::InvalidState);
+
+        let completion = adapter.complete(qa_id).await.unwrap();
+        assert_eq!(completion.front_app, None);
+        assert_eq!(completion.duration_ms, None);
+
+        let cancelled_id = SessionId::new();
+        let cancelled_session = Arc::new(QaRuntimeSession::new(
+            Some("original".into()),
+            Some("EditorA".into()),
+            Some(sel_id),
+            false,
+        ));
+        cancelled_session.cancelled.store(true, Ordering::Release);
+        adapter
+            .sessions
+            .lock()
+            .insert(cancelled_id, Arc::clone(&cancelled_session));
+        assert_eq!(
+            adapter
+                .prepare_context(cancelled_id, &cancelled_session)
+                .await
+                .unwrap_err()
+                .code,
+            BackendErrorCode::Cancelled
+        );
+        assert!(adapter.sessions.lock().is_empty());
+        assert_eq!(capture_calls.load(Ordering::Acquire), 1);
+
+        drop(backend);
+        let _ = std::fs::remove_dir_all(data_dir);
     }
 }

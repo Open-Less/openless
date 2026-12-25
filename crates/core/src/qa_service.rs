@@ -18,11 +18,19 @@ use crate::types::{
 };
 use crate::{Clock, HistoryStore, PreferencesStore};
 
+mod edit_session;
+mod errors;
 pub mod standalone;
+#[cfg(test)]
+mod edit_followup_tests;
+
+use edit_session::BoundEditPreview;
+use errors::QaFailureStage;
 
 #[derive(Default)]
 struct QaState {
     snapshot: QaSnapshot,
+    active_edit_preview: Option<BoundEditPreview>,
 }
 
 enum QaSubmission {
@@ -67,7 +75,10 @@ pub(crate) struct QaPersistence {
 
 struct CancelContext {
     runtime_session_id: Option<SessionId>,
+    cancelled_session_id: Option<SessionId>,
     conversation_id: Option<SessionId>,
+    expected_preview_session_id: Option<SessionId>,
+    bound_preview: Option<BoundEditPreview>,
     host_result: Result<(), BackendError>,
     clear: bool,
 }
@@ -188,12 +199,70 @@ impl QaService {
         publish_qa_snapshot(&self.event_publisher(), &state.snapshot, kind, None, None);
     }
 
-    fn fail_if_current(&self, session_id: SessionId, error: &BackendError) {
+    async fn live_preview_for_bound(
+        &self,
+        bound: BoundEditPreview,
+    ) -> Option<crate::domains::SelectionVoicePreview> {
+        let voice = self.selection_voice.as_ref()?;
+        match voice.preview(Some(bound.conversation_id)).await {
+            Ok(Some(preview)) => edit_session::validate_existing_preview(
+                preview,
+                bound.conversation_id,
+                Some(bound.selection_voice_session_id),
+            )
+            .ok(),
+            Ok(None) | Err(_) => None,
+        }
+    }
+
+    async fn live_bound_preview_for_active(
+        &self,
+        session_id: SessionId,
+    ) -> Option<(BoundEditPreview, crate::domains::SelectionVoicePreview)> {
+        let bound = {
+            let state = self.state.lock().expect("QA state lock poisoned");
+            if state.snapshot.session_id != Some(session_id)
+                || !state.snapshot.edit_instruction_mode
+                || !matches!(
+                    state.snapshot.phase,
+                    QaPhase::Recording | QaPhase::Thinking | QaPhase::AwaitingApproval
+                )
+            {
+                return None;
+            }
+            let conversation_id = state.snapshot.conversation_id?;
+            state
+                .active_edit_preview
+                .filter(|bound| bound.expected_session_for(conversation_id).is_some())?
+        };
+        let preview = self.live_preview_for_bound(bound).await?;
+        Some((bound, preview))
+    }
+
+    async fn fail_if_current(
+        &self,
+        session_id: SessionId,
+        stage: QaFailureStage,
+        error: &BackendError,
+    ) {
+        let live_bound_preview = self.live_bound_preview_for_active(session_id).await;
+        self.apply_failure(session_id, stage, error, live_bound_preview.as_ref());
+    }
+
+    fn apply_failure(
+        &self,
+        session_id: SessionId,
+        stage: QaFailureStage,
+        error: &BackendError,
+        live_bound_preview: Option<&(BoundEditPreview, crate::domains::SelectionVoicePreview)>,
+    ) {
         let _presentation = self
             .presentation
             .lock()
             .expect("QA presentation lock poisoned");
-        let message = public_qa_error(error);
+        let (category, message) = errors::classify_qa_error(stage, error);
+        let message = message.to_string();
+        errors::log_qa_failure(stage, category, error);
         {
             let mut state = self.state.lock().expect("QA state lock poisoned");
             if state.snapshot.session_id != Some(session_id)
@@ -204,10 +273,19 @@ impl QaService {
             {
                 return;
             }
+            let preserved_preview = live_bound_preview.and_then(|(bound, preview)| {
+                (state.snapshot.edit_instruction_mode
+                    && state.snapshot.conversation_id == Some(bound.conversation_id)
+                    && state.active_edit_preview == Some(*bound))
+                .then_some(preview)
+            });
             state.snapshot.phase = QaPhase::Failed;
             state.snapshot.activity = None;
             state.snapshot.pending_approval_token = None;
             state.snapshot.last_error = Some(message.clone());
+            state.snapshot.edit_apply_available = preserved_preview.is_some();
+            state.snapshot.edit_revert_available =
+                preserved_preview.is_some_and(|preview| preview.can_revert);
             if state
                 .snapshot
                 .messages
@@ -216,19 +294,26 @@ impl QaService {
             {
                 state.snapshot.messages.pop();
             }
+            let force_edit_fields = state.snapshot.edit_instruction_mode;
             drop(state);
             if let Err(error) = self.host_actions.request(HostAction::ShowQa) {
                 log::warn!("failed to show QA error: {error}");
             }
             let state = self.state.lock().expect("QA state lock poisoned");
-            publish_qa_snapshot(
+            publish_qa_snapshot_impl(
                 &self.event_publisher(),
                 &state.snapshot,
                 QaStateKind::Error,
                 None,
                 Some(message),
+                force_edit_fields,
             );
         }
+    }
+
+    fn is_current_thinking(&self, session_id: SessionId) -> bool {
+        let state = self.state.lock().expect("QA state lock poisoned");
+        state.snapshot.session_id == Some(session_id) && state.snapshot.phase == QaPhase::Thinking
     }
 
     async fn begin_recording(&self) -> Result<(), BackendError> {
@@ -277,10 +362,14 @@ impl QaService {
             .start_recording(session_id, self.progress_sink())
             .await
         {
-            self.fail_if_current(session_id, &error);
+            self.fail_if_current(session_id, QaFailureStage::Recording, &error)
+                .await;
             self.cancel_runtime_best_effort(session_id).await;
             self.voice_sessions.release(session_id);
-            return Err(public_qa_backend_error(&error));
+            return Err(errors::public_qa_backend_error(
+                QaFailureStage::Recording,
+                &error,
+            ));
         }
         Ok(())
     }
@@ -300,14 +389,18 @@ impl QaService {
         let input = match self.runtime.finish_recording(session_id).await {
             Ok(input) => input,
             Err(error) => {
-                self.fail_if_current(session_id, &error);
+                self.fail_if_current(session_id, QaFailureStage::Recording, &error)
+                    .await;
                 self.cancel_runtime_best_effort(session_id).await;
                 self.voice_sessions.release(session_id);
-                return Err(public_qa_backend_error(&error));
+                return Err(errors::public_qa_backend_error(
+                    QaFailureStage::Recording,
+                    &error,
+                ));
             }
         };
         let result = self
-            .answer_input(session_id, input, QaTextOptions::default())
+            .answer_input(session_id, input, QaTextOptions::default(), None)
             .await;
         self.voice_sessions.release(session_id);
         result
@@ -360,13 +453,83 @@ impl QaService {
         if text.is_empty() {
             return Ok(());
         }
+        // For an explicit new SelectionEdit, verify before mutating state that
+        // we will not hijack a live preview from a different Selection Voice
+        // session; if the old preview is already gone, rotate the conversation
+        // so the new session never inherits stale messages.
+        let selection_edit_rotation = match &submission {
+            QaSubmission::SelectionEdit {
+                selection_voice_session_id: incoming,
+                ..
+            } => {
+                let (edit_mode, conv_id, bound, had_apply) = {
+                    let state = self.state.lock().expect("QA state lock poisoned");
+                    ensure_qa_idle(&state.snapshot)?;
+                    (
+                        state.snapshot.edit_instruction_mode,
+                        state.snapshot.conversation_id,
+                        state.active_edit_preview,
+                        state.snapshot.edit_apply_available,
+                    )
+                };
+                if edit_mode {
+                    if let (Some(conv_id), Some(voice)) = (conv_id, &self.selection_voice) {
+                        let expected_session = bound.and_then(|b| b.expected_session_for(conv_id));
+                        if expected_session.is_some_and(|id| id != *incoming)
+                            || (expected_session.is_none() && (bound.is_some() || had_apply))
+                        {
+                            match voice.preview(Some(conv_id)).await {
+                                Ok(Some(preview)) if preview.session_id != *incoming => {
+                                    return Err(errors::public_qa_backend_error(
+                                        QaFailureStage::PreviewLookup,
+                                        &edit_session::target_changed_error(),
+                                    ));
+                                }
+                                Ok(Some(_)) => None,
+                                Ok(None) => Some((conv_id, bound)),
+                                Err(error) if error.code == BackendErrorCode::Unsupported => {
+                                    return Err(errors::public_qa_backend_error(
+                                        QaFailureStage::PreviewLookup,
+                                        &edit_session::selection_editing_unavailable_error(),
+                                    ));
+                                }
+                                Err(error) => {
+                                    return Err(errors::public_qa_backend_error(
+                                        QaFailureStage::PreviewLookup,
+                                        &error,
+                                    ));
+                                }
+                            }
+                        } else if expected_session.is_none() {
+                            match voice.preview(Some(conv_id)).await {
+                                Ok(Some(preview)) if preview.session_id != *incoming => {
+                                    return Err(errors::public_qa_backend_error(
+                                        QaFailureStage::PreviewLookup,
+                                        &edit_session::target_changed_error(),
+                                    ));
+                                }
+                                Ok(_) | Err(_) => None,
+                            }
+                        } else {
+                            None
+                        }
+                    } else {
+                        None
+                    }
+                } else {
+                    None
+                }
+            }
+            _ => None,
+        };
+
         let session_id = SessionId::new();
-        let continuing = {
+        let (previous, previous_bound, expected_preview_session, should_lookup_preview) = {
             let _presentation = self
                 .presentation
                 .lock()
                 .expect("QA presentation lock poisoned");
-            let previous = {
+            let (previous, previous_bound) = {
                 let mut state = self.state.lock().expect("QA state lock poisoned");
                 ensure_qa_idle(&state.snapshot)?;
                 if state.snapshot.edit_instruction_mode && options != QaTextOptions::default() {
@@ -381,11 +544,31 @@ impl QaService {
                         "qa_context_changed",
                     ));
                 }
+                if let Some((expected_conv, expected_bound)) = selection_edit_rotation {
+                    if state.snapshot.conversation_id != Some(expected_conv)
+                        || state.active_edit_preview != expected_bound
+                    {
+                        return Err(errors::public_qa_backend_error(
+                            QaFailureStage::PreviewLookup,
+                            &edit_session::target_changed_error(),
+                        ));
+                    }
+                }
                 let previous = state.snapshot.clone();
-                let conversation_id = state.snapshot.conversation_id.unwrap_or(session_id);
+                let previous_bound = state.active_edit_preview;
+                let conversation_id = if selection_edit_rotation.is_some() {
+                    state.snapshot.messages.clear();
+                    state.active_edit_preview = None;
+                    session_id
+                } else {
+                    state.snapshot.conversation_id.unwrap_or(session_id)
+                };
                 state.snapshot.panel_open = true;
                 state.snapshot.phase = QaPhase::Thinking;
-            state.snapshot.activity = Some(crate::domains::QaActivity { kind: crate::domains::QaActivityKind::Thinking, tool_name: None });
+                state.snapshot.activity = Some(crate::domains::QaActivity {
+                    kind: crate::domains::QaActivityKind::Thinking,
+                    tool_name: None,
+                });
                 state.snapshot.session_id = Some(session_id);
                 state.snapshot.conversation_id = Some(conversation_id);
                 state.snapshot.pending_approval_token = None;
@@ -393,7 +576,7 @@ impl QaService {
                 state.snapshot.selection_preview = None;
                 state.snapshot.edit_apply_available = false;
                 state.snapshot.edit_revert_available = false;
-                previous
+                (previous, previous_bound)
             };
             if let Err(error) = self.host_actions.request(HostAction::ShowQa) {
                 let mut state = self.state.lock().expect("QA state lock poisoned");
@@ -401,39 +584,82 @@ impl QaService {
                     && state.snapshot.phase == QaPhase::Thinking
                 {
                     state.snapshot = previous;
+                    state.active_edit_preview = previous_bound;
                 }
                 return Err(error);
             }
             self.publish_snapshot(QaStateKind::Loading, Some((session_id, QaPhase::Thinking)));
-            previous
+            let expected_preview_session = previous
                 .conversation_id
-                .filter(|_| previous.edit_instruction_mode && previous.edit_apply_available)
+                .filter(|_| previous.edit_instruction_mode && selection_edit_rotation.is_none())
+                .and_then(|cid| previous_bound.and_then(|b| b.expected_session_for(cid)));
+            let should_lookup_preview = previous.edit_instruction_mode
+                && previous.conversation_id.is_some()
+                && selection_edit_rotation.is_none();
+            (
+                previous,
+                previous_bound,
+                expected_preview_session,
+                should_lookup_preview,
+            )
         };
+        let had_bound_or_apply = expected_preview_session.is_some()
+            || (previous.edit_instruction_mode
+                && previous.edit_apply_available
+                && selection_edit_rotation.is_none());
+        let mut prepare_stage = QaFailureStage::Prepare;
+        let mut prechecked_preview: Option<crate::domains::SelectionVoicePreview> = None;
 
         let prepared = match submission {
             QaSubmission::Text(_) | QaSubmission::ScopedText { .. } => {
-                if let (Some(owner), Some(voice)) = (continuing, &self.selection_voice) {
+                if previous.edit_instruction_mode && self.selection_voice.is_none() {
+                    prepare_stage = QaFailureStage::PreviewLookup;
+                    Err(edit_session::selection_editing_unavailable_error())
+                } else if let (true, Some(owner), Some(voice)) = (
+                    should_lookup_preview,
+                    previous.conversation_id,
+                    &self.selection_voice,
+                ) {
+                    prepare_stage = QaFailureStage::PreviewLookup;
                     match voice.preview(Some(owner)).await {
                         Ok(Some(preview)) => {
-                            self.runtime
-                                .prepare_selection_edit(
-                                    session_id,
-                                    preview.session_id,
-                                    crate::SelectionCapture {
-                                        text: preview.source_text,
-                                        source_app: preview.source_app,
-                                    },
-                                    text,
-                                )
-                                .await
+                            match edit_session::validate_existing_preview(
+                                preview,
+                                owner,
+                                expected_preview_session,
+                            ) {
+                                Ok(preview) => {
+                                    prepare_stage = QaFailureStage::Prepare;
+                                    prechecked_preview = Some(preview.clone());
+                                    self.runtime
+                                        .prepare_selection_edit(
+                                            session_id,
+                                            preview.session_id,
+                                            crate::SelectionCapture {
+                                                text: preview.source_text,
+                                                source_app: preview.source_app,
+                                            },
+                                            text,
+                                        )
+                                        .await
+                                }
+                                Err(error) => Err(error),
+                            }
                         }
-                        Ok(None) => Err(BackendError::new(
-                            BackendErrorCode::Cancelled,
-                            "QA preview was closed",
-                        )),
+                        Ok(None) if had_bound_or_apply => {
+                            Err(edit_session::preview_unavailable_error())
+                        }
+                        Ok(None) => {
+                            prepare_stage = QaFailureStage::Prepare;
+                            self.runtime.prepare_text(session_id, text).await
+                        }
+                        Err(error) if error.code == BackendErrorCode::Unsupported => {
+                            Err(edit_session::selection_editing_unavailable_error())
+                        }
                         Err(error) => Err(error),
                     }
                 } else {
+                    let _ = previous_bound;
                     self.runtime.prepare_text(session_id, text).await
                 }
             }
@@ -454,12 +680,14 @@ impl QaService {
         let input = match prepared {
             Ok(input) => input,
             Err(error) => {
-                self.fail_if_current(session_id, &error);
+                self.fail_if_current(session_id, prepare_stage, &error)
+                    .await;
                 self.cancel_runtime_best_effort(session_id).await;
-                return Err(public_qa_backend_error(&error));
+                return Err(errors::public_qa_backend_error(prepare_stage, &error));
             }
         };
-        self.answer_input(session_id, input, options).await
+        self.answer_input(session_id, input, options, prechecked_preview)
+            .await
     }
 
     async fn answer_input(
@@ -467,18 +695,31 @@ impl QaService {
         session_id: SessionId,
         mut input: QaInput,
         options: QaTextOptions,
+        prechecked_preview: Option<crate::domains::SelectionVoicePreview>,
     ) -> Result<(), BackendError> {
         let current = {
             let state = self.state.lock().expect("QA state lock poisoned");
             ensure_current_phase(&state.snapshot, session_id, QaPhase::Thinking).map(|_| {
-                state
+                let owner = state
                     .snapshot
                     .conversation_id
-                    .filter(|_| state.snapshot.edit_instruction_mode)
+                    .filter(|_| state.snapshot.edit_instruction_mode);
+                let expected = owner
+                    .and_then(|cid| {
+                        state
+                            .active_edit_preview
+                            .and_then(|b| b.expected_session_for(cid))
+                    })
+                    .or_else(|| {
+                        prechecked_preview
+                            .as_ref()
+                            .map(|preview| preview.session_id)
+                    });
+                (owner, expected)
             })
         };
-        let owner = match current {
-            Ok(owner) => owner,
+        let (owner, expected_preview_session) = match current {
+            Ok(current) => current,
             Err(error) => {
                 self.cancel_runtime_best_effort(session_id).await;
                 return Err(error);
@@ -493,17 +734,49 @@ impl QaService {
         }
         // Follow-up instructions always revise the preview bound before QA gained
         // focus. Never send the composer selection or rebind to a new control.
+        let mut existing_preview = None;
         if let (Some(owner), Some(voice)) = (owner, &self.selection_voice) {
             match voice.preview(Some(owner)).await {
                 Ok(Some(preview)) => {
-                    input.selection_text = Some(preview.source_text);
-                    input.selection_source_app = preview.source_app;
+                    let preview = match edit_session::validate_existing_preview(
+                        preview,
+                        owner,
+                        expected_preview_session,
+                    ) {
+                        Ok(preview) => preview,
+                        Err(error) => {
+                            self.fail_if_current(session_id, QaFailureStage::PreviewLookup, &error)
+                                .await;
+                            self.cancel_runtime_best_effort(session_id).await;
+                            return Err(errors::public_qa_backend_error(
+                                QaFailureStage::PreviewLookup,
+                                &error,
+                            ));
+                        }
+                    };
+                    input.selection_text = Some(preview.source_text.clone());
+                    input.selection_source_app = preview.source_app.clone();
+                    existing_preview = Some(preview);
+                }
+                Ok(None) if expected_preview_session.is_some() => {
+                    let error = edit_session::preview_unavailable_error();
+                    self.fail_if_current(session_id, QaFailureStage::PreviewLookup, &error)
+                        .await;
+                    self.cancel_runtime_best_effort(session_id).await;
+                    return Err(errors::public_qa_backend_error(
+                        QaFailureStage::PreviewLookup,
+                        &error,
+                    ));
                 }
                 Ok(None) => {}
                 Err(error) => {
-                    self.fail_if_current(session_id, &error);
+                    self.fail_if_current(session_id, QaFailureStage::PreviewLookup, &error)
+                        .await;
                     self.cancel_runtime_best_effort(session_id).await;
-                    return Err(public_qa_backend_error(&error));
+                    return Err(errors::public_qa_backend_error(
+                        QaFailureStage::PreviewLookup,
+                        &error,
+                    ));
                 }
             }
         }
@@ -518,6 +791,16 @@ impl QaService {
             state.snapshot.phase = QaPhase::Completed;
             state.snapshot.activity = None;
             state.snapshot.selection_preview = None;
+            if let (Some(owner), Some(preview)) = (owner, existing_preview.as_ref()) {
+                if state.snapshot.conversation_id == Some(owner)
+                    && state
+                        .active_edit_preview
+                        .is_none_or(|b| b.expected_session_for(owner) == Some(preview.session_id))
+                {
+                    state.snapshot.edit_apply_available = true;
+                    state.snapshot.edit_revert_available = preview.can_revert;
+                }
+            }
             drop(state);
             self.publish_snapshot(QaStateKind::Idle, Some((session_id, QaPhase::Completed)));
             return Ok(());
@@ -532,16 +815,20 @@ impl QaService {
                     "QA conversation owner is unavailable",
                 )
             })?;
+            let display_selection = existing_preview
+                .as_ref()
+                .map(|preview| preview.text.clone())
+                .or_else(|| input.selection_text.clone());
             let user_content = compose_qa_user_content(
-                input.selection_text.as_deref().unwrap_or_default(),
+                display_selection.as_deref().unwrap_or_default(),
                 &input.text,
             );
-            state.snapshot.selection_preview = input.selection_text.clone();
+            state.snapshot.selection_preview = display_selection.clone();
             state.snapshot.messages.push(QaMessage {
                 id: SessionId::new().to_string(),
                 role: "user".to_string(),
                 content: user_content,
-                selection_text: input.selection_text.clone(),
+                selection_text: display_selection,
             });
             (
                 QaTurnRequest {
@@ -556,42 +843,116 @@ impl QaService {
         self.publish_snapshot(QaStateKind::Thinking, Some((session_id, QaPhase::Thinking)));
 
         let history_input = request.input.clone();
+        let mut failure_stage = if edit_instruction_mode {
+            QaFailureStage::EditExecution
+        } else {
+            QaFailureStage::Answer
+        };
+        let mut bound_preview_to_commit: Option<BoundEditPreview> = None;
         let turn_result = if edit_instruction_mode {
-            let selection_text = request
-                .input
-                .selection_text
-                .clone()
-                .filter(|text| !text.trim().is_empty())
-                .ok_or_else(|| {
-                    BackendError::new(
-                        BackendErrorCode::InvalidArgument,
-                        "no selection is available for editing",
-                    )
-                });
-            match (self.selection_voice.as_ref(), selection_text) {
-                (Some(selection_voice), Ok(selection_text)) => selection_voice
-                    .edit_preview(crate::domains::SelectionVoiceEditRequest {
-                        owner_session_id: request.conversation_id,
-                        capture: crate::domains::SelectionCapture {
-                            text: selection_text,
-                            source_app: request.input.selection_source_app.clone(),
+            let source_capture = match existing_preview.as_ref() {
+                Some(preview) if !preview.text.trim().is_empty() => {
+                    Ok(edit_session::edit_preview_capture(
+                        Some(preview),
+                        crate::domains::SelectionCapture {
+                            text: preview.source_text.clone(),
+                            source_app: preview.source_app.clone(),
                         },
-                        instruction: request.input.text.clone(),
+                    ))
+                }
+                Some(_) => {
+                    failure_stage = QaFailureStage::PreviewLookup;
+                    Err(edit_session::preview_unavailable_error())
+                }
+                None => request
+                    .input
+                    .selection_text
+                    .clone()
+                    .filter(|text| !text.trim().is_empty())
+                    .map(|text| crate::domains::SelectionCapture {
+                        text,
+                        source_app: request.input.selection_source_app.clone(),
                     })
-                    .await
-                    .and_then(|result| {
-                        if !result.replaced_existing {
-                            self.runtime.bind_selection_voice_target(
-                                session_id,
-                                result.preview.session_id,
-                            )?;
+                    .ok_or_else(edit_session::no_selection_error),
+            };
+            match (self.selection_voice.as_ref(), source_capture) {
+                (Some(selection_voice), Ok(capture)) => {
+                    let expected_existing = existing_preview.as_ref().map(|p| p.session_id);
+                    let edit_result = selection_voice
+                        .edit_preview(crate::domains::SelectionVoiceEditRequest {
+                            owner_session_id: request.conversation_id,
+                            capture,
+                            instruction: request.input.text.clone(),
+                        })
+                        .await;
+                    match edit_result {
+                        Err(error)
+                            if edit_session::is_vanished_preview_error(
+                                expected_existing.is_some(),
+                                &error,
+                            ) =>
+                        {
+                            failure_stage = QaFailureStage::PreviewLookup;
+                            Err(edit_session::preview_unavailable_error())
                         }
-                        Ok((result.answer_text(), true, result.replaced_existing))
-                    }),
-                (None, _) => Err(BackendError::new(
-                    BackendErrorCode::Unsupported,
-                    "selection voice editing is unavailable",
-                )),
+                        Err(error) => Err(error),
+                        Ok(result) => {
+                            if let Err((stray_id, error)) = edit_session::verify_edit_preview_result(
+                                &result,
+                                request.conversation_id,
+                                expected_existing,
+                            ) {
+                                failure_stage = QaFailureStage::TargetBinding;
+                                if let Some(stray_id) = stray_id {
+                                    self.cancel_selection_voice_session_best_effort(stray_id)
+                                        .await;
+                                }
+                                Err(error)
+                            } else if !self.is_current_thinking(session_id) {
+                                failure_stage = QaFailureStage::TargetBinding;
+                                if !result.replaced_existing {
+                                    self.cancel_selection_voice_session_best_effort(
+                                        result.preview.session_id,
+                                    )
+                                    .await;
+                                }
+                                Err(BackendError::new(
+                                    BackendErrorCode::Cancelled,
+                                    "QA session is no longer active",
+                                ))
+                            } else {
+                                let bind_result = if !result.replaced_existing {
+                                    self.runtime.bind_selection_voice_target(
+                                        session_id,
+                                        result.preview.session_id,
+                                    )
+                                } else {
+                                    Ok(())
+                                };
+                                match bind_result {
+                                    Ok(()) => {
+                                        bound_preview_to_commit = Some(BoundEditPreview {
+                                            conversation_id: request.conversation_id,
+                                            selection_voice_session_id: result.preview.session_id,
+                                        });
+                                        Ok((result.answer_text(), true, result.replaced_existing))
+                                    }
+                                    Err(error) => {
+                                        failure_stage = QaFailureStage::TargetBinding;
+                                        if !result.replaced_existing {
+                                            self.cancel_selection_voice_session_best_effort(
+                                                result.preview.session_id,
+                                            )
+                                            .await;
+                                        }
+                                        Err(error)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                (None, _) => Err(edit_session::selection_editing_unavailable_error()),
                 (_, Err(error)) => Err(error),
             }
         } else {
@@ -631,13 +992,10 @@ impl QaService {
         let (answer, edit_apply_available, edit_revert_available) = match turn_result {
             Ok(result) => result,
             Err(error) => {
-                self.fail_if_current(session_id, &error);
+                self.fail_if_current(session_id, failure_stage, &error)
+                    .await;
                 self.cancel_runtime_best_effort(session_id).await;
-                if edit_instruction_mode {
-                    self.clear_edit_preview_best_effort(Some(request.conversation_id))
-                        .await;
-                }
-                return Err(public_qa_backend_error(&error));
+                return Err(errors::public_qa_backend_error(failure_stage, &error));
             }
         };
         let delivery = self.responder().and_then(|r| r.delivery(session_id));
@@ -662,10 +1020,16 @@ impl QaService {
                     QaPhase::Thinking | QaPhase::AwaitingApproval
                 )
             {
-                return Err(BackendError::new(
-                    BackendErrorCode::Cancelled,
-                    "QA session is no longer active",
+                return Err(errors::public_qa_backend_error(
+                    failure_stage,
+                    &BackendError::new(
+                        BackendErrorCode::Cancelled,
+                        "QA session is no longer active",
+                    ),
                 ));
+            }
+            if let Some(bound) = bound_preview_to_commit {
+                state.active_edit_preview = Some(bound);
             }
             state.snapshot.messages.push(QaMessage {
                 id: SessionId::new().to_string(),
@@ -802,7 +1166,14 @@ impl QaService {
             .presentation
             .lock()
             .expect("QA presentation lock poisoned");
-        let (runtime_session_id, conversation_id, publish_cancelled) = {
+        let (
+            runtime_session_id,
+            cancelled_session_id,
+            conversation_id,
+            expected_preview_session_id,
+            bound_preview,
+            publish_cancelled,
+        ) = {
             let mut state = self.state.lock().expect("QA state lock poisoned");
             let active_session_id = state.snapshot.session_id;
             if let Some(requested) = requested_session_id {
@@ -830,15 +1201,48 @@ impl QaService {
             if publish_cancelled {
                 state.snapshot.phase = QaPhase::Cancelled;
                 state.snapshot.activity = None;
+                if !clear && runtime_session_id.is_some() && state.snapshot.edit_instruction_mode {
+                    if state
+                        .snapshot
+                        .messages
+                        .last()
+                        .is_some_and(|message| message.role == "user")
+                    {
+                        state.snapshot.messages.pop();
+                    }
+                }
             }
             state.snapshot.pending_approval_token = None;
             state.snapshot.last_error = None;
-            let conversation_id = if clear {
-                state.snapshot.conversation_id.take()
+            let (conversation_id, expected_preview_session_id, bound_preview) = if clear {
+                let conv = state.snapshot.conversation_id.take();
+                let expected = state
+                    .active_edit_preview
+                    .take()
+                    .and_then(|bound| conv.and_then(|cid| bound.expected_session_for(cid)));
+                (conv, expected, None)
             } else {
-                None
+                let bound = (publish_cancelled && state.snapshot.edit_instruction_mode)
+                    .then(|| {
+                        let conv = state.snapshot.conversation_id?;
+                        state
+                            .active_edit_preview
+                            .filter(|bound| bound.expected_session_for(conv).is_some())
+                    })
+                    .flatten();
+                (None, None, bound)
             };
-            (runtime_session_id, conversation_id, publish_cancelled)
+            let cancelled_session_id = (!clear && publish_cancelled)
+                .then_some(active_session_id)
+                .flatten();
+            (
+                runtime_session_id,
+                cancelled_session_id,
+                conversation_id,
+                expected_preview_session_id,
+                bound_preview,
+                publish_cancelled,
+            )
         };
         if let Some(session_id) = requested_session_id.or(runtime_session_id) {
             self.voice_sessions.release(session_id);
@@ -858,6 +1262,7 @@ impl QaService {
             {
                 let mut state = self.state.lock().expect("QA state lock poisoned");
                 state.snapshot = QaSnapshot::default();
+                state.active_edit_preview = None;
             }
             self.publish_snapshot(QaStateKind::Idle, None);
             self.host_actions.request(HostAction::HideQa)
@@ -866,7 +1271,10 @@ impl QaService {
         };
         Ok(Some(CancelContext {
             runtime_session_id,
+            cancelled_session_id,
             conversation_id,
+            expected_preview_session_id,
+            bound_preview,
             host_result,
             clear,
         }))
@@ -879,8 +1287,38 @@ impl QaService {
             Ok(())
         };
         if context.clear {
-            self.clear_edit_preview_best_effort(context.conversation_id)
-                .await;
+            self.clear_edit_preview_if_matches(
+                context.conversation_id,
+                context.expected_preview_session_id,
+            )
+            .await;
+        } else if let (Some(cancelled_id), Some(bound)) =
+            (context.cancelled_session_id, context.bound_preview)
+        {
+            let live_preview = self.live_preview_for_bound(bound).await;
+            let _presentation = self
+                .presentation
+                .lock()
+                .expect("QA presentation lock poisoned");
+            let mut state = self.state.lock().expect("QA state lock poisoned");
+            if state.snapshot.session_id == Some(cancelled_id)
+                && state.snapshot.phase == QaPhase::Cancelled
+                && state.snapshot.edit_instruction_mode
+                && state.active_edit_preview == Some(bound)
+            {
+                state.snapshot.edit_apply_available = live_preview.is_some();
+                state.snapshot.edit_revert_available = live_preview
+                    .as_ref()
+                    .is_some_and(|preview| preview.can_revert);
+                publish_qa_snapshot_impl(
+                    &self.event_publisher(),
+                    &state.snapshot,
+                    QaStateKind::Cancelled,
+                    None,
+                    None,
+                    true,
+                );
+            }
         }
         context.host_result?;
         runtime_result
@@ -896,7 +1334,23 @@ impl QaService {
         }
     }
 
-    async fn clear_edit_preview_best_effort(&self, conversation_id: Option<SessionId>) {
+    async fn cancel_selection_voice_session_best_effort(&self, session_id: SessionId) {
+        let Some(selection_voice) = &self.selection_voice else {
+            return;
+        };
+        if let Err(error) = selection_voice.cancel(Some(session_id)).await {
+            log::warn!(
+                "failed to cancel unbound QA edit preview ({:?})",
+                error.code
+            );
+        }
+    }
+
+    async fn clear_edit_preview_if_matches(
+        &self,
+        conversation_id: Option<SessionId>,
+        expected_preview_session_id: Option<SessionId>,
+    ) {
         let (Some(selection_voice), Some(conversation_id)) =
             (&self.selection_voice, conversation_id)
         else {
@@ -906,13 +1360,22 @@ impl QaService {
             Ok(preview) => preview,
             Err(error) if error.code == BackendErrorCode::Unsupported => return,
             Err(error) => {
-                log::warn!("failed to query QA edit preview while dismissing: {error}");
+                log::warn!(
+                    "failed to query QA edit preview while dismissing ({:?})",
+                    error.code
+                );
                 return;
             }
         };
         if let Some(preview) = preview {
+            if expected_preview_session_id.is_some_and(|expected| preview.session_id != expected) {
+                return;
+            }
             if let Err(error) = selection_voice.cancel(Some(preview.session_id)).await {
-                log::warn!("failed to clear QA edit preview while dismissing: {error}");
+                log::warn!(
+                    "failed to clear QA edit preview while dismissing ({:?})",
+                    error.code
+                );
             }
         }
     }
@@ -949,6 +1412,7 @@ impl QaApi for QaService {
             panel_open: true,
             ..QaSnapshot::default()
         };
+        state.active_edit_preview = None;
         publish_qa_snapshot(
             &self.event_publisher(),
             &state.snapshot,
@@ -1083,7 +1547,9 @@ impl QaApi for QaService {
                 let state = service.state.lock().expect("QA state lock poisoned");
                 ensure_current_phase(&state.snapshot, session_id, QaPhase::Recording)?;
             }
-            service.fail_if_current(session_id, &error);
+            service
+                .fail_if_current(session_id, QaFailureStage::Recording, &error)
+                .await;
             service.voice_sessions.release(session_id);
             service.runtime.cancel(session_id).await
         }))
@@ -1188,19 +1654,22 @@ impl QaApi for QaService {
         Box::pin(async move {
             {
                 let mut state = service.state.lock().expect("QA state lock poisoned");
-                ensure_current_phase(&state.snapshot, session_id, QaPhase::Completed)?;
+                edit_session::ensure_edit_actionable_phase(
+                    &state.snapshot,
+                    state.active_edit_preview,
+                    session_id,
+                )?;
                 let owner = state.snapshot.conversation_id.ok_or_else(|| {
                     BackendError::new(
                         BackendErrorCode::InvalidState,
                         "QA conversation owner is unavailable",
                     )
                 })?;
-                let message = state
+                let message_index = state
                     .snapshot
                     .messages
-                    .iter_mut()
-                    .rev()
-                    .find(|message| message.role == "assistant")
+                    .iter()
+                    .rposition(|message| message.role == "assistant")
                     .ok_or_else(|| {
                         BackendError::new(
                             BackendErrorCode::InvalidState,
@@ -1210,14 +1679,22 @@ impl QaApi for QaService {
                 let preview = service
                     .selection_voice
                     .as_ref()
-                    .ok_or_else(|| {
-                        BackendError::new(
-                            BackendErrorCode::Unsupported,
-                            "QA selection edit is unavailable",
-                        )
-                    })?
+                    .ok_or_else(edit_session::selection_editing_unavailable_error)?
                     .revert_preview(Some(owner))?;
-                message.content = preview.text;
+                if state
+                    .active_edit_preview
+                    .and_then(|bound| bound.expected_session_for(owner))
+                    .is_some_and(|expected| preview.session_id != expected)
+                {
+                    return Err(edit_session::target_changed_error());
+                }
+                state.active_edit_preview = Some(BoundEditPreview {
+                    conversation_id: owner,
+                    selection_voice_session_id: preview.session_id,
+                });
+                state.snapshot.messages[message_index].content = preview.text;
+                state.snapshot.phase = QaPhase::Completed;
+                state.snapshot.last_error = None;
                 state.snapshot.edit_apply_available = true;
                 state.snapshot.edit_revert_available = false;
                 publish_qa_snapshot(
@@ -1240,7 +1717,11 @@ impl QaApi for QaService {
         let service = self.clone();
         Box::pin(async move {
             let state = service.state.lock().expect("QA state lock poisoned");
-            ensure_current_phase(&state.snapshot, session_id, QaPhase::Completed)?;
+            edit_session::ensure_edit_actionable_phase(
+                &state.snapshot,
+                state.active_edit_preview,
+                session_id,
+            )?;
             let owner = state.snapshot.conversation_id.ok_or_else(|| {
                 BackendError::new(
                     BackendErrorCode::InvalidState,
@@ -1250,12 +1731,7 @@ impl QaApi for QaService {
             service
                 .selection_voice
                 .as_ref()
-                .ok_or_else(|| {
-                    BackendError::new(
-                        BackendErrorCode::Unsupported,
-                        "QA selection edit is unavailable",
-                    )
-                })?
+                .ok_or_else(edit_session::selection_editing_unavailable_error)?
                 .begin_preview_apply(Some(owner), text)
         })
     }
@@ -1398,26 +1874,6 @@ fn compose_qa_user_content(selection_text: &str, question: &str) -> String {
     let safe_selection =
         crate::prompts::sanitize_for_xml_envelope(selection_text.trim(), "selected_text");
     format!("<selected_text>\n{safe_selection}\n</selected_text>\n\n# 我的问题\n{question}")
-}
-
-fn public_qa_error(error: &BackendError) -> String {
-    let message = error.message.as_str();
-    if message.contains("---model_output---") || message.contains("invalid EditPlan") {
-        if message.starts_with("编辑方案解析失败") {
-            return message.to_string();
-        }
-        return format!("编辑方案解析失败\n\n{message}");
-    }
-    match error.code {
-        BackendErrorCode::PermissionDenied => "QA permission denied".to_string(),
-        BackendErrorCode::Unsupported => "QA is unsupported by this host".to_string(),
-        BackendErrorCode::Cancelled => "QA request was cancelled".to_string(),
-        _ => "QA request failed".to_string(),
-    }
-}
-
-fn public_qa_backend_error(error: &BackendError) -> BackendError {
-    BackendError::new(error.code, public_qa_error(error)).retryable(error.retryable)
 }
 
 fn publish_qa_snapshot(
