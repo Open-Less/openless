@@ -2024,7 +2024,24 @@
       "hoursAgo": "{{count}} 小时前",
       "daysAgo": "{{count}} 天前",
       "localEngineModelHint": "可在「AI 与模型 → 本地模型」中下载和切换本地模型。",
-      "deleteScope": "从本机永久删除「{{name}}」和已保存的凭据？如果已开启加密同步，已同步的渠道也可能从其他设备删除。"
+      "deleteScope": "从本机永久删除「{{name}}」和已保存的凭据？如果已开启加密同步，已同步的渠道也可能从其他设备删除。",
+      "errAuth": "鉴权失败",
+      "errQuota": "余额不足",
+      "errModelInvalid": "模型无效",
+      "errRateLimit": "请求限流",
+      "errContextTooLarge": "输入过长",
+      "errBadRequest": "参数错误",
+      "errServer": "服务异常",
+      "errApiKeyMissing": "缺少密钥",
+      "errEndpointMissing": "缺少地址",
+      "errChannelMissing": "渠道未配置",
+      "errReasoningNoText": "无正文输出",
+      "errResponseIncomplete": "输出中断",
+      "errStreamError": "流式错误",
+      "errProtocol": "协议配置",
+      "errResponseTooLarge": "响应过大",
+      "errInvalidResponse": "响应异常",
+      "errUnsupported": "不支持验证"
     },
     "providers": {
       "localEngineNoCredentials": "本地引擎无需 API Key 与地址。",
@@ -2285,7 +2302,22 @@
       "endpointMissing": "Endpoint 为空。",
       "volcengineAppIdMissing": "APP ID 为空。",
       "volcengineAccessTokenMissing": "Access Token 为空。",
-      "requestTimeout": "请求超时，请稍后重试。"
+      "requestTimeout": "请求超时，请稍后重试。",
+      "errors": {
+        "withStatus": "{{message}}（HTTP {{status}}）",
+        "authFailed": "鉴权失败或无权限，请检查 API Key、权限与 Endpoint。",
+        "quotaExhausted": "账户余额或配额不足，请在服务商控制台确认额度。",
+        "modelInvalid": "模型名称无效或不受支持，请检查模型 ID 拼写与大小写。",
+        "rateLimited": "请求过于频繁或触发限流，请稍后重试。",
+        "contextTooLarge": "请求内容超出模型上下文上限，请缩短输入或更换模型。",
+        "endpointNotFound": "接口地址不可用或返回重定向，请检查 Endpoint 路径。",
+        "badRequest": "请求参数不被供应商接受，请检查模型、协议和高级参数。",
+        "serverError": "供应商服务端暂时异常，请稍后重试。",
+        "network": "网络连接失败，请检查网络、代理或 Endpoint 地址。",
+        "channelNotConfigured": "未找到该渠道配置，请刷新后重试。",
+        "reasoningNoText": "模型只返回了思考内容，未输出正文。请调高输出上限、关闭思考或更换模型。",
+        "invalidResponse": "供应商返回的响应格式异常，请检查 Endpoint 是否指向兼容接口。"
+      }
     },
     "shortcuts": {
       "title": "快捷键设置",

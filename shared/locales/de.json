@@ -2024,7 +2024,24 @@
       "hoursAgo": "vor {{count}} Std.",
       "daysAgo": "vor {{count}} Tagen",
       "localEngineModelHint": "Lokale Modelle lassen sich unter KI & Modelle → Lokale Modelle herunterladen und wechseln.",
-      "deleteScope": "Permanently delete “{{name}}” and its stored credentials from this device? If encrypted sync is enabled, deletion of synced channels can reach other devices."
+      "deleteScope": "Permanently delete “{{name}}” and its stored credentials from this device? If encrypted sync is enabled, deletion of synced channels can reach other devices.",
+      "errAuth": "Auth-Fehler",
+      "errQuota": "Kontingent leer",
+      "errModelInvalid": "Modell ungültig",
+      "errRateLimit": "Ratenlimit",
+      "errContextTooLarge": "Zu lang",
+      "errBadRequest": "Ungültige Anfrage",
+      "errServer": "Serverfehler",
+      "errApiKeyMissing": "Schlüssel fehlt",
+      "errEndpointMissing": "URL fehlt",
+      "errChannelMissing": "Nicht eingerichtet",
+      "errReasoningNoText": "Kein Text",
+      "errResponseIncomplete": "Unvollständig",
+      "errStreamError": "Streamfehler",
+      "errProtocol": "Protokoll",
+      "errResponseTooLarge": "Zu groß",
+      "errInvalidResponse": "Fehlerhafte Antwort",
+      "errUnsupported": "Nicht unterstützt"
     },
     "providers": {
       "localEngineNoCredentials": "Lokale Engines benötigen weder API-Schlüssel noch Endpunkt.",
@@ -2285,7 +2302,22 @@
       "endpointMissing": "Der Endpunkt ist leer.",
       "volcengineAppIdMissing": "Die APP ID ist leer.",
       "volcengineAccessTokenMissing": "Der Access Token ist leer.",
-      "requestTimeout": "Zeitüberschreitung bei der Anfrage. Versuche es später erneut."
+      "requestTimeout": "Zeitüberschreitung bei der Anfrage. Versuche es später erneut.",
+      "errors": {
+        "withStatus": "{{message}} (HTTP {{status}})",
+        "authFailed": "Authentifizierung oder Berechtigung fehlgeschlagen. Prüfe API-Schlüssel, Rechte und Endpunkt.",
+        "quotaExhausted": "Guthaben oder Kontingent erschöpft. Prüfe dein Konto beim Anbieter.",
+        "modelInvalid": "Ungültiger oder nicht unterstützter Modellname. Prüfe Schreibweise sowie Groß- und Kleinschreibung der Modell-ID.",
+        "rateLimited": "Zu viele Anfragen oder Ratenlimit erreicht. Bitte versuche es gleich erneut.",
+        "contextTooLarge": "Die Eingabe überschreitet das Kontextlimit des Modells. Kürze den Text oder wähle ein anderes Modell.",
+        "endpointNotFound": "Endpunkt nicht gefunden oder umgeleitet. Prüfe den URL-Pfad.",
+        "badRequest": "Der Anbieter hat die Anfrageparameter abgelehnt. Prüfe Modell, Protokoll und erweiterte Optionen.",
+        "serverError": "Der Anbieter meldete einen vorübergehenden Serverfehler. Versuche es später erneut.",
+        "network": "Netzwerkverbindung fehlgeschlagen. Prüfe Verbindung, Proxy oder Endpunkt-URL.",
+        "channelNotConfigured": "Dieser Kanal wurde nicht gefunden. Aktualisiere und versuche es erneut.",
+        "reasoningNoText": "Das Modell hat nur Denkschritte ohne Antworttext geliefert. Erhöhe das Ausgabelimit, deaktiviere den Denkmodus oder wähle ein anderes Modell.",
+        "invalidResponse": "Unerwartetes Antwortformat des Anbieters. Prüfe, ob der Endpunkt kompatibel ist."
+      }
     },
     "shortcuts": {
       "title": "Kurzbefehlseinstellungen",

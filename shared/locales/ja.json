@@ -2024,7 +2024,24 @@
       "hoursAgo": "{{count}}時間前",
       "daysAgo": "{{count}}日前",
       "localEngineModelHint": "「AI とモデル → ローカルモデル」でモデルをダウンロード・切り替えできます。",
-      "deleteScope": "Permanently delete “{{name}}” and its stored credentials from this device? If encrypted sync is enabled, deletion of synced channels can reach other devices."
+      "deleteScope": "Permanently delete “{{name}}” and its stored credentials from this device? If encrypted sync is enabled, deletion of synced channels can reach other devices.",
+      "errAuth": "認証失敗",
+      "errQuota": "残高不足",
+      "errModelInvalid": "無効なモデル",
+      "errRateLimit": "回数制限",
+      "errContextTooLarge": "入力過大",
+      "errBadRequest": "パラメータ誤り",
+      "errServer": "サーバー異常",
+      "errApiKeyMissing": "キー未設定",
+      "errEndpointMissing": "URL未設定",
+      "errChannelMissing": "未設定",
+      "errReasoningNoText": "本文なし",
+      "errResponseIncomplete": "途中で終了",
+      "errStreamError": "ストリーム誤り",
+      "errProtocol": "プロトコル",
+      "errResponseTooLarge": "応答過大",
+      "errInvalidResponse": "応答形式異常",
+      "errUnsupported": "非対応"
     },
     "providers": {
       "localEngineNoCredentials": "ローカルエンジンに API キーやエンドポイントは不要です。",
@@ -2285,7 +2302,22 @@
       "endpointMissing": "Endpoint が空です。",
       "volcengineAppIdMissing": "APP ID が空です。",
       "volcengineAccessTokenMissing": "Access Token が空です。",
-      "requestTimeout": "リクエストがタイムアウトしました。後で再試行してください。"
+      "requestTimeout": "リクエストがタイムアウトしました。後で再試行してください。",
+      "errors": {
+        "withStatus": "{{message}}（HTTP {{status}}）",
+        "authFailed": "認証または権限エラーです。APIキー、権限、エンドポイントを確認してください。",
+        "quotaExhausted": "残高またはクォータが不足しています。プロバイダーの管理画面で確認してください。",
+        "modelInvalid": "モデル名が無効または非対応です。モデルIDのつづりと大文字小文字を確認してください。",
+        "rateLimited": "リクエストが多すぎます。しばらくしてから再試行してください。",
+        "contextTooLarge": "入力がモデルのコンテキスト上限を超えています。短くするか別のモデルを選択してください。",
+        "endpointNotFound": "エンドポイントが見つからないかリダイレクトされました。URLパスを確認してください。",
+        "badRequest": "リクエストパラメータが拒否されました。モデル、プロトコル、詳細設定を確認してください。",
+        "serverError": "プロバイダー側で一時的なエラーが発生しています。しばらくしてから再試行してください。",
+        "network": "ネットワーク接続に失敗しました。接続、プロキシ、エンドポイントを確認してください。",
+        "channelNotConfigured": "このチャネルが見つかりません。更新して再試行してください。",
+        "reasoningNoText": "モデルが思考内容のみを返し、本文を出力しませんでした。出力上限を上げるか、思考をオフにするか、別のモデルを試してください。",
+        "invalidResponse": "応答形式が想定外です。互換性のあるエンドポイントか確認してください。"
+      }
     },
     "shortcuts": {
       "title": "ショートカット設定",

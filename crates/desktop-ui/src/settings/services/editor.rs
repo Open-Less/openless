@@ -981,14 +981,30 @@ impl Workspace {
                         }
                     }
                     Ok(_) => (s.lang.t(success), false),
-                    Err(_) => (
-                        s.lang.t(if models {
-                            "desktop.fetchModelsFailed"
+                    Err(error) => {
+                        let message = if let Some(err) =
+                            error.downcast_ref::<openless_core::BackendError>()
+                        {
+                            let detail = crate::error_map::format_provider_error(&s.lang, err);
+                            if models {
+                                format!("{} · {detail}", s.lang.t("desktop.fetchModelsFailed"))
+                                    .into()
+                            } else {
+                                detail
+                            }
                         } else {
-                            "settings.providers.validateFailed"
-                        }),
-                        true,
-                    ),
+                            log::warn!(
+                                "[openless:provider_request] {}",
+                                openless_core::BackendError::sanitize_detail(&error.to_string())
+                            );
+                            s.lang.t(if models {
+                                "desktop.fetchModelsFailed"
+                            } else {
+                                "settings.providers.validateFailed"
+                            })
+                        };
+                        (message, true)
+                    }
                 };
                 editor.notice = Some(notice)
             },

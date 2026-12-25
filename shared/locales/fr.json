@@ -2024,7 +2024,24 @@
       "hoursAgo": "il y a {{count}}h",
       "daysAgo": "il y a {{count}}j",
       "localEngineModelHint": "Téléchargez et changez les modèles locaux dans IA et modèles → Modèles locaux.",
-      "deleteScope": "Permanently delete “{{name}}” and its stored credentials from this device? If encrypted sync is enabled, deletion of synced channels can reach other devices."
+      "deleteScope": "Permanently delete “{{name}}” and its stored credentials from this device? If encrypted sync is enabled, deletion of synced channels can reach other devices.",
+      "errAuth": "Échec auth",
+      "errQuota": "Quota épuisé",
+      "errModelInvalid": "Modèle invalide",
+      "errRateLimit": "Débit limité",
+      "errContextTooLarge": "Entrée longue",
+      "errBadRequest": "Requête invalide",
+      "errServer": "Erreur serveur",
+      "errApiKeyMissing": "Clé absente",
+      "errEndpointMissing": "URL absente",
+      "errChannelMissing": "Non configuré",
+      "errReasoningNoText": "Sans texte",
+      "errResponseIncomplete": "Incomplète",
+      "errStreamError": "Erreur flux",
+      "errProtocol": "Protocole",
+      "errResponseTooLarge": "Trop volumineux",
+      "errInvalidResponse": "Réponse invalide",
+      "errUnsupported": "Non pris en charge"
     },
     "providers": {
       "localEngineNoCredentials": "Les moteurs locaux n’ont besoin ni de clé API ni d’adresse.",
@@ -2285,7 +2302,22 @@
       "endpointMissing": "L’adresse est vide.",
       "volcengineAppIdMissing": "APP ID est vide.",
       "volcengineAccessTokenMissing": "Access Token est vide.",
-      "requestTimeout": "Le délai de la requête est dépassé. Réessayez plus tard."
+      "requestTimeout": "Le délai de la requête est dépassé. Réessayez plus tard.",
+      "errors": {
+        "withStatus": "{{message}} (HTTP {{status}})",
+        "authFailed": "Échec d'authentification ou accès refusé. Vérifiez la clé API, les droits et l'adresse.",
+        "quotaExhausted": "Solde ou quota insuffisant. Vérifiez votre compte auprès du fournisseur.",
+        "modelInvalid": "Nom de modèle invalide ou non pris en charge. Vérifiez l'orthographe et la casse de l'ID.",
+        "rateLimited": "Trop de requêtes. Réessayez dans un instant.",
+        "contextTooLarge": "L'entrée dépasse la limite de contexte du modèle. Raccourcissez le texte ou changez de modèle.",
+        "endpointNotFound": "Adresse introuvable ou redirigée. Vérifiez le chemin de l'URL.",
+        "badRequest": "Le fournisseur a rejeté les paramètres de la requête. Vérifiez le modèle, le protocole et les options avancées.",
+        "serverError": "Le serveur du fournisseur a renvoyé une erreur temporaire. Réessayez plus tard.",
+        "network": "Échec de la connexion réseau. Vérifiez la connexion, le proxy ou l'adresse.",
+        "channelNotConfigured": "Ce canal est introuvable. Actualisez et réessayez.",
+        "reasoningNoText": "Le modèle n'a renvoyé que du raisonnement sans texte final. Augmentez la limite de sortie, désactivez le raisonnement ou essayez un autre modèle.",
+        "invalidResponse": "Format de réponse inattendu. Vérifiez que l'adresse est compatible."
+      }
     },
     "shortcuts": {
       "title": "Réglages des raccourcis",

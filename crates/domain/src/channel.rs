@@ -1,6 +1,8 @@
 //! Channel identity is the credential scope. The provider type selects a protocol.
 
 mod catalog;
+mod failure;
+pub use failure::ProviderFailure;
 mod volcengine;
 
 pub use catalog::*;

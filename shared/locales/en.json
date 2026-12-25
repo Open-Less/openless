@@ -2024,7 +2024,24 @@
       "hoursAgo": "{{count}}h ago",
       "daysAgo": "{{count}}d ago",
       "localEngineModelHint": "Download and switch local models under AI & models → Local models.",
-      "deleteScope": "Permanently delete “{{name}}” and its stored credentials from this device? If encrypted sync is enabled, deletion of synced channels can reach other devices."
+      "deleteScope": "Permanently delete “{{name}}” and its stored credentials from this device? If encrypted sync is enabled, deletion of synced channels can reach other devices.",
+      "errAuth": "Auth failed",
+      "errQuota": "Quota exhausted",
+      "errModelInvalid": "Invalid model",
+      "errRateLimit": "Rate limited",
+      "errContextTooLarge": "Input too long",
+      "errBadRequest": "Bad request",
+      "errServer": "Server error",
+      "errApiKeyMissing": "Missing key",
+      "errEndpointMissing": "Missing endpoint",
+      "errChannelMissing": "Not configured",
+      "errReasoningNoText": "No output text",
+      "errResponseIncomplete": "Incomplete",
+      "errStreamError": "Stream error",
+      "errProtocol": "Protocol",
+      "errResponseTooLarge": "Too large",
+      "errInvalidResponse": "Bad response",
+      "errUnsupported": "Unsupported"
     },
     "providers": {
       "localEngineNoCredentials": "Local engines need no API key or endpoint.",
@@ -2285,7 +2302,22 @@
       "endpointMissing": "Endpoint is empty.",
       "volcengineAppIdMissing": "APP ID is empty.",
       "volcengineAccessTokenMissing": "Access Token is empty.",
-      "requestTimeout": "Request timed out. Try again later."
+      "requestTimeout": "Request timed out. Try again later.",
+      "errors": {
+        "withStatus": "{{message}} (HTTP {{status}})",
+        "authFailed": "Authentication failed or access was denied. Check the API key, permissions, and endpoint.",
+        "quotaExhausted": "Insufficient balance or quota. Check your billing status with the provider.",
+        "modelInvalid": "Invalid or unsupported model name. Check the model ID spelling and capitalization.",
+        "rateLimited": "Too many requests or rate limited. Please try again shortly.",
+        "contextTooLarge": "Input exceeds the model's context limit. Shorten the text or choose another model.",
+        "endpointNotFound": "Endpoint not found or redirected. Check the configured URL path.",
+        "badRequest": "The provider rejected the request parameters. Check the model, protocol, and advanced options.",
+        "serverError": "The provider returned a temporary server error. Try again later.",
+        "network": "Network connection failed. Check your connection, proxy, or endpoint URL.",
+        "channelNotConfigured": "This channel could not be found. Refresh and try again.",
+        "reasoningNoText": "The model returned reasoning only with no final text. Increase the output limit, turn off Thinking, or try another model.",
+        "invalidResponse": "The provider returned an unexpected response format. Check that the endpoint is compatible."
+      }
     },
     "shortcuts": {
       "title": "Shortcut settings",

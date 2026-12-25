@@ -139,12 +139,26 @@ impl Workspace {
                             s.notify(spec, cx);
                         }
                         Err(e) => {
-                            log::warn!("[openless:repolish] {e}");
                             let detail = if e.is::<tokio::time::error::Elapsed>() {
                                 s.lang.t("history.repolish.timeout")
+                            } else if let Some(err) =
+                                e.downcast_ref::<openless_core::BackendError>()
+                            {
+                                crate::error_map::format_provider_error(&s.lang, err)
                             } else {
-                                e.to_string().into()
+                                let sanitized =
+                                    openless_core::BackendError::sanitize_detail(&e.to_string());
+                                crate::error_map::map_error(
+                                    &s.lang,
+                                    ErrorScope::Generic,
+                                    &sanitized,
+                                )
+                                .description
                             };
+                            log::warn!(
+                                "[openless:repolish] {}",
+                                openless_core::BackendError::sanitize_detail(&e.to_string())
+                            );
                             let _ = s.finish_progress_toast(
                                 progress_id,
                                 s.t("emptyStates.failed.repolishTitle"),
@@ -192,12 +206,21 @@ impl Workspace {
                         );
                     }
                     Err(e) => {
-                        log::warn!("[openless:repolish] {e}");
-                        state.error = Some(if e.is::<tokio::time::error::Elapsed>() {
+                        let detail = if e.is::<tokio::time::error::Elapsed>() {
                             s.lang.t("history.repolish.timeout")
+                        } else if let Some(err) = e.downcast_ref::<openless_core::BackendError>() {
+                            crate::error_map::format_provider_error(&s.lang, err)
                         } else {
-                            e.to_string().into()
-                        });
+                            let sanitized =
+                                openless_core::BackendError::sanitize_detail(&e.to_string());
+                            crate::error_map::map_error(&s.lang, ErrorScope::Generic, &sanitized)
+                                .description
+                        };
+                        log::warn!(
+                            "[openless:repolish] {}",
+                            openless_core::BackendError::sanitize_detail(&e.to_string())
+                        );
+                        state.error = Some(detail);
                         let _ = s.finish_progress_toast(
                             progress_id,
                             s.t("emptyStates.failed.repolishTitle"),

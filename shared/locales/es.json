@@ -2024,7 +2024,24 @@
       "hoursAgo": "hace {{count}}h",
       "daysAgo": "hace {{count}}d",
       "localEngineModelHint": "Descarga y cambia modelos locales en IA y modelos → Modelos locales.",
-      "deleteScope": "Permanently delete “{{name}}” and its stored credentials from this device? If encrypted sync is enabled, deletion of synced channels can reach other devices."
+      "deleteScope": "Permanently delete “{{name}}” and its stored credentials from this device? If encrypted sync is enabled, deletion of synced channels can reach other devices.",
+      "errAuth": "Error auth",
+      "errQuota": "Sin cuota",
+      "errModelInvalid": "Modelo inválido",
+      "errRateLimit": "Límite de uso",
+      "errContextTooLarge": "Entrada larga",
+      "errBadRequest": "Solicitud errónea",
+      "errServer": "Error servidor",
+      "errApiKeyMissing": "Falta clave",
+      "errEndpointMissing": "Falta URL",
+      "errChannelMissing": "Sin configurar",
+      "errReasoningNoText": "Sin texto",
+      "errResponseIncomplete": "Incompleta",
+      "errStreamError": "Error stream",
+      "errProtocol": "Protocolo",
+      "errResponseTooLarge": "Demasiado grande",
+      "errInvalidResponse": "Respuesta inválida",
+      "errUnsupported": "No compatible"
     },
     "providers": {
       "localEngineNoCredentials": "Los motores locales no necesitan una clave API ni una dirección.",
@@ -2285,7 +2302,22 @@
       "endpointMissing": "La dirección está vacía.",
       "volcengineAppIdMissing": "APP ID está vacío.",
       "volcengineAccessTokenMissing": "Access Token está vacío.",
-      "requestTimeout": "La solicitud agotó el tiempo de espera. Inténtalo más tarde."
+      "requestTimeout": "La solicitud agotó el tiempo de espera. Inténtalo más tarde.",
+      "errors": {
+        "withStatus": "{{message}} (HTTP {{status}})",
+        "authFailed": "Error de autenticación o permisos. Comprueba la clave API, los permisos y la dirección.",
+        "quotaExhausted": "Saldo o cuota insuficientes. Verifica tu cuenta con el proveedor.",
+        "modelInvalid": "Nombre de modelo no válido o incompatible. Revisa la ortografía y mayúsculas del ID.",
+        "rateLimited": "Demasiadas solicitudes. Vuelve a intentarlo en unos momentos.",
+        "contextTooLarge": "La entrada supera el límite de contexto del modelo. Acórtala o elige otro modelo.",
+        "endpointNotFound": "No se encontró el punto de conexión o redirigió. Comprueba la ruta de la URL.",
+        "badRequest": "El proveedor rechazó los parámetros de la solicitud. Revisa el modelo, protocolo y opciones avanzadas.",
+        "serverError": "El servidor del proveedor devolvió un error temporal. Inténtalo más tarde.",
+        "network": "Falló la conexión de red. Comprueba tu conexión, proxy o dirección.",
+        "channelNotConfigured": "No se encontró este canal. Actualiza y vuelve a intentarlo.",
+        "reasoningNoText": "El modelo solo devolvió razonamiento sin texto final. Aumenta el límite de salida, desactiva Razonamiento o prueba otro modelo.",
+        "invalidResponse": "El proveedor devolvió un formato inesperado. Verifica que el endpoint sea compatible."
+      }
     },
     "shortcuts": {
       "title": "Ajustes de atajos",

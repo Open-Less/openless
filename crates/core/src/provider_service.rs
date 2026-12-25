@@ -115,7 +115,10 @@ impl ProviderService {
                     .iter()
                     .find(|channel| channel.id == id)
                     .map(crate::credentials::ProviderBinding::from)
-                    .ok_or_else(|| provider_error("provider channel is not configured"))?,
+                    .ok_or_else(|| {
+                        provider_error("provider channel is not configured")
+                            .with_provider_reason("channel_not_configured")
+                    })?,
                 None => crate::credentials::ProviderBinding {
                     channel_id: id.clone(),
                     provider_type: id,
@@ -467,7 +470,8 @@ fn ensure_supported_kind(resolved: &ResolvedProvider) -> Result<(), BackendError
         Err(BackendError::new(
             BackendErrorCode::Unsupported,
             "provider validation is not available for this native or unknown provider",
-        ))
+        )
+        .with_provider_reason("unsupported"))
     }
 }
 
@@ -493,7 +497,8 @@ fn validate_configuration(
             ProviderKind::Llm => "LLM",
             ProviderKind::Omni => "Omni",
         };
-        return Err(provider_error(format!("{label} API key is not configured")));
+        return Err(provider_error(format!("{label} API key is not configured"))
+            .with_provider_reason("api_key_missing"));
     }
     let model = resolved
         .model
@@ -510,7 +515,8 @@ fn validate_configuration(
                 | AuthRequirement::TencentCloud
         )
     {
-        return Err(invalid_request("provider model is not configured"));
+        return Err(invalid_request("provider model is not configured")
+            .with_provider_reason("model_missing"));
     }
     if !matches!(
         descriptor.auth_requirement,
@@ -530,7 +536,8 @@ fn validate_configuration(
                     | AuthRequirement::TencentCloud
             )
         {
-            return Err(provider_error("provider endpoint is not configured"));
+            return Err(provider_error("provider endpoint is not configured")
+                .with_provider_reason("endpoint_missing"));
         }
         if let Some(endpoint) = endpoint {
             validate_provider_endpoint(
@@ -540,8 +547,10 @@ fn validate_configuration(
             if resolved.kind == ProviderKind::Omni
                 && resolved.provider_type == crate::provider_rules::OPENAI_REALTIME_OMNI_PROVIDER_ID
             {
-                crate::omni::openai_realtime::transport::api_root(endpoint)
-                    .map_err(|_| invalid_request("provider endpoint is invalid"))?;
+                crate::omni::openai_realtime::transport::api_root(endpoint).map_err(|_| {
+                    invalid_request("provider endpoint is invalid")
+                        .with_provider_reason("endpoint_invalid")
+                })?;
             }
         }
         if uses_realtime_websocket(resolved) {
@@ -555,6 +564,7 @@ fn validate_configuration(
                 .map_err(|error| match error {
                     crate::polish::LLMError::MissingCredentials => {
                         provider_error("Omni API key is not configured")
+                            .with_provider_reason("api_key_missing")
                     }
                     _ => invalid_request("invalid Realtime authentication"),
                 })?;
@@ -581,13 +591,15 @@ fn static_models(resolved: &ResolvedProvider) -> Option<Vec<String>> {
 }
 
 fn validate_provider_endpoint(endpoint: &str, allow_websocket: bool) -> Result<(), BackendError> {
-    let url =
-        url::Url::parse(endpoint).map_err(|_| invalid_request("provider endpoint is invalid"))?;
+    let url = url::Url::parse(endpoint).map_err(|_| {
+        invalid_request("provider endpoint is invalid").with_provider_reason("endpoint_invalid")
+    })?;
     if url.host_str().is_none()
         || !(matches!(url.scheme(), "http" | "https")
             || allow_websocket && matches!(url.scheme(), "ws" | "wss"))
     {
-        return Err(invalid_request("provider endpoint is invalid"));
+        return Err(invalid_request("provider endpoint is invalid")
+            .with_provider_reason("endpoint_invalid"));
     }
     Ok(())
 }
@@ -600,16 +612,20 @@ async fn validate_dashscope_probe(resolved: &ResolvedProvider) -> Result<(), Bac
         .api_key
         .as_deref()
         .filter(|value| !value.trim().is_empty())
-        .ok_or_else(|| provider_error("ASR API key is not configured"))?;
+        .ok_or_else(|| {
+            provider_error("ASR API key is not configured").with_provider_reason("api_key_missing")
+        })?;
     let model = resolved
         .model
         .as_deref()
         .filter(|value| !value.trim().is_empty())
         .or_else(|| default_asr_model(&resolved.provider_type))
-        .ok_or_else(|| invalid_request("ASR model is not configured"))?;
+        .ok_or_else(|| {
+            invalid_request("ASR model is not configured").with_provider_reason("model_missing")
+        })?;
     if resolved.bailian_protocol == crate::provider_rules::BailianProtocol::Auto {
         crate::provider_rules::validate_dashscope_multimodal_model(model)
-            .map_err(invalid_request)?;
+            .map_err(|message| invalid_request(message).with_provider_reason("model_invalid"))?;
     }
     let protocol = resolved
         .bailian_protocol
@@ -620,7 +636,10 @@ async fn validate_dashscope_probe(resolved: &ResolvedProvider) -> Result<(), Bac
         .as_deref()
         .filter(|value| !value.trim().is_empty())
         .or_else(|| default_asr_endpoint(&resolved.provider_type))
-        .ok_or_else(|| provider_error("ASR endpoint is not configured"))?;
+        .ok_or_else(|| {
+            provider_error("ASR endpoint is not configured")
+                .with_provider_reason("endpoint_missing")
+        })?;
     let endpoint = if resolved.provider_type == "bailian" {
         let endpoint_protocol = match protocol {
             crate::provider_rules::DashScopeBatchProtocol::Multimodal => {
@@ -631,7 +650,7 @@ async fn validate_dashscope_probe(resolved: &ResolvedProvider) -> Result<(), Bac
             }
         };
         crate::provider_rules::derive_bailian_endpoint(stored_endpoint, endpoint_protocol)
-            .map_err(invalid_request)?
+            .map_err(|message| invalid_request(message).with_provider_reason("endpoint_invalid"))?
     } else {
         stored_endpoint.to_string()
     };
@@ -651,14 +670,19 @@ async fn validate_dashscope_probe(resolved: &ResolvedProvider) -> Result<(), Bac
         )
         .await
         .map_err(|_| {
-            BackendError::new(BackendErrorCode::Provider, "ASR provider timed out").retryable(true)
+            BackendError::new(BackendErrorCode::Provider, "ASR provider timed out")
+                .with_provider_reason("timeout")
+                .retryable(true)
         })?
         .map(|_| ())
-        .map_err(|error| provider_error(format!("ASR provider failed: {error}")));
+        .map_err(|error| {
+            sanitize_validation_error(provider_error(format!("ASR provider failed: {error}")))
+        });
     }
 
-    let url = crate::asr::dashscope_multimodal::generation_url(&endpoint)
-        .map_err(|_| invalid_request("ASR endpoint is invalid"))?;
+    let url = crate::asr::dashscope_multimodal::generation_url(&endpoint).map_err(|_| {
+        invalid_request("ASR endpoint is invalid").with_provider_reason("endpoint_invalid")
+    })?;
     let body = crate::asr::dashscope_multimodal::dashscope_multimodal_body_with_protocol(
         model,
         DASHSCOPE_ASR_VALIDATE_SAMPLE_URL,
@@ -676,18 +700,19 @@ async fn validate_dashscope_probe(resolved: &ResolvedProvider) -> Result<(), Bac
         .map_err(|error| {
             if error.is_timeout() {
                 BackendError::new(BackendErrorCode::Provider, "ASR provider timed out")
+                    .with_provider_reason("timeout")
                     .retryable(true)
             } else {
                 provider_error("ASR provider network request failed")
+                    .with_provider_reason("network")
             }
         })?;
     if response.status().is_success() {
         Ok(())
     } else {
-        Err(provider_error(format!(
-            "providerHttpStatus:{}",
-            response.status().as_u16()
-        )))
+        let status = response.status().as_u16();
+        let error_body = read_bounded_error_body(response).await;
+        Err(BackendError::provider_http(status, Some(&error_body)))
     }
 }
 
@@ -700,10 +725,28 @@ fn stepfun_no_speech_is_valid(error: &BackendError) -> bool {
 
 fn provider_no_final_is_valid(error: &BackendError) -> bool {
     error.code == BackendErrorCode::Provider
-        && error
-            .message
-            .to_ascii_lowercase()
-            .contains("no final result")
+        && (error.provider_reason() == Some("no_final_result")
+            || error
+                .message
+                .to_ascii_lowercase()
+                .contains("no final result"))
+}
+
+async fn read_bounded_error_body(response: reqwest::Response) -> Vec<u8> {
+    const LIMIT: usize = 8 * 1024;
+    let mut body = Vec::new();
+    let mut stream = response.bytes_stream();
+    while let Some(Ok(chunk)) = futures_util::StreamExt::next(&mut stream).await {
+        let remaining = LIMIT.saturating_sub(body.len());
+        if remaining == 0 {
+            break;
+        }
+        body.extend_from_slice(&chunk[..chunk.len().min(remaining)]);
+        if body.len() >= LIMIT {
+            break;
+        }
+    }
+    body
 }
 
 fn sanitize_validation_error(error: BackendError) -> BackendError {
@@ -715,23 +758,44 @@ fn sanitize_validation_error(error: BackendError) -> BackendError {
     {
         return error;
     }
+    if let Some(reason) = error.provider_reason() {
+        let mut safe = if let Some(status) = error.http_status() {
+            BackendError::provider_http(status, None)
+        } else if BackendError::provider_reason_for_llm_code(&error.message).is_some() {
+            provider_error(error.message)
+        } else {
+            provider_error("provider validation failed")
+        };
+        safe = safe.with_provider_reason(reason);
+        return safe.retryable(error.retryable);
+    }
     let message = error.message.as_str();
-    for code in [
-        "llmResponseIncomplete",
-        "llmStreamError",
-        "llmRequestFormatInvalid",
-        "llmThinkingModeInvalid",
-        "llmTokenLimitInvalid",
-        "llmThinkingBudgetInvalid",
-        "llmProtocolHeaderConflict",
-        "llmThinkingRequired",
-    ] {
-        if message == code || message.ends_with(&format!("parse error: {code}")) {
-            return provider_error(code);
+    // Older host adapters wrapped these codes in their parser's diagnostic prefix.
+    if let Some((_, code)) = message.rsplit_once("parse error: ") {
+        if let Some(reason) = BackendError::provider_reason_for_llm_code(code) {
+            return provider_error(code)
+                .with_provider_reason(reason)
+                .retryable(error.retryable);
         }
     }
     if message.ends_with("is not configured") {
-        return error;
+        let mut preserved = error.clone();
+        if preserved.provider_reason().is_none() {
+            let lower = message.to_ascii_lowercase();
+            let reason = if lower.contains("api key") {
+                "api_key_missing"
+            } else if lower.contains("model") {
+                "model_missing"
+            } else if lower.contains("endpoint") {
+                "endpoint_missing"
+            } else if lower.contains("channel") {
+                "channel_not_configured"
+            } else {
+                "validation_failed"
+            };
+            preserved = preserved.with_provider_reason(reason);
+        }
+        return preserved;
     }
     let status = ["status ", "API error ", "HTTP "]
         .iter()
@@ -746,10 +810,29 @@ fn sanitize_validation_error(error: BackendError) -> BackendError {
                 .ok()
                 .filter(|status| (100..600).contains(status))
         });
-    let message = status
-        .map(|status| format!("providerHttpStatus:{status}"))
-        .unwrap_or_else(|| "provider validation failed".to_string());
-    BackendError::new(BackendErrorCode::Provider, message).retryable(error.retryable)
+    if let Some(status) = status {
+        // Only inspect structured JSON/provider bodies emitted by `LLMError::InvalidResponse`.
+        // Arbitrary diagnostic suffixes must never influence classification or leak back out.
+        let body = message
+            .split_once(", body: ")
+            .map(|(_, tail)| tail.as_bytes());
+        return BackendError::provider_http(status, body).retryable(error.retryable);
+    }
+    let lower = message.to_ascii_lowercase();
+    let reason = if lower.contains("timed out") || lower.contains("timeout") {
+        "timeout"
+    } else if lower.contains("network") || lower.contains("connect") || lower.contains("dns") {
+        "network"
+    } else if lower.contains("missing credentials") {
+        "api_key_missing"
+    } else if lower.contains("unsupported") {
+        "unsupported"
+    } else {
+        "validation_failed"
+    };
+    BackendError::new(BackendErrorCode::Provider, "provider validation failed")
+        .with_provider_reason(reason)
+        .retryable(error.retryable)
 }
 
 async fn fetch_models(
@@ -846,13 +929,14 @@ async fn fetch_models(
         .await
         .map_err(map_transport_error)?;
     if !(200..300).contains(&response.status) {
-        return Err(BackendError::new(
-            BackendErrorCode::Provider,
-            format!("providerHttpStatus:{}", response.status),
+        return Err(BackendError::provider_http(
+            response.status,
+            Some(&response.body),
         ));
     }
     if response.body.len() > MODEL_LIST_MAX_BYTES {
-        return Err(provider_error("provider model response is too large"));
+        return Err(provider_error("provider model response is too large")
+            .with_provider_reason("response_too_large"));
     }
     parse_model_list(
         &response.body,
@@ -874,13 +958,18 @@ fn parse_model_list(
     orcarouter_filter: Option<OrcaRouterCatalogFilter>,
     tokenhub_chat_only: bool,
 ) -> Result<Vec<String>, BackendError> {
-    let value: serde_json::Value = serde_json::from_slice(body)
-        .map_err(|_| provider_error("provider model response is invalid JSON"))?;
+    let value: serde_json::Value = serde_json::from_slice(body).map_err(|_| {
+        provider_error("provider model response is invalid JSON")
+            .with_provider_reason("invalid_response")
+    })?;
     let models = if is_gemini {
         value
             .get("models")
             .and_then(serde_json::Value::as_array)
-            .ok_or_else(|| provider_error("provider model response is missing models"))?
+            .ok_or_else(|| {
+                provider_error("provider model response is missing models")
+                    .with_provider_reason("invalid_response")
+            })?
             .iter()
             .filter(|item| {
                 item.get("supportedGenerationMethods")
@@ -905,7 +994,10 @@ fn parse_model_list(
         value
             .get("data")
             .and_then(serde_json::Value::as_array)
-            .ok_or_else(|| provider_error("provider model response is missing data"))?
+            .ok_or_else(|| {
+                provider_error("provider model response is missing data")
+                    .with_provider_reason("invalid_response")
+            })?
             .iter()
             .filter(|item| {
                 !tokenhub_chat_only
@@ -950,29 +1042,34 @@ fn parse_model_list(
 }
 
 fn models_url(endpoint: &str) -> Result<String, BackendError> {
-    crate::llm_protocol::endpoint_url(endpoint, "/models")
-        .map_err(|_| invalid_request("provider endpoint is invalid"))
+    crate::llm_protocol::endpoint_url(endpoint, "/models").map_err(|_| {
+        invalid_request("provider endpoint is invalid").with_provider_reason("endpoint_invalid")
+    })
 }
 
 fn map_transport_error(error: ProviderTransportError) -> BackendError {
     match error {
         ProviderTransportError::Timeout => {
             BackendError::new(BackendErrorCode::Provider, "provider request timed out")
+                .with_provider_reason("timeout")
                 .retryable(true)
         }
         ProviderTransportError::Connection => BackendError::new(
             BackendErrorCode::Provider,
             "provider network connection failed",
         )
+        .with_provider_reason("network")
         .retryable(true),
         ProviderTransportError::Cancelled => {
             BackendError::new(BackendErrorCode::Cancelled, "provider request cancelled")
         }
         ProviderTransportError::ResponseTooLarge => {
             provider_error("provider model response is too large")
+                .with_provider_reason("response_too_large")
         }
         ProviderTransportError::Request => {
             BackendError::new(BackendErrorCode::Provider, "provider request failed")
+                .with_provider_reason("network")
         }
     }
 }
@@ -2737,16 +2834,40 @@ mod tests {
 
     #[test]
     fn validation_keeps_llm_codes_from_polish_failures() {
-        for message in [
-            "llmThinkingRequired",
-            "LLM provider failed: parse error: llmThinkingRequired",
+        for (message, expected_code, expected_reason) in [
+            (
+                "llmThinkingRequired",
+                "llmThinkingRequired",
+                "thinking_required",
+            ),
+            (
+                "LLM provider failed: parse error: llmThinkingRequired",
+                "llmThinkingRequired",
+                "thinking_required",
+            ),
+            (
+                "LLM provider failed: parse error: llmReasoningNoText",
+                "llmReasoningNoText",
+                "reasoning_no_text",
+            ),
         ] {
             let error = sanitize_validation_error(provider_error(message));
-            assert_eq!(error.message, "llmThinkingRequired");
+            assert_eq!(error.message, expected_code);
+            assert_eq!(error.provider_reason(), Some(expected_reason));
         }
         let error = sanitize_validation_error(provider_error(
             "LLM provider failed: invalid response: status 400, body: secret",
         ));
         assert_eq!(error.message, "providerHttpStatus:400");
+        assert_eq!(error.provider_reason(), Some("bad_request"));
+        assert!(!format!("{error:?}").contains("secret"));
+
+        let model_error = sanitize_validation_error(provider_error(
+            r#"LLM provider failed: invalid response: status 400, body: {"error":{"message":"The supported API model names are deepseek-flash, but you passed Deepseek-chat."}}"#,
+        ));
+        assert_eq!(model_error.message, "providerHttpStatus:400");
+        assert_eq!(model_error.provider_reason(), Some("model_invalid"));
+        assert_eq!(model_error.http_status(), Some(400));
+        assert!(!format!("{model_error:?}").contains("Deepseek-chat"));
     }
 }

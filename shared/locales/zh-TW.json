@@ -2024,7 +2024,24 @@
       "hoursAgo": "{{count}} 小時前",
       "daysAgo": "{{count}} 天前",
       "localEngineModelHint": "本機引擎的模型下載與切換在「進階 → 本機模型」裡。",
-      "deleteScope": "從本機永久刪除「{{name}}」和已儲存的憑證？若已開啟加密同步，已同步的渠道也可能從其他裝置刪除。"
+      "deleteScope": "從本機永久刪除「{{name}}」和已儲存的憑證？若已開啟加密同步，已同步的渠道也可能從其他裝置刪除。",
+      "errAuth": "驗證失敗",
+      "errQuota": "額度不足",
+      "errModelInvalid": "模型無效",
+      "errRateLimit": "請求限流",
+      "errContextTooLarge": "輸入過長",
+      "errBadRequest": "參數錯誤",
+      "errServer": "服務異常",
+      "errApiKeyMissing": "缺少金鑰",
+      "errEndpointMissing": "缺少位址",
+      "errChannelMissing": "渠道未設定",
+      "errReasoningNoText": "無正文輸出",
+      "errResponseIncomplete": "輸出中斷",
+      "errStreamError": "串流錯誤",
+      "errProtocol": "協定設定",
+      "errResponseTooLarge": "回應過大",
+      "errInvalidResponse": "回應異常",
+      "errUnsupported": "不支援驗證"
     },
     "providers": {
       "localEngineNoCredentials": "本機引擎不需要 API Key 與網址。",
@@ -2285,7 +2302,22 @@
       "endpointMissing": "Endpoint 為空。",
       "volcengineAppIdMissing": "APP ID 為空。",
       "volcengineAccessTokenMissing": "Access Token 為空。",
-      "requestTimeout": "請求超時，請稍後重試。"
+      "requestTimeout": "請求超時，請稍後重試。",
+      "errors": {
+        "withStatus": "{{message}}（HTTP {{status}}）",
+        "authFailed": "驗證失敗或無權限，請檢查 API Key、權限與 Endpoint。",
+        "quotaExhausted": "帳戶餘額或配額不足，請在供應商主控台確認額度。",
+        "modelInvalid": "模型名稱無效或不支援，請檢查模型 ID 拼寫與大小寫。",
+        "rateLimited": "請求過於頻繁或觸發限流，請稍後重試。",
+        "contextTooLarge": "請求內容超出模型上下文上限，請縮短輸入或更換模型。",
+        "endpointNotFound": "介面位址無法使用或發生重新導向，請檢查 Endpoint 路徑。",
+        "badRequest": "供應商不接受目前的請求參數，請檢查模型、協定與進階設定。",
+        "serverError": "供應商伺服器暫時異常，請稍後重試。",
+        "network": "網路連線失敗，請檢查網路、代理或 Endpoint 位址。",
+        "channelNotConfigured": "找不到此渠道設定，請重新整理後重試。",
+        "reasoningNoText": "模型只回傳了思考內容，未輸出正文。請調高輸出上限、關閉思考或更換模型。",
+        "invalidResponse": "供應商回傳的格式異常，請檢查 Endpoint 是否指向相容介面。"
+      }
     },
     "shortcuts": {
       "title": "快捷鍵設定",

@@ -179,11 +179,14 @@ impl Workspace {
                         .map(|value| value.ok)
                 };
                 let elapsed = started.elapsed().as_millis().min(u32::MAX as u128) as u32;
-                let ok = matches!(result, Ok(true));
-                let code = match result {
-                    Ok(true) => None,
-                    Ok(false) => Some("validateFailed"),
-                    Err(error) => Some(short_error(&error.message)),
+                let (ok, code, failure) = match result {
+                    Ok(true) => (true, None, None),
+                    Ok(false) => (false, Some("validateFailed".to_owned()), None),
+                    Err(error) => (
+                        false,
+                        Some(crate::error_map::channel_test_error_code(&error)),
+                        Some(error),
+                    ),
                 };
                 let same = core
                     .list_channels(kind)
@@ -196,17 +199,17 @@ impl Workspace {
                         channel,
                         ok,
                         ok.then_some(elapsed),
-                        code.map(str::to_owned),
+                        code.clone(),
                     )
                     .await?;
                 }
-                Ok((same, code))
+                Ok((same, code, failure))
             },
             move |s, result, cx| {
                 s.settings.services.verifying.remove(&(kind, id.clone()));
                 match result {
-                    Ok((false, _)) => {}
-                    Ok((true, None)) => s.toast(
+                    Ok((false, _, _)) => {}
+                    Ok((true, None, _)) => s.toast(
                         s.t(if kind == Kind::Asr {
                             "settings.providers.validateSuccessAudio"
                         } else {
@@ -215,10 +218,13 @@ impl Workspace {
                         false,
                         cx,
                     ),
-                    Ok((true, Some(code))) => s.toast(
-                        s.lang
-                            .find(&format!("settings.channels.{code}"))
-                            .unwrap_or_else(|| s.t("settings.providers.validateFailed")),
+                    Ok((true, Some(_), Some(err))) => s.toast(
+                        crate::error_map::format_provider_error(&s.lang, &err),
+                        true,
+                        cx,
+                    ),
+                    Ok((true, Some(code), None)) => s.toast(
+                        crate::error_map::format_channel_test_hint(&s.lang, &code),
                         true,
                         cx,
                     ),
@@ -474,28 +480,41 @@ impl Workspace {
                     d.child(p.badge(self.t("experimentalAsr.retiredLabel")))
                 });
             let last_test = value.last_test.as_ref().map(|info| {
-                let result = self.t(if info.ok {
-                    "settings.channels.passed"
+                let (result, hint) = if info.ok {
+                    (self.t("settings.channels.passed"), None)
+                } else if let Some(err) = info.error.as_deref().filter(|s| !s.trim().is_empty()) {
+                    let short = crate::error_map::format_channel_test_error(&self.lang, err);
+                    let full = crate::error_map::format_channel_test_hint(&self.lang, err);
+                    (
+                        self.lang
+                            .fmt("settings.channels.failed", &[("reason", short.to_string())]),
+                        Some(full),
+                    )
                 } else {
-                    "settings.channels.failedPlain"
-                });
+                    (self.t("settings.channels.failedPlain"), None)
+                };
                 let ms = info
                     .latency_ms
                     .map(|n| format!(" · {n}\u{00A0}ms"))
                     .unwrap_or_default();
                 let when = self.channel_time(info.at);
                 let stale = chrono::Utc::now().timestamp().saturating_sub(info.at) > 86400;
-                div().pt(dp(4.)).child(p.numeric(
-                    format!("{result}{ms} · {when}"),
-                    11.,
-                    if stale {
-                        p.muted
-                    } else if info.ok {
-                        p.green
-                    } else {
-                        p.red
-                    },
-                ))
+                div().pt(dp(4.)).child(
+                    div()
+                        .id(SharedString::from(format!("channel-last-test-{id}")))
+                        .child(p.numeric(
+                            format!("{result}{ms} · {when}"),
+                            11.,
+                            if stale {
+                                p.muted
+                            } else if info.ok {
+                                p.green
+                            } else {
+                                p.red
+                            },
+                        ))
+                        .when_some(hint, |d, text| d.hover_label(text)),
+                )
             });
             let description = col()
                 .flex_1()
@@ -656,21 +675,5 @@ impl Workspace {
             )
         }
         card
-    }
-}
-fn short_error(message: &str) -> &'static str {
-    let text = message.to_ascii_lowercase();
-    if text.contains("timeout") || text.contains("timed out") {
-        "errTimeout"
-    } else if text.contains("network") || text.contains("connect") {
-        "errNetwork"
-    } else if text.contains("endpoint") || text.contains("invalid url") {
-        "errEndpoint"
-    } else if text.contains("model") {
-        "errModel"
-    } else if text.contains("thinking") {
-        "errThinking"
-    } else {
-        "errGeneric"
     }
 }
