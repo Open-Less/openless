@@ -301,6 +301,9 @@ impl QaService {
             state.snapshot.edit_apply_available = preserved_preview.is_some();
             state.snapshot.edit_revert_available =
                 preserved_preview.is_some_and(|preview| preview.can_revert);
+            if state.snapshot.edit_instruction_mode {
+                state.snapshot.selection_preview = None;
+            }
             if state
                 .snapshot
                 .messages
@@ -1218,16 +1221,16 @@ impl QaService {
             if publish_cancelled {
                 state.snapshot.phase = QaPhase::Cancelled;
                 state.snapshot.activity = None;
-                if !clear
-                    && runtime_session_id.is_some()
-                    && state.snapshot.edit_instruction_mode
-                    && state
+                if !clear && runtime_session_id.is_some() && state.snapshot.edit_instruction_mode {
+                    state.snapshot.selection_preview = None;
+                    if state
                         .snapshot
                         .messages
                         .last()
                         .is_some_and(|message| message.role == "user")
-                {
-                    state.snapshot.messages.pop();
+                    {
+                        state.snapshot.messages.pop();
+                    }
                 }
             }
             state.snapshot.pending_approval_token = None;
@@ -1856,6 +1859,11 @@ impl QaProgressSink for QaServiceProgress {
             QaProgress::SelectionCaptured(selection) => {
                 let mut state = self.state.lock().expect("QA state lock poisoned");
                 ensure_current_phase(&state.snapshot, session_id, QaPhase::Recording)?;
+                if state.snapshot.edit_instruction_mode
+                    && edit_session::has_bound_preview(&state.snapshot, state.active_edit_preview)
+                {
+                    return Ok(());
+                }
                 state.snapshot.selection_preview = selection;
                 publish_qa_snapshot(
                     &self.events,

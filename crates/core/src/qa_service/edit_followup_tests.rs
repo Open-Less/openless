@@ -351,19 +351,21 @@ async fn followup_edits_latest_draft_without_recapturing_host_selection() {
         .unwrap();
 
     assert_eq!(runtime.prepare_text_calls.load(Ordering::SeqCst), 0);
-    let prepared = runtime.prepare_selection_edit_calls.lock().unwrap();
-    assert_eq!(prepared.len(), 2);
-    assert_eq!(prepared[1].0, sel_id);
-    assert_eq!(prepared[1].1.text, "原文中文段落");
-    assert_eq!(prepared[1].1.source_app.as_deref(), Some("EditorA"));
-    drop(prepared);
+    {
+        let prepared = runtime.prepare_selection_edit_calls.lock().unwrap();
+        assert_eq!(prepared.len(), 2);
+        assert_eq!(prepared[1].0, sel_id);
+        assert_eq!(prepared[1].1.text, "原文中文段落");
+        assert_eq!(prepared[1].1.source_app.as_deref(), Some("EditorA"));
+    }
 
-    let prompts = polisher.prompts.lock().unwrap();
-    assert_eq!(prompts.len(), 2);
-    assert!(prompts[1].contains("This is the translated English draft."));
-    assert!(!prompts[1].contains("原文中文段落"));
-    assert!(!prompts[1].contains("DIFFERENT_APP_TEXT"));
-    drop(prompts);
+    {
+        let prompts = polisher.prompts.lock().unwrap();
+        assert_eq!(prompts.len(), 2);
+        assert!(prompts[1].contains("This is the translated English draft."));
+        assert!(!prompts[1].contains("原文中文段落"));
+        assert!(!prompts[1].contains("DIFFERENT_APP_TEXT"));
+    }
 
     let snap = backend.services().qa.snapshot().await.unwrap();
     assert_eq!(snap.phase, QaPhase::Completed);
@@ -434,11 +436,12 @@ async fn failed_followup_preserves_existing_preview_and_target_for_retry() {
         .unwrap();
 
     assert_eq!(runtime.prepare_text_calls.load(Ordering::SeqCst), 0);
-    let prompts = polisher.prompts.lock().unwrap();
-    assert_eq!(prompts.len(), 3);
-    assert!(prompts[2].contains("This is the translated English draft."));
-    assert!(!prompts[2].contains("原文中文段落"));
-    drop(prompts);
+    {
+        let prompts = polisher.prompts.lock().unwrap();
+        assert_eq!(prompts.len(), 3);
+        assert!(prompts[2].contains("This is the translated English draft."));
+        assert!(!prompts[2].contains("原文中文段落"));
+    }
 
     let snap = backend.services().qa.snapshot().await.unwrap();
     assert_eq!(snap.phase, QaPhase::Completed);
@@ -648,12 +651,13 @@ async fn revert_then_followup_edits_reverted_version_not_latest_or_source() {
         .await
         .unwrap();
 
-    let prompts = polisher.prompts.lock().unwrap();
-    assert_eq!(prompts.len(), 3);
-    assert!(prompts[2].contains("This is the translated English draft."));
-    assert!(!prompts[2].contains("V2 concise."));
-    assert!(!prompts[2].contains("原文中文段落"));
-    drop(prompts);
+    {
+        let prompts = polisher.prompts.lock().unwrap();
+        assert_eq!(prompts.len(), 3);
+        assert!(prompts[2].contains("This is the translated English draft."));
+        assert!(!prompts[2].contains("V2 concise."));
+        assert!(!prompts[2].contains("原文中文段落"));
+    }
     assert_eq!(
         backend
             .services()
@@ -795,9 +799,11 @@ async fn late_response_after_dismiss_and_reopen_never_binds_or_overwrites() {
     );
 
     assert_eq!(qa.snapshot().await.unwrap(), second_snap);
-    let bound = runtime.bound_targets.lock().unwrap();
-    assert_eq!(bound.len(), 1);
-    assert_eq!(bound[0].1, sel2);
+    {
+        let bound = runtime.bound_targets.lock().unwrap();
+        assert_eq!(bound.len(), 1);
+        assert_eq!(bound[0].1, sel2);
+    }
     assert_eq!(
         voice
             .preview(second_snap.conversation_id)
@@ -1488,13 +1494,11 @@ async fn toctou_edit_preview_cannot_recreate_or_bind_a_new_selection_session() {
             let stray = self.stray;
             let simulate_stray = self.simulate_stray;
             Box::pin(async move {
-                if !simulate_stray {
-                    if request.capture.text.trim().is_empty() {
-                        return Err(BackendError::new(
-                            BackendErrorCode::InvalidArgument,
-                            "selected text must not be empty",
-                        ));
-                    }
+                if !simulate_stray && request.capture.text.trim().is_empty() {
+                    return Err(BackendError::new(
+                        BackendErrorCode::InvalidArgument,
+                        "selected text must not be empty",
+                    ));
                 }
                 Ok(SelectionVoiceEditPreviewResult {
                     preview: SelectionVoicePreview {

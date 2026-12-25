@@ -18,6 +18,15 @@ impl BoundEditPreview {
     }
 }
 
+pub(super) fn has_bound_preview(
+    snapshot: &QaSnapshot,
+    active_edit_preview: Option<BoundEditPreview>,
+) -> bool {
+    snapshot.conversation_id.is_some_and(|cid| {
+        active_edit_preview.is_some_and(|bound| bound.expected_session_for(cid).is_some())
+    })
+}
+
 /// Gate Apply/Revert on the active generation token.
 ///
 /// A `Completed` turn remains valid for existing callers; after a failed or
@@ -38,13 +47,10 @@ pub(super) fn ensure_edit_actionable_phase(
     if snapshot.phase == QaPhase::Completed {
         return Ok(());
     }
-    let has_bound_preview = snapshot.conversation_id.is_some_and(|cid| {
-        active_edit_preview.is_some_and(|bound| bound.expected_session_for(cid).is_some())
-    });
     if matches!(snapshot.phase, QaPhase::Failed | QaPhase::Cancelled)
         && snapshot.edit_instruction_mode
         && snapshot.edit_apply_available
-        && has_bound_preview
+        && has_bound_preview(snapshot, active_edit_preview)
     {
         return Ok(());
     }
