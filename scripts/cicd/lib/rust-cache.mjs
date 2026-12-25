@@ -130,9 +130,14 @@ function trackedFiles(repoRoot, paths) {
     .filter(Boolean);
 }
 
-function commandOutput(command, args) {
+function commandOutput(command, args, { cwd, env } = {}) {
   try {
-    return execFileSync(command, args, { encoding: 'utf8' }).trim();
+    return execFileSync(command, args, {
+      cwd,
+      env,
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'pipe'],
+    }).trim();
   } catch {
     return '';
   }
@@ -163,6 +168,7 @@ export function computeRustTargetIdentity({
   cacheKey,
   repoRoot = REPO_ROOT,
   env = process.env,
+  runCommand = commandOutput,
 } = {}) {
   const workspaces = parseWorkspaces(workspacesInput, repoRoot);
   if (workspaces.length === 0) throw new Error('Rust target cache requires at least one workspace');
@@ -173,9 +179,9 @@ export function computeRustTargetIdentity({
   });
 
   const envHash = createHash('sha256')
-    .update(commandOutput('rustc', ['-vV']))
+    .update(runCommand('rustc', ['-vV'], { cwd: repoRoot, env }))
     .update('\n')
-    .update(commandOutput('cargo', ['-V']))
+    .update(runCommand('cargo', ['-V'], { cwd: repoRoot, env }))
     .update('\n')
     .update(JSON.stringify({ targets, profile, env: rustEnvironmentEntries(targets, profile, env) }))
     .digest('hex')

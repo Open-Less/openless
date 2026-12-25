@@ -1,6 +1,12 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import {
+  mkdirSync,
+  mkdtempSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
@@ -35,12 +41,29 @@ try {
   git(['add', '.']);
   git(['commit', '-q', '-m', 'initial']);
 
-  const env = { ...process.env, RUNNER_OS: 'Linux', RUNNER_ARCH: 'X64' };
+  const env = {
+    RUNNER_OS: 'Linux',
+    RUNNER_ARCH: 'X64',
+    CARGO_HOME: join(sandbox, 'cargo-home'),
+    RUSTUP_HOME: join(sandbox, 'rustup-home'),
+    RUSTUP_AUTO_INSTALL: '0',
+    PATH: '',
+  };
+  const rustcVersion = 'rustc 1.99.0 (stub)\nhost: x86_64-unknown-linux-gnu';
+  const cargoVersion = 'cargo 1.99.0 (stub)';
+  const toolCalls = [];
+  const runCommand = (command, args, options) => {
+    toolCalls.push({ command, args, cwd: options?.cwd, env: options?.env });
+    if (command === 'rustc') return rustcVersion;
+    if (command === 'cargo') return cargoVersion;
+    throw new Error(`Unexpected command: ${command}`);
+  };
   const first = computeRustTargetIdentity({
     workspacesInput: '. -> target',
     cacheKey: 'unit test',
     repoRoot: sandbox,
     env,
+    runCommand,
   });
   assert.match(first.key, /^rust-target-unit-test-Linux-X64-[0-9a-f]{16}-[0-9a-f]{16}$/);
   assert.equal(first.key.startsWith(first.prefix), true);
@@ -49,6 +72,14 @@ try {
   assert.ok(first.inputPaths.includes('Cargo.toml'));
   assert.ok(first.inputPaths.includes('Cargo.lock'));
   assert.ok(!first.inputPaths.includes('apps/desktop/src'));
+  assert.deepEqual(
+    toolCalls.map(({ command, args, cwd }) => ({ command, args, cwd })),
+    [
+      { command: 'rustc', args: ['-vV'], cwd: sandbox },
+      { command: 'cargo', args: ['-V'], cwd: sandbox },
+    ],
+  );
+  assert.ok(toolCalls.every((call) => call.env === env));
 
   writeFileSync(join(sandbox, 'crates/core/src/lib.rs'), 'pub fn b() {}\n');
   git(['add', '.']);
@@ -58,6 +89,7 @@ try {
     cacheKey: 'unit test',
     repoRoot: sandbox,
     env,
+    runCommand,
   });
   assert.equal(second.prefix, first.prefix);
   assert.notEqual(second.sourceHash, first.sourceHash);
@@ -71,14 +103,29 @@ try {
     cacheKey: 'unit test',
     repoRoot: sandbox,
     env,
+    runCommand,
   });
   assert.equal(third.sourceHash, second.sourceHash);
+
+  const upgraded = computeRustTargetIdentity({
+    workspacesInput: '. -> target',
+    cacheKey: 'unit test',
+    repoRoot: sandbox,
+    env,
+    runCommand: (command) =>
+      command === 'rustc' ? 'rustc 1.99.1 (stub)\nhost: x86_64-unknown-linux-gnu' : cargoVersion,
+  });
+  assert.equal(upgraded.sourceHash, third.sourceHash);
+  assert.notEqual(upgraded.envHash, third.envHash);
+  assert.notEqual(upgraded.prefix, third.prefix);
+  assert.notEqual(upgraded.key, third.key);
 
   const desktop = computeRustTargetIdentity({
     workspacesInput: 'apps/desktop -> target',
     cacheKey: 'desktop',
     repoRoot: sandbox,
     env,
+    runCommand,
   });
   assert.deepEqual(desktop.paths, [join(sandbox, 'apps/desktop/target')]);
   assert.ok(desktop.inputPaths.includes('apps/desktop/src'));

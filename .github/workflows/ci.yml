@@ -98,6 +98,9 @@ jobs:
             platforms/windows/ime/tests/tsf_session_state_test.cpp -o "$RUNNER_TEMP/tsf-session-test"
           "$RUNNER_TEMP/tsf-session-test"
 
+      - name: Initialize the pinned toolchain before parallel contract checks
+        run: cargo --version
+
       - name: Run repository & platform contract suite
         run: node scripts/cicd/cli.mjs check contracts
 
