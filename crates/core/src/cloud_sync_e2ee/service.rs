@@ -472,6 +472,10 @@ impl EncryptedSyncService {
         // Recovery precedes all ordinary mutations and backend-ready reporting.
         // It also handles a dropped IPC future without requiring a process restart.
         self.0.data.recover().await?;
+        self.initialize_client(runtime).await
+    }
+
+    async fn initialize_client(&self, runtime: &mut Runtime) -> SyncResult<()> {
         self.recover_configuration().await?;
         if runtime.initialized {
             return Ok(());
@@ -2116,35 +2120,7 @@ impl EncryptedSyncService {
                 runtime.settings.enabled = true;
             }
             self.save_settings(&runtime).await?;
-            let ui_preferences = if self.0.config.mobile_product_whitelist {
-                BTreeMap::new()
-            } else {
-                applied
-                    .documents
-                    .documents()
-                    .documents
-                    .iter()
-                    .filter(|d| d.kind == DocumentKind::UiPreferences)
-                    .filter_map(|d| d.value.as_str().map(|v| (d.id.clone(), v.to_owned())))
-                    .collect()
-            };
-            self.0.events.publish(
-                None,
-                BackendEventKind::CloudSyncRestoreCompleted(EncryptedSyncRestoreEvent {
-                    sequence: self
-                        .0
-                        .sequence
-                        .fetch_add(1, Ordering::AcqRel)
-                        .saturating_add(1)
-                        .to_string(),
-                    service_origin: scope.service_origin.clone(),
-                    account_id: scope.owner_github_id,
-                    vault_id: scope.vault_id,
-                    task_id: self.status().task_id,
-                    local_generation: applied.generation.as_str().into(),
-                    ui_preferences,
-                }),
-            );
+            self.emit_restored(&scope, &applied);
             self.check_cancelled()?;
             // A local conflict choice can differ from the current cloud head.
             // Use the same CAS/merge path to upload it, never claim it synced early.
@@ -2634,21 +2610,30 @@ impl EncryptedSyncService {
         if self.0.auto_started.swap(true, Ordering::AcqRel) {
             return Ok(());
         }
-        {
+        // A local transaction may have changed preferences or credentials.
+        // Opening the remote cache, by contrast, may wait for a system vault.
+        let recovery = self.0.data.recover().await;
+        let ready = recovery.is_ok();
+        if !ready {
             let mut runtime = self.0.runtime.lock().await;
-            let result = self.initialize(&mut runtime).await;
-            self.finish(&mut runtime, &result);
-            if result.is_err() {
-                self.0.auto_started.store(false, Ordering::Release);
-            }
-            result?;
+            self.finish(&mut runtime, &recovery);
         }
         let service = self.clone();
+        let mut changes = self.0.data.changes();
         spawner.spawn(Box::pin(async move {
-            let mut changes = service.0.data.changes();
-            // One startup trigger. Only a bounded local-busy retry may schedule
-            // another attempt without a user change; no network polling timer.
-            service.auto_sync(true).await;
+            if ready && !service.0.shutdown.load(Ordering::Acquire) {
+                let initialized = {
+                    let mut runtime = service.0.runtime.lock().await;
+                    let result = service.initialize_client(&mut runtime).await;
+                    service.finish(&mut runtime, &result);
+                    result.is_ok()
+                };
+                if initialized {
+                    service.auto_sync(true).await;
+                }
+            }
+            // Keep observing after a failed cold unlock. An explicit recovery
+            // or enable can resume the same worker without a process restart.
             loop {
                 let mut forced = tokio::select! {
                     changed = changes.changed() => { if changed.is_err() { break; } false },
@@ -2673,7 +2658,22 @@ impl EncryptedSyncService {
                 if forced || matches!(change.origin, crate::cloud_sync_e2ee_store::gate::ChangeOrigin::User) { service.auto_sync(false).await; }
             }
         }));
-        Ok(())
+        recovery
+    }
+
+    pub(crate) async fn local_recovery_changed(&self, ready: bool) {
+        self.0.auto_suspended.store(true, Ordering::Release);
+        self.0.cancelled.store(true, Ordering::Release);
+        let mut runtime = self.0.runtime.lock().await;
+        *runtime = Runtime::default();
+        self.update(|s| *s = EncryptedSyncStatus::initial(self.remote_origin()));
+        // Never reconnect or replay a pending mutation during an offline repair.
+        let result = if ready {
+            self.initialize_client(&mut runtime).await
+        } else {
+            Err(error("recovery_required"))
+        };
+        self.finish(&mut runtime, &result);
     }
 
     async fn auto_sync(&self, startup: bool) {

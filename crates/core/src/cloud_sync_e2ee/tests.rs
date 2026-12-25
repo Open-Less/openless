@@ -871,6 +871,26 @@ async fn disabled_start_and_changes_make_no_network_requests_or_key_entries() {
 }
 
 #[tokio::test]
+async fn offline_repair_keeps_the_worker_available_without_replaying_on_its_own() {
+    let server = Server::start().await;
+    let fixture = Fixture::new(&server).await;
+    fixture.data.fail_restore.store(true, Ordering::Release);
+    let result = fixture.service.start(Arc::new(crate::TokioTaskSpawner)).await;
+    assert!(result.is_err());
+    assert!(fixture.service.status().recovery_required);
+    fixture.service.local_recovery_changed(false).await;
+    fixture.data.fail_restore.store(false, Ordering::Release);
+    fixture.service.local_recovery_changed(true).await;
+    assert!(!fixture.service.status().recovery_required);
+    assert_eq!(server.state.lock().unwrap().requests, 0);
+    fixture.prepare().await;
+    fixture.create(true).await.unwrap();
+    fixture.data.edit("after offline repair");
+    wait_for_auto_sync(|| server.state.lock().unwrap().revision == 2).await;
+    fixture.service.shutdown().await;
+}
+
+#[tokio::test]
 async fn cached_connection_rebuilds_after_captured_proxy_policy_changes() {
     let server = Server::start().await;
     let fixture = Fixture::new(&server).await;

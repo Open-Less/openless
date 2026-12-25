@@ -4193,10 +4193,14 @@ impl OpenLessBackend {
     pub async fn quarantine_local_sync_recovery(
         &self,
     ) -> Result<crate::cloud_sync_e2ee_store::QuarantineRecord, BackendError> {
-        self.local_migration_store()?
+        let record = self.local_migration_store()?
             .quarantine_uncertain_recovery()
             .await
-            .map_err(crate::cloud_sync_e2ee::document_error)
+            .map_err(crate::cloud_sync_e2ee::document_error)?;
+        if let Some(sync) = &self.encrypted_sync {
+            sync.local_recovery_changed(false).await;
+        }
+        Ok(record)
     }
 
     /// Validate local stores & credentials and lift a quarantined cloud sync fence while
@@ -4242,6 +4246,9 @@ impl OpenLessBackend {
     }
 
     async fn refresh_runtime_after_local_recovery(&self) {
+        if let Some(sync) = &self.encrypted_sync {
+            sync.local_recovery_changed(true).await;
+        }
         self.reset_restored_runtime_preferences();
         let preferences = self.get_preferences();
         if let Ok(credentials) = crate::provider_resolution::credentials_status(
@@ -6120,28 +6127,16 @@ impl OpenLessBackend {
             false
         };
         let preferences = self.get_preferences();
-        let status = match warmed {
-            // Recovery can replace both preferences and credentials. Recompute
-            // from the new in-memory target after it has settled.
-            Ok(_)
-                if self.encrypted_sync.is_some()
-                    || (recovery_was_pending && recovery_settled) =>
-            {
-                crate::provider_resolution::credentials_status(
-                    self.deps.credential_store.as_ref(),
-                    preferences.clone(),
-                )
-                .await
-            }
-            Err(_) if recovery_was_pending && recovery_settled => {
-                crate::provider_resolution::credentials_status(
-                    self.deps.credential_store.as_ref(),
-                    preferences.clone(),
-                )
-                .await
-            }
-            Ok(credentials) => Ok(credentials),
-            Err(error) => Err(error),
+        // A settled restore can replace credentials even if the preferences
+        // compare equal. Healthy startup needs only the one warm read above.
+        let status = if recovery_was_pending && recovery_settled {
+            crate::provider_resolution::credentials_status(
+                self.deps.credential_store.as_ref(),
+                preferences.clone(),
+            )
+            .await
+        } else {
+            warmed
         };
         let credentials = match status {
             Ok(credentials) => credentials,
