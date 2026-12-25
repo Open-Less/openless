@@ -30,9 +30,13 @@ public:
     ~RecordingInputContext() override { destroy(); }
     const char *frontend() const override { return "contract"; }
     std::vector<std::string> committed;
+    std::function<void()> onCommit;
     unsigned forwarded = 0;
 protected:
-    void commitStringImpl(const std::string &text) override { committed.push_back(text); }
+    void commitStringImpl(const std::string &text) override {
+        committed.push_back(text);
+        if (auto callback = std::exchange(onCommit, nullptr)) callback();
+    }
     void deleteSurroundingTextImpl(int, unsigned int) override {}
     void forwardKeyImpl(const fcitx::ForwardKeyEvent &) override { ++forwarded; }
     void updatePreeditImpl() override { previews.push_back(inputPanel().clientPreedit().toString()); }
@@ -44,6 +48,9 @@ namespace fcitx {
 struct OpenLessInputTargetContract {
     static void select(OpenLess &plugin, InputContext &context) { plugin.selectionIc_ = &context; }
     static void type(OpenLess &plugin, InputContext &context) { plugin.savedIc_ = &context; }
+    static void expireDetached(OpenLess &plugin, const std::string &ticket) {
+        plugin.detachedLocal_.at(ticket) = std::chrono::steady_clock::now() - std::chrono::seconds(1);
+    }
     static void setPrimaryReader(
         OpenLess &plugin,
         openless_selection::PrimarySelectionSnapshot snapshot) {
@@ -122,12 +129,17 @@ int main() {
         first.focusIn();
         assert(plugin.captureDictationTarget("dictation"));
         fcitx::OpenLessInputTargetContract::type(plugin, second);
+        first.onCommit = [&] {
+            assert(!plugin.commitDictationTarget("dictation", "reentrant"));
+            assert(!plugin.commitOriginalDictationTarget("dictation", "mixed"));
+            assert(!plugin.commitLocalDictationTarget("dictation", "mixed"));
+        };
         assert(plugin.commitDictationTarget("dictation", "original target"));
-        assert(first.committed.back() == "original target");
+        assert(!first.onCommit && first.committed.back() == "original target");
         assert(second.committed.empty());
-        assert(plugin.cancelDictationTarget("dictation"));
         assert(!plugin.commitDictationTarget("dictation", "late write"));
-        assert(!plugin.captureDictationTarget("dictation")); // A late capture cannot revive a cancelled ticket.
+        assert(!plugin.cancelDictationTarget("dictation")); // consumed before dispatch
+        assert(!plugin.captureDictationTarget("dictation"));
         // A captured dictation target remains bound to its original native input
         // context while another context owns focus. The surrounding snapshot and
         // destruction event are the write-admission checks.
@@ -138,15 +150,15 @@ int main() {
         second.focusIn();
         assert(plugin.commitDictationTarget("cross-focus", "after-cross-focus"));
         assert(first.committed.back() == "after-cross-focus");
-        assert(plugin.cancelDictationTarget("cross-focus"));
+        assert(second.committed.empty());
+        assert(!plugin.commitDictationTarget("cross-focus", "duplicate"));
         second.focusOut();
         first.focusIn();
         assert(plugin.captureFocusedDictationTarget("stale-focus"));
         first.focusOut(); first.focusIn();
-        // Returning to the same input context is safe when the target remains
-        // focused and its document continuity proof still matches. Focus epochs
-        // record interruption for diagnostics, while the material snapshot is
-        // the write admission check.
+        // Original cannot revive. The legacy bound write still accepts an
+        // exact document snapshot after a real loss of focus.
+        assert(!plugin.commitOriginalDictationTarget("stale-focus", "interrupted"));
         assert(plugin.commitDictationTarget("stale-focus", "after-switch-back"));
         assert(first.committed.back() == "after-switch-back");
         // Local final dictation follows the unique caret, even between two
@@ -158,10 +170,14 @@ int main() {
             assert(plugin.captureFocusedDictationTarget("follow"));
             first.focusOut(); editor.focusIn();
             editor.surroundingText().setText("abc", 2, 2);
+            editor.setCapabilityFlags(fcitx::CapabilityFlag::Preedit);
             assert(!plugin.commitOriginalDictationTarget("follow", "must not redirect"));
             assert(!plugin.updateOriginalDictationPreedit("follow", "must not redirect"));
+            assert(!plugin.updateDictationPreedit("follow", "must not redirect"));
+            assert(editor.previews.empty());
             assert(plugin.commitLocalDictationTarget("follow", "new field"));
             assert(!plugin.commitLocalDictationTarget("follow", "duplicate"));
+            assert(!plugin.commitDictationTarget("follow", "mixed duplicate"));
             assert(plugin.captureFocusedDictationTarget("caret"));
             editor.surroundingText().setCursor(1, 1);
             assert(!plugin.commitOriginalDictationTarget("caret", "moved"));
@@ -191,6 +207,71 @@ int main() {
             assert((editor.committed == std::vector<std::string>{"new field", "moved", "updated"}));
         }
         first.focusOut();
+        {
+            // Two independent focus groups, even with identical programs and
+            // documents. B may overlap A without taking A's focus away.
+            RecordingInputContext a(instance.inputContextManager(), "editor");
+            RecordingInputContext b(instance.inputContextManager(), "editor");
+            for (auto *ic : {&a, &b}) {
+                ic->setCapabilityFlags(fcitx::CapabilityFlag::Preedit);
+                ic->surroundingText().setText("abc", 1, 1);
+            }
+            a.focusIn();
+            assert(plugin.captureFocusedDictationTarget("unrelated-blur"));
+            assert(plugin.updateOriginalDictationPreedit("unrelated-blur", "first"));
+            for (int i = 0; i < 20; ++i) {
+                b.focusIn();
+                assert(a.hasFocus() && b.hasFocus());
+                assert(a.inputPanel().clientPreedit().empty());
+                assert(!plugin.updateOriginalDictationPreedit("unrelated-blur", "ambiguous"));
+                if (!i) {
+                    assert(!plugin.commitOriginalDictationTarget("unrelated-blur", "ambiguous"));
+                    assert(!plugin.commitLocalDictationTarget("unrelated-blur", "ambiguous"));
+                }
+                b.focusOut();
+            }
+            assert(plugin.updateOriginalDictationPreedit("unrelated-blur", "resumed"));
+            assert(plugin.commitOriginalDictationTarget("unrelated-blur", "once"));
+            assert(!plugin.commitDictationTarget("unrelated-blur", "twice"));
+            assert(plugin.captureFocusedDictationTarget("real-loss"));
+            a.focusOut(); b.focusIn();
+            assert(!plugin.updateDictationPreedit("real-loss", "other window"));
+            assert(!plugin.commitOriginalDictationTarget("real-loss", "other window"));
+            b.focusOut(); a.focusIn(); b.focusIn(); b.focusOut();
+            assert(!plugin.updateOriginalDictationPreedit("real-loss", "revived"));
+            assert(!plugin.commitOriginalDictationTarget("real-loss", "revived"));
+            assert(plugin.captureFocusedDictationTarget("changed-during-blur"));
+            b.focusIn(); a.surroundingText().setText("xyz", 1, 1); b.focusOut();
+            a.surroundingText().setText("abc", 1, 1);
+            assert(!plugin.commitOriginalDictationTarget("changed-during-blur", "restored"));
+            assert(plugin.captureFocusedDictationTarget("changed-after-blur"));
+            b.focusIn(); b.focusOut(); a.surroundingText().setCursor(2, 2);
+            assert(!plugin.commitOriginalDictationTarget("changed-after-blur", "moved"));
+            a.surroundingText().setCursor(2, 1);
+            assert(plugin.captureFocusedDictationTarget("selected-blur"));
+            b.focusIn(); b.focusOut();
+            assert(!plugin.commitOriginalDictationTarget("selected-blur", "replace"));
+            a.surroundingText().invalidate();
+            assert(plugin.captureFocusedDictationTarget("no-snapshot-blur"));
+            b.focusIn(); b.focusOut();
+            assert(!plugin.updateDictationPreedit("no-snapshot-blur", "unproven"));
+            assert(!plugin.commitOriginalDictationTarget("no-snapshot-blur", "unproven"));
+            a.surroundingText().setText("abc", 1, 1);
+            assert(!plugin.updateDictationPreedit("no-snapshot-blur", "late snapshot"));
+            a.focusOut();
+            {
+                RecordingInputContext rebuilt(instance.inputContextManager(), "editor");
+                rebuilt.focusIn();
+                rebuilt.surroundingText().setText("abc", 1, 1);
+                assert(plugin.captureFocusedDictationTarget("detached-expiry"));
+            }
+            b.focusIn();
+            assert(!plugin.commitOriginalDictationTarget("detached-expiry", "destroyed"));
+            fcitx::OpenLessInputTargetContract::expireDetached(plugin, "detached-expiry");
+            assert(!plugin.commitLocalDictationTarget("detached-expiry", "expired"));
+            assert(a.committed == std::vector<std::string>{"once"});
+            assert(b.committed.empty() && b.previews.empty());
+        }
         {
             RecordingInputContext editor(instance.inputContextManager());
             editor.focusIn();
@@ -235,6 +316,7 @@ int main() {
             editor.setCapabilityFlags(fcitx::CapabilityFlag::Preedit);
             assert(plugin.updateDictationPreedit("inline", "partial"));
             assert(plugin.cancelDictationTarget("inline"));
+            assert(!plugin.captureFocusedDictationTarget("inline"));
             assert(!plugin.updateDictationPreedit("inline", "late"));
             assert(panel.clientPreedit().empty() && editor.committed.empty());
             assert(plugin.captureFocusedDictationTarget("final"));
@@ -260,14 +342,52 @@ int main() {
             RecordingInputContext editor(instance.inputContextManager(), "qt-editor");
             editor.focusIn();
             editor.surroundingText().invalidate();
+            editor.setCapabilityFlags(fcitx::CapabilityFlag::Preedit);
             assert(plugin.captureFocusedDictationTarget("continuous"));
+            assert(plugin.updateOriginalDictationPreedit("continuous", "你"));
+            editor.updateSurroundingText();
+            assert(editor.inputPanel().clientPreedit().toString() == "你");
+            assert(plugin.updateOriginalDictationPreedit("continuous", "你好"));
+            assert(editor.inputPanel().clientPreedit().toStringForCommit().empty());
+            assert(editor.committed.empty());
             assert(plugin.commitOriginalDictationTarget("continuous", "same"));
+            assert(editor.inputPanel().clientPreedit().empty());
+            assert(!plugin.commitOriginalDictationTarget("continuous", "again"));
+            assert(editor.committed == std::vector<std::string>{"same"});
+            editor.setCapabilityFlags(fcitx::CapabilityFlags(fcitx::CapabilityFlag::Preedit) |
+                                      fcitx::CapabilityFlag::SurroundingText);
+            assert(plugin.captureFocusedDictationTarget("advertised"));
+            assert(!plugin.updateOriginalDictationPreedit("advertised", "missing"));
+            editor.setCapabilityFlags(fcitx::CapabilityFlag::Preedit);
+            assert(!plugin.updateDictationPreedit("advertised", "withdrawn"));
+            assert(plugin.cancelDictationTarget("advertised"));
+            assert(plugin.captureFocusedDictationTarget("blocked-preview"));
+            assert(plugin.updateDictationPreedit("blocked-preview", "temporary"));
+            editor.setCapabilityFlags(fcitx::CapabilityFlag::Password);
+            assert(editor.inputPanel().clientPreedit().empty());
+            editor.setCapabilityFlags(fcitx::CapabilityFlag::Preedit);
+            assert(!plugin.updateDictationPreedit("blocked-preview", "revived"));
+            assert(plugin.cancelDictationTarget("blocked-preview"));
             assert(plugin.captureFocusedDictationTarget("return-no-text"));
-            editor.focusOut(); editor.focusIn();
+            assert(plugin.updateDictationPreedit("return-no-text", "temporary"));
+            editor.focusOut();
+            assert(editor.inputPanel().clientPreedit().empty());
+            assert(!plugin.commitDictationTarget("return-no-text", "background"));
+            assert(!plugin.commitLocalDictationTarget("return-no-text", "no focus"));
+            editor.focusIn();
+            assert(!plugin.updateDictationPreedit("return-no-text", "interrupted"));
+            assert(!plugin.updateOriginalDictationPreedit("return-no-text", "interrupted"));
             assert(!plugin.commitOriginalDictationTarget("return-no-text", "interrupted"));
+            assert(!plugin.commitDictationTarget("return-no-text", "interrupted"));
             assert(plugin.commitLocalDictationTarget("return-no-text", "returned"));
+            assert(!plugin.commitLocalDictationTarget("return-no-text", "again"));
             editor.surroundingText().setText("abc", 1, 1);
             assert(plugin.captureFocusedDictationTarget("lost-text"));
+            assert(plugin.updateOriginalDictationPreedit("lost-text", "visible"));
+            editor.surroundingText().invalidate();
+            editor.updateSurroundingText();
+            assert(editor.inputPanel().clientPreedit().empty());
+            assert(!plugin.updateOriginalDictationPreedit("lost-text", "lost"));
             editor.focusOut(); editor.focusIn();
             editor.surroundingText().invalidate();
             assert(!plugin.commitLocalDictationTarget("lost-text", "must not write"));
@@ -295,7 +415,9 @@ int main() {
             assert(!plugin.commitLocalDictationTarget("rebuilt", "duplicate"));
             const std::string large = std::string(300 * 1024, '\n') + "end";
             editor.surroundingText().setText(large, 0, 0);
+            editor.setCapabilityFlags(fcitx::CapabilityFlag::Preedit);
             assert(plugin.captureFocusedDictationTarget("large-fixed"));
+            assert(!plugin.updateOriginalDictationPreedit("large-fixed", "not missing"));
             assert(plugin.commitOriginalDictationTarget("large-fixed", "fixed"));
             assert(plugin.captureFocusedDictationTarget("large"));
             editor.surroundingText().setCursor(100, 100);
@@ -351,19 +473,36 @@ int main() {
         noSurrounding.surroundingText().invalidate();
         fcitx::OpenLessInputTargetContract::type(plugin, noSurrounding);
         noSurrounding.focusIn();
+        noSurrounding.setCapabilityFlags(fcitx::CapabilityFlag::Preedit);
+        assert(plugin.captureFocusedDictationTarget("legacy-continuous"));
+        assert(plugin.commitDictationTarget("legacy-continuous", "once"));
+        assert(!plugin.commitDictationTarget("legacy-continuous", "twice"));
         assert(plugin.captureFocusedDictationTarget("no-surrounding"));
+        assert(plugin.updateDictationPreedit("no-surrounding", "temporary"));
         noSurrounding.focusOut();
         second.focusIn();
-        assert(plugin.commitDictationTarget("no-surrounding", "without-surrounding"));
-        assert(noSurrounding.committed.back() == "without-surrounding");
+        second.setCapabilityFlags(fcitx::CapabilityFlag::Preedit);
+        second.surroundingText().invalidate();
+        assert(!plugin.commitLocalDictationTarget("no-surrounding", "unknown caret"));
+        second.surroundingText().setText("abc", 1, 1);
+        assert(!plugin.updateDictationPreedit("no-surrounding", "other window"));
+        assert(!plugin.commitDictationTarget("no-surrounding", "background"));
         assert(plugin.cancelDictationTarget("no-surrounding"));
         second.focusOut();
+        // savedIc_ is not evidence that capture took place while focused.
+        assert(plugin.captureDictationTarget("late-capture"));
+        noSurrounding.focusIn();
+        assert(!plugin.updateDictationPreedit("late-capture", "late"));
+        assert(!plugin.commitDictationTarget("late-capture", "late"));
+        assert(noSurrounding.committed == std::vector<std::string>{"once"});
+        assert(second.committed.empty() && second.previews.empty());
+        noSurrounding.focusOut();
         first.focusIn();
         assert(plugin.captureFocusedDictationTarget("sensitive-later"));
         first.setCapabilityFlags(fcitx::CapabilityFlag::Sensitive);
         assert(!plugin.commitDictationTarget("sensitive-later", "must not leak"));
         first.setCapabilityFlags(fcitx::CapabilityFlags{});
-        plugin.cancelDictationTarget("stale-focus"); plugin.cancelDictationTarget("sensitive-later");
+        plugin.cancelDictationTarget("sensitive-later");
         // Material segments share an actual captured surrounding-text range,
         // not merely the same InputContext/window. Reselection must stop before
         // an image/path could replace unrelated text in this very same editor.
@@ -374,6 +513,7 @@ int main() {
         first.focusOut();
         second.focusIn();
         assert(plugin.beginMaterialDelivery("material"));
+        assert(!plugin.commitDictationTarget("material", "wrong entry point"));
         assert(plugin.commitDictationMaterial("material", " A"));
         first.surroundingText().setText("hello A", 7, 7);
         assert(plugin.materialTargetStatus("material") == 1);
@@ -416,6 +556,7 @@ int main() {
         assert(!plugin.commitAskTarget("ask-selection", "changed range", true));
         first.surroundingText().setText("aね🙂z", 3, 1);
         assert(plugin.commitAskTarget("ask-selection", "replacement", true));
+        assert(!plugin.commitDictationTarget("ask-selection", "replay before receipt"));
         assert(first.committed.back() == "replacement");
         assert(plugin.askTargetStatus("ask-selection") == 0); // dispatch is not a client receipt
         first.surroundingText().setText("areplacementz", 12, 12);

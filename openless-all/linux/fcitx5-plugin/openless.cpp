@@ -414,7 +414,8 @@ public:
             EventWatcherPhase::PreInputMethod, [this](Event &event) {
                 if (!previewIc_ || static_cast<InputContextEvent &>(event).inputContext() != previewIc_) return;
                 const auto &s = previewIc_->surroundingText();
-                if (!s.isValid() || s.cursor() != s.anchor()) clearPreview();
+                if (s.cursor() != s.anchor() ||
+                    (!s.isValid() && !previewWithoutSurrounding(previewTicket_, previewIc_))) clearPreview();
             }));
         eventHandlers_.push_back(instance_->watchEvent(EventType::InputContextFocusIn,
             EventWatcherPhase::PreInputMethod, [this](Event &event) {
@@ -422,7 +423,9 @@ public:
             }));
         eventHandlers_.push_back(instance_->watchEvent(EventType::InputContextFocusOut,
             EventWatcherPhase::PreInputMethod, [this](Event &event) {
-                if (static_cast<InputContextEvent &>(event).inputContext() == previewIc_) clearPreview();
+                auto *lost = static_cast<InputContextEvent &>(event).inputContext();
+                onDictationFocusOut(lost);
+                if (lost == previewIc_) clearPreview();
                 if (physicalDictation_.held) {
                     // Focus changes can lose the key-up, but are not a second key.
                     // Combined would cancel an already started dictation.
@@ -435,7 +438,6 @@ public:
                 resetDictationTriggerState();
                 switchStyleHeld_ = skipAutoStyleHeld_ = false;
                 lessComputerHeld_ = lessComputerCombined_ = false;
-                ++focusEpoch_;
             }));
         // 4. 监听 InputContext 销毁事件，自动清空 savedIc_ 避免野指针
         eventHandlers_.push_back(
@@ -473,7 +475,7 @@ public:
                                 detachedLocal_.size() < 256) {
                                 detachedLocal_[it->first] = std::chrono::steady_clock::now() + std::chrono::minutes(5);
                             }
-                            dictationEpoch_.erase(it->first);
+                            dictationFocus_.erase(it->first);
                             dictationInitial_.erase(it->first);
                             materialTargets_.erase(it->first);
                             it = dictationTargets_.erase(it);
@@ -630,7 +632,8 @@ public:
             followEligible_.insert(ticket);
         }
         dictationInitial_[ticket] = materialPosition(ic);
-        dictationEpoch_[ticket] = focusEpoch_;
+        const bool focused = ic == focusedInputContext();
+        dictationFocus_[ticket] = {focused, focused && withoutSurrounding(ic)};
         return true;
     }
 
@@ -696,11 +699,39 @@ public:
         return !panel.preedit().empty() || panel.candidateList() ||
             !panel.auxUp().empty() || !panel.auxDown().empty();
     }
+    void onDictationFocusOut(InputContext *lost) {
+        // Independent focus groups can overlap. Keep continuity only for an
+        // unaffected editor with the exact captured caret; never restore it.
+        for (auto &[ticket, focus] : dictationFocus_) {
+            if (!focus.continuous) continue;
+            auto *source = dictationTargets_.at(ticket);
+            if (source == lost || !source->hasFocus() || !followEligible_.count(ticket) ||
+                source->capabilityFlags().testAny(followBlockedFlags())) {
+                focus.continuous = false;
+                continue;
+            }
+            const auto &before = dictationInitial_.at(ticket);
+            const auto &now = source->surroundingText();
+            focus.continuous = before.valid && before.cursor == before.anchor && now.isValid() &&
+                now.cursor() == before.cursor && now.anchor() == before.anchor && now.text() == before.text;
+        }
+    }
     bool originalFocus(const std::string &ticket) {
         const auto source = dictationTargets_.find(ticket);
-        const auto epoch = dictationEpoch_.find(ticket);
-        return source != dictationTargets_.end() && epoch != dictationEpoch_.end() &&
-            epoch->second == focusEpoch_ && source->second == focusedInputContext();
+        const auto focus = dictationFocus_.find(ticket);
+        return source != dictationTargets_.end() && focus != dictationFocus_.end() &&
+            focus->second.continuous && source->second == focusedInputContext();
+    }
+    // A client without surrounding-text support can still display DontCommit
+    // preedit. A lost, oversized or advertised-but-missing snapshot is different.
+    static bool withoutSurrounding(InputContext *ic) {
+        const auto &s = ic->surroundingText();
+        return !ic->capabilityFlags().testAny(CapabilityFlag::SurroundingText) &&
+            !s.isValid() && s.text().empty() && !s.cursor() && !s.anchor();
+    }
+    bool previewWithoutSurrounding(const std::string &ticket, InputContext *ic) {
+        return followEligible_.count(ticket) && originalFocus(ticket) &&
+            dictationFocus_.at(ticket).startedWithoutSurrounding && withoutSurrounding(ic);
     }
     bool updateOriginalDictationPreedit(const std::string &ticket, const std::string &text) {
         if (!text.empty() && !originalFocus(ticket)) {
@@ -719,9 +750,12 @@ public:
         if (previewIc_ && previewTicket_ != ticket) return false;
         auto *ic = focusedInputContext();
         const auto blocked = followBlockedFlags();
-        if (!ic || source->second->capabilityFlags().testAny(blocked) ||
+        // Generic preedit can resume in the same IC with a snapshot. It may
+        // neither follow focus to another window nor revive a snapshotless draft.
+        if (!ic || source->second != ic ||
+            (!dictationInitial_.at(ticket).valid && !dictationFocus_.at(ticket).continuous) ||
             ic->capabilityFlags().testAny(blocked) || !ic->capabilityFlags().testAny(CapabilityFlag::Preedit) ||
-            !ordinaryProgram(source->second->program()) || !ordinaryProgram(ic->program()) ||
+            !ordinaryProgram(ic->program()) ||
             (previewIc_ && previewIc_ != ic) || composing(ic) ||
             (!ic->inputPanel().clientPreedit().empty() && !ownsPreview(ic)) ||
             text.size() > 256 * 1024 || text.find('\0') != std::string::npos ||
@@ -731,7 +765,8 @@ public:
         }
         const auto position = materialPosition(ic);
         MaterialPosition checked;
-        if (position.cursor != position.anchor || !replaceMaterialPosition(position, "", checked)) {
+        if (position.cursor != position.anchor ||
+            (!replaceMaterialPosition(position, "", checked) && !previewWithoutSurrounding(ticket, ic))) {
             clearPreview();
             return false;
         }
@@ -757,7 +792,7 @@ public:
         if (previewTicket_ == ticket) clearPreview();
         const auto source = dictationTargets_.find(ticket);
         const auto initial = dictationInitial_.find(ticket);
-        const auto epoch = dictationEpoch_.find(ticket);
+        const auto focus = dictationFocus_.find(ticket);
         const auto reject = [](const char *reason) {
             FCITX_LOGC(openless, Warn) << "CommitLocalDictationTarget rejected: " << reason;
             return false;
@@ -769,7 +804,7 @@ public:
             const auto detached = detachedLocal_.find(ticket);
             if (detached == detachedLocal_.end()) return reject("target_missing");
             if (detached->second <= std::chrono::steady_clock::now()) return reject("target_expired");
-        } else if (initial == dictationInitial_.end() || epoch == dictationEpoch_.end()) {
+        } else if (initial == dictationInitial_.end() || focus == dictationFocus_.end()) {
             return reject("snapshot_missing");
         }
         auto *current = focusedInputContext();
@@ -780,7 +815,7 @@ public:
             current->capabilityFlags().testAny(blocked)) return reject("blocked_context");
         const auto &s = current->surroundingText();
         const bool sameContext = original == current;
-        const bool unchanged = sameContext && epoch->second == focusEpoch_ &&
+        const bool unchanged = sameContext && focus->second.continuous &&
             !initial->second.oversized && s.text().size() <= 256 * 1024 &&
             sameDictationPosition(initial->second, materialPosition(current));
         if (!unchanged) {
@@ -792,10 +827,9 @@ public:
             if ((original && !followEligible_.count(ticket)) || !ordinaryProgram(current->program()) ||
                 current->capabilityFlags().testAny(followBlockedFlags())) return reject("unsafe_follow");
             if (!s.isValid()) {
-                // A focus round-trip on a client without surrounding support
-                // is not a new field. Never infer a caret in a different IC.
-                if (!sameContext || initial->second.valid || initial->second.oversized || s.cursor() != s.anchor() ||
-                    current->capabilityFlags().testAny(CapabilityFlag::SurroundingText))
+                // Only explicit local delivery may resume in the same IC without
+                // a snapshot. Never infer a caret in a different IC.
+                if (!sameContext || !focus->second.startedWithoutSurrounding || !withoutSurrounding(current))
                     return reject("caret_unavailable");
             } else {
                 if (s.cursor() != s.anchor()) return reject("new_selection");
@@ -825,18 +859,22 @@ public:
         if (found->second->capabilityFlags().testAny(fcitx::CapabilityFlag::PasswordOrSensitive))
             return reject("sensitive");
         if (captured == dictationInitial_.end()) return reject("snapshot_missing");
+        if (materialTargets_.count(ticket)) return reject("material_ticket");
+        // Legacy background delivery requires a real snapshot. Two missing
+        // snapshots prove nothing about a field after focus has changed.
+        if (!captured->second.valid) return commitOriginalDictationTarget(ticket, text);
         const auto current = materialPosition(found->second);
-        if (!sameDictationPosition(captured->second, current)) {
+        if (!sameMaterialPosition(captured->second, current)) {
             if (!current.valid) return reject("surrounding_lost");
-            if (!captured->second.valid) return reject("surrounding_appeared");
             if (captured->second.text != current.text) return reject("surrounding_changed");
             return reject("range_changed");
         }
         if (text.size() > 256 * 1024) return reject("payload_too_large");
         if (text.find('\0') != std::string::npos) return reject("payload_nul");
         if (utf8::lengthValidated(text) == utf8::INVALID_LENGTH) return reject("payload_invalid_utf8");
-        followEligible_.erase(ticket);
-        found->second->commitString(text);
+        auto *ic = found->second;
+        cancelDictationTarget(ticket); // consume before the frontend can reenter
+        ic->commitString(text);
         return true;
     }
 
@@ -902,7 +940,7 @@ public:
             retiredDictationOrder_.push_back(ticket);
             while (retiredDictationOrder_.size() > 1024) { retiredDictationTickets_.erase(retiredDictationOrder_.front()); retiredDictationOrder_.pop_front(); }
         }
-        dictationEpoch_.erase(ticket);
+        dictationFocus_.erase(ticket);
         dictationInitial_.erase(ticket);
         materialTargets_.erase(ticket);
         followEligible_.erase(ticket);
@@ -1866,8 +1904,8 @@ private:
     openless_hotkeys::PressLatch physicalDictation_, physicalTranslation_;
     InputContext *previewIc_ = nullptr;
     std::string previewTicket_, previewText_;
-    uint64_t focusEpoch_ = 0;
-    std::unordered_map<std::string,uint64_t> dictationEpoch_;
+    struct DictationFocus { bool continuous; bool startedWithoutSurrounding; };
+    std::unordered_map<std::string, DictationFocus> dictationFocus_;
     std::unordered_set<std::string> followEligible_;
     std::unordered_map<std::string, std::chrono::steady_clock::time_point> detachedLocal_;
     bool dictationTriggerHeld_;
