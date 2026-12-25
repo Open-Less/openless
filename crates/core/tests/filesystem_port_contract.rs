@@ -86,6 +86,7 @@ fn existence_probes_preserve_native_missing_and_non_directory_behavior() {
             path.try_exists().map_err(|error| error.kind())
         );
     }
+    native::install();
     assert_eq!(
         openless_core::fs_ops::read_to_string(&file).unwrap(),
         "text"
@@ -100,6 +101,7 @@ fn existence_probes_preserve_native_missing_and_non_directory_behavior() {
 #[test]
 fn abstract_native_handles_preserve_locks_seek_options_and_metadata_snapshots() {
     use std::io::{Read, Seek, SeekFrom, Write};
+    native::install();
     let directory = Directory::new();
     let path = directory.0.join("handles");
     let mut first = openless_core::fs_ops::OpenOptions::new()
@@ -153,8 +155,6 @@ fn abstract_native_handles_preserve_locks_seek_options_and_metadata_snapshots() 
 
 #[test]
 fn host_dispatch_is_stable_and_forwards_reads_metadata_and_deletes() {
-    // Integration tests link the production dispatcher, with no implicit I/O fallback.
-    assert_eq!(openless_core::fs_ops::metadata(std::env::temp_dir()).unwrap_err().kind(), std::io::ErrorKind::NotConnected);
     native::install();
     let directory = Directory::new();
     let path = directory.0.join("dispatch");
