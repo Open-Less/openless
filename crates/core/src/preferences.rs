@@ -418,18 +418,6 @@ impl PreferencesStore {
         }
     }
 
-    /// Canonical disk value that preserves fields this build does not know.
-    fn preserved_document(
-        &self,
-        preferences: &UserPreferences,
-    ) -> Result<serde_json::Value, BackendError> {
-        match &self.doc {
-            Some(doc) => preferences_json_preserving_unknown(doc, preferences, &self.profile),
-            None => serde_json::to_value(preferences)
-                .map_err(|_| persistence_error("encode preferences")),
-        }
-    }
-
     fn preserved_fields(&self) -> Result<Map<String, Value>, BackendError> {
         match &self.doc {
             Some(doc) => preserved_disk_fields(doc, &self.profile),
@@ -448,14 +436,6 @@ impl PreferencesStore {
             }),
             None => Err(persistence_error("preferences store is memory only")),
         }
-    }
-
-    /// Disk representation for coordinated writes while the store is locked.
-    pub(crate) fn disk_value(
-        &self,
-        preferences: &UserPreferences,
-    ) -> Result<serde_json::Value, BackendError> {
-        self.preserved_document(preferences)
     }
 
     pub fn get(&self) -> UserPreferences {
@@ -495,6 +475,7 @@ impl PreferencesStore {
     }
 
     /// Immutable Host-selected path, used to check a write barrier before taking store locks.
+    #[cfg(test)]
     pub(crate) fn persistence_path(&self) -> &Path {
         &self.path
     }

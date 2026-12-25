@@ -209,35 +209,6 @@ fn corrupt_database_without_backups_rebuilds_but_newer_schema_is_not_quarantined
 }
 
 #[test]
-fn batch_restore_rolls_back_every_document_after_mid_batch_failure() {
-    let dir = Directory::new();
-    dir.seed();
-    let store = crate::DictionaryStore::at_data_dir(&dir.0);
-    assert_eq!(store.list().unwrap().len(), 1);
-    let dictionary = dir.0.join("dictionary.json");
-    let preferences = dir.0.join("preferences.json");
-    let docs = [
-        (
-            dictionary.as_path(),
-            "dictionary.json",
-            br#"[{"id":"new","phrase":"replacement"}]"#.to_vec(),
-        ),
-        (
-            preferences.as_path(),
-            "preferences.json",
-            br#"{"showCapsule":false}"#.to_vec(),
-        ),
-    ];
-    fail_next_store_write(&preferences, true);
-    assert!(restore_documents(&docs).is_err());
-    assert_eq!(store.list().unwrap()[0].phrase, "hello");
-    assert!(debug_document_bytes(&dir.0, "preferences.json").is_none());
-    restore_documents(&docs).unwrap();
-    assert_eq!(store.list().unwrap()[0].phrase, "replacement");
-    assert!(debug_document_bytes(&dir.0, "preferences.json").is_some());
-}
-
-#[test]
 fn preference_edit_keeps_unknown_number_precision_and_escape_tokens() {
     let dir = Directory::new();
     let raw = br#"{"streamingInsertDefaultMigrated":true,"showCapsule":true,"future":{"precise":12345678901234567890.12345678901234567890,"escaped":"\u0061"}}"#;

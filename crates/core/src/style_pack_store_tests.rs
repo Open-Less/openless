@@ -771,7 +771,7 @@ fn official_intent_adoption_preserves_identity_and_references() {
     );
     assert_eq!(store.reset_builtin(&upstream.id).unwrap().id, upstream.id);
     let mut restored = vec![upstream];
-    super::normalize_cloud_style_packs(&mut restored);
+    super::reconcile_stored_packs(&mut restored);
     assert!(restored
         .iter()
         .any(|pack| pack.id == "imported.keep-this-id"));
@@ -865,7 +865,7 @@ fn offline_install_and_legacy_preferences_upgrade_once_without_changing_choice()
     packs.push(original);
     prefs.active_style_pack_id = "imported.saved-selection".into();
     prefs.selection_polish_style_pack_id = prefs.active_style_pack_id.clone();
-    super::normalize_cloud_style_packs(&mut packs);
+    super::reconcile_stored_packs(&mut packs);
     sync_style_pack_preferences(&mut prefs, &packs);
     assert_eq!(prefs.active_style_pack_id, "imported.saved-selection");
     assert_eq!(
@@ -920,7 +920,7 @@ fn v1_projection_fixture_matches_released_1_1_and_restores_only_equivalent_conte
         normalize_synced_builtin_pack(&mut edited);
         assert_eq!(edited, before, "edited {field} must remain imported");
         let mut packs = vec![edited.clone()];
-        super::normalize_cloud_style_packs(&mut packs);
+        super::reconcile_stored_packs(&mut packs);
         assert_eq!(
             packs.iter().find(|pack| pack.id == edited.id),
             Some(&before),
@@ -1050,7 +1050,7 @@ fn intent_repair_upgrades_known_releases_and_keeps_local_identity() {
                 let mut snapshot = vec![release.clone()];
                 snapshot[0].id = pack.id.clone();
                 snapshot[0].kind = kind;
-                super::normalize_cloud_style_packs(&mut snapshot);
+                super::reconcile_stored_packs(&mut snapshot);
                 assert_eq!(snapshot.iter().filter(|p| p.id == pack.id).count(), 1);
                 assert_eq!(
                     snapshot.iter().find(|p| p.id == pack.id).unwrap().prompt,
@@ -1104,7 +1104,7 @@ fn intent_repair_never_overwrites_edited_or_unproven_releases() {
                 };
                 let edited: StylePack = serde_json::from_value(value).unwrap();
                 let mut packs = vec![edited.clone()];
-                super::normalize_cloud_style_packs(&mut packs);
+                super::reconcile_stored_packs(&mut packs);
                 assert_eq!(
                     packs.iter().find(|pack| pack.id == edited.id),
                     Some(&edited),

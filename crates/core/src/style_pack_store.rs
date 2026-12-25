@@ -111,9 +111,7 @@ impl StylePackStore {
                         migrate_style_packs_from_preferences(&mut packs, preferences)
                     })
                     .unwrap_or(false);
-                changed |=
-                    reconcile_builtin_packs(&mut packs) | ensure_at_least_one_enabled(&mut packs);
-                sort_packs(&mut packs);
+                changed |= reconcile_stored_packs(&mut packs);
                 if changed {
                     crate::store::automatic_mutation(|| {
                         doc.store(|tx| {
@@ -914,10 +912,10 @@ impl StylePackStore {
     }
 }
 
-pub(crate) fn normalize_cloud_style_packs(packs: &mut Vec<StylePack>) {
-    reconcile_builtin_packs(packs);
-    ensure_at_least_one_enabled(packs);
+fn reconcile_stored_packs(packs: &mut Vec<StylePack>) -> bool {
+    let changed = reconcile_builtin_packs(packs) | ensure_at_least_one_enabled(packs);
     sort_packs(packs);
+    changed
 }
 
 pub fn migrate_style_packs_from_preferences(

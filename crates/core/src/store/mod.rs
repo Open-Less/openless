@@ -949,55 +949,6 @@ fn take_test_fault(path: &Path, after_commit: bool) -> bool {
     }
 }
 
-/// Atomically replaces structured documents belonging to one data directory.
-/// All inputs and backing states are validated before the first SQL write.
-pub(crate) fn restore_documents(documents: &[(&Path, &str, Vec<u8>)]) -> Result<(), BackendError> {
-    let directory = documents
-        .first()
-        .and_then(|(path, _, _)| path.parent())
-        .ok_or_else(|| persistence_error("restore data directory unavailable"))?;
-    if documents.iter().any(|(path, name, _)| {
-        path.parent() != Some(directory) || path.file_name().and_then(|s| s.to_str()) != Some(*name)
-    }) {
-        return Err(persistence_error(
-            "restore documents must share one database",
-        ));
-    }
-    let scope = Scope::data_dir(directory);
-    let mut prepared = Vec::new();
-    for (path, name, bytes) in documents {
-        let handle = DocHandle::open(&scope, name);
-        if let Some(error) = handle.failure() {
-            return Err(error);
-        }
-        prepared.push((handle, rows::prepare(name, bytes)?));
-        if take_test_fault(path, false) {
-            return Err(persistence_error("fixture restore failure"));
-        }
-    }
-    let db = Db::shared(&scope)?;
-    db.write(|tx| {
-        for ((handle, prepared), (_, name, bytes)) in prepared.iter().zip(documents) {
-            rows::insert(tx, name, prepared)?;
-            if rows::load_value(tx, name)? != prepared.expected() {
-                return Err(persistence_error("restored document does not round trip"));
-            }
-            if rows::is_row_document(name) {
-                source::record(tx, name, bytes, &prepared.expected())?;
-            }
-            store_meta_set(tx, &format!("modified_at:{name}"), &now_ms().to_string())?;
-            if take_test_fault(handle.path(), true) {
-                return Err(persistence_error("fixture mid-restore failure"));
-            }
-        }
-        Ok(())
-    })?;
-    for (path, _, _) in documents {
-        crate::cloud_sync_e2ee_store::gate::note_successful_write(path);
-    }
-    Ok(())
-}
-
 /// Reads a document payload that belongs to a standalone (file-scoped) store.
 pub fn file_document_bytes(path: &Path, name: &str) -> Option<Vec<u8>> {
     let doc = DocHandle::open(&Scope::file(path.to_path_buf()), name);
