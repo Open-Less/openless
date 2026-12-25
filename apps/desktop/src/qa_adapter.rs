@@ -707,6 +707,8 @@ mod tests {
         let data_dir =
             std::env::temp_dir().join(format!("openless-qa-edit-ctx-{}", SessionId::new()));
         let mut dependencies = openless_core::BackendDependencies::unsupported();
+        let credentials = Arc::new(openless_core::InMemoryCredentialStore::default());
+        dependencies.credential_store = credentials.clone();
         dependencies.services.host_context = Arc::new(CountingHostContext {
             calls: Arc::clone(&capture_calls),
         });
@@ -733,7 +735,10 @@ mod tests {
             .await
             .unwrap();
         backend
-            .set_active_provider(openless_core::ProviderSlot::Omni, "qwen-omni".into())
+            .set_active_provider(
+                openless_core::ProviderSlot::Omni,
+                openless_core::provider_rules::DASHSCOPE_REALTIME_OMNI_PROVIDER_ID.into(),
+            )
             .await
             .unwrap();
         let mut preferences = backend.get_preferences();
@@ -750,7 +755,7 @@ mod tests {
 
         let adapter = NativeQaRuntimeAdapter::new(
             Arc::new(Mutex::new(Some(Arc::downgrade(&backend)))),
-            Arc::new(openless_core::UnsupportedCredentialStore),
+            credentials,
             Arc::new(QaHostContext::default()),
         );
         let text_err = adapter
