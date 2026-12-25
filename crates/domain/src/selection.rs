@@ -101,11 +101,6 @@ impl PreviewRevisions {
     pub fn redo(&mut self) -> Option<PreviewRevision> {
         self.step(true)
     }
-
-    /// Replace the active version in place without adding an undo step.
-    pub fn replace_current(&mut self, text: String) {
-        self.versions[self.cursor] = text;
-    }
 }
 
 #[cfg(test)]
@@ -256,17 +251,5 @@ mod tests {
         );
         assert_eq!(history.undo().unwrap().text, "V1");
         assert_eq!(history.undo(), None);
-    }
-
-    #[test]
-    fn replace_current_updates_active_slot_without_adding_history() {
-        let mut history = PreviewRevisions::new("V1".into());
-        history.push("V2".into());
-        history.replace_current("V2_corrected".into());
-        assert_eq!(history.current(), "V2_corrected");
-        assert!(history.can_undo());
-        assert!(!history.can_redo());
-        assert_eq!(history.undo().unwrap().text, "V1");
-        assert_eq!(history.redo().unwrap().text, "V2_corrected");
     }
 }

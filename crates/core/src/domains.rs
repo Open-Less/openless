@@ -959,8 +959,8 @@ pub trait SelectionVoiceApi: Send + Sync {
         &self,
         request: SelectionVoiceEditRequest,
     ) -> BoxFuture<'static, Result<SelectionVoiceEditPreviewResult, BackendError>>;
-    /// Cancel an in-flight revision for an existing preview without closing the
-    /// preview or releasing its native target.
+    /// Cancel this conversation's pending edit. A first request closes its
+    /// capture. A follow-up preserves the existing preview and native target.
     fn cancel_preview_edit(
         &self,
         _owner_session_id: Option<SessionId>,

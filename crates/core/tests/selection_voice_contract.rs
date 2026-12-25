@@ -621,7 +621,9 @@ async fn preview_apply_consumes_state_only_after_the_host_confirms_success() {
         .finish_preview_apply(ticket.ticket_id, SelectionVoiceApplyOutcome::Failed)
         .await
         .unwrap();
-    assert!(voice.preview(Some(session_id)).await.unwrap().is_some());
+    let retained = voice.preview(Some(session_id)).await.unwrap().unwrap();
+    assert_eq!(retained.text, "preview");
+    assert!(!retained.can_revert);
     assert_eq!(backend.list_history().unwrap().len(), 1);
 
     let ticket = voice
@@ -1412,6 +1414,7 @@ async fn cancel_preview_edit_blocks_late_model_output_enforces_busy_and_allows_r
         seen: Mutex::new(Vec::new()),
         cancelled: Mutex::new(Vec::new()),
         outcomes: Mutex::new(VecDeque::from([
+            (true, Ok(PolishOutput::text("cancelled first answer"))),
             (
                 false,
                 Ok(PolishOutput::text(
@@ -1454,17 +1457,44 @@ async fn cancel_preview_edit_blocks_late_model_output_enforces_busy_and_allows_r
 
     let voice = Arc::clone(&backend.services().selection_voice);
     let owner = SessionId::new();
-    let first = voice
-        .edit_preview(SelectionVoiceEditRequest {
-            owner_session_id: owner,
-            capture: SelectionCapture {
-                text: "source".into(),
-                source_app: Some("Editor".into()),
-            },
-            instruction: "first".into(),
-        })
+    let initial = || SelectionVoiceEditRequest {
+        owner_session_id: owner,
+        capture: SelectionCapture {
+            text: "source".into(),
+            source_app: Some("Editor".into()),
+        },
+        instruction: "first".into(),
+    };
+    // The first request has no preview yet. Cancellation must be bound to
+    // this conversation and interrupt the model even if it never replies.
+    let pending = tokio::spawn(voice.edit_preview(initial()));
+    tokio::time::timeout(
+        std::time::Duration::from_secs(2),
+        polisher.entered.notified(),
+    )
+    .await
+    .unwrap();
+    let initial_id = polisher.seen.lock().unwrap()[0];
+    voice
+        .cancel_preview_edit(Some(SessionId::new()))
         .await
         .unwrap();
+    assert!(polisher.cancelled.lock().unwrap().is_empty());
+    voice.cancel_preview_edit(Some(owner)).await.unwrap();
+    assert_eq!(
+        tokio::time::timeout(std::time::Duration::from_secs(2), pending)
+            .await
+            .expect("first edit must stop without a provider reply")
+            .unwrap()
+            .unwrap_err()
+            .code,
+        BackendErrorCode::Cancelled
+    );
+    assert_eq!(polisher.cancelled.lock().unwrap().as_slice(), &[initial_id]);
+    assert!(polisher.active.lock().unwrap().is_empty());
+    assert!(voice.preview(Some(owner)).await.unwrap().is_none());
+
+    let first = voice.edit_preview(initial()).await.unwrap();
     assert_eq!(first.preview.text, "V1");
     assert!(!first.preview.can_revert);
 
@@ -1540,7 +1570,7 @@ async fn cancel_preview_edit_blocks_late_model_output_enforces_busy_and_allows_r
     polisher.release.notify_one();
     assert_eq!(
         polisher.cancelled.lock().unwrap().as_slice(),
-        &[cancelled_req]
+        &[initial_id, cancelled_req]
     );
 
     // Preview survives intact without late pollution.

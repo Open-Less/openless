@@ -90,8 +90,16 @@ impl StoredPreview {
     }
 }
 
+/// Before the first preview exists, only its requesting conversation may
+/// cancel the model. The session itself is the first request's identity.
+struct InitialEdit {
+    owner: SessionId,
+    revision: ActiveRevision,
+}
+
 #[derive(Default)]
 struct SelectionVoiceState {
+    initial_edit: Option<InitialEdit>,
     original_clipboard_revision: Option<u64>,
     native_target: bool,
     confirmed_intent: bool,
@@ -266,7 +274,7 @@ impl SelectionVoiceService {
         &self,
         native_id: Option<SessionId>,
         capture: SelectionCapture,
-        phase: SelectionVoicePhase,
+        initial_edit: Option<InitialEdit>,
     ) -> Result<SessionId, BackendError> {
         let _runtime = self.begin_runtime_work()?;
         let mut state = self
@@ -286,7 +294,13 @@ impl SelectionVoiceService {
                 "a selection voice session is already active",
             ));
         }
-        let session_id = native_id.unwrap_or_default();
+        let (session_id, phase) = match &initial_edit {
+            Some(edit) => (edit.revision.id, SelectionVoicePhase::Processing),
+            None => (
+                native_id.unwrap_or_default(),
+                SelectionVoicePhase::Recording,
+            ),
+        };
         let original_saved = !capture.text.is_empty();
         if original_saved {
             let prefs = self.workflow.resources.preferences.get();
@@ -315,6 +329,7 @@ impl SelectionVoiceService {
             )?;
         }
         *state = SelectionVoiceState {
+            initial_edit,
             phase,
             session_id: Some(session_id),
             selection: Some(capture),
@@ -359,6 +374,47 @@ impl SelectionVoiceService {
         }
         state.original_clipboard_revision = revision;
         Ok(())
+    }
+
+    fn begin_initial_edit(
+        &self,
+        capture: &SelectionCapture,
+        owner: SessionId,
+    ) -> Result<(RevisionClaim, bool), BackendError> {
+        {
+            let mut state = self
+                .state
+                .write()
+                .expect("selection voice state lock poisoned");
+            if state.phase == SelectionVoicePhase::Processing
+                && state.resolved_intent == Some(SelectionVoiceIntent::Edit)
+            {
+                if state.initial_edit.is_some() {
+                    return Err(BackendError::new(
+                        BackendErrorCode::Busy,
+                        "selection edit in progress",
+                    ));
+                }
+                if state
+                    .selection
+                    .as_ref()
+                    .is_none_or(|selected| selected.text != capture.text)
+                {
+                    return Err(cancelled(
+                        "selection voice capture changed before edit preview",
+                    ));
+                }
+                let id = state
+                    .session_id
+                    .ok_or_else(|| invalid_state("selection voice is idle"))?;
+                let (revision, claim) = ActiveRevision::with_id(id);
+                state.initial_edit = Some(InitialEdit { owner, revision });
+                return Ok((claim, false));
+            }
+        }
+        let (revision, claim) = ActiveRevision::new();
+        self.begin_session(None, capture.clone(), Some(InitialEdit { owner, revision }))?;
+        Ok((claim, true))
     }
 
     fn begin_existing_preview_edit(
@@ -1116,9 +1172,7 @@ impl SelectionVoiceApi for SelectionVoiceService {
             let mut claim = Admission(&service.voice_sessions, Some(id));
             let capture = runtime.capture_for_voice(id).await?;
             let text = capture.text.clone();
-            if let Err(error) =
-                service.begin_session(Some(id), capture, SelectionVoicePhase::Recording)
-            {
+            if let Err(error) = service.begin_session(Some(id), capture, None) {
                 let _ = runtime.cancel(id).await;
                 return Err(error);
             }
@@ -1220,7 +1274,7 @@ impl SelectionVoiceApi for SelectionVoiceService {
         let service = self.clone();
         Box::pin(async move {
             let text = capture.text.clone();
-            let id = service.begin_session(None, capture, SelectionVoicePhase::Recording)?;
+            let id = service.begin_session(None, capture, None)?;
             if let Err(error) = service.protect_original(id, text).await {
                 let _ = service.cancel(Some(id)).await;
                 return Err(error);
@@ -1627,67 +1681,37 @@ impl SelectionVoiceApi for SelectionVoiceService {
                     "selected text must not be empty",
                 ));
             }
-            let reusable_session = {
-                let state = service
-                    .state
-                    .read()
-                    .expect("selection voice state lock poisoned");
-                if state.phase == SelectionVoicePhase::Processing
-                    && state.resolved_intent == Some(SelectionVoiceIntent::Edit)
-                {
-                    let selection = state
-                        .selection
-                        .as_ref()
-                        .ok_or_else(|| invalid_state("selection voice capture is unavailable"))?;
-                    if selection.text != request.capture.text {
-                        return Err(cancelled(
-                            "selection voice capture changed before edit preview",
-                        ));
-                    }
-                    state.session_id
-                } else {
-                    None
+            let (mut claim, created) =
+                service.begin_initial_edit(&request.capture, request.owner_session_id)?;
+            let session_id = claim.id;
+            let generate = async {
+                if created {
+                    service
+                        .protect_original(session_id, request.capture.text.clone())
+                        .await?;
                 }
-            };
-            let created_session = reusable_session.is_none();
-            let session_id = match reusable_session {
-                Some(session_id) => session_id,
-                None => service.begin_session(
-                    None,
-                    request.capture.clone(),
-                    SelectionVoicePhase::Processing,
-                )?,
-            };
-            if created_session {
-                if let Err(error) = service
-                    .protect_original(session_id, request.capture.text.clone())
+                let (text, summary) = service
+                    .workflow
+                    .generate_preview(session_id, &request.capture.text, &instruction)
+                    .await?;
+                service
+                    .set_preview(SelectionVoicePreviewUpdate {
+                        session_id,
+                        owner_session_id: owner,
+                        text,
+                        summary,
+                    })
                     .await
-                {
-                    let _ = service.cancel(Some(session_id)).await;
-                    return Err(error);
-                }
-            }
-            let generated = service
-                .workflow
-                .generate_preview(session_id, &request.capture.text, &instruction)
-                .await;
-            let (text, summary) = match generated {
-                Ok(generated) => generated,
-                Err(error) => {
-                    if created_session {
-                        let _ = service.cancel(Some(session_id)).await;
-                    }
-                    return Err(error);
-                }
             };
-            service
-                .set_preview(SelectionVoicePreviewUpdate {
-                    session_id,
-                    owner_session_id: owner,
-                    text,
-                    summary,
-                })
-                .await?;
+            let result = tokio::select! {
+                biased;
+                _ = claim.cancelled() => Err(cancelled("selection voice preview edit was cancelled")),
+                result = generate => result,
+            };
+            if let Err(error) = result {
+                let _ = service.cancel(Some(session_id)).await;
+                return Err(error);
+            }
             let preview = service
                 .preview(owner)
                 .await?
@@ -1708,6 +1732,15 @@ impl SelectionVoiceApi for SelectionVoiceService {
                 .state
                 .write()
                 .expect("selection voice state lock poisoned");
+            if let Some(initial) = state.initial_edit.as_ref().filter(|initial| {
+                state.phase == SelectionVoicePhase::Processing
+                    && owner_session_id == Some(initial.owner)
+            }) {
+                let id = initial.revision.id;
+                initial.revision.cancel();
+                drop(state);
+                return self.cancel(Some(id));
+            }
             if state.phase == SelectionVoicePhase::Preview {
                 state
                     .preview
@@ -1806,6 +1839,11 @@ impl SelectionVoiceApi for SelectionVoiceService {
             }
             let mut state = state.write().expect("selection voice state lock poisoned");
             state.ensure_session(update.session_id)?;
+            if state.initial_edit.as_ref().is_some_and(|edit| {
+                update.owner_session_id != Some(edit.owner) || *edit.revision.cancel_tx.borrow()
+            }) {
+                return Err(cancelled("selection voice preview edit was cancelled"));
+            }
             if state.phase != SelectionVoicePhase::Processing {
                 return Err(invalid_state("selection voice is not processing"));
             }
@@ -1826,6 +1864,7 @@ impl SelectionVoiceApi for SelectionVoiceService {
                     "selectionPreview",
                 )?;
             }
+            state.initial_edit = None;
             state.preview = Some(StoredPreview {
                 owner_session_id: update.owner_session_id,
                 revisions: PreviewRevisions::new(update.text),
@@ -1964,7 +2003,8 @@ impl SelectionVoiceApi for SelectionVoiceService {
                     "a selection voice preview edit is already in progress",
                 ));
             }
-            preview.revisions.replace_current(replacement_text.clone());
+            // The apply ticket owns the cleaned replacement until dispatch.
+            // Failed writes leave the user's current revision intact.
             preview.summary.clone()
         };
         let session_id = state
@@ -2146,6 +2186,9 @@ impl SelectionVoiceApi for SelectionVoiceService {
                             .expect("selection voice apply work lock poisoned")
                             .remove(&ticket.ticket_id);
                     }
+                }
+                if let Some(initial) = state.initial_edit.take() {
+                    initial.revision.cancel();
                 }
                 let cancelled_edit_request = state
                     .preview

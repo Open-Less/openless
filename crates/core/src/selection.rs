@@ -65,8 +65,11 @@ struct RevisionClaim {
 
 impl ActiveRevision {
     fn new() -> (Self, RevisionClaim) {
+        Self::with_id(SessionId::new())
+    }
+
+    fn with_id(id: SessionId) -> (Self, RevisionClaim) {
         let (cancel_tx, cancelled) = watch::channel(false);
-        let id = SessionId::new();
         (Self { id, cancel_tx }, RevisionClaim { id, cancelled })
     }
 
