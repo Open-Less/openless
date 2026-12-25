@@ -69,11 +69,7 @@ impl OpenLessBackend {
     }
 
     pub fn record_vocabulary_hits(&self, text: &str) -> Result<u64, BackendError> {
-        let hits = self.vocabulary.record_hits(text)?;
-        if hits > 0 {
-            self.publish_vocabulary_changed();
-        }
-        Ok(hits)
+        self.input_history.record_hits(text)
     }
 
     pub fn remove_vocabulary_entries(
@@ -170,10 +166,6 @@ impl OpenLessBackend {
     }
 
     pub(in crate::api) fn publish_vocabulary_changed(&self) {
-        let revision = self.vocabulary_revision.fetch_add(1, Ordering::AcqRel) + 1;
-        self.events.publish(
-            None,
-            BackendEventKind::VocabularyChanged(VocabularyChange { revision }),
-        );
+        self.input_history.publish_vocabulary_changed();
     }
 }

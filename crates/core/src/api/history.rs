@@ -253,10 +253,6 @@ impl OpenLessBackend {
     }
 
     fn publish_history_changed(&self) {
-        let revision = self.history_revision.fetch_add(1, Ordering::AcqRel) + 1;
-        self.events.publish(
-            None,
-            BackendEventKind::HistoryChanged(HistoryChange { revision }),
-        );
+        self.input_history.publish_changed();
     }
 }

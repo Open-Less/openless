@@ -1,12 +1,9 @@
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, RwLock};
 
 use futures_util::future::BoxFuture;
 use openless_domain::selection::PreviewRevisions;
 
-use crate::config::Clock;
 use crate::correction::apply_correction_rules;
-use crate::credentials::CredentialStore;
 use crate::dictation_context::{
     DictationContext, DictationProviderInvocations, DictationStartOptions, ProviderInvocation,
 };
@@ -15,21 +12,14 @@ use crate::domains::{
     SelectionPolishRequest, SelectionRevision, SelectionRuntimeAdapter, SelectionSnapshot,
 };
 use crate::errors::{BackendError, BackendErrorCode};
-use crate::events::{BackendEventKind, BackendEventPublisher};
+use crate::events::BackendEventKind;
 use crate::ports::{HostAction, HostActions, TextPolisher, TextStreamChunk, TextStreamSink};
 use crate::shared_types::{PipelineMode, SelectionPolishOutputMode};
 use crate::style_packs::{style_pack_prompt, StylePack, StylePromptKind};
-use crate::types::{
-    DictationSession, HistoryChange, HistoryInsertStatus, HistorySource, SessionId,
-    VocabularyChange,
-};
-use crate::{
-    ActivityStore, CorrectionRuleStore, DictionaryStore, HistoryStore, PreferencesStore,
-    StylePackStore,
-};
+use crate::types::{DictationSession, HistoryInsertStatus, HistorySource, SessionId};
 
 use super::history::{original_record, require_original_record, update_original_record};
-use super::{ActiveRevision, RevisionClaim};
+use super::{ActiveRevision, RevisionClaim, SelectionResources};
 
 struct RevisionRequest {
     claim: RevisionClaim,
@@ -93,21 +83,10 @@ impl SelectionState {
 }
 
 struct SelectionServiceInner {
-    config: Arc<crate::BackendConfig>,
-    preferences: Arc<PreferencesStore>,
-    style_packs: Arc<StylePackStore>,
+    resources: Arc<SelectionResources>,
     runtime: Arc<dyn SelectionRuntimeAdapter>,
     polisher: Arc<dyn TextPolisher>,
     host_actions: Arc<dyn HostActions>,
-    events: BackendEventPublisher,
-    history: Arc<HistoryStore>,
-    history_revision: Arc<AtomicU64>,
-    clock: Arc<dyn Clock>,
-    vocabulary: Arc<DictionaryStore>,
-    vocabulary_revision: Arc<AtomicU64>,
-    correction_rules: Arc<CorrectionRuleStore>,
-    activity: Arc<ActivityStore>,
-    credential_store: Arc<dyn CredentialStore>,
     state: RwLock<SelectionState>,
     runtime_work: Arc<crate::voice_session::RuntimeActivityGate>,
 }
@@ -116,43 +95,19 @@ pub(crate) struct SelectionService {
     inner: Arc<SelectionServiceInner>,
 }
 
-pub(crate) struct SelectionServiceDependencies {
-    pub(crate) config: Arc<crate::BackendConfig>,
-    pub(crate) preferences: Arc<PreferencesStore>,
-    pub(crate) style_packs: Arc<StylePackStore>,
-    pub(crate) runtime: Arc<dyn SelectionRuntimeAdapter>,
-    pub(crate) polisher: Arc<dyn TextPolisher>,
-    pub(crate) host_actions: Arc<dyn HostActions>,
-    pub(crate) events: BackendEventPublisher,
-    pub(crate) history: Arc<HistoryStore>,
-    pub(crate) history_revision: Arc<AtomicU64>,
-    pub(crate) clock: Arc<dyn Clock>,
-    pub(crate) vocabulary: Arc<DictionaryStore>,
-    pub(crate) vocabulary_revision: Arc<AtomicU64>,
-    pub(crate) correction_rules: Arc<CorrectionRuleStore>,
-    pub(crate) activity: Arc<ActivityStore>,
-    pub(crate) credential_store: Arc<dyn CredentialStore>,
-}
-
 impl SelectionService {
-    pub(crate) fn new(dependencies: SelectionServiceDependencies) -> Self {
+    pub(crate) fn new(
+        resources: Arc<SelectionResources>,
+        runtime: Arc<dyn SelectionRuntimeAdapter>,
+        polisher: Arc<dyn TextPolisher>,
+        host_actions: Arc<dyn HostActions>,
+    ) -> Self {
         Self {
             inner: Arc::new(SelectionServiceInner {
-                config: dependencies.config,
-                preferences: dependencies.preferences,
-                style_packs: dependencies.style_packs,
-                runtime: dependencies.runtime,
-                polisher: dependencies.polisher,
-                host_actions: dependencies.host_actions,
-                events: dependencies.events,
-                history: dependencies.history,
-                history_revision: dependencies.history_revision,
-                clock: dependencies.clock,
-                vocabulary: dependencies.vocabulary,
-                vocabulary_revision: dependencies.vocabulary_revision,
-                correction_rules: dependencies.correction_rules,
-                activity: dependencies.activity,
-                credential_store: dependencies.credential_store,
+                resources,
+                runtime,
+                polisher,
+                host_actions,
                 state: RwLock::new(SelectionState::default()),
                 runtime_work: Arc::new(crate::voice_session::RuntimeActivityGate::default()),
             }),
@@ -233,7 +188,7 @@ impl SelectionServiceInner {
         state.revisions = None;
         let snapshot = state.snapshot.clone();
         drop(state);
-        self.events.publish(
+        self.resources.events.publish(
             Some(session_id),
             BackendEventKind::SelectionStateChanged(snapshot),
         );
@@ -255,33 +210,28 @@ impl SelectionServiceInner {
         Ok(())
     }
 
-    fn publish_history_changed(&self) {
-        let revision = self.history_revision.fetch_add(1, Ordering::AcqRel) + 1;
-        self.events.publish(None, BackendEventKind::HistoryChanged(HistoryChange { revision }));
-    }
-
     fn persist_original(
         &self,
         id: SessionId,
         capture: &SelectionCapture,
         style_pack: &StylePack,
     ) -> Result<(), BackendError> {
-        let prefs = self.preferences.get();
+        let prefs = self.resources.preferences.get();
         let mut record = original_record(
-            &self.config.platform_profile,
+            &self.resources.config.platform_profile,
             id,
             capture,
             style_pack.base_mode,
             HistorySource::SelectionPolish,
-            self.clock.now_utc().to_rfc3339(),
+            self.resources.inputs.clock.now_utc().to_rfc3339(),
         );
         record.style_pack_id = Some(style_pack.id.clone());
-        self.history.upsert_with_retention(
+        self.resources.inputs.entries.upsert_with_retention(
             record,
             prefs.history_retention_days,
             prefs.history_max_entries,
         )?;
-        self.publish_history_changed();
+        self.resources.inputs.publish_changed();
         Ok(())
     }
 
@@ -315,7 +265,7 @@ impl SelectionServiceInner {
             preferences.pipeline_mode,
         );
         let text = crate::provider_resolution::resolve_selection_text_provider(
-            &self.credential_store,
+            &self.resources.credential_store,
             preferences,
         )
         .await?;
@@ -325,7 +275,7 @@ impl SelectionServiceInner {
                     &text.provider_type,
                 ) {
                     crate::provider_resolution::resolve_session_provider(
-                        &self.credential_store,
+                        &self.resources.credential_store,
                         crate::credentials::ProviderSlot::Llm,
                         &preferences.active_llm_provider,
                     )
@@ -348,7 +298,7 @@ impl SelectionServiceInner {
         source_app: Option<String>,
         style_pack: &StylePack,
     ) -> Result<(DictationContext, SelectionPolishOutputMode, bool), BackendError> {
-        let preferences = self.preferences.get();
+        let preferences = self.resources.preferences.get();
         let mut selection_prompt = style_pack_prompt(style_pack, StylePromptKind::Selection);
         log::info!(
             "[selection-polish] style pack={} slot={} chars={}",
@@ -395,7 +345,7 @@ impl SelectionServiceInner {
                 ..DictationStartOptions::default()
             },
             crate::dictation_context::DictationCapturePolicy::without_inserter(
-                &self.config.platform_profile,
+                &self.resources.config.platform_profile,
                 &preferences,
             ),
         );
@@ -416,7 +366,7 @@ impl SelectionServiceInner {
         style_pack: &StylePack,
         instruction: &str,
     ) -> Result<DictationContext, BackendError> {
-        let preferences = self.preferences.get();
+        let preferences = self.resources.preferences.get();
         let instruction_block = crate::prompts::selection_instruction_block(instruction)
             .ok_or_else(|| {
                 BackendError::new(
@@ -440,7 +390,7 @@ impl SelectionServiceInner {
                 ..DictationStartOptions::default()
             },
             crate::dictation_context::DictationCapturePolicy::without_inserter(
-                &self.config.platform_profile,
+                &self.resources.config.platform_profile,
                 &preferences,
             ),
         );
@@ -468,7 +418,7 @@ impl SelectionServiceInner {
                 &context.omni.provider_type,
             ) {
             crate::cloud_providers::polish_with_omni_text(
-                self.credential_store.as_ref(),
+                self.resources.credential_store.as_ref(),
                 context.as_ref(),
                 input_text,
             )
@@ -532,7 +482,7 @@ impl SelectionServiceInner {
         let mut state = self.state.write().expect("selection state lock poisoned");
         Self::ensure_active(&state, session_id)?;
         update_original_record(
-            &self.history,
+            &self.resources.inputs.entries,
             session_id,
             Some(&preview_text),
             "selectionPreview",
@@ -542,8 +492,8 @@ impl SelectionServiceInner {
         state.snapshot.phase = SelectionPhase::Preview;
         let snapshot = state.snapshot.clone();
         drop(state);
-        self.publish_history_changed();
-        self.events.publish(
+        self.resources.inputs.publish_changed();
+        self.resources.events.publish(
             Some(session_id),
             BackendEventKind::SelectionStateChanged(snapshot),
         );
@@ -597,8 +547,9 @@ impl SelectionServiceInner {
         let style_pack = match state.style_pack.clone() {
             Some(pack) => pack,
             None => {
-                let preferences = self.preferences.get();
-                self.style_packs
+                let preferences = self.resources.preferences.get();
+                self.resources
+                    .style_packs
                     .get_or_default_active(&preferences.selection_polish_style_pack_id)?
             }
         };
@@ -676,7 +627,7 @@ impl SelectionServiceInner {
         }
         let snapshot = state.snapshot.clone();
         drop(state);
-        self.events.publish(
+        self.resources.events.publish(
             Some(session_id),
             BackendEventKind::SelectionStateChanged(snapshot),
         );
@@ -750,7 +701,7 @@ impl SelectionServiceInner {
         state.snapshot.preview_text = Some(revision.text.clone());
         let snapshot = state.snapshot.clone();
         drop(state);
-        self.events.publish(
+        self.resources.events.publish(
             Some(session_id),
             BackendEventKind::SelectionStateChanged(snapshot),
         );
@@ -787,7 +738,7 @@ impl SelectionServiceInner {
                 "selection source is unavailable",
             )
         })?;
-        require_original_record(&self.history, session_id, &source_text)?;
+        require_original_record(&self.resources.inputs.entries, session_id, &source_text)?;
         let replacement_text = replacement
             .or_else(|| state.snapshot.preview_text.clone())
             .filter(|text| !text.trim().is_empty())
@@ -802,7 +753,7 @@ impl SelectionServiceInner {
         state.snapshot.phase = SelectionPhase::Applying;
         let snapshot = state.snapshot.clone();
         drop(state);
-        self.events.publish(
+        self.resources.events.publish(
             Some(session_id),
             BackendEventKind::SelectionStateChanged(snapshot),
         );
@@ -814,7 +765,7 @@ impl SelectionServiceInner {
         session_id: SessionId,
         replacement_text: String,
     ) -> Result<String, BackendError> {
-        let rules = match self.correction_rules.list() {
+        let rules = match self.resources.correction_rules.list() {
             Ok(rules) => rules,
             Err(error) => {
                 log::warn!(
@@ -837,14 +788,14 @@ impl SelectionServiceInner {
             ));
         }
         update_original_record(
-            &self.history,
+            &self.resources.inputs.entries,
             session_id,
             Some(&final_text),
             "selectionPreview",
         )?;
         state.snapshot.preview_text = Some(final_text.clone());
         drop(state);
-        self.publish_history_changed();
+        self.resources.inputs.publish_changed();
         Ok(final_text)
     }
 
@@ -865,7 +816,7 @@ impl SelectionServiceInner {
             .started_at
             .map(|started_at| started_at.elapsed().as_millis().min(u128::from(u64::MAX)) as u64);
         drop(state);
-        self.events.publish(
+        self.resources.events.publish(
             Some(session_id),
             BackendEventKind::SelectionStateChanged(completed.snapshot.clone()),
         );
@@ -891,24 +842,7 @@ impl SelectionServiceInner {
             crate::ports::InsertOutcome::PasteSent => HistoryInsertStatus::PasteSent,
             crate::ports::InsertOutcome::CopiedFallback => HistoryInsertStatus::CopiedFallback,
         };
-        let preferences = self.preferences.get();
-        let final_text_chars = final_text.chars().count() as u64;
-        let dictionary_entry_count = match self.vocabulary.record_hits(&final_text) {
-            Ok(hits) => {
-                if hits > 0 {
-                    let revision = self.vocabulary_revision.fetch_add(1, Ordering::AcqRel) + 1;
-                    self.events.publish(
-                        None,
-                        BackendEventKind::VocabularyChanged(VocabularyChange { revision }),
-                    );
-                }
-                Some(hits.min(u64::from(u32::MAX)) as u32)
-            }
-            Err(error) => {
-                log::warn!("failed to record vocabulary hits for completed selection: {error}");
-                None
-            }
-        };
+        let preferences = self.resources.preferences.get();
         let (text_provider_id, text_model) = if context.pipeline_mode == PipelineMode::Multimodal
             && !crate::provider_rules::omni_uses_text_provider_for_auxiliary(
                 &context.omni.provider_type,
@@ -919,7 +853,7 @@ impl SelectionServiceInner {
         };
         let session = DictationSession {
             id: session_id.to_string(),
-            created_at: self.clock.now_utc().to_rfc3339(),
+            created_at: self.resources.inputs.clock.now_utc().to_rfc3339(),
             source: HistorySource::SelectionPolish,
             raw_transcript: source_text,
             asr_transcript: None,
@@ -934,7 +868,7 @@ impl SelectionServiceInner {
             insert_status,
             error_code: None,
             duration_ms,
-            dictionary_entry_count,
+            dictionary_entry_count: None,
             has_audio_recording: None,
             asr_provider: None,
             asr_model: None,
@@ -952,35 +886,7 @@ impl SelectionServiceInner {
             polish_ms: completed.polish_ms,
             references: Vec::new(),
         };
-        let activity_app = session.app_name.clone();
-        let mut changed = false;
-        match self.history.upsert_with_retention(
-            session,
-            preferences.history_retention_days,
-            preferences.history_max_entries,
-        ) {
-            Ok(()) => changed = true,
-            Err(error) => log::warn!("failed to persist completed selection history: {error}"),
-        }
-        if let Err(error) = self.activity.bump(
-            &self.clock.today_local().format("%Y-%m-%d").to_string(),
-            final_text_chars,
-            duration_ms.unwrap_or_default(),
-        ) {
-            log::warn!("failed to persist completed selection activity: {error}");
-        } else {
-            changed = true;
-        }
-        if let Err(error) = self.activity.bump_app(&self.clock.today_local().format("%Y-%m-%d").to_string(), activity_app.as_deref()) {
-            log::warn!("failed to persist application activity: {error}");
-        }
-        if changed {
-            let revision = self.history_revision.fetch_add(1, Ordering::AcqRel) + 1;
-            self.events.publish(
-                None,
-                BackendEventKind::HistoryChanged(HistoryChange { revision }),
-            );
-        }
+        self.resources.inputs.complete(session, &preferences);
     }
 
     fn fail_if_active(&self, session_id: SessionId, cause: &BackendError) -> bool {
@@ -993,7 +899,7 @@ impl SelectionServiceInner {
         {
             if state.snapshot.source_text.is_some() {
                 if let Err(error) = update_original_record(
-                    &self.history,
+                    &self.resources.inputs.entries,
                     session_id,
                     state.snapshot.preview_text.as_deref(),
                     if matches!(cause.message.as_str(), "selectionInputTooLarge" | "selectionPolishWriteUnconfirmed") {
@@ -1011,8 +917,8 @@ impl SelectionServiceInner {
             state.snapshot.phase = SelectionPhase::Failed;
             let snapshot = state.snapshot.clone();
             drop(state);
-            self.publish_history_changed();
-            self.events.publish(
+            self.resources.inputs.publish_changed();
+            self.resources.events.publish(
                 Some(session_id),
                 BackendEventKind::SelectionStateChanged(snapshot),
             );
@@ -1039,7 +945,7 @@ impl SelectionServiceInner {
         }
         if error.code == BackendErrorCode::OutcomeUnknown {
             if let Err(persistence_error) = update_original_record(
-                &self.history,
+                &self.resources.inputs.entries,
                 session_id,
                 state.snapshot.preview_text.as_deref(),
                 "selectionPolishWriteUnconfirmed",
@@ -1060,9 +966,9 @@ impl SelectionServiceInner {
         let snapshot = state.snapshot.clone();
         drop(state);
         if error.code == BackendErrorCode::OutcomeUnknown {
-            self.publish_history_changed();
+            self.resources.inputs.publish_changed();
         }
-        self.events.publish(
+        self.resources.events.publish(
             Some(session_id),
             BackendEventKind::SelectionStateChanged(snapshot),
         );
@@ -1101,7 +1007,7 @@ impl SelectionServiceInner {
         state.snapshot.revert_outcome = Some(outcome);
         let snapshot = state.snapshot.clone();
         drop(state);
-        self.events.publish(
+        self.resources.events.publish(
             Some(session_id),
             BackendEventKind::SelectionStateChanged(snapshot),
         );
@@ -1160,8 +1066,10 @@ impl SelectionApi for SelectionService {
             let _runtime = inner.begin_runtime_work()?;
             let (session_id, authorization) = inner.begin(&request)?;
             let result = async {
-                let preferences = inner.preferences.get();
-                let style_pack = inner.style_packs
+                let preferences = inner.resources.preferences.get();
+                let style_pack = inner
+                    .resources
+                    .style_packs
                     .get_or_default_active(&preferences.selection_polish_style_pack_id)?;
                 let capture = inner
                     .runtime
@@ -1362,7 +1270,7 @@ impl SelectionApi for SelectionService {
                 ) && state.snapshot.source_text.is_some()
                 {
                     if let Err(error) = update_original_record(
-                        &inner.history,
+                        &inner.resources.inputs.entries,
                         active_session,
                         state.snapshot.preview_text.as_deref(),
                         "selectionCancelled",
@@ -1374,11 +1282,11 @@ impl SelectionApi for SelectionService {
                 let snapshot = state.snapshot.clone();
                 (active_session, active_revision, snapshot)
             };
-            inner.events.publish(
+            inner.resources.events.publish(
                 Some(active_session.0),
                 BackendEventKind::SelectionStateChanged(active_session.2),
             );
-            inner.publish_history_changed();
+            inner.resources.inputs.publish_changed();
             inner.hide_preview();
             let polisher_cancel_id = active_session
                 .1
@@ -1430,36 +1338,18 @@ mod tests {
     use crate::types::PolishMode;
 
     fn test_service(data_dir: &std::path::Path) -> SelectionService {
-        openless_adapters_storage::filesystem::install();
-        let config = Arc::new(crate::BackendConfig {
-            data_dir: data_dir.to_path_buf(),
-            ..crate::BackendConfig::default()
-        });
-        let repos = crate::BackendRepositories::open(data_dir, &config.platform_profile).unwrap();
-        let events = BackendEventPublisher::new(Arc::new(crate::events::EventBus::new(32)));
-        SelectionService::new(SelectionServiceDependencies {
-            config,
-            preferences: repos.preferences,
-            style_packs: repos.style_packs,
-            runtime: Arc::new(FixtureSelectionRuntime::successful(
+        SelectionService::new(
+            crate::selection::test_resources(data_dir),
+            Arc::new(FixtureSelectionRuntime::successful(
                 SelectionCapture {
                     text: "original".into(),
                     source_app: Some("Editor".into()),
                 },
                 InsertOutcome::Inserted,
             )),
-            polisher: Arc::new(FixtureTextPolisher::successful("V1")),
-            host_actions: Arc::new(crate::ports::NoopHostActions),
-            events,
-            history: repos.history,
-            history_revision: Arc::new(AtomicU64::new(0)),
-            clock: Arc::new(crate::config::SystemClock),
-            vocabulary: repos.vocabulary,
-            vocabulary_revision: Arc::new(AtomicU64::new(0)),
-            correction_rules: repos.correction_rules,
-            activity: repos.activity,
-            credential_store: Arc::new(crate::credentials::UnsupportedCredentialStore),
-        })
+            Arc::new(FixtureTextPolisher::successful("V1")),
+            Arc::new(crate::ports::NoopHostActions),
+        )
     }
 
     #[tokio::test]
@@ -1469,9 +1359,9 @@ mod tests {
             uuid::Uuid::new_v4().simple()
         ));
         let service = test_service(&data_dir);
-        let mut prefs = service.inner.preferences.get();
+        let mut prefs = service.inner.resources.preferences.get();
         prefs.selection_polish_output_mode = SelectionPolishOutputMode::PreviewConfirm;
-        service.inner.preferences.set(prefs).unwrap();
+        service.inner.resources.preferences.set(prefs).unwrap();
 
         let s1 = service
             .begin_polish(SelectionPolishRequest {

@@ -9,8 +9,7 @@ struct BackendEngineProgress {
     phase_changed: Arc<tokio::sync::Notify>,
     text_insertions: Arc<Mutex<HashMap<SessionId, TextInsertionPreparation>>>,
     raw_transcripts: Mutex<HashMap<SessionId, TranscriptAccumulator>>,
-    history: Arc<HistoryStore>,
-    history_revision: Arc<AtomicU64>,
+    input_history: Arc<crate::history::InputHistory>,
     clock: Arc<dyn Clock>,
     preferences: Arc<PreferencesStore>,
     text_inserter: Arc<dyn TextInserter>,
@@ -164,7 +163,7 @@ impl EngineProgressSink for BackendEngineProgress {
                 // publish its phase immediately but reconciles history behind this gate.
                 let gate = delta
                     .is_final
-                    .then(|| self.history.recording_io(session_id));
+                    .then(|| self.input_history.entries.recording_io(session_id));
                 let _io = gate
                     .as_ref()
                     .map(|gate| gate.lock().expect("recording IO poisoned"));
@@ -263,16 +262,12 @@ impl EngineProgressSink for BackendEngineProgress {
                     );
                     entry.raw_transcript = transcript;
                     entry.duration_ms = Some(elapsed_ms);
-                    if self.history.save_recording_checkpoint(
+                    if self.input_history.entries.save_recording_checkpoint(
                         entry,
                         prefs.history_retention_days,
                         prefs.history_max_entries,
                     )? {
-                        let revision = self.history_revision.fetch_add(1, Ordering::AcqRel) + 1;
-                        self.events.publish(
-                            None,
-                            BackendEventKind::HistoryChanged(HistoryChange { revision }),
-                        );
+                        self.input_history.publish_changed();
                     }
                 }
                 if let Some(partial) = partial {
@@ -326,8 +321,7 @@ impl OpenLessBackend {
             phase_changed: Arc::clone(&self.phase_changed),
             text_insertions: Arc::clone(&self.text_insertions),
             raw_transcripts: Mutex::new(HashMap::new()),
-            history: Arc::clone(&self.history),
-            history_revision: Arc::clone(&self.history_revision),
+            input_history: Arc::clone(&self.input_history),
             clock: Arc::clone(&self.clock),
             preferences: Arc::clone(&self.preferences),
             text_inserter: Arc::clone(&self.deps.text_inserter),

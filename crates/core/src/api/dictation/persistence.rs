@@ -142,16 +142,14 @@ impl OpenLessBackend {
         resources: Arc<crate::voice_session::VoiceResourceHold>,
     ) -> Result<(), BackendError> {
         let state = Arc::clone(&self.state);
-        let history = Arc::clone(&self.history);
-        let events = Arc::clone(&self.events);
-        let revision = Arc::clone(&self.history_revision);
+        let inputs = Arc::clone(&self.input_history);
         let marker = self.cloud_note_marker(session_id);
         let prefs = self.get_preferences();
         let now = self.clock.now_utc();
         tokio::task::spawn_blocking(move || {
             // Keep restore/admission fenced even if the async caller is dropped.
             let _resources = resources;
-            let gate = history.recording_io(session_id);
+            let gate = inputs.entries.recording_io(session_id);
             let _io = gate.lock().expect("recording IO poisoned");
             {
                 let state = state.read().expect("backend state lock poisoned");
@@ -167,17 +165,13 @@ impl OpenLessBackend {
             ) && !crate::fs_ops::is_file(&marker)
             {
                 let row = recording_history_entry(&context, session_id, now.to_rfc3339());
-                match history.upsert_with_retention(
+                match inputs.entries.upsert_with_retention(
                     row,
                     prefs.history_retention_days,
                     prefs.history_max_entries,
                 ) {
                     Ok(()) => {
-                        let revision = revision.fetch_add(1, Ordering::AcqRel) + 1;
-                        events.publish(
-                            None,
-                            BackendEventKind::HistoryChanged(HistoryChange { revision }),
-                        );
+                        inputs.publish_changed();
                     }
                     Err(error) => log::warn!("failed to persist recording-start history: {error}"),
                 }
@@ -238,17 +232,11 @@ impl OpenLessBackend {
         disposition: CancelHistory,
         resources: Option<Arc<crate::voice_session::VoiceResourceHold>>,
     ) -> Result<(), BackendError> {
-        let history = Arc::clone(&self.history);
-        let revision = Arc::clone(&self.history_revision);
-        let events = Arc::clone(&self.events);
+        let inputs = Arc::clone(&self.input_history);
         tokio::task::spawn_blocking(move || {
             let _resources = resources;
-            if Self::settle_cancelled_row(&history, id, keep_note, disposition)? {
-                let revision = revision.fetch_add(1, Ordering::AcqRel) + 1;
-                events.publish(
-                    None,
-                    BackendEventKind::HistoryChanged(HistoryChange { revision }),
-                );
+            if Self::settle_cancelled_row(&inputs.entries, id, keep_note, disposition)? {
+                inputs.publish_changed();
             }
             Ok(())
         })
@@ -322,13 +310,6 @@ impl OpenLessBackend {
             return;
         }
         let preferences = self.get_preferences();
-        let dictionary_entry_count = match self.record_vocabulary_hits(&result.polished_text) {
-            Ok(hits) => Some(hits.min(u32::MAX as u64) as u32),
-            Err(error) => {
-                log::warn!("failed to record vocabulary hits for completed dictation: {error}");
-                None
-            }
-        };
         let front_app = context.captured_front_app();
         let insert_status = match insert_outcome {
             Some(InsertOutcome::Inserted) => HistoryInsertStatus::Inserted,
@@ -383,7 +364,7 @@ impl OpenLessBackend {
                 None
             },
             duration_ms: Some(result.duration_ms),
-            dictionary_entry_count,
+            dictionary_entry_count: None,
             has_audio_recording: engine_result.has_audio_recording,
             asr_provider: attribution.asr_provider,
             asr_model: attribution.asr_model,
@@ -394,7 +375,6 @@ impl OpenLessBackend {
             polish_ms: attribution.polish_ms,
             references: archived_references,
         };
-        let activity_app = session.app_name.clone();
         if matches!(
             insert_outcome,
             Some(InsertOutcome::Inserted | InsertOutcome::PasteSent)
@@ -405,27 +385,8 @@ impl OpenLessBackend {
                 }
             }
         }
-        if let Err(error) = self.upsert_history(
-            session,
-            preferences.history_retention_days,
-            preferences.history_max_entries,
-        ) {
-            log::warn!("failed to persist completed dictation history: {error}");
-        }
+        self.input_history.complete(session, &preferences);
         self.trace_main_dictation_history(result.session_id, "completed");
-        if let Err(error) = self.activity.bump_app(
-            &self.clock.today_local().format("%Y-%m-%d").to_string(),
-            activity_app.as_deref(),
-        ) {
-            log::warn!("failed to persist application activity: {error}");
-        }
-        if let Err(error) = self.record_activity(
-            &self.clock.today_local().format("%Y-%m-%d").to_string(),
-            result.polished_text.chars().count() as u64,
-            result.duration_ms,
-        ) {
-            log::warn!("failed to persist completed dictation activity: {error}");
-        }
     }
 
     pub(in crate::api) fn persist_failed_dictation(

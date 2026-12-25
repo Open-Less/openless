@@ -1,4 +1,5 @@
 use super::*;
+use crate::types::VocabularyChange;
 
 #[test]
 fn vocabulary_learning_settings_migrate_normalize_and_roundtrip() {

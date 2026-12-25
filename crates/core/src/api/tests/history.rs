@@ -1,4 +1,5 @@
 use super::*;
+use crate::types::HistoryChange;
 
 #[test]
 fn history_facade_persists_shared_types_and_publishes_revisions() {
@@ -467,8 +468,14 @@ async fn completed_dictation_persists_history_and_activity_from_the_session_snap
         })
         .await
         .unwrap();
+    let before_completion = backend.snapshot().history_revision;
     let result = backend.stop_dictation().await.unwrap();
 
+    assert_eq!(
+        backend.snapshot().history_revision,
+        before_completion + 1,
+        "history and activity become visible together at completion"
+    );
     assert_eq!(result.session_id, session_id);
     assert_eq!(result.polish_source.as_deref(), Some("polished source"));
     assert_eq!(result.duration_ms, 1250);

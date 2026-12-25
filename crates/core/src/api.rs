@@ -63,8 +63,8 @@ use crate::style_pack_store::sync_style_pack_preferences;
 use crate::style_packs::StylePack;
 use crate::types::{
     CorrectionRule, DictationPhase, DictationResult, DictationSession, DictationStateSnapshot,
-    DictionaryEntry, HistoryChange, HistoryInsertStatus, HistorySource, PreferencesChange,
-    SessionId, StylePackChange, TranscriptAccumulator, VocabPresetStore, VocabularyChange,
+    DictionaryEntry, HistoryInsertStatus, HistorySource, PreferencesChange, SessionId,
+    StylePackChange, TranscriptAccumulator, VocabPresetStore,
 };
 use crate::vocabulary::DictionaryStore;
 use crate::{ActivityStore, CorrectionRuleStore, HistoryStore, PreferencesStore, StylePackStore};
@@ -396,9 +396,8 @@ pub struct OpenLessBackend {
     less_computer_hotkey_press_at: Mutex<Option<std::time::Instant>>,
     vocabulary: Arc<DictionaryStore>,
     correction_rules: Arc<CorrectionRuleStore>,
-    vocabulary_revision: Arc<AtomicU64>,
+    input_history: Arc<crate::history::InputHistory>,
     history: Arc<HistoryStore>,
-    history_revision: Arc<AtomicU64>,
     main_dictation_trace: crate::main_dictation_trace::MainDictationTrace,
     activity: Arc<ActivityStore>,
     expression_profile: crate::expression_observation::SharedExpressionProfile,
@@ -627,8 +626,11 @@ impl OpenLessBackend {
                         running: true,
                         dictation: state.dictation.clone(),
                         processing_dictations: state.processing_snapshots(),
-                        vocabulary_revision: self.vocabulary_revision.load(Ordering::Acquire),
-                        history_revision: self.history_revision.load(Ordering::Acquire),
+                        vocabulary_revision: self
+                            .input_history
+                            .vocabulary_revision
+                            .load(Ordering::Acquire),
+                        history_revision: self.input_history.revision.load(Ordering::Acquire),
                         style_pack_revision: self.style_pack_revision.load(Ordering::Acquire),
                         preferences_revision: self.preferences_revision.load(Ordering::Acquire),
                         credentials: state.credentials.clone(),
@@ -643,8 +645,11 @@ impl OpenLessBackend {
                     running: true,
                     dictation: state.dictation.clone(),
                     processing_dictations: state.processing_snapshots(),
-                    vocabulary_revision: self.vocabulary_revision.load(Ordering::Acquire),
-                    history_revision: self.history_revision.load(Ordering::Acquire),
+                    vocabulary_revision: self
+                        .input_history
+                        .vocabulary_revision
+                        .load(Ordering::Acquire),
+                    history_revision: self.input_history.revision.load(Ordering::Acquire),
                     style_pack_revision: self.style_pack_revision.load(Ordering::Acquire),
                     preferences_revision: self.preferences_revision.load(Ordering::Acquire),
                     credentials: state.credentials.clone(),
@@ -829,8 +834,11 @@ impl OpenLessBackend {
             running: state.running,
             dictation: state.dictation.clone(),
             processing_dictations: state.processing_snapshots(),
-            vocabulary_revision: self.vocabulary_revision.load(Ordering::Acquire),
-            history_revision: self.history_revision.load(Ordering::Acquire),
+            vocabulary_revision: self
+                .input_history
+                .vocabulary_revision
+                .load(Ordering::Acquire),
+            history_revision: self.input_history.revision.load(Ordering::Acquire),
             style_pack_revision: self.style_pack_revision.load(Ordering::Acquire),
             preferences_revision: self.preferences_revision.load(Ordering::Acquire),
             credentials: state.credentials.clone(),

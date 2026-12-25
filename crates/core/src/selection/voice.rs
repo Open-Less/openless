@@ -1,13 +1,10 @@
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock, Weak};
 
 use futures_util::future::BoxFuture;
 use openless_domain::selection::PreviewRevisions;
 
-use crate::config::Clock;
 use crate::correction::apply_correction_rules;
-use crate::credentials::CredentialStore;
 use crate::dictation_context::{
     DictationContext, DictationProviderInvocations, DictationStartOptions, ProviderInvocation,
 };
@@ -29,16 +26,11 @@ use super::intent::{
     selection_voice_instruction_looks_like_translation, SelectionVoiceIntent,
 };
 use crate::shared_types::{PipelineMode, SelectionPolishOutputMode};
-use crate::style_pack_store::StylePackStore;
 use crate::style_packs::{style_pack_prompt, StylePromptKind};
-use crate::types::{
-    DictationSession, HistoryChange, HistoryInsertStatus, HistorySource, PolishMode, SessionId,
-    VocabularyChange,
-};
-use crate::{ActivityStore, CorrectionRuleStore, DictionaryStore, HistoryStore, PreferencesStore};
+use crate::types::{DictationSession, HistoryInsertStatus, HistorySource, PolishMode, SessionId};
 
 use super::history::{original_record, require_original_record, update_original_record};
-use super::{ActiveRevision, RevisionClaim};
+use super::{ActiveRevision, RevisionClaim, SelectionResources};
 
 struct PreviewEdit {
     session_id: SessionId,
@@ -198,7 +190,6 @@ impl SelectionVoiceState {
 pub(crate) struct SelectionVoiceService {
     state: Arc<RwLock<SelectionVoiceState>>,
     events: BackendEventPublisher,
-    persistence: Arc<SelectionVoicePersistence>,
     workflow: Arc<SelectionVoiceWorkflow>,
     voice_sessions: Arc<crate::voice_session::VoiceSessionGate>,
     qa: Arc<RwLock<Option<Weak<dyn QaApi>>>>,
@@ -208,69 +199,24 @@ pub(crate) struct SelectionVoiceService {
 }
 
 struct SelectionVoiceWorkflow {
-    config: Arc<crate::BackendConfig>,
+    resources: Arc<SelectionResources>,
     runtime: Option<Arc<dyn crate::domains::SelectionRuntimeAdapter>>,
-    preferences: Arc<PreferencesStore>,
-    correction_rules: Arc<CorrectionRuleStore>,
-    credential_store: Arc<dyn CredentialStore>,
-    style_packs: Arc<StylePackStore>,
     polisher: Option<Arc<dyn TextPolisher>>,
 }
 
-struct SelectionVoicePersistence {
-    config: Arc<crate::BackendConfig>,
-    preferences: Arc<PreferencesStore>,
-    history: Arc<HistoryStore>,
-    history_revision: Arc<AtomicU64>,
-    clock: Arc<dyn Clock>,
-    vocabulary: Arc<DictionaryStore>,
-    vocabulary_revision: Arc<AtomicU64>,
-    correction_rules: Arc<CorrectionRuleStore>,
-    activity: Arc<ActivityStore>,
-    events: BackendEventPublisher,
-}
-
 impl SelectionVoiceService {
-    #[allow(clippy::too_many_arguments)]
     pub(crate) fn new(
-        config: Arc<crate::BackendConfig>,
-        events: BackendEventPublisher,
-        preferences: Arc<PreferencesStore>,
-        history: Arc<HistoryStore>,
-        history_revision: Arc<AtomicU64>,
-        clock: Arc<dyn Clock>,
-        vocabulary: Arc<DictionaryStore>,
-        vocabulary_revision: Arc<AtomicU64>,
-        correction_rules: Arc<CorrectionRuleStore>,
-        activity: Arc<ActivityStore>,
-        credential_store: Arc<dyn CredentialStore>,
-        style_packs: Arc<StylePackStore>,
+        resources: Arc<SelectionResources>,
         polisher: Option<Arc<dyn TextPolisher>>,
         voice_sessions: Arc<crate::voice_session::VoiceSessionGate>,
         runtime: Option<Arc<dyn crate::domains::SelectionRuntimeAdapter>>,
     ) -> Self {
         Self {
             state: Arc::new(RwLock::new(SelectionVoiceState::default())),
-            events: events.clone(),
-            persistence: Arc::new(SelectionVoicePersistence {
-                config: Arc::clone(&config),
-                preferences: Arc::clone(&preferences),
-                history,
-                history_revision,
-                clock,
-                vocabulary,
-                vocabulary_revision,
-                correction_rules: Arc::clone(&correction_rules),
-                activity,
-                events,
-            }),
+            events: resources.events.clone(),
             workflow: Arc::new(SelectionVoiceWorkflow {
-                config,
+                resources,
                 runtime,
-                preferences,
-                correction_rules,
-                credential_store,
-                style_packs,
                 polisher,
             }),
             voice_sessions,
@@ -343,20 +289,24 @@ impl SelectionVoiceService {
         let session_id = native_id.unwrap_or_default();
         let original_saved = !capture.text.is_empty();
         if original_saved {
-            let prefs = self.persistence.preferences.get();
+            let prefs = self.workflow.resources.preferences.get();
             let record = original_record(
-                &self.persistence.config.platform_profile,
+                &self.workflow.resources.config.platform_profile,
                 session_id,
                 &capture,
                 PolishMode::Light,
                 HistorySource::SelectionVoiceEdit,
-                self.persistence.clock.now_utc().to_rfc3339(),
+                self.workflow.resources.inputs.clock.now_utc().to_rfc3339(),
             );
-            self.persistence.history.upsert_with_retention(
-                record,
-                prefs.history_retention_days,
-                prefs.history_max_entries,
-            )?;
+            self.workflow
+                .resources
+                .inputs
+                .entries
+                .upsert_with_retention(
+                    record,
+                    prefs.history_retention_days,
+                    prefs.history_max_entries,
+                )?;
         }
         if phase == SelectionVoicePhase::Recording {
             self.voice_sessions.acquire(
@@ -374,7 +324,9 @@ impl SelectionVoiceService {
         };
         let snapshot = state.snapshot();
         drop(state);
-        if original_saved { self.persistence.publish_history_changed(); }
+        if original_saved {
+            self.workflow.resources.inputs.publish_changed();
+        }
         self.events.publish(
             Some(session_id),
             BackendEventKind::SelectionVoiceStateChanged(snapshot),
@@ -556,7 +508,7 @@ impl TextStreamSink for DiscardTextStream {
 
 impl SelectionVoiceWorkflow {
     fn corrected_instruction(&self, transcript: &str) -> Result<String, BackendError> {
-        let rules = self.correction_rules.list()?;
+        let rules = self.resources.correction_rules.list()?;
         Ok(apply_correction_rules(transcript, &rules))
     }
 
@@ -570,7 +522,7 @@ impl SelectionVoiceWorkflow {
         edit_plan_input: bool,
     ) -> Result<String, BackendError> {
         let text = crate::provider_resolution::resolve_selection_text_provider(
-            &self.credential_store,
+            &self.resources.credential_store,
             preferences,
         )
         .await?;
@@ -584,7 +536,7 @@ impl SelectionVoiceWorkflow {
                     &text.provider_type,
                 ) {
                     crate::provider_resolution::resolve_session_provider(
-                        &self.credential_store,
+                        &self.resources.credential_store,
                         crate::credentials::ProviderSlot::Llm,
                         &preferences.active_llm_provider,
                     )
@@ -617,7 +569,7 @@ impl SelectionVoiceWorkflow {
             Vec::new(),
             &DictationStartOptions::default(),
             crate::dictation_context::DictationCapturePolicy::without_inserter(
-                &self.config.platform_profile,
+                &self.resources.config.platform_profile,
                 preferences,
             ),
         );
@@ -646,7 +598,7 @@ impl SelectionVoiceWorkflow {
                 &context.omni.provider_type,
             ) {
             crate::cloud_providers::polish_with_omni_text(
-                self.credential_store.as_ref(),
+                self.resources.credential_store.as_ref(),
                 &context,
                 &input,
             )
@@ -741,7 +693,7 @@ impl SelectionVoiceWorkflow {
         draft: &str,
         instruction: &str,
     ) -> Result<EditPlan, BackendError> {
-        let preferences = self.preferences.get();
+        let preferences = self.resources.preferences.get();
         if selection_voice_instruction_looks_like_translation(instruction) {
             let target = infer_selection_voice_translation_target(instruction, &preferences);
             if !target.is_empty() {
@@ -760,6 +712,7 @@ impl SelectionVoiceWorkflow {
             "<field_context>\n{safe_field_context}\n</field_context>\n<draft>\n{safe_draft}\n</draft>\n\n<instruction>\n{safe_instruction}\n</instruction>"
         );
         let pack_prompt = self
+            .resources
             .style_packs
             .get_or_default_active(&preferences.selection_polish_style_pack_id)
             .ok()
@@ -841,7 +794,7 @@ impl SelectionVoiceWorkflow {
         session_id: SessionId,
         instruction: &str,
     ) -> Result<(String, Option<String>), BackendError> {
-        let preferences = self.preferences.get();
+        let preferences = self.resources.preferences.get();
         let input = crate::prompts::voice_compose_user_prompt(instruction, None);
         let system_prompt = crate::prompts::voice_compose_system_prompt();
         let raw = self
@@ -872,12 +825,7 @@ impl SelectionVoiceWorkflow {
     }
 }
 
-impl SelectionVoicePersistence {
-    fn publish_history_changed(&self) {
-        let revision = self.history_revision.fetch_add(1, Ordering::AcqRel) + 1;
-        self.events.publish(None, BackendEventKind::HistoryChanged(HistoryChange { revision }));
-    }
-
+impl SelectionResources {
     fn corrected_text(&self, text: String) -> String {
         match self.correction_rules.list() {
             Ok(rules) => apply_correction_rules(&text, &rules),
@@ -897,22 +845,6 @@ impl SelectionVoicePersistence {
         duration_ms: Option<u64>,
     ) {
         let preferences = self.preferences.get();
-        let dictionary_entry_count = match self.vocabulary.record_hits(&ticket.replacement_text) {
-            Ok(hits) => {
-                if hits > 0 {
-                    let revision = self.vocabulary_revision.fetch_add(1, Ordering::AcqRel) + 1;
-                    self.events.publish(
-                        None,
-                        BackendEventKind::VocabularyChanged(VocabularyChange { revision }),
-                    );
-                }
-                Some(hits.min(u64::from(u32::MAX)) as u32)
-            }
-            Err(error) => {
-                log::warn!("failed to record selection voice vocabulary hits: {error}");
-                None
-            }
-        };
         let front = crate::shared_types::split_front_app_opt_with_profile(
             ticket.source_app.as_deref(),
             &self.config.platform_profile,
@@ -923,7 +855,6 @@ impl SelectionVoicePersistence {
             SelectionVoiceApplyOutcome::CopiedFallback => HistoryInsertStatus::CopiedFallback,
             SelectionVoiceApplyOutcome::Failed => return,
         };
-        let final_chars = ticket.replacement_text.chars().count() as u64;
         let pipeline_mode = match crate::shared_types::effective_pipeline_mode(
             preferences.multimodal_pipeline_enabled,
             preferences.pipeline_mode,
@@ -934,7 +865,7 @@ impl SelectionVoicePersistence {
         };
         let session = DictationSession {
             id: ticket.session_id.to_string(),
-            created_at: self.clock.now_utc().to_rfc3339(),
+            created_at: self.inputs.clock.now_utc().to_rfc3339(),
             source: HistorySource::SelectionVoiceEdit,
             raw_transcript: ticket.source_text,
             asr_transcript: None,
@@ -949,7 +880,7 @@ impl SelectionVoicePersistence {
             insert_status,
             error_code: None,
             duration_ms,
-            dictionary_entry_count,
+            dictionary_entry_count: None,
             has_audio_recording: None,
             asr_provider: None,
             asr_model: None,
@@ -960,35 +891,7 @@ impl SelectionVoicePersistence {
             polish_ms: None,
             references: Vec::new(),
         };
-        let activity_app = session.app_name.clone();
-        let mut changed = false;
-        match self.history.upsert_with_retention(
-            session,
-            preferences.history_retention_days,
-            preferences.history_max_entries,
-        ) {
-            Ok(()) => changed = true,
-            Err(error) => log::warn!("failed to persist selection voice history: {error}"),
-        }
-        if let Err(error) = self.activity.bump(
-            &self.clock.today_local().format("%Y-%m-%d").to_string(),
-            final_chars,
-            duration_ms.unwrap_or_default(),
-        ) {
-            log::warn!("failed to persist selection voice activity: {error}");
-        } else {
-            changed = true;
-        }
-        if let Err(error) = self.activity.bump_app(&self.clock.today_local().format("%Y-%m-%d").to_string(), activity_app.as_deref()) {
-            log::warn!("failed to persist application activity: {error}");
-        }
-        if changed {
-            let revision = self.history_revision.fetch_add(1, Ordering::AcqRel) + 1;
-            self.events.publish(
-                None,
-                BackendEventKind::HistoryChanged(HistoryChange { revision }),
-            );
-        }
+        self.inputs.complete(session, &preferences);
     }
 }
 
@@ -1054,7 +957,7 @@ impl SelectionVoiceApi for SelectionVoiceService {
 
         const AUTO_HOLD_THRESHOLD: std::time::Duration = std::time::Duration::from_millis(350);
 
-        let preferences = self.workflow.preferences.get();
+        let preferences = self.workflow.resources.preferences.get();
         if !preferences.selection_voice_enabled {
             return Ok(SelectionVoiceHotkeyAction::Noop);
         }
@@ -1375,7 +1278,7 @@ impl SelectionVoiceApi for SelectionVoiceService {
                 ));
             }
             let raw = service.workflow.corrected_instruction(transcript)?;
-            let preferences = service.workflow.preferences.get();
+            let preferences = service.workflow.resources.preferences.get();
             let polished = service
                 .workflow
                 .polish_instruction(session_id, &preferences, raw.clone())
@@ -1635,6 +1538,7 @@ impl SelectionVoiceApi for SelectionVoiceService {
             };
             if service
                 .workflow
+                .resources
                 .preferences
                 .get()
                 .selection_polish_output_mode
@@ -1850,7 +1754,7 @@ impl SelectionVoiceApi for SelectionVoiceService {
             } else {
                 service.workflow.corrected_instruction(raw)?
             };
-            let preferences = service.workflow.preferences.get();
+            let preferences = service.workflow.resources.preferences.get();
             let polished = if supplied_polished.is_empty() {
                 service
                     .workflow
@@ -1889,7 +1793,7 @@ impl SelectionVoiceApi for SelectionVoiceService {
         &self,
         update: SelectionVoicePreviewUpdate,
     ) -> BoxFuture<'static, Result<(), BackendError>> {
-        let persistence = Arc::clone(&self.persistence);
+        let persistence = Arc::clone(&self.workflow.resources);
         let state = Arc::clone(&self.state);
         let events = self.events.clone();
         let voice_sessions = Arc::clone(&self.voice_sessions);
@@ -1910,9 +1814,13 @@ impl SelectionVoiceApi for SelectionVoiceService {
                 .as_ref()
                 .filter(|capture| !capture.text.is_empty())
             {
-                require_original_record(&persistence.history, update.session_id, &capture.text)?;
+                require_original_record(
+                    &persistence.inputs.entries,
+                    update.session_id,
+                    &capture.text,
+                )?;
                 update_original_record(
-                    &persistence.history,
+                    &persistence.inputs.entries,
                     update.session_id,
                     Some(&update.text),
                     "selectionPreview",
@@ -1928,7 +1836,7 @@ impl SelectionVoiceApi for SelectionVoiceService {
             voice_sessions.release(update.session_id);
             let snapshot = state.snapshot();
             drop(state);
-            persistence.publish_history_changed();
+            persistence.inputs.publish_changed();
             events.publish(
                 Some(update.session_id),
                 BackendEventKind::SelectionVoiceStateChanged(snapshot),
@@ -2031,7 +1939,10 @@ impl SelectionVoiceApi for SelectionVoiceService {
         text: String,
     ) -> Result<SelectionVoiceApplyTicket, BackendError> {
         let _runtime = self.begin_runtime_work()?;
-        let replacement_text = self.persistence.corrected_text(text.trim().to_string());
+        let replacement_text = self
+            .workflow
+            .resources
+            .corrected_text(text.trim().to_string());
         if replacement_text.is_empty() {
             return Err(BackendError::new(
                 BackendErrorCode::InvalidArgument,
@@ -2064,9 +1975,13 @@ impl SelectionVoiceApi for SelectionVoiceService {
             .as_ref()
             .ok_or_else(|| invalid_state("selection voice capture is unavailable"))?;
         if !selection.text.is_empty() {
-            require_original_record(&self.persistence.history, session_id, &selection.text)?;
+            require_original_record(
+                &self.workflow.resources.inputs.entries,
+                session_id,
+                &selection.text,
+            )?;
             update_original_record(
-                &self.persistence.history,
+                &self.workflow.resources.inputs.entries,
                 session_id,
                 Some(&replacement_text),
                 "selectionPreview",
@@ -2091,7 +2006,7 @@ impl SelectionVoiceApi for SelectionVoiceService {
         state.phase = SelectionVoicePhase::Applying;
         let snapshot = state.snapshot();
         drop(state);
-        self.persistence.publish_history_changed();
+        self.workflow.resources.inputs.publish_changed();
         self.events.publish(
             Some(session_id),
             BackendEventKind::SelectionVoiceStateChanged(snapshot),
@@ -2106,7 +2021,7 @@ impl SelectionVoiceApi for SelectionVoiceService {
     ) -> BoxFuture<'static, Result<(), BackendError>> {
         let state = Arc::clone(&self.state);
         let events = self.events.clone();
-        let persistence = Arc::clone(&self.persistence);
+        let persistence = Arc::clone(&self.workflow.resources);
         let voice_sessions = Arc::clone(&self.voice_sessions);
         let runtime_work = Arc::clone(&self.runtime_work);
         let applying_work = Arc::clone(&self.applying_work);
@@ -2198,7 +2113,7 @@ impl SelectionVoiceApi for SelectionVoiceService {
         &self,
         session_id: Option<SessionId>,
     ) -> BoxFuture<'static, Result<(), BackendError>> {
-        let persistence = Arc::clone(&self.persistence);
+        let persistence = Arc::clone(&self.workflow.resources);
         let state = Arc::clone(&self.state);
         let events = self.events.clone();
         let polisher = self.workflow.polisher.clone();
@@ -2248,7 +2163,7 @@ impl SelectionVoiceApi for SelectionVoiceService {
                 )
             };
             let _ = update_original_record(
-                &persistence.history,
+                &persistence.inputs.entries,
                 active_session,
                 None,
                 "selectionCancelled",
@@ -2317,26 +2232,8 @@ mod tests {
     use crate::testing::{FixtureSelectionRuntime, FixtureTextPolisher};
 
     fn test_service(data_dir: &std::path::Path) -> SelectionVoiceService {
-        openless_adapters_storage::filesystem::install();
-        let config = Arc::new(crate::BackendConfig {
-            data_dir: data_dir.to_path_buf(),
-            ..crate::BackendConfig::default()
-        });
-        let repos = crate::BackendRepositories::open(data_dir, &config.platform_profile).unwrap();
-        let events = BackendEventPublisher::new(Arc::new(crate::events::EventBus::new(32)));
         SelectionVoiceService::new(
-            config,
-            events,
-            repos.preferences,
-            repos.history,
-            Arc::new(AtomicU64::new(0)),
-            Arc::new(crate::config::SystemClock),
-            repos.vocabulary,
-            Arc::new(AtomicU64::new(0)),
-            repos.correction_rules,
-            repos.activity,
-            Arc::new(crate::credentials::UnsupportedCredentialStore),
-            repos.style_packs,
+            crate::selection::test_resources(data_dir),
             Some(Arc::new(FixtureTextPolisher::successful("unused"))),
             Arc::new(crate::voice_session::VoiceSessionGate::default()),
             Some(Arc::new(FixtureSelectionRuntime::successful(

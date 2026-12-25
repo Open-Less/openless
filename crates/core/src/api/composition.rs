@@ -220,8 +220,13 @@ impl OpenLessBackend {
         repositories.history.attach_clock(Arc::clone(&clock));
         let preferences_revision = Arc::new(AtomicU64::new(0));
         let style_pack_revision = Arc::new(AtomicU64::new(0));
-        let history_revision = Arc::new(AtomicU64::new(0));
-        let vocabulary_revision = Arc::new(AtomicU64::new(0));
+        let input_history = Arc::new(crate::history::InputHistory::new(
+            Arc::clone(&repositories.history),
+            Arc::clone(&repositories.activity),
+            Arc::clone(&repositories.vocabulary),
+            Arc::clone(&clock),
+            BackendEventPublisher::new(Arc::clone(&events)),
+        ));
         let settings_write_gate = Arc::new(Mutex::new(()));
         deps.services.less_computer.bind_testing_features(
             Arc::clone(&repositories.preferences),
@@ -229,19 +234,17 @@ impl OpenLessBackend {
         );
         let voice_sessions = Arc::clone(&deps.services.voice_sessions);
         let runtime_start_work = Arc::new(crate::voice_session::RuntimeActivityGate::default());
+        let selection = Arc::new(crate::selection::SelectionResources {
+            config: Arc::clone(&config),
+            events: BackendEventPublisher::new(Arc::clone(&events)),
+            preferences: Arc::clone(&repositories.preferences),
+            inputs: Arc::clone(&input_history),
+            correction_rules: Arc::clone(&repositories.correction_rules),
+            credential_store: Arc::clone(&deps.credential_store),
+            style_packs: Arc::clone(&repositories.style_packs),
+        });
         deps.services.selection_voice = Arc::new(crate::selection::SelectionVoiceService::new(
-            Arc::clone(&config),
-            BackendEventPublisher::new(Arc::clone(&events)),
-            Arc::clone(&repositories.preferences),
-            Arc::clone(&repositories.history),
-            Arc::clone(&history_revision),
-            Arc::clone(&clock),
-            Arc::clone(&repositories.vocabulary),
-            Arc::clone(&vocabulary_revision),
-            Arc::clone(&repositories.correction_rules),
-            Arc::clone(&repositories.activity),
-            Arc::clone(&deps.credential_store),
-            Arc::clone(&repositories.style_packs),
+            Arc::clone(&selection),
             deps.selection_polisher.clone(),
             Arc::clone(&voice_sessions),
             deps.selection_runtime.clone(),
@@ -409,23 +412,10 @@ impl OpenLessBackend {
         ) {
             (Some(runtime), Some(polisher)) => {
                 deps.services.selection = Arc::new(crate::selection::SelectionService::new(
-                    crate::selection::SelectionServiceDependencies {
-                        config: Arc::clone(&config),
-                        preferences: Arc::clone(&repositories.preferences),
-                        style_packs: Arc::clone(&repositories.style_packs),
-                        runtime,
-                        polisher,
-                        host_actions: Arc::clone(&deps.host_actions),
-                        events: BackendEventPublisher::new(Arc::clone(&events)),
-                        history: Arc::clone(&repositories.history),
-                        history_revision: Arc::clone(&history_revision),
-                        clock: Arc::clone(&clock),
-                        vocabulary: Arc::clone(&repositories.vocabulary),
-                        vocabulary_revision: Arc::clone(&vocabulary_revision),
-                        correction_rules: Arc::clone(&repositories.correction_rules),
-                        activity: Arc::clone(&repositories.activity),
-                        credential_store: Arc::clone(&deps.credential_store),
-                    },
+                    selection,
+                    runtime,
+                    polisher,
+                    Arc::clone(&deps.host_actions),
                 ));
             }
             (None, None) => {}
@@ -444,7 +434,7 @@ impl OpenLessBackend {
                     Arc::clone(&config),
                     Arc::clone(&repositories.preferences),
                     Arc::clone(&repositories.history),
-                    Arc::clone(&history_revision),
+                    Arc::clone(&input_history.revision),
                     Arc::clone(&clock),
                 ),
                 Arc::clone(&deps.services.selection_voice),
@@ -578,9 +568,8 @@ impl OpenLessBackend {
             less_computer_hotkey_press_at: Mutex::new(None),
             vocabulary: repositories.vocabulary,
             correction_rules: repositories.correction_rules,
-            vocabulary_revision,
+            input_history,
             history: repositories.history,
-            history_revision,
             main_dictation_trace: Default::default(),
             activity: repositories.activity,
             expression_profile: repositories.expression_profile,

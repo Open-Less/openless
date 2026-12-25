@@ -1,5 +1,8 @@
 //! Newest-first dictation history with retention and count caps.
 
+mod input;
+pub(crate) use input::InputHistory;
+
 use std::collections::HashMap;
 use crate::fs_ops as fs;
 use std::io::Read;
