@@ -942,22 +942,18 @@ async fn replace_and_verify(
     lease: &mut dyn RestoreLease,
     expected: ValidatedSyncDocuments,
 ) -> DocumentResult<()> {
-    lease.replace(expected.clone()).await.map_err(|error| {
+    lease.replace(expected.clone()).await.inspect_err(|error| {
         log::warn!("[e2ee-restore] stage=replace error={error}");
-        error
     })?;
-    lease.reload().await.map_err(|error| {
+    lease.reload().await.inspect_err(|error| {
         log::warn!("[e2ee-restore] stage=reload error={error}");
-        error
     })?;
-    let snapshot = lease.capture().await.map_err(|error| {
+    let snapshot = lease.capture().await.inspect_err(|error| {
         log::warn!("[e2ee-restore] stage=capture error={error}");
-        error
     })?;
     let actual = export_snapshot(snapshot)
-        .map_err(|error| {
+        .inspect_err(|error| {
             log::warn!("[e2ee-restore] stage=export_verify error={error}");
-            error
         })?
         .documents;
     if !same_logical_image(&actual.set, &expected.set) {

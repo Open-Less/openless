@@ -557,12 +557,12 @@ impl SyncWriteGate {
             }
         };
 
-        if !metadata_fault && !crate::fs_ops::exists(&initialized_path).unwrap_or(false) {
-            if crate::persistence::atomic_write(&initialized_path, b"openless-sync-generation-v1")
+        if !metadata_fault
+            && !crate::fs_ops::exists(&initialized_path).unwrap_or(false)
+            && crate::persistence::atomic_write(&initialized_path, b"openless-sync-generation-v1")
                 .is_err()
-            {
-                io_fault = true;
-            }
+        {
+            io_fault = true;
         }
 
         let (changes, _) = watch::channel(SyncChange {
