@@ -27,7 +27,7 @@ export interface LivePort {
 }
 interface Candidate { id: string; text: string; consume_end?: number; }
 interface RenderSnapshot { revision: string; raw: Candidate; candidates: Candidate[]; preferred: string; }
-interface WireEvent { source?:string; selection?:boolean; event: string; scope?: LiveScope; phase?: string; snapshot?: RenderSnapshot;
+interface WireEvent { source?:string; selection?:boolean; event: string; ok?:boolean; scope?: LiveScope; phase?: string; snapshot?: RenderSnapshot;
   delay_ms?:number; symbols?:string[]; syllables?:string[]; rows?:LiveClip[]; queries?: string[]; preferred?: string; pages?: number; offer?: string; suggestions?: SuggestionLabel[]; ticket?: string; ranked?: Candidate[]; candidates?: Candidate[]; result?: GlideResult; }
 interface SuggestionLabel { label: string; }
 interface GlideResult { candidates: GlideWord[]; }
@@ -391,7 +391,25 @@ export class ImeLiveController {
     for(const c of event?.result?.candidates||[]){const decoded=this.english?[c.word]:await this.decoder(c.word);for(const text of decoded.filter((text:string)=>this.english||/[\u3400-\u9fff]/.test(text)).slice(0,3)){if(!rows.some(r=>r.text===text))rows.push({id:'glide',text,revision:this.revision});}}
     this.rows=rows.slice(0,16);this.render(this.raw,this.rows,'滑行建议（选择上屏）');
   });}
-  clearPersonal(): void {this.enqueue(async()=>{await this.command({command:'clear_touch_calibration'});await this.command({command:'clear_rejections'});await this.command({command:'delete_all_learning'});await this.command({command:'reset_symbol_frequency'});this.samples=[];this.render(this.raw,this.rows,'已清除本地实验会话学习与校准');});}
+  clearPersonal(): void {this.enqueue(async()=>{
+    // Fail closed: a rejected command, a rank32 persistence failure, an
+    // event reporting ok:false, or an outer ok:false (thrown by call())
+    // must never be shown as a successful clear. The commands stay the
+    // existing four, in the existing order; no flush/personal_dir call is
+    // added (Harmony has no personal_dir and old hosts need not support
+    // flush_personal). On failure keep the touch samples and prompt a
+    // retry; the normal path below is unchanged.
+    const clears: object[] = [{command:'clear_touch_calibration'},{command:'clear_rejections'},{command:'delete_all_learning'},{command:'reset_symbol_frequency'}];
+    for (const body of clears) {
+      let failed = false;
+      try {
+        const result = await this.command(body, true);
+        failed = this.blocked || result.events.some(e => e.event === 'rejected' || e.event === 'rank32_persistence_failure' || e.ok === false);
+      } catch (_) { failed = true; }
+      if (failed) { this.render(this.raw, this.rows, '清除本地学习失败，请重试'); return; }
+    }
+    this.samples=[];this.render(this.raw,this.rows,'已清除本地实验会话学习与校准');
+  });}
   confirm(): void {const row=this.rows[0];if(row)this.choose(row);}
 
   // Candidate 0 is the revision-bound raw draft, not the preferred conversion.
