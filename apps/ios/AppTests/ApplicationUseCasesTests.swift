@@ -1577,4 +1577,112 @@ nonisolated final class ApplicationUseCasesTests: XCTestCase {
       XCTAssertFalse(description.contains("did you mean"), "Expected localized copy: \(description)")
     }
   }
+
+  @MainActor
+  func testCorrectionLifecycleUsesSharedStateAndDecodeWithoutWipingOnFailure() async throws {
+    final class CorrectionMailboxSpy: ContentMailboxPort {
+      var snapshots: [CorrectionRuleSnapshot] = []
+      func publishVocabulary(_ snapshot: VocabularySnapshot) throws {}
+      func publishCorrectionRules(_ snapshot: CorrectionRuleSnapshot) throws {
+        snapshots.append(snapshot)
+      }
+    }
+
+    var currentJSON = Data(
+      #"""
+      {"items":[
+        {"id":"r1","pattern":"(\\d+)\\s*粒","replacement":"$1例","enabled":true,"isRegex":true},
+        {"id":"r2","pattern":"open less","replacement":"OpenLess","enabled":true},
+        {"id":"r3","pattern":"legacy","enabled":true}
+      ]}
+      """#.utf8
+    )
+    var shouldFailList = false
+
+    let core = MockCoreControlPort()
+    let mailbox = CorrectionMailboxSpy()
+    core.handlers["listCorrections"] = { _ in
+      if shouldFailList {
+        throw CoreBridgeError(code: "internal", message: "boom")
+      }
+      return currentJSON
+    }
+    core.handlers["saveCorrection"] = { payload in
+      if let id = payload["id"] as? String, id == "r1", let enabled = payload["enabled"] as? Bool, !enabled {
+        currentJSON = Data(
+          #"""
+          {"items":[
+            {"id":"r1","pattern":"(\\d+)\\s*粒","replacement":"$1例","enabled":false,"isRegex":true},
+            {"id":"r2","pattern":"open less","replacement":"OpenLess","enabled":true},
+            {"id":"r3","pattern":"legacy","enabled":true}
+          ]}
+          """#.utf8
+        )
+      }
+      return Data("{}".utf8)
+    }
+    core.handlers["deleteCorrection"] = { _ in
+      currentJSON = Data(
+        #"""
+        {"items":[
+          {"id":"r1","pattern":"(\\d+)\\s*粒","replacement":"$1例","enabled":false,"isRegex":true},
+          {"id":"r3","pattern":"legacy","enabled":true}
+        ]}
+        """#.utf8
+      )
+      return Data("{\"deleted\":1}".utf8)
+    }
+
+    let useCase = ContentLibraryUseCase(core: core, mailbox: mailbox)
+    await useCase.loadCorrections()
+    XCTAssertNil(useCase.correctionsState.error)
+    XCTAssertFalse(useCase.correctionsState.isLoading)
+    XCTAssertEqual(useCase.correctionsState.value?.map(\.id), ["r1", "r2", "r3"])
+    XCTAssertEqual(useCase.correctionsState.value?[2].replacement, "")
+    XCTAssertEqual(useCase.correctionsState.value?[2].isRegex, false)
+    XCTAssertEqual(mailbox.snapshots.last?.rules.count, 3)
+
+    // Toggle disabled omitting isRegex so Core preserves authoritative regex mode.
+    try await useCase.saveCorrection(
+      pattern: #"(\d+)\s*粒"#,
+      replacement: "$1例",
+      editingID: "r1",
+      enabled: false,
+      isRegex: nil
+    )
+    let toggleCall = try XCTUnwrap(core.calls.first(where: { $0.action == "saveCorrection" }))
+    XCTAssertEqual(toggleCall.payload["id"] as? String, "r1")
+    XCTAssertEqual(toggleCall.payload["enabled"] as? Bool, false)
+    XCTAssertNil(toggleCall.payload["isRegex"])
+    XCTAssertEqual(useCase.correctionsState.value?.first?.enabled, false)
+    XCTAssertEqual(mailbox.snapshots.last?.rules.count, 2)
+
+    // Empty replacement is forwarded verbatim (never blocked client-side).
+    try await useCase.saveCorrection(pattern: "um", replacement: "", isRegex: false)
+    let emptyReplacementCall = try XCTUnwrap(core.calls.filter { $0.action == "saveCorrection" }.last)
+    XCTAssertEqual(emptyReplacementCall.payload["replacement"] as? String, "")
+    XCTAssertEqual(emptyReplacementCall.payload["isRegex"] as? Bool, false)
+
+    // Single-item delete refreshes both correctionsState and mailbox snapshot.
+    try await useCase.deleteCorrections(ids: ["r2"])
+    let deleteCall = try XCTUnwrap(core.calls.first(where: { $0.action == "deleteCorrection" }))
+    XCTAssertEqual(deleteCall.payload["ids"] as? [String], ["r2"])
+    XCTAssertEqual(useCase.correctionsState.value?.map(\.id), ["r1", "r3"])
+    XCTAssertEqual(mailbox.snapshots.last?.rules, [.init(pattern: "legacy", replacement: "", isRegex: false)])
+
+    // Transport or decode failure keeps prior list and does not publish an empty mailbox snapshot.
+    let snapshotCountBeforeFailure = mailbox.snapshots.count
+    shouldFailList = true
+    await useCase.loadCorrections()
+    XCTAssertEqual(useCase.correctionsState.value?.map(\.id), ["r1", "r3"])
+    XCTAssertNotNil(useCase.correctionsState.error)
+    XCTAssertEqual(mailbox.snapshots.count, snapshotCountBeforeFailure)
+
+    shouldFailList = false
+    currentJSON = Data("{\"items\":[{\"pattern\":\"missing-id\"}]}".utf8)
+    await useCase.loadCorrections()
+    XCTAssertEqual(useCase.correctionsState.value?.map(\.id), ["r1", "r3"])
+    XCTAssertNotNil(useCase.correctionsState.error)
+    XCTAssertEqual(mailbox.snapshots.count, snapshotCountBeforeFailure)
+  }
 }

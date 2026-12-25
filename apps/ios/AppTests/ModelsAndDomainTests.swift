@@ -403,6 +403,33 @@ nonisolated final class ModelsAndDomainTests: XCTestCase {
     let encodedLegacy = try JSONEncoder().encode(legacyEntry)
     let encodedLegacyObj = try XCTUnwrap(try JSONSerialization.jsonObject(with: encodedLegacy) as? [String: Any])
     XCTAssertNil(encodedLegacyObj["isRegex"])
+
+    let emptyReplacementJSON = Data(#"{"id":"c3","pattern":"um","replacement":null}"#.utf8)
+    let emptyReplacementEntry = try JSONDecoder().decode(CoreCorrectionEntry.self, from: emptyReplacementJSON)
+    XCTAssertEqual(emptyReplacementEntry.pattern, "um")
+    XCTAssertEqual(emptyReplacementEntry.replacement, "")
+    XCTAssertTrue(emptyReplacementEntry.enabled)
+    XCTAssertFalse(emptyReplacementEntry.isRegex)
+
+    let listData = Data(
+      #"""
+      {"rules":[
+        {"id":"a","pattern":"(\\d+)粒","replacement":"$1例","isRegex":true},
+        {"id":"b","pattern":"{num}粒","replacement":"{num}例"},
+        {"id":"c","pattern":"open less","replacement":"OpenLess"},
+        {"id":"d","pattern":"um","replacement":""},
+        {"id":"e","pattern":"off","replacement":"OFF","enabled":false}
+      ]}
+      """#.utf8
+    )
+    let decodedList = try ContentLibraryUseCase.decodeCorrectionList(from: listData)
+    XCTAssertEqual(decodedList.map(\.id), ["a", "b", "c", "d", "e"])
+    let snapshot = ContentLibraryUseCase.makeCorrectionRuleSnapshot(from: decodedList)
+    XCTAssertEqual(snapshot.rules.count, 4)
+    XCTAssertEqual(
+      snapshot.apply(to: #"open less um (\d+)粒 {num}粒 off"#),
+      #"OpenLess  (\d+)粒 {num}粒 off"#
+    )
   }
 
   func testStructuredCorrectionRuleBridgeErrorsAndLegacyFallbacks() {

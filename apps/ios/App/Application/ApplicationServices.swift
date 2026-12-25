@@ -463,7 +463,7 @@ final class ApplicationServices {
       await self.providers.refresh()
       await self.content.loadVocabulary()
       try? await self.content.syncVocabularyToKeyboard()
-      await self.content.syncCorrectionRulesSnapshot()
+      await self.content.loadCorrections()
       await self.voice.syncNoiseReductionFromCore()
       await self.content.reloadHistoryPreservingFilter()
       await self.content.loadActivityStats()
@@ -582,7 +582,7 @@ final class ApplicationServices {
       async let historyLoad: Void = self.content.loadHistory()
       async let statsLoad: Void = self.content.loadActivityStats()
       async let vocabLoad: Void = self.content.loadVocabulary()
-      async let correctionsLoad: Void = self.content.syncCorrectionRulesSnapshot()
+      async let correctionsLoad: Void = self.content.loadCorrections()
       async let accountLoad: Void = self.account.load()
       async let engineLoad: Void = self.voice.refreshEngineAvailability()
       _ = await (historyLoad, statsLoad, vocabLoad, correctionsLoad, accountLoad, engineLoad)
@@ -677,7 +677,7 @@ final class ApplicationServices {
           await self.voice.processPendingIPCCommand()
         }
         await self.voice.ingestPendingColdVoiceRecords()
-        await self.content.syncCorrectionRulesSnapshot()
+        await self.content.loadCorrections()
       }
     } else if isBackground {
       permissionRefreshTask?.cancel()

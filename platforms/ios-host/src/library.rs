@@ -695,11 +695,12 @@ pub fn save_correction(backend: &OpenLessBackend, args: Value) -> Result<Value, 
         .ok_or_else(|| {
             BackendError::new(BackendErrorCode::InvalidArgument, "pattern is required")
         })?;
+    // An explicit empty replacement removes the match. The field itself
+    // remains mandatory so an incomplete edit cannot turn into a deletion.
     let replacement = args["replacement"]
         .as_str()
         .or_else(|| args["to"].as_str())
         .map(str::trim)
-        .filter(|s| !s.is_empty())
         .ok_or_else(|| {
             BackendError::new(BackendErrorCode::InvalidArgument, "replacement is required")
         })?;
@@ -1134,6 +1135,7 @@ mod tests {
     use std::path::Path;
 
     fn test_backend(dir: &Path) -> OpenLessBackend {
+        crate::host_filesystem::install();
         let data_dir = dir.join("data");
         let cache_dir = dir.join("cache");
         std::fs::create_dir_all(&data_dir).unwrap();
@@ -1164,6 +1166,11 @@ mod tests {
         .unwrap()["rule"]
             .clone();
         assert!(literal.get("isRegex").is_none());
+
+        let deletion =
+            save_correction(&backend, json!({ "pattern": "filler", "replacement": "" })).unwrap();
+        assert_eq!(deletion["rule"]["replacement"], "");
+        assert!(save_correction(&backend, json!({ "pattern": "filler" })).is_err());
 
         // Create regex rule with explicit `isRegex: true`.
         let regex_rule = save_correction(

@@ -29,6 +29,7 @@ struct VocabularyScreen: View {
   @State private var dragVisitedIDs: Set<String> = []
   @State private var departingIDs: Set<String> = []
   @State private var groupEditorTarget: GroupEditorSheetTarget?
+  @State private var showingCorrectionRules = false
   @State private var cardFrameRegistry = GlobalFrameRegistry()
   @State private var editingSourceID: String?
   @AccessibilityFocusState private var focusedEntryID: String?
@@ -284,6 +285,9 @@ struct VocabularyScreen: View {
         }
       )
     }
+    .sheet(isPresented: $showingCorrectionRules) {
+      CorrectionRulesSheet(content: content)
+    }
     .onChange(of: router.pendingAddWordTrigger) { _ in
       if router.selectedTab == .vocab {
         openAddWordEditor()
@@ -396,6 +400,13 @@ struct VocabularyScreen: View {
           } label: {
             Label("来源：\(selectedSource.title)", systemImage: "line.3.horizontal.decrease.circle")
           }
+        }
+
+        Button {
+          AppHaptics.selection()
+          showingCorrectionRules = true
+        } label: {
+          Label("纠错规则", systemImage: "arrow.left.arrow.right")
         }
 
         Divider()

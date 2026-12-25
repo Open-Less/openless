@@ -27,6 +27,7 @@ final class ContentLibraryUseCase: ObservableObject {
   @Published private(set) var activeVocabularyGroupID: String?
   @Published private(set) var vocabularyGroups: [CoreVocabularyGroup] = []
   @Published private(set) var builtinVocabularyPresets: [CoreVocabularyGroup] = []
+  @Published private(set) var correctionsState = ApplicationLoadState<[CoreCorrectionEntry]>()
   @Published private(set) var installedStylesState = ApplicationLoadState<StyleLibrarySnapshot>()
   @Published private(set) var marketState = ApplicationLoadState<[MarketStyle]>()
   @Published private(set) var translationState = ApplicationLoadState<StyleTranslationConfiguration>()
@@ -42,6 +43,7 @@ final class ContentLibraryUseCase: ObservableObject {
   private var historyTask: Task<Void, Never>?
   private var activityTask: Task<Void, Never>?
   private var vocabularyTask: Task<Void, Never>?
+  private var correctionsTask: Task<Void, Never>?
   private var stylesTask: Task<Void, Never>?
   private var marketTask: Task<Void, Never>?
   private var translationTask: Task<Void, Never>?
@@ -70,6 +72,7 @@ final class ContentLibraryUseCase: ObservableObject {
     historyTask?.cancel()
     activityTask?.cancel()
     vocabularyTask?.cancel()
+    correctionsTask?.cancel()
     stylesTask?.cancel()
     marketTask?.cancel()
     translationTask?.cancel()
@@ -492,14 +495,37 @@ final class ContentLibraryUseCase: ObservableObject {
     try mailbox.publishVocabulary(snapshot)
   }
 
-  // MARK: - Correction Rules Sync (Mirrored to Keyboard Mailbox for Cold Zero-Jump Dictation)
+  // MARK: - Correction Rules Channel (Shared Decode/Refresh for UI & Keyboard Mailbox)
 
-  func syncCorrectionRulesSnapshot() async {
-    guard let data = try? await core.send(action: "listCorrections", payload: [:]) else {
-      return
+  func loadCorrections() async {
+    correctionsTask?.cancel()
+    correctionsState.revision &+= 1
+    let revision = correctionsState.revision
+    correctionsState.isLoading = true
+    correctionsState.error = nil
+
+    let task = Task { @MainActor [weak self] in
+      guard let self else { return }
+      do {
+        let data = try await self.core.send(action: "listCorrections", payload: [:])
+        try Task.checkCancellation()
+        guard self.correctionsState.revision == revision else { return }
+        let entries = try Self.decodeCorrectionList(from: data)
+        self.correctionsState.value = entries
+        self.correctionsState.error = nil
+        try? self.mailbox.publishCorrectionRules(Self.makeCorrectionRuleSnapshot(from: entries))
+      } catch is CancellationError {
+        return
+      } catch {
+        guard self.correctionsState.revision == revision else { return }
+        self.correctionsState.error = error.localizedDescription
+      }
+      if self.correctionsState.revision == revision {
+        self.correctionsState.isLoading = false
+      }
     }
-    let snapshot = Self.decodeCorrectionRuleSnapshot(from: data)
-    try? mailbox.publishCorrectionRules(snapshot)
+    correctionsTask = task
+    await task.value
   }
 
   func saveCorrection(
@@ -521,13 +547,13 @@ final class ContentLibraryUseCase: ObservableObject {
       payload["isRegex"] = isRegex
     }
     _ = try await core.send(action: "saveCorrection", payload: payload)
-    await syncCorrectionRulesSnapshot()
+    await loadCorrections()
   }
 
   func deleteCorrections(ids: [String]) async throws {
     guard !ids.isEmpty else { return }
     _ = try await core.send(action: "deleteCorrection", payload: ["ids": ids])
-    await syncCorrectionRulesSnapshot()
+    await loadCorrections()
   }
 
   // MARK: - Undoable Deferred Deletions (Flushed Immediately on Background)
@@ -1210,41 +1236,27 @@ final class ContentLibraryUseCase: ObservableObject {
     )
   }
 
-  private static func decodeCorrectionRuleSnapshot(from data: Data) -> CorrectionRuleSnapshot {
-    struct RuleDTO: Decodable {
-      let pattern: String?
-      let replacement: String?
-      let fromText: String?
-      let toText: String?
-      let from: String?
-      let to: String?
-      let enabled: Bool?
-      let isRegex: Bool?
+  nonisolated static func decodeCorrectionList(from data: Data) throws -> [CoreCorrectionEntry] {
+    if let entries = try? JSONDecoder().decode([CoreCorrectionEntry].self, from: data) {
+      return entries
     }
     struct Wrapped: Decodable {
-      let items: [RuleDTO]?
-      let rules: [RuleDTO]?
+      let items: [CoreCorrectionEntry]?
+      let rules: [CoreCorrectionEntry]?
     }
+    let wrapped = try JSONDecoder().decode(Wrapped.self, from: data)
+    return wrapped.items ?? wrapped.rules ?? []
+  }
 
-    let dtos: [RuleDTO]
-    if let direct = try? JSONDecoder().decode([RuleDTO].self, from: data) {
-      dtos = direct
-    } else if let wrapped = try? JSONDecoder().decode(Wrapped.self, from: data) {
-      dtos = wrapped.items ?? wrapped.rules ?? []
-    } else {
-      dtos = []
-    }
-
-    let rules = dtos.compactMap { dto -> CorrectionRuleSnapshot.Rule? in
-      guard dto.enabled ?? true else { return nil }
-      let rawPattern = dto.pattern ?? dto.fromText ?? dto.from ?? ""
-      let rawReplacement = dto.replacement ?? dto.toText ?? dto.to ?? ""
-      let pattern = rawPattern.trimmingCharacters(in: .whitespacesAndNewlines)
+  nonisolated static func makeCorrectionRuleSnapshot(from entries: [CoreCorrectionEntry]) -> CorrectionRuleSnapshot {
+    let rules = entries.compactMap { entry -> CorrectionRuleSnapshot.Rule? in
+      guard entry.enabled else { return nil }
+      let pattern = entry.pattern.trimmingCharacters(in: .whitespacesAndNewlines)
       guard !pattern.isEmpty else { return nil }
       return CorrectionRuleSnapshot.Rule(
         pattern: pattern,
-        replacement: rawReplacement.trimmingCharacters(in: .whitespacesAndNewlines),
-        isRegex: dto.isRegex ?? false
+        replacement: entry.replacement.trimmingCharacters(in: .whitespacesAndNewlines),
+        isRegex: entry.isRegex
       )
     }
     return CorrectionRuleSnapshot(rules: rules)
