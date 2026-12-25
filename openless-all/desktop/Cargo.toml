@@ -70,9 +70,20 @@ url = "2"
 zeroize = "1"
 libloading = "0.8.9"
 local-ip-address = "0.6"
+# mDNS 5353 coexistence: set SO_REUSEADDR/SO_REUSEPORT before bind so the
+# responder can share 5353 with avahi/systemd-resolved (Linux) / mDNSResponder
+# (macOS). Already in the lockfile transitively (0.6.7); pinning it here only
+# makes the direct dependency explicit.
+socket2 = { version = "0.6", features = ["all"] }
 tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12", "logging"] }
 axum = { version = "0.7", default-features = false, features = ["ws", "http1", "tokio", "query"] }
 hyper-util = { version = "0.1", features = ["tokio", "server-auto", "server", "http1"] }
+
+# Linux: register `_openless-remote._tcp` with a running avahi-daemon over
+# the system D-Bus (EntryGroup API) when one is present; see
+# `src/remote_server/mod.rs::publish_via_avahi_dbus`.
+[target.'cfg(target_os = "linux")'.dependencies]
+dbus = "0.9"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 libc = "0.2"

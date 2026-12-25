@@ -5,10 +5,60 @@ use std::{
     time::Duration,
 };
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 enum Protocol {
     Metadata,
     Pulse,
+}
+impl Protocol {
+    fn from_backend_token(token: &str) -> Option<Self> {
+        match token.trim().to_ascii_lowercase().as_str() {
+            "pw-metadata" => Some(Self::Metadata),
+            "pactl" => Some(Self::Pulse),
+            _ => None,
+        }
+    }
+}
+
+const PW_METADATA_ARGS: &[&str] = &["--monitor", "--name", "default"];
+const PACTL_SUBSCRIBE_ARGS: &[&str] = &["subscribe"];
+
+fn device_watch_spec(spec: &str) -> Vec<(Protocol, &'static str, &'static [&'static str])> {
+    let mut ordered: Vec<Protocol> = Vec::new();
+    for token in spec.split(',') {
+        if let Some(protocol) = Protocol::from_backend_token(token) {
+            if !ordered.contains(&protocol) {
+                ordered.push(protocol);
+            }
+        }
+    }
+    ordered
+        .into_iter()
+        .map(|protocol| match protocol {
+            Protocol::Metadata => (Protocol::Metadata, "pw-metadata", PW_METADATA_ARGS),
+            Protocol::Pulse => (Protocol::Pulse, "pactl", PACTL_SUBSCRIBE_ARGS),
+        })
+        .collect()
+}
+
+/// OPENLESS_LINUX_BACKEND_DEVICE_WATCH accepts a single value or a comma
+/// list (e.g. "pactl,pw-metadata"). Named subscriptions come first only as
+/// spawn order; every unmentioned subscription is appended in the
+/// historical default order. inotify on /dev/snd is independent of these
+/// backends and is kept either way. Unknown tokens are ignored.
+fn ordered_device_watch_targets(
+    spec: Option<&str>,
+) -> Vec<(Protocol, &'static str, &'static [&'static str])> {
+    let mut ordered = spec.map(device_watch_spec).unwrap_or_default();
+    for target in [
+        (Protocol::Metadata, "pw-metadata", PW_METADATA_ARGS),
+        (Protocol::Pulse, "pactl", PACTL_SUBSCRIBE_ARGS),
+    ] {
+        if !ordered.iter().any(|existing| existing.0 == target.0) {
+            ordered.push(target);
+        }
+    }
+    ordered
 }
 impl Protocol {
     fn relevant(self, line: &str) -> bool {
@@ -102,16 +152,11 @@ pub struct AudioDeviceWatcher {
 impl Default for AudioDeviceWatcher {
     fn default() -> Self {
         use std::os::fd::FromRawFd;
-        let subscriptions = [
-            Subscription::spawn(
-                "pw-metadata",
-                &["--monitor", "--name", "default"],
-                Protocol::Metadata,
-            ),
-            Subscription::spawn("pactl", &["subscribe"], Protocol::Pulse),
-        ]
+        let subscriptions = ordered_device_watch_targets(
+            crate::backend_options::get("device_watch"),
+        )
         .into_iter()
-        .flatten()
+        .filter_map(|(protocol, program, args)| Subscription::spawn(program, args, protocol))
         .collect();
         let fd = unsafe { libc::inotify_init1(libc::IN_NONBLOCK | libc::IN_CLOEXEC) };
         let inotify = (fd >= 0)
@@ -221,6 +266,23 @@ mod tests {
         assert!(lines.feed(b"Event 'remove' on source #1\n", Protocol::Pulse));
     }
     #[test]
+    fn env_device_watch_order_puts_named_first_then_defaults_without_duplicates() {
+        let programs = |spec: Option<&str>| -> Vec<&'static str> {
+            ordered_device_watch_targets(spec)
+                .into_iter()
+                .map(|(_, program, _)| program)
+                .collect()
+        };
+        assert_eq!(programs(Some("pactl")), vec!["pactl", "pw-metadata"]);
+        assert_eq!(
+            programs(Some("pw-metadata,pactl,pw-metadata,bogus")),
+            vec!["pw-metadata", "pactl"]
+        );
+        assert_eq!(programs(None), vec!["pw-metadata", "pactl"]);
+        assert_eq!(programs(Some("")), vec!["pw-metadata", "pactl"]);
+    }
+
+    #[test]
     fn missing_helpers_and_empty_watchers_degrade_without_busy_loop() {
         assert!(
             Subscription::spawn("/nonexistent/openless-helper", &[], Protocol::Pulse).is_none()
@@ -232,6 +294,25 @@ mod tests {
         let start = std::time::Instant::now();
         assert!(!watcher.wait(Duration::from_millis(20)));
         assert!(start.elapsed() >= Duration::from_millis(15));
+    }
+    #[test]
+    fn dropping_idle_watcher_reaps_both_subscriptions_without_an_event() {
+        let subscriptions: Vec<_> = [Protocol::Metadata, Protocol::Pulse]
+            .into_iter()
+            .map(|protocol| Subscription::spawn("sleep", &["30"], protocol).unwrap())
+            .collect();
+        let pids: Vec<_> = subscriptions.iter().map(|s| s.child.id()).collect();
+        drop(AudioDeviceWatcher {
+            subscriptions,
+            inotify: None,
+        });
+        for pid in pids {
+            assert_eq!(unsafe { libc::kill(pid as i32, 0) }, -1);
+            assert_eq!(
+                std::io::Error::last_os_error().raw_os_error(),
+                Some(libc::ESRCH)
+            );
+        }
     }
     #[test]
     fn real_subscription_delivers_callback_and_is_reaped_on_drop() {

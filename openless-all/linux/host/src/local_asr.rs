@@ -15,6 +15,19 @@ mod engine;
 #[cfg(all(target_os = "linux", feature = "local-asr"))]
 use engine::native;
 
+#[cfg(all(target_os = "linux", feature = "local-asr"))]
+mod preview;
+
+pub fn poll_offline_caption(id: SessionId) -> Option<String> {
+    #[cfg(all(target_os = "linux", feature = "local-asr"))]
+    return preview::poll(id);
+    #[cfg(not(all(target_os = "linux", feature = "local-asr")))]
+    {
+        let _ = id;
+        None
+    }
+}
+
 pub const AVAILABLE: bool = cfg!(all(
     target_os = "linux",
     feature = "local-asr",
@@ -48,6 +61,85 @@ pub struct LinuxLocalAsrRuntime {
     generation: Arc<std::sync::atomic::AtomicU64>,
     prepare_epoch: Arc<std::sync::atomic::AtomicU64>,
 }
+/// Linux streaming (Zipformer) recognizer used by voice activation. Wraps
+/// the shared sherpa engine so the standby worker can own a recognizer
+/// independent of the dictation-time local-ASR lease.
+#[cfg(all(target_os = "linux", feature = "local-asr"))]
+pub struct LinuxOnlineRecognizer(Arc<native::OnlineRecognizer>);
+
+#[cfg(all(target_os = "linux", feature = "local-asr"))]
+impl LinuxOnlineRecognizer {
+    pub async fn create(data_dir: PathBuf, model_dir: PathBuf) -> Result<Self, BackendError> {
+        engine::prepare_in(data_dir, false)
+            .await
+            .map_err(failure)?;
+        let recognizer = tokio::task::spawn_blocking(move || {
+            native::OnlineRecognizer::create(&model_dir).map_err(|e| e.to_string())
+        })
+        .await
+        .map_err(|e| failure(e.to_string()))?
+        .map_err(failure)?;
+        Ok(Self(Arc::new(recognizer)))
+    }
+    pub fn create_stream(&self) -> Result<LinuxOnlineStream, BackendError> {
+        Ok(LinuxOnlineStream(self.0.create_stream().map_err(failure)?))
+    }
+    pub fn is_ready(&self, stream: &LinuxOnlineStream) -> bool {
+        self.0.is_ready(&stream.0)
+    }
+    pub fn is_endpoint(&self, stream: &LinuxOnlineStream) -> bool {
+        self.0.is_endpoint(&stream.0)
+    }
+    pub fn reset(&self, stream: &LinuxOnlineStream) {
+        self.0.reset(&stream.0)
+    }
+    pub fn decode(&self, stream: &LinuxOnlineStream) {
+        self.0.decode(&stream.0)
+    }
+    pub fn get_result(&self, stream: &LinuxOnlineStream) -> String {
+        self.0
+            .get_result(&stream.0)
+            .map(|r| r.text)
+            .unwrap_or_default()
+    }
+}
+
+#[cfg(all(target_os = "linux", feature = "local-asr"))]
+pub struct LinuxOnlineStream(native::OnlineStream);
+
+#[cfg(all(target_os = "linux", feature = "local-asr"))]
+impl LinuxOnlineStream {
+    pub fn accept_waveform(&self, rate: i32, samples: &[f32]) {
+        self.0.accept_waveform(rate, samples)
+    }
+    pub fn input_finished(&self) {
+        self.0.input_finished()
+    }
+}
+
+#[cfg(any(test, all(target_os = "linux", feature = "local-asr")))]
+/// Samples of leading silence (0.5s @16k) fed to an online stream before the
+/// utterance so the first word isn't eaten when speech starts at frame 0.
+const ONLINE_LEADING_PAD_SAMPLES: usize = 8_000;
+
+#[cfg(any(test, all(target_os = "linux", feature = "local-asr")))]
+fn prime_online_stream(accept: impl FnOnce(i32, &[f32])) {
+    static SILENCE: [f32; ONLINE_LEADING_PAD_SAMPLES] = [0.0; ONLINE_LEADING_PAD_SAMPLES];
+    accept(16_000, &SILENCE);
+}
+
+#[test]
+fn online_stream_primes_half_second_before_immediate_speech() {
+    let mut input = Vec::new();
+    prime_online_stream(|rate, samples| {
+        assert_eq!(rate, 16_000);
+        input.extend_from_slice(samples);
+    });
+    input.extend_from_slice(&[0.75, -0.75]);
+    assert!(input[..8_000].iter().all(|&sample| sample == 0.0));
+    assert_eq!(&input[8_000..], &[0.75, -0.75]);
+}
+
 impl LinuxLocalAsrRuntime {
     pub fn new(data_dir: PathBuf, models_root: PathBuf) -> Self {
         Self {
@@ -81,6 +173,10 @@ impl LinuxLocalAsrRuntime {
         if !self.supports_model(&target) {
             return Err(unsupported());
         }
+        // Normal dictation and the UI's immediate preload both enter through
+        // load_snapshot. Ensure the pinned native runtime is installed here so
+        // a valid local model can cold-start without a separate setup action.
+        self.ensure_engine(target.runtime).await?;
         #[cfg(all(target_os = "linux", feature = "local-asr"))]
         engine::prepare_in(self.data_dir.clone(), false)
             .await
@@ -202,6 +298,14 @@ impl LinuxLocalAsrRuntime {
                     }
                     Recognizer::Online(r) => {
                         let stream = r.create_stream().map_err(failure)?;
+                        // Leading context: a streaming transducer needs some
+                        // silence before speech onset to lock onto the first
+                        // frames. A clip that starts talking immediately
+                        // (the bundled test WAV crosses audibility within
+                        // ~3ms) otherwise loses its first word ("Hello.").
+                        // Offline recognizers see the whole utterance at
+                        // once and don't need this, so pad only here.
+                        prime_online_stream(|rate, samples| stream.accept_waveform(rate, samples));
                         stream.accept_waveform(16_000, &pcm);
                         stream.accept_waveform(16_000, &vec![0.0; 8_000]);
                         stream.input_finished();
@@ -459,7 +563,7 @@ impl ModelRuntimeAdapter for LinuxLocalAsrRuntime {
 impl TranscriptionEngine for LinuxLocalAsrRuntime {
     fn start(
         &self,
-        _: SessionId,
+        _id: SessionId,
         context: Arc<DictationContext>,
         partials: Arc<dyn TextStreamSink>,
     ) -> BoxFuture<'static, Result<Arc<dyn TranscriptionSession>, BackendError>> {
@@ -481,7 +585,9 @@ impl TranscriptionEngine for LinuxLocalAsrRuntime {
                 .map_err(failure)?
                 .join("sherpa-onnx")
                 .join(target.model_id());
-            let frozen = this.load_snapshot(target, dir, None, None).await?;
+            #[cfg(all(target_os = "linux", feature = "local-asr"))]
+            let family = target.sherpa_family();
+            let frozen = this.load_snapshot(target, dir.clone(), None, None).await?;
             let generation = frozen.generation;
             let cancelled = Arc::new(std::sync::atomic::AtomicBool::new(false));
             #[cfg(all(target_os = "linux", feature = "local-asr"))]
@@ -490,7 +596,7 @@ impl TranscriptionEngine for LinuxLocalAsrRuntime {
                     Some(OnlineSession::start(
                         recognizer.clone(),
                         cancelled.clone(),
-                        partials,
+                        Arc::clone(&partials),
                     ))
                 } else {
                     None
@@ -510,6 +616,18 @@ impl TranscriptionEngine for LinuxLocalAsrRuntime {
                 language: context.asr.language.clone(),
                 cancelled,
                 #[cfg(all(target_os = "linux", feature = "local-asr"))]
+                preview: family
+                    .filter(|_| online.is_none() && !context.recording.transcribe_after_stop)
+                    .and_then(|family| {
+                        preview::Preview::new(
+                            _id,
+                            family,
+                            dir,
+                            context.asr.language.clone(),
+                            context.insertion.composition_input.then_some(partials),
+                        )
+                    }),
+                #[cfg(all(target_os = "linux", feature = "local-asr"))]
                 online,
             }) as Arc<dyn TranscriptionSession>)
         })
@@ -525,9 +643,15 @@ struct Session {
     cancelled: Arc<std::sync::atomic::AtomicBool>,
     #[cfg(all(target_os = "linux", feature = "local-asr"))]
     online: Option<OnlineSession>,
+    #[cfg(all(target_os = "linux", feature = "local-asr"))]
+    preview: Option<Arc<preview::Preview>>,
 }
 impl Drop for Session {
     fn drop(&mut self) {
+        #[cfg(all(target_os = "linux", feature = "local-asr"))]
+        if let Some(preview) = &self.preview {
+            preview.close();
+        }
         self.owner
             .schedule_release(self.generation, self.keep_loaded_secs);
     }
@@ -550,11 +674,19 @@ impl AudioConsumer for Session {
                 return;
             }
             self.pcm.consume_pcm_chunk(pcm);
+            #[cfg(all(target_os = "linux", feature = "local-asr"))]
+            if let Some(preview) = &self.preview {
+                preview.push(pcm);
+            }
         }
     }
 }
 impl TranscriptionSession for Session {
     fn finish(&self) -> BoxFuture<'static, Result<TranscriptOutput, BackendError>> {
+        #[cfg(all(target_os = "linux", feature = "local-asr"))]
+        if let Some(preview) = &self.preview {
+            preview.close();
+        }
         #[cfg(all(target_os = "linux", feature = "local-asr"))]
         if let Some(online) = &self.online {
             online.input.lock().unwrap().take();
@@ -595,6 +727,10 @@ impl TranscriptionSession for Session {
         })
     }
     fn cancel(&self) -> BoxFuture<'static, Result<(), BackendError>> {
+        #[cfg(all(target_os = "linux", feature = "local-asr"))]
+        if let Some(preview) = &self.preview {
+            preview.close();
+        }
         self.cancelled
             .store(true, std::sync::atomic::Ordering::Release);
         #[cfg(all(target_os = "linux", feature = "local-asr"))]
@@ -630,6 +766,7 @@ impl OnlineSession {
                 };
                 r.create_stream().map_err(failure)?
             };
+            prime_online_stream(|rate, samples| stream.accept_waveform(rate, samples));
             let mut samples_seen = 0u64;
             let mut last_text = String::new();
             let mut segments = Vec::new();

@@ -274,6 +274,9 @@ impl RemoteInputRuntimeAdapter for RecordingRemoteInputRuntime {
                 urls: vec![format!("https://127.0.0.1:{}", config.port)],
                 urls_stale: false,
                 ca_fingerprint_sha256: None,
+                mdns_service_type: Some(crate::remote_input_service::REMOTE_INPUT_MDNS_SERVICE_TYPE.to_string()),
+                mdns_advertised: false,
+                local_ips: vec!["127.0.0.1".to_string()],
             })
         })
     }

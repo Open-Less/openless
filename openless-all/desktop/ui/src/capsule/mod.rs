@@ -8,6 +8,8 @@ mod rail;
 mod regions;
 mod selection;
 mod transition;
+#[cfg(target_os = "linux")]
+mod window_recovery;
 pub(crate) use platform::{reduced_motion, transitions_disabled};
 
 use crate::{Desktop, locale::Language, shell::Workspace};
@@ -20,10 +22,24 @@ use openless_core::{
     types::TranscriptAccumulator,
 };
 use panel::Panel;
-use std::{cell::Cell, rc::Rc, sync::Arc, time::Duration};
+use std::{
+    cell::Cell,
+    rc::Rc,
+    sync::Arc,
+    time::{Duration, Instant},
+};
 use unicode_segmentation::UnicodeSegmentation;
 
 const STAGE_WIDTH: f32 = 460.;
+const INCOMPLETE_WINDOW_RETRY: Duration = Duration::from_millis(1_000);
+
+fn capsule_windows_complete(windows: usize, screens: usize) -> bool {
+    windows > 0 && windows == screens
+}
+
+fn terminal_capsule_phase(phase: &str) -> bool {
+    matches!(phase, "completed" | "error" | "cancelled")
+}
 
 pub(crate) fn display_mode(prefs: &UserPreferences) -> CapsuleDisplayMode {
     prefs
@@ -63,8 +79,13 @@ pub struct Overlay {
     pub(crate) selection_inflight: u32,
     selection_pending: Option<SessionId>,
     windows: Vec<WindowHandle<Panel>>,
+    window_retry: Option<Instant>,
+    #[cfg(target_os = "linux")]
+    window_recovery: window_recovery::WindowRecovery,
     owner: Option<SessionId>,
     audio: Option<SessionId>,
+    #[cfg(target_os = "linux")]
+    cue_session: Option<SessionId>,
     frame: Option<Rc<Frame>>,
     screens: Vec<(DisplayId, Bounds<Pixels>)>,
     display_mode: Option<CapsuleDisplayMode>,
@@ -72,11 +93,56 @@ pub struct Overlay {
     language: &'static str,
     meter: Rc<Cell<f32>>,
     transcript: TranscriptAccumulator,
+    #[cfg(target_os = "linux")]
+    local_caption: LocalCaption,
     transcript_through: u64,
     caption_hidden: Option<SessionId>,
     jobs: Vec<State>,
     epoch: u64,
     preview: bool,
+    /// Session and start epoch: leaving and returning to the same session
+    /// must not let an old timer update or clear its replacement.
+    #[cfg(target_os = "linux")]
+    insertion_poll: Option<(SessionId, u64)>,
+}
+
+#[cfg(target_os = "linux")]
+#[derive(Default)]
+struct LocalCaption {
+    offline: String,
+    polish: TranscriptAccumulator,
+}
+
+#[cfg(target_os = "linux")]
+impl LocalCaption {
+    fn text<'a>(&'a self, transcript: &'a str, polishing: bool) -> &'a str {
+        if polishing && !self.polish.text().is_empty() {
+            self.polish.text()
+        } else if !transcript.is_empty() {
+            transcript
+        } else {
+            &self.offline
+        }
+    }
+
+    fn apply(&mut self, delta: &openless_core::PolishDelta) -> bool {
+        self.polish
+            .apply(&openless_core::TranscriptDelta {
+                offset: delta.offset,
+                text: delta.text.clone(),
+                is_final: delta.is_final,
+            })
+            .is_ok()
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn take_start_cue(last: &mut Option<SessionId>, session: Option<SessionId>, phase: D) -> bool {
+    if phase != D::Recording || session.is_none() || session == *last {
+        return false;
+    }
+    *last = session;
+    true
 }
 
 impl Overlay {
@@ -110,6 +176,18 @@ impl Overlay {
     pub(crate) fn selection_active(&self) -> bool {
         self.selection.is_some()
     }
+    #[cfg(target_os = "linux")]
+    fn window_recovery_stamp(&self) -> Option<Instant> {
+        // Complete sets also carry a topology check timestamp, not a retry.
+        if self.preview
+            || self.frame.as_ref().is_none_or(|frame| frame.leaving)
+            || capsule_windows_complete(self.windows.len(), self.screens.len())
+        {
+            return None;
+        }
+        self.window_retry
+    }
+
     fn close(&mut self, cx: &mut App) {
         style_menu::refresh();
         for handle in self.windows.drain(..) {
@@ -119,12 +197,23 @@ impl Overlay {
         self.caption_hidden = None;
         self.frame = None;
         self.screens.clear();
+        self.window_retry = None;
+        #[cfg(target_os = "linux")]
+        self.window_recovery.reset();
         self.display_mode = None;
         self.aurora_stage = None;
         self.meter.set(0.);
         self.preview = false;
         self.transcript = TranscriptAccumulator::default();
+        #[cfg(target_os = "linux")]
+        {
+            self.local_caption = LocalCaption::default();
+        }
         self.transcript_through = 0;
+        #[cfg(target_os = "linux")]
+        {
+            self.insertion_poll = None;
+        }
     }
     fn show(
         &mut self,
@@ -139,28 +228,72 @@ impl Overlay {
             .frame
             .as_ref()
             .is_none_or(|old| old.session_id != frame.session_id);
+        #[cfg(target_os = "linux")]
+        if switched {
+            self.window_retry = None;
+            self.window_recovery.reset();
+        }
         let aurora = uses_aurora_stage(&frame);
-        let relocate = switched
+        let incomplete_at_entry = !capsule_windows_complete(self.windows.len(), self.screens.len());
+        let incomplete_retry_due = incomplete_at_entry
+            && self
+                .window_retry
+                .is_none_or(|at| at.elapsed() >= INCOMPLETE_WINDOW_RETRY);
+        // A terminal frame is usually the last event a short session ever
+        // sends; never let the incomplete-window throttle suppress its only
+        // chance to (re)create a fully lost window set.
+        let force_recreate = terminal_capsule_phase(&frame.state.phase) && self.windows.is_empty();
+        let relocated = switched
             || self.display_mode != Some(mode)
             || self.aurora_stage != Some(aurora)
-            || self.windows.len() != self.screens.len()
-            || self.windows.is_empty();
-        let screens = relocate.then(|| {
+            || incomplete_retry_due
+            || force_recreate;
+        let screens = relocated.then(|| {
             platform::targets(mode, cx)
                 .into_iter()
                 .map(|display| (display.id(), platform::work_area(display.as_ref())))
                 .collect::<Vec<_>>()
         });
-        let redraw = self.windows.is_empty()
-            || self.windows.len() != self.screens.len()
-            || self.aurora_stage != Some(aurora)
+        let redraw = self.aurora_stage != Some(aurora)
+            || incomplete_retry_due
+            || force_recreate
             || screens.as_ref().is_some_and(|s| s != &self.screens);
+        let throttled_incomplete =
+            incomplete_at_entry && !incomplete_retry_due && !switched && !force_recreate;
+        if redraw {
+            log::info!(
+                "[capsule] reconcile phase={} session={} desired=true windows={} target_screens={} compositor={} display_mode={:?} has_frame={} incomplete={} retry_due={}",
+                frame.state.phase,
+                frame.session_id,
+                self.windows.len(),
+                screens.as_ref().map_or(self.screens.len(), Vec::len),
+                cx.compositor_name(),
+                mode,
+                self.frame.is_some(),
+                incomplete_at_entry,
+                incomplete_retry_due
+            );
+        }
         self.display_mode = Some(mode);
         self.aurora_stage = Some(aurora);
         self.language = lang.code;
         self.meter.set(frame.state.audio_level.unwrap_or_default());
         let frame = Rc::new(frame);
+        if throttled_incomplete {
+            for window in &self.windows {
+                let _ = window.update(cx, |panel, _, cx| {
+                    panel.present(frame.clone(), lang);
+                    cx.notify();
+                });
+            }
+            self.frame = Some(frame);
+            self.pending_picker(cx);
+            return;
+        }
         if redraw {
+            // Supersede an older timer, but don't refill the budget on failure.
+            #[cfg(target_os = "linux")]
+            self.window_recovery.cancel();
             if let Some(screens) = screens {
                 self.screens = screens
             }
@@ -194,33 +327,75 @@ impl Overlay {
                     is_minimizable: false,
                     display_id: Some(display),
                     window_background: WindowBackgroundAppearance::Transparent,
-                    app_id: Some("OpenLess".into()),
+                    app_id: Some(crate::WINDOW_APP_ID.into()),
                     ..Default::default()
                 };
                 match cx.open_window(options, |window, cx| {
                     platform::prepare(window, display, size(width, px(height)), None, cx);
                     cx.new(|_| Panel::new(desktop.clone(), frame.clone(), lang, self.meter.clone()))
                 }) {
-                    Ok(handle) => self.windows.push(handle),
-                    Err(err) => log::warn!("Capsule window: {err}"),
+                    Ok(handle) => {
+                        log::info!(
+                            "[capsule] window created target_screen={display:?} compositor={} bounds={}x{} origin={}x{} focus=false kind=PopUp",
+                            cx.compositor_name(),
+                            f32::from(width).round() as i32,
+                            height.round() as i32,
+                            f32::from(origin.x).round() as i32,
+                            f32::from(origin.y).round() as i32
+                        );
+                        self.windows.push(handle)
+                    }
+                    Err(err) => log::warn!(
+                        "[capsule] window create failed phase={} session={} target_screen={display:?}: {err}",
+                        frame.state.phase,
+                        frame.session_id
+                    ),
                 }
+            }
+            if capsule_windows_complete(self.windows.len(), self.screens.len()) {
+                self.window_retry = None;
+                #[cfg(target_os = "linux")]
+                self.window_recovery.reset();
+            } else if incomplete_retry_due || force_recreate {
+                self.window_retry = Some(Instant::now());
+            } else if self.window_retry.is_none() {
+                // Stamp a fresh shortfall now; silent meter events inside the
+                // interval stay on the fast path, the first one after it
+                // rebuilds exactly once via show().
+                self.window_retry = Some(Instant::now());
             }
         } else {
             #[cfg(windows)]
             let mut screens = self.screens.iter();
+            let mut lost_handle = false;
             self.windows.retain(|win| {
                 #[cfg(windows)]
                 let screen = screens.next();
-                win.update(cx, |panel, _w, cx| {
+                let updated = win.update(cx, |panel, _w, cx| {
                     #[cfg(windows)]
                     if switched && let Some((display, _)) = screen {
                         platform::reposition(_w, *display, cx);
                     }
                     panel.present(frame.clone(), lang);
                     cx.notify();
-                })
-                .is_ok()
+                });
+                if let Err(error) = updated {
+                    lost_handle = true;
+                    log::warn!(
+                        "[capsule] window update failed phase={} session={} handle will be recreated: {error}",
+                        frame.state.phase,
+                        frame.session_id
+                    );
+                    false
+                } else {
+                    true
+                }
             });
+            if lost_handle {
+                self.frame = Some(frame.clone());
+                self.show((*frame).clone(), desktop, prefs, lang, cx);
+                return;
+            }
         }
         self.frame = Some(frame);
         self.pending_picker(cx);
@@ -258,7 +433,11 @@ fn payload(state: &State) -> CapsulePayload {
         session_id: state.session_id.map(|id| id.to_string()),
         level: state.level,
         elapsed_ms: state.elapsed_ms,
-        message: state.message.clone(),
+        // Inserting has no distinct CapsuleState; carry a sentinel that
+        // present_capsule localizes instead of showing "thinking".
+        message: (state.phase == D::Inserting)
+            .then(|| "__capsule_inserting__".to_string())
+            .or_else(|| state.message.clone()),
         warming: state.phase == D::Starting
             || state.phase == D::Recording && !state.recording_ready,
         operating: false,
@@ -395,6 +574,13 @@ impl Workspace {
         {
             return false;
         }
+        let incomplete = !capsule_windows_complete(overlay.windows.len(), overlay.screens.len());
+        let retry_due = overlay
+            .window_retry
+            .is_none_or(|at| at.elapsed() >= INCOMPLETE_WINDOW_RETRY);
+        if incomplete && retry_due {
+            return false;
+        }
         if current.translation_active
             && self
                 .desktop
@@ -412,7 +598,105 @@ impl Workspace {
             return false;
         }
         self.set_meter(state.level, cx);
+        #[cfg(target_os = "linux")]
+        self.schedule_window_recovery(cx);
         true
+    }
+
+    // Linux only: invalid handles can surface on any path (meter, transcript,
+    // completed, focus-triggered reconcile). Prune before present/show so a
+    // dead set is rebuilt instead of being updated into the void.
+    #[cfg(target_os = "linux")]
+    fn validate_capsule_windows(&mut self, cx: &mut App) -> bool {
+        let overlay = &mut self.overlay;
+        if overlay.preview || overlay.frame.is_none() || overlay.windows.is_empty() {
+            return false;
+        }
+        window_recovery::validate_meter_windows(&mut overlay.windows, false, |handle, _| {
+            handle.update(cx, |_, _, _| {}).is_ok()
+        })
+    }
+
+    #[cfg(target_os = "linux")]
+    fn schedule_window_recovery(&mut self, cx: &mut Context<Self>) {
+        let overlay = &mut self.overlay;
+        let Some(stamp) = overlay.window_recovery_stamp() else {
+            return;
+        };
+        let Some(generation) = overlay.window_recovery.schedule(stamp) else {
+            return;
+        };
+        let delay = INCOMPLETE_WINDOW_RETRY.saturating_sub(stamp.elapsed());
+        cx.spawn(async move |view, cx| {
+            if !delay.is_zero() {
+                Timer::after(delay).await;
+            }
+            let _ = view.update(cx, |s, cx| {
+                let overlay = &mut s.overlay;
+                let current = overlay.window_recovery_stamp();
+                if !overlay.window_recovery.begin(generation, current) {
+                    return;
+                }
+                let Some(frame) = overlay.frame.clone() else {
+                    return;
+                };
+                log::info!(
+                    "[capsule] deferred window recovery session={:?} windows={}",
+                    overlay.owner,
+                    overlay.windows.len()
+                );
+                overlay.show((*frame).clone(), &s.desktop, &s.prefs, s.lang, cx);
+                // Only an active recording can wait for a waking compositor
+                // without another event. External events still work after the cap.
+                if frame.state.phase == "recording"
+                    && overlay.audio.is_some()
+                    && overlay.owner == overlay.audio
+                {
+                    s.schedule_window_recovery(cx);
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn check_capsule_windows(&mut self, cx: &mut App) {
+        let overlay = &mut self.overlay;
+        if overlay.preview || overlay.frame.is_none() {
+            return;
+        }
+        // No stored topology and no windows: nothing was ever attempted (or
+        // close() ran); leave creation to the next present event. An empty
+        // set with stored screens (failed first creation, lost handles)
+        // falls through to the throttled revalidation below.
+        if overlay.windows.is_empty() && overlay.screens.is_empty() {
+            return;
+        }
+        let complete = capsule_windows_complete(overlay.windows.len(), overlay.screens.len());
+        let retry_due = overlay
+            .window_retry
+            .is_none_or(|at| at.elapsed() >= INCOMPLETE_WINDOW_RETRY);
+        if !retry_due {
+            return;
+        }
+        let current_targets = platform::targets(display_mode(&self.prefs), cx)
+            .into_iter()
+            .map(|display| (display.id(), platform::work_area(display.as_ref())))
+            .collect::<Vec<_>>();
+        if complete && current_targets == overlay.screens {
+            // Stamp the check so steady-state meter events do not re-query
+            // display targets every tick; revalidated after the interval.
+            overlay.window_retry = Some(Instant::now());
+            return;
+        }
+        if complete {
+            // Target topology changed under a complete set: drop the stale
+            // capture and let show() rebuild against current targets.
+            overlay.screens.clear();
+            overlay.window_retry = None;
+        }
+        if let Some(frame) = overlay.frame.clone() {
+            overlay.show((*frame).clone(), &self.desktop, &self.prefs, self.lang, cx);
+        }
     }
 
     fn set_meter(&mut self, level: f32, cx: &mut Context<Self>) {
@@ -422,17 +706,80 @@ impl Workspace {
         } else {
             0.
         };
-        let previous = overlay.meter.replace(level);
-        if previous != level {
+        let level_changed = overlay.meter.replace(level) != level;
+        #[cfg(target_os = "linux")]
+        {
+            // Validate even at a steady meter level so a lost native surface cannot
+            // leave the meter-only path short-circuiting capsule reconciliation.
+            let lost_handle = window_recovery::validate_meter_windows(
+                &mut overlay.windows,
+                level_changed,
+                |handle, level_changed| {
+                    let valid = handle
+                        .update(cx, |panel, _, cx| {
+                            if level_changed {
+                                panel.request_level(cx);
+                            }
+                        })
+                        .is_ok();
+                    if !valid {
+                        log::warn!(
+                            "[capsule] meter update lost window handle session={:?}",
+                            overlay.owner
+                        );
+                    }
+                    valid
+                },
+            );
+            if lost_handle {
+                // Handle loss has no creation attempt behind it: make the
+                // next show() past the throttle instead of waiting out a
+                // stamp left by an unrelated shortfall.
+                overlay.window_retry = None;
+                if let Some(frame) = overlay.frame.clone() {
+                    log::info!(
+                        "[capsule] recreating capsule after meter handle loss session={:?}",
+                        overlay.owner
+                    );
+                    overlay.show((*frame).clone(), &self.desktop, &self.prefs, self.lang, cx);
+                }
+            }
+        }
+        #[cfg(not(target_os = "linux"))]
+        if level_changed {
             overlay.windows.retain(|handle| {
                 handle
                     .update(cx, |panel, _, cx| panel.request_level(cx))
                     .is_ok()
             });
         }
+        self.check_capsule_windows(cx);
     }
 
     fn present_capsule(&mut self, mut payload: CapsulePayload, seq: u64, cx: &mut Context<Self>) {
+        let session = payload
+            .session_id
+            .as_deref()
+            .and_then(|s| uuid::Uuid::parse_str(s).ok())
+            .map(SessionId::from_uuid);
+        #[cfg(target_os = "linux")]
+        let poll = if payload.message.as_deref() == Some("__capsule_inserting__") {
+            // Only the host flag bound to this exact session may upgrade
+            // "正在插入…" to "正在确认上屏…" (checking insertion); never infer sent from phase alone.
+            let dispatched = session.is_some_and(|id| self.desktop.platform.insertion_sent(id));
+            payload.message = Some(self.t(if dispatched {
+                "desktop.linuxInsertionDispatched"
+            } else {
+                "desktop.capsuleInserting"
+            }).to_string());
+            session.filter(|_| !dispatched)
+        } else {
+            None
+        };
+        #[cfg(not(target_os = "linux"))]
+        if payload.message.as_deref() == Some("__capsule_inserting__") {
+            payload.message = Some(self.t("desktop.capsuleInserting").to_string());
+        }
         if !self.prefs.show_capsule && !self.overlay.preview && !payload.selection_polish {
             if payload.state == Phase::Error {
                 let body = payload
@@ -461,11 +808,6 @@ impl Workspace {
             .message
             .as_deref()
             .is_some_and(|text| !text.trim().is_empty());
-        let session = payload
-            .session_id
-            .as_deref()
-            .and_then(|s| uuid::Uuid::parse_str(s).ok())
-            .map(SessionId::from_uuid);
         if !selection_notice {
             let needs_seed = session != self.overlay.owner
                 || self
@@ -475,6 +817,10 @@ impl Workspace {
                     .is_none_or(|f| !f.show_transcript);
             if session != self.overlay.owner {
                 self.overlay.transcript = TranscriptAccumulator::default();
+                #[cfg(target_os = "linux")]
+                {
+                    self.overlay.local_caption = LocalCaption::default();
+                }
                 self.overlay.transcript_through = 0;
                 self.overlay.owner = session;
             }
@@ -495,6 +841,12 @@ impl Workspace {
                     self.desktop.platform.reference_feedback(id);
             }
         }
+        #[cfg(target_os = "linux")]
+        if let Some(id) = poll {
+            self.start_insertion_sent_poll(id, cx);
+        } else {
+            self.overlay.insertion_poll = None;
+        }
         let mut frame = make_frame(payload, seq, &self.prefs);
         if !selection_notice {
             if frame.state.translation_active {
@@ -511,22 +863,104 @@ impl Workspace {
                 && !frame.transcript_hidden
                 && !matches!(state, Phase::Done | Phase::Error | Phase::Cancelled)
             {
-                frame.transcript = transcript_tail(
-                    self.overlay.transcript.text(),
-                    rail::tail_limit(frame.transcript_style),
-                );
+                let caption = self.overlay.transcript.text();
+                #[cfg(target_os = "linux")]
+                let caption = self
+                    .overlay
+                    .local_caption
+                    .text(caption, state == Phase::Polishing);
+                frame.transcript =
+                    transcript_tail(caption, rail::tail_limit(frame.transcript_style));
             }
             project_jobs(&mut frame, &self.overlay.jobs);
+        }
+        #[cfg(target_os = "linux")]
+        if self.validate_capsule_windows(cx) {
+            // The probe found dead handles; force the recreate below past
+            // the incomplete-window throttle.
+            self.overlay.window_retry = None;
         }
         self.overlay.epoch += 1;
         self.overlay
             .show(frame, &self.desktop, &self.prefs, self.lang, cx);
+        #[cfg(target_os = "linux")]
+        self.schedule_window_recovery(cx);
         match state {
             Phase::Error => self.dismiss_after(3200, cx),
             Phase::Done => self.dismiss_after(2500, cx),
             Phase::Cancelled if selection_notice && has_message => self.dismiss_after(2500, cx),
             Phase::Cancelled => self.dismiss_after(0, cx),
             _ => {}
+        }
+    }
+
+    /// A real finish can land after the first Inserting frame. Upgrade only
+    /// its label, preserving the latest sequence, metadata and dismissal epoch.
+    #[cfg(target_os = "linux")]
+    fn start_insertion_sent_poll(&mut self, id: SessionId, cx: &mut Context<Self>) {
+        if self.overlay.insertion_poll.is_some_and(|(active, _)| active == id) {
+            return;
+        }
+        let poll = (id, self.overlay.epoch);
+        self.overlay.insertion_poll = Some(poll);
+        let session_id = id.to_string();
+        cx.spawn(async move |view, cx| {
+            for _ in 0..30 {
+                Timer::after(Duration::from_millis(50)).await;
+                let hit = view.update(cx, |s, cx| {
+                    let Some(frame) = s.overlay.frame.as_mut() else {
+                        return true;
+                    };
+                    if s.overlay.insertion_poll != Some(poll)
+                        || s.overlay.owner != Some(id)
+                        || s.overlay.preview
+                        || frame.leaving
+                        || frame.session_id != session_id
+                        || frame.state.phase != "polishing"
+                        || frame.state.selection_polish
+                        || frame.state.qa
+                        || frame.state.text.as_str() != s.lang.t("desktop.capsuleInserting").as_ref()
+                    {
+                        return true; // abort: superseded / gone
+                    }
+                    if s.desktop.platform.insertion_sent(id) {
+                        Rc::make_mut(frame).state.text =
+                            s.lang.t("desktop.linuxInsertionDispatched").to_string();
+                        s.overlay.refresh(s.lang, cx);
+                        return true;
+                    }
+                    false
+                }).unwrap_or(true);
+                if hit {
+                    break;
+                }
+            }
+            let _ = view.update(cx, |s, cx| {
+                if s.overlay.insertion_poll == Some(poll) {
+                    s.overlay.insertion_poll = None;
+                }
+            });
+        }).detach();
+    }
+
+    #[cfg(target_os = "linux")]
+    fn refresh_local_caption(&mut self, sequence: u64, cx: &mut Context<Self>) {
+        let Some(frame) = self.overlay.frame.as_mut() else {
+            return;
+        };
+        if !frame.show_transcript || frame.transcript_hidden || frame.leaving {
+            return;
+        }
+        let caption = self.overlay.local_caption.text(
+            self.overlay.transcript.text(),
+            frame.state.phase == "polishing",
+        );
+        let text = transcript_tail(caption, rail::tail_limit(frame.transcript_style));
+        if frame.transcript != text {
+            let frame = Rc::make_mut(frame);
+            frame.transcript = text;
+            frame.sequence = sequence;
+            self.overlay.refresh(self.lang, cx);
         }
     }
 
@@ -580,6 +1014,11 @@ impl Workspace {
     ) {
         let recording = matches!(capture.phase, D::Starting | D::Recording);
         let audio = capture.session_id.filter(|_| recording);
+        #[cfg(target_os = "linux")]
+        if capture.phase == D::Recording {
+            // Restoring an already recording session must not replay its cue.
+            self.overlay.cue_session = audio;
+        }
         if self.overlay.audio != audio {
             self.overlay.audio = audio;
             self.desktop.platform.recording(audio.is_some(), false);
@@ -689,16 +1128,51 @@ impl Workspace {
                 let capture = matches!(state.phase, D::Starting | D::Recording);
                 if capture {
                     self.overlay.preview = false;
+                    #[cfg(target_os = "linux")]
+                    if take_start_cue(&mut self.overlay.cue_session, state.session_id, state.phase) {
+                        self.desktop.platform.recording(true, self.prefs.audio_cue_on_record);
+                    }
                     if state.session_id == self.overlay.audio {
                         if !self.prefs.show_capsule {
                             return;
                         }
+                        #[cfg(target_os = "linux")]
+                        if let Some(id) = state.session_id
+                            && self.overlay.owner == Some(id)
+                            && self.prefs.capsule_transcript_enabled
+                            && self.overlay.caption_hidden != Some(id)
+                            && self.overlay.transcript.text().is_empty()
+                            && self.overlay.frame.as_ref().is_some_and(|f| {
+                                f.show_transcript
+                                    && !f.leaving
+                                    && !f.state.selection_polish
+                                    && f.state.phase == "recording"
+                            })
+                            && let Some(text) = self.desktop.platform.poll_offline_caption(id)
+                        {
+                            self.overlay.local_caption.offline = text;
+                            self.refresh_local_caption(event.sequence, cx);
+                        }
+                        #[cfg(target_os = "linux")]
+                        {
+                            if self.validate_capsule_windows(cx) {
+                                // A dead handle invalidates the fast path even
+                                // when the meter level is unchanged (silent
+                                // frames): fall through to present_capsule,
+                                // which recreates past the throttle.
+                                self.overlay.window_retry = None;
+                            } else if self.meter_only(state, cx) {
+                                return;
+                            }
+                        }
+                        #[cfg(not(target_os = "linux"))]
                         if self.meter_only(state, cx) {
                             return;
                         }
                     }
                     if state.session_id != self.overlay.audio {
                         self.overlay.audio = state.session_id;
+                        #[cfg(not(target_os = "linux"))]
                         self.desktop
                             .platform
                             .recording(true, self.prefs.audio_cue_on_record);
@@ -829,7 +1303,11 @@ impl Workspace {
                         status.inserted_chars = Some(result.polished_text.chars().count() as u32)
                     }
                     InsertStatus::PasteSent => {
-                        status.message = Some(self.t("history.pasteSent").to_string())
+                        status.message = Some(self.t(if cfg!(target_os = "linux") {
+                            "desktop.linuxInsertionSent"
+                        } else {
+                            "history.pasteSent"
+                        }).to_string())
                     }
                     InsertStatus::CopiedFallback => {
                         status.message = Some(self.t("common.copied").to_string())
@@ -840,6 +1318,20 @@ impl Workspace {
                 }
                 status.elapsed_ms = result.duration_ms;
                 self.present_capsule(status, event.sequence, cx);
+            }
+            #[cfg(target_os = "linux")]
+            Event::PolishDelta(delta)
+                if event.session_id.is_some()
+                    && event.session_id == self.overlay.owner
+                    && self.prefs.show_capsule
+                    && self.prefs.capsule_transcript_enabled
+                    && self.overlay.frame.as_ref().is_some_and(|f| {
+                        !f.leaving && !f.state.selection_polish && f.state.phase == "polishing"
+                    }) =>
+            {
+                if self.overlay.local_caption.apply(delta) {
+                    self.refresh_local_caption(event.sequence, cx);
+                }
             }
             Event::TranscriptDelta(delta)
                 if event.session_id.is_some()
@@ -993,7 +1485,11 @@ impl Workspace {
                                 self.t("common.copied")
                             }
                             Some(openless_core::InsertOutcome::PasteSent) => {
-                                self.t("history.pasteSent")
+                                self.t(if cfg!(target_os = "linux") {
+                                    "desktop.linuxInsertionSent"
+                                } else {
+                                    "history.pasteSent"
+                                })
                             }
                             _ => selection
                                 .source_text
@@ -1248,8 +1744,80 @@ impl Render for Preview {
 
 #[cfg(test)]
 mod tests {
-    use super::{make_frame, payload, uses_aurora_stage};
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn linux_start_cue_waits_for_recording_once_per_session() {
+        let mut last = None;
+        let id = Some(super::SessionId::new());
+        assert!(!super::take_start_cue(&mut last, id, super::D::Starting));
+        assert!(super::take_start_cue(&mut last, id, super::D::Recording));
+        assert!(!super::take_start_cue(&mut last, id, super::D::Recording));
+        assert!(super::take_start_cue(&mut last, Some(super::SessionId::new()), super::D::Recording));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn local_preview_yields_to_asr_then_polish_without_appending_twice() {
+        let mut caption = super::LocalCaption {
+            offline: "暂定".into(),
+            ..Default::default()
+        };
+        assert_eq!(caption.text("", false), "暂定");
+        assert_eq!(caption.text("识别", false), "识别");
+        let delta = |offset, text: &str| openless_core::PolishDelta {
+            offset,
+            text: text.into(),
+            is_final: false,
+        };
+        assert!(!caption.apply(&delta(4, "lost")));
+        assert!(caption.apply(&delta(0, "你好🙂")));
+        assert!(caption.apply(&delta(3, "。")));
+        assert_eq!(caption.text("识别", true), "你好🙂。");
+        assert!(caption.apply(&delta(0, "您好")));
+        assert_eq!(caption.text("识别", true), "您好");
+        assert_eq!(caption.text("识别", false), "识别");
+    }
+    use super::{
+        D, SessionId, capsule_windows_complete, make_frame, payload, terminal_capsule_phase,
+        uses_aurora_stage,
+    };
+
+    #[test]
+    fn inserting_payload_carries_sentinel_for_session() {
+        // The 正在确认上屏… (checking insertion) upgrade is decided in present_capsule by polling the
+        // host flag for this exact session id; the payload itself must stay
+        // bound to the session so another session's sent state cannot leak.
+        let mut state = State::default();
+        state.phase = D::Inserting;
+        let id = SessionId::new();
+        state.session_id = Some(id);
+        let p = payload(&state);
+        assert_eq!(p.message.as_deref(), Some("__capsule_inserting__"));
+        assert_eq!(p.session_id.as_deref(), Some(id.to_string().as_str()));
+    }
+
+    #[test]
+    fn terminal_capsule_phases_recreate_an_empty_window_set() {
+        // The incomplete-window throttle must not swallow a terminal frame:
+        // it is the last chance to show an empty set for a short session.
+        assert!(terminal_capsule_phase("completed"));
+        assert!(terminal_capsule_phase("error"));
+        assert!(terminal_capsule_phase("cancelled"));
+        assert!(!terminal_capsule_phase("recording"));
+        assert!(!terminal_capsule_phase("transcribing"));
+        assert!(!terminal_capsule_phase("polishing"));
+        assert!(!terminal_capsule_phase("idle"));
+    }
     use openless_core::{CapsuleTranscriptStyle, DictationStateSnapshot as State, UserPreferences};
+
+    #[test]
+    fn capsule_window_completeness_requires_nonempty_match() {
+        assert!(capsule_windows_complete(1, 1));
+        assert!(capsule_windows_complete(2, 2));
+        assert!(!capsule_windows_complete(1, 2));
+        assert!(!capsule_windows_complete(0, 1));
+        assert!(!capsule_windows_complete(0, 0));
+    }
 
     #[test]
     fn aurora_stage_is_gated_on_aurora_style_and_enabled_transcript() {

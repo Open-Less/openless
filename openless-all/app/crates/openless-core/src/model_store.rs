@@ -193,6 +193,24 @@ pub struct ModelCatalogEntry {
     pub mode: String,
     pub languages: Vec<String>,
     pub selector: ModelFileSelector,
+    /// Catalog-known file list (remote/local path, size, sha256) for
+    /// repository-backed entries - e.g. the Linux sherpa-onnx models.
+    /// Lets the collapsed model card show the exact size without a
+    /// network round-trip, and lets detail/info fall back to pinned
+    /// sizes when a mirror is unreachable. Download still fetches the
+    /// live manifest first.
+    pub known_files: Vec<KnownModelFile>,
+}
+
+/// A catalog-pinned file with both its remote and local path.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct KnownModelFile {
+    pub remote_path: String,
+    pub local_path: String,
+    pub size_bytes: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sha256: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -217,6 +235,19 @@ pub enum ModelFileSelector {
     },
 }
 
+impl ModelCatalogEntry {
+    /// Exact total size known without a network round-trip: pinned
+    /// files, a single archive, or the catalog-known file list
+    /// (Linux sherpa models).
+    pub fn known_total_bytes(&self) -> Option<u64> {
+        self.selector.pinned_total_bytes().or_else(|| {
+                (!self.known_files.is_empty()).then(|| {
+                    self.known_files.iter().map(|file| file.size_bytes).sum()
+                })
+            })
+    }
+}
+
 impl ModelFileSelector {
     fn local_path(&self, remote_path: &str) -> Option<String> {
         match self {
@@ -228,6 +259,18 @@ impl ModelFileSelector {
             Self::Pinned(_) | Self::Native | Self::Archive { .. } | Self::QwenRepository => None,
         }
     }
+
+    /// Total download size when it can be known without contacting a
+    /// remote: pinned files, or a single archive. `None` for repository
+    /// selectors whose file list/sizes come from the remote manifest.
+    fn pinned_total_bytes(&self) -> Option<u64> {
+        match self {
+            Self::Pinned(files) => Some(files.iter().map(|file| file.size_bytes).sum()),
+            Self::Archive { size_bytes, .. } => Some(*size_bytes),
+            Self::QwenRepository | Self::Exact(_) | Self::Native => None,
+        }
+    }
+
 }
 
 #[derive(Debug, Clone)]
@@ -265,6 +308,7 @@ impl ModelCatalog {
                     .map(|language| (*language).into())
                     .collect(),
                 selector,
+                known_files: Vec::new(),
             });
         };
         for (id, repository) in [
@@ -436,6 +480,17 @@ impl ModelCatalog {
                 ],
             },
         );
+        // Stamp catalog-known file lists (exact sizes) onto the sherpa
+        // entries; the `add` closure borrows `entries`, so this must run
+        // after all `add` calls above.
+        for entry in &mut entries {
+            if entry.target.runtime == LocalAsrRuntime::SherpaOnnx {
+                let known = sherpa_known_files(entry.target.model_id());
+                if !known.is_empty() {
+                    entry.known_files = known;
+                }
+            }
+        }
         entries.extend(crate::experimental_asr::catalog_entries());
         Self { entries }
     }
@@ -464,9 +519,54 @@ impl Default for ModelCatalogEntry {
             mode: "offline".into(),
             languages: vec!["multi".into()],
             selector: ModelFileSelector::QwenRepository,
+            known_files: Vec::new(),
         }
     }
 }
+
+/// Catalog-pinned sherpa file lists (remote path == local path for
+/// every sherpa Exact entry). Sizes/sha256 are the LFS values from
+/// the upstream repos; used for collapsed-card sizes and as an
+/// offline fallback when a mirror is unreachable.
+fn sherpa_known_files(model_id: &str) -> Vec<KnownModelFile> {
+    let files: &[(&str, u64, Option<&str>)] = match model_id {
+        "sense-voice-small-zh" => &[
+            ("model.int8.onnx", 239233841, Some("c71f0ce00bec95b07744e116345e33d8cbbe08cef896382cf907bf4b51a2cd51")),
+            ("tokens.txt", 315894, None),
+        ],
+        "paraformer-zh" => &[
+            ("model.int8.onnx", 227330205, Some("90bc03034ae1bef9575f8cc798cd1519c8be8aa9e8b458a033e32017ff4d584c")),
+            ("tokens.txt", 75354, None),
+        ],
+        "whisper-small-multi" => &[
+            ("small-encoder.int8.onnx", 112442483, Some("4cbe7b22fa9026b843b60a68640c747de05bafb1a11b57edc0e66c232d9f33a9")),
+            ("small-decoder.int8.onnx", 262226114, Some("acad50b5c782696e91b55914cc5ab4f756f1532f76e22aa6fc615f39fb69a8ee")),
+            ("small-tokens.txt", 816730, None),
+        ],
+        "whisper-large-v3-multi" => &[
+            ("large-v3-encoder.int8.onnx", 766671985, Some("d531cf17248acc43e8c09b472a0877055e770877857a5332fc1304b36534ec85")),
+            ("large-v3-decoder.int8.onnx", 1008265203, Some("ebc6bfd88e162a46cb3edee8a7e727e1dcbc65cabecb19e2573695e4d495e1af")),
+            ("large-v3-tokens.txt", 816730, None),
+        ],
+        "zipformer-bilingual-zh-en-streaming" => &[
+            ("encoder-epoch-99-avg-1.int8.onnx", 181895032, Some("8fa764187a261844f859d7143ebaa563af5d10adfece4c18a8f414c88cba2a9b")),
+            ("decoder-epoch-99-avg-1.int8.onnx", 13091040, Some("1a70c593d71e53f023f5f55b0b4cfff5055abb786ee3992e5f63dc2e273cc4fa")),
+            ("joiner-epoch-99-avg-1.int8.onnx", 3228404, Some("1ed689c5ed19dbaa725d9d191bb4822b5f4855a39e1ffd28cbc1f340d25b2ee0")),
+            ("tokens.txt", 56317, None),
+        ],
+        _ => &[],
+    };
+    files
+        .iter()
+        .map(|(path, size_bytes, sha256)| KnownModelFile {
+            remote_path: (*path).into(),
+            local_path: (*path).into(),
+            size_bytes: *size_bytes,
+            sha256: sha256.map(str::to_string),
+        })
+        .collect()
+}
+
 
 fn exact(files: &[(&str, &str)]) -> ModelFileSelector {
     ModelFileSelector::Exact(
@@ -751,7 +851,18 @@ impl ModelStore {
                             .unwrap_or(0)
                             .saturating_add(self.partial_downloaded_bytes(&entry.target, None)?)
                     },
-                    size_bytes: None,
+                    // Exact size for the collapsed (unexpanded) card: pinned
+                    // artifacts know their total up front. Repository
+                    // selectors (incl. Linux sherpa Exact models) stay
+                    // `None` here until a remote manifest is fetched;
+                    // installed models fall back to the on-disk size so
+                    // the card never shows "size unknown" for a model
+                    // that is already on this machine.
+                    size_bytes: entry.known_total_bytes().or_else(|| {
+                        (!native && self.is_installed(&entry.target).unwrap_or(false))
+                            .then(|| directory_size(&runtime_directory).unwrap_or(0))
+                            .filter(|size| *size > 0)
+                    }),
                 })
             })
             .collect()
@@ -793,18 +904,44 @@ impl ModelStore {
                 size_bytes: *size_bytes,
                 sha256: Some(sha256.clone()),
             }],
-            ModelFileSelector::QwenRepository | ModelFileSelector::Exact(_) => self
-                .fetch_remote_manifest(target.clone(), entry, mirror, None)
-                .await?
-                .files
-                .into_iter()
-                .map(|file| LocalAsrRemoteFile {
-                    path: file.url,
-                    local_path: Some(file.path),
-                    size_bytes: file.size_bytes,
-                    sha256: file.sha256,
-                })
-                .collect(),
+            ModelFileSelector::QwenRepository | ModelFileSelector::Exact(_) => {
+                match self
+                    .fetch_remote_manifest(target.clone(), entry, mirror, None)
+                    .await
+                {
+                    Ok(manifest) => manifest
+                        .files
+                        .into_iter()
+                        .map(|file| LocalAsrRemoteFile {
+                            path: file.url,
+                            local_path: Some(file.path),
+                            size_bytes: file.size_bytes,
+                            sha256: file.sha256,
+                        })
+                        .collect(),
+                    Err(error) => {
+                        // Detail/size display must not hard-fail when a
+                        // mirror is unreachable: fall back to the
+                        // catalog-pinned file list/sizes when available.
+                        // Repository-only models without pins still
+                        // surface the original error.
+                        if !entry.known_files.is_empty() {
+                            entry
+                                .known_files
+                                .iter()
+                                .map(|file| LocalAsrRemoteFile {
+                                    path: file.remote_path.clone(),
+                                    local_path: Some(file.local_path.clone()),
+                                    size_bytes: file.size_bytes,
+                                    sha256: file.sha256.clone(),
+                                })
+                                .collect()
+                        } else {
+                            return Err(error);
+                        }
+                    }
+                }
+            }
         };
         Ok(LocalAsrRemoteInfo {
             target,
@@ -906,13 +1043,55 @@ impl ModelStore {
                     Ok(manifest)
                 }),
             ModelFileSelector::QwenRepository | ModelFileSelector::Exact(_) => {
-                self.fetch_remote_manifest(
-                    target.clone(),
-                    &entry,
-                    mirror,
-                    Some(Arc::clone(&cancelled)),
-                )
-                .await
+                match self
+                    .fetch_remote_manifest(
+                        target.clone(),
+                        &entry,
+                        mirror,
+                        Some(Arc::clone(&cancelled)),
+                    )
+                    .await
+                {
+                    Ok(manifest) => Ok(manifest),
+                    Err(error) => {
+                        // Mirror unreachable (e.g. hf-mirror 308s the
+                        // tree API back to huggingface.co or is blocked):
+                        // fall back to the catalog-pinned file list so
+                        // an otherwise-usable model still downloads.
+                        // URLs are rebuilt against the requested mirror
+                        // base when it is an HF mirror.
+                        // GitHub-release mirrors have no HF repository
+                        // layout; never silently reroute those (or
+                        // ModelScope) downloads to huggingface.co.
+                        if entry.known_files.is_empty()
+                            || matches!(
+                                mirror,
+                                crate::local_asr_catalog::LocalAsrMirror::GithubRelease
+                                    | crate::local_asr_catalog::LocalAsrMirror::Modelscope
+                            )
+                        {
+                            Err(error)
+                        } else {
+                            let base = model_mirror_base(mirror)
+                                .unwrap_or("https://huggingface.co")
+                                .trim_end_matches('/');
+                            let files: Vec<ModelFile> = entry
+                                .known_files
+                                .iter()
+                                .map(|file| ModelFile {
+                                    path: file.local_path.clone(),
+                                    url: format!(
+                                        "{base}/{}/resolve/main/{}",
+                                        entry.repository, file.remote_path
+                                    ),
+                                    size_bytes: file.size_bytes,
+                                    sha256: file.sha256.clone(),
+                                })
+                                .collect();
+                            ModelManifest::new(target.clone(), &entry.repository, files)
+                        }
+                    }
+                }
             }
         };
         let manifest = match manifest {
@@ -3530,6 +3709,33 @@ mod tests {
             .join("sherpa-onnx/sense-voice-small-zh/weights.bin")
             .is_file());
         let _ = crate::fs_ops::remove_dir_all(root);
+    }
+
+    #[test]
+    fn sherpa_list_models_carries_exact_catalog_sizes() {
+        let root = std::env::temp_dir().join(format!(
+            "openless-sherpa-sizes-{}",
+            uuid::Uuid::new_v4()
+        ));
+        let store = ModelStore::new(ModelStoreConfig::new(root).unwrap()).unwrap();
+        let models = store.list_models(LocalAsrRuntime::SherpaOnnx).unwrap();
+        let size = |id: &str| {
+            models
+                .iter()
+                .find(|model| model.target.model_id() == id)
+                .unwrap_or_else(|| panic!("missing sherpa model {id}"))
+                .size_bytes
+        };
+        assert_eq!(size("sense-voice-small-zh"), Some(239_549_735));
+        assert_eq!(size("paraformer-zh"), Some(227_405_559));
+        assert_eq!(size("whisper-small-multi"), Some(375_485_327));
+        assert_eq!(size("whisper-large-v3-multi"), Some(1_775_753_918));
+        assert_eq!(
+            size("zipformer-bilingual-zh-en-streaming"),
+            Some(198_270_793)
+        );
+        // Qwen archive keeps its pinned archive size.
+        assert_eq!(size("qwen3-asr-0.6b-int8"), Some(878_702_423));
     }
 
     #[test]

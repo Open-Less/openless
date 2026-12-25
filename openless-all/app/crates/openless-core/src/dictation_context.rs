@@ -230,6 +230,8 @@ pub struct DictationContext {
     /// Runtime-only commands, captured only for voice-started dictation.
     pub voice_activation: Option<crate::voice_activation::VoiceActivationTextPolicy>,
     pub asr: ProviderInvocation,
+    /// Safe pre-upload retry count captured with the session.
+    pub asr_retry_count: u8,
     /// Local model a failed cloud ASR call is retried with, frozen at session
     /// start (see local_asr_fallback()); None when the fallback doesn't apply.
     pub asr_fallback: Option<ProviderInvocation>,
@@ -430,6 +432,7 @@ impl DictationContext {
             correction_rules: Vec::new(),
             voice_activation: None,
             asr,
+            asr_retry_count: preferences.asr_retry_count,
             asr_fallback,
             failover: Default::default(),
             llm,

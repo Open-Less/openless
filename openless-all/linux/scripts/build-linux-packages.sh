@@ -2,15 +2,17 @@
 # Build each package with the target distribution's native libraries.
 set -euo pipefail
 app=$(cd "$(dirname "$0")/../../app" && pwd)
-repo=$(cd "$app/../.." && pwd)
+all_root=$(cd -P -- "$app/.." && pwd)
+repo=$(cd -P -- "$all_root/.." && pwd)
+linux_scripts=$(cd -P -- "$all_root/linux/scripts" && pwd)
 cd "$app"
 output=${OPENLESS_PACKAGE_OUTPUT:-${CARGO_TARGET_DIR:-$app/target}/linux-host-packages}
 format=${1:-all}
 case "$format" in all|deb|rpm|collect) ;; *) echo "Unknown format: $format" >&2; exit 2 ;; esac
 
 if [[ $format == all || $format == deb ]]; then
-  bash ../linux/scripts/package-linux.sh --formats deb
-  bash ../linux/scripts/verify-linux-host-packages.sh --formats deb
+  bash "$linux_scripts/package-linux.sh" --formats deb
+  bash "$linux_scripts/verify-linux-host-packages.sh" --formats deb
   [[ $format != deb ]] || exit 0
 fi
 

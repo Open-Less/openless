@@ -111,6 +111,12 @@ check_ui() {
   test -s "$root/usr/share/doc/openless/LICENSE"
   test -s "$root/usr/share/fcitx5/addon/openless.conf"
   test -s "$root$plugin"
+  # Bundled Sherpa runtime is optional in the package but, when present, must
+  # be exactly the two pinned libraries under sherpa-onnx/v1.13.8/.
+  if [ -d "$root/usr/lib/openless/sherpa-onnx" ]; then
+    test -s "$root/usr/lib/openless/sherpa-onnx/v1.13.8/libsherpa-onnx-c-api.so"
+    test -s "$root/usr/lib/openless/sherpa-onnx/v1.13.8/libonnxruntime.so"
+  fi
   local hash
   hash=$(sha256sum "$root$plugin" | cut -d' ' -f1)
   grep -Eq "^openless [^ ]+ fcitx5-addon-sha256 $hash$" "$root/usr/share/openless/fcitx5-addon.sha256"

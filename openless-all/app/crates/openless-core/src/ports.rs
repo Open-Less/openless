@@ -438,6 +438,8 @@ pub enum EngineProgress {
 }
 
 pub trait EngineProgressSink: Send + Sync {
+    /// Ephemeral, replace-only local estimates. Never append to the transcript.
+    fn preview_composition(&self, _session_id: SessionId, _text: String) {}
     /// Snapshot after recorder stop has frozen the last clipboard revision.
     fn dictation_references(&self, _session_id: SessionId) -> Vec<crate::dictation_references::Reference> { Vec::new() }
     fn publish(&self, session_id: SessionId, progress: EngineProgress) -> Result<(), BackendError>;
@@ -906,6 +908,8 @@ pub struct TextStreamChunk {
 /// Optional non-final provider deltas. The pipeline owns the final delta so
 /// every implementation has identical terminal-event semantics.
 pub trait TextStreamSink: Send + Sync {
+    /// A rolling estimate, not a provider delta or a durable transcript.
+    fn preview_composition(&self, _text: String) {}
     fn publish(&self, chunk: TextStreamChunk) -> Result<(), BackendError>;
 }
 
@@ -1086,6 +1090,11 @@ pub trait TextInserter: Send + Sync {
 }
 
 pub trait TextInsertionSession: Send + Sync {
+    /// Polished partials can replace the current composition without committing it.
+    fn supports_polish_preview(&self) -> bool {
+        false
+    }
+
     /// Whether terminal delivery or cancellation errors leave native state requiring cleanup.
     fn retains_cleanup_on_terminal_error(&self) -> bool {
         false

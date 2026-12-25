@@ -442,6 +442,7 @@ impl Workspace {
                 row()
                     .gap(dp(12.))
                     .items_start()
+                    .child(self.style_artwork(pack))
                     .child(
                         col()
                             .flex_1()

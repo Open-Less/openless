@@ -114,6 +114,12 @@ public:
           skipAutoStyleRawStates_(0),
           openAppRawSym_(0),
           openAppRawStates_(0),
+          lessComputerRawSym_(0),
+          lessComputerRawStates_(0),
+          lessComputerPanelRawSym_(0),
+          lessComputerPanelRawStates_(0),
+          lessComputerQuickRawSym_(0),
+          lessComputerQuickRawStates_(0),
           hasCustomDictationKey_(false),
           dictationTriggerHeld_(false),
           dictationTriggerCombined_(false),
@@ -181,6 +187,10 @@ public:
                     if (isPress) {
                         if (switchStyleHeld_ && sym != switchStyleRawSym_) switchStyleCombined_ = true;
                         if (skipAutoStyleHeld_ && sym != skipAutoStyleRawSym_) skipAutoStyleCombined_ = true;
+                        if (lessComputerHeld_ && sym != lessComputerRawSym_ && !lessComputerCombined_) {
+                            lessComputerCombined_ = true;
+                            lessComputerCombinedEvent(sym, states, true);
+                        }
                     }
 
                     // 命中判定统一走 hotkey_match.h：字母大小写折叠 + US 布局
@@ -349,6 +359,33 @@ public:
                         consume(openAppRawSym_);
                         return;
                     }
+                    if (lessComputerRawSym_ != 0 &&
+                        hit(lessComputerRawSym_, lessComputerRawStates_)) {
+                        const bool repeat = !openless_hotkeys::shouldNotifyAction(isPress, static_cast<uint32_t>(keyEvent.origKey().states())) && isPress;
+                        if (isModifierKeySym(lessComputerRawSym_) && lessComputerRawStates_ == 0) {
+                            if (isPress && !repeat) { lessComputerHeld_ = true; lessComputerCombined_ = false; }
+                            if (!isPress) { lessComputerHeld_ = false; lessComputerEvent(sym, states, false); }
+                        } else if (!repeat) {
+                            lessComputerHeld_ = isPress;
+                            if (isPress) lessComputerCombined_ = false;
+                            lessComputerEvent(sym, states, isPress);
+                        }
+                        consume(lessComputerRawSym_);
+                        return;
+                    }
+                    if (lessComputerPanelRawSym_ != 0 &&
+                        hit(lessComputerPanelRawSym_, lessComputerPanelRawStates_) && isPress) {
+                        lessComputerPanelEvent(sym, states, true);
+                        consume(lessComputerPanelRawSym_);
+                        return;
+                    }
+                    if (lessComputerQuickRawSym_ != 0 &&
+                        hit(lessComputerQuickRawSym_, lessComputerQuickRawStates_) && isPress &&
+                        openless_hotkeys::shouldNotifyAction(true, static_cast<uint32_t>(keyEvent.origKey().states()))) {
+                        lessComputerQuickEvent(sym, states, true);
+                        consume(lessComputerQuickRawSym_);
+                        return;
+                    }
                     for (const auto &[packId, packSym, packStates] : stylePackHotkeys_) {
                         if (packSym != 0 && hit(packSym, packStates)) {
                             stylePackHotkeyEvent(sym, states, isPress);
@@ -358,16 +395,53 @@ public:
                     }
                 }));
 
+        for (auto type : {EventType::InputContextReset, EventType::InputContextCapabilityAboutToChange}) {
+            eventHandlers_.push_back(instance_->watchEvent(type, EventWatcherPhase::PreInputMethod,
+                [this](Event &event) {
+                    auto *ic = static_cast<InputContextEvent &>(event).inputContext();
+                    if (event.type() == EventType::InputContextCapabilityAboutToChange &&
+                        static_cast<CapabilityEvent &>(event).newFlags().testAny(followBlockedFlags())) {
+                        for (const auto &[ticket, target] : dictationTargets_) {
+                            if (target == ic) followEligible_.erase(ticket);
+                        }
+                    }
+                    if (!previewIc_) return;
+                    const auto source = dictationTargets_.find(previewTicket_);
+                    if (ic == previewIc_ || (source != dictationTargets_.end() && source->second == ic)) clearPreview();
+                }));
+        }
+        eventHandlers_.push_back(instance_->watchEvent(EventType::InputContextSurroundingTextUpdated,
+            EventWatcherPhase::PreInputMethod, [this](Event &event) {
+                if (!previewIc_ || static_cast<InputContextEvent &>(event).inputContext() != previewIc_) return;
+                if (!previewPositionMatches(previewTicket_, previewIc_, previewOriginal_)) clearPreview();
+            }));
+        eventHandlers_.push_back(instance_->watchEvent(EventType::InputContextFocusIn,
+            EventWatcherPhase::PreInputMethod, [this](Event &event) {
+                auto *gained = static_cast<InputContextEvent &>(event).inputContext();
+                // A reused native context can now represent a different field with
+                // identical surrounding text. A later blur must not revive the ticket.
+                for (const auto &[ticket, target] : dictationTargets_) {
+                    if (target == gained) dictationFocus_.at(ticket).refocused = true;
+                }
+                if (previewIc_ && gained != previewIc_) clearPreview();
+            }));
         eventHandlers_.push_back(instance_->watchEvent(EventType::InputContextFocusOut,
-            EventWatcherPhase::PreInputMethod, [this](Event &) {
+            EventWatcherPhase::PreInputMethod, [this](Event &event) {
+                auto *lost = static_cast<InputContextEvent &>(event).inputContext();
+                onDictationFocusOut(lost);
+                if (lost == previewIc_) clearPreview();
                 if (physicalDictation_.held) {
-                    dictationKeyCombined(physicalDictation_.sym,physicalDictation_.states,true);
+                    // Focus changes can lose the key-up, but are not a second key.
+                    // Combined would cancel an already started dictation.
                     dictationKeyEvent(physicalDictation_.sym,physicalDictation_.states,false);
                 }
                 if (physicalTranslation_.held) translationModifierEvent(physicalTranslation_.sym,physicalTranslation_.states,false);
+                if (lessComputerHeld_ && lessComputerRawSym_ != 0) {
+                    lessComputerEvent(lessComputerRawSym_, lessComputerRawStates_, false);
+                }
                 resetDictationTriggerState();
                 switchStyleHeld_ = skipAutoStyleHeld_ = false;
-                ++focusEpoch_;
+                lessComputerHeld_ = lessComputerCombined_ = false;
             }));
         // 4. 监听 InputContext 销毁事件，自动清空 savedIc_ 避免野指针
         eventHandlers_.push_back(
@@ -376,6 +450,12 @@ public:
                 EventWatcherPhase::Default,
                 [this](Event &event) {
                     auto &icEvent = static_cast<InputContextEvent &>(event);
+                    if (icEvent.inputContext() == previewIc_) {
+                        clearPreview(false); // never call into a dying frontend
+                    } else if (previewIc_) {
+                        const auto source = dictationTargets_.find(previewTicket_);
+                        if (source != dictationTargets_.end() && source->second == icEvent.inputContext()) clearPreview();
+                    }
                     if (icEvent.inputContext() == savedIc_) {
                         savedIc_ = nullptr;
                     }
@@ -392,7 +472,14 @@ public:
                     }
                     for (auto it = dictationTargets_.begin(); it != dictationTargets_.end();) {
                         if (it->second == icEvent.inputContext()) {
-                            dictationEpoch_.erase(it->first);
+                            // Qt and browser clients can recreate an IC between capture and
+                            // final delivery. Keep no pointer, program or surrounding text.
+                            if (followEligible_.erase(it->first) && !materialTargets_.count(it->first) &&
+                                !it->second->capabilityFlags().testAny(followBlockedFlags()) &&
+                                detachedLocal_.size() < 256) {
+                                detachedLocal_[it->first] = std::chrono::steady_clock::now() + std::chrono::minutes(5);
+                            }
+                            dictationFocus_.erase(it->first);
                             dictationInitial_.erase(it->first);
                             materialTargets_.erase(it->first);
                             it = dictationTargets_.erase(it);
@@ -405,13 +492,14 @@ public:
         FCITX_LOGC(openless, Info) << "OpenLess plugin loaded";
     }
 
-    ~OpenLess() = default;
+    ~OpenLess() override { clearPreview(); }
 
     // Let the focused shortcut editor receive the physical events unchanged.
     // Unique-name lifetime, not a sticky global boolean, handles a crashed UI backend.
     void beginShortcutCapture() {
         captureOwner_ = currentMessage()->sender();
         dictationTriggerHeld_ = switchStyleHeld_ = skipAutoStyleHeld_ = false;
+        lessComputerHeld_ = lessComputerCombined_ = false;
         captureWatch_ = captureWatcher_->watchService(captureOwner_,
             [this](const std::string &name, const std::string &, const std::string &owner) {
                 if (name == captureOwner_ && owner.empty()) captureOwner_.clear();
@@ -526,18 +614,30 @@ public:
         return captureDictationContext(ticket, savedIc_);
     }
 
+    static CapabilityFlags followBlockedFlags() {
+        return CapabilityFlags(CapabilityFlag::PasswordOrSensitive) | CapabilityFlag::Disable | CapabilityFlag::Terminal;
+    }
+
     bool captureDictationContext(const std::string &ticket, InputContext *ic) {
-        if (ticket.empty() || !ic || retiredDictationTickets_.count(ticket) ||
+        const auto now = std::chrono::steady_clock::now();
+        for (auto it = detachedLocal_.begin(); it != detachedLocal_.end();) {
+            if (it->second <= now) it = detachedLocal_.erase(it);
+            else ++it;
+        }
+        if (ticket.empty() || !ic || retiredDictationTickets_.count(ticket) || detachedLocal_.count(ticket) ||
             dictationTargets_.size() >= 256 ||
             ic->capabilityFlags().testAny(fcitx::CapabilityFlag::PasswordOrSensitive)) {
             return false;
         }
         // A session keeps its own native target even when later key events
-        // update savedIc_. Destruction invalidates the ticket instead of
-        // redirecting the remaining transcript to a different application.
+        // update savedIc_. Only local final delivery may use a detached ticket.
         if (!dictationTargets_.emplace(ticket, ic).second) return false;
+        if (!ic->capabilityFlags().testAny(followBlockedFlags()) && ordinaryProgram(ic->program())) {
+            followEligible_.insert(ticket);
+        }
         dictationInitial_[ticket] = materialPosition(ic);
-        dictationEpoch_[ticket] = focusEpoch_;
+        const bool focused = ic == focusedInputContext();
+        dictationFocus_[ticket] = {focused, focused && withoutSurrounding(ic)};
         return true;
     }
 
@@ -575,13 +675,224 @@ public:
         return surroundingTextFor(found == dictationTargets_.end() ? nullptr : found->second);
     }
 
+    // One focused inline composition, never a committed partial. Fcitx uses
+    // toStringForCommit on focus loss; DontCommit also protects event ordering
+    // where the frontend handles focus loss before our watcher runs.
+    static TextFormatFlags previewFormat() {
+        return TextFormatFlags(TextFormatFlag::DontCommit) | TextFormatFlag::Underline;
+    }
+    bool ownsPreview(InputContext *ic) const {
+        if (!ic || ic != previewIc_) return false;
+        const auto &shown = ic->inputPanel().clientPreedit();
+        return shown.size() == 1 && shown.stringAt(0) == previewText_ &&
+            shown.formatAt(0) == previewFormat() && shown.cursor() == static_cast<int>(previewText_.size());
+    }
+    void clearPreview(bool notify = true) {
+        auto *ic = previewIc_;
+        const bool ours = ownsPreview(ic);
+        previewIc_ = nullptr;
+        previewOriginal_ = false;
+        previewTicket_.clear();
+        previewText_.clear();
+        if (ours) {
+            ic->inputPanel().setClientPreedit(Text{});
+            if (notify) ic->updatePreedit();
+        }
+    }
+    static bool composing(InputContext *ic) {
+        const auto &panel = ic->inputPanel();
+        return !panel.preedit().empty() || panel.candidateList() ||
+            !panel.auxUp().empty() || !panel.auxDown().empty();
+    }
+    void onDictationFocusOut(InputContext *lost) {
+        // Independent focus groups can overlap. Keep continuity only for an
+        // unaffected editor with the exact captured caret; never restore it.
+        for (auto &[ticket, focus] : dictationFocus_) {
+            if (!focus.continuous) continue;
+            auto *source = dictationTargets_.at(ticket);
+            if (source == lost || !source->hasFocus() || !followEligible_.count(ticket) ||
+                source->capabilityFlags().testAny(followBlockedFlags())) {
+                focus.continuous = false;
+                continue;
+            }
+            const auto &before = dictationInitial_.at(ticket);
+            const auto &now = source->surroundingText();
+            focus.continuous = before.valid && before.cursor == before.anchor && now.isValid() &&
+                now.cursor() == before.cursor && now.anchor() == before.anchor && now.text() == before.text;
+        }
+    }
+    bool originalFocus(const std::string &ticket) {
+        const auto source = dictationTargets_.find(ticket);
+        const auto focus = dictationFocus_.find(ticket);
+        return source != dictationTargets_.end() && focus != dictationFocus_.end() &&
+            focus->second.continuous && source->second == focusedInputContext();
+    }
+    // A client without surrounding-text support can still display DontCommit
+    // preedit. A lost, oversized or advertised-but-missing snapshot is different.
+    static bool withoutSurrounding(InputContext *ic) {
+        const auto &s = ic->surroundingText();
+        return !ic->capabilityFlags().testAny(CapabilityFlag::SurroundingText) &&
+            !s.isValid() && s.text().empty() && !s.cursor() && !s.anchor();
+    }
+    bool previewWithoutSurrounding(const std::string &ticket, InputContext *ic) {
+        return followEligible_.count(ticket) && originalFocus(ticket) &&
+            dictationFocus_.at(ticket).startedWithoutSurrounding && withoutSurrounding(ic);
+    }
+    bool previewPositionMatches(const std::string &ticket, InputContext *ic, bool original) {
+        const auto &s = ic->surroundingText();
+        if (s.cursor() != s.anchor()) return false;
+        if (!s.isValid()) return previewWithoutSurrounding(ticket, ic);
+        if (!original) return true;
+        const auto &initial = dictationInitial_.at(ticket);
+        return initial.valid && initial.cursor == s.cursor() && initial.anchor == s.anchor() &&
+            initial.text == s.text();
+    }
+    bool updateOriginalDictationPreedit(const std::string &ticket, const std::string &text) {
+        if (!text.empty() && !originalFocus(ticket)) {
+            if (previewTicket_ == ticket) clearPreview();
+            return false;
+        }
+        return updateDictationPreeditImpl(ticket, text, true);
+    }
+    bool updateDictationPreedit(const std::string &ticket, const std::string &text) {
+        return updateDictationPreeditImpl(ticket, text, false);
+    }
+    bool updateDictationPreeditImpl(const std::string &ticket, const std::string &text, bool original) {
+        const auto source = dictationTargets_.find(ticket);
+        if (source == dictationTargets_.end() || materialTargets_.count(ticket)) return false;
+        if (text.empty()) {
+            if (previewTicket_ == ticket) clearPreview();
+            return true;
+        }
+        if (previewIc_ && previewTicket_ != ticket) return false;
+        auto *ic = focusedInputContext();
+        const auto blocked = followBlockedFlags();
+        // Generic preedit can resume in the same IC with a snapshot. It may
+        // neither follow focus to another window nor revive a snapshotless draft.
+        if (!ic || source->second != ic ||
+            (!dictationInitial_.at(ticket).valid && !dictationFocus_.at(ticket).continuous) ||
+            ic->capabilityFlags().testAny(blocked) || !ic->capabilityFlags().testAny(CapabilityFlag::Preedit) ||
+            !ordinaryProgram(ic->program()) ||
+            (previewIc_ && previewIc_ != ic) || composing(ic) ||
+            (!ic->inputPanel().clientPreedit().empty() && !ownsPreview(ic)) ||
+            text.size() > 256 * 1024 || text.find('\0') != std::string::npos ||
+            utf8::lengthValidated(text) == utf8::INVALID_LENGTH) {
+            clearPreview();
+            return false;
+        }
+        MaterialPosition checked;
+        if (!previewPositionMatches(ticket, ic, original) ||
+            (ic->surroundingText().isValid() && !replaceMaterialPosition(materialPosition(ic), "", checked))) {
+            clearPreview();
+            return false;
+        }
+        Text shown(text, previewFormat());
+        shown.setCursor(static_cast<int>(text.size()));
+        previewIc_ = ic;
+        previewOriginal_ = original;
+        previewTicket_ = ticket;
+        previewText_ = text;
+        ic->inputPanel().setClientPreedit(shown);
+        ic->updatePreedit();
+        return true;
+    }
+
+    // Only local, final plain dictation may follow focus. Resolve and dispatch
+    // on the same Fcitx event turn: no second DBus commit or program-name race.
+    bool commitLocalDictationTarget(const std::string &ticket, const std::string &text) {
+        return commitFinalDictation(ticket, text, true);
+    }
+    bool commitOriginalDictationTarget(const std::string &ticket, const std::string &text) {
+        return commitFinalDictation(ticket, text, false);
+    }
+    bool commitFinalDictation(const std::string &ticket, const std::string &text, bool follow) {
+        if (previewTicket_ == ticket) clearPreview();
+        const auto source = dictationTargets_.find(ticket);
+        const auto initial = dictationInitial_.find(ticket);
+        const auto focus = dictationFocus_.find(ticket);
+        const auto reject = [](const char *reason) {
+            FCITX_LOGC(openless, Warn) << "CommitLocalDictationTarget rejected: " << reason;
+            return false;
+        };
+        if (materialTargets_.count(ticket)) return reject("material_ticket");
+        if (!follow && !originalFocus(ticket)) return reject("original_focus_lost");
+        auto *original = source == dictationTargets_.end() ? nullptr : source->second;
+        if (!original) {
+            const auto detached = detachedLocal_.find(ticket);
+            if (detached == detachedLocal_.end()) return reject("target_missing");
+            if (detached->second <= std::chrono::steady_clock::now()) return reject("target_expired");
+        } else if (initial == dictationInitial_.end() || focus == dictationFocus_.end()) {
+            return reject("snapshot_missing");
+        }
+        auto *current = focusedInputContext();
+        if (!current) return reject("focus_unavailable_or_sensitive");
+        if (composing(current) || !current->inputPanel().clientPreedit().empty()) return reject("composing");
+        const auto blocked = CapabilityFlags(CapabilityFlag::PasswordOrSensitive) | CapabilityFlag::Disable;
+        if ((original && original->capabilityFlags().testAny(blocked)) ||
+            current->capabilityFlags().testAny(blocked)) return reject("blocked_context");
+        const auto &s = current->surroundingText();
+        const bool sameContext = original == current;
+        const bool unchanged = sameContext && focus->second.continuous &&
+            !initial->second.oversized && s.text().size() <= 256 * 1024 &&
+            sameDictationPosition(initial->second, materialPosition(current));
+        if (!unchanged) {
+            // A large document has no retained text snapshot. Require the same
+            // continuously focused context and captured caret in strict mode.
+            if (!follow && (!initial->second.oversized || s.text().size() <= 256 * 1024 ||
+                !s.isValid() || initial->second.cursor != s.cursor() || initial->second.anchor != s.anchor()))
+                return reject("original_position_changed");
+            if ((original && !followEligible_.count(ticket)) || !ordinaryProgram(current->program()) ||
+                current->capabilityFlags().testAny(followBlockedFlags())) return reject("unsafe_follow");
+            if (!s.isValid()) {
+                // Only explicit local delivery may resume in the same IC without
+                // a snapshot. Never infer a caret in a different IC.
+                if (!sameContext || !focus->second.startedWithoutSurrounding || !withoutSurrounding(current))
+                    return reject("caret_unavailable");
+            } else {
+                if (s.cursor() != s.anchor()) return reject("new_selection");
+                // For plain insertion only, validate in place even when the
+                // document is too large to retain as a replacement snapshot.
+                const auto length = utf8::lengthValidated(s.text());
+                if (length == utf8::INVALID_LENGTH || s.cursor() > length) return reject("invalid_caret");
+            }
+        }
+        if (text.size() > 256 * 1024 || text.find('\0') != std::string::npos ||
+            utf8::lengthValidated(text) == utf8::INVALID_LENGTH) return reject("invalid_payload");
+        cancelDictationTarget(ticket); // consume before dispatch, including reentrant calls
+        current->commitString(text);
+        return true;
+    }
+
     bool commitDictationTarget(const std::string &ticket, const std::string &text) {
+        if (previewTicket_ == ticket) clearPreview();
         auto found = dictationTargets_.find(ticket);
-        if (found == dictationTargets_.end() || !found->second->hasFocus() ||
-            found->second->capabilityFlags().testAny(fcitx::CapabilityFlag::PasswordOrSensitive) ||
-            dictationEpoch_[ticket] != focusEpoch_ || text.size() > 256*1024 ||
-            text.find('\0') != std::string::npos || utf8::lengthValidated(text) == utf8::INVALID_LENGTH) return false;
-        found->second->commitString(text);
+        const auto captured = dictationInitial_.find(ticket);
+        // Fixed reason codes only: never log a ticket, program, offset or payload.
+        const auto reject = [](const char *reason) {
+            FCITX_LOGC(openless, Warn) << "CommitDictationTarget rejected: " << reason;
+            return false;
+        };
+        if (found == dictationTargets_.end()) return reject("target_missing");
+        if (found->second->capabilityFlags().testAny(fcitx::CapabilityFlag::PasswordOrSensitive))
+            return reject("sensitive");
+        if (captured == dictationInitial_.end()) return reject("snapshot_missing");
+        if (materialTargets_.count(ticket)) return reject("material_ticket");
+        if (dictationFocus_.at(ticket).refocused) return reject("target_refocused");
+        // Legacy background delivery requires a real snapshot. Two missing
+        // snapshots prove nothing about a field after focus has changed.
+        if (!captured->second.valid) return commitOriginalDictationTarget(ticket, text);
+        const auto current = materialPosition(found->second);
+        if (!sameMaterialPosition(captured->second, current)) {
+            if (!current.valid) return reject("surrounding_lost");
+            if (captured->second.text != current.text) return reject("surrounding_changed");
+            return reject("range_changed");
+        }
+        if (text.size() > 256 * 1024) return reject("payload_too_large");
+        if (text.find('\0') != std::string::npos) return reject("payload_nul");
+        if (utf8::lengthValidated(text) == utf8::INVALID_LENGTH) return reject("payload_invalid_utf8");
+        auto *ic = found->second;
+        cancelDictationTarget(ticket); // consume before the frontend can reenter
+        ic->commitString(text);
         return true;
     }
 
@@ -590,6 +901,7 @@ public:
     // original surrounding range and consumes the ticket before dispatch.
     bool captureAskTarget(const std::string &ticket) {
         if (!captureFocusedDictationTarget(ticket)) return false;
+        followEligible_.erase(ticket);
         const auto &position = dictationInitial_.at(ticket);
         MaterialPosition checked;
         if (!replaceMaterialPosition(position, "", checked)) {
@@ -641,21 +953,25 @@ public:
     }
 
     bool cancelDictationTarget(const std::string &ticket) {
+        if (previewTicket_ == ticket) clearPreview();
         if (retiredDictationTickets_.insert(ticket).second) {
             retiredDictationOrder_.push_back(ticket);
             while (retiredDictationOrder_.size() > 1024) { retiredDictationTickets_.erase(retiredDictationOrder_.front()); retiredDictationOrder_.pop_front(); }
         }
-        dictationEpoch_.erase(ticket);
+        dictationFocus_.erase(ticket);
         dictationInitial_.erase(ticket);
         materialTargets_.erase(ticket);
-        return dictationTargets_.erase(ticket) > 0;
+        followEligible_.erase(ticket);
+        const bool detached = detachedLocal_.erase(ticket) > 0;
+        return dictationTargets_.erase(ticket) > 0 || detached;
     }
 
     bool beginMaterialDelivery(const std::string &ticket) {
+        if (previewTicket_ == ticket) clearPreview();
         const auto target = dictationTargets_.find(ticket);
         const auto captured = dictationInitial_.find(ticket);
         if (target == dictationTargets_.end() || captured == dictationInitial_.end() ||
-            !target->second->hasFocus() || !sameMaterialPosition(captured->second, materialPosition(target->second))) return false;
+            !sameMaterialPosition(captured->second, materialPosition(target->second))) return false;
         materialTargets_[ticket] = {captured->second, captured->second, 0};
         return true;
     }
@@ -665,7 +981,7 @@ public:
     int32_t materialTargetStatus(const std::string &ticket) {
         const auto target = dictationTargets_.find(ticket);
         const auto found = materialTargets_.find(ticket);
-        if (target == dictationTargets_.end() || found == materialTargets_.end() || !target->second->hasFocus()) return -1;
+        if (target == dictationTargets_.end() || found == materialTargets_.end()) return -1;
         auto &state = found->second;
         const auto current = materialPosition(target->second);
         if (sameMaterialPosition(state.expected, current)) { state.pending = 0; return 1; }
@@ -967,6 +1283,24 @@ public:
         persistRawHotkey("OpenApp", sym, states);
     }
 
+    void setLessComputerHotkeyRaw(uint32_t sym, uint32_t states) {
+        lessComputerRawSym_ = sym;
+        lessComputerRawStates_ = states;
+        persistRawHotkey("LessComputer", sym, states);
+    }
+
+    void setLessComputerPanelHotkeyRaw(uint32_t sym, uint32_t states) {
+        lessComputerPanelRawSym_ = sym;
+        lessComputerPanelRawStates_ = states;
+        persistRawHotkey("LessComputerPanel", sym, states);
+    }
+
+    void setLessComputerQuickHotkeyRaw(uint32_t sym, uint32_t states) {
+        lessComputerQuickRawSym_ = sym;
+        lessComputerQuickRawStates_ = states;
+        persistRawHotkey("LessComputerQuick", sym, states);
+    }
+
     void setStylePackHotkeys(
         const std::vector<dbus::DBusStruct<std::string, uint32_t, uint32_t>> &bindings) {
         stylePackHotkeys_.clear();
@@ -1032,7 +1366,11 @@ public:
     /// 只在 surrounding text 不可用时调用；读回后尽力恢复原剪贴板（Wayland 下
     /// 只有拥有键盘焦点的客户端能真正写选区，所以恢复是 best-effort）。
     static bool syntheticCopyAllowed(const std::string &program, const char *optIn) {
-        if (!optIn || std::string(optIn) != "1" || program.empty()) {
+        return optIn && std::string(optIn) == "1" && ordinaryProgram(program);
+    }
+
+    static bool ordinaryProgram(const std::string &program) {
+        if (program.find_first_not_of(" \t\r\n") == std::string::npos) {
             return false;
         }
         std::string lowered = program;
@@ -1041,7 +1379,8 @@ public:
         static const std::vector<std::string> blocked = {
             "terminal", "konsole", "alacritty", "kitty", "kgx", "wezterm",
             "foot", "xterm", "urxvt", "tilix", "terminator", "contour", "rio",
-            "guake", "yakuake", "putty", "tmux", "screen",
+            "guake", "yakuake", "putty", "tmux", "screen", "suckless.st",
+            "ghostty", "ptyxis", "tabby", "terminology", "cosmic-term", "warp", "eterm", "mlterm", "rxvt",
             "keepass", "1password", "bitwarden", "lastpass", "dashlane",
         };
         const auto basename = lowered.substr(lowered.find_last_of('/') + 1);
@@ -1133,6 +1472,10 @@ public:
     FCITX_OBJECT_VTABLE_METHOD(dictationTargetProgram, "DictationTargetProgram", "s", "s");
     FCITX_OBJECT_VTABLE_METHOD(focusedInputProgram, "GetFocusedInputProgram", "", "s");
     FCITX_OBJECT_VTABLE_METHOD(dictationTargetSurrounding, "DictationTargetSurrounding", "s", "s");
+    FCITX_OBJECT_VTABLE_METHOD(updateDictationPreedit, "UpdateDictationPreedit", "ss", "b");
+    FCITX_OBJECT_VTABLE_METHOD(commitOriginalDictationTarget, "CommitOriginalDictationTarget", "ss", "b");
+    FCITX_OBJECT_VTABLE_METHOD(updateOriginalDictationPreedit, "UpdateOriginalDictationPreedit", "ss", "b");
+    FCITX_OBJECT_VTABLE_METHOD(commitLocalDictationTarget, "CommitLocalDictationTarget", "ss", "b");
     FCITX_OBJECT_VTABLE_METHOD(commitDictationTarget, "CommitDictationTarget", "ss", "b");
     FCITX_OBJECT_VTABLE_METHOD(cancelDictationTarget, "CancelDictationTarget", "s", "b");
     FCITX_OBJECT_VTABLE_METHOD(captureAskTarget, "CaptureAskTarget", "s", "b");
@@ -1161,6 +1504,9 @@ public:
     FCITX_OBJECT_VTABLE_METHOD(setSwitchStyleHotkeyRaw, "SetSwitchStyleHotkeyRaw", "uu", "");
     FCITX_OBJECT_VTABLE_METHOD(setSkipAutoStyleHotkeyRaw, "SetSkipAutoStyleHotkeyRaw", "uu", "");
     FCITX_OBJECT_VTABLE_METHOD(setOpenAppHotkeyRaw, "SetOpenAppHotkeyRaw", "uu", "");
+    FCITX_OBJECT_VTABLE_METHOD(setLessComputerHotkeyRaw, "SetLessComputerHotkeyRaw", "uu", "");
+    FCITX_OBJECT_VTABLE_METHOD(setLessComputerPanelHotkeyRaw, "SetLessComputerPanelHotkeyRaw", "uu", "");
+    FCITX_OBJECT_VTABLE_METHOD(setLessComputerQuickHotkeyRaw, "SetLessComputerQuickHotkeyRaw", "uu", "");
     FCITX_OBJECT_VTABLE_METHOD(setStylePackHotkeys, "SetStylePackHotkeys", "a(suu)", "");
     FCITX_OBJECT_VTABLE_METHOD(getSelectionText, "GetSelectionText", "", "s");
     FCITX_OBJECT_VTABLE_METHOD(getSurroundingText, "GetSurroundingText", "", "s");
@@ -1175,6 +1521,10 @@ public:
     FCITX_OBJECT_VTABLE_SIGNAL(switchStyleEvent, "SwitchStyleEvent", "uub");
     FCITX_OBJECT_VTABLE_SIGNAL(skipAutoStyleEvent, "SkipAutoStyleEvent", "uub");
     FCITX_OBJECT_VTABLE_SIGNAL(openAppEvent, "OpenAppEvent", "uub");
+    FCITX_OBJECT_VTABLE_SIGNAL(lessComputerEvent, "LessComputerEvent", "uub");
+    FCITX_OBJECT_VTABLE_SIGNAL(lessComputerCombinedEvent, "LessComputerCombinedEvent", "uub");
+    FCITX_OBJECT_VTABLE_SIGNAL(lessComputerPanelEvent, "LessComputerPanelEvent", "uub");
+    FCITX_OBJECT_VTABLE_SIGNAL(lessComputerQuickEvent, "LessComputerQuickEvent", "uub");
     FCITX_OBJECT_VTABLE_SIGNAL(stylePackHotkeyEvent, "StylePackHotkeyEvent", "uub");
 
     Instance *instance() { return instance_; }
@@ -1228,6 +1578,9 @@ public:
         loadRawHotkey(raw, "SwitchStyle", switchStyleRawSym_, switchStyleRawStates_);
         loadRawHotkey(raw, "SkipAutoStyle", skipAutoStyleRawSym_, skipAutoStyleRawStates_);
         loadRawHotkey(raw, "OpenApp", openAppRawSym_, openAppRawStates_);
+        loadRawHotkey(raw, "LessComputer", lessComputerRawSym_, lessComputerRawStates_);
+        loadRawHotkey(raw, "LessComputerPanel", lessComputerPanelRawSym_, lessComputerPanelRawStates_);
+        loadRawHotkey(raw, "LessComputerQuick", lessComputerQuickRawSym_, lessComputerQuickRawStates_);
         stylePackHotkeys_.clear();
         if (auto *countValue = raw.valueByPath("StylePackHotkeyCount")) {
             const auto count = std::min<size_t>(
@@ -1360,15 +1713,21 @@ private:
         unsigned int anchor;
         bool surroundingValid;
     };
-    struct MaterialPosition { std::string text; unsigned cursor = 0; unsigned anchor = 0; bool valid = false; };
+    struct MaterialPosition { std::string text; unsigned cursor = 0; unsigned anchor = 0; bool valid = false; bool oversized = false; };
     struct MaterialState { MaterialPosition expected; MaterialPosition before; int pending = 0; };
     static MaterialPosition materialPosition(InputContext *context) {
         const auto &s = context->surroundingText();
-        if (s.text().size() > 256 * 1024) return {}; // Bounded local continuity proof; otherwise recover through clipboard.
+        if (s.text().size() > 256 * 1024) return {{}, s.cursor(), s.anchor(), false, true}; // Not a missing surrounding-text capability.
         return {s.text(), s.cursor(), s.anchor(), s.isValid()};
     }
     static bool sameMaterialPosition(const MaterialPosition &a, const MaterialPosition &b) {
         return a.valid && b.valid && a.text == b.text && a.cursor == b.cursor && a.anchor == b.anchor;
+    }
+    // GTK3 Wayland clients may expose no surrounding text. Ordinary dictation
+    // still has an invocation-bound native input context, while material and
+    // selection replacement continue to require a valid continuity proof.
+    static bool sameDictationPosition(const MaterialPosition &captured, const MaterialPosition &current) {
+        return (!captured.valid && !current.valid) || sameMaterialPosition(captured, current);
     }
     static bool replaceMaterialPosition(const MaterialPosition &before, const std::string &text, MaterialPosition &after) {
         const auto length = utf8::lengthValidated(before.text);
@@ -1411,6 +1770,9 @@ private:
             {"switch_style", switchStyleRawSym_, switchStyleRawStates_},
             {"skip_auto_style", skipAutoStyleRawSym_, skipAutoStyleRawStates_},
             {"open_app", openAppRawSym_, openAppRawStates_},
+            {"less_computer", lessComputerRawSym_, lessComputerRawStates_},
+            {"less_computer_panel", lessComputerPanelRawSym_, lessComputerPanelRawStates_},
+            {"less_computer_quick", lessComputerQuickRawSym_, lessComputerQuickRawStates_},
         };
         if (hasCustomDictationKey_) {
             entries.push_back({"dictation_custom",
@@ -1542,6 +1904,14 @@ private:
     bool skipAutoStyleCombined_ = false;
     uint32_t openAppRawSym_;
     uint32_t openAppRawStates_;
+    uint32_t lessComputerRawSym_;
+    uint32_t lessComputerRawStates_;
+    uint32_t lessComputerPanelRawSym_;
+    uint32_t lessComputerPanelRawStates_;
+    uint32_t lessComputerQuickRawSym_;
+    uint32_t lessComputerQuickRawStates_;
+    bool lessComputerHeld_ = false;
+    bool lessComputerCombined_ = false;
     std::vector<std::tuple<std::string, uint32_t, uint32_t>> stylePackHotkeys_;
     Key customDictationKey_;
     bool hasCustomDictationKey_;
@@ -1550,8 +1920,13 @@ private:
     std::string captureOwner_;
     openless_hotkeys::CaptureKeys captureKeys_;
     openless_hotkeys::PressLatch physicalDictation_, physicalTranslation_;
-    uint64_t focusEpoch_ = 0;
-    std::unordered_map<std::string,uint64_t> dictationEpoch_;
+    InputContext *previewIc_ = nullptr;
+    bool previewOriginal_ = false;
+    std::string previewTicket_, previewText_;
+    struct DictationFocus { bool continuous; bool startedWithoutSurrounding; bool refocused = false; };
+    std::unordered_map<std::string, DictationFocus> dictationFocus_;
+    std::unordered_set<std::string> followEligible_;
+    std::unordered_map<std::string, std::chrono::steady_clock::time_point> detachedLocal_;
     bool dictationTriggerHeld_;
     bool dictationTriggerCombined_;
     /// 近似未命中诊断日志的限速时间戳（见 logHotkeyNearMiss）。

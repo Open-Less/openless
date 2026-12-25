@@ -53,6 +53,7 @@ pub struct Settings {
     keys: shortcuts::Shortcuts,
     remote: remote::Remote,
     mic: microphone::Microphone,
+    general: general::General,
     pub(crate) privacy: privacy::Privacy,
     preview: Option<Entity<crate::capsule::Preview>>,
     pub result_index: usize,
@@ -142,7 +143,8 @@ impl Workspace {
             self.load_devices(cx)
         }
         if page.id == "phone" {
-            self.load_pairing_code(false, cx)
+            self.load_pairing_code(false, cx);
+            self.load_remote_aux(cx);
         }
         self.changed = Instant::now();
         cx.notify();
@@ -182,7 +184,8 @@ impl Workspace {
                 if status.running {
                     self.settings.remote.error = None;
                     self.resolve_notification("remote-input-failed", cx);
-                    self.load_pairing_code(false, cx)
+                    self.load_pairing_code(false, cx);
+                    self.load_remote_aux(cx)
                 } else {
                     self.settings.remote.leave()
                 }
@@ -231,11 +234,6 @@ impl Workspace {
         if !self.input_value("search", cx).is_empty() {
             self.reset_input("search");
             self.settings.focus_search = true;
-        } else if self.settings.section == "advanced"
-            && self.settings.sub == "voiceEnhancement"
-            && self.settings.advanced.detailed_dsp
-        {
-            self.settings.advanced.detailed_dsp = false;
         } else if self.channel_header().is_some() {
             self.before_channel_change(services::Next::List, cx);
         } else if !self.settings.sub.is_empty() && self.settings.section != "services" {
@@ -595,18 +593,6 @@ impl Workspace {
                 body,
             )
         };
-        let dsp = !searching
-            && section == "advanced"
-            && id == "voiceEnhancement"
-            && self.settings.advanced.detailed_dsp;
-        let (title, desc) = if dsp {
-            (
-                self.t("settings.recording.dsp.title"),
-                self.t("settings.recording.dsp.description"),
-            )
-        } else {
-            (title, desc)
-        };
         let editing = !searching && self.channel_header().is_some();
         let (title, desc) = if editing {
             self.channel_header().unwrap()
@@ -627,7 +613,7 @@ impl Workspace {
         let scroll_id = if searching {
             "settings-results".to_owned()
         } else {
-            format!("settings-{section}-{id}-{editing}-{dsp}")
+            format!("settings-{section}-{id}-{editing}")
         };
         col()
             .size_full()

@@ -131,15 +131,27 @@ impl Clipboard {
         }
         None
     }
-    pub fn read(&mut self) -> Option<Snapshot> {
+    pub fn read(&mut self) -> Option<Snapshot> { self.read_mode(None) }
+    // Outer None: local collector. Some(None): no payload, establish selection baseline.
+    pub(super) fn read_mode(&mut self, remote: Option<Option<u64>>) -> Option<Snapshot> {
         self.pump();
         let owner = self.connection.get_selection_owner(self.selection).ok()?.reply().ok()?.owner;
         self.pump();
         let revision = self.revision;
+        if super::remote_metadata_only(remote, revision) {
+            return Some(Snapshot { revision, own: false, content: None });
+        }
         if owner == self.window || owner == 0 { return Some(Snapshot { revision, own: owner == self.window, content: None }); }
         let available = self.receive(self.targets)?;
         let atoms = available.as_chunks::<4>().0.iter().map(|a| u32::from_ne_bytes(*a)).collect::<Vec<_>>();
         if atoms.contains(&self.own) { return Some(Snapshot { revision, own: true, content: None }); }
+        if remote.is_some() {
+            if atoms.len() > 32 || available.len() % 4 != 0 { return None; }
+            for atom in &atoms {
+                let name = self.connection.get_atom_name(*atom).ok()?.reply().ok()?.name;
+                if !super::remote_format(std::str::from_utf8(&name).ok()?) { return None; }
+            }
+        }
         let mut selected = None;
         for mime in ["text/uri-list", "image/png", "image/jpeg", "image/tiff", "UTF8_STRING", "text/plain;charset=utf-8", "text/plain"] {
             let atom = self.connection.intern_atom(false, mime.as_bytes()).ok()?.reply().ok()?.atom;

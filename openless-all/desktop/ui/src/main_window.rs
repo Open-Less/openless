@@ -93,11 +93,26 @@ pub(super) fn visible(w: &Window, show: bool) {
 }
 
 #[cfg(target_os = "linux")]
-pub(super) fn visible(w: &Window, show: bool) {
+pub(super) fn visible(w: &mut Window, show: bool) {
+    // GPUI on Linux has no unmap/hide primitive: Wayland surfaces are mapped
+    // on creation and X11 MapWindow/UnmapWindow is not exposed on Window.
+    // The previous implementation called minimize_window() here, so every
+    // "hide" (tray close interception, silent start) silently became a
+    // minimize-to-taskbar. Closing/hiding must destroy the window instead;
+    // callers recreate it on demand via open_main/activate_main. Showing is
+    // a no-op because a live Linux window is already mapped by GPUI.
     if !show {
-        w.minimize_window()
+        w.remove_window();
     }
 }
+
+/// Whether Linux has no live-window hide primitive, so "hidden" windows are
+/// actually destroyed and must be recreated rather than re-shown.
+#[cfg(target_os = "linux")]
+pub(super) const DESTROYS_WINDOW_TO_HIDE: bool = true;
+
+#[cfg(not(target_os = "linux"))]
+pub(super) const DESTROYS_WINDOW_TO_HIDE: bool = false;
 
 #[cfg(windows)]
 pub(super) fn fit_work_area(mut bounds: gpui::Bounds<gpui::Pixels>) -> gpui::Bounds<gpui::Pixels> {

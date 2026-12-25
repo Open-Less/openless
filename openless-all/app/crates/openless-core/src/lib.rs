@@ -8,6 +8,7 @@ extern crate self as openless_core;
 mod host_profiles;
 
 pub mod activity;
+pub mod desktop_apps;
 pub mod app_catalog;
 pub mod app_style_routing;
 pub mod input_scene;
@@ -169,7 +170,8 @@ pub mod contract {
         MarketplaceMyPackItem, MarketplaceQuery, MarketplaceUploadResult, MicrophoneDevice,
         OAuthDeviceFlow, OAuthPollResult, PlatformApi, ProviderApi, ProviderCheckResult,
         ProviderKind, ProviderModelsResult, ProviderRequest, QaApi, QaInput, QaMessage, QaPhase,
-        QaSnapshot, RemoteInputApi, RemoteInputConfig, RemoteInputStatus, SelectionApi,
+        QaSnapshot, RemoteInputApi, RemoteInputConfig, RemoteInputStatus, RemotePairedDevice,
+        SelectionApi,
         SelectionCapture, SelectionPhase, SelectionPolishRequest, SelectionSnapshot,
         SelectionVoiceApi, SelectionVoiceApplyOutcome, SelectionVoiceApplyTicket,
         SelectionVoiceDisposition, SelectionVoiceEditAction, SelectionVoiceEditPreviewResult,
@@ -376,8 +378,9 @@ pub use qa_service::QaService;
 pub use qa_service::standalone as ask;
 pub use remote_input_service::{
     constant_time_eq, finish_remote_input_connection, validate_pairing_pin, RemoteFrameCodec,
-    RemoteInputService, RemoteStreamSequence, REMOTE_INPUT_MAX_PCM_FRAME_BYTES,
-    REMOTE_INPUT_PAIRING_PIN_LEN,
+    RemoteInputService, RemoteStreamSequence, remote_pairing_qr_payload,
+    REMOTE_INPUT_MAX_PCM_FRAME_BYTES,
+    REMOTE_INPUT_MDNS_SERVICE_TYPE, REMOTE_INPUT_PAIRING_PIN_LEN,
 };
 pub use selection_voice_intent::SelectionVoiceIntent;
 pub use settings::*;
@@ -386,6 +389,11 @@ pub use shared_types::{
     CredentialsStatus, HotkeyMode, HotkeyStatus, PendingCorrection, PlatformCapabilities,
     SelectionPolishOutputMode, ShortcutBinding, UserPreferences,
     LOCAL_ASR_KEEP_LOADED_FOREVER_SECS,
+    default_linux_active_app_backend_priority, default_linux_insertion_backend_priority,
+    default_linux_overlay_backend_priority, default_linux_selection_backend_priority,
+    normalize_linux_active_app_backend_priority, normalize_linux_insertion_backend_priority,
+    normalize_linux_overlay_backend_priority, normalize_linux_selection_backend_priority,
+    LinuxActiveAppBackend, LinuxInsertionBackend, LinuxOverlayBackend, LinuxSelectionBackend,
 };
 pub use shortcut_types::{
     binding_from_legacy_trigger, binding_requires_mouse_hook, binding_requires_side_aware_hook,

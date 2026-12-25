@@ -6,6 +6,11 @@ mod keystroke;
 #[cfg(any(target_os = "linux", target_os = "freebsd"))]
 mod linux;
 
+/// Consult the host's live overlay policy when creating a new Wayland surface.
+/// Absent a policy, prefer layer-shell whenever the compositor advertises it.
+#[cfg(any(target_os = "linux", target_os = "freebsd"))]
+pub static WAYLAND_USE_LAYER_SHELL: std::sync::OnceLock<fn() -> bool> = std::sync::OnceLock::new();
+
 #[cfg(target_os = "macos")]
 mod mac;
 
@@ -112,7 +117,17 @@ pub(crate) fn current_platform(headless: bool) -> Rc<dyn Platform> {
 
     match guess_compositor() {
         #[cfg(feature = "wayland")]
-        "Wayland" => Rc::new(WaylandClient::new()),
+        "Wayland" => {
+            // OpenLess: a Wayland session always uses the native Wayland
+            // client. There is no XWayland fallback any more: Mutter has no
+            // `zwlr_layer_shell_v1`, so floating windows take the
+            // `xdg_toplevel` path inside the Wayland backend (see
+            // `wayland/window.rs`), while layer-shell compositors get a
+            // native layer surface. DISPLAY (XWayland) is left untouched
+            // for portals/clipboard; GPUI just never opens an X11 client
+            // on a Wayland session.
+            Rc::new(WaylandClient::new())
+        }
 
         #[cfg(feature = "x11")]
         "X11" => Rc::new(
@@ -1345,6 +1360,11 @@ pub struct PathPromptOptions {
     pub multiple: bool,
     /// The prompt to show to a user when selecting a path
     pub prompt: Option<SharedString>,
+    /// OpenLess: restrict selectable files to these extensions (without a
+    /// leading dot, case-insensitive), e.g. `["zip"]`. Empty means no
+    /// restriction (all files). Path validation in callers remains the
+    /// final guard; this only drives the native picker filter.
+    pub file_extensions: Vec<String>,
 }
 
 /// What kind of prompt styling to show

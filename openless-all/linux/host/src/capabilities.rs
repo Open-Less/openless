@@ -6,8 +6,6 @@ use openless_core::{
     PlatformCapabilities,
 };
 
-use crate::fcitx5_available;
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LinuxDesktopSession {
     X11,
@@ -45,7 +43,19 @@ impl LinuxCapabilitySnapshot {
                 platform: "linux".into(),
                 supports_desktop_hotkey: desktop && fcitx5_ready,
                 supports_tray: desktop && tray_available,
-                supports_overlay: session == LinuxDesktopSession::X11,
+                supports_overlay: crate::floating_window::floating_backend(
+                    wayland_display,
+                    x11_display,
+                    // Capability snapshots are pure functions of their
+                    // arguments (no live compositor probe). Session type
+                    // alone decides: any desktop session (Wayland via
+                    // layer-shell or the xdg-toplevel GNOME fallback, or
+                    // native X11) can show the native floating window;
+                    // the exact backend is resolved at window-creation
+                    // time by `floating_backend_for_environment`.
+                    None,
+                )
+                .supports_overlay(),
                 supports_ime_input: desktop && fcitx5_ready,
                 supports_local_asr: crate::local_asr::AVAILABLE,
                 supports_local_qwen3_mlx: false,
@@ -67,12 +77,20 @@ impl LinuxCapabilitySnapshot {
     pub fn detect(tray_available: bool) -> Self {
         let wayland = std::env::var("WAYLAND_DISPLAY").ok();
         let x11 = std::env::var("DISPLAY").ok();
-        Self::from_environment(
+        let plugin = crate::plugin_diagnostics();
+        let mut snapshot = Self::from_environment(
             wayland.as_deref(),
             x11.as_deref(),
-            fcitx5_available(),
+            plugin["loaded"] == true,
             tray_available,
-        )
+        );
+        snapshot.capabilities.supports_ime_input &= plugin["insertionReady"] == true;
+        // Desktop-hotkey support follows the same `loaded` gate as the
+        // runtime hotkey manager (see runtime/hotkeys.rs). The stricter
+        // `hotkeysReady` introspection summary stays a plugin diagnostic;
+        // gating capability on it reported "no hotkeys" for a loaded addon
+        // whose registration path tolerates older interfaces.
+        snapshot
     }
 }
 
@@ -84,6 +102,16 @@ pub struct LinuxPlatformApi {
 impl LinuxPlatformApi {
     pub fn new(capabilities: PlatformCapabilities) -> Self {
         Self { capabilities }
+    }
+}
+
+// Desktop Linux has no separate TCC-style grant. Probe the same filtered
+// capture sources as the picker; opening the stream remains authoritative.
+fn microphone_state(devices: &[MicrophoneDevice]) -> PermissionState {
+    if devices.is_empty() {
+        PermissionState::NoDevice
+    } else {
+        PermissionState::Granted
     }
 }
 
@@ -121,9 +149,10 @@ impl PlatformApi for LinuxPlatformApi {
     fn microphone_permission(
         &self,
     ) -> BoxFuture<'static, Result<PermissionSnapshot, BackendError>> {
-        Box::pin(async {
+        let devices = self.microphone_devices();
+        Box::pin(async move {
             Ok(PermissionSnapshot {
-                microphone: PermissionState::Unknown,
+                microphone: microphone_state(&devices.await?),
                 accessibility: PermissionState::Unsupported,
             })
         })
@@ -141,12 +170,8 @@ impl PlatformApi for LinuxPlatformApi {
     }
 
     fn request_microphone_permission(&self) -> BoxFuture<'static, Result<(), BackendError>> {
-        Box::pin(async {
-            Err(BackendError::new(
-                BackendErrorCode::Unsupported,
-                "Linux microphone permission is managed by the desktop audio portal",
-            ))
-        })
+        // No OS prompt to launch. The caller rechecks microphone_permission.
+        Box::pin(async { Ok(()) })
     }
 
     fn request_accessibility_permission(&self) -> BoxFuture<'static, Result<(), BackendError>> {
@@ -161,7 +186,7 @@ impl PlatformApi for LinuxPlatformApi {
     fn hotkey_status(&self) -> BoxFuture<'static, Result<HotkeyStatus, BackendError>> {
         Box::pin(async {
             #[cfg(target_os = "linux")]
-            let ready = tokio::task::spawn_blocking(fcitx5_available)
+            let ready = tokio::task::spawn_blocking(|| crate::plugin_diagnostics()["loaded"] == true)
                 .await
                 .map_err(|error| {
                     BackendError::new(
@@ -385,7 +410,32 @@ fn selectable_microphone(name: &str, _channels: u16) -> bool {
 
 #[cfg(all(test, target_os = "linux"))]
 mod microphone_filter_tests {
-    use super::{keep_microphone, parse_pulse_sources, selectable_microphone};
+    use super::{
+        keep_microphone, microphone_state, parse_pulse_sources, selectable_microphone,
+        LinuxPlatformApi, MicrophoneDevice, PermissionState, PlatformApi,
+    };
+
+    #[test]
+    fn permission_tracks_selectable_inputs() {
+        assert_eq!(microphone_state(&[]), PermissionState::NoDevice);
+        let input = MicrophoneDevice {
+            id: "cpal:0:USB".into(),
+            name: "USB".into(),
+            is_default: false,
+        };
+        assert_eq!(microphone_state(&[input]), PermissionState::Granted);
+    }
+
+    #[tokio::test]
+    #[ignore = "requires a desktop session with an available capture device"]
+    async fn desktop_input_is_granted_without_opening_a_stream() {
+        let api = LinuxPlatformApi::default();
+        api.request_microphone_permission().await.unwrap();
+        assert_eq!(
+            api.microphone_permission().await.unwrap().microphone,
+            PermissionState::Granted
+        );
+    }
 
     const PACTL_LIST_SOURCES: &str = "Source #57\n\
 \tName: alsa_output.pci-0000_01_00.1.pro-output-3.monitor\n\
@@ -575,7 +625,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn x11_and_wayland_have_explicitly_different_overlay_capabilities() {
+    fn x11_and_wayland_both_support_native_overlay_capabilities() {
         let x11 = LinuxCapabilitySnapshot::from_environment(None, Some(":0"), true, true);
         assert_eq!(x11.session, LinuxDesktopSession::X11);
         assert!(x11.capabilities.supports_overlay);
@@ -586,7 +636,9 @@ mod tests {
         let wayland =
             LinuxCapabilitySnapshot::from_environment(Some("wayland-0"), Some(":0"), false, false);
         assert_eq!(wayland.session, LinuxDesktopSession::Wayland);
-        assert!(!wayland.capabilities.supports_overlay);
+        // Wayland now has a native floating backend on every compositor:
+        // layer-shell where advertised, xdg-toplevel on GNOME/Mutter.
+        assert!(wayland.capabilities.supports_overlay);
         assert!(wayland.capabilities.supports_voice_edit);
         assert!(!wayland.capabilities.supports_desktop_hotkey);
         assert!(!wayland.capabilities.supports_auto_update);

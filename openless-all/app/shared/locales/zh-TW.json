@@ -1215,7 +1215,27 @@
     "deleteLearned": "刪除全部已收集的詞條（{{count}} 條）？",
     "deleteScope": "從本機詞庫刪除這些詞條？若已開啟加密同步，刪除可能同步到其他裝置。此操作無法復原。",
     "deleteIncomplete": "請重試以刪除剩餘的 {{count}} 條詞條。",
-    "deleted": "已刪除詞條"
+    "deleted": "已刪除詞條",
+    "summary": {
+      "title": "輸入法彙總",
+      "desc": "瀏覽專業詞彙、整庫匯入，並查看自動收集的輸入習慣詞條。",
+      "library": "專業詞庫",
+      "libraryHint": "來自 openless-core 的預設目錄。可將整庫匯入目前詞典，也可移除已匯入的詞彙。",
+      "importLibrary": "整庫匯入",
+      "removeLibrary": "移除詞庫",
+      "builtin": "內建",
+      "custom": "自訂",
+      "words": "{{count}} 個詞條",
+      "habits": "輸入習慣（自動收集）",
+      "habitsHint": "根據你的修改自動收集的高頻詞條。停用後仍會保留展示，但不再生效。",
+      "disable": "停用",
+      "enable": "啟用",
+      "delete": "刪除",
+      "searchPlaceholder": "搜尋詞庫與已收集詞條…",
+      "emptyHabits": "暫無已收集詞條，確認過的詞彙會出現在這裡。",
+      "emptySearch": "沒有符合結果。",
+      "habitsCount": "已收集 {{count}} 個詞條"
+    }
   },
   "style": {
     "kicker": "STYLE",
@@ -1388,6 +1408,7 @@
       "discardSwitchConfirm": "要捨棄目前未儲存修改，並切換到\"{{name}}\"嗎？",
       "derivativeBadge": "衍生自 @{{login}}",
       "resetBuiltinScope": "恢復「{{name}}」的預設設定並永久清除已儲存的自訂設定？若已開啟加密同步，重設可能同步到其他裝置。",
+      "notZip": "請選擇 ZIP 壓縮檔。",
       "deleteLocalScope": "從本機永久刪除「{{name}}」？若已開啟加密同步，刪除可能同步到其他裝置。市場上已發布的版本會保留。"
     }
   },
@@ -1888,7 +1909,8 @@
       "marketplaceDevLoginDesc": "標識上傳者身分，為空時無法上傳或按讚。",
       "startupAtBoot": "開機自啟",
       "startupAtBootDesc": "登入系統時自動啟動 OpenLess。",
-      "startupAtBootError": "開機自啟切換失敗：{{message}}"
+      "startupAtBootError": "開機自啟切換失敗：{{message}}",
+      "voiceActivationLinuxDesc": "Linux 本機語音命令喚醒聽寫：說「開始語音錄入」開始，說「完成語音錄入」結束。待機音訊只在本機記憶體處理，不會上傳或儲存；需要已安裝本機 Zipformer 模型。會增加耗電並保持麥克風指示燈亮起。"
     },
     "channels": {
       "backToList": "返回渠道列表",
@@ -2033,6 +2055,7 @@
         "opencode": "OpenCode Zen",
         "tencentTokenHub": "騰訊雲 TokenHub",
         "lmstudio": "LM Studio",
+        "ollama": "Ollama",
         "customChatCompletions": "自訂 · Chat Completions",
         "customResponses": "自訂 · Responses",
         "customMessages": "自訂 · Messages",
@@ -2541,7 +2564,26 @@
       "certSetupLink": "複製 iPhone 憑證連結",
       "waitingStart": "服務尚未啟動。請關閉開關再開啟一次，不要重啟軟體。",
       "starting": "正在啟動遠端輸入服務…",
-      "urlsStale": "這些地址來自上次執行，可能已經過期。"
+      "urlsStale": "這些地址來自上次執行，可能已經過期。",
+      "qrTitle": "Pair QR code",
+      "qrHint": "請用支援 openless-remote 的用戶端掃碼；瀏覽器請使用下方網址。二維碼含配對碼，請勿分享。",
+      "listenStateLabel": "Listening",
+      "listenRunning": "Listening on port {{port}} ({{count}} device(s) connected)",
+      "mdnsLabel": "mDNS discovery",
+      "mdnsOn": "Broadcasting {{service}} — phones on the same LAN can discover this computer",
+      "mdnsOff": "Not broadcasting (port 5353 unavailable) — connect via the IP addresses or QR code below",
+      "lanIpsLabel": "LAN addresses (all NICs)",
+      "noLanIp": "No LAN address detected — check your network connection",
+      "devicesTitle": "Paired devices (one-to-one)",
+      "deviceConnected": "Connected",
+      "deviceOffline": "Offline",
+      "clipboardSyncLabel": "Clipboard sync",
+      "clipboardSyncDesc": "When on, clipboard text syncs between this device and this computer (off by default)",
+      "revokeDevice": "Revoke",
+      "revokeDeviceConfirm": "要中斷「{{name}}」所在 IP 的所有連線嗎？此 IP 在更新配對碼或重新啟動程式前無法重新連線。",
+      "deviceRevoked": "Revoked access for “{{name}}”",
+      "noDevices": "No paired devices yet. Scan the QR code above with your phone to pair for the first time.",
+      "refreshQr": "Refresh pairing code"
     },
     "about": {
       "tagline": "自然說話，完美書寫",
@@ -2914,7 +2956,7 @@
     "testFailed": "測試失敗",
     "engineStatusLabel": "記憶體中的引擎",
     "engineLoaded": "已載入：{{model}}",
-    "engineUnloaded": "未載入（首次聽寫需先載入模型）",
+    "engineUnloaded": "未載入，會在首次聽寫時載入模型",
     "loadNow": "立即載入",
     "releaseNow": "立即釋放",
     "keepLoadedLabel": "保持載入多久",

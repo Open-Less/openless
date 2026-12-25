@@ -111,12 +111,25 @@ impl Render for HistoryDocumentView {
             {
                 Some(html.clone())
             } else {
-                let escaped: SharedString = text
-                    .replace('&', "&amp;")
-                    .replace('<', "&lt;")
-                    .replace('>', "&gt;")
-                    .replace('\n', "<br>")
-                    .into();
+                // GPUI's HTML renderer can merge adjacent text around bare
+                // breaks. Use block boundaries and retain intentional blanks.
+                // Copy still uses the unmodified transcript below.
+                let mut html = String::with_capacity(text.len());
+                for line in text.lines() {
+                    html.push_str("<p>");
+                    if line.is_empty() {
+                        html.push_str("&#160;");
+                    } else {
+                        html.push_str(
+                            &line
+                                .replace('&', "&amp;")
+                                .replace('<', "&lt;")
+                                .replace('>', "&gt;"),
+                        );
+                    }
+                    html.push_str("</p>");
+                }
+                let escaped: SharedString = html.into();
                 *slot = Some((r.id.clone(), escaped.clone()));
                 Some(escaped)
             }
@@ -195,6 +208,7 @@ impl Render for HistoryDocumentView {
         let mut body = col()
             .id("detail-content")
             .flex_1()
+            .min_h_0()
             .overflow_y_scroll()
             .track_scroll(&content_scroll)
             .text_size(dp(13.5))
@@ -210,15 +224,24 @@ impl Render for HistoryDocumentView {
             } else {
                 TextView::markdown(key, text.clone(), w, cx)
             };
-            body = body
-                .font_family(p.fonts.body)
-                .child(document.selectable(true));
+            // The scroll container must measure the full wrapped document,
+            // not a flex-shrunk box whose last lines paint beyond its bounds.
+            body = body.font_family(p.fonts.body).child(
+                col()
+                    .w_full()
+                    .min_w_0()
+                    .flex_shrink_0()
+                    .child(document.selectable(true)),
+            );
         }
         if let Some(mats) = materials_el {
-            body = body.child(mats);
+            body = body.child(col().w_full().min_w_0().flex_shrink_0().child(mats));
         }
+        // Keep the final text line clear of the fixed copy-action row when scrolling.
+        body = body.child(div().h(dp(48.)).flex_shrink_0());
         col()
             .size_full()
+            .min_h_0()
             .rounded(radius::inner(radius::CARD, 16.))
             .border_1()
             .border_color(p.line)
@@ -616,15 +639,24 @@ impl Workspace {
             let body = col()
                 .id("detail-content")
                 .flex_1()
+                .min_h_0()
                 .overflow_y_scroll()
                 .track_scroll(&self.history.content)
                 .text_size(dp(13.5))
                 .line_height(dp(22.5))
                 .gap(dp(16.))
                 .p(dp(16.))
-                .child(self.polish_panel(&r, w, cx));
+                .child(self.polish_panel(&r, w, cx))
+                // Preserve scroll room below the final line above the fixed copy row.
+                .child(div().h(dp(48.)).flex_shrink_0());
+            let copy_hint = self.t(if tab == Tab::Original && source_available(&r) {
+                "history.copyOriginal"
+            } else {
+                "common.copy"
+            });
             col()
                 .flex_1()
+                .min_h_0()
                 .rounded(radius::inner(radius::CARD, 16.))
                 .border_1()
                 .border_color(p.line)
@@ -656,7 +688,7 @@ impl Workspace {
                         .border_t_1()
                         .border_color(p.line)
                         .child(
-                            p.tool("copy-result", "copy", self.t("common.copy"))
+                            p.tool("copy-result", "copy", copy_hint)
                                 .rounded(radius::sm())
                                 .when_else(
                                     text.trim().is_empty(),

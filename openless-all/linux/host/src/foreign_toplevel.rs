@@ -40,6 +40,8 @@ impl Entry {
 }
 #[derive(Default)]
 struct State {
+    overlay_globals: HashMap<u32, String>,
+    activation: Option<u32>,
     global: Option<(u32, u32)>,
     windows: HashMap<wayland_client::backend::ObjectId, Entry>,
     syncs: u32,
@@ -62,6 +64,38 @@ fn collect(entries: impl Iterator<Item = Entry>) -> Vec<WindowIdentity> {
     windows.sort_by(|a, b| a.identifier.cmp(&b.identifier));
     windows
 }
+// Inspect the registry only. Do not mint a launch token or enumerate windows.
+pub(crate) fn protocols() -> Option<(bool, bool)> {
+    registry_snapshot().map(|s| (s.toplevel, s.activation))
+}
+#[derive(Clone, Copy, Default)]
+pub(crate) struct RegistrySnapshot {
+    pub toplevel: bool,
+    pub activation: bool,
+    pub layer: bool,
+    pub xdg: bool,
+    pub compositor: bool,
+}
+pub(crate) fn registry_snapshot() -> Option<RegistrySnapshot> {
+    std::env::var_os("WAYLAND_DISPLAY")?;
+    let connection = Connection::connect_to_env().ok()?;
+    let mut queue = connection.new_event_queue::<State>();
+    let qh = queue.handle();
+    let _registry = connection.display().get_registry(&qh, ());
+    connection.display().sync(&qh, ());
+    let mut state = State::default();
+    let deadline = Instant::now() + Duration::from_millis(250);
+    pump(&connection, &mut queue, &mut state, 1, deadline)?;
+    let has = |interface: &str| state.overlay_globals.values().any(|v| v == interface);
+    Some(RegistrySnapshot {
+        toplevel: state.global.is_some_and(|(_, v)| v > 0),
+        activation: state.activation.is_some(),
+        layer: has("zwlr_layer_shell_v1"),
+        xdg: has("xdg_wm_base"),
+        compositor: has("wl_compositor"),
+    })
+}
+
 pub fn inventory() -> Option<Vec<WindowIdentity>> {
     std::env::var_os("WAYLAND_DISPLAY")?;
     let deadline = Instant::now() + Duration::from_millis(250);
@@ -139,6 +173,14 @@ impl Dispatch<wl_registry::WlRegistry, ()> for State {
                 name,
                 interface,
                 version,
+            } if interface == "xdg_activation_v1" && version > 0 => state.activation = Some(name),
+            wl_registry::Event::GlobalRemove { name } if state.activation == Some(name) => {
+                state.activation = None;
+            }
+            wl_registry::Event::Global {
+                name,
+                interface,
+                version,
             } if interface == "ext_foreign_toplevel_list_v1" => {
                 state.global = Some((name, version))
             }
@@ -147,6 +189,21 @@ impl Dispatch<wl_registry::WlRegistry, ()> for State {
             {
                 state.global = None;
                 state.finished = true;
+            }
+            wl_registry::Event::Global {
+                name,
+                interface,
+                version,
+            } if version > 0
+                && matches!(
+                    interface.as_str(),
+                    "zwlr_layer_shell_v1" | "xdg_wm_base" | "wl_compositor"
+                ) =>
+            {
+                state.overlay_globals.insert(name, interface);
+            }
+            wl_registry::Event::GlobalRemove { name } => {
+                state.overlay_globals.remove(&name);
             }
             _ => {}
         }

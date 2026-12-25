@@ -362,6 +362,34 @@ pub const PREFERENCE_FIELDS: &[PreferenceField] = &[
         reason: "device_bound",
     },
     PreferenceField {
+        rust_name: "linux_insertion_backend_priority",
+        key: "linuxInsertionBackendPriority",
+        class: PreferenceClass::DeviceProfile,
+        shape: PreferenceShape::TextList,
+        reason: "device_bound",
+    },
+    PreferenceField {
+        rust_name: "linux_overlay_backend_priority",
+        key: "linuxOverlayBackendPriority",
+        class: PreferenceClass::DeviceProfile,
+        shape: PreferenceShape::TextList,
+        reason: "device_bound",
+    },
+    PreferenceField {
+        rust_name: "linux_active_app_backend_priority",
+        key: "linuxActiveAppBackendPriority",
+        class: PreferenceClass::DeviceProfile,
+        shape: PreferenceShape::TextList,
+        reason: "device_bound",
+    },
+    PreferenceField {
+        rust_name: "linux_selection_backend_priority",
+        key: "linuxSelectionBackendPriority",
+        class: PreferenceClass::DeviceProfile,
+        shape: PreferenceShape::TextList,
+        reason: "device_bound",
+    },
+    PreferenceField {
         rust_name: "windows_sendinput_newline_mode",
         key: "windowsSendInputNewlineMode",
         class: PreferenceClass::DeviceProfile,
@@ -975,6 +1003,13 @@ pub const PREFERENCE_FIELDS: &[PreferenceField] = &[
         key: "debugArchiveRaw",
         class: PreferenceClass::Portable,
         shape: PreferenceShape::Boolean,
+        reason: "portable_setting",
+    },
+    PreferenceField {
+        rust_name: "asr_retry_count",
+        key: "asrRetryCount",
+        class: PreferenceClass::Portable,
+        shape: PreferenceShape::Unsigned8,
         reason: "portable_setting",
     },
     PreferenceField {

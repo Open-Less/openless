@@ -20,6 +20,9 @@ class Proof:
                 and 0 <= self.cursor == self.anchor <= len(self.text) <= 65536)
     def snapshot(self):
         return self.epoch, self.text, self.cursor, self.anchor
+    def accepts(self, captured, follow):
+        return (self.ready() and self.epoch == captured[0] and
+                (follow is True or self.snapshot() == captured))
 
 def self_test():
     p = Proof()
@@ -29,8 +32,11 @@ def self_test():
     p.text, p.cursor, p.anchor = 'aね🙂', 3, 3
     assert p.ready()
     before = p.snapshot()
+    p.cursor = p.anchor = 1
+    assert p.accepts(before, True) and not p.accepts(before, False)
+    p.cursor = p.anchor = 3
     p.anchor = 0
-    assert not p.ready()
+    assert not p.accepts(before, True)
     p.anchor = 3
     p.purpose = 8
     assert not p.ready()
@@ -40,6 +46,10 @@ def self_test():
     p.hints = 0
     p.invalidate()
     assert before != p.snapshot() and not p.ready()
+    p.have_text = True
+    assert p.ready() and not p.accepts(before, True)
+    p.focused = False
+    assert not p.accepts(p.snapshot(), True)
     print('IBus proof self-test passed')
 
 if '--self-test' in sys.argv:
@@ -132,11 +142,12 @@ def dispatch(request):
         target = tickets.pop(request.get('ticket'), None)  # consume BEFORE dispatch
         text = request.get('text', '')
         if (not target or not isinstance(text, str) or '\x00' in text or len(text) > 65536
-                or not target[0].proof.ready() or target[0].proof.snapshot() != target[1]):
+                or [e for e in engines if e.proof.focused] != [target[0]]
+                or not target[0].proof.accepts(target[1], request.get('follow'))):
             reply(request, 'not_written')
         else:
-            engine, before = target
-            epoch, original, cursor, _ = before
+            engine = target[0]
+            epoch, original, cursor, _ = engine.proof.snapshot()
             expected = original[:cursor] + text + original[cursor:]
             if len(expected) > 65536:
                 reply(request, 'not_written')

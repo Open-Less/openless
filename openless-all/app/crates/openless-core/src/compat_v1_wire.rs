@@ -87,6 +87,8 @@ struct UserPreferencesWire {
     active_llm_provider: Option<String>,
     #[serde(default = "default_pipeline_mode")]
     pipeline_mode: PipelineMode,
+    #[serde(default = "default_asr_retry_count", deserialize_with = "deserialize_asr_retry_count")]
+    asr_retry_count: u8,
     #[serde(default = "default_multimodal_pipeline_enabled")]
     multimodal_pipeline_enabled: bool,
     #[serde(default = "default_active_omni_provider")]
@@ -105,6 +107,14 @@ struct UserPreferencesWire {
     allow_non_tsf_insertion_fallback: bool,
     #[serde(default)]
     windows_insertion_mode: WindowsInsertionMode,
+    #[serde(default)]
+    linux_insertion_backend_priority: Vec<crate::shared_types::LinuxInsertionBackend>,
+    #[serde(default)]
+    linux_overlay_backend_priority: Vec<crate::shared_types::LinuxOverlayBackend>,
+    #[serde(default)]
+    linux_active_app_backend_priority: Vec<crate::shared_types::LinuxActiveAppBackend>,
+    #[serde(default)]
+    linux_selection_backend_priority: Vec<crate::shared_types::LinuxSelectionBackend>,
     #[serde(
         default,
         rename = "windowsSendInputNewlineMode",
@@ -121,8 +131,8 @@ struct UserPreferencesWire {
     windows_sendinput_insertion_only: bool,
     #[serde(default = "default_true", rename = "windowsShowOpenlessInKeyboardList")]
     windows_show_openless_in_keyboard_list: bool,
-    #[serde(default = "default_working_languages")]
-    working_languages: Vec<String>,
+    #[serde(default, deserialize_with = "present")]
+    working_languages: Option<Vec<String>>,
     #[serde(default)]
     translation_target_language: String,
     #[serde(default)]
@@ -588,6 +598,7 @@ impl UserPreferencesWire {
                 .active_llm_provider
                 .unwrap_or(defaults.active_llm_provider),
             pipeline_mode: wire.pipeline_mode,
+            asr_retry_count: wire.asr_retry_count.min(5),
             multimodal_pipeline_enabled: wire.multimodal_pipeline_enabled,
             active_omni_provider: wire.active_omni_provider,
             llm_thinking_enabled: wire.llm_thinking_enabled,
@@ -601,13 +612,29 @@ impl UserPreferencesWire {
                 wire.windows_sendinput_insertion_only,
             ),
             windows_sendinput_newline_mode: wire.windows_sendinput_newline_mode,
+            linux_insertion_backend_priority:
+                crate::shared_types::normalize_linux_insertion_backend_priority(
+                    &wire.linux_insertion_backend_priority,
+                ),
+            linux_overlay_backend_priority:
+                crate::shared_types::normalize_linux_overlay_backend_priority(
+                    &wire.linux_overlay_backend_priority,
+                ),
+            linux_active_app_backend_priority:
+                crate::shared_types::normalize_linux_active_app_backend_priority(
+                    &wire.linux_active_app_backend_priority,
+                ),
+            linux_selection_backend_priority:
+                crate::shared_types::normalize_linux_selection_backend_priority(
+                    &wire.linux_selection_backend_priority,
+                ),
             macos_newline_mode: wire.macos_newline_mode,
             windows_sendinput_insertion_only: resolve_windows_sendinput_insertion_only_legacy(
                 wire.windows_insertion_mode,
                 wire.windows_sendinput_insertion_only,
             ),
             windows_show_openless_in_keyboard_list: wire.windows_show_openless_in_keyboard_list,
-            working_languages: wire.working_languages,
+            working_languages: wire.working_languages.unwrap_or(defaults.working_languages),
             translation_target_language: wire.translation_target_language,
             translation_target_languages: wire.translation_target_languages,
             chinese_script_preference: wire.chinese_script_preference,

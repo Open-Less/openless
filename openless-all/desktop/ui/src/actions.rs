@@ -973,8 +973,7 @@ impl Workspace {
 }
 impl Workspace {
     pub fn copy(&mut self, text: String, cx: &mut Context<Self>) {
-        cx.write_to_clipboard(ClipboardItem::new_string(text));
-        self.toast(self.t("common.copied"), false, cx);
+        self.copy_workspace_text(text, None, cx);
     }
 }
 impl Interaction {
@@ -1007,15 +1006,52 @@ impl Workspace {
         cx: &mut Context<Self>,
         action: impl FnOnce(&mut Self, std::path::PathBuf, &mut Context<Self>) + 'static,
     ) {
+        self.choose_file_filtered(prompt, Vec::new(), cx, action)
+    }
+    /// File picker restricted to `.zip` archives (style/plugin packs).
+    /// The native filter is applied where the platform supports it
+    /// (Linux portal, macOS) and the extension is re-validated after
+    /// selection everywhere, so a non-ZIP can never reach the importer
+    /// even if a picker ignores the filter.
+    pub fn choose_zip_file(
+        &self,
+        prompt: SharedString,
+        cx: &mut Context<Self>,
+        action: impl FnOnce(&mut Self, std::path::PathBuf, &mut Context<Self>) + 'static,
+    ) {
+        self.choose_file_filtered(prompt, vec!["zip".to_string()], cx, action)
+    }
+    fn choose_file_filtered(
+        &self,
+        prompt: SharedString,
+        file_extensions: Vec<String>,
+        cx: &mut Context<Self>,
+        action: impl FnOnce(&mut Self, std::path::PathBuf, &mut Context<Self>) + 'static,
+    ) {
+        let zip_only = file_extensions
+            .iter()
+            .any(|ext| ext.eq_ignore_ascii_case("zip"));
         let request = cx.prompt_for_paths(PathPromptOptions {
             files: true,
             directories: false,
             multiple: false,
             prompt: Some(prompt),
+            file_extensions,
         });
         cx.spawn(async move |view, cx| match request.await {
             Ok(Ok(Some(mut files))) if !files.is_empty() => {
-                let _ = view.update(cx, |s, cx| action(s, files.remove(0), cx));
+                let path = files.remove(0);
+                let _ = view.update(cx, |s, cx| {
+                    if zip_only
+                        && !path
+                            .extension()
+                            .is_some_and(|ext| ext.eq_ignore_ascii_case("zip"))
+                    {
+                        s.problem(s.t("style.pack.notZip"), cx);
+                        return;
+                    }
+                    action(s, path, cx)
+                });
             }
             Ok(Err(error)) => {
                 let _ = view.update(cx, |s, cx| s.problem(error.to_string(), cx));

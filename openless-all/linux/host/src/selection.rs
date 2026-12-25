@@ -1,10 +1,55 @@
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, LazyLock, Mutex, RwLock};
 
 use futures_util::future::BoxFuture;
 use openless_core::{
-    BackendError, BackendErrorCode, InsertOutcome, SelectionCapture, SelectionRuntimeAdapter,
-    SessionId,
+    BackendError, BackendErrorCode, InsertOutcome, LinuxSelectionBackend, SelectionCapture,
+    SelectionRuntimeAdapter, SessionId, default_linux_selection_backend_priority,
+    normalize_linux_selection_backend_priority,
 };
+
+/// Live, user-reorderable selected-text source priority. Updated by the Linux
+/// runtime whenever preferences change; every selection capture follows the
+/// stored order (default: fcitx5 -> AT-SPI2 -> foreign-toplevel -> PRIMARY).
+#[derive(Clone)]
+pub struct SelectionBackendPriorityHandle {
+    inner: Arc<RwLock<Vec<LinuxSelectionBackend>>>,
+}
+impl Default for SelectionBackendPriorityHandle {
+    fn default() -> Self {
+        Self {
+            inner: Arc::new(RwLock::new(default_linux_selection_backend_priority())),
+        }
+    }
+}
+impl SelectionBackendPriorityHandle {
+    pub fn new(initial: Vec<LinuxSelectionBackend>) -> Self {
+        Self {
+            inner: Arc::new(RwLock::new(normalize_linux_selection_backend_priority(
+                &initial,
+            ))),
+        }
+    }
+    pub fn set(&self, priority: &[LinuxSelectionBackend]) {
+        if let Ok(mut guard) = self.inner.write() {
+            *guard = normalize_linux_selection_backend_priority(priority);
+        }
+    }
+    pub fn get(&self) -> Vec<LinuxSelectionBackend> {
+        let saved = self.inner
+            .read()
+            .map(|guard| normalize_linux_selection_backend_priority(&guard))
+            .unwrap_or_else(|_| default_linux_selection_backend_priority());
+        crate::backend_options::ordered("selection", saved, |b| b.id())
+    }
+}
+static SELECTION_BACKEND_PRIORITY: LazyLock<SelectionBackendPriorityHandle> =
+    LazyLock::new(SelectionBackendPriorityHandle::default);
+
+/// Process-wide live selection-source priority handle updated by the runtime
+/// when preferences change.
+pub fn selection_backend_priority() -> SelectionBackendPriorityHandle {
+    SELECTION_BACKEND_PRIORITY.clone()
+}
 
 trait LinuxSelectionBridge: Send + Sync + 'static {
     fn transfer_qa_target(&self, _from: SessionId, _to: SessionId) -> Result<(), BackendError> {
@@ -35,6 +80,7 @@ struct Fcitx5SelectionBridge {
     require_focus: bool,
     #[cfg(target_os = "linux")]
     text_access: Option<Arc<crate::text_access::TextAccess>>,
+    priority: SelectionBackendPriorityHandle,
     active: Mutex<Option<(SessionId, NativeSelectionKind, Option<String>)>>,
 }
 
@@ -47,49 +93,71 @@ impl LinuxSelectionBridge for Fcitx5SelectionBridge {
     }
 
     fn capture_target(&self, session_id: SessionId) -> Result<String, BackendError> {
-        let fcitx_result = if crate::fcitx5::available() {
-            if self.require_focus {
-                crate::fcitx5::capture_focused_selection_target(&session_id.to_string())
-            } else {
-                crate::fcitx5::capture_selection_target(&session_id.to_string())
-            }
-        } else {
-            Err(BackendError::new(
-                BackendErrorCode::Unsupported,
-                "fcitx5 is unavailable",
-            ))
-        };
-        if let Ok(text) = fcitx_result {
-            if !text.trim().is_empty() {
-                *self.active.lock().unwrap() = Some((session_id, NativeSelectionKind::Fcitx5, None));
-                return Ok(text);
-            }
-        }
-        #[cfg(target_os = "linux")]
-        if let Some(access) = &self.text_access {
-            if let Ok(selection) = access.capture_selection() {
-                let text = selection.original().to_string();
-                if !text.trim().is_empty() {
-                    *self.active.lock().unwrap() =
-                        Some((session_id, NativeSelectionKind::AtSpi(selection), None));
-                    return Ok(text);
+        for backend in self.priority.get() {
+            match backend {
+                LinuxSelectionBackend::Fcitx5 => {
+                    let fcitx_result = if crate::fcitx5::available() {
+                        if self.require_focus {
+                            crate::fcitx5::capture_focused_selection_target(&session_id.to_string())
+                        } else {
+                            crate::fcitx5::capture_selection_target(&session_id.to_string())
+                        }
+                    } else {
+                        Err(BackendError::new(
+                            BackendErrorCode::Unsupported,
+                            "fcitx5 is unavailable",
+                        ))
+                    };
+                    if let Ok(text) = fcitx_result {
+                        if text.trim().is_empty() {
+                            continue;
+                        }
+                        *self.active.lock().unwrap() =
+                            Some((session_id, NativeSelectionKind::Fcitx5, None));
+                        return Ok(text);
+                    }
+                }
+                LinuxSelectionBackend::AtSpi2 =>
+                {
+                    #[cfg(target_os = "linux")]
+                    if let Some(access) = &self.text_access {
+                        if let Ok(selection) = access.capture_selection() {
+                            let text = selection.original().to_string();
+                            if text.trim().is_empty() {
+                                continue;
+                            }
+                            *self.active.lock().unwrap() =
+                                Some((session_id, NativeSelectionKind::AtSpi(selection), None));
+                            return Ok(text);
+                        }
+                    }
+                }
+                LinuxSelectionBackend::ForeignToplevel => {
+                    // Carries no selection text: probing confirms a focused
+                    // toplevel exists before later fallback sources; it never
+                    // fabricates text.
+                    #[cfg(target_os = "linux")]
+                    let _ = crate::foreign_toplevel::protocols();
+                }
+                LinuxSelectionBackend::Primary =>
+                {
+                    #[cfg(target_os = "linux")]
+                    match crate::clipboard_fallback::read_primary_selection() {
+                        Ok(Some(text)) if !text.trim().is_empty() => {
+                            *self.active.lock().unwrap() =
+                                Some((session_id, NativeSelectionKind::PrimaryClipboard, None));
+                            return Ok(text);
+                        }
+                        Err(error) if error.code == BackendErrorCode::PermissionDenied => {
+                            return Err(BackendError::new(
+                                BackendErrorCode::InvalidArgument,
+                                "selectionPolishSecureInputBlocked",
+                            ));
+                        }
+                        _ => {}
+                    }
                 }
             }
-        }
-        #[cfg(target_os = "linux")]
-        match crate::clipboard_fallback::read_primary_selection() {
-            Ok(Some(text)) if !text.trim().is_empty() => {
-                *self.active.lock().unwrap() =
-                    Some((session_id, NativeSelectionKind::PrimaryClipboard, None));
-                return Ok(text);
-            }
-            Err(error) if error.code == BackendErrorCode::PermissionDenied => {
-                return Err(BackendError::new(
-                    BackendErrorCode::InvalidArgument,
-                    "selectionPolishSecureInputBlocked",
-                ));
-            }
-            _ => {}
         }
         Err(BackendError::new(
             BackendErrorCode::InvalidArgument,
@@ -124,6 +192,22 @@ impl LinuxSelectionBridge for Fcitx5SelectionBridge {
                         source,
                         replacement,
                     )
+                    .or_else(|error| {
+                        // The target is captured and session-bound. After the user
+                        // returns from another app, the focused-only bridge can
+                        // reject a stale focus snapshot even though fcitx5 still
+                        // owns the same valid target. Retry the ordinary bound
+                        // target before declaring insertion unavailable.
+                        if error.code == BackendErrorCode::OutcomeUnknown {
+                            Err(error)
+                        } else {
+                            crate::fcitx5::apply_selection_target(
+                                &session_id.to_string(),
+                                source,
+                                replacement,
+                            )
+                        }
+                    })
                 } else {
                     crate::fcitx5::apply_selection_target(
                         &session_id.to_string(),
@@ -131,63 +215,21 @@ impl LinuxSelectionBridge for Fcitx5SelectionBridge {
                         replacement,
                     )
                 };
-                match result {
-                    Ok(()) => {
-                        *applied = Some(replacement.to_string());
-                        Ok(InsertOutcome::Inserted)
-                    }
-                    Err(error) if error.code == BackendErrorCode::OutcomeUnknown => Err(error),
-                    Err(_error) => {
-                        #[cfg(target_os = "linux")]
-                        {
-                            crate::clipboard_fallback::copy_to_system_clipboard(replacement)?;
-                            *kind = NativeSelectionKind::PrimaryClipboard;
-                            *applied = Some(replacement.to_string());
-                            Ok(InsertOutcome::CopiedFallback)
-                        }
-                        #[cfg(not(target_os = "linux"))]
-                        {
-                            Err(_error)
-                        }
-                    }
-                }
+                result?;
             }
             #[cfg(target_os = "linux")]
-            NativeSelectionKind::AtSpi(_) => {
-                let result = match kind {
-                    NativeSelectionKind::AtSpi(selection) => selection.replace(source, replacement),
-                    _ => unreachable!(),
-                };
-                match result {
-                    Ok(()) => {
-                        *applied = Some(replacement.to_string());
-                        Ok(InsertOutcome::Inserted)
-                    }
-                    Err(error) if error.code == BackendErrorCode::OutcomeUnknown => Err(error),
-                    Err(_) => {
-                        crate::clipboard_fallback::copy_to_system_clipboard(replacement)?;
-                        *kind = NativeSelectionKind::PrimaryClipboard;
-                        *applied = Some(replacement.to_string());
-                        Ok(InsertOutcome::CopiedFallback)
-                    }
-                }
+            NativeSelectionKind::AtSpi(selection) => {
+                selection.replace(source, replacement)?;
             }
             NativeSelectionKind::PrimaryClipboard => {
-                #[cfg(target_os = "linux")]
-                {
-                    crate::clipboard_fallback::copy_to_system_clipboard(replacement)?;
-                    *applied = Some(replacement.to_string());
-                    Ok(InsertOutcome::CopiedFallback)
-                }
-                #[cfg(not(target_os = "linux"))]
-                {
-                    Err(BackendError::new(
-                        BackendErrorCode::Unsupported,
-                        "clipboard selection fallback is only available on Linux",
-                    ))
-                }
+                return Err(BackendError::new(
+                    BackendErrorCode::Unsupported,
+                    "The primary selection is read-only; use Copy to copy the result",
+                ));
             }
         }
+        *applied = Some(replacement.to_string());
+        Ok(InsertOutcome::Inserted)
     }
 
     fn revert_target(&self, session_id: SessionId) -> Result<(), BackendError> {
@@ -313,6 +355,7 @@ impl LinuxSelectionRuntime {
             require_focus: false,
             #[cfg(target_os = "linux")]
             text_access: None,
+            priority: selection_backend_priority(),
             active: Mutex::new(None),
         }))
     }
@@ -322,6 +365,7 @@ impl LinuxSelectionRuntime {
             require_focus: true,
             #[cfg(target_os = "linux")]
             text_access: None,
+            priority: selection_backend_priority(),
             active: Mutex::new(None),
         }))
     }
@@ -331,6 +375,7 @@ impl LinuxSelectionRuntime {
         Self::with_bridge(Arc::new(Fcitx5SelectionBridge {
             require_focus: false,
             text_access: Some(text_access),
+            priority: selection_backend_priority(),
             active: Mutex::new(None),
         }))
     }
@@ -340,6 +385,7 @@ impl LinuxSelectionRuntime {
         Self::with_bridge(Arc::new(Fcitx5SelectionBridge {
             require_focus: true,
             text_access: Some(text_access),
+            priority: selection_backend_priority(),
             active: Mutex::new(None),
         }))
     }
@@ -489,12 +535,13 @@ impl SelectionRuntimeAdapter for LinuxSelectionRuntime {
                 BackendError::new(BackendErrorCode::Platform, "selectionOriginalCopyFailed")
             })?;
             #[cfg(not(target_os = "linux"))]
-            let result = tokio::task::spawn_blocking(move || crate::fcitx5::copy_to_clipboard(&text))
-                .await
-                .map_err(|error| {
-                    log::warn!("[selection] Linux protect_original task failed: {error}");
-                    BackendError::new(BackendErrorCode::Platform, "selectionOriginalCopyFailed")
-                })?;
+            let result =
+                tokio::task::spawn_blocking(move || crate::fcitx5::copy_to_clipboard(&text))
+                    .await
+                    .map_err(|error| {
+                        log::warn!("[selection] Linux protect_original task failed: {error}");
+                        BackendError::new(BackendErrorCode::Platform, "selectionOriginalCopyFailed")
+                    })?;
             match result {
                 Ok(_) => Ok(None),
                 Err(error) if error.code == BackendErrorCode::OutcomeUnknown => Err(error),
@@ -875,6 +922,36 @@ mod tests {
                 .unwrap_err()
                 .code,
             BackendErrorCode::Cancelled
+        );
+    }
+
+    #[test]
+    fn selection_priority_handle_normalizes_and_updates_live() {
+        let handle = SelectionBackendPriorityHandle::new(vec![
+            openless_core::LinuxSelectionBackend::Primary,
+            openless_core::LinuxSelectionBackend::Primary,
+        ]);
+        assert_eq!(
+            handle.get(),
+            vec![
+                openless_core::LinuxSelectionBackend::Primary,
+                openless_core::LinuxSelectionBackend::Fcitx5,
+                openless_core::LinuxSelectionBackend::AtSpi2,
+            ]
+        );
+        handle.set(&[
+            openless_core::LinuxSelectionBackend::ForeignToplevel,
+            openless_core::LinuxSelectionBackend::Fcitx5,
+            openless_core::LinuxSelectionBackend::AtSpi2,
+            openless_core::LinuxSelectionBackend::Primary,
+        ]);
+        assert_eq!(
+            handle.get()[0],
+            openless_core::LinuxSelectionBackend::Fcitx5
+        );
+        assert_eq!(
+            SelectionBackendPriorityHandle::default().get(),
+            openless_core::default_linux_selection_backend_priority()
         );
     }
 

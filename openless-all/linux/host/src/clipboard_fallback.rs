@@ -50,25 +50,99 @@ fn executable_in_path(program: &str, path: &std::ffi::OsStr) -> bool {
     })
 }
 
+fn clipboard_backend_applicable(
+    backend: ClipboardBackend,
+    has_wayland: bool,
+    has_x11: bool,
+    fcitx5_ready: bool,
+) -> bool {
+    match backend {
+        // wl-copy only speaks to a Wayland compositor; do not invoke it on X11.
+        ClipboardBackend::WaylandWlCopy => has_wayland,
+        // xclip/xsel only speak to an X11 (or XWayland) server.
+        ClipboardBackend::X11Xclip | ClipboardBackend::X11Xsel => has_x11,
+        ClipboardBackend::Fcitx5 => fcitx5_ready,
+        // The native worker self-gates in connect() on the session protocol
+        // it can actually open (Wayland ext/wlr-data-control or X11), so it
+        // stays a candidate and simply fails there when unsupported.
+        ClipboardBackend::Native => true,
+    }
+}
+
+fn parse_clipboard_backend(token: &str) -> Option<ClipboardBackend> {
+    match token.trim().to_ascii_lowercase().as_str() {
+        "wl-copy" => Some(ClipboardBackend::WaylandWlCopy),
+        "xclip" => Some(ClipboardBackend::X11Xclip),
+        "xsel" => Some(ClipboardBackend::X11Xsel),
+        "fcitx5" => Some(ClipboardBackend::Fcitx5),
+        "native" => Some(ClipboardBackend::Native),
+        _ => None,
+    }
+}
+
+fn parse_clipboard_spec(spec: &str) -> Vec<ClipboardBackend> {
+    let mut backends = Vec::new();
+    for token in spec.split(',') {
+        if let Some(backend) = parse_clipboard_backend(token) {
+            if !backends.contains(&backend) {
+                backends.push(backend);
+            }
+        }
+    }
+    backends
+}
+
+/// OPENLESS_LINUX_BACKEND_CLIPBOARD accepts a single value or a comma list
+/// (e.g. "xsel,native"). Named backends that are applicable to this session
+/// come first, in the given order; every unmentioned applicable backend is
+/// appended afterwards in the historical default order. Unknown tokens and
+/// backends inapplicable to the session (wl-copy without Wayland, xclip/xsel
+/// without X11, fcitx5 when not ready) are skipped, never forced open.
+fn ordered_clipboard_backends(
+    spec: Option<&str>,
+    has_wayland: bool,
+    has_x11: bool,
+    fcitx5_ready: bool,
+) -> Vec<ClipboardBackend> {
+    let mut ordered = Vec::new();
+    let push = |backend: ClipboardBackend, ordered: &mut Vec<ClipboardBackend>| {
+        if clipboard_backend_applicable(backend, has_wayland, has_x11, fcitx5_ready)
+            && !ordered.contains(&backend)
+        {
+            ordered.push(backend);
+        }
+    };
+    if let Some(spec) = spec {
+        for backend in parse_clipboard_spec(spec) {
+            push(backend, &mut ordered);
+        }
+    }
+    for backend in [
+        ClipboardBackend::WaylandWlCopy,
+        ClipboardBackend::X11Xclip,
+        ClipboardBackend::X11Xsel,
+        ClipboardBackend::Fcitx5,
+        ClipboardBackend::Native,
+    ] {
+        push(backend, &mut ordered);
+    }
+    ordered
+}
+
 pub fn clipboard_candidates(
     wayland_display: Option<&str>,
     x11_display: Option<&str>,
     fcitx5_ready: bool,
 ) -> Vec<ClipboardBackend> {
-    let mut backends = Vec::new();
     let has_wayland = wayland_display.is_some_and(|value| !value.trim().is_empty());
     let has_x11 = x11_display.is_some_and(|value| !value.trim().is_empty());
-    if has_wayland {
-        backends.push(ClipboardBackend::WaylandWlCopy);
-    }
-    if has_x11 {
-        backends.push(ClipboardBackend::X11Xclip);
-        backends.push(ClipboardBackend::X11Xsel);
-    }
-    if fcitx5_ready {
-        backends.push(ClipboardBackend::Fcitx5);
-    }
-    backends
+    // Historical public contract: external tools only. `native` stays in the
+    // internal copy-ordered list, so capability probes do not start the
+    // native worker merely by listing candidates.
+    ordered_clipboard_backends(None, has_wayland, has_x11, fcitx5_ready)
+        .into_iter()
+        .filter(|backend| *backend != ClipboardBackend::Native)
+        .collect()
 }
 
 fn run_clipboard_tool(program: &str, args: &[&str], text: &str) -> Result<(), BackendError> {
@@ -186,7 +260,12 @@ pub fn copy_to_system_clipboard(text: &str) -> Result<ClipboardBackend, BackendE
     let wayland = std::env::var("WAYLAND_DISPLAY").ok();
     let x11 = std::env::var("DISPLAY").ok();
     let fcitx5_ready = crate::fcitx5::available();
-    let candidates = clipboard_candidates(wayland.as_deref(), x11.as_deref(), fcitx5_ready);
+    let candidates = ordered_clipboard_backends(
+        crate::backend_options::get("clipboard"),
+        wayland.as_deref().is_some_and(|value| !value.trim().is_empty()),
+        x11.as_deref().is_some_and(|value| !value.trim().is_empty()),
+        fcitx5_ready,
+    );
     let mut errors = Vec::new();
     for backend in candidates {
         let attempt = match backend {
@@ -223,12 +302,6 @@ pub fn copy_to_system_clipboard(text: &str) -> Result<ClipboardBackend, BackendE
             }
             Err(error) => errors.push(error.to_string()),
         }
-    }
-    match crate::clipboard::write_text_receipt(text) {
-        Ok(Some(_)) => return Ok(ClipboardBackend::Native),
-        Ok(None) => {}
-        Err(error) if error.code == BackendErrorCode::OutcomeUnknown => return Err(error),
-        Err(error) => errors.push(error.to_string()),
     }
     let detail = if errors.is_empty() {
         "No Linux clipboard backend is available in this session (install wl-clipboard on Wayland or xclip/xsel on X11)".to_string()
@@ -271,26 +344,57 @@ pub fn read_primary_selection() -> Result<Option<String>, BackendError> {
     let has_x11 = x11.as_deref().is_some_and(|v| !v.trim().is_empty());
     let mut errors = Vec::new();
     let mut saw_empty = false;
-    if has_wayland {
-        match read_tool_stdout("wl-paste", &["--primary", "--no-newline"]) {
-            Ok(Some(text)) => return Ok(Some(text)),
-            Ok(None) => saw_empty = true,
-            Err(error) => errors.push(error),
+    // wl-copy's reading counterpart is wl-paste; xclip/xsel read PRIMARY
+    // directly. `native` speaks the clipboard (not PRIMARY) selection and
+    // fcitx5 exposes no primary-read interface here, so neither is opened
+    // for this operation; the env order only reorders the tools below.
+    let spec = crate::backend_options::get("clipboard");
+    let mut steps: Vec<(&str, &[&str])> = Vec::new();
+    let push_step = |backend: ClipboardBackend, steps: &mut Vec<(&str, &[&str])>| {
+        let step = match backend {
+            ClipboardBackend::WaylandWlCopy if has_wayland => {
+                Some(("wl-paste", &["--primary", "--no-newline"][..]))
+            }
+            ClipboardBackend::X11Xclip if has_x11 => {
+                Some(("xclip", &["-o", "-selection", "primary"][..]))
+            }
+            ClipboardBackend::X11Xsel if has_x11 => {
+                Some(("xsel", &["--primary", "--output"][..]))
+            }
+            _ => None,
+        };
+        if let Some(step) = step {
+            if !steps.iter().any(|existing| existing.0 == step.0) {
+                steps.push(step);
+            }
+        }
+    };
+    if let Some(spec) = spec {
+        for backend in parse_clipboard_spec(spec) {
+            push_step(backend, &mut steps);
         }
     }
-    if has_x11 {
-        for (program, args) in [
-            ("xclip", &["-o", "-selection", "primary"][..]),
-            ("xsel", &["--primary", "--output"][..]),
-        ] {
-            match read_tool_stdout(program, args) {
-                Ok(Some(text)) => return Ok(Some(text)),
-                Ok(None) => {
-                    saw_empty = true;
-                    break;
+    for backend in [
+        ClipboardBackend::WaylandWlCopy,
+        ClipboardBackend::X11Xclip,
+        ClipboardBackend::X11Xsel,
+    ] {
+        push_step(backend, &mut steps);
+    }
+    let mut skip_xsel = false;
+    for (program, args) in steps {
+        if skip_xsel && program == "xsel" {
+            continue;
+        }
+        match read_tool_stdout(program, args) {
+            Ok(Some(text)) => return Ok(Some(text)),
+            Ok(None) => {
+                saw_empty = true;
+                if program == "xclip" {
+                    skip_xsel = true;
                 }
-                Err(error) => errors.push(error),
             }
+            Err(error) => errors.push(error),
         }
     }
     if saw_empty || errors.is_empty() {
@@ -395,8 +499,44 @@ mod tests {
     }
 
     #[test]
-    fn pure_headless_without_display_or_fcitx5_reports_no_candidates() {
+    fn pure_headless_without_display_or_fcitx5_reports_no_external_candidates() {
         assert!(clipboard_candidates(None, None, false).is_empty());
         assert!(clipboard_candidates(Some("  "), Some(""), false).is_empty());
+        // The internal copy order still ends with the self-gating native backend.
+        assert_eq!(
+            ordered_clipboard_backends(None, false, false, false),
+            vec![ClipboardBackend::Native]
+        );
+    }
+
+    #[test]
+    fn env_named_backends_come_first_then_unmentioned_defaults_without_duplicates() {
+        assert_eq!(
+            ordered_clipboard_backends(Some("xsel, native, wl-copy, xsel, bogus"), true, true, true),
+            vec![
+                ClipboardBackend::X11Xsel,
+                ClipboardBackend::Native,
+                ClipboardBackend::WaylandWlCopy,
+                ClipboardBackend::X11Xclip,
+                ClipboardBackend::Fcitx5,
+            ]
+        );
+        // wl-copy is inapplicable without Wayland and is skipped, not forced.
+        assert_eq!(
+            ordered_clipboard_backends(Some("wl-copy"), false, true, false),
+            vec![
+                ClipboardBackend::X11Xclip,
+                ClipboardBackend::X11Xsel,
+                ClipboardBackend::Native,
+            ]
+        );
+        assert_eq!(
+            ordered_clipboard_backends(None, true, false, true),
+            vec![
+                ClipboardBackend::WaylandWlCopy,
+                ClipboardBackend::Fcitx5,
+                ClipboardBackend::Native,
+            ]
+        );
     }
 }

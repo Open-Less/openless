@@ -115,18 +115,44 @@ impl LinuxQaRuntime {
     }
 
     fn selection_text(session_id: SessionId) -> Option<String> {
-        if crate::fcitx5::available() {
-            if let Some(text) = crate::fcitx5::capture_focused_selection_target(&session_id.to_string())
-                .ok()
-                .filter(|text| !text.trim().is_empty())
-            {
-                return Some(text);
-            }
-        }
-        #[cfg(target_os = "linux")]
-        if let Ok(Some(text)) = crate::clipboard_fallback::read_primary_selection() {
-            if !text.trim().is_empty() {
-                return Some(text);
+        use openless_core::LinuxSelectionBackend;
+        for backend in crate::selection::selection_backend_priority().get() {
+            match backend {
+                LinuxSelectionBackend::Fcitx5 => {
+                    if crate::fcitx5::available() {
+                        if let Some(text) =
+                            crate::fcitx5::capture_focused_selection_target(&session_id.to_string())
+                                .ok()
+                                .filter(|text| !text.trim().is_empty())
+                        {
+                            return Some(text);
+                        }
+                    }
+                }
+                LinuxSelectionBackend::AtSpi2 => {
+                    #[cfg(target_os = "linux")]
+                    if let Some(access) = crate::text_access::shared() {
+                        if let Ok(selection) = access.capture_selection() {
+                            let text = selection.original().to_string();
+                            if !text.trim().is_empty() {
+                                return Some(text);
+                            }
+                        }
+                    }
+                }
+                LinuxSelectionBackend::ForeignToplevel => {
+                    // Carries no selection text; probe only.
+                    #[cfg(target_os = "linux")]
+                    let _ = crate::foreign_toplevel::protocols();
+                }
+                LinuxSelectionBackend::Primary => {
+                    #[cfg(target_os = "linux")]
+                    if let Ok(Some(text)) = crate::clipboard_fallback::read_primary_selection() {
+                        if !text.trim().is_empty() {
+                            return Some(text);
+                        }
+                    }
+                }
             }
         }
         None

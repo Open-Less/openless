@@ -79,6 +79,27 @@ impl Consumer {
     }
 }
 
+#[cfg(target_os = "linux")]
+fn output_event(state: &Transport, error: cpal::Error) {
+    // PipeWire reports automatic reroutes and recovered underruns on the error channel.
+    if matches!(error.kind(), cpal::ErrorKind::DeviceChanged | cpal::ErrorKind::Xrun) {
+        return;
+    }
+    state.failed.store(true, Ordering::Release);
+    state.wake();
+}
+
+#[cfg(all(test, target_os = "linux"))]
+#[test]
+fn playback_survives_reroute_and_underrun_but_not_disconnect() {
+    let state = Transport::default();
+    output_event(&state, cpal::ErrorKind::DeviceChanged.into());
+    output_event(&state, cpal::ErrorKind::Xrun.into());
+    assert!(!state.failed.load(Ordering::Acquire));
+    output_event(&state, cpal::ErrorKind::DeviceNotAvailable.into());
+    assert!(state.failed.load(Ordering::Acquire));
+}
+
 pub fn play(path: PathBuf, state: Arc<Transport>) -> Result<()> {
     #[cfg(not(target_os = "linux"))]
     let _lease = crate::persistence::acquire_recording_archive_lease(&path);
@@ -121,6 +142,9 @@ pub fn play(path: PathBuf, state: Arc<Transport>) -> Result<()> {
         offset: 0,
     };
     let failed = state.clone();
+    #[cfg(target_os = "linux")]
+    let error = move |event| output_event(&failed, event);
+    #[cfg(not(target_os = "linux"))]
     let error = move |_| {
         failed.failed.store(true, Ordering::Release);
         failed.wake();

@@ -89,6 +89,7 @@ pub const SHARED_CLOUD_LLM_PROVIDER_TYPES: &[&str] = &[
     "opencode",
     "tencentTokenHub",
     "lmstudio",
+    "ollama",
     "custom",
     "custom_responses",
     "custom_messages",
@@ -852,7 +853,8 @@ async fn build_cloud_transcription_session(
                 MimoBatchASR::new_orcarouter(api_key, endpoint, effective_model.clone())
             } else {
                 MimoBatchASR::new(api_key, endpoint, effective_model.clone())
-            };
+            }
+            .with_retry_count(context.asr_retry_count);
             (
                 CloudTranscriptionSessionKind::Mimo(Arc::new(provider)),
                 Some(effective_model),
@@ -878,7 +880,8 @@ async fn build_cloud_transcription_session(
             (
                 CloudTranscriptionSessionKind::DashScope(Arc::new(
                     DashScopeMultimodalASR::new(api_key, endpoint, model.clone())
-                        .with_protocol(preparation.bailian_protocol),
+                        .with_protocol(preparation.bailian_protocol)
+                        .with_retry_count(context.asr_retry_count),
                 )),
                 Some(model),
             )
@@ -887,12 +890,16 @@ async fn build_cloud_transcription_session(
             let effective_model = non_blank_owned(model)
                 .unwrap_or_else(|| crate::asr::elevenlabs::DEFAULT_MODEL.to_string());
             (
-                CloudTranscriptionSessionKind::ElevenLabs(Arc::new(ElevenLabsBatchASR::new(
-                    api_key,
-                    non_blank_owned(endpoint)
-                        .unwrap_or_else(|| crate::asr::elevenlabs::DEFAULT_ENDPOINT.to_string()),
-                    effective_model.clone(),
-                ))),
+                CloudTranscriptionSessionKind::ElevenLabs(Arc::new(
+                    ElevenLabsBatchASR::new(
+                        api_key,
+                        non_blank_owned(endpoint).unwrap_or_else(|| {
+                            crate::asr::elevenlabs::DEFAULT_ENDPOINT.to_string()
+                        }),
+                        effective_model.clone(),
+                    )
+                    .with_retry_count(context.asr_retry_count),
+                )),
                 Some(effective_model),
             )
         }
@@ -960,7 +967,8 @@ async fn build_cloud_transcription_session(
                     preparation.advanced_config,
                 ),
             )
-            .with_request_format(crate::provider_rules::whisper_request_format(provider_type));
+            .with_request_format(crate::provider_rules::whisper_request_format(provider_type))
+                .with_retry_count(context.asr_retry_count);
             provider.trace_dictionary(provider_type, &context.polish.hotwords);
             if provider_type == "deepseek" {
                 provider = provider.with_endpoint_path("/tools/asr");
@@ -2599,13 +2607,12 @@ pub(crate) async fn retranscribe_omni_dictation_from_wav(
         )
         .await
         .map_err(map_omni_error)?;
-    let (text, source_text) = if transcription_only {
-        (raw.trim().to_string(), None)
+    if transcription_only {
+        Ok((raw.trim().to_string(), None))
     } else {
         let echo = PromptEcho::new(&[&system_prompt, &user_prompt]);
         finalize_omni_output(&raw, context.polish.translation_active, None, &echo)
-    };
-    Ok((text, source_text))
+    }
 }
 
 pub(crate) async fn is_omni_provider_configured(
@@ -3310,9 +3317,9 @@ impl DictationEngine for SharedOmniDictationEngine {
             let live_text = (!sends_materials)
                 .then(|| stream.lock().live_text())
                 .flatten();
-            let result = result.map(|output| {
+            let result = result.and_then(|output| {
                 if transcription_only {
-                    (live_text.unwrap_or_else(|| output.trim().to_string()), None)
+                    Ok((live_text.unwrap_or_else(|| output.trim().to_string()), None))
                 } else {
                     finalize_omni_output(
                         &output,
@@ -3322,20 +3329,8 @@ impl DictationEngine for SharedOmniDictationEngine {
                     )
                 }
             });
-            let (output, source_text) = match result {
-                Ok((output, source_text)) if !output.trim().is_empty() => (output, source_text),
-                Ok(_) => {
-                    let error = BackendError::new(
-                        BackendErrorCode::Provider,
-                        "Omni provider returned empty output",
-                    );
-                    remove_omni_session(&sessions, session_id, &session);
-                    let mut failure = EngineFailure::new(error, EngineFailureStage::Polishing);
-                    failure.duration_ms = Some(duration_ms);
-                    failure.polish_ms = polish_ms;
-                    failure.has_audio_recording = archive.as_ref().map(|item| item.is_available());
-                    return Err(failure);
-                }
+            let (output, source_text) = match result.and_then(require_omni_text) {
+                Ok(output) => output,
                 Err(error) => {
                     remove_omni_session(&sessions, session_id, &session);
                     let mut failure = EngineFailure::new(error, EngineFailureStage::Polishing);
@@ -3897,18 +3892,30 @@ impl MarkerFilter {
     }
 }
 
+fn require_omni_text(
+    output: (String, Option<String>),
+) -> Result<(String, Option<String>), BackendError> {
+    if output.0.trim().is_empty() {
+        return Err(BackendError::new(
+            BackendErrorCode::Provider,
+            "Omni 未返回有效文本。请检查麦克风输入后重新听写。",
+        ));
+    }
+    Ok(output)
+}
+
 /// Finalize multimodal dictation output, unwrapping wrappers and stripping markers.
 fn finalize_omni_output(
     raw: &str,
     translation_active: bool,
     live_text: Option<String>,
     echo: &PromptEcho,
-) -> (String, Option<String>) {
+) -> Result<(String, Option<String>), BackendError> {
     if let Some(text) = live_text {
         let source = translation_active
             .then(|| omni_section(&source_section(raw), false))
             .filter(|source| !source.is_empty());
-        return (text.trim().to_string(), source);
+        return Ok((text.trim().to_string(), source));
     }
     let cleaned = crate::polish::clean_polish_output(raw);
     if let Some(reply) = marked_reply_in_json(&cleaned) {
@@ -3931,9 +3938,12 @@ fn finalize_omni_output(
     };
     if echo.repeats(&text) || source.as_deref().is_some_and(|source| echo.repeats(source)) {
         log::warn!("[omni] reply repeats the prompt; nothing is inserted");
-        return (String::new(), None);
+        return Err(BackendError::new(
+            BackendErrorCode::Provider,
+            "Omni 返回的内容疑似重复提示词，已拦截。请重新听写；若反复出现，请切换模型。",
+        ));
     }
-    (text, source)
+    Ok((text, source))
 }
 
 fn translation_output(reply: &str) -> (String, Option<String>) {
@@ -5939,11 +5949,34 @@ mod tests {
     }
 
     #[test]
+    fn omni_prompt_echo_is_not_empty_output_or_disclosed_in_errors() {
+        let prompt = "仅供测试的私有提示词内容";
+        let echo = PromptEcho::new(&[prompt]);
+        let finish = |raw: &str, translation| {
+            finalize_omni_output(raw, translation, None, &echo).and_then(require_omni_text)
+        };
+        let empty = finish(" \n", false).unwrap_err();
+        assert!(empty.message.contains("检查麦克风"));
+        let blocked = finish(prompt, false).unwrap_err();
+        assert!(blocked.message.contains("疑似重复提示词"));
+        assert!(!blocked.message.contains(prompt));
+        let translation = format!(
+            "<polished_source>{prompt}</polished_source><translated_text>Hello</translated_text>"
+        );
+        assert_eq!(
+            finish(&translation, true).unwrap_err().message,
+            blocked.message
+        );
+        assert_eq!(finish("明天下午开会", false).unwrap().0, "明天下午开会");
+    }
+
+    #[test]
     fn omni_final_text_drops_json_and_xml_wrappers_and_normalizes_streamed_source() {
         use crate::prompt_compose::{POLISH_TRANSLATE_SRC_MARKER, POLISH_TRANSLATE_TGT_MARKER};
         let no_prompt = PromptEcho::new(&[]);
-        let held =
-            |raw: &str, translation: bool| finalize_omni_output(raw, translation, None, &no_prompt);
+        let held = |raw: &str, translation: bool| {
+            finalize_omni_output(raw, translation, None, &no_prompt).unwrap()
+        };
         let plain = |text: &str| (text.to_string(), None);
         let translated = |text: &str, source: &str| (text.to_string(), Some(source.to_string()));
         let marker = crate::prompts::OMNI_TEXT_MARKER;
@@ -5988,7 +6021,7 @@ mod tests {
                 true,
                 Some("Hello".into()),
                 &no_prompt
-            ),
+            ).unwrap(),
             translated("Hello", "你好")
         );
         assert_eq!(

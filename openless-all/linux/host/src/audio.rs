@@ -1,3 +1,4 @@
+use std::collections::VecDeque;
 use std::sync::mpsc::{sync_channel, SyncSender, TrySendError};
 use std::sync::Arc;
 use std::thread::JoinHandle;
@@ -37,11 +38,170 @@ impl LinuxCpalRecorder {
 const AUDIO_PROCESSING_QUEUE_CAPACITY: usize = 64;
 
 #[cfg(target_os = "linux")]
-struct RawAudioFrame {
-    captured_at: std::time::Instant,
-    samples: Vec<f32>,
-    channels: usize,
-    input_sample_rate: u32,
+pub(crate) struct RawAudioFrame {
+    pub(crate) captured_at: std::time::Instant,
+    pub(crate) samples: Vec<f32>,
+    pub(crate) channels: usize,
+    pub(crate) input_sample_rate: u32,
+}
+
+#[cfg(target_os = "linux")]
+impl RawAudioFrame {
+    pub(crate) fn to_i16_le_mono_16k(&self) -> Vec<u8> {
+        let mono: Vec<f32> = if self.channels > 1 {
+            self.samples
+                .chunks_exact(self.channels)
+                .map(|chunk| chunk.iter().sum::<f32>() / chunk.len() as f32)
+                .collect()
+        } else {
+            self.samples.clone()
+        };
+        let resampled: Vec<f32> = if self.input_sample_rate == 16_000 || self.input_sample_rate == 0 {
+            mono
+        } else {
+            let ratio = self.input_sample_rate as f64 / 16_000.0;
+            let out_len = (mono.len() as f64 / ratio).round() as usize;
+            (0..out_len)
+                .map(|i| {
+                    let pos = i as f64 * ratio;
+                    let idx = pos as usize;
+                    let frac = (pos - idx as f64) as f32;
+                    let a = mono.get(idx).copied().unwrap_or(0.0);
+                    let b = mono.get(idx + 1).copied().unwrap_or(a);
+                    a + (b - a) * frac
+                })
+                .collect()
+        };
+        openless_core::pcm_f32_to_i16_le(&resampled)
+    }
+}
+
+/// Bounded standby tap: duplicates armed-capture frames so the voice-
+/// activation worker can recognize wake/finish phrases without disturbing
+/// the dictation path. Latest ~2s of PCM16 mono 16k is retained as pre-roll.
+#[cfg(target_os = "linux")]
+#[derive(Clone, Default)]
+pub struct StandbyTap {
+    inner: Arc<std::sync::Mutex<StandbyTapState>>,
+}
+
+#[cfg(target_os = "linux")]
+#[derive(Default)]
+struct StandbyTapState {
+    live: VecDeque<Vec<u8>>,
+    finish_live: VecDeque<Vec<u8>>,
+    preroll: VecDeque<Vec<u8>>,
+    preroll_bytes: usize,
+    paused: bool,
+    finish_mode: bool,
+    promoted: bool,
+}
+
+#[cfg(target_os = "linux")]
+const STANDBY_PREROLL_MAX_BYTES: usize = 64_000; // ~2s of 16kHz mono s16
+
+#[cfg(target_os = "linux")]
+impl StandbyTap {
+    pub(crate) fn push_frame(&self, frame: &RawAudioFrame) {
+        let pcm = frame.to_i16_le_mono_16k();
+        let mut state = self.inner.lock().expect("standby tap lock poisoned");
+        if state.paused || pcm.is_empty() {
+            return;
+        }
+        if !state.promoted {
+            state.preroll_bytes += pcm.len();
+            state.preroll.push_back(pcm.clone());
+            while state.preroll_bytes > STANDBY_PREROLL_MAX_BYTES {
+                if let Some(old) = state.preroll.pop_front() {
+                    state.preroll_bytes -= old.len();
+                } else {
+                    break;
+                }
+            }
+        }
+        if state.finish_mode {
+            if state.finish_live.len() >= AUDIO_PROCESSING_QUEUE_CAPACITY {
+                state.finish_live.pop_front();
+            }
+            state.finish_live.push_back(pcm.clone());
+        }
+        // Hotkey-only standby has no wake consumer; never accumulate the
+        // entire microphone history while waiting for a handoff.
+        if state.live.len() >= AUDIO_PROCESSING_QUEUE_CAPACITY {
+            state.live.pop_front();
+        }
+        state.live.push_back(pcm);
+    }
+}
+
+#[cfg(all(target_os = "linux", any(feature = "local-asr", test)))]
+impl StandbyTap {
+    pub(crate) fn set_finish_mode(&self, finish: bool) {
+        self.inner.lock().expect("standby tap lock poisoned").finish_mode = finish;
+    }
+    pub(crate) fn is_finish_mode(&self) -> bool {
+        self.inner.lock().expect("standby tap lock poisoned").finish_mode
+    }
+    pub(crate) fn take_finish_live(&self) -> Vec<Vec<u8>> {
+        let mut state = self.inner.lock().expect("standby tap lock poisoned");
+        state.finish_live.drain(..).collect()
+    }
+    pub(crate) fn set_paused(&self, paused: bool) {
+        let mut state = self.inner.lock().expect("standby tap lock poisoned");
+        state.paused = paused;
+        if paused {
+            state.live.clear();
+            state.finish_live.clear();
+            state.preroll.clear();
+            state.preroll_bytes = 0;
+        }
+    }
+    pub(crate) fn take_wake(&self) -> Vec<Vec<u8>> {
+        let mut state = self.inner.lock().expect("standby tap lock poisoned");
+        if state.promoted || state.finish_mode {
+            return Vec::new();
+        }
+        state.live.drain(..).collect()
+    }
+}
+
+#[cfg(target_os = "linux")]
+impl StandbyTap {
+    pub(crate) fn take_live(&self) -> Vec<Vec<u8>> {
+        let mut state = self.inner.lock().expect("standby tap lock poisoned");
+        state.live.drain(..).collect()
+    }
+    fn promote(&self) -> Vec<Vec<u8>> {
+        let mut state = self.inner.lock().expect("standby tap lock poisoned");
+        // Atomically switch live ownership to dictation. Outstanding wake
+        // frames are already represented in the pre-roll, not new audio.
+        state.promoted = true;
+        state.live.clear();
+        state.preroll_bytes = 0;
+        state.preroll.drain(..).collect()
+    }
+}
+
+/// Handle to an armed standby capture (voice activation). Dropping-free:
+/// call `stop` to tear the microphone stream down.
+#[cfg(target_os = "linux")]
+pub struct StandbyCaptureHandle {
+    inner: Option<LinuxPendingCapture>,
+    pub tap: StandbyTap,
+}
+
+#[cfg(target_os = "linux")]
+impl StandbyCaptureHandle {
+    pub async fn stop(mut self) {
+        if let Some(pending) = self.inner.take() {
+            let boxed: Box<dyn openless_core::PendingAudioCapture> = Box::new(pending);
+            let _ = boxed.discard().await;
+        }
+    }
+    #[cfg(feature = "local-asr")]
+    pub(crate) fn into_pending(mut self) -> Box<dyn openless_core::PendingAudioCapture> {
+        Box::new(self.inner.take().expect("standby capture already consumed"))
+    }
 }
 
 #[cfg(target_os = "linux")]
@@ -98,7 +258,11 @@ impl AudioProcessingWorker {
                 if let Some(queue) = far_end {
                     processor.attach_far_end(queue);
                 }
-                let write_raw =
+                // Hot path: log each archive-write failure kind once per
+                // recording instead of once per audio frame.
+                let mut logged_raw_write_failure = false;
+                let mut logged_archive_write_failure = false;
+                let mut write_raw =
                     |frame: &RawAudioFrame,
                      sink: &Option<Arc<std::sync::Mutex<LinuxWavWriter>>>| {
                         let Some(writer) = sink.as_ref() else {
@@ -110,7 +274,10 @@ impl AudioProcessingWorker {
                             .expect("Linux WAV writer lock poisoned")
                             .append(&pcm)
                         {
-                            log::warn!("Linux raw recording write failed: {error}");
+                            if !logged_raw_write_failure {
+                                logged_raw_write_failure = true;
+                                log::warn!("Linux raw recording write failed: {error}");
+                            }
                         }
                     };
                 while let Ok(frame) = receiver.recv() {
@@ -146,7 +313,10 @@ impl AudioProcessingWorker {
                                     .expect("Linux WAV writer lock poisoned")
                                     .append(&chunk.pcm_i16_le)
                                 {
-                                    log::warn!("Linux recording archive write failed: {error}");
+                                    if !logged_archive_write_failure {
+                                        logged_archive_write_failure = true;
+                                        log::warn!("Linux recording archive write failed: {error}");
+                                    }
                                 }
                             }
                         }
@@ -162,7 +332,9 @@ impl AudioProcessingWorker {
                             .expect("Linux WAV writer lock poisoned")
                             .append(&chunk.pcm_i16_le)
                         {
-                            log::warn!("Linux recording archive write failed: {error}");
+                            if !logged_archive_write_failure {
+                                log::warn!("Linux recording archive write failed: {error}");
+                            }
                         }
                     }
                     let _ =
@@ -193,6 +365,25 @@ impl AudioProcessingWorker {
     }
 }
 
+#[cfg(target_os = "linux")]
+impl LinuxCpalRecorder {
+    /// Arm a standby (voice-activation) capture whose frames are also
+    /// duplicated into `tap` for wake/finish phrase recognition.
+    pub fn arm_standby(
+        &self,
+        request: openless_core::CaptureStartRequest,
+        tap: StandbyTap,
+    ) -> Result<StandbyCaptureHandle, BackendError> {
+        let mut pending = LinuxPendingCapture::arm(self.clone(), request, false)?;
+        pending.tap_frames = Some(tap.clone());
+        pending.start_tap_forwarder();
+        Ok(StandbyCaptureHandle {
+            inner: Some(pending),
+            tap,
+        })
+    }
+}
+
 impl AudioRecorder for LinuxCpalRecorder {
     #[cfg(target_os = "linux")]
     fn arm_capture(
@@ -207,6 +398,7 @@ impl AudioRecorder for LinuxCpalRecorder {
         }
         Ok(Box::new(LinuxPendingCapture::arm(self.clone(), request, false)?))
     }
+
 
     fn start(
         &self,
@@ -274,7 +466,7 @@ impl AudioRecorder for LinuxCpalRecorder {
 }
 
 #[cfg(target_os = "linux")]
-struct LinuxPendingCapture {
+pub(crate) struct LinuxPendingCapture {
     recorder: LinuxCpalRecorder,
     device: Option<String>,
     system_echo: bool,
@@ -284,6 +476,11 @@ struct LinuxPendingCapture {
     thread: Option<JoinHandle<()>>,
     frames: Option<std::sync::mpsc::Receiver<RawAudioFrame>>,
     startup: Option<std::sync::mpsc::Receiver<Result<(), BackendError>>>,
+    /// Set for standby (voice-activation) captures: a forwarder thread
+    /// drains raw frames into the tap until promotion takes `frames`.
+    tap_frames: Option<StandbyTap>,
+    tap_thread: Option<JoinHandle<()>>,
+    relisten_thread: Option<JoinHandle<()>>,
 }
 
 #[cfg(target_os = "linux")]
@@ -351,6 +548,9 @@ impl LinuxPendingCapture {
             thread: Some(thread),
             frames: Some(frames),
             startup: Some(startup),
+            tap_frames: None,
+            tap_thread: None,
+            relisten_thread: None,
         })
     }
 
@@ -360,10 +560,71 @@ impl LinuxPendingCapture {
             thread.thread().unpark();
         }
     }
+
+    /// Start draining raw frames into the standby tap (voice activation).
+    /// Takes ownership of the frame receiver; promotion later replays the
+    /// tap pre-roll instead of the live channel.
+    fn start_tap_forwarder(&mut self) {
+        let Some(tap) = self.tap_frames.clone() else {
+            return;
+        };
+        let Some(frames) = self.frames.take() else {
+            return;
+        };
+        let stop = self.stop.clone();
+        self.tap_thread = std::thread::Builder::new()
+            .name("openless-linux-standby-tap".into())
+            .spawn(move || {
+                while let Ok(frame) = frames.recv() {
+                    if stop.load(std::sync::atomic::Ordering::Acquire) {
+                        break;
+                    }
+                    tap.push_frame(&frame);
+                }
+            })
+            .ok();
+    }
 }
 
 #[cfg(test)]
 mod meter_lease_tests {
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn standby_is_bounded_and_wake_cannot_steal_dictation_frames() {
+        let tap = super::StandbyTap::default();
+        let frame = super::RawAudioFrame {
+            captured_at: std::time::Instant::now(),
+            samples: vec![0.25; 320],
+            channels: 1,
+            input_sample_rate: 16_000,
+        };
+        for _ in 0..200 {
+            tap.push_frame(&frame);
+        }
+        assert_eq!(tap.take_wake().len(), super::AUDIO_PROCESSING_QUEUE_CAPACITY);
+        tap.set_paused(true);
+        tap.set_paused(false);
+        tap.push_frame(&frame);
+        tap.set_finish_mode(true);
+        assert_eq!(tap.promote().len(), 1);
+        assert!(tap.take_live().is_empty());
+        tap.push_frame(&frame);
+        assert_eq!(tap.take_finish_live().len(), 1);
+        tap.set_finish_mode(false);
+        assert!(tap.take_wake().is_empty());
+        assert_eq!(tap.take_live().len(), 1);
+    }
+
+    #[test]
+    fn mute_during_recording_off_never_attempts_a_mute_write() {
+        // Both switches off: no mute write on start (and no guard exists
+        // to restore on stop). An already-stopped startup also skips it.
+        assert!(!super::mute_configured(false, false));
+        assert!(!super::mute_configured(false, true));
+        assert!(!super::mute_configured(true, true));
+        assert!(super::mute_configured(true, false));
+    }
+
     #[test]
     fn idle_or_expired_meters_cannot_hold_or_reopen_capture() {
         let now=std::time::Instant::now();let deadline=now+super::METER_LEASE;
@@ -380,6 +641,14 @@ pub struct MicrophoneMonitor {
 }
 const METER_LEASE: std::time::Duration = std::time::Duration::from_secs(5);
 fn meter_live(deadline: std::time::Instant, now: std::time::Instant, stopped: bool) -> bool { !stopped && now < deadline }
+
+/// Pure decision for `start_linux_recording`'s mute gate: mute is
+/// configured only when the caller opted in via `mute_during_recording`
+/// and the recording was not already stopped during worker startup.
+/// This is configuration only; it does not claim a write was executed.
+fn mute_configured(mute_during_recording: bool, already_stopped: bool) -> bool {
+    mute_during_recording && !already_stopped
+}
 
 #[cfg(target_os = "linux")]
 impl MicrophoneMonitor {
@@ -534,7 +803,16 @@ impl openless_core::PendingAudioCapture for LinuxPendingCapture {
                 let references = crate::dictation_references::Lease::start(session_id,
                     context.dictation_references_enabled && context.insertion.enabled
                         && context.output_target == openless_core::DictationOutputTarget::ForegroundApp);
-                let recording = start_linux_recording(session_id, options, consumer, progress, Some(*self))?;
+                let pending = *self;
+                // Standby (voice-activation) captures replay their tap
+                // pre-roll into the dictation consumer before live frames.
+                if let Some(tap) = pending.tap_frames.clone() {
+                    let preroll: Vec<u8> = tap.promote().concat();
+                    if !preroll.is_empty() {
+                        consumer.consume_pcm_chunk(&preroll);
+                    }
+                }
+                let recording = start_linux_recording(session_id, options, consumer, progress, Some(pending))?;
                 Ok(Box::new(ReferenceRecording { recording: Some(recording), references }) as Box<dyn ActiveRecording>)
             })
             .await
@@ -550,7 +828,11 @@ impl openless_core::PendingAudioCapture for LinuxPendingCapture {
     fn discard(mut self: Box<Self>) -> BoxFuture<'static, Result<(), BackendError>> {
         self.signal_stop();
         let thread = self.thread.take();
+        let tap_thread = self.tap_thread.take();
         Box::pin(async move {
+            if let Some(tap_thread) = tap_thread {
+                let _ = tap_thread.join();
+            }
             tokio::task::spawn_blocking(move || thread.map(JoinHandle::join))
                 .await
                 .map_err(|error| {
@@ -601,7 +883,7 @@ struct LinuxActiveRecording {
     runtime_error: Arc<std::sync::Mutex<Option<BackendError>>>,
     archive: Option<Arc<LinuxRecordingArchive>>,
     mute: Option<crate::audio_mute::AudioMuteGuard>,
-    _media: Option<crate::mpris::MediaLease>,
+    media: Option<crate::mpris::MediaLease>,
     reference: Option<ReferenceCapture>,
     processor: Option<AudioProcessingWorker>,
 }
@@ -612,8 +894,9 @@ impl Drop for LinuxActiveRecording {
         if let Some(thread) = &self.thread {
             thread.thread().unpark();
         }
+        self.media.take();
+        drop(self.mute.take());
         drop(self.reference.take());
-        self.mute.take();
     }
 }
 
@@ -631,15 +914,20 @@ impl ActiveRecording for LinuxActiveRecording {
     }
 
     fn stop(mut self: Box<Self>) -> BoxFuture<'static, Result<(), BackendError>> {
+        // End the output lease when capture stops, not when the audio processor,
+        // reference stream or a retained stop future is finally dropped.
+        self.stop.store(true, std::sync::atomic::Ordering::Release);
+        if let Some(thread) = &self.thread {
+            thread.thread().unpark();
+        }
+        self.media.take();
+        let mute = self.mute.take();
         Box::pin(async move {
-            self.stop.store(true, std::sync::atomic::Ordering::Release);
             let thread = self.thread.take();
-            if let Some(thread) = &thread {
-                thread.thread().unpark();
-            }
             let processor = self.processor.take();
             let runtime_error = Arc::clone(&self.runtime_error);
             tokio::task::spawn_blocking(move || {
+                drop(mute);
                 if let Some(thread) = thread {
                     thread.join().map_err(|_| {
                         BackendError::new(
@@ -754,6 +1042,47 @@ fn start_linux_recording(
         None => (None, None, None),
     };
     let (thread, stop, runtime_error, processor, startup_rx) = if let Some(mut pending) = pending {
+        // Standby captures drain live frames into the tap; recreate the
+        // frame channel so the mic thread keeps feeding the processor.
+        let frames_rx = match pending.frames.take() {
+            Some(rx) => rx,
+            None => {
+                let tap = pending.tap_frames.clone().unwrap_or_default();
+                let (tx, rx) = sync_channel(AUDIO_PROCESSING_QUEUE_CAPACITY);
+                let forward_stop = Arc::clone(&pending.stop);
+                if let Some(thread) = pending.relisten_thread.take() {
+                    let _ = thread.join();
+                }
+                pending.relisten_thread = std::thread::Builder::new()
+                    .name("openless-linux-standby-relisten".into())
+                    .spawn(move || {
+                        while !forward_stop.load(std::sync::atomic::Ordering::Acquire) {
+                            for pcm in tap.take_live() {
+                                let samples: Vec<f32> = pcm
+                                    .as_chunks::<2>()
+                                    .0
+                                    .iter()
+                                    .map(|s| i16::from_le_bytes([s[0], s[1]]) as f32 / 32768.0)
+                                    .collect();
+                                if tx
+                                    .send(RawAudioFrame {
+                                        captured_at: std::time::Instant::now(),
+                                        samples,
+                                        channels: 1,
+                                        input_sample_rate: 16_000,
+                                    })
+                                    .is_err()
+                                {
+                                    return;
+                                }
+                            }
+                            std::thread::sleep(std::time::Duration::from_millis(10));
+                        }
+                    })
+                    .ok();
+                rx
+            }
+        };
         let processor = AudioProcessingWorker::start(
             audio_processing,
             consumer,
@@ -763,7 +1092,7 @@ fn start_linux_recording(
             raw_writer,
             far_end,
             Arc::clone(&pending.reference_slot),
-            pending.frames.take().expect("pending frames"),
+            frames_rx,
         )?;
         (
             pending.thread.take().expect("pending microphone thread"),
@@ -801,10 +1130,19 @@ fn start_linux_recording(
 
         (thread, stop, runtime_error, None, startup_rx)
     };
-    match startup_rx.recv() {
+    match startup_rx.recv_timeout(std::time::Duration::from_secs(10)) {
         Ok(Ok(())) => {
-            let mute = if mute_during_recording {
-                match crate::audio_mute::AudioMuteGuard::activate() {
+            // Neither media discovery nor sink control is part of ordinary capture.
+            // Configuration only: whether mute is requested here. A write
+            // is recorded (boolean + tool type) only at the actual
+            // wpctl/pactl command in audio_mute.
+            let mute_configured = mute_configured(
+                mute_during_recording,
+                stop.load(std::sync::atomic::Ordering::Acquire),
+            );
+            let (media, mute) = if mute_configured {
+                let media = crate::mpris::MediaLease::start(&stop);
+                let mute = match crate::audio_mute::AudioMuteGuard::activate() {
                     Ok(guard) => Some(guard),
                     Err(error) => {
                         log::warn!(
@@ -812,9 +1150,10 @@ fn start_linux_recording(
                         );
                         None
                     }
-                }
+                };
+                (media, mute)
             } else {
-                None
+                (None, None)
             };
             let reference = reference_queue.and_then(|queue| {
                 let preferred =
@@ -830,9 +1169,8 @@ fn start_linux_recording(
                     }
                 }
             });
-            let media = crate::mpris::MediaLease::start(&stop);
             Ok(Box::new(LinuxActiveRecording {
-                _media: media,
+                media,
                 stop,
                 thread: Some(thread),
                 runtime_error,
@@ -848,10 +1186,12 @@ fn start_linux_recording(
             Err(error)
         }
         Err(error) => {
+            stop.store(true, std::sync::atomic::Ordering::Release);
+            thread.thread().unpark();
             let _ = thread.join();
             Err(BackendError::new(
                 BackendErrorCode::Platform,
-                format!("Linux recorder thread exited during startup: {error}"),
+                format!("Linux recorder startup did not complete: {error}"),
             ))
         }
     }
@@ -930,9 +1270,21 @@ fn open_audio_stream(
         BackendErrorCode::Platform,
         "no Linux audio backend is available",
     ));
+    // Enumerate hosts once and share one first-frame deadline across all
+    // backends, instead of re-probing hosts and re-waiting up to 2s per
+    // backend before the microphone is considered open.
+    let hosts = cpal::available_hosts();
+    let first_frame_deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
     for backend in audio_backend_order() {
-        let Some(host_id) = cpal::available_hosts()
-            .into_iter()
+        if stop.load(std::sync::atomic::Ordering::Acquire) {
+            break;
+        }
+        if !passive && std::time::Instant::now() >= first_frame_deadline {
+            break;
+        }
+        let Some(host_id) = hosts
+            .iter()
+            .copied()
             .find(|id| id.name().eq_ignore_ascii_case(backend))
         else {
             continue;
@@ -958,6 +1310,7 @@ fn open_audio_stream(
             reference_slot,
             system_echo,
             passive,
+            first_frame_deadline,
         ) {
             Ok(stream) => return Ok(stream),
             Err(error) if error.code == BackendErrorCode::PermissionDenied => return Err(error),
@@ -1178,7 +1531,7 @@ pub fn start_reference_capture(
             )
         })?;
 
-    match startup_rx.recv() {
+    match startup_rx.recv_timeout(std::time::Duration::from_secs(3)) {
         Ok(Ok(())) => Ok(ReferenceCapture {
             stop,
             thread: Some(thread),
@@ -1188,10 +1541,12 @@ pub fn start_reference_capture(
             Err(error)
         }
         Err(error) => {
+            stop.store(true, std::sync::atomic::Ordering::Release);
+            thread.thread().unpark();
             let _ = thread.join();
             Err(BackendError::new(
                 BackendErrorCode::Platform,
-                format!("AEC reference thread exited during startup: {error}"),
+                format!("AEC reference startup did not complete: {error}"),
             ))
         }
     }
@@ -1240,12 +1595,16 @@ fn try_start_audio_stream(
     reference_slot: &Arc<std::sync::Mutex<Option<Arc<openless_core::ReferenceAudioBuffer>>>>,
     echo_cancellation_enabled: bool,
     passive: bool,
+    first_frame_deadline: std::time::Instant,
 ) -> Result<LinuxAudioStreams, BackendError> {
     let mut device = select_input_device(host, preferred_device_name).map_err(|error| {
         BackendError::new(error.code, format!("{backend} backend: {}", error.message))
     })?;
     set_monitor_passive(&mut device, passive);
-    let stream = try_start_microphone_stream(&device, backend, frame_tx, stop, runtime_error)?;
+    let (stream, gate) = try_start_microphone_stream(&device, backend, frame_tx, stop, runtime_error)?;
+    // Passive settings meters may not receive data until another client is active.
+    let first_frame_wait = first_frame_deadline.saturating_duration_since(std::time::Instant::now());
+    gate.commit(frame_tx, stop, passive, first_frame_wait)?;
     let reference_stream = if echo_cancellation_enabled && backend != "alsa" {
         match start_reference_stream(host, backend, reference_slot, stop) {
             Ok(stream) => Some(stream),
@@ -1380,6 +1739,131 @@ fn set_monitor_passive(device: &mut cpal::Device, passive: bool) {
     }
 }
 
+// CPAL may call back inside play(). Keep each candidate's prefix private until
+// play succeeds; a rejected candidate must never reach the next one's consumer.
+#[cfg(target_os = "linux")]
+#[derive(Default)]
+struct StartupPrefix {
+    frames: Vec<RawAudioFrame>,
+    error: Option<BackendError>,
+}
+
+#[cfg(target_os = "linux")]
+#[derive(Default)]
+struct InputStartup {
+    prefix: std::sync::Mutex<StartupPrefix>,
+    first: std::sync::Condvar,
+    live: std::sync::atomic::AtomicBool,
+}
+
+#[cfg(target_os = "linux")]
+impl InputStartup {
+    fn push(&self, tx: &SyncSender<RawAudioFrame>, frame: RawAudioFrame) -> Result<(), TrySendError<RawAudioFrame>> {
+        use std::sync::atomic::Ordering::Acquire;
+        if frame.samples.is_empty() { return Ok(()); }
+        if !self.live.load(Acquire) {
+            let mut prefix = self.prefix.lock().expect("input startup lock poisoned");
+            if !self.live.load(Acquire) {
+                if prefix.frames.len() >= AUDIO_PROCESSING_QUEUE_CAPACITY {
+                    prefix.error.get_or_insert_with(|| BackendError::new(
+                        BackendErrorCode::Platform, "Linux microphone startup queue overflow",
+                    ));
+                    return Ok(());
+                }
+                prefix.frames.push(frame);
+                if prefix.frames.len() == 1 { self.first.notify_one(); }
+                return Ok(());
+            }
+        }
+        tx.try_send(frame)
+    }
+
+    fn commit(&self, tx: &SyncSender<RawAudioFrame>, stop: &std::sync::atomic::AtomicBool,
+              passive: bool, timeout: std::time::Duration) -> Result<(), BackendError> {
+        use std::sync::atomic::Ordering::{Acquire, Release};
+        let deadline = std::time::Instant::now() + timeout;
+        let mut prefix = self.prefix.lock().expect("input startup lock poisoned");
+        while !passive && prefix.frames.is_empty() && prefix.error.is_none() && !stop.load(Acquire) {
+            let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+            if remaining.is_zero() {
+                return Err(BackendError::new(BackendErrorCode::Platform, "Timed out waiting for microphone audio"));
+            }
+            prefix = self.first.wait_timeout(prefix, remaining.min(std::time::Duration::from_millis(25)))
+                .expect("input startup lock poisoned").0;
+        }
+        if stop.load(Acquire) {
+            return Err(BackendError::new(BackendErrorCode::InvalidState, "Microphone startup cancelled"));
+        }
+        if let Some(error) = prefix.error.take() {
+            return Err(error);
+        }
+        for frame in prefix.frames.drain(..) {
+            tx.try_send(frame).map_err(|_| {
+                stop.store(true, Release);
+                BackendError::new(BackendErrorCode::Platform, "Cannot queue microphone startup audio")
+            })?;
+        }
+        self.live.store(true, Release);
+        Ok(())
+    }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod input_startup_tests {
+    use super::*;
+    use std::sync::atomic::AtomicBool;
+    use std::time::{Duration, Instant};
+
+    fn frame(samples: &[f32]) -> RawAudioFrame {
+        RawAudioFrame {
+            captured_at: Instant::now(), samples: samples.to_vec(), channels: 1,
+            input_sample_rate: 16_000,
+        }
+    }
+
+    #[test]
+    fn first_frame_keeps_play_prefix_in_order_and_isolates_failed_candidate() {
+        let (tx, rx) = sync_channel(3);
+        let stop = AtomicBool::new(false);
+        InputStartup::default().push(&tx, frame(&[-1.0])).unwrap();
+        let gate = InputStartup::default();
+        gate.push(&tx, frame(&[0.0; 160])).unwrap();
+        gate.push(&tx, frame(&[0.75, -0.75])).unwrap();
+        assert!(rx.try_recv().is_err());
+        gate.commit(&tx, &stop, false, Duration::ZERO).unwrap();
+        gate.push(&tx, frame(&[0.25])).unwrap();
+        assert_eq!(rx.try_recv().unwrap().samples, vec![0.0; 160]);
+        assert_eq!(rx.try_recv().unwrap().samples, vec![0.75, -0.75]);
+        assert_eq!(rx.try_recv().unwrap().samples, vec![0.25]);
+    }
+
+    #[test]
+    fn first_frame_requires_successful_enqueue_and_honours_cancel() {
+        let (tx, rx) = sync_channel(1);
+        let stop = AtomicBool::new(false);
+        let gate = InputStartup::default();
+        gate.push(&tx, frame(&[])).unwrap();
+        assert!(gate.commit(&tx, &stop, false, Duration::ZERO).is_err());
+        gate.push(&tx, frame(&[0.0])).unwrap();
+        assert!(gate.commit(&tx, &AtomicBool::new(true), false, Duration::ZERO).is_err());
+        assert!(rx.try_recv().is_err());
+        drop(rx);
+        assert!(gate.commit(&tx, &stop, false, Duration::ZERO).is_err());
+        assert!(!gate.live.load(std::sync::atomic::Ordering::Acquire));
+    }
+
+    #[test]
+    fn first_frame_rejects_overflow_without_leaking_prefix() {
+        let (tx, rx) = sync_channel(AUDIO_PROCESSING_QUEUE_CAPACITY);
+        let gate = InputStartup::default();
+        for _ in 0..=AUDIO_PROCESSING_QUEUE_CAPACITY {
+            gate.push(&tx, frame(&[0.5])).unwrap();
+        }
+        assert!(gate.commit(&tx, &AtomicBool::new(false), false, Duration::ZERO).is_err());
+        assert!(rx.try_recv().is_err());
+    }
+}
+
 #[cfg(target_os = "linux")]
 fn try_start_microphone_stream(
     device: &cpal::Device,
@@ -1387,12 +1871,12 @@ fn try_start_microphone_stream(
     frame_tx: &SyncSender<RawAudioFrame>,
     stop: &Arc<std::sync::atomic::AtomicBool>,
     runtime_error: &Arc<std::sync::Mutex<Option<BackendError>>>,
-) -> Result<cpal::Stream, BackendError> {
+) -> Result<(cpal::Stream, Arc<InputStartup>), BackendError> {
     use cpal::traits::{DeviceTrait, StreamTrait};
 
     let mut native = None;
-    let mut start = |supported: cpal::SupportedStreamConfig| -> Result<cpal::Stream, BackendError> {
-        let accepting = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let mut start = |supported: cpal::SupportedStreamConfig| -> Result<_, BackendError> {
+        let gate = Arc::new(InputStartup::default());
         let config = supported.config();
         let stream = build_input_stream(
             device,
@@ -1403,12 +1887,11 @@ fn try_start_microphone_stream(
             frame_tx.clone(),
             Arc::clone(stop),
             Arc::clone(runtime_error),
-            Arc::clone(&accepting),
+            Arc::clone(&gate),
         )?;
         stream
             .play()
             .map_err(|error| classify_audio_error("start input stream", error.to_string()))?;
-        accepting.store(true, std::sync::atomic::Ordering::Release);
         log::info!(
             "[audio] capture started backend={backend} device={} format={:?} rate={}Hz channels={}",
             device,
@@ -1416,7 +1899,7 @@ fn try_start_microphone_stream(
             supported.sample_rate(),
             usize::from(supported.channels()),
         );
-        Ok(stream)
+        Ok((stream, gate))
     };
     let initial_error = match device.default_input_config() {
         Ok(config) => {
@@ -1589,7 +2072,7 @@ fn build_input_stream(
     frame_tx: SyncSender<RawAudioFrame>,
     stop: Arc<std::sync::atomic::AtomicBool>,
     runtime_error: Arc<std::sync::Mutex<Option<BackendError>>>,
-    accepting: Arc<std::sync::atomic::AtomicBool>,
+    gate: Arc<InputStartup>,
 ) -> Result<cpal::Stream, BackendError> {
     use cpal::traits::DeviceTrait;
 
@@ -1600,20 +2083,19 @@ fn build_input_stream(
             let stop_for_callback = Arc::clone(&stop);
             let runtime_error_for_callback = Arc::clone(&runtime_error);
             let runtime_error_for_error = Arc::clone(&runtime_error);
-            let accepting_audio = Arc::clone(&accepting);
-            let accepting_error = Arc::clone(&accepting);
+            let audio_gate = Arc::clone(&gate);
+            let error_gate = Arc::clone(&gate);
             device
                 .build_input_stream::<$sample, _, _>(
                     *config,
                     move |data: &[$sample], info| {
-                        if !accepting_audio.load(std::sync::atomic::Ordering::Acquire)
-                            || stop_for_callback.load(std::sync::atomic::Ordering::Acquire)
+                        if stop_for_callback.load(std::sync::atomic::Ordering::Acquire)
                         {
                             return;
                         }
                         let captured_at = capture_time(info);
                         let samples = data.iter().copied().map($to_f32).collect::<Vec<f32>>();
-                        match frame_tx.try_send(RawAudioFrame {
+                        match audio_gate.push(&frame_tx, RawAudioFrame {
                             captured_at,
                             samples,
                             channels,
@@ -1638,10 +2120,18 @@ fn build_input_stream(
                         }
                     },
                     move |error| {
-                        if !accepting_error.load(std::sync::atomic::Ordering::Acquire) || stop_for_error.load(std::sync::atomic::Ordering::Acquire) {
+                        if stop_for_error.load(std::sync::atomic::Ordering::Acquire) {
                             return;
                         }
                         let error = classify_audio_error("input stream", error.to_string());
+                        if !error_gate.live.load(std::sync::atomic::Ordering::Acquire) {
+                            let mut prefix = error_gate.prefix.lock().expect("input startup lock poisoned");
+                            if !error_gate.live.load(std::sync::atomic::Ordering::Acquire) {
+                                prefix.error.get_or_insert(error);
+                                error_gate.first.notify_one();
+                                return;
+                            }
+                        }
                         crate::notifications::publish(if error.code == BackendErrorCode::PermissionDenied { crate::notifications::Notice::AuthorizationFailed } else { crate::notifications::Notice::DeviceLost });
                         let mut slot = runtime_error_for_error
                             .lock()

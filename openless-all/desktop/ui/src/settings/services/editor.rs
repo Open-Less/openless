@@ -285,7 +285,8 @@ pub(super) async fn defaults(core: &OpenLessBackend, scope: &Scope) -> anyhow::R
         return Ok(());
     };
     let id = scope.id();
-    let overwrite = scope.provider_id() == "orcarouter";
+    let overwrite = scope.provider_id() == "orcarouter"
+        || (cfg!(target_os = "linux") && matches!(scope.provider_id(), "ollama" | "lmstudio"));
     for (key, value) in [
         (scope.endpoint_key(), &descriptor.default_endpoint),
         (scope.model_key(), &descriptor.default_model),

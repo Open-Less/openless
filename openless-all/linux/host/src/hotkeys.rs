@@ -1,6 +1,119 @@
+use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use openless_core::{BackendError, BackendErrorCode};
+
+/// Cross-channel dedupe window for concurrent hotkey listeners.
+///
+/// fcitx5, the XDG portal and pure-X11 `XGrabKey` may now all stay armed at
+/// once (see runtime `hotkeys.rs`), so one physical press can legitimately
+/// arrive twice — once per channel that can see it. Any event whose identity
+/// repeats inside this window is treated as the same press and dropped.
+/// 120ms comfortably covers compositor/IME delivery skew while staying well
+/// below human double-tap latency for toggle dictation.
+pub const HOTKEY_CROSS_CHANNEL_DEDUPE_WINDOW: Duration = Duration::from_millis(120);
+
+/// Dedupe identity for a [`LinuxHotkeyEvent`], normalised across channels:
+/// press ids differ per channel (each listener mints its own) and portal
+/// events carry symbol/states `0`, so identity is the *action*, except
+/// style packs which are distinguished by their binding.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum HotkeyDedupeKey {
+    DictationPressed,
+    DictationReleased,
+    DictationCombined,
+    QaPressed,
+    QuickNotePressed,
+    SelectionPolishPressed,
+    TranslationPressed { pressed: bool },
+    SwitchStylePressed,
+    SkipAutoStylePressed,
+    OpenAppPressed,
+    LessComputerPressed,
+    LessComputerReleased,
+    LessComputerCombined,
+    LessComputerPanelPressed,
+    LessComputerQuickPressed,
+    StylePackPressed { symbol: u32, states: u32 },
+}
+
+impl HotkeyDedupeKey {
+    pub fn of(event: &LinuxHotkeyEvent) -> Self {
+        match *event {
+            LinuxHotkeyEvent::DictationPressed { .. } => Self::DictationPressed,
+            LinuxHotkeyEvent::DictationReleased { .. } => Self::DictationReleased,
+            LinuxHotkeyEvent::DictationCombined { .. } => Self::DictationCombined,
+            LinuxHotkeyEvent::QaPressed => Self::QaPressed,
+            LinuxHotkeyEvent::QuickNotePressed => Self::QuickNotePressed,
+            LinuxHotkeyEvent::SelectionPolishPressed => Self::SelectionPolishPressed,
+            LinuxHotkeyEvent::TranslationPressed { pressed, .. } => {
+                Self::TranslationPressed { pressed }
+            }
+            LinuxHotkeyEvent::SwitchStylePressed => Self::SwitchStylePressed,
+            LinuxHotkeyEvent::SkipAutoStylePressed => Self::SkipAutoStylePressed,
+            LinuxHotkeyEvent::OpenAppPressed => Self::OpenAppPressed,
+            LinuxHotkeyEvent::LessComputerPressed { .. } => Self::LessComputerPressed,
+            LinuxHotkeyEvent::LessComputerReleased { .. } => Self::LessComputerReleased,
+            LinuxHotkeyEvent::LessComputerCombined { .. } => Self::LessComputerCombined,
+            LinuxHotkeyEvent::LessComputerPanelPressed => Self::LessComputerPanelPressed,
+            LinuxHotkeyEvent::LessComputerQuickPressed => Self::LessComputerQuickPressed,
+            LinuxHotkeyEvent::StylePackPressed { symbol, states } => {
+                Self::StylePackPressed { symbol, states }
+            }
+        }
+    }
+}
+
+/// Short-window cross-channel deduplicator shared by every Linux dispatch
+/// surface (runtime hotkey thread, `LinuxHost::dispatch_hotkey_event`).
+/// `accept` returns `false` for a repeat of the same event identity seen
+/// within [`HOTKEY_CROSS_CHANNEL_DEDUPE_WINDOW`]. Only *accepted* events
+/// refresh the stamp, so a burst of duplicates cannot extend the window and
+/// swallow a genuine rapid re-press.
+#[derive(Default)]
+pub struct LinuxHotkeyDeduplicator {
+    seen: HashMap<HotkeyDedupeKey, Instant>,
+}
+
+impl LinuxHotkeyDeduplicator {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn accept(&mut self, event: &LinuxHotkeyEvent, at: Instant) -> bool {
+        self.accept_key(HotkeyDedupeKey::of(event), at)
+    }
+
+    pub fn accept_key(&mut self, key: HotkeyDedupeKey, at: Instant) -> bool {
+        // Opportunistically drop long-dead stamps so a session-long
+        // dispatcher does not accumulate one entry per distinct key forever
+        // (the key space is tiny, but this keeps the invariant obvious).
+        self.seen
+            .retain(|_, stamp| at.saturating_duration_since(*stamp) < HOTKEY_CROSS_CHANNEL_DEDUPE_WINDOW);
+        if self
+            .seen
+            .get(&key)
+            .is_some_and(|stamp| at.saturating_duration_since(*stamp) < HOTKEY_CROSS_CHANNEL_DEDUPE_WINDOW)
+        {
+            return false;
+        }
+        self.seen.insert(key, at);
+        true
+    }
+}
+
+/// Process-wide default deduplicator slot. `LinuxHost` owns one instance for
+/// its own dispatch path; the text-access layer registers the runtime's
+/// `TextAccess` here so the default host-context/edit-observation adapters
+/// can fall back from fcitx5 surrounding text to AT-SPI cursor reads.
+/// (The slot itself lives in `text_access.rs`; this type is re-exported
+/// from the crate root alongside it.)
+pub type SharedHotkeyDeduplicator = Arc<Mutex<LinuxHotkeyDeduplicator>>;
+
+pub fn shared_hotkey_deduplicator() -> SharedHotkeyDeduplicator {
+    Arc::new(Mutex::new(LinuxHotkeyDeduplicator::default()))
+}
 
 #[cfg(any(target_os = "linux", test))]
 static NEXT_PRESS_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
@@ -9,6 +122,9 @@ static NEXT_PRESS_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU6
 #[derive(Default)]
 struct HotkeyPressIds {
     dictation: std::sync::atomic::AtomicU64,
+    less_computer: std::sync::atomic::AtomicU64,
+    trigger_symbol: std::sync::atomic::AtomicU32,
+    less_computer_trigger_symbol: std::sync::atomic::AtomicU32,
 }
 
 #[cfg(any(target_os = "linux", test))]
@@ -47,6 +163,20 @@ pub enum LinuxHotkeyEvent {
     SwitchStylePressed,
     SkipAutoStylePressed,
     OpenAppPressed,
+    LessComputerPressed {
+        press_id: u64,
+        at: std::time::Instant,
+    },
+    LessComputerReleased {
+        press_id: u64,
+        at: std::time::Instant,
+    },
+    LessComputerCombined {
+        press_id: u64,
+        at: std::time::Instant,
+    },
+    LessComputerPanelPressed,
+    LessComputerQuickPressed,
     StylePackPressed {
         symbol: u32,
         states: u32,
@@ -203,6 +333,16 @@ fn run_listener(
                         at: std::time::Instant::now(),
                     });
                 }
+                let less_computer_press_id = owner_ids
+                    .less_computer
+                    .swap(0, std::sync::atomic::Ordering::AcqRel);
+                if less_computer_press_id != 0 {
+                    let _=owner_events.send(LinuxHotkeyEvent::LessComputerCombined{press_id:less_computer_press_id,at:std::time::Instant::now()});
+                    let _ = owner_events.send(LinuxHotkeyEvent::LessComputerReleased {
+                        press_id: less_computer_press_id,
+                        at: std::time::Instant::now(),
+                    });
+                }
                 let _=owner_events.send(LinuxHotkeyEvent::TranslationPressed{symbol:0,states:0,pressed:false});
                 if let Some(thread) = owner_waker
                     .lock()
@@ -309,11 +449,14 @@ fn event_from_signal(
                 0 => {
                     let press_id = next_press_id();
                     press_ids
+                        .trigger_symbol
+                        .store(symbol, std::sync::atomic::Ordering::Relaxed);
+                    press_ids
                         .dictation
                         .store(press_id, std::sync::atomic::Ordering::Release);
                     press_id
                 }
-                press_id => press_id,
+                _ => return None, // Auto-repeat while this physical press is held.
             };
             Some(LinuxHotkeyEvent::DictationPressed {
                 symbol,
@@ -330,14 +473,21 @@ fn event_from_signal(
                 .swap(0, std::sync::atomic::Ordering::AcqRel),
             at,
         }),
-        ("DictationKeyCombined", true) => Some(LinuxHotkeyEvent::DictationCombined {
-            symbol,
-            states,
-            press_id: press_ids
-                .dictation
-                .load(std::sync::atomic::Ordering::Acquire),
-            at,
-        }),
+        ("DictationKeyCombined", true) => {
+            let press_id = press_ids.dictation.load(std::sync::atomic::Ordering::Acquire);
+            // Older Fcitx addons synthesize Combined(trigger) + Released on
+            // focus loss. Only a different key constitutes a real chord.
+            let trigger = press_ids.trigger_symbol.load(std::sync::atomic::Ordering::Relaxed);
+            if press_id == 0 || symbol == trigger {
+                return None;
+            }
+            Some(LinuxHotkeyEvent::DictationCombined {
+                symbol,
+                states,
+                press_id,
+                at,
+            })
+        }
         ("QaShortcutEvent", true) => Some(LinuxHotkeyEvent::QaPressed),
         ("QuickNoteEvent", true) => Some(LinuxHotkeyEvent::QuickNotePressed),
         ("SelectionPolishEvent", true) => Some(LinuxHotkeyEvent::SelectionPolishPressed),
@@ -349,6 +499,45 @@ fn event_from_signal(
         ("SwitchStyleEvent", true) => Some(LinuxHotkeyEvent::SwitchStylePressed),
         ("SkipAutoStyleEvent", true) => Some(LinuxHotkeyEvent::SkipAutoStylePressed),
         ("OpenAppEvent", true) => Some(LinuxHotkeyEvent::OpenAppPressed),
+        ("LessComputerEvent", true) => {
+            let press_id = match press_ids
+                .less_computer
+                .load(std::sync::atomic::Ordering::Acquire)
+            {
+                0 => {
+                    let press_id = next_press_id();
+                    press_ids
+                        .less_computer_trigger_symbol
+                        .store(symbol, std::sync::atomic::Ordering::Relaxed);
+                    press_ids
+                        .less_computer
+                        .store(press_id, std::sync::atomic::Ordering::Release);
+                    press_id
+                }
+                _ => return None,
+            };
+            Some(LinuxHotkeyEvent::LessComputerPressed { press_id, at })
+        }
+        ("LessComputerEvent", false) => Some(LinuxHotkeyEvent::LessComputerReleased {
+            press_id: press_ids
+                .less_computer
+                .swap(0, std::sync::atomic::Ordering::AcqRel),
+            at,
+        }),
+        ("LessComputerCombinedEvent", true) => {
+            let press_id = press_ids
+                .less_computer
+                .load(std::sync::atomic::Ordering::Acquire);
+            let trigger = press_ids
+                .less_computer_trigger_symbol
+                .load(std::sync::atomic::Ordering::Relaxed);
+            if press_id == 0 || symbol == trigger {
+                return None;
+            }
+            Some(LinuxHotkeyEvent::LessComputerCombined { press_id, at })
+        }
+        ("LessComputerPanelEvent", true) => Some(LinuxHotkeyEvent::LessComputerPanelPressed),
+        ("LessComputerQuickEvent", true) => Some(LinuxHotkeyEvent::LessComputerQuickPressed),
         ("StylePackHotkeyEvent", true) => {
             Some(LinuxHotkeyEvent::StylePackPressed { symbol, states })
         }
@@ -367,6 +556,52 @@ fn dbus_backend_error(error: dbus::Error) -> BackendError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cross_channel_dedupe_swallows_the_second_channel_within_120ms() {
+        let start = Instant::now();
+        let mut dedupe = LinuxHotkeyDeduplicator::default();
+        let press = |press_id| LinuxHotkeyEvent::DictationPressed {
+            symbol: 0,
+            states: 0,
+            press_id,
+            at: start,
+        };
+        // fcitx5 press accepted; the identical portal/X11 press (different
+        // press_id) 80ms later is the same physical key -> dropped.
+        assert!(dedupe.accept(&press(1), start));
+        assert!(!dedupe.accept(&press(2), start + Duration::from_millis(80)));
+        // A rejected duplicate must not extend the window: a genuine press
+        // just past 120ms from the *accepted* stamp still passes.
+        assert!(dedupe.accept(&press(3), start + HOTKEY_CROSS_CHANNEL_DEDUPE_WINDOW + Duration::from_millis(1)));
+        // Release/Combined are distinct identities and are never swallowed
+        // by a press stamp (hold-to-talk needs its release edge).
+        let release = LinuxHotkeyEvent::DictationReleased {
+            symbol: 0,
+            states: 0,
+            press_id: 3,
+            at: start,
+        };
+        assert!(dedupe.accept(&release, start + Duration::from_millis(90)));
+        assert!(!dedupe.accept(&release, start + Duration::from_millis(100)));
+    }
+
+    #[test]
+    fn cross_channel_dedupe_keys_are_channel_independent() {
+        let at = Instant::now();
+        // Portal (symbol/states 0) and fcitx5 (real symbol) style-pack events
+        // for the same binding collapse; a different binding does not.
+        let portal = LinuxHotkeyEvent::StylePackPressed { symbol: 0x31, states: 12 };
+        assert_eq!(HotkeyDedupeKey::of(&portal), HotkeyDedupeKey::of(&portal));
+        let mut dedupe = LinuxHotkeyDeduplicator::default();
+        assert!(dedupe.accept(&portal, at));
+        assert!(!dedupe.accept(&portal, at + Duration::from_millis(10)));
+        assert!(dedupe.accept(
+            &LinuxHotkeyEvent::StylePackPressed { symbol: 0x32, states: 12 },
+            at + Duration::from_millis(10)
+        ));
+        assert!(dedupe.accept(&LinuxHotkeyEvent::QaPressed, at + Duration::from_millis(10)));
+    }
 
     #[test]
     fn private_bus_filters_senders_and_survives_owner_replacement() {
@@ -469,8 +704,11 @@ mod tests {
             panic!("expected dictation press")
         };
         assert_ne!(press_id, 0);
+        for member in ["DictationKeyEvent", "DictationKeyCombined"] {
+            assert_eq!(event_from_signal(member, 1, 2, true, at, &press_ids), None);
+        }
         assert!(matches!(
-            event_from_signal("DictationKeyCombined", 1, 2, true, at, &press_ids),
+            event_from_signal("DictationKeyCombined", 3, 2, true, at, &press_ids),
             Some(LinuxHotkeyEvent::DictationCombined {
                 press_id: combined_press_id,
                 ..
@@ -485,10 +723,10 @@ mod tests {
                 at,
             })
         );
-        assert!(matches!(
+        assert_eq!(
             event_from_signal("DictationKeyCombined", 1, 2, true, at, &press_ids),
-            Some(LinuxHotkeyEvent::DictationCombined { press_id: 0, .. })
-        ));
+            None
+        );
         assert_eq!(
             event_from_signal("QaShortcutEvent", 0, 0, true, at, &press_ids),
             Some(LinuxHotkeyEvent::QaPressed)
@@ -524,5 +762,30 @@ mod tests {
             event_from_signal("TranslationModifierEvent", 0xffe1, 0, false, at, &press_ids),
             Some(LinuxHotkeyEvent::TranslationPressed { pressed: false, .. })
         ));
+        let lc_press_ids = HotkeyPressIds::default();
+        let lc_pressed = event_from_signal("LessComputerEvent", 7, 0, true, at, &lc_press_ids)
+            .expect("less computer press");
+        let LinuxHotkeyEvent::LessComputerPressed { press_id: lc_id, .. } = lc_pressed else {
+            panic!("expected less computer press")
+        };
+        assert_ne!(lc_id, 0);
+        assert_eq!(event_from_signal("LessComputerEvent", 7, 0, true, at, &lc_press_ids), None);
+        assert!(matches!(
+            event_from_signal("LessComputerCombinedEvent", 8, 0, true, at, &lc_press_ids),
+            Some(LinuxHotkeyEvent::LessComputerCombined { press_id, .. }) if press_id == lc_id
+        ));
+        assert_eq!(event_from_signal("LessComputerCombinedEvent", 7, 0, true, at, &lc_press_ids), None);
+        assert_eq!(
+            event_from_signal("LessComputerEvent", 7, 0, false, at, &lc_press_ids),
+            Some(LinuxHotkeyEvent::LessComputerReleased { press_id: lc_id, at })
+        );
+        assert_eq!(
+            event_from_signal("LessComputerPanelEvent", 9, 0, true, at, &lc_press_ids),
+            Some(LinuxHotkeyEvent::LessComputerPanelPressed)
+        );
+        assert_eq!(
+            event_from_signal("LessComputerQuickEvent", 10, 0, true, at, &lc_press_ids),
+            Some(LinuxHotkeyEvent::LessComputerQuickPressed)
+        );
     }
 }
