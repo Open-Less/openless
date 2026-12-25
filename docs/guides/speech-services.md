@@ -28,6 +28,13 @@
 | **DeepSeek 大统一** | 使用 DeepSeek 官方 API Key 统一承接语音听写、问答、联网搜索与语音朗读。 | [DeepSeek 大统一](https://openless.top/zh/docs/setup/#deepseek-suite) · [DeepSeek suite](https://openless.top/en/docs/setup/#deepseek-suite) |
 | **试录与验收** | 保存并验证渠道后，在空白输入框中试录一句话确认转写与光标落字。 | [试录一句](https://openless.top/zh/docs/setup/#试录一句) · [Try a short recording](https://openless.top/en/docs/setup/#test-dictation) |
 
+## 润色结果排查 / Troubleshooting polish
+
+- **上一轮内容混入结果。** 打开这条文字模型渠道的历史设置，填 `0` 关闭或填 `1–60` 分钟缩短窗口。留空继承全局设置。全局关闭时所有渠道都关闭。新建自定义渠道和 LM Studio 渠道默认关闭。已有渠道沿用原设置。若模型明显复述无关历史，客户端会去掉历史重试一次。
+- **模型只有思考内容，没有正文。** 听写保留原文，详情见历史记录。可调高输出上限、关闭模型思考或换用非推理模型，再验证渠道并重新润色。未配置模型时，切换到需要它的风格会提示您。
+- **A previous turn appears in the output.** Set the channel’s history limit to `0` to disable history, or choose `1–60` minutes to shorten its window. A blank value inherits the global setting. Global off always wins. New custom and LM Studio channels start with history off. Existing channels keep their settings. If the model repeats unrelated history, the client retries once without it.
+- **The model returned reasoning without text.** Open History to find your original transcript. Raise the output limit, turn off thinking if supported, or select a non-reasoning model. Verify the channel and retry polishing.
+
 ## 安全与延伸阅读
 
 - **凭据存储**：桌面端与移动端的 API Key 保存在操作系统安全凭据库（macOS Keychain / Windows Credential Manager / Linux Secret Service / iOS Keychain）中，不会写入代码仓库。请勿在 Issue、日志或截图中暴露密钥。

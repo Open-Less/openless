@@ -65,4 +65,4 @@ Compiled regexes are cached in a bounded LRU cache (up to 128 entries). Executio
 
 - Existing SQLite payloads without `isRegex` decode as `false`; `is_regex == false` is omitted during serialization, preserving legacy literal, `{num}`, and learned rules.
 - `edit_plan` calls `apply_rule`, which handles literal and `{num}` patterns only and never executes regexes.
-- Desktop and shared Core dictation/selection flows support literal, `{num}`, and regex rules. Sync validation whitelisting and iOS cold keyboard parity are tracked by main-line integration.
+- Dictation and selection use the shared Core for all three rule types. V2 validates synced regexes and replacement references. The iOS app sends eligible literal rules to the keyboard. During cold starts the keyboard skips regex and `{num}` patterns so it cannot mistake them for literal text.
