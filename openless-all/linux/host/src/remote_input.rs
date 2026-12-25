@@ -451,6 +451,24 @@ fn publish_via_avahi_dbus(port: u16) -> Option<MdnsShutdown> {
     Some(MdnsShutdown::AvahiDbus(tx))
 }
 
+// Try every eligible interface, even after one succeeds. A bind alone does
+// not establish multicast membership and must not signal readiness.
+#[cfg(target_os = "linux")]
+fn join_mdns_interfaces(
+    ips: &[String],
+    mut join: impl FnMut(Ipv4Addr) -> std::io::Result<()>,
+) -> std::io::Result<()> {
+    let mut joined = false;
+    let mut error = std::io::Error::from(std::io::ErrorKind::AddrNotAvailable);
+    for ip in ips.iter().filter_map(|raw| raw.parse::<Ipv4Addr>().ok()) {
+        match join(ip) {
+            Ok(()) => joined = true,
+            Err(e) => error = e,
+        }
+    }
+    if joined { Ok(()) } else { Err(error) }
+}
+
 /// Enable reuse before binding so we can coexist with mDNS daemons
 /// that also allow sharing. An exclusive listener still blocks the port.
 /// Also joins 224.0.0.251 on every LAN IPv4 interface.
@@ -465,11 +483,8 @@ fn bind_mdns_udp(port: u16, ips: &[String]) -> std::io::Result<std::net::UdpSock
     socket.set_reuse_port(true)?;
     socket.bind(&std::net::SocketAddr::from((std::net::Ipv4Addr::UNSPECIFIED, port)).into())?;
     let _ = socket.set_broadcast(true);
-    for raw in ips {
-        if let Ok(std::net::IpAddr::V4(v4)) = raw.parse() {
-            let _ = socket.join_multicast_v4(&std::net::Ipv4Addr::new(224, 0, 0, 251), &v4);
-        }
-    }
+    join_mdns_interfaces(ips, |ip| socket.join_multicast_v4(&Ipv4Addr::new(224, 0, 0, 251), &ip))?;
+    socket.set_nonblocking(true)?;
     Ok(socket.into())
 }
 
@@ -487,11 +502,10 @@ fn start_mdns_responder(port: u16, ips: Vec<String>) -> Option<MdnsShutdown> {
     let socket = match bind_mdns_udp(5353, &ips) {
         Ok(s) => s,
         Err(error) => {
-            log::warn!("[remote-input] mDNS 5353 无法绑定（{error}），仅二维码/IP 配对可用");
+            log::warn!("[remote-input] mDNS 5353 监听或加组失败（{error}），仅二维码/IP 配对可用");
             return None;
         }
     };
-    let _ = socket.set_nonblocking(true);
     let socket = tokio::net::UdpSocket::from_std(socket).ok()?;
     let service = openless_core::REMOTE_INPUT_MDNS_SERVICE_TYPE;
     // DNS label: '@' is legal in mDNS instance names, space is not.
@@ -526,17 +540,51 @@ fn mdns_encode_name(out: &mut Vec<u8>, name: &str) {
 }
 
 #[cfg(target_os = "linux")]
+fn mdns_service_requested(packet: &[u8], service: &str) -> Option<bool> {
+    let header = packet.get(..12)?;
+    if header[2] & 0xf8 != 0 { return Some(false); } // Only standard queries.
+    let mut cursor = 12;
+    let mut requested = false;
+    for _ in 0..u16::from_be_bytes([header[4], header[5]]) {
+        let mut labels = service.trim_end_matches('.').split('.');
+        let mut matches = true;
+        let mut pos = cursor;
+        let mut resume = None;
+        let mut remaining = 255usize;
+        let mut hops = 0;
+        loop {
+            let len = *packet.get(pos)? as usize;
+            if len & 0xc0 == 0xc0 {
+                // Compression references a previous name. Resume after the first pointer.
+                let target = ((len & 0x3f) << 8) | *packet.get(pos + 1)? as usize;
+                hops += 1;
+                if target < 12 || target >= pos || hops > 16 { return None; }
+                resume.get_or_insert(pos + 2);
+                pos = target;
+                continue;
+            }
+            if len > 63 { return None; }
+            remaining = remaining.checked_sub(len + 1)?;
+            pos += 1;
+            if len == 0 { break; }
+            let label = packet.get(pos..pos + len)?;
+            matches &= labels.next().is_some_and(|s| label.eq_ignore_ascii_case(s.as_bytes()));
+            pos += len;
+        }
+        cursor = resume.unwrap_or(pos);
+        let fields = packet.get(cursor..cursor + 4)?;
+        let kind = u16::from_be_bytes([fields[0], fields[1]]);
+        let class = u16::from_be_bytes([fields[2], fields[3]]) & 0x7fff;
+        requested |= matches && labels.next().is_none() && matches!(kind, 12 | 255) && class == 1;
+        cursor += 4;
+    }
+    Some(requested)
+}
+
+#[cfg(target_os = "linux")]
 fn build_mdns_reply(query: &[u8], service: &str, instance: &str, host: &str, port: u16, ips: &[String]) -> Option<Vec<u8>> {
     use std::net::IpAddr as StdIpAddr;
-    if query.len() < 12 { return None; }
-    let mut decoded = String::new();
-    for w in query.windows(2) {
-        if w[0] == 0 && w[1].is_ascii_graphic() { decoded.push('.'); }
-        if w[1].is_ascii_graphic() || w[1] == b'-' || w[1] == b'_' { decoded.push(w[1] as char); }
-    }
-    if !decoded.to_ascii_lowercase().contains(&service.trim_end_matches('.').to_ascii_lowercase()) {
-        return None;
-    }
+    if !mdns_service_requested(query, service)? { return None; }
     let mut answers: Vec<Vec<u8>> = Vec::new();
     let mut rr = |name: &str, rtype: u16, rdata: &[u8]| {
         let mut rec = Vec::new();
@@ -1625,8 +1673,51 @@ mod tests {
 #[cfg(all(test, target_os = "linux"))]
 mod mdns_bind_tests {
     #[test]
+    fn mdns_membership_requires_one_success_and_attempts_all_ipv4_interfaces() {
+        use std::io::ErrorKind;
+        let ips = ["::1".into(), "10.0.0.1".into(), "192.168.1.2".into()];
+        let none = super::join_mdns_interfaces(&ips[..1], |_| unreachable!());
+        assert_eq!(none.unwrap_err().kind(), ErrorKind::AddrNotAvailable);
+        let failed = super::join_mdns_interfaces(&ips, |_| Err(ErrorKind::PermissionDenied.into()));
+        assert_eq!(failed.unwrap_err().kind(), ErrorKind::PermissionDenied);
+        for good in [1, 2] {
+            let mut calls = 0;
+            super::join_mdns_interfaces(&ips, |_| {
+                calls += 1;
+                if calls == good { Ok(()) } else { Err(ErrorKind::AddrNotAvailable.into()) }
+            }).unwrap();
+            assert_eq!(calls, 2);
+        }
+    }
+
+    #[test]
+    fn mdns_service_question_uses_dns_labels() {
+        let service = "_openless-remote._tcp.local.";
+        let reply = |packet: &[u8]| super::build_mdns_reply(
+            packet, service, "Test._openless-remote._tcp.local.", "test.local.", 1234,
+            &["192.168.10.2".into()],
+        );
+        let mut query = vec![0; 12];
+        query[5] = 1;
+        query.extend_from_slice(b"\x10_OpenLess-Remote\x04_tcp\x05local\0\0\x0c\0\x01");
+        let answer = reply(&query).expect("ordinary DNS-SD PTR question");
+        assert_eq!(&answer[6..8], &[0, 3]);
+        assert!(reply(&answer).is_none());
+        assert!(reply(&query[..query.len() - 1]).is_none());
+        let mut other = query.clone();
+        other[13] = b'x';
+        assert!(reply(&other).is_none());
+        other[5] = 2;
+        other.extend_from_slice(&query[12..29]);
+        other.extend_from_slice(b"\xc0\x1d\0\x0c\x80\x01");
+        assert!(reply(&other).is_some());
+        query[2] = 0x84;
+        assert!(reply(&query).is_none());
+    }
+
+    #[test]
     fn mdns_bind_coexists_with_a_reusable_listener() {
-        let holder = super::bind_mdns_udp(0, &[]).unwrap();
+        let holder = super::bind_mdns_udp(0, &["127.0.0.1".into()]).unwrap();
         let port = holder.local_addr().unwrap().port();
         let bound = super::bind_mdns_udp(port, &["127.0.0.1".into()]).unwrap();
         assert_eq!(bound.local_addr().unwrap().port(), port);
