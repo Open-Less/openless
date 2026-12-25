@@ -3,6 +3,8 @@ resolver = "3"
 members = [
     "crates/build-support",
     "crates/domain",
+    "crates/sync-protocol",
+    "crates/sync-client",
     "crates/application",
     "crates/adapters-storage",
     "crates/micyou-dsp",
@@ -33,6 +35,8 @@ members = [
 default-members = [
     "crates/build-support",
     "crates/domain",
+    "crates/sync-protocol",
+    "crates/sync-client",
     "crates/application",
     "crates/adapters-storage",
     "crates/micyou-dsp",

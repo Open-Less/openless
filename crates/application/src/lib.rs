@@ -3,3 +3,4 @@
 pub mod desktop_files;
 pub mod filesystem;
 pub mod playback;
+pub mod proxy;

@@ -14,7 +14,7 @@ const inward = new Map([
   ['openless-application', ['openless-domain']],
   ['openless-host-profiles', ['openless-core']],
   ['openless-adapters-storage', ['openless-domain', 'openless-application']],
-  ['openless-core', ['openless-domain', 'openless-application', 'micyou-dsp']],
+  ['openless-core', ['openless-domain', 'openless-application', 'openless-sync-client', 'micyou-dsp']],
   ['openless-ui', ['openless-core', 'openless-capsule', 'openless-domain', 'openless-application']],
   ['openless-sync-protocol', []],
   ['openless-sync-client', ['openless-application', 'openless-domain', 'openless-sync-protocol']],
@@ -46,8 +46,8 @@ export function checkDependencyGraph(metadata) {
     for (const dep of pkg.dependencies) {
       if (dep.kind === 'dev') continue;
       const edge = pkg.name + ' -> ' + dep.name;
-      if (pkg.name === 'openless-domain' && domainTech.has(dep.name)) {
-        throw new Error('Domain depends on infrastructure: ' + edge);
+      if ((pkg.name === 'openless-domain' || pkg.name === 'openless-sync-protocol') && domainTech.has(dep.name)) {
+        throw new Error('Inner layer depends on infrastructure: ' + edge);
       }
       if (!dep.path) continue;
       if (!packages.has(dep.name)) throw new Error('Unmanaged local dependency: ' + edge);
@@ -147,7 +147,7 @@ export function runArchitectureChecks({ dryRun = false, structuralOnly = false }
   run('cargo', ['deny', '--locked', 'check', '--warn', 'unmaintained']);
   const host = detectHostPlatform();
   const packages = ['openless-build-support', 'openless-domain', 'openless-application', 'openless-adapters-storage', 'openless-host-profiles', 'openless-core', 'openless-ask-host', 'openless-capsule',
-    'openless-desktop-audio', 'openless-asr-supervisor', 'openless-sherpa-engine', 'openless-remote-tls'];
+    'openless-sync-protocol', 'openless-sync-client', 'openless-desktop-audio', 'openless-asr-supervisor', 'openless-sherpa-engine', 'openless-remote-tls'];
   if (host === 'macos' || host === 'windows') {
     packages.push('openless-' + host);
     packages.push('openless-desktop-host', 'openless-desktop', 'openless-ui');

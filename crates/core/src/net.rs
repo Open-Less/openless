@@ -1,7 +1,6 @@
 //! Shared connection-pooled HTTP clients and connection-layer retry helper.
 
 use std::collections::HashMap;
-use std::net::IpAddr;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
@@ -28,23 +27,7 @@ pub fn set_use_system_proxy(enabled: bool) {
 }
 
 /// Returns true if requests to base_url should bypass the system proxy.
-pub fn should_bypass_proxy(base_url: &str, use_system_proxy: bool) -> bool {
-    !use_system_proxy || is_loopback_url(base_url)
-}
-
-fn is_loopback_url(base_url: &str) -> bool {
-    let Ok(url) = reqwest::Url::parse(base_url.trim()) else {
-        return false;
-    };
-    let Some(host) = url.host_str() else {
-        return false;
-    };
-    let host = host.trim_start_matches('[').trim_end_matches(']');
-    if host.eq_ignore_ascii_case("localhost") {
-        return true;
-    }
-    host.parse::<IpAddr>().is_ok_and(|ip| ip.is_loopback())
-}
+pub use openless_application::proxy::{is_loopback_url, should_bypass_proxy};
 
 /// Base reqwest::ClientBuilder with connect timeout, pooling, and proxy policy.
 fn base_client_builder(no_proxy: bool) -> reqwest::ClientBuilder {
