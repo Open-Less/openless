@@ -1,39 +1,25 @@
-2026-12-22 12:39:46 +0800 (Asia/Taipei)
+# OpenLess · Phase 3 本地交接
 
-# OpenLess · Phase 3 接手入口
+更新于 2026-12-26。Phase 3 的实现、复审、集中验证及本地提交已收口。Phase 4 另行启动。新会话可复制[接手提示词](PROMPT.txt)。
 
-本文记录写入时的状态。工作树、分支、提交、PR、CI、Issue 和工具环境都可能变化。动手前先核对现场，以最新用户指示和当前分支为准。
+## 现场
 
-**新会话直接复制 [PROMPT.txt](PROMPT.txt)。** 交接文件随分支保存，不依赖临时目录。
+主仓为 [Open-Less/openless](https://github.com/Open-Less/openless)，沿用 `refactor/openless-clean-architecture` 和 [暂缓草稿 #1712](https://github.com/Open-Less/openless/pull/1712)，目标 `beta`。本机已有工作树 `~/.t3/worktrees/openless/refactor-openless-clean-bb024d460fee4ead`。`2179aa270` 是原始 Beta，`b64c7fb4a` 是本轮接手时的远端提交。两者均只用于追溯。
 
-## 当前停点
+主仓记录了两个尚未推送的服务版本。`services/cloud-sync` 为 `a673e35`，`services/marketplace` 为 `4826187`，两者分支均为 `refactor/openless-v2`。不得把本地分支切回远端基线。新机器仅克隆远端无法还原这批改动。获得明确推送授权后，应先保证两个服务提交在对应远端可获取，再更新包含这两个指针的主仓分支。
 
-Phase 0–2 的实现已收口，Phase 3 尚未开始。工作分支为 `refactor/openless-clean-architecture`，对应 [草稿 PR #1712](https://github.com/Open-Less/openless/pull/1712)，目标分支为 `beta`。阶段交接提交 [`f15c999e3`](https://github.com/Open-Less/openless/commit/f15c999e369c306f0bee85fecc11d7af16e6e934) 仅供追溯。保留其后的提交和未提交修改，不重置分支。
+## 恢复顺序
 
-## 接手顺序
+1. 执行 `git worktree list`，在已有隔离工作树核对 `git status --short --branch --ignore-submodules=none`、`git log -5 --oneline` 和 `git submodule status`。保留未提交改动，并检查两个服务的实际 HEAD 和工作树状态。
+2. 依次读[目标](GOAL.md)、[进度和证据](PROGRESS.md)、[任务池](TASK_POOL.md)。[架构地图](../architecture.md)、[同步决策](ADR/0011-sync-v2.md)及[连续输入决策](ADR/0012-input-lifecycle.md)用于定位实际调用方。旧审计仅供追溯。
+3. 对照 [PR 检查](https://github.com/Open-Less/openless/pull/1712/checks)的受测提交和本地 HEAD，分别记录结果。重建缓存需要时间。按本次授权和改动范围选择复验，不重复全仓审计。
+4. 未单独授权 Phase 4 时停在交接点。没有新授权时保持本地提交和暂缓草稿，不推送、合并、打开自动合并或发布。开发期间不操作生产环境，尤其不得清理 V1 云端数据。
 
-1. 用 `git worktree list` 找到已有工作树。核对 `git status --short --branch --ignore-submodules=none`、`git log -5 --oneline` 和 `git submodule status`。服务子模块已挂载，市场需要私仓权限。
-2. 依次阅读 [GOAL.md](GOAL.md)、[PROGRESS.md](PROGRESS.md) 和 [TASK_POOL.md](TASK_POOL.md)。进度文档记录验收证据、环境缺口和复验命令。只在需要时查[架构地图](../architecture.md)与 [ADR](ADR/)。
-3. 查看 [PR 最新检查](https://github.com/Open-Less/openless/pull/1712/checks)。核实未通过的检查是否仍影响当前版本，再决定处理顺序。
-4. 收到恢复开发指令后，先跑 `cargo test --locked -p openless-core --lib provider_resolution`。从 [渠道解析入口](../../crates/core/src/provider_resolution.rs) 的 `resolve_session_provider` 追到 [Core 调用方](../../crates/core/src/api.rs) 和[渠道目录](../../crates/core/src/provider_rules.rs)，按任务池第一项核验行为并迁移调用方。
+## 复验入口
 
-## 交接时的 CI 待核项
-
-以下日志属于 `f15c999e3`。如新提交已解决问题，以最新检查为准。先核对这些失败与当前工作的关系，无需重跑全部验证。
-
-| 检查日志 | 接手时的核对点 |
-| --- | --- |
-| [Shared Core Lints & Boundaries](https://github.com/Open-Less/openless/actions/runs/50972807898/job/157362272923) | [运行时检查脚本](../../scripts/check-core-runtime-seam.ps1) 把 `api/tests/hotkeys.rs` 和 `api/tests/terminal.rs` 的任务派发标为生产调用。两个模块均在 [api.rs](../../crates/core/src/api.rs) 的 `#[cfg(test)] mod tests` 内声明，先检查脚本对嵌套模块的识别。 |
-| [Shared Core Tests](https://github.com/Open-Less/openless/actions/runs/50972807898/job/157362272827) | [文件系统契约测试](../../crates/core/tests/filesystem_port_contract.rs) 有两项报告宿主文件系统端口未安装。先验证单独执行与并行执行的初始化顺序。 |
-| [Linux Host Contracts](https://github.com/Open-Less/openless/actions/runs/50972807898/job/157362272851) | [私有钱包往返测试](../../platforms/linux/host/src/credentials/sync_credentials_roundtrip.rs) 返回 `JournalUnavailable`。使用隔离钱包复现，避免访问个人凭据。 |
-| [Linux Checks](https://github.com/Open-Less/openless/actions/runs/50972807898/job/157362272963) | 启动与焦点用例通过后，[桌面听写](../../platforms/linux/scripts/test-desktop-dictation.sh) 在云端退出，日志提示原输入目标变化或被撤销。此前本地虚拟机通过，差异仍需定位。 |
-
-## 本机与交付边界
-
-- 临时验证机和主要构建缓存已清理。首次编译需要重建产物，本机工具不随 Git 分发。新环境按[构建指南](../development/building.zh.md)准备。
-- 四端实机覆盖仍有缺口。尤其要在同一台 iPhone 上对照 Beta 核验键盘手感、连续听写、恢复、内存与 PiP。历史验证结果见[阶段记录](PROGRESS.md)。
-- 沿用同一草稿。后续推送按用户授权执行，不自行合并、发布或清理生产数据。Phase 3 完成后整理交接并暂停，Phase 4 另行启动。
-
-## Suggested skills
-
-下次需要交接时，通过 Skill 工具调用 `handoff`。交接后同步更新本目录的入口和提示词，避免依赖临时副本。
+- 核心库用 `cargo test --locked -p openless-domain -p openless-application -p openless-core -p openless-adapters-storage --lib --no-fail-fast -- --test-threads=4`。Core 集成用 `cargo test --locked -p openless-core --test '*' --no-fail-fast -- --test-threads=1`。
+- 在 Mac 上用 `cargo test --locked -p openless-desktop -p openless-ui -p openless-macos -p openless-windows -p openless-ios-host -p openless-desktop-host -p openless-capsule -p openless-ask-host -p openless-host-profiles -p openless-android-host -p openless-harmony-host --lib --bins --tests --no-fail-fast -- --test-threads=1`。跨平台逻辑的宿主测试不代表目标系统实际运行。
+- 协议和客户端用 `cargo test --locked -p openless-sync-protocol -p openless-sync-client`。真实本地服务联调见[客户端接入](../../services/cloud-sync/docs/client-integration.md)和[固定向量](../../crates/sync-protocol/interop/README.md)。
+- Windows 原生失败用 `cargo test --locked -p openless-desktop --bin openless -- --test-threads=1` 复跑。iOS 共享逻辑用 `swift test --package-path apps/ios/Packages/OpenLessShared`，测试包构建与真机运行分别记录。
+- Linux 使用带有隔离 Secret Service 的环境。按 [CI](../../.github/workflows/ci.yml) 安装依赖后执行 `cargo test --locked -p openless-linux-host --lib private_wallet_roundtrip -- --ignored --nocapture`。`restore_omni_channels_without_an_active_item_roundtrips_after_reload` 是常规用例，去掉 `--ignored` 才能运行。构建 `openless-linux-desktop` 后将生成的 `openless` 可执行文件路径传给[桌面听写脚本](../../platforms/linux/scripts/test-desktop-dictation.sh)。
+- 工程门禁用 `./build check contracts` 和 `./build check arch`。四端环境和验收见[构建指南](../development/building.zh.md)及[任务池](TASK_POOL.md)。
