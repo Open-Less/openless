@@ -156,11 +156,14 @@ int main() {
         first.focusIn();
         assert(plugin.captureFocusedDictationTarget("stale-focus"));
         first.focusOut(); first.focusIn();
-        // Original cannot revive. The legacy bound write still accepts an
-        // exact document snapshot after a real loss of focus.
+        // A frontend may reuse the same context for another empty field.
+        const auto writesBeforeRefocus = first.committed.size();
         assert(!plugin.commitOriginalDictationTarget("stale-focus", "interrupted"));
-        assert(plugin.commitDictationTarget("stale-focus", "after-switch-back"));
-        assert(first.committed.back() == "after-switch-back");
+        assert(!plugin.commitDictationTarget("stale-focus", "after-switch-back"));
+        first.focusOut(); second.focusIn();
+        assert(!plugin.commitDictationTarget("stale-focus", "after-another-blur"));
+        assert(first.committed.size() == writesBeforeRefocus && second.committed.empty());
+        second.focusOut(); first.focusIn();
         // Local final dictation follows the unique caret, even between two
         // contexts with identical program names; the old API above does not.
         {

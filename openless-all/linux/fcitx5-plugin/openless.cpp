@@ -417,7 +417,13 @@ public:
             }));
         eventHandlers_.push_back(instance_->watchEvent(EventType::InputContextFocusIn,
             EventWatcherPhase::PreInputMethod, [this](Event &event) {
-                if (previewIc_ && static_cast<InputContextEvent &>(event).inputContext() != previewIc_) clearPreview();
+                auto *gained = static_cast<InputContextEvent &>(event).inputContext();
+                // A reused native context can now represent a different field with
+                // identical surrounding text. A later blur must not revive the ticket.
+                for (const auto &[ticket, target] : dictationTargets_) {
+                    if (target == gained) dictationFocus_.at(ticket).refocused = true;
+                }
+                if (previewIc_ && gained != previewIc_) clearPreview();
             }));
         eventHandlers_.push_back(instance_->watchEvent(EventType::InputContextFocusOut,
             EventWatcherPhase::PreInputMethod, [this](Event &event) {
@@ -871,6 +877,7 @@ public:
             return reject("sensitive");
         if (captured == dictationInitial_.end()) return reject("snapshot_missing");
         if (materialTargets_.count(ticket)) return reject("material_ticket");
+        if (dictationFocus_.at(ticket).refocused) return reject("target_refocused");
         // Legacy background delivery requires a real snapshot. Two missing
         // snapshots prove nothing about a field after focus has changed.
         if (!captured->second.valid) return commitOriginalDictationTarget(ticket, text);
@@ -1916,7 +1923,7 @@ private:
     InputContext *previewIc_ = nullptr;
     bool previewOriginal_ = false;
     std::string previewTicket_, previewText_;
-    struct DictationFocus { bool continuous; bool startedWithoutSurrounding; };
+    struct DictationFocus { bool continuous; bool startedWithoutSurrounding; bool refocused = false; };
     std::unordered_map<std::string, DictationFocus> dictationFocus_;
     std::unordered_set<std::string> followEligible_;
     std::unordered_map<std::string, std::chrono::steady_clock::time_point> detachedLocal_;
