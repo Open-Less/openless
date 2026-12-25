@@ -1514,11 +1514,22 @@ class ImeLiveSession(
     fun clearDraft() { invalidate(); enqueue { raw = ""; ink=emptyList();literalDraft=false; samples.clear(); command(JSONObject().put("command", "cancel")); refresh(capture());paintStudio() } }
     fun clearPersonal(done: () -> Unit = {}) = enqueue {
         previousWord = ""; predictionRequest++
-        command(JSONObject().put("command", "clear_touch_calibration"))
-        command(JSONObject().put("command", "clear_rejections"))
-        command(JSONObject().put("command", "delete_all_learning"))
-        command(JSONObject().put("command", "clear_rank32_learning"), tolerate = true, paint = false)
-        command(JSONObject().put("command", "reset_symbol_frequency"))
+        // Only done() consumes the persisted request. A partial clear is not success.
+        val flushed = try {
+            val cleared = listOf("clear_touch_calibration", "clear_rejections", "delete_all_learning",
+                "clear_rank32_learning", "reset_symbol_frequency").all { name ->
+                val reply = command(JSONObject().put("command", name), tolerate = true, paint = false)
+                !blocked && events(reply).none {
+                    it.optString("event") in setOf("rejected", "rank32_persistence_failure", "outcome_unknown") ||
+                        it.optString("code") == "rank32_persistence_failure" || !it.optBoolean("ok", true)
+                }
+            }
+            cleared && call("flush_personal", "").getBoolean("ok")
+        } catch (_: Exception) { false }
+        if (!flushed) {
+            render(raw, lastRows, "清除学习未落盘，请求已保留")
+            return@enqueue
+        }
         samples.clear(); confirmedTouch = null; render(raw, lastRows, "已清除本地实验会话学习与校准"); done()
     }
     /** Called synchronously by the existing voice gesture. Never wait on UI: only succeeds
