@@ -2,6 +2,7 @@
 
 mod adapter;
 mod dto;
+mod github;
 mod limited;
 mod local;
 #[cfg(test)]

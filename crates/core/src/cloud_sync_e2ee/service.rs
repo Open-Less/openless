@@ -26,7 +26,6 @@ use crate::cloud_sync_e2ee_documents::{
 };
 use crate::credentials::{CredentialKey, CredentialNamespace, CLOUD_SYNC_CUSTOM_TOKEN_ACCOUNT};
 use crate::events::{BackendEventKind, BackendEventPublisher};
-use crate::marketplace::MarketplaceService;
 use crate::{BackendError, CredentialStore, SecretValue};
 
 use super::{
@@ -36,6 +35,17 @@ use super::{
     local::{ClientSettings, LocalStorage},
     protocol_error, SyncResult,
 };
+
+/// Authorize the same numeric GitHub identity as the host without exposing
+/// marketplace commands or provider tokens to the UI.
+pub(crate) trait GithubIdentity: Send + Sync {
+    fn current_token(&self) -> BoxFuture<'_, SyncResult<SecretValue>>;
+    fn verified_session(&self) -> BoxFuture<'_, SyncResult<(SecretValue, Account)>>;
+    fn begin(&self) -> BoxFuture<'_, SyncResult<EncryptedSyncSignIn>>;
+    fn poll(&self, session: String) -> BoxFuture<'_, SyncResult<EncryptedSyncSignInResult>>;
+    fn cancel(&self, session: String) -> BoxFuture<'_, SyncResult<()>>;
+    fn sign_out(&self) -> BoxFuture<'_, SyncResult<()>>;
+}
 
 /// The repository adapter performs the protected, exclusive restore transaction
 /// and verifies actual read-back before returning. It never runs UI callbacks.
@@ -82,6 +92,12 @@ pub(crate) struct SyncServiceConfig {
 enum ConnectionCredential {
     Github(SecretValue),
     CustomToken(SecretValue),
+}
+
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum SignOut {
+    Github,
+    Sync,
 }
 
 struct Connection {
@@ -155,7 +171,7 @@ struct Runtime {
 
 struct Shared {
     config: SyncServiceConfig,
-    marketplace: Arc<MarketplaceService>,
+    github: Arc<dyn GithubIdentity>,
     data: Arc<dyn SyncServiceData>,
     local: LocalStorage,
     credential_store: Arc<dyn CredentialStore>,
@@ -178,7 +194,7 @@ pub(crate) struct EncryptedSyncService(Arc<Shared>);
 impl EncryptedSyncService {
     pub(crate) fn new(
         config: SyncServiceConfig,
-        marketplace: Arc<MarketplaceService>,
+        github: Arc<dyn GithubIdentity>,
         local: LocalStorage,
         data: Arc<dyn SyncServiceData>,
         credential_store: Arc<dyn CredentialStore>,
@@ -191,7 +207,7 @@ impl EncryptedSyncService {
         let status = EncryptedSyncStatus::initial(initial_origin);
         Self(Arc::new(Shared {
             config,
-            marketplace,
+            github,
             data,
             local,
             credential_store,
@@ -313,8 +329,8 @@ impl EncryptedSyncService {
                     && self.0.data.custom_server_origin().is_none()
                     && self
                         .0
-                        .marketplace
-                        .read_access_token()
+                        .github
+                        .current_token()
                         .await
                         .map_err(|_| error("sign_in_required"))?
                         == *token
@@ -651,7 +667,7 @@ impl EncryptedSyncService {
             let credential_unchanged = match (&connection.credential, &custom_token) {
                 (ConnectionCredential::CustomToken(existing), Some(current)) => existing == current,
                 (ConnectionCredential::Github(existing), None) => {
-                    self.0.marketplace.read_access_token().await.ok().as_ref() == Some(existing)
+                    self.0.github.current_token().await.ok().as_ref() == Some(existing)
                 }
                 // Switching between GitHub and custom-token mode (token just
                 // added, or just cleared) always forces a fresh connect.
@@ -710,8 +726,8 @@ impl EncryptedSyncService {
         } else {
             let (token, account) = self
                 .0
-                .marketplace
-                .sync_identity()
+                .github
+                .verified_session()
                 .await
                 .map_err(|_| error("sign_in_required"))?;
             self.check_cancelled()?;
@@ -726,8 +742,8 @@ impl EncryptedSyncService {
             }
             if self
                 .0
-                .marketplace
-                .read_access_token()
+                .github
+                .current_token()
                 .await
                 .map_err(|_| error("sign_in_required"))?
                 != token
@@ -2477,49 +2493,44 @@ impl EncryptedSyncService {
     }
 
     pub(crate) async fn sign_out(&self) -> SyncResult<EncryptedSyncStatus> {
-        use crate::domains::MarketplaceApi;
+        self.end_session(SignOut::Sync).await
+    }
+
+    pub(crate) async fn sign_out_github(&self) -> SyncResult<()> {
+        self.end_session(SignOut::Github).await.map(|_| ())
+    }
+
+    async fn end_session(&self, target: SignOut) -> SyncResult<EncryptedSyncStatus> {
+        if target == SignOut::Sync {
+            self.0.auto_suspended.store(true, Ordering::Release);
+            self.0.cancelled.store(true, Ordering::Release);
+        }
+        let mut runtime = self.0.runtime.lock().await;
+        let configured_token = self.read_custom_token().await;
+        let custom = matches!(
+            runtime.connection.as_ref().map(|c| &c.credential),
+            Some(ConnectionCredential::CustomToken(_))
+        ) || self.0.data.custom_server_origin().is_some()
+            || matches!(&configured_token, Ok(Some(_)));
+        if target == SignOut::Github && custom {
+            self.0.github.sign_out().await?;
+            return Ok(self.status());
+        }
         self.0.auto_suspended.store(true, Ordering::Release);
         self.0.cancelled.store(true, Ordering::Release);
-        let mut runtime = self.0.runtime.lock().await;
         runtime.key = None;
         runtime.preview = None;
         runtime.settings.enabled = false;
         runtime.settings.remember_key = false;
         let connection = runtime.connection.take();
-        // A custom-token session must never delete the marketplace's GitHub
-        // credential: that identity is unrelated to this sync server and may
-        // still be in active use by the unrelated plugin-marketplace feature.
-        let was_custom_token = matches!(
-            connection.as_ref().map(|c| &c.credential),
-            Some(ConnectionCredential::CustomToken(_))
-        ) || self.0.data.custom_server_origin().is_some();
-        let configured_token = self.read_custom_token().await;
-        let logout_result: SyncResult<()> =
-            if was_custom_token || matches!(&configured_token, Ok(Some(_))) {
-                async {
-                    let key = Self::custom_token_key()?;
-                    self.0
-                        .credential_store
-                        .remove(key)
-                        .await
-                        .map_err(|_| error("secure_storage_denied"))
-                }
-                .await
-            } else if let Err(failure) = configured_token {
-                Err(failure)
-            } else {
-                // OAuth logout is independent of encrypted journal/key cleanup. Always
-                // attempt it; denied sync-key deletion cannot keep GitHub authorized.
-                // Tombstone the Marketplace session only for an OAuth-backed sync
-                // session. A custom-token sign-out must leave the unrelated GitHub
-                // Marketplace session usable.
-                self.0.marketplace.invalidate_authentication();
-                self.0
-                    .marketplace
-                    .logout()
-                    .await
-                    .map_err(|_| error("secure_storage_denied"))
-            };
+        // Credential revocation must still run when journal cleanup fails.
+        let logout_result = if custom {
+            self.write_custom_token(None).await
+        } else if target == SignOut::Sync && configured_token.is_err() {
+            configured_token.map(|_| ())
+        } else {
+            self.0.github.sign_out().await.map_err(|_| error("secure_storage_denied"))
+        };
         let cleanup_result = async {
             self.0.local.set_lockout(true).await?;
             self.initialize(&mut runtime).await?;
@@ -2587,28 +2598,7 @@ impl EncryptedSyncService {
     }
 
     pub(crate) async fn begin_sign_in(&self) -> SyncResult<EncryptedSyncSignIn> {
-        use crate::domains::MarketplaceApi;
-        let flow = self
-            .0
-            .marketplace
-            .start_device_flow()
-            .await
-            .map_err(|_| error("sign_in_required"))?;
-        if flow.verification_uri != "https://github.com/login/device" {
-            return Err(error("invalid_response"));
-        }
-        let expires = chrono::Utc::now()
-            .checked_add_signed(chrono::Duration::seconds(
-                i64::try_from(flow.expires_in_secs).map_err(|_| error("invalid_response"))?,
-            ))
-            .ok_or_else(|| error("invalid_response"))?;
-        Ok(EncryptedSyncSignIn {
-            authorization_session_id: flow.flow_id,
-            user_code: flow.user_code,
-            verification_uri: flow.verification_uri,
-            expires_at: expires.to_rfc3339(),
-            interval_seconds: flow.interval_secs,
-        })
+        self.0.github.begin().await
     }
 
     async fn forget_unlock_material(&self, runtime: &Runtime) -> SyncResult<()> {
@@ -2632,55 +2622,12 @@ impl EncryptedSyncService {
         Ok(())
     }
 
-    pub(crate) async fn poll_sign_in(
-        &self,
-        session: String,
-    ) -> SyncResult<EncryptedSyncSignInResult> {
-        use crate::domains::MarketplaceApi;
-        use crate::domains::OAuthPollResult;
-        match self
-            .0
-            .marketplace
-            .poll_device_flow(session)
-            .await
-            .map_err(|_| error("sign_in_required"))?
-        {
-            OAuthPollResult::Authorized { .. } => {
-                let (_, account) = self
-                    .0
-                    .marketplace
-                    .sync_identity()
-                    .await
-                    .map_err(|_| error("sign_in_required"))?;
-                Ok(EncryptedSyncSignInResult::SignedIn {
-                    account: SyncAccount {
-                        github_id: account.github_id.as_str().into(),
-                        login: account.login,
-                    },
-                })
-            }
-            OAuthPollResult::Pending => Ok(EncryptedSyncSignInResult::Pending { slow_down: false }),
-            OAuthPollResult::SlowDown => Ok(EncryptedSyncSignInResult::Pending { slow_down: true }),
-            OAuthPollResult::Error { message }
-                if message == "OAuth 设备码已过期，请重新发起登录" =>
-            {
-                Ok(EncryptedSyncSignInResult::Expired)
-            }
-            OAuthPollResult::Error { message }
-                if message.contains("拒绝")
-                    || message.contains("取消")
-                    || message.to_ascii_lowercase().contains("denied")
-                    || message.to_ascii_lowercase().contains("cancel") =>
-            {
-                Ok(EncryptedSyncSignInResult::Denied)
-            }
-            OAuthPollResult::Error { .. } => Err(error("sign_in_required")),
-        }
+    pub(crate) async fn poll_sign_in(&self, session: String) -> SyncResult<EncryptedSyncSignInResult> {
+        self.0.github.poll(session).await
     }
 
     pub(crate) async fn cancel_sign_in(&self, session: String) -> SyncResult<()> {
-        use crate::domains::MarketplaceApi;
-        self.0.marketplace.cancel_device_flow(Some(session)).await
+        self.0.github.cancel(session).await
     }
 
     pub(crate) async fn start(&self, spawner: Arc<dyn crate::TaskSpawner>) -> SyncResult<()> {

@@ -435,27 +435,7 @@ impl MarketplaceService {
             .ok_or_else(Self::authentication_required)
     }
 
-    /// Resolves the numeric GitHub account ID used to bind encrypted sync snapshots.
-    pub(crate) async fn sync_identity(
-        &self,
-    ) -> Result<(SecretValue, openless_sync_client::types::Account), BackendError> {
-        use openless_sync_client::types::{Account, GithubId};
-        let (token, identity) = self
-            .fetch_github_identity()
-            .await
-            .map_err(|_| Self::authentication_required())?;
-        let github_id = GithubId::parse(&identity.github_id.to_string())
-            .map_err(|_| Self::authentication_required())?;
-        Ok((
-            token,
-            Account {
-                github_id,
-                login: identity.login,
-            },
-        ))
-    }
-
-    async fn fetch_github_identity(
+    pub(crate) async fn fetch_github_identity(
         &self,
     ) -> Result<(SecretValue, crate::domains::VerifiedGithubIdentity), BackendError> {
         use futures_util::StreamExt;

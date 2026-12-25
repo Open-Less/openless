@@ -74,7 +74,7 @@ impl OpenLessBackend {
 
     pub async fn sign_out_account(&self) -> Result<(), BackendError> {
         if let Some(service) = &self.encrypted_sync {
-            service.sign_out().await.map(|_| ())
+            service.sign_out_github().await
         } else {
             self.services().marketplace.logout().await
         }

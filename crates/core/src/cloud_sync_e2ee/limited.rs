@@ -5,7 +5,7 @@ use crate::cloud_sync_e2ee_documents::{
     LimitedSyncDocuments, RestoreContext, Revision, SyncScope,
 };
 use crate::cloud_sync_e2ee_store::CoreSyncStore;
-use crate::{marketplace::MarketplaceService, BackendError};
+use crate::BackendError;
 use futures_util::future::BoxFuture;
 use std::sync::Arc;
 
@@ -13,7 +13,7 @@ use std::sync::Arc;
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct VerifiedSyncAccount {
-    github_id: String,
+    pub(super) github_id: String,
 }
 impl VerifiedSyncAccount {
     pub fn github_id(&self) -> &str {
@@ -25,20 +25,6 @@ impl VerifiedSyncAccount {
 pub trait SyncAccountProvider: Send + Sync {
     fn verified_sync_account(&self) -> BoxFuture<'_, Result<VerifiedSyncAccount, BackendError>>;
 }
-impl MarketplaceService {
-    pub async fn verified_sync_account(&self) -> Result<VerifiedSyncAccount, BackendError> {
-        let (_, account) = self.sync_identity().await?;
-        Ok(VerifiedSyncAccount {
-            github_id: account.github_id.as_str().into(),
-        })
-    }
-}
-impl SyncAccountProvider for MarketplaceService {
-    fn verified_sync_account(&self) -> BoxFuture<'_, Result<VerifiedSyncAccount, BackendError>> {
-        Box::pin(MarketplaceService::verified_sync_account(self))
-    }
-}
-
 #[derive(Debug, Clone)]
 pub struct LimitedSyncExport {
     pub generation: Revision,

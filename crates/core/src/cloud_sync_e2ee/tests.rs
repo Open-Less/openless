@@ -761,7 +761,7 @@ impl Fixture {
                 github_client_id: CLIENT.into(),
                 mobile_product_whitelist,
             },
-            Arc::clone(&marketplace),
+            marketplace.clone(),
             local,
             data.clone(),
             vault.clone(),
@@ -1974,6 +1974,22 @@ async fn custom_server_origin_change_forces_reconnect_not_stale_cache() {
         fixture.service.status().service_origin,
         replacement_server.origin
     );
+}
+
+#[tokio::test]
+async fn marketplace_logout_preserves_a_live_custom_sync_session() {
+    let server = Server::token().await;
+    let fixture = Fixture::new(&server).await;
+    fixture.set_custom_token("self-hosted-test").await;
+    fixture.prepare().await;
+    fixture.create(true).await.unwrap();
+    fixture.service.sign_out_github().await.unwrap();
+    assert!(fixture.marketplace.read_access_token().await.is_err());
+    assert!(fixture.custom_token().await.is_some());
+    let status = fixture.service.sync_now().await.unwrap();
+    assert!(status.enabled && status.key_state == KeyState::Unlocked);
+    assert_eq!(status.auth_state, AuthState::SignedIn);
+    assert_eq!(server.state.lock().unwrap().token_auth_requests, 1);
 }
 
 #[tokio::test]

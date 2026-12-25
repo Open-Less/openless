@@ -495,23 +495,15 @@ impl AccountSyncController {
         let has_custom_origin = self.custom_server_origin().is_some();
         let has_custom_token = self.has_custom_token().await?;
 
-        self.clear_cached_profile().await;
-        if has_custom_origin || has_custom_token {
-            // Core's `sign_out_account` clears the custom token whenever custom mode or
-            // a custom token exists. Log out only Marketplace GitHub here so the active
-            // self-hosted sync token and session remain untouched.
-            self.backend.services().marketplace.logout().await?;
-            return Ok(json!({
-                "signedIn": false,
-                "syncPreserved": true,
-            }));
-        }
-
         self.backend.sign_out_account().await?;
-        self.cache.lock().await.last_preview_id = None;
+        self.clear_cached_profile().await;
+        let sync_preserved = has_custom_origin || has_custom_token;
+        if !sync_preserved {
+            self.cache.lock().await.last_preview_id = None;
+        }
         Ok(json!({
             "signedIn": false,
-            "syncPreserved": false,
+            "syncPreserved": sync_preserved,
         }))
     }
 
