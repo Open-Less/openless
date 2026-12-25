@@ -177,6 +177,59 @@ nonisolated final class ModelsAndDomainTests: XCTestCase {
     XCTAssertEqual(staleConsent.summaryState, .disabled)
   }
 
+  func testLocalSyncRecoveryGuardsAndAllowlists() {
+    let healthy = LocalSyncRecoveryReport()
+    let remoteCorrupt = EncryptedSyncStatus(syncState: "recovery_required", recoveryRequired: true)
+    XCTAssertFalse(healthy.hasLocalIssue)
+    XCTAssertTrue(LocalSyncRecoveryReport.canShowRemoteCacheReset(report: healthy, e2ee: remoteCorrupt))
+    XCTAssertFalse(LocalSyncRecoveryReport.canShowRemoteCacheReset(report: nil, e2ee: remoteCorrupt))
+
+    let pending = LocalSyncRecoveryReport(
+      kind: .pendingRestore,
+      syncFenced: true,
+      pendingJournalReady: true,
+      canRetryRecovery: true,
+      canQuarantine: true
+    )
+    XCTAssertTrue(pending.hasLocalIssue)
+    XCTAssertTrue(pending.canRetry)
+    XCTAssertTrue(pending.canQuarantineAction)
+    XCTAssertFalse(pending.canAcceptLocal)
+    XCTAssertFalse(LocalSyncRecoveryReport.canShowRemoteCacheReset(report: pending, e2ee: remoteCorrupt))
+
+    let restoring = LocalSyncRecoveryReport(
+      kind: .pendingRestore,
+      syncFenced: true,
+      activeRestoreInProgress: true,
+      canRetryRecovery: true,
+      canQuarantine: true
+    )
+    XCTAssertFalse(restoring.canRetry)
+    XCTAssertFalse(restoring.canQuarantineAction)
+
+    let quarantined = LocalSyncRecoveryReport(
+      kind: .quarantined,
+      syncFenced: true,
+      canAcceptQuarantinedLocal: true,
+      activeQuarantine: .init(
+        quarantineId: "q-1",
+        createdAt: "2026-12-25T10:00:00Z",
+        reason: "uncertain_interrupted_restore",
+        preservedJournal: true,
+        canInspectJournal: true,
+        preservedLocalSnapshot: true,
+        preservedProtectedCache: false
+      )
+    )
+    XCTAssertTrue(quarantined.canAcceptLocal)
+    XCTAssertTrue(quarantined.canInspectActiveQuarantine)
+    XCTAssertFalse(LocalSyncRecoveryReport.canShowRemoteCacheReset(report: quarantined, e2ee: remoteCorrupt))
+    XCTAssertEqual(
+      LocalSyncRecoveryText.quarantineReason("arbitrary_raw_secret"),
+      NSLocalizedString("未知同步异常", comment: "")
+    )
+  }
+
   // MARK: - PCMStartupRecovery
 
   @MainActor

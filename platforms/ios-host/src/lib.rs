@@ -482,6 +482,9 @@ impl CoreHost {
                 | "previewSyncConflicts"
                 | "resolveSyncConflicts"
                 | "resetLocalSyncState"
+                | "retryLocalSyncRecovery"
+                | "quarantineLocalSyncRecovery"
+                | "acceptQuarantinedLocalState"
         ) {
             self.backend.flush_pending_persistence().await;
         }
@@ -629,7 +632,21 @@ impl CoreHost {
             "previewSyncConflicts" => self.account_sync.preview_sync_conflicts(args).await,
             "resolveSyncConflicts" => self.account_sync.resolve_sync_conflicts(args).await,
             "resetLocalSyncState" => self.account_sync.reset_local_sync_state().await,
-
+            "getLocalSyncRecoveryReport" => {
+                self.account_sync.get_local_sync_recovery_report().await
+            }
+            "retryLocalSyncRecovery" => self.account_sync.retry_local_sync_recovery().await,
+            "quarantineLocalSyncRecovery" => {
+                self.account_sync.quarantine_local_sync_recovery().await
+            }
+            "acceptQuarantinedLocalState" => {
+                self.account_sync.accept_quarantined_local_state(args).await
+            }
+            "inspectQuarantinedSyncRecovery" => {
+                self.account_sync
+                    .inspect_quarantined_sync_recovery(args)
+                    .await
+            }
             other => Err(BackendError::new(
                 BackendErrorCode::Unsupported,
                 format!("unknown CoreHost action: {other}"),

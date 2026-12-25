@@ -29,6 +29,11 @@ final class AccountSyncUseCase: ObservableObject {
   @Published private(set) var isOffline = false
   @Published private(set) var restorePreview: RestorePreview?
   @Published private(set) var isPolling = false
+  @Published private(set) var localRecoveryReport: LocalSyncRecoveryReport?
+  @Published private(set) var localRecoveryLoading = false
+  @Published private(set) var localRecoveryInspecting = false
+  @Published private(set) var localRecoveryError: String?
+  @Published private(set) var quarantinedInspection: LocalSyncQuarantinedSummary?
 
   var onSyncDataChanged: (@MainActor () async -> Void)?
   var captureRestoreOverrideCleanup: (@MainActor () -> (@MainActor () -> Void)?)?
@@ -50,6 +55,7 @@ final class AccountSyncUseCase: ObservableObject {
   private var autoSyncTask: Task<Void, Never>?
   private var flowRevision = UUID()
   private var stateRevision: UInt64 = 0
+  private var localRecoveryEpoch: UInt64 = 0
   private var isClosed = false
 
   init(core: any CoreControlPort, cache: any AccountIdentityCachePort) {
@@ -626,18 +632,148 @@ final class AccountSyncUseCase: ObservableObject {
     }
   }
 
+  // MARK: - Offline Local Sync Recovery (No Sign-In or Network Required)
+
+  /// Strictly read-only query executed off the main thread by CoreHost. Never writes.
+  func refreshLocalRecoveryReport() async {
+    guard !isClosed else { return }
+    localRecoveryEpoch &+= 1
+    let epoch = localRecoveryEpoch
+    localRecoveryLoading = true
+    defer {
+      if epoch == localRecoveryEpoch {
+        localRecoveryLoading = false
+      }
+    }
+    do {
+      let data = try await core.send(action: "getLocalSyncRecoveryReport", payload: [:])
+      guard !isClosed, epoch == localRecoveryEpoch else { return }
+      let report = try JSONDecoder().decode(LocalSyncRecoveryReport.self, from: data)
+      if localRecoveryReport?.activeQuarantine != report.activeQuarantine {
+        quarantinedInspection = nil
+      }
+      localRecoveryReport = report
+      localRecoveryError = nil
+    } catch let coreError as CoreBridgeError {
+      guard !isClosed, epoch == localRecoveryEpoch else { return }
+      localRecoveryError = AccountSyncErrorCatalog.message(for: coreError.code)
+    } catch is CancellationError {
+      return
+    } catch {
+      guard !isClosed, epoch == localRecoveryEpoch else { return }
+      localRecoveryError = AccountSyncErrorCatalog.message(for: "recovery_required")
+    }
+  }
+
+  @discardableResult
+  func retryLocalSyncRecovery() async throws -> LocalSyncRecoveryReport {
+    try await mutateLocalRecovery("retryLocalSyncRecovery")
+  }
+
+  @discardableResult
+  func quarantineLocalSyncRecovery() async throws -> LocalSyncRecoveryReport {
+    try await mutateLocalRecovery("quarantineLocalSyncRecovery")
+  }
+
+  @discardableResult
+  func acceptQuarantinedLocalState(quarantineID: String) async throws -> LocalSyncRecoveryReport {
+    guard localRecoveryReport?.activeQuarantine?.quarantineId == quarantineID else {
+      throw CancellationError()
+    }
+    return try await mutateLocalRecovery(
+      "acceptQuarantinedLocalState", payload: ["quarantineId": quarantineID]
+    )
+  }
+
+  private func mutateLocalRecovery(
+    _ action: String, payload: [String: Any] = [:]
+  ) async throws -> LocalSyncRecoveryReport {
+    try Task.checkCancellation()
+    guard !isClosed else { throw CancellationError() }
+    guard !busy else { throw ApplicationFailure.busy }
+    busy = true
+    localRecoveryError = nil
+    error = nil
+    defer { busy = false }
+    do {
+      let data = try await core.send(action: action, payload: payload)
+      guard !isClosed else { throw CancellationError() }
+      let report = try JSONDecoder().decode(LocalSyncRecoveryReport.self, from: data)
+      localRecoveryEpoch &+= 1
+      localRecoveryLoading = false
+      localRecoveryReport = report
+      quarantinedInspection = nil
+      stateRevision &+= 1
+      invalidateLoadDedupe()
+      await refreshLocalSyncStatusOnly()
+      NotificationCenter.default.post(name: .openlessCoreSyncStateChanged, object: nil)
+      await onSyncDataChanged?()
+      return report
+    } catch is CancellationError {
+      throw CancellationError()
+    } catch {
+      let code = (error as? CoreBridgeError)?.code ?? "recovery_required"
+      let message = AccountSyncErrorCatalog.message(for: code)
+      await refreshLocalRecoveryReport()
+      await refreshLocalSyncStatusOnly()
+      localRecoveryError = message
+      throw CoreBridgeError(code: code, message: message)
+    }
+  }
+
+  @discardableResult
+  func inspectQuarantinedSyncRecovery(quarantineID: String) async throws -> LocalSyncQuarantinedSummary {
+    guard !isClosed else { throw CancellationError() }
+    guard !busy, !localRecoveryInspecting else { throw ApplicationFailure.busy }
+    let trimmed = quarantineID.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !trimmed.isEmpty else {
+      throw CoreBridgeError(
+        code: "invalid_argument",
+        message: AccountSyncErrorCatalog.message(for: "invalid_argument")
+      )
+    }
+    localRecoveryInspecting = true
+    localRecoveryError = nil
+    defer { localRecoveryInspecting = false }
+
+    do {
+      let data = try await core.send(
+        action: "inspectQuarantinedSyncRecovery",
+        payload: ["quarantineId": trimmed]
+      )
+      let summary = try JSONDecoder().decode(LocalSyncQuarantinedSummary.self, from: data)
+      guard !isClosed, summary.quarantineId == trimmed,
+        localRecoveryReport?.activeQuarantine?.quarantineId == trimmed
+      else { throw CancellationError() }
+      quarantinedInspection = summary
+      return summary
+    } catch is CancellationError {
+      throw CancellationError()
+    } catch let coreError as CoreBridgeError {
+      let message = AccountSyncErrorCatalog.message(for: coreError.code)
+      localRecoveryError = message
+      throw CoreBridgeError(code: coreError.code, message: message)
+    } catch {
+      localRecoveryError = error.localizedDescription
+      throw error
+    }
+  }
+
   // MARK: - Private Polling & State Helpers
 
   private func refreshLocalSyncStatusOnly() async {
-    guard !isClosed, self.status != nil else { return }
+    guard !isClosed else { return }
     let revision = stateRevision
     if let syncData = try? await core.send(action: "getSyncStatus", payload: ["refresh": false]),
        !isClosed,
        stateRevision == revision,
-       let latest = self.status,
        let syncStatus = try? JSONDecoder().decode(EncryptedSyncStatus.self, from: syncData)
     {
-      apply(mergeSyncStatus(syncStatus, into: latest))
+      if let latest = self.status {
+        apply(mergeSyncStatus(syncStatus, into: latest))
+      } else {
+        applySyncStatus(syncStatus)
+      }
     }
   }
 

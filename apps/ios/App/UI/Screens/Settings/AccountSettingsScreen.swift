@@ -20,7 +20,16 @@ struct AccountSettingsScreen: View {
   @State private var startingSignIn = false
   @State private var signingOut = false
   @State private var initialLoadInFlight = false
+  @State private var recoveryConfirmMode: LocalRecoveryConfirmMode?
+  @State private var runningLocalRecovery = false
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+  enum LocalRecoveryConfirmMode: Identifiable, Hashable {
+    case quarantine
+    case acceptLocal(String)
+
+    var id: Self { self }
+  }
 
   fileprivate enum PasswordSheetMode: String {
     case enable
@@ -80,6 +89,12 @@ struct AccountSettingsScreen: View {
             deviceFlowSection(flow)
               .padding(.top, AppDesign.Space.section)
           }
+        }
+
+        // 2.5 Offline-Capable Local Sync Recovery (always reachable without sign-in or network)
+        if shouldShowLocalRecoverySection {
+          localRecoverySection
+            .padding(.top, AppDesign.Space.section)
         }
 
         // 3. 8-Class Whitelist E2EE Cloud Sync Controls (always reachable so users can
@@ -180,6 +195,21 @@ struct AccountSettingsScreen: View {
         SyncConflictResolutionSheet(preview: preview, account: account, dialogAPI: dialogAPI)
       }
     }
+    .sheet(item: $recoveryConfirmMode) { mode in
+      LocalRecoveryConfirmSheet(
+        mode: mode,
+        report: account.localRecoveryReport,
+        account: account,
+        dialogAPI: dialogAPI,
+        onAcceptedLocal: {
+          if hasUsableSyncIdentity, syncInfo?.isConsentCurrent == true, syncInfo?.hasExistingCloudVault == true {
+            dialogAPI.showToast("已采用当前本机资料，请重新审阅云端状态。", tone: .info)
+          } else {
+            dialogAPI.showToast("已采用当前本机资料并解除暂停。", tone: .success)
+          }
+        }
+      )
+    }
     .task {
       if account.status == nil {
         initialLoadInFlight = true
@@ -189,7 +219,9 @@ struct AccountSettingsScreen: View {
         guard !Task.isCancelled else { return }
       }
       defer { initialLoadInFlight = false }
+      async let recoveryRefresh: Void = account.refreshLocalRecoveryReport()
       await account.load(forceRefreshSync: true)
+      await recoveryRefresh
       await account.syncIfPending()
     }
   }
@@ -380,15 +412,201 @@ struct AccountSettingsScreen: View {
     }
   }
 
+  // MARK: - Local Sync Recovery Section (Offline & Signed-Out Reachable)
+
+  private var shouldShowLocalRecoverySection: Bool {
+    if account.localRecoveryReport?.hasLocalIssue == true {
+      return true
+    }
+    return account.localRecoveryReport == nil && account.localRecoveryError != nil
+  }
+
+  private var localSyncFenced: Bool {
+    account.localRecoveryReport?.syncFenced == true
+      || account.localRecoveryReport?.activeRestoreInProgress == true
+  }
+
+  private var localRecoverySection: some View {
+    VStack(alignment: .leading, spacing: 0) {
+      FlatSectionHeader(title: "本地恢复")
+      FlatGroupContainer {
+        if let report = account.localRecoveryReport {
+          VStack(alignment: .leading, spacing: 8) {
+            Text(LocalSyncRecoveryText.headline(for: report.kind))
+              .font(.subheadline.weight(.semibold))
+              .foregroundStyle(AppDesign.ink)
+            Text(LocalSyncRecoveryText.detail(for: report))
+              .font(.footnote)
+              .foregroundStyle(AppDesign.inkSecondary)
+              .fixedSize(horizontal: false, vertical: true)
+
+            HStack(spacing: 12) {
+              Text(report.localRuntimeAvailable ? "本机听写：可用" : "本机听写：已暂停")
+                .font(.caption)
+                .foregroundStyle(report.localRuntimeAvailable ? AppDesign.success : .orange)
+              Text(report.localEditingAvailable ? "本机编辑：可用" : "本机编辑：已暂停")
+                .font(.caption)
+                .foregroundStyle(report.localEditingAvailable ? AppDesign.success : .orange)
+              Text(report.syncFenced ? "云同步：已暂停" : "云同步：未暂停")
+                .font(.caption)
+                .foregroundStyle(AppDesign.inkSecondary)
+            }
+
+            if let record = report.activeQuarantine {
+              VStack(alignment: .leading, spacing: 4) {
+                let reason = LocalSyncRecoveryText.quarantineReason(record.reason)
+                if let time = LocalSyncRecoveryText.formattedTimestamp(record.createdAt) {
+                  Text("\(reason) · \(time)")
+                    .font(.caption)
+                    .foregroundStyle(AppDesign.inkSecondary)
+                } else {
+                  Text(reason)
+                    .font(.caption)
+                    .foregroundStyle(AppDesign.inkSecondary)
+                }
+                let evidence = [
+                  record.preservedJournal ? NSLocalizedString("已保留原始日志", comment: "") : nil,
+                  record.preservedLocalSnapshot ? NSLocalizedString("已保留本机快照", comment: "") : nil,
+                  record.preservedProtectedCache ? NSLocalizedString("已保留原加密缓存", comment: "") : nil,
+                ].compactMap { $0 }
+                if !evidence.isEmpty {
+                  Text(evidence.joined(separator: " · "))
+                    .font(.caption2)
+                    .foregroundStyle(AppDesign.inkTertiary)
+                }
+              }
+            }
+
+            if report.activeRestoreInProgress {
+              Text("正在处理本地恢复，请稍候。")
+                .font(.caption)
+                .foregroundStyle(AppDesign.inkTertiary)
+            }
+
+            if let summary = account.quarantinedInspection {
+              VStack(alignment: .leading, spacing: 4) {
+                Text("隔离摘要")
+                  .font(.caption.weight(.semibold))
+                  .foregroundStyle(AppDesign.ink)
+                Text(LocalSyncRecoveryText.candidateMatch(summary.localMatch))
+                  .font(.caption)
+                  .foregroundStyle(AppDesign.inkSecondary)
+                Text(
+                  String(
+                    format: NSLocalizedString("恢复前 %lld 项 · 恢复后 %lld 项", comment: ""),
+                    Int64(summary.beforeDocumentCount),
+                    Int64(summary.afterDocumentCount)
+                  )
+                )
+                .font(.caption2.monospacedDigit())
+                .foregroundStyle(AppDesign.inkTertiary)
+                Text(summary.durablePhaseCommitted ? "恢复日志显示写入阶段已提交。" : "恢复日志显示写入阶段尚未提交。")
+                  .font(.caption2)
+                  .foregroundStyle(AppDesign.inkTertiary)
+                Text("当前版本不会自动替您选择恢复前或恢复后镜像。")
+                  .font(.caption2)
+                  .foregroundStyle(AppDesign.inkTertiary)
+              }
+              .padding(10)
+              .frame(maxWidth: .infinity, alignment: .leading)
+              .background(AppDesign.surface, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+            } else if report.kind == .quarantined, report.activeQuarantine?.preservedJournal == true {
+              Text("当前版本不会自动替您选择恢复前或恢复后镜像。")
+                .font(.caption2)
+                .foregroundStyle(AppDesign.inkTertiary)
+            }
+
+            if let err = account.localRecoveryError, !err.isEmpty {
+              Text(err)
+                .font(.caption)
+                .foregroundStyle(AppDesign.danger)
+                .fixedSize(horizontal: false, vertical: true)
+            }
+          }
+          .padding(16)
+          .frame(maxWidth: .infinity, alignment: .leading)
+
+          if report.canRetry {
+            FlatRowDivider()
+            actionRow(title: "安全重试本地恢复", tint: AppDesign.accent) {
+              Task { await runRetryLocalRecovery() }
+            }
+            .disabled(runningLocalRecovery || account.busy)
+          }
+
+          if report.canAcceptLocal, let id = report.activeQuarantine?.quarantineId {
+            FlatRowDivider()
+            actionRow(title: "采用当前本机资料并解除暂停…", tint: AppDesign.accent) {
+              recoveryConfirmMode = .acceptLocal(id)
+            }
+            .disabled(runningLocalRecovery || account.busy)
+          }
+
+          if report.canQuarantineAction {
+            FlatRowDivider()
+            actionRow(title: "隔离异常并恢复本地使用…", tint: .orange) {
+              recoveryConfirmMode = .quarantine
+            }
+            .disabled(runningLocalRecovery || account.busy)
+          }
+
+          if report.canInspectActiveQuarantine, let quarantineID = report.activeQuarantine?.quarantineId {
+            FlatRowDivider()
+            actionRow(title: "查看隔离摘要", tint: AppDesign.inkSecondary) {
+              Task {
+                do {
+                  _ = try await account.inspectQuarantinedSyncRecovery(quarantineID: quarantineID)
+                } catch {
+                  dialogAPI.showToast(error.localizedDescription, tone: .error)
+                }
+              }
+            }
+            .disabled(runningLocalRecovery || account.busy || account.localRecoveryInspecting)
+          }
+        } else if let err = account.localRecoveryError, !err.isEmpty {
+          Text(err)
+            .font(.footnote)
+            .foregroundStyle(AppDesign.danger)
+            .fixedSize(horizontal: false, vertical: true)
+            .padding(16)
+            .frame(maxWidth: .infinity, alignment: .leading)
+
+          FlatRowDivider()
+          actionRow(title: "重试", tint: AppDesign.accent) {
+            Task { await account.refreshLocalRecoveryReport() }
+          }
+          .disabled(account.localRecoveryLoading)
+        }
+      }
+    }
+  }
+
+  private func runRetryLocalRecovery() async {
+    guard !runningLocalRecovery && !account.busy else { return }
+    runningLocalRecovery = true
+    defer { runningLocalRecovery = false }
+    do {
+      let report = try await account.retryLocalSyncRecovery()
+      if report.hasLocalIssue {
+        dialogAPI.showToast("已完成检查，但仍需进一步处理。", tone: .info)
+      } else {
+        dialogAPI.showToast("本地恢复已完成。", tone: .success)
+      }
+    } catch {
+      dialogAPI.showToast(error.localizedDescription, tone: .error)
+    }
+  }
+
   // MARK: - E2EE Sync Operations
 
   private var e2eeSyncSection: some View {
     let summary = syncInfo?.summaryState ?? .disabled
     let consentCurrent = syncInfo?.isConsentCurrent == true
     let staleConsent = syncInfo?.hasStaleConsent == true
-    let needsResetOption = e2ee?.recoveryRequired == true
-      || e2ee?.consentVersion != nil
-      || e2ee?.lastError != nil
+    let needsResetOption = LocalSyncRecoveryReport.canShowRemoteCacheReset(
+      report: account.localRecoveryReport,
+      e2ee: e2ee
+    )
 
     return VStack(alignment: .leading, spacing: 0) {
       FlatSectionHeader(title: "端到端加密云同步")
@@ -496,6 +714,7 @@ struct AccountSettingsScreen: View {
             ) {
               Task { await runPrepareEnable() }
             }
+            .disabled(localSyncFenced)
           case .locked:
             actionRow(title: "输入密码解锁云同步", tint: AppDesign.accent) {
               passwordSheetContext = PasswordSheetContext(
@@ -503,20 +722,25 @@ struct AccountSettingsScreen: View {
                 enableIfReady: syncInfo?.isEnabled != true
               )
             }
+            .disabled(localSyncFenced)
             if syncInfo?.isEnabled == true {
               FlatRowDivider()
               pauseSyncRow
             }
-            FlatRowDivider()
-            resetLocalSyncRow
+            if needsResetOption {
+              FlatRowDivider()
+              resetLocalSyncRow
+            }
           case .unlocked, .syncing:
             actionRow(title: "立即同步", tint: AppDesign.accent) {
               Task { await runSyncNow() }
             }
+            .disabled(localSyncFenced)
             FlatRowDivider()
             actionRow(title: "修改同步密码", tint: AppDesign.ink) {
               passwordSheetContext = PasswordSheetContext(mode: .change)
             }
+            .disabled(localSyncFenced)
             FlatRowDivider()
             actionRow(title: "锁定同步密钥", tint: AppDesign.inkSecondary) {
               Task {
@@ -528,6 +752,7 @@ struct AccountSettingsScreen: View {
                 }
               }
             }
+            .disabled(localSyncFenced)
             if syncInfo?.isEnabled == true {
               FlatRowDivider()
               pauseSyncRow
@@ -539,8 +764,11 @@ struct AccountSettingsScreen: View {
             ) {
               Task { await openRestoreOrPrepare() }
             }
-            FlatRowDivider()
-            resetLocalSyncRow
+            .disabled(localSyncFenced)
+            if needsResetOption {
+              FlatRowDivider()
+              resetLocalSyncRow
+            }
           case .error:
             actionRow(title: "重试同步", tint: AppDesign.accent) {
               Task {
@@ -551,6 +779,7 @@ struct AccountSettingsScreen: View {
                 }
               }
             }
+            .disabled(localSyncFenced)
             if e2ee?.isUnlocked != true && (syncInfo?.hasExistingCloudVault == true || syncInfo?.isEnabled == true) {
               FlatRowDivider()
               actionRow(title: "输入密码解锁云同步", tint: AppDesign.ink) {
@@ -559,9 +788,12 @@ struct AccountSettingsScreen: View {
                   enableIfReady: syncInfo?.isEnabled != true
                 )
               }
+              .disabled(localSyncFenced)
             }
-            FlatRowDivider()
-            resetLocalSyncRow
+            if needsResetOption {
+              FlatRowDivider()
+              resetLocalSyncRow
+            }
           }
         }
 
@@ -729,7 +961,7 @@ struct AccountSettingsScreen: View {
       .contentShape(Rectangle())
     }
     .buttonStyle(.plain)
-    .disabled(account.busy || loadingDisclosure || preparingEnable)
+    .disabled(account.busy || loadingDisclosure || preparingEnable || runningLocalRecovery)
   }
 
   private var displayedSyncError: String? {
@@ -737,6 +969,9 @@ struct AccountSettingsScreen: View {
       return err
     }
     if let code = syncInfo?.e2ee?.lastError?.code, !code.isEmpty {
+      if account.localRecoveryReport?.hasLocalIssue == true && code == "recovery_required" {
+        return nil
+      }
       return AccountSyncErrorCatalog.message(for: code)
     }
     return nil

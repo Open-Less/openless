@@ -1235,4 +1235,107 @@ nonisolated final class ApplicationUseCasesTests: XCTestCase {
     XCTAssertEqual(loginOnly.profileAvatarURL?.absoluteString, "https://github.com/octocat.png?size=160")
     XCTAssertNil(loginOnly.profileFallbackAvatarURL)
   }
+
+  @MainActor
+  func testAccountSyncLocalRecoveryWorksOfflineWithoutAuthOrAutoReplay() async throws {
+    let core = MockCoreControlPort()
+    let cache = MockAccountIdentityCachePort()
+    core.handlers["getLocalSyncRecoveryReport"] = { _ in
+      try JSONSerialization.data(withJSONObject: [
+        "kind": "pending_restore",
+        "syncFenced": true,
+        "activeRestoreInProgress": false,
+        "localRuntimeAvailable": false,
+        "localEditingAvailable": false,
+        "pendingJournalReady": true,
+        "canRetryRecovery": true,
+        "canQuarantine": true,
+        "canAcceptQuarantinedLocal": false,
+        "activeQuarantine": NSNull(),
+      ])
+    }
+    core.handlers["quarantineLocalSyncRecovery"] = { _ in
+      try JSONSerialization.data(withJSONObject: [
+        "kind": "quarantined",
+        "syncFenced": true,
+        "activeRestoreInProgress": false,
+        "localRuntimeAvailable": true,
+        "localEditingAvailable": true,
+        "pendingJournalReady": false,
+        "canRetryRecovery": false,
+        "canQuarantine": false,
+        "canAcceptQuarantinedLocal": true,
+        "activeQuarantine": [
+          "quarantineId": "q-1",
+          "createdAt": "2026-12-25T10:00:00Z",
+          "reason": "uncertain_interrupted_restore",
+          "preservedJournal": true,
+          "canInspectJournal": true,
+          "preservedLocalSnapshot": true,
+          "preservedProtectedCache": false,
+        ],
+      ])
+    }
+    core.handlers["inspectQuarantinedSyncRecovery"] = { _ in
+      try JSONSerialization.data(withJSONObject: [
+        "quarantineId": "q-1",
+        "durablePhaseCommitted": false,
+        "beforeDocumentCount": 10,
+        "afterDocumentCount": 12,
+        "localMatch": "diverged",
+        "journalAvailable": true,
+      ])
+    }
+    core.handlers["acceptQuarantinedLocalState"] = { _ in
+      try JSONSerialization.data(withJSONObject: [
+        "kind": "healthy",
+        "syncFenced": false,
+        "activeRestoreInProgress": false,
+        "localRuntimeAvailable": true,
+        "localEditingAvailable": true,
+        "pendingJournalReady": false,
+        "canRetryRecovery": false,
+        "canQuarantine": false,
+        "canAcceptQuarantinedLocal": false,
+        "activeQuarantine": NSNull(),
+      ])
+    }
+    core.handlers["getSyncStatus"] = { _ in
+      try JSONSerialization.data(withJSONObject: [
+        "sequence": "1",
+        "enabled": false,
+        "authState": "signed_out",
+        "keyState": "locked",
+        "syncState": "disabled",
+        "localGeneration": "1",
+        "recoveryRequired": false,
+        "serviceOrigin": "https://apic.openless.top:9443",
+      ])
+    }
+
+    let useCase = AccountSyncUseCase(core: core, cache: cache)
+    await useCase.refreshLocalRecoveryReport()
+    XCTAssertEqual(useCase.localRecoveryReport?.kind, .pendingRestore)
+    XCTAssertEqual(core.calls.map(\.action), ["getLocalSyncRecoveryReport"])
+
+    let record = try await useCase.quarantineLocalSyncRecovery()
+    XCTAssertEqual(record.activeQuarantine?.quarantineId, "q-1")
+    XCTAssertEqual(useCase.localRecoveryReport?.kind, .quarantined)
+    XCTAssertTrue(useCase.localRecoveryReport?.canAcceptLocal == true)
+
+    let summary = try await useCase.inspectQuarantinedSyncRecovery(quarantineID: "q-1")
+    XCTAssertEqual(summary.localMatch, .diverged)
+    XCTAssertEqual(useCase.quarantinedInspection, summary)
+
+    do {
+      _ = try await useCase.acceptQuarantinedLocalState(quarantineID: "stale")
+      XCTFail("A stale confirmation must not accept the new quarantine")
+    } catch is CancellationError {}
+    XCTAssertFalse(core.calls.contains(where: { $0.action == "acceptQuarantinedLocalState" }))
+    let finalReport = try await useCase.acceptQuarantinedLocalState(quarantineID: "q-1")
+    XCTAssertEqual(finalReport.kind, .healthy)
+    XCTAssertFalse(finalReport.syncFenced)
+    XCTAssertNil(useCase.quarantinedInspection)
+    XCTAssertEqual(core.calls.filter { $0.action == "acceptQuarantinedLocalState" }.count, 1)
+  }
 }

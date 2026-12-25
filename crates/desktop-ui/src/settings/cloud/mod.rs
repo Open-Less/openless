@@ -1,4 +1,5 @@
 mod disclosure;
+mod local_recovery;
 mod review;
 mod state;
 mod surface;
@@ -42,6 +43,13 @@ pub(super) struct Cloud {
     observed_origin: Option<String>,
     signed_out_custom_origin: Option<String>,
     unverified_custom_origin: Option<String>,
+    recovery_epoch: u64,
+    recovery_loading: bool,
+    recovery_inspecting: bool,
+    recovery_error: Option<SharedString>,
+    local_recovery: Option<openless_core::cloud_sync_e2ee_store::LocalRecoveryReport>,
+    quarantine_inspection:
+        Option<openless_core::cloud_sync_e2ee_store::QuarantinedCandidateSummary>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -273,6 +281,8 @@ impl Cloud {
         self.next = None;
         self.review = None;
         self.error = None;
+        self.recovery_error = None;
+        self.quarantine_inspection = None;
     }
 
     pub(super) fn sync_origin(&mut self, origin: &str) -> bool {
@@ -284,6 +294,8 @@ impl Cloud {
             self.next = None;
             self.review = None;
             self.error = None;
+            self.recovery_error = None;
+            self.quarantine_inspection = None;
         }
         if self
             .signed_out_custom_origin
@@ -344,6 +356,7 @@ impl Workspace {
         state.market_loading = true;
         let epoch = state.epoch;
         cx.notify();
+        self.refresh_local_recovery(cx);
         self.work(
             cx,
             async move { Ok(service.auth_status().await?.signed_in) },
@@ -423,6 +436,7 @@ impl Workspace {
                         _ => {}
                     }
                     if self.page == Page::Settings {
+                        self.refresh_local_recovery(cx);
                         cx.notify()
                     }
                 }
@@ -451,6 +465,7 @@ impl Workspace {
                 }
             }
             Event::CloudSyncRestoreCompleted(_) => {
+                self.refresh_local_recovery(cx);
                 self.refresh_tray_devices(cx);
                 self.refresh_channels(cx);
                 if matches!(self.page, Page::Vocab | Page::Corrections) {

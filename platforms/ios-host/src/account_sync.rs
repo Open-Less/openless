@@ -13,6 +13,9 @@ use openless_core::cloud_sync_e2ee::{
     ConflictSide, ConsentScope, EnableStep, EncryptedSyncStatus, KeyState, RestoreMode,
     SyncConflictChoice, SyncState, CONSENT_VERSION, MOBILE_PRODUCT_SYNC_DOCUMENTS,
 };
+use openless_core::cloud_sync_e2ee_store::{
+    LocalRecoveryReport, QuarantineRecord, QuarantinedCandidateSummary,
+};
 use openless_core::credentials::{
     CredentialKey, CredentialNamespace, CredentialStore, SecretValue,
     CLOUD_SYNC_CUSTOM_TOKEN_ACCOUNT,
@@ -1035,6 +1038,122 @@ impl AccountSyncController {
             "status": self.encode_sync_status_with_identity(result?, None).await?,
         }))
     }
+
+    fn redact_quarantine_record(record: &QuarantineRecord) -> Value {
+        json!({
+            "quarantineId": record.quarantine_id,
+            "createdAt": record.created_at,
+            "reason": record.reason,
+            "preservedJournal": record.preserved_journal,
+            "canInspectJournal": record.can_inspect_journal,
+            "preservedLocalSnapshot": record.preserved_local_snapshot,
+            "preservedProtectedCache": record.preserved_protected_cache,
+        })
+    }
+
+    fn redact_local_recovery_report(report: &LocalRecoveryReport) -> Result<Value, BackendError> {
+        let kind = serde_json::to_value(&report.kind).map_err(|_| {
+            BackendError::new(
+                BackendErrorCode::Internal,
+                "failed to encode local recovery kind",
+            )
+        })?;
+        Ok(json!({
+            "kind": kind,
+            "syncFenced": report.sync_fenced,
+            "activeRestoreInProgress": report.active_restore_in_progress,
+            "localRuntimeAvailable": report.local_runtime_available,
+            "localEditingAvailable": report.local_editing_available,
+            "pendingJournalReady": report.pending_journal_ready,
+            "canRetryRecovery": report.can_retry_recovery,
+            "canQuarantine": report.can_quarantine,
+            "canAcceptQuarantinedLocal": report.can_accept_quarantined_local,
+            "activeQuarantine": report.active_quarantine.as_ref().map(Self::redact_quarantine_record),
+        }))
+    }
+
+    fn redact_quarantined_summary(
+        summary: &QuarantinedCandidateSummary,
+    ) -> Result<Value, BackendError> {
+        let local_match = serde_json::to_value(summary.local_match).map_err(|_| {
+            BackendError::new(
+                BackendErrorCode::Internal,
+                "failed to encode quarantined candidate match",
+            )
+        })?;
+        Ok(json!({
+            "quarantineId": summary.quarantine_id,
+            "durablePhaseCommitted": summary.durable_phase_committed,
+            "beforeDocumentCount": summary.before_document_count,
+            "afterDocumentCount": summary.after_document_count,
+            "localMatch": local_match,
+            "journalAvailable": summary.journal_available,
+        }))
+    }
+
+    fn parse_quarantine_id(args: &Value) -> Result<String, BackendError> {
+        args["quarantineId"]
+            .as_str()
+            .or_else(|| args["quarantineID"].as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned)
+            .ok_or_else(|| {
+                BackendError::new(
+                    BackendErrorCode::InvalidArgument,
+                    "quarantineId is required",
+                )
+            })
+    }
+
+    /// Strictly read-only local recovery report executed on a blocking pool thread so it
+    /// works even while signed out and offline without performing writes or blocking the UI.
+    pub async fn get_local_sync_recovery_report(&self) -> Result<Value, BackendError> {
+        let backend = Arc::clone(&self.backend);
+        let report = tokio::task::spawn_blocking(move || backend.local_sync_recovery_report())
+            .await
+            .map_err(|_| {
+                BackendError::new(
+                    BackendErrorCode::Internal,
+                    "local sync recovery report task failed",
+                )
+            })??;
+        Self::redact_local_recovery_report(&report)
+    }
+
+    pub async fn retry_local_sync_recovery(&self) -> Result<Value, BackendError> {
+        let report = self.backend.retry_local_sync_recovery().await?;
+        self.cache.lock().await.last_preview_id = None;
+        Self::redact_local_recovery_report(&report)
+    }
+
+    pub async fn quarantine_local_sync_recovery(&self) -> Result<Value, BackendError> {
+        let report = self.backend.quarantine_local_sync_recovery().await?;
+        self.cache.lock().await.last_preview_id = None;
+        Self::redact_local_recovery_report(&report)
+    }
+
+    pub async fn accept_quarantined_local_state(&self, args: Value) -> Result<Value, BackendError> {
+        let quarantine_id = Self::parse_quarantine_id(&args)?;
+        let report = self
+            .backend
+            .accept_quarantined_local_state(&quarantine_id)
+            .await?;
+        self.cache.lock().await.last_preview_id = None;
+        Self::redact_local_recovery_report(&report)
+    }
+
+    pub async fn inspect_quarantined_sync_recovery(
+        &self,
+        args: Value,
+    ) -> Result<Value, BackendError> {
+        let quarantine_id = Self::parse_quarantine_id(&args)?;
+        let summary = self
+            .backend
+            .inspect_quarantined_sync_recovery(&quarantine_id)
+            .await?;
+        Self::redact_quarantined_summary(&summary)
+    }
 }
 
 #[cfg(test)]
@@ -1327,6 +1446,68 @@ mod tests {
                 .await
                 .unwrap_err();
             assert_reason(err, "consent_required");
+        });
+        host.shutdown();
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn local_recovery_works_signed_out_offline_and_redacts_internal_ids() {
+        let root = temp_dir("local-recovery-offline");
+        let sync_dir = root.join("data").join("encrypted-sync");
+        std::fs::create_dir_all(&sync_dir).unwrap();
+        std::fs::write(sync_dir.join("generation.json"), b"{corrupt-json").unwrap();
+        let host = make_host(&root);
+        host.runtime.block_on(async {
+            let initial = host
+                .inner
+                .account_sync
+                .get_local_sync_recovery_report()
+                .await
+                .unwrap();
+            assert_eq!(initial["kind"], "sync_metadata_dirty");
+            assert_eq!(initial["syncFenced"], true);
+            assert_eq!(initial["canQuarantine"], true);
+            assert!(initial.get("pendingOperationId").is_none());
+            assert!(initial.get("pendingScopeId").is_none());
+
+            let quarantined = host
+                .inner
+                .account_sync
+                .quarantine_local_sync_recovery()
+                .await
+                .unwrap();
+            let quarantined = &quarantined["activeQuarantine"];
+            assert_eq!(quarantined["reason"], "gate_metadata_fault");
+            assert!(quarantined.get("previousOperationId").is_none());
+            assert!(quarantined.get("previousScopeId").is_none());
+
+            let post_q = host
+                .inner
+                .account_sync
+                .get_local_sync_recovery_report()
+                .await
+                .unwrap();
+            assert_eq!(post_q["kind"], "quarantined");
+            assert_eq!(post_q["syncFenced"], true);
+            assert_eq!(post_q["canAcceptQuarantinedLocal"], true);
+
+            assert_eq!(&post_q["activeQuarantine"], quarantined);
+            assert_eq!(quarantined["canInspectJournal"], false);
+            assert!(host
+                .inner
+                .account_sync
+                .accept_quarantined_local_state(json!({}))
+                .await
+                .is_err());
+            let accepted = host
+                .inner
+                .account_sync
+                .accept_quarantined_local_state(json!({"quarantineId":quarantined["quarantineId"]}))
+                .await
+                .unwrap();
+            assert_eq!(accepted["kind"], "healthy");
+            assert_eq!(accepted["syncFenced"], false);
         });
         host.shutdown();
         let _ = std::fs::remove_dir_all(root);

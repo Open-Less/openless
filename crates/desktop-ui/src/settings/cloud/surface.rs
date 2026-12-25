@@ -343,9 +343,13 @@ impl Workspace {
             self.prefetch_avatar(&market_login, None, cx);
         }
         let p = self.p;
-        let root = col().gap(dp(15.)).when(!self.setup_open(), |d| {
-            d.child(self.marketplace_account(cx))
-        });
+        let local_recovery_card = self.local_recovery_card(cx);
+        let root = col()
+            .gap(dp(15.))
+            .when_some(local_recovery_card, |d, card| d.child(card))
+            .when(!self.setup_open(), |d| {
+                d.child(self.marketplace_account(cx))
+            });
         let Ok(status) = self.desktop.core.cloud_sync_e2ee_status() else {
             return root.child(
                 self.group_card("cloudSyncE2ee.title").child(
@@ -865,6 +869,16 @@ impl Workspace {
                 ));
             }
         }
+        let local_recovery_active = self
+            .settings
+            .cloud
+            .local_recovery
+            .as_ref()
+            .is_some_and(state::has_local_recovery_issue);
+        let show_reset_cache = state::can_reset_remote_cache(
+            self.settings.cloud.local_recovery.as_ref(),
+            Some(&status),
+        );
         let active_error = if access == state::AuthAccess::OriginMismatch {
             None
         } else {
@@ -872,6 +886,7 @@ impl Workspace {
                 .last_error
                 .as_ref()
                 .filter(|e| e.code != "cancelled")
+                .filter(|e| !(local_recovery_active && e.code == "recovery_required"))
                 .map(|e| (error_message(self.lang, &e.code), e.retry_after_seconds))
                 .or_else(|| self.settings.cloud.error.clone().map(|msg| (msg, None)))
         };
@@ -881,6 +896,7 @@ impl Workspace {
                 && !busy
                 && consent_current
                 && !status.recovery_required
+                && !local_recovery_active
                 && status.pending_operation_id.is_none()
                 && status.sync_state != SyncState::Conflict
                 && status.enabled
@@ -922,6 +938,8 @@ impl Workspace {
             id: "cloud-active-error".into(),
             body: error_banner,
         });
-        root.child(card)
+        root.child(card).when(show_reset_cache, |d| {
+            d.child(self.cloud_reset_cache_card(cx))
+        })
     }
 }

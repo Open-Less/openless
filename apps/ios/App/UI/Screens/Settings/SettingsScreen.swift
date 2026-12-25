@@ -223,7 +223,11 @@ struct SettingsScreen: View {
     }
     .onChange(of: scenePhase) { phase in
       guard phase == .active, router.selectedTab == .settings else { return }
-      Task { await account.load() }
+      Task {
+        async let recoveryRefresh: Void = account.refreshLocalRecoveryReport()
+        await account.load()
+        await recoveryRefresh
+      }
     }
     .onDisappear {
       tapResetTask?.cancel()
@@ -232,9 +236,11 @@ struct SettingsScreen: View {
       inlineSearchFocusRequested = false
     }
     .task {
+      async let recoveryRefresh: Void = account.refreshLocalRecoveryReport()
       if account.status == nil {
         await account.load()
       }
+      await recoveryRefresh
     }
   }
 
@@ -643,6 +649,11 @@ struct SettingsScreen: View {
   private var accountCard: some View {
     let loginName = account.status?.profileLogin
     let syncSummary: String = {
+      if let recovery = account.localRecoveryReport, recovery.hasLocalIssue {
+        return recovery.kind == .quarantined
+          ? NSLocalizedString("已隔离异常同步状态 · 云同步已暂停", comment: "")
+          : NSLocalizedString("需要恢复同步状态", comment: "")
+      }
       guard let status = account.status else { return "账号登录与云同步状态" }
       let modePrefix = status.sync.isCustomServerConfigured ? "自建同步服务器 · " : ""
       if !status.sync.hasUsableSyncIdentity {
