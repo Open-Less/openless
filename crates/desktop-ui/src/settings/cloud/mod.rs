@@ -380,12 +380,11 @@ impl Workspace {
         }
         match event {
             Event::PreferencesChanged(_) => {
-                if let Ok(status) = self.desktop.core.cloud_sync_e2ee_status() {
-                    if self.settings.cloud.sync_origin(&status.service_origin)
-                        && self.page == Page::Settings
-                    {
-                        cx.notify();
-                    }
+                if let Ok(status) = self.desktop.core.cloud_sync_e2ee_status()
+                    && self.settings.cloud.sync_origin(&status.service_origin)
+                    && self.page == Page::Settings
+                {
+                    cx.notify();
                 }
             }
             Event::CloudSyncStateChanged(e) => {

@@ -506,7 +506,7 @@ impl Workspace {
         let style = self.history_style(&r);
         let status_badge = history_error_badge(&r, self.lang, p);
         let fallback_notice = (!r.final_text.trim().is_empty())
-            .then(|| r.error_code.as_deref())
+            .then_some(r.error_code.as_deref())
             .flatten()
             .and_then(|code| match code {
                 "llmNotConfigured" => {
