@@ -1418,9 +1418,8 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
         OpenLessOverlayBridge.imeListener = this
         OpenLessOverlayBridge.imeSessionListener = ::onImeSessionEvent
         startRuntimeService()
-        // Pre-warm the stroke dictionary and pinyin engine off the UI thread.
+        // Legacy pinyin initializes on its worker when first requested.
         strokeController.preloadAsync()
-        rimePinyinController.preload()
         clipboardManager.addPrimaryClipChangedListener(clipboardHistoryListener)
         backendHeartbeatHandler.post(backendHeartbeatRunnable)
     }
