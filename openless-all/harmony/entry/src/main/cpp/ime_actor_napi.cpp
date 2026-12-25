@@ -29,6 +29,16 @@ struct Call {
     napi_async_work work = nullptr;
     ~Call() { if (response) openless_free(response); if (budget) --(*budget); }
 };
+// Full-name whitelist for speech Live operations (Rust ime_sixteen::runtime::call).
+// Speech handles are 36-byte UUIDs; non-speech ops keep the 16/20 budgets below.
+bool IsSpeechLiveOperation(const std::string& op) {
+    return op == "speech_create" || op == "speech_destroy" || op == "speech_stop" ||
+        op == "speech_event" || op == "speech_bind" || op == "speech_final" ||
+        op == "speech_claim" || op == "speech_result" || op == "speech_partial" ||
+        op == "speech_nbest_choose" || op == "speech_nbest_finish" || op == "speech_revoke" ||
+        op == "speech_lease_acquire" || op == "speech_lease_plan" || op == "speech_lease_ack" ||
+        op == "speech_poll";
+}
 bool ReadBounded(napi_env env, napi_value value, size_t limit, std::string& out) {
     size_t size = 0;
     if (napi_get_value_string_utf8(env, value, nullptr, 0, &size) != napi_ok || size > limit) return false;
@@ -78,7 +88,14 @@ napi_value Start(napi_env env, napi_callback_info info, Operation operation) {
         napi_throw_type_error(env, nullptr, "ime_actor_argument_count"); return nullptr;
     }
     std::string liveOperation;
-    if (live && !ReadBounded(env,args[0],16,liveOperation)) { napi_throw_type_error(env,nullptr,"ime_actor_argument_invalid"); return nullptr; }
+    bool speechLive = false;
+    if (live) {
+        // Only ReadBounded on live args[0]: speech ops are admitted by full-name
+        // whitelist (up to 20B) so speech_lease_acquire and longer names pass.
+        if (!ReadBounded(env,args[0],20,liveOperation)) { napi_throw_type_error(env,nullptr,"ime_actor_argument_invalid"); return nullptr; }
+        speechLive = IsSpeechLiveOperation(liveOperation);
+        if (!speechLive && liveOperation.size() > 16) { napi_throw_type_error(env,nullptr,"ime_actor_argument_invalid"); return nullptr; }
+    }
     const bool cleanup = destroy || (live && liveOperation == "destroy");
     auto& budget = cleanup ? pending_destroy : pending;
     const unsigned limit = cleanup ? 32 : 64;
@@ -88,11 +105,14 @@ napi_value Start(napi_env env, napi_callback_info info, Operation operation) {
     std::unique_ptr<Call> call(new Call());
     call->budget = &budget;
     call->operation = operation;
-    if (!ReadBounded(env, args[0], create ? (operation == Operation::CandidateCreate ? 4096 : 256) : 20, call->first) ||
+    // Live args[0] was already read once into liveOperation above and validated;
+    // assign it directly instead of re-reading. Non-live ops read args[0] here.
+    if ((!live && !ReadBounded(env, args[0], create ? (operation == Operation::CandidateCreate ? 4096 : 256) : 20, call->first)) ||
         (dispatch && !ReadBounded(env, args[1], FRAME_LIMIT, call->second)) ||
-        (live && (!ReadBounded(env,args[1],20,call->second) || !ReadBounded(env,args[2],liveOperation == "create" ? 256 : FRAME_LIMIT,call->third)))) {
+        (live && (!ReadBounded(env,args[1],speechLive ? 36 : 20,call->second) || !ReadBounded(env,args[2],liveOperation == "create" ? 256 : FRAME_LIMIT,call->third)))) {
         napi_throw_type_error(env, nullptr, "ime_actor_argument_invalid"); return nullptr;
     }
+    if (live) call->first = liveOperation;
     napi_value promise = nullptr, name = nullptr;
     if (napi_create_promise(env, &call->deferred, &promise) != napi_ok) return nullptr;
     if (napi_create_string_utf8(env, "OpenLessImeActor", NAPI_AUTO_LENGTH, &name) != napi_ok ||
