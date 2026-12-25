@@ -89,21 +89,7 @@ impl StepfunRealtimeCredentials {
     }
 }
 
-#[derive(Clone, Debug, thiserror::Error)]
-pub enum StepfunASRError {
-    #[error("credentials missing")]
-    CredentialsMissing,
-    #[error("connection failed: {0}")]
-    ConnectionFailed(String),
-    #[error("send failed: {0}")]
-    SendFailed(String),
-    #[error("task failed: {0}")]
-    TaskFailed(String),
-    #[error("no final result")]
-    NoFinalResult,
-    #[error("final result timed out")]
-    FinalResultTimeout,
-}
+pub use super::RealtimeAsrError as StepfunASRError;
 
 enum SendItem {
     Audio {

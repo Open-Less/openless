@@ -75,21 +75,7 @@ impl Qwen3RealtimeCredentials {
     }
 }
 
-#[derive(Clone, Debug, thiserror::Error)]
-pub enum Qwen3ASRError {
-    #[error("credentials missing")]
-    CredentialsMissing,
-    #[error("connection failed: {0}")]
-    ConnectionFailed(String),
-    #[error("send failed: {0}")]
-    SendFailed(String),
-    #[error("task failed: {0}")]
-    TaskFailed(String),
-    #[error("no final result")]
-    NoFinalResult,
-    #[error("final result timed out")]
-    FinalResultTimeout,
-}
+pub use super::RealtimeAsrError as Qwen3ASRError;
 
 enum SendItem {
     Audio(Vec<u8>),

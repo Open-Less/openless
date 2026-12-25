@@ -206,9 +206,9 @@ async fn finalize_streaming_transcript<E, F>(
     sender_result: Result<(), E>,
     cancel_fn: impl FnOnce(),
     await_final: F,
+    map_error: impl FnOnce(E) -> BackendError,
 ) -> Result<crate::asr::RawTranscript, BackendError>
 where
-    E: std::fmt::Display,
     F: std::future::Future<Output = Result<crate::asr::RawTranscript, E>>,
 {
     let (sent_bytes, received_bytes) = coverage;
@@ -216,20 +216,18 @@ where
 
     if let Err(error) = sender_result {
         cancel_fn();
-        let mapped = map_asr_error(error);
-        if long_recording || unsent_bytes > STREAM_INCOMPLETE_TOLERANCE_BYTES {
+        let mapped = map_error(error);
+        if !mapped.retryable || long_recording || unsent_bytes > STREAM_INCOMPLETE_TOLERANCE_BYTES {
             log::warn!(
-                "[{provider_name}] rejecting incomplete stream (sent={sent_bytes}, received={received_bytes}, long={long_recording}): {}",
-                mapped.message
+                "[{provider_name}] stream rejected (sent={sent_bytes}, received={received_bytes}, long={long_recording}, retryable={})",
+                mapped.retryable
             );
-            return Err(mapped.retryable(true));
+            return Err(mapped);
         }
-        let salvaged = timeout_transcription(Duration::from_secs(120), await_final)
-            .await
-            .map_err(|_| mapped.clone().retryable(true))?;
-        if salvaged.text.trim().is_empty() {
-            return Err(mapped.retryable(true));
-        }
+        let salvaged = match tokio::time::timeout(Duration::from_secs(120), await_final).await {
+            Ok(Ok(value)) if !value.text.trim().is_empty() => value,
+            _ => return Err(mapped),
+        };
         return Ok(salvaged);
     }
 
@@ -245,7 +243,16 @@ where
         .retryable(true));
     }
 
-    let result = timeout_transcription(Duration::from_secs(120), await_final).await?;
+    let result = match tokio::time::timeout(Duration::from_secs(120), await_final).await {
+        Ok(Ok(value)) => value,
+        Ok(Err(error)) => return Err(map_error(error)),
+        Err(_) => {
+            return Err(
+                BackendError::new(BackendErrorCode::Provider, "ASR provider timed out")
+                    .retryable(true),
+            );
+        }
+    };
     if result.text.trim().is_empty() && !stream_complete {
         return Err(BackendError::new(
             BackendErrorCode::Provider,
@@ -308,9 +315,7 @@ impl TranscriptionSession for CloudTranscriptionSession {
         }
         let kind = self.kind.clone();
         let task_spawner = Arc::clone(&self.task_spawner);
-        let long_recording =
-            crate::long_recording::duration_ms(self.pcm_bytes.load(Ordering::Acquire))
-                > crate::long_recording::THRESHOLD_MS;
+        let long_recording = crate::long_recording::is_long(self.pcm_bytes.load(Ordering::Acquire));
         Box::pin(async move {
             let transcript = match kind {
                 CloudTranscriptionSessionKind::Volcengine(provider) => {
@@ -323,6 +328,7 @@ impl TranscriptionSession for CloudTranscriptionSession {
                         sender_result,
                         || provider.cancel(),
                         provider.await_final_result(),
+                        map_volcengine_asr_error,
                     )
                     .await?
                 }
@@ -380,6 +386,7 @@ impl TranscriptionSession for CloudTranscriptionSession {
                         sender_result,
                         || provider.cancel(),
                         provider.await_final_result(),
+                        map_realtime_asr_error,
                     )
                     .await?
                 }
@@ -393,6 +400,7 @@ impl TranscriptionSession for CloudTranscriptionSession {
                         sender_result,
                         || provider.cancel(),
                         provider.await_final_result(),
+                        map_realtime_asr_error,
                     )
                     .await?
                 }
@@ -406,6 +414,7 @@ impl TranscriptionSession for CloudTranscriptionSession {
                         sender_result,
                         || provider.cancel(),
                         provider.await_final_result(),
+                        map_realtime_asr_error,
                     )
                     .await?
                 }
@@ -419,6 +428,7 @@ impl TranscriptionSession for CloudTranscriptionSession {
                         sender_result,
                         || provider.cancel(),
                         provider.await_final_result(),
+                        map_xfyun_asr_error,
                     )
                     .await?
                 }
@@ -733,7 +743,7 @@ async fn build_cloud_transcription_session(
                 Arc::clone(&task_spawner),
             ));
             provider.set_partial_sink(Arc::clone(&partials));
-            provider.open_session().await.map_err(map_asr_error)?;
+            provider.open_session().await.map_err(map_realtime_asr_error)?;
             (
                 CloudTranscriptionSessionKind::Bailian(provider),
                 Some(effective_model),
@@ -762,7 +772,7 @@ async fn build_cloud_transcription_session(
                 Arc::clone(&task_spawner),
             ));
             provider.set_partial_sink(Arc::clone(&partials));
-            provider.open_session().await.map_err(map_asr_error)?;
+            provider.open_session().await.map_err(map_realtime_asr_error)?;
             (
                 CloudTranscriptionSessionKind::QwenRealtime(provider),
                 Some(effective_model),
@@ -781,7 +791,7 @@ async fn build_cloud_transcription_session(
                 Arc::clone(&task_spawner),
             ));
             provider.set_partial_sink(Arc::clone(&partials));
-            provider.open_session().await.map_err(map_asr_error)?;
+            provider.open_session().await.map_err(map_realtime_asr_error)?;
             (
                 CloudTranscriptionSessionKind::StepfunRealtime(provider),
                 Some(effective_model),
@@ -994,7 +1004,10 @@ async fn build_cloud_transcription_session(
             );
             let provider = Arc::new(provider);
             provider.set_partial_sink(Arc::clone(&partials));
-            provider.open_session().await.map_err(map_asr_error)?;
+            provider
+                .open_session()
+                .await
+                .map_err(map_volcengine_asr_error)?;
             (CloudTranscriptionSessionKind::Volcengine(provider), label)
         }
         ActiveAsrProviderKind::Xfyun => {
@@ -1005,7 +1018,7 @@ async fn build_cloud_transcription_session(
                 Arc::clone(&task_spawner),
             ));
             provider.set_partial_sink(Arc::clone(&partials));
-            provider.open_session().await.map_err(map_asr_error)?;
+            provider.open_session().await.map_err(map_xfyun_asr_error)?;
             (CloudTranscriptionSessionKind::Xfyun(provider), None)
         }
         ActiveAsrProviderKind::TencentCloud => {
@@ -1084,6 +1097,54 @@ fn map_asr_error(error: impl std::fmt::Display) -> BackendError {
         BackendErrorCode::Provider,
         format!("ASR provider failed: {error}"),
     )
+}
+
+fn stream_error(reason: &'static str, retryable: bool) -> BackendError {
+    BackendError::new(BackendErrorCode::Provider, "ASR stream failed")
+        .with_provider_reason(reason)
+        .retryable(retryable)
+}
+
+fn map_realtime_asr_error(error: crate::asr::RealtimeAsrError) -> BackendError {
+    use crate::asr::RealtimeAsrError::*;
+    match error {
+        CredentialsMissing => stream_error("auth_failed", false),
+        ConnectionFailed(_) | SendFailed(_) => stream_error("network", true),
+        FinalResultTimeout => stream_error("timeout", true),
+        NoFinalResult => stream_error("no_final_result", true),
+        TaskFailed(_) => stream_error("server_error", false),
+    }
+}
+
+fn map_xfyun_asr_error(error: crate::asr::xfyun::XfyunASRError) -> BackendError {
+    use crate::asr::xfyun::XfyunASRError::*;
+    match error {
+        CredentialsMissing | AuthRejected(_) => stream_error("auth_failed", false),
+        RateLimited(_) => stream_error("rate_limited", false),
+        ConnectionFailed(_) => stream_error("network", true),
+        FinalResultTimeout => stream_error("timeout", true),
+        NoFinalResult => stream_error("no_final_result", true),
+        TaskFailed(_) => stream_error("server_error", false),
+    }
+}
+
+fn map_volcengine_asr_error(
+    error: crate::asr::volcengine::VolcengineASRError,
+) -> BackendError {
+    use crate::asr::volcengine::VolcengineASRError::*;
+    let retryable = error.is_retryable();
+    match error {
+        CredentialsMissing => stream_error("api_key_missing", retryable),
+        AuthRejected(status) | RateLimited(status) => BackendError::provider_http(status, None),
+        ConnectionFailed(_) => stream_error("network", retryable),
+        NoFinalResult => stream_error("no_final_result", retryable),
+        FinalResultTimeout => stream_error("timeout", retryable),
+        DecodeFailed(_) => stream_error("response_incomplete", retryable),
+        ServerError { code } => BackendError::new(
+            BackendErrorCode::Provider, format!("Volcengine ASR error {code}"),
+        ).with_provider_reason(if retryable { "server_error" } else { "bad_request" })
+         .retryable(retryable),
+    }
 }
 
 fn map_tencent_asr_error(error: TencentCloudASRError) -> BackendError {
@@ -5617,6 +5678,23 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn stream_sender_failure_respects_the_providers_retry_decision() {
+        use crate::asr::volcengine::VolcengineASRError;
+        for (code, retryable) in [(45000001, false), (45000081, true)] {
+            for long in [false, true] {
+                let result = finalize_streaming_transcript(
+                    "volcengine-asr", long, false, (3200, 3200),
+                    Err(VolcengineASRError::ServerError { code }),
+                    || {},
+                    async { Err(VolcengineASRError::NoFinalResult) },
+                    map_volcengine_asr_error,
+                ).await.unwrap_err();
+                assert_eq!(result.retryable, retryable, "code={code} long={long}");
+            }
+        }
+    }
+
+    #[tokio::test]
     async fn finalize_streaming_transcript_enforces_coverage_and_short_salvage_policy() {
         let canceled = Arc::new(AtomicBool::new(false));
         let mark_cancel = || {
@@ -5636,6 +5714,7 @@ mod tests {
                     duration_ms: 1000,
                 })
             },
+            |error| map_asr_error(error).retryable(true),
         )
         .await
         .unwrap_err();
@@ -5656,6 +5735,7 @@ mod tests {
                     duration_ms: 2000,
                 })
             },
+            |error| map_asr_error(error).retryable(true),
         )
         .await
         .unwrap_err();
@@ -5676,6 +5756,7 @@ mod tests {
                     duration_ms: 1000,
                 })
             },
+            |error| map_asr_error(error).retryable(true),
         )
         .await
         .unwrap();
@@ -5694,6 +5775,7 @@ mod tests {
                     duration_ms: 1000,
                 })
             },
+            |error| map_asr_error(error).retryable(true),
         )
         .await
         .unwrap_err();
@@ -5708,6 +5790,7 @@ mod tests {
             Err("finish ack dropped"),
             || {},
             async { Err::<crate::asr::RawTranscript, _>("no final result") },
+            |error| map_asr_error(error).retryable(true),
         )
         .await
         .unwrap_err();
@@ -5727,6 +5810,7 @@ mod tests {
                     duration_ms: 500,
                 })
             },
+            |error| map_asr_error(error).retryable(true),
         )
         .await
         .unwrap();
@@ -5745,10 +5829,50 @@ mod tests {
                     duration_ms: 500,
                 })
             },
+            |error| map_asr_error(error).retryable(true),
         )
         .await
         .unwrap_err();
         assert!(empty_incomplete.retryable);
+
+        let timeout_45000081 = finalize_streaming_transcript(
+            "volcengine-asr",
+            false,
+            false,
+            (64_000, 64_000),
+            Ok(()),
+            || {},
+            async {
+                Err::<crate::asr::RawTranscript, _>(
+                    crate::asr::volcengine::VolcengineASRError::ServerError { code: 45000081 },
+                )
+            },
+            map_volcengine_asr_error,
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(timeout_45000081.code, BackendErrorCode::Provider);
+        assert!(timeout_45000081.retryable);
+        assert!(timeout_45000081.message.contains("45000081"));
+
+        let client_45000001 = finalize_streaming_transcript(
+            "volcengine-asr",
+            false,
+            false,
+            (64_000, 64_000),
+            Ok(()),
+            || {},
+            async {
+                Err::<crate::asr::RawTranscript, _>(
+                    crate::asr::volcengine::VolcengineASRError::ServerError { code: 45000001 },
+                )
+            },
+            map_volcengine_asr_error,
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(client_45000001.code, BackendErrorCode::Provider);
+        assert!(!client_45000001.retryable);
     }
 
     #[test]

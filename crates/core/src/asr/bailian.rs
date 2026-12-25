@@ -156,21 +156,7 @@ pub fn endpoint_scheme_is_websocket(endpoint: &str) -> bool {
     lower.starts_with("wss://") || lower.starts_with("ws://")
 }
 
-#[derive(Clone, Debug, thiserror::Error)]
-pub enum BailianASRError {
-    #[error("credentials missing")]
-    CredentialsMissing,
-    #[error("connection failed: {0}")]
-    ConnectionFailed(String),
-    #[error("send failed: {0}")]
-    SendFailed(String),
-    #[error("task failed: {0}")]
-    TaskFailed(String),
-    #[error("no final result")]
-    NoFinalResult,
-    #[error("final result timed out")]
-    FinalResultTimeout,
-}
+pub use super::RealtimeAsrError as BailianASRError;
 
 enum SendItem {
     Audio { payload: Vec<u8>, input_bytes: u64 },

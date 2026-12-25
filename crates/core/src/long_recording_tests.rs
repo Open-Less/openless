@@ -551,3 +551,567 @@ async fn long_recording_primary_recovery_after_an_empty_backup_is_classified_as_
         assert_eq!(result.polish_failed, polish_failed, "{primary} -> {backup}");
     }
 }
+
+struct SequenceAsr {
+    outcomes: Mutex<std::collections::VecDeque<Result<String, BackendError>>>,
+    received: Arc<Mutex<Vec<Vec<u8>>>>,
+    cancels: Arc<AtomicUsize>,
+    started_notify: Option<Arc<tokio::sync::Notify>>,
+    release_first: Option<Arc<tokio::sync::Notify>>,
+}
+struct SequenceAsrSession {
+    index: usize,
+    outcome: Result<String, BackendError>,
+    received: Arc<Mutex<Vec<Vec<u8>>>>,
+    cancels: Arc<AtomicUsize>,
+    release: Option<Arc<tokio::sync::Notify>>,
+}
+impl AudioConsumer for SequenceAsrSession {
+    fn consume_pcm_chunk(&self, pcm: &[u8]) {
+        self.received.lock().unwrap()[self.index].extend_from_slice(pcm);
+    }
+}
+impl TranscriptionSession for SequenceAsrSession {
+    fn asr_call_label(&self) -> Option<crate::AsrCallLabel> {
+        Some(crate::AsrCallLabel::new(
+            "volcengine",
+            Some("bigmodel".into()),
+        ))
+    }
+    fn finish(&self) -> BoxFuture<'static, Result<TranscriptOutput, BackendError>> {
+        let outcome = self.outcome.clone();
+        let duration_ms = crate::long_recording::duration_ms(
+            self.received.lock().unwrap()[self.index].len() as u64,
+        );
+        let release = self.release.clone();
+        Box::pin(async move {
+            if let Some(release) = release {
+                release.notified().await;
+            }
+            outcome.map(|text| TranscriptOutput { text, duration_ms })
+        })
+    }
+    fn cancel(&self) -> BoxFuture<'static, Result<(), BackendError>> {
+        self.cancels.fetch_add(1, Ordering::AcqRel);
+        if let Some(release) = &self.release {
+            release.notify_waiters();
+        }
+        Box::pin(async { Ok(()) })
+    }
+}
+impl TranscriptionEngine for SequenceAsr {
+    fn start(
+        &self,
+        _: SessionId,
+        _: Arc<DictationContext>,
+        _: Arc<dyn TextStreamSink>,
+    ) -> BoxFuture<'static, Result<Arc<dyn TranscriptionSession>, BackendError>> {
+        let mut received = self.received.lock().unwrap();
+        let index = received.len();
+        received.push(Vec::new());
+        drop(received);
+        let outcome = self
+            .outcomes
+            .lock()
+            .unwrap()
+            .pop_front()
+            .unwrap_or_else(|| Ok(format!("chunk-{index}")));
+        let release = (index == 0).then(|| self.release_first.clone()).flatten();
+        if let Some(notify) = &self.started_notify {
+            notify.notify_waiters();
+        }
+        let received_for_session = Arc::clone(&self.received);
+        let cancels_for_session = Arc::clone(&self.cancels);
+        Box::pin(async move {
+            Ok(Arc::new(SequenceAsrSession {
+                index,
+                outcome,
+                received: received_for_session,
+                cancels: cancels_for_session,
+                release,
+            }) as Arc<dyn TranscriptionSession>)
+        })
+    }
+}
+
+fn volcengine_context(stable: bool) -> DictationContext {
+    let mut context = DictationContext::default();
+    context.recording.archive_successful_recording = false;
+    context.recording.archive_processed = true;
+    context.recording.transcribe_after_stop = stable;
+    context.asr_fallback = None;
+    context.asr = crate::ProviderInvocation::new("volc-id", "volcengine");
+    context.polish.polish_skip_max_chars = 0;
+    context.llm.provider_id = "llm-id".into();
+    context.llm.provider_type = "custom".into();
+    context.llm.model = Some("fixture-model".into());
+    context
+}
+
+fn pcm_bytes(len: usize) -> Arc<Vec<u8>> {
+    let mut pcm = vec![1u8; len];
+    pcm[..4].copy_from_slice(&[3, 0, 4, 0]);
+    pcm[len - 4..].copy_from_slice(&[7, 0, 8, 0]);
+    Arc::new(pcm)
+}
+
+#[tokio::test]
+async fn volcengine_stable_mode_two_minute_recording_chunks_and_retries_only_failed_chunk() {
+    let pcm = pcm_bytes(4_047_872); // ~126.5s matching Issue #1439 repro
+    let archive = Arc::new(Archive {
+        pcm: pcm.clone(),
+        discarded: Arc::new(AtomicBool::new(false)),
+    });
+    let received = Arc::new(Mutex::new(Vec::new()));
+    let cancels = Arc::new(AtomicUsize::new(0));
+    let timeout_45000081 = BackendError::new(
+        BackendErrorCode::Provider,
+        "ASR provider failed: Volcengine ASR error 45000081",
+    )
+    .retryable(true);
+    let asr = Arc::new(SequenceAsr {
+        outcomes: Mutex::new(std::collections::VecDeque::from([
+            Ok("part-1".into()),
+            Err(timeout_45000081),
+            Ok("part-2".into()),
+            Ok("part-3".into()),
+        ])),
+        received: received.clone(),
+        cancels: cancels.clone(),
+        started_notify: None,
+        release_first: None,
+    });
+    let polisher = Arc::new(Polisher::default());
+    let engine =
+        PipelineDictationEngine::new(Arc::new(Recorder(archive.clone())), asr, polisher.clone())
+            .without_replay_pacing();
+    let progress = Arc::new(Progress::default());
+    let id = SessionId::new();
+    engine
+        .start(id, Arc::new(volcengine_context(true)), progress.clone())
+        .await
+        .unwrap();
+    let result = engine.finish(id, progress).await.unwrap();
+
+    assert_eq!(result.raw_text, "part-1\npart-2\npart-3");
+    assert_eq!(
+        polisher.inputs.lock().unwrap().as_slice(),
+        &["part-1\npart-2\npart-3"]
+    );
+    let chunks = received.lock().unwrap();
+    assert_eq!(
+        chunks.len(),
+        4,
+        "chunk 1, failed chunk 2, retried chunk 2, chunk 3"
+    );
+    assert_eq!(chunks[0].len(), crate::long_recording::RECOVERY_CHUNK_BYTES);
+    assert_eq!(chunks[1].len(), crate::long_recording::RECOVERY_CHUNK_BYTES);
+    assert_eq!(chunks[2], chunks[1]);
+    assert_eq!(
+        chunks[3].len(),
+        pcm.len() - 2 * crate::long_recording::RECOVERY_CHUNK_BYTES
+    );
+    assert_eq!(
+        [
+            chunks[0].as_slice(),
+            chunks[2].as_slice(),
+            chunks[3].as_slice()
+        ]
+        .concat(),
+        *pcm
+    );
+}
+
+#[tokio::test]
+async fn volcengine_stable_mode_empty_two_minute_recording_skips_polish_and_duplicate_replay() {
+    let pcm = pcm_bytes(4_047_872);
+    let archive = Arc::new(Archive {
+        pcm,
+        discarded: Arc::new(AtomicBool::new(false)),
+    });
+    let received = Arc::new(Mutex::new(Vec::new()));
+    let asr = Arc::new(SequenceAsr {
+        outcomes: Mutex::new(std::collections::VecDeque::from([
+            Ok(String::new()),
+            Ok(String::new()),
+            Ok(String::new()),
+        ])),
+        received: received.clone(),
+        cancels: Arc::new(AtomicUsize::new(0)),
+        started_notify: None,
+        release_first: None,
+    });
+    let polisher = Arc::new(Polisher::default());
+    let engine =
+        PipelineDictationEngine::new(Arc::new(Recorder(archive.clone())), asr, polisher.clone())
+            .without_replay_pacing();
+    let progress = Arc::new(Progress::default());
+    let id = SessionId::new();
+    engine
+        .start(id, Arc::new(volcengine_context(true)), progress.clone())
+        .await
+        .unwrap();
+    let result = engine.finish(id, progress).await.unwrap();
+
+    assert_eq!(result.raw_text, "");
+    assert_eq!(result.polished_text, "");
+    assert!(polisher.inputs.lock().unwrap().is_empty());
+    assert_eq!(received.lock().unwrap().len(), 3);
+    assert!(
+        archive.is_available(),
+        "empty transcript keeps archive for recovery"
+    );
+}
+
+#[tokio::test]
+async fn volcengine_two_minute_normal_mode_45000081_retries_in_sixty_second_chunks() {
+    let pcm = pcm_bytes(4_047_872);
+    let archive = Arc::new(Archive {
+        pcm: pcm.clone(),
+        discarded: Arc::new(AtomicBool::new(false)),
+    });
+    let received = Arc::new(Mutex::new(Vec::new()));
+    let timeout_45000081 = BackendError::new(
+        BackendErrorCode::Provider,
+        "ASR provider failed: Volcengine ASR error 45000081",
+    )
+    .retryable(true);
+    let asr = Arc::new(SequenceAsr {
+        outcomes: Mutex::new(std::collections::VecDeque::from([
+            Err(timeout_45000081),
+            Ok("seg-1".into()),
+            Ok("seg-2".into()),
+            Ok("seg-3".into()),
+        ])),
+        received: received.clone(),
+        cancels: Arc::new(AtomicUsize::new(0)),
+        started_notify: None,
+        release_first: None,
+    });
+    let engine = PipelineDictationEngine::new(
+        Arc::new(Recorder(archive)),
+        asr,
+        Arc::new(Polisher::default()),
+    )
+    .without_replay_pacing();
+    let progress = Arc::new(Progress::default());
+    let id = SessionId::new();
+    engine
+        .start(id, Arc::new(volcengine_context(false)), progress.clone())
+        .await
+        .unwrap();
+    let result = engine.finish(id, progress).await.unwrap();
+
+    assert_eq!(result.raw_text, "seg-1\nseg-2\nseg-3");
+    let chunks = received.lock().unwrap();
+    assert_eq!(chunks.len(), 4);
+    assert_eq!(chunks[0].len(), pcm.len());
+    assert_eq!(chunks[1..].concat(), *pcm);
+    assert!(chunks[1..]
+        .iter()
+        .all(|chunk| chunk.len() <= crate::long_recording::RECOVERY_CHUNK_BYTES));
+}
+
+#[tokio::test]
+async fn volcengine_stable_mode_cancel_during_chunked_replay_stops_without_starting_next_chunk() {
+    let pcm = pcm_bytes(4_047_872);
+    let archive = Arc::new(Archive {
+        pcm,
+        discarded: Arc::new(AtomicBool::new(false)),
+    });
+    let received = Arc::new(Mutex::new(Vec::new()));
+    let cancels = Arc::new(AtomicUsize::new(0));
+    let started_notify = Arc::new(tokio::sync::Notify::new());
+    let release_first = Arc::new(tokio::sync::Notify::new());
+    let asr = Arc::new(SequenceAsr {
+        outcomes: Mutex::new(std::collections::VecDeque::from([
+            Ok("first-chunk".into()),
+            Ok("second-chunk".into()),
+        ])),
+        received: received.clone(),
+        cancels: cancels.clone(),
+        started_notify: Some(started_notify.clone()),
+        release_first: Some(release_first),
+    });
+    let engine = Arc::new(
+        PipelineDictationEngine::new(
+            Arc::new(Recorder(archive)),
+            asr,
+            Arc::new(Polisher::default()),
+        )
+        .without_replay_pacing(),
+    );
+    let progress = Arc::new(Progress::default());
+    let id = SessionId::new();
+    engine
+        .start(id, Arc::new(volcengine_context(true)), progress.clone())
+        .await
+        .unwrap();
+    let engine_for_finish = Arc::clone(&engine);
+    let progress_for_finish = Arc::clone(&progress);
+    let finishing =
+        tokio::spawn(async move { engine_for_finish.finish(id, progress_for_finish).await });
+    tokio::time::timeout(std::time::Duration::from_secs(2), started_notify.notified())
+        .await
+        .unwrap();
+    engine.cancel(id).await.unwrap();
+    let failure = finishing.await.unwrap().unwrap_err();
+    assert_eq!(failure.error.code, BackendErrorCode::Cancelled);
+    assert_eq!(received.lock().unwrap().len(), 1);
+    assert!(cancels.load(Ordering::Acquire) >= 1);
+}
+
+#[tokio::test]
+async fn volcengine_sixty_seconds_plus_one_sample_rebalances_instead_of_sending_two_byte_tail() {
+    let total = crate::long_recording::RECOVERY_CHUNK_BYTES + 2;
+    let pcm = pcm_bytes(total);
+    let archive = Arc::new(Archive {
+        pcm: pcm.clone(),
+        discarded: Arc::new(AtomicBool::new(false)),
+    });
+    let received = Arc::new(Mutex::new(Vec::new()));
+    let asr = Arc::new(SequenceAsr {
+        outcomes: Mutex::new(std::collections::VecDeque::from([
+            Ok("half-1".into()),
+            Ok("half-2".into()),
+        ])),
+        received: received.clone(),
+        cancels: Arc::new(AtomicUsize::new(0)),
+        started_notify: None,
+        release_first: None,
+    });
+    let engine = PipelineDictationEngine::new(
+        Arc::new(Recorder(archive)),
+        asr,
+        Arc::new(Polisher::default()),
+    )
+    .without_replay_pacing();
+    let progress = Arc::new(Progress::default());
+    let id = SessionId::new();
+    engine
+        .start(id, Arc::new(volcengine_context(true)), progress.clone())
+        .await
+        .unwrap();
+    let result = engine.finish(id, progress).await.unwrap();
+
+    assert_eq!(result.raw_text, "half-1\nhalf-2");
+    let chunks = received.lock().unwrap();
+    assert_eq!(chunks.len(), 2);
+    assert_eq!(chunks[0].len(), 960_002);
+    assert_eq!(chunks[1].len(), 960_000);
+    assert_eq!(chunks.concat(), *pcm);
+}
+
+#[derive(Default)]
+struct TrackedArchive {
+    pcm: Vec<u8>,
+    available: AtomicBool,
+    write_error: Option<String>,
+    unsupported_len: bool,
+    discards: AtomicUsize,
+    promotes: AtomicUsize,
+    demotes: AtomicUsize,
+}
+
+impl TrackedArchive {
+    fn new(pcm: Vec<u8>, write_error: Option<String>, unsupported_len: bool) -> Arc<Self> {
+        Arc::new(Self {
+            pcm,
+            available: AtomicBool::new(true),
+            write_error,
+            unsupported_len,
+            discards: AtomicUsize::new(0),
+            promotes: AtomicUsize::new(0),
+            demotes: AtomicUsize::new(0),
+        })
+    }
+}
+
+impl RecordingArchive for TrackedArchive {
+    fn is_available(&self) -> bool {
+        self.available.load(Ordering::Acquire)
+    }
+
+    fn pcm_byte_len(&self) -> BoxFuture<'static, Result<u64, BackendError>> {
+        if self.unsupported_len {
+            Box::pin(async {
+                Err(BackendError::new(
+                    BackendErrorCode::Unsupported,
+                    "pcm length unavailable",
+                ))
+            })
+        } else {
+            let len = self.pcm.len() as u64;
+            Box::pin(async move { Ok(len) })
+        }
+    }
+
+    fn promote_to_quick_note(&self) -> BoxFuture<'static, Result<(), BackendError>> {
+        self.promotes.fetch_add(1, Ordering::AcqRel);
+        Box::pin(async { Ok(()) })
+    }
+
+    fn demote_to_ordinary_recording(&self) -> BoxFuture<'static, Result<(), BackendError>> {
+        self.demotes.fetch_add(1, Ordering::AcqRel);
+        Box::pin(async { Ok(()) })
+    }
+
+    fn write_error(&self) -> Option<String> {
+        self.write_error.clone()
+    }
+
+    fn discard(&self) -> BoxFuture<'static, Result<(), BackendError>> {
+        self.discards.fetch_add(1, Ordering::AcqRel);
+        self.available.store(false, Ordering::Release);
+        Box::pin(async { Ok(()) })
+    }
+}
+
+struct TrackedRecording(Arc<TrackedArchive>);
+impl ActiveRecording for TrackedRecording {
+    fn archive(&self) -> Option<Arc<dyn RecordingArchive>> {
+        Some(self.0.clone())
+    }
+    fn stop(self: Box<Self>) -> BoxFuture<'static, Result<(), BackendError>> {
+        Box::pin(async { Ok(()) })
+    }
+}
+
+struct TrackedRecorder(Arc<TrackedArchive>);
+impl AudioRecorder for TrackedRecorder {
+    fn start(
+        &self,
+        _: SessionId,
+        _: Arc<DictationContext>,
+        consumer: Arc<dyn AudioConsumer>,
+        _: Arc<dyn RecordingProgressSink>,
+    ) -> BoxFuture<'static, Result<Box<dyn ActiveRecording>, BackendError>> {
+        let archive = Arc::clone(&self.0);
+        Box::pin(async move {
+            if !archive.pcm.is_empty() {
+                consumer.consume_pcm_chunk(&archive.pcm);
+            }
+            Ok(Box::new(TrackedRecording(archive)) as Box<dyn ActiveRecording>)
+        })
+    }
+}
+
+#[tokio::test]
+async fn zero_frame_archive_is_discarded_without_promote_or_demote_across_targets() {
+    for (target, archive_successful) in [
+        (DictationOutputTarget::ForegroundApp, false),
+        (DictationOutputTarget::ForegroundApp, true),
+        (DictationOutputTarget::QuickNote, false),
+    ] {
+        let archive = TrackedArchive::new(Vec::new(), None, false);
+        let asr = Arc::new(Asr {
+            first: Ok("unused".into()),
+            received: Default::default(),
+            calls: AtomicUsize::new(0),
+        });
+        let engine = PipelineDictationEngine::new(
+            Arc::new(TrackedRecorder(archive.clone())),
+            asr.clone(),
+            Arc::new(Polisher::default()),
+        );
+        let mut context = DictationContext::default();
+        context.output_target = target;
+        context.recording.archive_successful_recording = archive_successful;
+        // Record-then-upload must reject an empty capture before starting any ASR session.
+        // Live streaming can open a provider before the first callback arrives.
+        context.recording.transcribe_after_stop = true;
+        let progress = Arc::new(Progress::default());
+        let id = SessionId::new();
+        engine
+            .start(id, Arc::new(context), progress.clone())
+            .await
+            .unwrap();
+        let failure = engine.finish(id, progress).await.unwrap_err();
+        assert_eq!(failure.error.code, BackendErrorCode::InvalidArgument);
+        assert_eq!(failure.has_audio_recording, Some(false), "{target:?}");
+        assert_eq!(archive.promotes.load(Ordering::Acquire), 0, "{target:?}");
+        assert_eq!(archive.demotes.load(Ordering::Acquire), 0, "{target:?}");
+        assert_eq!(archive.discards.load(Ordering::Acquire), 1, "{target:?}");
+        assert!(!archive.is_available(), "{target:?}");
+        assert_eq!(asr.calls.load(Ordering::Acquire), 0, "{target:?}");
+    }
+}
+
+#[tokio::test]
+async fn cancelled_quick_note_discards_zero_frame_archive_and_keeps_valid_one() {
+    for (pcm, expected_discards) in [(Vec::new(), 1usize), (vec![1, 0].repeat(1_600), 0)] {
+        let archive = TrackedArchive::new(pcm, None, false);
+        let engine = PipelineDictationEngine::new(
+            Arc::new(TrackedRecorder(archive.clone())),
+            Arc::new(Asr {
+                first: Ok("unused".into()),
+                received: Default::default(),
+                calls: AtomicUsize::new(0),
+            }),
+            Arc::new(Polisher::default()),
+        );
+        let mut context = DictationContext::default();
+        context.output_target = DictationOutputTarget::QuickNote;
+        context.recording.transcribe_after_stop = true;
+        let id = SessionId::new();
+        engine
+            .start(id, Arc::new(context), Arc::new(Progress::default()))
+            .await
+            .unwrap();
+        engine.cancel(id).await.unwrap();
+        assert_eq!(archive.discards.load(Ordering::Acquire), expected_discards);
+        assert_eq!(archive.is_available(), expected_discards == 0);
+    }
+}
+
+#[tokio::test]
+async fn write_error_archive_is_not_promoted_or_marked_recoverable_and_unknown_length_is_preserved()
+{
+    // Write error: neither promoted nor demoted, not discarded, marked non-recoverable.
+    let write_err = TrackedArchive::new(vec![1, 0].repeat(1_600), Some("disk full".into()), false);
+    let engine = PipelineDictationEngine::new(
+        Arc::new(TrackedRecorder(write_err.clone())),
+        Arc::new(Asr {
+            first: Err(BackendError::new(BackendErrorCode::Provider, "asr failed")),
+            received: Default::default(),
+            calls: AtomicUsize::new(0),
+        }),
+        Arc::new(Polisher::default()),
+    );
+    let mut context = DictationContext::default();
+    context.output_target = DictationOutputTarget::QuickNote;
+    let progress = Arc::new(Progress::default());
+    let id = SessionId::new();
+    engine
+        .start(id, Arc::new(context), progress.clone())
+        .await
+        .unwrap();
+    let failure = engine.finish(id, progress).await.unwrap_err();
+    assert_eq!(failure.has_audio_recording, Some(false));
+    assert_eq!(write_err.promotes.load(Ordering::Acquire), 0);
+    assert_eq!(write_err.demotes.load(Ordering::Acquire), 0);
+    assert_eq!(write_err.discards.load(Ordering::Acquire), 0);
+
+    // Unknown length backend (pcm_byte_len returns Unsupported): never discarded, stays recoverable.
+    let unknown = TrackedArchive::new(vec![1, 0].repeat(1_600), None, true);
+    let engine = PipelineDictationEngine::new(
+        Arc::new(TrackedRecorder(unknown.clone())),
+        Arc::new(Asr {
+            first: Err(BackendError::new(BackendErrorCode::Provider, "asr failed")),
+            received: Default::default(),
+            calls: AtomicUsize::new(0),
+        }),
+        Arc::new(Polisher::default()),
+    );
+    let progress = Arc::new(Progress::default());
+    let id = SessionId::new();
+    engine
+        .start(id, Arc::new(DictationContext::default()), progress.clone())
+        .await
+        .unwrap();
+    let failure = engine.finish(id, progress).await.unwrap_err();
+    assert_eq!(failure.has_audio_recording, Some(true));
+    assert_eq!(unknown.discards.load(Ordering::Acquire), 0);
+    assert_eq!(unknown.demotes.load(Ordering::Acquire), 1);
+    assert!(unknown.is_available());
+}

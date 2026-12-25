@@ -50,6 +50,8 @@ pub struct PipelineDictationEngine {
     async_startup_spawner: Option<Arc<dyn crate::TaskSpawner>>,
     sessions: Arc<Mutex<HashMap<SessionId, Arc<PipelineSession>>>>,
     pending_captures: Arc<Mutex<HashMap<u64, Box<dyn PendingAudioCapture>>>>,
+    #[cfg(test)]
+    replay_pacing: bool,
 }
 
 /// Reuses the existing PCM buffer while capture starts ahead of provider
@@ -198,6 +200,25 @@ impl PipelineDictationEngine {
             async_startup_spawner: None,
             sessions: Arc::new(Mutex::new(HashMap::new())),
             pending_captures: Arc::new(Mutex::new(HashMap::new())),
+            #[cfg(test)]
+            replay_pacing: true,
+        }
+    }
+
+    #[cfg(test)]
+    fn without_replay_pacing(mut self) -> Self {
+        self.replay_pacing = false;
+        self
+    }
+
+    fn replay_pacing_enabled(&self) -> bool {
+        #[cfg(test)]
+        {
+            self.replay_pacing
+        }
+        #[cfg(not(test))]
+        {
+            true
         }
     }
 
@@ -883,6 +904,13 @@ impl DictationEngine for PipelineDictationEngine {
                     if let Some(archive) = archive {
                         retain_first_error(&mut first_error, archive.discard().await);
                     }
+                } else if let Some(archive) = archive {
+                    if matches!(
+                        inspect_archive_audio(&archive).await,
+                        ArchiveAudioState::Empty
+                    ) {
+                        retain_first_error(&mut first_error, archive.discard().await);
+                    }
                 }
             }
             if let Some(buffered) = buffered {
@@ -922,6 +950,7 @@ impl PipelineDictationEngine {
         let polisher = Arc::clone(&self.polisher);
         let transcription_engine = Arc::clone(&self.transcription);
         let policy = self.polish_failure_policy;
+        let replay_pacing = self.replay_pacing_enabled();
         Box::pin(async move {
             let session = find_session(&sessions, session_id)?;
             if session.finishing.swap(true, Ordering::AcqRel) {
@@ -969,34 +998,56 @@ impl PipelineDictationEngine {
                     "[dictation] recorder stop failed; transcribing the captured audio anyway: {error}"
                 );
             }
-            let mut has_audio_recording = archive
-                .as_ref()
-                .map(|archive| archive.is_available() && archive.write_error().is_none());
+            let archive_state = match archive.as_ref() {
+                Some(archive) => inspect_archive_audio(archive).await,
+                None => ArchiveAudioState::Unavailable,
+            };
+            let mut has_audio_recording = archive.as_ref().map(|_| {
+                matches!(
+                    archive_state,
+                    ArchiveAudioState::HasAudio | ArchiveAudioState::Unknown
+                )
+            });
             let captured_pcm_bytes = buffered
                 .as_ref()
                 .map_or(0, |buffer| buffer.received_pcm_bytes());
             let captured_duration_ms = crate::long_recording::duration_ms(captured_pcm_bytes);
-            let long_recording = captured_duration_ms > crate::long_recording::THRESHOLD_MS
+            let long_recording = crate::long_recording::is_long(captured_pcm_bytes)
                 && matches!(
                     context.output_target,
                     DictationOutputTarget::ForegroundApp
                         | DictationOutputTarget::QuickNote
                         | DictationOutputTarget::Undecided
                 );
-            if context.output_target == crate::dictation_context::DictationOutputTarget::QuickNote {
-                if let Some(archive) = archive.as_ref() {
-                    if let Err(error) = archive.promote_to_quick_note().await {
-                        log::error!(
-                            "[quick-note] failed to move the archive into permanent storage: {error}"
-                        );
+            let mut archive_retained = false;
+            match archive_state {
+                ArchiveAudioState::Empty => {
+                    if let Some(archive) = archive.as_ref() {
+                        discard_empty_archive(archive, &mut has_audio_recording).await;
                     }
                 }
-            } else if context.recording.archive_successful_recording || long_recording {
-                if let Some(archive) = archive.as_ref() {
-                    if let Err(error) = archive.demote_to_ordinary_recording().await {
-                        log::warn!(
-                            "[recording] failed to move retained debug archive to ordinary storage: {error}"
-                        );
+                ArchiveAudioState::Unavailable | ArchiveAudioState::WriteError => {}
+                ArchiveAudioState::HasAudio | ArchiveAudioState::Unknown => {
+                    if context.output_target
+                        == crate::dictation_context::DictationOutputTarget::QuickNote
+                    {
+                        if let Some(archive) = archive.as_ref() {
+                            if let Err(error) = archive.promote_to_quick_note().await {
+                                log::error!(
+                                    "[quick-note] failed to move the archive into permanent storage: {error}"
+                                );
+                            }
+                        }
+                    } else if context.recording.archive_successful_recording || long_recording {
+                        if let Some(archive) = archive.as_ref() {
+                            if let Err(error) = archive.demote_to_ordinary_recording().await {
+                                log::warn!(
+                                    "[recording] failed to move retained debug archive to ordinary storage: {error}"
+                                );
+                            } else {
+                                archive_retained = true;
+                            }
+                        }
                     }
                 }
             }
@@ -1043,17 +1094,89 @@ impl PipelineDictationEngine {
                         archive,
                     )
                 });
+            let stable_chunked_archive = if context.recording.transcribe_after_stop
+                && context.recording.archive_processed
+                && crate::long_recording::chunks_initial_stable_replay(
+                    &context.asr.provider_type,
+                    captured_pcm_bytes,
+                ) {
+                validate_retry_archive_bytes(archive.as_ref(), true, captured_pcm_bytes).await
+            } else {
+                None
+            };
+            let chunked_meta: Arc<
+                Mutex<
+                    Option<(
+                        Option<crate::auxiliary::AsrCallLabel>,
+                        crate::ports::TranscriptMetadata,
+                    )>,
+                >,
+            > = Arc::new(Mutex::new(None));
+            let chunked_failure_label: Arc<Mutex<Option<crate::auxiliary::AsrCallLabel>>> =
+                Arc::new(Mutex::new(None));
+            let mut ran_chunked_from_archive = false;
+            let primary_cloud: BoxFuture<
+                'static,
+                Result<crate::ports::TranscriptOutput, BackendError>,
+            > = if let (Some((chunk_archive, chunk_bytes)), Some(chunk_prepared)) =
+                (stable_chunked_archive, prepared.clone())
+            {
+                ran_chunked_from_archive = true;
+                // The deferred buffered session never opened a provider stream in stable mode.
+                let _ = cancel_transcription_once(&session, Arc::clone(&transcription)).await;
+                let session_for_chunks = Arc::clone(&session);
+                let progress_for_chunks = Arc::clone(&progress);
+                let provider_type = context.asr.provider_type.clone();
+                let meta_slot = Arc::clone(&chunked_meta);
+                let failure_label_slot = Arc::clone(&chunked_failure_label);
+                Box::pin(async move {
+                    match retry_transcription_from_archive(
+                        chunk_prepared,
+                        session_for_chunks,
+                        session_id,
+                        progress_for_chunks,
+                        chunk_archive,
+                        chunk_bytes,
+                        &provider_type,
+                        ReplayPlan::ChunkedInitial,
+                        replay_pacing,
+                    )
+                    .await
+                    {
+                        Ok((output, label, metadata)) => {
+                            *meta_slot.lock().expect("chunked meta lock poisoned") =
+                                Some((label, metadata));
+                            Ok(output)
+                        }
+                        Err(failure) => {
+                            let (error, label) = failure.into_parts();
+                            *failure_label_slot
+                                .lock()
+                                .expect("chunked failure label lock poisoned") = label;
+                            Err(error)
+                        }
+                    }
+                })
+            } else {
+                transcription.finish()
+            };
             let race = match standby {
-                Some(standby) => {
-                    race_cloud_with_local_standby(transcription.finish(), standby).await
-                }
+                Some(standby) => race_cloud_with_local_standby(primary_cloud, standby).await,
                 None => AsrRace::Cloud {
-                    result: transcription.finish().await,
+                    result: primary_cloud.await,
                     standby: None,
                 },
             };
             let mut asr_metadata = transcription.transcript_metadata();
             asr_call_label = transcription.asr_call_label().or(asr_call_label);
+            if let Some((label, metadata)) = chunked_meta
+                .lock()
+                .expect("chunked meta lock poisoned")
+                .take()
+            {
+                asr_call_label = label.or(asr_call_label);
+                asr_metadata = metadata;
+            }
             for notification in transcription.take_progress_notifications() {
                 publish_progress(
                     &session,
@@ -1080,7 +1203,14 @@ impl PipelineDictationEngine {
                         context.asr_fallback.as_ref().map_or("", |fallback| fallback.provider_type.as_str()),
                         context.asr.provider_type,
                     );
-                    let _ = cancel_transcription_once(&session, Arc::clone(&transcription)).await;
+                    let active = session
+                        .resources
+                        .lock()
+                        .expect("pipeline resource lock poisoned")
+                        .transcription
+                        .clone()
+                        .unwrap_or_else(|| Arc::clone(&transcription));
+                    let _ = cancel_transcription_once(&session, active).await;
                     asr_call_label = label;
                     asr_metadata = metadata;
                     local_won_race = true;
@@ -1120,6 +1250,13 @@ impl PipelineDictationEngine {
                     result: Err(first_error),
                     standby,
                 } => {
+                    if let Some(label) = chunked_failure_label
+                        .lock()
+                        .expect("chunked failure label lock poisoned")
+                        .take()
+                    {
+                        asr_call_label = Some(label);
+                    }
                     let cancelled = session.cancelled.load(Ordering::Acquire);
                     let prepared = prepared.clone().ok_or_else(|| {
                         BackendError::new(
@@ -1132,26 +1269,43 @@ impl PipelineDictationEngine {
                     let use_backups = context.asr_error_allows_backup(&first_error)
                         && context.recording.archive_processed
                         && context.can_retry_asr();
+                    // A long stream may need replay when an older adapter cannot classify its
+                    // failure. Never override a provider's explicit terminal decision.
                     let recover_long = long_recording
+                        && first_error.provider_reason().is_none()
                         && !matches!(
                             first_error.code,
                             BackendErrorCode::InvalidArgument
                                 | BackendErrorCode::PermissionDenied
                                 | BackendErrorCode::Cancelled
                         );
+                    let chunks_on_retry = crate::long_recording::is_long(captured_pcm_bytes)
+                        || crate::long_recording::chunks_initial_stable_replay(
+                            &context.asr.provider_type,
+                            captured_pcm_bytes,
+                        );
                     let retry_archive = if !cancelled
-                        && (use_backups || first_error.retryable || recover_long)
+                        && (use_backups
+                            || (!ran_chunked_from_archive
+                                && (first_error.retryable || recover_long)))
                     {
                         validate_retry_archive_bytes(
                             archive.as_ref(),
-                            use_backups || long_recording,
+                            use_backups || long_recording || chunks_on_retry,
                             captured_pcm_bytes,
                         )
                         .await
                     } else {
                         None
                     };
-                    let _ = cancel_transcription_once(&session, Arc::clone(&transcription)).await;
+                    let active = session
+                        .resources
+                        .lock()
+                        .expect("pipeline resource lock poisoned")
+                        .transcription
+                        .clone()
+                        .unwrap_or_else(|| Arc::clone(&transcription));
+                    let _ = cancel_transcription_once(&session, active).await;
                     // Local first, on any cloud error — an expired key or
                     // exhausted quota is as much a reason to go local as a dead
                     // network, and on a weak or absent network the cloud retry
@@ -1189,6 +1343,7 @@ impl PipelineDictationEngine {
                                         retry_archive,
                                         retry_bytes,
                                         first_error,
+                                        replay_pacing,
                                     )
                                     .await
                                     .map(|(attempt, provider)| {
@@ -1203,7 +1358,9 @@ impl PipelineDictationEngine {
                                         Arc::clone(&progress),
                                         retry_archive,
                                         retry_bytes,
+                                        &context.asr.provider_type,
                                         CLOUD_RETRY,
+                                        replay_pacing,
                                     )
                                     .await
                                 };
@@ -1217,7 +1374,11 @@ impl PipelineDictationEngine {
                                         let (error, label) = failure.into_parts();
                                         asr_call_label = label.or(asr_call_label);
                                         demote_failed_archive(
-                                            archive.as_ref(),
+                                            archive.as_ref().filter(|_| {
+                                                !archive_retained
+                                                    || context.output_target
+                                                        == DictationOutputTarget::CloudNote
+                                            }),
                                             context.output_target,
                                             &mut has_audio_recording,
                                         )
@@ -1238,7 +1399,11 @@ impl PipelineDictationEngine {
                             }
                             None => {
                                 demote_failed_archive(
-                                    archive.as_ref(),
+                                    archive.as_ref().filter(|_| {
+                                        !archive_retained
+                                            || context.output_target
+                                                == DictationOutputTarget::CloudNote
+                                    }),
                                     context.output_target,
                                     &mut has_audio_recording,
                                 )
@@ -1264,6 +1429,7 @@ impl PipelineDictationEngine {
                 }
             };
             if long_recording
+                && !ran_chunked_from_archive
                 && transcript.text.trim().is_empty()
                 && !session.cancelled.load(Ordering::Acquire)
             {
@@ -1279,7 +1445,9 @@ impl PipelineDictationEngine {
                             Arc::clone(&progress),
                             retry_archive,
                             retry_bytes,
+                            &context.asr.provider_type,
                             CLOUD_RETRY,
+                            replay_pacing,
                         )
                         .await
                         {
@@ -1767,6 +1935,56 @@ impl PipelineDictationEngine {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ArchiveAudioState {
+    /// Archive is unavailable (already discarded or never created).
+    Unavailable,
+    /// Archive reported a write error; keep state non-recoverable without
+    /// deleting partial forensic data.
+    WriteError,
+    /// Archive is available with zero complete PCM samples (< 2 bytes).
+    Empty,
+    /// Archive has at least one complete PCM sample (>= 2 bytes) and no write error.
+    HasAudio,
+    /// Backend could not report PCM length without error (e.g. `Unsupported`
+    /// or transient metadata error) while archive is available and error-free;
+    /// stay conservative and never delete unknown-length recordings.
+    Unknown,
+}
+
+async fn inspect_archive_audio(archive: &Arc<dyn RecordingArchive>) -> ArchiveAudioState {
+    if !archive.is_available() {
+        return ArchiveAudioState::Unavailable;
+    }
+    if archive.write_error().is_some() {
+        return ArchiveAudioState::WriteError;
+    }
+    match archive.pcm_byte_len().await {
+        Ok(bytes) if bytes < 2 => ArchiveAudioState::Empty,
+        Ok(_) => ArchiveAudioState::HasAudio,
+        Err(error) => {
+            log::debug!(
+                "[recording] could not inspect archive PCM length ({:?}: {}); keeping archive state conservative",
+                error.code,
+                error.message
+            );
+            ArchiveAudioState::Unknown
+        }
+    }
+}
+
+async fn discard_empty_archive(
+    archive: &Arc<dyn RecordingArchive>,
+    has_audio_recording: &mut Option<bool>,
+) {
+    if archive.is_available() {
+        if let Err(error) = archive.discard().await {
+            log::warn!("[recording] failed to discard empty archive: {error}");
+        }
+    }
+    *has_audio_recording = Some(false);
+}
+
 async fn discard_ephemeral_archive(
     archive: Option<&Arc<dyn RecordingArchive>>,
     has_audio_recording: &mut Option<bool>,
@@ -1791,18 +2009,25 @@ async fn demote_failed_archive(
         discard_ephemeral_archive(archive, has_audio_recording).await;
         return;
     }
-    if output_target == DictationOutputTarget::QuickNote {
-        return;
-    }
     let Some(archive) = archive else {
         return;
     };
-    if archive.is_available() {
-        if let Err(error) = archive.demote_to_ordinary_recording().await {
-            log::warn!("[recording] failed to demote failed archive: {error}");
+    match inspect_archive_audio(archive).await {
+        ArchiveAudioState::Empty => {
+            discard_empty_archive(archive, has_audio_recording).await;
+        }
+        ArchiveAudioState::Unavailable | ArchiveAudioState::WriteError => {
+            *has_audio_recording = Some(false);
+        }
+        ArchiveAudioState::HasAudio | ArchiveAudioState::Unknown => {
+            if output_target != DictationOutputTarget::QuickNote {
+                if let Err(error) = archive.demote_to_ordinary_recording().await {
+                    log::warn!("[recording] failed to demote failed archive: {error}");
+                }
+            }
+            *has_audio_recording = Some(archive.is_available() && archive.write_error().is_none());
         }
     }
-    *has_audio_recording = Some(archive.is_available());
 }
 
 fn find_session(
@@ -1850,12 +2075,14 @@ fn remove_session(
     }
 }
 
-/// A same-channel recovery retains its bounded retries and backoff. An
-/// explicitly selected backup is tried once and never publishes draft text.
+/// A same-channel recovery retains its bounded retries and backoff. A
+/// chunked initial replay skips the backoff on attempt 1. An explicitly
+/// selected backup is tried once and never publishes draft text.
 #[derive(Clone, Copy)]
 enum ReplayPlan {
+    ChunkedInitial,
     Retry,
-    Backup { volcengine: bool },
+    Backup,
 }
 
 const CLOUD_RETRY: ReplayPlan = ReplayPlan::Retry;
@@ -1967,6 +2194,7 @@ impl LocalStandby {
                     .await
                     .ok()
                     .filter(|&bytes| bytes > 0)?;
+                let fallback_provider = fallback.provider_type.clone();
                 let mut local = (*context).clone();
                 local.asr = fallback;
                 local.asr_fallback = None;
@@ -1980,25 +2208,19 @@ impl LocalStandby {
                         return None;
                     }
                 };
-                // Long recordings (> 5 min) run through the local fallback in
-                // 60-second ranged slices so RAM stays bounded and long audio
-                // never stalls or truncates on a single batch/streaming window.
+                // Long recordings run through the local fallback in bounded,
+                // tail-balanced ranged slices so RAM stays bounded and long audio
+                // never stalls or emits tiny trailing segments.
                 let mut combined_text = String::new();
                 let mut last_label = None;
                 let mut last_metadata = crate::ports::TranscriptMetadata::default();
-                let chunk_bytes = if crate::long_recording::duration_ms(total_bytes)
-                    > crate::long_recording::THRESHOLD_MS
-                {
-                    crate::long_recording::RECOVERY_CHUNK_BYTES as u64
-                } else {
-                    total_bytes
-                };
-                let mut offset = 0u64;
-                while offset < total_bytes {
+                let segments =
+                    crate::long_recording::replay_segments(&fallback_provider, total_bytes);
+                for (offset, seg_len) in segments {
                     if session.cancelled.load(Ordering::Acquire) {
                         return None;
                     }
-                    let seg_len = usize::try_from(chunk_bytes.min(total_bytes - offset)).ok()?;
+                    let seg_len = usize::try_from(seg_len).ok()?;
                     let pcm = match archive.read_pcm_range(offset, seg_len).await {
                         Ok(pcm) if pcm.len() == seg_len => pcm,
                         Ok(_) => {
@@ -2015,7 +2237,6 @@ impl LocalStandby {
                             return None;
                         }
                     };
-                    offset += pcm.len() as u64;
                     // Partials stay private: the cloud may still win.
                     let transcription = match prepared.start(Arc::new(DiscardedTextStream)).await {
                         Ok(transcription) => transcription,
@@ -2126,6 +2347,7 @@ async fn validate_retry_archive_bytes(
         .then(|| (Arc::clone(archive), total_bytes))
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn transcribe_with_backups(
     engine: &Arc<dyn TranscriptionEngine>,
     session: &Arc<PipelineSession>,
@@ -2134,10 +2356,8 @@ async fn transcribe_with_backups(
     archive: Arc<dyn RecordingArchive>,
     bytes: u64,
     first_error: BackendError,
-) -> Result<
-    (AsrAttempt, crate::dictation_context::ProviderInvocation),
-    AsrReplayFailure,
-> {
+    replay_pacing: bool,
+) -> Result<(AsrAttempt, crate::dictation_context::ProviderInvocation), AsrReplayFailure> {
     let context = session.context();
     let mut failure = AsrReplayFailure::without_label(first_error);
     for provider in &context.failover.asr {
@@ -2161,11 +2381,18 @@ async fn transcribe_with_backups(
             }
             Err(error) => return Err(AsrReplayFailure::without_label(error)),
         };
-        let plan = ReplayPlan::Backup { volcengine: provider.provider_type == "volcengine" };
         let result = retry_transcription_from_archive(
-            prepared, Arc::clone(session), session_id, Arc::clone(progress),
-            Arc::clone(&archive), bytes, plan,
-        ).await;
+            prepared,
+            Arc::clone(session),
+            session_id,
+            Arc::clone(progress),
+            Arc::clone(&archive),
+            bytes,
+            &provider.provider_type,
+            ReplayPlan::Backup,
+            replay_pacing,
+        )
+        .await;
         match result {
             Ok((text, label, metadata)) => {
                 let label = label.unwrap_or_else(|| {
@@ -2182,6 +2409,7 @@ async fn transcribe_with_backups(
     Err(failure)
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn retry_transcription_from_archive(
     prepared: Arc<dyn PreparedTranscription>,
     session: Arc<PipelineSession>,
@@ -2189,17 +2417,26 @@ async fn retry_transcription_from_archive(
     progress: Arc<dyn EngineProgressSink>,
     archive: Arc<dyn RecordingArchive>,
     total_bytes: u64,
+    provider_type: &str,
     plan: ReplayPlan,
+    replay_pacing: bool,
 ) -> Result<AsrAttempt, AsrReplayFailure> {
-    if crate::long_recording::duration_ms(total_bytes) <= crate::long_recording::THRESHOLD_MS {
-        let len = usize::try_from(total_bytes).map_err(|_| {
+    let segments = crate::long_recording::replay_segments(provider_type, total_bytes);
+    if segments.len() <= 1 {
+        let Some(&(offset, total)) = segments.first() else {
+            return Err(AsrReplayFailure::without_label(BackendError::new(
+                BackendErrorCode::Persistence,
+                "longRecordingArchiveIncomplete",
+            )));
+        };
+        let len = usize::try_from(total).map_err(|_| {
             AsrReplayFailure::without_label(BackendError::new(
                 BackendErrorCode::Persistence,
                 "longRecordingArchiveIncomplete",
             ))
         })?;
         let pcm = archive
-            .read_pcm_range(0, len)
+            .read_pcm_range(offset, len)
             .await
             .map_err(AsrReplayFailure::without_label)?;
         if pcm.len() != len {
@@ -2209,23 +2446,37 @@ async fn retry_transcription_from_archive(
             )));
         }
         return retry_transcription_segment(
-            prepared, session, session_id, progress, pcm, plan, matches!(plan, ReplayPlan::Retry),
+            prepared,
+            session,
+            session_id,
+            progress,
+            pcm,
+            provider_type,
+            plan,
+            matches!(plan, ReplayPlan::Retry),
+            replay_pacing,
         )
         .await;
     }
     let mut text = String::new();
     let mut label = None;
     let mut metadata = crate::ports::TranscriptMetadata::default();
-    let mut offset = 0u64;
-    while offset < total_bytes {
+    for (offset, seg_len) in segments {
         if session.cancelled.load(Ordering::Acquire) {
             return Err(AsrReplayFailure::new(
                 cancelled_error("dictation was cancelled before retry segment read"),
                 label,
             ));
         }
-        let seg_len =
-            (crate::long_recording::RECOVERY_CHUNK_BYTES as u64).min(total_bytes - offset) as usize;
+        let seg_len = usize::try_from(seg_len).map_err(|_| {
+            AsrReplayFailure::new(
+                BackendError::new(
+                    BackendErrorCode::Persistence,
+                    "longRecordingArchiveIncomplete",
+                ),
+                label.clone(),
+            )
+        })?;
         let chunk = archive
             .read_pcm_range(offset, seg_len)
             .await
@@ -2239,15 +2490,16 @@ async fn retry_transcription_from_archive(
                 label,
             ));
         }
-        offset += chunk.len() as u64;
         let (part, part_label, part_metadata) = retry_transcription_segment(
             Arc::clone(&prepared),
             Arc::clone(&session),
             session_id,
             Arc::clone(&progress),
             chunk,
+            provider_type,
             plan,
             false,
+            replay_pacing,
         )
         .await?;
         if !text.is_empty() && !part.text.is_empty() {
@@ -2358,23 +2610,46 @@ async fn retry_transcription_segment(
     session_id: SessionId,
     progress: Arc<dyn EngineProgressSink>,
     pcm: Vec<u8>,
+    provider_type: &str,
     plan: ReplayPlan,
     publish_partials: bool,
+    replay_pacing: bool,
 ) -> Result<AsrAttempt, AsrReplayFailure> {
     let mut last_label = None;
-    let attempts = if matches!(plan, ReplayPlan::Retry) { 2 } else { 1 };
+    let attempts = match plan {
+        ReplayPlan::ChunkedInitial | ReplayPlan::Retry => 2,
+        ReplayPlan::Backup => 1,
+    };
     for attempt in 1..=attempts {
-        if matches!(plan, ReplayPlan::Backup { .. })
-            && (session.cancelled.load(Ordering::Acquire) || !session.context().can_retry_asr())
-        {
+        if session.cancelled.load(Ordering::Acquire) {
+            return Err(AsrReplayFailure::new(
+                cancelled_error("dictation was cancelled before retry attempt"),
+                last_label,
+            ));
+        }
+        if matches!(plan, ReplayPlan::Backup) && !session.context().can_retry_asr() {
             return Err(AsrReplayFailure::new(
                 cancelled_error("backup transcription revoked"),
                 last_label,
             ));
         }
-        if matches!(plan, ReplayPlan::Retry) {
-            if let Err(error) =
-                cancellable_backoff(&session, std::time::Duration::from_millis(500 * attempt)).await
+        let needs_backoff = matches!(plan, ReplayPlan::Retry)
+            || (matches!(plan, ReplayPlan::ChunkedInitial) && attempt > 1);
+        if needs_backoff {
+            let delay_step = if matches!(plan, ReplayPlan::ChunkedInitial) {
+                attempt - 1
+            } else {
+                attempt
+            };
+            if let Err(error) = cancellable_sleep_until(
+                tokio::time::Instant::now() + std::time::Duration::from_millis(500 * delay_step),
+                || {
+                    session.cancelled.load(Ordering::Acquire).then(|| {
+                        cancelled_error("dictation was cancelled during ASR retry backoff")
+                    })
+                },
+            )
+            .await
             {
                 return Err(AsrReplayFailure::new(error, last_label));
             }
@@ -2432,7 +2707,7 @@ async fn retry_transcription_segment(
             ));
         }
         if session.cancelled.load(Ordering::Acquire)
-            || (matches!(plan, ReplayPlan::Backup { .. }) && !session.context().can_retry_asr())
+            || (matches!(plan, ReplayPlan::Backup) && !session.context().can_retry_asr())
         {
             let _ = cancel_transcription_once(&session, transcription).await;
             return Err(AsrReplayFailure::new(
@@ -2440,26 +2715,42 @@ async fn retry_transcription_segment(
                 last_label,
             ));
         }
-        let pace = match plan {
-            ReplayPlan::Retry => !publish_partials && session.context().asr.provider_type == "volcengine",
-            ReplayPlan::Backup { volcengine } => volcengine,
-        };
-        if pace {
-            // Use the existing archived-audio replay pacing for this realtime endpoint.
-            for (index, chunk) in pcm
-                .chunks(crate::asr::volcengine::TARGET_AUDIO_CHUNK_BYTES)
-                .enumerate()
-            {
-                if index != 0 {
-                    if let Err(error) =
-                        cancellable_backoff(&session, std::time::Duration::from_millis(100)).await
+        let pacing_provider = last_label
+            .as_ref()
+            .map(|label| label.provider.as_str())
+            .unwrap_or(provider_type);
+        if replay_pacing && crate::asr::stream_replay_rate_multiplier(pacing_provider).is_some() {
+            // Match the realtime endpoint's pacing so replayed audio never floods
+            // the provider send queue or trips upstream packet timeouts.
+            let mut prev_len: Option<usize> = None;
+            for chunk in pcm.chunks(crate::asr::volcengine::TARGET_AUDIO_CHUNK_BYTES) {
+                if let Some(sent_len) = prev_len {
+                    if let Some(interval) =
+                        crate::asr::stream_replay_interval(pacing_provider, sent_len)
                     {
-                        let _ =
-                            cancel_transcription_once(&session, Arc::clone(&transcription)).await;
-                        return Err(AsrReplayFailure::new(error, last_label));
+                        if let Err(error) =
+                            cancellable_sleep_until(tokio::time::Instant::now() + interval, || {
+                                if session.cancelled.load(Ordering::Acquire) {
+                                    Some(cancelled_error(
+                                        "dictation was cancelled during ASR retry pacing",
+                                    ))
+                                } else if matches!(plan, ReplayPlan::Backup)
+                                    && !session.context().can_retry_asr()
+                                {
+                                    Some(cancelled_error("backup transcription revoked"))
+                                } else {
+                                    None
+                                }
+                            })
+                            .await
+                        {
+                            let _ = cancel_transcription_once(&session, Arc::clone(&transcription))
+                                .await;
+                            return Err(AsrReplayFailure::new(error, last_label));
+                        }
                     }
                 }
-                if matches!(plan, ReplayPlan::Backup { .. }) && !session.context().can_retry_asr() {
+                if matches!(plan, ReplayPlan::Backup) && !session.context().can_retry_asr() {
                     let _ = cancel_transcription_once(&session, transcription).await;
                     return Err(AsrReplayFailure::new(
                         cancelled_error("backup transcription revoked"),
@@ -2467,6 +2758,7 @@ async fn retry_transcription_segment(
                     ));
                 }
                 transcription.consume_pcm_chunk(chunk);
+                prev_len = Some(chunk.len());
             }
         } else {
             transcription.consume_pcm_chunk(&pcm);
@@ -2502,16 +2794,13 @@ async fn retry_transcription_segment(
     unreachable!("retry loop always returns")
 }
 
-async fn cancellable_backoff(
-    session: &PipelineSession,
-    duration: std::time::Duration,
+async fn cancellable_sleep_until(
+    deadline: tokio::time::Instant,
+    mut aborted: impl FnMut() -> Option<BackendError>,
 ) -> Result<(), BackendError> {
-    let deadline = tokio::time::Instant::now() + duration;
     loop {
-        if session.cancelled.load(Ordering::Acquire) {
-            return Err(cancelled_error(
-                "dictation was cancelled during ASR retry backoff",
-            ));
+        if let Some(error) = aborted() {
+            return Err(error);
         }
         let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
         if remaining.is_zero() {
@@ -2947,39 +3236,30 @@ fn attach_buffered_transcription(
                         offset += chunk.len() as u64;
                         // Bound the provider queue as well as the archive read buffer.
                         // Send workers retain authority over individual websocket frame timing.
-                        let rate = downstream.asr_call_label().and_then(|label| {
-                            match label.provider.as_str() {
-                                "iflytek" => Some(1u64),
-                                "volcengine"
-                                | "bailian-qwen3-realtime"
-                                | "stepfun-realtime"
-                                | "bailian" => Some(2),
-                                _ => None,
-                            }
-                        });
-                        if let Some(rate) = rate {
-                            let deadline = tokio::time::Instant::now()
-                                + std::time::Duration::from_micros(
-                                    (chunk.len() as u64 * 1_000).div_ceil(32 * rate),
-                                );
-                            while tokio::time::Instant::now() < deadline {
-                                if matches!(
-                                    &*inner
-                                        .state
-                                        .lock()
-                                        .expect("buffered transcription lock poisoned"),
-                                    BufferedTranscriptionState::Cancelled
-                                ) {
-                                    let _ = downstream.cancel().await;
-                                    return Err(cancelled_error(
-                                        "transcription cancelled while replaying archive",
-                                    ));
-                                }
-                                tokio::time::sleep_until(deadline.min(
-                                    tokio::time::Instant::now()
-                                        + std::time::Duration::from_millis(25),
-                                ))
-                                .await;
+                        if let Some(interval) = downstream.asr_call_label().and_then(|label| {
+                            crate::asr::stream_replay_interval(&label.provider, chunk.len())
+                        }) {
+                            if let Err(error) = cancellable_sleep_until(
+                                tokio::time::Instant::now() + interval,
+                                || {
+                                    matches!(
+                                        &*inner
+                                            .state
+                                            .lock()
+                                            .expect("buffered transcription lock poisoned"),
+                                        BufferedTranscriptionState::Cancelled
+                                    )
+                                    .then(|| {
+                                        cancelled_error(
+                                            "transcription cancelled while replaying archive",
+                                        )
+                                    })
+                                },
+                            )
+                            .await
+                            {
+                                let _ = downstream.cancel().await;
+                                return Err(error);
                             }
                         }
                     }
@@ -5737,6 +6017,7 @@ mod tests {
                 archive,
                 3200,
                 error(),
+                true,
             );
             let (result, ()) = tokio::time::timeout(std::time::Duration::from_secs(2), async {
                 tokio::join!(attempt, async {
@@ -7003,11 +7284,19 @@ mod tests {
             recovery[0],
             (0, crate::long_recording::RECOVERY_CHUNK_BYTES)
         );
+        // 300s + 3,200 bytes (100ms) rebalances the last two segments to 30.05s each.
+        assert_eq!(
+            recovery[4],
+            (
+                4 * crate::long_recording::RECOVERY_CHUNK_BYTES as u64,
+                961_600
+            )
+        );
         assert_eq!(
             recovery[5],
             (
-                5 * crate::long_recording::RECOVERY_CHUNK_BYTES as u64,
-                3_200
+                4 * crate::long_recording::RECOVERY_CHUNK_BYTES as u64 + 961_600,
+                961_600
             )
         );
     }
@@ -7107,11 +7396,19 @@ mod tests {
         let ranges = archive.range_calls.lock().unwrap().clone();
         assert_eq!(ranges.len(), 6);
         assert_eq!(ranges[0], (0, crate::long_recording::RECOVERY_CHUNK_BYTES));
+        // 300s + 3,200 bytes (100ms) rebalances the last two segments to 30.05s each.
+        assert_eq!(
+            ranges[4],
+            (
+                4 * crate::long_recording::RECOVERY_CHUNK_BYTES as u64,
+                961_600
+            )
+        );
         assert_eq!(
             ranges[5],
             (
-                5 * crate::long_recording::RECOVERY_CHUNK_BYTES as u64,
-                3_200
+                4 * crate::long_recording::RECOVERY_CHUNK_BYTES as u64 + 961_600,
+                961_600
             )
         );
     }

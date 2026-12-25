@@ -82,8 +82,29 @@ pub enum VolcengineASRError {
     NoFinalResult,
     #[error("final result timed out")]
     FinalResultTimeout,
+    #[error("Volcengine ASR error {code}")]
+    ServerError { code: u32 },
     #[error("decode failed: {0}")]
     DecodeFailed(String),
+}
+
+/// Server-side packet-wait timeout (8s idle / stalled stream on `bigmodel_async`).
+const ERROR_CODE_PACKET_TIMEOUT: u32 = 45000081;
+
+impl VolcengineASRError {
+    /// Whether retrying the request/segment from archived audio is safe and useful.
+    pub fn is_retryable(&self) -> bool {
+        match self {
+            Self::ConnectionFailed(_) | Self::NoFinalResult | Self::FinalResultTimeout => true,
+            Self::ServerError { code } => {
+                *code == ERROR_CODE_PACKET_TIMEOUT || (55_000_000..56_000_000).contains(code)
+            }
+            Self::CredentialsMissing
+            | Self::AuthRejected(_)
+            | Self::RateLimited(_)
+            | Self::DecodeFailed(_) => false,
+        }
+    }
 }
 
 enum SendItem {
@@ -107,6 +128,7 @@ struct SyncState {
     is_connected: bool,
     ending: bool,
     final_frame_sent: bool,
+    final_result_received: bool,
     session_finished_received: bool,
     send_tx: Option<mpsc::UnboundedSender<SendItem>>,
     send_error: Option<VolcengineASRError>,
@@ -115,6 +137,16 @@ struct SyncState {
     start: Option<Instant>,
     /// Latest partial transcript used as fallback if the connection closes before final.
     last_partial_text: String,
+}
+
+impl SyncState {
+    fn all_audio_written(&self) -> bool {
+        self.send_error.is_none() && self.bytes_written == self.bytes_received
+    }
+
+    fn received_complete_result(&self) -> bool {
+        self.final_result_received && self.all_audio_written()
+    }
 }
 
 pub struct VolcengineStreamingASR {
@@ -189,7 +221,7 @@ impl VolcengineStreamingASR {
 
     pub fn is_stream_complete(&self) -> bool {
         let st = self.state.lock();
-        st.send_error.is_none() && st.final_frame_sent && st.bytes_written == st.bytes_received
+        (st.final_frame_sent || st.final_result_received) && st.all_audio_written()
     }
 
     pub fn set_partial_sink(&self, sink: Arc<dyn TextStreamSink>) {
@@ -203,8 +235,36 @@ impl VolcengineStreamingASR {
         }
 
         let connect_id = Uuid::new_v4().to_string();
+        let payload_json = self.build_first_frame_payload(&connect_id);
+        let payload_bytes = serde_json::to_vec(&payload_json)
+            .map_err(|e| VolcengineASRError::DecodeFailed(e.to_string()))?;
+        let first_frame = frame::build(
+            MessageType::FullClientRequest,
+            Flags::PositiveSequence,
+            Serialization::Json,
+            &payload_bytes,
+            Some(1),
+        );
+
         let ws = self.connect_with_retry(&connect_id).await?;
         let (write, read) = ws.split();
+        *self.writer.lock().await = Some(write);
+
+        // Send FullClientRequest (seq=1) strictly before publishing `send_tx` /
+        // `is_connected` or spawning the audio worker, so concurrent PCM chunks
+        // can never allocate seq=1 or race ahead of the session header.
+        if let Err(err) =
+            send_binary_with_timeout(&self.writer, first_frame, self.frame_send_timeout).await
+        {
+            if let Some(mut w) = self.writer.lock().await.take() {
+                let _ = w.close().await;
+            }
+            return Err(err);
+        }
+        if let Some(report) = &self.hotword_report {
+            report.volcengine(&payload_json);
+            report.sent();
+        }
 
         let (tx, rx) = oneshot::channel();
         let (send_tx, mut send_rx) = mpsc::unbounded_channel::<SendItem>();
@@ -213,7 +273,7 @@ impl VolcengineStreamingASR {
         {
             let mut st = self.state.lock();
             *st = SyncState::default();
-            st.next_sequence = 1;
+            st.next_sequence = 2;
             st.is_connected = true;
             st.final_tx = Some(tx);
             st.send_tx = Some(send_tx);
@@ -221,7 +281,6 @@ impl VolcengineStreamingASR {
             st.start = Some(Instant::now());
         }
         *self.final_rx.lock() = Some(rx);
-        *self.writer.lock().await = Some(write);
 
         let writer_for_worker = Arc::clone(&self.writer);
         let weak_self_for_worker = Arc::downgrade(self);
@@ -319,55 +378,46 @@ impl VolcengineStreamingASR {
             }
         }));
 
-        let payload_json = self.build_first_frame_payload(&connect_id);
-        let payload_bytes = serde_json::to_vec(&payload_json)
-            .map_err(|e| VolcengineASRError::DecodeFailed(e.to_string()))?;
-        let first_seq = self.allocate_positive_seq();
-        let frame = frame::build(
-            MessageType::FullClientRequest,
-            Flags::PositiveSequence,
-            Serialization::Json,
-            &payload_bytes,
-            Some(first_seq),
-        );
-        if let Err(err) = send_binary(&self.writer, frame).await {
-            self.cancel();
-            return Err(err);
-        }
-        if let Some(report) = &self.hotword_report {
-            report.volcengine(&payload_json);
-            report.sent();
-        }
-
         let weak_self = Arc::downgrade(self);
         let task_spawner = Arc::clone(&self.task_spawner);
         task_spawner.spawn(Box::pin(async move {
             let mut read = read;
+            let mut terminated = false;
             while let Some(msg) = read.next().await {
                 let Some(this) = weak_self.upgrade() else {
+                    terminated = true;
                     break;
                 };
                 match msg {
                     Ok(Message::Binary(data)) => {
                         if !this.handle_frame(&data) {
+                            terminated = true;
                             break;
                         }
                     }
                     Ok(Message::Close(_)) => {
                         this.fallback_to_partial_or_error(VolcengineASRError::NoFinalResult);
+                        terminated = true;
                         break;
                     }
-                    Ok(_) => {  }
+                    Ok(_) => {}
                     Err(e) => {
                         log::error!("[asr] receive loop error: {}", e);
                         this.fallback_to_partial_or_error(VolcengineASRError::ConnectionFailed(
                             e.to_string(),
                         ));
+                        terminated = true;
                         break;
                     }
                 }
                 if !this.state.lock().is_connected {
+                    terminated = true;
                     break;
+                }
+            }
+            if !terminated {
+                if let Some(this) = weak_self.upgrade() {
+                    this.fallback_to_partial_or_error(VolcengineASRError::NoFinalResult);
                 }
             }
         }));
@@ -527,6 +577,10 @@ impl VolcengineStreamingASR {
             if let Some(ref err) = st.send_error {
                 return Err(err.clone());
             }
+            if st.received_complete_result() {
+                st.ending = true;
+                return Ok(());
+            }
             let Some(tx) = st.send_tx.take() else {
                 return Err(VolcengineASRError::ConnectionFailed(
                     "websocket closed before final frame".into(),
@@ -567,11 +621,14 @@ impl VolcengineStreamingASR {
         match done_rx.await {
             Ok(inner) => inner?,
             Err(_) => {
-                return Err(self.state.lock().send_error.clone().unwrap_or_else(|| {
-                    VolcengineASRError::ConnectionFailed(
-                        "audio send worker stopped before final frame".into(),
-                    )
-                }));
+                let st = self.state.lock();
+                if !st.received_complete_result() {
+                    return Err(st.send_error.clone().unwrap_or_else(|| {
+                        VolcengineASRError::ConnectionFailed(
+                            "audio send worker stopped before final frame".into(),
+                        )
+                    }));
+                }
             }
         }
 
@@ -691,13 +748,6 @@ impl VolcengineStreamingASR {
         })
     }
 
-    fn allocate_positive_seq(&self) -> i32 {
-        let mut st = self.state.lock();
-        let s = st.next_sequence;
-        st.next_sequence += 1;
-        s
-    }
-
     /// Returns `false` once the session has terminated (caller should stop reading).
     fn handle_frame(&self, data: &[u8]) -> bool {
         let Some(parsed) = frame::parse(data) else {
@@ -714,8 +764,11 @@ impl VolcengineStreamingASR {
 
         if parsed.message_type == Some(MessageType::ErrorMessage) {
             let code = parsed.error_code.unwrap_or(0);
-            log::error!("[asr] Volcengine error frame code={code}");
-            let err = VolcengineASRError::ConnectionFailed(format!("Volcengine ASR error {code}"));
+            let err = VolcengineASRError::ServerError { code };
+            log::error!(
+                "[asr] Volcengine error frame code={code} retryable={}",
+                err.is_retryable()
+            );
             {
                 let mut st = self.state.lock();
                 if st.send_error.is_none() {
@@ -816,35 +869,34 @@ impl VolcengineStreamingASR {
         }
 
         if has_final {
-            let duration_ms = self
-                .state
-                .lock()
-                .start
-                .map(|s| s.elapsed().as_millis() as u64)
-                .unwrap_or(0);
-            let transcript = RawTranscript {
-                text: full_text,
-                duration_ms,
-            };
-            self.signal_success(transcript);
-            {
+            let duration_ms = {
                 let mut st = self.state.lock();
+                st.final_result_received = true;
                 st.is_connected = false;
                 st.send_tx = None;
                 if let Some(tx) = st.cancel_tx.as_ref() {
                     let _ = tx.send(true);
                 }
-            }
+                st.start
+                    .map(|s| s.elapsed().as_millis() as u64)
+                    .unwrap_or(0)
+            };
+            let transcript = RawTranscript {
+                text: full_text,
+                duration_ms,
+            };
+            self.signal_success(transcript);
             return false;
         }
         true
     }
 
-    fn mark_final_frame_sent(&self) {
+    fn try_settle_after_session_finished(&self, trigger: &str) {
         let settled = {
             let mut st = self.state.lock();
-            st.final_frame_sent = true;
-            if st.session_finished_received && !st.last_partial_text.is_empty() {
+            if !(st.session_finished_received && st.final_frame_sent) {
+                None
+            } else if !st.last_partial_text.is_empty() {
                 let partial = st.last_partial_text.clone();
                 let duration_ms = st
                     .start
@@ -859,52 +911,58 @@ impl VolcengineStreamingASR {
                             text: partial,
                             duration_ms,
                         },
+                        false,
+                    )
+                })
+            } else if st.all_audio_written() {
+                let duration_ms = st
+                    .start
+                    .map(|s| s.elapsed().as_millis() as u64)
+                    .unwrap_or(0);
+                st.is_connected = false;
+                st.send_tx = None;
+                st.final_tx.take().map(|tx| {
+                    (
+                        tx,
+                        RawTranscript {
+                            text: String::new(),
+                            duration_ms,
+                        },
+                        true,
                     )
                 })
             } else {
                 None
             }
         };
-        if let Some((tx, transcript)) = settled {
-            log::warn!(
-                "[asr] final frame confirmed after SessionFinished (0x94/152); settling with accumulated partial transcript ({} chars)",
-                transcript.text.chars().count()
-            );
+        if let Some((tx, transcript, empty)) = settled {
+            if empty {
+                log::info!(
+                    "[asr] {trigger} with SessionFinished (0x94/152) and no partial text; settling empty transcript"
+                );
+            } else {
+                log::warn!(
+                    "[asr] {trigger} with SessionFinished (0x94/152); settling with accumulated partial transcript ({} chars)",
+                    transcript.text.chars().count()
+                );
+            }
             let _ = tx.send(Ok(transcript));
         }
     }
 
+    fn mark_final_frame_sent(&self) {
+        self.state.lock().final_frame_sent = true;
+        self.try_settle_after_session_finished("final frame confirmed");
+    }
+
     fn handle_session_finished_event(&self) -> bool {
-        let settled = {
+        let final_frame_sent = {
             let mut st = self.state.lock();
             st.session_finished_received = true;
-            if st.final_frame_sent && !st.last_partial_text.is_empty() {
-                let partial = st.last_partial_text.clone();
-                let duration_ms = st
-                    .start
-                    .map(|s| s.elapsed().as_millis() as u64)
-                    .unwrap_or(0);
-                st.is_connected = false;
-                st.send_tx = None;
-                st.final_tx.take().map(|tx| {
-                    (
-                        tx,
-                        RawTranscript {
-                            text: partial,
-                            duration_ms,
-                        },
-                    )
-                })
-            } else {
-                None
-            }
+            st.final_frame_sent
         };
-        if let Some((tx, transcript)) = settled {
-            log::warn!(
-                "[asr] received Volcengine SessionFinished event (0x94/152) after final frame; settling with accumulated partial transcript ({} chars)",
-                transcript.text.chars().count()
-            );
-            let _ = tx.send(Ok(transcript));
+        if final_frame_sent {
+            self.try_settle_after_session_finished("received Volcengine SessionFinished event");
         } else {
             log::warn!(
                 "[asr] received Volcengine SessionFinished event (0x94/152) before final frame confirmation; awaiting final frame outcome"
@@ -1007,16 +1065,30 @@ impl AudioConsumer for VolcengineStreamingASR {
     }
 }
 
-async fn send_binary(writer: &SharedWriter, data: Vec<u8>) -> Result<(), VolcengineASRError> {
-    let mut guard = writer.lock().await;
-    let Some(sink) = guard.as_mut() else {
-        return Err(VolcengineASRError::ConnectionFailed(
-            "websocket not open".into(),
-        ));
-    };
-    sink.send(Message::Binary(data.into()))
-        .await
-        .map_err(|e| VolcengineASRError::ConnectionFailed(e.to_string()))
+async fn send_binary_with_timeout(
+    writer: &SharedWriter,
+    data: Vec<u8>,
+    timeout: Duration,
+) -> Result<(), VolcengineASRError> {
+    match tokio::time::timeout(timeout, async {
+        let mut guard = writer.lock().await;
+        let Some(sink) = guard.as_mut() else {
+            return Err(VolcengineASRError::ConnectionFailed(
+                "websocket not open".into(),
+            ));
+        };
+        sink.send(Message::Binary(data.into()))
+            .await
+            .map_err(|e| VolcengineASRError::ConnectionFailed(e.to_string()))
+    })
+    .await
+    {
+        Ok(result) => result,
+        Err(_) => Err(VolcengineASRError::ConnectionFailed(format!(
+            "initial frame send timed out after {} ms",
+            timeout.as_millis()
+        ))),
+    }
 }
 
 fn hex_prefix(data: &[u8], n: usize) -> String {
@@ -1060,10 +1132,7 @@ fn classify_connect_error(err: tokio_tungstenite::tungstenite::Error) -> Volceng
 }
 
 fn is_non_retryable(err: &VolcengineASRError) -> bool {
-    matches!(
-        err,
-        VolcengineASRError::AuthRejected(_) | VolcengineASRError::RateLimited(_)
-    )
+    !err.is_retryable()
 }
 
 fn hotword_context(entries: &[DictionaryHotword]) -> Option<String> {
@@ -1839,5 +1908,169 @@ mod tests {
             .await
             .expect("confirming final frame after SessionFinished should settle cleanly");
         assert_eq!(transcript.text, "尾帧确认前收到 SessionFinished");
+    }
+
+    #[tokio::test]
+    async fn session_finished_with_empty_partial_settles_empty_instead_of_timing_out() {
+        for finished_before_confirm in [false, true] {
+            let asr = VolcengineStreamingASR::new(
+                VolcengineCredentials {
+                    service: VolcengineService::Standard,
+                    auth_mode: VolcengineAuthMode::AppIdToken,
+                    app_id: "app".into(),
+                    access_token: "token".into(),
+                    resource_id: VolcengineCredentials::default_resource_id().into(),
+                },
+                Vec::new(),
+            );
+            let (tx, rx) = oneshot::channel();
+            {
+                let mut st = asr.state.lock();
+                st.is_connected = true;
+                st.ending = true;
+                st.final_frame_sent = !finished_before_confirm;
+                st.bytes_received = 6400;
+                st.bytes_written = 6400;
+                st.final_tx = Some(tx);
+            }
+            *asr.final_rx.lock() = Some(rx);
+
+            let session_finished_frame: [u8; 8] = [0x11, 0x94, 0x10, 0x00, 0x00, 0x00, 0x00, 152];
+            assert!(!asr.handle_frame(&session_finished_frame));
+            if finished_before_confirm {
+                asr.mark_final_frame_sent();
+            }
+
+            let transcript = asr
+                .await_final_result_with_timeout(Duration::from_millis(200))
+                .await
+                .expect(
+                    "empty SessionFinished after complete upload must settle empty, not time out",
+                );
+            assert_eq!(transcript.text, "");
+            assert!(asr.is_stream_complete());
+        }
+    }
+
+    #[tokio::test]
+    async fn receive_eof_without_close_frame_fails_promptly_with_no_final_result() {
+        let (endpoint, server_handle) = spawn_loopback_ws(|mut ws| async move {
+            // Read FullClientRequest, then abruptly drop the raw socket without a Close frame.
+            let _ = ws.next().await;
+            drop(ws);
+        })
+        .await;
+
+        let asr = loopback_volcengine(endpoint);
+        asr.open_session().await.unwrap();
+
+        let started = Instant::now();
+        let result = asr
+            .await_final_result_with_timeout(Duration::from_millis(1_000))
+            .await;
+        let err = result.expect_err("EOF without Close frame must fail promptly");
+        assert!(
+            matches!(
+                err,
+                VolcengineASRError::NoFinalResult | VolcengineASRError::ConnectionFailed(_)
+            ) && err.is_retryable(),
+            "expected prompt retryable error on EOF without Close frame, got {err:?}"
+        );
+        assert!(started.elapsed() < Duration::from_millis(800));
+        server_handle.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn error_frame_45000081_is_retryable_while_other_client_errors_are_not() {
+        for (code, expected_retryable) in [(45000081u32, true), (55000031, true), (45000001, false)]
+        {
+            let asr = VolcengineStreamingASR::new(
+                VolcengineCredentials {
+                    service: VolcengineService::Standard,
+                    auth_mode: VolcengineAuthMode::ApiKey,
+                    app_id: String::new(),
+                    access_token: "test".into(),
+                    resource_id: VolcengineCredentials::default_resource_id().into(),
+                },
+                Vec::new(),
+            );
+            let (tx, rx) = oneshot::channel();
+            {
+                let mut st = asr.state.lock();
+                st.is_connected = true;
+                st.final_tx = Some(tx);
+            }
+            *asr.final_rx.lock() = Some(rx);
+
+            let body = b"upstream error";
+            let mut frame = vec![0x11, (MessageType::ErrorMessage as u8) << 4, 0x00, 0x00];
+            frame.extend_from_slice(&code.to_be_bytes());
+            frame.extend_from_slice(&(body.len() as u32).to_be_bytes());
+            frame.extend_from_slice(body);
+
+            assert!(!asr.handle_frame(&frame));
+            let err = asr
+                .await_final_result_with_timeout(Duration::from_millis(200))
+                .await
+                .unwrap_err();
+            assert!(matches!(err, VolcengineASRError::ServerError { code: got } if got == code));
+            assert_eq!(err.to_string(), format!("Volcengine ASR error {code}"));
+            assert_eq!(err.is_retryable(), expected_retryable, "code={code}");
+            assert_eq!(is_non_retryable(&err), !expected_retryable, "code={code}");
+        }
+    }
+
+    #[tokio::test]
+    async fn final_already_received_before_finish_requires_complete_audio_coverage() {
+        for (written, received) in [(6_400, 6_400), (6_398, 6_400)] {
+            let asr = loopback_volcengine(String::new());
+            let (tx, rx) = oneshot::channel();
+            {
+                let mut st = asr.state.lock();
+                st.is_connected = true;
+                st.bytes_written = written;
+                st.bytes_received = received;
+                st.final_tx = Some(tx);
+            }
+            *asr.final_rx.lock() = Some(rx);
+            assert!(!asr.handle_frame(&volc_final_response("提前完成")));
+            assert_eq!(asr.send_last_frame().await.is_ok(), written == received);
+            assert_eq!(asr.is_stream_complete(), written == received);
+            assert_eq!(asr.await_final_result().await.unwrap().text, "提前完成");
+        }
+    }
+
+    #[tokio::test]
+    async fn final_response_before_end_frame_ack_preserves_transcript() {
+        let (endpoint, server_handle) = spawn_loopback_ws(|mut ws| async move {
+            let first = frame::parse(&match ws.next().await.unwrap().unwrap() {
+                Message::Binary(data) => data,
+                other => panic!("expected FullClientRequest, got {other:?}"),
+            })
+            .unwrap();
+            assert_eq!(first.message_type, Some(MessageType::FullClientRequest));
+            assert_eq!(first.sequence, Some(1));
+            if let Some(Ok(Message::Binary(data))) = ws.next().await {
+                let audio = frame::parse(&data).unwrap();
+                assert_eq!(audio.message_type, Some(MessageType::AudioOnlyRequest));
+                assert_eq!(audio.sequence, Some(2));
+                ws.send(Message::Binary(volc_final_response("提前完成").into()))
+                    .await
+                    .unwrap();
+            }
+            tokio::time::sleep(Duration::from_millis(150)).await;
+        })
+        .await;
+
+        let asr = loopback_volcengine(endpoint);
+        asr.open_session().await.unwrap();
+        asr.consume_pcm_chunk(&vec![0x44u8; TARGET_AUDIO_CHUNK_BYTES]);
+        asr.send_last_frame()
+            .await
+            .expect("send_last_frame must not discard an already-received complete final result");
+        let transcript = asr.await_final_result().await.unwrap();
+        assert_eq!(transcript.text, "提前完成");
+        assert!(asr.is_stream_complete());
+        server_handle.await.unwrap();
     }
 }
