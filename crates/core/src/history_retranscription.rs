@@ -63,10 +63,8 @@ fn load_retranscription_entry(
     session_id: &str,
 ) -> Result<DictationSession, String> {
     let entry = core
-        .list_history()
+        .read_history_entry(session_id)
         .map_err(|_| "historyRetranscribeStorage".to_string())?
-        .into_iter()
-        .find(|entry| entry.id == session_id)
         .ok_or_else(|| "historyRetranscribeMissing".to_string())?;
     let snapshot = core.snapshot();
     if snapshot

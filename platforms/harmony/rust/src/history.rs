@@ -8,10 +8,8 @@ fn recording(host: &Host, args: &Value) -> Result<(DictationSession, Vec<u8>), S
         .map_err(|_| "invalid session id")?;
     let entry = host
         .backend
-        .list_history()
+        .read_history_entry(&id.to_string())
         .map_err(|e| e.to_string())?
-        .into_iter()
-        .find(|entry| entry.id == id.to_string())
         .ok_or("history entry not found")?;
     if host.backend.snapshot().dictation.session_id == Some(id) {
         return Err("recording is still active; stop it first".into());

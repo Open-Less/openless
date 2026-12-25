@@ -165,12 +165,7 @@ impl RemoteInputRuntimeAdapter for LinuxRemoteInputRuntime {
         session_id: SessionId,
     ) -> BoxFuture<'static, Result<Option<openless_core::DictationSession>, BackendError>> {
         let backend = self.backend();
-        Box::pin(async move {
-            Ok(backend?
-                .list_history()?
-                .into_iter()
-                .find(|entry| entry.id == session_id.to_string()))
-        })
+        Box::pin(async move { backend?.read_history_entry(&session_id.to_string()) })
     }
 }
 

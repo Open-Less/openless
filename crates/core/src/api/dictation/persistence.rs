@@ -201,9 +201,9 @@ impl OpenLessBackend {
     fn remove_recording_draft_locked(&self, session_id: SessionId) {
         let id = session_id.to_string();
         if self
-            .list_history()
+            .read_history_entry(&id)
             .ok()
-            .and_then(|entries| entries.into_iter().find(|entry| entry.id == id))
+            .flatten()
             .is_some_and(|entry| entry.error_code.as_deref() == Some("recording"))
         {
             let _ = self.delete_history(&id);

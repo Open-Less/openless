@@ -2,6 +2,33 @@ use super::*;
 use crate::types::HistoryChange;
 
 #[test]
+fn draft_cleanup_and_repolish_are_independent_of_unrelated_history_rows() {
+    let (backend, _) = backend();
+    let id = SessionId::new();
+    let mut recording = history_session(&id.to_string());
+    recording.error_code = Some("recording".into());
+    let mut note = history_session("note");
+    note.source = HistorySource::QuickNote;
+    for row in [recording, note, history_session("other")] {
+        backend.append_history(row, 0, None).unwrap();
+    }
+    crate::store::debug_set_row_payload(backend.data_dir(), "history_session", "other", "{");
+    assert!(backend.read_history_entry("other").is_err());
+    assert!(backend.history.list().is_err());
+
+    backend.remove_recording_draft(id);
+    assert!(backend
+        .read_history_entry(&id.to_string())
+        .unwrap()
+        .is_none());
+    let updated = backend
+        .apply_history_repolish("note", "revised".into(), None)
+        .unwrap();
+    assert_eq!(backend.list_history().unwrap(), [updated]);
+    assert!(backend.history.contains("other").unwrap());
+}
+
+#[test]
 fn history_facade_persists_shared_types_and_publishes_revisions() {
     let data_dir = std::env::temp_dir().join(format!(
         "openless-core-backend-history-{}",

@@ -336,10 +336,8 @@ pub(crate) fn dispatch(host: &Host, command: &str, args: &Value) -> Option<Resul
                 let file_name = openless_core::recording_retention::recording_export_file_name(id)
                     .ok_or("Invalid recording session ID")?;
                 let entry = backend
-                    .list_history()
+                    .read_history_entry(id)
                     .map_err(|e| e.to_string())?
-                    .into_iter()
-                    .find(|entry| entry.id == id)
                     .ok_or("History entry not found")?;
                 let configured = backend.get_preferences().quick_note_export_directory;
                 let destination = if entry.source == openless_core::HistorySource::QuickNote

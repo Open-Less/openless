@@ -1457,11 +1457,9 @@ impl VoiceController {
         if !wav.is_file() {
             return false;
         }
-        self.backend.list_history().ok().is_some_and(|items| {
-            items
-                .iter()
-                .any(|item| item.id == id && item.has_audio_recording == Some(true))
-        })
+        self.backend
+            .read_history_entry(&id)
+            .is_ok_and(|row| row.is_some_and(|item| item.has_audio_recording == Some(true)))
     }
 
     async fn finalize_dictation(

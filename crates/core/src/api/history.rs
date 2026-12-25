@@ -7,6 +7,11 @@ impl OpenLessBackend {
         self.history.list_visible()
     }
 
+    /// Look up a single record, retaining storage errors for that record.
+    pub fn read_history_entry(&self, id: &str) -> Result<Option<DictationSession>, BackendError> {
+        self.history.read_entry(id)
+    }
+
     pub fn enable_main_dictation_trace(&self) {
         self.main_dictation_trace.enable();
     }
@@ -27,17 +32,11 @@ impl OpenLessBackend {
         let Some(previous) = self.main_dictation_trace.previous(session) else {
             return;
         };
-        let Ok(records) = self.list_history() else {
-            self.main_dictation_trace.record(
-                session,
-                format_args!("stage=history checkpoint={checkpoint} status=unavailable"),
-            );
-            return;
-        };
         let status = |id: SessionId| {
-            let id = id.to_string();
-            let Some(row) = records.iter().find(|row| row.id == id) else {
-                return "absent";
+            let row = match self.read_history_entry(&id.to_string()) {
+                Ok(Some(row)) => row,
+                Ok(None) => return "absent",
+                Err(_) => return "unavailable",
             };
             match (
                 !row.raw_transcript.trim().is_empty(),
@@ -153,13 +152,9 @@ impl OpenLessBackend {
                 "repolish text is empty",
             ));
         }
-        let mut entry = self
-            .list_history()?
-            .into_iter()
-            .find(|entry| entry.id == session_id)
-            .ok_or_else(|| {
-                BackendError::new(BackendErrorCode::InvalidArgument, "history entry not found")
-            })?;
+        let mut entry = self.read_history_entry(session_id)?.ok_or_else(|| {
+            BackendError::new(BackendErrorCode::InvalidArgument, "history entry not found")
+        })?;
         if entry.source != HistorySource::QuickNote {
             return Err(BackendError::new(
                 BackendErrorCode::InvalidArgument,
@@ -197,13 +192,9 @@ impl OpenLessBackend {
                 "retranscription text is empty",
             ));
         }
-        let mut entry = self
-            .list_history()?
-            .into_iter()
-            .find(|entry| entry.id == session_id)
-            .ok_or_else(|| {
-                BackendError::new(BackendErrorCode::InvalidArgument, "history entry not found")
-            })?;
+        let mut entry = self.read_history_entry(session_id)?.ok_or_else(|| {
+            BackendError::new(BackendErrorCode::InvalidArgument, "history entry not found")
+        })?;
         if !entry.can_apply_retranscription() {
             return Err(BackendError::new(
                 BackendErrorCode::InvalidState,

@@ -193,13 +193,9 @@ pub fn get_history_detail(backend: &OpenLessBackend, args: Value) -> Result<Valu
         .as_str()
         .filter(|s| !s.trim().is_empty())
         .ok_or_else(|| BackendError::new(BackendErrorCode::InvalidArgument, "id is required"))?;
-    let mut entry = backend
-        .list_history()?
-        .into_iter()
-        .find(|item| item.id == id)
-        .ok_or_else(|| {
-            BackendError::new(BackendErrorCode::InvalidArgument, "history entry not found")
-        })?;
+    let mut entry = backend.read_history_entry(id)?.ok_or_else(|| {
+        BackendError::new(BackendErrorCode::InvalidArgument, "history entry not found")
+    })?;
     let audio_path = recording_path_for(backend, &entry);
     entry.has_audio_recording = Some(audio_path.is_some());
     Ok(json!({
@@ -216,8 +212,8 @@ pub fn get_history_audio_path(
         .as_str()
         .filter(|s| !s.trim().is_empty())
         .ok_or_else(|| BackendError::new(BackendErrorCode::InvalidArgument, "id is required"))?;
-    let path = backend.list_history()?.into_iter()
-        .find(|item| item.id == id)
+    let path = backend
+        .read_history_entry(id)?
         .and_then(|entry| recording_path_for(backend, &entry));
     Ok(json!({
         "id": id,
@@ -234,13 +230,9 @@ pub async fn retranscribe_history(
         .as_str()
         .filter(|s| !s.trim().is_empty())
         .ok_or_else(|| BackendError::new(BackendErrorCode::InvalidArgument, "id is required"))?;
-    let mut entry = backend
-        .list_history()?
-        .into_iter()
-        .find(|item| item.id == id)
-        .ok_or_else(|| {
-            BackendError::new(BackendErrorCode::InvalidArgument, "history entry not found")
-        })?;
+    let mut entry = backend.read_history_entry(id)?.ok_or_else(|| {
+        BackendError::new(BackendErrorCode::InvalidArgument, "history entry not found")
+    })?;
     let audio_path = recording_path_for(backend, &entry).ok_or_else(|| {
         BackendError::new(
             BackendErrorCode::InvalidState,
@@ -290,13 +282,9 @@ pub async fn repolish_history(
         .or_else(|| args["stylePackID"].as_str())
         .filter(|s| !s.trim().is_empty())
         .map(str::to_owned);
-    let mut entry = backend
-        .list_history()?
-        .into_iter()
-        .find(|item| item.id == id)
-        .ok_or_else(|| {
-            BackendError::new(BackendErrorCode::InvalidArgument, "history entry not found")
-        })?;
+    let mut entry = backend.read_history_entry(id)?.ok_or_else(|| {
+        BackendError::new(BackendErrorCode::InvalidArgument, "history entry not found")
+    })?;
     let source_text = if !entry.raw_transcript.trim().is_empty() {
         entry.raw_transcript.clone()
     } else {
