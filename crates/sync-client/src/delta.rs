@@ -71,17 +71,20 @@ pub(super) fn encode(parent: &DocumentSet, target: &DocumentSet) -> Result<Zeroi
             (row.kind, &row.id)
         }),
     };
+    // A "put" adds a JSON level. Rows already at the full document limit
+    // must be transmitted as a checkpoint instead of an unreadable delta.
+    for row in &delta.documents {
+        if let Row::Put(document) = row {
+            validate_value_depth(&document.value, 4).map_err(|_| Error::PayloadTooLarge)?;
+        }
+    }
     bounded_secret_json(&delta, MAX_DELTA_CIPHERTEXT_BYTES - 20)
 }
 
 pub(super) fn apply(mut parent: DocumentSet, bytes: &[u8]) -> Result<DocumentSet> {
-    validate_secret_json(bytes, MAX_DELTA_CIPHERTEXT_BYTES - 20)?;
-    let delta: Delta = serde_json::from_slice(bytes).map_err(|_| Error::InvalidWire("delta"))?;
+    let delta: Delta = parse_documents(bytes, Payload::Delta)?;
     if delta.schema_version != 1 {
         return Err(Error::UnsupportedDocumentVersion);
-    }
-    if delta.documents.len().saturating_add(delta.tombstones.len()) > MAX_DOCUMENTS {
-        return Err(Error::PayloadTooLarge);
     }
     let target = DocumentSet {
         schema_version: delta.schema_version,
@@ -97,6 +100,53 @@ pub(super) fn apply(mut parent: DocumentSet, bytes: &[u8]) -> Result<DocumentSet
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn fixture() -> DocumentSet {
+        let v: serde_json::Value =
+            serde_json::from_slice(include_bytes!("../../sync-protocol/interop/v2.json")).unwrap();
+        DocumentSet::from_json_bytes(v["plaintext"].as_str().unwrap().as_bytes()).unwrap()
+    }
+
+    #[test]
+    fn delta_depth_limit_falls_back_to_a_valid_full_checkpoint() {
+        let original = fixture();
+        let mut next = original.clone();
+        let mut value = serde_json::json!(0);
+        for _ in 3..MAX_JSON_DEPTH {
+            value = serde_json::Value::Array(vec![value]);
+        }
+        next.documents.push(LogicalDocument {
+            kind: DocumentKind::Preferences,
+            id: "nested".into(),
+            schema_version: 1,
+            value,
+        });
+        let full = next.to_secret_json().unwrap();
+        assert_eq!(DocumentSet::from_json_bytes(&full).unwrap(), next);
+        assert!(matches!(
+            encode(&original, &next),
+            Err(Error::PayloadTooLarge)
+        ));
+    }
+
+    #[test]
+    fn future_versions_and_kinds_are_distinct_from_damaged_deltas() {
+        for payload in [
+            r#"{"schemaVersion":2,"extra":true}"#,
+            r#"{"schemaVersion":1,"documents":[{"put":{"kind":"future"}}]}"#,
+            r#"{"schemaVersion":1,"tombstones":[{"put":{"kind":"future"}}]}"#,
+            r#"{"schemaVersion":1,"documents":[{"put":{"schemaVersion":2}}]}"#,
+        ] {
+            assert!(matches!(
+                apply(fixture(), payload.as_bytes()),
+                Err(Error::UnsupportedDocumentVersion)
+            ));
+        }
+        assert!(matches!(
+            apply(fixture(), br#"{"schemaVersion":1,"unknown":2}"#),
+            Err(Error::InvalidWire(_))
+        ));
+    }
 
     #[test]
     fn repeated_and_out_of_range_rows_do_not_expand() {

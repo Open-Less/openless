@@ -1062,9 +1062,10 @@ async fn api_error(response: Response) -> Error {
 
 fn error_status_matches(code: RemoteErrorCode, status: u16) -> bool {
     match code {
-        RemoteErrorCode::InvalidRequest
-        | RemoteErrorCode::UnsupportedProtocol
-        | RemoteErrorCode::InvalidCryptoHeader => status == 400,
+        RemoteErrorCode::InvalidRequest => matches!(status, 400 | 404),
+        RemoteErrorCode::UnsupportedProtocol | RemoteErrorCode::InvalidCryptoHeader => {
+            status == 400
+        }
         RemoteErrorCode::Unauthenticated | RemoteErrorCode::SessionExpired => status == 401,
         RemoteErrorCode::WrongOauthApp | RemoteErrorCode::OwnerMismatch => status == 403,
         RemoteErrorCode::VaultEmpty | RemoteErrorCode::VaultDeleted => matches!(status, 404 | 409),
@@ -1511,6 +1512,27 @@ mod tests {
         );
         let requests = proxy.finish().await;
         assert_eq!(requests[0].path, format!("{origin}/v2/capabilities"));
+    }
+
+    #[tokio::test]
+    async fn missing_v2_route_is_reported_as_an_unavailable_endpoint() {
+        let server = FakeServer::start(vec![Reply::json(
+            "404 Not Found",
+            error_envelope("invalid_request"),
+        )])
+        .await;
+        let result = Transport::for_test(&server.origin, CLIENT_ID).await;
+        assert!(matches!(
+            result,
+            Err(Error::Api {
+                status: 404,
+                code: RemoteErrorCode::InvalidRequest,
+                ..
+            })
+        ));
+        let requests = server.finish().await;
+        assert_eq!(requests.len(), 1);
+        assert!(!requests[0].headers.contains_key("authorization"));
     }
 
     #[tokio::test]

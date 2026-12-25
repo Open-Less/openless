@@ -141,40 +141,7 @@ impl DocumentSet {
         Ok(())
     }
     pub fn from_json_bytes(bytes: &[u8]) -> Result<Self> {
-        let mut value = parse_strict_json(bytes, MAX_PLAINTEXT_JSON_BYTES)?;
-        if value
-            .0
-            .get("schemaVersion")
-            .and_then(Value::as_u64)
-            .is_some_and(|v| v != 1)
-        {
-            return Err(Error::UnsupportedDocumentVersion);
-        }
-        for collection in ["documents", "tombstones"] {
-            if let Some(items) = value.0.get(collection).and_then(Value::as_array) {
-                if items.len() > MAX_DOCUMENTS {
-                    return Err(Error::PayloadTooLarge);
-                }
-                for item in items {
-                    if let Some(kind) = item.get("kind").and_then(Value::as_str) {
-                        if serde_json::from_value::<DocumentKind>(Value::String(kind.into()))
-                            .is_err()
-                        {
-                            return Err(Error::UnsupportedDocumentVersion);
-                        }
-                    }
-                    if item
-                        .get("schemaVersion")
-                        .and_then(Value::as_u64)
-                        .is_some_and(|v| v != 1)
-                    {
-                        return Err(Error::UnsupportedDocumentVersion);
-                    }
-                }
-            }
-        }
-        let documents: Self = serde_json::from_value(std::mem::take(&mut value.0))
-            .map_err(|_| Error::InvalidWire("document schema"))?;
+        let documents: Self = parse_documents(bytes, Payload::Checkpoint)?;
         documents.validate()?;
         Ok(documents)
     }
@@ -188,7 +155,7 @@ impl Validate for DocumentSet {
         self.validate()
     }
 }
-fn validate_value_depth(value: &Value, depth: usize) -> Result<()> {
+pub(crate) fn validate_value_depth(value: &Value, depth: usize) -> Result<()> {
     match value {
         Value::Array(items) => {
             if depth >= MAX_JSON_DEPTH {
@@ -362,6 +329,56 @@ impl<'de> Visitor<'de> for ValueSeed {
         Ok(std::mem::take(&mut out.0))
     }
 }
+#[derive(Clone, Copy)]
+pub(crate) enum Payload {
+    Checkpoint,
+    Delta,
+}
+
+pub(crate) fn parse_documents<T: serde::de::DeserializeOwned>(
+    bytes: &[u8],
+    payload: Payload,
+) -> Result<T> {
+    let limit = match payload {
+        Payload::Checkpoint => MAX_PLAINTEXT_JSON_BYTES,
+        Payload::Delta => MAX_DELTA_CIPHERTEXT_BYTES - 20,
+    };
+    let mut value = parse_strict_json(bytes, limit)?;
+    let future_version = |row: &Value| {
+        row.get("schemaVersion")
+            .and_then(Value::as_u64)
+            .is_some_and(|v| v != 1)
+    };
+    if future_version(&value.0) {
+        return Err(Error::UnsupportedDocumentVersion);
+    }
+    let mut remaining = MAX_DOCUMENTS;
+    for collection in ["documents", "tombstones"] {
+        if let Some(items) = value.0.get(collection).and_then(Value::as_array) {
+            remaining = remaining
+                .checked_sub(items.len())
+                .ok_or(Error::PayloadTooLarge)?;
+            for item in items {
+                let row = match payload {
+                    Payload::Checkpoint => item,
+                    Payload::Delta => match item.get("put") {
+                        Some(row) => row,
+                        None => continue,
+                    },
+                };
+                let unknown_kind = row.get("kind").and_then(Value::as_str).is_some_and(|kind| {
+                    serde_json::from_value::<DocumentKind>(Value::String(kind.into())).is_err()
+                });
+                if unknown_kind || future_version(row) {
+                    return Err(Error::UnsupportedDocumentVersion);
+                }
+            }
+        }
+    }
+    serde_json::from_value(std::mem::take(&mut value.0))
+        .map_err(|_| Error::InvalidWire("document schema"))
+}
+
 fn parse_strict_json(bytes: &[u8], limit: usize) -> Result<StrictValue> {
     if bytes.len() > limit {
         return Err(Error::PayloadTooLarge);
