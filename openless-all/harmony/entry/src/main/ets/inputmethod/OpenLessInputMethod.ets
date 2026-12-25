@@ -4,7 +4,6 @@ import { AbilityConstant } from '@kit.AbilityKit';
 import { prepareSharedOfflineModel } from '../common/BundledOfflineModel';
 import { panelLayout } from './PanelLayout';
 import { imeStorage, inputSession } from './InputSession';
-import { initializeRime } from './RimeClient';
 import { IME_SECURITY_UNKNOWN } from './ImeSecurityPolicy';
 
 // A creation lease survives each await, including retirement before the native
@@ -135,9 +134,6 @@ export default class OpenLessInputMethod extends InputMethodExtensionAbility {
     display.on('change', this.onDisplayChange);
     // The extension can start before EntryAbility in its own sandbox.
     prepareSharedOfflineModel(this.context);
-    initializeRime(this.context.filesDir, this.context.resourceManager, 'rime-user', this.context.cacheDir).catch(() => {
-      console.warn('[OpenLess IME] dictionary prewarm failed; retry on input');
-    });
     console.info('[OpenLess IME] created');
   }
 
