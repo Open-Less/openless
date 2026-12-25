@@ -1,12 +1,14 @@
 //! ASR, LLM, Omni, and Local provider management + runtime capability summary.
 
+use std::collections::BTreeMap;
+
 use openless_core::cloud_sync_e2ee_documents::SyncNamespace;
 use openless_core::credentials::{
-    ChannelKind, ChannelMutation, ChannelMutationResult, CredentialKey, CredentialNamespace,
-    CredentialStore, ProviderSlot, SecretValue,
+    ChannelKind, CredentialKey, CredentialNamespace, CredentialStore, ProviderSlot, SecretValue,
 };
 use openless_core::domains::{ProviderKind, ProviderRequest};
 use openless_core::errors::{BackendError, BackendErrorCode};
+use openless_core::llm_protocol::{default_channel_context_limit, CONTEXT_WINDOW_ACCOUNT};
 use openless_core::provider_rules;
 use openless_core::shared_types::{effective_pipeline_mode, PipelineMode};
 use openless_core::types::PolishMode;
@@ -96,6 +98,53 @@ fn parse_credential_namespace(kind: &str) -> Result<CredentialNamespace, Backend
             format!("unknown provider kind: {other}"),
         )),
     }
+}
+
+fn invalid_context_window_error() -> BackendError {
+    BackendError::new(
+        BackendErrorCode::InvalidArgument,
+        "polishContextWindowInvalid",
+    )
+}
+
+fn validate_context_window_value(val: &Value) -> Result<Option<String>, BackendError> {
+    match val {
+        Value::Null => Ok(None),
+        Value::String(raw) => openless_core::llm_protocol::parse_context_limit(raw)
+            .map(|value| value.map(|minutes| minutes.to_string()))
+            .map_err(|_| invalid_context_window_error()),
+        _ => Err(invalid_context_window_error()),
+    }
+}
+
+fn normalize_credential_entry(
+    ns: CredentialNamespace,
+    account: &str,
+    val: &Value,
+) -> Result<Option<String>, BackendError> {
+    if account == CONTEXT_WINDOW_ACCOUNT {
+        if ns != CredentialNamespace::Llm {
+            return Err(invalid_context_window_error());
+        }
+        validate_context_window_value(val)
+    } else {
+        Ok(val
+            .as_str()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned))
+    }
+}
+
+fn default_llm_context_windows() -> BTreeMap<String, u32> {
+    provider_rules::provider_descriptors(ProviderKind::Llm)
+        .into_iter()
+        .filter_map(|descriptor| {
+            let provider_type = descriptor.provider_type.as_str();
+            default_channel_context_limit(provider_type)
+                .map(|limit| (provider_type.to_owned(), limit))
+        })
+        .collect()
 }
 
 fn auto_polish_enabled_for_preferences(backend: &OpenLessBackend) -> bool {
@@ -220,6 +269,8 @@ pub async fn list_providers(
         "autoPolishEnabled": auto_polish,
         "canPolish": can_polish,
         "canTranslate": can_translate,
+        "polishContextWindowMinutes": prefs.polish_context_window_minutes,
+        "llmDefaultContextWindowMinutes": default_llm_context_windows(),
     }))
 }
 
@@ -486,6 +537,20 @@ pub async fn upsert_channel(
     let name = args["name"].as_str().map(str::trim).map(str::to_owned);
     let enabled = args["enabled"].as_bool();
 
+    // Validate optional inline credential map before mutating any channel so
+    // invalid values (e.g. out-of-range polish context window) never leave partial state.
+    let normalized_credentials = if let Some(creds) = args["credentials"].as_object() {
+        let ns = parse_credential_namespace(kind_str)?;
+        let mut entries = Vec::with_capacity(creds.len());
+        for (account, val) in creds {
+            let normalized = normalize_credential_entry(ns, account, val)?;
+            entries.push((account.clone(), normalized));
+        }
+        Some((ns, entries))
+    } else {
+        None
+    };
+
     let channel_id = match slot {
         ProviderSlot::Asr | ProviderSlot::Llm => {
             let ch_kind = match slot {
@@ -521,22 +586,7 @@ pub async fn upsert_channel(
                     )
                 })?;
                 let display_name = name.unwrap_or_else(|| ptype.clone());
-                let created = credentials
-                    .mutate_channel(ChannelMutation::Create {
-                        kind: ch_kind,
-                        provider_type: ptype,
-                        name: display_name,
-                    })
-                    .await?;
-                match created {
-                    ChannelMutationResult::Created(id) => id,
-                    _ => {
-                        return Err(BackendError::new(
-                            BackendErrorCode::Internal,
-                            "unexpected channel creation result",
-                        ))
-                    }
-                }
+                backend.create_channel(ch_kind, ptype, display_name).await?
             };
             id
         }
@@ -567,17 +617,16 @@ pub async fn upsert_channel(
     };
 
     // Optional inline credential map (`credentials: { "ark.api_key": "...", ... }`).
-    if let Some(creds) = args["credentials"].as_object() {
-        let ns = parse_credential_namespace(kind_str)?;
-        for (account, val) in creds {
-            let key = CredentialKey::new(ns, Some(channel_id.clone()), account.clone())?;
-            match val.as_str().map(str::trim) {
-                Some(secret) if !secret.is_empty() => {
+    if let Some((ns, entries)) = normalized_credentials {
+        for (account, val) in entries {
+            let key = CredentialKey::new(ns, Some(channel_id.clone()), account)?;
+            match val {
+                Some(secret) => {
                     backend
                         .set_credential(key, SecretValue::new(secret))
                         .await?;
                 }
-                _ => {
+                None => {
                     backend.remove_credential(key).await?;
                 }
             }
@@ -658,13 +707,12 @@ pub async fn set_channel_credential(
     let account = args["account"].as_str().ok_or_else(|| {
         BackendError::new(BackendErrorCode::InvalidArgument, "account is required")
     })?;
-    let value = args["value"].as_str().unwrap_or_default().trim();
+    let normalized = normalize_credential_entry(ns, account, &args["value"])?;
     let key = CredentialKey::new(ns, Some(channel_id.to_owned()), account)?;
-    if value.is_empty() {
-        backend.remove_credential(key).await?;
-    } else {
-        backend.set_credential(key, SecretValue::new(value)).await?;
-    }
+    match normalized {
+        Some(value) => backend.set_credential(key, SecretValue::new(value)).await?,
+        None => backend.remove_credential(key).await?,
+    };
     Ok(json!({ "ok": true }))
 }
 
@@ -771,4 +819,266 @@ pub async fn fetch_channel_models(
         })
         .await?;
     Ok(json!({ "models": result.models }))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use super::*;
+    use crate::credentials::MemoryVaultStorage;
+    use crate::{CoreHost, CoreHostHandle, InitConfig, NativeCallbacks};
+
+    fn make_provider_test_host() -> (std::path::PathBuf, CoreHostHandle) {
+        let root =
+            std::env::temp_dir().join(format!("openless-ios-providers-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&root).unwrap();
+        let storage = Arc::new(MemoryVaultStorage::default());
+        let creds = Arc::new(IosCredentialStore::with_storage(storage, None).unwrap());
+        let cfg = InitConfig {
+            data_dir: root.join("data").to_string_lossy().into_owned(),
+            cache_dir: root.join("cache").to_string_lossy().into_owned(),
+            locale: "zh-CN".into(),
+            app_version: "2.0.3-test".into(),
+            developer_mode: false,
+            sync_origin: None,
+        };
+        let callbacks = NativeCallbacks {
+            event: None,
+            audio: None,
+            context: 0,
+        };
+        let host = CoreHost::create_with_credentials(cfg, callbacks, creds).unwrap();
+        (root, host)
+    }
+
+    async fn read_context_window(
+        credentials: &IosCredentialStore,
+        channel_id: &str,
+    ) -> Option<String> {
+        let key = CredentialKey::new(
+            CredentialNamespace::Llm,
+            Some(channel_id.to_owned()),
+            CONTEXT_WINDOW_ACCOUNT,
+        )
+        .unwrap();
+        credentials
+            .read(key)
+            .await
+            .unwrap()
+            .map(|secret| secret.expose_secret().to_owned())
+    }
+
+    #[test]
+    fn context_window_validation_allows_blank_and_0_to_60_only() {
+        assert_eq!(validate_context_window_value(&Value::Null).unwrap(), None);
+        assert_eq!(validate_context_window_value(&json!("")).unwrap(), None);
+        assert_eq!(validate_context_window_value(&json!("   ")).unwrap(), None);
+        assert_eq!(
+            validate_context_window_value(&json!("0")).unwrap(),
+            Some("0".into())
+        );
+        assert_eq!(
+            validate_context_window_value(&json!(" 05 ")).unwrap(),
+            Some("5".into())
+        );
+        assert_eq!(
+            validate_context_window_value(&json!("60")).unwrap(),
+            Some("60".into())
+        );
+
+        for invalid in [
+            json!("61"),
+            json!("-1"),
+            json!("+5"),
+            json!("1.5"),
+            json!("abc"),
+            json!("999999999999999999"),
+            json!(5),
+            json!(true),
+        ] {
+            assert!(
+                validate_context_window_value(&invalid).is_err(),
+                "expected invalid value {invalid:?}"
+            );
+        }
+
+        assert!(normalize_credential_entry(
+            CredentialNamespace::Asr,
+            CONTEXT_WINDOW_ACCOUNT,
+            &json!("5"),
+        )
+        .is_err());
+        assert!(normalize_credential_entry(
+            CredentialNamespace::Omni,
+            CONTEXT_WINDOW_ACCOUNT,
+            &json!(""),
+        )
+        .is_err());
+    }
+
+    #[test]
+    fn upsert_channel_uses_core_defaults_and_respects_explicit_inherit_and_validation() {
+        let (root, host) = make_provider_test_host();
+
+        host.runtime.block_on(async {
+            let backend = &host.inner.backend;
+            let credentials = &host.inner.credentials;
+
+            // Invalid value on create must fail without creating a channel.
+            let bad = upsert_channel(
+                backend,
+                credentials,
+                json!({
+                    "kind": "llm",
+                    "providerType": "custom",
+                    "name": "Invalid Custom",
+                    "credentials": {
+                        CONTEXT_WINDOW_ACCOUNT: "61"
+                    }
+                }),
+            )
+            .await;
+            assert!(bad.is_err());
+            assert!(credentials
+                .list_channels(ChannelKind::Llm)
+                .await
+                .unwrap()
+                .is_empty());
+
+            // Omitting the key on create lets Core seed default 0 for custom/lmstudio.
+            let created_custom = upsert_channel(
+                backend,
+                credentials,
+                json!({
+                    "kind": "llm",
+                    "providerType": "custom",
+                    "name": "Custom Default",
+                    "credentials": {
+                        "ark.endpoint": "http://localhost:1234/v1",
+                        "ark.model_id": "small-model"
+                    }
+                }),
+            )
+            .await
+            .unwrap();
+            let custom_id = created_custom["channelId"].as_str().unwrap().to_owned();
+            assert_eq!(
+                read_context_window(credentials, &custom_id)
+                    .await
+                    .as_deref(),
+                Some("0")
+            );
+            let custom_row = created_custom["providers"]["llm"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|row| row["id"] == custom_id)
+                .unwrap();
+            assert_eq!(custom_row["configuration"][CONTEXT_WINDOW_ACCOUNT], "0");
+            assert_eq!(
+                created_custom["providers"]["llmDefaultContextWindowMinutes"]["custom"],
+                0
+            );
+            assert_eq!(
+                created_custom["providers"]["llmDefaultContextWindowMinutes"]["lmstudio"],
+                0
+            );
+            assert_eq!(
+                created_custom["providers"]["polishContextWindowMinutes"],
+                backend.get_preferences().polish_context_window_minutes
+            );
+
+            // Explicit blank on create deletes Core's seeded default so the channel inherits global.
+            let created_inherit = upsert_channel(
+                backend,
+                credentials,
+                json!({
+                    "kind": "llm",
+                    "providerType": "custom",
+                    "name": "Custom Inherit",
+                    "credentials": {
+                        "ark.endpoint": "http://localhost:1234/v1",
+                        "ark.model_id": "large-model",
+                        CONTEXT_WINDOW_ACCOUNT: ""
+                    }
+                }),
+            )
+            .await
+            .unwrap();
+            let inherit_id = created_inherit["channelId"].as_str().unwrap().to_owned();
+            assert_eq!(read_context_window(credentials, &inherit_id).await, None);
+
+            // OpenAI without explicit value remains unset (inherits global).
+            let created_openai = upsert_channel(
+                backend,
+                credentials,
+                json!({
+                    "kind": "llm",
+                    "providerType": "openai",
+                    "name": "OpenAI",
+                    "credentials": {
+                        "ark.model_id": "gpt-4o-mini"
+                    }
+                }),
+            )
+            .await
+            .unwrap();
+            let openai_id = created_openai["channelId"].as_str().unwrap().to_owned();
+            assert_eq!(read_context_window(credentials, &openai_id).await, None);
+
+            // set_channel_credential rejects invalid values and updates/clears valid ones.
+            assert!(set_channel_credential(
+                backend,
+                json!({
+                    "kind": "llm",
+                    "channelId": custom_id,
+                    "account": CONTEXT_WINDOW_ACCOUNT,
+                    "value": "99"
+                })
+            )
+            .await
+            .is_err());
+            assert_eq!(
+                read_context_window(credentials, &custom_id)
+                    .await
+                    .as_deref(),
+                Some("0")
+            );
+
+            set_channel_credential(
+                backend,
+                json!({
+                    "kind": "llm",
+                    "channelId": custom_id,
+                    "account": CONTEXT_WINDOW_ACCOUNT,
+                    "value": "12"
+                }),
+            )
+            .await
+            .unwrap();
+            assert_eq!(
+                read_context_window(credentials, &custom_id)
+                    .await
+                    .as_deref(),
+                Some("12")
+            );
+
+            set_channel_credential(
+                backend,
+                json!({
+                    "kind": "llm",
+                    "channelId": custom_id,
+                    "account": CONTEXT_WINDOW_ACCOUNT,
+                    "value": ""
+                }),
+            )
+            .await
+            .unwrap();
+            assert_eq!(read_context_window(credentials, &custom_id).await, None);
+        });
+
+        host.shutdown();
+        let _ = std::fs::remove_dir_all(root);
+    }
 }

@@ -601,6 +601,13 @@ extension ProviderKind: Identifiable {
 // MARK: - High-Configuration Native Sheet for Add / Edit Provider
 
 private struct ProviderEditorSheet: View {
+  private enum ContextWindowMode: String, Hashable {
+    case useDefault
+    case inheritGlobal
+    case off
+    case custom
+  }
+
   let kind: ProviderKind
   let existing: DeveloperChannel?
   let descriptors: [DeveloperProvider]
@@ -614,6 +621,8 @@ private struct ProviderEditorSheet: View {
   @State private var apiKey = ""
   @State private var volcengineAppKey = ""
   @State private var volcengineAccessKey = ""
+  @State private var contextWindowMode: ContextWindowMode
+  @State private var contextWindowMinutesText: String
   @State private var maskAPIKey = false
   @State private var activateOnSave = true
   @State private var fetchedModels: [String] = []
@@ -642,6 +651,18 @@ private struct ProviderEditorSheet: View {
     _name = State(initialValue: existing?.name ?? "")
     _endpoint = State(initialValue: existing?.endpoint ?? defaultDescriptor?.defaultEndpoint ?? "")
     _model = State(initialValue: existing?.model ?? defaultDescriptor?.defaultModel ?? "")
+    if let existing, kind == .llm {
+      if let minutes = existing.polishContextWindowMinutes {
+        _contextWindowMode = State(initialValue: minutes == 0 ? .off : .custom)
+        _contextWindowMinutesText = State(initialValue: String(minutes))
+      } else {
+        _contextWindowMode = State(initialValue: .inheritGlobal)
+        _contextWindowMinutesText = State(initialValue: "")
+      }
+    } else {
+      _contextWindowMode = State(initialValue: .useDefault)
+      _contextWindowMinutesText = State(initialValue: "")
+    }
     _fetchedModels = State(initialValue: existing.flatMap { providers.cachedModels(for: kind, id: $0.id) } ?? [])
   }
 
@@ -663,15 +684,88 @@ private struct ProviderEditorSheet: View {
     kind == .asr && selectedProviderType == "volcengine"
   }
 
+  private var defaultContextWindowLabel: String {
+    let defaultLimit = providers.configuration.defaultPolishContextWindowMinutes(for: selectedProviderType)
+    if defaultLimit == 0 {
+      return NSLocalizedString("默认（关闭）", comment: "")
+    }
+    if let defaultLimit {
+      return String(format: NSLocalizedString("默认（%lld 分钟）", comment: ""), Int64(defaultLimit))
+    }
+    return NSLocalizedString("默认（继承全局）", comment: "")
+  }
+
+  private var contextWindowValidationError: String? {
+    guard kind == .llm, contextWindowMode == .custom else { return nil }
+    switch PolishContextWindowPolicy.validateInput(contextWindowMinutesText) {
+    case .success:
+      return nil
+    case .failure(let error):
+      return error.localizedDescription
+    }
+  }
+
+  private var resolvedPolishContextWindowOverride: PolishContextWindowOverride? {
+    guard kind == .llm else { return .unchanged }
+    switch contextWindowMode {
+    case .useDefault:
+      return .unchanged
+    case .inheritGlobal:
+      return .inheritGlobal
+    case .off:
+      return .minutes(0)
+    case .custom:
+      switch PolishContextWindowPolicy.validateInput(contextWindowMinutesText) {
+      case .success(let value):
+        return value.map(PolishContextWindowOverride.minutes) ?? .inheritGlobal
+      case .failure:
+        return nil
+      }
+    }
+  }
+
+  private var contextWindowStatusHint: String {
+    let global = providers.configuration.polishContextWindowMinutes
+    let selectedMinutes: Int?
+    switch contextWindowMode {
+    case .useDefault:
+      selectedMinutes = providers.configuration.defaultPolishContextWindowMinutes(for: selectedProviderType)
+    case .inheritGlobal:
+      selectedMinutes = nil
+    case .off:
+      selectedMinutes = 0
+    case .custom:
+      selectedMinutes = (try? PolishContextWindowPolicy.validateInput(contextWindowMinutesText).get()) ?? nil
+    }
+    let effective = PolishContextWindowPolicy.effectiveMinutes(global: global, channel: selectedMinutes)
+    if global == 0 {
+      return NSLocalizedString("全局已关闭，当前实际关闭（0 分钟）", comment: "")
+    }
+    if selectedMinutes == 0 {
+      return NSLocalizedString("当前渠道已关闭（0 分钟）", comment: "")
+    }
+    if let global, let selectedMinutes, selectedMinutes > global {
+      return String(format: NSLocalizedString("受全局上限限制，实际生效 %lld 分钟", comment: ""), Int64(global))
+    }
+    if let effective {
+      return String(format: NSLocalizedString("实际生效上限：%lld 分钟", comment: ""), Int64(effective))
+    }
+    return NSLocalizedString("留空继承全局，0 关闭，1–60 分钟", comment: "")
+  }
+
   private var hasUnsavedChanges: Bool {
     if !apiKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return true }
     if !volcengineAppKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return true }
     if !volcengineAccessKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return true }
     if let existing {
+      let initialContextWindow = existing.polishContextWindowMinutes.map(PolishContextWindowOverride.minutes) ?? .inheritGlobal
+      let contextWindowChanged = kind == .llm && resolvedPolishContextWindowOverride != initialContextWindow
       return name != (existing.name ?? "")
         || endpoint != existing.endpoint
         || model != existing.model
+        || contextWindowChanged
     }
+    if kind == .llm && contextWindowMode != .useDefault { return true }
     return !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
       || !endpoint.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
   }
@@ -771,6 +865,40 @@ private struct ProviderEditorSheet: View {
           }
         }
         .listRowBackground(AppDesign.surface)
+
+        if kind == .llm {
+          Section {
+            Picker("历史记录", selection: $contextWindowMode) {
+              if existing == nil {
+                Text(defaultContextWindowLabel).tag(ContextWindowMode.useDefault)
+              }
+              Text("继承全局").tag(ContextWindowMode.inheritGlobal)
+              Text("关闭（0 分钟）").tag(ContextWindowMode.off)
+              Text("自定义（1–60 分钟）").tag(ContextWindowMode.custom)
+            }
+            .pickerStyle(.menu)
+            .accessibilityIdentifier("providerEditor.contextWindowMode")
+
+            if contextWindowMode == .custom {
+              TextField("1–60 分钟", text: $contextWindowMinutesText)
+                .font(.body.monospaced())
+                .keyboardType(.numberPad)
+                .autocorrectionDisabled()
+                .accessibilityIdentifier("providerEditor.contextWindowMinutes")
+            }
+
+            FieldMessageSlot(
+              error: contextWindowValidationError,
+              hint: contextWindowStatusHint,
+              lines: 2
+            )
+          } header: {
+            Text("润色历史上限")
+          } footer: {
+            Text("小模型可能误带入上一轮历史内容；本渠道仅在全局上限内生效（取较小值），不会绕过全局关闭。")
+          }
+          .listRowBackground(AppDesign.surface)
+        }
 
         Section("API 密钥") {
           if isVolcengineASR {
@@ -894,7 +1022,11 @@ private struct ProviderEditorSheet: View {
           Button("保存") {
             Task { await save() }
           }
-          .disabled(saving || (!isVolcengineASR && model.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty))
+          .disabled(
+            saving
+              || (!isVolcengineASR && model.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+              || contextWindowValidationError != nil
+          )
         }
       }
     }
@@ -929,6 +1061,13 @@ private struct ProviderEditorSheet: View {
   }
 
   private func save() async {
+    guard let contextWindowOverride = resolvedPolishContextWindowOverride else {
+      dialogAPI.showToast(
+        contextWindowValidationError ?? PolishContextWindowPolicy.ValidationError.invalidRange.localizedDescription,
+        tone: .error
+      )
+      return
+    }
     saving = true
     defer { saving = false }
     do {
@@ -949,6 +1088,7 @@ private struct ProviderEditorSheet: View {
         model: model,
         apiKey: isVolcengineASR || trimmedKey.isEmpty ? nil : trimmedKey,
         extraCredentials: extraCredentials,
+        polishContextWindow: contextWindowOverride,
         activate: activateOnSave
       )
       dialogAPI.showToast("已保存并同步至键盘", tone: .success)

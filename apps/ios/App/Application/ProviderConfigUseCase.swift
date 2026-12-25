@@ -188,6 +188,7 @@ final class ProviderConfigUseCase: ObservableObject {
     model: String,
     apiKey: String? = nil,
     extraCredentials: [String: String] = [:],
+    polishContextWindow: PolishContextWindowOverride = .unchanged,
     activate: Bool = false
   ) async throws {
     let cleanEndpoint = endpoint.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -213,9 +214,25 @@ final class ProviderConfigUseCase: ObservableObject {
     }
     for (account, rawValue) in extraCredentials {
       let trimmed = rawValue.trimmingCharacters(in: .whitespacesAndNewlines)
-      if isEditingExisting || !trimmed.isEmpty {
+      if account == PolishContextWindowPolicy.account {
+        guard kind == .llm else { throw PolishContextWindowPolicy.ValidationError.invalidRange }
+        let parsed = try PolishContextWindowPolicy.validateInput(trimmed).get()
+        credentialsMap[account] = parsed.map(String.init) ?? ""
+      } else if isEditingExisting || !trimmed.isEmpty {
         credentialsMap[account] = trimmed
       }
+    }
+    switch polishContextWindow {
+    case .unchanged:
+      break
+    case .inheritGlobal:
+      guard kind == .llm else { throw PolishContextWindowPolicy.ValidationError.invalidRange }
+      credentialsMap[PolishContextWindowPolicy.account] = ""
+    case .minutes(let minutes):
+      guard kind == .llm, PolishContextWindowPolicy.range.contains(minutes) else {
+        throw PolishContextWindowPolicy.ValidationError.invalidRange
+      }
+      credentialsMap[PolishContextWindowPolicy.account] = String(minutes)
     }
 
     var payload: [String: Any] = [
@@ -513,6 +530,9 @@ final class ProviderConfigUseCase: ObservableObject {
         let rawType = providerType?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         // Legacy fallback: only use channel ID when protocol metadata is missing or blank.
         let resolvedType = rawType.isEmpty ? id : rawType
+        let contextWindowMinutes = resolvedKind == .llm
+          ? PolishContextWindowPolicy.parseStoredValue(configuration?[PolishContextWindowPolicy.account])
+          : nil
         return DeveloperChannel(
           id: id,
           kind: resolvedKind,
@@ -523,7 +543,8 @@ final class ProviderConfigUseCase: ObservableObject {
           hasAPIKey: hasSecret ?? (isLocal == true),
           supported: true,
           isLocal: isLocal,
-          enabled: enabled
+          enabled: enabled,
+          polishContextWindowMinutes: contextWindowMinutes
         )
       }
     }
@@ -539,6 +560,8 @@ final class ProviderConfigUseCase: ObservableObject {
       let autoPolishEnabled: Bool
       let canPolish: Bool
       let canTranslate: Bool
+      let polishContextWindowMinutes: Int?
+      let llmDefaultContextWindowMinutes: [String: Int]?
     }
 
     if let wire = try? JSONDecoder().decode(CoreWireProviders.self, from: data) {
@@ -563,7 +586,9 @@ final class ProviderConfigUseCase: ObservableObject {
           asrConfigured: activeAsrConfigured,
           llmConfigured: activeLlmConfigured || (!isMulti && wire.canPolish),
           omniConfigured: activeOmniConfigured || (isMulti && wire.canPolish)
-        )
+        ),
+        polishContextWindowMinutes: wire.polishContextWindowMinutes,
+        llmDefaultContextWindowMinutes: wire.llmDefaultContextWindowMinutes ?? [:]
       )
     }
 

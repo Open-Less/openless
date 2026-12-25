@@ -19,6 +19,65 @@ nonisolated enum ProviderKind: String, Codable, CaseIterable, Sendable {
   case omni
 }
 
+nonisolated enum PolishContextWindowPolicy {
+  static let account = "ark.polish_context_window_minutes"
+  static let range: ClosedRange<Int> = 0...60
+
+  static func parseStoredValue(_ raw: String?) -> Int? {
+    guard let trimmed = raw?.trimmingCharacters(in: .whitespacesAndNewlines),
+          !trimmed.isEmpty,
+          trimmed.utf8.allSatisfy({ (48...57).contains($0) }),
+          let value = Int(trimmed),
+          range.contains(value) else {
+      return nil
+    }
+    return value
+  }
+
+  static func validateInput(_ raw: String) -> Result<Int?, ValidationError> {
+    let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+    if trimmed.isEmpty {
+      return .success(nil)
+    }
+    guard trimmed.utf8.allSatisfy({ (48...57).contains($0) }),
+          let value = Int(trimmed),
+          range.contains(value) else {
+      return .failure(.invalidRange)
+    }
+    return .success(value)
+  }
+
+  static func effectiveMinutes(global: Int?, channel: Int?) -> Int? {
+    switch (global, channel) {
+    case let (.some(g), .some(c)): return min(max(g, 0), max(c, 0))
+    case let (.some(g), .none): return max(g, 0)
+    case let (.none, .some(c)): return max(c, 0)
+    case (.none, .none): return nil
+    }
+  }
+
+  nonisolated enum ValidationError: Error, LocalizedError, Equatable, Sendable {
+    case invalidRange
+
+    var errorDescription: String? {
+      switch self {
+      case .invalidRange:
+        NSLocalizedString("请输入 0 到 60 之间的整数（留空继承全局）", comment: "")
+      }
+    }
+  }
+}
+
+/// Tri-state override for LLM `ark.polish_context_window_minutes`.
+/// - `.unchanged`: omit the key (preserves Core default on creation, keeps stored value on edit).
+/// - `.inheritGlobal`: send `""` (clears stored value, including Core's default on creation).
+/// - `.minutes(Int)`: validate `0...60` and send canonical decimal string.
+nonisolated enum PolishContextWindowOverride: Equatable, Sendable {
+  case unchanged
+  case inheritGlobal
+  case minutes(Int)
+}
+
 nonisolated struct DeveloperChannel: Codable, Identifiable, Equatable, Hashable, Sendable {
   let id: String
   let kind: ProviderKind?
@@ -31,9 +90,11 @@ nonisolated struct DeveloperChannel: Codable, Identifiable, Equatable, Hashable,
   let isLocal: Bool?
   let isRealtime: Bool?
   let enabled: Bool?
+  let polishContextWindowMinutes: Int?
 
   private enum CodingKeys: String, CodingKey {
     case id, kind, providerType, name, endpoint, model, hasAPIKey, supported, isLocal, isRealtime, enabled
+    case polishContextWindowMinutes
   }
 
   init(
@@ -47,7 +108,8 @@ nonisolated struct DeveloperChannel: Codable, Identifiable, Equatable, Hashable,
     supported: Bool? = true,
     isLocal: Bool? = nil,
     isRealtime: Bool? = nil,
-    enabled: Bool? = nil
+    enabled: Bool? = nil,
+    polishContextWindowMinutes: Int? = nil
   ) {
     self.id = id
     self.kind = kind
@@ -60,6 +122,7 @@ nonisolated struct DeveloperChannel: Codable, Identifiable, Equatable, Hashable,
     self.isLocal = isLocal
     self.isRealtime = isRealtime
     self.enabled = enabled
+    self.polishContextWindowMinutes = polishContextWindowMinutes
   }
 
   init(from decoder: Decoder) throws {
@@ -79,6 +142,7 @@ nonisolated struct DeveloperChannel: Codable, Identifiable, Equatable, Hashable,
     isLocal = try c.decodeIfPresent(Bool.self, forKey: .isLocal)
     isRealtime = try c.decodeIfPresent(Bool.self, forKey: .isRealtime)
     enabled = try c.decodeIfPresent(Bool.self, forKey: .enabled)
+    polishContextWindowMinutes = try c.decodeIfPresent(Int.self, forKey: .polishContextWindowMinutes)
   }
 
   var isEnabled: Bool {
@@ -207,6 +271,56 @@ nonisolated struct DeveloperConfiguration: Codable, Equatable, Sendable {
   let providerDescriptors: [DeveloperProvider]
   let omniConfigurations: [DeveloperChannel]
   let credentialsStatus: Credentials
+  let polishContextWindowMinutes: Int?
+  let llmDefaultContextWindowMinutes: [String: Int]
+
+  private enum CodingKeys: String, CodingKey {
+    case developerMode, preferences, polishEnabled, channels, active
+    case providerDescriptors, omniConfigurations, credentialsStatus
+    case polishContextWindowMinutes, llmDefaultContextWindowMinutes
+  }
+
+  init(
+    developerMode: Bool,
+    preferences: Preferences,
+    polishEnabled: Bool,
+    channels: Channels,
+    active: Active,
+    providerDescriptors: [DeveloperProvider],
+    omniConfigurations: [DeveloperChannel],
+    credentialsStatus: Credentials,
+    polishContextWindowMinutes: Int? = nil,
+    llmDefaultContextWindowMinutes: [String: Int] = [:]
+  ) {
+    self.developerMode = developerMode
+    self.preferences = preferences
+    self.polishEnabled = polishEnabled
+    self.channels = channels
+    self.active = active
+    self.providerDescriptors = providerDescriptors
+    self.omniConfigurations = omniConfigurations
+    self.credentialsStatus = credentialsStatus
+    self.polishContextWindowMinutes = polishContextWindowMinutes
+    self.llmDefaultContextWindowMinutes = llmDefaultContextWindowMinutes
+  }
+
+  init(from decoder: Decoder) throws {
+    let c = try decoder.container(keyedBy: CodingKeys.self)
+    developerMode = try c.decode(Bool.self, forKey: .developerMode)
+    preferences = try c.decode(Preferences.self, forKey: .preferences)
+    polishEnabled = try c.decode(Bool.self, forKey: .polishEnabled)
+    channels = try c.decode(Channels.self, forKey: .channels)
+    active = try c.decode(Active.self, forKey: .active)
+    providerDescriptors = try c.decode([DeveloperProvider].self, forKey: .providerDescriptors)
+    omniConfigurations = try c.decode([DeveloperChannel].self, forKey: .omniConfigurations)
+    credentialsStatus = try c.decode(Credentials.self, forKey: .credentialsStatus)
+    polishContextWindowMinutes = try c.decodeIfPresent(Int.self, forKey: .polishContextWindowMinutes)
+    llmDefaultContextWindowMinutes = try c.decodeIfPresent([String: Int].self, forKey: .llmDefaultContextWindowMinutes) ?? [:]
+  }
+
+  func defaultPolishContextWindowMinutes(for providerType: String) -> Int? {
+    llmDefaultContextWindowMinutes[providerType.trimmingCharacters(in: .whitespacesAndNewlines)]
+  }
 
   var isOmni: Bool {
     preferences.multimodalPipelineEnabled || preferences.pipelineMode == "multimodal"

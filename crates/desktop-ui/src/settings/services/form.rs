@@ -1,5 +1,5 @@
 use super::{
-    editor::{Editor, Scope, masked},
+    editor::{self, Editor, Scope, masked},
     *,
 };
 use gpui_component::{Disableable, input::Input};
@@ -855,6 +855,99 @@ impl Workspace {
                 },
             )
     }
+    fn context_window_control(&self, editor: &Editor, cx: &Context<Self>) -> Div {
+        let key = openless_core::llm_protocol::CONTEXT_WINDOW_ACCOUNT;
+        let Some(field) = editor.fields.get(key) else {
+            return div();
+        };
+        let p = self.p;
+        let raw = editor.value(key, cx);
+        let parsed = editor::parse_context_window_limit(&raw);
+        let global = self.prefs.polish_context_window_minutes;
+        let inherit_label = self.context_window_inherit_label();
+        let off_label = self.t("settings.providers.contextWindowOff");
+        let mut choices: Vec<(String, SharedString)> =
+            vec![(String::new(), inherit_label), ("0".into(), off_label)];
+        for minutes in editor::CONTEXT_WINDOW_PRESETS {
+            choices.push((
+                minutes.to_string(),
+                self.lang.fmt(
+                    "settings.providers.contextWindowMinutes",
+                    &[("minutes", minutes.to_string())],
+                ),
+            ));
+        }
+        let current_choice = parsed.ok();
+        let options: Vec<(SharedString, bool)> = choices
+            .iter()
+            .map(|(value, label_text)| {
+                let selected = current_choice
+                    .is_some_and(|limit| editor::format_context_window_limit(limit) == *value);
+                (label_text.clone(), selected)
+            })
+            .collect();
+        let button_label = options
+            .iter()
+            .find(|(_, selected)| *selected)
+            .map(|(label_text, _)| label_text.clone())
+            .unwrap_or_else(|| match current_choice {
+                Some(Some(minutes)) => self.lang.fmt(
+                    "settings.providers.contextWindowMinutes",
+                    &[("minutes", minutes.to_string())],
+                ),
+                _ => "—".into(),
+            });
+        let values: Vec<String> = choices.into_iter().map(|(value, _)| value).collect();
+        let input = Input::new(field)
+            .h(dp(37.))
+            .rounded(radius::inner(radius::CARD, 16.))
+            .text_size(dp(13.))
+            .disabled(editor.blocked());
+        let controls = row()
+            .gap(dp(8.))
+            .child(crate::access::input(
+                div().min_w_0().flex_1().child(input),
+                field,
+                self.t("settings.providers.contextWindowLabel"),
+                false,
+                editor.blocked(),
+            ))
+            .child(self.picker(
+                "context-window",
+                button_label,
+                options,
+                cx,
+                move |s, index, w, cx| {
+                    s.set_context_window_choice(values[index].clone(), w, cx);
+                },
+            ));
+        let effective_note = match current_choice {
+            Some(Some(minutes)) if minutes > 0 && global == 0 => {
+                Some(self.t("settings.providers.contextWindowGlobalOff"))
+            }
+            Some(Some(minutes)) if global > 0 && minutes > global => Some(self.lang.fmt(
+                "settings.providers.contextWindowCappedByGlobal",
+                &[("minutes", global.to_string())],
+            )),
+            _ => None,
+        };
+        col()
+            .gap(dp(5.))
+            .flex_shrink_0()
+            .child(
+                label(self.t("settings.providers.contextWindowLabel"), 13., p.text)
+                    .font_weight(FontWeight::MEDIUM),
+            )
+            .child(controls)
+            .child(paragraph(
+                self.t("settings.providers.contextWindowHint"),
+                12.,
+                p.muted,
+            ))
+            .when_some(effective_note, |d, note| {
+                d.child(paragraph(note, 12., p.muted))
+            })
+    }
     fn channel_fieldset(&self, editor: &Editor, cx: &Context<Self>) -> Div {
         if editor.scope == Scope::Suite {
             return self
@@ -998,6 +1091,13 @@ impl Workspace {
                 self.prefs.llm_thinking_enabled,
                 cx,
             ));
+        }
+        if editor.scope.kind() == Some(Kind::Llm)
+            && editor
+                .fields
+                .contains_key(openless_core::llm_protocol::CONTEXT_WINDOW_ACCOUNT)
+        {
+            sheet = sheet.child(self.context_window_control(editor, cx));
         }
         let test = editor.scope.kind().is_none_or(|k| list::verifiable(k, id));
         let running = editor.scope.kind().is_some_and(|k| {

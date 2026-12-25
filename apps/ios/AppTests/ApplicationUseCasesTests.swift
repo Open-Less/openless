@@ -406,6 +406,164 @@ nonisolated final class ApplicationUseCasesTests: XCTestCase {
     XCTAssertFalse(useCase.capabilities.canTranslate)
   }
 
+  @MainActor
+  func testPolishContextWindowPolicyAndProviderConfigWiring() async throws {
+    // Policy validation: blank inherits (nil), 0..60 allowed, invalid rejected.
+    XCTAssertEqual(try PolishContextWindowPolicy.validateInput("").get(), nil)
+    XCTAssertEqual(try PolishContextWindowPolicy.validateInput("   ").get(), nil)
+    XCTAssertEqual(try PolishContextWindowPolicy.validateInput("0").get(), 0)
+    XCTAssertEqual(try PolishContextWindowPolicy.validateInput("05").get(), 5)
+    XCTAssertEqual(try PolishContextWindowPolicy.validateInput("60").get(), 60)
+    for invalid in ["-1", "+5", "61", "1.5", "abc", "999999999999999999999"] {
+      XCTAssertThrowsError(try PolishContextWindowPolicy.validateInput(invalid).get(), invalid)
+    }
+    XCTAssertEqual(PolishContextWindowPolicy.effectiveMinutes(global: 0, channel: 15), 0)
+    XCTAssertEqual(PolishContextWindowPolicy.effectiveMinutes(global: 5, channel: 15), 5)
+    XCTAssertEqual(PolishContextWindowPolicy.effectiveMinutes(global: 15, channel: 5), 5)
+    XCTAssertEqual(PolishContextWindowPolicy.effectiveMinutes(global: 5, channel: nil), 5)
+    XCTAssertEqual(PolishContextWindowPolicy.effectiveMinutes(global: 5, channel: 0), 0)
+
+    let core = MockCoreControlPort()
+    let mailbox = MockVoiceMailboxPort()
+    let speech = MockNativeSpeechPort()
+    let useCase = ProviderConfigUseCase(core: core, mailbox: mailbox, speech: speech)
+
+    var capturedCredentials: [[String: String]] = []
+    core.handlers["listProviders"] = { _ in
+      try JSONSerialization.data(withJSONObject: [
+        "asr": [],
+        "llm": [
+          [
+            "id": "local-lmstudio",
+            "kind": "llm",
+            "name": "Local LM Studio",
+            "providerType": "lmstudio",
+            "enabled": true,
+            "isLocal": false,
+            "configured": true,
+            "hasSecret": false,
+            "configuration": [
+              "ark.endpoint": "http://localhost:1234/v1",
+              "ark.model_id": "qwen2.5-3b",
+              "ark.polish_context_window_minutes": "0",
+            ],
+          ],
+          [
+            "id": "legacy-openai",
+            "kind": "llm",
+            "name": "Legacy OpenAI",
+            "providerType": "openai",
+            "enabled": true,
+            "isLocal": false,
+            "configured": true,
+            "hasSecret": true,
+            "configuration": [
+              "ark.endpoint": "https://api.openai.com/v1",
+              "ark.model_id": "gpt-4o-mini",
+            ],
+          ],
+        ],
+        "omni": [],
+        "activeAsrProvider": "",
+        "activeLlmProvider": "local-lmstudio",
+        "activeOmniProvider": "",
+        "pipelineMode": "traditional",
+        "autoPolishEnabled": true,
+        "canPolish": true,
+        "canTranslate": true,
+        "polishContextWindowMinutes": 5,
+        "llmDefaultContextWindowMinutes": [
+          "custom": 0,
+          "custom_responses": 0,
+          "custom_messages": 0,
+          "lmstudio": 0,
+        ],
+      ])
+    }
+    core.handlers["upsertChannel"] = { payload in
+      capturedCredentials.append(payload["credentials"] as? [String: String] ?? [:])
+      return Data(#"{"channelId":"new-llm"}"#.utf8)
+    }
+
+    await useCase.refresh()
+    XCTAssertEqual(useCase.configuration.polishContextWindowMinutes, 5)
+    XCTAssertEqual(useCase.configuration.defaultPolishContextWindowMinutes(for: "custom"), 0)
+    XCTAssertEqual(useCase.configuration.defaultPolishContextWindowMinutes(for: "lmstudio"), 0)
+    XCTAssertNil(useCase.configuration.defaultPolishContextWindowMinutes(for: "openai"))
+    XCTAssertEqual(
+      useCase.configuration.channels.llm.first { $0.id == "local-lmstudio" }?.polishContextWindowMinutes,
+      0
+    )
+    XCTAssertNil(
+      useCase.configuration.channels.llm.first { $0.id == "legacy-openai" }?.polishContextWindowMinutes
+    )
+
+    // Create with .unchanged omits the key so Core keeps its default (0 for custom/lmstudio).
+    try await useCase.upsertChannel(
+      kind: .llm,
+      providerType: "custom",
+      name: "Custom Default",
+      endpoint: "http://localhost:1234/v1",
+      model: "small-model",
+      polishContextWindow: .unchanged
+    )
+    XCTAssertNil(capturedCredentials.last?[PolishContextWindowPolicy.account])
+
+    // Create with explicit .inheritGlobal sends "" so host clears Core's seeded default.
+    try await useCase.upsertChannel(
+      kind: .llm,
+      providerType: "custom",
+      name: "Custom Inherit",
+      endpoint: "http://localhost:1234/v1",
+      model: "large-model",
+      polishContextWindow: .inheritGlobal
+    )
+    XCTAssertEqual(capturedCredentials.last?[PolishContextWindowPolicy.account], "")
+
+    // Edit with explicit minutes sends canonical decimal string.
+    try await useCase.upsertChannel(
+      id: "local-lmstudio",
+      kind: .llm,
+      providerType: "lmstudio",
+      name: "Local LM Studio",
+      endpoint: "http://localhost:1234/v1",
+      model: "qwen2.5-3b",
+      polishContextWindow: .minutes(15)
+    )
+    XCTAssertEqual(capturedCredentials.last?[PolishContextWindowPolicy.account], "15")
+
+    // Invalid minutes or non-LLM namespace must throw before reaching Core.
+    let sentBeforeInvalid = capturedCredentials.count
+    do {
+      try await useCase.upsertChannel(
+        id: "local-lmstudio",
+        kind: .llm,
+        providerType: "lmstudio",
+        name: "Local LM Studio",
+        endpoint: "http://localhost:1234/v1",
+        model: "qwen2.5-3b",
+        polishContextWindow: .minutes(61)
+      )
+      XCTFail("Expected invalidRange error")
+    } catch let error as PolishContextWindowPolicy.ValidationError {
+      XCTAssertEqual(error, .invalidRange)
+    }
+    do {
+      try await useCase.upsertChannel(
+        kind: .asr,
+        providerType: "openai",
+        name: "ASR",
+        endpoint: "https://api.openai.com/v1",
+        model: "whisper-1",
+        polishContextWindow: .minutes(5)
+      )
+      XCTFail("Expected invalidRange error for non-LLM channel")
+    } catch let error as PolishContextWindowPolicy.ValidationError {
+      XCTAssertEqual(error, .invalidRange)
+    }
+    XCTAssertEqual(capturedCredentials.count, sentBeforeInvalid)
+  }
+
   // MARK: - ContentLibraryUseCase
 
   @MainActor
