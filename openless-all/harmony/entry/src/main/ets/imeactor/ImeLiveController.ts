@@ -153,6 +153,12 @@ export class ImeLiveController {
     await this.command({command:'edit_composition',position:pos,delete_before:deleted,text});
   }
   private formulaDraft(value:string):boolean{return /[0-9]/.test(value)&&/^[0-9.+*/()=\-]+$/.test(value);}
+  // Pure-digit drafts that exactly match a configured snippet trigger must
+  // reach the normal pro query/publish path (the actor resolves snippets
+  // there); the formula early-return in query() would otherwise swallow
+  // them. Unconfigured digits and non-digit formulas keep the formula
+  // path, and T9 pure digits already skip that return.
+  private configuredDigitSnippet(value:string):boolean{return /^[0-9]+$/.test(value)&&(this.proConfig.snippets||[]).some((s:LiveSnippet)=>s.trigger===value);}
   insertLiteral(text:string):void{if(this.blocked||!text||Array.from(text).length>4096)return;const focused=this.focus;this.sequence++;this.enqueue(async()=>{this.lastSpaceAt=0;if(focused!==this.focus)return;if(this.raw){this.render(this.raw,this.rows,'请先确认草稿');return;}this.literalDraft=true;this.raw=text;this.draftCursor=-1;await this.refresh(await this.capture());await this.command({command:'lock_and_commit',revision:this.revision,candidate:'0',learning:null},true);await this.drain(focused);});}
   private request: number = 0;
   private raw: string = '';
@@ -578,7 +584,7 @@ export class ImeLiveController {
   }
   private t9Source:string='';
   private async query(sequence:number,translate:boolean=true):Promise<void>{
-    if(this.formulaDraft(this.raw)&&(!this.proConfig.t9||/[^0-9]/.test(this.raw))){if(this.raw.endsWith('='))await this.command({command:'calculate'},true);return;}
+    if(this.formulaDraft(this.raw)&&(!this.proConfig.t9||/[^0-9]/.test(this.raw))&&!this.configuredDigitSnippet(this.raw)){if(this.raw.endsWith('='))await this.command({command:'calculate'},true);return;}
     if(!this.raw)this.draftCursor=-1;
     if(translate)await this.queueTranslation();if(!this.raw){await this.predict();return;}const source=this.raw;
     // Mixed Han + pinyin drafts (produced by an earlier segment adoption)
