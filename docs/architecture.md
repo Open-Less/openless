@@ -69,7 +69,7 @@ On macOS, floating panels use display-relative coordinates and the visible work 
 - Official builds keep the Beta profile and credential namespace. A development identity has its own data directory and credential scope. See the [isolated launch instructions](development/building.md#run-locally).
 - The [desktop document API](../crates/application/src/desktop_files.rs) reads and publishes `typography.json`, `desktop-onboarding.json` and `interface-boot.json` in the active profile. GPUI and the Linux command surface share validation and preserve unknown typography and onboarding fields. A successful Linux typography write sends the saved settings to GPUI. It does not requery history or cloud state.
 - [Style packs](../crates/core/src/style_pack_store.rs) retain their identifiers, separate prompts, icons, examples and origin metadata. The editor checks the saved revision before replacing a pack.
-- [Remote input](guides/remote-input.md) uses revocable browser sessions. The installed client still uses the existing sync service. [V2 migration](refactor/TASK_POOL.md) is pending. The marketplace no longer hosts legacy sync routes.
+- [Remote input](guides/remote-input.md) uses revocable browser sessions. The [V2 sync client](../crates/sync-client/) uses a [standalone envelope library](../crates/sync-protocol/). [Core](../crates/core/src/cloud_sync_e2ee/) owns consent, local state, and restore. The [service](../services/cloud-sync/) stores opaque checkpoints, encrypted deltas, and operation receipts. See [the V2 decision](refactor/ADR/0011-sync-v2.md) for compatibility and rollout.
 
 ## Mobile clients
 
