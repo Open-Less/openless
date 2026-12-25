@@ -28,6 +28,19 @@ import java.util.concurrent.TimeUnit
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34], application = android.app.Application::class)
 class IdiomLexiconTest {
+    @Test fun nativePromotionRequiresAnUnambiguousFullIdiomSpelling() {
+        val app = RuntimeEnvironment.getApplication()
+        var calls = 0
+        val decoder = ImeLiveRimeDecoder(app, initialize = { calls++ },
+            request = { _, _, _ -> calls++; JSONObject() }, executor = DirectExecutor())
+        assertEquals("按兵不动", decoder.localTerm("anbingbudong"))
+        assertEquals("哀兵必胜", decoder.localTerm("aibingbisheng"))
+        assertEquals("阿莫西林", decoder.localTerm("amxl"))
+        for (code in listOf("abbd", "mzys", "bufuzhongwang", "anbingbudon", "an'bingbudong"))
+            assertEquals(code, null, decoder.localTerm(code))
+        assertEquals(null, ImeLiveRimeDecoder(app, scheme = "microsoft").localTerm("anbingbudong"))
+        assertEquals(0, calls)
+    }
 
     /** Synchronous executor: the decoder runs on the calling thread when we drain
      * the captured task, keeping every assertion deterministic. */

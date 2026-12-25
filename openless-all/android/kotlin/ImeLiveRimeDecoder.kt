@@ -26,7 +26,11 @@ class ImeLiveRimeDecoder(context: Context, private val pinyin: Boolean = true, p
         if (!fullPinyinRecall) return null
         if (allowSavedPhrases) ImeLocalTerms.hitWord(app.imeOptions(), raw)?.let { return it }
         if (raw.length < IdiomLexicon.MIN_CODE_LETTERS || raw.any { it !in 'a'..'z' }) return null
-        return medicalLexicon.nativeLeader(raw)
+        medicalLexicon.nativeLeader(raw)?.let { return it }
+        // The shortest full spelling in the bundled idiom table has seven
+        // letters. Short initials must not displace ordinary native phrases.
+        if (raw.length < 7) return null
+        return idiomLexicon.lookup(raw).singleOrNull()?.takeIf { it.fullPinyin == raw }?.word
     }
     private data class Menu(val raw: String, val preedit: String, val partial: Map<String, String>, val whole: Set<String>, val next: Int?)
     override fun nextOffset(raw: String) = menu?.takeIf { it.raw == raw }?.next
@@ -139,9 +143,8 @@ class ImeLiveRimeDecoder(context: Context, private val pinyin: Boolean = true, p
     private val localT9WordsIndex: ImeChineseIndex? by lazy(LazyThreadSafetyMode.NONE) {
         runCatching { ImeChineseIndex("pinyin9") { name -> app.assets.open(name) } }.getOrNull()
     }
-    // Lazy + on-demand: construction reads no assets; lookup loads a single
-    // shard (bounded LRU) inside the Rime lane below. No preload of any kind.
-    private val idiomLexicon: IdiomLexicon.Lexicon by lazy(LazyThreadSafetyMode.NONE) {
+    // Both candidate workers share the lazy, bounded shard cache.
+    private val idiomLexicon: IdiomLexicon.Lexicon by lazy {
         IdiomLexicon.Lexicon(openShard = { c -> runCatching { app.assets.open("lexicon/idiom/shards/$c.tsv") }.getOrNull() })
     }
     // Shared by the native candidate actor and the legacy decoder worker.
