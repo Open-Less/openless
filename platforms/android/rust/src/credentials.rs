@@ -410,7 +410,8 @@ impl CredentialMetadataStore for Storage {
                     !matches!(
                         key.as_str(),
                         "providerType" | "order" | "enabled" | "lastTest"
-                    ) && !value.is_null()
+                    ) && !(kind == ChannelKind::Llm && key == "polishContextWindowMinutes")
+                        && !value.is_null()
                         && value.as_str().is_none_or(|s| !s.is_empty())
                 })
             }))
@@ -695,6 +696,10 @@ fn export_channel_accounts(
             ("ark.max_tokens", "maxTokens"),
             ("ark.thinking_budget", "thinkingBudget"),
             ("ark.service_tier", "serviceTier"),
+            (
+                openless_core::llm_protocol::CONTEXT_WINDOW_ACCOUNT,
+                "polishContextWindowMinutes",
+            ),
         ],
         SyncNamespace::Omni => &[
             ("omni.api_key", "apiKey"),
@@ -704,6 +709,11 @@ fn export_channel_accounts(
     };
     for &(account, key) in pairs {
         if let Some(value) = e[key].as_str() {
+            if account == openless_core::llm_protocol::CONTEXT_WINDOW_ACCOUNT
+                && value.trim().is_empty()
+            {
+                continue;
+            }
             accounts.insert(account.into(), value.into());
         }
     }
@@ -888,6 +898,7 @@ fn validate_metadata(e: &Value) -> Result<(), BackendError> {
         "maxTokens",
         "thinkingBudget",
         "serviceTier",
+        "polishContextWindowMinutes",
     ] {
         if !e[name].is_null() && !e[name].is_string() {
             return Err(failure());
@@ -953,6 +964,7 @@ fn field(key: &CredentialKey) -> Result<&'static str, BackendError> {
         (Llm, "ark.max_tokens") => "maxTokens",
         (Llm, "ark.thinking_budget") => "thinkingBudget",
         (Llm, "ark.service_tier") => "serviceTier",
+        (Llm, openless_core::llm_protocol::CONTEXT_WINDOW_ACCOUNT) => "polishContextWindowMinutes",
         _ => return unsupported(),
     })
 }
@@ -1059,6 +1071,10 @@ fn write_key(
                 return Err(invalid());
             }
             Some(json!(t))
+        }
+        Some(value) if key.account == openless_core::llm_protocol::CONTEXT_WINDOW_ACCOUNT => {
+            openless_core::llm_protocol::parse_context_limit(value)?
+                .map(|limit| json!(limit.to_string()))
         }
         Some(value) => {
             if openless_core::llm_protocol::CONFIG_ACCOUNTS.contains(&key.account.as_str()) {

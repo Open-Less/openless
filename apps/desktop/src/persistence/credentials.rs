@@ -33,12 +33,13 @@ pub(crate) use storage::{redacted_vault_error_message, VaultCommitFailure};
 use accounts::{
     active_llm_extra_headers_json, active_llm_temperature_string, active_omni_extra_headers_json,
     active_omni_temperature_string, apply_credential_metadata, channel_has_secrets,
-    configuration_snapshot_from_root, credential_metadata, llm_extra_headers_json,
-    llm_temperature_string, lookup_account, lookup_account_for, lookup_cloud_sync_custom_token,
-    lookup_marketplace_github_token, lookup_omni_account, omni_extra_headers_json,
-    omni_realtime_options_json, omni_temperature_string, parse_extra_headers_json,
-    parse_llm_temperature, parse_omni_extra_headers_for_provider, parse_omni_realtime_options,
-    resolved_active_asr_provider, set_llm_extra_headers_for_provider_in_root,
+    configuration_snapshot_from_root, credential_metadata, llm_context_window,
+    llm_extra_headers_json, llm_temperature_string, lookup_account, lookup_account_for,
+    lookup_cloud_sync_custom_token, lookup_marketplace_github_token, lookup_omni_account,
+    omni_extra_headers_json, omni_realtime_options_json, omni_temperature_string,
+    parse_extra_headers_json, parse_llm_temperature, parse_omni_extra_headers_for_provider,
+    parse_omni_realtime_options, resolved_active_asr_provider,
+    set_llm_context_window_for_provider_in_root, set_llm_extra_headers_for_provider_in_root,
     set_llm_temperature_for_provider_in_root, set_omni_realtime_options_in_root, write_account,
     write_cloud_sync_custom_token, write_marketplace_github_token, write_omni_account,
 };
@@ -1204,6 +1205,34 @@ impl CredentialsVault {
                 let target = id.unwrap_or_else(|| root.active.llm.clone());
                 set_llm_temperature_for_provider_in_root(root, &target, temperature);
                 Ok(true)
+            },
+        )
+    }
+
+    pub(crate) fn get_llm_context_window_async(
+        id: Option<String>,
+    ) -> BoxFuture<'static, Result<Option<String>>> {
+        read_credentials_async(move |root| {
+            let target = id.as_deref().unwrap_or(&root.active.llm);
+            Ok(llm_context_window(root, target))
+        })
+    }
+
+    pub(crate) fn set_llm_context_window_async(
+        id: Option<String>,
+        value: String,
+    ) -> BoxFuture<'static, Result<()>> {
+        let minutes = match openless_core::llm_protocol::parse_context_limit(&value) {
+            Ok(minutes) => minutes,
+            Err(error) => return Box::pin(async move { Err(error.into()) }),
+        };
+        mutate_credentials_async(
+            openless_core::credentials::ChangeOrigin::User,
+            move |root| {
+                let target = id.unwrap_or_else(|| root.active.llm.clone());
+                Ok(set_llm_context_window_for_provider_in_root(
+                    root, &target, minutes,
+                ))
             },
         )
     }

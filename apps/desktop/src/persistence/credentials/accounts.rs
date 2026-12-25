@@ -99,6 +99,44 @@ pub(super) fn set_llm_temperature_for_provider_in_root(
         .temperature = temperature;
 }
 
+pub(super) fn normalize_llm_context_window(value: Option<&str>) -> Option<String> {
+    value
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_string)
+}
+
+pub(super) fn llm_context_window(root: &CredsRoot, provider_id: &str) -> Option<String> {
+    root.providers
+        .llm
+        .get(provider_id)
+        .and_then(|entry| normalize_llm_context_window(entry.polishContextWindowMinutes.as_deref()))
+}
+
+pub(super) fn set_llm_context_window_for_provider_in_root(
+    root: &mut CredsRoot,
+    provider_id: &str,
+    minutes: Option<u32>,
+) -> bool {
+    let Some(value) = minutes.map(|value| value.to_string()) else {
+        let Some(entry) = root.providers.llm.get_mut(provider_id) else {
+            return false;
+        };
+        return entry.polishContextWindowMinutes.take().is_some();
+    };
+    let entry = root
+        .providers
+        .llm
+        .entry(provider_id.to_string())
+        .or_default();
+    let next = Some(value);
+    if entry.polishContextWindowMinutes == next {
+        return false;
+    }
+    entry.polishContextWindowMinutes = next;
+    true
+}
+
 pub(super) fn set_llm_extra_headers_for_provider_in_root(
     root: &mut CredsRoot,
     provider_id: &str,

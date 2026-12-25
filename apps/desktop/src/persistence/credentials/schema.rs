@@ -485,6 +485,8 @@ pub(super) struct CredsLlmEntry {
     pub(super) thinkingBudget: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(super) serviceTier: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) polishContextWindowMinutes: Option<String>,
     #[serde(flatten, default, skip_serializing_if = "BTreeMap::is_empty")]
     pub(super) extra: BTreeMap<String, Value>,
 }
@@ -508,6 +510,10 @@ impl fmt::Debug for CredsLlmEntry {
             .field("maxTokens", &self.maxTokens)
             .field("thinkingBudget", &self.thinkingBudget)
             .field("serviceTier", &self.serviceTier)
+            .field(
+                "polishContextWindowMinutes",
+                &self.polishContextWindowMinutes,
+            )
             .field("extra_keys", &self.extra.len())
             .finish()
     }
@@ -539,7 +545,15 @@ impl CredsLlmEntry {
     }
 
     pub(super) fn is_empty(&self) -> bool {
-        if self.channel.providerType.is_some() || !self.extra.is_empty() {
+        if self.channel.providerType.is_some()
+            || !self.extra.is_empty()
+            || !self
+                .polishContextWindowMinutes
+                .as_deref()
+                .unwrap_or("")
+                .trim()
+                .is_empty()
+        {
             return false;
         }
         self.has_no_content()

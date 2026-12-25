@@ -229,6 +229,12 @@ pub enum ChannelMutation {
         provider_type: String,
         name: String,
     },
+    /// Reserve an ID without making a new route available before provisioning finishes.
+    CreateDisabled {
+        kind: ChannelKind,
+        provider_type: String,
+        name: String,
+    },
     SetProviderType {
         kind: ChannelKind,
         id: String,
@@ -266,6 +272,26 @@ pub enum ChannelMutation {
     },
 }
 
+impl ChannelMutation {
+    pub fn kind(&self) -> ChannelKind {
+        match self {
+            ChannelMutation::ActivateLocalAsr { .. }
+            | ChannelMutation::RegisterExperimentalAsr { .. } => ChannelKind::Asr,
+            ChannelMutation::Create { kind, .. }
+            | ChannelMutation::CreateDisabled { kind, .. }
+            | ChannelMutation::SetProviderType { kind, .. }
+            | ChannelMutation::InvalidateTest { kind, .. }
+            | ChannelMutation::InvalidateTests { kind }
+            | ChannelMutation::DeleteIfBlank { kind, .. }
+            | ChannelMutation::Rename { kind, .. }
+            | ChannelMutation::Delete { kind, .. }
+            | ChannelMutation::SetEnabled { kind, .. }
+            | ChannelMutation::Reorder { kind, .. }
+            | ChannelMutation::RecordTest { kind, .. } => *kind,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ChannelMutationResult {
     Applied,
@@ -294,6 +320,19 @@ pub struct CredentialKey {
 }
 
 impl CredentialKey {
+    fn belongs_to_channel(&self, kind: ChannelKind, id: &str) -> bool {
+        let namespace = match kind {
+            ChannelKind::Asr => CredentialNamespace::Asr,
+            ChannelKind::Llm => CredentialNamespace::Llm,
+        };
+        self.namespace == namespace && self.provider_id.as_deref() == Some(id)
+    }
+
+    fn keeps_draft(&self, kind: ChannelKind, id: &str) -> bool {
+        self.belongs_to_channel(kind, id)
+            && self.account != crate::llm_protocol::CONTEXT_WINDOW_ACCOUNT
+    }
+
     pub fn new(
         namespace: CredentialNamespace,
         provider_id: Option<String>,
@@ -726,20 +765,8 @@ impl CredentialMetadata {
         mutation: ChannelMutation,
         has_credentials: impl Fn(&str) -> bool,
     ) -> Result<ChannelMutationResult, BackendError> {
-        let mutation_kind = match &mutation {
-            ChannelMutation::ActivateLocalAsr { .. }
-            | ChannelMutation::RegisterExperimentalAsr { .. } => ChannelKind::Asr,
-            ChannelMutation::Create { kind, .. }
-            | ChannelMutation::SetProviderType { kind, .. }
-            | ChannelMutation::InvalidateTest { kind, .. }
-            | ChannelMutation::InvalidateTests { kind }
-            | ChannelMutation::DeleteIfBlank { kind, .. }
-            | ChannelMutation::Rename { kind, .. }
-            | ChannelMutation::Delete { kind, .. }
-            | ChannelMutation::SetEnabled { kind, .. }
-            | ChannelMutation::Reorder { kind, .. }
-            | ChannelMutation::RecordTest { kind, .. } => *kind,
-        };
+        let mutation_kind = mutation.kind();
+        let provisioned = !matches!(mutation, ChannelMutation::CreateDisabled { .. });
         let slot = slot_for_kind(mutation_kind);
         let active = self
             .active_providers
@@ -750,7 +777,10 @@ impl CredentialMetadata {
             || active.is_empty()
             || self.channels.get(&mutation_kind).is_some_and(|channels| {
                 channels.iter().any(|channel| channel.id == active)
-                    || (matches!(&mutation, ChannelMutation::Create { .. }) && channels.is_empty())
+                    || (matches!(
+                        &mutation,
+                        ChannelMutation::Create { .. } | ChannelMutation::CreateDisabled { .. }
+                    ) && channels.is_empty())
                     || (!channels.is_empty()
                         && first_enabled_channel(channels).map(|channel| channel.id.as_str())
                             != Some(active.as_str()))
@@ -838,6 +868,11 @@ impl CredentialMetadata {
                 kind,
                 provider_type,
                 name,
+            }
+            | ChannelMutation::CreateDisabled {
+                kind,
+                provider_type,
+                name,
             } => {
                 let provider_type = provider_type.trim();
                 if provider_type.is_empty() {
@@ -859,7 +894,7 @@ impl CredentialMetadata {
                     id: id.clone(),
                     name: name.trim().to_string(),
                     provider_type: provider_type.to_string(),
-                    enabled: true,
+                    enabled: provisioned,
                     order,
                     last_test: None,
                 });
@@ -1110,16 +1145,31 @@ impl CredentialStore for InMemoryCredentialStore {
         &self,
         mutation: ChannelMutation,
     ) -> BoxFuture<'static, Result<ChannelMutationResult, BackendError>> {
-        let values = self.values.read().expect("credential values lock poisoned");
+        let kind = mutation.kind();
+        let deleted = match &mutation {
+            ChannelMutation::DeleteIfBlank { id, .. } | ChannelMutation::Delete { id, .. } => {
+                Some(id.clone())
+            }
+            _ => None,
+        };
+        let mut values = self
+            .values
+            .write()
+            .expect("credential values lock poisoned");
         let result = self
             .metadata
             .write()
             .expect("credential metadata lock poisoned")
             .apply_channel_mutation(mutation, |id| {
-                values
-                    .keys()
-                    .any(|key| key.provider_id.as_deref() == Some(id))
+                values.keys().any(|key| key.keeps_draft(kind, id))
             });
+        if let (
+            Some(id),
+            Ok(ChannelMutationResult::DeletedIfBlank(true) | ChannelMutationResult::Applied),
+        ) = (deleted, &result)
+        {
+            values.retain(|key, _| !key.belongs_to_channel(kind, &id));
+        }
         Box::pin(async move { result })
     }
 
@@ -1172,7 +1222,7 @@ impl CredentialMetadataStore for InMemoryCredentialStore {
 
     fn channel_has_secrets(
         &self,
-        _kind: ChannelKind,
+        kind: ChannelKind,
         channel_id: String,
     ) -> BoxFuture<'static, Result<bool, BackendError>> {
         let has_secrets = self
@@ -1180,7 +1230,7 @@ impl CredentialMetadataStore for InMemoryCredentialStore {
             .read()
             .expect("credential values lock poisoned")
             .keys()
-            .any(|key| key.provider_id.as_deref() == Some(channel_id.as_str()));
+            .any(|key| key.keeps_draft(kind, &channel_id));
         Box::pin(async move { Ok(has_secrets) })
     }
 }

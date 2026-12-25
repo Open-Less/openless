@@ -103,6 +103,7 @@ struct LegacyEntry {
     max_tokens: Option<String>,
     thinking_budget: Option<String>,
     service_tier: Option<String>,
+    polish_context_window_minutes: Option<String>,
 }
 
 impl Default for LegacyEntry {
@@ -136,6 +137,7 @@ impl Default for LegacyEntry {
             max_tokens: None,
             thinking_budget: None,
             service_tier: None,
+            polish_context_window_minutes: None,
         }
     }
 }
@@ -165,6 +167,7 @@ impl LegacyEntry {
             &self.max_tokens,
             &self.thinking_budget,
             &self.service_tier,
+            &self.polish_context_window_minutes,
         ]
         .into_iter()
         .any(|value| value.as_deref().is_some_and(|value| !value.is_empty()))
@@ -365,6 +368,7 @@ fn decode_entry(
             (MAX_TOKENS_ACCOUNT, entry.max_tokens),
             (THINKING_BUDGET_ACCOUNT, entry.thinking_budget),
             (SERVICE_TIER_ACCOUNT, entry.service_tier),
+            (CONTEXT_WINDOW_ACCOUNT, entry.polish_context_window_minutes),
         ]);
     }
     if namespace == CredentialNamespace::Asr {

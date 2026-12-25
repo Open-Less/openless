@@ -247,3 +247,54 @@ fn retiring_a_v1_generation_never_resolves_an_unscoped_key_to_the_active_provide
         "next-secret"
     );
 }
+
+#[test]
+fn context_window_account_round_trips_through_restore_and_omits_when_absent() {
+    let account = openless_core::llm_protocol::CONTEXT_WINDOW_ACCOUNT;
+    let root = tempfile::tempdir().unwrap();
+    let store = LinuxCredentialStore::open(root.path()).unwrap();
+    let wallet = Vault::default();
+    let make_snapshot = |with_limit: Option<&str>| {
+        let mut accounts = std::collections::BTreeMap::new();
+        accounts.insert(LLM_API_KEY_ACCOUNT.into(), "fixture-llm-secret".into());
+        if let Some(limit) = with_limit {
+            accounts.insert(account.into(), limit.into());
+        }
+        SyncCredentials {
+            channels: vec![SyncChannel {
+                id: "llm-one".into(),
+                namespace: SyncNamespace::Llm,
+                provider_type: "openai".into(),
+                name: "Primary".into(),
+                enabled: true,
+                order: 0,
+                active: true,
+                configuration: Default::default(),
+            }],
+            credentials: vec![SyncCredentialRecord {
+                channel_id: "llm-one".into(),
+                namespace: SyncNamespace::Llm,
+                accounts,
+            }],
+        }
+    };
+
+    let without = make_snapshot(None);
+    store.restore(without.clone(), &wallet).unwrap();
+    let exported = store.export_sync_credentials_with(&wallet).unwrap();
+    assert_eq!(exported.credentials, without.credentials);
+    assert!(!exported.credentials[0].accounts.contains_key(account));
+
+    let with = make_snapshot(Some("0"));
+    store.restore(with.clone(), &wallet).unwrap();
+    let reopened = LinuxCredentialStore::open(root.path()).unwrap();
+    let exported = reopened.export_sync_credentials_with(&wallet).unwrap();
+    assert_eq!(exported.credentials, with.credentials);
+    assert_eq!(
+        exported.credentials[0]
+            .accounts
+            .get(account)
+            .map(String::as_str),
+        Some("0")
+    );
+}

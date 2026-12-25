@@ -1,5 +1,6 @@
 use super::*;
 
+const LLM_CONTEXT_WINDOW_ACCOUNT: &str = openless_core::llm_protocol::CONTEXT_WINDOW_ACCOUNT;
 const LLM_EXTRA_HEADERS_ACCOUNT: &str = openless_core::credentials::LLM_EXTRA_HEADERS_ACCOUNT;
 const LLM_TEMPERATURE_ACCOUNT: &str = openless_core::credentials::LLM_TEMPERATURE_ACCOUNT;
 const OMNI_EXTRA_HEADERS_ACCOUNT: &str = openless_core::credentials::OMNI_EXTRA_HEADERS_ACCOUNT;
@@ -379,6 +380,9 @@ fn read_vault_credential_async(
                 account.to_string(),
             )
         }
+        (openless_core::CredentialNamespace::Llm, LLM_CONTEXT_WINDOW_ACCOUNT) => {
+            CredentialsVault::get_llm_context_window_async(key.provider_id.clone())
+        }
         (openless_core::CredentialNamespace::Llm, LLM_EXTRA_HEADERS_ACCOUNT) => {
             CredentialsVault::get_llm_extra_headers_json_async(key.provider_id.clone())
         }
@@ -445,6 +449,12 @@ fn write_vault_credential_async(
             CredentialsVault::set_llm_protocol_option_async(
                 key.provider_id.clone(),
                 account.to_string(),
+                value.to_string(),
+            )
+        }
+        (openless_core::CredentialNamespace::Llm, LLM_CONTEXT_WINDOW_ACCOUNT) => {
+            CredentialsVault::set_llm_context_window_async(
+                key.provider_id.clone(),
                 value.to_string(),
             )
         }

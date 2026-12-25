@@ -127,8 +127,24 @@ pub(crate) async fn scoped_invocation(
     let id = ProviderChannelId::new(provider_id)?.into_inner();
     let protocol = ProviderType::new(provider_type)?.into_inner();
     let model = read_model(store, slot, Some(id.clone())).await?;
+    let context_limit_minutes = if slot == ProviderSlot::Llm {
+        let key = CredentialKey::new(
+            CredentialNamespace::Llm,
+            Some(id.clone()),
+            crate::llm_protocol::CONTEXT_WINDOW_ACCOUNT,
+        )?;
+        match optional(store.read(key).await)? {
+            None => None,
+            Some(value) => {
+                crate::llm_protocol::parse_context_limit(value.expose_secret()).unwrap_or(Some(0))
+            }
+        }
+    } else {
+        None
+    };
     Ok(ProviderInvocation {
         model,
+        context_limit_minutes,
         ..ProviderInvocation::new(id, protocol)
     })
 }

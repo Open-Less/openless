@@ -1217,6 +1217,7 @@ pub const LLM_ACCOUNTS: &[&str] = &[
     "ark.max_tokens",
     "ark.thinking_budget",
     "ark.service_tier",
+    crate::llm_protocol::CONTEXT_WINDOW_ACCOUNT,
 ];
 pub const OMNI_ACCOUNTS: &[&str] = &[
     "omni.api_key",
@@ -1250,6 +1251,7 @@ pub fn public_credential_account(namespace: SyncNamespace, account: &str) -> boo
                 | "ark.max_tokens"
                 | "ark.thinking_budget"
                 | "ark.service_tier"
+                | crate::llm_protocol::CONTEXT_WINDOW_ACCOUNT
         ) | (
             SyncNamespace::Omni,
             "omni.endpoint" | "omni.model" | "omni.temperature" | "omni.realtime_options"
@@ -1258,6 +1260,9 @@ pub fn public_credential_account(namespace: SyncNamespace, account: &str) -> boo
 }
 
 pub fn public_credential_value_safe(account: &str, value: &str) -> bool {
+    if account == crate::llm_protocol::CONTEXT_WINDOW_ACCOUNT {
+        return matches!(crate::llm_protocol::parse_context_limit(value), Ok(Some(_)));
+    }
     if !account.ends_with(".endpoint") {
         return true;
     }

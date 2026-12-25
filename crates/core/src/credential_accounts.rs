@@ -102,6 +102,7 @@ pub fn credential_key(
     provider: Option<String>,
 ) -> Result<CredentialKey, BackendError> {
     let namespace = if crate::llm_protocol::CONFIG_ACCOUNTS.contains(&account)
+        || account == crate::llm_protocol::CONTEXT_WINDOW_ACCOUNT
         || account == crate::credentials::LLM_EXTRA_HEADERS_ACCOUNT
         || account == crate::credentials::LLM_TEMPERATURE_ACCOUNT
     {

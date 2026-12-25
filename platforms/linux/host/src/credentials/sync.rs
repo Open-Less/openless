@@ -12,8 +12,8 @@ use std::sync::Arc;
 
 use openless_core::cloud_sync_e2ee_documents::DocumentError;
 use openless_core::credentials::{
-    ChangeOrigin, ChannelKind, ChannelMutation, CredentialKey, CredentialMetadata,
-    CredentialNamespace, ExclusivePermit, MutationPermit, ProviderSlot, SyncWriteGate,
+    ChangeOrigin, ChannelKind, CredentialKey, CredentialMetadata, CredentialNamespace,
+    ExclusivePermit, MutationPermit, ProviderSlot, SyncWriteGate,
 };
 use openless_core::{BackendError, BackendErrorCode};
 
@@ -269,23 +269,6 @@ impl<'a> SyncMutation<'a> {
                 error
             }
         })
-    }
-}
-
-pub(super) fn mutation_kind(mutation: &ChannelMutation) -> ChannelKind {
-    match mutation {
-        ChannelMutation::ActivateLocalAsr { .. }
-        | ChannelMutation::RegisterExperimentalAsr { .. } => ChannelKind::Asr,
-        ChannelMutation::Create { kind, .. }
-        | ChannelMutation::SetProviderType { kind, .. }
-        | ChannelMutation::InvalidateTest { kind, .. }
-        | ChannelMutation::InvalidateTests { kind }
-        | ChannelMutation::DeleteIfBlank { kind, .. }
-        | ChannelMutation::Rename { kind, .. }
-        | ChannelMutation::Delete { kind, .. }
-        | ChannelMutation::SetEnabled { kind, .. }
-        | ChannelMutation::Reorder { kind, .. }
-        | ChannelMutation::RecordTest { kind, .. } => *kind,
     }
 }
 

@@ -13,6 +13,31 @@ pub const MESSAGES_THINKING_ACCOUNT: &str = "ark.messages_thinking";
 pub const MAX_TOKENS_ACCOUNT: &str = "ark.max_tokens";
 pub const THINKING_BUDGET_ACCOUNT: &str = "ark.thinking_budget";
 pub const SERVICE_TIER_ACCOUNT: &str = "ark.service_tier";
+/// Channel privacy preference. Unlike request format options it applies to all LLM protocols.
+pub const CONTEXT_WINDOW_ACCOUNT: &str = "ark.polish_context_window_minutes";
+
+pub fn parse_context_limit(value: &str) -> Result<Option<u32>, BackendError> {
+    let value = value.trim();
+    if value.is_empty() {
+        return Ok(None);
+    }
+    value
+        .parse::<u32>()
+        .ok()
+        .filter(|minutes| *minutes <= 60 && value.bytes().all(|c| c.is_ascii_digit()))
+        .map(Some)
+        .ok_or_else(|| config_error("llmContextWindowInvalid"))
+}
+
+/// Applied at creation only. A missing field on an existing channel still inherits the global choice.
+pub fn default_channel_context_limit(provider_type: &str) -> Option<u32> {
+    matches!(
+        provider_type.trim(),
+        "custom" | "custom_responses" | "custom_messages" | "lmstudio"
+    )
+    .then_some(0)
+}
+
 pub const CONFIG_ACCOUNTS: [&str; 5] = [
     REQUEST_FORMAT_ACCOUNT,
     MESSAGES_THINKING_ACCOUNT,

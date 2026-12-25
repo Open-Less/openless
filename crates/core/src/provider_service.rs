@@ -443,6 +443,7 @@ impl ResolvedProvider {
         let invocation = ProviderInvocation {
             provider_id: self.provider_id.clone(),
             provider_type: self.provider_type.clone(),
+            context_limit_minutes: Some(0),
             model: self.model.clone().filter(|value| !value.trim().is_empty()),
             language: None,
             prompt: None,

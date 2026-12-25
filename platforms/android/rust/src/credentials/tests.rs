@@ -2596,3 +2596,169 @@ fn interrupted_old_temp_does_not_mask_the_only_usable_vault() {
         }
     }
 }
+
+#[test]
+fn context_window_limit_round_trips_validates_and_allows_blank_draft_cleanup() {
+    let account = openless_core::llm_protocol::CONTEXT_WINDOW_ACCOUNT;
+    let f = Fixture::new("context-window");
+    let legacy = f.create("llm", "openai");
+    assert!(f.read_root()["providers"]["llm"][&legacy]
+        .get("polishContextWindowMinutes")
+        .is_none());
+    let exported = f
+        .host
+        .runtime
+        .block_on(f.store.export_sync_credentials_readonly())
+        .unwrap();
+    let legacy_record = exported
+        .credentials
+        .iter()
+        .find(|record| record.namespace == SyncNamespace::Llm && record.channel_id == legacy)
+        .unwrap();
+    assert!(!legacy_record.accounts.contains_key(account));
+
+    // Works across LLM protocols and provider types, independent of CONFIG_ACCOUNTS.
+    let responses = f.create("llm", "custom_responses");
+    let messages = f.create("llm", "custom_messages");
+    for (id, value) in [(&legacy, "0"), (&responses, "15"), (&messages, "60")] {
+        f.put(id, account, value).unwrap();
+    }
+    f.call(
+        "rename_channel",
+        json!({"kind":"llm","id":legacy,"name":"Legacy Named"}),
+    )
+    .unwrap();
+    let f = f.restart();
+    for (id, expected) in [(&legacy, "0"), (&responses, "15"), (&messages, "60")] {
+        assert_eq!(
+            f.read_secret(CredentialNamespace::Llm, id, account)
+                .as_deref(),
+            Some(expected)
+        );
+    }
+    let exported = f
+        .host
+        .runtime
+        .block_on(f.store.export_sync_credentials_readonly())
+        .unwrap();
+    for (id, expected) in [(&legacy, "0"), (&responses, "15"), (&messages, "60")] {
+        let record = exported
+            .credentials
+            .iter()
+            .find(|record| record.namespace == SyncNamespace::Llm && record.channel_id == *id)
+            .unwrap();
+        assert_eq!(
+            record.accounts.get(account).map(String::as_str),
+            Some(expected)
+        );
+    }
+
+    // Invalid values and non-LLM namespaces fail closed without altering stored bytes.
+    let before = f.bytes();
+    for bad in ["61", "-1", "abc"] {
+        assert!(f.put(&legacy, account, bad).is_err());
+        assert_eq!(f.bytes(), before);
+    }
+    for ns in [CredentialNamespace::Asr, CredentialNamespace::Omni] {
+        let wrong_key = CredentialKey::new(ns, Some(legacy.clone()), account).unwrap();
+        assert!(f
+            .host
+            .runtime
+            .block_on(f.store.write(wrong_key, SecretValue::new("5")))
+            .is_err());
+        assert_eq!(f.bytes(), before);
+    }
+    assert!(validate_metadata(&json!({"polishContextWindowMinutes": 42})).is_err());
+    assert!(validate_metadata(&json!({})).is_ok());
+
+    // Empty/whitespace writes and remove_credential clear the key back to inherit.
+    let key =
+        CredentialKey::new(CredentialNamespace::Llm, Some(responses.clone()), account).unwrap();
+    f.host
+        .runtime
+        .block_on(f.store.write(key.clone(), SecretValue::new("   ")))
+        .unwrap();
+    assert!(f.read_root()["providers"]["llm"][&responses]
+        .get("polishContextWindowMinutes")
+        .is_none());
+    f.put(&responses, account, "12").unwrap();
+    f.host
+        .runtime
+        .block_on(f.store.write(key, SecretValue::new("")))
+        .unwrap();
+    assert!(f.read_root()["providers"]["llm"][&responses]
+        .get("polishContextWindowMinutes")
+        .is_none());
+    f.call(
+        "remove_credential",
+        json!({"account":account,"provider":messages}),
+    )
+    .unwrap();
+    assert!(f.read_root()["providers"]["llm"][&messages]
+        .get("polishContextWindowMinutes")
+        .is_none());
+
+    // Legacy empty strings are not exported as explicit overrides.
+    f.store
+        .storage
+        .mutate(|root| {
+            root["providers"]["llm"][&messages]["polishContextWindowMinutes"] = json!("");
+            Ok(((), true))
+        })
+        .unwrap();
+    let exported = f
+        .host
+        .runtime
+        .block_on(f.store.export_sync_credentials_readonly())
+        .unwrap();
+    let messages_record = exported
+        .credentials
+        .iter()
+        .find(|record| record.namespace == SyncNamespace::Llm && record.channel_id == messages)
+        .unwrap();
+    assert!(!messages_record.accounts.contains_key(account));
+
+    // A blank LLM draft carrying only this default key can still be cleaned up.
+    let draft = f
+        .call(
+            "create_channel",
+            json!({"kind":"llm","providerType":"openai","name":""}),
+        )
+        .unwrap()
+        .as_str()
+        .unwrap()
+        .to_owned();
+    f.put(&draft, account, "5").unwrap();
+    assert_eq!(
+        f.call("delete_channel_if_blank", json!({"kind":"llm","id":draft}))
+            .unwrap(),
+        true
+    );
+    assert!(f.read_root()["providers"]["llm"].get(&draft).is_none());
+
+    // Adding a real credential or a name prevents blank cleanup.
+    let non_blank = f
+        .call(
+            "create_channel",
+            json!({"kind":"llm","providerType":"openai","name":""}),
+        )
+        .unwrap()
+        .as_str()
+        .unwrap()
+        .to_owned();
+    f.put(&non_blank, account, "5").unwrap();
+    f.put(&non_blank, "ark.api_key", "fixture-secret").unwrap();
+    assert_eq!(
+        f.call(
+            "delete_channel_if_blank",
+            json!({"kind":"llm","id":non_blank})
+        )
+        .unwrap(),
+        false
+    );
+    assert_eq!(
+        f.call("delete_channel_if_blank", json!({"kind":"llm","id":legacy}))
+            .unwrap(),
+        false
+    );
+}

@@ -3,8 +3,8 @@ use std::collections::{BTreeMap, HashMap};
 use anyhow::{Context, Result};
 
 use super::accounts::{
-    parse_extra_headers_json, parse_llm_temperature, parse_omni_extra_headers_for_type,
-    parse_omni_realtime_options,
+    normalize_llm_context_window, parse_extra_headers_json, parse_llm_temperature,
+    parse_omni_extra_headers_for_type, parse_omni_realtime_options,
 };
 use super::schema::{
     ChannelMeta, CredsAsrEntry, CredsLlmEntry, CredsOmniEntry, CredsRoot, CHANNELS_SCHEMA_VERSION,
@@ -145,6 +145,14 @@ pub(super) fn export_sync_credentials_root(
             "ark.service_tier"=>serviceTier);
         if let Some(value) = entry.temperature {
             values.insert("ark.temperature".into(), value.to_string());
+        }
+        if let Some(value) =
+            normalize_llm_context_window(entry.polishContextWindowMinutes.as_deref())
+        {
+            values.insert(
+                openless_core::llm_protocol::CONTEXT_WINDOW_ACCOUNT.into(),
+                value,
+            );
         }
         if let Some(value) = canonical_headers(&entry.extraHeaders)? {
             values.insert("ark.extra_headers".into(), value);
@@ -400,13 +408,7 @@ pub(super) fn apply_sync_credentials_root(
                     ),
                     ..Default::default()
                 };
-                for key in [
-                    "ark.request_format",
-                    "ark.messages_thinking",
-                    "ark.max_tokens",
-                    "ark.thinking_budget",
-                    "ark.service_tier",
-                ] {
+                for key in openless_core::llm_protocol::CONFIG_ACCOUNTS {
                     if let Some(value) = values.get(key) {
                         protocol.apply(key, value)?;
                     }
@@ -416,6 +418,12 @@ pub(super) fn apply_sync_credentials_root(
                     .map(|value| parse_llm_temperature(value))
                     .transpose()?
                     .flatten();
+                let polish_context_window_minutes = values
+                    .get(openless_core::llm_protocol::CONTEXT_WINDOW_ACCOUNT)
+                    .map(|value| openless_core::llm_protocol::parse_context_limit(value))
+                    .transpose()?
+                    .flatten()
+                    .map(|minutes| minutes.to_string());
                 let headers = values
                     .get("ark.extra_headers")
                     .map(|value| parse_extra_headers_json(value))
@@ -439,6 +447,7 @@ pub(super) fn apply_sync_credentials_root(
                         maxTokens: value("ark.max_tokens"),
                         thinkingBudget: value("ark.thinking_budget"),
                         serviceTier: value("ark.service_tier"),
+                        polishContextWindowMinutes: polish_context_window_minutes,
                         extra: BTreeMap::new(),
                     },
                 );

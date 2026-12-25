@@ -192,12 +192,59 @@ impl LinuxCredentialStore {
                     Err(error) => sync_mutation.finish_partial_error(error, any_confirmed),
                 }
             }
-            ChannelMutation::DeleteIfBlank { kind, .. } => {
+            ChannelMutation::DeleteIfBlank { kind, id } => {
                 let namespace = namespace_for_kind(*kind);
-                let _transaction = self.wallet_transaction()?;
+                let transaction = self.wallet_transaction()?;
                 let sync_mutation = sync::SyncMutation::begin(&self.sync_gate)?;
+                let context_window_keys = match self.snapshot() {
+                    Ok(state) => {
+                        let is_unnamed = state
+                            .metadata
+                            .raw_channels(*kind)
+                            .iter()
+                            .any(|channel| channel.id == *id && channel.name.trim().is_empty());
+                        let has_uncertain = state.uncertain_keys.iter().any(|entry| {
+                            entry.key.namespace == namespace
+                                && entry.key.provider_id.as_deref() == Some(id.as_str())
+                        });
+                        let has_other_keys = state.keys.iter().any(|key| {
+                            key.namespace == namespace
+                                && key.provider_id.as_deref() == Some(id.as_str())
+                                && !is_context_window_key(key)
+                        });
+                        if is_unnamed && !has_uncertain && !has_other_keys {
+                            state
+                                .keys
+                                .iter()
+                                .filter(|key| {
+                                    key.namespace == namespace
+                                        && key.provider_id.as_deref() == Some(id.as_str())
+                                        && is_context_window_key(key)
+                                })
+                                .cloned()
+                                .collect::<Vec<_>>()
+                        } else {
+                            Vec::new()
+                        }
+                    }
+                    Err(error) => return sync_mutation.finish_partial_error(error, false),
+                };
+                let mut any_confirmed = false;
+                for key in context_window_keys {
+                    if let Err(error) = transaction.apply_checked(
+                        key,
+                        false,
+                        &sync_mutation,
+                        any_confirmed,
+                        |_| (),
+                        &mut remove,
+                    ) {
+                        return sync_mutation.finish_partial_error(error, any_confirmed);
+                    }
+                    any_confirmed = true;
+                }
                 let outcome = self.update_metadata_if_changed(|state| {
-                    sync_mutation.ensure_binding_stable()?;
+                    sync_mutation.binding_lost_error(any_confirmed)?;
                     let entries = state
                         .keys
                         .iter()
@@ -210,10 +257,20 @@ impl LinuxCredentialStore {
                     let changed = !matches!(result, ChannelMutationResult::DeletedIfBlank(false));
                     Ok((result, changed))
                 });
-                sync_mutation.finish_changed_result(outcome, ChangeOrigin::User)
+                match outcome {
+                    Ok((result, changed)) => {
+                        if changed || any_confirmed {
+                            sync_mutation.commit(ChangeOrigin::User)?;
+                        } else {
+                            sync_mutation.abort_unmodified()?;
+                        }
+                        Ok(result)
+                    }
+                    Err(error) => sync_mutation.finish_partial_error(error, any_confirmed),
+                }
             }
             _ => {
-                let kind = sync::mutation_kind(&mutation);
+                let kind = mutation.kind();
                 let slot = sync::slot_for_kind(kind);
                 let sync_mutation = sync::SyncMutation::begin(&self.sync_gate)?;
                 let mut sync_changed = false;
@@ -856,6 +913,11 @@ fn namespace_for_kind(kind: ChannelKind) -> CredentialNamespace {
         ChannelKind::Asr => CredentialNamespace::Asr,
         ChannelKind::Llm => CredentialNamespace::Llm,
     }
+}
+
+fn is_context_window_key(key: &CredentialKey) -> bool {
+    key.namespace == CredentialNamespace::Llm
+        && key.account == openless_core::llm_protocol::CONTEXT_WINDOW_ACCOUNT
 }
 
 /// An empty v2 channel list or a pending first write does not indicate

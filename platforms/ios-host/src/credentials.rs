@@ -482,7 +482,8 @@ impl CredentialStore for IosCredentialStore {
         run_blocking(move || {
             run_gated_update(&vault, gate, ChangeOrigin::User, |doc| {
                 let delete_target = match &mutation {
-                    ChannelMutation::Delete { kind, id } => Some((*kind, id.clone())),
+                    ChannelMutation::Delete { kind, id }
+                    | ChannelMutation::DeleteIfBlank { kind, id } => Some((*kind, id.clone())),
                     _ => None,
                 };
                 // Compute blank-channel secret presence before mutably borrowing `doc.metadata`

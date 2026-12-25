@@ -328,6 +328,7 @@ impl VaultDocument {
         self.values.iter().any(|(key, val)| {
             key.namespace == namespace
                 && key.provider_id.as_deref() == Some(channel_id)
+                && key.account != openless_core::llm_protocol::CONTEXT_WINDOW_ACCOUNT
                 && !val.trim().is_empty()
         })
     }

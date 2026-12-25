@@ -13,15 +13,15 @@ use openless_core::{
 use parking_lot::Mutex;
 
 use super::accounts::{
-    apply_credential_metadata, configuration_snapshot_with, credential_metadata,
-    llm_extra_headers_json, llm_temperature_string, lookup_account,
-    lookup_marketplace_github_token, lookup_omni_account, omni_extra_headers,
+    apply_credential_metadata, channel_has_secrets, configuration_snapshot_with,
+    credential_metadata, llm_context_window, llm_extra_headers_json, llm_temperature_string,
+    lookup_account, lookup_marketplace_github_token, lookup_omni_account, omni_extra_headers,
     omni_extra_headers_json, omni_realtime_options_json, omni_temperature_string,
     parse_extra_headers_json, parse_llm_temperature, parse_omni_extra_headers_for_provider,
     parse_omni_extra_headers_for_type, parse_omni_realtime_options,
-    set_llm_extra_headers_for_provider_in_root, set_llm_temperature_for_provider_in_root,
-    set_omni_realtime_options_in_root, write_account, write_marketplace_github_token,
-    write_omni_account,
+    set_llm_context_window_for_provider_in_root, set_llm_extra_headers_for_provider_in_root,
+    set_llm_temperature_for_provider_in_root, set_omni_realtime_options_in_root, write_account,
+    write_marketplace_github_token, write_omni_account,
 };
 use super::schema::{
     channel_provider_type, clean_credentials, migrate_channels, ChannelMeta, ChannelTest,
@@ -1267,4 +1267,276 @@ fn sync_gate_lease_capture_restore_and_readonly_legacy_recovery() {
         pre_json.omni.providers["custom"].apiKey.as_deref(),
         Some("legacy-omni-secret")
     );
+}
+
+#[test]
+fn llm_context_window_is_scoped_lossless_syncable_and_keeps_blank_draft_deletable() {
+    let _guard = lock_global_cache_for_test();
+    let context_account = openless_core::llm_protocol::CONTEXT_WINDOW_ACCOUNT;
+    assert_eq!(context_account, "ark.polish_context_window_minutes");
+    assert!(!openless_core::llm_protocol::CONFIG_ACCOUNTS.contains(&context_account));
+
+    // Legacy payloads omit the field cleanly and keep unknown attributes lossless.
+    let legacy = serde_json::json!({
+        "version": 2,
+        "active": { "asr": "asr-a", "llm": "channel-a" },
+        "providers": {
+            "asr": {},
+            "llm": {
+                "channel-a": {
+                    "providerType": "gemini",
+                    "order": 0,
+                    "apiKey": "canary-llm-key",
+                    "lastTest": { "ok": true, "at": 42 },
+                    "futureLlmField": "keep-me"
+                },
+                "channel-b": {
+                    "providerType": "openai",
+                    "order": 1
+                }
+            }
+        }
+    })
+    .to_string();
+    let mut root = decode_single_credentials(&legacy).unwrap();
+    assert!(llm_context_window(&root, "channel-a").is_none());
+    let encoded_legacy = serde_json::to_value(&root).unwrap();
+    assert!(encoded_legacy["providers"]["llm"]["channel-a"]
+        .get("polishContextWindowMinutes")
+        .is_none());
+    assert_eq!(
+        encoded_legacy["providers"]["llm"]["channel-a"]["futureLlmField"],
+        "keep-me"
+    );
+
+    // Removing when already unset or targeting a missing channel is a no-op.
+    assert!(!set_llm_context_window_for_provider_in_root(
+        &mut root, "missing", None
+    ));
+    assert!(!root.providers.llm.contains_key("missing"));
+    assert!(!set_llm_context_window_for_provider_in_root(
+        &mut root,
+        "channel-a",
+        None
+    ));
+
+    // Setting applies strictly per channel (including non-selectable providers like gemini)
+    // and preserves lastTest and unknown fields.
+    assert!(set_llm_context_window_for_provider_in_root(
+        &mut root,
+        "channel-a",
+        Some(0)
+    ));
+    assert!(!set_llm_context_window_for_provider_in_root(
+        &mut root,
+        "channel-a",
+        Some(0)
+    ));
+    assert_eq!(llm_context_window(&root, "channel-a").as_deref(), Some("0"));
+    assert_eq!(llm_context_window(&root, "channel-b"), None);
+    assert!(root.providers.llm["channel-a"].channel.lastTest.is_some());
+    assert!(!format!("{root:?}").contains("canary-llm-key"));
+
+    assert!(set_llm_context_window_for_provider_in_root(
+        &mut root,
+        "channel-a",
+        Some(60)
+    ));
+    assert_eq!(
+        llm_context_window(&root, "channel-a").as_deref(),
+        Some("60")
+    );
+
+    // Warm-cache SystemCredentialStore reads work for non-selectable providers and reject wrong namespace.
+    store_credentials_cache(&root);
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    runtime.block_on(async {
+        let store = crate::credential_store::SystemCredentialStore::new(None);
+        let key_a = CredentialKey::new(
+            CredentialNamespace::Llm,
+            Some("channel-a".into()),
+            context_account,
+        )
+        .unwrap();
+        let key_b = CredentialKey::new(
+            CredentialNamespace::Llm,
+            Some("channel-b".into()),
+            context_account,
+        )
+        .unwrap();
+        assert_eq!(
+            store.read(key_a).await.unwrap().unwrap().expose_secret(),
+            "60"
+        );
+        assert!(store.read(key_b).await.unwrap().is_none());
+        let wrong_ns = CredentialKey::new(
+            CredentialNamespace::Asr,
+            Some("channel-a".into()),
+            context_account,
+        )
+        .unwrap();
+        assert_eq!(
+            store.read(wrong_ns).await.unwrap_err().code,
+            BackendErrorCode::InvalidArgument
+        );
+    });
+    reset_credentials_cache_for_tests();
+
+    // Sync export/import round-trips non-selectable channel limits, omits unset channels,
+    // normalizes empty strings to None, and rejects out-of-range values.
+    let captured = export_sync_credentials_root(&root).unwrap();
+    let rec_a = captured
+        .credentials
+        .iter()
+        .find(|r| {
+            r.namespace == openless_core::credentials::SyncNamespace::Llm
+                && r.channel_id == "channel-a"
+        })
+        .unwrap();
+    let rec_b = captured
+        .credentials
+        .iter()
+        .find(|r| {
+            r.namespace == openless_core::credentials::SyncNamespace::Llm
+                && r.channel_id == "channel-b"
+        })
+        .unwrap();
+    assert_eq!(
+        rec_a.accounts.get(context_account).map(String::as_str),
+        Some("60")
+    );
+    assert!(!rec_b.accounts.contains_key(context_account));
+
+    let restored = apply_sync_credentials_root(&root, &captured).unwrap();
+    assert_eq!(
+        llm_context_window(&restored, "channel-a").as_deref(),
+        Some("60")
+    );
+    assert_eq!(llm_context_window(&restored, "channel-b"), None);
+
+    let mut cleared_snapshot = captured.clone();
+    cleared_snapshot
+        .credentials
+        .iter_mut()
+        .find(|r| {
+            r.namespace == openless_core::credentials::SyncNamespace::Llm
+                && r.channel_id == "channel-a"
+        })
+        .unwrap()
+        .accounts
+        .insert(context_account.into(), String::new());
+    let cleared = apply_sync_credentials_root(&root, &cleared_snapshot).unwrap();
+    assert!(cleared.providers.llm["channel-a"]
+        .polishContextWindowMinutes
+        .is_none());
+    assert!(
+        serde_json::to_value(&cleared).unwrap()["providers"]["llm"]["channel-a"]
+            .get("polishContextWindowMinutes")
+            .is_none()
+    );
+
+    let mut invalid_snapshot = captured.clone();
+    invalid_snapshot
+        .credentials
+        .iter_mut()
+        .find(|r| {
+            r.namespace == openless_core::credentials::SyncNamespace::Llm
+                && r.channel_id == "channel-a"
+        })
+        .unwrap()
+        .accounts
+        .insert(context_account.into(), "61".into());
+    assert!(apply_sync_credentials_root(&root, &invalid_snapshot).is_err());
+
+    // Empty / whitespace legacy value is omitted from sync export.
+    let mut empty_value_root = root.clone();
+    empty_value_root
+        .providers
+        .llm
+        .get_mut("channel-a")
+        .unwrap()
+        .polishContextWindowMinutes = Some("   ".into());
+    let empty_export = export_sync_credentials_root(&empty_value_root).unwrap();
+    let empty_rec_a = empty_export
+        .credentials
+        .iter()
+        .find(|r| {
+            r.namespace == openless_core::credentials::SyncNamespace::Llm
+                && r.channel_id == "channel-a"
+        })
+        .unwrap();
+    assert!(!empty_rec_a.accounts.contains_key(context_account));
+
+    // Clearing back to inherit omits the field from JSON.
+    assert!(set_llm_context_window_for_provider_in_root(
+        &mut root,
+        "channel-a",
+        None
+    ));
+    let encoded_cleared = serde_json::to_value(&root).unwrap();
+    assert!(encoded_cleared["providers"]["llm"]["channel-a"]
+        .get("polishContextWindowMinutes")
+        .is_none());
+    assert_eq!(
+        encoded_cleared["providers"]["llm"]["channel-a"]["futureLlmField"],
+        "keep-me"
+    );
+
+    // Draft containing only polishContextWindowMinutes stays blank/deletable,
+    // while clean_credentials retains a non-typed entry that carries a non-empty limit.
+    let mut draft_root = CredsRoot::default();
+    draft_root.providers.llm.insert(
+        "draft-chan".into(),
+        CredsLlmEntry {
+            channel: ChannelMeta {
+                providerType: Some("openai".into()),
+                ..Default::default()
+            },
+            polishContextWindowMinutes: Some("5".into()),
+            ..Default::default()
+        },
+    );
+    assert!(!channel_has_secrets(
+        &draft_root,
+        ChannelKind::Llm,
+        "draft-chan"
+    ));
+    draft_root.providers.llm.insert(
+        "draft-zero".into(),
+        CredsLlmEntry {
+            channel: ChannelMeta {
+                providerType: Some("openai".into()),
+                ..Default::default()
+            },
+            polishContextWindowMinutes: Some("0".into()),
+            ..Default::default()
+        },
+    );
+    assert!(!channel_has_secrets(
+        &draft_root,
+        ChannelKind::Llm,
+        "draft-zero"
+    ));
+
+    let mut untyped_root = CredsRoot::default();
+    untyped_root.providers.llm.insert(
+        "keep-limit".into(),
+        CredsLlmEntry {
+            polishContextWindowMinutes: Some("10".into()),
+            ..Default::default()
+        },
+    );
+    untyped_root.providers.llm.insert(
+        "drop-empty".into(),
+        CredsLlmEntry {
+            polishContextWindowMinutes: Some("   ".into()),
+            ..Default::default()
+        },
+    );
+    let cleaned = clean_credentials(&untyped_root);
+    assert!(cleaned.providers.llm.contains_key("keep-limit"));
+    assert!(!cleaned.providers.llm.contains_key("drop-empty"));
 }

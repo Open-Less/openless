@@ -719,3 +719,160 @@ async fn metadata_round_trips_without_secret_values() {
     );
     let _ = std::fs::remove_dir_all(root);
 }
+
+#[test]
+fn context_window_key_allows_blank_llm_draft_cleanup_and_removes_its_wallet_entry() {
+    let account = openless_core::llm_protocol::CONTEXT_WINDOW_ACCOUNT;
+    let store = temporary_store();
+    let draft = create_channel(&store, ChannelKind::Llm);
+    let draft_key =
+        CredentialKey::new(CredentialNamespace::Llm, Some(draft.clone()), account).unwrap();
+    let mut vault = std::collections::HashMap::from([(draft_key.clone(), SecretValue::new("5"))]);
+    store
+        .update_metadata(|state| {
+            state.keys = vec![draft_key.clone()];
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(
+        store
+            .mutate_channel_with(
+                ChannelMutation::DeleteIfBlank {
+                    kind: ChannelKind::Llm,
+                    id: draft.clone(),
+                },
+                |key| {
+                    vault.remove(key.key);
+                    Ok(())
+                },
+            )
+            .unwrap(),
+        ChannelMutationResult::DeletedIfBlank(true)
+    );
+    assert!(vault.is_empty());
+    let reopened = LinuxCredentialStore::open(store.metadata_path.parent().unwrap()).unwrap();
+    assert!(reopened.snapshot().unwrap().keys.is_empty());
+    assert!(reopened
+        .snapshot()
+        .unwrap()
+        .metadata
+        .list_channels(ChannelKind::Llm)
+        .is_empty());
+
+    // Reusing the deleted draft id must not resurrect any orphaned key.
+    assert_eq!(create_channel(&store, ChannelKind::Llm), draft);
+    assert!(!store
+        .snapshot()
+        .unwrap()
+        .keys
+        .iter()
+        .any(|key| key == &draft_key));
+
+    // A non-default companion credential keeps the draft alive without touching the wallet.
+    let kept = create_channel(&store, ChannelKind::Llm);
+    let kept_context =
+        CredentialKey::new(CredentialNamespace::Llm, Some(kept.clone()), account).unwrap();
+    let kept_secret = CredentialKey::new(
+        CredentialNamespace::Llm,
+        Some(kept.clone()),
+        LLM_API_KEY_ACCOUNT,
+    )
+    .unwrap();
+    store
+        .update_metadata(|state| {
+            state.keys = vec![kept_context.clone(), kept_secret.clone()];
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(
+        store
+            .mutate_channel_with(
+                ChannelMutation::DeleteIfBlank {
+                    kind: ChannelKind::Llm,
+                    id: kept.clone(),
+                },
+                |_| panic!("non-blank draft must not remove wallet keys"),
+            )
+            .unwrap(),
+        ChannelMutationResult::DeletedIfBlank(false)
+    );
+
+    // An unresolved write intent for the context window key still prevents blank cleanup.
+    let uncertain = create_channel(&store, ChannelKind::Llm);
+    let uncertain_key =
+        CredentialKey::new(CredentialNamespace::Llm, Some(uncertain.clone()), account).unwrap();
+    store
+        .wallet_transaction()
+        .unwrap()
+        .apply(uncertain_key, true, |_| Err(transactions::unknown()))
+        .unwrap_err();
+    assert_eq!(
+        store
+            .mutate_channel_with(
+                ChannelMutation::DeleteIfBlank {
+                    kind: ChannelKind::Llm,
+                    id: uncertain,
+                },
+                |_| panic!("uncertain intent must prevent blank cleanup"),
+            )
+            .unwrap(),
+        ChannelMutationResult::DeletedIfBlank(false)
+    );
+
+    // A named draft carrying only the context window key is not blank.
+    let named = create_channel(&store, ChannelKind::Llm);
+    let named_key =
+        CredentialKey::new(CredentialNamespace::Llm, Some(named.clone()), account).unwrap();
+    store
+        .mutate_channel_with(
+            ChannelMutation::Rename {
+                kind: ChannelKind::Llm,
+                id: named.clone(),
+                name: "Configured".into(),
+            },
+            |_| panic!("rename must not remove wallet keys"),
+        )
+        .unwrap();
+    store
+        .update_metadata(|state| {
+            state.keys.push(named_key);
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(
+        store
+            .mutate_channel_with(
+                ChannelMutation::DeleteIfBlank {
+                    kind: ChannelKind::Llm,
+                    id: named,
+                },
+                |_| panic!("named draft must not remove wallet keys"),
+            )
+            .unwrap(),
+        ChannelMutationResult::DeletedIfBlank(false)
+    );
+
+    // Non-LLM channels never ignore the LLM context window account name.
+    let asr = create_channel(&store, ChannelKind::Asr);
+    let asr_key = CredentialKey::new(CredentialNamespace::Asr, Some(asr.clone()), account).unwrap();
+    store
+        .update_metadata(|state| {
+            state.keys.push(asr_key);
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(
+        store
+            .mutate_channel_with(
+                ChannelMutation::DeleteIfBlank {
+                    kind: ChannelKind::Asr,
+                    id: asr,
+                },
+                |_| panic!("ASR channel must not ignore an unknown account key"),
+            )
+            .unwrap(),
+        ChannelMutationResult::DeletedIfBlank(false)
+    );
+
+    let _ = std::fs::remove_dir_all(store.metadata_path.parent().unwrap());
+}

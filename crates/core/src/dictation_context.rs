@@ -110,6 +110,8 @@ pub struct ProviderInvocation {
     pub model: Option<String>,
     pub language: Option<String>,
     pub prompt: Option<String>,
+    /// Upper bound on prior dictation history shared with this channel. None inherits the global setting.
+    pub context_limit_minutes: Option<u32>,
     /// Optional native runtime selector frozen with the session (for example
     /// Foundry `auto`/`gpu`/`cpu`). Cloud providers normally leave it empty.
     pub runtime: Option<String>,
@@ -356,10 +358,13 @@ impl DictationContext {
                 .clone()
                 .and_then(non_blank_owned);
         }
-        let prior_turns =
-            eligible_polish_context_turns(recent_history, &style_pack.id, translation_active);
-        let asr_fallback =
-            local_asr_fallback(preferences, &asr, profile.supports_sherpa_fallback);
+        let context_window_minutes = llm.history_window(preferences.polish_context_window_minutes);
+        let prior_turns = if context_window_minutes > 0 {
+            eligible_polish_context_turns(recent_history, &style_pack.id, translation_active)
+        } else {
+            Vec::new()
+        };
+        let asr_fallback = local_asr_fallback(preferences, &asr, profile.supports_sherpa_fallback);
         // Before separate archive options existed, the master switch saved processed audio.
         let debug_both_off =
             !preferences.debug_archive_processed && !preferences.debug_archive_raw;
@@ -466,7 +471,7 @@ impl DictationContext {
                 chinese_script_preference: preferences.chinese_script_preference,
                 output_language_preference: preferences.output_language_preference,
                 llm_thinking_enabled: preferences.llm_thinking_enabled,
-                context_window_minutes: preferences.polish_context_window_minutes,
+                context_window_minutes,
                 polish_skip_max_chars: preferences.polish_skip_max_chars,
                 polish_strategy: crate::polish_strategy::PolishStrategyConfig {
                     enabled: preferences.polish_strategy_enabled,
@@ -772,9 +777,16 @@ impl DictationContext {
     }
 
     /// Omit stale pre-edit `prior_turns` during mid-document insertions when
-    /// live `<cursor_context>` already provides `before`/`after`.
+    /// live `<cursor_context>` already provides `before`/`after`, or when the
+    /// configured context window is disabled (`0`).
     pub(crate) fn active_prior_turns(&self) -> &[PolishHistoryTurn] {
-        if self.has_trailing_cursor_text() {
+        // On failover, the previous channel's turn list is not a valid time-bounded
+        // snapshot for a stricter receiver. Never send it to a narrower channel.
+        let window = self.polish.context_window_minutes;
+        if window == 0
+            || self.llm.history_window(window) < window
+            || self.has_trailing_cursor_text()
+        {
             &[]
         } else {
             &self.polish.prior_turns
@@ -883,10 +895,16 @@ impl DictationContext {
 }
 
 impl ProviderInvocation {
+    pub(crate) fn history_window(&self, global: u32) -> u32 {
+        self.context_limit_minutes
+            .map_or(global, |minutes| minutes.min(global))
+    }
+
     pub fn new(provider_id: impl Into<String>, provider_type: impl Into<String>) -> Self {
         Self {
             provider_id: provider_id.into(),
             provider_type: provider_type.into(),
+            context_limit_minutes: None,
             model: None,
             language: None,
             prompt: None,
@@ -1535,5 +1553,87 @@ mod tests {
         assert!(!context.skips_polish_for_short_text("确定"));
         context.output_target = DictationOutputTarget::ForegroundApp;
         assert!(context.skips_polish_for_short_text("确定"));
+    }
+
+    #[test]
+    fn context_window_zero_suppresses_prior_turns_without_clearing_live_window() {
+        let mut prefs = UserPreferences {
+            polish_context_window_minutes: 0,
+            ..UserPreferences::default()
+        };
+        let pack = builtin_style_pack_for_mode(PolishMode::Structured);
+        let session = DictationSession {
+            id: "s1".into(),
+            created_at: "2026-12-25T00:00:00Z".into(),
+            source: crate::types::HistorySource::Voice,
+            raw_transcript: "prev raw".into(),
+            asr_transcript: None,
+            final_text: "prev polished".into(),
+            mode: PolishMode::Structured,
+            style_pack_id: Some(pack.id.clone()),
+            translation_active: false,
+            polish_source: None,
+            app_bundle_id: None,
+            app_name: None,
+            insert_status: crate::types::HistoryInsertStatus::Inserted,
+            error_code: None,
+            duration_ms: Some(1_000),
+            dictionary_entry_count: None,
+            has_audio_recording: None,
+            asr_provider: None,
+            asr_model: None,
+            llm_provider: None,
+            llm_model: None,
+            pipeline_mode: None,
+            asr_ms: None,
+            polish_ms: None,
+            references: Vec::new(),
+        };
+        let disabled = DictationContext::capture(
+            &prefs,
+            &pack,
+            DictationProviderInvocations::new(
+                ProviderInvocation::for_provider("asr"),
+                ProviderInvocation::for_provider("llm"),
+                ProviderInvocation::for_provider("omni"),
+            ),
+            Vec::new(),
+            vec![session.clone()],
+            &DictationStartOptions::default(),
+            &PlatformProfile::portable(),
+        );
+        assert!(disabled.polish.prior_turns.is_empty());
+
+        prefs.polish_context_window_minutes = 5;
+        let mut enabled = DictationContext::capture(
+            &prefs,
+            &pack,
+            DictationProviderInvocations::new(
+                ProviderInvocation::for_provider("asr"),
+                ProviderInvocation::for_provider("llm"),
+                ProviderInvocation::for_provider("omni"),
+            ),
+            Vec::new(),
+            vec![session],
+            &DictationStartOptions::default(),
+            &PlatformProfile::portable(),
+        );
+        assert_eq!(enabled.active_prior_turns().len(), 1);
+        // The backup inherits the captured list, not its timestamps. A
+        // stricter cap must discard this list even when both allow history.
+        enabled.llm.context_limit_minutes = Some(2);
+        assert!(enabled.active_prior_turns().is_empty());
+        assert!(!enabled
+            .effective_polish_prompts("current")
+            .1
+            .contains("<recent>"));
+        enabled.llm.context_limit_minutes = Some(5);
+        assert_eq!(enabled.active_prior_turns().len(), 1);
+        enabled.polish.context_window_minutes = 0;
+        assert!(enabled.active_prior_turns().is_empty());
+        assert!(!enabled
+            .effective_polish_prompts("current")
+            .1
+            .contains("<recent>"));
     }
 }

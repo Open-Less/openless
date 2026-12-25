@@ -45,13 +45,17 @@ impl CredentialMetadataStore for DiskMetadata {
     }
     fn channel_has_secrets(
         &self,
-        _kind: ChannelKind,
+        kind: ChannelKind,
         id: String,
     ) -> BoxFuture<'static, Result<bool, BackendError>> {
         let values = self.values.clone();
         Box::pin(async move {
             Ok(values.lock().map_err(failure)?.iter().any(|(key, value)| {
-                key.provider_id.as_deref() == Some(&id) && !value.expose_secret().is_empty()
+                key.provider_id.as_deref() == Some(&id)
+                    && !value.expose_secret().is_empty()
+                    && !(kind == ChannelKind::Llm
+                        && key.namespace == CredentialNamespace::Llm
+                        && key.account == openless_core::llm_protocol::CONTEXT_WINDOW_ACCOUNT)
             }))
         })
     }
@@ -235,6 +239,14 @@ impl CredentialStore for HarmonyCredentials {
         let dirty = self.dirty.clone();
         let directory = self.directory.clone();
         Box::pin(async move {
+            let next = if key.namespace == CredentialNamespace::Llm
+                && key.account == openless_core::llm_protocol::CONTEXT_WINDOW_ACCOUNT
+            {
+                openless_core::llm_protocol::parse_context_limit(value.expose_secret())?
+                    .map(|limit| SecretValue::new(limit.to_string()))
+            } else {
+                Some(value)
+            };
             let legacy = key.clone();
             if key.namespace == CredentialNamespace::Omni && key.provider_id.is_none() {
                 key.provider_id = Some(directory.active_provider(ProviderSlot::Omni).await?);
@@ -243,9 +255,17 @@ impl CredentialStore for HarmonyCredentials {
             if key != legacy {
                 writes.insert(legacy, None);
             }
-            writes.insert(key.clone(), Some(value.clone()));
+            writes.insert(key.clone(), next.clone());
             drop(writes);
-            values.lock().map_err(failure)?.insert(key, value);
+            let mut values = values.lock().map_err(failure)?;
+            match next {
+                Some(value) => {
+                    values.insert(key, value);
+                }
+                None => {
+                    values.remove(&key);
+                }
+            }
             Ok(())
         })
     }
@@ -565,6 +585,206 @@ mod tests {
                 .await
                 .unwrap();
             assert!(store.read(unscoped).await.unwrap().is_none());
+        });
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn context_window_account_validates_clears_and_allows_blank_draft_cleanup() {
+        let account = openless_core::llm_protocol::CONTEXT_WINDOW_ACCOUNT;
+        let root = std::env::temp_dir().join(format!(
+            "openless-harmony-context-window-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&root).unwrap();
+        tokio::runtime::Runtime::new().unwrap().block_on(async {
+            let store = HarmonyCredentials::new(root.join("channels.json"));
+            let ChannelMutationResult::Created(draft) = store
+                .mutate_channel(ChannelMutation::Create {
+                    kind: ChannelKind::Llm,
+                    provider_type: "openai".into(),
+                    name: String::new(),
+                })
+                .await
+                .unwrap()
+            else {
+                panic!("expected created llm draft")
+            };
+            let key =
+                CredentialKey::new(CredentialNamespace::Llm, Some(draft.clone()), account).unwrap();
+
+            // Unset legacy/new channels do not synthesize a value.
+            assert!(store.read(key.clone()).await.unwrap().is_none());
+
+            // Valid bounds persist and queue dirty writes; invalid values fail without mutation.
+            store
+                .write(key.clone(), SecretValue::new("0"))
+                .await
+                .unwrap();
+            assert_eq!(
+                store
+                    .read(key.clone())
+                    .await
+                    .unwrap()
+                    .unwrap()
+                    .expose_secret(),
+                "0"
+            );
+            assert!(store
+                .write(key.clone(), SecretValue::new("61"))
+                .await
+                .is_err());
+            assert_eq!(
+                store
+                    .read(key.clone())
+                    .await
+                    .unwrap()
+                    .unwrap()
+                    .expose_secret(),
+                "0"
+            );
+
+            // Empty/whitespace writes clear values and emit a dirty deletion record.
+            store
+                .write(key.clone(), SecretValue::new("   "))
+                .await
+                .unwrap();
+            assert!(store.read(key.clone()).await.unwrap().is_none());
+            assert!(store
+                .dirty_records()
+                .unwrap()
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|row| row["account"] == account
+                    && row["provider"] == draft
+                    && row["value"].is_null()));
+            store.acknowledge_dirty().unwrap();
+
+            // Blank draft carrying only the default key is deleted and queued for removal.
+            store
+                .write(key.clone(), SecretValue::new("60"))
+                .await
+                .unwrap();
+            assert_eq!(
+                store
+                    .mutate_channel(ChannelMutation::DeleteIfBlank {
+                        kind: ChannelKind::Llm,
+                        id: draft.clone(),
+                    })
+                    .await
+                    .unwrap(),
+                ChannelMutationResult::DeletedIfBlank(true)
+            );
+            assert!(store.read(key).await.unwrap().is_none());
+            assert!(store
+                .dirty_records()
+                .unwrap()
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|row| row["account"] == account
+                    && row["provider"] == draft
+                    && row["value"].is_null()));
+
+            // Companion secret keeps the blank draft alive.
+            let ChannelMutationResult::Created(kept) = store
+                .mutate_channel(ChannelMutation::Create {
+                    kind: ChannelKind::Llm,
+                    provider_type: "custom_messages".into(),
+                    name: String::new(),
+                })
+                .await
+                .unwrap()
+            else {
+                panic!("expected created llm draft")
+            };
+            let kept_limit =
+                CredentialKey::new(CredentialNamespace::Llm, Some(kept.clone()), account).unwrap();
+            let kept_secret =
+                CredentialKey::new(CredentialNamespace::Llm, Some(kept.clone()), "ark.api_key")
+                    .unwrap();
+            store
+                .write(kept_limit.clone(), SecretValue::new("10"))
+                .await
+                .unwrap();
+            store
+                .write(kept_secret, SecretValue::new("fixture-secret"))
+                .await
+                .unwrap();
+            assert_eq!(
+                store
+                    .mutate_channel(ChannelMutation::DeleteIfBlank {
+                        kind: ChannelKind::Llm,
+                        id: kept,
+                    })
+                    .await
+                    .unwrap(),
+                ChannelMutationResult::DeletedIfBlank(false)
+            );
+            assert_eq!(
+                store
+                    .read(kept_limit)
+                    .await
+                    .unwrap()
+                    .unwrap()
+                    .expose_secret(),
+                "10"
+            );
+
+            // An ASR channel sharing the same id cannot discard an LLM channel's context limit.
+            let ChannelMutationResult::Created(shared_asr) = store
+                .mutate_channel(ChannelMutation::Create {
+                    kind: ChannelKind::Asr,
+                    provider_type: "openai-compatible".into(),
+                    name: String::new(),
+                })
+                .await
+                .unwrap()
+            else {
+                panic!("expected created asr draft")
+            };
+            let ChannelMutationResult::Created(shared_llm) = store
+                .mutate_channel(ChannelMutation::Create {
+                    kind: ChannelKind::Llm,
+                    provider_type: "openai-compatible".into(),
+                    name: "Named".into(),
+                })
+                .await
+                .unwrap()
+            else {
+                panic!("expected created llm channel")
+            };
+            assert_eq!(shared_asr, shared_llm);
+            let shared_limit =
+                CredentialKey::new(CredentialNamespace::Llm, Some(shared_llm), account).unwrap();
+            store
+                .write(shared_limit.clone(), SecretValue::new("15"))
+                .await
+                .unwrap();
+            assert_eq!(
+                store
+                    .mutate_channel(ChannelMutation::DeleteIfBlank {
+                        kind: ChannelKind::Asr,
+                        id: shared_asr,
+                    })
+                    .await
+                    .unwrap(),
+                ChannelMutationResult::DeletedIfBlank(false)
+            );
+            assert_eq!(
+                store
+                    .read(shared_limit)
+                    .await
+                    .unwrap()
+                    .unwrap()
+                    .expose_secret(),
+                "15"
+            );
         });
         std::fs::remove_dir_all(root).unwrap();
     }

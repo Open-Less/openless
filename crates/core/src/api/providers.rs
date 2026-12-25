@@ -75,6 +75,21 @@ impl OpenLessBackend {
         key: CredentialKey,
         value: SecretValue,
     ) -> Result<CredentialsStatus, BackendError> {
+        let value = if key.account == crate::llm_protocol::CONTEXT_WINDOW_ACCOUNT {
+            if key.namespace != crate::CredentialNamespace::Llm {
+                return Err(BackendError::new(
+                    BackendErrorCode::InvalidArgument,
+                    "llmContextWindowInvalid",
+                ));
+            }
+            let Some(minutes) = crate::llm_protocol::parse_context_limit(value.expose_secret())?
+            else {
+                return self.remove_credential(key).await;
+            };
+            SecretValue::new(minutes.to_string())
+        } else {
+            value
+        };
         if key.namespace == crate::CredentialNamespace::Llm
             && crate::llm_protocol::CONFIG_ACCOUNTS.contains(&key.account.as_str())
         {
@@ -128,20 +143,51 @@ impl OpenLessBackend {
         provider_type: String,
         name: String,
     ) -> Result<String, BackendError> {
-        match self
-            .apply_channel_mutation(ChannelMutation::Create {
+        let context_limit = (kind == ChannelKind::Llm)
+            .then(|| crate::llm_protocol::default_channel_context_limit(&provider_type))
+            .flatten();
+        let result = if context_limit.is_some() {
+            // An interrupted provisioning step must leave the channel disabled.
+            self.deps
+                .credential_store
+                .mutate_channel(ChannelMutation::CreateDisabled {
+                    kind,
+                    provider_type,
+                    name,
+                })
+                .await?
+        } else {
+            self.apply_channel_mutation(ChannelMutation::Create {
                 kind,
                 provider_type,
                 name,
             })
             .await?
-        {
-            ChannelMutationResult::Created(id) => Ok(id),
-            _ => Err(BackendError::new(
+        };
+        let ChannelMutationResult::Created(id) = result else {
+            return Err(BackendError::new(
                 BackendErrorCode::Internal,
                 "credential store returned an invalid create-channel result",
-            )),
+            ));
+        };
+        if let Some(minutes) = context_limit {
+            let key = CredentialKey::new(
+                crate::CredentialNamespace::Llm,
+                Some(id.clone()),
+                crate::llm_protocol::CONTEXT_WINDOW_ACCOUNT,
+            )?;
+            if let Err(error) = self
+                .deps
+                .credential_store
+                .write(key, SecretValue::new(minutes.to_string()))
+                .await
+            {
+                let _ = self.refresh_and_publish_credentials().await;
+                return Err(error);
+            }
+            self.set_channel_enabled(kind, id.clone(), true).await?;
         }
+        Ok(id)
     }
 
     pub async fn set_channel_provider_type(
@@ -471,20 +517,7 @@ impl OpenLessBackend {
         &self,
         mutation: ChannelMutation,
     ) -> Result<ChannelMutationResult, BackendError> {
-        let kind = match &mutation {
-            ChannelMutation::ActivateLocalAsr { .. }
-            | ChannelMutation::RegisterExperimentalAsr { .. } => ChannelKind::Asr,
-            ChannelMutation::Create { kind, .. }
-            | ChannelMutation::SetProviderType { kind, .. }
-            | ChannelMutation::InvalidateTest { kind, .. }
-            | ChannelMutation::InvalidateTests { kind }
-            | ChannelMutation::DeleteIfBlank { kind, .. }
-            | ChannelMutation::Rename { kind, .. }
-            | ChannelMutation::Delete { kind, .. }
-            | ChannelMutation::SetEnabled { kind, .. }
-            | ChannelMutation::Reorder { kind, .. }
-            | ChannelMutation::RecordTest { kind, .. } => *kind,
-        };
+        let kind = mutation.kind();
         let owner_guard = if kind == ChannelKind::Asr {
             Some(self.local_asr_channel_gate.lock().await)
         } else {

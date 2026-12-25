@@ -10978,18 +10978,17 @@ impl OpenLessBackend {
             }
         };
         let deferred_llm_error = providers.llm_error;
-        let recent_history = if options.output_target == DictationOutputTarget::AskComposer
-            || preferences.polish_context_window_minutes == 0
-        {
-            Vec::new()
-        } else {
-            match self
-                .history
-                .recent_within_minutes(preferences.polish_context_window_minutes)
-            {
-                Ok(sessions) => sessions,
-                Err(error) => {
-                    log::warn!(
+        let history_window = providers
+            .llm
+            .history_window(preferences.polish_context_window_minutes);
+        let recent_history =
+            if options.output_target == DictationOutputTarget::AskComposer || history_window == 0 {
+                Vec::new()
+            } else {
+                match self.history.recent_within_minutes(history_window) {
+                    Ok(sessions) => sessions,
+                    Err(error) => {
+                        log::warn!(
                         "failed to capture polish history context; using a single turn: {error}"
                     );
                     Vec::new()
@@ -15633,6 +15632,145 @@ mod tests {
         assert!(backend.list_channels(ChannelKind::Asr).await.unwrap()[0]
             .last_test
             .is_some());
+    }
+
+    #[tokio::test]
+    async fn channel_context_window_follows_reorder_and_never_expands_global_consent() {
+        use crate::llm_protocol::CONTEXT_WINDOW_ACCOUNT;
+        let (backend, _) = backend();
+        let mut prefs = backend.get_preferences();
+        prefs.polish_context_window_minutes = 5;
+        backend.set_preferences(prefs).unwrap();
+        let custom = backend
+            .create_channel(ChannelKind::Llm, "custom".into(), "local".into())
+            .await
+            .unwrap();
+        let cloud = backend
+            .create_channel(ChannelKind::Llm, "openai".into(), "cloud".into())
+            .await
+            .unwrap();
+        let key = |id: &str| {
+            CredentialKey::new(
+                crate::CredentialNamespace::Llm,
+                Some(id.into()),
+                CONTEXT_WINDOW_ACCOUNT,
+            )
+            .unwrap()
+        };
+        assert_eq!(
+            backend
+                .read_credential(key(&custom))
+                .await
+                .unwrap()
+                .unwrap()
+                .expose_secret(),
+            "0"
+        );
+        assert!(backend
+            .read_credential(key(&cloud))
+            .await
+            .unwrap()
+            .is_none());
+
+        let options = DictationStartOptions::default();
+        let capture =
+            || backend.capture_dictation_context(&options, DictationContextPurpose::Dictation);
+        let local = capture().await.unwrap();
+        assert_eq!(local.llm.provider_id, custom);
+        assert_eq!(local.polish.context_window_minutes, 0);
+        backend
+            .set_credential(key(&custom), SecretValue::new("2"))
+            .await
+            .unwrap();
+        assert_eq!(capture().await.unwrap().polish.context_window_minutes, 2);
+        for bad in ["61", "-1", "+1", "1.5", "1m", "９"] {
+            assert!(backend
+                .set_credential(key(&custom), SecretValue::new(bad))
+                .await
+                .is_err());
+        }
+        assert_eq!(capture().await.unwrap().polish.context_window_minutes, 2);
+        backend
+            .reorder_channels(ChannelKind::Llm, vec![cloud.clone(), custom.clone()])
+            .await
+            .unwrap();
+        let active = capture().await.unwrap();
+        assert_eq!(active.llm.provider_id, cloud);
+        assert_eq!(active.polish.context_window_minutes, 5);
+        backend
+            .set_credential(key(&cloud), SecretValue::new("60"))
+            .await
+            .unwrap();
+        assert_eq!(capture().await.unwrap().polish.context_window_minutes, 5);
+        let mut prefs = backend.get_preferences();
+        prefs.polish_context_window_minutes = 0;
+        backend.set_preferences(prefs).unwrap();
+        assert_eq!(capture().await.unwrap().polish.context_window_minutes, 0);
+        assert_eq!(active.polish.context_window_minutes, 5);
+        backend
+            .set_credential(key(&custom), SecretValue::new(" "))
+            .await
+            .unwrap();
+        assert!(backend
+            .read_credential(key(&custom))
+            .await
+            .unwrap()
+            .is_none());
+    }
+
+    #[tokio::test]
+    async fn channel_context_window_does_not_promote_or_retain_empty_drafts() {
+        let (backend, _) = backend();
+        let store = &backend.deps.credential_store;
+        let pending = store
+            .mutate_channel(ChannelMutation::CreateDisabled {
+                kind: ChannelKind::Llm,
+                provider_type: "custom".into(),
+                name: String::new(),
+            })
+            .await
+            .unwrap();
+        let ChannelMutationResult::Created(id) = pending else {
+            panic!("missing draft")
+        };
+        assert!(!store.list_channels(ChannelKind::Llm).await.unwrap()[0].enabled);
+        assert!(crate::provider_resolution::resolve_session_provider(
+            store,
+            ProviderSlot::Llm,
+            "legacy"
+        )
+        .await
+        .is_err());
+        assert!(backend
+            .delete_channel_if_blank(ChannelKind::Llm, id)
+            .await
+            .unwrap());
+        for protocol in ["custom", "custom_responses", "custom_messages", "lmstudio"] {
+            let id = backend
+                .create_channel(ChannelKind::Llm, protocol.into(), String::new())
+                .await
+                .unwrap();
+            let key = CredentialKey::new(
+                crate::CredentialNamespace::Llm,
+                Some(id.clone()),
+                crate::llm_protocol::CONTEXT_WINDOW_ACCOUNT,
+            )
+            .unwrap();
+            assert_eq!(
+                backend
+                    .read_credential(key.clone())
+                    .await
+                    .unwrap()
+                    .unwrap()
+                    .expose_secret(),
+                "0"
+            );
+            assert!(backend
+                .delete_channel_if_blank(ChannelKind::Llm, id)
+                .await
+                .unwrap());
+            assert!(backend.read_credential(key).await.unwrap().is_none());
+        }
     }
 
     #[tokio::test]
