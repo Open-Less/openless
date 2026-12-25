@@ -34,12 +34,7 @@ pub enum PromptInputKind {
     DirectSystem,
 }
 
-/// Output of the 2-plane prompt compiler.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct CompiledPrompt {
-    pub system: String,
-    pub user: String,
-}
+pub use openless_application::polish::CompiledPrompt;
 
 /// Complete typed input to the clean-slate prompt & injection-timing compiler.
 #[derive(Debug, Clone)]
@@ -108,6 +103,7 @@ pub fn compile_dictation_prompt(req: &PromptCompileRequest<'_>) -> CompiledPromp
         return CompiledPrompt {
             system,
             user: prompts::voice_edit_user_prompt(req.input_text),
+            includes_history: false,
         };
     }
 
@@ -130,7 +126,11 @@ pub fn compile_dictation_prompt(req: &PromptCompileRequest<'_>) -> CompiledPromp
         } else {
             prompts::user_prompt(req.input_text)
         };
-        return CompiledPrompt { system, user };
+        return CompiledPrompt {
+            system,
+            user,
+            includes_history: false,
+        };
     }
 
     // Detect legacy callers that still appended MATERIAL_POLISH_INSTRUCTIONS to style_system_prompt.
@@ -313,6 +313,7 @@ pub fn compile_dictation_prompt(req: &PromptCompileRequest<'_>) -> CompiledPromp
     CompiledPrompt {
         system,
         user: user_parts.join("\n\n"),
+        includes_history: has_recent,
     }
 }
 
@@ -478,30 +479,6 @@ fn normalize_ascii(s: &str) -> String {
         .collect()
 }
 
-fn bounded_levenshtein(a: &str, b: &str, max_dist: usize) -> usize {
-    let a_bytes = a.as_bytes();
-    let b_bytes = b.as_bytes();
-    if a_bytes.len().abs_diff(b_bytes.len()) > max_dist {
-        return max_dist + 1;
-    }
-    let mut prev: Vec<usize> = (0..=b_bytes.len()).collect();
-    let mut curr = vec![0usize; b_bytes.len() + 1];
-    for (i, &ca) in a_bytes.iter().enumerate() {
-        curr[0] = i + 1;
-        let mut row_min = curr[0];
-        for (j, &cb) in b_bytes.iter().enumerate() {
-            let cost = usize::from(ca != cb);
-            curr[j + 1] = (prev[j + 1] + 1).min(curr[j] + 1).min(prev[j] + cost);
-            row_min = row_min.min(curr[j + 1]);
-        }
-        if row_min > max_dist {
-            return max_dist + 1;
-        }
-        std::mem::swap(&mut prev, &mut curr);
-    }
-    prev[b_bytes.len()]
-}
-
 fn hotword_matches_window(
     hotword: &str,
     window: &str,
@@ -514,14 +491,21 @@ fn hotword_matches_window(
     }
     let hw_norm = normalize_ascii(hotword);
     if hw_norm.len() >= 3 {
+        let hw_chars: Vec<char> = hw_norm.chars().collect();
         for tok in ascii_tokens {
             if tok == &hw_norm
                 || (tok.len() >= 4 && (tok.contains(&hw_norm) || hw_norm.contains(tok.as_str())))
             {
                 return true;
             }
-            let max_d = if tok.len().min(hw_norm.len()) <= 5 { 1 } else { 2 };
-            if bounded_levenshtein(tok, &hw_norm, max_d) <= max_d {
+            let max_d = if tok.len().min(hw_norm.len()) <= 5 {
+                1
+            } else {
+                2
+            };
+            let tok_chars: Vec<char> = tok.chars().collect();
+            if openless_domain::polish::bounded_levenshtein(&tok_chars, &hw_chars, max_d).is_some()
+            {
                 return true;
             }
         }

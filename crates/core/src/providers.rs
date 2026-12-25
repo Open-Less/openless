@@ -340,23 +340,11 @@ async fn send_chat_completion(
         read_response(request.send(), config.max_response_bytes),
     )
     .await?;
-    let payload: ChatCompletionResponse = serde_json::from_slice(&response)
-        .map_err(|error| provider_error(format!("invalid chat response JSON: {error}"), false))?;
-    if payload
-        .choices
-        .first()
-        .and_then(|choice| choice.finish_reason.as_deref())
-        .is_some_and(|reason| reason != "stop")
-    {
-        return Err(provider_error("llmResponseIncomplete".into(), false));
-    }
-    let content = payload
-        .choices
-        .into_iter()
-        .next()
-        .map(|choice| choice.message.content)
-        .unwrap_or_default();
-    Ok(crate::output_cleaning::clean_polish_output(&content))
+    let body = std::str::from_utf8(&response).map_err(|_| {
+        provider_error("invalid chat response encoding".into(), false)
+            .with_provider_reason("invalid_response")
+    })?;
+    crate::polish::extract_assistant_content(body).map_err(crate::polish::LLMError::into_backend)
 }
 
 impl TextPolisher for OpenAiChatPolisher {
@@ -405,31 +393,32 @@ impl TextPolisher for OpenAiChatPolisher {
                 model: model.clone(),
             };
             let document_permit = context.document_request_permit();
-            let (captured_prompt, user_prompt) = context.effective_polish_prompts(&raw_text);
-            let system_prompt = if captured_prompt.trim().is_empty() {
-                config.system_prompt.clone()
-            } else {
-                captured_prompt
-            };
-            let messages = vec![
-                serde_json::json!({
-                    "role": "system",
-                    "content": system_prompt,
-                }),
-                serde_json::json!({
-                    "role": "user",
-                    "content": user_prompt,
-                }),
-            ];
-            let payload = serde_json::json!({
-                "model": model,
-                "temperature": config.temperature,
-                "messages": messages,
-            });
-            let cleaned = crate::host_document::permission::dispatch(
-                document_permit,
-                send_chat_completion(&client, &config, Arc::clone(&cancellation), payload),
-            ).await??;
+            let cleaned = crate::polish::history_guard::for_context(
+                &context,
+                &raw_text,
+                &|_| {},
+                || cancellation.cancelled.load(Ordering::Acquire),
+                |prompt, _| {
+                    let system = if prompt.system.trim().is_empty() {
+                        &config.system_prompt
+                    } else {
+                        &prompt.system
+                    };
+                    let payload = serde_json::json!({
+                        "model": model, "temperature": config.temperature,
+                        "messages": [
+                            {"role": "system", "content": system},
+                            {"role": "user", "content": prompt.user},
+                        ],
+                    });
+                    let request = crate::host_document::permission::dispatch(
+                        document_permit.clone(),
+                        send_chat_completion(&client, &config, Arc::clone(&cancellation), payload),
+                    );
+                    async move { request.await? }
+                },
+            )
+            .await?;
             let mut output = if context.polish.translation_active {
                 if let Some((source_text, text)) =
                     crate::prompt_compose::split_polish_translate_output(&cleaned)
@@ -498,24 +487,6 @@ impl TextPolisher for OpenAiChatPolisher {
         }
         Box::pin(async { Ok(()) })
     }
-}
-
-#[derive(Debug, serde::Deserialize)]
-struct ChatCompletionResponse {
-    #[serde(default)]
-    choices: Vec<ChatChoice>,
-}
-
-#[derive(Debug, serde::Deserialize)]
-struct ChatChoice {
-    message: ChatMessage,
-    #[serde(default)]
-    finish_reason: Option<String>,
-}
-
-#[derive(Debug, serde::Deserialize)]
-struct ChatMessage {
-    content: String,
 }
 
 #[derive(Default)]
@@ -591,15 +562,8 @@ async fn read_response(
         body.extend_from_slice(&chunk);
     }
     if !status.is_success() {
-        let preview = String::from_utf8_lossy(&body)
-            .chars()
-            .filter(|character| !character.is_control() || character.is_whitespace())
-            .take(512)
-            .collect::<String>();
-        return Err(provider_error(
-            format!("provider returned HTTP {status}: {preview}"),
-            status.is_server_error() || status.as_u16() == 429,
-        ));
+        return Err(BackendError::provider_http(status.as_u16(), Some(&body))
+            .retryable(status.is_server_error() || status.as_u16() == 429));
     }
     Ok(body)
 }

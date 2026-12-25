@@ -6366,6 +6366,7 @@ dependencies = [
 name = "openless-application"
 version = "0.1.0"
 dependencies = [
+ "openless-domain",
  "serde",
  "serde_json",
  "url",
@@ -6592,6 +6593,7 @@ version = "0.1.0"
 dependencies = [
  "regex",
  "serde",
+ "unicode-normalization",
 ]
 
 [[package]]

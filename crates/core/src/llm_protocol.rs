@@ -409,6 +409,74 @@ pub(crate) fn request_body(
     body
 }
 
+pub(crate) const LLM_REASONING_NO_TEXT_ERROR: &str = "llmReasoningNoText";
+
+pub(crate) fn reasoning_no_text_error() -> LLMError {
+    response_error(LLM_REASONING_NO_TEXT_ERROR)
+}
+
+pub(crate) fn json_has_reasoning_tokens(value: &Value) -> bool {
+    crate::usage_ledger::ReportedTokens::from_response(value)
+        .and_then(|tokens| tokens.reasoning)
+        .is_some_and(|count| count > 0)
+}
+
+pub(crate) fn json_value_has_reasoning_content(value: &Value) -> bool {
+    ["reasoning_content", "reasoning"].iter().any(|key| {
+        value
+            .get(*key)
+            .and_then(Value::as_str)
+            .is_some_and(|text| !text.trim().is_empty())
+    }) || value
+        .get("reasoning_details")
+        .and_then(Value::as_array)
+        .is_some_and(|items| !items.is_empty())
+}
+
+pub(crate) fn inline_thinking_only(raw: &str) -> bool {
+    if raw.trim().is_empty() {
+        return false;
+    }
+    let has_think_tag = raw
+        .as_bytes()
+        .windows("<think".len())
+        .any(|window| window.eq_ignore_ascii_case(b"<think"));
+    has_think_tag
+        && crate::output_cleaning::clean_polish_output(raw)
+            .trim()
+            .is_empty()
+}
+
+pub(crate) fn ensure_non_reasoning_empty(raw: &str, has_reasoning: bool) -> Result<(), LLMError> {
+    if crate::output_cleaning::clean_polish_output(raw)
+        .trim()
+        .is_empty()
+        && (has_reasoning || inline_thinking_only(raw))
+    {
+        return Err(reasoning_no_text_error());
+    }
+    Ok(())
+}
+
+pub(crate) fn output_items_have_reasoning(items: &Value) -> bool {
+    items.as_array().is_some_and(|items| {
+        items
+            .iter()
+            .any(|item| item["type"].as_str() == Some("reasoning"))
+    })
+}
+
+fn content_blocks_have_reasoning(blocks: &Value) -> bool {
+    blocks.as_array().is_some_and(|blocks| {
+        blocks.iter().any(|block| {
+            matches!(
+                block["type"].as_str(),
+                Some("thinking" | "redacted_thinking")
+            )
+        })
+    })
+}
+
 fn response_error(message: &str) -> LLMError {
     LLMError::ParseError(message.to_string())
 }
@@ -441,9 +509,8 @@ pub(crate) fn extract_text_raw(format: LlmRequestFormat, text: &str) -> Result<S
     let mut output = String::new();
     match format {
         LlmRequestFormat::Responses => {
-            if value["status"] != "completed" {
-                return Err(response_error("llmResponseIncomplete"));
-            }
+            let has_reasoning =
+                json_has_reasoning_tokens(&value) || output_items_have_reasoning(&value["output"]);
             if let Some(items) = value["output"].as_array() {
                 for item in items {
                     if item["type"] == "message" && item["role"] == "assistant" {
@@ -451,12 +518,35 @@ pub(crate) fn extract_text_raw(format: LlmRequestFormat, text: &str) -> Result<S
                     }
                 }
             }
+            if value["status"] != "completed" {
+                if value["status"] == "incomplete"
+                    && has_reasoning
+                    && crate::output_cleaning::clean_polish_output(&output)
+                        .trim()
+                        .is_empty()
+                {
+                    return Err(reasoning_no_text_error());
+                }
+                return Err(response_error("llmResponseIncomplete"));
+            }
+            ensure_non_reasoning_empty(&output, has_reasoning)?;
         }
         LlmRequestFormat::Messages => {
+            let has_reasoning = json_has_reasoning_tokens(&value)
+                || content_blocks_have_reasoning(&value["content"]);
+            append_blocks(&mut output, &value["content"], "text");
+            if value["stop_reason"].as_str() == Some("max_tokens")
+                && has_reasoning
+                && crate::output_cleaning::clean_polish_output(&output)
+                    .trim()
+                    .is_empty()
+            {
+                return Err(reasoning_no_text_error());
+            }
             if !check_stop_reason(&value["stop_reason"])? {
                 return Err(response_error("llmResponseIncomplete"));
             }
-            append_blocks(&mut output, &value["content"], "text");
+            ensure_non_reasoning_empty(&output, has_reasoning)?;
         }
         LlmRequestFormat::ChatCompletions => unreachable!(),
     }
@@ -501,6 +591,8 @@ pub(crate) struct TextEventStream {
     /// Last non-empty `service_tier` seen on a parsed SSE object.
     pub(crate) response_service_tier: Option<String>,
     reported_tokens: crate::usage_ledger::ReportedTokens,
+    saw_reasoning: bool,
+    saw_text: bool,
 }
 
 impl TextEventStream {
@@ -519,7 +611,17 @@ impl TextEventStream {
             request_id: None,
             response_service_tier: None,
             reported_tokens: crate::usage_ledger::ReportedTokens::default(),
+            saw_reasoning: false,
+            saw_text: false,
         }
+    }
+
+    pub(crate) fn saw_reasoning(&self) -> bool {
+        self.saw_reasoning
+            || self
+                .reported_tokens
+                .reasoning
+                .is_some_and(|count| count > 0)
     }
 
     pub(crate) fn require_complete(mut self, required: bool) -> Self {
@@ -635,27 +737,28 @@ impl TextEventStream {
         }
         let mut thinking = false;
         if self.format == LlmRequestFormat::ChatCompletions {
-            if value["choices"][0]["finish_reason"] == "length" {
+            let choice = &value["choices"][0];
+            if json_value_has_reasoning_content(&choice["delta"]) {
+                self.saw_reasoning = true;
+                thinking = true;
+            }
+            if choice["finish_reason"] == "length" {
+                if !self.ask && !self.saw_text && self.saw_reasoning() {
+                    return Err(reasoning_no_text_error());
+                }
                 return Err(response_error("llmResponseIncomplete"));
             }
-            if value["choices"][0]["finish_reason"] == "content_filter" {
+            if choice["finish_reason"] == "content_filter" {
                 return Err(response_error("llmContentFiltered"));
             }
             if self.ask {
-                let choice = &value["choices"][0];
                 if let Some(reason) = choice["finish_reason"].as_str() {
                     if reason != "stop" {
                         return Err(response_error("llmResponseIncomplete"));
                     }
                     self.ask_stop = true;
                 }
-                thinking = ["reasoning_content", "reasoning"].iter().any(|key| {
-                    choice["delta"][*key]
-                        .as_str()
-                        .is_some_and(|text| !text.is_empty())
-                });
-            } else if let Some(annotations) = value["choices"][0]["delta"]["annotations"].as_array()
-            {
+            } else if let Some(annotations) = choice["delta"]["annotations"].as_array() {
                 let mut urls = std::collections::BTreeSet::new();
                 for annotation in annotations {
                     if let Some(raw) = annotation["url_citation"]["url"].as_str() {
@@ -673,7 +776,7 @@ impl TextEventStream {
                     }
                 }
                 if !urls.is_empty() {
-                    let mut text = value["choices"][0]["delta"]["content"]
+                    let mut text = choice["delta"]["content"]
                         .as_str()
                         .unwrap_or("")
                         .to_string();
@@ -681,6 +784,7 @@ impl TextEventStream {
                     for (i, url) in urls.iter().enumerate() {
                         text.push_str(&format!("[{}](<{}>) ", i + 1, url));
                     }
+                    self.saw_text |= !text.trim().is_empty();
                     return Ok(Some(StreamEvent::Text(text)));
                 }
             }
@@ -690,26 +794,49 @@ impl TextEventStream {
             LlmRequestFormat::Responses => match kind {
                 "response.output_text.delta" => value["delta"].as_str(),
                 "response.completed" => {
-                    if self.ask && value["response"]["status"] != "completed" {
-                        return Err(response_error("llmResponseIncomplete"));
+                    if output_items_have_reasoning(&value["response"]["output"]) {
+                        self.saw_reasoning = true;
                     }
                     if value["response"]["status"]
                         .as_str()
                         .is_some_and(|s| s != "completed")
                     {
+                        if !self.ask && !self.saw_text && self.saw_reasoning() {
+                            return Err(reasoning_no_text_error());
+                        }
                         return Err(response_error("llmResponseIncomplete"));
                     }
                     self.done = true;
                     None
                 }
                 "response.failed" | "response.incomplete" => {
+                    if output_items_have_reasoning(&value["response"]["output"]) {
+                        self.saw_reasoning = true;
+                    }
                     if self.siwc {
                         return Err(LLMError::Siwc(crate::siwc::error("response_incomplete")));
                     }
+                    if kind == "response.incomplete"
+                        && !self.ask
+                        && !self.saw_text
+                        && self.saw_reasoning()
+                    {
+                        return Err(reasoning_no_text_error());
+                    }
                     return Err(response_error("llmResponseIncomplete"));
                 }
-                "response.output_item.added" if self.ask => {
-                    thinking = value["item"]["type"] == "reasoning";
+                "response.reasoning_summary_text.delta"
+                | "response.reasoning_text.delta"
+                | "response.reasoning_summary_part.added" => {
+                    self.saw_reasoning = true;
+                    thinking = true;
+                    None
+                }
+                "response.output_item.added" | "response.output_item.done"
+                    if value["item"]["type"] == "reasoning" =>
+                {
+                    self.saw_reasoning = true;
+                    thinking = true;
                     None
                 }
                 _ => None,
@@ -718,10 +845,37 @@ impl TextEventStream {
                 "content_block_start" if value["content_block"]["type"] == "text" => {
                     value["content_block"]["text"].as_str()
                 }
+                "content_block_start"
+                    if matches!(
+                        value["content_block"]["type"].as_str(),
+                        Some("thinking" | "redacted_thinking")
+                    ) =>
+                {
+                    self.saw_reasoning = true;
+                    thinking = true;
+                    None
+                }
                 "content_block_delta" if value["delta"]["type"] == "text_delta" => {
                     value["delta"]["text"].as_str()
                 }
+                "content_block_delta"
+                    if matches!(
+                        value["delta"]["type"].as_str(),
+                        Some("thinking_delta" | "signature_delta")
+                    ) =>
+                {
+                    self.saw_reasoning = true;
+                    thinking = true;
+                    None
+                }
                 "message_delta" => {
+                    if value["delta"]["stop_reason"].as_str() == Some("max_tokens")
+                        && !self.ask
+                        && !self.saw_text
+                        && self.saw_reasoning()
+                    {
+                        return Err(reasoning_no_text_error());
+                    }
                     if check_stop_reason(&value["delta"]["stop_reason"])? {
                         self.messages_complete = true;
                     }
@@ -734,21 +888,16 @@ impl TextEventStream {
                     self.done = true;
                     None
                 }
-                "content_block_start"
-                    if self.ask && value["content_block"]["type"] == "thinking" =>
-                {
-                    thinking = true;
-                    None
-                }
                 _ => None,
             },
         };
         Ok(Some(
             if let Some(text) = text.filter(|text| !text.is_empty()) {
+                self.saw_text |= !text.trim().is_empty();
                 StreamEvent::Text(text.to_string())
             } else if self.done {
                 StreamEvent::Done
-            } else if thinking {
+            } else if thinking && self.ask {
                 StreamEvent::Thinking
             } else {
                 StreamEvent::Ignore
@@ -795,6 +944,7 @@ impl TextEventStream {
         if let Some(parts) = candidate["content"]["parts"].as_array() {
             for part in parts {
                 if part["thought"] == true {
+                    self.saw_reasoning = true;
                     thinking = true;
                 } else if let Some(delta) = part["text"].as_str() {
                     text.push_str(delta);
@@ -1475,5 +1625,128 @@ mod tests {
             Ok(_) => panic!("message_stop without stop_reason must fail"),
         };
         assert!(error.to_string().contains("llmResponseIncomplete"));
+    }
+
+    #[test]
+    fn reasoning_exhausted_or_only_returns_actionable_error_without_leaking_reasoning() {
+        let chat_exhausted = json!({
+            "choices": [{"finish_reason": "length", "message": {"content": "", "reasoning_content": "secret"}}],
+            "usage": {"completion_tokens": 20, "completion_tokens_details": {"reasoning_tokens": 20}}
+        });
+        assert_eq!(
+            extract_text_raw(
+                LlmRequestFormat::ChatCompletions,
+                &chat_exhausted.to_string()
+            )
+            .unwrap_err()
+            .to_string(),
+            format!("parse error: {LLM_REASONING_NO_TEXT_ERROR}")
+        );
+
+        let responses_exhausted = json!({
+            "status": "incomplete",
+            "incomplete_details": {"reason": "max_output_tokens"},
+            "output": [{"type": "reasoning", "summary": "secret"}],
+            "usage": {"output_tokens": 32, "output_tokens_details": {"reasoning_tokens": 32}}
+        });
+        assert_eq!(
+            extract_text_raw(
+                LlmRequestFormat::Responses,
+                &responses_exhausted.to_string()
+            )
+            .unwrap_err()
+            .to_string(),
+            format!("parse error: {LLM_REASONING_NO_TEXT_ERROR}")
+        );
+
+        let responses_only_reasoning = json!({
+            "status": "completed",
+            "output": [{"type": "reasoning", "summary": "secret"}]
+        });
+        assert_eq!(
+            extract_text_raw(
+                LlmRequestFormat::Responses,
+                &responses_only_reasoning.to_string()
+            )
+            .unwrap_err()
+            .to_string(),
+            format!("parse error: {LLM_REASONING_NO_TEXT_ERROR}")
+        );
+
+        let messages_exhausted = json!({
+            "stop_reason": "max_tokens",
+            "content": [{"type": "thinking", "thinking": "secret"}]
+        });
+        assert_eq!(
+            extract_text_raw(LlmRequestFormat::Messages, &messages_exhausted.to_string())
+                .unwrap_err()
+                .to_string(),
+            format!("parse error: {LLM_REASONING_NO_TEXT_ERROR}")
+        );
+
+        let messages_only_reasoning = json!({
+            "stop_reason": "end_turn",
+            "content": [{"type": "redacted_thinking", "data": "secret"}]
+        });
+        assert_eq!(
+            extract_text_raw(
+                LlmRequestFormat::Messages,
+                &messages_only_reasoning.to_string()
+            )
+            .unwrap_err()
+            .to_string(),
+            format!("parse error: {LLM_REASONING_NO_TEXT_ERROR}")
+        );
+
+        let mut stream = TextEventStream::new(LlmRequestFormat::ChatCompletions);
+        stream
+            .push(b"data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"secret\"}}]}\n\ndata: {\"choices\":[{\"delta\":{},\"finish_reason\":\"length\"}],\"usage\":{\"completion_tokens_details\":{\"reasoning_tokens\":20}}}\n\n")
+            .unwrap();
+        assert!(matches!(stream.next().unwrap(), Some(StreamEvent::Ignore)));
+        assert_eq!(
+            stream.next().err().unwrap().to_string(),
+            format!("parse error: {LLM_REASONING_NO_TEXT_ERROR}")
+        );
+
+        let mut ask_stream = TextEventStream::new(LlmRequestFormat::ChatCompletions).for_ask(false);
+        ask_stream
+            .push(b"data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"secret\"}}]}\n\ndata: {\"choices\":[{\"delta\":{},\"finish_reason\":\"length\"}]}\n\n")
+            .unwrap();
+        assert!(matches!(
+            ask_stream.next().unwrap(),
+            Some(StreamEvent::Thinking)
+        ));
+        assert!(ask_stream
+            .next()
+            .err()
+            .unwrap()
+            .to_string()
+            .contains("llmResponseIncomplete"));
+
+        let mut responses_stream = TextEventStream::new(LlmRequestFormat::Responses);
+        responses_stream
+            .push(b"data: {\"type\":\"response.reasoning_summary_text.delta\",\"delta\":\"secret\"}\n\ndata: {\"type\":\"response.incomplete\",\"response\":{\"status\":\"incomplete\"}}\n\n")
+            .unwrap();
+        assert!(matches!(
+            responses_stream.next().unwrap(),
+            Some(StreamEvent::Ignore)
+        ));
+        assert_eq!(
+            responses_stream.next().err().unwrap().to_string(),
+            format!("parse error: {LLM_REASONING_NO_TEXT_ERROR}")
+        );
+
+        let mut messages_stream = TextEventStream::new(LlmRequestFormat::Messages);
+        messages_stream
+            .push(b"data: {\"type\":\"content_block_start\",\"content_block\":{\"type\":\"thinking\"}}\n\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"max_tokens\"}}\n\n")
+            .unwrap();
+        assert!(matches!(
+            messages_stream.next().unwrap(),
+            Some(StreamEvent::Ignore)
+        ));
+        assert_eq!(
+            messages_stream.next().err().unwrap().to_string(),
+            format!("parse error: {LLM_REASONING_NO_TEXT_ERROR}")
+        );
     }
 }

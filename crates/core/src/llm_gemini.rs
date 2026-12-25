@@ -111,30 +111,22 @@ impl GeminiProvider {
         prior_turns: &[(String, String)],
         edit_plan_input: bool,
     ) -> Result<String, LLMError> {
-        let recent: Vec<String> = prior_turns.iter().map(|(_, p)| p.clone()).collect();
-        let compiled = crate::prompt_compose::compile_dictation_prompt(
-            &crate::prompt_compose::PromptCompileRequest {
-                input_kind: if edit_plan_input {
-                    crate::prompt_compose::PromptInputKind::EditPlan
-                } else {
-                    crate::prompt_compose::PromptInputKind::SpeechTranscript
-                },
-                input_text: raw_text,
-                style_system_prompt,
-                hotwords,
-                working_languages,
-                chinese_script_preference,
-                output_language_preference,
-                front_app,
-                input_scene: None,
-                cursor_context,
-                recent_polished_turns: &recent,
-                expression_instructions: None,
-                has_materials: false,
-                translation_target_language: None,
-            },
-        );
-        self.complete_compiled(compiled.system, compiled.user).await
+        crate::polish::history_guard::direct(
+            raw_text,
+            hotwords,
+            style_system_prompt,
+            working_languages,
+            chinese_script_preference,
+            output_language_preference,
+            front_app,
+            cursor_context,
+            prior_turns,
+            edit_plan_input,
+            &|_| {},
+            || false,
+            |prompt, _| self.complete_compiled(prompt.system, prompt.user),
+        )
+        .await
     }
 
     pub(crate) async fn complete_compiled(
@@ -226,31 +218,24 @@ impl GeminiProvider {
         F: Fn(&str) + Send + Sync,
         C: Fn() -> bool + Send + Sync,
     {
-        let recent: Vec<String> = prior_turns.iter().map(|(_, p)| p.clone()).collect();
-        let compiled = crate::prompt_compose::compile_dictation_prompt(
-            &crate::prompt_compose::PromptCompileRequest {
-                input_kind: if edit_plan_input {
-                    crate::prompt_compose::PromptInputKind::EditPlan
-                } else {
-                    crate::prompt_compose::PromptInputKind::SpeechTranscript
-                },
-                input_text: raw_text,
-                style_system_prompt,
-                hotwords,
-                working_languages,
-                chinese_script_preference,
-                output_language_preference,
-                front_app,
-                input_scene: None,
-                cursor_context,
-                recent_polished_turns: &recent,
-                expression_instructions: None,
-                has_materials: false,
-                translation_target_language: None,
+        crate::polish::history_guard::direct(
+            raw_text,
+            hotwords,
+            style_system_prompt,
+            working_languages,
+            chinese_script_preference,
+            output_language_preference,
+            front_app,
+            cursor_context,
+            prior_turns,
+            edit_plan_input,
+            &on_delta,
+            &should_cancel,
+            |prompt, publish| {
+                self.selection_streaming(prompt.system, prompt.user, publish, &should_cancel)
             },
-        );
-        self.selection_streaming(compiled.system, compiled.user, on_delta, should_cancel)
-            .await
+        )
+        .await
     }
 
     pub async fn translate_to_streaming<F, C>(
@@ -492,6 +477,7 @@ impl GeminiProvider {
         let mut byte_buffer: Vec<u8> = Vec::new();
         let mut full_text = String::new();
         let mut completed = false;
+        let mut saw_thought = false;
         loop {
             if should_cancel() {
                 log::info!("[llm] gemini stream cancelled by caller; breaking SSE loop");
@@ -523,14 +509,13 @@ impl GeminiProvider {
                             continue;
                         }
                     };
-                    if let Some(reason) = v["candidates"][0]["finishReason"].as_str() {
-                        if reason != "STOP" {
-                            return Err(LLMError::ParseError("llmResponseIncomplete".into()));
-                        }
-                        completed = true;
-                    }
+                    saw_thought |= gemini_thoughts_tokens(&v);
                     if let Some(parts) = v["candidates"][0]["content"]["parts"].as_array() {
                         for part in parts {
+                            if is_thought_part(part) {
+                                saw_thought = true;
+                                continue;
+                            }
                             if let Some(delta) = part["text"].as_str() {
                                 if !delta.is_empty() {
                                     full_text.push_str(delta);
@@ -538,6 +523,18 @@ impl GeminiProvider {
                                 }
                             }
                         }
+                    }
+                    if let Some(reason) = v["candidates"][0]["finishReason"].as_str() {
+                        if reason != "STOP" {
+                            if reason == "MAX_TOKENS"
+                                && saw_thought
+                                && clean_polish_output(&full_text).trim().is_empty()
+                            {
+                                return Err(crate::llm_protocol::reasoning_no_text_error());
+                            }
+                            return Err(LLMError::ParseError("llmResponseIncomplete".into()));
+                        }
+                        completed = true;
                     }
                 }
             }
@@ -551,6 +548,7 @@ impl GeminiProvider {
             full_text.chars().count()
         );
 
+        crate::llm_protocol::ensure_non_reasoning_empty(&full_text, saw_thought)?;
         if full_text.is_empty() {
             return Err(LLMError::InvalidResponse {
                 status: 200,
@@ -736,6 +734,16 @@ fn stream_generate_content_url(base_url: &str, model: &str) -> String {
     url.to_string()
 }
 
+fn is_thought_part(part: &Value) -> bool {
+    part.get("thought").and_then(Value::as_bool) == Some(true)
+}
+
+fn gemini_thoughts_tokens(value: &Value) -> bool {
+    value["usageMetadata"]["thoughtsTokenCount"]
+        .as_u64()
+        .is_some_and(|count| count > 0)
+}
+
 fn extract_assistant_content(body: &str) -> Result<String, LLMError> {
     let json: Value = serde_json::from_str(body)
         .map_err(|e| LLMError::ParseError(format!("not valid JSON: {}", e)))?;
@@ -746,23 +754,39 @@ fn extract_assistant_content(body: &str) -> Result<String, LLMError> {
     let first = candidates
         .first()
         .ok_or_else(|| LLMError::ParseError("candidates array is empty".into()))?;
-    if first["finishReason"]
-        .as_str()
-        .is_some_and(|reason| reason != "STOP")
-    {
-        return Err(LLMError::ParseError("llmResponseIncomplete".into()));
-    }
+    let mut saw_thought = gemini_thoughts_tokens(&json);
     let parts = first
         .get("content")
         .and_then(|c| c.get("parts"))
-        .and_then(|p| p.as_array())
-        .ok_or_else(|| LLMError::ParseError("missing content.parts".into()))?;
+        .and_then(|p| p.as_array());
     let mut buf = String::new();
-    for part in parts {
-        if let Some(t) = part.get("text").and_then(|v| v.as_str()) {
-            buf.push_str(t);
+    if let Some(parts) = parts {
+        for part in parts {
+            if is_thought_part(part) {
+                saw_thought = true;
+                continue;
+            }
+            if let Some(t) = part.get("text").and_then(|v| v.as_str()) {
+                buf.push_str(t);
+            }
         }
     }
+    if let Some(reason) = first["finishReason"].as_str() {
+        if reason != "STOP" {
+            if reason == "MAX_TOKENS" && saw_thought && clean_polish_output(&buf).trim().is_empty()
+            {
+                return Err(crate::llm_protocol::reasoning_no_text_error());
+            }
+            return Err(LLMError::ParseError("llmResponseIncomplete".into()));
+        }
+    }
+    if parts.is_none() {
+        if saw_thought {
+            return Err(crate::llm_protocol::reasoning_no_text_error());
+        }
+        return Err(LLMError::ParseError("missing content.parts".into()));
+    }
+    crate::llm_protocol::ensure_non_reasoning_empty(&buf, saw_thought)?;
     if buf.is_empty() {
         return Err(LLMError::ParseError(
             "candidates[0].content.parts[*].text 为空".into(),
@@ -1055,6 +1079,90 @@ mod tests {
     fn extract_assistant_content_empty_array_errors() {
         let body = r#"{"candidates":[]}"#;
         assert!(extract_assistant_content(body).is_err());
+    }
+
+    #[test]
+    fn extract_assistant_content_excludes_thoughts_and_reports_reasoning_exhaustion() {
+        let mixed = r#"{"candidates":[{"finishReason":"STOP","content":{"parts":[{"thought":true,"text":"secret plan"},{"text":"final text"}]}}]}"#;
+        assert_eq!(extract_assistant_content(mixed).unwrap(), "final text");
+
+        let thought_only = r#"{"candidates":[{"finishReason":"STOP","content":{"parts":[{"thought":true,"text":"secret plan"}]}}]}"#;
+        assert_eq!(
+            extract_assistant_content(thought_only)
+                .unwrap_err()
+                .to_string(),
+            format!(
+                "parse error: {}",
+                crate::llm_protocol::LLM_REASONING_NO_TEXT_ERROR
+            )
+        );
+
+        let max_tokens_no_parts = r#"{"candidates":[{"finishReason":"MAX_TOKENS","content":{}}],"usageMetadata":{"thoughtsTokenCount":128}}"#;
+        assert_eq!(
+            extract_assistant_content(max_tokens_no_parts)
+                .unwrap_err()
+                .to_string(),
+            format!(
+                "parse error: {}",
+                crate::llm_protocol::LLM_REASONING_NO_TEXT_ERROR
+            )
+        );
+    }
+
+    #[tokio::test]
+    async fn send_streaming_filters_thought_parts_and_rejects_thought_only_stream() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base_url = format!("http://{}/v1beta", listener.local_addr().unwrap());
+        tokio::spawn(async move {
+            let responses = [
+                "data: {\"candidates\":[{\"content\":{\"parts\":[{\"thought\":true,\"text\":\"secret\"}]}}]}\n\ndata: {\"candidates\":[{\"finishReason\":\"STOP\",\"content\":{\"parts\":[{\"text\":\"visible\"}]}}]}\n\n",
+                "data: {\"candidates\":[{\"content\":{\"parts\":[{\"thought\":true,\"text\":\"secret\"}]}}]}\n\ndata: {\"candidates\":[{\"finishReason\":\"MAX_TOKENS\"}],\"usageMetadata\":{\"thoughtsTokenCount\":64}}\n\n",
+            ];
+            for body in responses {
+                let (mut stream, _) = listener.accept().await.unwrap();
+                let mut buf = [0u8; 4096];
+                let _ = stream.read(&mut buf).await.unwrap();
+                let reply = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = stream.write_all(reply.as_bytes()).await;
+            }
+        });
+        let provider = provider_for(&base_url, true);
+        let body = provider.build_generate_body("SYS", vec![user_content("hi")]);
+        let seen = std::sync::Mutex::new(String::new());
+        let text = provider
+            .send_streaming(
+                &stream_generate_content_url(&base_url, "m"),
+                &body,
+                |delta| seen.lock().unwrap().push_str(delta),
+                || false,
+            )
+            .await
+            .unwrap();
+        assert_eq!(text, "visible");
+        assert_eq!(*seen.lock().unwrap(), "visible");
+
+        let seen_err = std::sync::Mutex::new(String::new());
+        let err = provider
+            .send_streaming(
+                &stream_generate_content_url(&base_url, "m"),
+                &body,
+                |delta| seen_err.lock().unwrap().push_str(delta),
+                || false,
+            )
+            .await
+            .unwrap_err();
+        assert!(seen_err.lock().unwrap().is_empty());
+        assert_eq!(
+            err.to_string(),
+            format!(
+                "parse error: {}",
+                crate::llm_protocol::LLM_REASONING_NO_TEXT_ERROR
+            )
+        );
     }
 
     #[test]

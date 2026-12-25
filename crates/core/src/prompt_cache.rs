@@ -137,6 +137,22 @@ fn content_text(content: &Value) -> Option<&str> {
     })
 }
 
+fn normalized_endpoint_scope(base_url: &str) -> String {
+    let Ok(url) = url::Url::parse(base_url.trim()) else {
+        return String::new();
+    };
+    let host = url.host_str().unwrap_or_default();
+    let path = url.path().trim_end_matches('/');
+    let base = ["/chat/completions", "/responses", "/messages", "/models"]
+        .iter()
+        .find_map(|suffix| path.strip_suffix(suffix))
+        .unwrap_or(path);
+    match url.port() {
+        Some(port) => format!("{}://{host}:{port}{base}", url.scheme()),
+        None => format!("{}://{host}{base}", url.scheme()),
+    }
+}
+
 fn affinity(config: &OpenAICompatibleConfig, body: &Value) -> Option<String> {
     let prefix = static_prefix(content_text(first_system_content(
         body,
@@ -145,10 +161,21 @@ fn affinity(config: &OpenAICompatibleConfig, body: &Value) -> Option<String> {
     if prefix.trim().is_empty() {
         return None;
     }
+    let endpoint_scope = normalized_endpoint_scope(&config.base_url);
+    let api_key_digest = Sha256::digest(config.api_key.trim().as_bytes());
     let mut hash = Sha256::new();
-    for part in [service_id(&config.base_url), config.model.as_str(), prefix] {
+    for part in [
+        "openless-cache-affinity-v2".as_bytes(),
+        service_id(&config.base_url).as_bytes(),
+        endpoint_scope.as_bytes(),
+        config.provider_id.trim().as_bytes(),
+        config.channel_id.trim().as_bytes(),
+        api_key_digest.as_slice(),
+        config.model.as_str().as_bytes(),
+        prefix.as_bytes(),
+    ] {
         hash.update((part.len() as u64).to_be_bytes());
-        hash.update(part.as_bytes());
+        hash.update(part);
     }
     Some(format!("ol-{}", &hex::encode(hash.finalize())[..48]))
 }
@@ -481,6 +508,53 @@ mod tests {
         let mut other = chat("fixed\n\n# 上下文\nApp A");
         apply(&c2, &mut other);
         assert_ne!(first["prompt_cache_key"], other["prompt_cache_key"]);
+    }
+
+    #[test]
+    fn affinities_isolate_accounts_and_channels_without_leaking_credentials() {
+        for (url, model, format, field, is_header) in [
+            (
+                "https://api.openai.com/v1",
+                "gpt-4.1",
+                LlmRequestFormat::ChatCompletions,
+                "prompt_cache_key",
+                false,
+            ),
+            (
+                "https://openrouter.ai/api/v1",
+                "openai/gpt-4.1",
+                LlmRequestFormat::ChatCompletions,
+                "session_id",
+                false,
+            ),
+            (
+                "https://ark.cn-beijing.volces.com/api/v3",
+                "doubao-seed-2-0-pro-260215",
+                LlmRequestFormat::ChatCompletions,
+                "X-Prompt-Cache-Id",
+                true,
+            ),
+        ] {
+            let key_for = |channel: &str, api_key: &str| {
+                let mut c = OpenAICompatibleConfig::new("custom", "test", url, api_key, model)
+                    .for_channel(channel);
+                c.protocol.format = format;
+                let mut body = chat("fixed rules");
+                if is_header {
+                    routing_header(&c, &body).unwrap().1
+                } else {
+                    apply(&c, &mut body);
+                    body[field].as_str().unwrap().to_string()
+                }
+            };
+            let acct_a = key_for("custom", "account-a-secret");
+            let acct_b = key_for("custom", "account-b-secret");
+            let other_channel = key_for("openai", "account-a-secret");
+            assert_ne!(acct_a, acct_b, "{url}");
+            assert_ne!(acct_a, other_channel, "{url}");
+            assert!(!acct_a.contains("account-a-secret"));
+            assert!(!acct_b.contains("account-b-secret"));
+        }
     }
     #[test]
     fn responses_explicit_prefix_preserves_text_and_never_marks_user_or_suffix() {

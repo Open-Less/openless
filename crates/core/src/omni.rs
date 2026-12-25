@@ -250,6 +250,8 @@ impl OpenAICompatibleOmni {
         let mut finish_reason: Option<String> = None;
         let mut refusal_chars = 0usize;
         let mut event_count = 0usize;
+        let mut saw_reasoning = false;
+        let mut reported_tokens = crate::usage_ledger::ReportedTokens::default();
         'stream: loop {
             if should_cancel() {
                 log::info!("[omni] stream cancelled by caller; breaking SSE loop");
@@ -312,13 +314,22 @@ impl OpenAICompatibleOmni {
                         }
                     };
                     event_count += 1;
-                    if let Some(reason) = value["choices"][0]["finish_reason"].as_str() {
+                    if let Some(reported) =
+                        crate::usage_ledger::ReportedTokens::from_response(&value)
+                    {
+                        reported_tokens.merge_report(reported);
+                    }
+                    let choice = &value["choices"][0];
+                    if crate::llm_protocol::json_value_has_reasoning_content(&choice["delta"]) {
+                        saw_reasoning = true;
+                    }
+                    if let Some(reason) = choice["finish_reason"].as_str() {
                         finish_reason = Some(reason.to_string());
                     }
-                    if let Some(text) = value["choices"][0]["delta"]["refusal"].as_str() {
+                    if let Some(text) = choice["delta"]["refusal"].as_str() {
                         refusal_chars += text.chars().count();
                     }
-                    if let Some(delta) = value["choices"][0]["delta"]["content"].as_str() {
+                    if let Some(delta) = choice["delta"]["content"].as_str() {
                         if !delta.is_empty() {
                             full_text.push_str(delta);
                             on_delta(delta);
@@ -327,8 +338,27 @@ impl OpenAICompatibleOmni {
                 }
             }
         }
+        let saw_reasoning =
+            saw_reasoning || reported_tokens.reasoning.is_some_and(|count| count > 0);
         if !cancelled {
             finish_utf8_sse_chunks(&mut buffer, &mut utf8_pending)?;
+            if let Some(reason) = finish_reason.as_deref() {
+                if reason != "stop" {
+                    if reason == "content_filter" {
+                        return Err(LLMError::ParseError("llmContentFiltered".into()));
+                    }
+                    if reason == "length"
+                        && saw_reasoning
+                        && crate::output_cleaning::clean_polish_output(&full_text)
+                            .trim()
+                            .is_empty()
+                    {
+                        return Err(crate::llm_protocol::reasoning_no_text_error());
+                    }
+                    return Err(LLMError::ParseError("llmResponseIncomplete".into()));
+                }
+            }
+            crate::llm_protocol::ensure_non_reasoning_empty(&full_text, saw_reasoning)?;
         }
         log::info!(
             "[omni] stream done; total chars={}",
@@ -336,10 +366,11 @@ impl OpenAICompatibleOmni {
         );
         if full_text.is_empty() {
             log::warn!(
-                "[omni] empty stream: events={} finish_reason={:?} refusal_chars={}",
+                "[omni] empty stream: events={} finish_reason={:?} refusal_chars={} saw_reasoning={}",
                 event_count,
                 finish_reason,
-                refusal_chars
+                refusal_chars,
+                saw_reasoning
             );
             return Err(LLMError::InvalidResponse {
                 status: 200,
@@ -750,6 +781,65 @@ mod tests {
             result.expect("empty completion must terminate"),
             Err(LLMError::InvalidResponse { status: 200, .. })
         ));
+    }
+
+    #[tokio::test]
+    async fn streaming_reasoning_only_and_finish_reason_map_to_actionable_errors() {
+        let reasoning_error = format!(
+            "parse error: {}",
+            crate::llm_protocol::LLM_REASONING_NO_TEXT_ERROR
+        );
+        for (payload, expected_error) in [
+            (
+                "data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"secret\"}}]}\n\ndata: {\"choices\":[{\"delta\":{},\"finish_reason\":\"length\"}]}\n\ndata: [DONE]\n\n",
+                reasoning_error.as_str(),
+            ),
+            (
+                "data: {\"choices\":[{\"delta\":{\"reasoning_details\":[{\"type\":\"reasoning.text\",\"text\":\"secret\"}]}}]}\n\ndata: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n",
+                reasoning_error.as_str(),
+            ),
+            (
+                "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"length\"}]}\n\ndata: {\"choices\":[],\"usage\":{\"completion_tokens_details\":{\"reasoning_tokens\":20}}}\n\ndata: [DONE]\n\n",
+                reasoning_error.as_str(),
+            ),
+            (
+                "data: {\"choices\":[{\"delta\":{\"content\":\"<think>secret</think>\"}}]}\n\ndata: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n",
+                reasoning_error.as_str(),
+            ),
+            (
+                "data: {\"choices\":[{\"delta\":{\"content\":\"partial\"},\"finish_reason\":\"length\"}]}\n\ndata: [DONE]\n\n",
+                "parse error: llmResponseIncomplete",
+            ),
+            (
+                "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"content_filter\"}]}\n\ndata: [DONE]\n\n",
+                "parse error: llmContentFiltered",
+            ),
+        ] {
+            let (provider, release, server) = open_sse(payload).await;
+            let seen = std::sync::Mutex::new(String::new());
+            let error = tokio::time::timeout(
+                std::time::Duration::from_secs(2),
+                provider.complete_streaming(
+                    "system",
+                    "",
+                    None,
+                    |delta| seen.lock().unwrap().push_str(delta),
+                    || false,
+                ),
+            )
+            .await
+            .expect("stream must terminate")
+            .unwrap_err();
+            let _ = release.send(());
+            server.await.unwrap();
+            assert_eq!(error.to_string(), expected_error, "{payload}");
+            if expected_error == reasoning_error {
+                assert!(
+                    !seen.lock().unwrap().contains("secret") || payload.contains("<think>"),
+                    "reasoning fields must never be emitted to on_delta"
+                );
+            }
+        }
     }
 
     /// A gateway can accept the request, return 200 + SSE headers, then stall without ever

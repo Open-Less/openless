@@ -1460,7 +1460,6 @@ async fn run_cloud_polish(
                 .unwrap_or_default(),
         },
     };
-    let (system, user) = context.effective_polish_prompts(&raw_text);
     let input_chars = raw_text.chars().count();
     let stream = PolishStreamPublisher::new(
         Arc::clone(&partials),
@@ -1472,60 +1471,41 @@ async fn run_cloud_polish(
     );
     let on_delta = |delta: &str| stream.publish(delta);
     let should_cancel = || stream.should_cancel();
-    let result = crate::host_document::permission::dispatch(document_permit, async {
-    if context.polish.selection_input {
-        match &provider {
-            CloudPolisherProvider::OpenAi(provider) => {
-                provider
-                    .selection_streaming(system, user, on_delta, should_cancel)
-                    .await
+    let result = crate::polish::history_guard::for_context(
+        &context,
+        &raw_text,
+        &on_delta,
+        &should_cancel,
+        |prompt, send| {
+            let dispatch = crate::host_document::permission::dispatch(
+                document_permit.clone(),
+                run_compiled_polish(
+                    &provider,
+                    &context,
+                    prompt.system,
+                    prompt.user,
+                    input_chars,
+                    send,
+                    &should_cancel,
+                ),
+            );
+            let selection = context.polish.selection_input;
+            async move {
+                dispatch.await?.map_err(|error| {
+                    if selection {
+                        map_selection_provider_error(error)
+                    } else {
+                        error.into_backend()
+                    }
+                })
             }
-            CloudPolisherProvider::Gemini(provider) => {
-                provider
-                    .selection_streaming(system, user, on_delta, should_cancel)
-                    .await
-            }
-        }
-    } else {
-        match &provider {
-            CloudPolisherProvider::OpenAi(
-                provider @ crate::polish::ActiveLLMProvider::Codex(_),
-            ) if !context.polish.translation_active => {
-                provider.complete_compiled(system, user, input_chars).await
-            }
-            CloudPolisherProvider::OpenAi(provider) => {
-                provider
-                    .complete_compiled_streaming(
-                        system,
-                        user,
-                        input_chars,
-                        false,
-                        on_delta,
-                        should_cancel,
-                    )
-                    .await
-            }
-            CloudPolisherProvider::Gemini(provider) if !context.polish.translation_active => {
-                provider.complete_compiled(system, user).await
-            }
-            CloudPolisherProvider::Gemini(provider) => {
-                provider
-                    .selection_streaming(system, user, on_delta, should_cancel)
-                    .await
-            }
-        }
-    }
-    }).await?;
+        },
+    )
+    .await;
     if let Some(error) = stream.take_error() {
         return Err(error);
     }
-    let polished = result.map_err(|error| {
-        if context.polish.selection_input {
-            map_selection_provider_error(error)
-        } else {
-            map_polish_error(error)
-        }
-    })?;
+    let polished = result?;
     if cancellation.is_cancelled() {
         return Err(cancelled_provider_error());
     }
@@ -1586,7 +1566,7 @@ async fn run_cloud_polish(
                 if let Some(error) = stream.take_error() {
                     return Err(error);
                 }
-                let text = result.map_err(map_polish_error)?;
+                let text = result.map_err(crate::polish::LLMError::into_backend)?;
                 PolishOutput::text(text.trim().to_owned())
             }
         }
@@ -1604,6 +1584,63 @@ async fn run_cloud_polish(
     }
     output.llm_call_label = Some(call_label);
     Ok(output)
+}
+
+async fn run_compiled_polish<F, C>(
+    provider: &CloudPolisherProvider,
+    context: &DictationContext,
+    system: String,
+    user: String,
+    input_chars: usize,
+    on_delta: F,
+    should_cancel: C,
+) -> Result<String, crate::polish::LLMError>
+where
+    F: Fn(&str) + Send + Sync,
+    C: Fn() -> bool + Send + Sync,
+{
+    if context.polish.selection_input {
+        match provider {
+            CloudPolisherProvider::OpenAi(provider) => {
+                provider
+                    .selection_streaming(system, user, on_delta, should_cancel)
+                    .await
+            }
+            CloudPolisherProvider::Gemini(provider) => {
+                provider
+                    .selection_streaming(system, user, on_delta, should_cancel)
+                    .await
+            }
+        }
+    } else {
+        match provider {
+            CloudPolisherProvider::OpenAi(
+                provider @ crate::polish::ActiveLLMProvider::Codex(_),
+            ) if !context.polish.translation_active => {
+                provider.complete_compiled(system, user, input_chars).await
+            }
+            CloudPolisherProvider::OpenAi(provider) => {
+                provider
+                    .complete_compiled_streaming(
+                        system,
+                        user,
+                        input_chars,
+                        false,
+                        on_delta,
+                        should_cancel,
+                    )
+                    .await
+            }
+            CloudPolisherProvider::Gemini(provider) if !context.polish.translation_active => {
+                provider.complete_compiled(system, user).await
+            }
+            CloudPolisherProvider::Gemini(provider) => {
+                provider
+                    .selection_streaming(system, user, on_delta, should_cancel)
+                    .await
+            }
+        }
+    }
 }
 
 /// Return whether the session's LLM channel has enough configuration to send a request.
@@ -1739,6 +1776,7 @@ pub(crate) async fn build_cloud_channel_provider(
             "",
             model,
         )
+        .for_channel(channel_id)
         .with_temperature(None);
         let provider =
             crate::polish::OpenAICompatibleLLMProvider::new(config).with_siwc_access(access);
@@ -1789,7 +1827,7 @@ pub(crate) async fn build_cloud_channel_provider(
             BackendError::new(BackendErrorCode::Provider, "LLM endpoint is not configured")
         })?;
     crate::endpoint_security::validate_http_endpoint(&endpoint)
-        .map_err(|error| map_llm_error(error.to_string()))?;
+        .map_err(|_| invalid_provider_endpoint())?;
     let configured_temperature = read_channel_credential(
         credentials,
         CredentialNamespace::Llm,
@@ -1843,6 +1881,7 @@ pub(crate) async fn build_cloud_channel_provider(
         api_key,
         model,
     )
+    .for_channel(channel_id)
     .with_protocol(protocol)
     .with_thinking_enabled(thinking)
     .with_reasoning_effort(overrides_reasoning_effort(overrides))
@@ -1944,23 +1983,9 @@ fn cancelled_provider_error() -> BackendError {
     BackendError::new(BackendErrorCode::Cancelled, "LLM polish request cancelled")
 }
 
-fn map_llm_error(error: impl std::fmt::Display) -> BackendError {
-    BackendError::new(
-        BackendErrorCode::Provider,
-        format!("LLM provider failed: {error}"),
-    )
-}
-
-/// Map a polish `LLMError` to `BackendError`, marking network/timeout failures retryable.
-fn map_polish_error(error: crate::polish::LLMError) -> BackendError {
-    if let crate::polish::LLMError::Siwc(error) = error {
-        return error.into_backend();
-    }
-    let transient = matches!(
-        error,
-        crate::polish::LLMError::Network(_) | crate::polish::LLMError::Timeout
-    );
-    map_llm_error(error).retryable(transient)
+fn invalid_provider_endpoint() -> BackendError {
+    BackendError::new(BackendErrorCode::Provider, "provider endpoint is invalid")
+        .with_provider_reason("endpoint_invalid")
 }
 
 fn map_selection_provider_error(error: crate::polish::LLMError) -> BackendError {
@@ -1986,7 +2011,7 @@ fn map_selection_provider_error(error: crate::polish::LLMError) -> BackendError 
         error.details = Some(serde_json::json!({"original_saved": true}));
         return error;
     }
-    map_polish_error(error)
+    crate::polish::LLMError::into_backend(error)
 }
 
 pub struct SharedAuxiliaryTextPolisher {
@@ -2054,12 +2079,9 @@ impl TextPolisher for SharedAuxiliaryTextPolisher {
                 ));
             }
             let provider = build_omni_provider(credentials.as_ref(), &context).await?;
-            let (system_prompt, user_prompt) = context.effective_polish_prompts(&raw_text);
             let result = tokio::select! {
                 _ = cancellation.cancelled() => Err(cancelled_omni_error()),
-                result = provider.complete(&system_prompt, &user_prompt, None) => {
-                    result.map_err(map_omni_error)
-                }
+                result = guarded_omni_text(&provider, &context, &raw_text) => result,
             }?;
             let cleaned = crate::output_cleaning::clean_polish_output(&result);
             let text = if context.polish.translation_active {
@@ -2174,7 +2196,7 @@ pub async fn answer_qa_with_context(
                     &should_cancel,
                 )
                 .await
-                .map_err(map_omni_error)?;
+                .map_err(crate::polish::LLMError::into_backend)?;
             if let Some(query) = crate::web_search::planned_query(&plan) {
                 user_text
                     .push_str(&qa_search_context(&search_config, &query, &should_cancel).await?);
@@ -2189,7 +2211,7 @@ pub async fn answer_qa_with_context(
                 should_cancel,
             )
             .await
-            .map_err(map_omni_error)
+            .map_err(crate::polish::LLMError::into_backend)
     } else {
         let mut provider = build_cloud_polisher_provider(credentials.as_ref(), &context).await?;
         let native = configure_qa_search(&mut provider, context.pipeline_mode);
@@ -2284,7 +2306,7 @@ where
                 should_cancel,
             )
             .await
-            .map_err(map_llm_error),
+            .map_err(crate::polish::LLMError::into_backend),
         CloudPolisherProvider::Gemini(provider) => provider
             .answer_chat_streaming(
                 messages,
@@ -2296,7 +2318,7 @@ where
                 should_cancel,
             )
             .await
-            .map_err(map_llm_error),
+            .map_err(crate::polish::LLMError::into_backend),
     }
 }
 
@@ -2341,7 +2363,8 @@ pub(crate) async fn build_omni_provider_with_task_spawner(
         )
         .await?
         .unwrap_or_default();
-        crate::omni::realtime_options::RealtimeOptions::parse(&raw).map_err(map_omni_error)?
+        crate::omni::realtime_options::RealtimeOptions::parse(&raw)
+            .map_err(crate::polish::LLMError::into_backend)?
     } else {
         Default::default()
     };
@@ -2378,10 +2401,11 @@ pub(crate) async fn build_omni_provider_with_task_spawner(
         )
     })?;
     if !realtime && provider_type == "gemini" && crate::asr::gemini_live::is_live_model(&model) {
-        crate::asr::gemini_live::transport::endpoint(&base_url).map_err(map_omni_error)?;
+        crate::asr::gemini_live::transport::endpoint(&base_url)
+            .map_err(|_| invalid_provider_endpoint())?;
     } else if !realtime {
         crate::endpoint_security::validate_http_endpoint(&base_url)
-            .map_err(|error| map_omni_error(error.to_string()))?;
+            .map_err(|_| invalid_provider_endpoint())?;
     }
     let extra_headers = read_channel_credential(
         credentials,
@@ -2393,7 +2417,8 @@ pub(crate) async fn build_omni_provider_with_task_spawner(
     .as_deref()
     .map(|value| {
         if realtime {
-            crate::omni::realtime_options::parse_headers(value).map_err(map_omni_error)
+            crate::omni::realtime_options::parse_headers(value)
+                .map_err(crate::polish::LLMError::into_backend)
         } else {
             parse_extra_headers(value)
         }
@@ -2428,9 +2453,9 @@ pub(crate) async fn build_omni_provider_with_task_spawner(
         config
             .realtime_options
             .authenticated_headers(&config.api_key, &config.extra_headers)
-            .map_err(map_omni_error)?;
+            .map_err(crate::polish::LLMError::into_backend)?;
         crate::omni::openai_realtime::transport::configured_endpoint(&config)
-            .map_err(map_omni_error)?;
+            .map_err(crate::polish::LLMError::into_backend)?;
     }
     let provider = crate::omni::OmniProvider::with_task_spawner(config, task_spawner)
         .with_transcription_hints(&context.polish.working_languages, &context.polish.hotwords);
@@ -2451,6 +2476,38 @@ fn validate_omni_context(
     Ok(())
 }
 
+async fn guarded_omni_text(
+    provider: &crate::omni::OmniProvider,
+    context: &DictationContext,
+    raw: &str,
+) -> Result<String, BackendError> {
+    let permit = context.document_request_permit();
+    crate::polish::history_guard::for_context(
+        context,
+        raw,
+        &|_| {},
+        || false,
+        |prompt, _| {
+            let permit = permit.clone();
+            async move {
+                crate::host_document::permission::dispatch(
+                    permit,
+                    provider.complete(&prompt.system, &prompt.user, None),
+                )
+                .await?
+                .map_err(|error| {
+                    if context.polish.selection_input {
+                        map_selection_provider_error(error)
+                    } else {
+                        error.into_backend()
+                    }
+                })
+            }
+        },
+    )
+    .await
+}
+
 /// Plain-text completion on the Omni channel.
 pub(crate) async fn polish_with_omni_text(
     credentials: &dyn CredentialStore,
@@ -2464,18 +2521,7 @@ pub(crate) async fn polish_with_omni_text(
         ));
     }
     let provider = build_omni_provider(credentials, context).await?;
-    let document_permit = context.document_request_permit();
-    let (system_prompt, user_prompt) = context.effective_polish_prompts(raw_text);
-    let polished = crate::host_document::permission::dispatch(
-        document_permit, provider.complete(&system_prompt, &user_prompt, None),
-    ).await?
-        .map_err(|error| {
-            if context.polish.selection_input {
-                map_selection_provider_error(error)
-            } else {
-                map_omni_error(error)
-            }
-        })?;
+    let polished = guarded_omni_text(&provider, context, raw_text).await?;
     let cleaned = crate::output_cleaning::clean_polish_output(&polished);
     let text = if context.polish.translation_active {
         crate::split_polish_translate_output(&cleaned)
@@ -2505,14 +2551,17 @@ pub async fn validate_shared_omni_provider(
     if provider.is_realtime() {
         // Check the actual GA socket and session configuration, without microphone
         // capture, synthetic transcription, or a response-generation request.
-        return provider.validate_connection().await.map_err(map_omni_error);
+        return provider
+            .validate_connection()
+            .await
+            .map_err(crate::polish::LLMError::into_backend);
     }
     let silence = || crate::asr::wav::encode_wav_16k_mono(&vec![0; 8_000]);
     if provider.is_transcription_only() {
         provider
             .complete("", "", Some(&silence()))
             .await
-            .map_err(map_omni_error)?;
+            .map_err(crate::polish::LLMError::into_backend)?;
         return Ok(());
     }
     let label = provider.call_label();
@@ -2526,7 +2575,11 @@ pub async fn validate_shared_omni_provider(
             Err(crate::polish::LLMError::InvalidResponse { status, body })
                 if rejects_text_only_input(status, &body) => {}
             result => {
-                if result.map_err(map_omni_error)?.trim().is_empty() {
+                if result
+                    .map_err(crate::polish::LLMError::into_backend)?
+                    .trim()
+                    .is_empty()
+                {
                     return Err(BackendError::new(
                         BackendErrorCode::Provider,
                         "Omni provider returned empty validation output",
@@ -2539,7 +2592,7 @@ pub async fn validate_shared_omni_provider(
     provider
         .complete("验证连接", "ping", Some(&silence()))
         .await
-        .map_err(map_omni_error)?;
+        .map_err(crate::polish::LLMError::into_backend)?;
     // As above, a reply to silence may legitimately be empty.
     Ok(())
 }
@@ -2577,7 +2630,7 @@ pub(crate) async fn complete_omni_instruction_from_wav(
     let result = provider
         .complete(system_prompt, "", Some(wav_bytes))
         .await
-        .map_err(map_omni_error)?;
+        .map_err(crate::polish::LLMError::into_backend)?;
     Ok(result.trim().to_string())
 }
 
@@ -2603,7 +2656,7 @@ pub(crate) async fn retranscribe_omni_dictation_from_wav(
             || false,
         )
         .await
-        .map_err(map_omni_error)?;
+        .map_err(crate::polish::LLMError::into_backend)?;
     let (text, source_text) = if transcription_only {
         (raw.trim().to_string(), None)
     } else {
@@ -2627,13 +2680,6 @@ pub(crate) async fn is_omni_provider_configured(
 
 fn cancelled_omni_error() -> BackendError {
     BackendError::new(BackendErrorCode::Cancelled, "Omni request cancelled")
-}
-
-fn map_omni_error(error: impl std::fmt::Display) -> BackendError {
-    BackendError::new(
-        BackendErrorCode::Provider,
-        format!("Omni provider failed: {error}"),
-    )
 }
 
 pub struct SharedOmniDictationEngine {
@@ -2923,7 +2969,7 @@ impl OmniSession {
             result = crate::host_document::permission::dispatch(
                 document_permit,
                 provider.start_live_transcription(&system_prompt, partials),
-            ) => result?.map_err(map_omni_error)?,
+            ) => result?.map_err(crate::polish::LLMError::into_backend)?,
         };
         *self.pcm.live.lock() = live;
         if self.cancellation.is_cancelled() {
@@ -3167,8 +3213,7 @@ impl DictationEngine for SharedOmniDictationEngine {
                 && !crate::silence_auto_stop::pcm_contains_speech(&pcm)
             {
                 remove_omni_session(&sessions, session_id, &session);
-                let error =
-                    BackendError::new(BackendErrorCode::Provider, "no speech in the recording");
+                let error = BackendError::empty_transcript();
                 let mut failure = EngineFailure::new(error, EngineFailureStage::Transcribing);
                 failure.duration_ms = Some(duration_ms);
                 failure.has_audio_recording = archive.as_ref().map(|item| item.is_available());
@@ -3258,12 +3303,12 @@ impl DictationEngine for SharedOmniDictationEngine {
                             live.finish(&system_prompt),
                         ).await?.map(|transcript| transcript.text).map_err(|error| match error {
                             crate::omni::LiveOmniError::Transcription(error) => map_asr_error(error),
-                            crate::omni::LiveOmniError::Composition(error) => map_omni_error(error),
+                            crate::omni::LiveOmniError::Composition(error) => crate::polish::LLMError::into_backend(error),
                         })
                     } else {
                         crate::host_document::permission::dispatch(document_permit, provider.complete_streaming(
                             &system_prompt, &user_text, Some(&wav), on_delta, should_cancel,
-                        )).await?.map_err(map_omni_error)
+                        )).await?.map_err(crate::polish::LLMError::into_backend)
                     }
                 } => result,
             };
@@ -3300,12 +3345,11 @@ impl DictationEngine for SharedOmniDictationEngine {
             let (output, source_text) = match result {
                 Ok((output, source_text)) if !output.trim().is_empty() => (output, source_text),
                 Ok(_) => {
-                    let error = BackendError::new(
-                        BackendErrorCode::Provider,
-                        "Omni provider returned empty output",
-                    );
                     remove_omni_session(&sessions, session_id, &session);
-                    let mut failure = EngineFailure::new(error, EngineFailureStage::Polishing);
+                    let mut failure = EngineFailure::new(
+                        BackendError::empty_transcript(),
+                        EngineFailureStage::Transcribing,
+                    );
                     failure.duration_ms = Some(duration_ms);
                     failure.polish_ms = polish_ms;
                     failure.has_audio_recording = archive.as_ref().map(|item| item.is_available());
@@ -3579,6 +3623,7 @@ fn build_realtime_omni_prompt(context: &DictationContext) -> String {
             }
         }
     }
+    // Realtime audio has its own chronological examples alongside the live cursor.
     if context.polish.context_window_minutes > 0 {
         let history = context
             .polish
@@ -5381,6 +5426,135 @@ mod tests {
         crate::fs_ops::remove_dir_all(directory).unwrap();
     }
 
+    #[tokio::test]
+    async fn cloud_polisher_gates_history_echo_and_retries_without_leaking_deltas() {
+        use std::io::{Read, Write};
+        #[derive(Default)]
+        struct CaptureSink(Mutex<String>);
+        impl TextStreamSink for CaptureSink {
+            fn publish(&self, chunk: TextStreamChunk) -> Result<(), BackendError> {
+                self.0.lock().push_str(&chunk.text);
+                Ok(())
+            }
+        }
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = std::thread::spawn(move || {
+            let mut requests = Vec::new();
+            for reply in [
+                "去买一张明天飞上海的机票。",
+                "今天直播间这款产品现在只要九十九。",
+                "去买一张明天飞上海的机票。",
+            ] {
+                let (mut socket, _) = listener.accept().unwrap();
+                let mut bytes = Vec::new();
+                let mut chunk = [0u8; 4096];
+                let header_end = loop {
+                    let count = socket.read(&mut chunk).unwrap();
+                    assert!(count > 0);
+                    bytes.extend_from_slice(&chunk[..count]);
+                    if let Some(pos) = bytes.windows(4).position(|window| window == b"\r\n\r\n") {
+                        let end = pos + 4;
+                        let headers = String::from_utf8_lossy(&bytes[..end]);
+                        let length = headers
+                            .lines()
+                            .find_map(|line| {
+                                line.to_ascii_lowercase()
+                                    .strip_prefix("content-length:")
+                                    .and_then(|value| value.trim().parse::<usize>().ok())
+                            })
+                            .unwrap_or(0);
+                        if bytes.len() >= end + length {
+                            break end;
+                        }
+                    }
+                };
+                requests.push(
+                    serde_json::from_slice::<serde_json::Value>(&bytes[header_end..]).unwrap(),
+                );
+                let events = format!(
+                    "data: {{\"choices\":[{{\"delta\":{{\"content\":\"{reply}\"}}}}]}}\n\ndata: [DONE]\n\n"
+                );
+                write!(
+                    socket,
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{events}",
+                    events.len()
+                )
+                .unwrap();
+            }
+            requests
+        });
+        let credentials = Arc::new(InMemoryCredentialStore::default());
+        write_channel_secret(
+            &credentials,
+            CredentialNamespace::Llm,
+            "llm-channel",
+            LLM_API_KEY_ACCOUNT,
+            "fixture-key",
+        )
+        .await;
+        write_channel_secret(
+            &credentials,
+            CredentialNamespace::Llm,
+            "llm-channel",
+            LLM_ENDPOINT_ACCOUNT,
+            &format!("http://{address}"),
+        )
+        .await;
+        let mut llm = ProviderInvocation::new("llm-channel", "custom");
+        llm.model = Some("fixture-model".into());
+        let mut context = DictationContext {
+            llm,
+            ..DictationContext::default()
+        };
+        context.polish.context_window_minutes = 5;
+        context.polish.prior_turns = vec![crate::dictation_context::PolishHistoryTurn {
+            raw_text: "帮我买一张明天飞上海的机票".into(),
+            polished_text: "去买一张明天飞上海的机票。".into(),
+        }];
+        let polisher = SharedCloudTextPolisher::new(credentials);
+        let echo_sink = Arc::new(CaptureSink::default());
+        let retried = polisher
+            .polish(
+                SessionId::new(),
+                Arc::new(context.clone()),
+                "今天直播间这款产品原价两百九十九现在只要九十九".into(),
+                echo_sink.clone(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(retried.text, "今天直播间这款产品现在只要九十九。");
+        assert_eq!(*echo_sink.0.lock(), "今天直播间这款产品现在只要九十九。");
+
+        let repeat_sink = Arc::new(CaptureSink::default());
+        let repeat = polisher
+            .polish(
+                SessionId::new(),
+                Arc::new(context),
+                "去买一张明天飞上海的机票".into(),
+                repeat_sink.clone(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(repeat.text, "去买一张明天飞上海的机票。");
+        assert_eq!(*repeat_sink.0.lock(), "去买一张明天飞上海的机票。");
+
+        let requests = server.join().unwrap();
+        assert_eq!(requests.len(), 3);
+        assert!(requests[0]["messages"][1]["content"]
+            .as_str()
+            .unwrap()
+            .contains("<recent>"));
+        assert!(!requests[1]["messages"][1]["content"]
+            .as_str()
+            .unwrap()
+            .contains("<recent>"));
+        assert!(requests[2]["messages"][1]["content"]
+            .as_str()
+            .unwrap()
+            .contains("<recent>"));
+    }
+
     #[test]
     fn usage_purpose_distinguishes_selection_translation_and_tools() {
         use crate::dictation_context::DictationOutputTarget;
@@ -5599,9 +5773,11 @@ mod tests {
                 (status, body), ("200 OK", EMPTY_REPLY),
             ]).await;
             let (credentials, context) = openai_omni_fixture(&endpoint, "gpt-4o").await;
-            let error = validate_shared_omni_provider(credentials, context, Arc::new(TokioTaskSpawner))
-                .await.unwrap_err();
-            assert!(error.message.contains(&format!("status {code}")), "{}", error.message);
+            let error =
+                validate_shared_omni_provider(credentials, context, Arc::new(TokioTaskSpawner))
+                    .await
+                    .unwrap_err();
+            assert_eq!(error.http_status(), Some(code));
             assert_eq!(bodies.lock().len(), 1);
             server.abort();
         }
@@ -6127,7 +6303,7 @@ mod tests {
 
         let failure = engine.finish(session_id, progress).await.unwrap_err();
 
-        assert_eq!(failure.error.message, "no speech in the recording");
+        assert!(failure.error.is_empty_transcript());
         assert_eq!(failure.stage, EngineFailureStage::Transcribing);
     }
 

@@ -2,5 +2,6 @@
 
 pub mod channel;
 pub mod correction;
+pub mod polish;
 pub mod recording;
 pub mod selection;

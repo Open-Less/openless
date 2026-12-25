@@ -34,6 +34,18 @@ pub struct BackendError {
 }
 
 impl BackendError {
+    pub fn empty_transcript() -> Self {
+        Self::new(
+            BackendErrorCode::Provider,
+            "transcription provider returned an empty transcript",
+        )
+    }
+
+    pub fn is_empty_transcript(&self) -> bool {
+        self.code == BackendErrorCode::Provider
+            && self.message == "transcription provider returned an empty transcript"
+    }
+
     pub fn capture_start(error: openless_domain::recording::CaptureStartError) -> Self {
         use openless_domain::recording::CaptureStartError::*;
         match error {

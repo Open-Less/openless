@@ -661,6 +661,15 @@ impl DictationContext {
     }
 
     pub fn effective_polish_prompts(&self, raw_text: &str) -> (String, String) {
+        let prompt = self.compile_polish(raw_text, true);
+        (prompt.system, prompt.user)
+    }
+
+    pub(crate) fn compile_polish(
+        &self,
+        raw_text: &str,
+        include_history: bool,
+    ) -> crate::CompiledPrompt {
         let cursor_context = self.request_cursor_context();
         let input_kind = if self.polish.edit_plan_input {
             crate::prompt_compose::PromptInputKind::EditPlan
@@ -683,16 +692,19 @@ impl DictationContext {
         } else {
             None
         };
-        let recent_polished: Vec<String> = self
-            .active_prior_turns()
-            .iter()
-            .map(|turn| turn.polished_text.clone())
-            .collect();
+        let recent_polished = if include_history {
+            self.active_prior_turns()
+                .iter()
+                .map(|turn| turn.polished_text.clone())
+                .collect()
+        } else {
+            Vec::new()
+        };
         let translation_target = self
             .polish
             .translation_active
             .then_some(self.polish.translation_target_language.as_str());
-        let compiled = crate::prompt_compose::compile_dictation_prompt(
+        crate::prompt_compose::compile_dictation_prompt(
             &crate::prompt_compose::PromptCompileRequest {
                 input_kind,
                 input_text: raw_text,
@@ -709,8 +721,7 @@ impl DictationContext {
                 has_materials: self.polish.has_materials,
                 translation_target_language: translation_target,
             },
-        );
-        (compiled.system, compiled.user)
+        )
     }
 
     pub(crate) fn effective_omni_prompts(&self, has_materials: bool) -> (String, String) {

@@ -99,7 +99,7 @@ fn near_duplicate_finding(left: &str, right: &str) -> Option<AdjacentNearDuplica
         return None;
     }
 
-    let distance = levenshtein_distance(&left, &right);
+    let distance = openless_domain::polish::bounded_levenshtein(&left, &right, usize::MAX)?;
     let longest = left.len().max(right.len());
     let shortest = left.len().min(right.len());
     let length_difference = left.len().abs_diff(right.len());
@@ -124,22 +124,6 @@ fn normalized_segment(segment: &str) -> Vec<char> {
         .flat_map(char::to_lowercase)
         .filter(|character| character.is_alphanumeric())
         .collect()
-}
-
-fn levenshtein_distance(left: &[char], right: &[char]) -> usize {
-    let mut previous: Vec<usize> = (0..=right.len()).collect();
-    let mut current = vec![0; right.len() + 1];
-    for (left_index, left_character) in left.iter().enumerate() {
-        current[0] = left_index + 1;
-        for (right_index, right_character) in right.iter().enumerate() {
-            let substitution =
-                previous[right_index] + usize::from(left_character != right_character);
-            current[right_index + 1] =
-                (substitution.min(previous[right_index + 1] + 1)).min(current[right_index] + 1);
-        }
-        std::mem::swap(&mut previous, &mut current);
-    }
-    previous[right.len()]
 }
 
 /// Returns a short SHA-256 digest of text for diagnostic correlation.

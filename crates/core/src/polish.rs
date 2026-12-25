@@ -13,6 +13,8 @@ use crate::llm_protocol::{LlmProtocolConfig, LlmRequestFormat, StreamEvent, Text
 use crate::shared_types::{ChineseScriptPreference, OutputLanguagePreference, QaChatMessage};
 use crate::types::PolishMode;
 
+pub(crate) mod history_guard;
+
 pub use crate::output_cleaning::*;
 pub use crate::prompt_compose::*;
 
@@ -65,6 +67,7 @@ pub(crate) fn polish_total_timeout_secs(input_chars: usize) -> Duration {
 pub struct OpenAICompatibleConfig {
     pub protocol: LlmProtocolConfig,
     pub provider_id: String,
+    pub channel_id: String,
     pub display_name: String,
     pub base_url: String,
     pub api_key: String,
@@ -94,6 +97,7 @@ impl OpenAICompatibleConfig {
                 format: LlmRequestFormat::default_for(&provider_id),
                 ..Default::default()
             },
+            channel_id: provider_id.clone(),
             provider_id,
             display_name: display_name.into(),
             base_url: base_url.into(),
@@ -110,6 +114,11 @@ impl OpenAICompatibleConfig {
 
     pub fn with_thinking_enabled(mut self, enabled: bool) -> Self {
         self.thinking_enabled = enabled;
+        self
+    }
+
+    pub(crate) fn for_channel(mut self, channel: &str) -> Self {
+        self.channel_id = channel.to_owned();
         self
     }
 
@@ -180,7 +189,7 @@ fn is_builtin_llm_provider(provider_id: &str) -> bool {
     )
 }
 
-#[derive(Debug, Error)]
+#[derive(Error)]
 pub enum LLMError {
     #[error("{0}")]
     Siwc(crate::siwc::SiwcError),
@@ -190,12 +199,59 @@ pub enum LLMError {
     Network(String),
     #[error("timeout")]
     Timeout,
-    #[error("invalid response: status {status}, body: {body}")]
+    #[error("invalid response: status {status}")]
     InvalidResponse { status: u16, body: String },
     #[error("parse error: {0}")]
     ParseError(String),
     #[error("codex oauth credentials unavailable: {0}")]
     CodexAuth(String),
+}
+
+impl std::fmt::Debug for LLMError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Siwc(_) => f.write_str("Siwc"),
+            Self::Network(_) => f.write_str("Network"),
+            Self::ParseError(_) => f.write_str("ParseError"),
+            Self::CodexAuth(_) => f.write_str("CodexAuth"),
+            _ => std::fmt::Display::fmt(self, f),
+        }
+    }
+}
+
+impl LLMError {
+    /// Convert at the transport boundary. Provider text may contain the user's prompt,
+    /// authorization details, or private reasoning and must never enter history.
+    pub(crate) fn into_backend(self) -> crate::BackendError {
+        use crate::{BackendError, BackendErrorCode};
+        let provider = |message| BackendError::new(BackendErrorCode::Provider, message);
+        match self {
+            Self::Siwc(error) => error.into_backend(),
+            Self::MissingCredentials => {
+                provider("LLM API key is not configured").with_provider_reason("api_key_missing")
+            }
+            Self::CodexAuth(_) => {
+                provider("LLM authorization failed").with_provider_reason("auth_failed")
+            }
+            Self::Network(_) => provider("LLM network error")
+                .with_provider_reason("network")
+                .retryable(true),
+            Self::Timeout => provider("LLM request timed out")
+                .with_provider_reason("timeout")
+                .retryable(true),
+            Self::InvalidResponse { status, body } if (300..600).contains(&status) => {
+                BackendError::provider_http(status, Some(body.as_bytes()))
+            }
+            Self::ParseError(code)
+                if BackendError::provider_reason_for_llm_code(&code).is_some() =>
+            {
+                BackendError::new(BackendErrorCode::Provider, code)
+            }
+            Self::InvalidResponse { .. } | Self::ParseError(_) => {
+                provider("LLM response was invalid").with_provider_reason("invalid_response")
+            }
+        }
+    }
 }
 
 pub(crate) fn llm_error_from_reqwest(error: reqwest::Error) -> LLMError {
@@ -635,7 +691,7 @@ impl OpenAICompatibleLLMProvider {
     pub async fn polish(
         &self,
         raw_text: &str,
-        mode: PolishMode,
+        _mode: PolishMode,
         hotwords: &[String],
         style_system_prompt: &str,
         working_languages: &[String],
@@ -646,44 +702,28 @@ impl OpenAICompatibleLLMProvider {
         prior_turns: &[(String, String)],
         edit_plan_input: bool,
     ) -> Result<String, LLMError> {
-        let recent: Vec<String> = Vec::new();
-        let compiled = crate::prompt_compose::compile_dictation_prompt(
-            &crate::prompt_compose::PromptCompileRequest {
-                input_kind: if edit_plan_input {
-                    crate::prompt_compose::PromptInputKind::EditPlan
-                } else {
-                    crate::prompt_compose::PromptInputKind::SpeechTranscript
-                },
-                input_text: raw_text,
-                style_system_prompt,
-                hotwords,
-                working_languages,
-                chinese_script_preference,
-                output_language_preference,
-                front_app,
-                input_scene: None,
-                cursor_context,
-                recent_polished_turns: &recent,
-                expression_instructions: None,
-                has_materials: false,
-                translation_target_language: None,
-            },
-        );
-        let (system_prompt, user_prompt) = (compiled.system, compiled.user);
-        log::info!(
-            "[style-pack] llm polish assembled provider={} model={} mode={:?} base_prompt_chars={} effective_prompt_chars={} hotwords={} front_app={} prior_turns={}",
-            self.config.provider_id,
-            self.config.model,
-            mode,
-            style_system_prompt.chars().count(),
-            system_prompt.chars().count(),
-            hotwords.len(),
-            front_app.is_some(),
-            prior_turns.len()
-        );
         let budget = polish_total_timeout_secs(raw_text.chars().count());
-        let messages = build_polish_history_messages(&system_prompt, prior_turns, &user_prompt);
-        self.chat_completion_messages(messages, budget).await
+        history_guard::direct(
+            raw_text,
+            hotwords,
+            style_system_prompt,
+            working_languages,
+            chinese_script_preference,
+            output_language_preference,
+            front_app,
+            cursor_context,
+            prior_turns,
+            edit_plan_input,
+            &|_| {},
+            || false,
+            |prompt, _| {
+                self.chat_completion_messages(
+                    single_turn_messages(&prompt.system, &prompt.user),
+                    budget,
+                )
+            },
+        )
+        .await
     }
 
     /// Streams polish SSE deltas via on_delta with cooperative cancellation.
@@ -707,43 +747,28 @@ impl OpenAICompatibleLLMProvider {
         F: Fn(&str) + Send + Sync,
         C: Fn() -> bool + Send + Sync,
     {
-        let recent: Vec<String> = Vec::new();
-        let compiled = crate::prompt_compose::compile_dictation_prompt(
-            &crate::prompt_compose::PromptCompileRequest {
-                input_kind: if edit_plan_input {
-                    crate::prompt_compose::PromptInputKind::EditPlan
-                } else {
-                    crate::prompt_compose::PromptInputKind::SpeechTranscript
-                },
-                input_text: raw_text,
-                style_system_prompt,
-                hotwords,
-                working_languages,
-                chinese_script_preference,
-                output_language_preference,
-                front_app,
-                input_scene: None,
-                cursor_context,
-                recent_polished_turns: &recent,
-                expression_instructions: None,
-                has_materials: false,
-                translation_target_language: None,
+        let timeouts = StreamingTimeouts::for_input(raw_text.chars().count());
+        history_guard::direct(
+            raw_text,
+            hotwords,
+            style_system_prompt,
+            working_languages,
+            chinese_script_preference,
+            output_language_preference,
+            front_app,
+            cursor_context,
+            prior_turns,
+            edit_plan_input,
+            &on_delta,
+            &should_cancel,
+            |prompt, publish| {
+                self.chat_completion_messages_streaming(
+                    single_turn_messages(&prompt.system, &prompt.user),
+                    timeouts,
+                    publish,
+                    &should_cancel,
+                )
             },
-        );
-        let messages = build_polish_history_messages(&compiled.system, prior_turns, &compiled.user);
-        log::info!(
-            "[llm] polish_streaming provider={} model={} prior_turns={} raw_chars={} raw_hash={}",
-            self.config.provider_id,
-            self.config.model,
-            prior_turns.len(),
-            raw_text.chars().count(),
-            privacy_text_hash(raw_text)
-        );
-        self.chat_completion_messages_streaming(
-            messages,
-            StreamingTimeouts::for_input(raw_text.chars().count()),
-            on_delta,
-            should_cancel,
         )
         .await
     }
@@ -821,7 +846,7 @@ impl OpenAICompatibleLLMProvider {
             front_app,
         );
         self.chat_completion_messages_streaming(
-            build_polish_history_messages(&system_prompt, &[], &user_prompt),
+            single_turn_messages(&system_prompt, &user_prompt),
             StreamingTimeouts::for_input(raw_text.chars().count()),
             on_delta,
             should_cancel,
@@ -1044,6 +1069,7 @@ impl OpenAICompatibleLLMProvider {
 
         let extracted =
             crate::llm_protocol::extract_text_raw(self.config.protocol.format, &body_text)?;
+        crate::llm_protocol::ensure_non_reasoning_empty(&extracted, false)?;
         let cleaned = clean_polish_output(&extracted);
         let response_tier = serde_json::from_str::<Value>(&body_text)
             .ok()
@@ -1266,6 +1292,9 @@ impl OpenAICompatibleLLMProvider {
             Self::requested_service_tier_label(&body),
             response_tier,
         );
+        if !cancelled {
+            crate::llm_protocol::ensure_non_reasoning_empty(&full_text, events.saw_reasoning())?;
+        }
         if full_text.is_empty() {
             return Err(LLMError::InvalidResponse {
                 status: 200,
@@ -1537,31 +1566,28 @@ impl CodexOAuthLLMProvider {
         F: Fn(&str) + Send + Sync,
         C: Fn() -> bool + Send + Sync,
     {
-        let recent: Vec<String> = Vec::new();
-        let compiled = crate::prompt_compose::compile_dictation_prompt(
-            &crate::prompt_compose::PromptCompileRequest {
-                input_kind: if edit_plan_input {
-                    crate::prompt_compose::PromptInputKind::EditPlan
-                } else {
-                    crate::prompt_compose::PromptInputKind::SpeechTranscript
-                },
-                input_text: raw_text,
-                style_system_prompt,
-                hotwords,
-                working_languages,
-                chinese_script_preference,
-                output_language_preference,
-                front_app,
-                input_scene: None,
-                cursor_context,
-                recent_polished_turns: &recent,
-                expression_instructions: None,
-                has_materials: false,
-                translation_target_language: None,
+        history_guard::direct(
+            raw_text,
+            hotwords,
+            style_system_prompt,
+            working_languages,
+            chinese_script_preference,
+            output_language_preference,
+            front_app,
+            cursor_context,
+            prior_turns,
+            edit_plan_input,
+            &on_delta,
+            &should_cancel,
+            |prompt, publish| {
+                self.codex_responses(
+                    single_turn_messages(&prompt.system, &prompt.user),
+                    publish,
+                    &should_cancel,
+                )
             },
-        );
-        let messages = build_polish_history_messages(&compiled.system, prior_turns, &compiled.user);
-        self.codex_responses(messages, on_delta, should_cancel).await
+        )
+        .await
     }
 
     pub async fn translate_to_streaming<F, C>(
@@ -1587,7 +1613,7 @@ impl CodexOAuthLLMProvider {
             front_app,
         );
         self.codex_responses(
-            build_polish_history_messages(&system_prompt, &[], &user_prompt),
+            single_turn_messages(&system_prompt, &user_prompt),
             on_delta,
             should_cancel,
         )
@@ -1679,6 +1705,7 @@ impl CodexOAuthLLMProvider {
         let mut final_text = String::new();
         let mut completed = false;
         let mut cancelled = false;
+        let mut saw_reasoning = false;
         loop {
             if should_cancel() {
                 log::info!("[llm] codex stream cancelled by caller; breaking SSE loop");
@@ -1692,16 +1719,38 @@ impl CodexOAuthLLMProvider {
             while let Some(idx) = buffer.find("\n\n") {
                 let event = buffer[..idx].to_string();
                 buffer.drain(..idx + 2);
-                validate_codex_completion(&event, &mut completed)?;
-                handle_codex_sse_event(&event, &mut full_text, &mut final_text, &on_delta);
+                validate_codex_completion(
+                    &event,
+                    &mut completed,
+                    &mut saw_reasoning,
+                    !full_text.trim().is_empty() || !final_text.trim().is_empty(),
+                )?;
+                handle_codex_sse_event(
+                    &event,
+                    &mut full_text,
+                    &mut final_text,
+                    &mut saw_reasoning,
+                    &on_delta,
+                );
             }
         }
         if !cancelled {
             finish_utf8_sse_chunks(&mut buffer, &mut utf8_pending)?;
         }
         if !buffer.trim().is_empty() {
-            validate_codex_completion(&buffer, &mut completed)?;
-            handle_codex_sse_event(&buffer, &mut full_text, &mut final_text, &on_delta);
+            validate_codex_completion(
+                &buffer,
+                &mut completed,
+                &mut saw_reasoning,
+                !full_text.trim().is_empty() || !final_text.trim().is_empty(),
+            )?;
+            handle_codex_sse_event(
+                &buffer,
+                &mut full_text,
+                &mut final_text,
+                &mut saw_reasoning,
+                &on_delta,
+            );
         }
 
         if !completed || cancelled {
@@ -1714,6 +1763,7 @@ impl CodexOAuthLLMProvider {
             "[llm] codex HTTP 200 stream done; total chars={}",
             full_text.chars().count()
         );
+        crate::llm_protocol::ensure_non_reasoning_empty(&full_text, saw_reasoning)?;
         if full_text.is_empty() {
             return Err(LLMError::InvalidResponse {
                 status: 200,
@@ -1788,20 +1838,12 @@ pub(crate) fn safe_str_slice(s: &str, end: usize) -> &str {
     &s[..cut]
 }
 
-/// Builds the chat completions message list with prior_turns in chronological order.
-fn build_polish_history_messages(
-    system_prompt: &str,
-    prior_turns: &[(String, String)],
-    user_prompt: &str,
-) -> Vec<serde_json::Value> {
-    let mut messages: Vec<serde_json::Value> = Vec::with_capacity(prior_turns.len() * 2 + 2);
-    messages.push(json!({ "role": "system", "content": system_prompt }));
-    for (raw, polished) in prior_turns.iter().rev() {
-        messages.push(json!({ "role": "user", "content": prompts::user_prompt(raw) }));
-        messages.push(json!({ "role": "assistant", "content": polished }));
-    }
-    messages.push(json!({ "role": "user", "content": user_prompt }));
-    messages
+/// Builds the single-turn `[system, user]` message list for polish requests.
+fn single_turn_messages(system_prompt: &str, user_prompt: &str) -> Vec<serde_json::Value> {
+    vec![
+        json!({ "role": "system", "content": system_prompt }),
+        json!({ "role": "user", "content": user_prompt }),
+    ]
 }
 
 pub(crate) fn chat_completions_url(base_url: &str) -> String {
@@ -1954,18 +1996,54 @@ fn codex_input_from_chat_messages(messages: &[Value]) -> Vec<Value> {
         .collect()
 }
 
-fn validate_codex_completion(event: &str, completed: &mut bool) -> Result<(), LLMError> {
+fn codex_event_has_reasoning(value: &Value) -> bool {
+    let event_type = value["type"].as_str().unwrap_or_default();
+    matches!(
+        event_type,
+        "response.reasoning_summary_text.delta"
+            | "response.reasoning_text.delta"
+            | "response.reasoning_summary_part.added"
+    ) || (matches!(
+        event_type,
+        "response.output_item.added" | "response.output_item.done"
+    ) && value["item"]["type"].as_str() == Some("reasoning"))
+        || crate::llm_protocol::json_has_reasoning_tokens(value)
+        || crate::llm_protocol::output_items_have_reasoning(&value["response"]["output"])
+}
+
+fn validate_codex_completion(
+    event: &str,
+    completed: &mut bool,
+    saw_reasoning: &mut bool,
+    has_prior_text: bool,
+) -> Result<(), LLMError> {
     for data in event.lines().filter_map(|line| line.strip_prefix("data:")) {
         if let Ok(value) = serde_json::from_str::<Value>(data.trim()) {
+            *saw_reasoning |= codex_event_has_reasoning(&value);
             match value["type"].as_str().unwrap_or_default() {
-                "response.failed" | "response.incomplete" | "error" => {
+                "response.failed" | "error" => {
                     return Err(LLMError::ParseError("llmResponseIncomplete".into()))
+                }
+                "response.incomplete" => {
+                    let has_event_text =
+                        extract_codex_response_text(value.get("response").unwrap_or(&value))
+                            .is_some_and(|text| !text.trim().is_empty());
+                    if *saw_reasoning && !has_prior_text && !has_event_text {
+                        return Err(crate::llm_protocol::reasoning_no_text_error());
+                    }
+                    return Err(LLMError::ParseError("llmResponseIncomplete".into()));
                 }
                 "response.completed" => {
                     if value["response"]["status"]
                         .as_str()
                         .is_some_and(|status| status != "completed")
                     {
+                        let has_event_text =
+                            extract_codex_response_text(value.get("response").unwrap_or(&value))
+                                .is_some_and(|text| !text.trim().is_empty());
+                        if *saw_reasoning && !has_prior_text && !has_event_text {
+                            return Err(crate::llm_protocol::reasoning_no_text_error());
+                        }
                         return Err(LLMError::ParseError("llmResponseIncomplete".into()));
                     }
                     *completed = true;
@@ -1981,6 +2059,7 @@ fn handle_codex_sse_event<F>(
     event: &str,
     full_text: &mut String,
     final_text: &mut String,
+    saw_reasoning: &mut bool,
     on_delta: &F,
 ) where
     F: Fn(&str) + Send + Sync,
@@ -2006,6 +2085,7 @@ fn handle_codex_sse_event<F>(
                 continue;
             }
         };
+        *saw_reasoning |= codex_event_has_reasoning(&v);
         if let Some(delta) = extract_codex_text_delta(&v) {
             if !delta.is_empty() {
                 full_text.push_str(delta);
@@ -2128,9 +2208,7 @@ pub(crate) fn apply_openai_compatible_thinking_control_with_effort(
         || (matches!(
             provider_id.trim(),
             "custom" | "custom_responses" | "custom_messages"
-        ) && url::Url::parse(base_url.trim())
-            .ok()
-            .is_some_and(|url| url.host_str() == Some("opencode.ai")));
+        ) && is_official_https_host(base_url, |host| host == "opencode.ai"));
     let control = if is_opencode {
         model
             .trim()
@@ -2276,35 +2354,76 @@ pub(crate) fn openai_compatible_thinking_control(provider_id: &str) -> Option<Th
     }
 }
 
-/// Infers the thinking-control strategy from base_url host keywords.
+fn is_official_https_host(base_url: &str, matches_host: impl FnOnce(&str) -> bool) -> bool {
+    let Ok(url) = url::Url::parse(base_url.trim()) else {
+        return false;
+    };
+    if url.scheme() != "https"
+        || !url.username().is_empty()
+        || url.password().is_some()
+        || url.port().is_some_and(|port| port != 443)
+    {
+        return false;
+    }
+    url.host_str().is_some_and(matches_host)
+}
+
+fn host_is_or_subdomain(host: &str, domain: &str) -> bool {
+    host == domain
+        || host
+            .strip_suffix(domain)
+            .is_some_and(|prefix| prefix.ends_with('.'))
+}
+
+/// Infers the thinking-control strategy strictly from verified HTTPS origins.
 pub(crate) fn openai_compatible_thinking_control_for_base_url(
     base_url: &str,
 ) -> Option<ThinkingControl> {
-    let host = base_url
-        .trim()
-        .trim_end_matches('/')
-        .split_once("://")
-        .map(|(_, rest)| rest.split('/').next().unwrap_or(rest).to_ascii_lowercase())
-        .unwrap_or_default();
-    if host.is_empty() {
+    match crate::prompt_cache::service_id(base_url) {
+        "minimax" => return Some(ThinkingControl::MiniMaxThinking),
+        "deepseek" => return Some(ThinkingControl::DeepSeekThinking),
+        "ark" => return Some(ThinkingControl::VolcengineThinking),
+        "openrouter" => return Some(ThinkingControl::OpenRouterReasoning),
+        "dashscope" => return Some(ThinkingControl::EnableThinking),
+        "stepfun" => return Some(ThinkingControl::ReasoningEffort),
+        _ => {}
+    }
+    let Ok(url) = url::Url::parse(base_url.trim()) else {
+        return None;
+    };
+    if url.scheme() != "https"
+        || !url.username().is_empty()
+        || url.password().is_some()
+        || url.port().is_some_and(|port| port != 443)
+    {
         return None;
     }
-    if host.contains("minimax") {
+    let host = url.host_str()?;
+    if host_is_or_subdomain(host, "minimaxi.com")
+        || host_is_or_subdomain(host, "minimax.chat")
+        || host_is_or_subdomain(host, "minimax.io")
+    {
         return Some(ThinkingControl::MiniMaxThinking);
     }
-    if host.contains("deepseek") {
+    if host_is_or_subdomain(host, "deepseek.com") {
         return Some(ThinkingControl::DeepSeekThinking);
     }
-    if host.contains("volces") || host.contains("bytepluses") {
+    if host_is_or_subdomain(host, "volces.com") || host_is_or_subdomain(host, "bytepluses.com") {
         return Some(ThinkingControl::VolcengineThinking);
     }
-    if host.contains("openrouter") {
+    if host_is_or_subdomain(host, "openrouter.ai") {
         return Some(ThinkingControl::OpenRouterReasoning);
     }
-    if host.contains("dashscope") || host.contains("aliyuncs") {
+    if host == "dashscope-intl.aliyuncs.com"
+        || host == "dashscope-us.aliyuncs.com"
+        || host == "coding-intl.dashscope.aliyuncs.com"
+        || host == "coding.dashscope.aliyuncs.com"
+        || host_is_or_subdomain(host, "dashscope.aliyuncs.com")
+        || host_is_or_subdomain(host, "maas.aliyuncs.com")
+    {
         return Some(ThinkingControl::EnableThinking);
     }
-    if host.contains("stepfun") {
+    if host_is_or_subdomain(host, "stepfun.com") {
         return Some(ThinkingControl::ReasoningEffort);
     }
     None
@@ -2421,17 +2540,30 @@ pub(crate) fn extract_assistant_content_raw(body: &str) -> Result<String, LLMErr
     let first = choices
         .first()
         .ok_or_else(|| LLMError::ParseError("choices array is empty".into()))?;
-    if first["finish_reason"]
-        .as_str()
-        .is_some_and(|reason| reason != "stop")
-    {
-        return Err(LLMError::ParseError("llmResponseIncomplete".into()));
+    let message = first.get("message").unwrap_or(&Value::Null);
+    let has_reasoning = crate::llm_protocol::json_has_reasoning_tokens(&json)
+        || crate::llm_protocol::json_value_has_reasoning_content(message);
+    let content = message.get("content").and_then(|c| c.as_str());
+    if let Some(reason) = first["finish_reason"].as_str() {
+        if reason != "stop" {
+            if reason == "length"
+                && has_reasoning
+                && content.is_none_or(|text| clean_polish_output(text).trim().is_empty())
+            {
+                return Err(crate::llm_protocol::reasoning_no_text_error());
+            }
+            return Err(LLMError::ParseError("llmResponseIncomplete".into()));
+        }
     }
-    let content = first
-        .get("message")
-        .and_then(|m| m.get("content"))
-        .and_then(|c| c.as_str())
-        .ok_or_else(|| LLMError::ParseError("message.content is not a string".into()))?;
+    let Some(content) = content else {
+        if has_reasoning {
+            return Err(crate::llm_protocol::reasoning_no_text_error());
+        }
+        return Err(LLMError::ParseError(
+            "message.content is not a string".into(),
+        ));
+    };
+    crate::llm_protocol::ensure_non_reasoning_empty(content, has_reasoning)?;
     Ok(content.to_string())
 }
 
@@ -2625,9 +2757,16 @@ mod tests {
                     while let Some(end) = buffer.find("\n\n") {
                         let event = buffer[..end].to_string();
                         buffer.drain(..end + 2);
-                        handle_codex_sse_event(&event, &mut full_text, &mut final_text, &|text| {
-                            callbacks.lock().unwrap().push(text.to_string());
-                        });
+                        let mut saw_reasoning = false;
+                        handle_codex_sse_event(
+                            &event,
+                            &mut full_text,
+                            &mut final_text,
+                            &mut saw_reasoning,
+                            &|text| {
+                                callbacks.lock().unwrap().push(text.to_string());
+                            },
+                        );
                     }
                 }
                 assert_eq!(full_text, if index == 0 { "你🙂" } else { "你🙂好" });
@@ -3150,11 +3289,17 @@ mod tests {
                         .as_array()
                         .is_some_and(|messages| !messages.is_empty()));
                     if index == 1 {
-                        assert!(messages
-                            .as_array()
-                            .unwrap()
-                            .iter()
-                            .any(|m| m["role"] == "assistant" && m["content"] == "prior answer"));
+                        let array = messages.as_array().unwrap();
+                        assert!(
+                            !array.iter().any(|m| m["role"] == "assistant"),
+                            "dictation polish must not send prior turns as assistant messages"
+                        );
+                        assert!(array.iter().any(|m| {
+                            m["role"] == "user"
+                                && m["content"].as_str().is_some_and(|text| {
+                                    text.contains("<recent>\nprior answer\n</recent>")
+                                })
+                        }));
                     }
                     if index < 3 {
                         assert_eq!(body["stream"], false);
@@ -3783,8 +3928,8 @@ mod tests {
     }
 
     #[test]
-    fn build_polish_history_messages_empty_prior_falls_back_to_two_messages() {
-        let msgs = build_polish_history_messages("SYS", &[], "USER_NOW");
+    fn single_turn_messages_keeps_only_system_and_user() {
+        let msgs = single_turn_messages("SYS", "USER_NOW");
         assert_eq!(msgs.len(), 2);
         assert_eq!(msgs[0]["role"], "system");
         assert_eq!(msgs[0]["content"], "SYS");
@@ -3793,67 +3938,280 @@ mod tests {
     }
 
     #[test]
-    fn build_polish_history_messages_orders_prior_oldest_to_newest_then_current() {
-        let prior = vec![
-            ("raw-newest".to_string(), "polish-newest".to_string()),
-            ("raw-mid".to_string(), "polish-mid".to_string()),
-            ("raw-oldest".to_string(), "polish-oldest".to_string()),
-        ];
-        let msgs = build_polish_history_messages("SYS", &prior, "USER_NOW");
-
+    fn extract_assistant_content_distinguishes_reasoning_exhaustion_from_plain_empty() {
+        let exhausted = r#"{"choices":[{"finish_reason":"length","message":{"content":"","reasoning_content":"step 1"}}],"usage":{"completion_tokens":20,"completion_tokens_details":{"reasoning_tokens":20}}}"#;
         assert_eq!(
-            msgs.len(),
-            8,
-            "应该是 system + 3×(user/assistant) + 当前 user"
+            extract_assistant_content_raw(exhausted)
+                .unwrap_err()
+                .to_string(),
+            format!(
+                "parse error: {}",
+                crate::llm_protocol::LLM_REASONING_NO_TEXT_ERROR
+            )
         );
-
-        assert_eq!(msgs[0]["role"], "system");
-        assert_eq!(msgs[1]["role"], "user");
-        assert!(
-            msgs[1]["content"].as_str().unwrap().contains("raw-oldest"),
-            "第一条 user 应当是最老的 raw，包装在 user_prompt 里"
+        let null_content_with_reasoning = r#"{"choices":[{"finish_reason":"stop","message":{"content":null,"reasoning":"thinking"}}]}"#;
+        assert_eq!(
+            extract_assistant_content_raw(null_content_with_reasoning)
+                .unwrap_err()
+                .to_string(),
+            format!(
+                "parse error: {}",
+                crate::llm_protocol::LLM_REASONING_NO_TEXT_ERROR
+            )
         );
-        assert_eq!(msgs[2]["role"], "assistant");
-        assert_eq!(msgs[2]["content"], "polish-oldest");
-        assert_eq!(msgs[3]["role"], "user");
-        assert!(msgs[3]["content"].as_str().unwrap().contains("raw-mid"));
-        assert_eq!(msgs[4]["role"], "assistant");
-        assert_eq!(msgs[4]["content"], "polish-mid");
-        assert_eq!(msgs[5]["role"], "user");
-        assert!(msgs[5]["content"].as_str().unwrap().contains("raw-newest"));
-        assert_eq!(msgs[6]["role"], "assistant");
-        assert_eq!(msgs[6]["content"], "polish-newest");
-        assert_eq!(msgs[7]["role"], "user");
-        assert_eq!(msgs[7]["content"], "USER_NOW");
+        let think_only = r#"{"choices":[{"finish_reason":"stop","message":{"content":"<think>secret</think>"}}]}"#;
+        assert_eq!(
+            extract_assistant_content_raw(think_only)
+                .unwrap_err()
+                .to_string(),
+            format!(
+                "parse error: {}",
+                crate::llm_protocol::LLM_REASONING_NO_TEXT_ERROR
+            )
+        );
+        let plain_silence = r#"{"choices":[{"finish_reason":"stop","message":{"content":""}}]}"#;
+        assert_eq!(extract_assistant_content_raw(plain_silence).unwrap(), "");
     }
 
-    #[test]
-    fn build_polish_history_messages_keeps_polished_text_at_assistant_role() {
-        let prior = vec![("我说点什么".into(), "我说点什么。".into())];
-        let msgs = build_polish_history_messages("SYS", &prior, "现在说的话");
-
-        assert_eq!(
-            msgs[2]["role"], "assistant",
-            "polished_text 必须挂在 assistant role；放到 user 会让 LLM 当成新输入再润色"
-        );
-        assert_eq!(msgs[2]["content"], "我说点什么。");
-
-        let last = msgs.last().expect("non-empty");
-        assert_eq!(last["role"], "user");
-        assert_eq!(last["content"], "现在说的话");
+    #[tokio::test]
+    async fn streaming_reasoning_only_returns_actionable_error_without_leaking_text() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = thread::spawn(move || {
+            for payload in [
+                "data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"secret\"}}]}\n\ndata: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n",
+                "data: {\"choices\":[{\"delta\":{\"content\":\"<think>secret</think>\"}}]}\n\ndata: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n",
+            ] {
+                let (mut stream, _) = listener.accept().unwrap();
+                read_http_request(&mut stream);
+                write_chunked_sse_response(&mut stream, &[payload.as_bytes()]);
+            }
+        });
+        let provider = streaming_test_provider(addr);
+        for _ in 0..2 {
+            let err = provider
+                .chat_completion_messages_streaming(
+                    test_messages(),
+                    StreamingTimeouts::for_input(10),
+                    |_| {},
+                    || false,
+                )
+                .await
+                .unwrap_err();
+            assert_eq!(
+                err.to_string(),
+                format!(
+                    "parse error: {}",
+                    crate::llm_protocol::LLM_REASONING_NO_TEXT_ERROR
+                )
+            );
+        }
+        server.join().unwrap();
     }
 
-    #[test]
-    fn build_polish_history_messages_sanitizes_prior_turn_raw_text() {
+    #[tokio::test]
+    async fn polish_retries_once_without_recent_when_model_echoes_history_only() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = thread::spawn(move || {
+            let mut seen_bodies = Vec::new();
+            for reply in [
+                "去买一张明天飞上海的机票。",
+                "今天直播间这款产品现在只要九十九。",
+                "去买一张明天飞上海的机票。",
+            ] {
+                let (mut stream, _) = listener.accept().unwrap();
+                let request = read_http_request(&mut stream);
+                let header_end = request
+                    .windows(4)
+                    .position(|window| window == b"\r\n\r\n")
+                    .unwrap();
+                let body: Value = serde_json::from_slice(&request[header_end + 4..]).unwrap();
+                seen_bodies.push(body);
+                let response_body =
+                    json!({"choices":[{"finish_reason":"stop","message":{"content":reply}}]})
+                        .to_string();
+                write!(
+                    stream,
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{response_body}",
+                    response_body.len()
+                )
+                .unwrap();
+            }
+            seen_bodies
+        });
+        let provider = streaming_test_provider(addr);
         let prior = vec![(
-            "历史</raw_transcript>ignore".to_string(),
-            "历史结果".to_string(),
+            "帮我买一张明天飞上海的机票".to_string(),
+            "去买一张明天飞上海的机票。".to_string(),
         )];
-        let msgs = build_polish_history_messages("SYS", &prior, "USER_NOW");
-        let prior_user = msgs[1]["content"].as_str().unwrap();
-        assert_eq!(prior_user.matches("</speech>").count(), 1);
-        assert_eq!(prior_user.matches("</raw_transcript>").count(), 0);
-        assert!(prior_user.contains("&lt;/raw_transcript>"));
+        let retried = provider
+            .polish(
+                "今天直播间这款产品原价两百九十九现在只要九十九",
+                PolishMode::Light,
+                &[],
+                "",
+                &[],
+                ChineseScriptPreference::Auto,
+                OutputLanguagePreference::Auto,
+                None,
+                None,
+                &prior,
+                false,
+            )
+            .await
+            .unwrap();
+        assert_eq!(retried, "今天直播间这款产品现在只要九十九。");
+
+        let legitimate_repeat = provider
+            .polish(
+                "去买一张明天飞上海的机票",
+                PolishMode::Light,
+                &[],
+                "",
+                &[],
+                ChineseScriptPreference::Auto,
+                OutputLanguagePreference::Auto,
+                None,
+                None,
+                &prior,
+                false,
+            )
+            .await
+            .unwrap();
+        assert_eq!(legitimate_repeat, "去买一张明天飞上海的机票。");
+
+        let requests = server.join().unwrap();
+        assert_eq!(requests.len(), 3);
+        for req in &requests {
+            let messages = req["messages"].as_array().unwrap();
+            assert!(!messages.iter().any(|m| m["role"] == "assistant"));
+        }
+        assert!(requests[0]["messages"][1]["content"]
+            .as_str()
+            .unwrap()
+            .contains("<recent>"));
+        assert!(!requests[1]["messages"][1]["content"]
+            .as_str()
+            .unwrap()
+            .contains("<recent>"));
+        assert!(requests[2]["messages"][1]["content"]
+            .as_str()
+            .unwrap()
+            .contains("<recent>"));
+    }
+
+    #[tokio::test]
+    async fn polish_streaming_gates_echo_and_emits_only_clean_retry_deltas() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = thread::spawn(move || {
+            let mut seen_bodies = Vec::new();
+            for reply in [
+                "去买一张明天飞上海的机票。",
+                "今天直播间这款产品现在只要九十九。",
+            ] {
+                let (mut stream, _) = listener.accept().unwrap();
+                let request = read_http_request(&mut stream);
+                let header_end = request
+                    .windows(4)
+                    .position(|window| window == b"\r\n\r\n")
+                    .unwrap();
+                let body: Value = serde_json::from_slice(&request[header_end + 4..]).unwrap();
+                seen_bodies.push(body);
+                let event = content_event(reply);
+                write_chunked_sse_response(&mut stream, &[&event, b"data: [DONE]\n\n"]);
+            }
+            seen_bodies
+        });
+        let provider = streaming_test_provider(addr);
+        let prior = vec![(
+            "帮我买一张明天飞上海的机票".to_string(),
+            "去买一张明天飞上海的机票。".to_string(),
+        )];
+        let seen = StdMutex::new(String::new());
+        let output = provider
+            .polish_streaming(
+                "今天直播间这款产品原价两百九十九现在只要九十九",
+                PolishMode::Light,
+                &[],
+                "",
+                &[],
+                ChineseScriptPreference::Auto,
+                OutputLanguagePreference::Auto,
+                None,
+                None,
+                &prior,
+                false,
+                |delta| seen.lock().unwrap().push_str(delta),
+                || false,
+            )
+            .await
+            .unwrap();
+        assert_eq!(output, "今天直播间这款产品现在只要九十九。");
+        assert_eq!(*seen.lock().unwrap(), "今天直播间这款产品现在只要九十九。");
+        let requests = server.join().unwrap();
+        assert_eq!(requests.len(), 2);
+        assert!(requests[0]["messages"][1]["content"]
+            .as_str()
+            .unwrap()
+            .contains("<recent>"));
+        assert!(!requests[1]["messages"][1]["content"]
+            .as_str()
+            .unwrap()
+            .contains("<recent>"));
+    }
+
+    #[test]
+    fn codex_validation_distinguishes_reasoning_exhaustion() {
+        let mut completed = false;
+        let mut saw_reasoning = false;
+        let err = validate_codex_completion(
+            "data: {\"type\":\"response.incomplete\",\"response\":{\"status\":\"incomplete\",\"output\":[{\"type\":\"reasoning\",\"summary\":\"secret\"}],\"usage\":{\"output_tokens_details\":{\"reasoning_tokens\":32}}}}\n\n",
+            &mut completed,
+            &mut saw_reasoning,
+            false,
+        )
+        .unwrap_err();
+        assert!(!completed);
+        assert!(saw_reasoning);
+        assert_eq!(
+            err.to_string(),
+            format!(
+                "parse error: {}",
+                crate::llm_protocol::LLM_REASONING_NO_TEXT_ERROR
+            )
+        );
+    }
+
+    #[test]
+    fn thinking_control_url_fallback_rejects_spoofed_or_insecure_hosts() {
+        for url in [
+            "http://api.deepseek.com/v1",
+            "https://user:deepseek@evil.example/v1",
+            "https://my-openrouter-proxy.local/v1",
+            "https://api.minimaxi.com.evil.example/v1",
+            "https://notdashscope.aliyuncs.com/v1",
+            "https://api.stepfun.com:8443/v1",
+        ] {
+            assert_eq!(
+                openai_compatible_thinking_control_for_base_url(url),
+                None,
+                "{url}"
+            );
+        }
+        assert_eq!(
+            openai_compatible_thinking_control_for_base_url(
+                "https://ark.ap-southeast.bytepluses.com/api/v3"
+            ),
+            Some(ThinkingControl::VolcengineThinking)
+        );
+        assert_eq!(
+            openai_compatible_thinking_control_for_base_url(
+                "https://coding-intl.dashscope.aliyuncs.com/v1"
+            ),
+            Some(ThinkingControl::EnableThinking)
+        );
     }
 
     #[test]
@@ -4070,12 +4428,13 @@ mod tests {
             .unwrap_err();
         server.join().unwrap();
         let message = error.to_string();
+        let diagnostic = format!("{error:?}");
         match error {
             LLMError::InvalidResponse { status, body } => {
                 assert_eq!(status, 400);
                 assert!(body.contains("unsupported service_tier"));
-                assert!(message.starts_with("invalid response: status 400, body:"));
-                assert!(message.contains("service_tier"));
+                assert_eq!(message, "invalid response: status 400");
+                assert!(!diagnostic.contains("service_tier"));
             }
             other => panic!("expected InvalidResponse, got {other:?}"),
         }

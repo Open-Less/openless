@@ -8,6 +8,7 @@ publish = false
 
 [dependencies]
 regex = "1"
+unicode-normalization = "0.1"
 serde = { version = "1", features = ["derive"] }
 
 [lints]
