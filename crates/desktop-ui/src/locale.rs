@@ -249,3 +249,27 @@ impl Language {
         })
     }
 }
+
+#[test]
+fn sync_catalog_uses_the_current_disclosure_in_every_language() {
+    for (code, _) in LANGUAGES {
+        let language = Language::new(code);
+        for key in [
+            "desktopGuide.restoreFromCloud",
+            "cloudSyncE2ee.restore",
+            "syncDisclosure.apiKeyNotice",
+        ] {
+            assert!(
+                language
+                    .find(key)
+                    .is_some_and(|text| !text.trim().is_empty()),
+                "{code}: {key}"
+            );
+        }
+    }
+    assert!(
+        !MESSAGES
+            .iter()
+            .any(|(key, _)| key.starts_with("cloudSync."))
+    );
+}

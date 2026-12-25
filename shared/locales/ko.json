@@ -8,6 +8,7 @@
     "times_other": "{{count}}회"
   },
   "desktopGuide": {
+    "restoreFromCloud": "클라우드에서 복원",
     "title": "안녕하세요, OpenLess입니다",
     "intro": "생각을 말해 보세요. OpenLess가 음성을 글로 바꾸어 사용 중인 앱에 입력합니다.",
     "welcomeBody": "몇 가지 설정을 준비해 볼까요? 설정은 나중에 마쳐도 됩니다.",
@@ -570,36 +571,6 @@
       "confirm": "캐시 재설정",
       "done": "로컬 동기화 캐시를 재설정했습니다."
     }
-  },
-  "cloudSync": {
-    "title": "클라우드 동기화",
-    "description": "GitHub 계정으로 사전, 스타일, 개인 설정을 기기 간에 동기화합니다.",
-    "signIn": "GitHub로 로그인",
-    "account": "동기화 계정",
-    "refresh": "상태 새로고침",
-    "loading": "클라우드 상태 확인 중…",
-    "noBackup": "클라우드 백업 없음",
-    "available": "클라우드 백업 있음",
-    "summary": "단어 {{dictionary}}개 · 교정 규칙 {{corrections}}개 · 스타일 {{stylePacks}}개",
-    "updated": "업데이트: {{time}}",
-    "upload": "클라우드에 백업",
-    "restore": "클라우드에서 복원",
-    "delete": "클라우드 백업 삭제",
-    "working": "동기화 중…",
-    "uploadSuccess": "클라우드에 백업했습니다",
-    "restoreSuccess": "클라우드 설정을 복원했습니다",
-    "deleteSuccess": "클라우드 백업을 삭제했습니다",
-    "failed": "동기화 실패: {{error}}",
-    "conflict": "클라우드 내용이 변경되었습니다. 상태를 새로고친 후 백업 또는 복원을 선택하세요.",
-    "unavailable": "공식 동기화 서비스를 이용할 수 없습니다. 나중에 다시 시도하세요.",
-    "signInRequired": "먼저 GitHub로 로그인하세요.",
-    "restoreTitle": "클라우드 백업을 복원할까요?",
-    "restoreDescription": "클라우드의 사전, 교정 규칙, 스타일, 동기화 설정으로 해당 로컬 내용을 덮어씁니다. API 키, 기기 경로, 권한은 유지됩니다.",
-    "deleteTitle": "클라우드 백업을 삭제할까요?",
-    "deleteDescription": "이 GitHub 계정의 클라우드 백업만 삭제합니다. 로컬 데이터는 유지됩니다.",
-    "confirmRestore": "복원 및 덮어쓰기",
-    "confirmDelete": "백업 삭제",
-    "scope": "사전, 교정 규칙, 스타일 아이콘, 공통 설정을 동기화합니다. API 키, 로그인 정보, 기기별 설정은 이 기기에 유지됩니다."
   },
   "macDictationKey": {
     "Changed": "The shortcut changed while saving. Please try again.",

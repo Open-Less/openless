@@ -8,6 +8,7 @@
     "times_other": "{{count}} Tastendrücke"
   },
   "desktopGuide": {
+    "restoreFromCloud": "Aus der Cloud wiederherstellen",
     "title": "Hallo, das ist OpenLess",
     "intro": "Sprich deine Gedanken aus. OpenLess verwandelt deine Stimme in Text, direkt in der gerade verwendeten App.",
     "welcomeBody": "Wir richten ein paar Dinge ein. Du kannst die Einrichtung später abschließen.",
@@ -570,36 +571,6 @@
       "confirm": "Cache zurücksetzen",
       "done": "Lokaler Sync-Cache zurückgesetzt."
     }
-  },
-  "cloudSync": {
-    "title": "Cloud-Synchronisierung",
-    "description": "Synchronisiere dein Wörterbuch, deine Stile und Einstellungen über dein GitHub-Konto auf mehreren Geräten.",
-    "signIn": "Mit GitHub anmelden",
-    "account": "Synchronisierungskonto",
-    "refresh": "Status aktualisieren",
-    "loading": "Cloud-Status wird geprüft…",
-    "noBackup": "Noch keine Cloud-Sicherung",
-    "available": "Cloud-Sicherung verfügbar",
-    "summary": "Wörter: {{dictionary}} · Korrekturen: {{corrections}} · Stile: {{stylePacks}}",
-    "updated": "Aktualisiert: {{time}}",
-    "upload": "In der Cloud sichern",
-    "restore": "Aus der Cloud wiederherstellen",
-    "delete": "Cloud-Sicherung löschen",
-    "working": "Wird synchronisiert…",
-    "uploadSuccess": "Cloud-Sicherung gespeichert",
-    "restoreSuccess": "Cloud-Einstellungen wiederhergestellt",
-    "deleteSuccess": "Cloud-Sicherung gelöscht",
-    "failed": "Synchronisierung fehlgeschlagen: {{error}}",
-    "conflict": "Die Cloud-Kopie wurde geändert. Aktualisiere ihren Status, bevor du sie sicherst oder wiederherstellst.",
-    "unavailable": "Der offizielle Synchronisierungsdienst ist derzeit nicht verfügbar. Versuche es später erneut.",
-    "signInRequired": "Melde dich zuerst mit GitHub an.",
-    "restoreTitle": "Cloud-Sicherung wiederherstellen?",
-    "restoreDescription": "Wörterbucheinträge, Korrekturen, Stile und synchronisierte Einstellungen aus der Cloud ersetzen die entsprechenden lokalen Daten. API-Schlüssel, Gerätepfade und Berechtigungen bleiben auf diesem Gerät.",
-    "deleteTitle": "Cloud-Sicherung löschen?",
-    "deleteDescription": "Dadurch wird nur die Cloud-Sicherung dieses GitHub-Kontos gelöscht. Die lokalen Daten bleiben erhalten.",
-    "confirmRestore": "Wiederherstellen und ersetzen",
-    "confirmDelete": "Sicherung löschen",
-    "scope": "Synchronisiert Wörterbucheinträge, Korrekturen, Stilsymbole und allgemeine Einstellungen. API-Schlüssel, Zugangsdaten und Geräteeinstellungen bleiben auf diesem Gerät."
   },
   "macDictationKey": {
     "Changed": "Der Shortcut wurde während des Speicherns geändert. Bitte erneut versuchen.",

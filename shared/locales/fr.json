@@ -8,6 +8,7 @@
     "times_other": "{{count}} appuis"
   },
   "desktopGuide": {
+    "restoreFromCloud": "Restaurer depuis le cloud",
     "title": "Bonjour, voici OpenLess",
     "intro": "Exprimez vos idées. OpenLess transforme votre voix en texte, dans l’application que vous utilisez.",
     "welcomeBody": "Préparons quelques réglages. Vous pourrez terminer la configuration plus tard.",
@@ -570,36 +571,6 @@
       "confirm": "Réinitialiser",
       "done": "Cache de synchronisation local réinitialisé."
     }
-  },
-  "cloudSync": {
-    "title": "Synchronisation cloud",
-    "description": "Utilisez votre compte GitHub pour synchroniser le dictionnaire, les styles et les préférences entre vos appareils.",
-    "signIn": "Se connecter avec GitHub",
-    "account": "Compte de synchronisation",
-    "refresh": "Actualiser l’état",
-    "loading": "Vérification de l’état du cloud…",
-    "noBackup": "Aucune sauvegarde cloud pour le moment",
-    "available": "Sauvegarde cloud disponible",
-    "summary": "{{dictionary}} mots · {{corrections}} corrections · {{stylePacks}} styles",
-    "updated": "Mis à jour {{time}}",
-    "upload": "Sauvegarder dans le cloud",
-    "restore": "Restaurer depuis le cloud",
-    "delete": "Supprimer la sauvegarde cloud",
-    "working": "Synchronisation…",
-    "uploadSuccess": "Sauvegarde cloud enregistrée",
-    "restoreSuccess": "Réglages restaurés depuis le cloud",
-    "deleteSuccess": "Sauvegarde cloud supprimée",
-    "failed": "Échec de la synchronisation : {{error}}",
-    "conflict": "La copie cloud a changé. Actualisez son état avant de choisir de sauvegarder ou de restaurer.",
-    "unavailable": "Le service officiel de synchronisation est actuellement indisponible. Réessayez plus tard.",
-    "signInRequired": "Connectez-vous d’abord avec GitHub.",
-    "restoreTitle": "Restaurer la sauvegarde cloud ?",
-    "restoreDescription": "Les entrées du dictionnaire, corrections, styles et préférences synchronisées du cloud remplaceront leurs équivalents locaux. Les clés API, chemins et autorisations restent sur cet appareil.",
-    "deleteTitle": "Supprimer la sauvegarde cloud ?",
-    "deleteDescription": "Seule la sauvegarde cloud de ce compte GitHub sera supprimée. Les données locales sont conservées.",
-    "confirmRestore": "Restaurer et remplacer",
-    "confirmDelete": "Supprimer la sauvegarde",
-    "scope": "Synchronise le dictionnaire, les corrections, les icônes de styles et les préférences communes. Les clés API, identifiants et réglages propres à l’appareil restent ici."
   },
   "macDictationKey": {
     "Changed": "Le raccourci a changé pendant l'enregistrement. Réessayez.",

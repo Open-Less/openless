@@ -8,6 +8,7 @@
     "times_other": "{{count}} taps"
   },
   "desktopGuide": {
+    "restoreFromCloud": "Restore from cloud",
     "title": "Hi, this is OpenLess",
     "intro": "Say what you are thinking. OpenLess turns your voice into text, right where you work.",
     "welcomeBody": "Let’s get a few things ready. You can finish setup later.",
@@ -570,36 +571,6 @@
       "confirm": "Reset cache",
       "done": "Local sync cache reset."
     }
-  },
-  "cloudSync": {
-    "title": "Cloud sync",
-    "description": "Use your GitHub account to sync your dictionary, styles, and preferences across devices.",
-    "signIn": "Sign in with GitHub",
-    "account": "Sync account",
-    "refresh": "Refresh status",
-    "loading": "Checking cloud status…",
-    "noBackup": "No cloud backup yet",
-    "available": "Cloud backup available",
-    "summary": "{{dictionary}} words · {{corrections}} corrections · {{stylePacks}} styles",
-    "updated": "Updated {{time}}",
-    "upload": "Back up to cloud",
-    "restore": "Restore from cloud",
-    "delete": "Delete cloud backup",
-    "working": "Syncing…",
-    "uploadSuccess": "Cloud backup saved",
-    "restoreSuccess": "Cloud settings restored",
-    "deleteSuccess": "Cloud backup deleted",
-    "failed": "Sync failed: {{error}}",
-    "conflict": "The cloud copy has changed. Refresh its status before choosing to back up or restore.",
-    "unavailable": "The official sync service is currently unavailable. Try again later.",
-    "signInRequired": "Sign in with GitHub first.",
-    "restoreTitle": "Restore cloud backup?",
-    "restoreDescription": "Cloud dictionary entries, corrections, styles, and synced preferences will replace their local equivalents. API keys, device paths, and permissions stay on this device.",
-    "deleteTitle": "Delete cloud backup?",
-    "deleteDescription": "This removes only the cloud backup for this GitHub account. Local data is kept.",
-    "confirmRestore": "Restore and replace",
-    "confirmDelete": "Delete backup",
-    "scope": "Sync dictionary entries, corrections, style icons, and common preferences. API keys, credentials, and device settings stay on this device."
   },
   "macDictationKey": {
     "Changed": "The shortcut changed while saving. Please try again.",

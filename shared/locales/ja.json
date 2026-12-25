@@ -8,6 +8,7 @@
     "times_other": "{{count}} 回"
   },
   "desktopGuide": {
+    "restoreFromCloud": "クラウドから復元",
     "title": "こんにちは、OpenLess です",
     "intro": "思いついたことを話してください。OpenLess が声を文字に変え、使用中のアプリに入力します。",
     "welcomeBody": "使い始める前に、いくつか設定しましょう。設定は後からでも行えます。",
@@ -570,36 +571,6 @@
       "confirm": "キャッシュをリセット",
       "done": "ローカル同期キャッシュをリセットしました。"
     }
-  },
-  "cloudSync": {
-    "title": "クラウド同期",
-    "description": "GitHub アカウントで辞書、スタイル、個人設定をデバイス間で同期します。",
-    "signIn": "GitHub でログイン",
-    "account": "同期アカウント",
-    "refresh": "状態を更新",
-    "loading": "クラウドの状態を確認中…",
-    "noBackup": "クラウドバックアップはありません",
-    "available": "クラウドバックアップがあります",
-    "summary": "単語 {{dictionary}} 件 · 修正规則 {{corrections}} 件 · スタイル {{stylePacks}} 件",
-    "updated": "更新日時：{{time}}",
-    "upload": "クラウドにバックアップ",
-    "restore": "クラウドから復元",
-    "delete": "クラウドバックアップを削除",
-    "working": "同期中…",
-    "uploadSuccess": "クラウドに保存しました",
-    "restoreSuccess": "クラウドの設定を復元しました",
-    "deleteSuccess": "クラウドバックアップを削除しました",
-    "failed": "同期に失敗しました：{{error}}",
-    "conflict": "クラウドの内容が更新されています。状態を更新してから、バックアップまたは復元を選んでください。",
-    "unavailable": "公式の同期サービスを利用できません。後でもう一度お試しください。",
-    "signInRequired": "先に GitHub でログインしてください。",
-    "restoreTitle": "クラウドバックアップを復元しますか？",
-    "restoreDescription": "クラウドの辞書、修正规則、スタイル、同期設定で、このデバイスの対応する内容を置き換えます。API キー、デバイスのパス、権限は保持されます。",
-    "deleteTitle": "クラウドバックアップを削除しますか？",
-    "deleteDescription": "この GitHub アカウントのクラウドバックアップだけを削除します。ローカルデータは保持されます。",
-    "confirmRestore": "復元して置き換える",
-    "confirmDelete": "バックアップを削除",
-    "scope": "辞書、修正规則、スタイルのアイコン、共通設定を同期します。API キー、ログイン情報、デバイス固有の設定は本機に保持されます。"
   },
   "macDictationKey": {
     "Changed": "The shortcut changed while saving. Please try again.",

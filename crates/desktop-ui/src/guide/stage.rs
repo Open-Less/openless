@@ -292,7 +292,7 @@ impl Workspace {
                     ))
                     .child(
                         row().child(
-                            p.button("restore", self.t("cloudSync.restore"))
+                            p.button("restore", self.t("desktopGuide.restoreFromCloud"))
                                 .child(icon("cloud", 15., p.text))
                                 .on_press(
                                     self.click(cx, |s, _, cx| s.open_setup(Setup::Restore, cx)),

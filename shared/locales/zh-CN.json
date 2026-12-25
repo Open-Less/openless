@@ -8,6 +8,7 @@
     "times_other": "{{count}} 次"
   },
   "desktopGuide": {
+    "restoreFromCloud": "从云端恢复",
     "title": "Hi，这里是 OpenLess",
     "intro": "把想法说出来，OpenLess 会把它变成文字，送到你正在使用的应用里。",
     "welcomeBody": "开始前有几项简单设置，也可以稍后完成。",
@@ -570,36 +571,6 @@
       "confirm": "重置缓存",
       "done": "已重置本机同步缓存。"
     }
-  },
-  "cloudSync": {
-    "title": "云同步",
-    "description": "使用 GitHub 账号，在设备之间同步词典、风格与个人偏好。",
-    "signIn": "使用 GitHub 登录",
-    "account": "同步账号",
-    "refresh": "刷新状态",
-    "loading": "正在读取云端状态…",
-    "noBackup": "云端尚无备份",
-    "available": "云端备份已就绪",
-    "summary": "{{dictionary}} 个词条 · {{corrections}} 条纠正规则 · {{stylePacks}} 个风格",
-    "updated": "更新于 {{time}}",
-    "upload": "备份到云端",
-    "restore": "从云端恢复",
-    "delete": "删除云端备份",
-    "working": "正在同步…",
-    "uploadSuccess": "已备份到云端",
-    "restoreSuccess": "已恢复云端配置",
-    "deleteSuccess": "云端备份已删除",
-    "failed": "同步失败：{{error}}",
-    "conflict": "云端已有更新。请刷新状态后，再决定备份或恢复。",
-    "unavailable": "官方同步服务暂不可用，请稍后重试。",
-    "signInRequired": "请先登录 GitHub。",
-    "restoreTitle": "恢复云端备份？",
-    "restoreDescription": "云端的词典、纠正规则、风格和同步偏好将覆盖本机对应内容。API 密钥、设备目录与权限保持本机设置。",
-    "deleteTitle": "删除云端备份？",
-    "deleteDescription": "仅删除这个 GitHub 账号的云端备份，本机数据会保留。",
-    "confirmRestore": "恢复并替换",
-    "confirmDelete": "删除备份",
-    "scope": "同步词典、纠正规则、风格图标与常用偏好。API 密钥、登录凭据及设备专属设置保留在本机。"
   },
   "macDictationKey": {
     "Changed": "保存期间快捷键已改变，请重试。",

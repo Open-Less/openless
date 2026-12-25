@@ -8,6 +8,7 @@
     "times_other": "{{count}} pulsaciones"
   },
   "desktopGuide": {
+    "restoreFromCloud": "Restaurar desde la nube",
     "title": "Hola, esto es OpenLess",
     "intro": "Di lo que piensas. OpenLess convierte tu voz en texto, directamente en la aplicación que usas.",
     "welcomeBody": "Preparemos algunos ajustes. Puedes terminar la configuración más tarde.",
@@ -570,36 +571,6 @@
       "confirm": "Restablecer caché",
       "done": "Caché de sincronización local restablecida."
     }
-  },
-  "cloudSync": {
-    "title": "Sincronización en la nube",
-    "description": "Usa tu cuenta de GitHub para sincronizar el diccionario, los estilos y las preferencias entre dispositivos.",
-    "signIn": "Iniciar sesión con GitHub",
-    "account": "Cuenta de sincronización",
-    "refresh": "Actualizar estado",
-    "loading": "Consultando el estado de la nube…",
-    "noBackup": "Todavía no hay una copia en la nube",
-    "available": "Hay una copia disponible en la nube",
-    "summary": "{{dictionary}} palabras · {{corrections}} correcciones · {{stylePacks}} estilos",
-    "updated": "Actualizado {{time}}",
-    "upload": "Crear copia en la nube",
-    "restore": "Restaurar desde la nube",
-    "delete": "Eliminar copia en la nube",
-    "working": "Sincronizando…",
-    "uploadSuccess": "Copia guardada en la nube",
-    "restoreSuccess": "Ajustes restaurados desde la nube",
-    "deleteSuccess": "Copia en la nube eliminada",
-    "failed": "La sincronización falló: {{error}}",
-    "conflict": "La copia en la nube ha cambiado. Actualiza su estado antes de elegir entre crear una copia o restaurarla.",
-    "unavailable": "El servicio oficial de sincronización no está disponible ahora. Inténtalo más tarde.",
-    "signInRequired": "Primero inicia sesión con GitHub.",
-    "restoreTitle": "¿Restaurar la copia de la nube?",
-    "restoreDescription": "Las entradas del diccionario, las correcciones, los estilos y las preferencias sincronizadas de la nube reemplazarán sus equivalentes locales. Las claves API, las rutas y los permisos permanecerán en este dispositivo.",
-    "deleteTitle": "¿Eliminar la copia de la nube?",
-    "deleteDescription": "Solo se eliminará la copia en la nube de esta cuenta de GitHub. Se conservarán los datos locales.",
-    "confirmRestore": "Restaurar y reemplazar",
-    "confirmDelete": "Eliminar copia",
-    "scope": "Sincroniza el diccionario, las correcciones, los iconos de estilos y las preferencias comunes. Las claves API, las credenciales y los ajustes del dispositivo permanecen aquí."
   },
   "macDictationKey": {
     "Changed": "El atajo cambió mientras se guardaba. Inténtalo de nuevo.",

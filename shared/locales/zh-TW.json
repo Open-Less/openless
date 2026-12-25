@@ -8,6 +8,7 @@
     "times_other": "{{count}} 次"
   },
   "desktopGuide": {
+    "restoreFromCloud": "從雲端還原",
     "title": "Hi，這裡是 OpenLess",
     "intro": "把想法說出來，OpenLess 會把它變成文字，送到你正在使用的應用程式裡。",
     "welcomeBody": "開始前有幾項簡單設定，也可以稍後完成。",
@@ -570,36 +571,6 @@
       "confirm": "重設快取",
       "done": "已重設本機同步快取。"
     }
-  },
-  "cloudSync": {
-    "title": "雲端同步",
-    "description": "使用 GitHub 帳號，在裝置之間同步詞典、風格與個人偏好。",
-    "signIn": "使用 GitHub 登入",
-    "account": "同步帳號",
-    "refresh": "重新整理狀態",
-    "loading": "正在讀取雲端狀態…",
-    "noBackup": "雲端尚無備份",
-    "available": "雲端備份已就緒",
-    "summary": "{{dictionary}} 個詞條 · {{corrections}} 條修正规則 · {{stylePacks}} 個風格",
-    "updated": "更新於 {{time}}",
-    "upload": "備份至雲端",
-    "restore": "從雲端還原",
-    "delete": "刪除雲端備份",
-    "working": "正在同步…",
-    "uploadSuccess": "已備份至雲端",
-    "restoreSuccess": "已還原雲端設定",
-    "deleteSuccess": "已刪除雲端備份",
-    "failed": "同步失敗：{{error}}",
-    "conflict": "雲端已有更新。請重新整理狀態後，再決定備份或還原。",
-    "unavailable": "官方同步服務暫時無法使用，請稍後重試。",
-    "signInRequired": "請先登入 GitHub。",
-    "restoreTitle": "還原雲端備份？",
-    "restoreDescription": "雲端的詞典、修正规則、風格和同步偏好將覆蓋本機對應內容。API 金鑰、裝置目錄與權限維持本機設定。",
-    "deleteTitle": "刪除雲端備份？",
-    "deleteDescription": "僅刪除此 GitHub 帳號的雲端備份，本機資料會保留。",
-    "confirmRestore": "還原並取代",
-    "confirmDelete": "刪除備份",
-    "scope": "同步詞典、修正规則、風格圖示與常用偏好。API 金鑰、登入憑據與裝置專屬設定保留在本機。"
   },
   "macDictationKey": {
     "Changed": "儲存期間快捷鍵已變更，請重試。",

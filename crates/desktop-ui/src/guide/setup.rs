@@ -49,7 +49,7 @@ impl Workspace {
         let (width, heading, body, model) = match setup {
             Setup::Restore => (
                 680.,
-                self.t("cloudSync.restore"),
+                self.t("desktopGuide.restoreFromCloud"),
                 self.cloud_page(w, cx),
                 false,
             ),
