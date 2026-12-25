@@ -1,6 +1,12 @@
 # Core SQLite Store — Caller & Recovery Runbook
 
-Structured local documents share `openless.sqlite3` under the profile's data directory (`Scope::DataDir`), while standalone file constructors use `<file>.sqlite3` (`Scope::File`). Implementation, schema migrations (`0001_init.sql`, `0002_source.sql`), and PRAGMA/durability assertions live in [`openless-core/src/store/`](../../crates/core/src/store/mod.rs) and [`store/tests.rs`](../../crates/core/src/store/tests.rs) (temporarily under `crates/` pending workspace relocation).
+Structured local documents share `openless.sqlite3` under the profile's data directory (`Scope::DataDir`), while standalone file constructors use `<file>.sqlite3` (`Scope::File`). Implementation, schema migrations (`0001_init.sql`, `0002_source.sql`), and PRAGMA/durability assertions live in [`openless-core/src/store/`](../../crates/core/src/store/mod.rs) and [`store/tests.rs`](../../crates/core/src/store/tests.rs).
+
+## History reads and retention
+
+The [history repository](../../crates/core/src/history.rs) uses [SQLite row operations](../../crates/core/src/store/rows.rs). An ID lookup validates the payload identity. The UI and the bounded recent-context query can skip rows that this client cannot decode. Database access errors still propagate. Export and sync read all records strictly, so a partial UI view cannot replace a complete history. Keep the original database, WAL, migrated source and attachments together if a newer client is needed to read an entry.
+
+[Retention](../../crates/domain/src/history.rs) maintains separate count and age budgets for Ask and ordinary dictation. Automatic pruning preserves quick notes, in-progress dictation and selection work, and unknown sources. A configured count is bounded to 5–200 per group. A zero or unrepresentable age disables age expiry. An eviction checks the candidate payload against its indexed fields before deleting it. Only the IDs actually removed by a committed transaction are eligible for attachment cleanup. Replacing the entire document during a verified restore bypasses local pruning.
 
 ## Non-Code Caller & Operator Contracts
 

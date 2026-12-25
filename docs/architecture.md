@@ -9,14 +9,17 @@ The three desktop clients share a Rust interface built with GPUI. The applicatio
 | Area | Sources | Responsibility |
 | --- | --- | --- |
 | Desktop views | [GPUI workspace](../crates/desktop-ui/src/shell.rs), [controls](../crates/desktop-ui/src/widgets.rs), [accessibility](../crates/desktop-ui/src/access/) | Navigation, forms, focus, live settings, translation, styles, vocabulary, activity, history and usage |
-| Application | [Local documents](../crates/application/src/desktop_files.rs), [playback controls](../crates/application/src/playback.rs), [filesystem contract](../crates/application/src/filesystem.rs) | Desktop preference formats, bounded imports, file publication and playback requests |
+| Domain | [Channel catalog and selection](../crates/domain/src/channel.rs), [recording](../crates/domain/src/recording/), [polish](../crates/domain/src/polish/), [correction](../crates/domain/src/correction/), [selection edits](../crates/domain/src/selection.rs), [retention](../crates/domain/src/history.rs) | Provider and model identity, replay boundaries, text and history rules, preview revisions and retention budgets |
+| Application | [Delivery order](../crates/application/src/dictation/delivery.rs), [polish](../crates/application/src/polish.rs), [local documents](../crates/application/src/desktop_files.rs), [playback](../crates/application/src/playback.rs), [filesystem port](../crates/application/src/filesystem.rs) | Order concurrent recordings, control model retries and streaming, validate imports and coordinate file publication |
 | Storage adapter | [Native filesystem](../crates/adapters-storage/src/filesystem.rs), [archive lifecycle](../crates/core/src/recording_retention/archive.rs) | Each host installs the filesystem adapter. Core resolves recordings and removes files after the history transaction commits |
 | iPhone | [Native shell](../apps/ios/App/UI/Shell/RootShellView.swift), [recovery index](../apps/ios/App/Application/StagedAudioRecovery.swift), [keyboard coordinator](../apps/ios/Keyboard/Application/KeyboardVoiceCoordinator.swift) | Tab and action placement, voice command ownership, interruption recovery and input target validation |
 | Recording UI | [Native overlays](../crates/desktop-ui/src/capsule/), [shared motion](../crates/capsule-core/src/motion.rs) | Session ownership, white recording pill, waveform, caption layout, picker controls and suggestion cards |
 | macOS and Windows | [Executable](../apps/desktop/src/main.rs), [host](../apps/desktop/src/desktop_host.rs), [shortcuts](../apps/desktop/src/shortcuts.rs) | Single-instance handoff, services, native windows, shortcuts, updates and platform startup |
 | Native adapters | [macOS](../platforms/macos/host/src/), [Windows](../platforms/windows/host/src/), [shared delivery](../crates/adapters-desktop/src/) | Capture, local recognition, permissions, system text insertion, clipboard ownership and model services |
 | Linux | [Executable](../apps/desktop/linux/), [runtime](../platforms/linux/runtime/), [host](../platforms/linux/host/), [Fcitx5](../platforms/linux/fcitx5-plugin/) | Desktop and headless sessions, audio, tray, CLI, shortcuts, D-Bus and input methods |
-| Core | [Backend](../crates/core/src/api.rs), [ports](../crates/core/src/ports.rs), [events](../crates/core/src/events.rs) | Session lifetimes, delivery order, preferences, vocabulary, style packs, cloud sync, model state and persistence |
+| Shared Core | [Backend](../crates/core/src/api.rs), [dictation](../crates/core/src/api/dictation/), [selection](../crates/core/src/selection/), [history](../crates/core/src/history/input.rs), [events](../crates/core/src/events.rs) | Coordinate sessions, host actions, user preferences, model state, history and recovery |
+| Composition | [Backend setup](../crates/core/src/api/composition.rs), [host ports](../crates/core/src/ports.rs), [provider adapters](../crates/core/src/cloud_providers/) | Each host supplies the dependencies for its profile. The backend binds the clock, stores, restore gate, workers and event publishers once |
+| Sync and marketplace | [V2 client](../crates/sync-client/), [envelope](../crates/sync-protocol/), [sync service](../services/cloud-sync/), [marketplace](../services/marketplace/) | Encrypted checkpoints, deltas, account recovery, style distribution and stable author identity |
 | Audio | [Playback](../crates/desktop-audio/src/playback.rs), [DSP](../crates/micyou-dsp/), [inference](../crates/micyou-infer/) | Audio preprocessing and inference |
 | Shared product resources | [Catalog compiler](../crates/desktop-ui/build.rs), [messages](../shared/locales/), [contracts](../shared/contract/), [assets](../shared/assets/), [licenses](../shared/licenses/) | Localized strings, style templates, language metadata, test fixtures, remote-input UI and third-party notices |
 | Shared crates & vendors | [crates/](../crates/), [vendor/](../vendor/) | `remote-tls`, `sherpa-engine`, `xattr-compat`; customized `gpui`, `cpal`, `rime-stroke`, `foundry-local-sdk`, `sherpa-onnx-sys` |
@@ -26,6 +29,12 @@ The three desktop clients share a Rust interface built with GPUI. The applicatio
 Rust crates share the unified root [`Cargo.toml`](../Cargo.toml) and `Cargo.lock`; default workspace builds require no private credentials, and `services/cloud-sync` and `services/marketplace` remain excluded with their own build boundaries. Application entry points live under `apps/` (`apps/desktop/`, `apps/ios/`), platform primitives and shared host helpers under `platforms/` (`macos/`, `windows/`, `linux/`, `ios-host/`, `shared/`, `mobile-ime/`, plus isolated `android/` and `harmony/`), core/UI/shared crates under `crates/`, and desktop packaging under `packaging/desktop/`.
 
 Both desktop executables link GPUI and Core directly. The Rust build script compiles the eight locale catalogs into indexed static data. The macOS and Windows package jobs retain [installer metadata](../apps/desktop/tauri.conf.json), the isolated [packaging CLI](../packaging/desktop/) (`@tauri-apps/cli`), and `-tauri` release tags as existing packaging contracts. Linux packages the native binary directly.
+
+## Dependency direction and channel ownership
+
+The application crate depends on the domain crate. Domain rules can run without an audio device, filesystem, network or application runtime. The [composition root](../crates/core/src/api/composition.rs) shares one repository bundle between the host and its Core instance. The host supplies the concrete implementations for storage, capture, model access and insertion. `./build check arch --structural-only` checks dependency direction and source boundaries.
+
+[Channel selection](../crates/domain/src/channel.rs) chooses the first enabled channel in saved order. A managed list with every entry disabled has no active route. A profile without a managed list can still use a saved legacy pointer or its preference. Adapters read credentials by **channel ID**. The [resolver](../crates/core/src/provider_resolution.rs) and [provider rules](../crates/core/src/provider_rules.rs) use the **provider type** to select a protocol and evaluate readiness. Device availability applies only to on-device speech recognition. An explicit Realtime header mode can replace the primary key only on a Realtime channel.
 
 ## Window lifecycle
 
@@ -46,18 +55,21 @@ flowchart LR
     A[Hotkey or native command] --> B[Core session]
     B --> C[Audio capture and DSP]
     C --> D[Speech recognition]
-    D --> E[Optional polish or translation]
-    E --> F[Ordered delivery]
+    D --> E[Wait for prior delivery and refresh context]
+    E --> F[Optional polish or translation]
     F --> G[Native insertion or clipboard recovery]
-    F --> H[History and usage]
+    G --> H[Persist history and release delivery order]
     B --> I[Typed events]
     D --> I
-    E --> I
-    I --> J[GPUI main window and overlays]
+    F --> I
+    H --> I
+    I --> J[GPUI or native host]
     J -->|Confirm or cancel by session ID| B
 ```
 
-Core snapshots the target, language, mode, voice settings and style for each recording. A submitted recording can finish processing while the next one captures audio. The delivery queue preserves submission order. The UI keeps the active recording separate from background jobs so a late reply cannot dismiss its successor.
+Core freezes the target, language, mode, provider binding and style at capture. [Submission](../crates/core/src/api/dictation/submission.rs) reserves a place in the delivery queue before releasing the microphone. Recognition of successive recordings can overlap. [Delivery](../crates/core/src/api/dictation/delivery.rs) refreshes the eligible history before polishing each segment and holds its place through insertion and the history write. The iOS keyboard can receive its result while that write finishes. A later recording can capture audio immediately and waits for the preceding write before using its context.
+
+Cancellation belongs to one session. A late response cannot dismiss the next recording. An edit to a preview uses its captured target and revision. Dictation, text selection and voice edits share [completion accounting](../crates/core/src/history/input.rs) for vocabulary hits, history, activity and change notifications. See [the delivery decision](refactor/ADR/0012-input-lifecycle.md).
 
 The [transcript accumulator](../crates/core/src/types.rs) interprets offsets as Unicode scalar counts. The [caption rail](../crates/desktop-ui/src/capsule/rail.rs) shapes a bounded tail on grapheme boundaries. Complete text remains available to delivery and history. A lagging desktop subscriber replays recent events and reconciles against current snapshots when the replay buffer is exhausted.
 
@@ -65,7 +77,7 @@ On macOS, floating panels use display-relative coordinates and the visible work 
 
 ## Data compatibility
 
-- [Core storage](development/core-sqlite-store.md) owns the SQLite schema, upgrades, history and related records. [Filesystem adapters](development/core-filesystem-port.md) provide host-specific operations.
+- [Core storage](development/core-sqlite-store.md) owns the SQLite schema, upgrades, history and related records. Detail, retry and archive queries read by session ID. A display can omit an unreadable row. Sync requires a complete lossless snapshot. [Filesystem adapters](development/core-filesystem-port.md) provide host-specific operations.
 - Official builds keep the Beta profile and credential namespace. A development identity has its own data directory and credential scope. See the [isolated launch instructions](development/building.md#run-locally).
 - The [desktop document API](../crates/application/src/desktop_files.rs) reads and publishes `typography.json`, `desktop-onboarding.json` and `interface-boot.json` in the active profile. GPUI and the Linux command surface share validation and preserve unknown typography and onboarding fields. A successful Linux typography write sends the saved settings to GPUI. It does not requery history or cloud state.
 - [Style packs](../crates/core/src/style_pack_store.rs) retain their identifiers, separate prompts, icons, examples and origin metadata. The editor checks the saved revision before replacing a pack.
