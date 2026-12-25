@@ -116,22 +116,29 @@ mod windows {
                 path.to_string_lossy().to_lowercase().as_bytes()
             )
         );
-        if let Ok(mut sources) = sources().lock() {
+        let warm = if let Ok(mut sources) = sources().lock() {
             if !sources.contains_key(&id) && sources.len() < 512 {
                 sources.entry(name.clone()).or_insert_with(|| path.clone());
                 sources.insert(id.clone(), path.clone());
-                let name = name.clone();
-                let id = id.clone();
-                crate::desktop_host::runtime::spawn_blocking(move || {
-                    if read_cached(&id).is_none() {
-                        if let Some(png) = png_for(&id, &path) {
-                            if read_cached(&name).is_none() {
-                                let _ = cache(&name, &png);
-                            }
+                Some((id.clone(), name.clone(), path))
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+        if let (Some((id, name, path)), Some(runtime)) =
+            (warm, crate::desktop_host::runtime::try_handle())
+        {
+            runtime.spawn_blocking(move || {
+                if read_cached(&id).is_none() {
+                    if let Some(png) = png_for(&id, &path) {
+                        if read_cached(&name).is_none() {
+                            let _ = cache(&name, &png);
                         }
                     }
-                });
-            }
+                }
+            });
         }
         Some(openless_core::app_style_routing::InputApp { id, name })
     }

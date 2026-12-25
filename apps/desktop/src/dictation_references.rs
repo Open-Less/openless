@@ -544,7 +544,7 @@ mod tests {
         crate::filesystem::install();
         let root = std::env::temp_dir().join(format!("references-stop-{}", uuid::Uuid::new_v4()));
         let store = ReferenceStore::new(root.clone()).unwrap();
-        let (backend, _preferences) = authorized_backend(&root.join("backend"));
+        let (backend, preferences) = authorized_backend(&root.join("backend"));
         let old = Arc::new(Session {
             backend: Arc::downgrade(&backend),
             notice_clock: Mutex::new(NoticeTimer::default()),
@@ -589,6 +589,10 @@ mod tests {
             Some("new recording only")
         );
         sessions().lock().remove(&id);
+        drop(old_data);
+        drop(old);
+        drop(backend);
+        drop(preferences);
         std::fs::remove_dir_all(root).unwrap();
     }
     #[test]
@@ -643,6 +647,7 @@ mod tests {
         assert!(!session.data.lock().dir.join("copy2.txt").exists());
         sessions().lock().remove(&id);
         drop(backend);
+        drop(preferences);
         std::fs::remove_dir_all(root).unwrap();
     }
     #[test]

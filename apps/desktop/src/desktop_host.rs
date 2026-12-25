@@ -15,6 +15,10 @@ pub(crate) mod runtime {
     pub fn install(handle: Handle) {
         EXECUTOR.set(handle).expect("one application executor");
     }
+    #[cfg(windows)]
+    pub fn try_handle() -> Option<&'static Handle> {
+        EXECUTOR.get()
+    }
     pub fn handle() -> &'static Handle {
         EXECUTOR.get().expect("host must be initialized")
     }

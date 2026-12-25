@@ -4195,6 +4195,7 @@ mod tests {
     #[test]
     fn foundry_notices_publish_before_transcription_finishes_and_stop_after_release() {
         use crate::asr::local::foundry_runtime::FoundryFallbackNotice;
+        crate::filesystem::install();
         let directory =
             std::env::temp_dir().join(format!("openless-foundry-notice-{}", uuid::Uuid::new_v4()));
         let backend = Arc::new(

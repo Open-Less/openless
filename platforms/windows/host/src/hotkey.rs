@@ -2955,6 +2955,7 @@ mod platform {
             let stop = Arc::new(StopSignal::new());
             let (done_tx, done_rx) = mpsc::channel();
             let (entered_tx, entered_rx) = mpsc::channel();
+            let (stage_tx, stage_rx) = mpsc::channel();
             let worker_stop = Arc::clone(&stop);
             let thread = std::thread::spawn(move || {
                 let _done = done_tx;
@@ -2972,10 +2973,17 @@ mod platform {
                         let _ = entered_tx.send(());
                     },
                 );
-                assert_eq!(stage_seen.get(), Some(ListenerStage::Entered));
+                stage_tx.send(stage_seen.get()).unwrap();
             });
             entered_rx.recv_timeout(Duration::from_secs(1)).unwrap();
-            done_rx.recv_timeout(Duration::from_secs(1)).unwrap();
+            assert_eq!(
+                stage_rx.recv_timeout(Duration::from_secs(1)).unwrap(),
+                Some(ListenerStage::Entered)
+            );
+            assert_eq!(
+                done_rx.recv_timeout(Duration::from_secs(1)),
+                Err(mpsc::RecvTimeoutError::Disconnected)
+            );
             shutdown_listener(
                 &stop,
                 ListenerHandle { thread, done_rx },
