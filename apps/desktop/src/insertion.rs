@@ -66,6 +66,7 @@ pub(crate) fn clipboard_sequence() -> Option<u64> {
 pub struct TextInserter;
 
 impl TextInserter {
+    #[cfg(windows)]
     pub(crate) fn insert_materials(
         &self,
         parts: &[openless_core::dictation_references::DeliveryPart],
@@ -160,6 +161,8 @@ impl Default for TextInserter {
 struct NativeClipboardDelivery {
     shortcut: PasteShortcut,
     receipt: Option<WriteReceipt>,
+    #[cfg(target_os = "macos")]
+    backup_unavailable: bool,
 }
 
 impl NativeClipboardDelivery {
@@ -167,6 +170,8 @@ impl NativeClipboardDelivery {
         Self {
             shortcut,
             receipt: None,
+            #[cfg(target_os = "macos")]
+            backup_unavailable: false,
         }
     }
 }
@@ -201,9 +206,31 @@ impl clipboard_delivery::ClipboardDelivery for NativeClipboardDelivery {
     }
 
     fn backup_snapshot(&mut self) -> Result<(ClipboardSnapshot, Option<u64>), String> {
-        owned_clipboard::snapshot()
+        let backup = owned_clipboard::snapshot();
+        #[cfg(target_os = "macos")]
+        {
+            self.backup_unavailable = matches!(&backup, Err(_) | Ok((ClipboardSnapshot::NonText, _)));
+        }
+        backup
             .map(|(snapshot, revision)| (snapshot, Some(revision)))
             .map_err(|error| error.to_string())
+    }
+
+    #[cfg(target_os = "macos")]
+    fn restore_items(
+        &mut self,
+        items: &[openless_desktop_host::insertion::lease::ClipboardItem],
+        expected: u64,
+    ) -> Result<bool, String> {
+        let own_write = crate::dictation_references::self_write();
+        match owned_clipboard::restore_items(items, expected).map_err(|error| error.to_string())? {
+            WriteOutcome::Written(receipt) => {
+                own_write.commit_revision(Some(receipt.revision));
+                self.receipt = Some(receipt);
+                Ok(true)
+            }
+            WriteOutcome::CasMismatch => Ok(false),
+        }
     }
 
     fn set_text(&mut self, text: &str) -> Result<(), String> {
@@ -393,6 +420,10 @@ fn restore_snapshot(snapshot: &ClipboardSnapshot, expected: u64) -> Result<Optio
             owned_clipboard::write_text(text, Some(expected), WriteIntent::Restore)
         }
         ClipboardSnapshot::Empty => owned_clipboard::clear_if_revision(expected),
+        #[cfg(target_os = "macos")]
+        ClipboardSnapshot::Items(items) => owned_clipboard::restore_items(items, expected),
+        #[cfg(windows)]
+        ClipboardSnapshot::Items(_) => return Ok(None),
         ClipboardSnapshot::NonText => return Ok(None),
     }
     .map_err(|error| error.to_string())?;

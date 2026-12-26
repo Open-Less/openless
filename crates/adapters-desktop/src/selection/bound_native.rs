@@ -53,6 +53,30 @@ pub fn verify<N: Native>(
     native.guard(&binding.control, &binding.window)
 }
 
+/// A collapsed caret is a different operation from replacing a selection.
+/// Only the original editable control may receive the write. From submission
+/// onward every failure is indeterminate and must not trigger a second paste.
+pub fn insert_at_caret<N: Native>(
+    native: &N,
+    binding: &Binding<N::Control, N::Window>,
+    text: &str,
+) -> Result<(), Failure> {
+    if binding.range.length != 0 || text.is_empty() {
+        return Err(Failure::Unavailable);
+    }
+    replacement_range(binding.range, text).ok_or(Failure::Unavailable)?;
+    native.guard(&binding.control, &binding.window)?;
+    native.writable(&binding.control)?;
+    if native.selected_range(&binding.control)? != binding.range {
+        return Err(Failure::SelectionChanged);
+    }
+    native.guard(&binding.control, &binding.window)?;
+    native
+        .submit(&binding.control, text)
+        .map_err(|_| Failure::WriteUnconfirmed)?;
+    confirm_replacement(native, binding, text)
+}
+
 pub fn replace<N: Native>(
     native: &N,
     binding: &Binding<N::Control, N::Window>,

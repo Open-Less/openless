@@ -298,7 +298,8 @@ impl KeyboardDelivery {
     pub(crate) fn capture_transactional(
         target: crate::selection::SelectionInsertionTarget,
     ) -> Option<Self> {
-        if crate::selection::selection_insertion_target_is_cancelled(&target)
+        if !crate::permissions::can_post_events()
+            || crate::selection::selection_insertion_target_is_cancelled(&target)
             || !crate::selection::has_frozen_ax_binding(&target)
             || crate::selection::has_non_empty_captured_selection(&target)
             || crate::selection::is_terminal_target_metadata(

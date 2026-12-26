@@ -5,7 +5,7 @@ use objc2::{
 };
 use objc2_foundation::NSString;
 use openless_desktop_host::insertion::lease::{
-    ClipboardError, ClipboardSnapshot, OwnedRevisionLedger, WriteIntent, WriteOutcome,
+    ClipboardError, ClipboardItem, ClipboardSnapshot, OwnedRevisionLedger, WriteIntent, WriteOutcome,
     WriteReceipt, MAX_BACKUP_BYTES,
 };
 use std::{ffi::c_void, path::Path};
@@ -60,34 +60,66 @@ unsafe fn board() -> Option<*mut AnyObject> {
     BOARD.with(|board| board.as_ref().map(|owned| owned.0))
 }
 
-fn is_non_text_uti(uti: &str) -> bool {
-    matches!(
-        uti,
-        "public.file-url"
-            | "NSFilenamesPboardType"
-            | "Apple files promise pasteboard type"
-            | "com.apple.pasteboard.promised-file-url"
-            | "com.apple.pasteboard.promised-file-content-type"
-            | "com.apple.finder.noderef"
-            | "public.png"
-            | "public.tiff"
-            | "public.jpeg"
-            | "public.heic"
-            | "public.heif"
-            | "com.compuserve.gif"
-            | "public.bmp"
-            | "org.webmproject.webp"
-            | "public.svg-image"
-            | "public.image"
-            | "NeXT TIFF v4.0 pasteboard type"
-            | "com.apple.pict"
-            | "com.adobe.pdf"
-            | "Apple PDF pasteboard type"
-            | "public.movie"
-            | "public.audio"
-            | "public.archive"
-            | "public.zip-archive"
-    )
+const MAX_ITEMS: usize = 64;
+const MAX_TYPES_PER_ITEM: usize = 48;
+
+fn restorable_type(uti: &str) -> bool {
+    !uti.is_empty()
+        && uti.len() <= 512
+        && !uti.contains('\0')
+        && !matches!(uti, "org.nspasteboard.ConcealedType" | "com.agilebits.onepassword")
+        && !uti.to_ascii_lowercase().contains("promise")
+}
+
+// Read advertised types before requesting any payload. Do not materialize lazy
+// file promises, concealed values or a partial backup of a multi-item pasteboard.
+unsafe fn read_items(items: *mut AnyObject, count: usize) -> Option<ClipboardSnapshot> {
+    if !(1..=MAX_ITEMS).contains(&count) {
+        return None;
+    }
+    let mut metadata = Vec::with_capacity(count);
+    for index in 0..count {
+        let item: *mut AnyObject = msg_send![items, objectAtIndex: index];
+        if item.is_null() { return None; }
+        let types: *mut AnyObject = msg_send![item, types];
+        if types.is_null() { return None; }
+        let n: usize = msg_send![types, count];
+        if !(1..=MAX_TYPES_PER_ITEM).contains(&n) { return None; }
+        let mut names = Vec::with_capacity(n);
+        for k in 0..n {
+            let ty: *mut NSString = msg_send![types, objectAtIndex: k];
+            if ty.is_null() { return None; }
+            let name = (&*ty).to_string();
+            if !restorable_type(&name) { return None; }
+            names.push(name);
+        }
+        metadata.push((item, names));
+    }
+    let mut budget = MAX_BACKUP_BYTES;
+    let mut backup = Vec::with_capacity(count);
+    for (item, names) in metadata {
+        let mut formats = Vec::with_capacity(names.len());
+        for name in names {
+            let data: *mut AnyObject = msg_send![item, dataForType: &*NSString::from_str(&name)];
+            if data.is_null() { return None; }
+            let len: usize = msg_send![data, length];
+            budget = budget.checked_sub(len)?;
+            let bytes = if len == 0 {
+                &[][..]
+            } else {
+                let bytes: *const c_void = msg_send![data, bytes];
+                if bytes.is_null() { return None; }
+                std::slice::from_raw_parts(bytes.cast::<u8>(), len)
+            };
+            formats.push((name, bytes.to_vec()));
+        }
+        backup.push(ClipboardItem(formats));
+    }
+    if count == 1 && backup[0].0.len() == 1 && backup[0].0[0].0 == UTF8_PLAIN_TEXT_UTI {
+        let (_, bytes) = backup.pop()?.0.pop()?;
+        return String::from_utf8(bytes).ok().map(ClipboardSnapshot::Text);
+    }
+    Some(ClipboardSnapshot::Items(backup.into()))
 }
 
 pub(crate) fn sequence() -> Option<u64> {
@@ -124,86 +156,13 @@ pub(crate) fn snapshot() -> Result<(ClipboardSnapshot, u64), ClipboardError> {
                 } else {
                     msg_send![types, count]
                 };
-                if type_count == 0 {
+                if !types.is_null() && type_count == 0 {
                     ClipboardSnapshot::Empty
                 } else {
                     ClipboardSnapshot::NonText
                 }
-            } else if item_count > 1 {
-                ClipboardSnapshot::NonText
             } else {
-                let item: *mut AnyObject = msg_send![items, objectAtIndex: 0usize];
-                if item.is_null() {
-                    return Err(ClipboardError::Unavailable(
-                        "pasteboard item unavailable".into(),
-                    ));
-                }
-                let types: *mut AnyObject = msg_send![item, types];
-                let type_count: usize = if types.is_null() {
-                    0
-                } else {
-                    msg_send![types, count]
-                };
-                if type_count == 0 {
-                    ClipboardSnapshot::Empty
-                } else {
-                    let mut has_utf8 = false;
-                    let mut has_non_text = false;
-                    for index in 0..type_count {
-                        let ty: *mut NSString = msg_send![types, objectAtIndex: index];
-                        if ty.is_null() {
-                            continue;
-                        }
-                        let name = (&*ty).to_string();
-                        if name == UTF8_PLAIN_TEXT_UTI {
-                            has_utf8 = true;
-                        }
-                        if is_non_text_uti(&name) {
-                            has_non_text = true;
-                        }
-                    }
-                    if has_non_text || !has_utf8 {
-                        ClipboardSnapshot::NonText
-                    } else {
-                        let uti = NSString::from_str(UTF8_PLAIN_TEXT_UTI);
-                        let data: *mut AnyObject = msg_send![item, dataForType: &*uti];
-                        if data.is_null() {
-                            let after: isize = msg_send![board, changeCount];
-                            if after != before {
-                                return Ok(None);
-                            }
-                            return Err(ClipboardError::Unavailable(
-                                "clipboard text data unavailable".into(),
-                            ));
-                        }
-                        let length: usize = msg_send![data, length];
-                        if length > MAX_BACKUP_BYTES {
-                            ClipboardSnapshot::NonText
-                        } else if length == 0 {
-                            ClipboardSnapshot::Text(String::new())
-                        } else {
-                            let bytes: *const c_void = msg_send![data, bytes];
-                            if bytes.is_null() {
-                                return Err(ClipboardError::Unavailable(
-                                    "clipboard text buffer unavailable".into(),
-                                ));
-                            }
-                            let slice = std::slice::from_raw_parts(bytes.cast::<u8>(), length);
-                            match std::str::from_utf8(slice) {
-                                Ok(text) => ClipboardSnapshot::Text(text.to_owned()),
-                                Err(_) => {
-                                    let text: *mut NSString = msg_send![item, stringForType: &*uti];
-                                    if text.is_null() {
-                                        return Err(ClipboardError::Unavailable(
-                                            "clipboard text decoding failed".into(),
-                                        ));
-                                    }
-                                    ClipboardSnapshot::Text((&*text).to_string())
-                                }
-                            }
-                        }
-                    }
-                }
+                read_items(items, item_count).unwrap_or(ClipboardSnapshot::NonText)
             };
 
             let after: isize = msg_send![board, changeCount];
@@ -283,6 +242,82 @@ pub(crate) fn read_text() -> Result<Option<String>, ClipboardError> {
     ))
 }
 
+unsafe fn commit_items(
+    board: *mut AnyObject,
+    objects: *mut AnyObject,
+    expected: Option<u64>,
+    after_native_write: impl FnOnce(),
+) -> Result<WriteOutcome, ClipboardError> {
+            let pre_clear: isize = msg_send![board, changeCount];
+            if let Some(exp) = expected {
+                if pre_clear < 0 || pre_clear as u64 != exp {
+                    return Ok(WriteOutcome::CasMismatch);
+                }
+            }
+
+            let clear_rev: isize = msg_send![board, clearContents];
+            let written: Bool = msg_send![board, writeObjects: objects];
+            after_native_write();
+            let after_rev: isize = msg_send![board, changeCount];
+
+            if !written.as_bool() {
+                return Err(ClipboardError::WriteFailed("clipboard write failed".into()));
+            }
+            if clear_rev < 0 || after_rev < 0 {
+                return Err(ClipboardError::Unavailable(
+                    "clipboard revision unavailable".into(),
+                ));
+            }
+            if after_rev != clear_rev {
+                return Err(ClipboardError::OwnershipLost);
+            }
+
+            let receipt = WriteReceipt {
+                revision: after_rev as u64,
+                board_id: board_id(board),
+            };
+            LEDGER.record(receipt);
+            Ok(WriteOutcome::Written(receipt))
+}
+
+// Prepare the entire replacement before touching the current pasteboard. A
+// newer user copy, even of identical text, invalidates the restore receipt.
+pub(crate) fn restore_items(
+    items: &[ClipboardItem],
+    expected: u64,
+) -> Result<WriteOutcome, ClipboardError> {
+    autoreleasepool(|_| unsafe {
+        let unavailable = || ClipboardError::Unavailable("pasteboard format unavailable".into());
+        let board = board().ok_or_else(unavailable)?;
+        let revision: isize = msg_send![board, changeCount];
+        if u64::try_from(revision).ok() != Some(expected) {
+            return Ok(WriteOutcome::CasMismatch);
+        }
+        if !(1..=MAX_ITEMS).contains(&items.len()) { return Err(unavailable()); }
+        let array_cls = AnyClass::get("NSMutableArray").ok_or_else(unavailable)?;
+        let item_cls = AnyClass::get("NSPasteboardItem").ok_or_else(unavailable)?;
+        let data_cls = AnyClass::get("NSData").ok_or_else(unavailable)?;
+        let objects: *mut AnyObject = msg_send![array_cls, arrayWithCapacity: items.len()];
+        if objects.is_null() { return Err(unavailable()); }
+        for item in items {
+            if !(1..=MAX_TYPES_PER_ITEM).contains(&item.0.len()) { return Err(unavailable()); }
+            let target: *mut AnyObject = msg_send![item_cls, new];
+            if target.is_null() { return Err(unavailable()); }
+            let _: () = msg_send![objects, addObject: target];
+            let _: () = msg_send![target, release];
+            for (name, bytes) in &item.0 {
+                let data: *mut AnyObject = msg_send![
+                    data_cls, dataWithBytes: bytes.as_ptr().cast::<c_void>(), length: bytes.len()
+                ];
+                if data.is_null() { return Err(unavailable()); }
+                let ok: Bool = msg_send![target, setData: data, forType: &*NSString::from_str(name)];
+                if !ok.as_bool() { return Err(unavailable()); }
+            }
+        }
+        commit_items(board, objects, Some(expected), || {})
+    })
+}
+
 fn write_after(
     format: &str,
     bytes: &[u8],
@@ -352,36 +387,7 @@ fn write_after(
                 ));
             }
 
-            let pre_clear: isize = msg_send![board, changeCount];
-            if let Some(exp) = expected {
-                if pre_clear < 0 || pre_clear as u64 != exp {
-                    return Ok(WriteOutcome::CasMismatch);
-                }
-            }
-
-            let clear_rev: isize = msg_send![board, clearContents];
-            let written: Bool = msg_send![board, writeObjects: objects];
-            after_native_write();
-            let after_rev: isize = msg_send![board, changeCount];
-
-            if !written.as_bool() {
-                return Err(ClipboardError::WriteFailed("clipboard write failed".into()));
-            }
-            if clear_rev < 0 || after_rev < 0 {
-                return Err(ClipboardError::Unavailable(
-                    "clipboard revision unavailable".into(),
-                ));
-            }
-            if after_rev != clear_rev {
-                return Err(ClipboardError::OwnershipLost);
-            }
-
-            let receipt = WriteReceipt {
-                revision: after_rev as u64,
-                board_id: board_id(board),
-            };
-            LEDGER.record(receipt);
-            Ok(WriteOutcome::Written(receipt))
+            commit_items(board, objects, expected, after_native_write)
         })();
 
         let _: () = msg_send![item, release];
@@ -577,26 +583,28 @@ mod receipt_tests {
         assert!(owns(&cleared));
         assert_eq!(snapshot().unwrap().0, ClipboardSnapshot::Empty);
 
-        // Text + HTML (e.g. VS Code / browser copy) remains safely restorable as text.
+        // A temporary dictation must not reduce a rich copy to plain text.
         external_set_types(&[
             (UTF8_PLAIN_TEXT_UTI, b"fn main() {}"),
             ("public.html", b"<pre>fn main() {}</pre>"),
         ]);
-        assert_eq!(
-            snapshot().unwrap().0,
-            ClipboardSnapshot::Text("fn main() {}".into())
-        );
+        assert_roundtrip(&[ClipboardItem(vec![
+            (UTF8_PLAIN_TEXT_UTI.into(), b"fn main() {}".to_vec()),
+            ("public.html".into(), b"<pre>fn main() {}</pre>".to_vec()),
+        ])]);
 
-        // Image clipboard is classified as NonText.
         external_set_types(&[("public.png", b"\x89PNG\r\n\x1a\n")]);
-        assert_eq!(snapshot().unwrap().0, ClipboardSnapshot::NonText);
+        assert_roundtrip(&[ClipboardItem(vec![("public.png".into(), b"\x89PNG\r\n\x1a\n".to_vec())])]);
 
-        // Finder file URL accompanied by plain-text filename is still NonText.
+        // Finder file URLs must retain the URL as well as the filename.
         external_set_types(&[
             ("public.file-url", b"file:///tmp/demo.txt"),
             (UTF8_PLAIN_TEXT_UTI, b"demo.txt"),
         ]);
-        assert_eq!(snapshot().unwrap().0, ClipboardSnapshot::NonText);
+        assert_roundtrip(&[ClipboardItem(vec![
+            ("public.file-url".into(), b"file:///tmp/demo.txt".to_vec()),
+            (UTF8_PLAIN_TEXT_UTI.into(), b"demo.txt".to_vec()),
+        ])]);
 
         // Explicit write omits transient history-exclusion hints.
         let WriteOutcome::Written(_) =
@@ -605,6 +613,46 @@ mod receipt_tests {
             panic!("expected explicit write");
         };
         assert!(!has_type(TRANSIENT_TYPE_UTI));
+    }
+
+    #[test]
+    fn multi_item_restore_preserves_order_and_never_overwrites_a_newer_copy() {
+        let items = [
+            ClipboardItem(vec![("public.file-url".into(), b"file:///tmp/A".to_vec())]),
+            ClipboardItem(vec![("public.file-url".into(), b"file:///tmp/B".to_vec())]),
+        ];
+        external_clear();
+        let rev = sequence().unwrap();
+        assert!(matches!(restore_items(&items, rev), Ok(WriteOutcome::Written(_))));
+        assert_roundtrip(&items);
+        let rev = sequence().unwrap();
+        external_copy("another copy");
+        assert_eq!(restore_items(&items, rev), Ok(WriteOutcome::CasMismatch));
+        assert_eq!(read_text().unwrap().as_deref(), Some("another copy"));
+    }
+
+    fn assert_roundtrip(expected: &[ClipboardItem]) {
+        let (ClipboardSnapshot::Items(items), rev) = snapshot().unwrap() else {
+            panic!("expected a lossless snapshot");
+        };
+        assert_eq!(&*items, expected);
+        let text = "长提示 😀\nfn main() {}\n".repeat(600);
+        let WriteOutcome::Written(receipt) =
+            write_text(&text, Some(rev), WriteIntent::Transient).unwrap()
+        else { panic!("temporary write failed") };
+        assert_eq!(read_text().unwrap().as_deref(), Some(text.as_str()));
+        assert!(matches!(restore_items(&items, receipt.revision), Ok(WriteOutcome::Written(_))));
+        assert_eq!(snapshot().unwrap().0, ClipboardSnapshot::Items(items));
+    }
+
+    #[test]
+    fn concealed_and_promised_data_are_never_treated_as_text_backups() {
+        for name in ["org.nspasteboard.ConcealedType", "com.apple.pasteboard.promised-file-url"] {
+            external_set_types(&[(UTF8_PLAIN_TEXT_UTI, b"private"), (name, b"")]);
+            let (snapshot, rev) = snapshot().unwrap();
+            assert_eq!(snapshot, ClipboardSnapshot::NonText);
+            assert_eq!(sequence(), Some(rev));
+        }
     }
 
     #[test]

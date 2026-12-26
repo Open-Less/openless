@@ -68,7 +68,9 @@ pub(crate) fn capture_selection_insertion_target() -> SelectionInsertionTarget {
         };
         let mut newly_enabled_ax = false;
         if let Some(pid) = front_app_pid {
-            if pid as u32 != std::process::id() && macos_ax::is_accessibility_trusted() {
+            if pid as u32 != std::process::id()
+                && crate::permissions::accessibility_allows(bundle_id.as_deref())
+            {
                 newly_enabled_ax = macos_ax::ensure_app_accessibility(pid);
             }
         }
@@ -83,7 +85,7 @@ pub(crate) fn capture_selection_insertion_target() -> SelectionInsertionTarget {
             element = macos_ax::capture_focused_element();
         }
         let ax_window = element.as_ref().and_then(|element| element.window());
-        let (_is_password, read_only_target) = macos_ax::focused_is_password_or_readonly();
+        let (_, read_only_target) = macos_ax::field_restrictions(element.as_deref());
         SelectionInsertionTarget {
             dictation_position: crate::host_document::focused_input_position(),
             macos: Some(MacosSelectionTarget {
@@ -942,10 +944,14 @@ mod macos_ax {
     }
 
     pub(super) fn focused_is_password_or_readonly() -> (bool, bool) {
+        field_restrictions(capture_focused_element().as_deref())
+    }
+
+    pub(super) fn field_restrictions(focused: Option<&FocusedElement>) -> (bool, bool) {
         if crate::insertion::unicode_keystroke::is_secure_input_enabled() {
             return (true, false);
         }
-        let Some(focused) = capture_focused_element() else {
+        let Some(focused) = focused else {
             return (false, false);
         };
         unsafe {
@@ -1476,6 +1482,10 @@ pub(crate) fn bundle_id_for_target(target: &SelectionInsertionTarget) -> Option<
 
 pub(crate) fn is_read_only_target(target: &SelectionInsertionTarget) -> bool {
     target.read_only_target
+}
+
+pub(crate) fn secure_input_focused() -> bool {
+    macos_ax::focused_is_password_or_readonly().0
 }
 
 pub(crate) fn has_non_empty_captured_selection(target: &SelectionInsertionTarget) -> bool {

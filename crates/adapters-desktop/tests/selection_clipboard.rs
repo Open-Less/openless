@@ -99,7 +99,7 @@ impl ClipboardCapture for FakeClipboard {
         self.contents = match snapshot {
             ClipboardSnapshot::Text(text) => ClipboardContents::plain(text),
             ClipboardSnapshot::Empty => ClipboardContents::plain(""),
-            ClipboardSnapshot::NonText => unreachable!(),
+            ClipboardSnapshot::NonText | ClipboardSnapshot::Items(_) => unreachable!(),
         };
     }
 }

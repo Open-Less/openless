@@ -520,7 +520,7 @@ impl openless_desktop_host::insertion::lease::LeaseBackend for RichLeaseBackend 
                 board.clears += 1;
                 Ok(true)
             }
-            ClipboardSnapshot::NonText => Ok(false),
+            ClipboardSnapshot::NonText | ClipboardSnapshot::Items(_) => Ok(false),
         }
     }
 }

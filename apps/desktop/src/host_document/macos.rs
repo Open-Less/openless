@@ -469,6 +469,9 @@ impl FrozenSelectionNative<'_, '_> {
             }
             let bundle_id = crate::selection::bundle_id_for_pid(self.lease.process_id())
                 .ok_or(Failure::Unavailable)?;
+            if !crate::permissions::accessibility_allows(Some(&bundle_id)) {
+                return Err(Failure::Unavailable);
+            }
             let role = copy_string_attr(element, b"AXRole\0").ok_or(Failure::Unavailable)?;
             let gate = GateInputs {
                 secure_input: crate::insertion::unicode_keystroke::is_secure_input_enabled(),
@@ -597,6 +600,32 @@ impl crate::selection::bound_native::Native for FrozenSelectionNative<'_, '_> {
             Ok(())
         }
     }
+}
+
+/// Used only before any clipboard mutation or keyboard event. A failed
+/// acknowledgement after AX submission must never be retried as Cmd+V.
+pub(crate) fn insert_at_caret(
+    target: &crate::selection::SelectionInsertionTarget,
+    text: &str,
+) -> Result<(), crate::selection::bound_native::Failure> {
+    use crate::selection::bound_native::{self, Binding, Failure, TextRange};
+    if !crate::selection::has_frozen_ax_binding(target)
+        || crate::selection::is_terminal_target_metadata(
+            crate::selection::bundle_id_for_target(target).as_deref(),
+            crate::selection::front_app_for_target(target).as_deref(),
+        )
+    {
+        return Err(Failure::Unavailable);
+    }
+    crate::selection::borrow_frozen_macos_target(target, |lease| {
+        let (control, window) = unsafe { lease.ax_objects() };
+        let Some((start, 0)) = lease.range() else {
+            return Ok(Err(Failure::Unavailable));
+        };
+        let binding = Binding { control, window, range: TextRange { start, length: 0 } };
+        Ok(bound_native::insert_at_caret(&FrozenSelectionNative { lease }, &binding, text))
+    })
+    .unwrap_or(Err(Failure::Unavailable))
 }
 
 pub(super) fn replace_selection_direct(

@@ -41,7 +41,7 @@ pub trait ClipboardDelivery {
     fn paste(&mut self) -> Result<(), DispatchError>;
     fn wait_for_consumption(&mut self);
 
-    /// Captures a typed backup snapshot (`Empty` / `Text` / `NonText`) paired with
+    /// Captures a typed backup snapshot paired with
     /// the clipboard revision at backup time in a single native clipboard access.
     fn backup_snapshot(&mut self) -> Result<(ClipboardSnapshot, Option<u64>), String> {
         let rev = self.sequence();
@@ -50,6 +50,15 @@ pub trait ClipboardDelivery {
             None => ClipboardSnapshot::Empty,
         };
         Ok((snapshot, rev))
+    }
+
+    /// Only backends that implement this operation may return an Items backup.
+    fn restore_items(
+        &mut self,
+        _items: &[super::lease::ClipboardItem],
+        _expected: u64,
+    ) -> Result<bool, String> {
+        Err("multiple clipboard formats unsupported".into())
     }
 
     /// Clears the clipboard only when `expected` is `Some(rev)` and matches the current
@@ -259,6 +268,11 @@ pub(crate) fn restore_snapshot(
         ClipboardSnapshot::Empty => {
             if let Err(error) = clipboard.clear_if_revision(Some(expected)) {
                 log::warn!("[insertion] clipboard empty restore failed: {error}");
+            }
+        }
+        ClipboardSnapshot::Items(items) => {
+            if let Err(error) = clipboard.restore_items(items, expected) {
+                log::warn!("[insertion] clipboard item restore failed: {error}");
             }
         }
         ClipboardSnapshot::NonText => {}

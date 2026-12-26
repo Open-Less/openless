@@ -559,6 +559,11 @@ fn macos_streaming_policy_allows(inputs: MacosStreamingPolicyInputs<'_>) -> bool
     {
         return false;
     }
+    // T3's composer can rebuild the accessibility tree between streamed
+    // chunks. Use a single guarded paste, preserving multiline text and IME.
+    if inputs.bundle_id.is_some_and(|id| id.eq_ignore_ascii_case("com.t3tools.t3code")) {
+        return false;
+    }
     if crate::selection::is_terminal_target_metadata(inputs.bundle_id, inputs.front_app) {
         return false;
     }
@@ -976,6 +981,37 @@ struct NativeTextInsertionSession {
     terminal: Arc<MacInsertionTerminal>,
 }
 
+fn insert_without_clipboard(
+    target: &crate::selection::SelectionInsertionTarget,
+    text: &str,
+) -> Result<InsertOutcome, BackendError> {
+    use crate::selection::bound_native::Failure;
+    let _lock = crate::insertion::clipboard_delivery::lock();
+    match crate::host_document::macos::insert_at_caret(target, text) {
+        Ok(()) => Ok(InsertOutcome::Inserted),
+        Err(Failure::WriteUnconfirmed) => Err(BackendError::new(
+            BackendErrorCode::OutcomeUnknown, "editor did not acknowledge the write",
+        )),
+        Err(Failure::SelectionChanged | Failure::TargetChanged) => Err(BackendError::new(
+            BackendErrorCode::InvalidState, "input target changed",
+        ).target_unavailable()),
+        Err(Failure::Unavailable) => Err(BackendError::new(
+            BackendErrorCode::Platform, "insert_clipboard_protected",
+        )),
+    }
+}
+
+fn validate_mac_destination(target: &crate::selection::SelectionInsertionTarget) -> Result<(), BackendError> {
+    let bundle = crate::selection::bundle_id_for_target(target);
+    if !crate::permissions::accessibility_allows(bundle.as_deref()) {
+        return Err(BackendError::new(BackendErrorCode::PermissionDenied, "insert_access_required"));
+    }
+    if crate::selection::is_read_only_target(target) || crate::selection::secure_input_focused() {
+        return Err(BackendError::new(BackendErrorCode::InvalidState, "input target unavailable").target_unavailable());
+    }
+    Ok(())
+}
+
 impl NativeTextInsertionSession {
     fn verify_insertion_target(&self) -> Result<(), BackendError> {
         if self.frozen_params.insert_at_current_cursor {
@@ -1039,36 +1075,36 @@ impl NativeTextInsertionSession {
                             "dictation was cancelled before material delivery",
                         ));
                     }
-                    if !insert_at_current_cursor
-                        && !crate::selection::material_insertion_target_is_current(&target)
-                    {
+                    let bound = if insert_at_current_cursor {
+                        crate::selection::capture_selection_insertion_target()
+                    } else {
+                        target.clone()
+                    };
+                    validate_mac_destination(&bound)?;
+                    if !crate::selection::dictation_destination_is_current(&bound) {
                         return Err(BackendError::new(
                             BackendErrorCode::InvalidState,
                             "original material target changed",
                         )
                         .target_unavailable());
                     }
-                    let expected_position = if insert_at_current_cursor {
-                        None
-                    } else {
-                        crate::host_document::focused_input_position()
-                    };
+                    if !crate::permissions::can_post_events() {
+                        return insert_without_clipboard(&bound, &text);
+                    }
+                    let expected_position = crate::host_document::focused_input_position();
                     let continuity = crate::insertion::material_delivery::TargetContinuity::new(
                         expected_position,
                         || {
-                            if insert_at_current_cursor {
-                                !crate::selection::selection_insertion_target_is_cancelled(&target)
-                            } else {
-                                crate::selection::material_insertion_target_is_current(&target)
-                            }
+                            !crate::selection::selection_insertion_target_is_cancelled(&target)
+                                && crate::selection::post_insert_target_is_current(&bound)
                         },
                         crate::host_document::focused_input_position,
                         openless_core::dictation_references::observed_input_epoch,
                     );
-                    map_insert_status(
-                        crate::insertion::TextInserter::new()
-                            .insert_materials(&parts, restore, shortcut, continuity),
-                    )
+                    match crate::insertion::native::paste_materials(&parts, restore, shortcut, continuity) {
+                        Some(status) => map_insert_status(status),
+                        None => insert_without_clipboard(&bound, &text),
+                    }
                 })
                 .await
                 .map_err(|error| {
@@ -1086,6 +1122,9 @@ impl NativeTextInsertionSession {
                     "Dictation cancelled",
                 ));
             }
+            if self.frozen_params.restore_clipboard_after_paste {
+                return Err(error.target_unavailable());
+            }
             return self.copy_fallback(text).await;
         }
 
@@ -1096,37 +1135,39 @@ impl NativeTextInsertionSession {
             let follow_cursor = self.frozen_params.insert_at_current_cursor;
             let auto_enter = self.frozen_params.auto_enter_after_insert;
             let (outcome, post_insert_snapshot) = runtime::spawn_blocking(move || {
+                let bound = if follow_cursor {
+                    crate::selection::capture_selection_insertion_target()
+                } else {
+                    target.clone()
+                };
+                validate_mac_destination(&bound)?;
+                let current = || {
+                    !crate::selection::selection_insertion_target_is_cancelled(&target)
+                        && crate::selection::dictation_destination_is_current(&bound)
+                };
+                if !current() {
+                    return Err(BackendError::new(BackendErrorCode::InvalidState, "input target changed").target_unavailable());
+                }
+                if !crate::permissions::can_post_events() {
+                    return Ok((insert_without_clipboard(&bound, &text)?, None));
+                }
                 // Bind Return before the paste. Capturing afterwards could accept
                 // another field that received focus while the clipboard was restored.
                 let pending_return = if auto_enter {
                     openless_core::dictation_references::observed_input_epoch().map(|epoch| {
                         PendingReturn {
                             epoch,
-                            target: if follow_cursor {
-                                crate::selection::capture_selection_insertion_target()
-                            } else {
-                                target.clone()
-                            },
+                            target: bound.clone(),
                         }
                     })
                 } else {
                     None
                 };
-                let inserter = crate::insertion::TextInserter::new();
-                let current = || {
-                    !crate::selection::selection_insertion_target_is_cancelled(&target)
-                        && (follow_cursor
-                            || crate::selection::dictation_destination_is_current(&target))
-                };
                 // A foreign clipboard change or cancellation must survive
                 // a simultaneous focus change after the initial target check.
-                let delivery = inserter.insert_guarded_with_certainty(
-                    &text,
-                    restore,
-                    shortcut,
-                    None,
-                    current,
-                );
+                let Some(delivery) = crate::insertion::native::paste_dictation(&text, restore, shortcut, current) else {
+                    return Ok((insert_without_clipboard(&bound, &text)?, None));
+                };
                 let clean = delivery.dispatch_confirmed
                     && matches!(
                         delivery.status,
@@ -1798,6 +1839,7 @@ mod mac_insertion_lifecycle_tests {
                 Some("iTerm2 (com.googlecode.iterm2)"),
             ),
             (None, Some("Ghostty (com.mitchellh.ghostty)")),
+            (Some("com.t3tools.t3code"), Some("T3 Code (Beta)")),
         ] {
             assert!(!macos_streaming_policy_allows(MacosStreamingPolicyInputs {
                 newline_mode: MacosNewlineMode::ShiftReturn,

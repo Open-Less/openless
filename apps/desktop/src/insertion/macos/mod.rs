@@ -2,6 +2,32 @@ use crate::types::PasteShortcut;
 use openless_desktop_host::insertion::clipboard_delivery::DispatchError;
 pub(crate) mod owned_clipboard;
 
+/// None means no clipboard write or paste was attempted, so the caller may
+/// safely try the original AX caret. Never retry an uncertain dispatch.
+pub(crate) fn paste_dictation(
+    text: &str,
+    restore: bool,
+    shortcut: PasteShortcut,
+    current: impl FnMut() -> bool,
+) -> Option<super::clipboard_delivery::PasteDeliveryResult> {
+    let mut clipboard = super::NativeClipboardDelivery::new(shortcut);
+    let result = super::clipboard_delivery::insert_with_certainty(
+        &mut clipboard, text, restore, None, current,
+    );
+    (!clipboard.backup_unavailable).then_some(result)
+}
+
+pub(crate) fn paste_materials(
+    parts: &[openless_core::dictation_references::DeliveryPart],
+    restore: bool,
+    shortcut: PasteShortcut,
+    target: impl super::material_delivery::MaterialTarget,
+) -> Option<crate::types::InsertStatus> {
+    let mut clipboard = super::NativeClipboardDelivery::new(shortcut);
+    let status = super::material_delivery::deliver(&mut clipboard, parts, restore, target);
+    (!clipboard.backup_unavailable).then_some(status)
+}
+
 fn simulate_macos_paste_with<P>(
     accessibility_granted: bool,
     secure_input_active: bool,
@@ -19,12 +45,15 @@ where
     post_cmd_v()
 }
 
+fn can_post_to_front_app() -> bool {
+    let (_, bundle_id) = crate::selection::current_front_app_parts();
+    crate::permissions::accessibility_allows(bundle_id.as_deref())
+        && crate::permissions::can_post_events()
+}
+
 fn simulate_copy() -> Result<(), String> {
     simulate_macos_paste_with(
-        matches!(
-            crate::permissions::check_accessibility(),
-            crate::permissions::PermissionStatus::Granted
-        ),
+        can_post_to_front_app(),
         crate::insertion::unicode_keystroke::is_secure_input_enabled(),
         macos::post_cmd_c,
     )
@@ -32,10 +61,7 @@ fn simulate_copy() -> Result<(), String> {
 
 fn simulate_paste() -> Result<(), String> {
     simulate_macos_paste_with(
-        matches!(
-            crate::permissions::check_accessibility(),
-            crate::permissions::PermissionStatus::Granted
-        ),
+        can_post_to_front_app(),
         crate::insertion::unicode_keystroke::is_secure_input_enabled(),
         macos::post_cmd_v,
     )
@@ -43,10 +69,7 @@ fn simulate_paste() -> Result<(), String> {
 
 pub(crate) fn send_return() -> Result<(), String> {
     simulate_macos_paste_with(
-        matches!(
-            crate::permissions::check_accessibility(),
-            crate::permissions::PermissionStatus::Granted
-        ),
+        can_post_to_front_app(),
         crate::insertion::unicode_keystroke::is_secure_input_enabled(),
         macos::post_return,
     )

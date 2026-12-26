@@ -21,6 +21,18 @@ const CONSUMPTION_POLL_SLICE: Duration = Duration::from_millis(35);
 const EXIT_LOCK_WAIT: Duration = Duration::from_millis(500);
 const EXIT_LOCK_STEP: Duration = Duration::from_millis(10);
 
+/// All representations of one item in their native priority order. Never log payloads.
+#[derive(Clone, PartialEq, Eq)]
+pub struct ClipboardItem(pub Vec<(String, Vec<u8>)>);
+
+impl fmt::Debug for ClipboardItem {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ClipboardItem")
+            .field("formats", &self.0.len())
+            .finish_non_exhaustive()
+    }
+}
+
 /// Typed snapshot of the clipboard captured before a temporary overwrite.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ClipboardSnapshot {
@@ -28,8 +40,9 @@ pub enum ClipboardSnapshot {
     Empty,
     /// Clipboard holds plain-text-compatible content that can be restored losslessly.
     Text(String),
-    /// Clipboard holds non-text content (image, files, binary object, multi-item, oversized)
-    /// that cannot be safely restored by text backup; must remain untouched.
+    /// Shared by chained leases. Every item and format must be restorable.
+    Items(Arc<[ClipboardItem]>),
+    /// Unsupported, protected, promised or oversized content must remain untouched.
     NonText,
 }
 
@@ -168,7 +181,7 @@ pub trait LeaseBackend: Send + Sync + 'static {
     /// Lock-free query of the current clipboard revision.
     fn current_revision(&self) -> Option<u64>;
 
-    /// Restores `snapshot` (`Text` or `Empty`) only if the clipboard is still at `expected`.
+    /// Restores the complete snapshot only if the clipboard is still at `expected`.
     /// Returns `Ok(true)` if restored, `Ok(false)` on CAS mismatch, or `Err` on failure.
     fn restore_if_revision(
         &self,

@@ -120,6 +120,39 @@ impl Native for Desktop {
 }
 
 #[test]
+fn direct_dictation_checks_the_complete_multiline_utf16_receipt_without_pasting_twice() {
+    let text = "文件 src/main.rs 🧑‍💻\nlet value = do_work();\n".repeat(650);
+    for case in 0..7 {
+        let (desktop, mut binding, _) = Desktop::fixture();
+        binding.range = TextRange { start: 1, length: 0 };
+        desktop.fields.borrow_mut().get_mut(&1).unwrap().range = binding.range;
+        let sibling = desktop.fields.borrow()[&2].text.clone();
+        match case {
+            1 => desktop.permission.set(false),
+            2 => desktop.fields.borrow_mut().get_mut(&1).unwrap().range.start += 1,
+            3 => desktop.fields.borrow_mut().get_mut(&1).unwrap().range.length = 1,
+            4 => desktop.switch_after_submit.set(true),
+            5 => desktop.submit_error_after_write.set(true),
+            6 => desktop.submit_noop.set(true),
+            _ => {}
+        }
+        let result = bound_native::insert_at_caret(&desktop, &binding, &text);
+        match case {
+            0 => {
+                result.unwrap();
+                let fields = desktop.fields.borrow();
+                assert_eq!(fields[&1].range.start, 1 + text.encode_utf16().count() as u64);
+                assert!(String::from_utf16(&fields[&1].text).unwrap().starts_with(&format!("前{text}")));
+            }
+            1..=3 => assert!(matches!(result, Err(Failure::Unavailable | Failure::SelectionChanged))),
+            _ => assert_eq!(result, Err(Failure::WriteUnconfirmed)),
+        }
+        assert_eq!(desktop.writes.borrow().len(), usize::from(!matches!(case, 1..=3)));
+        assert_eq!(desktop.fields.borrow()[&2].text, sibling);
+    }
+}
+
+#[test]
 fn a_to_b_to_a_can_only_operate_on_frozen_a_even_when_b_is_identical() {
     let (desktop, binding, original) = Desktop::fixture();
     let b = desktop.fields.borrow()[&2].text.clone();

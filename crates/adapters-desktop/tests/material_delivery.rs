@@ -799,6 +799,7 @@ fn material_delivery_protects_non_text_empty_busy_and_skips_backup_without_resto
             match &self.snapshot {
                 ClipboardSnapshot::Text(t) => self.sent.push(t.clone()),
                 ClipboardSnapshot::NonText => self.sent.push("image".into()),
+                ClipboardSnapshot::Items(_) => unreachable!(),
                 ClipboardSnapshot::Empty => self.sent.push(String::new()),
             }
             Ok(())

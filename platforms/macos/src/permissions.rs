@@ -92,6 +92,7 @@ mod platform {
     use super::{PermissionStatus, Prompt};
     use crate::{ax::AXIsProcessTrusted, event_tap::CFRelease};
     use block2::RcBlock;
+    use core_foundation::{base::TCFType, string::CFString};
     use dispatch2::DispatchQueue;
     use objc2::{
         msg_send,
@@ -101,6 +102,7 @@ mod platform {
 
     #[link(name = "ApplicationServices", kind = "framework")]
     extern "C" {
+        fn openless_accessibility_allows(bundle: *const c_void) -> bool;
         fn AXIsProcessTrustedWithOptions(options: *const c_void) -> bool;
         static kAXTrustedCheckOptionPrompt: *const c_void;
     }
@@ -138,6 +140,20 @@ mod platform {
         }
     }
 
+    /// A scoped grant can make AXIsProcessTrusted true without allowing this
+    /// editor. An unknown bundle needs a system-wide grant. Never cache consent.
+    pub fn accessibility_allows(bundle_id: Option<&str>) -> bool {
+        let target = bundle_id.filter(|s| !s.is_empty()).map(CFString::new);
+        let raw = target
+            .as_ref()
+            .map_or(std::ptr::null(), |s| s.as_concrete_TypeRef().cast());
+        unsafe { openless_accessibility_allows(raw) }
+    }
+
+    pub fn can_post_events() -> bool {
+        unsafe { CGPreflightPostEventAccess() }
+    }
+
     pub fn request_accessibility() -> PermissionStatus {
         unsafe {
             let key = kAXTrustedCheckOptionPrompt;
@@ -168,6 +184,7 @@ mod platform {
     #[link(name = "CoreGraphics", kind = "framework")]
     extern "C" {
         fn CGPreflightListenEventAccess() -> bool;
+        fn CGPreflightPostEventAccess() -> bool;
     }
 
     #[link(name = "Speech", kind = "framework")]
