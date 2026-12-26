@@ -516,7 +516,7 @@ async fn confirmed_value_write_keeps_the_original_clipboard_and_history() {
             assert_eq!(state.position, Some(result_position));
             assert_eq!(state.identity, state.captured_identity);
             assert_eq!(state.control, "XYZ");
-            assert_eq!(state.copies, [runtime.original.clone()]);
+            assert_eq!(state.copies, std::slice::from_ref(&runtime.original));
             assert_eq!(state.clipboard, runtime.original);
         }
         let history = backend.list_history().unwrap();
@@ -591,7 +591,7 @@ async fn win32_success_and_preflight_failures_preserve_original_and_error_classi
                 assert_eq!(state.setters, 1);
                 assert_eq!(state.readbacks, 1);
                 assert_eq!(state.identity_checks, 2);
-                assert_eq!(state.copies, [runtime.original.clone()]);
+                assert_eq!(state.copies, std::slice::from_ref(&runtime.original));
                 assert!(state.native_error.is_none());
             } else {
                 assert_eq!(snapshot.insert_outcome, Some(InsertOutcome::CopiedFallback));
