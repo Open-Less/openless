@@ -42,8 +42,21 @@ internal object RimeFuzzyPinyin {
         return prefs.getString(KEY, "").orEmpty().split(',').filter { it in known }.toSet()
     }
 
-    fun save(prefs: SharedPreferences, ids: Set<String>) {
-        prefs.edit().putString(KEY, groups.map { it.id }.filter { it in ids }.joinToString(",")).apply()
+    private const val PENDING = "legacy_fuzzy_pending"
+
+    @Synchronized fun save(prefs: SharedPreferences, ids: Set<String>) {
+        prefs.edit().putString(KEY, groups.map { it.id }.filter { it in ids }.joinToString(","))
+            .putBoolean(PENDING, true).apply()
+    }
+
+    fun deployPending(prefs: SharedPreferences, deploy: (Set<String>) -> Unit) {
+        if (!prefs.getBoolean(PENDING, false)) return
+        val groups = selected(prefs)
+        deploy(groups)
+        // A newer choice may have arrived during the expensive rebuild.
+        synchronized(this) {
+            if (selected(prefs) == groups) prefs.edit().remove(PENDING).apply()
+        }
     }
 
     fun customYaml(ids: Set<String>): String? {

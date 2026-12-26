@@ -630,7 +630,7 @@ class OpenLessKeyboardSettingsActivity : Activity() {
         val app = applicationContext
         rimeWorker.execute {
             fuzzyRedeployPending.set(false)
-            val result = runCatching { OpenLessRime.applyFuzzyPinyin(app, RimeFuzzyPinyin.selected(prefs)) }
+            val result = runCatching { OpenLessRime.applyFuzzyPinyin(app) }
             runOnUiThread {
                 if (result.isSuccess) toast("模糊音已更新", "Fuzzy pinyin updated")
                 else toast("模糊音更新失败：${result.exceptionOrNull()?.message}", "Fuzzy pinyin update failed: ${result.exceptionOrNull()?.message}")

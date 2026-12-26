@@ -115,6 +115,11 @@ internal object OpenLessRime {
                 }
             }
             check(ready)
+            try {
+                applySavedFuzzy(context)
+            } catch (_: Exception) {
+                android.util.Log.w("OpenLessRime", "Optional fuzzy update deferred")
+            }
             initialized = true
             isReady = true
             lastInitError = null
@@ -240,12 +245,27 @@ internal object OpenLessRime {
         Unit
     }
 
-    fun applyFuzzyPinyin(context: Context, groups: Set<String>) = RimeTaskQueue.run {
-        initialize(context)
+    private fun applySavedFuzzy(context: Context) {
+        val prefs = context.getSharedPreferences("openless_ime_ui", Context.MODE_PRIVATE)
+        RimeFuzzyPinyin.deployPending(prefs) { deployFuzzy(context, it) }
+    }
+
+    fun applyFuzzyPinyin(context: Context, groups: Set<String>? = null) = RimeTaskQueue.run {
+        synchronized(this@OpenLessRime) {
+            // Native typing reads the saved groups directly. Only an already
+            // active legacy decoder needs a schema rebuild now.
+            if (groups != null) {
+                initialize(context)
+                deployFuzzy(context, groups)
+            } else if (initialized) applySavedFuzzy(context)
+        }
+    }
+
+    private fun deployFuzzy(context: Context, groups: Set<String>) {
         val patch = RimeFuzzyPinyin.customYaml(groups)
         for (schema in listOf("openless_pinyin_learning", "openless_pinyin_private")) {
             val file = File(context.filesDir, "rime-user/$schema.custom.yaml")
-            if (patch == null) file.delete() else file.writeText(patch)
+            if (patch == null) check(!file.exists() || file.delete()) else file.writeText(patch)
         }
         closingSessions("redeploy", "")
         Unit

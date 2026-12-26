@@ -181,7 +181,7 @@ internal object KeyboardDataFile {
                 check(editor.commit()) { "Keyboard settings save failed" }
             }) { "migration_android_busy" }
             val fuzzyAfter = RimeFuzzyPinyin.selected(prefs)
-            if (fuzzyAfter != fuzzyBefore) OpenLessRime.applyFuzzyPinyin(app, fuzzyAfter)
+            if (fuzzyAfter != fuzzyBefore) OpenLessRime.applyFuzzyPinyin(app)
         }
         if (Section.PINYIN in sections && contents.pinyinSnapshot != null) {
             val scratch = File(app.cacheDir, "import-pinyin_simp.userdb.txt")
