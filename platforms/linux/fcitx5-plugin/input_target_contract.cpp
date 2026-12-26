@@ -261,6 +261,57 @@ int main() {
         assert(plugin.askTargetStatus("ask-caret") == 1);
         assert(!plugin.commitAskTarget("ask-caret", "late", false));
 
+        first.focusIn();
+        assert(!plugin.commitDictationTarget("ask-caret", "duplicate"));
+        assert(!plugin.sendReturnDictationTarget("ask-caret"));
+        assert(!plugin.beginMaterialDelivery("ask-caret"));
+        assert(plugin.materialTargetStatus("ask-caret") == -1);
+        assert(plugin.askTargetStatus("ask-caret") == 1);
+
+        // Reusing the same field and text cannot re-enable an invalid ticket.
+        const auto rejectDelivery = [&](const std::string &ticket) {
+            const auto writes = first.committed.size();
+            const auto keys = first.forwarded;
+            assert(plugin.dictationTargetSurrounding(ticket).rfind("0\x1f", 0) == 0);
+            assert(!plugin.commitDictationTarget(ticket, "late"));
+            assert(!plugin.sendReturnDictationTarget(ticket));
+            assert(!plugin.beginMaterialDelivery(ticket));
+            assert(plugin.materialTargetStatus(ticket) == -1);
+            assert(!plugin.commitDictationMaterial(ticket, "late"));
+            assert(!plugin.pasteDictationTarget(ticket));
+            assert(!plugin.commitAskTarget(ticket, "late", false));
+            assert(first.committed.size() == writes && first.forwarded == keys);
+        };
+        rejectDelivery("unknown");
+        for (bool password : {false, true}) {
+            for (bool started : {false, true}) {
+                const auto ticket = std::string(password ? "password" : "refocus") +
+                                    (started ? "-pending" : "-before");
+                first.surroundingText().setText("hello", 5, 5);
+                assert(plugin.captureFocusedDictationTarget(ticket));
+                assert(!plugin.commitAskTarget(ticket, "not Ask", false));
+                if (started) {
+                    assert(plugin.beginMaterialDelivery(ticket));
+                    assert(!plugin.beginMaterialDelivery(ticket));
+                    assert(!plugin.commitDictationTarget(ticket, "not a segment"));
+                    assert(plugin.commitDictationMaterial(ticket, "!"));
+                    assert(plugin.materialTargetStatus(ticket) == 0);
+                    first.surroundingText().setText("hello!", 6, 6);
+                }
+                if (password) {
+                    first.setCapabilityFlags(fcitx::CapabilityFlag::Password);
+                    rejectDelivery(ticket);
+                    first.setCapabilityFlags({});
+                } else {
+                    first.focusOut();
+                    first.focusIn();
+                }
+                rejectDelivery(ticket);
+                plugin.cancelDictationTarget(ticket);
+            }
+        }
+        first.focusOut();
+
         // Password and Sensitive capability flags are both hard read/write
         // barriers. The application name is not a sufficient substitute:
         // browsers can host password fields under a generic executable name.

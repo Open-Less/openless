@@ -46,6 +46,7 @@
 #include <filesystem>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <set>
 #include <string>
 #include <thread>
@@ -93,6 +94,23 @@ FCITX_CONFIGURATION(OpenLessConfig,
 
 class OpenLess final : public AddonInstance,
                        public dbus::ObjectVTable<OpenLess> {
+    enum class TargetPurpose { Dictation, Ask };
+    enum class Pending { None, Text, Image };
+    struct MaterialPosition {
+        std::string text;
+        unsigned cursor = 0;
+        unsigned anchor = 0;
+        bool valid = false;
+    };
+    struct DictationTarget {
+        InputContext *context;
+        uint64_t epoch;
+        TargetPurpose purpose;
+        MaterialPosition before;
+        std::optional<MaterialPosition> expected;
+        Pending pending = Pending::None;
+    };
+
 public:
     OpenLess(Instance *instance)
         : instance_(instance),
@@ -459,38 +477,16 @@ public:
                 releaseLatchedHotkeys();
                 ++focusEpoch_;
             }));
-        // 4. 监听 InputContext 销毁事件，自动清空 savedIc_ 避免野指针
-        eventHandlers_.push_back(
-            instance_->watchEvent(
-                EventType::InputContextDestroyed,
-                EventWatcherPhase::Default,
-                [this](Event &event) {
-                    auto &icEvent = static_cast<InputContextEvent &>(event);
-                    if (icEvent.inputContext() == savedIc_) {
-                        savedIc_ = nullptr;
-                    }
-                    if (icEvent.inputContext() == selectionIc_) {
-                        selectionIc_ = nullptr;
-                    }
-                    for (auto it = selectionTargets_.begin();
-                         it != selectionTargets_.end();) {
-                        if (it->second.inputContext == icEvent.inputContext()) {
-                            it = selectionTargets_.erase(it);
-                        } else {
-                            ++it;
-                        }
-                    }
-                    for (auto it = dictationTargets_.begin(); it != dictationTargets_.end();) {
-                        if (it->second == icEvent.inputContext()) {
-                            dictationEpoch_.erase(it->first);
-                            dictationInitial_.erase(it->first);
-                            materialTargets_.erase(it->first);
-                            it = dictationTargets_.erase(it);
-                        } else {
-                            ++it;
-                        }
+        // Reusing a field after a password transition must not revive a prior target.
+        for (const auto type : {EventType::InputContextDestroyed, EventType::InputContextCapabilityChanged}) {
+            eventHandlers_.push_back(instance_->watchEvent(type, EventWatcherPhase::Default,
+                [this, type](Event &event) {
+                    auto *ic = static_cast<InputContextEvent &>(event).inputContext();
+                    if (type == EventType::InputContextDestroyed || sensitive(ic)) {
+                        revokeTargets(ic);
                     }
                 }));
+        }
 
         FCITX_LOGC(openless, Info) << "OpenLess plugin loaded";
     }
@@ -617,19 +613,16 @@ public:
         return captureDictationContext(ticket, savedIc_);
     }
 
-    bool captureDictationContext(const std::string &ticket, InputContext *ic) {
+    bool captureDictationContext(const std::string &ticket, InputContext *ic,
+                                 TargetPurpose purpose = TargetPurpose::Dictation) {
         if (ticket.empty() || !ic || retiredDictationTickets_.count(ticket) ||
-            dictationTargets_.size() >= 256 ||
-            ic->capabilityFlags().testAny(fcitx::CapabilityFlag::PasswordOrSensitive)) {
+            dictationTargets_.size() >= 256 || sensitive(ic)) {
             return false;
         }
         // A session keeps its own native target even when later key events
         // update savedIc_. Destruction invalidates the ticket instead of
         // redirecting the remaining transcript to a different application.
-        if (!dictationTargets_.emplace(ticket, ic).second) return false;
-        dictationInitial_[ticket] = materialPosition(ic);
-        dictationEpoch_[ticket] = focusEpoch_;
-        return true;
+        return dictationTargets_.emplace(ticket, DictationTarget{ic, focusEpoch_, purpose, materialPosition(ic), std::nullopt}).second;
     }
 
     bool captureFocusedDictationTarget(const std::string &ticket) {
@@ -657,155 +650,107 @@ public:
     }
 
     std::string dictationTargetProgram(const std::string &ticket) {
-        const auto found = dictationTargets_.find(ticket);
-        return found == dictationTargets_.end() ? std::string() : found->second->program();
+        const auto *target = activeTarget(ticket);
+        return target ? target->context->program() : std::string();
     }
 
     std::string dictationTargetSurrounding(const std::string &ticket) {
-        const auto found = dictationTargets_.find(ticket);
-        return surroundingTextFor(found == dictationTargets_.end() ? nullptr : found->second);
+        const auto *target = activeTarget(ticket);
+        return surroundingTextFor(target ? target->context : nullptr);
     }
 
     bool commitDictationTarget(const std::string &ticket, const std::string &text) {
-        auto found = dictationTargets_.find(ticket);
-        if (found == dictationTargets_.end() || !found->second->hasFocus() ||
-            found->second->capabilityFlags().testAny(fcitx::CapabilityFlag::PasswordOrSensitive) ||
-            dictationEpoch_[ticket] != focusEpoch_ || text.size() > 256*1024 ||
-            text.find('\0') != std::string::npos || utf8::lengthValidated(text) == utf8::INVALID_LENGTH) return false;
-        found->second->commitString(text);
+        const auto *target = activeTarget(ticket);
+        if (!target || target->expected || !validInput(text)) return false;
+        target->context->commitString(text);
         return true;
     }
 
     bool sendReturnDictationTarget(const std::string &ticket) {
-        auto found = dictationTargets_.find(ticket);
-        if (found == dictationTargets_.end() || materialTargets_.count(ticket) ||
-            !found->second->hasFocus() ||
-            found->second->capabilityFlags().testAny(fcitx::CapabilityFlag::PasswordOrSensitive) ||
-            dictationEpoch_[ticket] != focusEpoch_) {
-            return false;
-        }
-        const Key ret(FcitxKey_Return, KeyStates{});
-        found->second->forwardKey(ret, false);
-        found->second->forwardKey(ret, true);
-        return true;
+        const auto *target = activeTarget(ticket);
+        if (!target || target->expected) return false;
+        return forwardShortcut(*target->context, Key(FcitxKey_Return, KeyStates{}));
     }
 
-    // Standalone Ask keeps an invocation-bound target while its own composer
-    // has focus. Unlike ordinary dictation, every write compares the complete
-    // original surrounding range and consumes the ticket before dispatch.
+    // Ask retains its original field while the composer owns focus. Only a
+    // matching range can consume the ticket, and dispatch is not a receipt.
     bool captureAskTarget(const std::string &ticket) {
-        if (!captureFocusedDictationTarget(ticket)) return false;
-        const auto &position = dictationInitial_.at(ticket);
+        if (!captureDictationContext(ticket, focusedInputContext(), TargetPurpose::Ask)) return false;
         MaterialPosition checked;
-        if (!replaceMaterialPosition(position, "", checked)) {
-            cancelDictationTarget(ticket);
-            return false;
-        }
-        return true;
+        if (replaceMaterialPosition(dictationTargets_.at(ticket).before, "", checked)) return true;
+        cancelDictationTarget(ticket);
+        return false;
     }
 
     std::string askTargetSelection(const std::string &ticket) {
-        const auto found = dictationInitial_.find(ticket);
-        if (found == dictationInitial_.end()) return {};
-        const auto &p = found->second;
+        const auto *target = activeTarget(ticket, TargetPurpose::Ask);
+        if (!target) return {};
+        const auto &p = target->before;
         const auto first = utf8::nextNChar(p.text.begin(), std::min(p.cursor, p.anchor));
         const auto last = utf8::nextNChar(p.text.begin(), std::max(p.cursor, p.anchor));
         return std::string(first, last);
     }
 
     bool commitAskTarget(const std::string &ticket, const std::string &text, bool replace) {
-        const auto target = dictationTargets_.find(ticket);
-        const auto before = dictationInitial_.find(ticket);
-        if (target == dictationTargets_.end() || before == dictationInitial_.end() || materialTargets_.count(ticket) ||
-            target->second->capabilityFlags().testAny(fcitx::CapabilityFlag::PasswordOrSensitive) ||
-            !sameMaterialPosition(before->second, materialPosition(target->second)) ||
-            text.size() > 256 * 1024 || text.find('\0') != std::string::npos ||
-            utf8::lengthValidated(text) == utf8::INVALID_LENGTH) return false;
-        const bool selected = before->second.cursor != before->second.anchor;
-        // CommitString replaces a native selection. Never turn an Insert into
-        // an accidental destructive replacement of an incidental selection.
+        auto *target = activeTarget(ticket, TargetPurpose::Ask);
+        if (!target || target->expected || !validInput(text) ||
+            !sameMaterialPosition(target->before, materialPosition(target->context))) return false;
+        const bool selected = target->before.cursor != target->before.anchor;
         if (replace != selected) return false;
         MaterialPosition expected;
-        if (!replaceMaterialPosition(before->second, text, expected)) return false;
-        auto *ic = target->second;
-        // Keep only a receipt, never another write permit. A true method reply
-        // acknowledges dispatch; the host must also observe the postimage.
-        materialTargets_[ticket] = {expected, before->second, 1};
-        ic->commitString(text);
+        if (!replaceMaterialPosition(target->before, text, expected)) return false;
+        target->expected = std::move(expected);
+        target->context->commitString(text);
         return true;
     }
 
     int32_t askTargetStatus(const std::string &ticket) {
-        const auto target = dictationTargets_.find(ticket);
-        const auto receipt = materialTargets_.find(ticket);
-        if (target == dictationTargets_.end() || receipt == materialTargets_.end() ||
-            target->second->capabilityFlags().testAny(fcitx::CapabilityFlag::PasswordOrSensitive)) return -1;
-        const auto current = materialPosition(target->second);
-        if (sameMaterialPosition(current, receipt->second.expected)) return 1;
-        return sameMaterialPosition(current, receipt->second.before) ? 0 : -1;
+        const auto *target = activeTarget(ticket, TargetPurpose::Ask);
+        if (!target || !target->expected) return -1;
+        const auto current = materialPosition(target->context);
+        if (sameMaterialPosition(*target->expected, current)) return 1;
+        return sameMaterialPosition(target->before, current) ? 0 : -1;
     }
 
     bool cancelDictationTarget(const std::string &ticket) {
-        if (retiredDictationTickets_.insert(ticket).second) {
-            retiredDictationOrder_.push_back(ticket);
-            while (retiredDictationOrder_.size() > 1024) { retiredDictationTickets_.erase(retiredDictationOrder_.front()); retiredDictationOrder_.pop_front(); }
-        }
-        dictationEpoch_.erase(ticket);
-        dictationInitial_.erase(ticket);
-        materialTargets_.erase(ticket);
+        retireTicket(ticket);
         return dictationTargets_.erase(ticket) > 0;
     }
 
     bool beginMaterialDelivery(const std::string &ticket) {
-        const auto target = dictationTargets_.find(ticket);
-        const auto captured = dictationInitial_.find(ticket);
-        if (target == dictationTargets_.end() || captured == dictationInitial_.end() ||
-            !target->second->hasFocus() || !sameMaterialPosition(captured->second, materialPosition(target->second))) return false;
-        materialTargets_[ticket] = {captured->second, captured->second, 0};
+        auto *target = activeTarget(ticket);
+        if (!target || target->expected ||
+            !sameMaterialPosition(target->before, materialPosition(target->context))) return false;
+        target->expected = target->before;
         return true;
     }
 
-    // 1 = verified expected range, 0 = prior state awaiting a text receipt,
-    // -1 = invalid/changed. Merely reusing the same InputContext is insufficient.
+    // 1 = expected range, 0 = still awaiting text, -1 = changed or revoked.
     int32_t materialTargetStatus(const std::string &ticket) {
-        const auto target = dictationTargets_.find(ticket);
-        const auto found = materialTargets_.find(ticket);
-        if (target == dictationTargets_.end() || found == materialTargets_.end() || !target->second->hasFocus()) return -1;
-        auto &state = found->second;
-        const auto current = materialPosition(target->second);
-        if (sameMaterialPosition(state.expected, current)) { state.pending = 0; return 1; }
-        if (state.pending == 1 && sameMaterialPosition(state.before, current)) return 0;
-        if (state.pending == 2 && sameMaterialPosition(state.before, current)) {
-            // The image may have been ignored. This preserves the verified
-            // range, without claiming that image content was consumed.
-            state.expected = current; state.pending = 0; return 1;
+        auto *target = activeTarget(ticket);
+        if (!target || !target->expected) return -1;
+        const auto current = materialPosition(target->context);
+        if (!sameMaterialPosition(*target->expected, current)) {
+            if (!sameMaterialPosition(target->before, current)) return -1;
+            if (target->pending == Pending::Text) return 0;
+            if (target->pending != Pending::Image) return -1;
+            // An ignored image keeps its original range for the following path.
+            target->expected = current;
         }
-        return -1;
+        target->pending = Pending::None;
+        return 1;
     }
 
     bool commitDictationMaterial(const std::string &ticket, const std::string &text) {
-        if (materialTargetStatus(ticket) != 1) return false;
-        auto &state = materialTargets_.at(ticket);
-        MaterialPosition next;
-        if (!replaceMaterialPosition(state.expected, text, next)) return false;
-        state.before = state.expected; state.expected = std::move(next); state.pending = 1;
-        dictationTargets_.at(ticket)->commitString(text);
+        auto *ic = prepareMaterial(ticket, text, Pending::Text);
+        if (!ic) return false;
+        ic->commitString(text);
         return true;
     }
 
     bool pasteDictationTarget(const std::string &ticket) {
-        const auto found = dictationTargets_.find(ticket);
-        if (found == dictationTargets_.end() || materialTargetStatus(ticket) != 1) return false;
-        auto &state = materialTargets_.at(ticket);
-        MaterialPosition next;
-        if (!replaceMaterialPosition(state.expected, "\xef\xbf\xbc", next)) return false;
-        state.before = state.expected; state.expected = std::move(next); state.pending = 2;
-        // Forward only to the exact captured InputContext. This acknowledges
-        // dispatch; the host always appends a path because consumption is unknown.
-        const Key paste(FcitxKey_v, KeyState::Ctrl);
-        found->second->forwardKey(paste, false);
-        found->second->forwardKey(paste, true);
-        return true;
+        auto *ic = prepareMaterial(ticket, "\xef\xbf\xbc", Pending::Image);
+        return ic && forwardShortcut(*ic, Key(FcitxKey_v, KeyState::Ctrl));
     }
 
     bool applySelectionTarget(const std::string &ticket,
@@ -1403,8 +1348,65 @@ private:
         unsigned int anchor;
         bool surroundingValid;
     };
-    struct MaterialPosition { std::string text; unsigned cursor = 0; unsigned anchor = 0; bool valid = false; };
-    struct MaterialState { MaterialPosition expected; MaterialPosition before; int pending = 0; };
+    static bool sensitive(InputContext *ic) {
+        return ic->capabilityFlags().testAny(fcitx::CapabilityFlag::PasswordOrSensitive);
+    }
+
+    static bool validInput(const std::string &text) {
+        return text.size() <= 256 * 1024 && text.find('\0') == std::string::npos &&
+               utf8::lengthValidated(text) != utf8::INVALID_LENGTH;
+    }
+
+    void retireTicket(const std::string &ticket) {
+        if (!retiredDictationTickets_.insert(ticket).second) return;
+        retiredDictationOrder_.push_back(ticket);
+        if (retiredDictationOrder_.size() > 1024) {
+            retiredDictationTickets_.erase(retiredDictationOrder_.front());
+            retiredDictationOrder_.pop_front();
+        }
+    }
+
+    void revokeTargets(InputContext *ic) {
+        if (ic == savedIc_) savedIc_ = nullptr;
+        if (ic == selectionIc_) selectionIc_ = nullptr;
+        std::erase_if(selectionTargets_, [ic](const auto &item) {
+            return item.second.inputContext == ic;
+        });
+        std::erase_if(dictationTargets_, [this, ic](const auto &item) {
+            if (item.second.context != ic) return false;
+            retireTicket(item.first);
+            return true;
+        });
+    }
+
+    DictationTarget *activeTarget(const std::string &ticket,
+                                   TargetPurpose purpose = TargetPurpose::Dictation) {
+        const auto found = dictationTargets_.find(ticket);
+        if (found == dictationTargets_.end()) return nullptr;
+        auto &target = found->second;
+        if (target.purpose != purpose || sensitive(target.context)) return nullptr;
+        if (purpose == TargetPurpose::Dictation &&
+            (!target.context->hasFocus() || target.epoch != focusEpoch_)) return nullptr;
+        return &target;
+    }
+
+    InputContext *prepareMaterial(const std::string &ticket, const std::string &text, Pending pending) {
+        if (!validInput(text) || materialTargetStatus(ticket) != 1) return nullptr;
+        auto &target = dictationTargets_.at(ticket);
+        MaterialPosition next;
+        if (!replaceMaterialPosition(*target.expected, text, next)) return nullptr;
+        target.before = std::move(*target.expected);
+        target.expected = std::move(next);
+        target.pending = pending;
+        return target.context;
+    }
+
+    static bool forwardShortcut(InputContext &ic, const Key &key) {
+        ic.forwardKey(key, false);
+        ic.forwardKey(key, true);
+        return true;
+    }
+
     static MaterialPosition materialPosition(InputContext *context) {
         const auto &s = context->surroundingText();
         if (s.text().size() > 256 * 1024) return {}; // Bounded local continuity proof; otherwise recover through clipboard.
@@ -1664,7 +1666,6 @@ private:
         physicalStylePack_, physicalEnterFinish_;
     bool recordingEnterFinish_ = false;
     uint64_t focusEpoch_ = 0;
-    std::unordered_map<std::string,uint64_t> dictationEpoch_;
     bool dictationTriggerHeld_;
     bool dictationTriggerCombined_;
     /// 近似未命中诊断日志的限速时间戳（见 logHotkeyNearMiss）。
@@ -1689,9 +1690,7 @@ private:
     /// Core session UUID -> Host 原生目标。map 只保存 effect 所需的句柄和回滚文本；
     /// Preview/Apply/Completed/Cancelled 状态仍由 Core 独占。
     std::unordered_map<std::string, SelectionTarget> selectionTargets_;
-    std::unordered_map<std::string, InputContext *> dictationTargets_;
-    std::unordered_map<std::string, MaterialPosition> dictationInitial_;
-    std::unordered_map<std::string, MaterialState> materialTargets_;
+    std::unordered_map<std::string, DictationTarget> dictationTargets_;
     std::unordered_set<std::string> retiredDictationTickets_;
     std::deque<std::string> retiredDictationOrder_;
     std::vector<std::unique_ptr<HandlerTableEntry<EventHandler>>>
