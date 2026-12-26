@@ -43,7 +43,7 @@
 
 ## 本轮重新执行的门禁
 
-日志：`/data-win/openless-cache/agent/scratch/harmony-system-components-review/`。
+日志保存在仓库外。
 
 | 门禁 | 结果 |
 | --- | --- |
@@ -54,7 +54,7 @@
 | `audit-harmony-ipc.mjs --check` | 通过；既有覆盖清单 112/210 wired、98 unimplemented，不声称全部 IPC 已实现。 |
 | `git diff --check` | 通过。 |
 
-复用的 staging 工程：`/data-win/openless-cache/agent/scratch/harmony-system-components/project/`。本轮输出为未签名 HAP；构建/签名脚本没有修改，签名前资源 ID 门禁完整保留。`PanelLayout.ets`、`KeyHoldGesture.ets`、`SymbolGesture.ets` 相对基线均无 diff。未修改或覆写 `CARGO_TARGET_DIR`，未跑 AOCI，未执行 git push。
+复用仓库外的暂存工程。本轮输出为未签名 HAP；构建/签名脚本没有修改，签名前资源 ID 门禁完整保留。`PanelLayout.ets`、`KeyHoldGesture.ets`、`SymbolGesture.ets` 相对基线均无 diff。未修改或覆写 `CARGO_TARGET_DIR`，未跑 AOCI，未执行 git push。
 
 ## 结论与边界
 

@@ -22,7 +22,7 @@
 
 最终原生构建成功（34 个 Hvigor task，真实 ArkTS 编译）；签名前资源门禁 **53 references match restool**，签名和 HAP 验证通过。`verify-harmony-native-artifacts.py` 校验 HAP 的 Rust allocated sections 和 N-API 均来自本次构建、与继承的 target 产物一致；源码与 staging 的全部 `.ets`/`.ts` 按 SHA-256 一致。IPC audit 与原型图标检查通过。
 
-最终构建目录：`/data-win/openless-cache/agent/scratch/harmony-pass1-backend/project`。构建/签名与测试产物不加入提交。
+最终构建在仓库外的暂存工程中完成。构建/签名与测试产物不加入提交。
 
 ## 红线
 

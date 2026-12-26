@@ -41,4 +41,4 @@
 - 安装后 `aa start -a EntryAbility -b openless.hm.com`：**start ability successfully**；后续查询 PID **3957** 持续存在。进程级 hilog 显示 `secure credentials restored` / `core ready`，未检出运行时异常或 `Method not implemented`。
 - 设备当时正被使用，未抢占其前台继续进行逐弹窗视觉操作，也未声称完成新页面的人工视觉验收。真机证据为覆盖安装、启动成功、进程存活与初始化日志；配置表单行为由真实控制器执行测试与 Rust 回归覆盖。
 
-完整执行日志保存在 `/data-win/openless-cache/agent/scratch/models-rewrite/`，不随代码提交个人签名材料或设备界面内容。
+完整执行日志仅保存在本地，不随代码提交个人签名材料或设备界面内容。

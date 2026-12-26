@@ -13,7 +13,7 @@ openless-core = { path = "../../app/crates/openless-core", features = ["test-fil
 
 [dependencies]
 openless-core = { path = "../../app/crates/openless-core" }
-native_candidate_core = { package = "openless-core", git = "https://github.com/aeoform/openless.git", rev = "3dfdb2eab170e5ec8ad768ab5fb974ff76d996e1" }
+native_candidate_core = { package = "openless-core", git = "https://github.com/aeoform/openless.git", rev = "dc38d4fbc9b3a8eb781f5d8ce377921170bbeae5" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 futures-util = "0.3"

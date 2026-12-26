@@ -18,9 +18,9 @@ const required = [
   'harmony/rust/Cargo.toml',
   'linux/host/Cargo.toml',
   'linux/host/package-revision',
-  'linux/gtk/CMakeLists.txt',
-  'linux/qt/CMakeLists.txt',
-  'linux/web/Cargo.toml',
+  'linux/host/build.rs',
+  'linux/host/packaging/icons',
+  'linux/scripts/package-linux.sh',
   'linux/fcitx5-plugin/CMakeLists.txt',
   'windows/ime/OpenLessIme.sln',
   'windows/nsis/openless-ime-hooks.nsh',
@@ -36,21 +36,23 @@ const required = [
 ];
 for (const path of required) assert.ok(existsSync(resolve(all, path)), path);
 
-const config = JSON.parse(read('app/src-tauri/tauri.conf.json'));
-const macConfig = JSON.parse(read('app/src-tauri/tauri.macos.conf.json'));
+const config = JSON.parse(read('desktop/tauri.conf.json'));
 const layout = JSON.parse(read('macos/dmg/layout.json'));
+assert.ok(existsSync(resolve(all, 'macos', layout.retinaBackground)), layout.retinaBackground);
 for (const path of [
   config.bundle.macOS.infoPlist,
   config.bundle.macOS.entitlements,
   config.bundle.windows.nsis.installerHooks,
   ...config.bundle.windows.wix.fragmentPaths,
-  macConfig.bundle.macOS.dmg.background,
-  layout.retinaBackground,
+  config.bundle.macOS.dmg.background,
 ]) {
-  assert.ok(existsSync(resolve(app, 'src-tauri', path)), `Tauri asset: ${path}`);
+  assert.ok(existsSync(resolve(all, 'desktop', path)), `Tauri asset: ${path}`);
 }
-// The retired egui package was split into shared host adapters and native GTK/Qt hosts.
-for (const member of ['linux/host', 'linux/web', 'harmony/rust']) {
+const linuxPackage = read('linux/scripts/package-linux.sh');
+for (const path of ['host/package-revision', 'host/packaging', 'fcitx5-plugin']) {
+  assert.ok(linuxPackage.includes(`"$APP_ROOT/../linux/${path}"`), `Linux packaging: ${path}`);
+}
+for (const member of ['linux/host', 'harmony/rust']) {
   assert.match(read(`${member}/Cargo.toml`), /workspace = "\.\.\/\.\.\/app"/);
   assert.match(read(`${member}/Cargo.toml`), /path = "\.\.\/\.\.\/app\/crates\/openless-core"/);
   assert.ok(read('app/Cargo.toml').includes(`"../${member}"`));
@@ -142,8 +144,8 @@ assert.ok(!androidMedia.includes('"../android/media/'));
 
 const mirror = read('windows/scripts/windows-build-gnu.ps1');
 assert.match(mirror, /git -c core\.quotePath=false ls-files --cached --others --exclude-standard/);
-assert.match(mirror, /Join-Path \$MirrorRoot "windows"/);
-assert.match(mirror, /Join-Path \$buildRoot "\.\.\\app"/);
+assert.match(mirror, /Join-Path \$MirrorRoot "openless-all\\windows"/);
+assert.match(mirror, /Join-Path \$buildRoot "\.\.\\desktop\\target"/);
 assert.match(mirror, /Copy-Item -LiteralPath \(Join-Path \$allRoot \$relative\)/);
 const harmonyBuild = read('harmony/scripts/build-harmony-app.sh');
 assert.match(harmonyBuild, /OPENLESS_HARMONY_MOBILE_IME:-\$APP_ROOT\/mobile-ime/);

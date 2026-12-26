@@ -113,5 +113,5 @@
 - 指定 `hdc -t 192.168.1.3:38563 install -r`：`install bundle successfully`，没有卸载或清除数据。
 - 最终包 `aa start`：失败 **10106102**，设备锁屏；官方 UI layout 也只取得 `ScreenLockRootComponent`。**最终包逐页 UI 点击、截图、持久化回读仍未验收**，已请求用户解锁，不尝试绕过锁屏。
 - `audit-settings-prototype --check`、IPC audit `--check`、原型图标 `--check`、`git diff --check` 均通过。
-- 原始日志/报告：`/data-win/openless-cache/agent/scratch/settings-deep/`；不提交签名材料、设备界面或生成 HAP。
+- 原始日志/报告仅保存在本地；不提交签名材料、设备界面或生成 HAP。
 

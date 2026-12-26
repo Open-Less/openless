@@ -55,4 +55,4 @@ L1 保留四组：账户卡片、输入与语音、通用、帮助与关于。�
 最终签名包：
 `/data-win/openless-cache/harmony/openless-project/entry/build/default/outputs/default/entry-default-signed.hap`
 
-会话证据（不提交生成物）：`/data-win/openless-cache/agent/scratch/settings-*.log/json/png`。Rust 原始产物与 staged host 按字节相同；Hvigor 会 strip 打包库，需比较完整 ELF allocated sections，而不能误把 strip 后整文件 SHA 不同视为旧库。打包 host 的所有 allocated sections 与最新 Rust 产物相同，HAP 内 N-API 与 staging 的 stripped-native-libs 产物一致。
+会话证据（不提交生成物）：本地日志、JSON 和截图。Rust 原始产物与 staged host 按字节相同；Hvigor 会 strip 打包库，需比较完整 ELF allocated sections，而不能误把 strip 后整文件 SHA 不同视为旧库。打包 host 的所有 allocated sections 与最新 Rust 产物相同，HAP 内 N-API 与 staging 的 stripped-native-libs 产物一致。

@@ -14,9 +14,9 @@
 
 - `node --test openless-all/app/scripts/harmony*.test.*`：**341 passed / 0 failed / 0 skipped**。新增搜索尺寸/边距/圆角/槽位约束，以及历史 Checkbox owner 写入、禁用状态和词典单一入口回归。
 - `devecocli check lint openless-all/harmony/entry/src/main/ets --format json`：**0 errors / 128 warnings**；未关闭 lint 规则。
-- staging `/data-win/openless-cache/agent/scratch/b1-1592462`：清除 `entry/build`、`build`、`.hvigor`，完整替换 ETS 后执行原生 `assembleHap --no-daemon`：**BUILD SUCCESSFUL，34 executed / 0 up-to-date**。复用已有 Rust/Rime 资产并设置其 OPENLESS_RIME_PREFIX，没有设置或覆写 CARGO_TARGET_DIR。构建后比对 **93 个 ETS 文件全部一致**。
+- 本地暂存工程：清除 `entry/build`、`build`、`.hvigor`，完整替换 ETS 后执行原生 `assembleHap --no-daemon`：**BUILD SUCCESSFUL，34 executed / 0 up-to-date**。复用已有 Rust/Rime 资产并设置其 OPENLESS_RIME_PREFIX，没有设置或覆写 CARGO_TARGET_DIR。构建后比对 **93 个 ETS 文件全部一致**。
 - `verify-harmony-resource-ids.py`：**75 references match restool**；原有构建脚本签名前资源门禁没有修改。
 - `git diff --check` 通过；三个禁改文件 `PanelLayout.ets` / `KeyHoldGesture.ets` / `SymbolGesture.ets` 无改动。没有新增 AttributeModifier 动画调用，所用样式/Checkbox API 均为 API 23 已有能力。
-- 验证日志：`/data-win/openless-cache/agent/scratch/harmony-search-closeout/`。
+- 验证日志保存在仓库外。
 
 本轮不运行 AOCI、不执行 git push。HAP 未签名；没有进行安装、真机浅色/暗黑/窄屏视觉验收，不能将源码与编译验证等同于设备视觉验收。

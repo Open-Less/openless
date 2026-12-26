@@ -38,7 +38,7 @@
 
 ## 安装与产物
 
-最终文件：`/data-win/openless-cache/agent/scratch/openless-harmony-nine-fixes-signed.hap`
+最终文件：本地构建产物 `openless-harmony-nine-fixes-signed.hap`
 
 - 版本：2.0.4 / versionCode 152。
 - HAP SHA-256：`e3785a8087933b4c4afb2b11f5b9fd98a3c790e398cce3bc155ddb501a003f8e`。

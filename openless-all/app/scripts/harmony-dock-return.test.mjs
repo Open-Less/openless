@@ -18,28 +18,36 @@ function thumbClass(globals) {
   const source = read('components/Kit.ets');
   const start = source.indexOf('export struct SlidingSelection');
   return compile(source.slice(start, source.indexOf('  build()', start))
-    .replace('export struct SlidingSelection', 'export class SlidingSelection') + '\n}', globals).SlidingSelection;
+    .replace('export struct SlidingSelection', 'export class SlidingSelection') + '\n}', {
+      curves: { springMotion: (response, damping) => ({ response, damping }) }, ...globals,
+    }).SlidingSelection;
 }
 
 test('hidden Dock retains native host geometry and shadow nodes rather than collapsing or remounting', () => {
   const shell = read('components/AppShell.ets');
-  assert.match(shell, /Stack\(\{ alignContent: Alignment\.BottomEnd \}\)/, 'a retained dock overlays content without consuming secondary-page space');
+  assert.match(shell, /Stack\(\{ alignContent: Alignment\.Bottom \}\) \{[\s\S]*?^        this\.floatingDock\(\)$/m, 'a retained dock overlays content without consuming secondary-page space');
   assert.doesNotMatch(shell, /\.tabBar\(/, 'the native menu anchor must not be rebuilt by TabBar route updates');
   assert.doesNotMatch(shell, /barHeight\([^\n]*(?:dockHidden|usesRail|\?)/, 'visibility is not a geometry change');
   const builder = shell.slice(shell.indexOf('  floatingDock()'), shell.indexOf('  private handleKey('));
   assert.equal((builder.match(/ProductDock\(/g) ?? []).length, 1);
   assert.doesNotMatch(builder, /\bif\s*\(/, 'the shadow-bearing component must survive route and breakpoint changes');
   assert.match(builder, /\.visibility\(this\.dockHidden\(\) \? Visibility\.Hidden : Visibility\.Visible\)/);
-  assert.match(builder, /\.enabled\(!this\.dockHidden\(\)\)/);
+  assert.match(builder, /\.enabled\(!this\.dockHidden\(\) && !this\.overlayOpen\)/);
+  assert.ok(builder.includes('.hitTestBehavior(this.dockHidden() || this.overlayOpen ? HitTestMode.None : HitTestMode.Default)'));
+  assert.doesNotMatch(builder, /\.animation\(/);
   for (const file of ['AppShell', 'ProductNavigation', 'Nav']) {
     const source = read('components/' + file + '.ets');
     assert.doesNotMatch(source, /setTimeout|setInterval|onAreaChange/);
-    // TransitionEffect.animation configures insertion/removal; it is not a
-    // component/AttributeModifier implicit animation of the retained dock.
-    assert.doesNotMatch(builder, /\.animation\(/);
-    if (file !== 'AppShell') assert.doesNotMatch(source, /\.animation\(/);
+    if (file === 'Nav') assert.doesNotMatch(source, /\.animation\(/);
+    if (file === 'ProductNavigation') {
+      // The plus icon rotates independently; the retained platter must not animate.
+      const platter = source.slice(source.indexOf('Row({ space: DOCK_GAP })'), source.indexOf('Button({ type: ButtonType.Circle })'));
+      assert.match(platter, /SlidingSelection\([\s\S]*selectionKey: this\.route[\s\S]*\.id\('dock-primary-platter'\)/);
+      assert.doesNotMatch(platter, /\.animation\(/);
+    }
   }
-  assert.match(shell, /\.transition\(TransitionEffect\.OPACITY\.combine\([\s\S]*?this\.reduceMotion \? 0 : 10[\s\S]*?duration: this\.reduceMotion \? 0 : 200, curve: Curve\.Friction/);
+  assert.match(shell, /if \(this\.reduceMotion \|\| this\.usesRail\(\)\) \{[^}]*return;\s*\}\s*const dockSlide/);
+  assert.ok(shell.includes('ui.animateTo({ duration: dockSlide ? 300 : (back ? 320 : 380)'));
   const kit = read('components/Kit.ets');
   const thumb = kit.slice(kit.indexOf('export struct SlidingSelection'), kit.indexOf('export struct CapsuleTrack'));
   assert.match(thumb, /\.onSizeChange\(/);
@@ -56,7 +64,7 @@ test('position-only/duplicate layout callbacks cannot reset an active Tab animat
   Object.defineProperty(thumb, 'thumbX', { get: () => x, set: value => { writes++; x = value; } });
   let animations = 0;
   thumb.getUIContext = () => ({ animateTo(options, action) {
-    assert.equal(options.duration, 340); animations++; action();
+    assert.deepEqual(options.curve, { response: 0.36, damping: 0.79 }); animations++; action();
   } });
   // Route watcher runs before the selected prop: a duplicate layout callback
   // used to overwrite the animated target with the old selected index (zero).
@@ -70,6 +78,9 @@ test('position-only/duplicate layout callbacks cannot reset an active Tab animat
   thumb.measureTrack(0); assert.equal(thumb.measured, false);
   thumb.measureTrack(320); assert.equal(thumb.measured, true); assert.equal(x, 160);
   assert.equal(animations, 1, 'resize never introduces another animation');
+  thumb.reduceMotion = true;
+  Nav.dockSwitchRoute = thumb.selectionKey = 'settings'; thumb.onSelectionKeyChange();
+  assert.equal(x, 240); assert.equal(animations, 1, 'reduced motion snaps even on a primary switch');
 });
 
 test('market search debounce is cancelled both on retained Style return and page destruction', () => {

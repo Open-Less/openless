@@ -36,6 +36,6 @@
 
 对指定 MatePad 执行最终 Release HAP 覆盖安装，仍被设备拒绝：`9568322: signature verification failed due to not trusted app source`。未卸载/清数据或绕过信任校验，未将旧包启动当作新包验收。因此新包根页/二级页/返回的真机视觉验证仍受签名分发条件阻塞；需获批同 ACL/数据组的 Debug Profile 或商店分发。
 
-日志与签名材料均不提交。证据目录：`/data-win/openless-cache/agent/scratch/pass3/`。
+日志与签名材料均不提交。证据保存在仓库外。
 最终包：`openless-pass3-release-signed.hap`。
 SHA-256：`855eb496a5d969adbf478abe2273b649e3c0a84b920b881ce23d573477ff1a1a`。

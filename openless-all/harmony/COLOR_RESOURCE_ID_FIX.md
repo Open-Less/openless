@@ -25,7 +25,7 @@
 
 ## 验证
 
-日志与真机前后证据目录：`/data-win/openless-cache/agent/scratch/harmony-green-ui-fix/`。
+日志与真机前后证据保存在仓库外。
 
 - Harmony Node 全量：188 passed / 0 failed。
 - 官方 `devecocli check lint`：0 errors / 132 warnings，未关闭规则。

@@ -49,7 +49,7 @@ API 23：新增 geometryTransition 为 API 7，UIContext.animateTo 为 API 10，
 
 因此本轮已完成代码、回归、构建与 Release 签名，但**覆盖安装及新包视觉验收仍受阻**。后续需为该设备提供同样获批剪贴板 ACL / 数据组的 Debug Profile，或经获准的商店分发渠道安装 Release 包。
 
-产物与日志（本地，不提交）：`/data-win/openless-cache/agent/scratch/harmony-pass2/`。
+产物与日志仅保存在本地，不提交。
 
 - Release HAP：`openless-pass2-release-signed.hap`
 - SHA-256：`8120bb376b08e534ec7bef0da620674851742bf31d5ab08c3b71269909e853a9`

@@ -16,7 +16,7 @@
 
 - `node --test openless-all/app/scripts/harmony*.test.*`：**344 passed / 0 failed / 0 skipped**。新增三个表面层级回归；更新明确改变的底布及设置标题/阴影预期，不放宽其他断言。
 - `devecocli check lint openless-all/harmony/entry/src/main/ets --format json`：**0 errors / 128 warnings**，CLI 汇总 33 files；未屏蔽规则。
-- staging `/data-win/openless-cache/agent/scratch/b1-1592462`：清除 `entry/build`、`build`、`.hvigor` 并完整替换 ETS 与 resources，复用既有 Rust/Rime 产物，原生 `assembleHap --no-daemon`：**BUILD SUCCESSFUL，34 executed / 0 up-to-date**。构建后核对当前 ETS/TS 与资源，**245 files identical**。
+- 本地暂存工程：清除 `entry/build`、`build`、`.hvigor` 并完整替换 ETS 与 resources，复用既有 Rust/Rime 产物，原生 `assembleHap --no-daemon`：**BUILD SUCCESSFUL，34 executed / 0 up-to-date**。构建后核对当前 ETS/TS 与资源，**245 files identical**。
 - `verify-harmony-resource-ids.py <staging>`：**76 references match restool**。增加一个语义资源 getter，因此较基线增加一个已校验引用。签名前门禁和构建/签名脚本均未修改。
 - `git diff --check`：通过。
 - 三个禁改文件相对基线无 diff；Dock 专用阴影及防闪烁实现、AttributeModifier 均未改。保留全部官方系统组件，仅使用既有 API 23 原生布局/描边/阴影接口。

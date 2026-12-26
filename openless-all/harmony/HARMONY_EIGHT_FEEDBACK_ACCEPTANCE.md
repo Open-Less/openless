@@ -30,7 +30,7 @@
 
 ## 产物与安装
 
-- HAP：`/data-win/openless-cache/agent/scratch/harmony-eight/openless-harmony-eight-signed.hap`
+- HAP：本地构建产物 `openless-harmony-eight-signed.hap`
 - 版本：2.0.4 / versionCode 244。
 - HAP SHA-256：`6590e45580bf6194ea4edf878ee657cf33ebbf4d2ec8cd7c7692696d2a301407`
 - Rust SHA-256：`aa5e27a763690f89e082fa90841464b93076dc0c9b69e2aa5da7413c5287516f`

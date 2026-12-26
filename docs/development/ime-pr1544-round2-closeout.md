@@ -20,7 +20,7 @@
 
 ## 验证与口径
 
-日志目录：`/data-win/openless-cache/agent/scratch/pr1544-r2-fixes/`。
+日志保存在仓库外。
 沿用外层 `CARGO_TARGET_DIR`（SSD 临时目录）及 `RUSTC_WRAPPER=sccache`，没有重定向
 Cargo target。Core/Harmony 用 `openless-all/app/Cargo.toml` workspace，Android 用
 `openless-all/android/rust/Cargo.toml`；全部 Rust 命令带 `--locked`。

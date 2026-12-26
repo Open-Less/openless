@@ -18,11 +18,11 @@
 - 官方 `devecocli build --product default --modules entry@default --build-mode debug`：staging 工程构建成功。
 - `build-harmony-app.sh`：Rust arm64 release、N-API、ArkTS 构建与本地测试签名成功；`verify-harmony-hap.sh`：签名与内容验证通过。
 - 使用指定 hdc 设备 `192.168.1.3:38563` 覆盖安装成功，无卸载/清数据；`aa start` 成功，PID 3646，日志 `core ready`。
-- 真机翻译页：加载成功、已有目标简体中文正常回显、右上角显示铅笔。截图和节点树保存在 `/data-win/openless-cache/agent/scratch/harmony-four-bugs/translation-loaded.{jpeg,json}`。
+- 真机翻译页：加载成功、已有目标简体中文正常回显、右上角显示铅笔。截图和节点树仅保存在本地。
 - **尚未完成的实机项**：设备持续切回其他应用，`devecocli ui click --id translation-default-language` 因目标节点已不在前台而失败，未继续按坐标盲点。翻译保存后重新打开、Dock 首帧连续观测与加号二级页返回的视觉验收，须在设备空闲且保持 OpenLess 前台时补跑；不把安装/启动及单张截图当作全部实机验收通过。
 - API 23：本次新增路径无高版本接口，最低版本未变；当前设备为 API 26，未声称完成 API 23 实机测试。`devecocli check compat versions` 在 Linux 返回 `compat only supports macOS and Windows`，不能记录为兼容性扫描通过。
 
-完整构建、Rust/Node 测试和 lint 日志位于 `/data-win/openless-cache/agent/scratch/harmony-four-bugs/`。
+完整构建、Rust/Node 测试和 lint 日志仅保存在本地。
 
 ## 交付
 

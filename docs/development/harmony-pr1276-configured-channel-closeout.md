@@ -32,4 +32,4 @@
 - SHA-256：`a4240028b6fded39633141094061862059fc429c76f2709b19b7039b709f02ec`。
 - 按指定 hdc 路径对 `192.168.1.3:38563` 执行 `install -r`，返回 `install bundle successfully`；启动 `openless.hm.com/EntryAbility` 成功，进程存在。未卸载或清理真机数据。
 
-本地完整日志位于 `/data-win/openless-cache/agent/scratch/harmony-1276/`，最终结果以 `*-shipping.log`、`node-native-final.log`、`build.log`、`install.log` 为准。仅向 `fork` 的 `feat/harmony-native-ui` 推送，绝不向 `origin` 推送。
+完整日志仅保存在本地，最终结果以 `*-shipping.log`、`node-native-final.log`、`build.log`、`install.log` 为准。仅向 `fork` 的 `feat/harmony-native-ui` 推送，绝不向 `origin` 推送。

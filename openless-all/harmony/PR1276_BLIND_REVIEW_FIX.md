@@ -22,6 +22,6 @@
 - 官方 `devecocli check lint openless-all/harmony/entry/src/main/ets --format json`：**0 errors / 135 warnings**，未禁用规则。
 - 最终原生 Rust/Rime → N-API → ArkTS SDK 构建：**BUILD SUCCESSFUL**；签名前资源 ID 门禁：**53 references match restool**；签名及 `verify-harmony-hap.sh` 验签通过。`verify-harmony-native-artifacts.py` 核验 HAP Rust allocated sections 与调用方 Cargo 产物一致、N-API 与本次 staging 编译输出一致；6 个修改/新增的生产源码与最终 staging 逐字节一致。
 - 最终签名 HAP：日志目录下 `entry-default-signed.hap`，SHA-256：`fe0bc796e0cd736056741ba8b660d84a7fc7059b58f29a83b03e69062e6f68bb`。
-- 日志目录：`/data-win/openless-cache/agent/scratch/pr1276-pass2-fix/`。
+- 日志保存在仓库外。
 
 没有修改 `PanelLayout.ets` / `KeyHoldGesture.ets` / `SymbolGesture.ets`、构建脚本或签名前资源 ID 门禁；没有运行 AOCI，没有覆写调用方 `CARGO_TARGET_DIR`。只向 `fork` 推送 `harmony-ime-alignment:feat/harmony-native-ui`。

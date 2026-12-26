@@ -25,7 +25,7 @@ This is a **partial checkpoint**, not acceptance of all six requested items.
 
 - `node --test --test-reporter=tap openless-all/app/scripts/harmony-*.test.mjs`: **334 passed, 0 failed**.
 - `devecocli check lint openless-all/harmony/entry/src/main/ets`: **0 errors, 133 warnings**, 36 files; no rule suppression.
-- Clean staged native `assembleHap --no-daemon`: **BUILD SUCCESSFUL**, 34 tasks executed. Reused existing staged Rust/Rime libraries; no Rust rebuild or `CARGO_TARGET_DIR` reassignment. Staging: `/data-win/openless-cache/agent/scratch/b1-1592462`.
+- Clean staged native `assembleHap --no-daemon`: **BUILD SUCCESSFUL**, 34 tasks executed. Reused existing staged Rust/Rime libraries; no Rust rebuild or `CARGO_TARGET_DIR` reassignment.
 - `verify-harmony-resource-ids.py`: **75 references match restool**. Existing pre-signing gate remains unchanged. No signing/install/device acceptance was performed in this checkpoint.
 - `git diff --check`: passed.
 - `PanelLayout.ets`, `KeyHoldGesture.ets`, `SymbolGesture.ets`, build/signing scripts and AttributeModifier implementations are untouched.

@@ -48,4 +48,4 @@
 - `verify-harmony-resource-ids.py <staged-project>`：**75 references match restool**。构建/签名脚本及签名前资源 ID 门禁未改。
 - `git diff --check`：通过；三个禁改文件无 diff。
 
-构建和日志目录：`/data-win/openless-cache/agent/scratch/harmony-system-components/`（`node-tests.log`、`lint.log`、`assemble.log`、`project/`）。本轮 HAP 未签名；未进行 API 23 真机/视觉验收，不声称这些项目已通过。没有运行 AOCI，没有执行 git push；仅本地提交，后续由协调者独立复审后再处理 PR #1276。
+构建工程和日志仅保存在本地（`node-tests.log`、`lint.log`、`assemble.log`、`project/`）。本轮 HAP 未签名；未进行 API 23 真机/视觉验收，不声称这些项目已通过。没有运行 AOCI，没有执行 git push；仅本地提交，后续由协调者独立复审后再处理 PR #1276。

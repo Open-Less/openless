@@ -42,9 +42,9 @@
 
 - 从 Rust release → N-API/CMake → ArkTS → HAP 重新构建；保持外层提供的 `CARGO_TARGET_DIR`，继续使用 sccache。最初前台构建超时，后续后台重试并重启卡住的 sccache 服务后完成；没有使用旧 Rust 库替代本次构建。
 - 官方 devecocli 最终构建后重新签名。`verify-harmony-native-artifacts.py` 核验 Rust 全部 ELF allocated sections 与本次 Cargo 产物一致、N-API 与本次产物按字节一致；HAP 验签成功。
-- 最终签名 HAP：`/data-win/openless-cache/agent/scratch/settings-card-depth/openless-settings-alignment-signed.hap`。
+- 最终签名 HAP：本地构建产物 `openless-settings-alignment-signed.hap`。
 - 版本：2.0.4 / 152。
 - SHA-256：`ee2bc0d8ff71911f6337d0cc7b165d328738d7e38fcc39553bbd9f19750c5e78`。
 - 指定 hdc `-t 192.168.1.3:38563 install -r`：**install bundle successfully**；未卸载、未清除应用数据。
-- 最终日志、lint JSON、测试、验签与 native provenance：`/data-win/openless-cache/agent/scratch/settings-card-depth/`。
+- 最终日志、lint JSON、测试结果、验签记录与原生库来源记录仅保存在本地。
 - 仅本地提交至 `harmony-ime-alignment`；不推送 origin。

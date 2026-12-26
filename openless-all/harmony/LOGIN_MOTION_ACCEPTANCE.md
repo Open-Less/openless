@@ -27,7 +27,7 @@
 
 ## 验证记录
 
-日志与可安装副本：`/data-win/openless-cache/agent/scratch/harmony-acceptance/`。
+日志与可安装副本仅保存在本地。
 
 - 全部 `node --test openless-all/app/scripts/harmony-*.test.mjs`：**162 passed / 0 failed**。
 - Core `marketplace_contract`：**18 passed**；`oauth_resume_contract`：**2 passed**。后者销毁 Backend 后创建全新 vault/Backend，仅由磁盘恢复并完成 Token 交换，同时验证过期/取消删除、公开返回不泄露 device code。

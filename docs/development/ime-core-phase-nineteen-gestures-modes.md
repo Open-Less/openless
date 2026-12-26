@@ -112,7 +112,7 @@ Android 保留原 InputMode.VOICE。鸿蒙新增持久化 `mainInputMode=voice`�
 
 ## 验证
 
-日志目录 `/data-win/openless-cache/agent/scratch/ime19-validation/`。结果对应最终生产源码，
+日志保存在仓库外。结果对应最终生产源码，
 Android 9 个 Kotlin 文件、鸿蒙 6 个 `.ets/.ts` 文件与实际编译 staging 逐字节一致，
 见 `source-integrity.log`。真实 ABI 测试使用该目录 `native-libs/` 下固定副本，
 `native-libraries.sha256` 记录两个本分支 Rust cdylib 的摘要，避免共享 target 后续构建覆盖别名。
@@ -137,7 +137,7 @@ hvigorw --mode module -p product=default -p module=entry@default \
   -p buildMode=debug default@CompileArkTS --no-daemon
 # 仓库根；仅本批新/改 Rust 文件：
 xargs rustfmt --edition 2021 --config skip_children=true --check \
-  < /data-win/openless-cache/agent/scratch/ime19-validation/rust-files
+  < "${RUST_FILE_LIST:?请提供本批新增及修改的 Rust 文件清单，每行一个仓库相对路径}"
 git diff --check
 ```
 

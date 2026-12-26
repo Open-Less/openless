@@ -50,11 +50,11 @@
 - 上游 Linux 平台目录已改名，版本号路径更新为 `linux/host/package-revision`。
 - 官方 CLI 单独构建需要 `OPENLESS_RIME_PREFIX` 与对应 `HVIGOR_USER_HOME`；不得通过覆盖 Cargo target 绕过构建错误。
 - 最终构建使用 `OPENLESS_HARMONY_BUILD_PROJECT` / `OPENLESS_HARMONY_RIME_DATA` / `OPENLESS_RIME_PREFIX` 指定本次任务的独立 staging、资产及原生依赖快照。共享 staging 的 Rust 一致性校验曾失败，且其他 Android 构建正在修复共享 Boost 源缓存；该混杂产物不安装。独立快照只在私有副本施加与上游 builder 相同的 OHOS Boost 兼容补丁，不修改共享原始源树。
-- 最终工程目录：`/data-win/openless-cache/agent/scratch/harmony-ime-alignment/project`。`CARGO_TARGET_DIR` 仍为调用方原值，Rust 编译输出和 staging 文件必须按字节相同。
+- 最终构建使用仓库外的暂存工程。`CARGO_TARGET_DIR` 仍为调用方原值，Rust 编译输出和 staging 文件必须按字节相同。
 
 ## 回归证据
 
-日志目录：`/data-win/openless-cache/agent/scratch/harmony-ime-alignment/`。
+日志保存在仓库外。
 
 - Harmony Node 全套（含新设置行为测试）：181 passed / 0 failed。
 - Rust `openless-core` + `openless-harmony-host`：2476 passed / 0 failed / 14 ignored（不重复计入带过滤条件的隔离子进程报告）。
@@ -68,7 +68,7 @@
 ## 最终产物与真机结果（未达到完整放行）
 
 - 独立 staging 的完整原生构建、官方 CLI 重建与重新签名均成功。
-- HAP：`/data-win/openless-cache/agent/scratch/harmony-ime-alignment/project/entry/build/default/outputs/default/entry-default-signed.hap`。
+- HAP：本地构建产物 `entry-default-signed.hap`。
 - 版本：`2.0.4 / 244`。
 - HAP SHA-256：`646ea6ff7cc44b34fdaf74de2d8c99a385c700a693a869f8a25dda120a75affd`。
 - `verify-harmony-native-artifacts.py`：staging Rust 和调用方 Cargo 输出字节一致；HAP 中 Rust 的全部 allocated ELF sections 一致；N-API 和本次 stripped native 构建产物字节一致。

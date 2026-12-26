@@ -58,9 +58,9 @@
   API 23 设备实测与逐像素人工验收仍须在对应设备上补充；不能把安装成功等同于九项人工验收全部通过。
 - 未修改 PanelLayout.ets / KeyHoldGesture.ets / SymbolGesture.ets，未加入任何 AttributeModifier 内的 animation 调用。
 
-日志、lint JSON、库/HAP 哈希：`/data-win/openless-cache/agent/scratch/translation-history-alignment/`。
+日志、lint JSON、库/HAP 哈希仅保存在本地。
 最终 HAP 已另存，避免后续共享 staging 构建覆盖：
-`/data-win/openless-cache/agent/scratch/translation-history-alignment/openless-translation-history-signed.hap`。
+本地构建产物 `openless-translation-history-signed.hap`。
 SHA-256：`1e061c37a6a2bd1402ffdf85fbfdb6e8db7d7dcd30d2d4aad9a66bcb8533048b`。
 
 ## 第二轮真机反馈：圆角与详情导航（本轮交付替代上述 HAP）
@@ -83,6 +83,6 @@ SHA-256：`1e061c37a6a2bd1402ffdf85fbfdb6e8db7d7dcd30d2d4aad9a66bcb8533048b`。
 仍需用户逐项真机视觉复验；API 23 静态声明路径未引入新 API，API 26 真机不替代 API 23 实测，Linux compat 工具限制同前。
 三个禁改 IME 文件未修改，AttributeModifier 未新增 animation 调用。
 
-日志目录：`/data-win/openless-cache/agent/scratch/harmony-detail-rounding/`。
-最终 HAP：`/data-win/openless-cache/agent/scratch/harmony-detail-rounding/openless-detail-rounding-signed.hap`。
+日志保存在仓库外。
+最终 HAP：本地构建产物 `openless-detail-rounding-signed.hap`。
 SHA-256：`a1c037a7f6d1b46b2e0f73a80231c2aa46270636ab17f72ff4ade4c63c715e94`。

@@ -19,11 +19,17 @@ const catalog = {};
 vm.runInNewContext(ts.transpileModule(read('imeactor/ImePhraseCatalog.ts').replace(/^import.*\n/gm, ''), {
   compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS },
 }).outputText, { exports: catalog });
+const fuzzy = {};
+vm.runInNewContext(ts.transpileModule(read('inputmethod/ImeFuzzyPinyin.ts'), {
+  compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS },
+}).outputText, { exports: fuzzy });
 function harness() {
   const exports = {};
-  vm.runInNewContext(ts.transpileModule(`export class SettingsProbe {\n${['save', 'choose', 'selected', 'num', 'fuzzy', 'pro', 'open', 'savePhrase'].map(method).join('\n')}\n}`, {
+  vm.runInNewContext(ts.transpileModule(`${source.slice(source.indexOf('const SCHEMES:'), source.indexOf('interface ClipboardWireRow'))}
+export class SettingsProbe {\n${['save', 'choose', 'selected', 'num', 'flag', 'fuzzyGroups', 'fuzzyGroupChecked', 'fuzzyEnabled',
+    'fuzzyRetainedGroups', 'saveFuzzyEnabled', 'saveFuzzyGroup', 'pro', 'open', 'savePhrase'].map(method).join('\n')}\n}`, {
     compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS },
-  }).outputText, { exports, SCHEMES: ['full','flypy','natural','microsoft','sogou','abc','pyjj','ziguang','wubi86','wubi98'], ImePhraseCatalog: catalog.ImePhraseCatalog, notify() {}, Map, JSON });
+  }).outputText, { exports, ...fuzzy, ImePhraseCatalog: catalog.ImePhraseCatalog, notify() {}, Map, JSON });
   const writes = [];
   const store = { put: async (...args) => writes.push(args), flush: async () => writes.push(['flush']) };
   const p = Object.assign(new exports.SettingsProbe(), { ready: true, busy: false, alive: true, epoch: 1, store, layout: store, config: {}, values: new Map(), status: '', sheet: false });
@@ -33,17 +39,19 @@ test('main App mounts route-scoped native IME settings using the exact extension
   const page = read('pages/SettingsPage.ets');
   assert.ok(page.includes("ImeSettings({ group: this.route.substring('settings-ime-'.length) })"));
   assert.ok(!page.includes('ImeSettings({ typing:'));
-  assert.ok(source.includes("name: 'ime_cloud_candidates'"));
-  assert.ok(source.includes("name: 'ime_panel_layout'"));
-  assert.ok(source.includes('SettingsSection(') && source.includes('SettingSwitch(') && source.includes('SettingsSheetHeader('));
+  assert.ok(source.includes("openImePreferences(this.context(), 'ime_cloud_candidates')"));
+  assert.ok(source.includes("openImePreferences(this.context(), 'ime_panel_layout')"));
+  assert.ok(source.includes('SettingsSection(') && source.includes('ImeSettingSwitch(') && source.includes('SettingsSheetHeader('));
   assert.ok(!/Web\(|Webview|applyNormalAttribute|instance\.animation/.test(source));
   assert.ok(source.includes("this.save('key_sound', value)"));
   assert.ok(read('inputmethod/InputSession.ets').includes("settings.get('key_sound', false)"));
-  assert.ok(source.includes("'uan / uang'"));
-  assert.ok(source.includes("removePreferencesFromCache(this.context(), 'ime_cloud_candidates')"));
-  assert.ok(read('inputmethod/InputSession.ets').includes("removePreferencesFromCache(context, 'ime_cloud_candidates')"));
-  assert.ok(read('inputmethod/OpenLessInputMethod.ets').includes('this.reloadAppLayout().then(() => panelLayout.refresh())'));
-  assert.ok(read('pages/OverviewPage.ets').includes("{ title: '智能辅助与快捷', symbol: 'edit', route: 'settings-ime-assist' }"));
+  assert.ok(source.includes('this.saveFuzzyGroup(group.id, value)'));
+  assert.deepEqual(Array.from(fuzzy.FUZZY_GROUPS.find(g => g.id === 'ang').bits), [5, 8, 9]);
+  const sharing = read('common/ImeSharing.ets');
+  for (const key of ['options', 'name']) assert.ok(sharing.includes(`await preferences.removePreferencesFromCache(context, ${key})`));
+  assert.ok(read('inputmethod/InputSession.ets').includes("openImePreferences(context, 'ime_cloud_candidates')"));
+  assert.ok(read('inputmethod/OpenLessInputMethod.ets').includes('this.reloadAppLayout()).then(() => panelLayout.refresh())'));
+  assert.ok(read('pages/OverviewPage.ets').includes("{ title: '输入习惯', symbol: 'edit', route: 'settings-ime-assist' }"));
   const manifest = JSON.parse(read('../module.json5').replace(/^\s*\/\/.*$/gm, ''));
   assert.ok(!manifest.module.requestPermissions.some(permission => permission.name === 'ohos.permission.READ_CONTACTS'));
   assert.match(read('imeactor/HarmonyContactNames.ets'), /await contact\.selectContacts\(\)/);
@@ -61,19 +69,22 @@ test('selection marks mirror persisted options; dismiss never writes; deleting r
   assert.match(source, /this.open\('deletePhrase', '删除此常用语', \[\]\)/);
   assert.match(source, /this.open\('deleteContacts', '删除联系人来源组', \[\]\)/);
   assert.match(source, /SettingsActionSheet\(/);
-  assert.match(source, /RowItem\(\{ localize: false, title: row.trigger/);
+  assert.match(source, /RowItem\(\{ localize: false, title: \(row\.pinned \? '↑  ' : ''\) \+ row\.trigger/);
 });
 
 test('scheme sheet maps 7 double-pinyin schemes and Wubi86/98 without changing the current editor', async () => {
-  const { p, writes, settle } = harness();
-  p.open('scheme', '方案', ['全拼','小鹤','自然码','微软','搜狗','ABC','加加','紫光','86','98']);
-  p.choose(9); await settle();
-  assert.equal(JSON.parse(writes[0][1]).scheme, 'wubi98');
-  assert.equal(p.config.scheme, 'wubi98');
-  assert.equal(p.sheet, false);
-  assert.equal(p.busy, false);
-  assert.deepEqual(writes[1], ['flush']);
-  assert.match(p.status, /仅保存配置.*未提供事务执行能力/);
+  const expected = ['full','flypy','natural','microsoft','sogou','abc','pyjj','ziguang','wubi86','wubi98'];
+  for (const [index, scheme] of expected.entries()) {
+    const { p, writes, settle } = harness();
+    p.open('scheme', '方案', ['全拼','小鹤','自然码','微软','搜狗','ABC','加加','紫光','86','98']);
+    p.choose(index); await settle();
+    assert.equal(JSON.parse(writes[0][1]).scheme, scheme);
+    assert.equal(p.config.scheme, scheme);
+    assert.equal(p.sheet, false);
+    assert.equal(p.busy, false);
+    assert.deepEqual(writes[1], ['flush']);
+    assert.match(p.status, /偏好已保存，当前默认键盘不使用此设置/);
+  }
 });
 test('settings publish only after flush; failed or stale completions do not claim success', async () => {
   const { p, store, settle } = harness();
@@ -93,11 +104,45 @@ test('settings publish only after flush; failed or stale completions do not clai
   assert.equal(p.actorEnabled, undefined);
 });
 test('fuzzy masks preserve every other bit and refuse overlapping save requests', async () => {
-  const { p, settle } = harness();
+  const { p, writes } = harness();
   p.config = { fuzzy: 1, scheme: 'flypy' };
-  p.fuzzy(9, true); await settle();
-  assert.equal(p.config.fuzzy, 513); assert.equal(p.config.scheme, 'flypy');
-  p.fuzzy(0, false); await settle(); assert.equal(p.config.fuzzy, 512);
+  const saving = p.saveFuzzyGroup('ang', true);
+  assert.equal(await p.saveFuzzyGroup('nl', true), false);
+  assert.equal(await saving, true);
+  assert.equal(p.config.fuzzy, 801); // bits 5,8,9 plus the unrelated legacy bit 0
+  assert.equal(p.config.scheme, 'flypy');
+  assert.deepEqual(writes.map(([key]) => key), ['pinyin_fuzzy_groups', 'flush', 'actorPro', 'flush']);
+  assert.equal(await p.saveFuzzyGroup('ang', false), true);
+  assert.equal(p.config.fuzzy, 1);
+});
+test('failed group flush stops the mask write and requires reload', async () => {
+  const { p, store, writes } = harness();
+  p.config = { fuzzy: 8 };
+  store.flush = async () => { throw new Error('disk'); };
+  assert.equal(await p.saveFuzzyGroup('rl', true), false);
+  assert.deepEqual(writes, [['pinyin_fuzzy_groups', 'nl,rl']]);
+  assert.equal(p.values.has('pinyin_fuzzy_groups'), false);
+  assert.equal(p.config.fuzzy, 8);
+  assert.equal(p.ready, false);
+  assert.equal(p.failed, true);
+});
+test('master switch restores both masked and group-only preferences', async () => {
+  const { p, writes } = harness();
+  p.config = { fuzzy: 8, scheme: 'flypy' };
+  assert.equal(await p.saveFuzzyGroup('rl', true), true);
+  assert.equal(await p.saveFuzzyEnabled(false), true);
+  assert.equal(p.config.fuzzy, 0);
+  assert.equal(p.values.get('pinyin_fuzzy_groups'), '');
+  assert.equal(p.values.get('pinyin_fuzzy_groups_retained'), 'nl,rl');
+  const before = writes.length;
+  assert.equal(await p.saveFuzzyGroup('ang', true), false);
+  assert.equal(writes.length, before);
+  assert.equal(await p.saveFuzzyEnabled(true), true);
+  assert.equal(p.fuzzyEnabled(), true);
+  assert.equal(p.fuzzyGroupChecked('nl'), true);
+  assert.equal(p.fuzzyGroupChecked('rl'), true);
+  assert.equal(p.config.fuzzy, 8);
+  assert.equal(p.config.scheme, 'flypy');
 });
 test('phrase editing validates duplicates and bounds, preserves other preferences and can delete', async () => {
   const { p, writes, settle } = harness();
@@ -109,3 +154,39 @@ test('phrase editing validates duplicates and bounds, preserves other preference
   p.previous = 'a'; p.savePhrase(true); await settle();
   assert.equal(p.config.snippets.length, 1); assert.equal(p.config.snippets[0].trigger, 'b');
 });
+
+// Only flushed writes survive reopening the preference store.
+for (const enabling of [false, true]) {
+  for (let failure = 1; failure <= (enabling ? 3 : 4); failure++) {
+    test(`fuzzy ${enabling ? 'enable' : 'disable'} recovers after interrupted flush ${failure}`, async () => {
+      const disk = new Map([
+        ['actorPro', JSON.stringify({ fuzzy: enabling ? 0 : 8, scheme: 'flypy' })],
+        ['pinyin_fuzzy_groups', enabling ? '' : 'nl,rl'],
+        ['pinyin_fuzzy_groups_retained', enabling ? 'nl,rl' : 'ang'],
+        ['pinyin_fuzzy_enabled', !enabling],
+      ]);
+      function reopen(failAt = 0) {
+        const { p, store } = harness();
+        p.values = new Map(disk);
+        p.config = JSON.parse(disk.get('actorPro'));
+        let staged, count = 0;
+        store.put = async (key, value) => { staged = [key, value]; };
+        store.flush = async () => {
+          if (++count === failAt) throw new Error('interrupted');
+          disk.set(...staged);
+        };
+        return p;
+      }
+      const first = reopen(failure);
+      assert.equal(await first.saveFuzzyEnabled(enabling), false);
+      assert.equal(first.failed, true);
+      const retry = reopen();
+      if (retry.fuzzyEnabled() !== enabling) assert.equal(await retry.saveFuzzyEnabled(enabling), true);
+      if (!enabling) assert.equal(await reopen().saveFuzzyEnabled(true), true);
+      const restored = reopen();
+      assert.equal(restored.fuzzyEnabled(), true);
+      assert.equal(disk.get('pinyin_fuzzy_groups'), 'nl,rl');
+      assert.deepEqual(restored.config, { fuzzy: 8, scheme: 'flypy' });
+    });
+  }
+}

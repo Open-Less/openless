@@ -44,4 +44,4 @@
 - 安装启动后同一真机 generation 仍为 60，incompleteMutations=[]，pendingRestore=null，completedRestores={}。这证明原有恢复事务由正常事务流程完成回滚，而非清空数据；临时探针缓存文件已不存在，应用进程存活。
 - 未代输用户同步密码、未自动选择用户线上冲突或改写云端内容。两种冲突到继续同步的闭环由真实 HTTP/E2EE Core 回归及 ArkTS 回归验证；线上账号最终密码解锁/冲突操作仍由用户执行。
 
-本机执行记录：`/data-win/openless-cache/agent/scratch/harmony-capsule-recovery/`。不提交设备日志、账号标识、密钥或签名材料。
+执行记录仅保存在本地。不提交设备日志、账号标识、密钥或签名材料。

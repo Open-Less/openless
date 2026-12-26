@@ -53,7 +53,7 @@
 - staging 中 **85 个 ArkTS/账户 SVG 文件**与工作区逐字节一致。
 - 指定 `hdc -t 192.168.1.3:38563 install -r` 返回 **install bundle successfully**，未卸载或清理数据。
 - 最终启动仍返回 **10106102：设备锁屏**。已请求用户解锁，没有绕过锁屏或记录 UI 验收通过。
-- 日志/证据：`/data-win/openless-cache/agent/scratch/settings-six/`。
+- 日志/证据仅保存在本地。
 
 ## 本地提交异常说明
 

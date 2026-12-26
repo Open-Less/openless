@@ -69,4 +69,4 @@ SHA-256：`2b00df8b912ccbc7ed54ea66da7268c50c894f3e27c3f2e2129718eab420a681`。
 
 沿用外层 `CARGO_TARGET_DIR`，无覆盖。未修改 PanelLayout.ets / KeyHoldGesture.ets / SymbolGesture.ets，无新 ArkUI API 或 AttributeModifier 动画调用，保留 API 23 红线和签名前门禁。
 
-执行记录：`/data-win/openless-cache/agent/scratch/harmony-restore-rollback/`（设备日志不提交）。
+执行记录仅保存在本地（设备日志不提交）。

@@ -149,22 +149,24 @@ export struct ImeSettings {
     if (enabled) {
       const groups = this.fuzzyGroups().length > 0 ? this.fuzzyGroups() : this.fuzzyRetainedGroups();
       if (groups.length > 0 && this.fuzzyGroups().length === 0) {
-        if (!await this.save('pinyin_fuzzy_groups', serializeFuzzyGroups(groups))) return false;
+        // Keep groups empty until the mask is durable so a retry rebuilds both.
         const next = JSON.parse(JSON.stringify(this.config)) as LiveProConfig;
         let mask = 0;
         groups.forEach((id: string) => { mask = applyFuzzyGroup(mask, id, true); });
         next.fuzzy = mask;
         if (!await this.save('actorPro', JSON.stringify(next))) return false;
+        if (!await this.save('pinyin_fuzzy_groups', serializeFuzzyGroups(groups))) return false;
       }
       return this.save('pinyin_fuzzy_enabled', true);
     }
-    // Off: retain the selection for re-enable, clear the effective keys the keyboard reads.
+    // Gate the keyboard before clearing either representation. Otherwise an
+    // interrupted disable can overwrite the retained selection on retry.
     if (!await this.save('pinyin_fuzzy_groups_retained', serializeFuzzyGroups(this.fuzzyGroups()))) return false;
+    if (!await this.save('pinyin_fuzzy_enabled', false)) return false;
+    if (!await this.save('pinyin_fuzzy_groups', '')) return false;
     const next = JSON.parse(JSON.stringify(this.config)) as LiveProConfig;
     next.fuzzy = 0;
-    if (!await this.save('actorPro', JSON.stringify(next))) return false;
-    if (!await this.save('pinyin_fuzzy_groups', '')) return false;
-    return this.save('pinyin_fuzzy_enabled', false);
+    return this.save('actorPro', JSON.stringify(next), true);
   }
   private async saveFuzzyGroup(groupId: string, enabled: boolean): Promise<boolean> {
     if (!this.ready || this.busy || !this.store || !this.fuzzyEnabled()) return false;

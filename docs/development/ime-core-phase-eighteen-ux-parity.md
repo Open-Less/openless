@@ -86,7 +86,7 @@ Emoji 建议和表情页。五个分类各八个精选四十条文本颜文字�
 
 ## 验证与复现
 
-日志目录：`/data-win/openless-cache/agent/scratch/ime18-validation/`。
+日志保存在仓库外。
 
 ```sh
 cd openless-all/app
