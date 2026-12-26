@@ -1305,13 +1305,15 @@ pub fn run() {
                         .is_some()
                 );
 
-                // Clear all removes recovery entries while preserving sticky decisions.
+                // Only an explicit inbox clear removes recovery actions.
                 view.update(cx, |ws, cx| {
                     ws.notify(
                         crate::capsule::cards::unsaved_dictation_notification_spec(ws.lang, rec_id),
                         cx,
                     );
                 });
+                notif_view.update(cx, |overlay, cx| overlay.clear_all_screen(cx));
+                assert!(notif_view.read(cx).id_for_key(&rec_key).is_some());
                 notif_view.update(cx, |overlay, cx| overlay.clear_all_inbox(cx));
                 assert!(notif_view.read(cx).id_for_key(&rec_key).is_none());
                 assert!(notif_view.read(cx).id_for_key("sticky-check").is_some());
@@ -1361,6 +1363,302 @@ pub fn run() {
                 assert_eq!(danger_runs.load(Ordering::SeqCst), 1);
                 assert!(!view.read(cx).notification_inbox_open);
                 assert!(notif_view.read(cx).id_for_key("danger-check").is_none());
+
+                // Immediately re-pushing the same key during exit animation allocates a new ID,
+                // never lets the stale ID fire either callback or remove the new notification.
+                let danger_v2_runs = Arc::new(AtomicUsize::new(0));
+                let danger_v2_runs_cb = danger_v2_runs.clone();
+                let danger_v2_id = view.update(cx, |ws, cx| {
+                    ws.notify(
+                        NotificationSpec::new("Danger v2", "Confirm again", NotifKind::Security)
+                            .key("danger-check")
+                            .urgent()
+                            .action(NotifAction::danger(
+                                "Delete",
+                                Rc::new(move |_, _, _| {
+                                    danger_v2_runs_cb.fetch_add(1, Ordering::SeqCst);
+                                }),
+                            )),
+                        cx,
+                    )
+                });
+                assert_ne!(danger_v2_id, danger_id);
+                assert_eq!(
+                    notif_view.read(cx).id_for_key("danger-check"),
+                    Some(danger_v2_id)
+                );
+                assert!(notif_view.read(cx).is_on_screen_by_key("danger-check"));
+                window
+                    .update(cx, |_, w, cx| {
+                        w.draw(cx).clear();
+                        notif_view.update(cx, |overlay, cx| {
+                            overlay.invoke_action(danger_id, 0, w, cx);
+                            overlay.invoke_screen_action(danger_id, 0, w, cx);
+                        });
+                    })
+                    .expect("draw exiting shell alongside new danger card and ignore stale ID");
+                assert_eq!(danger_runs.load(Ordering::SeqCst), 1);
+                assert_eq!(danger_v2_runs.load(Ordering::SeqCst), 0);
+                assert_eq!(
+                    notif_view.read(cx).id_for_key("danger-check"),
+                    Some(danger_v2_id)
+                );
+                window
+                    .update(cx, |_, w, cx| {
+                        notif_view.update(cx, |overlay, cx| {
+                            overlay.invoke_action(danger_v2_id, 0, w, cx);
+                        });
+                    })
+                    .expect("invoke re-pushed danger action");
+                assert_eq!(danger_runs.load(Ordering::SeqCst), 1);
+                assert_eq!(danger_v2_runs.load(Ordering::SeqCst), 1);
+                assert!(notif_view.read(cx).id_for_key("danger-check").is_none());
+
+                // Resolving an urgent card immediately releases key and callback before exit ends.
+                let resolve_token = Arc::new(());
+                let resolve_token_cb = resolve_token.clone();
+                let resolve_old_id = view.update(cx, |ws, cx| {
+                    ws.notify(
+                        NotificationSpec::new("Resolve exit", "Pending", NotifKind::Security)
+                            .key("resolve-exit-check")
+                            .urgent()
+                            .action(NotifAction::danger(
+                                "Act",
+                                Rc::new(move |_, _, _| {
+                                    let _strong = Arc::strong_count(&resolve_token_cb);
+                                }),
+                            )),
+                        cx,
+                    )
+                });
+                assert_eq!(Arc::strong_count(&resolve_token), 2);
+                view.update(cx, |ws, cx| {
+                    ws.resolve_notification("resolve-exit-check", cx);
+                });
+                assert!(
+                    notif_view
+                        .read(cx)
+                        .id_for_key("resolve-exit-check")
+                        .is_none()
+                );
+                assert!(
+                    !notif_view
+                        .read(cx)
+                        .is_on_screen_by_key("resolve-exit-check")
+                );
+                assert_eq!(Arc::strong_count(&resolve_token), 1);
+                let resolve_v2_runs = Arc::new(AtomicUsize::new(0));
+                let resolve_v2_runs_cb = resolve_v2_runs.clone();
+                let resolve_new_id = view.update(cx, |ws, cx| {
+                    ws.notify(
+                        NotificationSpec::new("Resolve exit v2", "Pending", NotifKind::Security)
+                            .key("resolve-exit-check")
+                            .urgent()
+                            .action(NotifAction::danger(
+                                "Act",
+                                Rc::new(move |_, _, _| {
+                                    resolve_v2_runs_cb.fetch_add(1, Ordering::SeqCst);
+                                }),
+                            )),
+                        cx,
+                    )
+                });
+                assert_ne!(resolve_new_id, resolve_old_id);
+                window
+                    .update(cx, |_, w, cx| {
+                        notif_view.update(cx, |overlay, cx| {
+                            overlay.invoke_action(resolve_old_id, 0, w, cx);
+                        });
+                    })
+                    .expect("ignore stale resolved ID");
+                assert_eq!(resolve_v2_runs.load(Ordering::SeqCst), 0);
+                assert_eq!(
+                    notif_view.read(cx).id_for_key("resolve-exit-check"),
+                    Some(resolve_new_id)
+                );
+                view.update(cx, |ws, cx| {
+                    ws.resolve_notification("resolve-exit-check", cx);
+                });
+                assert!(
+                    notif_view
+                        .read(cx)
+                        .id_for_key("resolve-exit-check")
+                        .is_none()
+                );
+
+                // Force-closing from inbox immediately releases key and callback before exit ends.
+                let close_token = Arc::new(());
+                let close_token_cb = close_token.clone();
+                let close_old_id = view.update(cx, |ws, cx| {
+                    ws.notify(
+                        NotificationSpec::new("Close exit", "Pending", NotifKind::Error)
+                            .key("close-exit-check")
+                            .urgent()
+                            .action(NotifAction::primary(
+                                "Fix",
+                                Rc::new(move |_, _, _| {
+                                    let _strong = Arc::strong_count(&close_token_cb);
+                                }),
+                            )),
+                        cx,
+                    )
+                });
+                assert_eq!(Arc::strong_count(&close_token), 2);
+                notif_view.update(cx, |overlay, cx| {
+                    overlay.dismiss_from_inbox(close_old_id, true, cx);
+                });
+                assert!(notif_view.read(cx).id_for_key("close-exit-check").is_none());
+                assert!(!notif_view.read(cx).is_on_screen_by_key("close-exit-check"));
+                assert_eq!(Arc::strong_count(&close_token), 1);
+                let close_v2_runs = Arc::new(AtomicUsize::new(0));
+                let close_v2_runs_cb = close_v2_runs.clone();
+                let close_new_id = view.update(cx, |ws, cx| {
+                    ws.notify(
+                        NotificationSpec::new("Close exit v2", "Pending", NotifKind::Error)
+                            .key("close-exit-check")
+                            .urgent()
+                            .action(NotifAction::primary(
+                                "Fix",
+                                Rc::new(move |_, _, _| {
+                                    close_v2_runs_cb.fetch_add(1, Ordering::SeqCst);
+                                }),
+                            )),
+                        cx,
+                    )
+                });
+                assert_ne!(close_new_id, close_old_id);
+                window
+                    .update(cx, |_, w, cx| {
+                        notif_view.update(cx, |overlay, cx| {
+                            overlay.invoke_action(close_old_id, 0, w, cx);
+                        });
+                    })
+                    .expect("ignore stale closed ID");
+                assert_eq!(close_v2_runs.load(Ordering::SeqCst), 0);
+                assert_eq!(
+                    notif_view.read(cx).id_for_key("close-exit-check"),
+                    Some(close_new_id)
+                );
+                notif_view.update(cx, |overlay, cx| {
+                    overlay.dismiss_from_inbox(close_new_id, true, cx);
+                });
+                assert!(notif_view.read(cx).id_for_key("close-exit-check").is_none());
+
+                // Clear-all (screen and inbox) releases non-sticky exiting keys immediately.
+                let clear_old_id = view.update(cx, |ws, cx| {
+                    ws.notify(
+                        NotificationSpec::new("Clear exit", "Actionless", NotifKind::Error)
+                            .key("clear-exit-check")
+                            .urgent(),
+                        cx,
+                    )
+                });
+                notif_view.update(cx, |overlay, cx| overlay.clear_all_screen(cx));
+                assert!(notif_view.read(cx).id_for_key("clear-exit-check").is_none());
+                assert!(!notif_view.read(cx).is_on_screen_by_key("clear-exit-check"));
+                let clear_mid_id = view.update(cx, |ws, cx| {
+                    ws.notify(
+                        NotificationSpec::new("Clear exit v2", "Actionless", NotifKind::Error)
+                            .key("clear-exit-check")
+                            .urgent(),
+                        cx,
+                    )
+                });
+                assert_ne!(clear_mid_id, clear_old_id);
+                notif_view.update(cx, |overlay, cx| overlay.clear_all_inbox(cx));
+                assert!(notif_view.read(cx).id_for_key("clear-exit-check").is_none());
+                let clear_new_id = view.update(cx, |ws, cx| {
+                    ws.notify(
+                        NotificationSpec::new("Clear exit v3", "Actionless", NotifKind::Error)
+                            .key("clear-exit-check")
+                            .urgent(),
+                        cx,
+                    )
+                });
+                assert_ne!(clear_new_id, clear_mid_id);
+                notif_view.update(cx, |overlay, cx| overlay.clear_all_inbox(cx));
+                assert!(notif_view.read(cx).id_for_key("clear-exit-check").is_none());
+
+                // A sticky decision dismissed from screen stays in the inbox, merges in place
+                // with the same ID, blocks stale screen clicks, and runs the new inbox action.
+                let sticky_old_runs = Arc::new(AtomicUsize::new(0));
+                let sticky_old_runs_cb = sticky_old_runs.clone();
+                let sticky_old_token = Arc::new(());
+                let sticky_old_token_cb = sticky_old_token.clone();
+                let sticky_old_id = view.update(cx, |ws, cx| {
+                    ws.notify(
+                        NotificationSpec::new("Sticky original", "Pending", NotifKind::Error)
+                            .key("sticky-merge-exit")
+                            .urgent()
+                            .action(NotifAction::primary(
+                                "Review",
+                                Rc::new(move |_, _, _| {
+                                    let _strong = Arc::strong_count(&sticky_old_token_cb);
+                                    sticky_old_runs_cb.fetch_add(1, Ordering::SeqCst);
+                                }),
+                            )),
+                        cx,
+                    )
+                });
+                notif_view.update(cx, |overlay, cx| {
+                    overlay.dismiss_from_screen(sticky_old_id, false, cx);
+                });
+                assert!(!notif_view.read(cx).is_on_screen_by_key("sticky-merge-exit"));
+                assert_eq!(
+                    notif_view.read(cx).id_for_key("sticky-merge-exit"),
+                    Some(sticky_old_id)
+                );
+                let sticky_new_runs = Arc::new(AtomicUsize::new(0));
+                let sticky_new_runs_cb = sticky_new_runs.clone();
+                let sticky_merged_id = view.update(cx, |ws, cx| {
+                    ws.notify(
+                        NotificationSpec::new("Sticky merged", "Updated", NotifKind::Error)
+                            .key("sticky-merge-exit")
+                            .urgent()
+                            .action(NotifAction::primary(
+                                "Review",
+                                Rc::new(move |_, _, _| {
+                                    sticky_new_runs_cb.fetch_add(1, Ordering::SeqCst);
+                                }),
+                            )),
+                        cx,
+                    )
+                });
+                assert_eq!(sticky_merged_id, sticky_old_id);
+                assert_eq!(Arc::strong_count(&sticky_old_token), 1);
+                assert!(!notif_view.read(cx).is_on_screen_by_key("sticky-merge-exit"));
+                assert_eq!(
+                    notif_view
+                        .read(cx)
+                        .title_for_key("sticky-merge-exit")
+                        .as_ref()
+                        .map(|s| s.as_ref()),
+                    Some("Sticky merged")
+                );
+                window
+                    .update(cx, |_, w, cx| {
+                        notif_view.update(cx, |overlay, cx| {
+                            overlay.invoke_screen_action(sticky_old_id, 0, w, cx);
+                        });
+                    })
+                    .expect("block stale screen click on hidden sticky decision");
+                assert_eq!(sticky_old_runs.load(Ordering::SeqCst), 0);
+                assert_eq!(sticky_new_runs.load(Ordering::SeqCst), 0);
+                assert_eq!(
+                    notif_view.read(cx).id_for_key("sticky-merge-exit"),
+                    Some(sticky_old_id)
+                );
+                window
+                    .update(cx, |_, w, cx| {
+                        notif_view.update(cx, |overlay, cx| {
+                            overlay.invoke_action(sticky_old_id, 0, w, cx);
+                        });
+                    })
+                    .expect("invoke merged sticky decision from inbox");
+                assert_eq!(sticky_old_runs.load(Ordering::SeqCst), 0);
+                assert_eq!(sticky_new_runs.load(Ordering::SeqCst), 1);
+                assert!(notif_view.read(cx).id_for_key("sticky-merge-exit").is_none());
+                assert_eq!(notif_view.read(cx).on_screen_count(), 0);
 
                 // Shared recovery reconciliation handles dropped events, archive warning
                 // upgrade, late-warning suppression, replay idempotence, manual close/clear,

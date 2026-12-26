@@ -48,7 +48,7 @@ pub(crate) struct NotifAction {
     pub(crate) label: SharedString,
     pub(crate) primary: bool,
     pub(crate) danger: bool,
-    pub(crate) callback: NotifCallback,
+    pub(crate) callback: Option<NotifCallback>,
 }
 
 impl NotifAction {
@@ -57,7 +57,7 @@ impl NotifAction {
             label: label.into(),
             primary: true,
             danger: false,
-            callback,
+            callback: Some(callback),
         }
     }
 
@@ -66,7 +66,7 @@ impl NotifAction {
             label: label.into(),
             primary: false,
             danger: false,
-            callback,
+            callback: Some(callback),
         }
     }
 
@@ -76,7 +76,7 @@ impl NotifAction {
             label: label.into(),
             primary: true,
             danger: true,
-            callback,
+            callback: Some(callback),
         }
     }
 }
@@ -246,13 +246,22 @@ fn evict_index(items: &[NotificationItem]) -> Option<usize> {
     }
     items
         .iter()
-        .rposition(|i| !i.spec.is_sticky_decision() && !i.spec.keep_on_action && !i.on_screen)
+        .rposition(|i| !i.in_inbox)
+        .or_else(|| {
+            items.iter().rposition(|i| {
+                !i.spec.is_sticky_decision() && !i.spec.keep_on_action && !i.on_screen
+            })
+        })
         .or_else(|| {
             items
                 .iter()
                 .rposition(|i| !i.spec.is_sticky_decision() && i.read && !i.on_screen)
         })
-        .or_else(|| items.iter().rposition(|i| !i.spec.is_sticky_decision() && !i.on_screen))
+        .or_else(|| {
+            items
+                .iter()
+                .rposition(|i| !i.spec.is_sticky_decision() && !i.on_screen)
+        })
         .or_else(|| items.iter().rposition(|i| !i.spec.is_sticky_decision()))
         .or_else(|| items.iter().rposition(|i| !i.on_screen))
         .or(Some(items.len() - 1))
@@ -326,6 +335,30 @@ impl NotificationItem {
     fn measured_h(&self) -> f32 {
         let h = self.height_dp.get();
         if h > 10. { h } else { 104. }
+    }
+
+    fn is_active_on_screen(&self) -> bool {
+        self.in_inbox && self.on_screen && self.exiting_screen.is_none()
+    }
+
+    fn matches_active_key(&self, key: &str) -> bool {
+        self.in_inbox && self.spec.dedup_key.as_ref().map(|k| k.as_ref()) == Some(key)
+    }
+
+    fn begin_screen_exit(&mut self, now: Instant) {
+        if self.on_screen && self.exiting_screen.is_none() {
+            self.exiting_screen = Some(now);
+        }
+    }
+
+    fn remove_from_inbox(&mut self, now: Instant) {
+        self.begin_screen_exit(now);
+        self.in_inbox = false;
+        self.spec.dedup_key = None;
+        for action in &mut self.spec.actions {
+            action.callback = None;
+        }
+        self.action_feedback.reset();
     }
 }
 
@@ -401,40 +434,38 @@ impl NotificationOverlay {
     pub(crate) fn on_screen_count(&self) -> usize {
         self.items
             .iter()
-            .filter(|i| i.on_screen && i.exiting_screen.is_none())
+            .filter(|i| i.is_active_on_screen())
             .count()
     }
 
     pub(crate) fn total_count(&self) -> usize {
-        self.items.len()
+        self.items.iter().filter(|i| i.in_inbox).count()
     }
 
     pub(crate) fn is_on_screen_by_key(&self, key: &str) -> bool {
-        self.items.iter().any(|i| {
-            i.spec.dedup_key.as_ref().map(|k| k.as_ref()) == Some(key)
-                && i.on_screen
-                && i.exiting_screen.is_none()
-        })
+        self.items
+            .iter()
+            .any(|i| i.matches_active_key(key) && i.is_active_on_screen())
     }
 
     pub(crate) fn title_for_key(&self, key: &str) -> Option<SharedString> {
         self.items
             .iter()
-            .find(|i| i.in_inbox && i.spec.dedup_key.as_ref().map(|k| k.as_ref()) == Some(key))
+            .find(|i| i.matches_active_key(key))
             .map(|i| i.spec.title.clone())
     }
 
     pub(crate) fn id_for_key(&self, key: &str) -> Option<u64> {
         self.items
             .iter()
-            .find(|i| i.spec.dedup_key.as_ref().map(|k| k.as_ref()) == Some(key))
+            .find(|i| i.matches_active_key(key))
             .map(|i| i.id)
     }
 
     pub(crate) fn is_read_by_key(&self, key: &str) -> Option<bool> {
         self.items
             .iter()
-            .find(|i| i.in_inbox && i.spec.dedup_key.as_ref().map(|k| k.as_ref()) == Some(key))
+            .find(|i| i.matches_active_key(key))
             .map(|i| i.read)
     }
 
@@ -445,7 +476,7 @@ impl NotificationOverlay {
     ) -> Option<ActionCopyStatus> {
         self.items
             .iter()
-            .find(|i| i.in_inbox && i.spec.dedup_key.as_ref().map(|k| k.as_ref()) == Some(key))
+            .find(|i| i.matches_active_key(key))
             .and_then(|i| i.action_feedback.status(action_idx))
     }
 
@@ -486,7 +517,7 @@ impl NotificationOverlay {
             && let Some(front_id) = self
                 .items
                 .iter()
-                .find(|i| i.on_screen && i.exiting_screen.is_none())
+                .find(|i| i.is_active_on_screen())
                 .map(|i| i.id)
         {
             self.dismiss_from_screen(front_id, false, cx);
@@ -498,7 +529,7 @@ impl NotificationOverlay {
     fn clear_stale_hover(&mut self) {
         if self
             .hovered_card
-            .is_some_and(|hid| !self.items.iter().any(|i| i.id == hid))
+            .is_some_and(|hid| !self.items.iter().any(|i| i.id == hid && i.is_active_on_screen()))
         {
             self.hovered_card = None;
         }
@@ -513,22 +544,20 @@ impl NotificationOverlay {
 
     pub(crate) fn push(&mut self, spec: NotificationSpec, cx: &mut Context<Self>) -> u64 {
         let now = Instant::now();
-        // Deduplicate by key so repeated system signals update the card in place
-        // and bring it to the front without re-enabling dismissed screen popups.
+        // Deduplicate only live inbox items so logically closed cards finishing
+        // their exit animation never reuse an old identity or key. Hidden sticky
+        // decisions stay in the inbox and merge in place without re-popping.
         if let Some(key) = spec.dedup_key.as_ref()
             && let Some(pos) = self
                 .items
                 .iter()
-                .position(|i| i.spec.dedup_key.as_ref() == Some(key))
+                .position(|i| i.matches_active_key(key.as_ref()))
         {
             let mut existing = self.items.remove(pos);
             let announcement = Self::announcement_for(&spec);
-            let keep_visible = existing.on_screen
-                && existing.exiting_screen.is_none()
-                && spec.allows_screen_popup();
-            if existing.on_screen && existing.exiting_screen.is_none() && !spec.allows_screen_popup()
-            {
-                existing.exiting_screen = Some(now);
+            let keep_visible = existing.is_active_on_screen() && spec.allows_screen_popup();
+            if existing.is_active_on_screen() && !spec.allows_screen_popup() {
+                existing.begin_screen_exit(now);
             }
             existing.spec = spec;
             existing.created_at = SystemTime::now();
@@ -540,6 +569,7 @@ impl NotificationOverlay {
             existing.action_feedback.reset();
             let id = existing.id;
             self.items.insert(0, existing);
+            self.clear_stale_hover();
             self.live_text = announcement;
             self.live_alert = keep_visible;
             cx.notify();
@@ -570,18 +600,15 @@ impl NotificationOverlay {
     /// Removes any notification matching `dedup_key` from both screen and inbox
     /// once the underlying condition (e.g. sync conflict or hotkey failure) is resolved.
     pub(crate) fn resolve_by_key(&mut self, key: &str, cx: &mut Context<Self>) {
-        let before = self.items.len();
         let now = Instant::now();
         let mut changed = false;
         for item in &mut self.items {
-            if item.spec.dedup_key.as_ref().map(|k| k.as_ref()) == Some(key) {
-                item.in_inbox = false;
-                if item.on_screen && item.exiting_screen.is_none() {
-                    item.exiting_screen = Some(now);
-                }
+            if item.matches_active_key(key) {
+                item.remove_from_inbox(now);
                 changed = true;
             }
         }
+        let before = self.items.len();
         self.items.retain(|i| i.in_inbox || i.on_screen);
         if changed || self.items.len() != before {
             self.clear_stale_hover();
@@ -600,12 +627,11 @@ impl NotificationOverlay {
 
     pub(crate) fn dismiss_from_screen(&mut self, id: u64, handled: bool, cx: &mut Context<Self>) {
         let now = Instant::now();
-        if let Some(item) = self.items.iter_mut().find(|i| i.id == id) {
-            if item.on_screen && item.exiting_screen.is_none() {
-                item.exiting_screen = Some(now);
-            }
+        if let Some(item) = self.items.iter_mut().find(|i| i.id == id && i.in_inbox) {
             if handled || !item.spec.is_sticky_decision() {
-                item.in_inbox = false;
+                item.remove_from_inbox(now);
+            } else {
+                item.begin_screen_exit(now);
             }
         }
         self.items.retain(|i| i.in_inbox || i.on_screen);
@@ -621,7 +647,7 @@ impl NotificationOverlay {
     ) -> bool {
         let before = self.items.len();
         self.items.retain(|i| {
-            if !i.spec.keep_on_action {
+            if !i.in_inbox || !i.spec.keep_on_action {
                 return true;
             }
             match i.spec.dedup_key.as_ref() {
@@ -646,11 +672,10 @@ impl NotificationOverlay {
         cx: &mut Context<Self>,
     ) -> Option<u64> {
         let seq = {
-            let item = self.items.iter_mut().find(|i| {
-                i.in_inbox
-                    && i.spec.keep_on_action
-                    && i.spec.dedup_key.as_ref().map(|k| k.as_ref()) == Some(key)
-            })?;
+            let item = self
+                .items
+                .iter_mut()
+                .find(|i| i.spec.keep_on_action && i.matches_active_key(key))?;
             if ok {
                 item.read = true;
             }
@@ -668,11 +693,11 @@ impl NotificationOverlay {
         seq: u64,
         cx: &mut Context<Self>,
     ) {
-        let Some(item) = self.items.iter_mut().find(|i| {
-            i.in_inbox
-                && i.spec.keep_on_action
-                && i.spec.dedup_key.as_ref().map(|k| k.as_ref()) == Some(key)
-        }) else {
+        let Some(item) = self
+            .items
+            .iter_mut()
+            .find(|i| i.spec.keep_on_action && i.matches_active_key(key))
+        else {
             return;
         };
         if item.action_feedback.clear(action_idx, seq) {
@@ -682,12 +707,11 @@ impl NotificationOverlay {
 
     pub(crate) fn dismiss_from_inbox(&mut self, id: u64, force_remove: bool, cx: &mut Context<Self>) {
         let now = Instant::now();
-        if let Some(item) = self.items.iter_mut().find(|i| i.id == id) {
-            if item.on_screen && item.exiting_screen.is_none() {
-                item.exiting_screen = Some(now);
-            }
+        if let Some(item) = self.items.iter_mut().find(|i| i.id == id && i.in_inbox) {
             if force_remove || !item.spec.is_sticky_decision() {
-                item.in_inbox = false;
+                item.remove_from_inbox(now);
+            } else {
+                item.begin_screen_exit(now);
             }
         }
         self.items.retain(|i| i.in_inbox || i.on_screen);
@@ -699,11 +723,15 @@ impl NotificationOverlay {
     pub(crate) fn clear_all_screen(&mut self, cx: &mut Context<Self>) {
         let now = Instant::now();
         for item in &mut self.items {
-            if item.on_screen && item.exiting_screen.is_none() {
-                item.exiting_screen = Some(now);
+            // Temporary recovery actions have no screen popup. Clearing
+            // urgent alerts must not discard the only copy of a transcript.
+            if !item.in_inbox || item.spec.keep_on_action {
+                continue;
             }
             if !item.spec.is_sticky_decision() {
-                item.in_inbox = false;
+                item.remove_from_inbox(now);
+            } else {
+                item.begin_screen_exit(now);
             }
         }
         self.items.retain(|i| i.in_inbox || i.on_screen);
@@ -717,11 +745,13 @@ impl NotificationOverlay {
     pub(crate) fn clear_all_inbox(&mut self, cx: &mut Context<Self>) {
         let now = Instant::now();
         for item in &mut self.items {
-            if item.on_screen && item.exiting_screen.is_none() {
-                item.exiting_screen = Some(now);
+            if !item.in_inbox {
+                continue;
             }
             if !item.spec.is_sticky_decision() {
-                item.in_inbox = false;
+                item.remove_from_inbox(now);
+            } else {
+                item.begin_screen_exit(now);
             }
         }
         self.items.retain(|i| i.in_inbox || i.on_screen);
@@ -737,15 +767,41 @@ impl NotificationOverlay {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.invoke_action_inner(item_id, action_index, false, w, cx);
+    }
+
+    pub(crate) fn invoke_screen_action(
+        &mut self,
+        item_id: u64,
+        action_index: usize,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.invoke_action_inner(item_id, action_index, true, w, cx);
+    }
+
+    fn invoke_action_inner(
+        &mut self,
+        item_id: u64,
+        action_index: usize,
+        require_on_screen: bool,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let found = self
             .items
             .iter()
-            .find(|i| i.id == item_id && (i.in_inbox || i.exiting_screen.is_none()))
+            .find(|i| {
+                i.id == item_id
+                    && i.in_inbox
+                    && (!require_on_screen || i.is_active_on_screen())
+            })
             .and_then(|i| {
                 i.spec
                     .actions
                     .get(action_index)
-                    .map(|a| (a.callback.clone(), i.spec.keep_on_action))
+                    .and_then(|a| a.callback.clone())
+                    .map(|cb| (cb, i.spec.keep_on_action))
             });
         if let Some((cb, keep_on_action)) = found {
             if !keep_on_action {
@@ -831,7 +887,7 @@ impl NotificationOverlay {
         } else {
             (Some(time), None)
         };
-        let interactive = in_inbox || item.exiting_screen.is_none();
+        let interactive = in_inbox || item.is_active_on_screen();
         let is_read = in_inbox && item.read;
         let is_recovery = item.spec.keep_on_action;
         let has_failure = is_recovery && item.action_feedback.has_failure();
@@ -950,10 +1006,14 @@ impl NotificationOverlay {
                             } else {
                                 btn
                             };
-                            if interactive {
+                            if interactive && act.callback.is_some() {
                                 btn.on_press(cx.listener(move |s, _, w, cx| {
                                     cx.stop_propagation();
-                                    s.invoke_action(id, act_idx, w, cx);
+                                    if in_inbox {
+                                        s.invoke_action(id, act_idx, w, cx);
+                                    } else {
+                                        s.invoke_screen_action(id, act_idx, w, cx);
+                                    }
                                 }))
                             } else {
                                 btn.cursor_default()
@@ -1621,7 +1681,7 @@ mod tests {
         ActionCopyStatus, ActionFeedback, NotifAction, NotifCallback, NotifKind, NotificationItem,
         NotificationSpec, evict_index, inbox_placement,
     };
-    use std::{rc::Rc, time::Instant};
+    use std::{rc::Rc, sync::Arc, time::Instant};
 
     #[test]
     fn decision_notification_spec_limits_actions_to_two_and_sets_flags() {
@@ -1852,5 +1912,61 @@ mod tests {
         assert!(after_reset > ok0);
         assert!(!fb.clear(0, ok0));
         assert_eq!(fb.status(0), Some(ActionCopyStatus::Copied));
+    }
+
+    #[test]
+    fn evict_index_evicts_exiting_shells_before_live_inbox_items() {
+        let now = Instant::now();
+        let regular = NotificationItem::new(
+            1,
+            NotificationSpec::new("Live", "Keep me", NotifKind::Info),
+            now,
+        );
+        let mut exiting = NotificationItem::new(
+            2,
+            NotificationSpec::new("Gone", "Exiting", NotifKind::Security)
+                .key("gone")
+                .urgent(),
+            now,
+        );
+        exiting.remove_from_inbox(now);
+
+        assert_eq!(evict_index(&[regular, exiting]), Some(1));
+    }
+
+    #[test]
+    fn remove_from_inbox_releases_key_and_callbacks_while_preserving_exit_state() {
+        let now = Instant::now();
+        let later = now + std::time::Duration::from_millis(50);
+        let token = Arc::new(());
+        let token_cb = token.clone();
+        let cb: NotifCallback = Rc::new(move |_, _, _| {
+            let _strong = Arc::strong_count(&token_cb);
+        });
+        let mut item = NotificationItem::new(
+            7,
+            NotificationSpec::new("Danger", "Confirm", NotifKind::Security)
+                .key("danger-unit")
+                .urgent()
+                .action(NotifAction::danger("Delete", cb)),
+            now,
+        );
+
+        assert_eq!(Arc::strong_count(&token), 2);
+        assert!(item.is_active_on_screen());
+        assert!(item.matches_active_key("danger-unit"));
+
+        item.remove_from_inbox(now);
+        assert!(!item.in_inbox);
+        assert!(item.on_screen);
+        assert_eq!(item.exiting_screen, Some(now));
+        assert!(!item.is_active_on_screen());
+        assert!(!item.matches_active_key("danger-unit"));
+        assert!(item.spec.dedup_key.is_none());
+        assert!(item.spec.actions[0].callback.is_none());
+        assert_eq!(Arc::strong_count(&token), 1);
+
+        item.remove_from_inbox(later);
+        assert_eq!(item.exiting_screen, Some(now));
     }
 }
