@@ -626,12 +626,13 @@ class ImeLiveSession(
         }
     }
     private var knownDocumentRevision = ""
-    // One-shot (source, revision, text) suppression for a tail:pack row whose
+    // One-shot (source, input epoch, text) suppression for a tail:pack row whose
     // click-time authorization genuinely failed (review102 gap 3). Read and
-    // written only on the serial worker; cleared by a new source/revision so
+    // written only on the serial worker; cleared by a new source/epoch so
     // the row can reappear once the input actually changes.
-    private var packSuppressed: Triple<String, String, String>? = null
-    private var fuzzySuppressed: Pair<String, String>? = null
+    private var packSuppressed: Triple<String, Long, String>? = null
+    // Republish advances the draft revision even when the user made no edit.
+    private var fuzzySuppressed: Pair<String, Long>? = null
     @Volatile private var lastRows: List<ImeLiveRow> = emptyList()
     // Snapshot cache for the candidate hot path. Every value here was already
     // produced by a capture this actor performed for another purpose; nothing in
@@ -909,7 +910,7 @@ class ImeLiveSession(
         fun current() = !closed.get() && !blocked && event == epoch.get() && focused == focus.get() &&
             raw == source && revision == rev && lockedMenuEpoch != event &&
             listOf("session", "generation", "revision").all { original.has(it) && scope.optString(it) == original.getString(it) }
-        if (fuzzySuppressed == (source to rev)) return emptyList()
+        if (fuzzySuppressed == (source to event)) return emptyList()
         val seen = lastRows.mapTo(hashSetOf()) { it.text }
         val extra = mutableListOf<ImeLiveRow>()
         for (probe in probes.take(3)) {
@@ -1032,14 +1033,14 @@ class ImeLiveSession(
             if (row.id == "0" && learning && ink.isEmpty()) command(JSONObject().put("command", "capture_rejection").put("revision", row.revision).put("chosen", "0"), tolerate = true)
             val authorized = if (!row.id.startsWith("tail:")) row else authorizeTail(row, selectionEpoch, event) ?: run {
                 // Gap 3: a genuine authorization failure suppresses this exact
-                // (source, revision, text) pack row so the re-query below does
+                // (source, input epoch, text) pack row so the re-query below does
                 // not resurrect it in a click/fail loop. A stale rendered pack
                 // row (pack disabled after rendering, gap 2) needs no separate
                 // memory: localTerm no longer hits, so the re-query simply
                 // does not reinsert it. Ordinary tail:<n> rows are unaffected.
                 if (row.id == "tail:pack" && runCatching { decoder.localTerm(raw) }.getOrNull() == row.text)
-                    packSuppressed = Triple(raw, revision, row.text)
-                if (row.id.startsWith("tail:fuzzy:")) fuzzySuppressed = raw to revision
+                    packSuppressed = Triple(raw, selectionEpoch, row.text)
+                if (row.id.startsWith("tail:fuzzy:")) fuzzySuppressed = raw to selectionEpoch
                 if (selectionEpoch == epoch.get() && event == focus.get() && !blocked && !closed.get()) query(selectionEpoch)
                 return@enqueue
             }
@@ -1770,7 +1771,7 @@ class ImeLiveSession(
                         // click time. Gap 3: a still-identical suppressed triple
                         // is not reinserted.
                         val suppressed = packSuppressed
-                        if (suppressed != null && (suppressed.first != source || suppressed.second != revision || suppressed.third != term))
+                        if (suppressed != null && (suppressed.first != source || suppressed.second != event || suppressed.third != term))
                             packSuppressed = null
                         if (term != null && snapshot?.optString("revision") == revision &&
                             packSuppressed == null &&
@@ -1791,7 +1792,7 @@ class ImeLiveSession(
                             render(source, lastRows, "事务候选", event)
                         }
                         if (snapshot?.optString("revision") == revision) {
-                            if (fuzzySuppressed != (source to revision)) fuzzySuppressed = null
+                            if (fuzzySuppressed != (source to event)) fuzzySuppressed = null
                             val extra = fuzzyRows(source, event)
                             if (extra.isNotEmpty()) {
                                 lastRows = lastRows.take(3) + extra + lastRows.drop(3)
