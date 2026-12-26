@@ -580,6 +580,40 @@ fn lossless_roundtrip_preserves_unknown_fields_and_excludes_macos_local_keys() {
 }
 
 #[test]
+fn retiring_macos_asr_persists_across_credential_serialization_without_losing_other_fields() {
+    let retired = crate::build_identity::RETIRED_ASR_PROVIDERS;
+    for (providers, expected) in [
+        (serde_json::json!({}), ""),
+        (
+            serde_json::json!({"asr": {
+                "local-whisper": {"providerType": "local-whisper", "order": 0},
+                "cloud": {"providerType": "openai-compatible", "order": 1}
+            }}),
+            "cloud",
+        ),
+    ] {
+        let input = serde_json::json!({
+            "version": 2,
+            "active": {"asr": "local-whisper"},
+            "providers": providers,
+            "web_search": "synthetic-fixture"
+        });
+        let mut root = decode_single_credentials(&input.to_string()).unwrap();
+        migrate_channels(&mut root);
+        let mut metadata = credential_metadata(&root);
+        assert!(metadata.retire_asr_providers(retired));
+        apply_credential_metadata(&mut root, metadata).unwrap();
+        let encoded = serde_json::to_string(&clean_credentials(&root)).unwrap();
+        let mut restored = decode_single_credentials(&encoded).unwrap();
+        assert_eq!(restored.active.asr, expected);
+        assert!(restored.web_search.as_deref() == Some("synthetic-fixture"));
+        migrate_channels(&mut restored);
+        assert_eq!(restored.active.asr, expected);
+        assert!(!credential_metadata(&restored).retire_asr_providers(retired));
+    }
+}
+
+#[test]
 fn invalid_chunk_manifests_are_rejected_without_fallback() {
     for bad in [
         r#"{"openless_credentials_storage":"chunked","version":1,"chunks":0}"#,

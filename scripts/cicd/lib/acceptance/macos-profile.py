@@ -90,7 +90,8 @@ def test_keychain(executable, home, upgrade):
             raw = security("find-generic-password", *account, "-w", keychain)
             saved = json.loads(raw)
             assert saved["web_search"] == marker, "unrelated synthetic credential changed"
-            assert saved["active"]["asr"] != "local-whisper", "retired channel still active"
+            return saved["active"]["asr"] == ""
+        return True
 
     previous = security("default-keychain", "-d", "user", optional=True)
     security("create-keychain", "-p", password, keychain)
@@ -102,17 +103,36 @@ def test_keychain(executable, home, upgrade):
             data = {"version": 2, "active": {"asr": "local-whisper"}, "web_search": marker}
             security("add-generic-password", *account, "-w", json.dumps(data),
                      "-T", executable, "-T", tool, keychain)
+            assert not verify(), "test credential was not staged"
         yield verify
     finally:
-        if previous and Path(previous).exists():
-            security("default-keychain", "-d", "user", "-s", previous)
-        security("delete-keychain", keychain)
+        try:
+            if previous and Path(previous).exists():
+                security("default-keychain", "-d", "user", "-s", previous)
+        finally:
+            security("delete-keychain", keychain)
 
 
-def launch(executable, log, database):
+def startup_state(log):
+    data = log.read_bytes()
+    return {
+        "host": b"Startup Host " in data,
+        "core": b"Startup Core " in data,
+        "profile": b"Startup Data " in data,
+        "reading_keychain": b"[vault-access] macOS native read" in data,
+        "single_item": b"credential source: credentials.v2" in data,
+        "empty_vault": b"credential source: empty" in data,
+        "write_rejected": b"macOS primary write rejected" in data,
+        "credential_error": b"credential migration will retry" in data,
+        "startup_error": b"Core startup:" in data,
+    }
+
+
+def launch(executable, log, database, verify_credentials):
     assert not ENDPOINT.exists(), "unexpected existing single-instance endpoint"
+    env = dict(os.environ, RUST_LOG="warn,openless_ui::startup=debug,openless::persistence::credentials=info")
     with log.open("wb") as stderr:
-        process = subprocess.Popen([executable], stdout=subprocess.DEVNULL, stderr=stderr)
+        process = subprocess.Popen([executable], env=env, stdout=subprocess.DEVNULL, stderr=stderr)
     try:
         deadline = time.monotonic() + 35
         while True:
@@ -125,7 +145,19 @@ def launch(executable, log, database):
                 break
             time.sleep(0.2)
         owner = ENDPOINT.stat().st_ino
-        time.sleep(2)
+        # The store and instance socket exist before the startup worker finishes
+        # reading the Keychain. Let the credential worker reach its own deadline.
+        deadline = time.monotonic() + 60
+        while True:
+            state = startup_state(log)
+            if process.poll() is not None or state["credential_error"] or state["startup_error"]:
+                raise RuntimeError(f"application startup failed: {state}")
+            if state["core"] and verify_credentials():
+                print("PASS: application reached Core startup and credential checks", state)
+                break
+            if time.monotonic() >= deadline:
+                raise RuntimeError(f"application readiness or credential commit timed out: {state}")
+            time.sleep(0.5)
         for _ in range(5):
             subprocess.run([executable, "--cancel-dictation"], check=True, timeout=10)
             assert process.poll() is None, "the owning process exited during intent transfer"
@@ -154,8 +186,8 @@ def main(executable, root):
         fixture = seed(database) if profile == "beta2" else None
         with test_keychain(executable, home, bool(fixture)) as verify_credentials:
             for turn in range(2):
-                launch(executable, root / f"{profile}-{turn}.log", database)
-                verify_credentials()
+                launch(executable, root / f"{profile}-{turn}.log", database, verify_credentials)
+                assert verify_credentials(), "retired credential selection returned after exit"
                 with closing(sqlite3.connect(database.as_uri() + "?mode=ro", uri=True)) as db:
                     assert db.execute("PRAGMA integrity_check").fetchone() == ("ok",)
                     assert not db.execute("PRAGMA foreign_key_check").fetchall()
