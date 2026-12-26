@@ -57,4 +57,3 @@ static BOOL OLRemovePreviousGrant(BOOL manual) {
         return YES;
     }
 }
-

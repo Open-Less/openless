@@ -222,12 +222,9 @@ fn check_directory(dir: &Path, create: bool) -> io::Result<()> {
         return Err(invalid_store());
     }
     for path in dir.ancestors().collect::<Vec<_>>().into_iter().rev() {
-        #[cfg(target_os = "macos")]
-        if path == Path::new("/var") && fs::canonicalize(path)? == Path::new("/private/var") {
-            continue;
-        }
         match fs::symlink_metadata(path) {
             Ok(m) if m.is_dir() => {}
+            Ok(m) if m.file_type().is_symlink() && fs::is_system_directory_alias(path)? => {}
             Err(e) if create && e.kind() == io::ErrorKind::NotFound => {
                 fs::create_private_directory(path)?;
                 if !fs::symlink_metadata(path)?.is_dir() { return Err(invalid_store()); }
@@ -260,12 +257,26 @@ fn write_copy_manifest(dir: &Path, manifest: &CopyManifest) -> io::Result<()> {
     }
     let bytes = serde_json::to_vec(manifest)?;
     if bytes.len() > 512 * 1024 { return Err(invalid_store()); }
-    fs::atomic_write(&dir.join(format!(".{}.next", uuid::Uuid::new_v4())), &path, &bytes)
+    let staging = dir.join(format!(".{}.next", uuid::Uuid::new_v4()));
+    let mut file = fs::create_private_file(&staging)?;
+    let written = file.write_all(&bytes).and_then(|_| file.sync_all());
+    drop(file);
+    let result = written.and_then(|_| fs::rename(&staging, &path));
+    if result.is_err() {
+        remove_unchanged(&staging, &fingerprint(&bytes));
+    }
+    result
 }
 
 fn fingerprint(bytes: &[u8]) -> String {
     use sha2::{Digest, Sha256};
     hex::encode(Sha256::digest(bytes))
+}
+
+fn remove_unchanged(path: &Path, hash: &str) -> bool {
+    is_regular_small_file(path, MAX_BYTES)
+        && fs::read(path).is_ok_and(|bytes| fingerprint(&bytes) == hash)
+        && fs::remove_file(path).is_ok()
 }
 
 fn clear_flat_owned_files(dir: &Path, manifest: &CopyManifest) -> usize {
@@ -275,10 +286,7 @@ fn clear_flat_owned_files(dir: &Path, manifest: &CopyManifest) -> usize {
         let Some(n) = stem.strip_prefix("copy").and_then(|s| s.parse::<u32>().ok()) else { continue; };
         if stem != format!("copy{n}") || ext.is_empty() || !ext.bytes().all(|b| b.is_ascii_alphanumeric()) { continue; }
         let path = dir.join(name);
-        if is_regular_small_file(&path, MAX_BYTES)
-            && fs::read(&path).is_ok_and(|bytes| fingerprint(&bytes) == *hash)
-            && fs::remove_file(&path).is_ok()
-        {
+        if remove_unchanged(&path, hash) {
             removed += 1;
         }
     }
@@ -365,15 +373,27 @@ impl ReferenceStore {
                 let path = dir.join(&filename);
                 match fs::create_private_file(&path) {
                     Ok(mut file) => {
-                        file.write_all(bytes)?;
                         manifest.next_sequence = n.saturating_add(1);
                         // Images and file attachments can outlive OpenLess as editor URLs.
                         if temporary {
                             manifest.temporary.insert(filename, fingerprint(bytes));
                         } else {
+                            manifest.temporary.remove(&filename);
                             manifest.durable_sequence = manifest.next_sequence;
                         }
-                        write_copy_manifest(dir, &manifest)?;
+                        // Record ownership before filling the exclusive reservation so a
+                        // restart can reclaim completed temporary writes after a crash.
+                        if let Err(error) = write_copy_manifest(dir, &manifest) {
+                            drop(file);
+                            remove_unchanged(&path, &fingerprint(&[]));
+                            return Err(error);
+                        }
+                        let written = file.write_all(bytes).and_then(|_| file.sync_all());
+                        drop(file);
+                        if let Err(error) = written {
+                            remove_unchanged(&path, &fingerprint(bytes));
+                            return Err(error);
+                        }
                         return Ok(path);
                     }
                     Err(err) if err.kind() == io::ErrorKind::AlreadyExists => {
@@ -1110,6 +1130,40 @@ mod tests {
         assert_eq!(fs::read(foreign).unwrap(), b"private");
         drop(restarted);
         fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    fn references_failed_manifest_publication_releases_only_its_reservation() {
+        let root = std::env::temp_dir().join(format!("refs-{}", uuid::Uuid::new_v4()));
+        let store = ReferenceStore::for_process(root.clone()).unwrap();
+        let foreign = root.join("copy1.txt");
+        fs::write(&foreign, b"mine").unwrap();
+        let mut manifest = read_copy_manifest(&root).unwrap();
+        let padding = 512 * 1024 - serde_json::to_vec(&manifest).unwrap().len() - 32;
+        manifest.temporary.insert("x".repeat(padding), String::new());
+        write_copy_manifest(&root, &manifest).unwrap();
+        let before = fs::read(root.join(COPY_MANIFEST)).unwrap();
+        assert!(ReferenceStore::write_bytes(&root, 1, "txt", b"temporary").is_err());
+        assert!(!root.join("copy2.txt").exists());
+        assert_eq!(fs::read(&foreign).unwrap(), b"mine");
+        assert_eq!(fs::read(root.join(COPY_MANIFEST)).unwrap(), before);
+        drop(store);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn references_durable_reuse_cancels_stale_temporary_ownership() {
+        let root = std::env::temp_dir().join(format!("refs-{}", uuid::Uuid::new_v4()));
+        let store = ReferenceStore::for_process(root.clone()).unwrap();
+        let mut manifest = read_copy_manifest(&root).unwrap();
+        manifest.temporary.insert("copy1.png".into(), fingerprint(b"same"));
+        write_copy_manifest(&root, &manifest).unwrap();
+        let path = ReferenceStore::store_bytes(&root, 1, "png", b"same", false).unwrap();
+        drop(store);
+        let restarted = ReferenceStore::for_process(root.clone()).unwrap();
+        assert_eq!(fs::read(path).unwrap(), b"same");
+        drop(restarted);
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

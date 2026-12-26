@@ -533,3 +533,77 @@ fn missing_selection_readback_does_not_authorize_deletion() {
     assert!(ax.set_text_calls.is_empty());
     assert_eq!(ax.text, "prevnewsuffix");
 }
+
+fn wait_for_caret_delivery(
+    start: usize,
+    expected: usize,
+    read: impl FnMut() -> Option<(usize, isize)>,
+    elapsed: impl FnMut() -> Duration,
+    pause: impl FnMut(),
+) -> KeyboardDeliveryOutcome {
+    wait_for_echo_delivery(start, expected, read, || true, elapsed, pause)
+}
+
+#[test]
+fn caret_can_precede_text_but_cannot_confirm_missing_text() {
+    for (delay, outcome) in [
+        (100, KeyboardDeliveryOutcome::Delivered),
+        (500, KeyboardDeliveryOutcome::NoProgress),
+    ] {
+        let clock = Cell::new(Duration::ZERO);
+        assert_eq!(
+            wait_for_echo_delivery(
+                0,
+                2,
+                || Some((2, 0)),
+                || clock.get() >= Duration::from_millis(delay),
+                || clock.get(),
+                || clock.set(clock.get() + Duration::from_millis(10)),
+            ),
+            outcome
+        );
+        assert_eq!(clock.get(), Duration::from_millis(delay.min(250)));
+    }
+}
+
+#[test]
+fn pending_echo_stops_on_target_loss_selection_or_caret_regression() {
+    for changed in [None, Some((2, 1)), Some((1, 0)), Some((3, 0))] {
+        let mut samples = [Some((2, 0)), changed].into_iter();
+        let mut checks = 0;
+        assert_eq!(
+            wait_for_echo_delivery(
+                0,
+                2,
+                || samples.next().unwrap(),
+                || {
+                    checks += 1;
+                    false
+                },
+                || Duration::ZERO,
+                || {},
+            ),
+            KeyboardDeliveryOutcome::Unavailable
+        );
+        assert_eq!(checks, 1);
+    }
+}
+
+#[test]
+fn late_matching_text_cannot_extend_the_total_deadline() {
+    let clock = Cell::new(Duration::ZERO);
+    assert_eq!(
+        wait_for_echo_delivery(
+            0,
+            2,
+            || Some((2, 0)),
+            || {
+                clock.set(DELIVERY_TOTAL_BUDGET);
+                true
+            },
+            || clock.get(),
+            || panic!("deadline already elapsed"),
+        ),
+        KeyboardDeliveryOutcome::TimedOut
+    );
+}

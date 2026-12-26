@@ -89,6 +89,9 @@ pub fn read_to_string(path: impl AsRef<Path>) -> io::Result<String> {
 pub fn read_dir(path: impl AsRef<Path>) -> io::Result<ReadDir> {
     filesystem()?.read_dir(path.as_ref())
 }
+pub fn is_system_directory_alias(path: &Path) -> io::Result<bool> {
+    filesystem()?.is_system_directory_alias(path)
+}
 pub fn symlink_metadata(path: impl AsRef<Path>) -> io::Result<Metadata> {
     filesystem()?.symlink_metadata(path.as_ref())
 }

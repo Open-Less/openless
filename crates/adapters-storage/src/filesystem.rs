@@ -153,6 +153,10 @@ impl FileSystemPort for LocalFileSystem {
         }
         Ok(metadata(value))
     }
+    #[cfg(target_os = "macos")]
+    fn is_system_directory_alias(&self, path: &Path) -> io::Result<bool> {
+        Ok(path == Path::new("/var") && fs::canonicalize(path)? == Path::new("/private/var"))
+    }
     fn create_dir_all(&self, path: &Path) -> io::Result<()> {
         fs::create_dir_all(path)
     }
@@ -287,6 +291,15 @@ impl FileSystemPort for LocalFileSystem {
     fn exists(&self, path: &Path) -> io::Result<bool> {
         path.try_exists()
     }
+}
+
+#[cfg(all(test, target_os = "macos"))]
+#[test]
+fn only_the_system_var_alias_is_trusted() {
+    let fs = LocalFileSystem;
+    assert!(fs.is_system_directory_alias(Path::new("/var")).unwrap());
+    assert!(!fs.is_system_directory_alias(Path::new("/var/folders")).unwrap());
+    assert!(!fs.is_system_directory_alias(Path::new("/tmp/var")).unwrap());
 }
 
 #[cfg(all(test, unix))]

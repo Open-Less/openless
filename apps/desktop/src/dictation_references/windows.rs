@@ -82,7 +82,8 @@ pub(super) fn copy_root(local: &std::path::Path) -> std::io::Result<std::path::P
         return Err(io::ErrorKind::InvalidInput.into());
     }
     let parent = local.join("OpenLess").join("References");
-    for path in parent.ancestors().collect::<Vec<_>>().into_iter().rev() {
+    let root = parent.join("copy");
+    for path in root.ancestors().collect::<Vec<_>>().into_iter().rev() {
         if path.starts_with(local) && path != local {
             match fs::create_dir(path) {
                 Err(e) if e.kind() != io::ErrorKind::AlreadyExists => return Err(e),
@@ -93,14 +94,14 @@ pub(super) fn copy_root(local: &std::path::Path) -> std::io::Result<std::path::P
         if !meta.is_dir() || meta.file_attributes() & 0x400 != 0 {
             return Err(io::ErrorKind::PermissionDenied.into());
         }
-        if path == parent && meta.file_attributes() & 2 == 0 {
+        if (path == parent || path == root) && meta.file_attributes() & 2 == 0 {
             let wide: Vec<_> = path.as_os_str().encode_wide().chain([0]).collect();
             if unsafe { SetFileAttributesW(wide.as_ptr(), meta.file_attributes() | 2) } == 0 {
                 return Err(io::Error::last_os_error());
             }
         }
     }
-    Ok(parent.join("copy"))
+    Ok(root)
 }
 
 #[cfg(test)]
@@ -113,6 +114,7 @@ fn references_windows_hidden_parent_and_uri_round_trip() {
     std::fs::create_dir(&local).unwrap();
     let root = copy_root(&local).unwrap();
     assert_eq!(root, local.join(r"OpenLess\References\copy"));
+    assert_ne!(root.metadata().unwrap().file_attributes() & 2, 0);
     assert_ne!(root.parent().unwrap().metadata().unwrap().file_attributes() & 2, 0);
     let store = ReferenceStore::for_process(root.clone()).unwrap();
     let mut collector = Collector::default();

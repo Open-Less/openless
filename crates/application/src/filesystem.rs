@@ -161,6 +161,10 @@ pub trait FileSystemPort: Send + Sync {
     fn open(&self, path: &Path, options: &OpenOptions) -> std::io::Result<File>;
     fn read_dir(&self, path: &Path) -> std::io::Result<ReadDir>;
     fn symlink_metadata(&self, path: &Path) -> std::io::Result<Metadata>;
+    /// Only immutable system aliases may stand in for a physical directory.
+    fn is_system_directory_alias(&self, _path: &Path) -> std::io::Result<bool> {
+        Ok(false)
+    }
     fn create_dir_all(&self, path: &Path) -> std::io::Result<()>;
     fn create_dir(&self, path: &Path) -> std::io::Result<()>;
     fn remove_dir(&self, path: &Path) -> std::io::Result<()>;
