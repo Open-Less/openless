@@ -461,7 +461,7 @@ assert mod.tag_version("v2.0.3-Beta.6-tauri") == "2.0.3-Beta.6"
     process.stdout.write = originalStdoutWrite;
   }
   const iosPlan = iosDryRun.join('');
-  assert.match(iosPlan, /swift test --package-path apps\/ios\/Packages\/OpenLessShared/);
+  assert.match(iosPlan, /swift test --package-path apps\/ios\/Packages\/OpenLessShared --no-parallel/);
   assert.match(iosPlan, /cargo test --manifest-path platforms\/ios-host\/Cargo\.toml/);
   assert.match(iosPlan, /cargo test --manifest-path Cargo\.toml/);
   assert.match(iosPlan, /bash scripts\/test-audio\.sh/);

@@ -243,7 +243,8 @@ export function checkIos({ dryRun = false, env = process.env, mode = 'test', ski
     title: 'Prepare isolated iOS mobile Core',
   });
 
-  runCommand('swift', ['test', '--package-path', 'apps/ios/Packages/OpenLessShared'], {
+  // The Darwin probes assert wall-clock deadlines. Keep them independent of the mailbox stress suite.
+  runCommand('swift', ['test', '--package-path', 'apps/ios/Packages/OpenLessShared', '--no-parallel'], {
     cwd: REPO_ROOT,
     env: cargoEnv,
     dryRun,

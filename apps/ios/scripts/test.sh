@@ -10,7 +10,8 @@ if [ "$SUITE" = unit ] || [ "$SUITE" = all ]; then
   python3 "$ROOT/scripts/prepare-core.py"
   export RUSTC="$(rustup which --toolchain 1.99.0 rustc)"
   export RUSTDOC="$(rustup which --toolchain 1.99.0 rustdoc)"
-  swift test --package-path "$ROOT/Packages/OpenLessShared"
+  # Keep the real Darwin deadline probes out of concurrent SQLite stress tests.
+  swift test --package-path "$ROOT/Packages/OpenLessShared" --no-parallel
   rustup run 1.99.0 cargo test --manifest-path "$ROOT/../../platforms/ios-host/Cargo.toml" -p openless-ios-host --lib --locked
   "$ROOT/scripts/test-rime.sh"
   bash "$ROOT/scripts/test-rime-vocabulary.sh"
