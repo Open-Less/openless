@@ -2516,10 +2516,10 @@ dependencies = [
 [[package]]
 name = "micyou-dsp"
 version = "0.1.0"
-source = "git+https://github.com/aeoform/openless.git?rev=e4dbf87461bc761f24b7513ca434c244f66d0e92#e4dbf87461bc761f24b7513ca434c244f66d0e92"
+source = "git+https://github.com/aeoform/openless.git?rev=9275a52a04296d9470afcaa8db39b5992888ba5c#9275a52a04296d9470afcaa8db39b5992888ba5c"
 dependencies = [
  "log",
- "micyou-infer 0.1.0 (git+https://github.com/aeoform/openless.git?rev=e4dbf87461bc761f24b7513ca434c244f66d0e92)",
+ "micyou-infer 0.1.0 (git+https://github.com/aeoform/openless.git?rev=9275a52a04296d9470afcaa8db39b5992888ba5c)",
  "nnnoiseless",
  "rustfft",
  "serde",
@@ -2532,7 +2532,7 @@ version = "0.1.0"
 [[package]]
 name = "micyou-infer"
 version = "0.1.0"
-source = "git+https://github.com/aeoform/openless.git?rev=e4dbf87461bc761f24b7513ca434c244f66d0e92#e4dbf87461bc761f24b7513ca434c244f66d0e92"
+source = "git+https://github.com/aeoform/openless.git?rev=9275a52a04296d9470afcaa8db39b5992888ba5c#9275a52a04296d9470afcaa8db39b5992888ba5c"
 
 [[package]]
 name = "mime"
@@ -3091,7 +3091,7 @@ dependencies = [
 [[package]]
 name = "openless-core"
 version = "0.1.0"
-source = "git+https://github.com/aeoform/openless.git?rev=e4dbf87461bc761f24b7513ca434c244f66d0e92#e4dbf87461bc761f24b7513ca434c244f66d0e92"
+source = "git+https://github.com/aeoform/openless.git?rev=9275a52a04296d9470afcaa8db39b5992888ba5c#9275a52a04296d9470afcaa8db39b5992888ba5c"
 dependencies = [
  "anyhow",
  "argon2",
@@ -3109,7 +3109,7 @@ dependencies = [
  "log",
  "md-5 0.11.0",
  "memmap2",
- "micyou-dsp 0.1.0 (git+https://github.com/aeoform/openless.git?rev=e4dbf87461bc761f24b7513ca434c244f66d0e92)",
+ "micyou-dsp 0.1.0 (git+https://github.com/aeoform/openless.git?rev=9275a52a04296d9470afcaa8db39b5992888ba5c)",
  "num-bigint",
  "num-rational",
  "num-traits",
@@ -3150,7 +3150,7 @@ dependencies = [
  "hex",
  "log",
  "openless-core 0.1.0",
- "openless-core 0.1.0 (git+https://github.com/aeoform/openless.git?rev=e4dbf87461bc761f24b7513ca434c244f66d0e92)",
+ "openless-core 0.1.0 (git+https://github.com/aeoform/openless.git?rev=9275a52a04296d9470afcaa8db39b5992888ba5c)",
  "rcgen",
  "rustls",
  "serde",
@@ -3164,7 +3164,7 @@ dependencies = [
 [[package]]
 name = "openless-ime-engine"
 version = "0.1.0"
-source = "git+https://github.com/aeoform/openless.git?rev=e4dbf87461bc761f24b7513ca434c244f66d0e92#e4dbf87461bc761f24b7513ca434c244f66d0e92"
+source = "git+https://github.com/aeoform/openless.git?rev=9275a52a04296d9470afcaa8db39b5992888ba5c#9275a52a04296d9470afcaa8db39b5992888ba5c"
 
 [[package]]
 name = "openless-linux-host"
