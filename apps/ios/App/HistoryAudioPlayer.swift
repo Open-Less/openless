@@ -76,9 +76,7 @@ final class HistoryAudioPlayer: NSObject, ObservableObject, AVAudioPlayerDelegat
     } catch is CancellationError {
       return
     } catch {
-      if playbackRevision == revision {
-        self.error = error.localizedDescription
-      }
+      finishFailedStart(revision: revision, message: error.localizedDescription)
       return
     }
 
@@ -99,9 +97,7 @@ final class HistoryAudioPlayer: NSObject, ObservableObject, AVAudioPlayerDelegat
 
       guard audioPlayer.play() else {
         audioPlayer.stop()
-        if playbackRevision == revision {
-          error = String(localized: "无法播放此录音")
-        }
+        finishFailedStart(revision: revision, message: String(localized: "无法播放此录音"))
         await audioSession.release(lease)
         return
       }
@@ -114,11 +110,18 @@ final class HistoryAudioPlayer: NSObject, ObservableObject, AVAudioPlayerDelegat
       error = nil
       startTimer()
     } catch {
-      if playbackRevision == revision {
-        self.error = error.localizedDescription
-      }
+      finishFailedStart(revision: revision, message: error.localizedDescription)
       await audioSession.release(lease)
     }
+  }
+
+  private func finishFailedStart(revision: UInt64, message: String) {
+    guard playbackRevision == revision else { return }
+    // The user can retry as soon as the error is visible, even while the
+    // coordinator is still deactivating the failed request's audio session.
+    playbackRevision &+= 1
+    startTask = nil
+    error = message
   }
 
   private func handleSessionRevoked(
@@ -169,8 +172,8 @@ final class HistoryAudioPlayer: NSObject, ObservableObject, AVAudioPlayerDelegat
       guard let self, let current = self.player, ObjectIdentifier(current) == finishedID else {
         return
       }
-      if !flag { self.error = String(localized: "无法播放此录音") }
       self.stop()
+      if !flag { self.error = String(localized: "无法播放此录音") }
     }
   }
 
@@ -181,8 +184,8 @@ final class HistoryAudioPlayer: NSObject, ObservableObject, AVAudioPlayerDelegat
       guard let self, let current = self.player, ObjectIdentifier(current) == failedID else {
         return
       }
-      self.error = message
       self.stop()
+      self.error = message
     }
   }
 }
