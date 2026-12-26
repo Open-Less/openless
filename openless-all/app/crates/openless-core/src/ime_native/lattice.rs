@@ -1046,9 +1046,24 @@ pub(super) fn search(req: &Request<'_>, lex: &impl Lexicon, cache: &mut Cache) -
         && req.raw.bytes().all(|b| b.is_ascii_lowercase())
         && !phonetic::legally_segmented(req.raw.as_bytes());
     let mut choices = Vec::new();
+    let limit = cap * 2;
+    let mut reserved = None;
     for (at, beam) in graph.into_iter().enumerate().rev() {
+        let eligible = reserved.is_none()
+            && at > n / 2 && at < n && at <= 6
+            && req.stamp.mode == Mode::Keys(Scheme::Full)
+            && req.locked_prefix.is_empty() && req.touches.is_empty()
+            && req.raw.bytes().all(|b| b.is_ascii_lowercase());
+        let mut first = None;
         let mut rows = Vec::new();
         for path in beam {
+            if eligible && first.is_none() && path.first_end == at
+                && path.tier == phonetic::EXACT && !path.completion
+                && matches!(path.last, Some((_, Kind::Pinyin)))
+                && is_pure_han_choice(&path.text) && path.text.chars().count() == 1
+            {
+                first = path.text.chars().next();
+            }
             if at == n
                 && covered
                 && path.tier == phonetic::CORRECTED
@@ -1072,6 +1087,7 @@ pub(super) fn search(req: &Request<'_>, lex: &impl Lexicon, cache: &mut Cache) -
             }
         }
         // Beams already arrive in descending consumed-span order.
+        let span_start = choices.len();
         choices.extend(rank_span(
             rows,
             at,
@@ -1082,9 +1098,19 @@ pub(super) fn search(req: &Request<'_>, lex: &impl Lexicon, cache: &mut Cache) -
         ));
         // Continue through the short spans even after the main pool fills.
         // The graph has already been decoded, so this adds no search probes.
-        if choices.len() >= cap * 2 && at > n / 2 {
-            choices.truncate(cap * 2);
+        if choices.len() > limit && at > n / 2 {
+            // Hold one exact first syllable outside successive cuts until
+            // all longer spans are processed. Final quotas still apply.
+            if let Some(ch) = first.filter(|_| phonetic::legally_segmented(&req.raw.as_bytes()[at..])) {
+                reserved = choices[span_start.max(limit)..].iter().find(|c| {
+                    c.source == Kind::Pinyin && !c.completion && c.text.chars().eq([ch])
+                }).cloned();
+            }
+            choices.truncate(limit);
         }
+    }
+    if let Some(single) = reserved {
+        choices.insert(limit, single);
     }
     if let Some(i) = alternate
         .and_then(|text| {

@@ -382,13 +382,39 @@ impl NativeImeEngine {
         // onto the first page behind the shorter-syllable reading.
         let leader = entry_leader;
         let raw_len = raw.len();
-        let preferred = Self::reserve_readings(
+        // Validate the actual reading, not just its length: corrected paths
+        // can consume the same bytes as an exact first syllable.
+        let first = reply.choices.iter().find(|c| {
+            let end = c.bytes.end;
+            if c.source != Kind::Pinyin || c.completion || c.bytes.start != 0
+                || end <= raw_len / 2 || end >= raw_len || end > 6
+                || c.text.chars().count() != 1
+            {
+                return false;
+            }
+            let (head, tail) = raw.split_at(end);
+            syllables.contains(&head) && phonetic::legally_segmented(tail.as_bytes())
+                && self.dictionary.packs().filter(|p| p.kind == Kind::Pinyin).any(|p| {
+                    head.bytes().try_fold(p.root(), |node, b| node.child(b))
+                        .is_some_and(|node| node.postings().any(|(word, _)| word == c.text))
+                })
+        }).cloned();
+        let mut preferred = Self::reserve_readings(
             reply,
             hits.into_iter()
                 .map(|(_, std::cmp::Reverse(score), text)| (score, text)),
             true,
             10,
         );
+        // Yield only a reserved completion, never a finished word or literal.
+        if let Some(single) = first.filter(|s| !reply.choices.iter().any(|c| c.id == s.id)) {
+            if let Some(i) = reply.choices.iter().rposition(|c| {
+                c.completion && preferred.contains(&c.id.0)
+            }) {
+                preferred.remove(&reply.choices.remove(i).id.0);
+                reply.choices.push(single);
+            }
+        }
         let mut leader_id = None;
         if let Some(text) = leader {
             if let Some(at) = reply.choices.iter().position(|c| {
@@ -1013,6 +1039,37 @@ impl Reply {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tail_completion_yields_only_to_a_verified_first_reading() {
+        use super::super::tests::fixture;
+        let pack = fixture(Kind::Pinyin, &[
+            ("shang dian", "商店", 900), ("shang diao", "上调", 800),
+            ("shang", "上", 100), ("di", "地", 100),
+        ]);
+        let mut engine = NativeImeEngine::new(Mode::Keys(Scheme::Full), vec![pack]).unwrap();
+        for (text, keep) in [("上", true), ("山", false)] {
+            let scope = ImeTransaction::new(SessionId(448)).scope();
+            let policy = PrivacyPolicy { field: FieldKind::Normal, allow_personalization: false };
+            let mut reply = engine.generate_text("shangdi", "", scope, policy).unwrap();
+            reply.choices = (1..=20).map(|i| Choice {
+                id: CandidateId(i),
+                text: if i == 20 { text.into() } else { format!("词{i}") },
+                bytes: 0..if i == 20 { 5 } else { 7 },
+                source: Kind::Pinyin,
+                score: -100,
+                completion: false,
+            }).collect();
+            let (preferred, _) = engine.tail_syllable_words(&mut reply, None);
+            assert!(!preferred.is_empty());
+            assert_eq!(reply.choices.len(), lattice::MAX_CHOICES);
+            assert_eq!(reply.choices.iter().any(|c| c.id == CandidateId(20)
+                && c.bytes == (0..5) && c.text == text && !c.completion), keep);
+            let ids: HashSet<_> = reply.choices.iter().map(|c| c.id.0).collect();
+            assert_eq!(ids.len(), reply.choices.len());
+            assert!(preferred.is_subset(&ids));
+        }
+    }
 
     #[test]
     fn phrase_evidence_is_specific_to_the_reading() {
