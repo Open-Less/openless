@@ -418,7 +418,14 @@ if (sub === 'tree') {
 
   const names = new Set(manifest.map((entry) => entry.name));
   assert.ok(names.has('openless-ios-host'), 'iOS manifest must include openless-ios-host');
-  assert.ok(names.has('openless-core'), 'iOS manifest must include openless-core');
+  for (const name of ['openless-core', 'openless-sync-client', 'openless-sync-protocol', 'jiff']) {
+    assert.ok(names.has(name), `Missing iOS dependency attribution for ${name}`);
+  }
+  const appLicense = sha256(readFileSync(join(REPO_ROOT, 'LICENSE')));
+  for (const entry of manifest.filter((pkg) => pkg.name.startsWith('openless-'))) {
+    assert.equal(entry.license, 'AGPL-3.0-only');
+    assert.deepEqual(entry.files, [{ file: '../OpenLess-LICENSE.txt', sha256: appLicense }]);
+  }
   for (const leaked of [
     'image',
     'lopdf',
@@ -508,7 +515,8 @@ if (process.env.OPENLESS_TEST_LIVE_CARGO === '1') {
       '--offline', '--output', iosOut,
     ], { cwd: REPO_ROOT, env, stdio: 'pipe' });
     const iosManifest = readFileSync(join(iosOut, 'manifest.json'), 'utf8');
-    assert.ok(JSON.parse(iosManifest).some(({ name }) => name === 'openless-ios-host'));
+    const committed = readFileSync(join(REPO_ROOT, 'apps/ios/Resources/Licenses/Rust/manifest.json'), 'utf8');
+    assert.deepEqual(JSON.parse(iosManifest), JSON.parse(committed), 'Regenerate the iOS Rust notices after graph changes');
     assert.ok(!iosManifest.includes(REPO_ROOT) && !iosManifest.includes(homedir()));
     assert.ok(!iosManifest.includes(liveTemp));
 

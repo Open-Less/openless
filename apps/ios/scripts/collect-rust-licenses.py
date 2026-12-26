@@ -106,7 +106,13 @@ def main(argv=None):
             key_prefix = f"{key_prefix}-{source_tag}"
 
         files = []
-        if package["name"] in ("openless-core", "openless-ios-host"):
+        # Only first-party workspace code is covered by the root license.
+        if (
+            package["source_key"].startswith(("path:crates/", "path:platforms/"))
+            and package["name"].startswith("openless-")
+            and package["license"] == "AGPL-3.0-only"
+            and not package.get("license_file")
+        ):
             files = [{"file": "../OpenLess-LICENSE.txt", "sha256": openless_license_sha256}]
         else:
             sources = []

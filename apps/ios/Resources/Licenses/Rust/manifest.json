@@ -392,18 +392,6 @@
     ]
   },
   {
-    "name": "chrono",
-    "version": "0.4.46",
-    "license": "MIT OR Apache-2.0",
-    "repository": "https://github.com/chronotope/chrono",
-    "files": [
-      {
-        "file": "chrono-0.4.46-LICENSE.txt.txt",
-        "sha256": "946c9835d8034d24404f8cfec5f4654cee5dad17e944afc3d06d742cf2882831"
-      }
-    ]
-  },
-  {
     "name": "cipher",
     "version": "0.5.2",
     "license": "MIT OR Apache-2.0",
@@ -696,6 +684,22 @@
       {
         "file": "der-0.8.3-LICENSE-MIT.txt",
         "sha256": "73b9dc2e79c7308998dd30296e073aefaefb944a68fb89aa412c23c0edcabcaa"
+      }
+    ]
+  },
+  {
+    "name": "deranged",
+    "version": "0.5.9",
+    "license": "MIT OR Apache-2.0",
+    "repository": "https://github.com/jhpratt/deranged",
+    "files": [
+      {
+        "file": "deranged-0.5.9-LICENSE-Apache.txt",
+        "sha256": "edd65bdd88957a205c47d53fa499eed8865a70320f0f03f6391668cb304ea376"
+      },
+      {
+        "file": "deranged-0.5.9-LICENSE-MIT.txt",
+        "sha256": "231c837c45eb53f108fb48929e488965bc4fcc14e9ea21d35f50e6b99d98685b"
       }
     ]
   },
@@ -1206,6 +1210,22 @@
     ]
   },
   {
+    "name": "hkdf",
+    "version": "0.13.0",
+    "license": "MIT OR Apache-2.0",
+    "repository": "https://github.com/RustCrypto/KDFs/",
+    "files": [
+      {
+        "file": "hkdf-0.13.0-LICENSE-APACHE.txt",
+        "sha256": "59013a5c8d3a19c26a457579105915a5d51bb0c09d579f8cdedf12e4203c3018"
+      },
+      {
+        "file": "hkdf-0.13.0-LICENSE-MIT.txt",
+        "sha256": "d288f9c9b4590446ec18c22ead8f8b5a12a3d4025b68f62dc9015063eb9cca69"
+      }
+    ]
+  },
+  {
     "name": "hmac",
     "version": "0.13.0",
     "license": "MIT OR Apache-2.0",
@@ -1334,22 +1354,6 @@
       {
         "file": "hyper-util-0.1.22-LICENSE.txt",
         "sha256": "9e0a97848ea543aef745c98e84fde696a9a3e0735538f6daefdd3cb1942effc1"
-      }
-    ]
-  },
-  {
-    "name": "iana-time-zone",
-    "version": "0.1.65",
-    "license": "MIT OR Apache-2.0",
-    "repository": "https://github.com/strawlab/iana-time-zone",
-    "files": [
-      {
-        "file": "iana-time-zone-0.1.65-LICENSE-APACHE.txt",
-        "sha256": "696759d65dfe558ff7d9f031c76db19ec5c0767470fb67c4e8d990820d1e99c9"
-      },
-      {
-        "file": "iana-time-zone-0.1.65-LICENSE-MIT.txt",
-        "sha256": "da28ccc6b158fc2d8cccc74e99794b1cff1d29bd7bbeb019442fcf0c04c6cad9"
       }
     ]
   },
@@ -1534,6 +1538,46 @@
     ]
   },
   {
+    "name": "jiff",
+    "version": "1.1.1",
+    "license": "Unlicense OR MIT",
+    "repository": "https://github.com/BurntSushi/jiff",
+    "files": [
+      {
+        "file": "jiff-1.1.1-COPYING.txt",
+        "sha256": "01c266bced4a434da0051174d6bee16a4c82cf634e2679b6155d40d75012390f"
+      },
+      {
+        "file": "jiff-1.1.1-LICENSE-MIT.txt",
+        "sha256": "0f96a83840e146e43c0ec96a22ec1f392e0680e6c1226e6f3ba87e0740af850f"
+      },
+      {
+        "file": "jiff-1.1.1-UNLICENSE.txt",
+        "sha256": "7e12e5df4bae12cb21581ba157ced20e1986a0508dd10d0e8a4ab9a4cf94e85c"
+      }
+    ]
+  },
+  {
+    "name": "jiff-core",
+    "version": "1.1.1",
+    "license": "Unlicense OR MIT",
+    "repository": "https://github.com/BurntSushi/jiff",
+    "files": [
+      {
+        "file": "jiff-core-1.1.1-COPYING.txt",
+        "sha256": "01c266bced4a434da0051174d6bee16a4c82cf634e2679b6155d40d75012390f"
+      },
+      {
+        "file": "jiff-core-1.1.1-LICENSE-MIT.txt",
+        "sha256": "0f96a83840e146e43c0ec96a22ec1f392e0680e6c1226e6f3ba87e0740af850f"
+      },
+      {
+        "file": "jiff-core-1.1.1-UNLICENSE.txt",
+        "sha256": "7e12e5df4bae12cb21581ba157ced20e1986a0508dd10d0e8a4ab9a4cf94e85c"
+      }
+    ]
+  },
+  {
     "name": "jsonwebtoken",
     "version": "12.0.0",
     "license": "MIT",
@@ -1542,6 +1586,38 @@
       {
         "file": "jsonwebtoken-12.0.0-LICENSE.txt",
         "sha256": "a8012be84ea176195305bfb4e9109ed6f28860a8e697bc50302e75c2040813f3"
+      }
+    ]
+  },
+  {
+    "name": "keccak",
+    "version": "0.2.2",
+    "license": "Apache-2.0 OR MIT",
+    "repository": "https://github.com/RustCrypto/sponges",
+    "files": [
+      {
+        "file": "keccak-0.2.2-LICENSE-APACHE.txt",
+        "sha256": "a9040321c3712d8fd0b09cf52b17445de04a23a10165049ae187cd39e5c86be5"
+      },
+      {
+        "file": "keccak-0.2.2-LICENSE-MIT.txt",
+        "sha256": "8c7516d4b27b1e495be5e38b612298b63de48d05f49cdac94f70f3cd70f8864b"
+      }
+    ]
+  },
+  {
+    "name": "kem",
+    "version": "0.3.0",
+    "license": "Apache-2.0 OR MIT",
+    "repository": "https://github.com/RustCrypto/traits",
+    "files": [
+      {
+        "file": "kem-0.3.0-LICENSE-APACHE.txt",
+        "sha256": "f25e815326bb6e7efb7baf7eeca7f096cd05bc1af9bb7c408984db61bd69e304"
+      },
+      {
+        "file": "kem-0.3.0-LICENSE-MIT.txt",
+        "sha256": "d2e7ec5355c96eeade56b09187ceb48a6a30299da3ce7531a66d3d11405ab963"
       }
     ]
   },
@@ -1742,6 +1818,54 @@
     ]
   },
   {
+    "name": "ml-dsa",
+    "version": "0.1.3",
+    "license": "Apache-2.0 OR MIT",
+    "repository": "https://github.com/RustCrypto/signatures",
+    "files": [
+      {
+        "file": "ml-dsa-0.1.3-LICENSE-APACHE.txt",
+        "sha256": "391a7404ef6f0ad2b21e5270dd0b95c69ed09dc03be45252442542c010c9a9f6"
+      },
+      {
+        "file": "ml-dsa-0.1.3-LICENSE-MIT.txt",
+        "sha256": "4621bda86773a67b5645bbd25cf1bf8b6820d4fcec3885b23b9ceec612007f63"
+      }
+    ]
+  },
+  {
+    "name": "ml-kem",
+    "version": "0.3.3",
+    "license": "Apache-2.0 OR MIT",
+    "repository": "https://github.com/RustCrypto/KEMs",
+    "files": [
+      {
+        "file": "ml-kem-0.3.3-LICENSE-APACHE.txt",
+        "sha256": "a9040321c3712d8fd0b09cf52b17445de04a23a10165049ae187cd39e5c86be5"
+      },
+      {
+        "file": "ml-kem-0.3.3-LICENSE-MIT.txt",
+        "sha256": "d0fb27c23e807f1fc6f506d161984b294a1f05c9888ae31f056d1712685948ad"
+      }
+    ]
+  },
+  {
+    "name": "module-lattice",
+    "version": "0.2.7",
+    "license": "Apache-2.0 OR MIT",
+    "repository": "https://github.com/RustCrypto/KEMs",
+    "files": [
+      {
+        "file": "module-lattice-0.2.7-LICENSE-APACHE.txt",
+        "sha256": "a9040321c3712d8fd0b09cf52b17445de04a23a10165049ae187cd39e5c86be5"
+      },
+      {
+        "file": "module-lattice-0.2.7-LICENSE-MIT.txt",
+        "sha256": "d0fb27c23e807f1fc6f506d161984b294a1f05c9888ae31f056d1712685948ad"
+      }
+    ]
+  },
+  {
     "name": "munge",
     "version": "0.4.7",
     "license": "MIT",
@@ -1810,6 +1934,22 @@
     ]
   },
   {
+    "name": "num-conv",
+    "version": "0.2.2",
+    "license": "MIT OR Apache-2.0",
+    "repository": "https://github.com/jhpratt/num-conv",
+    "files": [
+      {
+        "file": "num-conv-0.2.2-LICENSE-Apache.txt",
+        "sha256": "0d542e0c8804e39aa7f37eb00da5a762149dc682d7829451287e11b938e94594"
+      },
+      {
+        "file": "num-conv-0.2.2-LICENSE-MIT.txt",
+        "sha256": "e2e245f2b566d0bfafb0f6a04c16b82d710c4e6e7d799e39bb4ef6e541b85b98"
+      }
+    ]
+  },
+  {
     "name": "num-integer",
     "version": "0.1.47",
     "license": "MIT OR Apache-2.0",
@@ -1874,6 +2014,30 @@
     ]
   },
   {
+    "name": "openless-adapters-storage",
+    "version": "0.1.0",
+    "license": "AGPL-3.0-only",
+    "repository": null,
+    "files": [
+      {
+        "file": "../OpenLess-LICENSE.txt",
+        "sha256": "8486a10c4393cee1c25392769ddd3b2d6c242d6ec7928e1414efff7dfb2f07ef"
+      }
+    ]
+  },
+  {
+    "name": "openless-application",
+    "version": "0.1.0",
+    "license": "AGPL-3.0-only",
+    "repository": null,
+    "files": [
+      {
+        "file": "../OpenLess-LICENSE.txt",
+        "sha256": "8486a10c4393cee1c25392769ddd3b2d6c242d6ec7928e1414efff7dfb2f07ef"
+      }
+    ]
+  },
+  {
     "name": "openless-core",
     "version": "0.1.0",
     "license": "AGPL-3.0-only",
@@ -1886,7 +2050,55 @@
     ]
   },
   {
+    "name": "openless-domain",
+    "version": "0.1.0",
+    "license": "AGPL-3.0-only",
+    "repository": null,
+    "files": [
+      {
+        "file": "../OpenLess-LICENSE.txt",
+        "sha256": "8486a10c4393cee1c25392769ddd3b2d6c242d6ec7928e1414efff7dfb2f07ef"
+      }
+    ]
+  },
+  {
+    "name": "openless-host-profiles",
+    "version": "0.1.0",
+    "license": "AGPL-3.0-only",
+    "repository": null,
+    "files": [
+      {
+        "file": "../OpenLess-LICENSE.txt",
+        "sha256": "8486a10c4393cee1c25392769ddd3b2d6c242d6ec7928e1414efff7dfb2f07ef"
+      }
+    ]
+  },
+  {
     "name": "openless-ios-host",
+    "version": "0.1.0",
+    "license": "AGPL-3.0-only",
+    "repository": null,
+    "files": [
+      {
+        "file": "../OpenLess-LICENSE.txt",
+        "sha256": "8486a10c4393cee1c25392769ddd3b2d6c242d6ec7928e1414efff7dfb2f07ef"
+      }
+    ]
+  },
+  {
+    "name": "openless-sync-client",
+    "version": "0.1.0",
+    "license": "AGPL-3.0-only",
+    "repository": null,
+    "files": [
+      {
+        "file": "../OpenLess-LICENSE.txt",
+        "sha256": "8486a10c4393cee1c25392769ddd3b2d6c242d6ec7928e1414efff7dfb2f07ef"
+      }
+    ]
+  },
+  {
+    "name": "openless-sync-protocol",
     "version": "0.1.0",
     "license": "AGPL-3.0-only",
     "repository": null,
@@ -2190,6 +2402,22 @@
       {
         "file": "potential_utf-0.1.6-LICENSE.txt",
         "sha256": "f367c1b8e1aa262435251e442901da4607b4650e0e63a026f5044473ecfb90f2"
+      }
+    ]
+  },
+  {
+    "name": "powerfmt",
+    "version": "0.2.1",
+    "license": "MIT OR Apache-2.0",
+    "repository": "https://github.com/jhpratt/powerfmt",
+    "files": [
+      {
+        "file": "powerfmt-0.2.1-LICENSE-Apache.txt",
+        "sha256": "155420c6403d4e0fca34105e3c03fdd6939b64c393c7ec6f95f5b72c5474eab0"
+      },
+      {
+        "file": "powerfmt-0.2.1-LICENSE-MIT.txt",
+        "sha256": "070dbc7dda03a29296f2d58bdb9b7331af90f2abc9f31df22875d1eabaf29852"
       }
     ]
   },
@@ -2887,6 +3115,38 @@
     ]
   },
   {
+    "name": "sha3",
+    "version": "0.12.0",
+    "license": "MIT OR Apache-2.0",
+    "repository": "https://github.com/RustCrypto/hashes",
+    "files": [
+      {
+        "file": "sha3-0.12.0-LICENSE-APACHE.txt",
+        "sha256": "a9040321c3712d8fd0b09cf52b17445de04a23a10165049ae187cd39e5c86be5"
+      },
+      {
+        "file": "sha3-0.12.0-LICENSE-MIT.txt",
+        "sha256": "6462612d92b861384dcd378168a7a0ef3ef28876d3d380d382cb5a3091e360b8"
+      }
+    ]
+  },
+  {
+    "name": "shake",
+    "version": "0.1.0",
+    "license": "MIT OR Apache-2.0",
+    "repository": "https://github.com/RustCrypto/XOFs",
+    "files": [
+      {
+        "file": "shake-0.1.0-LICENSE-APACHE.txt",
+        "sha256": "a9040321c3712d8fd0b09cf52b17445de04a23a10165049ae187cd39e5c86be5"
+      },
+      {
+        "file": "shake-0.1.0-LICENSE-MIT.txt",
+        "sha256": "083cb05a34eb9c78faf69aa49674ec30d1eadbdc2042473644992786e6c8249b"
+      }
+    ]
+  },
+  {
     "name": "shlex",
     "version": "2.0.1",
     "license": "MIT OR Apache-2.0",
@@ -3035,6 +3295,22 @@
       {
         "file": "spki-0.8.1-LICENSE-MIT.txt",
         "sha256": "57a4d75c1d095bb94754a478f3cd15e60ac66a5c5627d844be01a918eea5fe88"
+      }
+    ]
+  },
+  {
+    "name": "sponge-cursor",
+    "version": "0.1.0",
+    "license": "MIT OR Apache-2.0",
+    "repository": "https://github.com/RustCrypto/utils",
+    "files": [
+      {
+        "file": "sponge-cursor-0.1.0-LICENSE-APACHE.txt",
+        "sha256": "a9040321c3712d8fd0b09cf52b17445de04a23a10165049ae187cd39e5c86be5"
+      },
+      {
+        "file": "sponge-cursor-0.1.0-LICENSE-MIT.txt",
+        "sha256": "083cb05a34eb9c78faf69aa49674ec30d1eadbdc2042473644992786e6c8249b"
       }
     ]
   },
@@ -3231,6 +3507,38 @@
       {
         "file": "thiserror-impl-2.0.21-LICENSE-MIT.txt",
         "sha256": "23f18e03dc49df91622fe2a76176497404e46ced8a715d9d2b67a7446571cca3"
+      }
+    ]
+  },
+  {
+    "name": "time",
+    "version": "0.3.55",
+    "license": "MIT OR Apache-2.0",
+    "repository": "https://github.com/time-rs/time",
+    "files": [
+      {
+        "file": "time-0.3.55-LICENSE-Apache.txt",
+        "sha256": "0d542e0c8804e39aa7f37eb00da5a762149dc682d7829451287e11b938e94594"
+      },
+      {
+        "file": "time-0.3.55-LICENSE-MIT.txt",
+        "sha256": "2537228d9a1b44a5dc595241349cae7090b326c8de165aaf89bfddef4a00d0fc"
+      }
+    ]
+  },
+  {
+    "name": "time-core",
+    "version": "0.1.9",
+    "license": "MIT OR Apache-2.0",
+    "repository": "https://github.com/time-rs/time",
+    "files": [
+      {
+        "file": "time-core-0.1.9-LICENSE-Apache.txt",
+        "sha256": "0d542e0c8804e39aa7f37eb00da5a762149dc682d7829451287e11b938e94594"
+      },
+      {
+        "file": "time-core-0.1.9-LICENSE-MIT.txt",
+        "sha256": "2537228d9a1b44a5dc595241349cae7090b326c8de165aaf89bfddef4a00d0fc"
       }
     ]
   },
@@ -3735,6 +4043,34 @@
       {
         "file": "writeable-0.6.4-LICENSE.txt",
         "sha256": "f367c1b8e1aa262435251e442901da4607b4650e0e63a026f5044473ecfb90f2"
+      }
+    ]
+  },
+  {
+    "name": "x-wing",
+    "version": "0.1.1",
+    "license": "Apache-2.0 OR MIT",
+    "repository": "https://github.com/RustCrypto/KEMs/tree/master/x-wing",
+    "files": [
+      {
+        "file": "x-wing-0.1.1-LICENSE-APACHE.txt",
+        "sha256": "a9040321c3712d8fd0b09cf52b17445de04a23a10165049ae187cd39e5c86be5"
+      },
+      {
+        "file": "x-wing-0.1.1-LICENSE-MIT.txt",
+        "sha256": "d0fb27c23e807f1fc6f506d161984b294a1f05c9888ae31f056d1712685948ad"
+      }
+    ]
+  },
+  {
+    "name": "x25519-dalek",
+    "version": "3.0.0",
+    "license": "BSD-3-Clause",
+    "repository": "https://github.com/dalek-cryptography/curve25519-dalek/tree/main/x25519-dalek",
+    "files": [
+      {
+        "file": "x25519-dalek-3.0.0-LICENSE.txt",
+        "sha256": "bebc725b8cb1ba1ed1798cb505cf31bf9bce4cbe942baf358b642666ba8186bd"
       }
     ]
   },
