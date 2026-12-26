@@ -10,6 +10,8 @@ class SymbolPress {
   constructor(context: string) { this.context = context; }
 }
 
+// Touch and recognizer callbacks can both finish a press. Consume it once,
+// and never carry a held key into another editor, language or layout.
 export class SymbolGesture {
   private presses: Map<string, SymbolPress> = new Map();
   begin(key: string, context: string, x: number = 0, y: number = 0): void {
@@ -65,12 +67,12 @@ export class SymbolGesture {
 export function letterSymbol(row: number, position: number, split: boolean, chinese: boolean): string {
   const hints: string[][] = chinese ? [
     ['1', '2', '3', '4', '5', '6', '7', '8', '9', '0'],
-    ['~', '@', '#', '￥', '%', '&', '*', '（', '）'],
-    ['，', '。', '？', '！', '：', '；', "'"]
+    ['~', '@', '#', '！', '%', '&', '*', '（', '）'],
+    ["'", '/', '-', '_', '：', '；', '？']
   ] : [
     ['1', '2', '3', '4', '5', '6', '7', '8', '9', '0'],
-    ['~', '@', '#', '$', '%', '&', '*', '(', ')'],
-    [',', '.', '?', '!', ':', ';', "'"]
+    ['~', '@', '#', '!', '%', '&', '*', '(', ')'],
+    ["'", '/', '-', '_', ':', ';', '?']
   ];
   const duplicated = split && ((row === 1 && position >= 5) || (row === 2 && position >= 4));
   if (row < 0 || row >= hints.length) return '';
@@ -85,11 +87,14 @@ export function digitSymbol(digit: string, chinese: boolean): string {
 }
 
 export function symbolRows(page: number, chinese: boolean): string[][] {
-  if (page === 1) return [
-    [chinese ? '￥' : '$', '€', '£', '¥', '℃', '°', '×', '÷', '√', 'π'],
-    chinese ? ['【', '】', '｛', '｝', '《', '》', '=', '—', '～'] : ['[', ']', '{', '}', '<', '>', '=', '_', '~'],
-    chinese ? ['……', '——', '、', '·', '|', '\\', '^'] : ['...', '--', ',', '·', '|', '\\', '^']
-  ];
+  const pages: string[] = ['', '，。、；：？！…—·“”‘’（）【】《》「」『』﹏～',
+    ',./;:?!\'"`~@#$%&*_-\\|()[]{', '（）【】《》「」『』﹙﹚﹛﹜〔〕〈〉〖〗[]{}<>',
+    '¥$€£¢₩₽₹₫฿₱₺₴₦₲₡₵₭₮₸¤￥＄￡￠₿', '+−×÷=≠≈≤≥±∞√∑∏∫∂∆π°‰½¼¾²³%',
+    'āáǎàēéěèīíǐìōóǒòūúǔùǖǘǚǜüê', 'あいうえおかきくけこさしすせそたちつてとなにぬねのん'];
+  if (pages[page]) {
+    const keys = Array.from(pages[page]);
+    return [keys.slice(0, 10), keys.slice(10, 20), keys.slice(20)];
+  }
   return chinese ? [
     ['，', '。', '？', '！', '：', '；', '、', '…', '—', '·'],
     ['（', '）', '【', '】', '《', '》', '“', '”', '￥'],
@@ -101,6 +106,8 @@ export function symbolRows(page: number, chinese: boolean): string[][] {
   ];
 }
 
+// Builder event closures can retain their initial label. Resolve punctuation
+// against the live language both while rendering and when dispatching a press.
 export function localizedSymbol(text: string, chinese: boolean): string {
   const english: string[] = [',', '.', '?', '!', ':', ';', '(', ')', '[', ']', '{', '}', '<', '>', '$', '~', '...', '--', '-', '_', '"'];
   const full: string[] = ['，', '。', '？', '！', '：', '；', '（', '）', '【', '】', '｛', '｝', '《', '》', '￥', '～', '……', '——', '—', '＿', '“'];

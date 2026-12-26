@@ -87,20 +87,23 @@ assert.equal(gesture.finish('left', field, 'hold'), '，');
 assert.equal(gesture.finish('right', field, 'hold'), '。');
 assert.equal(letterSymbol(1, 4, true, true), '%');
 assert.equal(letterSymbol(1, 5, true, true), '%', 'duplicated split G has the same symbol');
-assert.equal(letterSymbol(2, 3, true, true), '！');
-assert.equal(letterSymbol(2, 4, true, true), '！', 'duplicated split V has the same symbol');
-assert.equal(letterSymbol(2, 0, false, false), ',');
-assert.equal(letterSymbol(2, 0, false, true), '，');
+assert.equal(letterSymbol(2, 3, true, true), '_');
+assert.equal(letterSymbol(2, 4, true, true), '_', 'duplicated split V has the same symbol');
+for (const [row, expected] of ['1234567890', '~@#!%&*()', "'/-_:;?"].entries()) {
+  assert.equal([...expected].map((_, i) => letterSymbol(row, i, false, false)).join(''), expected);
+}
+assert.equal(letterSymbol(1, 3, false, true), '！');
+assert.equal(letterSymbol(2, 6, false, true), '？');
 assert.equal(digitSymbol('6', true), '……', 'multi-character punctuation must not be truncated');
 assert.equal(digitSymbol('6', false), '^');
 assert.equal(symbolRows(0, true)[0].join(''), '，。？！：；、…—·');
 assert.equal(symbolRows(0, false)[0].join(''), ',.?!:;\'"-_');
-assert.equal(symbolRows(1, true)[0][0], '￥');
-assert.equal(symbolRows(1, false)[0][0], '$');
-assert.equal(symbolRows(1, true)[1].slice(0, 6).join(''), '【】｛｝《》');
-assert.equal(symbolRows(1, false)[1].slice(0, 6).join(''), '[]{}<>');
-assert.equal(symbolRows(1, true)[2][0], '……');
-assert.equal(symbolRows(1, false)[2][0], '...');
+for (const [index, first] of ['，', ',', '（', '¥', '+', 'ā', 'あ'].entries()) {
+  const rows = symbolRows(index + 1, true);
+  assert.deepEqual(rows, symbolRows(index + 1, false), 'explicit symbol categories preserve the selected script');
+  assert.equal(rows[0][0], first);
+  assert.deepEqual(Array.from(rows, row => row.length), [10, 10, 6]);
+}
 for (const [en, zh] of [
   [',', '，'],
   ['.', '。'],

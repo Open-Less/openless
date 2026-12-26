@@ -1,0 +1,124 @@
+// Run with Node and TypeScript. Only OS/native boundaries are simulated.
+const assert = require('node:assert/strict');
+const path = require('node:path');
+const fs = require('node:fs');
+const ts = require('typescript');
+const root = path.resolve(__dirname, '../entry/src/main/ets');
+function load(file, deps = {}) {
+  const src = fs.readFileSync(path.join(root, file), 'utf8');
+  const code = ts.transpileModule(src, {compilerOptions: {module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020}}).outputText;
+  const exports = {};
+  new Function('exports', 'require', code)(exports, name => {
+    assert.ok(name in deps, name);
+    return deps[name];
+  });
+  return exports;
+}
+const syllables = load('inputmethod/PinyinSyllables.ets');
+const native = load('inputmethod/NativePinyin.ts');
+const {ImeLiveController} = load('imeactor/ImeLiveController.ts', {
+  '../inputmethod/FrontendPolicy': load('inputmethod/FrontendPolicy.ts'), '../inputmethod/NativePinyin': native
+});
+let dictionary = [...Array(16).fill('两个'), '李'];
+const {HarmonyImeLiveDecoder} = load('imeactor/HarmonyImeLiveDecoder.ets', {
+  '../inputmethod/NativePinyin': native, '../inputmethod/PinyinSyllables': syllables,
+  '../inputmethod/RimeClient': {}, './ImeLocalContacts': load('imeactor/ImeLocalContacts.ts'),
+  './HarmonyContactNames': {HarmonyContactNames: {names: () => ['李明']}},
+  'libopenless_harmony.so': {default: {imeCandidateDispatchJson: async (_, frame) =>
+    response('2', dictionary, JSON.parse(frame).command.request.raw.length)}}
+});
+function response(request, words, end = 1) {
+  const candidates = words.map((text, i) => ({text, id: String(i + 31), consume_end: end}));
+  const reply = {status: null, generation: '1', revision: '7', candidates};
+  return JSON.stringify({ok: true, response: JSON.stringify({request, events: [{event: 'text_candidates', reply}]})});
+}
+async function test() {
+  const decoder = new HarmonyImeLiveDecoder({}, true, 'full', 'assets');
+  decoder.candidateHandle = 'test';
+  assert.deepEqual(await decoder.decode('l'), ['李']); // Filter before the 16-slot cut and contact expansion.
+  dictionary = ['了吧', '冷静', '两个', '了解', '利用'];
+  const fallback = ['了','来','里','两','老','啦'];
+  assert.deepEqual(await decoder.decode('l'), fallback);
+  for (const raw of ['', 'i', 'u', 'v', "'", 'll']) assert.deepEqual(native.initialWords(raw), []);
+  const old = new native.NativePinyin('native:2', async frame => response(JSON.parse(frame).request, dictionary), false, syllables.pinyinComplete);
+  assert.deepEqual((await old.request('key', '108')).candidates, fallback);
+  assert.equal((await old.request('key', '32')).commit, '了');
+  assert.equal((await old.request('ack')).input, '');
+  const ime = new native.NativePinyin('native:1', async frame => response(JSON.parse(frame).request, ['两个', '里', '𠮷']), false, syllables.pinyinComplete);
+  const state = await ime.request('key', '108');
+  assert.deepEqual(state.candidates, ['里', '𠮷']);
+  assert.equal((await ime.request('select_absolute', `1@${state.revision}`)).commit, '𠮷');
+  await ime.request('ack');
+  await ime.request('key', '108');
+  assert.equal((await ime.request('key', '32')).commit, '里');
+
+  let snapshot, chosen;
+  const host = async (op, handle, payload) => {
+    if (op !== 'dispatch') return '{"ok":true}';
+    const {command} = JSON.parse(payload);
+    if (command.command === 'lock_and_commit') chosen = command;
+    const events = command.command === 'publish_pro' ? [{event:'state', snapshot}] : [];
+    return JSON.stringify({ok: true, response: JSON.stringify({events})});
+  };
+  const controller = new ImeLiveController(host, {capture: async () => ({state:{}})}, async () => [], () => {}, () => {});
+  controller.pinyinComplete = syllables.pinyinComplete;
+  async function publish(raw, words) {
+    snapshot = {revision:'42', raw:{id:'0', text:raw}, preferred:'1', candidates:words.map((text,i) => ({id:String(70+i), text}))};
+    await controller.command({command:'publish_pro'});
+    return controller.rows.filter(row => row.id !== '0' && !row.id.startsWith('page:')).map(row => row.text);
+  }
+  assert.deepEqual(await publish('l', ['冷静','了解','了']), ['了']);
+  assert.deepEqual(await publish('xian', ['西安','仙','先','县','线','现','闲','险']), ['仙','先','县','线','现','闲']);
+  controller.space(); await controller.tail;
+  assert.equal(chosen.candidate, '71');
+  controller.showPage(1); await controller.tail;
+  assert.deepEqual(controller.rows.map(r => r.id), ['77','70','0','page:0']);
+  controller.space(); await controller.tail;
+  assert.equal(chosen.candidate, '77');
+  assert.equal(chosen.revision, '42');
+  assert.deepEqual(await publish("xi'an", ['西安','先']), ['西安','先']);
+  assert.deepEqual(await publish('nh', ['你好啊','你好','你']), ['你好','你']);
+  assert.deepEqual(await publish('nih', ['你好吗','你好','你']), ['你好','你','你好吗']);
+  assert.deepEqual(await publish('xianz', ['现在已经','现在','先']), ['现在','先','现在已经']);
+  assert.deepEqual(await publish('nihao', ['你好啊','你好','你']), ['你好','你','你好啊']);
+  const priors = process.argv[2] ? JSON.parse(fs.readFileSync(process.argv[2], 'utf8')) : [
+    ['li','里','力','理','李'], ['lin','林','临','琳'], ['ling','令','灵','领'], ['shi','是','时'],
+    [':nh','你好'], [':zg','这个','中国']
+  ];
+  native.loadPinyinPriors(priors);
+  for (const [key, first, ...rest] of priors) {
+    if (!syllables.pinyinComplete(key) || key.length === 1) continue;
+    const all = native.selectionRows(key, [], syllables.pinyinComplete);
+    assert.deepEqual(all.map(r => r.text), [first, ...rest]);
+    assert.ok(all.every(r => r.consume_end === key.length));
+  }
+  for (const [raw, first, words] of [['li','里',['㰀','丽','例','俐']], ['lin','林',['临','亃','僯']],
+    ['ling','令',['㥄','令','伶','凌']], ['shi','是',['䏡','世','乨']]]) {
+    dictionary = words;
+    const ordered = await decoder.decode(raw);
+    assert.equal(ordered[0], first);
+    assert.equal(ordered.filter(word => word === first).length, 1);
+  }
+  dictionary = ['女孩','你会','你回','男孩','内涵','您好','你还','你好','年后','农户'];
+  assert.equal((await decoder.decode('nh'))[0], '你好');
+  assert.equal((await publish('nh', dictionary))[0], '你好');
+  controller.space(); await controller.tail;
+  assert.equal(chosen.candidate, '77');
+  assert.deepEqual(await publish('zg', ['中国','主管','整个','最高','职工','资格','这个']), ['中国','主管','整个','最高','职工','资格']);
+  assert.deepEqual(await publish("xi'an", ['西安','先']), ['西安','先']);
+  assert.deepEqual(await publish('nih', ['你还','你好']), ['你还','你好']);
+  dictionary = ['冷']; // partial native row consumes l, not li
+  await old.request('key', '108');
+  const li = await old.request('key', '105');
+  assert.equal(li.candidates[0], '里');
+  assert.equal((await old.request('select_absolute', `${li.candidates.indexOf('冷')}@${li.revision}`)).commit, '冷');
+  assert.equal((await old.request('ack')).input, 'i');
+  await old.request('clear');
+  await old.request('key', '108'); await old.request('key', '105');
+  assert.equal((await old.request('key','32')).commit, '里');
+  assert.equal((await old.request('ack')).input, '');
+  controller.proConfig = {scheme:'wubi86'};
+  assert.deepEqual(await publish('l', ['两个','里']), ['两个','里']);
+  console.log('Harmony short spelling, native selection, actor paging and space PASS');
+}
+test().catch(error => {console.error(error); process.exitCode = 1;});

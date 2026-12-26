@@ -1,5 +1,12 @@
 #!/usr/bin/env bash
-# Verify a HarmonyOS HAP or App Pack: verify-harmony-hap.sh <hap|app> [toolchain] [versionName] [versionCode] [--allow-unsigned]
+#
+# Verify a packaged HarmonyOS HAP or App Pack without a device.
+#
+#   ../harmony/scripts/verify-harmony-hap.sh <hap|app> [toolchain] [versionName] [versionCode] [--allow-unsigned]
+#
+# Checks the native libraries, Rime data, version stamp, and absence of ArkWeb
+# assets. It also checks the signature when the Huawei signing tool is available.
+# An App Pack (`.app`) is unwrapped first and checked the same way.
 set -euo pipefail
 
 hap=${1:?usage: verify-harmony-hap.sh <hap> [toolchain] [versionName] [versionCode]}
@@ -15,6 +22,8 @@ version_code=${4:-}
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 
+# An App Pack wraps one HAP; check the inner package, and check the pack's own
+# signature when the signing tool is available.
 if [ "${hap##*.}" = "app" ]; then
   inner=$(unzip -Z1 "$hap" | grep -E '\.hap$' | head -1)
   [ -n "$inner" ] || {
@@ -23,6 +32,8 @@ if [ "${hap##*.}" = "app" ]; then
   }
   unzip -q -o "$hap" "$inner" -d "$work"
   echo "App Pack: $hap (inner $inner)"
+  # The pack carries the signature; sign-app was run on the `.app`, not on the
+  # HAP it wraps, so the signature check below targets the shipped file.
   signature_target=$hap
   hap="$work/$inner"
 fi
@@ -36,10 +47,18 @@ require_entry() {
 }
 require_entry module.json
 require_entry 'libs/arm64-v8a/libopenless_harmony.so'
-require_entry 'resources/rawfile/web/index.html'
-grep -q '^resources/rawfile/web/assets/index-.*\.js$' <<< "$entries" \
+# The UI is native ArkUI now: no web bundle may be staged, and the NAPI module
+# must ship the Rust core it links against (`DT_NEEDED libopenless_harmony_host.so`),
+# otherwise the module fails to load at runtime and the app has no backend.
+require_entry 'libs/arm64-v8a/libopenless_harmony_host.so'
+if grep -q '^resources/rawfile/web/' <<< "$entries"; then
+  echo "HAP still carries the removed ArkWeb bundle" >&2
+  exit 1
+fi
+# The Rime data has to be there for the IME and for history re-transcription.
+grep -q '^resources/rawfile/rime/' <<< "$entries" \
   || {
-    echo "HAP has no hashed ArkWeb entry bundle" >&2
+    echo "HAP has no Rime data" >&2
     exit 1
   }
 
@@ -62,8 +81,11 @@ PY
 
 jar=$toolchain/sdk/default/openharmony/toolchains/lib/hap-sign-tool.jar
 if [ "${5:-}" = '--allow-unsigned' ]; then
+  # The GitHub Release carries the unsigned package on purpose.
   echo "signature check skipped (unsigned artifact)"
 elif [ -f "$jar" ] && command -v java > /dev/null 2>&1; then
+  # verify-app exits non-zero on a tampered or unsigned package; keep its output
+  # terse because a valid run prints several informational lines.
   if out=$(java -jar "$jar" verify-app -inFile "${signature_target:-$hap}" -outCertChain "$hap.cer" \
     -outProfile "$hap.p7b" 2>&1); then
     echo "signature verified"

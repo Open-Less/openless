@@ -37,6 +37,29 @@ const assetsDest = join(genRoot, 'assets');
 const KOTLIN_FILES = [
   'OpenLessAppContext.kt',
   'OpenLessNative.kt',
+  'ImeActorBridge.kt',
+  'ImeActorNativeBridge.kt',
+  'ImeLiveSession.kt',
+  'AndroidSpeechPreedit.kt',
+  'ImeSpeechDraft.kt',
+  'ImeContactNames.kt',
+  'ImeContactsActivity.kt',
+  'ImeKaomojiPanel.kt',
+  'ImeLetterGestureMode.kt',
+  'ImePhraseCatalog.kt',
+  'ImePhraseSettings.kt',
+  'ImePresentation.kt',
+  'ImeProSettings.kt',
+  'ImeSmsConsentActivity.kt',
+  'ImeSystemCode.kt',
+  'ImeTextCard.kt',
+  'ImeToolbarConfig.kt',
+  'RemoteMicrophoneActivity.kt',
+  'AndroidImeLivePort.kt',
+  'ImeLiveRimeDecoder.kt',
+  'ImeBackendExecutor.kt',
+  'ImeBackendAsrRelay.kt',
+  'ImeInputConnectionAdapter.kt',
   'OpenLessProducerCaptureBridge.kt',
   'OverlayProducerBinding.kt',
   'OpenLessPermissionBridge.kt',
@@ -69,6 +92,7 @@ const KOTLIN_FILES = [
   'ImeGestureSession.kt',
   'ImeKeyboardModels.kt',
   'ImeTypingPanel.kt',
+  'ImeHandwritingView.kt',
   'ImeVoicePanel.kt',
   'ImeModeBar.kt',
   'ImeKeyboardHeader.kt',
@@ -119,6 +143,10 @@ const KOTLIN_FILES = [
 ];
 
 const KOTLIN_TEST_FILES = [
+  'ImeActorBridgeTest.kt',
+  'ImeBackendExecutorTest.kt',
+  'ImeLiveSessionTest.kt',
+  'ImeSpeechDraftTest.kt',
   'ImeGestureSessionTest.kt',
   'ImeKeyboardModelsTest.kt',
   'ImeVoiceUiStateTest.kt',
@@ -405,6 +433,23 @@ function copyNamedFiles(files, srcRoot, destRoot, dryRun) {
   }
 }
 
+function ensureNativeFeatureDependencies(dryRun) {
+  const existing = readFileSync(androidAppGradle, 'utf8');
+  // Match the standalone native app: OTP uses explicit Google User Consent,
+  // and QR pairing uses the permissionless Google Code Scanner.
+  const missing = [
+    'com.google.android.gms:play-services-auth-api-phone:18.2.0',
+    'com.google.android.gms:play-services-code-scanner:16.1.0',
+  ].filter((dependency) => !existing.includes(dependency));
+  if (!missing.length) return;
+  const updated = `${existing}\n\ndependencies {\n${missing.map((dependency) => `    implementation("${dependency}")`).join('\n')}\n}\n`;
+  if (dryRun) {
+    console.log(`[dry-run] Would add native feature dependencies to ${androidAppGradle}`);
+    return;
+  }
+  writeFileSync(androidAppGradle, updated, 'utf8');
+}
+
 function ensureInstrumentationRunner(dryRun) {
   if (!existsSync(androidAppGradle)) {
     throw new Error(`Missing generated Android Gradle file: ${androidAppGradle}`);
@@ -536,6 +581,16 @@ function main() {
     );
   }
 
+  // Tauri regenerates buildSrc without settings; root plugin repositories do
+  // not cover this independent build's Kotlin DSL plugin classpath.
+  const buildSrcSettings = join(androidAppRoot, '../buildSrc/settings.gradle.kts');
+  if (dryRun) {
+    console.log(`[dry-run] Would write ${buildSrcSettings}`);
+  } else {
+    mkdirSync(dirname(buildSrcSettings), { recursive: true });
+    copyFileSync(join(appRoot, '../android/gradle/buildsrc-settings.gradle.kts'), buildSrcSettings);
+  }
+
   ensureDir(kotlinDest, dryRun);
   ensureDir(kotlinTestDest, dryRun);
   ensureDir(kotlinAndroidTestDest, dryRun);
@@ -583,6 +638,7 @@ function main() {
   copyNamedFiles(KOTLIN_TEST_FILES, kotlinTestRoot, kotlinTestDest, dryRun);
   copyNamedFiles(KOTLIN_ANDROID_TEST_FILES, kotlinAndroidTestRoot, kotlinAndroidTestDest, dryRun);
   ensureInstrumentationRunner(dryRun);
+  ensureNativeFeatureDependencies(dryRun);
   ensureKeyboardSettingsDebugActivity(dryRun);
 
   for (const [relSrc, destName] of XML_FILES) {

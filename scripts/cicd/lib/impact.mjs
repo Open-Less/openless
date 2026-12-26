@@ -269,6 +269,7 @@ function isAndroidInstrumentationSurface(file) {
     file.startsWith('openless-all/android/') ||
     file.startsWith('openless-all/app/mobile-ime/') ||
     file === 'openless-all/app/scripts/build-mobile-rime.py' ||
+    file === 'openless-all/app/scripts/ime-assets.py' ||
     file.startsWith('openless-all/app/src-tauri/src/android/') ||
     file === 'openless-all/app/src-tauri/src/mobile_runtime.rs'
   );
@@ -337,7 +338,7 @@ function classifyWithLazyGraph(rawFile, getGraph) {
   if (file.startsWith('openless-all/harmony/')) {
     return new Set(['harmony']);
   }
-  if (file.startsWith('openless-all/app/mobile-ime/') || file === 'openless-all/app/scripts/build-mobile-rime.py') {
+  if (file.startsWith('openless-all/app/mobile-ime/') || file === 'openless-all/app/scripts/build-mobile-rime.py' || file === 'openless-all/app/scripts/ime-assets.py') {
     return new Set(['android', 'android_emulator', 'harmony']);
   }
   if (file.startsWith('openless-all/android/') && !isFrontendSurface(file)) {

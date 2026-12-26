@@ -1,0 +1,16 @@
+{
+  "files": ["**/*.ets"],
+  "ignore": [
+    "**/ohosTest/**/*",
+    "**/node_modules/**/*",
+    "**/oh_modules/**/*",
+    "**/build/**/*",
+    "**/.preview/**/*"
+  ],
+  "ruleSet": [
+    "plugin:@performance/recommended",
+    "plugin:@cross-device-app-dev/recommended"
+  ],
+  "rules": {},
+  "overrides": []
+}

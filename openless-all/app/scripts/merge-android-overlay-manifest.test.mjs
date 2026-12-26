@@ -33,6 +33,10 @@ try {
     assert.equal(run(), first, 'repeated merge must preserve the complete document');
     assert.equal(run(), first);
     assert.ok(first.includes(other), 'unrelated filter must survive');
+    for (const activity of ['RemoteMicrophoneActivity', 'ImeContactsActivity', 'ImeSmsConsentActivity']) {
+      assert.match(first, new RegExp(`<activity[^>]*android:name="\\.${activity}"[^>]*android:exported="false"`));
+    }
+    assert.doesNotMatch(first, /android\.permission\.(?:READ_SMS|RECEIVE_SMS|CAMERA)/);
     const parsed = spawnSync(
       process.platform === 'win32' ? 'python' : 'python3',
       [
