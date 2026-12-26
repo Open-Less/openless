@@ -18,6 +18,25 @@ internal object RimeFuzzyPinyin {
 
     private const val KEY = "pinyin_fuzzy_groups"
 
+    // Only probe one feature of a complete syllable; never cross an explicit boundary.
+    fun nativeVariants(raw: String, ids: Set<String>): List<String> {
+        if (ids.isEmpty() || raw.length !in 2..6 || raw.any { it !in 'a'..'z' } ||
+            !ImePinyinPrior.complete(raw)) return emptyList()
+        val first = raw.first()
+        return buildList {
+            if ("zcs" in ids && first in "zcs")
+                add(if (raw[1] == 'h') raw.removeRange(1, 2) else first + "h" + raw.drop(1))
+            for (pair in listOf("nl", "fh", "rl")) {
+                if (pair in ids && first in pair) add(pair[1 - pair.indexOf(first)] + raw.drop(1))
+            }
+            for (end in listOf("ang", "eng", "ing")) {
+                if (end !in ids) continue
+                if (raw.endsWith(end)) add(raw.dropLast(1))
+                else if (raw.endsWith(end.take(2))) add(raw + 'g')
+            }
+        }.filter(ImePinyinPrior::complete)
+    }
+
     fun selected(prefs: SharedPreferences): Set<String> {
         val known = groups.map { it.id }.toSet()
         return prefs.getString(KEY, "").orEmpty().split(',').filter { it in known }.toSet()

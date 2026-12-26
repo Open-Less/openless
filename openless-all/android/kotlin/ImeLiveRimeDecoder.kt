@@ -19,6 +19,12 @@ class ImeLiveRimeDecoder(context: Context, private val pinyin: Boolean = true, p
     private val allowSavedPhrases: Boolean = false,
 ) : ImeLiveDecoder {
     private val app = context.applicationContext
+    private val fuzzyPrefs by lazy { app.getSharedPreferences("openless_ime_ui", Context.MODE_PRIVATE) }
+    override fun nativeFuzzyVariants(raw: String): List<String> {
+        if (!fullPinyinRecall || raw.length !in 2..6) return emptyList()
+        val groups = try { RimeFuzzyPinyin.selected(fuzzyPrefs) } catch (_: ClassCastException) { return emptyList() }
+        return RimeFuzzyPinyin.nativeVariants(raw, groups)
+    }
     private val phrases by lazy { ImeQuickPhrases(app) }
     override fun rankSaved(raw: String, rows: List<String>) =
         if (allowSavedPhrases && fullPinyinRecall) phrases.rank(raw, rows) else rows

@@ -73,6 +73,7 @@ interface ImeLiveDecoder {
     fun localT9Words(digits: String): List<String> = emptyList()
     /** Enabled installed-pack hit. It carries no actor write authority. */
     fun localTerm(raw: String): String? = null
+    fun nativeFuzzyVariants(raw: String): List<String> = emptyList()
     val predictionsEnabled: Boolean get() = true
     fun recordPair(previous: String, word: String) {}
     fun personalNext(before: String): List<Pair<String, Double>> = emptyList()
@@ -630,6 +631,7 @@ class ImeLiveSession(
     // written only on the serial worker; cleared by a new source/revision so
     // the row can reappear once the input actually changes.
     private var packSuppressed: Triple<String, String, String>? = null
+    private var fuzzySuppressed: Pair<String, String>? = null
     @Volatile private var lastRows: List<ImeLiveRow> = emptyList()
     // Snapshot cache for the candidate hot path. Every value here was already
     // produced by a capture this actor performed for another purpose; nothing in
@@ -897,6 +899,31 @@ class ImeLiveSession(
 
     // Cached whole rows have no actor handle. Re-publish only the selected
     // spelling and require a fresh, exact, full-consumption authorization.
+    private fun fuzzyRows(source: String, event: Long): List<ImeLiveRow> {
+        if (source.length !in 2..6 || lockedMenuEpoch == event || lastRows.isEmpty()) return emptyList()
+        val probes = decoder.nativeFuzzyVariants(source)
+        if (probes.isEmpty()) return emptyList()
+        val rev = revision
+        val focused = focus.get()
+        val original = scope
+        fun current() = !closed.get() && !blocked && event == epoch.get() && focused == focus.get() &&
+            raw == source && revision == rev && lockedMenuEpoch != event &&
+            listOf("session", "generation", "revision").all { original.has(it) && scope.optString(it) == original.getString(it) }
+        if (fuzzySuppressed == (source to rev)) return emptyList()
+        val seen = lastRows.mapTo(hashSetOf()) { it.text }
+        val extra = mutableListOf<ImeLiveRow>()
+        for (probe in probes.take(3)) {
+            if (!current()) return emptyList()
+            val response = command(JSONObject().put("command", "text_candidates").put("request",
+                JSONObject().put("raw", probe).put("scheme", "full").put("context", "")), paint = false, tolerate = true)
+            if (!current() || probes != decoder.nativeFuzzyVariants(source)) return emptyList()
+            val text = NativeFuzzyReply.first(response, request.toString(), original, probe, seen) ?: continue
+            seen.add(text)
+            extra.add(ImeLiveRow("tail:fuzzy:$probe", text, rev))
+        }
+        return extra
+    }
+
     private fun authorizeTail(row: ImeLiveRow, event: Long, focused: Long): ImeLiveRow? {
         val source = raw
         fun current() = !closed.get() && !blocked && event == epoch.get() && focused == focus.get() && source == raw
@@ -907,6 +934,7 @@ class ImeLiveSession(
         // command is issued. Only the tail:pack pack row is re-checked here;
         // ordinary tail:<n> rows keep their existing authorization path.
         if (row.id == "tail:pack" && runCatching { decoder.localTerm(source) }.getOrNull() != row.text) return null
+        if (row.id.startsWith("tail:fuzzy:") && row.id.removePrefix("tail:fuzzy:") !in decoder.nativeFuzzyVariants(source)) return null
         val plan = command(JSONObject().put("command", "plan_host_candidates").put("scope", scope)
             .put("input", source).put("english", false), paint = false, tolerate = true)
         val ticket = events(plan).firstOrNull { it.optString("event") == "pro_planned" } ?: return null
@@ -1011,6 +1039,7 @@ class ImeLiveSession(
                 // does not reinsert it. Ordinary tail:<n> rows are unaffected.
                 if (row.id == "tail:pack" && runCatching { decoder.localTerm(raw) }.getOrNull() == row.text)
                     packSuppressed = Triple(raw, revision, row.text)
+                if (row.id.startsWith("tail:fuzzy:")) fuzzySuppressed = raw to revision
                 if (selectionEpoch == epoch.get() && event == focus.get() && !blocked && !closed.get()) query(selectionEpoch)
                 return@enqueue
             }
@@ -1760,6 +1789,14 @@ class ImeLiveSession(
                                 else if (existing != null) listOf(lastRows.first(), row) + lastRows.drop(1).filterNot { it.text == term }
                                 else listOf(lastRows.first(), row) + lastRows.drop(1)
                             render(source, lastRows, "事务候选", event)
+                        }
+                        if (snapshot?.optString("revision") == revision) {
+                            if (fuzzySuppressed != (source to revision)) fuzzySuppressed = null
+                            val extra = fuzzyRows(source, event)
+                            if (extra.isNotEmpty()) {
+                                lastRows = lastRows.take(3) + extra + lastRows.drop(3)
+                                render(source, lastRows, "事务候选", event)
+                            }
                         }
                     }
                 }
