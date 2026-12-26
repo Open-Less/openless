@@ -105,12 +105,16 @@ void ol_set_app_appearance(int8_t mode) {
 @property(nonatomic,strong) id globalMouse;
 @property(nonatomic,strong) id localMouse;
 @property(nonatomic,strong) NSArray<NSValue *> *regions;
+- (void)invalidate;
 @end
 
 @implementation OLPanelInput
 - (void)update {
     NSWindow *window = self.window;
-    if (!window) return;
+    if (!window || !window.isVisible || window.alphaValue <= 0.0 || self.regions.count == 0) {
+        if (window && !window.ignoresMouseEvents) window.ignoresMouseEvents = YES;
+        return;
+    }
     NSPoint point = [window convertPointFromScreen:NSEvent.mouseLocation];
     point.y = window.frame.size.height - point.y;
     BOOL accepts = NO;
@@ -119,16 +123,33 @@ void ol_set_app_appearance(int8_t mode) {
     }
     if (window.ignoresMouseEvents == accepts) window.ignoresMouseEvents = !accepts;
 }
+- (void)invalidate {
+    if (_globalMouse) {
+        [NSEvent removeMonitor:_globalMouse];
+        _globalMouse = nil;
+    }
+    if (_localMouse) {
+        [NSEvent removeMonitor:_localMouse];
+        _localMouse = nil;
+    }
+    _regions = nil;
+    _window = nil;
+}
 - (void)dealloc {
-    if (_globalMouse) [NSEvent removeMonitor:_globalMouse];
-    if (_localMouse) [NSEvent removeMonitor:_localMouse];
+    [self invalidate];
 }
 @end
 
-void ol_panel_prepare(void *raw) {
-    NSView *view = (__bridge NSView *)raw;
-    NSWindow *window = view.window;
-    if (!window) return;
+static NSScreen *ol_screen_for_display(uint32_t display) {
+    for (NSScreen *screen in NSScreen.screens) {
+        if ([screen.deviceDescription[@"NSScreenNumber"] unsignedIntValue] == display) {
+            return screen;
+        }
+    }
+    return nil;
+}
+
+static void ol_panel_configure(NSWindow *window) {
     window.opaque = NO;
     window.backgroundColor = NSColor.clearColor;
     window.hasShadow = NO;
@@ -142,7 +163,75 @@ void ol_panel_prepare(void *raw) {
     if ([window isKindOfClass:NSPanel.class]) {
         ((NSPanel *)window).becomesKeyOnlyIfNeeded = YES;
     }
+}
+
+static void ol_panel_clear_input(NSWindow *window) {
+    window.ignoresMouseEvents = YES;
+    OLPanelInput *input = objc_getAssociatedObject(window, &inputKey);
+    if (input) {
+        [input invalidate];
+        objc_setAssociatedObject(window, &inputKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+}
+
+static BOOL ol_place_window_on_display(NSWindow *window, uint32_t display, double x, double y, double w, double h) {
+    if (w <= 0.0 || h <= 0.0) return NO;
+    NSScreen *screen = ol_screen_for_display(display);
+    if (!screen) return NO;
+    NSRect frame = screen.frame;
+    NSPoint origin = NSMakePoint(NSMinX(frame) + x, NSMaxY(frame) - y - h);
+    NSSize targetSize = NSMakeSize(w, h);
+    if (NSEqualSizes(window.frame.size, targetSize)) {
+        [window setFrameOrigin:origin];
+    } else {
+        [window setFrame:NSMakeRect(origin.x, origin.y, targetSize.width, targetSize.height) display:NO];
+    }
+    return YES;
+}
+
+void ol_panel_prepare(void *raw) {
+    NSView *view = (__bridge NSView *)raw;
+    NSWindow *window = view.window;
+    if (!window) return;
+    ol_panel_configure(window);
     [window orderFrontRegardless];
+}
+
+bool ol_panel_prepare_deferred(void *raw, uint32_t display, double x, double y, double w, double h) {
+    NSView *view = (__bridge NSView *)raw;
+    NSWindow *window = view.window;
+    if (!window) return false;
+    ol_panel_configure(window);
+    ol_panel_clear_input(window);
+    if (!ol_place_window_on_display(window, display, x, y, w, h)) return false;
+    // Keep the panel invisible until GPUI draws and presents the fresh frame so neither
+    // uninitialized window chrome nor a prior reused drawable can ever flash on screen.
+    window.alphaValue = 0.0;
+    [window orderFrontRegardless];
+    return true;
+}
+
+void ol_panel_reveal(void *raw) {
+    NSView *view = (__bridge NSView *)raw;
+    NSWindow *window = view.window;
+    if (!window || !window.isVisible) return;
+    window.alphaValue = 1.0;
+    OLPanelInput *input = objc_getAssociatedObject(window, &inputKey);
+    if (input) [input update];
+}
+
+void ol_panel_park(void *raw) {
+    NSView *view = (__bridge NSView *)raw;
+    NSWindow *window = view.window;
+    if (!window) return;
+    ol_panel_clear_input(window);
+    window.alphaValue = 0.0;
+    [window orderOut:nil];
+}
+
+double ol_panel_display_scale(uint32_t display) {
+    NSScreen *screen = ol_screen_for_display(display);
+    return screen ? (double)screen.backingScaleFactor : 0.0;
 }
 
 void ol_panel_regions(void *raw, const float *rects, size_t count) {
@@ -150,8 +239,7 @@ void ol_panel_regions(void *raw, const float *rects, size_t count) {
     NSWindow *window = view.window;
     if (!window) return;
     if (count == 0) {
-        window.ignoresMouseEvents = YES;
-        objc_setAssociatedObject(window, &inputKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        ol_panel_clear_input(window);
         return;
     }
     OLPanelInput *input = objc_getAssociatedObject(window, &inputKey);
@@ -205,16 +293,14 @@ uint64_t ol_modifier_flags(void) {
 }
 
 bool ol_panel_work_area(uint32_t display, double *out) {
-    for (NSScreen *screen in NSScreen.screens) {
-        if ([screen.deviceDescription[@"NSScreenNumber"] unsignedIntValue] != display) continue;
-        NSRect frame = screen.frame;
-        NSRect work = screen.visibleFrame;
-        if (NSIsEmptyRect(work)) return false;
-        out[0] = NSMinX(work) - NSMinX(frame);
-        out[1] = NSMaxY(frame) - NSMaxY(work);
-        out[2] = NSWidth(work);
-        out[3] = NSHeight(work);
-        return true;
-    }
-    return false;
+    NSScreen *screen = ol_screen_for_display(display);
+    if (!screen) return false;
+    NSRect frame = screen.frame;
+    NSRect work = screen.visibleFrame;
+    if (NSIsEmptyRect(work)) return false;
+    out[0] = NSMinX(work) - NSMinX(frame);
+    out[1] = NSMaxY(frame) - NSMaxY(work);
+    out[2] = NSWidth(work);
+    out[3] = NSHeight(work);
+    return true;
 }

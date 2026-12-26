@@ -31,6 +31,30 @@ use std::{cell::Cell, rc::Rc, sync::Arc, time::Duration};
 use unicode_segmentation::UnicodeSegmentation;
 
 const STAGE_WIDTH: f32 = BASE_STAGE_WIDTH;
+#[cfg(target_os = "macos")]
+const CAPSULE_REUSE_TTL: Duration = Duration::from_secs(20);
+
+fn should_skip_starting_queries(phase: Phase, warming: bool) -> bool {
+    phase == Phase::Recording && warming
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn should_park_overlay(
+    is_macos: bool,
+    show_capsule: bool,
+    preview: bool,
+    selection_polish: bool,
+    window_count: usize,
+) -> bool {
+    is_macos && show_capsule && !preview && !selection_polish && window_count == 1
+}
+
+#[cfg(target_os = "macos")]
+struct ParkedOverlay {
+    overlay: ManagedOverlay<Panel>,
+    scale_factor: f32,
+    parked_at: std::time::Instant,
+}
 
 pub(crate) fn display_mode(prefs: &UserPreferences) -> CapsuleDisplayMode {
     prefs
@@ -94,9 +118,16 @@ pub struct Overlay {
     transcript: TranscriptAccumulator,
     transcript_through: u64,
     caption_hidden: Option<SessionId>,
+    caption_seeded: Option<SessionId>,
     jobs: Vec<State>,
     epoch: u64,
     preview: bool,
+    #[cfg(target_os = "macos")]
+    parked: Option<ParkedOverlay>,
+    #[cfg(target_os = "macos")]
+    park_evict_task: Option<Task<()>>,
+    #[cfg(target_os = "macos")]
+    park_epoch: u64,
 }
 
 impl Overlay {
@@ -134,13 +165,10 @@ impl Overlay {
     pub(crate) fn is_visible(&self) -> bool {
         !self.windows.is_empty()
     }
-    fn close(&mut self, cx: &mut App) {
-        style_menu::refresh();
-        for overlay in self.windows.drain(..) {
-            overlay.close(cx);
-        }
+    fn reset_session_state(&mut self) {
         self.owner = None;
         self.caption_hidden = None;
+        self.caption_seeded = None;
         self.frame = None;
         self.screens.clear();
         self.display_mode = None;
@@ -151,6 +179,72 @@ impl Overlay {
         self.preview = false;
         self.transcript = TranscriptAccumulator::default();
         self.transcript_through = 0;
+    }
+    #[cfg(target_os = "macos")]
+    fn take_parked(&mut self) -> Option<ParkedOverlay> {
+        self.park_epoch = self.park_epoch.wrapping_add(1);
+        self.park_evict_task = None;
+        self.parked.take()
+    }
+    fn discard_parked(&mut self, cx: &mut App) {
+        #[cfg(target_os = "macos")]
+        if let Some(parked) = self.take_parked() {
+            parked.overlay.close(cx);
+        }
+        #[cfg(not(target_os = "macos"))]
+        let _ = cx;
+    }
+    fn park_or_close(&mut self, show_capsule: bool, cx: &mut App) -> bool {
+        #[cfg(target_os = "macos")]
+        {
+            let selection_polish = self
+                .frame
+                .as_ref()
+                .is_some_and(|frame| frame.state.selection_polish);
+            if should_park_overlay(
+                true,
+                show_capsule,
+                self.preview,
+                selection_polish,
+                self.windows.len(),
+            ) {
+                style_menu::refresh();
+                self.discard_parked(cx);
+                if let Some(overlay) = self.windows.pop() {
+                    let scale_factor = overlay
+                        .handle
+                        .update(cx, |panel, window, _| {
+                            panel.park(window);
+                            window_manager::park_overlay(window);
+                            window.scale_factor()
+                        })
+                        .ok();
+                    self.reset_session_state();
+                    if let Some(scale_factor) = scale_factor.filter(|s| s.is_finite() && *s > 0.0) {
+                        self.parked = Some(ParkedOverlay {
+                            overlay,
+                            scale_factor,
+                            parked_at: std::time::Instant::now(),
+                        });
+                        return true;
+                    }
+                    overlay.close(cx);
+                    return false;
+                }
+            }
+        }
+        #[cfg(not(target_os = "macos"))]
+        let _ = show_capsule;
+        self.close(cx);
+        false
+    }
+    fn close(&mut self, cx: &mut App) {
+        style_menu::refresh();
+        self.discard_parked(cx);
+        for overlay in self.windows.drain(..) {
+            overlay.close(cx);
+        }
+        self.reset_session_state();
     }
     #[allow(clippy::too_many_arguments)]
     fn show(
@@ -204,6 +298,8 @@ impl Overlay {
             for overlay in self.windows.drain(..) {
                 overlay.close(cx);
             }
+            #[cfg(target_os = "macos")]
+            let mut reusable = self.take_parked();
             let height = if aurora {
                 metrics.aurora_stage_height
             } else {
@@ -219,7 +315,67 @@ impl Overlay {
                     metrics.stage_width.min(screen_w)
                 };
                 let stage_size = logical_size_ceil(width, height);
-                match window_manager::open_popup_overlay(
+                #[cfg(target_os = "macos")]
+                if self.screens.len() == 1
+                    && let Some(candidate) = reusable.take()
+                {
+                    let placed = window_manager::place_popup_in_work_area(
+                        screen,
+                        stage_size,
+                        OverlayAnchor::BottomCenter,
+                    );
+                    let reused = if candidate.parked_at.elapsed() < CAPSULE_REUSE_TTL
+                        && let Some(target_scale) = window_manager::display_scale(display)
+                        && window_manager::overlay_reusable(
+                            u32::from(candidate.overlay.display),
+                            candidate.overlay.logical_size,
+                            candidate.scale_factor,
+                            u32::from(display),
+                            placed.size,
+                            target_scale,
+                        ) {
+                        let meter = self.meter.clone();
+                        let frame_for_panel = frame.clone();
+                        let desktop_for_panel = desktop.clone();
+                        candidate
+                            .overlay
+                            .handle
+                            .update(cx, |panel, window, cx| {
+                                if (window.scale_factor() - target_scale).abs() >= 1e-3 {
+                                    return false;
+                                }
+                                if !window_manager::prepare_reused_overlay(
+                                    window,
+                                    display,
+                                    screen,
+                                    stage_size,
+                                    OverlayAnchor::BottomCenter,
+                                ) {
+                                    return false;
+                                }
+                                panel.reset_for_reuse(
+                                    desktop_for_panel,
+                                    frame_for_panel,
+                                    lang,
+                                    meter,
+                                );
+                                panel.set_style(style);
+                                panel.set_scale(metrics.scale);
+                                window.refresh();
+                                cx.notify();
+                                true
+                            })
+                            .unwrap_or(false)
+                    } else {
+                        false
+                    };
+                    if reused {
+                        self.windows.push(candidate.overlay);
+                        continue;
+                    }
+                    candidate.overlay.close(cx);
+                }
+                match window_manager::open_capsule_overlay(
                     display,
                     screen,
                     stage_size,
@@ -235,6 +391,8 @@ impl Overlay {
                             );
                             panel.set_style(style);
                             panel.set_scale(metrics.scale);
+                            #[cfg(target_os = "macos")]
+                            panel.arm_reveal();
                             panel
                         })
                     },
@@ -242,6 +400,10 @@ impl Overlay {
                     Ok(overlay) => self.windows.push(overlay),
                     Err(err) => log::warn!("Capsule window: {err}"),
                 }
+            }
+            #[cfg(target_os = "macos")]
+            if let Some(unused) = reusable {
+                unused.overlay.close(cx);
             }
         } else {
             self.windows.retain(|overlay| {
@@ -424,13 +586,28 @@ impl Workspace {
             ))
             .await;
             let _ = view.update(cx, |s, cx| {
-                if s.overlay.epoch == epoch {
-                    s.overlay.close(cx)
+                if s.overlay.epoch == epoch && s.overlay.park_or_close(s.prefs.show_capsule, cx) {
+                    s.schedule_park_eviction(cx);
                 }
             });
         })
         .detach();
     }
+    #[cfg(target_os = "macos")]
+    fn schedule_park_eviction(&mut self, cx: &mut Context<Self>) {
+        self.overlay.park_epoch = self.overlay.park_epoch.wrapping_add(1);
+        let park_epoch = self.overlay.park_epoch;
+        self.overlay.park_evict_task = Some(cx.spawn(async move |view, cx| {
+            Timer::after(CAPSULE_REUSE_TTL).await;
+            let _ = view.update(cx, |s, cx| {
+                if s.overlay.park_epoch == park_epoch {
+                    s.overlay.discard_parked(cx);
+                }
+            });
+        }));
+    }
+    #[cfg(not(target_os = "macos"))]
+    fn schedule_park_eviction(&mut self, _cx: &mut Context<Self>) {}
     fn meter_only(&mut self, state: &State, cx: &mut Context<Self>) -> bool {
         let Some(id) = state.session_id else {
             return false;
@@ -599,18 +776,21 @@ impl Workspace {
             .as_deref()
             .and_then(|s| uuid::Uuid::parse_str(s).ok())
             .map(SessionId::from_uuid);
+        let skip_starting_queries = should_skip_starting_queries(state, payload.warming);
         if !selection_notice {
-            let needs_seed = session != self.overlay.owner
-                || self
-                    .overlay
-                    .frame
-                    .as_ref()
-                    .is_none_or(|f| !f.show_transcript);
             if session != self.overlay.owner {
                 self.overlay.transcript = TranscriptAccumulator::default();
                 self.overlay.transcript_through = 0;
+                self.overlay.caption_seeded = None;
                 self.overlay.owner = session;
             }
+            let needs_seed = !skip_starting_queries
+                && (session != self.overlay.caption_seeded
+                    || self
+                        .overlay
+                        .frame
+                        .as_ref()
+                        .is_none_or(|f| !f.show_transcript));
             if needs_seed
                 && self.prefs.capsule_transcript_enabled
                 && matches!(
@@ -622,6 +802,7 @@ impl Workspace {
                 self.seed_caption(id);
             }
             if !self.overlay.preview
+                && !skip_starting_queries
                 && let Some(id) = session
             {
                 (payload.reference_count, payload.reference_notice) =
@@ -632,7 +813,7 @@ impl Workspace {
         payload.capsule_style = style;
         let mut frame = make_frame(payload, seq, &self.prefs);
         if !selection_notice {
-            if frame.state.translation_active {
+            if frame.state.translation_active && !skip_starting_queries {
                 frame.state.translation_target = self
                     .desktop
                     .core
@@ -680,10 +861,14 @@ impl Workspace {
         };
         self.overlay.transcript = transcript;
         self.overlay.transcript_through = through;
+        self.overlay.caption_seeded = Some(id);
         true
     }
 
     pub(crate) fn sync_live_capsule(&mut self, sequence: u64, cx: &mut Context<Self>) {
+        if !self.prefs.show_capsule {
+            self.overlay.discard_parked(cx);
+        }
         if !self.overlay.preview && self.overlay.audio.is_none() && self.overlay.jobs.is_empty() {
             return;
         }
@@ -919,10 +1104,14 @@ impl Workspace {
                 }
                 if capture {
                     let mut frame = state.clone();
-                    style_menu::project_current_style(
-                        &mut frame,
-                        &self.desktop.core.snapshot().dictation,
-                    );
+                    // Show Starting immediately without cloning the full backend snapshot;
+                    // style gestures emit their own DictationStateChanged and Recording reconciles.
+                    if state.phase != D::Starting {
+                        style_menu::project_current_style(
+                            &mut frame,
+                            &self.desktop.core.snapshot().dictation,
+                        );
+                    }
                     self.present_capsule(payload(&frame), event.sequence, cx);
                 } else {
                     self.present_capsule(payload(state), event.sequence, cx);
@@ -1560,5 +1749,58 @@ mod tests {
         prefs.capsule_transcript_style = CapsuleTranscriptStyle::Default;
         let default_frame = make_frame(payload(&State::default()), 4, &prefs);
         assert!(!uses_aurora_stage(&default_frame));
+    }
+
+    #[test]
+    fn starting_queries_are_deferred_until_recording_is_ready() {
+        use openless_core::DictationPhase as D;
+        let starting = payload(&State {
+            phase: D::Starting,
+            ..Default::default()
+        });
+        assert!(super::should_skip_starting_queries(
+            starting.state,
+            starting.warming
+        ));
+
+        let unready = payload(&State {
+            phase: D::Recording,
+            recording_ready: false,
+            ..Default::default()
+        });
+        assert!(super::should_skip_starting_queries(
+            unready.state,
+            unready.warming
+        ));
+
+        let ready = payload(&State {
+            phase: D::Recording,
+            recording_ready: true,
+            ..Default::default()
+        });
+        assert!(!super::should_skip_starting_queries(
+            ready.state,
+            ready.warming
+        ));
+
+        let transcribing = payload(&State {
+            phase: D::Transcribing,
+            ..Default::default()
+        });
+        assert!(!super::should_skip_starting_queries(
+            transcribing.state,
+            transcribing.warming
+        ));
+    }
+
+    #[test]
+    fn parking_policy_limits_reuse_to_single_macos_dictation_panel() {
+        assert!(super::should_park_overlay(true, true, false, false, 1));
+        assert!(!super::should_park_overlay(false, true, false, false, 1));
+        assert!(!super::should_park_overlay(true, false, false, false, 1));
+        assert!(!super::should_park_overlay(true, true, true, false, 1));
+        assert!(!super::should_park_overlay(true, true, false, true, 1));
+        assert!(!super::should_park_overlay(true, true, false, false, 0));
+        assert!(!super::should_park_overlay(true, true, false, false, 2));
     }
 }
