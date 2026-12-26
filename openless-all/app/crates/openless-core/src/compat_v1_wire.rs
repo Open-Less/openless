@@ -284,6 +284,8 @@ struct UserPreferencesWire {
     #[serde(default = "default_true")]
     record_audio_for_debug: bool,
     #[serde(default = "default_true")]
+    convert_spoken_numbers_to_arabic: bool,
+    #[serde(default = "default_true")]
     debug_archive_processed: bool,
     #[serde(default)]
     debug_archive_raw: bool,
@@ -697,6 +699,7 @@ impl UserPreferencesWire {
             auto_update_check: wire.auto_update_check,
             history_max_entries: wire.history_max_entries,
             record_audio_for_debug: wire.record_audio_for_debug,
+            convert_spoken_numbers_to_arabic: wire.convert_spoken_numbers_to_arabic,
             debug_archive_processed: wire.debug_archive_processed,
             debug_archive_raw: wire.debug_archive_raw,
             aec_reference_device_name: wire.aec_reference_device_name,
@@ -918,8 +921,8 @@ fn is_right_control_modifier_shortcut(binding: &ShortcutBinding) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use crate::host_profiles::HostProfileFactories as _;
     use super::*;
+    use crate::host_profiles::HostProfileFactories as _;
     use serde_json::json;
 
     #[test]

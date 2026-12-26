@@ -18,8 +18,8 @@ static GATES: OnceLock<Mutex<BTreeMap<PathBuf, Weak<SyncWriteGate>>>> = OnceLock
 pub fn open_for_data_dir(data_dir: &Path) -> DocumentResult<Arc<SyncWriteGate>> {
     crate::fs_ops::create_dir_all(data_dir.join("encrypted-sync"))
         .map_err(|_| DocumentError::JournalUnavailable)?;
-    let root = crate::fs_ops::canonicalize(data_dir)
-        .map_err(|_| DocumentError::JournalUnavailable)?;
+    let root =
+        crate::fs_ops::canonicalize(data_dir).map_err(|_| DocumentError::JournalUnavailable)?;
     let mut registry = GATES
         .get_or_init(|| Mutex::new(BTreeMap::new()))
         .lock()
@@ -552,8 +552,9 @@ impl SyncWriteGate {
         if state.exclusive || !state.active.is_empty() {
             return Err(DocumentError::SourceChanged);
         }
-        let stored =
-            decode(&crate::fs_ops::read(&self.path).map_err(|_| DocumentError::JournalUnavailable)?)?;
+        let stored = decode(
+            &crate::fs_ops::read(&self.path).map_err(|_| DocumentError::JournalUnavailable)?,
+        )?;
         state.stored = stored;
         state.io_fault = false;
         self.refresh_runtime_flag(&state);
@@ -631,7 +632,9 @@ pub(crate) fn is_owned_sync_entry(name: &str) -> bool {
 
 /// True when the directory holds anything OpenLess could have written; foreign files are ignored.
 pub(crate) fn contains_owned_sync_entry(directory: &Path) -> DocumentResult<bool> {
-    for entry in crate::fs_ops::read_dir(directory).map_err(|_| DocumentError::JournalUnavailable)? {
+    for entry in
+        crate::fs_ops::read_dir(directory).map_err(|_| DocumentError::JournalUnavailable)?
+    {
         let entry = entry.map_err(|_| DocumentError::JournalUnavailable)?;
         if entry.file_name().to_str().is_none_or(is_owned_sync_entry) {
             return Ok(true);
@@ -1024,7 +1027,9 @@ mod tests {
     }
     #[test]
     fn aliases_missing_descendants_and_escaping_symlinks_cannot_bypass_gate() {
-        if !crate::fs_ops::test_adapter::supports_symlinks() { return; }
+        if !crate::fs_ops::test_adapter::supports_symlinks() {
+            return;
+        }
         let temp = Temp::new();
         let root = temp.0.join("data");
         crate::fs_ops::create_dir(&root).unwrap();
@@ -1176,7 +1181,9 @@ mod tests {
     }
     #[test]
     fn aliased_root_with_final_or_intermediate_escape_cannot_bypass_held_exclusive() {
-        if !crate::fs_ops::test_adapter::supports_symlinks() { return; }
+        if !crate::fs_ops::test_adapter::supports_symlinks() {
+            return;
+        }
         let temp = Temp::new();
         let root = temp.0.join("data");
         crate::fs_ops::create_dir(&root).unwrap();
@@ -1210,7 +1217,9 @@ mod tests {
     }
     #[test]
     fn managed_final_link_into_a_nested_registered_root_never_borrows_its_permit() {
-        if !crate::fs_ops::test_adapter::supports_symlinks() { return; }
+        if !crate::fs_ops::test_adapter::supports_symlinks() {
+            return;
+        }
         let temp = Temp::new();
         let outer = open_for_data_dir(&temp.0).unwrap();
         let nested = temp.0.join("child");

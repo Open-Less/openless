@@ -1,3 +1,4 @@
+use super::browser_context::BrowserReader;
 use chrono::{Local, Utc};
 use openless_core::ask::{AskCancellation, AskTurnKey};
 use openless_core::ask_context::{
@@ -6,9 +7,8 @@ use openless_core::ask_context::{
 use openless_core::assistant_api::{
     AssistantContextProvider, AssistantContextQuery, AssistantContextResult,
 };
-use openless_core::{BackendError, BackendErrorCode};
 use openless_core::browser_scene::SceneAuthorization;
-use super::browser_context::BrowserReader;
+use openless_core::{BackendError, BackendErrorCode};
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
@@ -20,7 +20,12 @@ pub struct DeviceFacts {
 }
 
 impl Default for DeviceFacts {
-    fn default() -> Self { Self { architecture: std::env::consts::ARCH, version: None } }
+    fn default() -> Self {
+        Self {
+            architecture: std::env::consts::ARCH,
+            version: None,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -82,7 +87,10 @@ impl DesktopContext {
     }
 
     pub fn has_reference_scope(&self, conversation: Uuid) -> bool {
-        self.state.lock().reference_turns.contains_key(&conversation)
+        self.state
+            .lock()
+            .reference_turns
+            .contains_key(&conversation)
     }
     pub fn set_manual_reference(&self, conversation: Uuid, text: String) {
         let mut state = self.state.lock();
@@ -94,44 +102,73 @@ impl DesktopContext {
     }
 
     pub fn reference_submission_allowed(&self, conversation: Uuid) -> bool {
-        self.state.lock().reference_turns.get(&conversation).is_none_or(Option::is_none)
+        self.state
+            .lock()
+            .reference_turns
+            .get(&conversation)
+            .is_none_or(Option::is_none)
     }
 
     pub fn reference_snapshot(&self, conversation: Uuid) -> Option<serde_json::Value> {
         let state = self.state.lock();
-        if !state.conversations.contains_key(&conversation) { return None; }
+        if !state.conversations.contains_key(&conversation) {
+            return None;
+        }
         if let Some(text) = state.manual_references.get(&conversation) {
-            return Some(serde_json::json!({"source":"userProvided", "text":text, "characters":text.chars().count(), "temporary":true}));
+            return Some(
+                serde_json::json!({"source":"userProvided", "text":text, "characters":text.chars().count(), "temporary":true}),
+            );
         }
         if state.manual_owners.contains(&conversation) {
-            return Some(serde_json::json!({"source":"userProvided", "active":true, "temporary":true}));
+            return Some(
+                serde_json::json!({"source":"userProvided", "active":true, "temporary":true}),
+            );
         }
-        if !state.read_permissions.browser_selection { return None; }
+        if !state.read_permissions.browser_selection {
+            return None;
+        }
         let reader = state.browser_validity.get(&conversation).cloned();
         drop(state);
         let text = reader?.selected_text()?;
-        Some(serde_json::json!({"source":"originalInputAccessibility", "text":text, "characters":text.chars().count(), "temporary":true}))
+        Some(
+            serde_json::json!({"source":"originalInputAccessibility", "text":text, "characters":text.chars().count(), "temporary":true}),
+        )
     }
 
-    pub fn submission_guard(&self, conversation: Uuid) -> std::sync::Arc<dyn Fn() -> bool + Send + Sync> {
+    pub fn submission_guard(
+        &self,
+        conversation: Uuid,
+    ) -> std::sync::Arc<dyn Fn() -> bool + Send + Sync> {
         let state = self.state.clone();
         let grant = {
             let state = state.lock();
-            state.reference_epochs.get(&conversation).copied().unwrap_or_else(|| browser_grant(&state))
+            state
+                .reference_epochs
+                .get(&conversation)
+                .copied()
+                .unwrap_or_else(|| browser_grant(&state))
         };
         std::sync::Arc::new(move || {
             let state = state.lock();
-            if !state.conversations.contains_key(&conversation) || browser_grant(&state) != grant { return false; }
+            if !state.conversations.contains_key(&conversation) || browser_grant(&state) != grant {
+                return false;
+            }
             let reader = state.browser_validity.get(&conversation).cloned();
             drop(state);
             reader.is_none_or(|reader| reader.is_current())
         })
     }
     pub fn with_device(device: DeviceFacts) -> Self {
-        Self { device, ..Default::default() }
+        Self {
+            device,
+            ..Default::default()
+        }
     }
 
-    pub fn with_backend(backend: std::sync::Arc<openless_core::OpenLessBackend>, device: DeviceFacts) -> Self {
+    pub fn with_backend(
+        backend: std::sync::Arc<openless_core::OpenLessBackend>,
+        device: DeviceFacts,
+    ) -> Self {
         Self {
             backend: Some(backend),
             device,
@@ -145,7 +182,9 @@ impl DesktopContext {
 
     pub fn set_read_permissions(&self, mut permissions: ReadPermissions) {
         let mut state = self.state.lock();
-        if !permissions.browser_tab || !state.authorization.app_metadata { permissions.browser_selection = false; }
+        if !permissions.browser_tab || !state.authorization.app_metadata {
+            permissions.browser_selection = false;
+        }
         if state.read_permissions != permissions {
             state.read_grant_epoch += 1;
             state.browser_grant_epoch += 1;
@@ -162,19 +201,29 @@ impl DesktopContext {
         browser_grant(&self.state.lock())
     }
 
-    pub fn browser_guard(&self, grant: SceneAuthorization) -> std::sync::Arc<dyn Fn() -> bool + Send + Sync> {
+    pub fn browser_guard(
+        &self,
+        grant: SceneAuthorization,
+    ) -> std::sync::Arc<dyn Fn() -> bool + Send + Sync> {
         let state = self.state.clone();
-        std::sync::Arc::new(move || browser_grant(&state.lock()) == grant && grant.app_metadata && grant.browser_metadata)
+        std::sync::Arc::new(move || {
+            browser_grant(&state.lock()) == grant && grant.app_metadata && grant.browser_metadata
+        })
     }
 
-    pub fn capture_browser_authorization(&self) -> Option<super::browser_capture::CaptureAuthorization> {
+    pub fn capture_browser_authorization(
+        &self,
+    ) -> Option<super::browser_capture::CaptureAuthorization> {
         let grant = self.browser_authorization();
-        let authorization = super::browser_capture::CaptureAuthorization::new(grant, self.browser_guard(grant));
+        let authorization =
+            super::browser_capture::CaptureAuthorization::new(grant, self.browser_guard(grant));
         authorization.is_current().then_some(authorization)
     }
 
     pub fn bind_browser_reference(
-        &self, conversation_id: Uuid, grant: SceneAuthorization,
+        &self,
+        conversation_id: Uuid,
+        grant: SceneAuthorization,
         reader: std::sync::Arc<dyn BrowserReader>,
     ) {
         let has_quote = grant.selected_text
@@ -182,10 +231,14 @@ impl DesktopContext {
             && grant.browser_metadata
             && reader.has_selected_text();
         let mut state = self.state.lock();
-        if grant.app_metadata && grant.browser_metadata && browser_grant(&state) == grant
+        if grant.app_metadata
+            && grant.browser_metadata
+            && browser_grant(&state) == grant
             && state.conversations.contains_key(&conversation_id)
         {
-            state.browser_validity.insert(conversation_id, reader.clone());
+            state
+                .browser_validity
+                .insert(conversation_id, reader.clone());
             if has_quote {
                 state.reference_turns.insert(conversation_id, None);
                 state.reference_epochs.insert(conversation_id, grant);
@@ -193,7 +246,9 @@ impl DesktopContext {
             state.browser_sources.insert(
                 conversation_id,
                 BrowserSource {
-                    reader, grant, turn: None,
+                    reader,
+                    grant,
+                    turn: None,
                 },
             );
         }
@@ -253,7 +308,9 @@ impl DesktopContext {
             }
         }
         state.authorization = authorization;
-        if !authorization.app_metadata { state.read_permissions.browser_selection = false; }
+        if !authorization.app_metadata {
+            state.read_permissions.browser_selection = false;
+        }
     }
 
     pub fn record_external_app(
@@ -341,11 +398,7 @@ impl DesktopContext {
         })
     }
 
-    pub fn record_invocation(
-        &self,
-        conversation_id: Uuid,
-        capture: CapturedInvocation,
-    ) -> bool {
+    pub fn record_invocation(&self, conversation_id: Uuid, capture: CapturedInvocation) -> bool {
         let mut state = self.state.lock();
         if !state.authorization.app_metadata || state.app_grant_epoch != capture.grant_epoch {
             return false;
@@ -381,7 +434,9 @@ impl ContextProvider for DesktopContext {
         }
         state.browser_turns.insert(key.conversation_id, key);
         if let Some(turn) = state.reference_turns.get_mut(&key.conversation_id) {
-            if turn.is_none() { *turn = Some(key); }
+            if turn.is_none() {
+                *turn = Some(key);
+            }
         }
         if let Some(source) = state.browser_sources.get_mut(&key.conversation_id) {
             if source.turn.is_none() {
@@ -404,16 +459,26 @@ impl ContextProvider for DesktopContext {
 }
 
 impl AssistantContextProvider for DesktopContext {
-    fn turn_reference(&self, key: AskTurnKey, cancellation: AskCancellation)
-        -> futures_util::future::BoxFuture<'_, Result<Option<AssistantContextResult>, BackendError>> {
+    fn turn_reference(
+        &self,
+        key: AskTurnKey,
+        cancellation: AskCancellation,
+    ) -> futures_util::future::BoxFuture<'_, Result<Option<AssistantContextResult>, BackendError>>
+    {
         Box::pin(async move {
             let wanted = {
                 let state = self.state.lock();
                 state.manual_references.contains_key(&key.conversation_id)
-                    || (state.read_permissions.browser_selection && state.browser_sources.contains_key(&key.conversation_id))
+                    || (state.read_permissions.browser_selection
+                        && state.browser_sources.contains_key(&key.conversation_id))
             };
-            if wanted { self.read(key, AssistantContextQuery::BrowserTab, cancellation).await.map(Some) }
-            else { Ok(None) }
+            if wanted {
+                self.read(key, AssistantContextQuery::BrowserTab, cancellation)
+                    .await
+                    .map(Some)
+            } else {
+                Ok(None)
+            }
         })
     }
     fn read(
@@ -433,11 +498,14 @@ impl AssistantContextProvider for DesktopContext {
                 {
                     let mut state = self.state.lock();
                     if state.reference_turns.get(&key.conversation_id) == Some(&Some(key))
-                        && state.reference_epochs.get(&key.conversation_id) == Some(&browser_grant(&state)) {
+                        && state.reference_epochs.get(&key.conversation_id)
+                            == Some(&browser_grant(&state))
+                    {
                         if let Some(text) = state.manual_references.remove(&key.conversation_id) {
                             return Ok(AssistantContextResult::Available {
                                 data: serde_json::json!({"referenceType":"untrustedUserProvidedReference", "handling":openless_core::browser_scene::BROWSER_REFERENCE_RULE, "text":text}),
-                                source: "userProvided".into(), as_of: Local::now().to_rfc3339(),
+                                source: "userProvided".into(),
+                                as_of: Local::now().to_rfc3339(),
                             });
                         }
                     }
@@ -455,7 +523,9 @@ impl AssistantContextProvider for DesktopContext {
                         return Ok(unavailable("browserReferenceExpired"));
                     }
                     (
-                        state.browser_sources.remove(&key.conversation_id)
+                        state
+                            .browser_sources
+                            .remove(&key.conversation_id)
                             .filter(|source| source.turn == Some(key) && source.grant == grant),
                         grant,
                     )
@@ -466,7 +536,9 @@ impl AssistantContextProvider for DesktopContext {
                 let state = self.state.clone();
                 let upstream = cancellation.clone();
                 let reading = cancellation.clone().requiring(move || {
-                    if upstream.is_cancelled() { return false; }
+                    if upstream.is_cancelled() {
+                        return false;
+                    }
                     let state = state.lock();
                     browser_grant(&state) == grant
                         && state.browser_turns.get(&key.conversation_id) == Some(&key)
@@ -519,7 +591,10 @@ impl AssistantContextProvider for DesktopContext {
                     return Ok(AssistantContextResult::Denied);
                 }
                 if cancelled {
-                    return Err(BackendError::new(BackendErrorCode::Cancelled, "askCancelled"));
+                    return Err(BackendError::new(
+                        BackendErrorCode::Cancelled,
+                        "askCancelled",
+                    ));
                 }
                 return Ok(AssistantContextResult::Available {
                     data: serde_json::json!({"entries":rows}),
@@ -740,7 +815,10 @@ mod tests {
     #[test]
     fn standalone_turn_hook_registers_active_and_leaves_no_marker_after_close() {
         let provider = DesktopContext::default();
-        let key = AskTurnKey { conversation_id: Uuid::new_v4(), turn_id: Uuid::new_v4() };
+        let key = AskTurnKey {
+            conversation_id: Uuid::new_v4(),
+            turn_id: Uuid::new_v4(),
+        };
         provider.open_conversation(key.conversation_id);
         let standalone: &dyn openless_core::ask::ContextProvider = &provider;
 

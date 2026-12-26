@@ -740,10 +740,10 @@ impl PreferencesStore {
 
 #[cfg(test)]
 mod tests {
-    use crate::host_profiles::HostProfileFactories as _;
     use super::*;
-    use crate::shared_types::{builtin_style_pack_id, PolishMode};
     use crate::fs_ops as fs;
+    use crate::host_profiles::HostProfileFactories as _;
+    use crate::shared_types::{builtin_style_pack_id, PolishMode};
 
     fn temporary_preferences_path() -> (PathBuf, PathBuf) {
         let directory =

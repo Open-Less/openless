@@ -911,6 +911,9 @@ pub struct UserPreferences {
     /// `Some(n)` = a user-defined cap from Settings (5..=200).
     #[serde(default)]
     pub history_max_entries: Option<u32>,
+    /// Normalize unambiguous Chinese numbers in final local ASR results.
+    #[serde(default = "default_true")]
+    pub convert_spoken_numbers_to_arabic: bool,
     /// Retain debug recordings according to the configured history policy.
     #[serde(default = "default_true")]
     pub record_audio_for_debug: bool,
@@ -1265,6 +1268,7 @@ impl UserPreferences {
             conservative_layout: false,
             auto_update_check: true,
             history_max_entries: None,
+            convert_spoken_numbers_to_arabic: true,
             record_audio_for_debug: true,
             debug_archive_processed: true,
             debug_archive_raw: false,
@@ -2149,8 +2153,8 @@ mod translation_effective_tests {
 
 #[cfg(test)]
 mod tests {
-    use crate::host_profiles::HostProfileFactories as _;
     use super::*;
+    use crate::host_profiles::HostProfileFactories as _;
 
     #[test]
     fn ask_companion_migrates_legacy_shortcuts_and_round_trips_custom_or_disabled_keys() {
@@ -3158,8 +3162,8 @@ pub(crate) fn default_capsule_transcript_font_size() -> u8 {
 
 #[cfg(test)]
 mod capsule_transcript_preferences_tests {
-    use crate::host_profiles::HostProfileFactories as _;
     use super::*;
+    use crate::host_profiles::HostProfileFactories as _;
     #[test]
     fn capsule_transcript_defaults_and_roundtrip() {
         let mut value = serde_json::to_value(UserPreferences::default()).unwrap();

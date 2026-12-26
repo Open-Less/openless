@@ -558,7 +558,11 @@ impl TextEventStream {
         }
         let value: Value = match serde_json::from_str(&data) {
             Ok(value) => value,
-            Err(_) if !self.ask && self.format == LlmRequestFormat::ChatCompletions && !self.require_complete => {
+            Err(_)
+                if !self.ask
+                    && self.format == LlmRequestFormat::ChatCompletions
+                    && !self.require_complete =>
+            {
                 return Ok(Some(StreamEvent::Ignore))
             }
             Err(_) => return Err(response_error("invalid LLM SSE JSON")),
@@ -747,7 +751,8 @@ impl TextEventStream {
             }
             return Ok(());
         }
-        if (self.require_complete || self.format != LlmRequestFormat::ChatCompletions) && !self.done {
+        if (self.require_complete || self.format != LlmRequestFormat::ChatCompletions) && !self.done
+        {
             return Err(response_error("llmResponseIncomplete"));
         }
         Ok(())

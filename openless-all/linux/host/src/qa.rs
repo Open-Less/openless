@@ -116,9 +116,10 @@ impl LinuxQaRuntime {
 
     fn selection_text(session_id: SessionId) -> Option<String> {
         if crate::fcitx5::available() {
-            if let Some(text) = crate::fcitx5::capture_focused_selection_target(&session_id.to_string())
-                .ok()
-                .filter(|text| !text.trim().is_empty())
+            if let Some(text) =
+                crate::fcitx5::capture_focused_selection_target(&session_id.to_string())
+                    .ok()
+                    .filter(|text| !text.trim().is_empty())
             {
                 return Some(text);
             }

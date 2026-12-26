@@ -1,0 +1,3 @@
+[2026-12-19 22:01:36.054] [rime.replay] [warning] [registry.cc:16] replacing previously registered component: charset_filter
+[2026-12-19 22:01:36.054] [rime.replay] [warning] [config_data.cc:70] nonexistent config file '/opt/openless-spare/.agents/worktrees/ime-tx-foundation/./rime/build/default.yaml'.
+[2026-12-19 22:01:36.062] [rime.replay] [error] [ascii_composer.cc:382] Missing ascii bindings.

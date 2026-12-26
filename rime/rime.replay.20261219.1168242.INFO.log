@@ -1,0 +1,125 @@
+[2026-12-19 22:01:36.051] [rime.replay] [info] [core_module.cc:20] registering core components.
+[2026-12-19 22:01:36.051] [rime.replay] [info] [registry.cc:14] registering component: config_builder
+[2026-12-19 22:01:36.051] [rime.replay] [info] [registry.cc:14] registering component: config
+[2026-12-19 22:01:36.051] [rime.replay] [info] [registry.cc:14] registering component: schema
+[2026-12-19 22:01:36.051] [rime.replay] [info] [registry.cc:14] registering component: user_config
+[2026-12-19 22:01:36.051] [rime.replay] [info] [dict_module.cc:25] registering components from module 'dict'.
+[2026-12-19 22:01:36.051] [rime.replay] [info] [registry.cc:14] registering component: tabledb
+[2026-12-19 22:01:36.051] [rime.replay] [info] [registry.cc:14] registering component: stabledb
+[2026-12-19 22:01:36.051] [rime.replay] [info] [registry.cc:14] registering component: plain_userdb
+[2026-12-19 22:01:36.051] [rime.replay] [info] [registry.cc:14] registering component: userdb
+[2026-12-19 22:01:36.051] [rime.replay] [info] [registry.cc:14] registering component: corrector
+[2026-12-19 22:01:36.051] [rime.replay] [info] [registry.cc:14] registering component: dictionary
+[2026-12-19 22:01:36.051] [rime.replay] [info] [registry.cc:14] registering component: reverse_lookup_dictionary
+[2026-12-19 22:01:36.051] [rime.replay] [info] [registry.cc:14] registering component: user_dictionary
+[2026-12-19 22:01:36.051] [rime.replay] [info] [registry.cc:14] registering component: userdb_recovery_task
+[2026-12-19 22:01:36.051] [rime.replay] [info] [gears_module.cc:43] registering components from module 'gears'.
+[2026-12-19 22:01:36.051] [rime.replay] [info] [registry.cc:14] registering component: ascii_composer
+[2026-12-19 22:01:36.051] [rime.replay] [info] [registry.cc:14] registering component: chord_composer
+[2026-12-19 22:01:36.051] [rime.replay] [info] [registry.cc:14] registering component: express_editor
+[2026-12-19 22:01:36.051] [rime.replay] [info] [registry.cc:14] registering component: fluid_editor
+[2026-12-19 22:01:36.051] [rime.replay] [info] [registry.cc:14] registering component: fluency_editor
+[2026-12-19 22:01:36.051] [rime.replay] [info] [registry.cc:14] registering component: key_binder
+[2026-12-19 22:01:36.051] [rime.replay] [info] [registry.cc:14] registering component: navigator
+[2026-12-19 22:01:36.051] [rime.replay] [info] [registry.cc:14] registering component: punctuator
+[2026-12-19 22:01:36.051] [rime.replay] [info] [registry.cc:14] registering component: recognizer
+[2026-12-19 22:01:36.051] [rime.replay] [info] [registry.cc:14] registering component: selector
+[2026-12-19 22:01:36.051] [rime.replay] [info] [registry.cc:14] registering component: speller
+[2026-12-19 22:01:36.051] [rime.replay] [info] [registry.cc:14] registering component: shape_processor
+[2026-12-19 22:01:36.051] [rime.replay] [info] [registry.cc:14] registering component: streaming_chord_processor
+[2026-12-19 22:01:36.051] [rime.replay] [info] [registry.cc:14] registering component: abc_segmentor
+[2026-12-19 22:01:36.051] [rime.replay] [info] [registry.cc:14] registering component: affix_segmentor
+[2026-12-19 22:01:36.051] [rime.replay] [info] [registry.cc:14] registering component: ascii_segmentor
+[2026-12-19 22:01:36.051] [rime.replay] [info] [registry.cc:14] registering component: matcher
+[2026-12-19 22:01:36.051] [rime.replay] [info] [registry.cc:14] registering component: punct_segmentor
+[2026-12-19 22:01:36.051] [rime.replay] [info] [registry.cc:14] registering component: fallback_segmentor
+[2026-12-19 22:01:36.051] [rime.replay] [info] [registry.cc:14] registering component: echo_translator
+[2026-12-19 22:01:36.051] [rime.replay] [info] [registry.cc:14] registering component: punct_translator
+[2026-12-19 22:01:36.051] [rime.replay] [info] [registry.cc:14] registering component: table_translator
+[2026-12-19 22:01:36.051] [rime.replay] [info] [registry.cc:14] registering component: script_translator
+[2026-12-19 22:01:36.051] [rime.replay] [info] [registry.cc:14] registering component: r10n_translator
+[2026-12-19 22:01:36.051] [rime.replay] [info] [registry.cc:14] registering component: reverse_lookup_translator
+[2026-12-19 22:01:36.051] [rime.replay] [info] [registry.cc:14] registering component: schema_list_translator
+[2026-12-19 22:01:36.051] [rime.replay] [info] [registry.cc:14] registering component: switch_translator
+[2026-12-19 22:01:36.051] [rime.replay] [info] [registry.cc:14] registering component: history_translator
+[2026-12-19 22:01:36.051] [rime.replay] [info] [registry.cc:14] registering component: simplifier
+[2026-12-19 22:01:36.051] [rime.replay] [info] [registry.cc:14] registering component: uniquifier
+[2026-12-19 22:01:36.051] [rime.replay] [info] [registry.cc:14] registering component: charset_filter
+[2026-12-19 22:01:36.051] [rime.replay] [info] [registry.cc:14] registering component: cjk_minifier
+[2026-12-19 22:01:36.051] [rime.replay] [info] [registry.cc:14] registering component: reverse_lookup_filter
+[2026-12-19 22:01:36.051] [rime.replay] [info] [registry.cc:14] registering component: single_char_filter
+[2026-12-19 22:01:36.051] [rime.replay] [info] [registry.cc:14] registering component: shape_formatter
+[2026-12-19 22:01:36.051] [rime.replay] [info] [plugins_module.cc:40] loading plugins from /usr/lib/x86_64-linux-gnu/rime-plugins
+[2026-12-19 22:01:36.051] [rime.replay] [info] [plugins_module.cc:49] loading plugin 'predict' from /usr/lib/x86_64-linux-gnu/rime-plugins/librime-predict.so
+[2026-12-19 22:01:36.052] [rime.replay] [info] [registry.cc:14] registering component: predictor
+[2026-12-19 22:01:36.052] [rime.replay] [info] [registry.cc:14] registering component: predict_translator
+[2026-12-19 22:01:36.052] [rime.replay] [info] [plugins_module.cc:62] loaded plugin: predict
+[2026-12-19 22:01:36.052] [rime.replay] [info] [plugins_module.cc:49] loading plugin 'octagram' from /usr/lib/x86_64-linux-gnu/rime-plugins/librime-octagram.so
+[2026-12-19 22:01:36.052] [rime.replay] [info] [grammar_module.cc:10] registering components from module 'grammar'.
+[2026-12-19 22:01:36.052] [rime.replay] [info] [registry.cc:14] registering component: grammar
+[2026-12-19 22:01:36.052] [rime.replay] [info] [plugins_module.cc:62] loaded plugin: octagram
+[2026-12-19 22:01:36.052] [rime.replay] [info] [plugins_module.cc:49] loading plugin 'lua' from /usr/lib/x86_64-linux-gnu/rime-plugins/librime-lua.so
+[2026-12-19 22:01:36.052] [rime.replay] [info] [modules.cc:96] registering components from module 'lua'.
+[2026-12-19 22:01:36.053] [rime.replay] [info] [modules.cc:87] rime.lua info: rime.lua should be either in the rime user data directory or in the rime shared data directory
+[2026-12-19 22:01:36.053] [rime.replay] [info] [registry.cc:14] registering component: lua_translator
+[2026-12-19 22:01:36.053] [rime.replay] [info] [registry.cc:14] registering component: lua_filter
+[2026-12-19 22:01:36.053] [rime.replay] [info] [registry.cc:14] registering component: lua_segmentor
+[2026-12-19 22:01:36.053] [rime.replay] [info] [registry.cc:14] registering component: lua_processor
+[2026-12-19 22:01:36.053] [rime.replay] [info] [plugins_module.cc:62] loaded plugin: lua
+[2026-12-19 22:01:36.053] [rime.replay] [info] [plugins_module.cc:49] loading plugin 'charcode' from /usr/lib/x86_64-linux-gnu/rime-plugins/librime-charcode.so
+[2026-12-19 22:01:36.054] [rime.replay] [info] [registry.cc:14] registering component: codepoint_translator
+[2026-12-19 22:01:36.054] [rime.replay] [info] [registry.cc:14] registering component: charset_filter
+[2026-12-19 22:01:36.054] [rime.replay] [warning] [registry.cc:16] replacing previously registered component: charset_filter
+[2026-12-19 22:01:36.054] [rime.replay] [info] [plugins_module.cc:62] loaded plugin: charcode
+[2026-12-19 22:01:36.054] [rime.replay] [warning] [config_data.cc:70] nonexistent config file '/opt/openless-spare/.agents/worktrees/ime-tx-foundation/./rime/build/default.yaml'.
+[2026-12-19 22:01:36.054] [rime.replay] [info] [engine.cc:140] starting engine.
+[2026-12-19 22:01:36.054] [rime.replay] [info] [config_data.cc:73] loading config file '/opt/openless-spare/.agents/worktrees/ime-tx-foundation/./rime/user.yaml'.
+[2026-12-19 22:01:36.055] [rime.replay] [info] [engine.cc:617] ConcreteEngine::InitializeOptions
+[2026-12-19 22:01:36.055] [rime.replay] [info] [config_data.cc:73] loading config file '/usr/share/rime-data/build/luna_pinyin_simp.schema.yaml'.
+[2026-12-19 22:01:36.062] [rime.replay] [error] [ascii_composer.cc:382] Missing ascii bindings.
+[2026-12-19 22:01:36.062] [rime.replay] [info] [engine.cc:538] [ComponentTiming] type=processor prescription='ascii_composer' class='ascii_composer' namespace='processor' cost_us=41 cost_ms=0.041 success=1
+[2026-12-19 22:01:36.063] [rime.replay] [info] [engine.cc:538] [ComponentTiming] type=processor prescription='recognizer' class='recognizer' namespace='processor' cost_us=44 cost_ms=0.044 success=1
+[2026-12-19 22:01:36.063] [rime.replay] [info] [engine.cc:538] [ComponentTiming] type=processor prescription='key_binder' class='key_binder' namespace='processor' cost_us=71 cost_ms=0.071 success=1
+[2026-12-19 22:01:36.063] [rime.replay] [info] [engine.cc:538] [ComponentTiming] type=processor prescription='speller' class='speller' namespace='processor' cost_us=7 cost_ms=0.007 success=1
+[2026-12-19 22:01:36.063] [rime.replay] [info] [engine.cc:538] [ComponentTiming] type=processor prescription='punctuator' class='punctuator' namespace='processor' cost_us=2 cost_ms=0.002 success=1
+[2026-12-19 22:01:36.063] [rime.replay] [info] [engine.cc:538] [ComponentTiming] type=processor prescription='selector' class='selector' namespace='processor' cost_us=46 cost_ms=0.046 success=1
+[2026-12-19 22:01:36.063] [rime.replay] [info] [engine.cc:538] [ComponentTiming] type=processor prescription='navigator' class='navigator' namespace='processor' cost_us=8 cost_ms=0.008 success=1
+[2026-12-19 22:01:36.063] [rime.replay] [info] [engine.cc:206] updated option: _auto_commit
+[2026-12-19 22:01:36.063] [rime.replay] [info] [engine.cc:538] [ComponentTiming] type=processor prescription='express_editor' class='express_editor' namespace='processor' cost_us=8 cost_ms=0.008 success=1
+[2026-12-19 22:01:36.063] [rime.replay] [info] [engine.cc:538] [ComponentTiming] type=segmentor prescription='ascii_segmentor' class='ascii_segmentor' namespace='segmentor' cost_us=0 cost_ms=0 success=1
+[2026-12-19 22:01:36.063] [rime.replay] [info] [engine.cc:538] [ComponentTiming] type=segmentor prescription='matcher' class='matcher' namespace='segmentor' cost_us=21 cost_ms=0.021 success=1
+[2026-12-19 22:01:36.063] [rime.replay] [info] [engine.cc:538] [ComponentTiming] type=segmentor prescription='abc_segmentor' class='abc_segmentor' namespace='segmentor' cost_us=2 cost_ms=0.002 success=1
+[2026-12-19 22:01:36.063] [rime.replay] [info] [engine.cc:538] [ComponentTiming] type=segmentor prescription='punct_segmentor' class='punct_segmentor' namespace='segmentor' cost_us=1 cost_ms=0.001 success=1
+[2026-12-19 22:01:36.063] [rime.replay] [info] [engine.cc:538] [ComponentTiming] type=segmentor prescription='fallback_segmentor' class='fallback_segmentor' namespace='segmentor' cost_us=0 cost_ms=0 success=1
+[2026-12-19 22:01:36.063] [rime.replay] [info] [engine.cc:538] [ComponentTiming] type=translator prescription='punct_translator' class='punct_translator' namespace='translator' cost_us=1 cost_ms=0.001 success=1
+[2026-12-19 22:01:36.063] [rime.replay] [info] [table_db.cc:73] stabledb 'custom_phrase' does not exist.
+[2026-12-19 22:01:36.063] [rime.replay] [info] [engine.cc:538] [ComponentTiming] type=translator prescription='table_translator@custom_phrase' class='table_translator' namespace='custom_phrase' cost_us=49 cost_ms=0.049 success=1
+[2026-12-19 22:01:36.063] [rime.replay] [info] [engine.cc:538] [ComponentTiming] type=translator prescription='reverse_lookup_translator' class='reverse_lookup_translator' namespace='translator' cost_us=0 cost_ms=0 success=1
+[2026-12-19 22:01:36.063] [rime.replay] [info] [dictionary.cc:458] loading dictionary 'luna_pinyin'.
+[2026-12-19 22:01:36.063] [rime.replay] [info] [table.cc:278] loading table file: /usr/share/rime-data/build/luna_pinyin.table.bin
+[2026-12-19 22:01:36.063] [rime.replay] [info] [prism.cc:86] loading prism file: /usr/share/rime-data/build/luna_pinyin_simp.prism.bin
+[2026-12-19 22:01:36.063] [rime.replay] [info] [prism.cc:124] found double array image of size 1792.
+[2026-12-19 22:01:36.070] [rime.replay] [info] [user_dictionary.cc:402] user dict cache rebuilt: 0 entries, 0 bytes
+[2026-12-19 22:01:36.070] [rime.replay] [info] [engine.cc:538] [ComponentTiming] type=translator prescription='script_translator' class='script_translator' namespace='translator' cost_us=6990 cost_ms=6.99 success=1
+[2026-12-19 22:01:36.070] [rime.replay] [info] [engine.cc:538] [ComponentTiming] type=filter prescription='simplifier@zh_hans' class='simplifier' namespace='zh_hans' cost_us=15 cost_ms=0.015 success=1
+[2026-12-19 22:01:36.070] [rime.replay] [info] [engine.cc:538] [ComponentTiming] type=filter prescription='simplifier@zh_hant_hk' class='simplifier' namespace='zh_hant_hk' cost_us=6 cost_ms=0.006 success=1
+[2026-12-19 22:01:36.070] [rime.replay] [info] [engine.cc:538] [ComponentTiming] type=filter prescription='simplifier@zh_hant_tw' class='simplifier' namespace='zh_hant_tw' cost_us=5 cost_ms=0.005 success=1
+[2026-12-19 22:01:36.070] [rime.replay] [info] [engine.cc:538] [ComponentTiming] type=filter prescription='uniquifier' class='uniquifier' namespace='filter' cost_us=4 cost_ms=0.004 success=1
+[2026-12-19 22:01:36.070] [rime.replay] [info] [engine.cc:617] ConcreteEngine::InitializeOptions
+[2026-12-19 22:01:36.070] [rime.replay] [info] [engine.cc:622] found switch option: ascii_mode, reset: 0
+[2026-12-19 22:01:36.070] [rime.replay] [info] [engine.cc:206] updated option: ascii_mode
+[2026-12-19 22:01:36.070] [rime.replay] [info] [engine.cc:622] found switch option: full_shape, reset: -1
+[2026-12-19 22:01:36.070] [rime.replay] [info] [engine.cc:622] found switch option: zh_hant, reset: 1
+[2026-12-19 22:01:36.070] [rime.replay] [info] [engine.cc:206] updated option: zh_hant
+[2026-12-19 22:01:36.070] [rime.replay] [info] [engine.cc:622] found switch option: zh_hans, reset: 1
+[2026-12-19 22:01:36.070] [rime.replay] [info] [engine.cc:206] updated option: zh_hans
+[2026-12-19 22:01:36.070] [rime.replay] [info] [engine.cc:622] found switch option: zh_hant_hk, reset: 1
+[2026-12-19 22:01:36.070] [rime.replay] [info] [engine.cc:206] updated option: zh_hant_hk
+[2026-12-19 22:01:36.070] [rime.replay] [info] [engine.cc:622] found switch option: zh_hant_tw, reset: 1
+[2026-12-19 22:01:36.070] [rime.replay] [info] [engine.cc:206] updated option: zh_hant_tw
+[2026-12-19 22:01:36.070] [rime.replay] [info] [engine.cc:622] found switch option: ascii_punct, reset: -1
+[2026-12-19 22:01:36.070] [rime.replay] [info] [config_data.cc:202] write: var/previously_selected_schema
+[2026-12-19 22:01:36.070] [rime.replay] [info] [config_data.cc:202] write: var/schema_access_time/luna_pinyin_simp
+[2026-12-19 22:01:36.070] [rime.replay] [info] [config_data.cc:92] saving config file '/opt/openless-spare/.agents/worktrees/ime-tx-foundation/./rime/user.yaml'.
+[2026-12-19 22:01:36.074] [rime.replay] [info] [engine.cc:164] engine disposed.
+[2026-12-19 22:01:36.075] [rime.replay] [info] [level_db.cc:324] closed db 'luna_pinyin'.

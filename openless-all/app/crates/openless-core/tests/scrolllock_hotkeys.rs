@@ -8,7 +8,10 @@ use openless_core::{
 fn binding(primary: &str, modifiers: &[&str]) -> ShortcutBinding {
     ShortcutBinding {
         primary: primary.into(),
-        modifiers: modifiers.iter().map(|modifier| (*modifier).into()).collect(),
+        modifiers: modifiers
+            .iter()
+            .map(|modifier| (*modifier).into())
+            .collect(),
     }
 }
 

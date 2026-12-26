@@ -21,7 +21,9 @@ pub struct Target {
 
 impl Target {
     pub fn matches(&self, current: &Self) -> bool {
-        self.focus_epoch == current.focus_epoch && self.editor.editable && self.editor == current.editor
+        self.focus_epoch == current.focus_epoch
+            && self.editor.editable
+            && self.editor == current.editor
     }
 }
 

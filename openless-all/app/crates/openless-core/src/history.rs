@@ -1,7 +1,7 @@
 //! Newest-first dictation history with retention and count caps.
 
-use std::collections::HashMap;
 use crate::fs_ops as fs;
+use std::collections::HashMap;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};

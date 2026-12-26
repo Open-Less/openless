@@ -109,11 +109,10 @@ fn activity_file_policy_is_injected_including_windows_legacy_bucket_isolation() 
         activity
             .bump_app("2026-01-01", Some("fixture app"))
             .unwrap();
-        assert!(openless_core::store::document_json(
-            &directory.0,
-            &profile.activity_apps_file
-        )
-        .is_some());
+        assert!(
+            openless_core::store::document_json(&directory.0, &profile.activity_apps_file)
+                .is_some()
+        );
         assert_eq!(
             activity.app_counts("2026").unwrap(),
             vec![("fixture app".into(), 1)]

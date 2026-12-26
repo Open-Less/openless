@@ -19,6 +19,64 @@ fn collect_rs_files(dir: &Path, out: &mut Vec<PathBuf>) {
     }
 }
 
+fn has_direct_std_fs(source: &str) -> bool {
+    let compact: String = source.chars().filter(|ch| !ch.is_whitespace()).collect();
+    if compact.contains("std::fs") {
+        return true;
+    }
+    // Grouped imports can put the filesystem module after other (possibly
+    // nested) imports. Inspect the entire balanced group, including aliases.
+    for (offset, items) in compact.match_indices("std::{") {
+        let start = items.len();
+        let mut depth = 1;
+        let group = &compact[offset + start..];
+        let end = group
+            .char_indices()
+            .find_map(|(index, ch)| {
+                match ch {
+                    '{' => depth += 1,
+                    '}' => depth -= 1,
+                    _ => {}
+                }
+                (depth == 0).then_some(index)
+            })
+            .unwrap_or(group.len());
+        if group[..end]
+            .split(|ch: char| !ch.is_alphanumeric() && ch != '_')
+            .any(|item| item == "fs" || item.starts_with("fsas"))
+        {
+            return true;
+        }
+    }
+    false
+}
+
+#[test]
+fn direct_filesystem_detection_covers_operations_and_import_aliases() {
+    for source in [
+        "std::fs::metadata(path)",
+        "std::fs::read_dir(path)",
+        "std::fs::rename(from, to)",
+        "std :: fs :: read(path)",
+        "use std::fs as fs; fs::metadata(path);",
+        "// import follows a comment\nuse std::{fs};",
+        "fn example() { use std::{io::{self, Read}, fs as native}; }",
+        "use std::{fs::{metadata, rename}};",
+        "pub use ::std::{io, fs};",
+    ] {
+        assert!(
+            has_direct_std_fs(source),
+            "missed filesystem access: {source}"
+        );
+    }
+    for source in ["use std::io;", "use std::{io::{self, Read}, path::Path};"] {
+        assert!(
+            !has_direct_std_fs(source),
+            "unexpected filesystem access: {source}"
+        );
+    }
+}
+
 fn is_test_only_src_file(rel: &str) -> bool {
     rel.ends_with("_tests.rs")
         || rel.ends_with("/tests.rs")
@@ -80,16 +138,42 @@ fn all_core_production_sources_forbid_platform_selectors_and_direct_fs() {
     assert!(!files.is_empty(), "expected openless-core source files");
 
     let forbidden = [
-        ("target_os", "compile-time target_os selector belongs in a Host"),
-        ("target_env", "compile-time target_env selector belongs in a Host"),
-        ("target_arch", "compile-time target_arch selector belongs in a Host"),
-        ("cfg(unix)", "compile-time cfg(unix) selector belongs in a Host"),
-        ("cfg(windows)", "compile-time cfg(windows) selector belongs in a Host"),
-        ("std::fs", "Core file I/O must dispatch through crate::fs_ops / FileSystemPort"),
-        ("std::os::", "OS-specific std::os APIs belong in a Host adapter"),
-        ("current_host_transitional", "retired transitional host profile must not return"),
-        ("is_retired_macos_asr_provider", "macOS retired ASR list belongs in Host policy"),
-        ("retire_macos_local_models", "use generic retire_generic_local_models with Host list"),
+        (
+            "target_os",
+            "compile-time target_os selector belongs in a Host",
+        ),
+        (
+            "target_env",
+            "compile-time target_env selector belongs in a Host",
+        ),
+        (
+            "target_arch",
+            "compile-time target_arch selector belongs in a Host",
+        ),
+        (
+            "cfg(unix)",
+            "compile-time cfg(unix) selector belongs in a Host",
+        ),
+        (
+            "cfg(windows)",
+            "compile-time cfg(windows) selector belongs in a Host",
+        ),
+        (
+            "std::os::",
+            "OS-specific std::os APIs belong in a Host adapter",
+        ),
+        (
+            "current_host_transitional",
+            "retired transitional host profile must not return",
+        ),
+        (
+            "is_retired_macos_asr_provider",
+            "macOS retired ASR list belongs in Host policy",
+        ),
+        (
+            "retire_macos_local_models",
+            "use generic retire_generic_local_models with Host list",
+        ),
     ];
 
     for file in files {
@@ -109,6 +193,19 @@ fn all_core_production_sources_forbid_platform_selectors_and_direct_fs() {
                 "openless-core/src/{rel} contains forbidden `{needle}`: {reason}"
             );
         }
+
+        // `ime_resources` retains one Host-validated, read-only file handle solely
+        // for the existing mmap owner. Core must not open, read, rename, or import
+        // the filesystem module directly. Any other std::fs reference is forbidden.
+        let filesystem_source = if rel == "ime_resources.rs" {
+            prod.replacen("file: &std::fs::File,", "file: &FileHandle,", 1)
+        } else {
+            prod.to_owned()
+        };
+        assert!(
+            !has_direct_std_fs(&filesystem_source),
+            "openless-core/src/{rel} contains direct std::fs access or import"
+        );
     }
 }
 
@@ -118,7 +215,10 @@ fn core_integration_tests_forbid_compile_target_selectors() {
     let tests_root = crate_root.join("tests");
     let mut files = Vec::new();
     collect_rs_files(&tests_root, &mut files);
-    assert!(!files.is_empty(), "expected openless-core integration tests");
+    assert!(
+        !files.is_empty(),
+        "expected openless-core integration tests"
+    );
 
     let forbidden = ["target_os", "target_env", "target_arch"];
     for file in files {

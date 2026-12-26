@@ -21,7 +21,9 @@ use openless_core::{
 };
 use serde::{Deserialize, Serialize};
 
-fn backend_error(message: &str) -> BackendError { BackendError::new(BackendErrorCode::InvalidArgument,message) }
+fn backend_error(message: &str) -> BackendError {
+    BackendError::new(BackendErrorCode::InvalidArgument, message)
+}
 const METADATA_VERSION: u32 = 1;
 #[cfg(target_os = "linux")]
 pub(crate) const KEYRING_SERVICE: &str = env!("OPENLESS_BUILD_BUNDLE_ID");
@@ -41,7 +43,8 @@ struct StoredOmniChannel {
 struct PersistedCredentialMetadata {
     version: u32,
     #[serde(default)]
-    channel_configuration: std::collections::BTreeMap<String, std::collections::BTreeMap<String, String>>,
+    channel_configuration:
+        std::collections::BTreeMap<String, std::collections::BTreeMap<String, String>>,
     #[serde(default)]
     omni_channels: Vec<StoredOmniChannel>,
     #[serde(default)]
@@ -162,7 +165,9 @@ impl LinuxCredentialStore {
     }
 
     pub(crate) fn migrate_legacy(&self, home_dir: &Path) -> Result<(), BackendError> {
-        if env!("OPENLESS_BUILD_LEGACY_DIR") != ".openless" { return Ok(()); }
+        if env!("OPENLESS_BUILD_LEGACY_DIR") != ".openless" {
+            return Ok(());
+        }
         #[cfg(target_os = "linux")]
         self.migrate_legacy_with(
             Some(home_dir),
@@ -290,9 +295,11 @@ impl CredentialStore for LinuxCredentialStore {
         account: openless_core::credentials::SyncSecretAccount,
     ) -> BoxFuture<'static, Result<Option<SecretValue>, BackendError>> {
         let secrets = self.secrets.clone();
-        Box::pin(async move { tokio::task::spawn_blocking(move || {
-            secrets.read(KEYRING_SERVICE, account.as_str())
-        }).await.map_err(join_error)? })
+        Box::pin(async move {
+            tokio::task::spawn_blocking(move || secrets.read(KEYRING_SERVICE, account.as_str()))
+                .await
+                .map_err(join_error)?
+        })
     }
 
     fn write_sync_secret(
@@ -301,9 +308,13 @@ impl CredentialStore for LinuxCredentialStore {
         value: SecretValue,
     ) -> BoxFuture<'static, Result<(), BackendError>> {
         let secrets = self.secrets.clone();
-        Box::pin(async move { tokio::task::spawn_blocking(move || {
-            secrets.write(KEYRING_SERVICE, account.as_str(), Some(&value))
-        }).await.map_err(join_error)? })
+        Box::pin(async move {
+            tokio::task::spawn_blocking(move || {
+                secrets.write(KEYRING_SERVICE, account.as_str(), Some(&value))
+            })
+            .await
+            .map_err(join_error)?
+        })
     }
 
     fn remove_sync_secret(
@@ -311,9 +322,13 @@ impl CredentialStore for LinuxCredentialStore {
         account: openless_core::credentials::SyncSecretAccount,
     ) -> BoxFuture<'static, Result<(), BackendError>> {
         let secrets = self.secrets.clone();
-        Box::pin(async move { tokio::task::spawn_blocking(move || {
-            secrets.write(KEYRING_SERVICE, account.as_str(), None)
-        }).await.map_err(join_error)? })
+        Box::pin(async move {
+            tokio::task::spawn_blocking(move || {
+                secrets.write(KEYRING_SERVICE, account.as_str(), None)
+            })
+            .await
+            .map_err(join_error)?
+        })
     }
 
     fn export_sync_credentials_readonly(
@@ -329,7 +344,11 @@ impl CredentialStore for LinuxCredentialStore {
             use openless_core::credentials::{
                 SyncChannel, SyncCredentialRecord, SyncCredentials, SyncNamespace,
             };
-            eprintln!("[linux-creds] capture start: channels={}", state.metadata.list_channels(ChannelKind::Asr).len() + state.metadata.list_channels(ChannelKind::Llm).len());
+            eprintln!(
+                "[linux-creds] capture start: channels={}",
+                state.metadata.list_channels(ChannelKind::Asr).len()
+                    + state.metadata.list_channels(ChannelKind::Llm).len()
+            );
             let mut snapshot = SyncCredentials {
                 channels: Vec::new(),
                 credentials: Vec::new(),
@@ -360,7 +379,8 @@ impl CredentialStore for LinuxCredentialStore {
                             && key.provider_id.as_deref() == Some(channel.id.as_str())
                     }) {
                         if let Some(secret) = secrets.read_key(key)? {
-                            accounts.insert(key.account.clone(), secret.expose_secret().to_string());
+                            accounts
+                                .insert(key.account.clone(), secret.expose_secret().to_string());
                         }
                     }
                     snapshot.credentials.push(SyncCredentialRecord {
@@ -458,9 +478,7 @@ impl CredentialStore for LinuxCredentialStore {
             .filter(|key| {
                 !matches!(
                     key.namespace,
-                    CredentialNamespace::Asr
-                        | CredentialNamespace::Llm
-                        | CredentialNamespace::Omni
+                    CredentialNamespace::Asr | CredentialNamespace::Llm | CredentialNamespace::Omni
                 )
             })
             .cloned()
@@ -552,7 +570,11 @@ impl CredentialStore for LinuxCredentialStore {
             state.channel_configuration = channel_configuration;
             state.keys = keys;
             let result = persist_metadata(&metadata_path, &state);
-            eprintln!("[linux-creds] replace done: keys={} ok={:?}", state.keys.len(), result.is_ok());
+            eprintln!(
+                "[linux-creds] replace done: keys={} ok={:?}",
+                state.keys.len(),
+                result.is_ok()
+            );
             result
         })
     }
@@ -685,14 +707,35 @@ impl CredentialStore for LinuxCredentialStore {
                 None
             };
             #[cfg(target_os = "linux")]
-            let headers_auth = if openless_core::provider_rules::is_realtime_omni_provider(&active_omni_provider)
-                && has(CredentialNamespace::Omni, &active_omni_provider, openless_core::credentials::OMNI_REALTIME_OPTIONS_ACCOUNT) {
-                let key = CredentialKey::new(CredentialNamespace::Omni, Some(active_omni_provider.clone()), openless_core::credentials::OMNI_REALTIME_OPTIONS_ACCOUNT)?;
-                let store = secrets.clone();
-                tokio::task::spawn_blocking(move || store.read_key(&key)).await.map_err(join_error)??
-                    .is_some_and(|raw| openless_core::omni::realtime_options::RealtimeOptions::parse(raw.expose_secret())
-                        .is_ok_and(|options| options.auth_mode == openless_core::omni::realtime_options::RealtimeAuthMode::Headers))
-            } else { false };
+            let headers_auth =
+                if openless_core::provider_rules::is_realtime_omni_provider(&active_omni_provider)
+                    && has(
+                        CredentialNamespace::Omni,
+                        &active_omni_provider,
+                        openless_core::credentials::OMNI_REALTIME_OPTIONS_ACCOUNT,
+                    )
+                {
+                    let key = CredentialKey::new(
+                        CredentialNamespace::Omni,
+                        Some(active_omni_provider.clone()),
+                        openless_core::credentials::OMNI_REALTIME_OPTIONS_ACCOUNT,
+                    )?;
+                    let store = secrets.clone();
+                    tokio::task::spawn_blocking(move || store.read_key(&key))
+                        .await
+                        .map_err(join_error)??
+                        .is_some_and(|raw| {
+                            openless_core::omni::realtime_options::RealtimeOptions::parse(
+                                raw.expose_secret(),
+                            )
+                            .is_ok_and(|options| {
+                                options.auth_mode
+                                == openless_core::omni::realtime_options::RealtimeAuthMode::Headers
+                            })
+                        })
+                } else {
+                    false
+                };
             #[cfg(not(target_os = "linux"))]
             let headers_auth = false;
             let configuration = openless_core::provider_rules::CredentialConfiguration {
@@ -777,11 +820,12 @@ impl CredentialStore for LinuxCredentialStore {
                     LLM_MODEL_ACCOUNT,
                 ),
                 codex_oauth: false,
-                omni_api_key: headers_auth || has(
-                    CredentialNamespace::Omni,
-                    &active_omni_provider,
-                    OMNI_API_KEY_ACCOUNT,
-                ),
+                omni_api_key: headers_auth
+                    || has(
+                        CredentialNamespace::Omni,
+                        &active_omni_provider,
+                        OMNI_API_KEY_ACCOUNT,
+                    ),
                 omni_endpoint: has(
                     CredentialNamespace::Omni,
                     &active_omni_provider,
@@ -849,9 +893,11 @@ impl CredentialStore for LinuxCredentialStore {
             }
             #[cfg(target_os = "linux")]
             {
-                tokio::task::spawn_blocking(move || require_committed_value(secrets.read_key(&key)?))
-                    .await
-                    .map_err(join_error)?
+                tokio::task::spawn_blocking(move || {
+                    require_committed_value(secrets.read_key(&key)?)
+                })
+                .await
+                .map_err(join_error)?
             }
             #[cfg(not(target_os = "linux"))]
             {
@@ -941,9 +987,11 @@ impl CredentialStore for LinuxCredentialStore {
     ) -> BoxFuture<'static, Result<ChannelMutationResult, BackendError>> {
         let store = self.clone();
         Box::pin(async move {
-            tokio::task::spawn_blocking(move || store.mutate_channel_with(mutation, |key| store.secrets.write_key(key, None)))
-                .await
-                .map_err(join_error)?
+            tokio::task::spawn_blocking(move || {
+                store.mutate_channel_with(mutation, |key| store.secrets.write_key(key, None))
+            })
+            .await
+            .map_err(join_error)?
         })
     }
 
@@ -1124,12 +1172,19 @@ where
 {
     let mutation = label.contains("write") || label.contains("remove");
     let (tx, rx) = std::sync::mpsc::channel();
-    let cancelled=Arc::new(std::sync::atomic::AtomicBool::new(false));let worker_cancelled=cancelled.clone();
+    let cancelled = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let worker_cancelled = cancelled.clone();
     let spawned = std::thread::Builder::new()
         .name(format!("openless-vault-{label}"))
         .spawn(move || {
-            let result=if mutation { mutation_barrier().execute(&worker_cancelled,work) } else { work() };
-            if !worker_cancelled.load(std::sync::atomic::Ordering::Acquire){let _=tx.send(result);}
+            let result = if mutation {
+                mutation_barrier().execute(&worker_cancelled, work)
+            } else {
+                work()
+            };
+            if !worker_cancelled.load(std::sync::atomic::Ordering::Acquire) {
+                let _ = tx.send(result);
+            }
         });
     if spawned.is_err() {
         return Err(BackendError::new(
@@ -1140,9 +1195,12 @@ where
     match rx.recv_timeout(timeout) {
         Ok(result) => result,
         Err(_) => {
-            cancelled.store(true,std::sync::atomic::Ordering::Release);
-            if mutation { Err(BackendError::new(BackendErrorCode::OutcomeUnknown,"Credential mutation timed out; its physical worker is fenced ahead of newer writes. Do not automatically retry")) }
-            else { Err(crate::linux_access::vault_locked_error()) }
+            cancelled.store(true, std::sync::atomic::Ordering::Release);
+            if mutation {
+                Err(BackendError::new(BackendErrorCode::OutcomeUnknown,"Credential mutation timed out; its physical worker is fenced ahead of newer writes. Do not automatically retry"))
+            } else {
+                Err(crate::linux_access::vault_locked_error())
+            }
         }
     }
 }
@@ -1150,25 +1208,45 @@ where
 #[derive(Default)]
 struct MutationBarrier(std::sync::Mutex<()>);
 impl MutationBarrier {
-    fn execute<T>(&self,cancelled:&std::sync::atomic::AtomicBool,work:impl FnOnce()->Result<T,BackendError>)->Result<T,BackendError>{
-        let _guard=self.0.lock().unwrap();
-        if cancelled.load(std::sync::atomic::Ordering::Acquire){return Err(BackendError::new(BackendErrorCode::Cancelled,"Queued vault mutation expired before dispatch"));}
+    fn execute<T>(
+        &self,
+        cancelled: &std::sync::atomic::AtomicBool,
+        work: impl FnOnce() -> Result<T, BackendError>,
+    ) -> Result<T, BackendError> {
+        let _guard = self.0.lock().unwrap();
+        if cancelled.load(std::sync::atomic::Ordering::Acquire) {
+            return Err(BackendError::new(
+                BackendErrorCode::Cancelled,
+                "Queued vault mutation expired before dispatch",
+            ));
+        }
         work()
     }
 }
-fn mutation_barrier()->&'static MutationBarrier{static BARRIER:std::sync::OnceLock<MutationBarrier>=std::sync::OnceLock::new();BARRIER.get_or_init(Default::default)}
+fn mutation_barrier() -> &'static MutationBarrier {
+    static BARRIER: std::sync::OnceLock<MutationBarrier> = std::sync::OnceLock::new();
+    BARRIER.get_or_init(Default::default)
+}
 
 #[cfg(target_os = "linux")]
 fn read_legacy_secret(account: &str) -> Result<Option<SecretValue>, BackendError> {
-    if crate::sandbox_secret::sandboxed() { return Ok(None); }
+    if crate::sandbox_secret::sandboxed() {
+        return Ok(None);
+    }
     let account = account.to_owned();
-    run_with_vault_timeout("legacy-read", move || crate::passive_secret::read(
-        openless_core::credentials_legacy::LEGACY_CREDENTIAL_SERVICE, &account))
+    run_with_vault_timeout("legacy-read", move || {
+        crate::passive_secret::read(
+            openless_core::credentials_legacy::LEGACY_CREDENTIAL_SERVICE,
+            &account,
+        )
+    })
 }
 
 #[cfg(any(target_os = "linux", test))]
 fn read_legacy_file(home_dir: &Path) -> Result<Option<SecretValue>, BackendError> {
-    let path = home_dir.join(env!("OPENLESS_BUILD_LEGACY_DIR")).join("credentials.json");
+    let path = home_dir
+        .join(env!("OPENLESS_BUILD_LEGACY_DIR"))
+        .join("credentials.json");
     match std::fs::read_to_string(path) {
         Ok(payload) => Ok(Some(SecretValue::new(payload))),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
@@ -1179,37 +1257,59 @@ fn read_legacy_file(home_dir: &Path) -> Result<Option<SecretValue>, BackendError
     }
 }
 
-const REMOTE_GRANT_ACCOUNT:&str="linux.remote-desktop.restore-token.v1";
-pub(crate) fn read_remote_grant()->Result<Option<SecretValue>,BackendError>{
-    if crate::sandbox_secret::sandboxed(){return crate::sandbox_secret::read(KEYRING_SERVICE,REMOTE_GRANT_ACCOUNT);}
-    crate::passive_secret::read(KEYRING_SERVICE,REMOTE_GRANT_ACCOUNT)
+const REMOTE_GRANT_ACCOUNT: &str = "linux.remote-desktop.restore-token.v1";
+pub(crate) fn read_remote_grant() -> Result<Option<SecretValue>, BackendError> {
+    if crate::sandbox_secret::sandboxed() {
+        return crate::sandbox_secret::read(KEYRING_SERVICE, REMOTE_GRANT_ACCOUNT);
+    }
+    crate::passive_secret::read(KEYRING_SERVICE, REMOTE_GRANT_ACCOUNT)
 }
-pub(crate) fn remove_remote_grant()->Result<(),BackendError>{
-    if crate::sandbox_secret::sandboxed(){return crate::sandbox_secret::remove(KEYRING_SERVICE,REMOTE_GRANT_ACCOUNT);}
+pub(crate) fn remove_remote_grant() -> Result<(), BackendError> {
+    if crate::sandbox_secret::sandboxed() {
+        return crate::sandbox_secret::remove(KEYRING_SERVICE, REMOTE_GRANT_ACCOUNT);
+    }
     crate::linux_access::ensure_persistent_vault()?;
-    match keyring::Entry::new(KEYRING_SERVICE,REMOTE_GRANT_ACCOUNT).map_err(keyring_error)?.delete_credential(){Ok(())|Err(keyring::Error::NoEntry)=>Ok(()),Err(error)=>Err(keyring_error(error))}
+    match keyring::Entry::new(KEYRING_SERVICE, REMOTE_GRANT_ACCOUNT)
+        .map_err(keyring_error)?
+        .delete_credential()
+    {
+        Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
+        Err(error) => Err(keyring_error(error)),
+    }
 }
-pub(crate) fn write_remote_grant(value:SecretValue)->Result<(),BackendError>{
-    if crate::sandbox_secret::sandboxed(){return crate::sandbox_secret::write(KEYRING_SERVICE,REMOTE_GRANT_ACCOUNT,&value);}
+pub(crate) fn write_remote_grant(value: SecretValue) -> Result<(), BackendError> {
+    if crate::sandbox_secret::sandboxed() {
+        return crate::sandbox_secret::write(KEYRING_SERVICE, REMOTE_GRANT_ACCOUNT, &value);
+    }
     crate::linux_access::ensure_persistent_vault()?;
-    keyring::Entry::new(KEYRING_SERVICE,REMOTE_GRANT_ACCOUNT).map_err(keyring_error)?.set_password(value.expose_secret()).map_err(keyring_error)
+    keyring::Entry::new(KEYRING_SERVICE, REMOTE_GRANT_ACCOUNT)
+        .map_err(keyring_error)?
+        .set_password(value.expose_secret())
+        .map_err(keyring_error)
 }
 
 #[cfg(target_os = "linux")]
 pub(crate) fn read_secret(key: &CredentialKey) -> Result<Option<SecretValue>, BackendError> {
-    let account = serde_json::to_string(key).map_err(|_| BackendError::new(BackendErrorCode::Internal, "failed to encode credential key"))?;
+    let account = serde_json::to_string(key).map_err(|_| {
+        BackendError::new(
+            BackendErrorCode::Internal,
+            "failed to encode credential key",
+        )
+    })?;
     read_account(KEYRING_SERVICE, &account)
 }
 
 #[cfg(target_os = "linux")]
 pub(crate) fn write_secret(key: &CredentialKey, value: &SecretValue) -> Result<(), BackendError> {
-    let account = serde_json::to_string(key).map_err(|_| backend_error("Invalid credential identity"))?;
+    let account =
+        serde_json::to_string(key).map_err(|_| backend_error("Invalid credential identity"))?;
     write_account(KEYRING_SERVICE, &account, Some(value))
 }
 
 #[cfg(target_os = "linux")]
 pub(crate) fn remove_secret(key: &CredentialKey) -> Result<(), BackendError> {
-    let account = serde_json::to_string(key).map_err(|_| backend_error("Invalid credential identity"))?;
+    let account =
+        serde_json::to_string(key).map_err(|_| backend_error("Invalid credential identity"))?;
     write_account(KEYRING_SERVICE, &account, None)
 }
 
@@ -1226,16 +1326,26 @@ fn credential_namespace(
 }
 
 #[cfg(target_os = "linux")]
-pub(crate) fn read_account(service: &str, account: &str) -> Result<Option<SecretValue>, BackendError> {
+pub(crate) fn read_account(
+    service: &str,
+    account: &str,
+) -> Result<Option<SecretValue>, BackendError> {
     let (service, account) = (service.to_owned(), account.to_owned());
     run_with_vault_timeout("account-read", move || {
-        if crate::sandbox_secret::sandboxed() { crate::sandbox_secret::read(&service, &account) }
-        else { crate::passive_secret::read(&service, &account) }
+        if crate::sandbox_secret::sandboxed() {
+            crate::sandbox_secret::read(&service, &account)
+        } else {
+            crate::passive_secret::read(&service, &account)
+        }
     })
 }
 
 #[cfg(target_os = "linux")]
-pub(crate) fn write_account(service: &str, account: &str, value: Option<&SecretValue>) -> Result<(), BackendError> {
+pub(crate) fn write_account(
+    service: &str,
+    account: &str,
+    value: Option<&SecretValue>,
+) -> Result<(), BackendError> {
     let (service, account) = (service.to_owned(), account.to_owned());
     let value = value.map(|value| SecretValue::new(value.expose_secret()));
     run_with_vault_timeout("account-write", move || {
@@ -1248,7 +1358,9 @@ pub(crate) fn write_account(service: &str, account: &str, value: Option<&SecretV
         crate::linux_access::ensure_persistent_vault()?;
         let entry = keyring::Entry::new(&service, &account).map_err(keyring_error)?;
         match value {
-            Some(value) => entry.set_password(value.expose_secret()).map_err(keyring_error),
+            Some(value) => entry
+                .set_password(value.expose_secret())
+                .map_err(keyring_error),
             None => match entry.delete_credential() {
                 Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
                 Err(error) => Err(keyring_error(error)),
@@ -1288,18 +1400,61 @@ fn unsupported_keyring<T>() -> Result<T, BackendError> {
 #[cfg(test)]
 mod tests {
     #[test]
-    fn timed_out_mutations_cannot_overtake_newer_values_and_queued_expiry_skips_io(){
-        use std::{sync::{Arc,Mutex,mpsc,atomic::{AtomicBool,Ordering}},time::Duration};
-        let barrier=Arc::new(super::MutationBarrier::default());let value=Arc::new(Mutex::new(0));
-        let (entered,ready)=mpsc::channel();let (resume,paused)=mpsc::channel();let (finished,done)=mpsc::channel();
-        let b=barrier.clone();let v=value.clone();let old=std::thread::spawn(move||b.execute(&AtomicBool::new(false),||{entered.send(()).unwrap();paused.recv().unwrap();*v.lock().unwrap()=1;Ok(())}));
+    fn timed_out_mutations_cannot_overtake_newer_values_and_queued_expiry_skips_io() {
+        use std::{
+            sync::{
+                atomic::{AtomicBool, Ordering},
+                mpsc, Arc, Mutex,
+            },
+            time::Duration,
+        };
+        let barrier = Arc::new(super::MutationBarrier::default());
+        let value = Arc::new(Mutex::new(0));
+        let (entered, ready) = mpsc::channel();
+        let (resume, paused) = mpsc::channel();
+        let (finished, done) = mpsc::channel();
+        let b = barrier.clone();
+        let v = value.clone();
+        let old = std::thread::spawn(move || {
+            b.execute(&AtomicBool::new(false), || {
+                entered.send(()).unwrap();
+                paused.recv().unwrap();
+                *v.lock().unwrap() = 1;
+                Ok(())
+            })
+        });
         ready.recv_timeout(Duration::from_secs(1)).unwrap();
-        let b=barrier.clone();let v=value.clone();let new=std::thread::spawn(move||b.execute(&AtomicBool::new(false),||{*v.lock().unwrap()=2;finished.send(()).unwrap();Ok(())}));
-        assert!(done.recv_timeout(Duration::from_millis(30)).is_err());resume.send(()).unwrap();old.join().unwrap().unwrap();new.join().unwrap().unwrap();assert_eq!(*value.lock().unwrap(),2);
-        let expired=AtomicBool::new(true);assert!(barrier.execute::<()>(&expired,||panic!("expired queue must not mutate")).is_err());
-        expired.store(false,Ordering::Release);
-        let result=super::run_with_vault_timeout_for::<(),_>("test-write",Duration::from_millis(20),||{std::thread::sleep(Duration::from_millis(60));Ok(())});
-        assert_eq!(result.unwrap_err().code,openless_core::BackendErrorCode::OutcomeUnknown);
+        let b = barrier.clone();
+        let v = value.clone();
+        let new = std::thread::spawn(move || {
+            b.execute(&AtomicBool::new(false), || {
+                *v.lock().unwrap() = 2;
+                finished.send(()).unwrap();
+                Ok(())
+            })
+        });
+        assert!(done.recv_timeout(Duration::from_millis(30)).is_err());
+        resume.send(()).unwrap();
+        old.join().unwrap().unwrap();
+        new.join().unwrap().unwrap();
+        assert_eq!(*value.lock().unwrap(), 2);
+        let expired = AtomicBool::new(true);
+        assert!(barrier
+            .execute::<()>(&expired, || panic!("expired queue must not mutate"))
+            .is_err());
+        expired.store(false, Ordering::Release);
+        let result = super::run_with_vault_timeout_for::<(), _>(
+            "test-write",
+            Duration::from_millis(20),
+            || {
+                std::thread::sleep(Duration::from_millis(60));
+                Ok(())
+            },
+        );
+        assert_eq!(
+            result.unwrap_err().code,
+            openless_core::BackendErrorCode::OutcomeUnknown
+        );
     }
     use super::*;
 
@@ -1798,28 +1953,48 @@ mod sync_credentials_roundtrip {
 
     #[test]
     fn restore_omni_channels_without_an_active_item_roundtrips_after_reload() {
-        use openless_core::credentials::{SyncChannel, SyncCredentials, SyncCredentialRecord, SyncNamespace};
-        let root = std::env::temp_dir().join(format!("openless-omni-restore-{}", uuid::Uuid::new_v4()));
+        use openless_core::credentials::{
+            SyncChannel, SyncCredentialRecord, SyncCredentials, SyncNamespace,
+        };
+        let root =
+            std::env::temp_dir().join(format!("openless-omni-restore-{}", uuid::Uuid::new_v4()));
         let runtime = tokio::runtime::Runtime::new().unwrap();
         let store = LinuxCredentialStore::open(&root).unwrap();
-        let gate = openless_core::cloud_sync_e2ee_store::gate::SyncWriteGate::open(root.join("generation.json")).unwrap();
+        let gate = openless_core::cloud_sync_e2ee_store::gate::SyncWriteGate::open(
+            root.join("generation.json"),
+        )
+        .unwrap();
         let permit = gate.try_exclusive().unwrap();
-        let mut snapshot = SyncCredentials { channels: vec![], credentials: vec![] };
+        let mut snapshot = SyncCredentials {
+            channels: vec![],
+            credentials: vec![],
+        };
         for id in ["omni-one", "omni-two"] {
             snapshot.channels.push(SyncChannel {
-                id: id.into(), namespace: SyncNamespace::Omni, provider_type: id.into(),
-                name: id.into(), enabled: true, order: snapshot.channels.len() as u32,
-                active: false, configuration: Default::default(),
+                id: id.into(),
+                namespace: SyncNamespace::Omni,
+                provider_type: id.into(),
+                name: id.into(),
+                enabled: true,
+                order: snapshot.channels.len() as u32,
+                active: false,
+                configuration: Default::default(),
             });
             snapshot.credentials.push(SyncCredentialRecord {
-                channel_id: id.into(), namespace: SyncNamespace::Omni, accounts: Default::default(),
+                channel_id: id.into(),
+                namespace: SyncNamespace::Omni,
+                accounts: Default::default(),
             });
         }
         for selected in [true, false] {
             snapshot.channels[0].active = selected;
-            runtime.block_on(store.replace_sync_credentials(snapshot.clone(), &permit)).unwrap();
+            runtime
+                .block_on(store.replace_sync_credentials(snapshot.clone(), &permit))
+                .unwrap();
             let reopened = LinuxCredentialStore::open(&root).unwrap();
-            let actual = runtime.block_on(reopened.export_sync_credentials_readonly()).unwrap();
+            let actual = runtime
+                .block_on(reopened.export_sync_credentials_readonly())
+                .unwrap();
             assert_eq!(actual.channels, snapshot.channels);
             assert_eq!(actual.credentials, snapshot.credentials);
         }
@@ -1854,15 +2029,17 @@ mod sync_credentials_roundtrip {
             .build()
             .unwrap();
         runtime
-            .block_on(store.write(
-                CredentialKey::new(
-                    CredentialNamespace::Llm,
-                    Some(channel_id.clone()),
-                    "ark.api_key",
-                )
-                .unwrap(),
-                SecretValue::new("sk-test-roundtrip"),
-            ))
+            .block_on(
+                store.write(
+                    CredentialKey::new(
+                        CredentialNamespace::Llm,
+                        Some(channel_id.clone()),
+                        "ark.api_key",
+                    )
+                    .unwrap(),
+                    SecretValue::new("sk-test-roundtrip"),
+                ),
+            )
             .unwrap();
 
         let gate = openless_core::cloud_sync_e2ee_store::gate::SyncWriteGate::open(
@@ -1876,8 +2053,14 @@ mod sync_credentials_roundtrip {
             .unwrap()
             .block_on(store.export_sync_credentials_readonly())
             .expect("export must succeed");
-        assert!(!snapshot.channels.is_empty(), "export must contain channels");
-        assert!(!snapshot.credentials.is_empty(), "export must contain credentials");
+        assert!(
+            !snapshot.channels.is_empty(),
+            "export must contain channels"
+        );
+        assert!(
+            !snapshot.credentials.is_empty(),
+            "export must contain credentials"
+        );
 
         runtime
             .block_on(store.replace_sync_credentials(snapshot.clone(), &permit))

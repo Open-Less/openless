@@ -827,7 +827,8 @@ async fn send_idempotent_get(mut make_request: impl FnMut() -> RequestBuilder) -
     loop {
         match make_request().send().await {
             Ok(response) => {
-                if response.status().is_redirection() && response.status() != StatusCode::NOT_MODIFIED
+                if response.status().is_redirection()
+                    && response.status() != StatusCode::NOT_MODIFIED
                 {
                     return Err(Error::InvalidResponse("redirect refused"));
                 }

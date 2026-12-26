@@ -496,10 +496,9 @@ impl EventBus {
                 .latest_voice_activation
                 .lock()
                 .expect("voice activation projection lock poisoned");
-            if latest
-                .as_ref()
-                .is_none_or(|previous| state.activation_generation >= previous.activation_generation)
-            {
+            if latest.as_ref().is_none_or(|previous| {
+                state.activation_generation >= previous.activation_generation
+            }) {
                 *latest = Some(state.clone());
             }
         }

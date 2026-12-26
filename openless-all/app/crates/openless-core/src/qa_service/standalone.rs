@@ -139,7 +139,9 @@ pub struct AskMissingFact {
 }
 
 pub trait ContextProvider: Send + Sync {
-    fn has_turn_reference(&self, _turn: AskTurnKey) -> bool { false }
+    fn has_turn_reference(&self, _turn: AskTurnKey) -> bool {
+        false
+    }
     fn begin_turn(&self, _turn: AskTurnKey) {}
 
     fn context(

@@ -88,6 +88,8 @@ struct SyncState {
     cancel_tx: Option<watch::Sender<bool>>,
     /// Map from seg_id to finalized (type=0) segment text.
     final_segments: BTreeMap<i64, String>,
+    final_samples: BTreeMap<i64, std::ops::Range<u64>>,
+    final_words: BTreeMap<i64, Vec<crate::ime_sixteen::nbest::Word>>,
     /// Map from seg_id to latest interim (type=1) segment text.
     partial_segments: BTreeMap<i64, String>,
     last_result_text: String,
@@ -294,7 +296,7 @@ impl XfyunStreamingASR {
                         this.finish_on_close();
                         break;
                     }
-                    Ok(_) => {  }
+                    Ok(_) => {}
                     Err(e) => {
                         log::error!("[xfyun-asr] receive loop error: {e}");
                         this.finish_with_partial_or_error(XfyunASRError::ConnectionFailed(
@@ -461,6 +463,53 @@ impl XfyunStreamingASR {
         }
     }
 
+    /// Retain only real cw[] alternatives from final segments. Joined source must later
+    /// equal the exact final ASR text; no partial alternatives, fuzzy alignment or guesses.
+    pub fn word_alternatives(&self) -> Option<(String, Vec<crate::ime_sixteen::nbest::Word>)> {
+        let state = self.state.lock();
+        let mut source = String::new();
+        let mut words = vec![];
+        for (id, segment) in &state.final_segments {
+            let joined = super::mimo::join_transcript_chunks(&[source.clone(), segment.clone()]);
+            if !joined.starts_with(&source) || !joined.ends_with(segment) {
+                return None;
+            }
+            let base = joined
+                .chars()
+                .count()
+                .checked_sub(segment.chars().count())?;
+            // Reject overlap if the join policy ever stops being strictly append-only.
+            if base < source.chars().count() {
+                return None;
+            }
+            for word in state.final_words.get(id).into_iter().flatten() {
+                let mut word = word.clone();
+                word.start += base;
+                word.end += base;
+                words.push(word);
+                if words.len() > 32 {
+                    return None;
+                }
+            }
+            source = joined;
+        }
+        crate::ime_sixteen::nbest::Nbest::new(&source, words.clone())?;
+        Some((source, words))
+    }
+    pub(crate) fn final_coverage(&self) -> Option<crate::ports::TranscriptCoverage> {
+        let s = self.state.lock();
+        if s.final_segments.is_empty() || s.final_samples.len() != s.final_segments.len() {
+            return None;
+        }
+        let source = super::mimo::join_transcript_chunks(
+            &s.final_segments.values().cloned().collect::<Vec<_>>(),
+        );
+        let ranges: Vec<_> = s.final_samples.values().cloned().collect();
+        if ranges.windows(2).any(|w| w[0].end > w[1].start) {
+            return None;
+        }
+        Some(crate::ports::TranscriptCoverage { source, ranges })
+    }
     fn record_result(&self, value: &Value) {
         let Some(data_str) = value.get("data").and_then(Value::as_str) else {
             return;
@@ -494,6 +543,25 @@ impl XfyunStreamingASR {
             state.last_result_text = trimmed.to_string();
             if is_final {
                 state.final_segments.insert(seg_id, trimmed.to_string());
+                // RTASR cn.st.bg/ed are milliseconds from the beginning of this stream.
+                state.final_samples.remove(&seg_id);
+                let sample = |v: &Value| {
+                    v.as_u64()
+                        .or_else(|| v.as_str()?.parse().ok())?
+                        .checked_mul(16)
+                };
+                if let (Some(start), Some(end)) = (sample(&st["bg"]), sample(&st["ed"])) {
+                    if start < end && state.final_samples.len() < 256 {
+                        state.final_samples.insert(seg_id, start..end);
+                    }
+                }
+                state.final_words.remove(&seg_id);
+                if text == trimmed && state.final_words.len() < 32 {
+                    let words = extract_word_alternatives(st);
+                    if !words.is_empty() {
+                        state.final_words.insert(seg_id, words);
+                    }
+                }
                 state.partial_segments.remove(&seg_id);
             } else {
                 state.partial_segments.insert(seg_id, trimmed.to_string());
@@ -739,6 +807,51 @@ fn extract_words(st: &Value) -> String {
     out
 }
 
+fn extract_word_alternatives(st: &Value) -> Vec<crate::ime_sixteen::nbest::Word> {
+    let mut offset = 0;
+    let mut words = vec![];
+    for sentence in st["rt"].as_array().into_iter().flatten() {
+        for word in sentence["ws"].as_array().into_iter().flatten() {
+            let candidates: Vec<&str> = word["cw"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|c| c["w"].as_str())
+                .collect();
+            let Some(original) = candidates.first() else {
+                continue;
+            };
+            let end = offset + original.chars().count();
+            let mut alternatives: Vec<String> = vec![];
+            for value in candidates.iter().skip(1) {
+                if !value.is_empty()
+                    && value != original
+                    && value.chars().count() <= 64
+                    && !alternatives.iter().any(|s| s == value)
+                {
+                    alternatives.push((*value).into());
+                    if alternatives.len() == 8 {
+                        break;
+                    }
+                }
+            }
+            if !alternatives.is_empty() {
+                words.push(crate::ime_sixteen::nbest::Word {
+                    start: offset,
+                    end,
+                    original: (*original).into(),
+                    alternatives,
+                });
+            }
+            if words.len() > 32 {
+                return vec![];
+            }
+            offset = end;
+        }
+    }
+    words
+}
+
 fn classify_server_error(code: &str, desc: &str) -> XfyunASRError {
     match code {
         "10105" | "10110" => XfyunASRError::AuthRejected(format!("{code} {desc}")),
@@ -751,6 +864,59 @@ fn classify_server_error(code: &str, desc: &str) -> XfyunASRError {
 mod tests {
     use super::*;
 
+    #[test]
+    fn final_alignment_requires_real_ordered_timestamps() {
+        let p = XfyunStreamingASR::new(XfyunCredentials {
+            app_id: String::new(),
+            api_key: String::new(),
+        });
+        for (id, bg, ed) in [(1, 10, 20), (2, 30, 40)] {
+            let data = serde_json::json!({"seg_id":id,"cn":{"st":{"type":"0","bg":bg,"ed":ed,"rt":[{"ws":[{"cw":[{"w":"字"}]}]}]}}});
+            p.record_result(&serde_json::json!({"data":data.to_string()}));
+        }
+        assert_eq!(p.final_coverage().unwrap().ranges, vec![160..320, 480..640]);
+        p.state.lock().final_samples.remove(&1);
+        assert!(p.final_coverage().is_none());
+    }
+    #[test]
+    fn provider_word_alternatives_are_final_exact_and_not_invented() {
+        let asr = XfyunStreamingASR::new(XfyunCredentials {
+            app_id: "test".into(),
+            api_key: "test".into(),
+        });
+        let st = serde_json::json!({"type":"1","rt":[{"ws":[{"cw":[{"w":"你好"},{"w":"您好"}]},{"cw":[{"w":"北京"},{"w":"背景"}]}]}]});
+        let mut data = serde_json::json!({"seg_id":0,"cn":{"st":st}});
+        asr.record_result(&serde_json::json!({"data":data.to_string()}));
+        assert!(asr.word_alternatives().is_none());
+        data["cn"]["st"]["type"] = serde_json::json!("0");
+        asr.record_result(&serde_json::json!({"data":data.to_string()}));
+        let (raw, words) = asr.word_alternatives().unwrap();
+        assert_eq!(raw, "你好北京");
+        assert_eq!((words[1].start, words[1].end), (2, 4));
+        assert_eq!(words[1].alternatives, vec!["背景"]);
+        data["cn"]["st"]["rt"] = serde_json::json!([{"ws":[{"cw":[{"w":"重写"}]}]}]);
+        asr.record_result(&serde_json::json!({"data":data.to_string()}));
+        assert!(asr.word_alternatives().is_none());
+    }
+    #[test]
+    fn provider_offsets_include_exact_join_separator_and_keep_repeated_words_distinct() {
+        let asr = XfyunStreamingASR::new(XfyunCredentials {
+            app_id: "test".into(),
+            api_key: "test".into(),
+        });
+        for (id, word, other) in [(0, "hello", "hallo"), (1, "world", "word")] {
+            let data = serde_json::json!({"seg_id":id,"cn":{"st":{"type":"0","rt":[{"ws":[{"cw":[{"w":word},{"w":other}]}]}]}}});
+            asr.record_result(&serde_json::json!({"data":data.to_string()}));
+        }
+        let (raw, words) = asr.word_alternatives().unwrap();
+        assert_eq!(raw, "hello world");
+        assert_eq!((words[1].start, words[1].end), (6, 11));
+        let data = serde_json::json!({"seg_id":1,"cn":{"st":{"type":"0","rt":[{"ws":[{"cw":[{"w":"hello"},{"w":"hallo"}]}]}]}}});
+        asr.record_result(&serde_json::json!({"data":data.to_string()}));
+        let (raw, words) = asr.word_alternatives().unwrap();
+        assert_eq!(raw, "hello hello");
+        assert_eq!((words[1].start, words[1].end), (6, 11));
+    }
     #[test]
     fn transcript_snapshots_keep_prefix_and_recognition_corrections() {
         let asr = XfyunStreamingASR::new(XfyunCredentials {

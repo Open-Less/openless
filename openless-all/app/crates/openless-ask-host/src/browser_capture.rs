@@ -10,10 +10,7 @@ struct InvocationGrant {
 pub struct CaptureAuthorization(Arc<InvocationGrant>);
 
 impl CaptureAuthorization {
-    pub fn new(
-        grant: SceneAuthorization,
-        live: Arc<dyn Fn() -> bool + Send + Sync>,
-    ) -> Self {
+    pub fn new(grant: SceneAuthorization, live: Arc<dyn Fn() -> bool + Send + Sync>) -> Self {
         Self(Arc::new(InvocationGrant { grant, live }))
     }
 

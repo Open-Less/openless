@@ -18,52 +18,113 @@ fn unlock_protocol_is_bounded_and_cancellable() {
 
 #[test]
 fn activatable_but_not_running_secret_service_stays_on_keyring() {
-    private_service_bus("linux_access::unlock_tests::activatable_service_child", true);
+    private_service_bus(
+        "linux_access::unlock_tests::activatable_service_child",
+        true,
+    );
 }
 fn private_service_bus(test: &str, activatable: bool) {
     use std::io::{BufRead, BufReader};
     use std::process::{Command, Stdio};
     let directory = tempfile::tempdir().unwrap();
     if activatable {
-        std::fs::write(directory.path().join("org.freedesktop.secrets.service"), "[D-BUS Service]\nName=org.freedesktop.secrets\nExec=/bin/false\n").unwrap();
+        std::fs::write(
+            directory.path().join("org.freedesktop.secrets.service"),
+            "[D-BUS Service]\nName=org.freedesktop.secrets\nExec=/bin/false\n",
+        )
+        .unwrap();
     }
     let config = directory.path().join("bus.conf");
     std::fs::write(&config, format!("<busconfig><type>session</type><listen>unix:tmpdir=/tmp</listen><auth>EXTERNAL</auth><servicedir>{}</servicedir><policy context=\"default\"><allow send_destination=\"*\"/><allow receive_sender=\"*\"/><allow own=\"*\"/></policy></busconfig>", directory.path().display())).unwrap();
-    let mut daemon = Command::new("dbus-daemon").arg("--nofork").arg("--print-address=1").arg(format!("--config-file={}", config.display())).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().unwrap();
+    let mut daemon = Command::new("dbus-daemon")
+        .arg("--nofork")
+        .arg("--print-address=1")
+        .arg(format!("--config-file={}", config.display()))
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
     let mut address = String::new();
-    BufReader::new(daemon.stdout.take().unwrap()).read_line(&mut address).unwrap();
+    BufReader::new(daemon.stdout.take().unwrap())
+        .read_line(&mut address)
+        .unwrap();
     let mut child = Command::new(std::env::current_exe().unwrap());
-    child.args(["--exact", test, "--nocapture"]).env("OPENLESS_UNLOCK_PROTOCOL_TEST", "1").env("OPENLESS_ACTIVATABLE_TEST", "1").env("DBUS_SESSION_BUS_ADDRESS", address.trim());
-    let result = crate::active_window::bounded_probe_output(&mut child, Duration::from_secs(12), 65536);
-    let _ = daemon.kill(); let _ = daemon.wait();
+    child
+        .args(["--exact", test, "--nocapture"])
+        .env("OPENLESS_UNLOCK_PROTOCOL_TEST", "1")
+        .env("OPENLESS_ACTIVATABLE_TEST", "1")
+        .env("DBUS_SESSION_BUS_ADDRESS", address.trim());
+    let result =
+        crate::active_window::bounded_probe_output(&mut child, Duration::from_secs(12), 65536);
+    let _ = daemon.kill();
+    let _ = daemon.wait();
     let result = result.expect("activation fixture timed out");
-    assert!(result.status.success(), "{}", String::from_utf8_lossy(&result.stdout));
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stdout)
+    );
 }
 #[test]
 fn activatable_service_child() {
-    if std::env::var("OPENLESS_ACTIVATABLE_TEST").as_deref() != Ok("1") { return; }
-    assert!(!secret_service_absent().unwrap(), "activatable wallet is not absent");
+    if std::env::var("OPENLESS_ACTIVATABLE_TEST").as_deref() != Ok("1") {
+        return;
+    }
+    assert!(
+        !secret_service_absent().unwrap(),
+        "activatable wallet is not absent"
+    );
     let directory = tempfile::tempdir().unwrap();
-    let backend = crate::secret_backend::SecretBackend::open_with_tool(directory.path(), std::path::Path::new("/bin/false"));
+    let backend = crate::secret_backend::SecretBackend::open_with_tool(
+        directory.path(),
+        std::path::Path::new("/bin/false"),
+    );
     assert!(backend.read("test", "key").is_err());
-    assert_eq!(std::fs::read_to_string(directory.path().join("credential-backend")).unwrap(), "keyring\n");
+    assert_eq!(
+        std::fs::read_to_string(directory.path().join("credential-backend")).unwrap(),
+        "keyring\n"
+    );
     assert!(!directory.path().join("credentials.encrypted").exists());
     let connection = Connection::new_session().unwrap();
-    let result: Result<(String,), _> = connection.with_proxy("org.freedesktop.DBus", "/org/freedesktop/DBus", Duration::from_secs(1)).method_call("org.freedesktop.DBus", "GetNameOwner", ("org.freedesktop.secrets",));
-    assert_eq!(result.unwrap_err().name(), Some("org.freedesktop.DBus.Error.NameHasNoOwner"), "passive probe must not start the service");
+    let result: Result<(String,), _> = connection
+        .with_proxy(
+            "org.freedesktop.DBus",
+            "/org/freedesktop/DBus",
+            Duration::from_secs(1),
+        )
+        .method_call(
+            "org.freedesktop.DBus",
+            "GetNameOwner",
+            ("org.freedesktop.secrets",),
+        );
+    assert_eq!(
+        result.unwrap_err().name(),
+        Some("org.freedesktop.DBus.Error.NameHasNoOwner"),
+        "passive probe must not start the service"
+    );
 }
 #[test]
 fn bus_connection_failure_is_not_service_absence() {
     let result = std::process::Command::new(std::env::current_exe().unwrap())
-        .args(["--exact", "linux_access::unlock_tests::broken_bus_child", "--nocapture"])
+        .args([
+            "--exact",
+            "linux_access::unlock_tests::broken_bus_child",
+            "--nocapture",
+        ])
         .env("OPENLESS_BROKEN_BUS_TEST", "1")
-        .env("DBUS_SESSION_BUS_ADDRESS", "unix:path=/nonexistent/openless-test-bus")
-        .status().unwrap();
+        .env(
+            "DBUS_SESSION_BUS_ADDRESS",
+            "unix:path=/nonexistent/openless-test-bus",
+        )
+        .status()
+        .unwrap();
     assert!(result.success());
 }
 #[test]
 fn broken_bus_child() {
-    if std::env::var("OPENLESS_BROKEN_BUS_TEST").as_deref() != Ok("1") { return; }
+    if std::env::var("OPENLESS_BROKEN_BUS_TEST").as_deref() != Ok("1") {
+        return;
+    }
     assert!(secret_service_absent().is_err());
     let directory = tempfile::tempdir().unwrap();
     let backend = crate::secret_backend::SecretBackend::open(directory.path());
@@ -73,7 +134,10 @@ fn broken_bus_child() {
     let restarted = crate::secret_backend::SecretBackend::open(directory.path());
     assert!(restarted.read("test", "key").is_err());
     assert!(restarted.write("test", "key", None).is_err());
-    assert_eq!(std::fs::read_to_string(directory.path().join("credential-backend")).unwrap(), "keyring\n");
+    assert_eq!(
+        std::fs::read_to_string(directory.path().join("credential-backend")).unwrap(),
+        "keyring\n"
+    );
 }
 #[test]
 fn private_bus_child() {
@@ -82,22 +146,41 @@ fn private_bus_child() {
     }
     assert!(secret_service_absent().unwrap());
     let delayed_directory = tempfile::tempdir().unwrap();
-    let delayed = crate::secret_backend::SecretBackend::open_with_tool(delayed_directory.path(), std::path::Path::new("/bin/false"));
+    let delayed = crate::secret_backend::SecretBackend::open_with_tool(
+        delayed_directory.path(),
+        std::path::Path::new("/bin/false"),
+    );
     assert!(delayed.read("test", "key").is_err());
-    assert!(!delayed_directory.path().join("credential-backend").exists(), "failed machine encryption must not pin a new store");
+    assert!(
+        !delayed_directory.path().join("credential-backend").exists(),
+        "failed machine encryption must not pin a new store"
+    );
     let directory = tempfile::tempdir().unwrap();
     std::fs::write(directory.path().join("credential-backend"), "keyring\n").unwrap();
     let backend = crate::secret_backend::SecretBackend::open(directory.path());
-    let wrapping = openless_core::credentials::SyncSecretAccount::new(format!("cloud-sync.e2ee.local.{}", "b".repeat(64))).unwrap();
+    let wrapping = openless_core::credentials::SyncSecretAccount::new(format!(
+        "cloud-sync.e2ee.local.{}",
+        "b".repeat(64)
+    ))
+    .unwrap();
     for account in ["provider", wrapping.as_str()] {
-        assert!(backend.read(crate::credentials::KEYRING_SERVICE, account).is_err());
-        assert!(backend.write(crate::credentials::KEYRING_SERVICE, account, None).is_err());
+        assert!(backend
+            .read(crate::credentials::KEYRING_SERVICE, account)
+            .is_err());
+        assert!(backend
+            .write(crate::credentials::KEYRING_SERVICE, account, None)
+            .is_err());
     }
     assert!(!directory.path().join("credentials.encrypted").exists());
-    assert_eq!(std::fs::read_to_string(directory.path().join("credential-backend")).unwrap(), "keyring\n");
+    assert_eq!(
+        std::fs::read_to_string(directory.path().join("credential-backend")).unwrap(),
+        "keyring\n"
+    );
     let racing_directory = tempfile::tempdir().unwrap();
     let helper = racing_directory.path().join("probe-fixture");
-    std::fs::write(&helper, r#"#!/bin/sh
+    std::fs::write(
+        &helper,
+        r#"#!/bin/sh
 set -eu
 root=$(dirname "$0")
 case "$1" in
@@ -111,7 +194,9 @@ case "$1" in
  decrypt) read -r name; test "$name" = "$5"; base64 -d ;;
  *) exit 1 ;;
 esac
-"#).unwrap();
+"#,
+    )
+    .unwrap();
     use std::os::unix::fs::PermissionsExt;
     std::fs::set_permissions(&helper, std::fs::Permissions::from_mode(0o700)).unwrap();
     let root = racing_directory.path().to_owned();
@@ -123,13 +208,19 @@ esac
             std::thread::park_timeout(Duration::from_millis(1));
         }
         let connection = Connection::new_session().unwrap();
-        connection.request_name("org.freedesktop.secrets", false, true, false).unwrap();
+        connection
+            .request_name("org.freedesktop.secrets", false, true, false)
+            .unwrap();
         std::fs::write(root.join("owner-ready"), b"ready").unwrap();
         hold.recv_timeout(Duration::from_secs(4)).unwrap();
     });
-    let racing = crate::secret_backend::SecretBackend::open_with_tool(racing_directory.path(), &helper);
+    let racing =
+        crate::secret_backend::SecretBackend::open_with_tool(racing_directory.path(), &helper);
     assert!(racing.read("test", "key").is_err());
-    assert_eq!(std::fs::read_to_string(racing_directory.path().join("credential-backend")).unwrap(), "keyring\n");
+    assert_eq!(
+        std::fs::read_to_string(racing_directory.path().join("credential-backend")).unwrap(),
+        "keyring\n"
+    );
     release.send(()).unwrap();
     late_owner.join().unwrap();
     let mock = Connection::new_session().unwrap();
@@ -221,8 +312,14 @@ esac
         }
     });
     assert!(!secret_service_absent().unwrap(), "locked is not absent");
-    assert!(delayed.read("test", "key").is_err(), "late service is locked, not absent");
-    assert_eq!(std::fs::read_to_string(delayed_directory.path().join("credential-backend")).unwrap(), "keyring\n");
+    assert!(
+        delayed.read("test", "key").is_err(),
+        "late service is locked, not absent"
+    );
+    assert_eq!(
+        std::fs::read_to_string(delayed_directory.path().join("credential-backend")).unwrap(),
+        "keyring\n"
+    );
     let start = Instant::now();
     assert_eq!(
         crate::passive_secret::read("test", "account")
