@@ -105,10 +105,24 @@ pub(crate) fn bind_target(id: SessionId) -> Arc<TargetLease> {
 
 #[cfg(not(windows))]
 fn copy_root_dir() -> Option<PathBuf> {
-    std::env::var_os("HOME")
-        .map(PathBuf::from)
-        .filter(|home| home.is_absolute())
+    copy_root_from_home(std::env::var_os("HOME").map(PathBuf::from))
+}
+
+#[cfg(not(windows))]
+fn copy_root_from_home(home: Option<PathBuf>) -> Option<PathBuf> {
+    home.filter(|home| home.is_absolute() && home.parent().is_some())
+        .filter(|home| !home.components().any(|c| c == std::path::Component::ParentDir))
         .map(|home| home.join(".openless").join("copy"))
+}
+
+#[cfg(all(test, not(windows)))]
+#[test]
+fn references_require_a_non_root_absolute_home() {
+    for home in [None, Some(PathBuf::new()), Some("relative".into()), Some("/".into()), Some("/a/..".into())] {
+        assert!(copy_root_from_home(home).is_none());
+    }
+    let home = std::env::temp_dir().join("example home");
+    assert_eq!(copy_root_from_home(Some(home.clone())), Some(home.join(".openless").join("copy")));
 }
 
 #[cfg(windows)]
@@ -644,7 +658,7 @@ mod tests {
         assert_eq!(session.data.lock().collector.references.len(), 1);
         assert!(existing.exists());
         assert!(!authorized(&session));
-        assert!(!session.data.lock().dir.join("copy2.txt").exists());
+        assert!(!session.data.lock().dir.join(".copy2.txt").exists());
         sessions().lock().remove(&id);
         drop(backend);
         drop(preferences);
