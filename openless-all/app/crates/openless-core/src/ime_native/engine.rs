@@ -161,7 +161,7 @@ impl NativeImeEngine {
             previous: context,
             personal,
         };
-        let mut reply = decode(&req, &self.dictionary, &mut self.cache)?;
+        let mut reply = decode_inner(&req, &self.dictionary, &mut self.cache, true)?;
         if policy.field == FieldKind::Normal {
             let (_, leader, _) = self.recover_readings(&mut reply);
             if let Some(id) = leader {
@@ -1075,6 +1075,32 @@ impl Reply {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn split_tail_credit_is_read_only_even_with_shared_cache() {
+        use super::super::tests::fixture;
+        let pack = fixture(Kind::Pinyin, &[
+            ("he liu de", "河流的", 500_000),
+            ("xian", "线", 500_000),
+            ("xi an", "西岸", 1_000),
+        ]);
+        let mut engine = NativeImeEngine::new(Mode::Keys(Scheme::Full), vec![pack]).unwrap();
+        engine.set_models(Models::default());
+        let mut tx = ImeTransaction::new(SessionId(17));
+        let policy = PrivacyPolicy { field: FieldKind::Normal, allow_personalization: false };
+        tx.enter_editor(policy, Target::Verified).unwrap();
+        let raw = "heliudexian";
+        tx.refresh(0..0, raw, "", "").unwrap();
+        let score = |r: &Reply| r.choices.iter().find(|c| {
+            c.text == "河流的西岸" && c.bytes == (0..raw.len()) && !c.completion
+        }).unwrap().score;
+        let read = engine.generate_text(raw, "", tx.scope(), policy).unwrap();
+        let (_, ordinary) = engine.query(&mut tx, &[], &|_, _| 0).unwrap();
+        assert_eq!(read.choices[0].text, ordinary.choices[0].text);
+        assert_eq!(score(&read), score(&ordinary) + 250);
+        let again = engine.generate_text(raw, "", tx.scope(), policy).unwrap();
+        assert_eq!(score(&read), score(&again));
+    }
 
     #[test]
     fn crowded_tail_keeps_three_finished_readings() {

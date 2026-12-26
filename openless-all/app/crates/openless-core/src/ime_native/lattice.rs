@@ -620,6 +620,7 @@ struct Path<'a> {
     completion: bool,
     tier: u8,
     spatial: bool,
+    split_tail: bool,
     state: usize,
 }
 
@@ -738,7 +739,30 @@ fn prune(paths: &mut Vec<Path>, cap: usize) {
     paths.extend(kept);
 }
 
-pub(super) fn search(req: &Request<'_>, lex: &impl Lexicon, cache: &mut Cache) -> Vec<Choice> {
+// Restore part of the 400-point ambiguity cost only after pruning. Keep
+// existing ties intact and never create a new tie with the leader.
+fn promote_split_tail(paths: &mut [Path<'_>]) {
+    let Some(top) = paths.first().map(|p| p.score) else { return };
+    for path in paths.iter_mut().filter(|p| p.split_tail && p.score < top) {
+        path.score = path.score.saturating_add(250).min(top.saturating_sub(1));
+    }
+}
+
+#[test]
+fn split_tail_preserves_tied_leaders() {
+    let row = |score, split_tail| Path { score, split_tail, ..Default::default() };
+    let mut paths = [row(-10, false), row(-10, true), row(-20, true), row(-30, false), row(-500, true)];
+    promote_split_tail(&mut paths);
+    assert_eq!(paths.map(|p| p.score), [-10, -10, -11, -30, -250]);
+    promote_split_tail(&mut []);
+}
+
+pub(super) fn search(
+    req: &Request<'_>,
+    lex: &impl Lexicon,
+    cache: &mut Cache,
+    read_only: bool,
+) -> Vec<Choice> {
     cache.update(req, lex);
     let n = req.raw.len();
     // Hard prefix locks are applied at the lattice boundary: candidates must
@@ -796,6 +820,17 @@ pub(super) fn search(req: &Request<'_>, lex: &impl Lexicon, cache: &mut Cache) -
         vec![]
     };
     let mut graph = vec![vec![]; n + 1];
+    // Transactional callers rerank by score. Do not change their input or
+    // override explicit boundaries, context or language-model evidence.
+    let allow_tail = read_only
+        && req.stamp.mode == Mode::Keys(Scheme::Full)
+        && req.stamp.policy.field == FieldKind::Normal
+        && req.touches.is_empty()
+        && req.locked_prefix.is_empty()
+        && req.previous.is_empty()
+        && req.raw.bytes().all(|b| b.is_ascii_lowercase())
+        && lex.models().chars.is_none()
+        && lex.models().words.is_none();
     // Score incoming edges together so a good multi-syllable word sets
     // the floor before the many low-frequency single-character splits.
     let mut incoming = vec![vec![]; n + 1];
@@ -850,7 +885,7 @@ pub(super) fn search(req: &Request<'_>, lex: &impl Lexicon, cache: &mut Cache) -
                     .unwrap_or(0);
                 prior += (f64::from(freq).ln_1p() * 50.0).min(970.0) as i64;
             }
-            incoming[e.end].push((at, e, prior - 400 * i64::from(split), unigram));
+            incoming[e.end].push((at, e, prior - 400 * i64::from(split), unigram, split));
         }
     }
     graph[0].push(Path {
@@ -878,7 +913,7 @@ pub(super) fn search(req: &Request<'_>, lex: &impl Lexicon, cache: &mut Cache) -
         }
         let mut beam_tail = None;
         let mut best = [[i64::MIN; 22]; phonetic::FUZZY as usize + 1];
-        edges.retain(|(at, edge, _, _)| {
+        edges.retain(|(at, edge, _, _, _)| {
             if prefixes[*at].is_empty() {
                 return false;
             }
@@ -895,7 +930,7 @@ pub(super) fn search(req: &Request<'_>, lex: &impl Lexicon, cache: &mut Cache) -
                 && lock.starts.contains(at)
                 && !lock.boundaries.iter().any(|&b| *at < b && b < edge.end)
         });
-        edges.sort_unstable_by_key(|&(at, e, prior, _)| {
+        edges.sort_unstable_by_key(|&(at, e, prior, _, _)| {
             (
                 e.tier.max(prefixes[at][0].tier),
                 e.completion,
@@ -903,7 +938,7 @@ pub(super) fn search(req: &Request<'_>, lex: &impl Lexicon, cache: &mut Cache) -
             )
         });
         let mut memo = [(0, [""; 2]); MAX_BEAM];
-        for &(at, edge, prior, unigram) in edges.iter() {
+        for &(at, edge, prior, unigram, split) in edges.iter() {
             let mut valid = 0u64;
             // End-of-sentence evidence only applies to a complete composition,
             // not a single dictionary lookup or a partial tail.
@@ -991,6 +1026,10 @@ pub(super) fn search(req: &Request<'_>, lex: &impl Lexicon, cache: &mut Cache) -
                     languages,
                     completion,
                     tier,
+                    split_tail: allow_tail && split && end == n
+                        && tier == phonetic::EXACT && !completion
+                        && edge.word.chars().count() == 2 && is_pure_han_choice(&edge.word)
+                        && path.text.chars().count() >= 3 && is_pure_han_choice(&path.text),
                     spatial: path.spatial || edge.spatial,
                 });
                 if target.len() >= cap + 12 || (target.len() == cap && beam_tail.is_none()) {
@@ -1010,6 +1049,9 @@ pub(super) fn search(req: &Request<'_>, lex: &impl Lexicon, cache: &mut Cache) -
             });
         }
         prune(target, cap);
+        if allow_tail && end == n {
+            promote_split_tail(target);
+        }
         target.sort_unstable_by_key(|p| {
             (p.tier, p.completion, Reverse(p.first_end), Reverse(p.score))
         });

@@ -79,6 +79,15 @@ fn decode(
     lex: &impl Lexicon,
     cache: &mut lattice::Cache,
 ) -> Result<Reply, Reject> {
+    decode_inner(req, lex, cache, false)
+}
+
+fn decode_inner(
+    req: &Request<'_>,
+    lex: &impl Lexicon,
+    cache: &mut lattice::Cache,
+    read_only: bool,
+) -> Result<Reply, Reject> {
     let stamp = req.stamp;
     if !stamp.policy.permits(DataUse::LocalCandidates) {
         *cache = Default::default();
@@ -100,7 +109,7 @@ fn decode(
     {
         return Err(Reject::Input);
     }
-    let choices = lattice::search(req, lex, cache);
+    let choices = lattice::search(req, lex, cache, read_only);
     Ok(Reply {
         stamp,
         raw: req.raw.into(),
