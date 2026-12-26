@@ -1,6 +1,7 @@
 use super::EditPair;
 use crate::vocab_card_placement::{AnchorSnapshot, Rect};
 use openless_core::host_document::ObservedInsertion;
+use openless_desktop_host::selection::direct_delivery;
 use std::sync::{
     atomic::{AtomicBool, Ordering},
     mpsc, Arc, OnceLock,
@@ -25,7 +26,6 @@ use windows::Win32::{
 type Callback = Box<dyn Fn(EditPair, Option<AnchorSnapshot>) -> bool + Send + Sync>;
 
 mod edit_settle;
-mod selection_value;
 use edit_settle::{can_publish, has_edit_events, EditSettle};
 
 #[cfg(test)]
@@ -490,7 +490,7 @@ pub(super) fn replace_selection_direct(
             {
                 return Err("selectionPolishTargetChanged".into());
             }
-            return selection_value::submit_and_confirm(
+            return direct_delivery::submit_and_confirm(
                 &identity_current,
                 || send(0x00c2, WPARAM(1), LPARAM(value.as_ptr() as isize)).map(|_| ()),
                 || {
@@ -504,7 +504,7 @@ pub(super) fn replace_selection_direct(
         }
         let value = element.GetCurrentPatternAs::<IUIAutomationValuePattern>(UIA_ValuePatternId)
             .map_err(unavailable)?;
-        selection_value::replace(
+        direct_delivery::replace_value(
             || {
                 if value.CurrentIsReadOnly().map_err(unavailable)?.as_bool()
                     || value.CurrentValue().map_err(unavailable)? != original

@@ -6566,6 +6566,7 @@ dependencies = [
  "openless-ask-host",
  "openless-capsule",
  "openless-core",
+ "openless-host-profiles",
  "openless-remote-tls",
  "parking_lot",
  "reqwest",

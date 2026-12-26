@@ -29,7 +29,7 @@ struct RecordingSelectionRuntime {
     protected: Arc<Mutex<Vec<String>>>,
     protection_error: Option<BackendError>,
     protection_gate: Option<(Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>)>,
-    history_path: Arc<Mutex<Option<std::path::PathBuf>>>,
+    data_dir: Arc<Mutex<Option<std::path::PathBuf>>>,
     applied: Arc<Mutex<Vec<(SessionId, String, String)>>>,
     apply_outcome: InsertOutcome,
     apply_error: Arc<Mutex<Option<BackendError>>>,
@@ -47,7 +47,7 @@ impl RecordingSelectionRuntime {
             protected: Arc::new(Mutex::new(Vec::new())),
             protection_error: None,
             protection_gate: None,
-            history_path: Arc::new(Mutex::new(None)),
+            data_dir: Arc::new(Mutex::new(None)),
             capture: SelectionCapture {
                 text: source_text.to_string(),
                 source_app: Some("Fixture Editor".to_string()),
@@ -109,10 +109,9 @@ impl SelectionRuntimeAdapter for RecordingSelectionRuntime {
     ) -> BoxFuture<'static, Result<Option<u64>, BackendError>> {
         let protected = self.protected.clone();
         let error = self.protection_error.clone();
-        let path = self.history_path.lock().unwrap().clone().unwrap();
+        let data_dir = self.data_dir.lock().unwrap().clone().unwrap();
         let gate = self.protection_gate.clone();
         Box::pin(async move {
-            let data_dir = path.parent().unwrap_or(std::path::Path::new("")).to_path_buf();
             let history = openless_core::HistoryStore::at_data_dir(data_dir).list()?;
             assert!(
                 history.iter().any(|row| row.raw_transcript == text),
@@ -402,7 +401,7 @@ fn backend_with_selection_parts_and_host(
         "openless-selection-contract-{}",
         uuid::Uuid::new_v4().simple()
     ));
-    *runtime.history_path.lock().unwrap() = Some(data_dir.join("history.json"));
+    *runtime.data_dir.lock().unwrap() = Some(data_dir.clone());
     let mut dependencies = BackendDependencies::unsupported();
     dependencies.selection_runtime = Some(Arc::new(runtime));
     dependencies.selection_polisher = Some(polisher);

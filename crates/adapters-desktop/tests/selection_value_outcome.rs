@@ -1,14 +1,6 @@
-#![allow(dead_code)]
-use openless_host_profiles as host_profiles;
-use host_profiles::HostProfileFactories as _;
-mod types {
-    pub use openless_core::shared_types::InsertStatus;
-}
 use openless_desktop_host::insertion::clipboard_delivery;
-use openless_desktop_host::selection::direct_delivery;
-#[path = "../src/host_document/windows/selection_value.rs"]
-mod selection_value;
-use openless_desktop_host::selection::target_position;
+use openless_desktop_host::selection::{direct_delivery, target_position};
+use openless_host_profiles::HostProfiles;
 
 use futures_util::future::BoxFuture;
 use openless_core::{
@@ -90,7 +82,7 @@ struct Runtime {
     win32: bool,
     fault: Fault,
     state: Arc<Mutex<State>>,
-    history: std::path::PathBuf,
+    data_dir: std::path::PathBuf,
 }
 
 fn control_text(win32: bool, selected: &str) -> String {
@@ -123,7 +115,7 @@ impl SelectionRuntimeAdapter for Runtime {
     ) -> BoxFuture<'static, Result<Option<u64>, BackendError>> {
         let this = self.clone();
         Box::pin(async move {
-            let rows = openless_core::HistoryStore::at_path(this.history).list()?;
+            let rows = openless_core::HistoryStore::at_data_dir(this.data_dir).list()?;
             assert_eq!(rows.len(), 1);
             assert_eq!(rows[0].raw_transcript, text);
             let revision =
@@ -146,7 +138,7 @@ impl SelectionRuntimeAdapter for Runtime {
             let expected = control_text(this.win32, &replacement);
             direct_delivery::deliver(
                 || {
-                    let result = direct_delivery::native_result(selection_value::replace(
+                    let result = direct_delivery::native_result(direct_delivery::replace_value(
                         || {
                             let state = this.state.lock().unwrap();
                             assert_eq!(state.control, control_text(this.win32, &original));
@@ -274,6 +266,7 @@ async fn fixture_for(
     fault: Fault,
     win32: bool,
 ) -> (OpenLessBackend, Runtime, tempfile::TempDir, SessionId) {
+    openless_adapters_storage::filesystem::install();
     let directory = tempfile::Builder::new()
         .prefix("selection-value-outcome-")
         .tempdir()
@@ -312,7 +305,7 @@ async fn fixture_for(
         original,
         win32,
         fault,
-        history: directory.path().join("history.json"),
+        data_dir: directory.path().to_path_buf(),
     };
     let mut dependencies = BackendDependencies::unsupported();
     dependencies.selection_runtime = Some(Arc::new(runtime.clone()));
@@ -323,7 +316,7 @@ async fn fixture_for(
         BackendConfig {
             data_dir: directory.path().to_path_buf(),
             ..BackendConfig::for_profile(
-                openless_core::PlatformProfile::windows().with_capabilities(Default::default()),
+                HostProfiles::windows().with_capabilities(Default::default()),
             )
         },
         dependencies,
@@ -453,7 +446,7 @@ async fn post_submission_faults_remain_terminal_even_if_result_was_copied() {
 
 #[tokio::test]
 async fn preflight_failure_preserves_classification_and_never_calls_the_setter() {
-    let error = selection_value::replace(
+    let error = direct_delivery::replace_value(
         || Err("selectionPolishTargetUnavailable".into()),
         || panic!("preflight must stop the selection fence"),
         || panic!("preflight must stop the identity fence"),

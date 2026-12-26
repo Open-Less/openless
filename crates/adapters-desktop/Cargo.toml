@@ -11,6 +11,7 @@ publish = false
 jiff.workspace = true
 openless-adapters-storage = { path = "../adapters-storage" }
 openless-ask-host = { path = "../ask-host" }
+openless-host-profiles = { path = "../../platforms/shared" }
 tokio = { version = "1", features = ["io-util"] }
 
 [dependencies]

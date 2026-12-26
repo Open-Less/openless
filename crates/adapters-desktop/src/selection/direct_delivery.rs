@@ -1,9 +1,39 @@
+use super::bound_native::Failure;
 use openless_core::{BackendError, BackendErrorCode, InsertOutcome};
+
+pub fn replace_value<E>(
+    preflight: impl FnOnce() -> Result<(), String>,
+    selection_current: impl FnOnce() -> bool,
+    identity_current: impl Fn() -> bool,
+    submit: impl FnOnce() -> Result<(), E>,
+    confirm: impl FnOnce() -> Result<bool, E>,
+) -> Result<(), String> {
+    preflight()?;
+    if !selection_current() {
+        return Err(Failure::Unavailable.message().into());
+    }
+    submit_and_confirm(identity_current, submit, confirm)
+}
+
+pub fn submit_and_confirm<E>(
+    identity_current: impl Fn() -> bool,
+    submit: impl FnOnce() -> Result<(), E>,
+    confirm: impl FnOnce() -> Result<bool, E>,
+) -> Result<(), String> {
+    submit().map_err(|_| Failure::WriteUnconfirmed.message().to_string())?;
+    if !identity_current() {
+        return Err(Failure::WriteUnconfirmed.message().into());
+    }
+    match confirm() {
+        Ok(true) if identity_current() => Ok(()),
+        _ => Err(Failure::WriteUnconfirmed.message().into()),
+    }
+}
 
 pub fn native_result(result: Result<(), String>) -> Result<InsertOutcome, BackendError> {
     result.map(|()| InsertOutcome::Inserted).map_err(|reason| {
         BackendError::new(
-            if reason == "selectionPolishWriteUnconfirmed" {
+            if reason == Failure::WriteUnconfirmed.message() {
                 BackendErrorCode::OutcomeUnknown
             } else {
                 BackendErrorCode::Platform
@@ -51,12 +81,13 @@ pub fn recover_with_paste(
     match paste() {
         InsertStatus::Inserted => Ok(InsertOutcome::Inserted),
         InsertStatus::CopiedFallback => Ok(InsertOutcome::CopiedFallback),
-        InsertStatus::PasteSent => {
-            fallback_result(
-                BackendError::new(BackendErrorCode::OutcomeUnknown, "selectionPolishWriteUnconfirmed"),
-                Ok(InsertOutcome::CopiedFallback),
-            )
-        }
+        InsertStatus::PasteSent => fallback_result(
+            BackendError::new(
+                BackendErrorCode::OutcomeUnknown,
+                Failure::WriteUnconfirmed.message(),
+            ),
+            Ok(InsertOutcome::CopiedFallback),
+        ),
         _ => fallback_result(error, fallback()),
     }
 }

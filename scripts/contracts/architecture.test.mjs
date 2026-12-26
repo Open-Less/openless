@@ -120,7 +120,10 @@ const tmpRepo = mkdtempSync(join(tmpdir(), 'openless-arch-test-'));
 try {
   mkdirSync(join(tmpRepo, 'crates/desktop-ui/src'), { recursive: true });
   mkdirSync(join(tmpRepo, 'crates/adapters-desktop/src'), { recursive: true });
-  mkdirSync(join(tmpRepo, 'apps/desktop/src'), { recursive: true });
+  mkdirSync(join(tmpRepo, 'apps/desktop/src/selection'), { recursive: true });
+  mkdirSync(join(tmpRepo, 'platforms/shared/src'), { recursive: true });
+  writeFileSync(join(tmpRepo, 'apps/desktop/src/selection/windows.rs'), '');
+  writeFileSync(join(tmpRepo, 'platforms/shared/src/lib.rs'), '');
   mkdirSync(join(tmpRepo, 'platforms/macos/host/src'), { recursive: true });
   const lock = 'name = "cpal"\nname = "gpui"\nname = "alsa-sys"\nname = "axum"\n';
   writeFileSync(join(tmpRepo, 'Cargo.lock'), lock + 'name = "axum"\n');
@@ -140,6 +143,10 @@ try {
 
   checkSourceBoundaries('crates/desktop-ui/src/locale.rs', 'include!(concat!(env!("OUT_DIR"), "/messages.rs"));', opts);
   checkSourceBoundaries('apps/desktop/src/main.rs', '#[cfg_attr(windows, path = "selection/windows.rs")] mod selection;', opts);
+  assert.throws(
+    () => checkSourceBoundaries('platforms/windows/host/tests/old.rs', '#[path = "../src/host_document/old.rs"] mod old;', opts),
+    /Missing Rust module/,
+  );
   checkSourceBoundaries('crates/core/src/lib.rs', '#[cfg(test)]\n#[path = "../../../platforms/shared/src/lib.rs"] mod host_profiles;', opts);
   for (const target of ['macos/host/src/ok.rs', 'windows/host/src/core_adapters.rs', 'shared/src/lib.rs']) {
     assert.throws(

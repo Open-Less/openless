@@ -22,6 +22,13 @@ const PLATFORM_TARGET_OS = {
 
 const ACTIVE_PLATFORMS = ['macos', 'windows', 'linux', 'ios', 'capsule'];
 const CAPSULE_PACKAGES = new Set(['openless-capsule']);
+const DESKTOP_NATIVE_FILES = new Map([
+  ['browser_scene/mod.rs', 'macos'],
+  ['insertion/unicode_keystroke.rs', 'macos'],
+  ['host_document/uia_text.rs', 'windows'],
+  ['mouse_dictation/hook.rs', 'windows'],
+  ['vocabulary_position.rs', 'windows'],
+]);
 
 const ALL_CORE_AREAS = [
   'contracts',
@@ -419,8 +426,12 @@ function classifyWithLazyGraph(rawFile, getGraph) {
   }
   // Private host assembly is grouped by feature inside the desktop binary.
   // Only a platform-specific leaf can skip the other native build.
-  const nativeLeaf = /^apps\/desktop\/src\/(?:[^/]+\/)+(macos|windows)(?:\.rs$|\/)/.exec(file);
-  if (nativeLeaf) return new Set([nativeLeaf[1], 'arch']);
+  if (file.startsWith('apps/desktop/src/')) {
+    const leaf = file.slice('apps/desktop/src/'.length);
+    const owner = DESKTOP_NATIVE_FILES.get(leaf)
+      ?? /(?:^|\/)(macos|windows)(?:_[^/]+\.rs$|\.rs$|\/)/.exec(leaf)?.[1];
+    if (owner) return new Set([owner, 'arch']);
+  }
   if (file.startsWith('apps/desktop/') || file.startsWith('crates/desktop-ui/') || file.startsWith('packaging/desktop/')) {
     const targets = new Set(['macos', 'windows', 'linux', 'arch']);
     if (file.startsWith('crates/desktop-ui/src/capsule/')) targets.add('capsule');

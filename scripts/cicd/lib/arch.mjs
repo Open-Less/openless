@@ -77,7 +77,7 @@ const platformTargets = new Map([
   ['openless-windows', 'windows'],
   ['openless-linux-native', 'linux'],
 ]);
-const MAX_MODULE_PATHS = 36;
+const MAX_MODULE_PATHS = 33;
 const CORE_HOST_PROFILES_FIXTURE =
   /#\[\s*cfg\s*\(\s*test\s*\)\s*\]\s*#\[\s*path\s*=\s*"\.\.\/\.\.\/\.\.\/platforms\/shared\/src\/lib\.rs"\s*\]\s*mod\s+host_profiles\s*;/;
 const PATH_ATTR_RE =
@@ -286,6 +286,9 @@ export function checkSourceBoundaries(file, source, { repoRoot = REPO_ROOT, pack
     } else if (target.includes('..') &&
         !/^(apps\/desktop|crates\/(core|adapters-desktop|desktop-ui)|platforms)\//.test(normalized)) {
       throw new Error('Cross-directory Rust module in ' + normalized);
+    }
+    if (!existsSync(resolvedFull)) {
+      throw new Error('Missing Rust module in ' + normalized + ' -> ' + resolvedRel);
     }
   }
 

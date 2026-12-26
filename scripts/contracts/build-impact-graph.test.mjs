@@ -252,6 +252,22 @@ for (const file of ['apps/desktop/src/host_document/mod.rs', 'apps/desktop/src/i
   const both = computeImpact({ changedFiles: [file], graph: activeGraph });
   assert.ok(both.macos && both.windows && both.arch, file);
 }
+for (const [owner, leaves] of Object.entries({
+  macos: [
+    'browser_scene/mod.rs', 'insertion/unicode_keystroke.rs', 'insertion/macos_streaming_input.rs',
+    'shortcuts/macos_dictation_key.rs', 'persistence/credentials/macos_vault.rs',
+  ],
+  windows: [
+    'dictation_references/windows_formats.rs', 'host_document/uia_text.rs', 'mouse_dictation/hook.rs',
+    'insertion/windows_ime_ipc.rs', 'insertion/windows_ime_session.rs', 'vocabulary_position.rs',
+  ],
+})) {
+  for (const leaf of leaves) {
+    const impact = computeImpact({ changedFiles: ['apps/desktop/src/' + leaf], graph: activeGraph });
+    for (const platform of ['macos', 'windows', 'linux']) assert.equal(impact[platform], owner === platform, leaf);
+    assert.equal(impact.arch, true, leaf);
+  }
+}
 const macosOnly = computeImpact({
   changedFiles: ['apps/desktop/src/core_adapters/macos.rs'],
   graph: activeGraph,
