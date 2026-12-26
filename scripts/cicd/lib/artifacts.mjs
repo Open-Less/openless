@@ -247,19 +247,32 @@ function outputEntry(pattern, target = '') {
  */
 export function platformOutputEntries(
   platform,
-  { mode = 'debug', env = process.env, targetTriple = '', format = 'all' } = {},
+  { mode = 'debug', env = process.env, targetTriple = '', format = 'all', version = '' } = {},
 ) {
   const profile = mode === 'debug' ? 'debug' : 'release';
   const normalized = normalizePlatform(platform);
   if (normalized === 'macos') {
     const base = join(desktopLayout('macos', env).targetDir, profile);
     const appName = resolveMacosProductName(env);
+    const app = outputEntry(join(base, 'bundle', 'macos', `${appName}.app`), `${appName}.app`);
+    const arch = env.OPENLESS_TARGET_ARCH;
+    if (version && arch) {
+      // A reused target may contain official and personal builds for several releases.
+      if (profile === 'debug') return [app];
+      const dmg = `${appName}_${version}_${arch === 'x86_64' ? 'x64' : 'aarch64'}.dmg`;
+      const selected = [app, outputEntry(join(base, 'bundle', 'dmg', dmg))];
+      if (appName === 'OpenLess' && (env.OPENLESS_BUNDLE_ID || 'com.openless.app') === 'com.openless.app') {
+        const archive = join(base, 'bundle', 'macos', `OpenLess_${arch}.app.tar.gz`);
+        selected.push(outputEntry(archive), outputEntry(archive + '.sig'));
+      }
+      return selected;
+    }
     return [
       outputEntry(join(base, 'bundle', 'dmg', '*.dmg')),
       outputEntry(join(base, 'bundle', 'dmg', '*.dmg.sig')),
       outputEntry(join(base, 'bundle', 'macos', '*.app.tar.gz')),
       outputEntry(join(base, 'bundle', 'macos', '*.app.tar.gz.sig')),
-      outputEntry(join(base, 'bundle', 'macos', `${appName}.app`), `${appName}.app`),
+      app,
     ];
   }
   if (normalized === 'windows') {

@@ -189,12 +189,13 @@ export function buildMacos({
     });
 
     const profile = mode === 'debug' ? 'debug' : 'release';
+    const { version } = readVersionState();
     if (smoke) {
       const updaterArch = buildEnv.OPENLESS_TARGET_ARCH;
       const appPath = join(targetDir, profile, 'bundle', 'macos', `${product}.app`);
       runMacosBundleSmoke({
         appPath,
-        expectedVersion: readVersionState().version,
+        expectedVersion: version,
         arch: updaterArch,
         dryRun,
       });
@@ -204,7 +205,7 @@ export function buildMacos({
     if (shouldStage) {
       const staged = dryRun
         ? join(REPO_ROOT, 'artifacts', 'macos')
-        : stageExistingPlatformOutputs('macos', { mode, clean: true, env: buildEnv });
+        : stageExistingPlatformOutputs('macos', { mode, clean: true, env: buildEnv, version });
       if (!dryRun && !staged) {
         throw new Error(`No macOS build outputs found under ${join(targetDir, profile)}`);
       }

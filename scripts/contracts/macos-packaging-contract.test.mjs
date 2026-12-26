@@ -159,6 +159,7 @@ const ciStageDryRun = captureStdout(() =>
       ...cleanEnv,
       CARGO_TARGET_DIR: 'custom-mac-target',
       OPENLESS_APP_DIR_NAME: 'OpenLess Custom',
+      OPENLESS_BUNDLE_ID: 'org.example.openless.personal',
       OPENLESS_STAGE_ARTIFACTS: '1',
       CI: 'true',
     },
@@ -248,12 +249,21 @@ try {
   const customAppBin = join(customAbs, 'release', 'bundle', 'macos', 'OpenLess Custom.app', 'Contents', 'MacOS');
   mkdirSync(customAppBin, { recursive: true });
   writeFileSync(join(customAppBin, 'openless'), 'custom-bin');
-  const customNamed = existingPlatformOutputs('macos', {
-    mode: 'release',
-    env: { CARGO_TARGET_DIR: customAbs, OPENLESS_APP_DIR_NAME: 'OpenLess Custom' },
-  });
-  assert.ok(customNamed.some((item) => item.target === 'OpenLess Custom.app'));
-  assert.ok(!customNamed.some((item) => item.target === 'OpenLess.app' && item.source.includes('OpenLess Custom')));
+  const personal = {
+    CARGO_TARGET_DIR: customAbs,
+    OPENLESS_APP_DIR_NAME: 'OpenLess Custom',
+    OPENLESS_BUNDLE_ID: 'org.example.openless.personal',
+    OPENLESS_TARGET_ARCH: 'aarch64',
+  };
+  writeFileSync(join(dmgDir, 'OpenLess Custom_2.0.5_aarch64.dmg'), 'personal');
+  writeFileSync(join(dmgDir, 'OpenLess Custom_2.0.4_aarch64.dmg'), 'stale');
+  writeFileSync(join(dmgDir, 'OpenLess Custom_2.0.5_x64.dmg'), 'other architecture');
+  const current = (env) => existingPlatformOutputs('macos', { mode: 'release', version: '2.0.5', env })
+    .map((entry) => entry.target).sort();
+  assert.deepEqual(current(personal), ['OpenLess Custom.app', 'OpenLess Custom_2.0.5_aarch64.dmg']);
+  assert.deepEqual(current({ CARGO_TARGET_DIR: customAbs, OPENLESS_TARGET_ARCH: 'aarch64' }), [
+    'OpenLess.app', 'OpenLess_2.0.5_aarch64.dmg', 'OpenLess_aarch64.app.tar.gz',
+  ]);
 
   // Unsafe product names cannot escape bundle or artifact directories.
   for (const bad of ['../evil', 'a/b', 'a\\b', '..', '.', 'bad:name', 'bad*name']) {

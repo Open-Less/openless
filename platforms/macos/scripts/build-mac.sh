@@ -74,7 +74,11 @@ node - "$app" "$dmg" "$archive" <<'JS'
 const fs = require('node:fs');
 const [, , app, dmg, archive] = process.argv;
 fs.rmSync(app, { recursive: true, force: true });
-for (const file of [dmg, archive, archive + '.sig']) fs.rmSync(file, { force: true });
+fs.rmSync(dmg, { force: true });
+// Only official release bundles produce an updater archive.
+if (process.env.OPENLESS_BUNDLE_ID === 'com.openless.app' && process.env.OPENLESS_BUILD_MODE !== 'debug') {
+  for (const file of [archive, archive + '.sig']) fs.rmSync(file, { force: true });
+}
 JS
 cli="$PACKAGING_ROOT/node_modules/.bin/tauri"
 if [[ ! -x "$cli" ]]; then
@@ -123,7 +127,7 @@ if [[ $profile == release ]]; then
     xcrun stapler validate "$dmg"
   fi
   if [[ $OPENLESS_BUNDLE_ID == com.openless.app ]]; then
-    COPYFILE_DISABLE=1 /usr/bin/tar --no-xattrs -czf "$archive" -C "$bundle/macos" OpenLess.app
+    COPYFILE_DISABLE=1 /usr/bin/tar --no-xattrs -czf "$archive" -C "$bundle/macos" "$OPENLESS_APP_DIR_NAME.app"
     if [[ -n ${TAURI_SIGNING_PRIVATE_KEY:-} || -n ${TAURI_SIGNING_PRIVATE_KEY_PATH:-} ]]; then
       node "$DESKTOP_ROOT/scripts/sign-update.mjs" darwin "$arch" "$archive"
     fi
