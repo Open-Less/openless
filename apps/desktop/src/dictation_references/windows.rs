@@ -70,3 +70,58 @@ pub(super) fn read() -> Result<Option<Content>, &'static str> {
         }
     }))
 }
+
+pub(super) fn copy_root(local: &std::path::Path) -> std::io::Result<std::path::PathBuf> {
+    use std::os::windows::{ffi::OsStrExt, fs::MetadataExt};
+    use std::{fs, io, path::Component};
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn SetFileAttributesW(path: *const u16, attributes: u32) -> i32;
+    }
+    if !local.is_absolute() || local.components().any(|c| c == Component::ParentDir) {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    let parent = local.join("OpenLess").join("References");
+    for path in parent.ancestors().collect::<Vec<_>>().into_iter().rev() {
+        if path.starts_with(local) && path != local {
+            match fs::create_dir(path) {
+                Err(e) if e.kind() != io::ErrorKind::AlreadyExists => return Err(e),
+                _ => {}
+            }
+        }
+        let meta = fs::symlink_metadata(path)?;
+        if !meta.is_dir() || meta.file_attributes() & 0x400 != 0 {
+            return Err(io::ErrorKind::PermissionDenied.into());
+        }
+        if path == parent && meta.file_attributes() & 2 == 0 {
+            let wide: Vec<_> = path.as_os_str().encode_wide().chain([0]).collect();
+            if unsafe { SetFileAttributesW(wide.as_ptr(), meta.file_attributes() | 2) } == 0 {
+                return Err(io::Error::last_os_error());
+            }
+        }
+    }
+    Ok(parent.join("copy"))
+}
+
+#[cfg(test)]
+#[test]
+fn references_windows_hidden_parent_and_uri_round_trip() {
+    use std::os::windows::fs::MetadataExt;
+    use openless_core::dictation_references::{Collector, ReferenceStore, render};
+    crate::filesystem::install();
+    let local = std::env::temp_dir().join(format!("引用 # {}", uuid::Uuid::new_v4()));
+    std::fs::create_dir(&local).unwrap();
+    let root = copy_root(&local).unwrap();
+    assert_eq!(root, local.join(r"OpenLess\References\copy"));
+    assert_ne!(root.parent().unwrap().metadata().unwrap().file_attributes() & 2, 0);
+    let store = ReferenceStore::for_process(root.clone()).unwrap();
+    let mut collector = Collector::default();
+    let png = windows_formats::dib_to_png(&windows_formats::tests::dib24()).unwrap();
+    assert_eq!(collector.capture(&root, 10, Content::Image(png.clone(), "png")), None);
+    let uri = render(&collector.references[0]);
+    let file = url::Url::parse(&uri).unwrap().to_file_path().unwrap();
+    assert_eq!(file, collector.references[0].path);
+    assert_eq!(std::fs::read(file).unwrap(), png);
+    drop(store);
+    std::fs::remove_dir_all(local).unwrap();
+}

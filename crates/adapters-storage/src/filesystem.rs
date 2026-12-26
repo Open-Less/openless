@@ -143,7 +143,15 @@ impl FileSystemPort for LocalFileSystem {
         })))
     }
     fn symlink_metadata(&self, path: &Path) -> io::Result<port::Metadata> {
-        fs::symlink_metadata(path).map(metadata)
+        let value = fs::symlink_metadata(path)?;
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::MetadataExt;
+            if value.file_attributes() & 0x400 != 0 {
+                return Ok(port::Metadata { kind: port::FileType::Symlink, ..metadata(value) });
+            }
+        }
+        Ok(metadata(value))
     }
     fn create_dir_all(&self, path: &Path) -> io::Result<()> {
         fs::create_dir_all(path)

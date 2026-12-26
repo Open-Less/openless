@@ -103,18 +103,20 @@ pub(crate) fn bind_target(id: SessionId) -> Arc<TargetLease> {
     lease
 }
 
+#[cfg(not(windows))]
 fn copy_root_dir() -> Option<PathBuf> {
-    if let Some(home) = std::env::var_os("HOME")
-        .or_else(|| std::env::var_os("USERPROFILE"))
-        .filter(|v| !v.is_empty())
+    std::env::var_os("HOME")
         .map(PathBuf::from)
-    {
-        return Some(home.join("openless").join("copy"));
-    }
-    crate::persistence::data_dir()
-        .ok()
-        .map(|dir| dir.join("copy"))
+        .filter(|home| home.is_absolute())
+        .map(|home| home.join(".openless").join("copy"))
 }
+
+#[cfg(windows)]
+fn copy_root_dir() -> Option<PathBuf> {
+    let local = PathBuf::from(std::env::var_os("LOCALAPPDATA")?);
+    windows::copy_root(&local).ok()
+}
+
 fn store() -> Option<ReferenceStore> {
     static STORE: OnceLock<Option<ReferenceStore>> = OnceLock::new();
     STORE

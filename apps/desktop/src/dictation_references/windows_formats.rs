@@ -21,7 +21,19 @@ pub(super) fn hdrop(bytes: &[u8]) -> ParseResult<Vec<PathBuf>> {
     for at in (0..bytes.len()).step_by(2) {
         if u16_at(bytes, at)? != 0 { continue; }
         if at == start { return Ok(paths); }
-        paths.push(PathBuf::from(unicode_text(&bytes[start..at + 2])?));
+        let path = PathBuf::from(unicode_text(&bytes[start..at + 2])?);
+        use std::path::{Component, Prefix};
+        if !path.is_absolute()
+            || !matches!(path.components().next(), Some(Component::Prefix(p)) if matches!(p.kind(), Prefix::Disk(_)))
+            || path.components().any(|part| match part {
+                Component::ParentDir => true,
+                Component::Normal(name) => name.to_string_lossy().contains(':'),
+                _ => false,
+            })
+        {
+            return Err("captureFailed");
+        }
+        paths.push(path);
         if paths.len() > MAX_REFERENCES { return Err("tooLarge"); }
         start = at + 2;
     }
@@ -103,6 +115,11 @@ pub(super) mod tests {
         let mut b = vec![0; 20]; b[..4].copy_from_slice(&20u32.to_le_bytes()); b[16..20].copy_from_slice(&1u32.to_le_bytes());
         b.extend(wide("C:\\one.txt\0D:\\目录\0\0"));
         assert_eq!(hdrop(&b).unwrap(), [PathBuf::from("C:\\one.txt"), PathBuf::from("D:\\目录")]);
+        for invalid in [r"relative.txt", r"C:\..\secret", r"C:\file:stream", r"\\.\PhysicalDrive0"] {
+            let mut drop = b[..20].to_vec();
+            drop.extend(wide(&format!("{invalid}\0\0")));
+            assert!(hdrop(&drop).is_err());
+        }
         b.truncate(b.len() - 2); assert!(hdrop(&b).is_err());
         b[..4].copy_from_slice(&u32::MAX.to_le_bytes()); assert!(hdrop(&b).is_err());
     }
