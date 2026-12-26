@@ -13,6 +13,7 @@ use zeroize::Zeroizing;
 use crate::{crypto::*, transport::*, types::*, Error};
 
 struct Service {
+    command: Command,
     child: Child,
     directory: PathBuf,
     origin: String,
@@ -39,7 +40,8 @@ impl Service {
         let directory =
             std::env::temp_dir().join(format!("openless-v2-{}", UuidV4::random().unwrap()));
         std::fs::create_dir(&directory).unwrap();
-        let child = Command::new(executable)
+        let mut command = Command::new(executable);
+        command
             .env_clear()
             .env("SYNC_BIND", bind.to_string())
             .env("SYNC_DATABASE", directory.join("test.db"))
@@ -50,10 +52,10 @@ impl Service {
                 "SYNC_SELF_HOSTED_TOKEN_SHA256",
                 hex::encode(Sha256::digest(token.as_bytes())),
             )
-            .stdout(Stdio::null())
-            .spawn()
-            .unwrap();
+            .stdout(Stdio::null());
+        let child = command.spawn().unwrap();
         Self {
+            command,
             child,
             directory,
             origin: format!("http://{bind}"),
@@ -61,7 +63,7 @@ impl Service {
         }
     }
 
-    async fn client(&mut self) -> (Transport, SyncSession) {
+    async fn wait_for_listener(&mut self) {
         for _ in 0..100 {
             assert!(
                 self.child.try_wait().unwrap().is_none(),
@@ -71,15 +73,20 @@ impl Service {
                 .await
                 .is_ok()
             {
-                let transport = Transport::for_test(&self.origin, "local-test")
-                    .await
-                    .unwrap();
-                let session = transport.exchange_with_token(&self.token).await.unwrap();
-                return (transport, session);
+                return;
             }
             tokio::time::sleep(Duration::from_millis(30)).await;
         }
         panic!("local sync service did not become ready")
+    }
+
+    async fn client(&mut self) -> (Transport, SyncSession) {
+        self.wait_for_listener().await;
+        let transport = Transport::for_test(&self.origin, "local-test")
+            .await
+            .unwrap();
+        let session = transport.exchange_with_token(&self.token).await.unwrap();
+        (transport, session)
     }
 }
 
@@ -153,6 +160,15 @@ async fn two_clients_open_the_independent_vector_and_replay_deltas_across_rotati
         .unwrap();
     let local_record = upload.to_pending_record().unwrap();
     b.submit(&second, &upload).await.unwrap();
+    // Lose connectivity after commit, then recover the same operation against the restarted store.
+    service.child.kill().unwrap();
+    service.child.wait().unwrap();
+    assert!(matches!(
+        a.metadata(&first, None).await,
+        Err(Error::Transport)
+    ));
+    service.child = service.command.spawn().unwrap();
+    service.wait_for_listener().await;
     let recovered = PreparedOperation::from_pending_record(&local_record).unwrap();
     assert!(matches!(
         a.operation(&first, &recovered).await.unwrap(),
