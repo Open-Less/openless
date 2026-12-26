@@ -230,6 +230,15 @@ int main(int argc, const char **argv) {
                 assert(![step.lowercaseString containsString:@"drag"] && ![step containsString:@"拖"]);
             }
         }
+        NSString *older = OLGrantBuildIdentity(@"2.0.5", @"2.0.5-Beta.3");
+        NSString *newer = OLGrantBuildIdentity(@"2.0.5", @"2.0.5-Beta.4");
+        assert(OLGrantBuildIdentity(nil, @"2.0.5-Beta.4") == nil);
+        assert([OLGrantBuildIdentity(@"42", nil) isEqualToString:@"42"]);
+        assert([OLGrantBuildIdentity(@"42", @"42") isEqualToString:@"42"]);
+        assert(OLCanRemoveGrant(newer, older, NO, NO, NO));
+        assert(!OLCanRemoveGrant(newer, newer, NO, NO, NO));
+        assert(!OLCanRemoveGrant(newer, older, YES, NO, NO));
+        assert(!OLCanRemoveGrant(newer, older, NO, YES, NO));
         assert(!OLCanRemoveGrant(nil, @"old", NO, NO, YES));
         assert(!OLCanRemoveGrant(@"new", @"old", YES, NO, YES));
         assert(!OLCanRemoveGrant(@"new", @"old", NO, YES, YES));
