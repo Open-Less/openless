@@ -25,6 +25,63 @@ use std::{
 
 struct TestPlatform;
 
+// Exercise the exact backdrop, window-close and keyboard handlers with a
+// synthetic in-flight authorization. No OAuth credentials or network are used.
+fn exercise_login_guard(ws: &mut Workspace, w: &mut Window, cx: &mut Context<Workspace>) {
+    use crate::actions::{CloseGuardSpec, DialogSpec};
+    use std::cell::Cell;
+
+    let stops = Rc::new(Cell::new(0));
+    let count = stops.clone();
+    ws.dialog(
+        DialogSpec::new("Sign in", "Waiting for authorization", "Open GitHub"),
+        w,
+        cx,
+        |_, _, _, _| panic!("a close attempt cannot submit the login dialog"),
+    );
+    let id = ws.modal_id();
+    ws.dialog_options(440., false, false);
+    ws.dialog_close_guard(CloseGuardSpec {
+        title: ws.t("marketplace.oauth.cancelConfirmTitle"),
+        message: ws.t("marketplace.oauth.cancelConfirmBody"),
+        keep_label: ws.t("marketplace.oauth.cancelConfirmKeep"),
+        stop_label: ws.t("marketplace.oauth.cancelConfirmStop"),
+        active: Rc::new(|_| true),
+        on_stop: Rc::new(move |s, _, cx| {
+            count.set(count.get() + 1);
+            s.confirmed(cx);
+        }),
+    });
+    let key = |value: &str| KeyDownEvent {
+        keystroke: Keystroke::parse(value).unwrap(),
+        is_held: false,
+    };
+    ws.cancel_dialog(w, cx);
+    ws.cancel_dialog(w, cx);
+    ws.key(&key("escape"), w, cx);
+    assert!(ws.has_dialog());
+    assert_eq!(ws.modal_id(), id);
+    assert_eq!(stops.get(), 0);
+    ws.key(&key("enter"), w, cx);
+    assert!(ws.has_dialog(), "the default choice must continue sign-in");
+    assert!(ws.guard_dialog_quit(cx));
+    ws.check_dialog_quit(w, cx);
+    ws.key(&key("enter"), w, cx);
+    assert!(ws.has_dialog());
+    assert_eq!(ws.modal_id(), id);
+    assert_eq!(stops.get(), 0);
+    ws.key(&key("escape"), w, cx);
+    ws.key(&key("tab"), w, cx);
+    let mut held = key("enter");
+    held.is_held = true;
+    ws.key(&held, w, cx);
+    assert_eq!(stops.get(), 0);
+    ws.key(&key("enter"), w, cx);
+    assert_eq!(stops.get(), 1);
+    assert!(!ws.has_dialog());
+    println!("PASS guarded sign-in: outside click, Escape, close, continue and explicit cancel");
+}
+
 impl SettingsRuntime for TestPlatform {
     fn prepare(
         &self,
@@ -286,6 +343,10 @@ pub fn run() {
                 !view.read(cx).overlay.is_visible(),
                 "activating main workspace window must not spawn the recording capsule"
             );
+
+            window
+                .update(cx, |_, w, cx| view.update(cx, |ws, cx| exercise_login_guard(ws, w, cx)))
+                .expect("exercise protected modal with a live window");
 
             // Render initial workspace frame with no notifications.
             window

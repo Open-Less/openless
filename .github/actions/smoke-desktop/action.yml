@@ -174,6 +174,24 @@ runs:
         "$APP" ctl quit
         wait "$app"
         if grep -Eq 'panicked at' /tmp/openless-native.log; then exit 1; fi
+        # Use the same disposable profile on a narrow screen. The boot hint is
+        # read before rendering and is never written into the runner's HOME.
+        printf '%s\n' '{"locale":"zh-CN","scale":"large"}' > "$OPENLESS_DATA_DIR/interface-boot.json"
+        LANGUAGE=zh_CN "$APP" >/tmp/openless-native-zh.log 2>&1 &
+        app=$!
+        trap 'cat /tmp/openless-native-zh.log' EXIT
+        window=$(timeout 30 xdotool search --sync --onlyvisible --name '^OpenLess$' | head -1)
+        xdotool windowactivate --sync "$window"
+        xdotool windowsize "$window" 990 760
+        sleep 1
+        for step in automatic-styles:ctrl+6 usage:ctrl+u history:ctrl+2 settings:ctrl+comma; do
+          xdotool key --delay 80 "${step#*:}"
+          sleep 0.65
+          capture "zh-${step%%:*}"
+        done
+        "$APP" ctl quit
+        wait "$app"
+        if grep -Eq 'panicked at' /tmp/openless-native-zh.log; then exit 1; fi
         SH
     - name: Exercise the Wayland layer in a headless compositor
       if: runner.os == 'Linux'
