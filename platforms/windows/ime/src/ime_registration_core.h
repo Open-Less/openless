@@ -13,6 +13,16 @@ inline constexpr int32_t kErrInvalidArg = static_cast<int32_t>(0x80070057u);
 inline constexpr int32_t kErrAccessDenied = static_cast<int32_t>(0x80070005u);
 inline constexpr int32_t kErrInvalidData = static_cast<int32_t>(0x8007000Du);
 inline constexpr int32_t kErrGenFailure = static_cast<int32_t>(0x8007001Fu);
+// FACILITY_ITF code (>= 0x0200) so callers can distinguish rollback failure from primary errors.
+inline constexpr int32_t kErrRollbackFailed = static_cast<int32_t>(0x80040201u);
+
+struct TxOutcome {
+  int32_t primary_hr = kOk;
+  int32_t rollback_hr = kOk;
+  bool ok() const { return primary_hr == kOk && rollback_hr == kOk; }
+  bool rollback_failed() const { return rollback_hr != kOk; }
+  int32_t status() const { return rollback_hr != kOk ? kErrRollbackFailed : primary_hr; }
+};
 
 enum class View { X64, X86 };
 enum class OwnerCheck { Owned, NotOwned, Absent, Uncertain };
@@ -51,6 +61,7 @@ struct RollbackSpec {
   ComState prev_x64;
   ComState prev_x86;
   bool prev_tip_present = false;
+  bool prev_tip_root = false;
 };
 
 struct InstallTarget {
@@ -297,12 +308,18 @@ inline ValidDllStatus CheckViewValidOwner(View view, const Ports &ports) {
   return ports.check_valid_openless_dll(view, expanded);
 }
 
-inline int32_t RestoreViewIfStillOwned(View view, std::wstring_view attempted_path,
-                                       const ComState &previous, Ports &ports) {
-  const OwnerCheck owner = ports.check_owner(view, attempted_path, true);
+inline int32_t RestoreViewForRepair(View view, std::wstring_view expected_path,
+                                    const ComState &previous, bool installer, bool is_uninstall,
+                                    Ports &ports) {
+  const OwnerCheck owner = ports.check_owner(view, expected_path, installer);
   if (owner == OwnerCheck::Uncertain) return kErrAccessDenied;
-  if (owner != OwnerCheck::Owned) return kOk;
-  return previous.exists ? ports.write_com(view, previous) : ports.delete_com(view);
+  if (owner == OwnerCheck::NotOwned) return kOk; // Preserve concurrent foreign winner.
+  if (owner == OwnerCheck::Owned) {
+    if (is_uninstall) return kOk;
+    return previous.exists ? ports.write_com(view, previous) : ports.delete_com(view);
+  }
+  // OwnerCheck::Absent: restore previous owner if one existed before this operation.
+  return previous.exists ? ports.write_com(view, previous) : kOk;
 }
 
 // Retires only the exact superseded owner under this install directory after commit.
@@ -326,44 +343,94 @@ inline void RetireSupersededOwner(View view, std::wstring_view norm_root,
   ports.delete_or_defer_file(norm_prev);
 }
 
-inline void RollbackAttempt(const std::vector<InstallTarget> &targets, size_t attempted_count,
-                            const std::vector<ComState> &previous, bool attempted_tip,
-                            bool prev_tip_present, Ports &ports) {
+// Common transactional repair for install and uninstall failures.
+// Always attempts every attempted view plus shared TIP and returns the first repair error.
+inline int32_t RepairViews(const std::vector<InstallTarget> &targets,
+                           const std::vector<ComState> &previous, size_t attempted_count,
+                           bool attempted_tip, const ReadTipResult &prev_tip, bool installer,
+                           bool is_uninstall, Ports &ports) {
+  int32_t rollback_hr = kOk;
+  auto record = [&](int32_t hr) {
+    if (hr != kOk && rollback_hr == kOk) rollback_hr = hr;
+  };
   for (size_t i = attempted_count; i-- > 0;) {
-    RestoreViewIfStillOwned(targets[i].view, targets[i].norm_dll, previous[i], ports);
+    record(RestoreViewForRepair(targets[i].view, targets[i].norm_dll, previous[i], installer,
+                                is_uninstall, ports));
   }
-  if (!attempted_tip) return;
-  if (!prev_tip_present) {
-    if (CheckViewValidOwner(View::X64, ports) == ValidDllStatus::Invalid &&
-        CheckViewValidOwner(View::X86, ports) == ValidDllStatus::Invalid) {
-      ports.unregister_shared_tip();
+  if (!attempted_tip) return rollback_hr;
+
+  if (prev_tip.profile_present) {
+    // Re-register shared TIP only when at least one target still holds (or was restored to)
+    // its previous owner, never on top of a concurrent foreign winner.
+    bool has_restored_target = false;
+    for (size_t i = 0; i < targets.size(); ++i) {
+      const ReadComResult after = ports.read_com(targets[i].view);
+      if (!after.ok) {
+        record(kErrAccessDenied);
+        continue;
+      }
+      if (ComStatesMatchPath(previous[i], after.state, ports)) {
+        has_restored_target = true;
+      }
     }
-    return;
-  }
-  for (size_t i = 0; i < targets.size(); ++i) {
-    const ReadComResult after = ports.read_com(targets[i].view);
-    if (after.ok && ComStatesMatchPath(previous[i], after.state, ports)) {
-      ports.register_shared_tip();
-      return;
+    if (has_restored_target) {
+      record(ports.register_shared_tip());
     }
+    return rollback_hr;
   }
+
+  if (!prev_tip.root_present) {
+    if (is_uninstall) return rollback_hr;
+    // A failed restore can leave our new COM path in place. That path does
+    // not justify keeping a newly created, incomplete speech profile.
+    for (const View view : {View::X64, View::X86}) {
+      bool ours = false;
+      for (const auto &target : targets) {
+        if (target.view != view) continue;
+        const auto owner = ports.check_owner(view, target.norm_dll, installer);
+        if (owner == OwnerCheck::Uncertain) {
+          record(kErrAccessDenied);
+          return rollback_hr;
+        }
+        ours = owner == OwnerCheck::Owned || owner == OwnerCheck::Absent;
+      }
+      if (ours) continue;
+      const auto owner = CheckViewValidOwner(view, ports);
+      if (owner == ValidDllStatus::Uncertain) record(kErrAccessDenied);
+      if (owner != ValidDllStatus::Invalid) return rollback_hr;
+    }
+    record(ports.unregister_shared_tip());
+    return rollback_hr;
+  }
+
+  // Pre-existing TIP root without speech profile: never wipe the root on install rollback
+  // and never invent a profile on uninstall rollback. Surface observable drift explicitly.
+  const ReadTipResult after_tip = ports.read_tip_state();
+  if (!after_tip.ok) {
+    record(kErrAccessDenied);
+  } else if ((!is_uninstall && after_tip.profile_present) ||
+             (is_uninstall && !after_tip.root_present)) {
+    record(kErrGenFailure);
+  }
+  return rollback_hr;
 }
 
-inline int32_t InstallViews(const std::vector<InstallTarget> &targets,
-                            std::wstring_view norm_root, bool retire_previous, Ports &ports) {
+inline TxOutcome InstallViews(const std::vector<InstallTarget> &targets,
+                              std::wstring_view norm_root, bool retire_previous, bool installer,
+                              Ports &ports) {
   for (const auto &t : targets) {
     if (ports.check_valid_openless_dll(t.view, t.norm_dll) != ValidDllStatus::Valid) {
-      return kErrInvalidData;
+      return {kErrInvalidData, kOk};
     }
   }
   std::vector<ComState> previous(targets.size());
   for (size_t i = 0; i < targets.size(); ++i) {
     const ReadComResult prev = ports.read_com(targets[i].view);
-    if (!prev.ok) return kErrAccessDenied;
+    if (!prev.ok) return {kErrAccessDenied, kOk};
     previous[i] = prev.state;
   }
   const ReadTipResult prev_tip = ports.read_tip_state();
-  if (!prev_tip.ok) return kErrAccessDenied;
+  if (!prev_tip.ok) return {kErrAccessDenied, kOk};
 
   size_t attempted_count = 0;
   bool attempted_tip = false;
@@ -382,50 +449,86 @@ inline int32_t InstallViews(const std::vector<InstallTarget> &targets,
     hr = ports.register_shared_tip();
   }
   if (hr != kOk) {
-    RollbackAttempt(targets, attempted_count, previous, attempted_tip, prev_tip.profile_present,
-                    ports);
-    return hr;
+    const int32_t rollback_hr = RepairViews(targets, previous, attempted_count, attempted_tip,
+                                            prev_tip, installer, false, ports);
+    return {hr, rollback_hr};
   }
   if (retire_previous) {
     for (size_t i = 0; i < targets.size(); ++i) {
       RetireSupersededOwner(targets[i].view, norm_root, previous[i], ports);
     }
   }
-  return kOk;
+  return {kOk, kOk};
 }
 
-inline int32_t InstallSingleView(View view, std::wstring_view raw_dll_path, Ports &ports) {
+inline TxOutcome UninstallViews(const std::vector<InstallTarget> &targets,
+                                const std::vector<ComState> &previous, bool keep_shared_tip,
+                                const ReadTipResult &prev_tip, bool installer, Ports &ports) {
+  const bool should_unregister_tip =
+      !keep_shared_tip && (prev_tip.root_present || prev_tip.profile_present);
+  bool attempted_tip = false;
+  size_t attempted_count = 0;
+  int32_t hr = kOk;
+  if (should_unregister_tip) {
+    attempted_tip = true;
+    hr = ports.unregister_shared_tip();
+  }
+  if (hr == kOk) {
+    for (; attempted_count < targets.size(); ++attempted_count) {
+      const auto &target = targets[attempted_count];
+      if (ports.check_owner(target.view, target.norm_dll, installer) != OwnerCheck::Owned) {
+        hr = kErrAccessDenied;
+        break;
+      }
+      hr = ports.delete_com(target.view);
+      if (hr != kOk) {
+        // Include the failed view so a partial delete (e.g. wiped subkey) is repaired.
+        ++attempted_count;
+        break;
+      }
+    }
+  }
+  if (hr != kOk) {
+    const int32_t rollback_hr = RepairViews(targets, previous, attempted_count, attempted_tip,
+                                            prev_tip, installer, true, ports);
+    return {hr, rollback_hr};
+  }
+  return {kOk, kOk};
+}
+
+inline TxOutcome InstallSingleView(View view, std::wstring_view raw_dll_path, Ports &ports) {
   std::wstring norm_dll;
-  if (!NormalizeWindowsPath(raw_dll_path, norm_dll)) return kErrInvalidArg;
-  return InstallViews({{view, std::move(norm_dll)}}, L"", false, ports);
+  if (!NormalizeWindowsPath(raw_dll_path, norm_dll)) return {kErrInvalidArg, kOk};
+  return InstallViews({{view, std::move(norm_dll)}}, L"", false, false, ports);
 }
 
-inline int32_t InstallPair(std::wstring_view install_root, std::wstring_view x64_dll,
-                           std::wstring_view x86_dll, Ports &ports,
-                           bool retire_previous = false) {
+inline TxOutcome InstallPair(std::wstring_view install_root, std::wstring_view x64_dll,
+                             std::wstring_view x86_dll, Ports &ports,
+                             bool retire_previous = false) {
   std::wstring norm_root, norm_x64, norm_x86;
   if (!ValidateInstallPaths(install_root, x64_dll, x86_dll, ports, norm_root, norm_x64,
                             norm_x86)) {
-    return kErrInvalidArg;
+    return {kErrInvalidArg, kOk};
   }
   return InstallViews({{View::X64, std::move(norm_x64)}, {View::X86, std::move(norm_x86)}},
-                      norm_root, retire_previous, ports);
+                      norm_root, retire_previous, true, ports);
 }
 
-inline int32_t UnregisterSingleView(View view, std::wstring_view raw_dll_path, Ports &ports) {
+inline TxOutcome UnregisterSingleView(View view, std::wstring_view raw_dll_path, Ports &ports) {
   std::wstring norm_dll;
-  if (!NormalizeWindowsPath(raw_dll_path, norm_dll)) return kErrInvalidArg;
+  if (!NormalizeWindowsPath(raw_dll_path, norm_dll)) return {kErrInvalidArg, kOk};
+  const ReadComResult prev = ports.read_com(view);
+  const ReadTipResult prev_tip = ports.read_tip_state();
+  if (!prev.ok || !prev_tip.ok) return {kErrAccessDenied, kOk};
   const OwnerCheck owner = ports.check_owner(view, norm_dll, false);
-  if (owner == OwnerCheck::Uncertain) return kErrAccessDenied;
-  if (owner != OwnerCheck::Owned) return kOk;
+  if (owner == OwnerCheck::Uncertain) return {kErrAccessDenied, kOk};
+  if (owner != OwnerCheck::Owned) return {kOk, kOk};
 
   const ValidDllStatus other = CheckViewValidOwner(OppositeView(view), ports);
-  if (other == ValidDllStatus::Uncertain) return kErrAccessDenied;
-  if (other == ValidDllStatus::Invalid) {
-    const int32_t tip_hr = ports.unregister_shared_tip();
-    if (tip_hr != kOk) return tip_hr;
-  }
-  return ports.delete_com(view);
+  if (other == ValidDllStatus::Uncertain) return {kErrAccessDenied, kOk};
+  const bool keep_shared_tip = other == ValidDllStatus::Valid;
+  return UninstallViews({{view, std::move(norm_dll)}}, {prev.state}, keep_shared_tip, prev_tip,
+                        false, ports);
 }
 
 inline int32_t RollbackPair(const RollbackSpec &spec, Ports &ports) {
@@ -434,74 +537,43 @@ inline int32_t RollbackPair(const RollbackSpec &spec, Ports &ports) {
                             norm_x64, norm_x86)) {
     return kErrInvalidArg;
   }
-  const bool prev_x64_ok = ValidatePreviousComState(View::X64, spec.prev_x64, ports);
-  const bool prev_x86_ok = ValidatePreviousComState(View::X86, spec.prev_x86, ports);
-  int32_t first_error = kOk;
-  auto record = [&](int32_t hr) {
-    if (hr != kOk && first_error == kOk) first_error = hr;
-  };
-
-  auto restore_view = [&](View view, std::wstring_view new_path, const ComState &prev,
-                          bool prev_ok) {
-    if (!prev_ok) {
-      record(kErrInvalidData);
-      return;
-    }
-    const OwnerCheck owner = ports.check_owner(view, new_path, true);
-    if (owner == OwnerCheck::Uncertain) {
-      record(kErrAccessDenied);
-      return;
-    }
-    if (owner == OwnerCheck::Owned) {
-      record(prev.exists ? ports.write_com(view, prev) : ports.delete_com(view));
-    } else if (owner == OwnerCheck::Absent && prev.exists) {
-      record(ports.write_com(view, prev));
+  std::vector<InstallTarget> targets;
+  std::vector<ComState> previous;
+  auto add = [&](View view, const std::wstring &path, const ComState &state) {
+    if (ValidatePreviousComState(view, state, ports)) {
+      targets.push_back({view, path});
+      previous.push_back(state);
     }
   };
-
-  restore_view(View::X86, norm_x86, spec.prev_x86, prev_x86_ok);
-  restore_view(View::X64, norm_x64, spec.prev_x64, prev_x64_ok);
-
-  if (spec.prev_tip_present) {
-    const ReadComResult after_x64 = ports.read_com(View::X64);
-    const ReadComResult after_x86 = ports.read_com(View::X86);
-    if (!after_x64.ok || !after_x86.ok) {
-      record(kErrAccessDenied);
-      return first_error;
-    }
-    if ((prev_x64_ok && ComStatesMatchPath(spec.prev_x64, after_x64.state, ports)) ||
-        (prev_x86_ok && ComStatesMatchPath(spec.prev_x86, after_x86.state, ports))) {
-      record(ports.register_shared_tip());
-    }
-    return first_error;
-  }
-
-  const ValidDllStatus x64_valid = CheckViewValidOwner(View::X64, ports);
-  const ValidDllStatus x86_valid = CheckViewValidOwner(View::X86, ports);
-  if (x64_valid == ValidDllStatus::Invalid && x86_valid == ValidDllStatus::Invalid) {
-    record(ports.unregister_shared_tip());
-  } else if (x64_valid == ValidDllStatus::Uncertain || x86_valid == ValidDllStatus::Uncertain) {
-    record(kErrAccessDenied);
-  }
-  return first_error;
+  add(View::X64, norm_x64, spec.prev_x64);
+  add(View::X86, norm_x86, spec.prev_x86);
+  const ReadTipResult tip{true, spec.prev_tip_root || spec.prev_tip_present, spec.prev_tip_present};
+  const int32_t hr = RepairViews(targets, previous, targets.size(), true, tip, true, false, ports);
+  return targets.size() == 2 ? hr : kErrInvalidData;
 }
 
-inline int32_t UninstallPair(std::wstring_view install_root, std::wstring_view expected_x64,
-                             std::wstring_view expected_x86, Ports &ports) {
+inline TxOutcome UninstallPair(std::wstring_view install_root, std::wstring_view expected_x64,
+                               std::wstring_view expected_x86, Ports &ports) {
   std::wstring norm_root, norm_x64, norm_x86;
   if (!ValidateInstallPaths(install_root, expected_x64, expected_x86, ports, norm_root, norm_x64,
                             norm_x86)) {
-    return kErrInvalidArg;
+    return {kErrInvalidArg, kOk};
+  }
+  const ReadComResult prev_x64 = ports.read_com(View::X64);
+  const ReadComResult prev_x86 = ports.read_com(View::X86);
+  const ReadTipResult prev_tip = ports.read_tip_state();
+  if (!prev_x64.ok || !prev_x86.ok || !prev_tip.ok) {
+    return {kErrAccessDenied, kOk};
   }
   const OwnerCheck x64_owner = ports.check_owner(View::X64, norm_x64, true);
   const OwnerCheck x86_owner = ports.check_owner(View::X86, norm_x86, true);
   if (x64_owner == OwnerCheck::Uncertain || x86_owner == OwnerCheck::Uncertain) {
-    return kErrAccessDenied;
+    return {kErrAccessDenied, kOk};
   }
 
   const bool own_x64 = x64_owner == OwnerCheck::Owned;
   const bool own_x86 = x86_owner == OwnerCheck::Owned;
-  if (!own_x64 && !own_x86) return kOk;
+  if (!own_x64 && !own_x86) return {kOk, kOk};
 
   bool keep_shared_tip = false;
   auto check_other = [&](View view, OwnerCheck owner) {
@@ -513,22 +585,21 @@ inline int32_t UninstallPair(std::wstring_view install_root, std::wstring_view e
   };
   if ((!own_x64 && !check_other(View::X64, x64_owner)) ||
       (!own_x86 && !check_other(View::X86, x86_owner))) {
-    return kErrAccessDenied;
+    return {kErrAccessDenied, kOk};
   }
-  if (!keep_shared_tip) {
-    const int32_t tip_hr = ports.unregister_shared_tip();
-    if (tip_hr != kOk) return tip_hr;
-  }
+
+  std::vector<InstallTarget> targets;
+  std::vector<ComState> previous;
   if (own_x86) {
-    const int32_t hr = ports.delete_com(View::X86);
-    if (hr != kOk) return hr;
+    targets.push_back({View::X86, std::move(norm_x86)});
+    previous.push_back(prev_x86.state);
   }
   if (own_x64) {
-    const int32_t hr = ports.delete_com(View::X64);
-    if (hr != kOk) return hr;
+    targets.push_back({View::X64, std::move(norm_x64)});
+    previous.push_back(prev_x64.state);
   }
   // Exact DLL lifetime is owned by the installer; never prune or scan directories here.
-  return kOk;
+  return UninstallViews(targets, previous, keep_shared_tip, prev_tip, true, ports);
 }
 
 } // namespace openless::ime_reg

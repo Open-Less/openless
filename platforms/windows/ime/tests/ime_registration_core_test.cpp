@@ -26,23 +26,32 @@ struct FakeFile {
 };
 
 enum class WriteFault { None, BeforeOwner, AfterOwnerBeforeMetadata, AfterMetadata };
+enum class DeleteFault { None, BeforeDelete, AfterDelete };
 
 struct FakePorts final : Ports {
   std::map<View, ComState> com;
   std::map<View, bool> com_read_fail;
   std::map<View, WriteFault> write_fault;
+  std::map<View, DeleteFault> delete_fault;
   int32_t write_fault_hr = kErrAccessDenied;
+  int32_t delete_fault_hr = kErrGenFailure;
   bool tip_root_present = false;
   bool tip_profile_present = false;
+  bool tip_read_fail = false;
   int32_t tip_register_fail = kOk;
+  bool tip_register_mutates_on_fail = true;
   int32_t tip_unregister_fail = kOk;
+  bool tip_unregister_strips_on_fail = false;
   int tip_register_calls = 0;
   int tip_unregister_calls = 0;
+  int tip_strip_count = 0;
   std::map<std::wstring, FakeFile> files;
   std::map<std::wstring, std::wstring> env_vars;
   std::set<std::wstring> deleted_files;
   std::set<std::wstring> deferred_files;
   std::function<void(View)> on_after_owner_write;
+  std::function<void(View)> on_after_delete;
+  std::function<void()> on_register_tip;
   bool delete_file_hard_fail = false;
   bool wrote_anything = false;
 
@@ -100,24 +109,45 @@ struct FakePorts final : Ports {
   }
 
   int32_t delete_com(View view) override {
+    const DeleteFault fault = delete_fault.count(view) ? delete_fault[view] : DeleteFault::None;
+    delete_fault[view] = DeleteFault::None;
+    if (fault == DeleteFault::BeforeDelete) return delete_fault_hr;
     com.erase(view);
-    return kOk;
+    if (on_after_delete) on_after_delete(view);
+    return fault == DeleteFault::AfterDelete ? delete_fault_hr : kOk;
   }
 
   ReadTipResult read_tip_state() const override {
+    if (tip_read_fail) return {};
     return {true, tip_root_present, tip_profile_present};
   }
 
   int32_t register_shared_tip() override {
     ++tip_register_calls;
+    const int32_t hr = tip_register_fail;
+    if (on_register_tip) {
+      auto hook = std::move(on_register_tip);
+      on_register_tip = nullptr;
+      hook();
+    }
+    if (hr != kOk) {
+      if (tip_register_mutates_on_fail) {
+        tip_root_present = true;
+        tip_profile_present = true;
+      }
+      return hr;
+    }
     tip_root_present = true;
     tip_profile_present = true;
-    return tip_register_fail;
+    return kOk;
   }
 
   int32_t unregister_shared_tip() override {
     ++tip_unregister_calls;
-    if (tip_unregister_fail != kOk) return tip_unregister_fail;
+    if (tip_unregister_fail != kOk) {
+      if (tip_unregister_strips_on_fail) ++tip_strip_count;
+      return tip_unregister_fail;
+    }
     tip_root_present = false;
     tip_profile_present = false;
     return kOk;
@@ -194,7 +224,8 @@ void TestPartialWriteRollback() {
     p.com[View::X86] = MakeComState(kOldX86);
     p.write_fault[View::X64] = WriteFault::AfterOwnerBeforeMetadata;
 
-    assert(InstallPair(kRoot, kNewX64, kNewX86, p) == kErrAccessDenied);
+    const auto r = InstallPair(kRoot, kNewX64, kNewX86, p);
+    assert(r.primary_hr == kErrAccessDenied && r.rollback_hr == kOk && r.status() == kErrAccessDenied);
     assert(p.paths_equal(p.com[View::X64].server_path, kOldX64));
     assert(p.com[View::X64].threading_model == L"Both");
     assert(p.paths_equal(p.com[View::X86].server_path, kOldX86));
@@ -208,7 +239,8 @@ void TestPartialWriteRollback() {
     p.AddFile(kNewX86, 4, View::X86);
     p.write_fault[View::X64] = WriteFault::AfterMetadata;
 
-    assert(InstallPair(kRoot, kNewX64, kNewX86, p) == kErrAccessDenied);
+    const auto r = InstallPair(kRoot, kNewX64, kNewX86, p);
+    assert(r.primary_hr == kErrAccessDenied && r.rollback_hr == kOk);
     assert(p.com.empty());
   }
 
@@ -223,7 +255,8 @@ void TestPartialWriteRollback() {
     p.com[View::X86] = MakeComState(kOldX86);
     p.write_fault[View::X86] = WriteFault::AfterOwnerBeforeMetadata;
 
-    assert(InstallPair(kRoot, kNewX64, kNewX86, p) == kErrAccessDenied);
+    const auto r = InstallPair(kRoot, kNewX64, kNewX86, p);
+    assert(r.primary_hr == kErrAccessDenied && r.rollback_hr == kOk);
     assert(p.paths_equal(p.com[View::X64].server_path, kOldX64));
     assert(p.paths_equal(p.com[View::X86].server_path, kOldX86));
     assert(p.tip_register_calls == 0);
@@ -239,7 +272,8 @@ void TestPartialWriteRollback() {
     p.com[View::X64] = MakeComState(kOldX64);
     p.com[View::X86] = MakeComState(kOldX86);
     p.write_fault[View::X64] = WriteFault::BeforeOwner;
-    assert(InstallPair(kRoot, kNewX64, kNewX86, p) == kErrAccessDenied);
+    const auto r = InstallPair(kRoot, kNewX64, kNewX86, p);
+    assert(r.primary_hr == kErrAccessDenied && r.rollback_hr == kOk);
     assert(p.paths_equal(p.com[View::X64].server_path, kOldX64));
     assert(p.paths_equal(p.com[View::X86].server_path, kOldX86));
     assert(!p.wrote_anything);
@@ -253,7 +287,8 @@ void TestPartialWriteRollback() {
     p.AddFile(kNewX86, 4, View::X86);
     p.com[View::X64] = MakeComState(kOldX64);
     p.write_fault[View::X86] = WriteFault::AfterOwnerBeforeMetadata;
-    assert(InstallPair(kRoot, kNewX64, kNewX86, p) == kErrAccessDenied);
+    const auto r = InstallPair(kRoot, kNewX64, kNewX86, p);
+    assert(r.primary_hr == kErrAccessDenied && r.rollback_hr == kOk);
     assert(p.paths_equal(p.com[View::X64].server_path, kOldX64));
     assert(p.com.count(View::X86) == 0);
   }
@@ -273,7 +308,8 @@ void TestPartialWriteRollback() {
       if (v == View::X86) p.com[View::X86] = MakeComState(kOtherX86);
     };
 
-    assert(InstallPair(kRoot, kNewX64, kNewX86, p) == kErrAccessDenied);
+    const auto r = InstallPair(kRoot, kNewX64, kNewX86, p);
+    assert(r.primary_hr == kErrAccessDenied && r.rollback_hr == kOk);
     assert(p.paths_equal(p.com[View::X64].server_path, kOldX64));
     assert(p.paths_equal(p.com[View::X86].server_path, kOtherX86));
   }
@@ -286,7 +322,8 @@ void TestPartialWriteRollback() {
     p.com[View::X64] = MakeComState(kOldX64);
     p.write_fault[View::X64] = WriteFault::AfterOwnerBeforeMetadata;
 
-    assert(InstallSingleView(View::X64, kNewX64, p) == kErrAccessDenied);
+    const auto r = InstallSingleView(View::X64, kNewX64, p);
+    assert(r.primary_hr == kErrAccessDenied && r.rollback_hr == kOk);
     assert(p.paths_equal(p.com[View::X64].server_path, kOldX64));
     assert(p.tip_register_calls == 0);
   }
@@ -295,7 +332,8 @@ void TestPartialWriteRollback() {
     p.AddFile(kNewX64, 2, View::X64);
     p.tip_register_fail = kErrInvalidData;
 
-    assert(InstallSingleView(View::X64, kNewX64, p) == kErrInvalidData);
+    const auto r = InstallSingleView(View::X64, kNewX64, p);
+    assert(r.primary_hr == kErrInvalidData && r.rollback_hr == kOk);
     assert(p.com.empty());
     assert(!p.tip_profile_present);
     assert(p.tip_unregister_calls == 1);
@@ -307,7 +345,8 @@ void TestPartialWriteRollback() {
     p.AddFile(kNewX64, 3, View::X64);
     p.AddFile(kNewX86, 4, View::X86);
     p.com_read_fail[View::X86] = true;
-    assert(InstallPair(kRoot, kNewX64, kNewX86, p) == kErrAccessDenied);
+    const auto r = InstallPair(kRoot, kNewX64, kNewX86, p);
+    assert(r.primary_hr == kErrAccessDenied && r.rollback_hr == kOk);
     assert(!p.wrote_anything);
   }
   {
@@ -321,7 +360,8 @@ void TestPartialWriteRollback() {
                         L"Apartment", false};
     p.com[View::X86] = MakeComState(kOldX86);
     p.write_fault[View::X86] = WriteFault::AfterOwnerBeforeMetadata;
-    assert(InstallPair(kRoot, kNewX64, kNewX86, p) == kErrAccessDenied);
+    const auto r = InstallPair(kRoot, kNewX64, kNewX86, p);
+    assert(r.primary_hr == kErrAccessDenied && r.rollback_hr == kOk);
     assert(p.com[View::X64].server_expand_sz);
     assert(p.com[View::X64].server_path == L"%OpenLessRoot%\\windows-ime\\x64\\OpenLessIme-1.0.dll");
   }
@@ -339,7 +379,7 @@ void TestTargetedRetirementOnly() {
     p.com[View::X64] = MakeComState(kOldX64);
     p.com[View::X86] = MakeComState(kOldX86);
 
-    assert(InstallPair(kRoot, kNewX64, kNewX86, p) == kOk);
+    assert(InstallPair(kRoot, kNewX64, kNewX86, p).ok());
     assert(p.deleted_files.empty());
     assert(p.deferred_files.empty());
     assert(p.files.count(FakePorts::Key(kOldX64)) == 1);
@@ -358,7 +398,7 @@ void TestTargetedRetirementOnly() {
     p.com[View::X64] = MakeComState(kOldX64);
     p.com[View::X86] = MakeComState(kOtherX86);
 
-    assert(InstallPair(kRoot, kNewX64, kNewX86, p, /*retire_previous=*/true) == kOk);
+    assert(InstallPair(kRoot, kNewX64, kNewX86, p, /*retire_previous=*/true).ok());
     assert(p.deferred_files.count(FakePorts::Key(kOldX64)) == 1);
     assert(p.files.count(FakePorts::Key(kOtherX86)) == 1);
     assert(p.files.count(FakePorts::Key(kUnknownX64)) == 1);
@@ -373,7 +413,7 @@ void TestTargetedRetirementOnly() {
     p.AddFile(kNewX86, 4, View::X86);
     p.com[View::X64] = MakeComState(kOldX64);
     p.delete_file_hard_fail = true;
-    assert(InstallPair(kRoot, kNewX64, kNewX86, p, /*retire_previous=*/true) == kOk);
+    assert(InstallPair(kRoot, kNewX64, kNewX86, p, /*retire_previous=*/true).ok());
     assert(p.paths_equal(p.com[View::X64].server_path, kNewX64));
   }
 }
@@ -388,7 +428,7 @@ void TestUninstallAndRollbackPair() {
     p.tip_root_present = true;
     p.tip_profile_present = true;
     p.delete_file_hard_fail = true; // Must not matter: uninstall never deletes files.
-    assert(UninstallPair(kRoot, kNewX64, kNewX86, p) == kOk);
+    assert(UninstallPair(kRoot, kNewX64, kNewX86, p).ok());
     assert(p.com.empty());
     assert(!p.tip_profile_present);
     assert(p.files.count(FakePorts::Key(kUnknownX64)) == 1);
@@ -403,7 +443,7 @@ void TestUninstallAndRollbackPair() {
     p.com[View::X86] = MakeComState(kOtherX86);
     p.tip_root_present = true;
     p.tip_profile_present = true;
-    assert(UninstallPair(kRoot, kNewX64, kNewX86, p) == kOk);
+    assert(UninstallPair(kRoot, kNewX64, kNewX86, p).ok());
     assert(p.com.count(View::X64) == 0 && p.com.count(View::X86) == 1);
     assert(p.tip_profile_present);
   }
@@ -415,7 +455,7 @@ void TestUninstallAndRollbackPair() {
     p.com[View::X86] = MakeComState(kOtherX86);
     p.tip_root_present = true;
     p.tip_profile_present = true;
-    assert(UninstallPair(kRoot, kNewX64, kNewX86, p) == kOk);
+    assert(UninstallPair(kRoot, kNewX64, kNewX86, p).ok());
     assert(p.com.count(View::X64) == 0 && p.com.count(View::X86) == 1);
     assert(!p.tip_profile_present);
   }
@@ -428,17 +468,21 @@ void TestUninstallAndRollbackPair() {
     p.files[FakePorts::Key(kOtherX86)].access_error = true;
     p.com[View::X64] = MakeComState(kNewX64);
     p.com[View::X86] = MakeComState(kOtherX86);
+    p.tip_root_present = true;
     p.tip_profile_present = true;
-    assert(UninstallPair(kRoot, kNewX64, kNewX86, p) == kErrAccessDenied);
+    const auto r = UninstallPair(kRoot, kNewX64, kNewX86, p);
+    assert(r.primary_hr == kErrAccessDenied && r.rollback_hr == kOk);
     assert(p.com.size() == 2 && p.tip_profile_present);
   }
   {
     FakePorts p;
     p.com[View::X64] = MakeComState(kNewX64);
+    p.tip_root_present = true;
     p.tip_profile_present = true;
     p.tip_unregister_fail = kErrAccessDenied;
-    assert(UninstallPair(kRoot, kNewX64, kNewX86, p) == kErrAccessDenied);
-    assert(p.com.count(View::X64) == 1);
+    const auto r = UninstallPair(kRoot, kNewX64, kNewX86, p);
+    assert(r.primary_hr == kErrAccessDenied && r.rollback_hr == kOk);
+    assert(p.com.count(View::X64) == 1 && p.tip_profile_present && p.tip_register_calls == 1);
   }
 
   // The older installer cannot remove a newer registration sharing a file ID.
@@ -450,8 +494,9 @@ void TestUninstallAndRollbackPair() {
     p.AddFile(kOtherX86, 2, View::X86);
     p.com[View::X64] = MakeComState(kOtherX64);
     p.com[View::X86] = MakeComState(kOtherX86);
+    p.tip_root_present = true;
     p.tip_profile_present = true;
-    assert(UninstallPair(kRoot, kNewX64, kNewX86, p) == kOk);
+    assert(UninstallPair(kRoot, kNewX64, kNewX86, p).ok());
     assert(p.com.size() == 2 && p.tip_profile_present);
   }
   {
@@ -459,8 +504,9 @@ void TestUninstallAndRollbackPair() {
     p.AddFile(kNewX64, 42, View::X64);
     p.AddFile(L"C:\\PROGRA~1\\OpenLess\\windows-ime\\x64\\OpenLessIme-2.0.dll", 42, View::X64);
     p.com[View::X64] = MakeComState(L"C:\\PROGRA~1\\OpenLess\\windows-ime\\x64\\OpenLessIme-2.0.dll");
+    p.tip_root_present = true;
     p.tip_profile_present = true;
-    assert(UnregisterSingleView(View::X64, kNewX64, p) == kOk);
+    assert(UnregisterSingleView(View::X64, kNewX64, p).ok());
     assert(p.com.empty() && !p.tip_profile_present);
   }
 
@@ -508,6 +554,306 @@ void TestUninstallAndRollbackPair() {
     assert(RollbackPair(spec, p) == kOk);
     assert(p.com.empty() && !p.tip_profile_present);
   }
+  {
+    FakePorts p;
+    p.tip_root_present = true;
+    RollbackSpec spec{kRoot, kNewX64, kNewX86, {}, {}, false, true};
+    assert(RollbackPair(spec, p) == kOk);
+    assert(p.tip_root_present && !p.tip_profile_present && p.tip_unregister_calls == 0);
+  }
+}
+
+void TestRepairFailuresAndUninstallRollback() {
+  // 1) Upgrade TIP failure where x64 restore fails still restores x86, repairs TIP, and surfaces rollback_hr.
+  {
+    FakePorts p;
+    p.AddFile(kOldX64, 1, View::X64);
+    p.AddFile(kOldX86, 2, View::X86);
+    p.AddFile(kNewX64, 3, View::X64);
+    p.AddFile(kNewX86, 4, View::X86);
+    p.com[View::X64] = MakeComState(kOldX64);
+    p.com[View::X86] = MakeComState(kOldX86);
+    p.tip_root_present = true;
+    p.tip_profile_present = true;
+    p.tip_register_fail = kErrInvalidData;
+    p.on_register_tip = [&]() {
+      p.tip_register_fail = kOk;
+      p.write_fault[View::X64] = WriteFault::BeforeOwner;
+      p.write_fault_hr = kErrGenFailure;
+    };
+
+    const auto r = InstallPair(kRoot, kNewX64, kNewX86, p);
+    assert(r.primary_hr == kErrInvalidData);
+    assert(r.rollback_hr == kErrGenFailure && r.status() == kErrRollbackFailed);
+    assert(p.paths_equal(p.com[View::X86].server_path, kOldX86));
+    assert(p.paths_equal(p.com[View::X64].server_path, kNewX64));
+    assert(p.tip_register_calls == 2);
+  }
+
+  // A failed COM rollback cannot leave a fresh, partially registered TIP behind.
+  {
+    FakePorts p;
+    p.AddFile(kNewX64, 3, View::X64);
+    p.AddFile(kNewX86, 4, View::X86);
+    p.tip_register_fail = kErrInvalidData;
+    p.delete_fault[View::X64] = DeleteFault::BeforeDelete;
+    p.delete_fault_hr = kErrAccessDenied;
+
+    const auto r = InstallPair(kRoot, kNewX64, kNewX86, p);
+    assert(r.primary_hr == kErrInvalidData);
+    assert(r.rollback_failed() && r.rollback_hr == kErrAccessDenied);
+    assert(r.status() == kErrRollbackFailed);
+    assert(p.com.count(View::X86) == 0 && p.com.count(View::X64) == 1);
+    assert(p.tip_unregister_calls == 1 && !p.tip_root_present);
+  }
+
+  // 1b) Fresh install TIP failure where unregister_shared_tip fails surfaces rollback_hr.
+  {
+    FakePorts p;
+    p.AddFile(kNewX64, 3, View::X64);
+    p.AddFile(kNewX86, 4, View::X86);
+    p.tip_register_fail = kErrInvalidData;
+    p.tip_unregister_fail = kErrGenFailure;
+
+    const auto r = InstallPair(kRoot, kNewX64, kNewX86, p);
+    assert(r.primary_hr == kErrInvalidData);
+    assert(r.rollback_hr == kErrGenFailure && r.status() == kErrRollbackFailed);
+    assert(p.com.empty() && p.tip_unregister_calls == 1);
+  }
+
+  // 1c) Fresh install TIP failure with pre-existing TIP root (no profile) must NOT delete root,
+  // and surfaces rollback failure if profile_present appeared.
+  {
+    FakePorts p;
+    p.AddFile(kNewX64, 3, View::X64);
+    p.AddFile(kNewX86, 4, View::X86);
+    p.tip_root_present = true;
+    p.tip_profile_present = false;
+    p.tip_register_fail = kErrInvalidData;
+
+    const auto r = InstallPair(kRoot, kNewX64, kNewX86, p);
+    assert(r.primary_hr == kErrInvalidData);
+    assert(r.rollback_hr == kErrGenFailure && r.status() == kErrRollbackFailed);
+    assert(p.com.empty() && p.tip_root_present && p.tip_unregister_calls == 0);
+  }
+
+  // 1d) Fresh install TIP failure with pre-existing TIP root and no profile drift succeeds cleanly.
+  {
+    FakePorts p;
+    p.AddFile(kNewX64, 3, View::X64);
+    p.AddFile(kNewX86, 4, View::X86);
+    p.tip_root_present = true;
+    p.tip_profile_present = false;
+    p.tip_register_fail = kErrInvalidData;
+    p.tip_register_mutates_on_fail = false;
+
+    const auto r = InstallPair(kRoot, kNewX64, kNewX86, p);
+    assert(r.primary_hr == kErrInvalidData && r.rollback_hr == kOk);
+    assert(p.com.empty() && p.tip_root_present && p.tip_unregister_calls == 0);
+  }
+
+  // 1e) Fresh install TIP failure where concurrent foreign OpenLess winner takes x64 preserves winner & TIP.
+  {
+    FakePorts p;
+    p.AddFile(kNewX64, 3, View::X64);
+    p.AddFile(kNewX86, 4, View::X86);
+    p.AddFile(kOtherX64, 5, View::X64);
+    p.tip_register_fail = kErrInvalidData;
+    p.on_register_tip = [&]() {
+      p.com[View::X64] = MakeComState(kOtherX64);
+    };
+    const auto r = InstallPair(kRoot, kNewX64, kNewX86, p);
+    assert(r.primary_hr == kErrInvalidData && r.rollback_hr == kOk);
+    assert(p.paths_equal(p.com[View::X64].server_path, kOtherX64));
+    assert(p.com.count(View::X86) == 0 && p.tip_profile_present);
+    assert(p.tip_unregister_calls == 0);
+  }
+
+  // 1f) Upgrade rollback where previous x64 was deleted externally before repair restores it.
+  {
+    FakePorts p;
+    p.AddFile(kOldX64, 1, View::X64);
+    p.AddFile(kOldX86, 2, View::X86);
+    p.AddFile(kNewX64, 3, View::X64);
+    p.AddFile(kNewX86, 4, View::X86);
+    p.com[View::X64] = MakeComState(kOldX64);
+    p.com[View::X86] = MakeComState(kOldX86);
+    p.tip_root_present = true;
+    p.tip_profile_present = true;
+    p.write_fault[View::X86] = WriteFault::AfterOwnerBeforeMetadata;
+    p.on_after_owner_write = [&](View v) {
+      if (v == View::X86) p.com.erase(View::X64);
+    };
+
+    const auto r = InstallPair(kRoot, kNewX64, kNewX86, p);
+    assert(r.primary_hr == kErrAccessDenied && r.rollback_hr == kOk);
+    assert(p.paths_equal(p.com[View::X64].server_path, kOldX64));
+    assert(p.paths_equal(p.com[View::X86].server_path, kOldX86));
+  }
+
+  // 2) UninstallPair: x86 deleted, x64 delete fails -> restores x86 AND re-registers shared TIP.
+  {
+    FakePorts p;
+    p.AddFile(kNewX64, 1, View::X64);
+    p.AddFile(kNewX86, 2, View::X86);
+    p.com[View::X64] = MakeComState(kNewX64);
+    p.com[View::X86] = MakeComState(kNewX86);
+    p.tip_root_present = true;
+    p.tip_profile_present = true;
+    p.delete_fault[View::X64] = DeleteFault::BeforeDelete;
+    p.delete_fault_hr = kErrAccessDenied;
+
+    const auto r = UninstallPair(kRoot, kNewX64, kNewX86, p);
+    assert(r.primary_hr == kErrAccessDenied && r.rollback_hr == kOk);
+    assert(p.paths_equal(p.com[View::X86].server_path, kNewX86));
+    assert(p.paths_equal(p.com[View::X64].server_path, kNewX64));
+    assert(p.tip_profile_present && p.tip_register_calls == 1);
+  }
+
+  // 2b) UninstallPair: partial delete (erased before error) on x64 restores x64 + x86 + TIP.
+  {
+    FakePorts p;
+    p.AddFile(kNewX64, 1, View::X64);
+    p.AddFile(kNewX86, 2, View::X86);
+    p.com[View::X64] = MakeComState(kNewX64);
+    p.com[View::X86] = MakeComState(kNewX86);
+    p.tip_root_present = true;
+    p.tip_profile_present = true;
+    p.delete_fault[View::X64] = DeleteFault::AfterDelete;
+    p.delete_fault_hr = kErrGenFailure;
+
+    const auto r = UninstallPair(kRoot, kNewX64, kNewX86, p);
+    assert(r.primary_hr == kErrGenFailure && r.rollback_hr == kOk);
+    assert(p.paths_equal(p.com[View::X86].server_path, kNewX86));
+    assert(p.paths_equal(p.com[View::X64].server_path, kNewX64));
+    assert(p.tip_profile_present && p.tip_register_calls == 1);
+  }
+
+  // 2c) UninstallPair: concurrent foreign winner on x86 after delete is preserved while x64 + TIP recover.
+  {
+    FakePorts p;
+    p.AddFile(kNewX64, 1, View::X64);
+    p.AddFile(kNewX86, 2, View::X86);
+    p.AddFile(kOtherX86, 9, View::X86);
+    p.com[View::X64] = MakeComState(kNewX64);
+    p.com[View::X86] = MakeComState(kNewX86);
+    p.tip_root_present = true;
+    p.tip_profile_present = true;
+    p.delete_fault[View::X64] = DeleteFault::BeforeDelete;
+    p.on_after_delete = [&](View v) {
+      if (v == View::X86) p.com[View::X86] = MakeComState(kOtherX86);
+    };
+
+    const auto r = UninstallPair(kRoot, kNewX64, kNewX86, p);
+    assert(r.primary_hr == kErrGenFailure && r.rollback_hr == kOk);
+    assert(p.paths_equal(p.com[View::X86].server_path, kOtherX86));
+    assert(p.paths_equal(p.com[View::X64].server_path, kNewX64));
+    assert(p.tip_profile_present && p.tip_register_calls == 1);
+  }
+
+  // A different installer can take the second view between the two deletes.
+  {
+    FakePorts p;
+    p.AddFile(kNewX64, 1, View::X64);
+    p.AddFile(kNewX86, 2, View::X86);
+    p.AddFile(kOtherX64, 3, View::X64);
+    p.com[View::X64] = MakeComState(kNewX64);
+    p.com[View::X86] = MakeComState(kNewX86);
+    p.tip_root_present = p.tip_profile_present = true;
+    p.on_after_delete = [&](View view) {
+      if (view == View::X86) p.com[View::X64] = MakeComState(kOtherX64);
+    };
+    const auto r = UninstallPair(kRoot, kNewX64, kNewX86, p);
+    assert(!r.ok() && !r.rollback_failed());
+    assert(p.paths_equal(p.com.at(View::X64).server_path, kOtherX64));
+    assert(p.paths_equal(p.com.at(View::X86).server_path, kNewX86));
+    assert(p.tip_profile_present);
+  }
+
+  // 2d) UninstallPair: TIP restore failure during rollback is surfaced explicitly.
+  {
+    FakePorts p;
+    p.AddFile(kNewX64, 1, View::X64);
+    p.AddFile(kNewX86, 2, View::X86);
+    p.com[View::X64] = MakeComState(kNewX64);
+    p.com[View::X86] = MakeComState(kNewX86);
+    p.tip_root_present = true;
+    p.tip_profile_present = true;
+    p.delete_fault[View::X64] = DeleteFault::BeforeDelete;
+    p.tip_register_fail = kErrInvalidData;
+
+    const auto r = UninstallPair(kRoot, kNewX64, kNewX86, p);
+    assert(r.primary_hr == kErrGenFailure);
+    assert(r.rollback_hr == kErrInvalidData && r.status() == kErrRollbackFailed);
+    assert(p.paths_equal(p.com[View::X86].server_path, kNewX86));
+    assert(p.paths_equal(p.com[View::X64].server_path, kNewX64));
+  }
+
+  // 2e) UninstallPair: unregister_shared_tip partial failure restores TIP instead of leaving stripped state.
+  {
+    FakePorts p;
+    p.AddFile(kNewX64, 1, View::X64);
+    p.com[View::X64] = MakeComState(kNewX64);
+    p.tip_root_present = true;
+    p.tip_profile_present = true;
+    p.tip_unregister_fail = kErrAccessDenied;
+    p.tip_unregister_strips_on_fail = true;
+
+    const auto r = UninstallPair(kRoot, kNewX64, kNewX86, p);
+    assert(r.primary_hr == kErrAccessDenied && r.rollback_hr == kOk);
+    assert(p.tip_strip_count == 1 && p.tip_register_calls == 1);
+    assert(p.com.count(View::X64) == 1 && p.tip_profile_present);
+  }
+
+  // 2f) UninstallPair: pre-existing TIP root without profile records drift if root vanished before delete failure.
+  {
+    FakePorts p;
+    p.AddFile(kNewX64, 1, View::X64);
+    p.com[View::X64] = MakeComState(kNewX64);
+    p.tip_root_present = true;
+    p.tip_profile_present = false;
+    p.delete_fault[View::X64] = DeleteFault::BeforeDelete;
+
+    const auto r = UninstallPair(kRoot, kNewX64, kNewX86, p);
+    assert(r.primary_hr == kErrGenFailure);
+    assert(r.rollback_hr == kErrGenFailure && r.status() == kErrRollbackFailed);
+    assert(p.tip_register_calls == 0);
+  }
+
+  // 2g) UninstallPair: x86 restore failure still repairs TIP for x64 and surfaces rollback_hr.
+  {
+    FakePorts p;
+    p.AddFile(kNewX64, 1, View::X64);
+    p.AddFile(kNewX86, 2, View::X86);
+    p.com[View::X64] = MakeComState(kNewX64);
+    p.com[View::X86] = MakeComState(kNewX86);
+    p.tip_root_present = true;
+    p.tip_profile_present = true;
+    p.delete_fault[View::X64] = DeleteFault::BeforeDelete;
+    p.write_fault[View::X86] = WriteFault::BeforeOwner;
+    p.write_fault_hr = kErrAccessDenied;
+
+    const auto r = UninstallPair(kRoot, kNewX64, kNewX86, p);
+    assert(r.primary_hr == kErrGenFailure);
+    assert(r.rollback_hr == kErrAccessDenied && r.status() == kErrRollbackFailed);
+    assert(p.com.count(View::X86) == 0 && p.com.count(View::X64) == 1);
+    assert(p.tip_profile_present && p.tip_register_calls == 1);
+  }
+
+  // 3) UnregisterSingleView: delete_com failure restores shared TIP.
+  {
+    FakePorts p;
+    p.AddFile(kNewX64, 42, View::X64);
+    p.com[View::X64] = MakeComState(kNewX64);
+    p.tip_root_present = true;
+    p.tip_profile_present = true;
+    p.delete_fault[View::X64] = DeleteFault::BeforeDelete;
+    p.delete_fault_hr = kErrAccessDenied;
+
+    const auto r = UnregisterSingleView(View::X64, kNewX64, p);
+    assert(r.primary_hr == kErrAccessDenied && r.rollback_hr == kOk);
+    assert(p.com.count(View::X64) == 1 && p.tip_profile_present && p.tip_register_calls == 1);
+  }
 }
 
 } // namespace
@@ -517,6 +863,7 @@ int main() {
   TestPartialWriteRollback();
   TestTargetedRetirementOnly();
   TestUninstallAndRollbackPair();
+  TestRepairFailuresAndUninstallRollback();
   std::cout << "ime_registration_core_test passed" << std::endl;
   return 0;
 }

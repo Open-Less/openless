@@ -549,6 +549,25 @@ View CurrentModuleView() {
 #endif
 }
 
+HRESULT SurfaceOutcome(const char *op, const openless::ime_reg::TxOutcome &outcome) {
+  if (outcome.rollback_failed()) {
+    char msg[192]{};
+    if (SUCCEEDED(StringCchPrintfA(
+            msg, ARRAYSIZE(msg),
+            "OpenLessIme: %s rollback failed (primary=0x%08lx rollback=0x%08lx)\r\n", op,
+            static_cast<unsigned long>(outcome.primary_hr),
+            static_cast<unsigned long>(outcome.rollback_hr)))) {
+      OutputDebugStringA(msg);
+      HANDLE err = GetStdHandle(STD_ERROR_HANDLE);
+      if (err != nullptr && err != INVALID_HANDLE_VALUE) {
+        DWORD written = 0;
+        WriteFile(err, msg, static_cast<DWORD>(std::strlen(msg)), &written, nullptr);
+      }
+    }
+  }
+  return static_cast<HRESULT>(outcome.status());
+}
+
 } // namespace
 
 HRESULT RegisterOpenLessTextService(HINSTANCE module) {
@@ -557,8 +576,8 @@ HRESULT RegisterOpenLessTextService(HINSTANCE module) {
   const HRESULT hr = GetModulePathDynamic(module, path);
   if (FAILED(hr)) return hr;
   Win32RegistrationPorts ports;
-  return static_cast<HRESULT>(
-      openless::ime_reg::InstallSingleView(CurrentModuleView(), path, ports));
+  return SurfaceOutcome("register-single",
+                        openless::ime_reg::InstallSingleView(CurrentModuleView(), path, ports));
 }
 
 HRESULT UnregisterOpenLessTextService(HINSTANCE module) {
@@ -567,7 +586,8 @@ HRESULT UnregisterOpenLessTextService(HINSTANCE module) {
   const HRESULT hr = GetModulePathDynamic(module, path);
   if (FAILED(hr)) return hr;
   Win32RegistrationPorts ports;
-  return static_cast<HRESULT>(
+  return SurfaceOutcome(
+      "unregister-single",
       openless::ime_reg::UnregisterSingleView(CurrentModuleView(), path, ports));
 }
 
@@ -613,7 +633,10 @@ HRESULT SnapshotRegistration(const std::wstring &path, Win32RegistrationPorts &p
   };
   HRESULT hr = save(L"Server64", L"Model64", x64.state);
   if (SUCCEEDED(hr)) hr = save(L"Server32", L"Model32", x86.state);
-  if (SUCCEEDED(hr)) hr = SetStringValue(key.get(), L"Profile", tip.profile_present ? L"1" : L"0", false);
+  if (SUCCEEDED(hr)) {
+    const wchar_t *state = tip.profile_present ? L"profile" : tip.root_present ? L"root" : L"absent";
+    hr = SetStringValue(key.get(), L"Profile", state, false);
+  }
   if (FAILED(hr)) {
     key.reset();
     DropJournal(path);
@@ -641,10 +664,11 @@ HRESULT UndoRegistration(const std::wstring &path, RollbackSpec &spec, Win32Regi
   if (!read(L"Server64", L"Model64", spec.prev_x64) ||
       !read(L"Server32", L"Model32", spec.prev_x86) ||
       ReadRegString(key.get(), L"Profile", tip, expand) != RegStrStatus::Ok ||
-      (tip != L"0" && tip != L"1")) {
+      (tip != L"absent" && tip != L"root" && tip != L"profile")) {
     return HRESULT_FROM_WIN32(ERROR_INVALID_DATA);
   }
-  spec.prev_tip_present = tip == L"1";
+  spec.prev_tip_present = tip == L"profile";
+  spec.prev_tip_root = tip != L"absent";
   key.reset();
   const HRESULT hr = openless::ime_reg::RollbackPair(spec, ports);
   return FAILED(hr) ? hr : DropJournal(path);
@@ -671,8 +695,14 @@ HRESULT ApplyOpenLessSetup(const wchar_t *action, const wchar_t *root, const wch
     hr = SnapshotRegistration(path, ports);
     if (FAILED(hr)) return hr;
   }
-  if (install) return openless::ime_reg::InstallPair(root, x64, x86, ports, !msi_product);
-  if (uninstall) return openless::ime_reg::UninstallPair(root, x64, x86, ports);
+  if (install) {
+    return SurfaceOutcome(
+        "install-pair", openless::ime_reg::InstallPair(root, x64, x86, ports, !msi_product));
+  }
+  if (uninstall) {
+    return SurfaceOutcome("uninstall-pair",
+                          openless::ime_reg::UninstallPair(root, x64, x86, ports));
+  }
   return E_INVALIDARG;
 }
 #endif
