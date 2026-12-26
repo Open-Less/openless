@@ -118,8 +118,7 @@ runs:
         else:
             raise AssertionError(f'Expected bottom-centered capsule {expected} on {width}x{height}, saw {seen}')
         PY
-        capture initial
-        import -window root -resize '1200x900>' "$RUNNER_TEMP/native-capsule.png"
+        /usr/bin/python3 "$GITHUB_WORKSPACE/scripts/cicd/lib/acceptance/linux-first-frame.py" "$window"
         /usr/bin/python3 - "$window" "$RUNNER_TEMP/native-guide.png" <<'PY'
         import pyatspi, subprocess, sys, time
         desktop = pyatspi.Registry.getDesktop(0)
