@@ -18,7 +18,6 @@ int main(int argc, const char **argv) {
         if (![editor readSelectionFromPasteboard:board type:NSPasteboardTypeString]) return 4;
         NSData *result = [editor.string dataUsingEncoding:NSUTF8StringEncoding];
         if (!result) return 5;
-        [NSFileHandle.standardOutputHandle writeData:result];
-        return 0;
+        return [NSFileHandle.fileHandleWithStandardOutput writeData:result error:NULL] ? 0 : 6;
     }
 }
