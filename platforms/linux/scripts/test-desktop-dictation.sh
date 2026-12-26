@@ -18,7 +18,7 @@ sandbox=$(mktemp -d)
 trap 'rm -rf -- "$sandbox"' EXIT
 env -i HOME="$sandbox" XDG_RUNTIME_DIR="$sandbox" PATH="$PATH" LANG=C.UTF-8 \
   OPENLESS_DATA_DIR="$sandbox/data" PULSE_SERVER="unix:$sandbox/pulse/native" \
-  OPENLESS_LOG='info,openless_linux_host::text_access=debug,openless_linux_host::native_insertion=debug' \
+  OPENLESS_LOG='info,openless_linux_host::text_access=debug,openless_linux_host::native_insertion=debug,openless_linux_host::active_window=debug' \
   ALSA_CONFIG_PATH=/dev/null NO_PROXY=127.0.0.1 HTTPS_PROXY=http://127.0.0.1:1 \
   HTTP_PROXY=http://127.0.0.1:1 \
   timeout 100 dbus-run-session -- xvfb-run -a -s '-screen 0 1440x990x24' \
@@ -34,7 +34,7 @@ cleanup() {
     if [[ -n "$evidence" && -n "${main:-}" ]]; then
       import -window "$main" "$evidence/native-history-failure.png" || true
     fi
-    grep -E '\[text-target\]|\[insert-diagnostics\]' app.log 2>/dev/null | tail -48 || true
+    grep -E '\[text-target\]|\[insert-diagnostics\]' app.log 2>/dev/null | tail -80 || true
     if [[ -f focus.log ]]; then tail -10 focus.log; fi
     grep -E "WARN|invalid|\[hotkey\]" app.log 2>/dev/null | tail -18 || true
     for f in editor app.log editor.log status.json history.json access.json keyring.log sysbus.log login1.log; do
@@ -402,6 +402,17 @@ for round in 1 2 3 4 5; do
   if grep -vF "$(printf '0x%x' "$editor")" focus.log | grep -q 'window id'; then
     cat focus.log
     exit 1
+  fi
+  if (( round == 1 )); then
+    awk '
+      /\[text-target\] focus candidate editable=true/ {
+        bound = /window_bound=true/
+        pending = /probe=true/
+        late = 0
+      }
+      /\[text-target\] verified late X11 metadata/ { late = 1 }
+      END { printf "First F9 focus metadata: bound=%d pending=%d late=%d\n", bound, pending, late }
+    ' app.log
   fi
 done
 # When a passive grab masks focus events, even an X client without

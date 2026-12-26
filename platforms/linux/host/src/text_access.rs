@@ -7,6 +7,9 @@ use std::sync::{
 };
 use std::time::{Duration, Instant};
 
+mod window_probe;
+use window_probe::{GrabSequence, WindowProbe};
+
 const ACCESSIBLE: &str = "org.a11y.atspi.Accessible";
 const TEXT: &str = "org.a11y.atspi.Text";
 const EDITABLE: &str = "org.a11y.atspi.EditableText";
@@ -46,6 +49,7 @@ pub struct TextAccess {
     enabled: Arc<AtomicBool>,
     generation: Arc<AtomicU64>,
     window_generation: Arc<AtomicU64>,
+    grabs: Arc<Mutex<GrabSequence>>,
     target: Arc<Mutex<Option<NativeTarget>>>,
     focus_changed: Arc<Condvar>,
 }
@@ -54,6 +58,7 @@ struct NativeTarget {
     connection: Arc<SyncConnection>,
     owner: String,
     x11_window: Option<X11Window>,
+    window_probe: Option<WindowProbe>,
     checking_focus: bool,
     path: dbus::Path<'static>,
     captured: Instant,
@@ -71,8 +76,10 @@ struct NativeTarget {
 impl TextAccess {
     pub(crate) fn note_x11_grab(&self, press_id: u64) {
         let mut current = self.target.lock().unwrap();
+        self.grabs.lock().unwrap().begin(press_id);
         log::debug!("[text-target] grab start field={}", current.is_some());
         if let Some(target) = current.as_mut() {
+            target.window_probe = None;
             if target.blurred.is_none_or(|at| at.elapsed() <= GRAB_RETURN_LIMIT) {
                 target.grab = Some(KeyboardGrab::Held(press_id));
             }
@@ -105,6 +112,7 @@ impl TextAccess {
 
     pub(crate) fn finish_x11_grab(&self, press_id: u64) {
         let mut current = self.target.lock().unwrap();
+        self.grabs.lock().unwrap().finish(press_id);
         if let Some(target) = current.as_mut() {
             if matches!(target.grab, Some(KeyboardGrab::Held(id)) if id == press_id) {
                 log::debug!("[text-target] grab released blurred={}", target.blurred.is_some());
@@ -163,6 +171,9 @@ impl TextAccess {
         let focus_changed = self.focus_changed.clone();
         let enabled_for_events = enabled.clone();
         let generation_for_events = generation.clone();
+        let probe_access = self.clone();
+        let native_x11 = std::env::var_os("DISPLAY").is_some()
+            && std::env::var_os("WAYLAND_DISPLAY").is_none();
         events
             .add_match(
                 dbus::message::MatchRule::new_signal("org.a11y.atspi.Event.Object", "StateChanged"),
@@ -195,7 +206,7 @@ impl TextAccess {
                     if detail != "focused" {
                         return true;
                     }
-                    let previous_window = {
+                    let (previous_window, probe_epoch) = {
                         let mut current = target.lock().unwrap();
                         if generation_for_events.load(Ordering::Acquire) != epoch {
                             return true;
@@ -207,6 +218,7 @@ impl TextAccess {
                                 // Only the insertion path can revalidate the same
                                 // field after our own keyboard grab.
                                 entry.alive.store(false, Ordering::Release);
+                                entry.window_probe = None;
                                 entry.blurred = Some(Instant::now());
                                 focus_changed.notify_all();
                                 return true;
@@ -236,11 +248,13 @@ impl TextAccess {
                         );
                         // Block all old capabilities immediately. Keep only the
                         // field identity while we establish who sent the signal.
-                        current.as_mut().and_then(|entry| {
+                        let window = current.as_mut().and_then(|entry| {
                             entry.alive.store(false, Ordering::Release);
+                            entry.window_probe = None;
                             entry.checking_focus = true;
                             entry.x11_window
-                        })
+                        });
+                        (window, probe_access.probe_epoch())
                     };
                     let bus = metadata_for_events.with_proxy(
                         "org.freedesktop.DBus",
@@ -283,7 +297,10 @@ impl TextAccess {
                         focus_changed.notify_all();
                     }
                     if owned_process(pid, gui_pid) {
-                        log::debug!("[text-target] focus belonged to the application");
+                        log::debug!(
+                            "[text-target] application focus, previous window bound={}",
+                            previous_window.is_some()
+                        );
                         return true;
                     }
                     let program = std::fs::read_link(format!("/proc/{pid}/exe"))
@@ -297,6 +314,7 @@ impl TextAccess {
                         connection: metadata_for_events.clone(),
                         owner,
                         x11_window: None,
+                        window_probe: None,
                         checking_focus: false,
                         path,
                         captured: Instant::now(),
@@ -314,12 +332,25 @@ impl TextAccess {
                     // FOCUSED. Inspect editability here. Capture and every commit
                     // still require live, independently verified focus.
                     candidate.editable = candidate.validate_mode(false).is_ok();
-                    if candidate.editable {
-                        candidate.x11_window = x11_keyboard_owner().filter(|top| top.pid == pid);
+                    let observed = if candidate.editable && native_x11 {
+                        crate::active_window::x11_focus()
+                    } else {
+                        None
+                    };
+                    candidate.x11_window = observed.and_then(|f| f.owner()).filter(|top| top.pid == pid);
+                    if observed.is_some_and(|f| f.pid.is_some_and(|owner| owner != pid)) {
+                        log::debug!("[text-target] initial keyboard PID differs from field");
                     }
                     let mut current = target.lock().unwrap();
                     if candidate.ensure_live().is_ok() {
-                        log::debug!("[text-target] focus candidate editable={}", candidate.editable);
+                        candidate.window_probe = WindowProbe::for_incomplete_focus(
+                            pid, observed, probe_epoch, probe_access.probe_epoch(),
+                        );
+                        log::debug!(
+                            "[text-target] focus candidate editable={} window_bound={} probe={}",
+                            candidate.editable, candidate.x11_window.is_some(),
+                            candidate.window_probe.is_some()
+                        );
                         *current = Some(candidate);
                         focus_changed.notify_all();
                     }
@@ -348,12 +379,13 @@ impl TextAccess {
         }
         self.enabled.store(true, Ordering::Release);
         let target = self.target.clone();
+        let access = self.clone();
         std::thread::Builder::new()
             .name("openless-text-focus".into())
             .spawn(move || {
                 while enabled.load(Ordering::Acquire) && generation.load(Ordering::Acquire) == epoch
                 {
-                    if events.process(Duration::from_secs(1)).is_err() {
+                    if events.process(access.next_focus_wait(epoch)).is_err() {
                         break;
                     }
                 }
@@ -479,8 +511,22 @@ fn background_access_update(
     editor: Option<X11Window>,
     keyboard_owner: impl FnOnce() -> Option<X11Window>,
 ) -> bool {
-    (sender == std::process::id() || Some(sender) == gui_pid)
-        && editor.is_some_and(|window| window.pid != sender && keyboard_owner() == Some(window))
+    if sender != std::process::id() && Some(sender) != gui_pid {
+        return false;
+    }
+    let Some(editor) = editor.filter(|window| window.pid != sender) else {
+        log::debug!("[text-target] no verified editor window for application focus");
+        return false;
+    };
+    let observed = keyboard_owner();
+    if observed != Some(editor) {
+        log::debug!(
+            "[text-target] editor focus not confirmed: owner_available={} same_pid={}",
+            observed.is_some(), observed.is_some_and(|window| window.pid == editor.pid)
+        );
+        return false;
+    }
+    true
 }
 
 fn owned_process(mut pid: u32, gui_pid: Option<u32>) -> bool {
@@ -549,9 +595,13 @@ impl NativeTarget {
         Ok(())
     }
     fn validate_focus(&self) -> Result<(), BackendError> {
+        self.validate_focus_within(TIMEOUT)
+    }
+    fn validate_focus_within(&self, timeout: Duration) -> Result<(), BackendError> {
         self.ensure_live()?;
         let (states,): (Vec<u32>,) = self
-            .proxy()
+            .connection
+            .with_proxy(self.owner.as_str(), self.path.clone(), timeout)
             .method_call(ACCESSIBLE, "GetState", ())
             .map_err(|_| changed())?;
         if !states
