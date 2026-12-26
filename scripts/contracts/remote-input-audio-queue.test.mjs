@@ -8,12 +8,16 @@ const html = await readFile(new URL('../../shared/assets/remote-input/index.html
 function fakeElement() {
   const classes = new Set();
   return {
+    attrs: {},
     listeners: {},
     style: {},
     hidden: false,
     checked: true,
     value: '',
     textContent: '',
+    setAttribute(name, value) {
+      this.attrs[name] = String(value);
+    },
     classList: {
       add: (...names) => names.forEach((name) => classes.add(name)),
       remove: (...names) => names.forEach((name) => classes.delete(name)),
@@ -771,6 +775,28 @@ for (const recovery of [{ kind: 'failed', hasAudioRecording: true }, { kind: 'un
       `${lang} errPinLocked must not ask to manually regenerate the code`,
     );
   }
+  // Accessibility, theme, reduced-motion, no-external-resource, and localization regressions.
+  const css = await readFile(new URL('../../shared/assets/remote-input/style.css', import.meta.url), 'utf8');
+  assert.doesNotMatch(source, /sLinux hostrá/);
+  assert.doesNotMatch(html, /(?:src|href)\s*=\s*["'](?:https?:)?\/\//i);
+  assert.doesNotMatch(css, /url\(\s*["']?(?:https?:)?\/\//i);
+  assert.match(html, /id="pin-error"[^>]*role="alert"/);
+  assert.match(html, /id="status-bar"[^>]*role="status"/);
+  assert.match(html, /viewport-fit=cover/);
+  assert.doesNotMatch(html, /user-scalable=no/);
+  assert.match(css, /@media\s*\(prefers-color-scheme:\s*dark\)/);
+  assert.match(css, /:focus-visible/);
+  assert.match(css, /@media\s*\(prefers-reduced-motion:\s*reduce\)/);
+  assert.match(css, /@media\s*\(max-width:\s*360px\)/);
+
+  const a11yPage = await openRemotePage({ lang: 'en', defaultMode: 'hold' });
+  assert.equal(a11yPage.element('mode-switch').attrs['aria-label'], 'Tap / Hold');
+  assert.equal(a11yPage.element('btn-record').attrs['aria-pressed'], 'false');
+  assert.equal(a11yPage.element('btn-record').attrs['aria-label'], 'Hold to talk');
+  await a11yPage.start();
+  assert.equal(a11yPage.element('btn-record').attrs['aria-pressed'], 'true');
+  assert.equal(a11yPage.element('btn-record').attrs['aria-label'], 'Release to stop');
+  a11yPage.socket.onmessage({ data: JSON.stringify({ type: 'status', kind: 'error' }) });
 }
 
 console.log('remote-input-audio-queue.test.mjs passed');

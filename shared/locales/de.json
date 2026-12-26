@@ -84,6 +84,8 @@
     "description": "Geeignete Textüberarbeitung und Übersetzung nutzen Ihren ChatGPT-Tarif oder Ihr Guthaben. Die Spracherkennung bleibt beim bisherigen Anbieter. Bei Nutzungslimits erfolgt kein automatischer Wechsel zu einem API-Schlüssel.",
     "account": "ChatGPT-Konto",
     "cancel": "Anmeldung abbrechen",
+    "cancelConfirmTitle": "ChatGPT-Anmeldung abbrechen?",
+    "cancelConfirmBody": "Dadurch wird die aktuelle Browser-Freigabe beendet. Du kannst die Anmeldung fortsetzen.",
     "enableUsage": "Tarifnutzung erlauben",
     "reauthorize": "Erneut anmelden",
     "addAccount": "Konto oder Arbeitsbereich hinzufügen",
@@ -859,7 +861,14 @@
       "closeBtn": "Schließen",
       "loginBtn": "Anmelden",
       "loginTooltip": "Mit GitHub anmelden",
-      "reloginTooltip": "Erneut anmelden oder Konto wechseln (aktuell @{{login}})"
+      "reloginTooltip": "Erneut anmelden oder Konto wechseln (aktuell @{{login}})",
+      "cancelConfirmTitle": "GitHub-Anmeldung abbrechen?",
+      "cancelConfirmBody": "Wenn du jetzt schließt, wird dieser Gerätecode ungültig und das Warten auf die Freigabe wird beendet. Du kannst die Anmeldung fortsetzen.",
+      "cancelConfirmKeep": "Weiter anmelden",
+      "cancelConfirmStop": "Anmeldung abbrechen",
+      "expiresIn": "Läuft ab in {{time}}",
+      "denied": "Die GitHub-Freigabe wurde verweigert. Bitte generiere einen neuen Code.",
+      "cancelled": "Die GitHub-Anmeldung wurde abgebrochen."
     },
     "modal": {
       "loggedIn": "Aktuelles Anmeldeprofil – unter Einstellungen → Aufnahme → Marktplatz ändern",
@@ -3142,7 +3151,17 @@
     "selectFor": "Stilpaket für {{name}}",
     "empty": "Diktiere in eine App, um sie hier zu konfigurieren.",
     "clearHistory": "App-Verlauf löschen",
-    "clearConfirm": "Löscht die Liste der Apps, in denen diktiert wurde. Apps mit einer Stilzuweisung und ihre Einstellungen bleiben erhalten."
+    "clearConfirm": "Löscht die Liste der Apps, in denen diktiert wurde. Apps mit einer Stilzuweisung und ihre Einstellungen bleiben erhalten.",
+    "currentDefault": "Standard",
+    "currentDefaultHint": "Gilt ohne App- oder Kategorieregel",
+    "configuredRules": "Aktive Regeln",
+    "configuredEmpty": "Keine App- oder Kategorieregeln festgelegt",
+    "searchAndAdd": "Suchen und hinzufügen",
+    "searchPlaceholder": "Apps oder Kategorien suchen",
+    "scopeAll": "Alle",
+    "configuredBadge": "Festgelegt",
+    "showMoreApps": "Weitere {{count}} anzeigen",
+    "backToRules": "Zurück zu automatischen Stilen"
   },
   "historyLearning": {
     "title": "Korrigieren und lernen",

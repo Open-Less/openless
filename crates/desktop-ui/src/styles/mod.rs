@@ -50,6 +50,8 @@ pub struct Packs {
     pub(crate) routing: Option<AppStyleRouting>,
     route_revision: u64,
     route_cache: routing::RouteCache,
+    route_scope: routing::RouteScope,
+    route_show_all: bool,
     route_busy: bool,
     route_pending: Option<bool>,
     route_local_at: Option<std::time::Instant>,
@@ -142,6 +144,13 @@ impl Workspace {
         }
         if self.packs.selection {
             self.edit("/selectionPolishStylePackId", id, cx);
+            return;
+        }
+        self.activate_dictation_style(id, cx);
+    }
+
+    pub(super) fn activate_dictation_style(&mut self, id: String, cx: &mut Context<Self>) {
+        if self.packs.activating {
             return;
         }
         self.packs.activating = true;

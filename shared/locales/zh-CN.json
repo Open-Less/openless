@@ -84,6 +84,8 @@
     "description": "符合条件的文本润色和翻译使用你的 ChatGPT 计划或积分余额。ASR 仍使用原渠道；额度不足时不会自动切换到 API Key。",
     "account": "ChatGPT 账号",
     "cancel": "取消登录",
+    "cancelConfirmTitle": "确定取消 ChatGPT 登录？",
+    "cancelConfirmBody": "取消后将终止当前的浏览器授权流程，你也可以继续完成登录。",
     "enableUsage": "授权计划用量",
     "reauthorize": "重新授权",
     "addAccount": "添加账号或工作区",
@@ -859,7 +861,14 @@
       "closeBtn": "关闭",
       "loginBtn": "登录",
       "loginTooltip": "点击用 GitHub 登录",
-      "reloginTooltip": "点击重新登录 / 切换账号（当前 @{{login}}）"
+      "reloginTooltip": "点击重新登录 / 切换账号（当前 @{{login}}）",
+      "cancelConfirmTitle": "确定取消 GitHub 登录？",
+      "cancelConfirmBody": "退出将使当前设备码失效并停止等待授权，你也可以继续完成登录。",
+      "cancelConfirmKeep": "继续登录",
+      "cancelConfirmStop": "取消登录",
+      "expiresIn": "剩余 {{time}}",
+      "denied": "GitHub 授权已被拒绝，请重新获取验证码后再试。",
+      "cancelled": "GitHub 登录已取消。"
     },
     "modal": {
       "loggedIn": "当前登录身份 —— 在 Settings → 录音 → 风格市场 修改",
@@ -3142,7 +3151,17 @@
     "selectFor": "{{name}}的风格包",
     "empty": "在应用里完成一次听写后，就可以在这里为它单独配置。",
     "clearHistory": "清理应用记录",
-    "clearConfirm": "移除听写时记录的应用。已设置风格的应用会继续显示，设置也会保留。"
+    "clearConfirm": "移除听写时记录的应用。已设置风格的应用会继续显示，设置也会保留。",
+    "currentDefault": "当前默认",
+    "currentDefaultHint": "未单独指定应用或分类时使用",
+    "configuredRules": "已有映射",
+    "configuredEmpty": "暂未设置应用或分类规则",
+    "searchAndAdd": "搜索添加",
+    "searchPlaceholder": "搜索应用或分类",
+    "scopeAll": "全部",
+    "configuredBadge": "已配置",
+    "showMoreApps": "显示其余 {{count}} 个",
+    "backToRules": "返回自动风格"
   },
   "historyLearning": {
     "title": "修正并学习",

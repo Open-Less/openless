@@ -84,6 +84,8 @@
     "description": "Las tareas compatibles de revisión y traducción usan tu plan o créditos de ChatGPT. El reconocimiento de voz conserva su proveedor. Si alcanzas un límite, no se cambia automáticamente a una clave API.",
     "account": "Cuenta de ChatGPT",
     "cancel": "Cancelar inicio de sesión",
+    "cancelConfirmTitle": "¿Cancelar el inicio de sesión en ChatGPT?",
+    "cancelConfirmBody": "Al detenerlo finalizará la autorización actual en el navegador. Puedes continuar.",
     "enableUsage": "Autorizar uso del plan",
     "reauthorize": "Volver a iniciar sesión",
     "addAccount": "Añadir cuenta o espacio de trabajo",
@@ -859,7 +861,14 @@
       "closeBtn": "Cerrar",
       "loginBtn": "Iniciar sesión",
       "loginTooltip": "Iniciar sesión con GitHub",
-      "reloginTooltip": "Pulsa para volver a iniciar sesión o cambiar de cuenta (actual: @{{login}})"
+      "reloginTooltip": "Pulsa para volver a iniciar sesión o cambiar de cuenta (actual: @{{login}})",
+      "cancelConfirmTitle": "¿Cancelar el inicio de sesión en GitHub?",
+      "cancelConfirmBody": "Si cierras ahora, este código dejará de ser válido y se dejará de esperar la autorización. Puedes continuar.",
+      "cancelConfirmKeep": "Seguir iniciando sesión",
+      "cancelConfirmStop": "Cancelar inicio",
+      "expiresIn": "Caduca en {{time}}",
+      "denied": "Se denegó la autorización de GitHub. Genera un código nuevo para volver a intentarlo.",
+      "cancelled": "Se canceló el inicio de sesión en GitHub."
     },
     "modal": {
       "loggedIn": "Identidad de la sesión actual; cámbiala en Ajustes → Grabación → Catálogo",
@@ -3142,7 +3151,17 @@
     "selectFor": "Paquete de estilo para {{name}}",
     "empty": "Dicta en una aplicación para configurarla aquí.",
     "clearHistory": "Borrar historial de aplicaciones",
-    "clearConfirm": "Borra la lista de aplicaciones usadas para dictar. Las aplicaciones con estilo asignado conservan su configuración."
+    "clearConfirm": "Borra la lista de aplicaciones usadas para dictar. Las aplicaciones con estilo asignado conservan su configuración.",
+    "currentDefault": "Predeterminado",
+    "currentDefaultHint": "Se usa cuando no hay regla de app ni categoría",
+    "configuredRules": "Reglas activas",
+    "configuredEmpty": "Aún no hay reglas de apps ni categorías",
+    "searchAndAdd": "Buscar y añadir",
+    "searchPlaceholder": "Buscar apps o categorías",
+    "scopeAll": "Todo",
+    "configuredBadge": "Configurado",
+    "showMoreApps": "Mostrar {{count}} más",
+    "backToRules": "Volver a estilos automáticos"
   },
   "historyLearning": {
     "title": "Corregir y aprender",

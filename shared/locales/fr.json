@@ -84,6 +84,8 @@
     "description": "Les tâches compatibles de révision et de traduction utilisent votre forfait ou vos crédits ChatGPT. La reconnaissance vocale conserve son fournisseur. Aucun basculement automatique vers une clé API en cas de limite.",
     "account": "Compte ChatGPT",
     "cancel": "Annuler la connexion",
+    "cancelConfirmTitle": "Annuler la connexion ChatGPT ?",
+    "cancelConfirmBody": "L’arrêt met fin à l’autorisation en cours dans le navigateur. Vous pouvez poursuivre.",
     "enableUsage": "Autoriser l’utilisation du forfait",
     "reauthorize": "Se reconnecter",
     "addAccount": "Ajouter un compte ou un espace de travail",
@@ -859,7 +861,14 @@
       "closeBtn": "Fermer",
       "loginBtn": "Se connecter",
       "loginTooltip": "Se connecter avec GitHub",
-      "reloginTooltip": "Cliquez pour vous reconnecter ou changer de compte (actuel : @{{login}})"
+      "reloginTooltip": "Cliquez pour vous reconnecter ou changer de compte (actuel : @{{login}})",
+      "cancelConfirmTitle": "Annuler la connexion GitHub ?",
+      "cancelConfirmBody": "Fermer maintenant invalide ce code et interrompt l’attente d’autorisation. Vous pouvez poursuivre la connexion.",
+      "cancelConfirmKeep": "Continuer la connexion",
+      "cancelConfirmStop": "Annuler la connexion",
+      "expiresIn": "Expire dans {{time}}",
+      "denied": "L’autorisation GitHub a été refusée. Générez un nouveau code pour réessayer.",
+      "cancelled": "La connexion GitHub a été annulée."
     },
     "modal": {
       "loggedIn": "Identité de connexion actuelle ; modifiez-la dans Réglages → Enregistrement → Catalogue",
@@ -3142,7 +3151,17 @@
     "selectFor": "Pack de style pour {{name}}",
     "empty": "Dictez dans une application pour la configurer ici.",
     "clearHistory": "Effacer l’historique des applications",
-    "clearConfirm": "Efface la liste des applications utilisées pour la dictée. Les applications avec un style attribué et leurs réglages sont conservés."
+    "clearConfirm": "Efface la liste des applications utilisées pour la dictée. Les applications avec un style attribué et leurs réglages sont conservés.",
+    "currentDefault": "Par défaut",
+    "currentDefaultHint": "Utilisé sans règle d’app ni de catégorie",
+    "configuredRules": "Règles actives",
+    "configuredEmpty": "Aucune règle d’app ou de catégorie",
+    "searchAndAdd": "Rechercher et ajouter",
+    "searchPlaceholder": "Rechercher des apps ou catégories",
+    "scopeAll": "Tout",
+    "configuredBadge": "Configuré",
+    "showMoreApps": "Afficher {{count}} de plus",
+    "backToRules": "Retour aux styles automatiques"
   },
   "historyLearning": {
     "title": "Corriger et apprendre",

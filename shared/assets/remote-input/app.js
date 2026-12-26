@@ -282,7 +282,7 @@
       recovering: 'El ordenador está procesando tu última grabación…',
       interrupted: 'Grabación interrumpida. El ordenador procesa el audio ya recibido…',
       offlineRecording:
-        'Conexión perdida; el ordenador sLinux hostrá procesando la grabación recibida. Reconecta para ver el resultado.',
+        'Conexión perdida; el ordenador seguirá procesando la grabación recibida. Reconecta para ver el resultado.',
       recovered: 'Última transcripción recuperada',
       recoveryRetry:
         'La transcripción falló. La grabación está guardada en el historial del ordenador y puede reintentarse.',
@@ -1050,9 +1050,16 @@
     syncModeUI();
   }
   function syncModeUI() {
+    if (modeSwitch && typeof modeSwitch.setAttribute === 'function') {
+      modeSwitch.setAttribute('aria-label', L.modeToggle + ' / ' + L.modeHold);
+    }
     var btns = modeSwitch.querySelectorAll('.mode-btn');
     for (var i = 0; i < btns.length; i++) {
-      btns[i].classList.toggle('active', btns[i].getAttribute('data-mode') === mode);
+      var active = btns[i].getAttribute('data-mode') === mode;
+      btns[i].classList.toggle('active', active);
+      if (typeof btns[i].setAttribute === 'function') {
+        btns[i].setAttribute('aria-pressed', active ? 'true' : 'false');
+      }
     }
     if (mode === 'hold') {
       recTip.textContent = L.tipHold;
@@ -1062,6 +1069,9 @@
       recTip.textContent = L.tipToggle;
       recordLabel.textContent = recording ? L.labelToggleRec : L.labelToggleIdle;
       recordBtn.style.touchAction = 'manipulation';
+    }
+    if (recordBtn && typeof recordBtn.setAttribute === 'function') {
+      recordBtn.setAttribute('aria-label', recordLabel.textContent);
     }
   }
 
@@ -1546,6 +1556,10 @@
       recordLabel.textContent = mode === 'hold' ? L.labelHoldRec : L.labelToggleRec;
     } else {
       recordLabel.textContent = mode === 'hold' ? L.labelHoldIdle : L.labelToggleIdle;
+    }
+    if (recordBtn && typeof recordBtn.setAttribute === 'function') {
+      recordBtn.setAttribute('aria-pressed', recording ? 'true' : 'false');
+      recordBtn.setAttribute('aria-label', recordLabel.textContent);
     }
   }
 

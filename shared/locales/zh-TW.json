@@ -84,6 +84,8 @@
     "description": "符合條件的文字潤飾和翻譯使用你的 ChatGPT 方案或點數。ASR 仍使用原管道；額度不足時不會自動切換至 API Key。",
     "account": "ChatGPT 帳號",
     "cancel": "取消登入",
+    "cancelConfirmTitle": "確定取消 ChatGPT 登入？",
+    "cancelConfirmBody": "取消後將終止目前的瀏覽器授權流程，你也可以繼續完成登入。",
     "enableUsage": "授權方案用量",
     "reauthorize": "重新授權",
     "addAccount": "新增帳號或工作區",
@@ -859,7 +861,14 @@
       "closeBtn": "關閉",
       "loginBtn": "登入",
       "loginTooltip": "點選用 GitHub 登入",
-      "reloginTooltip": "點選重新登入 / 切換帳號（目前 @{{login}}）"
+      "reloginTooltip": "點選重新登入 / 切換帳號（目前 @{{login}}）",
+      "cancelConfirmTitle": "確定取消 GitHub 登入？",
+      "cancelConfirmBody": "離開將使目前裝置碼失效並停止等待授權，你也可以繼續完成登入。",
+      "cancelConfirmKeep": "繼續登入",
+      "cancelConfirmStop": "取消登入",
+      "expiresIn": "剩餘 {{time}}",
+      "denied": "GitHub 授權已被拒絕，請重新取得驗證碼後再試。",
+      "cancelled": "GitHub 登入已取消。"
     },
     "modal": {
       "loggedIn": "目前登入身份 —— 在 Settings → 錄音 → 風格市場 修改",
@@ -3142,7 +3151,17 @@
     "selectFor": "{{name}}的風格包",
     "empty": "在應用程式完成一次聽寫後，即可在這裡單獨設定。",
     "clearHistory": "清除應用程式記錄",
-    "clearConfirm": "移除聽寫時記錄的應用程式。已設定風格的應用程式會繼續顯示，設定也會保留。"
+    "clearConfirm": "移除聽寫時記錄的應用程式。已設定風格的應用程式會繼續顯示，設定也會保留。",
+    "currentDefault": "目前預設",
+    "currentDefaultHint": "未單獨指定應用程式或分類時使用",
+    "configuredRules": "已有對應",
+    "configuredEmpty": "尚未設定應用程式或分類規則",
+    "searchAndAdd": "搜尋新增",
+    "searchPlaceholder": "搜尋應用程式或分類",
+    "scopeAll": "全部",
+    "configuredBadge": "已設定",
+    "showMoreApps": "顯示其餘 {{count}} 個",
+    "backToRules": "返回自動風格"
   },
   "historyLearning": {
     "title": "修正並學習",

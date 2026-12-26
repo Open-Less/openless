@@ -6,8 +6,344 @@ use openless_core::{
 };
 use std::{
     collections::HashSet,
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
     time::{Duration, Instant},
 };
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum OAuthErrorKind {
+    Expired,
+    Denied,
+    Cancelled,
+    Other,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+enum OAuthPhase {
+    #[default]
+    Idle,
+    Starting,
+    Waiting {
+        flow: OAuthDeviceFlow,
+        expires_at: Instant,
+        interval_secs: u64,
+    },
+    Authorized {
+        login: String,
+    },
+    Error {
+        kind: OAuthErrorKind,
+        message: SharedString,
+    },
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum CountdownTick {
+    Ignore,
+    Unchanged,
+    Updated(u64),
+    Expired(String),
+}
+
+#[derive(Default)]
+struct OAuthAttempt {
+    cancelled: AtomicBool,
+    flow_id: Mutex<Option<String>>,
+}
+
+impl OAuthAttempt {
+    fn new() -> Arc<Self> {
+        Arc::new(Self::default())
+    }
+
+    fn mark_cancelled(&self) {
+        self.cancelled.store(true, Ordering::SeqCst);
+    }
+
+    fn is_cancelled(&self) -> bool {
+        self.cancelled.load(Ordering::SeqCst)
+    }
+
+    fn set_flow_id(&self, id: String) {
+        *self.flow_id.lock().unwrap_or_else(|e| e.into_inner()) = Some(id);
+    }
+
+    fn take_flow_id(&self) -> Option<String> {
+        self.flow_id.lock().unwrap_or_else(|e| e.into_inner()).take()
+    }
+}
+
+fn remaining_seconds(expires_at: Instant, now: Instant) -> u64 {
+    if now >= expires_at {
+        return 0;
+    }
+    let rem = expires_at.saturating_duration_since(now);
+    ((rem.as_millis() + 999) / 1000) as u64
+}
+
+fn format_countdown(secs: u64) -> String {
+    if secs >= 3600 {
+        let hours = secs / 3600;
+        let mins = (secs % 3600) / 60;
+        let rem = secs % 60;
+        format!("{hours}:{mins:02}:{rem:02}")
+    } else {
+        let mins = secs / 60;
+        let rem = secs % 60;
+        format!("{mins:02}:{rem:02}")
+    }
+}
+
+fn classify_oauth_error(message: &str) -> OAuthErrorKind {
+    match message {
+        "__EXPIRED__" | "OAuth 设备码已过期，请重新发起登录" => OAuthErrorKind::Expired,
+        "GitHub authorization was denied" => OAuthErrorKind::Denied,
+        "OAuth 登录已取消，请重新发起登录" => OAuthErrorKind::Cancelled,
+        _ => OAuthErrorKind::Other,
+    }
+}
+
+fn oauth_error_text(
+    lang: crate::locale::Language,
+    kind: OAuthErrorKind,
+    raw: &SharedString,
+) -> SharedString {
+    match kind {
+        OAuthErrorKind::Expired => lang.t("desktop.oauthExpired"),
+        OAuthErrorKind::Denied => lang.t("marketplace.oauth.denied"),
+        OAuthErrorKind::Cancelled => lang.t("marketplace.oauth.cancelled"),
+        OAuthErrorKind::Other => raw.clone(),
+    }
+}
+
+#[derive(Default)]
+struct OAuthState {
+    generation: u64,
+    phase: OAuthPhase,
+    remaining_secs: Option<u64>,
+    last_expired_flow: Option<(u64, String)>,
+    poll_in_flight: bool,
+    attempt: Option<Arc<OAuthAttempt>>,
+    poll_task: Option<Task<()>>,
+    countdown_task: Option<Task<()>>,
+}
+
+impl OAuthState {
+    fn is_active(&self) -> bool {
+        matches!(self.phase, OAuthPhase::Starting | OAuthPhase::Waiting { .. })
+    }
+
+    fn drop_tasks(&mut self) {
+        self.poll_task = None;
+        self.countdown_task = None;
+    }
+
+    fn begin(&mut self) -> Option<(u64, Arc<OAuthAttempt>)> {
+        if self.is_active() {
+            return None;
+        }
+        self.drop_tasks();
+        self.generation = self.generation.wrapping_add(1);
+        self.phase = OAuthPhase::Starting;
+        self.remaining_secs = None;
+        self.last_expired_flow = None;
+        self.poll_in_flight = false;
+        let attempt = OAuthAttempt::new();
+        self.attempt = Some(attempt.clone());
+        Some((self.generation, attempt))
+    }
+
+    fn on_flow_started(&mut self, epoch: u64, flow: OAuthDeviceFlow, now: Instant) -> bool {
+        if self.generation != epoch || !matches!(self.phase, OAuthPhase::Starting) {
+            return false;
+        }
+        let expires_in = flow.expires_in_secs.min(3600);
+        if expires_in == 0 {
+            self.drop_tasks();
+            self.attempt = None;
+            self.remaining_secs = Some(0);
+            self.phase = OAuthPhase::Error {
+                kind: OAuthErrorKind::Expired,
+                message: "__EXPIRED__".into(),
+            };
+            return false;
+        }
+        let interval_secs = flow.interval_secs.clamp(1, 60);
+        let expires_at = now + Duration::from_secs(expires_in);
+        self.remaining_secs = Some(expires_in);
+        self.phase = OAuthPhase::Waiting {
+            flow,
+            expires_at,
+            interval_secs,
+        };
+        true
+    }
+
+    fn on_start_failed(&mut self, epoch: u64, message: String) -> bool {
+        if self.generation != epoch || !matches!(self.phase, OAuthPhase::Starting) {
+            return false;
+        }
+        self.drop_tasks();
+        self.attempt = None;
+        self.remaining_secs = None;
+        self.phase = OAuthPhase::Error {
+            kind: classify_oauth_error(&message),
+            message: message.into(),
+        };
+        true
+    }
+
+    fn on_slow_down(&mut self, epoch: u64) -> Option<u64> {
+        if self.generation != epoch {
+            return None;
+        }
+        if let OAuthPhase::Waiting { interval_secs, .. } = &mut self.phase {
+            *interval_secs = interval_secs.saturating_add(5).min(60);
+            return Some(*interval_secs);
+        }
+        None
+    }
+
+    fn tick_countdown(&mut self, epoch: u64, now: Instant) -> CountdownTick {
+        self.tick_countdown_inner(epoch, now, true)
+    }
+
+    fn tick_countdown_inner(
+        &mut self,
+        epoch: u64,
+        now: Instant,
+        drop_idle_poll: bool,
+    ) -> CountdownTick {
+        if self.generation != epoch {
+            return CountdownTick::Ignore;
+        }
+        let OAuthPhase::Waiting {
+            flow, expires_at, ..
+        } = &self.phase
+        else {
+            return CountdownTick::Ignore;
+        };
+        let rem = remaining_seconds(*expires_at, now);
+        if rem == 0 {
+            let flow_id = flow.flow_id.clone();
+            self.last_expired_flow = Some((epoch, flow_id.clone()));
+            self.remaining_secs = Some(0);
+            self.phase = OAuthPhase::Error {
+                kind: OAuthErrorKind::Expired,
+                message: "__EXPIRED__".into(),
+            };
+            if drop_idle_poll && !self.poll_in_flight {
+                self.poll_task = None;
+            } else if !drop_idle_poll {
+                self.countdown_task = None;
+            }
+            return CountdownTick::Expired(flow_id);
+        }
+        if self.remaining_secs != Some(rem) {
+            self.remaining_secs = Some(rem);
+            CountdownTick::Updated(rem)
+        } else {
+            CountdownTick::Unchanged
+        }
+    }
+
+    fn on_poll_authorized(&mut self, epoch: u64, flow_id: &str, login: String) -> bool {
+        if self.generation != epoch {
+            return false;
+        }
+        let matches_waiting =
+            matches!(&self.phase, OAuthPhase::Waiting { flow, .. } if flow.flow_id == flow_id);
+        let matches_expired = self
+            .last_expired_flow
+            .as_ref()
+            .is_some_and(|(g, id)| *g == epoch && id == flow_id);
+        if !matches_waiting && !matches_expired {
+            return false;
+        }
+        self.phase = OAuthPhase::Authorized { login };
+        self.remaining_secs = None;
+        self.last_expired_flow = None;
+        self.poll_in_flight = false;
+        self.attempt = None;
+        self.countdown_task = None;
+        true
+    }
+
+    fn on_poll_error(&mut self, epoch: u64, flow_id: &str, message: String) -> bool {
+        if self.generation != epoch {
+            return false;
+        }
+        let matches_waiting =
+            matches!(&self.phase, OAuthPhase::Waiting { flow, .. } if flow.flow_id == flow_id);
+        if !matches_waiting {
+            return false;
+        }
+        self.phase = OAuthPhase::Error {
+            kind: classify_oauth_error(&message),
+            message: message.into(),
+        };
+        self.remaining_secs = None;
+        self.last_expired_flow = None;
+        self.poll_in_flight = false;
+        self.attempt = None;
+        self.countdown_task = None;
+        true
+    }
+
+    fn cancel_by_user(&mut self, epoch: u64) -> Option<Option<String>> {
+        if self.generation != epoch {
+            return None;
+        }
+        let flow_id = self
+            .attempt
+            .take()
+            .and_then(|attempt| {
+                attempt.mark_cancelled();
+                attempt.take_flow_id()
+            })
+            .or_else(|| match &self.phase {
+                OAuthPhase::Waiting { flow, .. } => Some(flow.flow_id.clone()),
+                _ => self
+                    .last_expired_flow
+                    .as_ref()
+                    .filter(|(g, _)| *g == epoch)
+                    .map(|(_, id)| id.clone()),
+            });
+        self.generation = self.generation.wrapping_add(1);
+        self.phase = OAuthPhase::Idle;
+        self.remaining_secs = None;
+        self.last_expired_flow = None;
+        self.poll_in_flight = false;
+        self.drop_tasks();
+        Some(flow_id)
+    }
+
+    /// Clears state when the modal is already gone, dropping only the sibling task handle
+    /// so the currently executing task never drops itself mid-update.
+    fn finish_modal_closed(&mut self, epoch: u64, from_countdown: bool) -> Option<String> {
+        if self.generation != epoch {
+            return None;
+        }
+        self.generation = self.generation.wrapping_add(1);
+        let flow_id = self.attempt.take().and_then(|attempt| {
+            attempt.mark_cancelled();
+            attempt.take_flow_id()
+        });
+        self.phase = OAuthPhase::Idle;
+        self.remaining_secs = None;
+        self.last_expired_flow = None;
+        self.poll_in_flight = false;
+        if from_countdown {
+            self.poll_task = None;
+        } else {
+            self.countdown_task = None;
+        }
+        flow_id
+    }
+}
 
 pub struct Market {
     tab: usize,
@@ -34,10 +370,7 @@ pub struct Market {
     like_seq: HashMap<String, u64>,
     installing: Option<String>,
     pub(super) signed_in: bool,
-    authorizing: bool,
-    flow: Option<OAuthDeviceFlow>,
-    auth_error: Option<SharedString>,
-    auth_generation: u64,
+    oauth: OAuthState,
     upload: Option<String>,
 }
 
@@ -68,10 +401,7 @@ impl Default for Market {
             like_seq: HashMap::new(),
             installing: None,
             signed_in: false,
-            authorizing: false,
-            flow: None,
-            auth_error: None,
-            auth_generation: 0,
+            oauth: OAuthState::default(),
             upload: None,
         }
     }
@@ -259,7 +589,7 @@ impl Workspace {
     }
     pub(crate) fn market_on_focus(&mut self, cx: &mut Context<Self>) {
         let m = &self.packs.market;
-        if m.loading || m.authorizing {
+        if m.loading || m.oauth.is_active() {
             return;
         }
         let current_login = self.prefs.marketplace_dev_login.trim();
@@ -594,13 +924,281 @@ impl Workspace {
         );
     }
 
+    fn cancel_oauth_sign_in(&mut self, epoch: u64, serial: u64, cx: &mut Context<Self>) {
+        let Some(flow_id) = self.packs.market.oauth.cancel_by_user(epoch) else {
+            return;
+        };
+        if let Some(id) = flow_id {
+            let service = self.desktop.core.services().marketplace.clone();
+            tokio::spawn(async move {
+                let _ = service.cancel_device_flow(Some(id)).await;
+            });
+        }
+        if self.modal_id() == serial && self.ui.dialog_visible() {
+            self.confirmed(cx);
+        } else {
+            cx.notify();
+        }
+    }
+
+    fn spawn_oauth_tasks(
+        &mut self,
+        epoch: u64,
+        serial: u64,
+        flow_id: String,
+        mut interval_secs: u64,
+        expires_at: Instant,
+        attempt: Arc<OAuthAttempt>,
+        service: Arc<dyn openless_core::MarketplaceApi>,
+        cx: &mut Context<Self>,
+    ) {
+        let countdown_service = service.clone();
+        let countdown_attempt = attempt.clone();
+        let countdown_task = cx.spawn(async move |view, cx| {
+            loop {
+                let rem = expires_at.saturating_duration_since(Instant::now());
+                let sleep = if rem.is_zero() {
+                    Duration::ZERO
+                } else {
+                    let sub_sec = rem.as_millis() % 1000;
+                    let step_ms = if sub_sec == 0 { 1000 } else { sub_sec };
+                    Duration::from_millis(step_ms as u64).min(rem)
+                };
+                if !sleep.is_zero() {
+                    Timer::after(sleep).await;
+                }
+                let Ok(outcome) = view.update(cx, |s, cx| {
+                    if s.modal_id() != serial || !s.ui.dialog_visible() {
+                        if let Some(id) = s.packs.market.oauth.finish_modal_closed(epoch, true) {
+                            let stop = countdown_service.clone();
+                            tokio::spawn(async move {
+                                let _ = stop.cancel_device_flow(Some(id)).await;
+                            });
+                        }
+                        return None;
+                    }
+                    let tick = s.packs.market.oauth.tick_countdown(epoch, Instant::now());
+                    match tick {
+                        CountdownTick::Ignore => None,
+                        CountdownTick::Unchanged => Some(false),
+                        CountdownTick::Updated(_) => {
+                            cx.notify();
+                            Some(false)
+                        }
+                        CountdownTick::Expired(_) => {
+                            let cancel_id = if !s.packs.market.oauth.poll_in_flight {
+                                countdown_attempt.take_flow_id()
+                            } else {
+                                None
+                            };
+                            if let Some(id) = cancel_id {
+                                let stop = countdown_service.clone();
+                                tokio::spawn(async move {
+                                    let _ = stop.cancel_device_flow(Some(id)).await;
+                                });
+                            }
+                            s.sync_close_guard(cx);
+                            s.dialog_options(440., false, true);
+                            cx.notify();
+                            Some(true)
+                        }
+                    }
+                }) else {
+                    break;
+                };
+                match outcome {
+                    Some(false) => continue,
+                    _ => break,
+                }
+            }
+        });
+        let poll_task = cx.spawn(async move |view, cx| {
+            loop {
+                let rem = expires_at.saturating_duration_since(Instant::now());
+                let sleep = Duration::from_secs(interval_secs.clamp(1, 60)).min(rem);
+                if !sleep.is_zero() {
+                    Timer::after(sleep).await;
+                }
+                let Ok(step) = view.update(cx, |s, cx| {
+                    if attempt.is_cancelled() || s.packs.market.oauth.generation != epoch {
+                        return 0u8;
+                    }
+                    if s.modal_id() != serial || !s.ui.dialog_visible() {
+                        if let Some(id) = s.packs.market.oauth.finish_modal_closed(epoch, false) {
+                            let stop = service.clone();
+                            tokio::spawn(async move {
+                                let _ = stop.cancel_device_flow(Some(id)).await;
+                            });
+                        }
+                        return 0u8;
+                    }
+                    if Instant::now() >= expires_at {
+                        if matches!(s.packs.market.oauth.phase, OAuthPhase::Waiting { .. }) {
+                            let _ = s
+                                .packs
+                                .market
+                                .oauth
+                                .tick_countdown_inner(epoch, Instant::now(), false);
+                            s.sync_close_guard(cx);
+                            s.dialog_options(440., false, true);
+                            cx.notify();
+                        }
+                        if let Some(id) = attempt.take_flow_id() {
+                            let stop = service.clone();
+                            tokio::spawn(async move {
+                                let _ = stop.cancel_device_flow(Some(id)).await;
+                            });
+                        }
+                        return 0u8;
+                    }
+                    s.packs.market.oauth.poll_in_flight = true;
+                    1u8
+                }) else {
+                    break;
+                };
+                if step == 0 {
+                    break;
+                }
+                let poll_service = service.clone();
+                let poll_id = flow_id.clone();
+                let result = match tokio::spawn(async move {
+                    poll_service.poll_device_flow(poll_id).await
+                })
+                .await
+                {
+                    Ok(Ok(r)) => r,
+                    Ok(Err(error)) => OAuthPollResult::Error {
+                        message: error.to_string(),
+                    },
+                    Err(_) => break,
+                };
+                let Ok(keep_polling) = view.update(cx, |s, cx| {
+                    if s.packs.market.oauth.generation == epoch {
+                        s.packs.market.oauth.poll_in_flight = false;
+                    }
+                    if attempt.is_cancelled() || s.packs.market.oauth.generation != epoch {
+                        return false;
+                    }
+                    if s.modal_id() != serial || !s.ui.dialog_visible() {
+                        let cancel_id = s.packs.market.oauth.finish_modal_closed(epoch, false);
+                        if !matches!(result, OAuthPollResult::Authorized { .. })
+                            && let Some(id) = cancel_id
+                        {
+                            let stop = service.clone();
+                            tokio::spawn(async move {
+                                let _ = stop.cancel_device_flow(Some(id)).await;
+                            });
+                        }
+                        return false;
+                    }
+                    match result {
+                        OAuthPollResult::Pending => {
+                            if Instant::now() >= expires_at {
+                                let _ = s.packs.market.oauth.tick_countdown_inner(
+                                    epoch,
+                                    Instant::now(),
+                                    false,
+                                );
+                                if let Some(id) = attempt.take_flow_id() {
+                                    let stop = service.clone();
+                                    tokio::spawn(async move {
+                                        let _ = stop.cancel_device_flow(Some(id)).await;
+                                    });
+                                }
+                                s.sync_close_guard(cx);
+                                s.dialog_options(440., false, true);
+                                cx.notify();
+                                return false;
+                            }
+                            true
+                        }
+                        OAuthPollResult::SlowDown => {
+                            if let Some(next_interval) = s.packs.market.oauth.on_slow_down(epoch) {
+                                interval_secs = next_interval;
+                            }
+                            if Instant::now() >= expires_at {
+                                let _ = s.packs.market.oauth.tick_countdown_inner(
+                                    epoch,
+                                    Instant::now(),
+                                    false,
+                                );
+                                if let Some(id) = attempt.take_flow_id() {
+                                    let stop = service.clone();
+                                    tokio::spawn(async move {
+                                        let _ = stop.cancel_device_flow(Some(id)).await;
+                                    });
+                                }
+                                s.sync_close_guard(cx);
+                                s.dialog_options(440., false, true);
+                                cx.notify();
+                                return false;
+                            }
+                            true
+                        }
+                        OAuthPollResult::Authorized { login } => {
+                            attempt.take_flow_id();
+                            if s.packs.market.oauth.on_poll_authorized(
+                                epoch,
+                                &flow_id,
+                                login.clone(),
+                            ) {
+                                s.confirmed(cx);
+                                s.prefetch_avatar(&login, None, cx);
+                                s.edit("/marketplaceDevLogin", login.clone(), cx);
+                                s.packs.market.signed_in = true;
+                                s.refresh_cloud(cx);
+                                s.toast(
+                                    s.lang.fmt(
+                                        "marketplace.oauth.successAs",
+                                        &[("login", login)],
+                                    ),
+                                    false,
+                                    cx,
+                                );
+                                if s.page == Page::Marketplace {
+                                    s.market_load(cx);
+                                }
+                            }
+                            false
+                        }
+                        OAuthPollResult::Error { message } => {
+                            if let Some(id) = attempt.take_flow_id() {
+                                let stop = service.clone();
+                                tokio::spawn(async move {
+                                    let _ = stop.cancel_device_flow(Some(id)).await;
+                                });
+                            }
+                            if s.packs
+                                .market
+                                .oauth
+                                .on_poll_error(epoch, &flow_id, message)
+                            {
+                                s.sync_close_guard(cx);
+                                s.dialog_options(440., false, true);
+                                cx.notify();
+                            }
+                            false
+                        }
+                    }
+                }) else {
+                    break;
+                };
+                if !keep_polling {
+                    break;
+                }
+            }
+        });
+        self.packs.market.oauth.countdown_task = Some(countdown_task);
+        self.packs.market.oauth.poll_task = Some(poll_task);
+    }
+
     pub fn sign_in(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        if self.packs.market.authorizing {
+        if self.packs.market.oauth.is_active() || self.ui.dialog_visible() {
             return;
         }
-        self.packs.market.authorizing = true;
-        self.packs.market.auth_generation += 1;
-        let epoch = self.packs.market.auth_generation;
+        let Some((epoch, attempt)) = self.packs.market.oauth.begin() else {
+            return;
+        };
         let service = self.desktop.core.services().marketplace.clone();
         self.dialog(
             crate::actions::DialogSpec::new(
@@ -611,24 +1209,36 @@ impl Workspace {
             w,
             cx,
             |s, _, w, cx| {
-                if let Some(flow) = &s.packs.market.flow
-                    && flow.verification_uri.starts_with("https://")
-                {
-                    cx.open_url(&flow.verification_uri);
-                } else if s.packs.market.auth_error.is_some() {
-                    s.confirmed(cx);
-                    s.sign_in(w, cx);
+                match &s.packs.market.oauth.phase {
+                    OAuthPhase::Waiting { flow, .. }
+                        if flow.verification_uri.starts_with("https://") =>
+                    {
+                        cx.open_url(&flow.verification_uri);
+                    }
+                    OAuthPhase::Error { .. } => {
+                        s.confirmed(cx);
+                        s.sign_in(w, cx);
+                    }
+                    _ => {}
                 }
             },
         );
-        self.packs.market.auth_error = None;
         let serial = self.modal_id();
+        self.dialog_options(440., false, false);
+        self.dialog_close_guard(crate::actions::CloseGuardSpec {
+            title: self.t("marketplace.oauth.cancelConfirmTitle"),
+            message: self.t("marketplace.oauth.cancelConfirmBody"),
+            keep_label: self.t("marketplace.oauth.cancelConfirmKeep"),
+            stop_label: self.t("marketplace.oauth.cancelConfirmStop"),
+            active: std::rc::Rc::new(|s| s.packs.market.oauth.is_active()),
+            on_stop: std::rc::Rc::new(move |s, _, cx| s.cancel_oauth_sign_in(epoch, serial, cx)),
+        });
         self.dialog_content(|s, cx| {
             let p = s.p;
-            let inner = if let Some(err) = s.packs.market.auth_error.clone() {
-                col()
+            let inner = match &s.packs.market.oauth.phase {
+                OAuthPhase::Error { kind, message } => col()
                     .gap(dp(12.))
-                    .child(paragraph(err, 13., p.red))
+                    .child(paragraph(oauth_error_text(s.lang, *kind, message), 13., p.red))
                     .child(
                         row().child(
                             p.button("oauth-regenerate", s.t("desktop.regenerateCode"))
@@ -637,35 +1247,78 @@ impl Workspace {
                                     s.sign_in(w, cx);
                                 })),
                         ),
-                    )
-            } else if let Some(flow) = &s.packs.market.flow {
-                let code = flow.user_code.clone();
-                col()
-                    .gap(dp(12.))
-                    .child(paragraph(
-                        s.lang.fmt(
-                            "marketplace.oauth.browserHint",
-                            &[("uri", flow.verification_uri.clone())],
-                        ),
-                        13.,
-                        p.secondary,
-                    ))
-                    .child(
-                        row()
-                            .p(dp(16.))
-                            .rounded(radius::inner(radius::DIALOG, 20.))
-                            .bg(p.surface)
-                            .justify_between()
-                            .child(label(code.clone(), 22., p.ink).font_family(p.fonts.code))
-                            .child(
-                                p.tool("copy-code", "copy", s.t("common.copy")).on_press(
-                                    s.click(cx, move |s, _, cx| s.copy(code.clone(), cx)),
-                                ),
+                    ),
+                OAuthPhase::Waiting { flow, .. } => {
+                    let code = flow.user_code.clone();
+                    let rem = s
+                        .packs
+                        .market
+                        .oauth
+                        .remaining_secs
+                        .unwrap_or_else(|| flow.expires_in_secs.min(3600));
+                    let countdown_color = if rem <= 60 {
+                        Hsla::from(rgb(if p.dark { 0xfbbf24 } else { 0xd97706 }))
+                    } else {
+                        p.muted
+                    };
+                    let countdown = s.lang.fmt(
+                        "marketplace.oauth.expiresIn",
+                        &[("time", format_countdown(rem))],
+                    );
+                    col()
+                        .gap(dp(12.))
+                        .child(paragraph(
+                            s.lang.fmt(
+                                "marketplace.oauth.browserHint",
+                                &[("uri", flow.verification_uri.clone())],
                             ),
-                    )
-                    .child(label(s.t("marketplace.oauth.waiting"), 12., p.muted))
-            } else {
-                col()
+                            13.,
+                            p.secondary,
+                        ))
+                        .child(
+                            row()
+                                .flex_wrap()
+                                .gap(dp(8.))
+                                .p(dp(16.))
+                                .rounded(radius::inner(radius::DIALOG, 20.))
+                                .bg(p.surface)
+                                .justify_between()
+                                .child(
+                                    label(code.clone(), 22., p.ink)
+                                        .min_w_0()
+                                        .overflow_hidden()
+                                        .font_family(p.fonts.code),
+                                )
+                                .child(
+                                    p.tool("copy-code", "copy", s.t("common.copy"))
+                                        .flex_shrink_0()
+                                        .on_press(
+                                            s.click(cx, move |s, _, cx| s.copy(code.clone(), cx)),
+                                        ),
+                                ),
+                        )
+                        .child(
+                            row()
+                                .w_full()
+                                .flex_wrap()
+                                .justify_between()
+                                .items_center()
+                                .gap(dp(8.))
+                                .child(
+                                    paragraph(s.t("marketplace.oauth.waiting"), 12., p.muted)
+                                        .flex_1()
+                                        .min_w(dp(120.)),
+                                )
+                                .child(
+                                    row()
+                                        .gap(dp(4.))
+                                        .flex_shrink_0()
+                                        .child(icon("clock", 12., countdown_color))
+                                        .child(p.numeric(countdown, 12., countdown_color)),
+                                ),
+                        )
+                }
+                OAuthPhase::Idle | OAuthPhase::Starting | OAuthPhase::Authorized { .. } => col()
                     .gap(dp(12.))
                     .child(label(s.t("marketplace.oauth.generating"), 13., p.muted))
                     .child(
@@ -676,143 +1329,112 @@ impl Workspace {
                             .bg(p.surface)
                             .child(crate::skeleton::document_lines("oauth-flow-skel", p, 1)),
                     )
-                    .child(crate::skeleton::document_lines("oauth-wait-skel", p, 1))
+                    .child(crate::skeleton::document_lines("oauth-wait-skel", p, 1)),
             };
             col().min_h(dp(156.)).justify_between().child(inner)
         });
         let stop = service.clone();
+        let attempt_for_drop = attempt.clone();
         self.on_cancel(move || {
-            tokio::spawn(async move {
-                let _ = stop.cancel_device_flow(None).await;
-            });
+            attempt_for_drop.mark_cancelled();
+            if let Some(id) = attempt_for_drop.take_flow_id() {
+                tokio::spawn(async move {
+                    let _ = stop.cancel_device_flow(Some(id)).await;
+                });
+            }
         });
         cx.spawn(async move |view, cx| {
-            let operation =
-                tokio::spawn(
-                    async move { Ok::<_, anyhow::Error>(service.start_device_flow().await?) },
-                );
+            let service_for_start = service.clone();
+            let attempt_for_start = attempt.clone();
+            let operation = tokio::spawn(async move {
+                let res = service_for_start.start_device_flow().await;
+                if let Ok(ref flow) = res {
+                    if attempt_for_start.is_cancelled() {
+                        let _ = service_for_start
+                            .cancel_device_flow(Some(flow.flow_id.clone()))
+                            .await;
+                        return Err(anyhow::anyhow!("cancelled"));
+                    }
+                    attempt_for_start.set_flow_id(flow.flow_id.clone());
+                    if attempt_for_start.is_cancelled()
+                        && let Some(id) = attempt_for_start.take_flow_id()
+                    {
+                        let _ = service_for_start.cancel_device_flow(Some(id)).await;
+                        return Err(anyhow::anyhow!("cancelled"));
+                    }
+                }
+                res.map_err(anyhow::Error::from)
+            });
             let result = operation.await.map_err(anyhow::Error::from).and_then(|r| r);
             let flow = match result {
                 Ok(flow) => flow,
                 Err(err) => {
+                    if attempt.is_cancelled() {
+                        return;
+                    }
                     let _ = view.update(cx, |s, cx| {
-                        if s.packs.market.auth_generation != epoch {
+                        if !s.packs.market.oauth.on_start_failed(epoch, err.to_string()) {
                             return;
                         }
-                        s.packs.market.authorizing = false;
-                        if serial == s.modal_id() && s.has_dialog() {
-                            s.packs.market.auth_error = Some(err.to_string().into());
+                        if serial == s.modal_id() && s.ui.dialog_visible() {
+                            s.sync_close_guard(cx);
+                            s.dialog_options(440., false, true);
                             cx.notify();
                         }
                     });
                     return;
                 }
             };
-            let mut interval = flow.interval_secs.max(1);
-            let end =
-                std::time::Instant::now() + Duration::from_secs(flow.expires_in_secs.min(3600));
-            let id = flow.flow_id.clone();
-            let Ok((active, service)) = view.update(cx, |s, cx| {
-                let stale = s.packs.market.auth_generation != epoch;
-                let closed = s.modal_id() != serial || !s.has_dialog();
-                if !stale && closed {
-                    s.packs.market.authorizing = false;
-                    s.packs.market.flow = None;
+            let now = Instant::now();
+            let flow_id = flow.flow_id.clone();
+            let interval_secs = flow.interval_secs.clamp(1, 60);
+            let expires_at = now + Duration::from_secs(flow.expires_in_secs.min(3600));
+            let Ok(active) = view.update(cx, |s, cx| {
+                let stale = attempt.is_cancelled() || s.packs.market.oauth.generation != epoch;
+                let closed = s.modal_id() != serial || !s.ui.dialog_visible();
+                if stale || closed {
+                    if !stale {
+                        let _ = s.packs.market.oauth.finish_modal_closed(epoch, true);
+                    }
+                    return false;
                 }
-                let active = !stale && !closed;
-                if active {
-                    s.packs.market.flow = Some(flow);
+                if !s.packs.market.oauth.on_flow_started(epoch, flow, now) {
+                    s.sync_close_guard(cx);
+                    s.dialog_options(440., false, true);
                     cx.notify();
+                    return false;
                 }
-                (active, s.desktop.core.services().marketplace.clone())
+                let service = s.desktop.core.services().marketplace.clone();
+                s.dialog_options(440., false, true);
+                s.spawn_oauth_tasks(
+                    epoch,
+                    serial,
+                    flow_id.clone(),
+                    interval_secs,
+                    expires_at,
+                    attempt.clone(),
+                    service,
+                    cx,
+                );
+                cx.notify();
+                true
             }) else {
+                attempt.mark_cancelled();
+                if let Some(id) = attempt.take_flow_id() {
+                    let _ = tokio::spawn(async move {
+                        let _ = service.cancel_device_flow(Some(id)).await;
+                    })
+                    .await;
+                }
                 return;
             };
             if !active {
-                let _ = tokio::spawn(service.cancel_device_flow(Some(id))).await;
-                return;
-            }
-            loop {
-                Timer::after(Duration::from_secs(interval.min(60))).await;
-                let active = view
-                    .update(cx, |s, _| {
-                        s.modal_id() == serial
-                            && s.has_dialog()
-                            && s.packs.market.auth_generation == epoch
+                attempt.mark_cancelled();
+                if let Some(id) = attempt.take_flow_id() {
+                    let _ = tokio::spawn(async move {
+                        let _ = service.cancel_device_flow(Some(id)).await;
                     })
-                    .unwrap_or(false);
-                if !active {
-                    let _ = view.update(cx, |s, _| {
-                        if s.packs.market.auth_generation == epoch {
-                            s.packs.market.authorizing = false;
-                            s.packs.market.flow = None;
-                        }
-                    });
-                    let _ = tokio::spawn(service.cancel_device_flow(Some(id))).await;
-                    return;
-                }
-                let result = if std::time::Instant::now() >= end {
-                    OAuthPollResult::Error {
-                        message: "__EXPIRED__".into(),
-                    }
-                } else {
-                    match tokio::spawn(service.poll_device_flow(id.clone())).await {
-                        Ok(Ok(r)) => r,
-                        Ok(Err(error)) => OAuthPollResult::Error {
-                            message: error.to_string(),
-                        },
-                        Err(_) => return,
-                    }
-                };
-                match result {
-                    OAuthPollResult::Pending => continue,
-                    OAuthPollResult::SlowDown => {
-                        interval = interval.saturating_add(5);
-                        continue;
-                    }
-                    response => {
-                        let _ = view.update(cx, |s, cx| {
-                            if s.packs.market.auth_generation != epoch {
-                                return;
-                            }
-                            s.packs.market.authorizing = false;
-                            s.packs.market.flow = None;
-                            if serial != s.modal_id() || !s.has_dialog() {
-                                return;
-                            }
-                            match response {
-                                OAuthPollResult::Authorized { login } => {
-                                    s.confirmed(cx);
-                                    s.prefetch_avatar(&login, None, cx);
-                                    s.edit("/marketplaceDevLogin", login.clone(), cx);
-                                    s.packs.market.signed_in = true;
-                                    s.refresh_cloud(cx);
-                                    s.toast(
-                                        s.lang.fmt(
-                                            "marketplace.oauth.successAs",
-                                            &[("login", login)],
-                                        ),
-                                        false,
-                                        cx,
-                                    );
-                                    if s.page == Page::Marketplace {
-                                        s.market_load(cx);
-                                    }
-                                }
-                                OAuthPollResult::Error { message } => {
-                                    let text = if message == "__EXPIRED__" {
-                                        s.t("desktop.oauthExpired")
-                                    } else {
-                                        message.into()
-                                    };
-                                    s.packs.market.auth_error = Some(text);
-                                    cx.notify();
-                                }
-                                _ => {}
-                            }
-                        });
-                        break;
-                    }
+                    .await;
                 }
             }
         })
@@ -1174,7 +1796,7 @@ impl Workspace {
             let m = &self.packs.market;
             let needs_initial = !m.loaded && !m.loading && m.error.is_none();
             let login_changed = !m.loading
-                && !m.authorizing
+                && !m.oauth.is_active()
                 && m.last_login.is_some()
                 && m.last_login.as_deref() != Some(current_login.as_str());
             if needs_initial || login_changed {
@@ -1188,7 +1810,7 @@ impl Workspace {
                         let m = &s.packs.market;
                         let needs_initial = !m.loaded && !m.loading && m.error.is_none();
                         let login_changed = !m.loading
-                            && !m.authorizing
+                            && !m.oauth.is_active()
                             && m.last_login.is_some()
                             && m.last_login.as_deref() != Some(current_login);
                         if needs_initial || login_changed {
@@ -1626,7 +2248,199 @@ impl Workspace {
 
 #[cfg(test)]
 mod tests {
-    use super::{HashSet, Item, Market, MarketplaceDetail, build_market_view};
+    use super::{
+        CountdownTick, Duration, HashSet, Instant, Item, Market, MarketplaceDetail,
+        OAuthDeviceFlow, OAuthErrorKind, OAuthPhase, OAuthState, build_market_view,
+        classify_oauth_error, format_countdown, oauth_error_text,
+    };
+    use crate::locale::{LANGUAGES, Language};
+
+    fn flow(id: &str, expires_in_secs: u64, interval_secs: u64) -> OAuthDeviceFlow {
+        OAuthDeviceFlow {
+            flow_id: id.into(),
+            user_code: "ABCD-EFGH".into(),
+            verification_uri: "https://github.com/login/device".into(),
+            expires_in_secs,
+            interval_secs,
+        }
+    }
+
+    #[test]
+    fn oauth_state_blocks_reentry_preserves_countdown_and_handles_expiry_race() {
+        let mut oauth = OAuthState::default();
+        assert!(!oauth.is_active());
+
+        // Rapid double trigger is ignored once Starting.
+        let (epoch1, attempt1) = oauth.begin().expect("first begin succeeds");
+        assert!(oauth.is_active());
+        assert!(oauth.begin().is_none());
+
+        let t0 = Instant::now();
+        assert!(oauth.on_flow_started(epoch1, flow("f1", 900, 5), t0));
+        assert!(oauth.is_active());
+        assert!(oauth.begin().is_none());
+        assert_eq!(oauth.remaining_secs, Some(900));
+
+        // Countdown updates without resetting flow or interval.
+        assert_eq!(
+            oauth.tick_countdown(epoch1, t0 + Duration::from_secs(10)),
+            CountdownTick::Updated(890)
+        );
+        assert_eq!(
+            oauth.tick_countdown(epoch1, t0 + Duration::from_secs(10)),
+            CountdownTick::Unchanged
+        );
+        assert_eq!(oauth.on_slow_down(epoch1), Some(10));
+
+        // Stale epoch events cannot mutate the active flow.
+        assert!(!oauth.on_start_failed(epoch1.wrapping_sub(1), "stale".into()));
+        assert!(!oauth.on_poll_error(epoch1, "wrong-flow", "stale".into()));
+        assert!(oauth.is_active());
+
+        // Countdown reaching expiry transitions to Expired while preserving
+        // an in-flight Authorized callback for the same uncancelled flow_id.
+        oauth.poll_in_flight = true;
+        assert_eq!(
+            oauth.tick_countdown(epoch1, t0 + Duration::from_secs(900)),
+            CountdownTick::Expired("f1".into())
+        );
+        assert!(!oauth.is_active());
+        assert!(matches!(
+            oauth.phase,
+            OAuthPhase::Error {
+                kind: OAuthErrorKind::Expired,
+                ..
+            }
+        ));
+        assert!(oauth.on_poll_authorized(epoch1, "f1", "octocat".into()));
+        assert_eq!(
+            oauth.phase,
+            OAuthPhase::Authorized {
+                login: "octocat".into()
+            }
+        );
+        assert!(!attempt1.is_cancelled());
+    }
+
+    #[test]
+    fn oauth_explicit_cancel_rejects_late_callbacks_and_isolates_next_attempt() {
+        let mut oauth = OAuthState::default();
+        let (epoch1, attempt1) = oauth.begin().expect("begin 1");
+        let t0 = Instant::now();
+        assert!(oauth.on_flow_started(epoch1, flow("f1", 600, 5), t0));
+        attempt1.set_flow_id("f1".into());
+
+        // Explicit cancel marks attempt cancelled and returns exact flow_id.
+        assert_eq!(oauth.cancel_by_user(epoch1), Some(Some("f1".into())));
+        assert!(attempt1.is_cancelled());
+        assert!(!oauth.is_active());
+
+        // Late callbacks from cancelled attempt 1 are strictly rejected.
+        assert!(!oauth.on_poll_authorized(epoch1, "f1", "stale-user".into()));
+        assert!(!oauth.on_poll_error(epoch1, "f1", "GitHub authorization was denied".into()));
+        assert_eq!(oauth.cancel_by_user(epoch1), None);
+
+        // Immediately starting attempt 2 is completely isolated from attempt 1.
+        let (epoch2, attempt2) = oauth.begin().expect("begin 2");
+        assert_ne!(epoch1, epoch2);
+        assert!(!attempt2.is_cancelled());
+        assert!(!oauth.on_flow_started(epoch1, flow("f1-late", 600, 5), t0));
+        assert!(oauth.on_flow_started(epoch2, flow("f2", 600, 5), t0));
+        assert!(oauth.on_poll_error(
+            epoch2,
+            "f2",
+            "GitHub authorization was denied".into()
+        ));
+        assert!(matches!(
+            oauth.phase,
+            OAuthPhase::Error {
+                kind: OAuthErrorKind::Denied,
+                ..
+            }
+        ));
+        assert!(!oauth.is_active());
+
+        // Zero-expiry flow fails closed immediately as Expired.
+        let (epoch3, _) = oauth.begin().expect("begin 3");
+        assert!(!oauth.on_flow_started(epoch3, flow("f3", 0, 5), t0));
+        assert!(matches!(
+            oauth.phase,
+            OAuthPhase::Error {
+                kind: OAuthErrorKind::Expired,
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn oauth_cancel_before_flow_id_marks_attempt_without_returning_wildcard_cancel() {
+        let mut oauth = OAuthState::default();
+        let (epoch, attempt) = oauth.begin().expect("begin starting");
+        // Cancel while start_device_flow is still in flight returns None flow_id
+        // (never wildcard cancel_device_flow(None)), and sets attempt.cancelled.
+        assert_eq!(oauth.cancel_by_user(epoch), Some(None));
+        assert!(attempt.is_cancelled());
+        assert!(!oauth.on_flow_started(epoch, flow("late-id", 600, 5), Instant::now()));
+    }
+
+    #[test]
+    fn oauth_countdown_formatting_error_mapping_and_locales() {
+        assert_eq!(format_countdown(0), "00:00");
+        assert_eq!(format_countdown(59), "00:59");
+        assert_eq!(format_countdown(900), "15:00");
+        assert_eq!(format_countdown(3661), "1:01:01");
+
+        assert_eq!(classify_oauth_error("__EXPIRED__"), OAuthErrorKind::Expired);
+        assert_eq!(
+            classify_oauth_error("OAuth 设备码已过期，请重新发起登录"),
+            OAuthErrorKind::Expired
+        );
+        assert_eq!(
+            classify_oauth_error("GitHub authorization was denied"),
+            OAuthErrorKind::Denied
+        );
+        assert_eq!(
+            classify_oauth_error("OAuth 登录已取消，请重新发起登录"),
+            OAuthErrorKind::Cancelled
+        );
+        assert_eq!(classify_oauth_error("network down"), OAuthErrorKind::Other);
+
+        for &(code, _) in LANGUAGES {
+            let lang = Language::new(code);
+            for key in [
+                "marketplace.oauth.cancelConfirmTitle",
+                "marketplace.oauth.cancelConfirmBody",
+                "marketplace.oauth.cancelConfirmKeep",
+                "marketplace.oauth.cancelConfirmStop",
+                "marketplace.oauth.expiresIn",
+                "marketplace.oauth.denied",
+                "marketplace.oauth.cancelled",
+                "desktop.oauthExpired",
+            ] {
+                let text = lang
+                    .find(key)
+                    .unwrap_or_else(|| panic!("missing {key} for {code}"));
+                assert!(!text.trim().is_empty(), "empty {key} for {code}");
+            }
+            let expires = lang.fmt("marketplace.oauth.expiresIn", &[("time", "14:59".into())]);
+            assert!(
+                expires.contains("14:59"),
+                "missing time placeholder replacement for {code}: {expires}"
+            );
+            let denied = oauth_error_text(
+                lang,
+                OAuthErrorKind::Denied,
+                &gpui::SharedString::from("raw"),
+            );
+            assert_ne!(denied.as_ref(), "raw");
+            let custom = oauth_error_text(
+                lang,
+                OAuthErrorKind::Other,
+                &gpui::SharedString::from("raw err"),
+            );
+            assert_eq!(custom.as_ref(), "raw err");
+        }
+    }
 
     fn pack(id: &str, name: &str, published_at: &str, likes: i64) -> Item {
         Item {

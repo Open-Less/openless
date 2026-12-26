@@ -84,6 +84,8 @@
     "description": "対象の文章校正と翻訳には ChatGPT プランまたはクレジットを使用します。音声認識は従来のプロバイダーを使い、上限到達時に API キーへ自動切り替えしません。",
     "account": "ChatGPT アカウント",
     "cancel": "ログインをキャンセル",
+    "cancelConfirmTitle": "ChatGPT サインインをキャンセルしますか？",
+    "cancelConfirmBody": "中止すると現在のブラウザ認可を終了します。サインインを続けることもできます。",
     "enableUsage": "プラン利用を許可",
     "reauthorize": "再ログイン",
     "addAccount": "アカウント・ワークスペースを追加",
@@ -859,7 +861,14 @@
       "closeBtn": "閉じる",
       "loginBtn": "サインイン",
       "loginTooltip": "GitHub でサインイン",
-      "reloginTooltip": "再サインイン / アカウント切替（現在 @{{login}}）"
+      "reloginTooltip": "再サインイン / アカウント切替（現在 @{{login}}）",
+      "cancelConfirmTitle": "GitHub サインインをキャンセルしますか？",
+      "cancelConfirmBody": "このまま閉じるとデバイスコードは無効になり、認可の待機を停止します。サインインを続けることもできます。",
+      "cancelConfirmKeep": "サインインを続ける",
+      "cancelConfirmStop": "サインインをキャンセル",
+      "expiresIn": "残り {{time}}",
+      "denied": "GitHub の認可が拒否されました。新しいコードを生成して再試行してください。",
+      "cancelled": "GitHub サインインはキャンセルされました。"
     },
     "modal": {
       "loggedIn": "現在のサインイン ID —— 設定 → 録音 → マーケット で変更",
@@ -3142,7 +3151,17 @@
     "selectFor": "{{name}} のスタイルパック",
     "empty": "アプリで音声入力すると、ここで設定できます。",
     "clearHistory": "アプリ履歴を消去",
-    "clearConfirm": "音声入力に使ったアプリの履歴を消去します。スタイルを設定したアプリと設定は残ります。"
+    "clearConfirm": "音声入力に使ったアプリの履歴を消去します。スタイルを設定したアプリと設定は残ります。",
+    "currentDefault": "現在の既定",
+    "currentDefaultHint": "アプリやカテゴリの指定がないときに適用",
+    "configuredRules": "設定済み",
+    "configuredEmpty": "アプリやカテゴリの設定はありません",
+    "searchAndAdd": "検索して追加",
+    "searchPlaceholder": "アプリまたはカテゴリを検索",
+    "scopeAll": "すべて",
+    "configuredBadge": "設定済み",
+    "showMoreApps": "残り {{count}} 件を表示",
+    "backToRules": "自動スタイルに戻る"
   },
   "historyLearning": {
     "title": "修正して学習",

@@ -53,6 +53,183 @@ impl DialogSpec {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum CancelChoice {
+    #[default]
+    Keep,
+    Stop,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct CancelConfirm {
+    pub prompting: bool,
+    pub choice: CancelChoice,
+    pub quit_after_stop: bool,
+}
+
+impl CancelConfirm {
+    pub(crate) fn request(&mut self, quit: bool) -> bool {
+        if self.prompting {
+            self.quit_after_stop |= quit;
+            return false;
+        }
+        self.prompting = true;
+        self.choice = CancelChoice::Keep;
+        self.quit_after_stop = quit;
+        true
+    }
+
+    pub(crate) fn dismiss(&mut self) {
+        self.prompting = false;
+        self.choice = CancelChoice::Keep;
+        self.quit_after_stop = false;
+    }
+
+    pub(crate) fn toggle(&mut self) {
+        if self.prompting {
+            self.choice = match self.choice {
+                CancelChoice::Keep => CancelChoice::Stop,
+                CancelChoice::Stop => CancelChoice::Keep,
+            };
+        }
+    }
+
+    pub(crate) fn confirm_choice(&mut self) -> Option<(CancelChoice, bool)> {
+        if !self.prompting {
+            return None;
+        }
+        let choice = self.choice;
+        let quit = self.quit_after_stop;
+        self.dismiss();
+        Some((choice, choice == CancelChoice::Stop && quit))
+    }
+
+    pub(crate) fn sync_active(&mut self, active: bool) -> bool {
+        if !active && self.prompting {
+            self.dismiss();
+            return true;
+        }
+        false
+    }
+}
+
+pub(crate) struct CloseGuardSpec {
+    pub title: SharedString,
+    pub message: SharedString,
+    pub keep_label: SharedString,
+    pub stop_label: SharedString,
+    pub active: Rc<dyn Fn(&Workspace) -> bool>,
+    pub on_stop: Rc<dyn Fn(&mut Workspace, &mut Window, &mut Context<Workspace>)>,
+}
+
+struct CloseGuard {
+    spec: CloseGuardSpec,
+    state: CancelConfirm,
+    return_focus: Option<FocusHandle>,
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn warning_banner(
+    p: Palette,
+    id: impl Into<ElementId>,
+    title: SharedString,
+    message: SharedString,
+    keep_id: impl Into<ElementId>,
+    keep_label: SharedString,
+    stop_id: impl Into<ElementId>,
+    stop_label: SharedString,
+    selected: CancelChoice,
+    on_keep: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    on_stop: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> Div {
+    let amber = Hsla::from(rgb(if p.dark { 0xfbbf24 } else { 0xd97706 }));
+    let heading = Hsla::from(rgb(if p.dark { 0xfde68a } else { 0x92400e }));
+    let keep_btn = p
+        .solid(keep_id, p.ink)
+        .named(keep_label.clone())
+        .px(dp(12.))
+        .h(dp(32.))
+        .max_w_full()
+        .text_size(dp(12.5))
+        .border_2()
+        .border_color(if selected == CancelChoice::Keep {
+            p.accent()
+        } else {
+            transparent_black()
+        })
+        .child(keep_label)
+        .on_press(on_keep);
+    let stop_bg = p.red.opacity(if p.dark { 0.16 } else { 0.10 });
+    let stop_border = if selected == CancelChoice::Stop {
+        p.red
+    } else {
+        p.red.opacity(if p.dark { 0.35 } else { 0.25 })
+    };
+    let stop_btn = p
+        .control(stop_id)
+        .named(stop_label.clone())
+        .px(dp(12.))
+        .h(dp(32.))
+        .max_w_full()
+        .text_size(dp(12.5))
+        .bg(stop_bg)
+        .text_color(p.red)
+        .border_2()
+        .border_color(stop_border)
+        .hover(move |s| {
+            s.bg(p.red.opacity(if p.dark { 0.24 } else { 0.16 }))
+                .text_color(p.red)
+        })
+        .child(stop_label)
+        .on_press(on_stop);
+    let alert_text: SharedString = format!("{title} {message}").into();
+    let banner = col()
+        .id(id)
+        .flex_shrink_0()
+        .w_full()
+        .p(dp(12.))
+        .gap(dp(10.))
+        .rounded(radius::inner(radius::DIALOG, 20.))
+        .bg(amber.opacity(if p.dark { 0.16 } else { 0.12 }))
+        .border_1()
+        .border_color(amber.opacity(if p.dark { 0.48 } else { 0.42 }))
+        .child(
+            row()
+                .items_start()
+                .gap(dp(8.))
+                .child(
+                    div()
+                        .mt(dp(2.))
+                        .flex_shrink_0()
+                        .child(icon("alert", 16., amber)),
+                )
+                .child(
+                    col()
+                        .flex_1()
+                        .min_w_0()
+                        .gap(dp(3.))
+                        .child(
+                            paragraph(title, 13.5, heading).font_weight(FontWeight::SEMIBOLD),
+                        )
+                        .child(paragraph(message, 12.5, p.text)),
+                ),
+        )
+        .child(
+            row()
+                .w_full()
+                .flex_wrap()
+                .justify_end()
+                .gap(dp(8.))
+                .child(keep_btn)
+                .child(stop_btn),
+        );
+    crate::access::status_text(
+        div().w_full().flex_shrink_0().child(banner),
+        &alert_text,
+        true,
+    )
+}
+
 type DialogContent = Rc<dyn Fn(&Workspace, &Context<Workspace>) -> Div>;
 type Submit = Rc<dyn Fn(&mut Workspace, Vec<String>, &mut Window, &mut Context<Workspace>)>;
 struct Discard {
@@ -75,6 +252,7 @@ struct Dialog {
     cancel: Option<Box<dyn FnOnce()>>,
     guard: Option<(SharedString, Vec<String>)>,
     discard: Option<Discard>,
+    close_guard: Option<CloseGuard>,
     return_focus: Option<FocusHandle>,
     busy: bool,
     problem: Option<SharedString>,
@@ -362,6 +540,7 @@ impl Workspace {
             submit: Rc::new(submit),
             guard: None,
             discard: None,
+            close_guard: None,
             return_focus,
             extra: None,
             show_fields: true,
@@ -437,6 +616,31 @@ impl Workspace {
             dialog.cancel = Some(Box::new(cancel));
         }
     }
+    pub(crate) fn dialog_close_guard(&mut self, spec: CloseGuardSpec) {
+        if let Some(dialog) = self.ui.dialog.as_mut() {
+            dialog.close_guard = Some(CloseGuard {
+                spec,
+                state: CancelConfirm::default(),
+                return_focus: None,
+            });
+        }
+    }
+    fn close_guard_active(&self) -> bool {
+        self.ui
+            .dialog
+            .as_ref()
+            .and_then(|d| d.close_guard.as_ref())
+            .is_some_and(|g| (g.spec.active)(self))
+    }
+    pub(crate) fn sync_close_guard(&mut self, cx: &mut Context<Self>) {
+        let active = self.close_guard_active();
+        if let Some(guard) = self.ui.dialog.as_mut().and_then(|d| d.close_guard.as_mut())
+            && guard.state.sync_active(active)
+        {
+            guard.return_focus = None;
+            cx.notify();
+        }
+    }
     pub fn confirmed(&mut self, cx: &mut Context<Self>) {
         if let Some(mut dialog) = self.ui.dialog.take() {
             dialog.cancel = None;
@@ -471,7 +675,8 @@ impl Workspace {
         {
             return true;
         }
-        if self.draft_changed(cx) {
+        let guard_active = self.close_guard_active();
+        if guard_active || self.draft_changed(cx) {
             self.ui.quit_requested = true;
             cx.notify();
             return true;
@@ -481,7 +686,96 @@ impl Workspace {
 
     pub(crate) fn check_dialog_quit(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         if std::mem::take(&mut self.ui.quit_requested) {
-            self.ask_discard(true, w, cx);
+            if self.close_guard_active() {
+                self.request_close_guard(true, w, cx);
+            } else {
+                self.ask_discard(true, w, cx);
+            }
+        }
+    }
+
+    fn request_close_guard(&mut self, quit: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let focused = window.focused(cx);
+        if let Some(guard) = self.ui.dialog.as_mut().and_then(|d| d.close_guard.as_mut()) {
+            if guard.state.request(quit) {
+                guard.return_focus = focused;
+                window.focus(&self.focus);
+            }
+            cx.notify();
+        }
+    }
+
+    fn dismiss_close_guard(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let restore = self
+            .ui
+            .dialog
+            .as_mut()
+            .and_then(|d| d.close_guard.as_mut())
+            .and_then(|g| {
+                g.state.dismiss();
+                g.return_focus.take()
+            });
+        window.focus(restore.as_ref().unwrap_or(&self.focus));
+        cx.notify();
+    }
+
+    fn confirm_close_guard(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.close_guard_active() {
+            self.sync_close_guard(cx);
+            return;
+        }
+        let quit = self
+            .ui
+            .dialog
+            .as_mut()
+            .and_then(|d| d.close_guard.as_mut())
+            .map(|g| {
+                let quit = g.state.quit_after_stop;
+                g.state.dismiss();
+                quit
+            })
+            .unwrap_or(false);
+        self.stop_close_guard(quit, window, cx);
+    }
+
+    fn activate_close_guard_choice(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let active = self.close_guard_active();
+        let outcome = self
+            .ui
+            .dialog
+            .as_mut()
+            .and_then(|d| d.close_guard.as_mut())
+            .and_then(|g| {
+                if g.state.sync_active(active) {
+                    g.return_focus = None;
+                    None
+                } else {
+                    g.state.confirm_choice()
+                }
+            });
+        match outcome {
+            Some((CancelChoice::Keep, _)) => self.dismiss_close_guard(window, cx),
+            Some((CancelChoice::Stop, quit)) => self.stop_close_guard(quit, window, cx),
+            None => {
+                if !active {
+                    cx.notify();
+                }
+            }
+        }
+    }
+
+    fn stop_close_guard(&mut self, quit: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let on_stop = self
+            .ui
+            .dialog
+            .as_ref()
+            .and_then(|d| d.close_guard.as_ref())
+            .map(|g| g.spec.on_stop.clone());
+        if let Some(on_stop) = on_stop {
+            on_stop(self, window, cx);
+        }
+        if quit && !self.has_dialog() {
+            self.request_quit(cx);
         }
     }
 
@@ -501,6 +795,16 @@ impl Workspace {
             return self.close_style_editor(false, window, cx);
         }
         if self.ui.dialog.as_ref().is_some_and(|modal| modal.busy) {
+            return;
+        }
+        let guard_active = self.close_guard_active();
+        if let Some(guard) = self.ui.dialog.as_mut().and_then(|d| d.close_guard.as_mut())
+            && guard.state.sync_active(guard_active)
+        {
+            guard.return_focus = None;
+        }
+        if guard_active {
+            self.request_close_guard(false, window, cx);
             return;
         }
         if let Some(discard) = self.ui.dialog.as_mut().and_then(|d| d.discard.take()) {
@@ -589,6 +893,13 @@ impl Workspace {
             if quit {
                 self.request_quit(cx);
             }
+            return;
+        }
+        if dialog
+            .close_guard
+            .as_ref()
+            .is_some_and(|g| g.state.prompting && (g.spec.active)(self))
+        {
             return;
         }
         if !dialog.can_submit {
@@ -712,6 +1023,11 @@ impl Workspace {
                 ),
             }
         });
+        let show_close_guard = !discarding
+            && dialog
+                .close_guard
+                .as_ref()
+                .is_some_and(|g| g.state.prompting && (g.spec.active)(self));
         let panel = col()
             .id("dialog-panel")
             .occlude()
@@ -753,6 +1069,24 @@ impl Workspace {
                             }),
                     ),
             )
+            .when(show_close_guard, |d| {
+                let Some(guard) = dialog.close_guard.as_ref() else {
+                    return d;
+                };
+                d.child(warning_banner(
+                    p,
+                    ("dialog-close-guard", self.modal_id()),
+                    guard.spec.title.clone(),
+                    guard.spec.message.clone(),
+                    "dialog-guard-keep",
+                    guard.spec.keep_label.clone(),
+                    "dialog-guard-stop",
+                    guard.spec.stop_label.clone(),
+                    guard.state.choice,
+                    self.click(cx, |s, w, cx| s.dismiss_close_guard(w, cx)),
+                    self.click(cx, |s, w, cx| s.confirm_close_guard(w, cx)),
+                ))
+            })
             .child(body)
             .child(
                 col()
@@ -761,6 +1095,7 @@ impl Workspace {
                     .children(problem_slot)
                     .child(
                         row()
+                            .flex_wrap()
                             .gap(dp(9.))
                             .justify_end()
                             .flex_shrink_0()
@@ -885,6 +1220,48 @@ impl Workspace {
             return;
         }
         if self.has_dialog() {
+            let close_guard_active = self.close_guard_active();
+            let mut cleared_guard_focus = None;
+            let close_guard_prompting =
+                if let Some(guard) = self.ui.dialog.as_mut().and_then(|d| d.close_guard.as_mut())
+                {
+                    if guard.state.sync_active(close_guard_active) {
+                        cleared_guard_focus = guard.return_focus.take();
+                    }
+                    guard.state.prompting && close_guard_active
+                } else {
+                    false
+                };
+            if let Some(restore) = cleared_guard_focus {
+                window.focus(&restore);
+                cx.notify();
+            }
+            if close_guard_prompting {
+                if key == "escape" {
+                    // Only an explicit choice can dismiss this question.
+                    cx.stop_propagation();
+                } else if matches!(key, "tab" | "left" | "right")
+                    && !cmd
+                    && !e.keystroke.modifiers.alt
+                {
+                    if let Some(guard) =
+                        self.ui.dialog.as_mut().and_then(|d| d.close_guard.as_mut())
+                    {
+                        guard.state.toggle();
+                        cx.notify();
+                    }
+                    cx.stop_propagation();
+                } else if matches!(key, "enter" | "space" | " ")
+                    && !e.is_held
+                    && !cmd
+                    && !e.keystroke.modifiers.alt
+                    && !e.keystroke.modifiers.control
+                {
+                    self.activate_close_guard_choice(window, cx);
+                    cx.stop_propagation();
+                }
+                return;
+            }
             if key == "escape" {
                 self.cancel_dialog(window, cx);
                 cx.stop_propagation();
@@ -1246,5 +1623,74 @@ impl Workspace {
             }),
         }
         .into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{CancelChoice, CancelConfirm};
+
+    #[test]
+    fn cancel_confirm_defaults_to_keep_and_ignores_repeated_accidental_requests() {
+        let mut guard = CancelConfirm::default();
+        assert!(!guard.prompting);
+        assert_eq!(guard.choice, CancelChoice::Keep);
+        assert_eq!(guard.confirm_choice(), None);
+
+        // First accidental backdrop/Esc/close opens inline prompt with safe default (Keep).
+        assert!(guard.request(false));
+        assert!(guard.prompting);
+        assert_eq!(guard.choice, CancelChoice::Keep);
+        assert!(!guard.quit_after_stop);
+
+        // Repeated click while warning is open must not flip choice or cancel.
+        assert!(!guard.request(false));
+        assert!(guard.prompting);
+        assert_eq!(guard.choice, CancelChoice::Keep);
+
+        // Quit request while already prompting preserves quit flag without cancelling.
+        assert!(!guard.request(true));
+        assert!(guard.prompting);
+        assert!(guard.quit_after_stop);
+        assert_eq!(guard.choice, CancelChoice::Keep);
+
+        // Confirming Keep clears quit_after_stop and returns Keep without stopping.
+        assert_eq!(guard.confirm_choice(), Some((CancelChoice::Keep, false)));
+        assert!(!guard.prompting);
+        assert!(!guard.quit_after_stop);
+    }
+
+    #[test]
+    fn cancel_confirm_keyboard_toggle_stop_and_inactive_sync() {
+        let mut guard = CancelConfirm::default();
+        assert!(guard.request(true));
+        guard.toggle();
+        assert_eq!(guard.choice, CancelChoice::Stop);
+
+        // Toggling back to Keep stays safe.
+        guard.toggle();
+        assert_eq!(guard.choice, CancelChoice::Keep);
+
+        // Explicitly moving to Stop and confirming reports Stop + quit flag.
+        guard.toggle();
+        assert_eq!(guard.confirm_choice(), Some((CancelChoice::Stop, true)));
+        assert!(!guard.prompting);
+        assert_eq!(guard.choice, CancelChoice::Keep);
+
+        // Dismiss (Esc on warning) always clears state safely.
+        assert!(guard.request(true));
+        guard.toggle();
+        guard.dismiss();
+        assert!(!guard.prompting);
+        assert!(!guard.quit_after_stop);
+        assert_eq!(guard.choice, CancelChoice::Keep);
+
+        // If flow finishes/expires/errors while warning is visible, sync_active hides it.
+        assert!(guard.request(false));
+        assert!(!guard.sync_active(true));
+        assert!(guard.prompting);
+        assert!(guard.sync_active(false));
+        assert!(!guard.prompting);
+        assert!(!guard.sync_active(false));
     }
 }

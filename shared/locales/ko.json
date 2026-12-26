@@ -84,6 +84,8 @@
     "description": "지원되는 텍스트 다듬기와 번역에 ChatGPT 요금제 또는 크레딧을 사용합니다. 음성 인식은 기존 서비스를 사용하며 한도에 도달해도 API 키로 자동 전환하지 않습니다.",
     "account": "ChatGPT 계정",
     "cancel": "로그인 취소",
+    "cancelConfirmTitle": "ChatGPT 로그인을 취소할까요?",
+    "cancelConfirmBody": "중단하면 현재 브라우저 인증이 종료됩니다. 로그인을 계속할 수도 있습니다.",
     "enableUsage": "요금제 사용 허용",
     "reauthorize": "다시 로그인",
     "addAccount": "계정 또는 워크스페이스 추가",
@@ -859,7 +861,14 @@
       "closeBtn": "닫기",
       "loginBtn": "로그인",
       "loginTooltip": "GitHub로 로그인",
-      "reloginTooltip": "다시 로그인 / 계정 전환(현재 @{{login}})"
+      "reloginTooltip": "다시 로그인 / 계정 전환(현재 @{{login}})",
+      "cancelConfirmTitle": "GitHub 로그인을 취소할까요?",
+      "cancelConfirmBody": "지금 닫으면 현재 디바이스 코드가 무효화되고 인증 대기가 중단됩니다. 로그인을 계속할 수도 있습니다.",
+      "cancelConfirmKeep": "로그인 계속",
+      "cancelConfirmStop": "로그인 취소",
+      "expiresIn": "남은 시간 {{time}}",
+      "denied": "GitHub 인증이 거부되었습니다. 새 코드를 생성해 다시 시도하세요.",
+      "cancelled": "GitHub 로그인이 취소되었습니다."
     },
     "modal": {
       "loggedIn": "현재 로그인 ID — 설정 → 녹음 → 마켓에서 변경",
@@ -3142,7 +3151,17 @@
     "selectFor": "{{name}}의 스타일 팩",
     "empty": "앱에서 받아쓰기를 완료하면 여기에서 설정할 수 있습니다.",
     "clearHistory": "앱 기록 지우기",
-    "clearConfirm": "받아쓰기에 사용한 앱 기록을 지웁니다. 스타일을 지정한 앱과 설정은 유지됩니다."
+    "clearConfirm": "받아쓰기에 사용한 앱 기록을 지웁니다. 스타일을 지정한 앱과 설정은 유지됩니다.",
+    "currentDefault": "현재 기본값",
+    "currentDefaultHint": "앱이나 카테고리 규칙이 없을 때 사용",
+    "configuredRules": "적용 중인 규칙",
+    "configuredEmpty": "설정된 앱 또는 카테고리 규칙이 없습니다",
+    "searchAndAdd": "검색하여 추가",
+    "searchPlaceholder": "앱 또는 카테고리 검색",
+    "scopeAll": "전체",
+    "configuredBadge": "설정됨",
+    "showMoreApps": "나머지 {{count}}개 표시",
+    "backToRules": "자동 스타일로 돌아가기"
   },
   "historyLearning": {
     "title": "수정하고 학습",

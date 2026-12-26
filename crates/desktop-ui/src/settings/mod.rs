@@ -291,6 +291,9 @@ impl Workspace {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
+        if self.siwc_cancel_key(key, cmd, cx) {
+            return true;
+        }
         if cmd && key == "f" && self.settings.section == "shortcuts" {
             self.focus_input("settings-filter", w, cx);
             return true;

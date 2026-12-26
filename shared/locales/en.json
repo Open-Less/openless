@@ -84,6 +84,8 @@
     "description": "Eligible text polishing and translation use your ChatGPT plan or credits. ASR keeps its existing provider. Usage limits never switch you to an API key automatically.",
     "account": "ChatGPT account",
     "cancel": "Cancel sign-in",
+    "cancelConfirmTitle": "Cancel ChatGPT sign-in?",
+    "cancelConfirmBody": "Stopping now ends the current browser authorization. You can continue signing in.",
     "enableUsage": "Enable plan usage",
     "reauthorize": "Sign in again",
     "addAccount": "Add account or workspace",
@@ -859,7 +861,14 @@
       "closeBtn": "Close",
       "loginBtn": "Sign in",
       "loginTooltip": "Sign in with GitHub",
-      "reloginTooltip": "Click to re-sign-in / switch account (current @{{login}})"
+      "reloginTooltip": "Click to re-sign-in / switch account (current @{{login}})",
+      "cancelConfirmTitle": "Cancel GitHub sign-in?",
+      "cancelConfirmBody": "Closing now invalidates this device code and stops waiting for authorization. You can continue signing in.",
+      "cancelConfirmKeep": "Continue signing in",
+      "cancelConfirmStop": "Cancel sign-in",
+      "expiresIn": "Expires in {{time}}",
+      "denied": "GitHub authorization was denied. Generate a new code to try again.",
+      "cancelled": "GitHub sign-in was cancelled."
     },
     "modal": {
       "loggedIn": "Current sign-in identity — change in Settings → Recording → Marketplace",
@@ -3142,7 +3151,17 @@
     "selectFor": "Style pack for {{name}}",
     "empty": "Dictate into an app to configure it here.",
     "clearHistory": "Clear app history",
-    "clearConfirm": "Clear the list of apps used for dictation. Apps with assigned styles stay listed and keep their assignments."
+    "clearConfirm": "Clear the list of apps used for dictation. Apps with assigned styles stay listed and keep their assignments.",
+    "currentDefault": "Current default",
+    "currentDefaultHint": "Used when no app or category rule matches",
+    "configuredRules": "Active rules",
+    "configuredEmpty": "No app or category rules configured",
+    "searchAndAdd": "Search and add",
+    "searchPlaceholder": "Search apps or categories",
+    "scopeAll": "All",
+    "configuredBadge": "Configured",
+    "showMoreApps": "Show {{count}} more",
+    "backToRules": "Back to automatic styles"
   },
   "historyLearning": {
     "title": "Correct and learn",

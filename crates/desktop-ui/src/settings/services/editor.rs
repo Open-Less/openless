@@ -224,6 +224,7 @@ pub(super) struct Editor {
     pub pending: bool,
     pub saving: bool,
     pub siwc: Option<openless_core::siwc::SiwcStatus>,
+    pub siwc_auth: super::account::SiwcAuthState,
     pub notice: Option<(SharedString, bool)>,
     pub json_reset: Option<&'static str>,
 
@@ -313,6 +314,7 @@ impl Editor {
             touched: false,
             saved,
             siwc,
+            siwc_auth: Default::default(),
             problem: None,
             fields: Default::default(),
             models: vec![],
