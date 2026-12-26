@@ -154,6 +154,10 @@ for (const wfName of workflowFiles) {
     assert.equal(jobs['core-tests'].steps[restoreSyncIdx].uses, 'actions/cache/restore@v5');
     const saveSyncStep = jobs['core-tests'].steps.find((step) => step.name === 'Save cached cloud-sync test server binary');
     assert.equal(saveSyncStep?.uses, 'actions/cache/save@v5');
+    const restoreSync = jobs['core-tests'].steps[restoreSyncIdx].with;
+    assert.equal(restoreSync.key, '${{ steps.cloud_sync_cache_key.outputs.key }}');
+    assert.equal(saveSyncStep.with.key, restoreSync.key, 'cache save must use the resolved submodule and compiler key');
+    assert.equal(saveSyncStep.with.path, restoreSync.path, 'save the same pinned server checked by the clients');
     assert.match(String(saveSyncStep?.if ?? ''), /github\.event_name != 'pull_request'/);
     const installDenyStep = jobs.arch.steps.find((step) => step.run?.includes('cargo install --locked cargo-deny'));
     assert.match(installDenyStep?.run ?? '', /sha256sum -c -/, 'prebuilt cargo-deny must verify pinned SHA-256 before extraction');

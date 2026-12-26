@@ -569,7 +569,7 @@ jobs:
         continue-on-error: true
         with:
           path: services/cloud-sync/target/release/openless-cloud-sync
-          key: ${{ steps.cloud_sync_cache.outputs.key }}
+          key: ${{ steps.cloud_sync_cache_key.outputs.key }}
 
       - uses: ./.github/actions/save-rust-target-cache
         with:
