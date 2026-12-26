@@ -9,6 +9,7 @@ import secrets
 import sqlite3
 import subprocess
 import sys
+import tempfile
 import time
 import wave
 
@@ -103,12 +104,25 @@ def test_keychain(executable, home, upgrade):
         return result.stdout.strip().strip('"')
 
     def verify(expected=""):
-        if upgrade:
-            raw = security("find-generic-password", *account, "-w", keychain)
-            saved = json.loads(raw)
-            assert saved["web_search"] == marker, "unrelated synthetic credential changed"
-            return saved["active"]["asr"] == expected
-        return True
+        if not upgrade:
+            return True
+        # Updating the password can replace its signing partitions. Inspect a
+        # private copy so the observer never grants the app access on restart.
+        assert keychain.is_file() and not keychain.is_symlink()
+        original = keychain.read_bytes()
+        with tempfile.TemporaryDirectory(prefix="openless-qa-view-", dir=folder) as temp:
+            view = Path(temp) / "observer.keychain-db"
+            with view.open("xb") as out:
+                out.write(original)
+            view.chmod(0o600)
+            assert not view.samefile(keychain)
+            security("set-generic-password-partition-list", *account,
+                     "-S", "apple-tool:", "-k", password, view)
+            saved = json.loads(security("find-generic-password", *account, "-w", view))
+        assert keychain.read_bytes() == original, "observer changed the application's keychain"
+        assert Path(security("default-keychain", "-d", "user")).samefile(keychain)
+        assert saved["web_search"] == marker, "unrelated synthetic credential changed"
+        return saved["active"]["asr"] == expected
 
     previous = security("default-keychain", "-d", "user")
     assert not previous or Path(previous).is_file()
@@ -227,6 +241,8 @@ def main(executable, root):
                 if fixture:
                     assert startup_state(log)["single_item"], "application did not load the synthetic item"
                 assert verify_credentials(), "retired credential selection returned after exit"
+                if fixture:
+                    print("PASS: checked persisted synthetic item without modifying the application keychain")
                 with closing(sqlite3.connect(database.as_uri() + "?mode=ro", uri=True)) as db:
                     assert db.execute("PRAGMA integrity_check").fetchone() == ("ok",)
                     assert not db.execute("PRAGMA foreign_key_check").fetchall()
