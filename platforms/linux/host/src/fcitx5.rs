@@ -620,16 +620,92 @@ pub(crate) fn focused_input_program() -> Option<String> {
     send_string_message_with_timeout("GetFocusedInputProgram", |message| message, Duration::from_millis(150)).ok()
 }
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct Fcitx5TextInserter {
     clipboard_fallback: bool,
     bound: Option<std::sync::Arc<FcitxTargetLease>>,
+    #[cfg(target_os = "linux")]
+    access: Option<std::sync::Arc<crate::TextAccess>>,
 }
 
-#[derive(Debug)]
-struct FcitxTargetLease { id: openless_core::SessionId, ticket: String, program: String, captured: std::sync::atomic::AtomicBool, released: std::sync::atomic::AtomicBool }
+impl std::fmt::Debug for Fcitx5TextInserter {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Fcitx5TextInserter")
+            .field("clipboard_fallback", &self.clipboard_fallback)
+            .field("bound", &self.bound.is_some())
+            .finish_non_exhaustive()
+    }
+}
+
+struct FcitxTargetLease {
+    id: openless_core::SessionId,
+    ticket: String,
+    program: String,
+    captured: bool,
+    released: std::sync::atomic::AtomicBool,
+    #[cfg(target_os = "linux")]
+    editor: Option<crate::text_access::InsertionTarget>,
+}
+
 impl FcitxTargetLease {
-    fn new(id: openless_core::SessionId) -> Self { Self { id, ticket: id.to_string(), program: String::new(), captured: std::sync::atomic::AtomicBool::new(false), released: std::sync::atomic::AtomicBool::new(false) } }
+    fn new(id: openless_core::SessionId) -> Self {
+        Self {
+            id,
+            ticket: id.to_string(),
+            program: String::new(),
+            captured: false,
+            released: false.into(),
+            #[cfg(target_os = "linux")]
+            editor: None,
+        }
+    }
+
+    // Scintilla in Geany replays an IM commit one character at a time,
+    // inserting the previous indentation again at every line break.
+    fn needs_range_edit(&self) -> bool {
+        self.program == "geany"
+    }
+
+    #[cfg(target_os = "linux")]
+    fn capture(mut self, method: &str, access: Option<&crate::TextAccess>) -> Self {
+        self.captured = send_bool_message_with_timeout(
+            method,
+            |message| message.append1(self.ticket.clone()),
+            Duration::from_millis(150),
+        ).unwrap_or(false);
+        if self.captured {
+            self.program = self.target_program().unwrap_or_default();
+            if self.needs_range_edit() {
+                self.editor = access
+                    .and_then(|access| access.capture_insertion().ok())
+                    .filter(|field| field.program() == self.program);
+            }
+        }
+        self
+    }
+
+    #[cfg(target_os = "linux")]
+    fn target_program(&self) -> Result<String, BackendError> {
+        send_string_message("DictationTargetProgram", |message| message.append1(self.ticket.clone()))
+    }
+
+    #[cfg(target_os = "linux")]
+    fn insert_block(
+        &self,
+        text: &str,
+        cancelled: &std::sync::atomic::AtomicBool,
+    ) -> Result<InsertOutcome, BackendError> {
+        let editor = self.editor.as_ref().ok_or_else(|| BackendError::new(
+            BackendErrorCode::Unsupported,
+            "Enable Linux text access and focus the editor to preserve multiline indentation",
+        ))?;
+        if self.target_program()? != self.program {
+            return Err(BackendError::new(BackendErrorCode::Cancelled, "The original editor lost focus"));
+        }
+        editor.insert(text, cancelled)?;
+        Ok(InsertOutcome::Inserted)
+    }
+
     fn claim_release(&self) -> Option<String> { (!self.released.swap(true, std::sync::atomic::Ordering::AcqRel)).then(|| self.ticket.clone()) }
 }
 impl crate::host_context::SurroundingReader for FcitxTargetLease {
@@ -659,19 +735,27 @@ impl Drop for FcitxTargetLease {
 
 impl Fcitx5TextInserter {
     pub fn new(clipboard_fallback: bool) -> Self {
-        Self { clipboard_fallback, bound: None }
+        Self {
+            clipboard_fallback,
+            bound: None,
+            #[cfg(target_os = "linux")]
+            access: None,
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(crate) fn with_text_access(access: std::sync::Arc<crate::TextAccess>) -> Self {
+        Self { access: Some(access), ..Self::new(false) }
     }
 }
 
 impl TextInserter for Fcitx5TextInserter {
     fn capture_target_for_session(&self, session_id: openless_core::SessionId) -> Option<openless_core::CapturedTextTarget> {
-        let mut lease = FcitxTargetLease::new(session_id);
+        let lease = FcitxTargetLease::new(session_id);
         #[cfg(target_os = "linux")]
-        {
-            let captured = send_bool_message_with_timeout("CaptureFocusedDictationTarget", |message| message.append1(lease.ticket.clone()), Duration::from_millis(150)).unwrap_or(false);
-            if !captured { return None; }
-            lease.captured.store(true, std::sync::atomic::Ordering::Release);
-            lease.program = send_string_message("DictationTargetProgram", |message| message.append1(lease.ticket.clone())).unwrap_or_default();
+        let lease = lease.capture("CaptureFocusedDictationTarget", self.access.as_deref());
+        if !lease.captured {
+            return None;
         }
         let app = linux_input_app(&lease.program);
         let target = std::sync::Arc::new(lease);
@@ -695,22 +779,22 @@ impl TextInserter for Fcitx5TextInserter {
             return Box::pin(async { Err(BackendError::new(BackendErrorCode::InvalidState, "captured Fcitx target is no longer current for this session")) });
         }
         let clipboard_fallback = self.clipboard_fallback;
-        let pre_captured = self.bound.is_some();
-        let target = self.bound.clone().unwrap_or_else(|| std::sync::Arc::new(FcitxTargetLease::new(session_id)));
+        let bound = self.bound.clone();
+        #[cfg(target_os = "linux")]
+        let access = self.access.clone();
         Box::pin(async move {
+            let target = match bound {
+                Some(target) => target,
+                None => {
+                    let lease = FcitxTargetLease::new(session_id);
+                    #[cfg(target_os = "linux")]
+                    let lease = tokio::task::spawn_blocking(move || {
+                        lease.capture("CaptureDictationTarget", access.as_deref())
+                    }).await.map_err(|error| platform_error(error.to_string()))?;
+                    std::sync::Arc::new(lease)
+                }
+            };
             let ticket = target.ticket.clone();
-            #[cfg(target_os = "linux")]
-            if !pre_captured {
-                let capture_ticket = ticket.clone();
-                let capture_owner = target.clone();
-                let _ = tokio::task::spawn_blocking(move || {
-                    let captured = send_bool_message("CaptureDictationTarget", |message| {
-                        message.append1(capture_ticket)
-                    }).unwrap_or(false);
-                    capture_owner.captured.store(captured, std::sync::atomic::Ordering::Release);
-                })
-                .await;
-            }
             Ok(std::sync::Arc::new(Fcitx5InsertionSession {
                 clipboard_fallback,
                 ticket,
@@ -750,7 +834,10 @@ impl Fcitx5InsertionSession {
         let mut uncertainty = self.delivery.lock().await;
         if let Some(error) = uncertainty.as_ref() { return Err(error.clone()); }
         if self.closed.load(std::sync::atomic::Ordering::Acquire) || self.target.released.load(std::sync::atomic::Ordering::Acquire) { return Err(BackendError::new(BackendErrorCode::Cancelled, "Fcitx insertion session is closed")); }
-        if !self.target.captured.load(std::sync::atomic::Ordering::Acquire) { return Err(BackendError::new(BackendErrorCode::Unsupported, "original Fcitx target was not captured")); }
+        if !self.target.captured { return Err(BackendError::new(BackendErrorCode::Unsupported, "original Fcitx target was not captured")); }
+        if self.target.needs_range_edit() {
+            return Ok(InsertWriteResult { written_chars: 0 });
+        }
         #[cfg(target_os = "linux")]
         {
             let expected = text.chars().count();
@@ -786,13 +873,22 @@ impl Fcitx5InsertionSession {
 
     async fn insert_or_copy(&self, text: String) -> Result<InsertOutcome, BackendError> {
         if self.target.released.load(std::sync::atomic::Ordering::Acquire) { return Err(BackendError::new(BackendErrorCode::Cancelled, "Fcitx target is released")); }
-        if !self.target.captured.load(std::sync::atomic::Ordering::Acquire) {
+        if !self.target.captured {
             return if self.clipboard_fallback { self.copy_only(text).await } else { Err(BackendError::new(BackendErrorCode::Cancelled, "original Fcitx target was not captured")) };
         }
         let clipboard_fallback = self.clipboard_fallback;
         Box::pin(async move {
             #[cfg(target_os = "linux")]
             {
+                if self.target.needs_range_edit() && text.contains(['\n', '\r']) {
+                    let target = self.target.clone();
+                    let cancelled = self.cancelled.clone();
+                    // A range edit has its own postimage. Never follow it with an
+                    // IM commit, a clipboard replay or an unverified Return.
+                    return tokio::task::spawn_blocking(move || target.insert_block(&text, &cancelled))
+                        .await
+                        .unwrap_or_else(|error| Err(unknown_write(error)));
+                }
                 let insertion_text = text.clone();
                 let ticket = self.ticket.clone();
                 let restore = self.restore_clipboard;
@@ -852,7 +948,12 @@ impl TextInsertionSession for Fcitx5InsertionSession {
         true
     }
 
-    fn supports_streaming(&self) -> bool { !self.references_enabled && self.target.captured.load(std::sync::atomic::Ordering::Acquire) && !self.target.released.load(std::sync::atomic::Ordering::Acquire) }
+    fn supports_streaming(&self) -> bool {
+        !self.references_enabled
+            && self.target.captured
+            && !self.target.needs_range_edit()
+            && !self.target.released.load(std::sync::atomic::Ordering::Acquire)
+    }
     fn write(&self, text: String) -> BoxFuture<'static, Result<InsertWriteResult, BackendError>> {
         let session = self.clone();
         Box::pin(async move { session.write_chunk(text).await })
@@ -1953,10 +2054,12 @@ mod tests {
             while server_running.load(Ordering::Acquire) { connection.process(Duration::from_millis(20)).unwrap(); }
         });
         started.recv_timeout(Duration::from_secs(2)).unwrap();
-        for streaming in [false, true] {
-            let target = Arc::new(FcitxTargetLease::new(openless_core::SessionId::new()));
-            target.captured.store(true, Ordering::Release);
-            let session = Fcitx5InsertionSession {
+        let session_for = |program: &str| {
+            let mut lease = FcitxTargetLease::new(openless_core::SessionId::new());
+            lease.captured = true;
+            lease.program = program.to_owned();
+            let target = Arc::new(lease);
+            Fcitx5InsertionSession {
                 clipboard_fallback: true,
                 ticket: target.ticket.clone(),
                 target,
@@ -1968,7 +2071,18 @@ mod tests {
                 whole_text_inserted_cleanly: Arc::default(),
                 return_sent: Arc::default(),
                 delivery: Default::default(),
-            };
+            }
+        };
+        let editor = session_for("geany");
+        assert!(!editor.supports_streaming());
+        assert_eq!(editor.write("part".into()).await.unwrap().written_chars, 0);
+        let error = editor.finish("ident\n    next_line".into()).await.unwrap_err();
+        assert_eq!(error.code, BackendErrorCode::Unsupported);
+        assert_eq!(commits.load(Ordering::SeqCst), 0);
+        assert_eq!(copies.load(Ordering::SeqCst), 0);
+        for streaming in [false, true] {
+            let session = session_for("xfce4-terminal");
+            assert!(session.supports_streaming());
             let before = commits.load(Ordering::SeqCst);
             if streaming {
                 assert_eq!(session.write("first chunk".into()).await.unwrap_err().code, BackendErrorCode::OutcomeUnknown);

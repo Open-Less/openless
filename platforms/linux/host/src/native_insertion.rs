@@ -30,7 +30,7 @@ pub struct LinuxTextInserter {
 impl LinuxTextInserter {
     pub fn new(accessibility: Arc<TextAccess>) -> Self {
         Self {
-            fcitx: Fcitx5TextInserter::new(false),
+            fcitx: Fcitx5TextInserter::with_text_access(accessibility.clone()),
             accessibility,
         }
     }

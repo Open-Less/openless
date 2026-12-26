@@ -1078,6 +1078,10 @@ impl openless_core::ports::HostContextAdapter for InsertionTarget {
 }
 
 impl InsertionTarget {
+    pub(crate) fn program(&self) -> &str {
+        &self.target.program
+    }
+
     pub(crate) fn insert(&self, text: &str, cancelled: &AtomicBool) -> Result<(), BackendError> {
         let (target, position) = self.access.insertion_position(&self.target.field)?;
         if position != self.position {
@@ -1109,13 +1113,27 @@ impl InsertionTarget {
             return Err(unavailable());
         }
         let proxy = target.proxy();
-        let count: i32 = proxy
-            .get(TEXT, "CharacterCount")
-            .map_err(|_| write_unknown())?;
         let (inserted,): (String,) = proxy
             .method_call(TEXT, "GetText", (self.position.caret, end))
             .map_err(|_| write_unknown())?;
-        if count != next_count || inserted != text {
+        let position = target.position().map_err(|_| write_unknown())?;
+        if position.count != next_count || position.selection.is_some() || inserted != text {
+            return Err(write_unknown());
+        }
+        target.validate_focus().map_err(|_| write_unknown())?;
+        if position.caret == end {
+            return Ok(());
+        }
+        // Some editable controls insert a range without advancing the caret.
+        // Never move a new selection or a caret the user already moved.
+        if position.caret != self.position.caret || cancelled.load(Ordering::Acquire) {
+            return Err(write_unknown());
+        }
+        let (moved,): (bool,) = proxy
+            .method_call(TEXT, "SetCaretOffset", (end,))
+            .map_err(|_| write_unknown())?;
+        let expected = Position { caret: end, ..position };
+        if !moved || target.position().map_err(|_| write_unknown())? != expected {
             return Err(write_unknown());
         }
         target.validate_focus().map_err(|_| write_unknown())

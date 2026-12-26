@@ -51,6 +51,7 @@ struct Field {
     focused: bool,
     selection: Option<(i32, i32)>,
     lost_reply: bool,
+    keep_caret_on_insert: bool,
     a11y_enabled: bool,
     tray_host_registered: bool,
     list_dictation_only: bool,
@@ -150,6 +151,7 @@ fn service_child() {
         focused: false,
         selection: None,
         lost_reply: false,
+        keep_caret_on_insert: false,
         a11y_enabled: true,
         tray_host_registered: true,
         list_dictation_only: false,
@@ -398,6 +400,13 @@ fn service_child() {
                 ("org.a11y.atspi.Text", "GetNSelections") => message
                     .method_return()
                     .append1(i32::from(field.selection.is_some())),
+                ("org.a11y.atspi.Text", "SetCaretOffset") => {
+                    let next: i32 = message.read1().unwrap();
+                    assert!((0..=field.text.chars().count() as i32).contains(&next));
+                    assert!(field.focused && field.selection.is_none());
+                    field.caret = next;
+                    message.method_return().append1(true)
+                }
                 ("org.a11y.atspi.Text", "GetSelection") => {
                     let (start, end) = field.selection.unwrap();
                     message.method_return().append2(start, end)
@@ -420,7 +429,9 @@ fn service_child() {
                     assert_eq!(length, text.len() as i32);
                     let at = offset(&field.text, position);
                     field.text.insert_str(at, &text);
-                    field.caret = position + text.chars().count() as i32;
+                    if !std::mem::take(&mut field.keep_caret_on_insert) {
+                        field.caret = position + text.chars().count() as i32;
+                    }
                     field.writes += 1;
                     if std::mem::take(&mut field.lost_reply) {
                         return true;
@@ -476,6 +487,11 @@ fn service_child() {
                         .unwrap();
                     message.method_return()
                 }
+                (CONTROL, "KeepNextCaret") => {
+                    field.keep_caret_on_insert = true;
+                    message.method_return()
+                }
+                (CONTROL, "Caret") => message.method_return().append1(field.caret),
                 (CONTROL, "SetText") => {
                     field.text = message.read1().unwrap();
                     field.caret = field.text.chars().count() as i32;
@@ -817,11 +833,25 @@ async fn client_child() {
         .await
         .unwrap();
     assert!(!session.supports_streaming());
+    let _: () = proxy.method_call(CONTROL, "KeepNextCaret", ()).unwrap();
     session.finish(" 加入 Unicode".into()).await.unwrap();
     let (_, writes, text): (u32, u32, String) = proxy.method_call(CONTROL, "Stats", ()).unwrap();
     assert_eq!(writes, 1);
     assert_eq!(text, "原始 text 加入 Unicode");
+    let (caret,): (i32,) = proxy.method_call(CONTROL, "Caret", ()).unwrap();
+    assert_eq!(caret as usize, text.chars().count());
     assert!(session.finish("duplicate".into()).await.is_err());
+    let id = openless_core::SessionId::new();
+    let next = inserter.capture_target_for_session(id).unwrap();
+    let session = next
+        .inserter
+        .begin(id, Arc::new(openless_core::DictationContext::default()))
+        .await
+        .unwrap();
+    session.finish("\n    next_变量(); 🚀".into()).await.unwrap();
+    let (_, writes, text): (u32, u32, String) = proxy.method_call(CONTROL, "Stats", ()).unwrap();
+    assert_eq!(writes, 2);
+    assert_eq!(text, "原始 text 加入 Unicode\n    next_变量(); 🚀");
     let field = access.capture_field().unwrap();
     let original = field.original().to_string();
     let _: () = proxy
@@ -829,12 +859,12 @@ async fn client_child() {
         .unwrap();
     assert!(field.replace(&original, "must not overwrite").is_err());
     let (_, writes, text): (u32, u32, String) = proxy.method_call(CONTROL, "Stats", ()).unwrap();
-    assert_eq!(writes, 1);
+    assert_eq!(writes, 2);
     assert_eq!(text, "externally modified");
     let field = access.capture_field().unwrap();
     field.replace(field.original(), "完整替换").unwrap();
     let (_, writes, text): (u32, u32, String) = proxy.method_call(CONTROL, "Stats", ()).unwrap();
-    assert_eq!(writes, 2);
+    assert_eq!(writes, 3);
     assert_eq!(text, "完整替换");
     let _: () = proxy
         .method_call(CONTROL, "SetSelection", (1i32, 3i32))
@@ -862,7 +892,7 @@ async fn client_child() {
         );
     }
     let (_, writes, text): (u32, u32, String) = proxy.method_call(CONTROL, "Stats", ()).unwrap();
-    assert_eq!(writes, 4);
+    assert_eq!(writes, 5);
     assert_eq!(text, "🙂替换");
     let revoked = access.capture_field().unwrap();
     let _: () = proxy.method_call(CONTROL, "Blur", ()).unwrap();
