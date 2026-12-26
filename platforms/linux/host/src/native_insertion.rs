@@ -52,12 +52,16 @@ impl TextInserter for LinuxTextInserter {
                 return Some(target);
             }
         }
-        if let Ok(target) = self.accessibility.capture_insertion() {
-            let target = Arc::new(target);
-            return Some(CapturedTextTarget {
-                inserter: Arc::new(FrozenInserter(Some(target.clone()))),
-                host_context: target,
-            });
+        match self.accessibility.capture_insertion() {
+            Ok(target) => {
+                log::debug!("[text-target] froze editable field");
+                let target = Arc::new(target);
+                return Some(CapturedTextTarget {
+                    inserter: Arc::new(FrozenInserter(Some(target.clone()))),
+                    host_context: target,
+                });
+            }
+            Err(error) => log::debug!("[text-target] no frozen field: {:?}", error.code),
         }
         if let Some(target) = second_ime(fcitx_ready,crate::ibus::capture) { return Some(target); }
         if let Some(target) = crate::remote_desktop::capture(&self.accessibility) { return Some(target); }

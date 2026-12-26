@@ -39,6 +39,20 @@ def visible_items():
                     continue
 
 
+def has_record(items, summary):
+    # Each history row is a single pressable AccessKit node. Its label joins
+    # the timestamp, duration, complete first line, style and status with spaces.
+    for label, item in items.items():
+        if f" {summary} " not in f" {label} ":
+            continue
+        try:
+            if item.queryAction().nActions:
+                return True
+        except NotImplementedError:
+            continue
+    return False
+
+
 skipped = False
 nodes = {}
 while time.monotonic() < deadline:
@@ -53,7 +67,7 @@ while time.monotonic() < deadline:
         elif "Locally stored transcripts." in nodes:
             if mode == "empty" and "No dictations yet" in nodes:
                 break
-            if expected and expected in nodes and "No dictations yet" not in nodes:
+            if expected and has_record(nodes, expected) and "No dictations yet" not in nodes:
                 break
     except (GLib.Error, RuntimeError, IndexError):
         # An AccessKit update can replace a node while AT-SPI reads it.
@@ -67,6 +81,6 @@ else:
     raise AssertionError(
         f"History UI did not reach {mode}: {len(nodes)} labels, "
         f"history={'Locally stored transcripts.' in nodes}, "
-        f"empty={'No dictations yet' in nodes}, latest={expected in nodes}"
+        f"empty={'No dictations yet' in nodes}, expected_in_action={bool(expected and has_record(nodes, expected))}"
     )
 print(f"PASS OpenLess history UI: {mode}")

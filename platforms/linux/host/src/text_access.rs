@@ -31,6 +31,15 @@ enum KeyboardGrab {
     Released(Instant),
 }
 
+impl KeyboardGrab {
+    fn active_at(self, now: Instant) -> bool {
+        match self {
+            Self::Held(_) => true,
+            Self::Released(at) => now.saturating_duration_since(at) <= GRAB_RETURN_LIMIT,
+        }
+    }
+}
+
 #[derive(Default, Clone)]
 pub struct TextAccess {
     enabled: Arc<AtomicBool>,
@@ -315,10 +324,15 @@ impl TextAccess {
     }
     pub(crate) fn capture_insertion(&self) -> Result<InsertionTarget, BackendError> {
         let initial = self.target.lock().unwrap().clone().ok_or_else(unavailable)?;
-        let (target, position) = if matches!(initial.grab, Some(KeyboardGrab::Held(_))) {
-            // A keyboard grab reports FocusOut even though the active editor
-            // did not change. Freeze offsets only; never read document content
-            // or perform a write through this unfocused metadata probe.
+        log::debug!(
+            "[text-target] capture editable={} live={} grab={} blurred={}",
+            initial.editable, initial.alive.load(Ordering::Acquire), initial.grab_active(),
+            initial.blurred.is_some()
+        );
+        let (target, position) = if initial.editable && initial.grab_active() {
+            // A quick key-up can outrun GTK's focus-restored event. The same
+            // field can freeze offsets during that gap. Reading text and the
+            // eventual single write still require independently verified focus.
             let mut metadata = initial.clone();
             metadata.alive = Arc::new(AtomicBool::new(true));
             metadata.validate_mode(false)?;
@@ -423,11 +437,7 @@ impl NativeTarget {
     }
 
     fn grab_active(&self) -> bool {
-        match self.grab {
-            Some(KeyboardGrab::Held(_)) => true,
-            Some(KeyboardGrab::Released(at)) => at.elapsed() <= GRAB_RETURN_LIMIT,
-            None => false,
-        }
+        self.grab.is_some_and(|grab| grab.active_at(Instant::now()))
     }
 
     fn proxy(&self) -> dbus::blocking::Proxy<'_, &SyncConnection> {
@@ -1050,7 +1060,7 @@ impl openless_core::ports::HostContextAdapter for InsertionTarget {
                 let Some(current) = current.filter(|live| Arc::ptr_eq(&live.field, &target.target.field)) else {
                     return Err(changed());
                 };
-                if matches!(current.grab, Some(KeyboardGrab::Held(_))) && current.validate_focus().is_err() {
+                if current.grab_active() && current.validate_focus().is_err() {
                     return Ok(None);
                 }
                 let snapshot = current.snapshot()?;
@@ -1142,6 +1152,16 @@ impl InsertionTarget {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn released_grab_only_allows_the_existing_short_metadata_window() {
+        let now = Instant::now();
+        let released = KeyboardGrab::Released(now);
+        assert!(KeyboardGrab::Held(1).active_at(now));
+        assert!(released.active_at(now));
+        assert!(released.active_at(now + GRAB_RETURN_LIMIT));
+        assert!(!released.active_at(now + GRAB_RETURN_LIMIT + Duration::from_millis(1)));
+    }
+
     #[test]
     fn only_live_editable_text_controls_are_permitted() {
         let state = [(1 << 7) | (1 << 8) | (1 << 12), 0];

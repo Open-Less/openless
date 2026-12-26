@@ -17,6 +17,7 @@ sandbox=$(mktemp -d)
 trap 'rm -rf -- "$sandbox"' EXIT
 env -i HOME="$sandbox" XDG_RUNTIME_DIR="$sandbox" PATH="$PATH" LANG=C.UTF-8 \
   OPENLESS_DATA_DIR="$sandbox/data" PULSE_SERVER="unix:$sandbox/pulse/native" \
+  OPENLESS_LOG='info,openless_linux_host::text_access=debug,openless_linux_host::native_insertion=debug' \
   ALSA_CONFIG_PATH=/dev/null NO_PROXY=127.0.0.1 HTTPS_PROXY=http://127.0.0.1:1 \
   HTTP_PROXY=http://127.0.0.1:1 \
   timeout 100 dbus-run-session -- xvfb-run -a -s '-screen 0 1440x990x24' \
@@ -27,6 +28,11 @@ history_surface=$2
 evidence=$3
 cleanup() {
   if (( $? )); then
+    if [[ -n "$evidence" && -n "${main:-}" ]]; then
+      import -window "$main" "$evidence/native-history-failure.png" || true
+    fi
+    grep -E '\[text-target\]|\[insert-diagnostics\]' app.log 2>/dev/null | tail -24 || true
+    if [[ -f focus.log ]]; then tail -10 focus.log; fi
     grep -E "WARN|invalid|\[hotkey\]" app.log 2>/dev/null | tail -18 || true
     for f in editor app.log editor.log status.json history.json access.json keyring.log sysbus.log login1.log; do
       if [[ -f $f ]]; then echo "=== $f ==="; tail -c 1400 "$f"; echo; fi
