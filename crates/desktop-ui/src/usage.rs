@@ -804,7 +804,7 @@ impl Workspace {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{Date, build_usage_days, usage_day_index};
 
     #[test]
     fn usage_days_cross_leap_day_and_index_safely_across_boundaries() {

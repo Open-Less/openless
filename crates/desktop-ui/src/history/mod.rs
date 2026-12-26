@@ -1188,7 +1188,7 @@ fn format_history_stamp(
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::format_history_stamp;
     use jiff::{civil::Date, tz::TimeZone};
 
     #[test]

@@ -1352,7 +1352,7 @@ impl Workspace {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{Date, HashMap, Overview, build_recent_buckets, seconds_until_next_local_day};
     use jiff::{Timestamp, tz::TimeZone};
 
     #[test]

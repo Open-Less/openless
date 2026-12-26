@@ -401,7 +401,7 @@ impl Workspace {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{Date, format_heatmap_date};
 
     #[test]
     fn heatmap_date_preserves_multilingual_formats() {
