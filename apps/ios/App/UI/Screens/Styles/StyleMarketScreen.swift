@@ -158,74 +158,80 @@ struct StyleMarketScreen: View {
 
     return RigidCardContainer {
       HStack(spacing: 12) {
-        ZStack {
-          RoundedRectangle(cornerRadius: AppDesign.Radius.inner, style: .continuous)
-            .fill(AppDesign.accentSoft)
-            .frame(width: 36, height: 36)
-          KubaiLineIcon(.sparkles, size: 17, strokeWidth: 1.95)
-            .foregroundStyle(AppDesign.accent)
-        }
+        Button {
+          AppHaptics.selection()
+          router.push(.styleMarketDetail(item))
+        } label: {
+          HStack(spacing: 12) {
+            ZStack {
+              RoundedRectangle(cornerRadius: AppDesign.Radius.inner, style: .continuous)
+                .fill(AppDesign.accentSoft)
+                .frame(width: 36, height: 36)
+              KubaiLineIcon(.sparkles, size: 17, strokeWidth: 1.95)
+                .foregroundStyle(AppDesign.accent)
+            }
 
-        VStack(alignment: .leading, spacing: 3) {
-          Text(item.name)
-            .font(.body.weight(.semibold))
-            .foregroundStyle(AppDesign.ink)
-            .lineLimit(1)
+            VStack(alignment: .leading, spacing: 3) {
+              Text(item.name)
+                .font(.body.weight(.semibold))
+                .foregroundStyle(AppDesign.ink)
+                .lineLimit(1)
 
-          HStack(spacing: 8) {
-            // Keep metadata width intact under inline error overlay so the Heart button NEVER jumps under the user's finger.
-            ZStack(alignment: .leading) {
-              HStack(spacing: 8) {
-                if !item.authorLogin.isEmpty {
-                  Text("@\(item.authorLogin)")
-                    .font(.caption2)
+              ZStack(alignment: .leading) {
+                HStack(spacing: 8) {
+                  if !item.authorLogin.isEmpty {
+                    Text("@\(item.authorLogin)")
+                      .font(.caption2)
+                      .foregroundStyle(AppDesign.inkTertiary)
+                      .lineLimit(1)
+                  }
+                  Text("↓ \(item.downloadCount)")
+                    .font(.caption2.monospacedDigit())
                     .foregroundStyle(AppDesign.inkTertiary)
-                    .lineLimit(1)
+                    .frame(minWidth: 32, alignment: .leading)
+                    .contentTransition(.numericText())
                 }
-                Text("↓ \(item.downloadCount)")
-                  .font(.caption2.monospacedDigit())
-                  .foregroundStyle(AppDesign.inkTertiary)
-                  .frame(minWidth: 32, alignment: .leading)
-                  .contentTransition(.numericText())
-              }
-              .opacity((likeError?.isEmpty ?? true) ? 1 : 0)
+                .opacity((likeError?.isEmpty ?? true) ? 1 : 0)
 
-              if let likeError, !likeError.isEmpty {
-                Text(likeError)
-                  .font(.caption2)
-                  .foregroundStyle(AppDesign.danger)
-                  .lineLimit(1)
-                  .transition(.opacity)
+                if let likeError, !likeError.isEmpty {
+                  Text(likeError)
+                    .font(.caption2)
+                    .foregroundStyle(AppDesign.danger)
+                    .lineLimit(1)
+                    .transition(.opacity)
+                }
               }
+              .animation(.easeOut(duration: 0.16), value: likeError)
             }
-            .animation(.easeOut(duration: 0.16), value: likeError)
-
-            Button {
-              toggleLike(item)
-            } label: {
-              HStack(spacing: 3) {
-                Image(systemName: item.liked == true ? "heart.fill" : "heart")
-                  .font(.system(size: 11, weight: .semibold))
-                  .foregroundStyle(item.liked == true ? AppDesign.danger : AppDesign.inkTertiary)
-                Text("\(item.likeCount)")
-                  .font(.caption2.monospacedDigit())
-                  .foregroundStyle(item.liked == true ? AppDesign.danger : AppDesign.inkTertiary)
-                  .frame(minWidth: 20, alignment: .leading)
-                  .contentTransition(.numericText())
-              }
-              .padding(.vertical, 4)
-              .padding(.horizontal, 4)
-              .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel(Text(LocalizedStringKey(item.liked == true ? "取消点赞" : "点赞")))
-            .accessibilityValue("\(item.likeCount)")
-            .disabled(likingIDs.contains(item.id))
-            .animation(.easeOut(duration: 0.32), value: item.likeCount)
+            .frame(maxWidth: .infinity, alignment: .leading)
           }
+          .contentShape(Rectangle())
         }
+        .buttonStyle(FlatRowButtonStyle())
 
-        Spacer()
+        Button {
+          toggleLike(item)
+        } label: {
+          HStack(spacing: 3) {
+            Image(systemName: item.liked == true ? "heart.fill" : "heart")
+              .font(.system(size: 11, weight: .semibold))
+              .foregroundStyle(item.liked == true ? AppDesign.danger : AppDesign.inkTertiary)
+            Text("\(item.likeCount)")
+              .font(.caption2.monospacedDigit())
+              .foregroundStyle(item.liked == true ? AppDesign.danger : AppDesign.inkTertiary)
+              .frame(minWidth: 20, alignment: .leading)
+              .contentTransition(.numericText())
+          }
+          .padding(.vertical, 6)
+          .padding(.horizontal, 6)
+          .frame(minWidth: 44, minHeight: 44)
+          .contentShape(Rectangle())
+        }
+        .buttonStyle(LiquidGlassPressButtonStyle(pressedScale: 0.92))
+        .accessibilityLabel(Text(LocalizedStringKey(item.liked == true ? "取消点赞" : "点赞")))
+        .accessibilityValue("\(item.likeCount)")
+        .disabled(likingIDs.contains(item.id))
+        .animation(.easeOut(duration: 0.32), value: item.likeCount)
 
         WidthHoldingActionButton(
           title: installed ? "已安装" : (installFailed ? "重试" : "安装"),
@@ -245,10 +251,6 @@ struct StyleMarketScreen: View {
     }
     .modifier(OptimisticShakeEffect(shakes: reduceMotion ? 0 : shakeValue))
     .zoomTransitionSource(id: "market-\(item.id)", in: zoomNS)
-    .onTapGesture {
-      AppHaptics.selection()
-      router.push(.styleMarketDetail(item))
-    }
     .accessibilityElement(children: .contain)
     .accessibilityLabel(item.name)
     .accessibilityAction(named: "查看详情") { router.push(.styleMarketDetail(item)) }
@@ -463,13 +465,20 @@ struct StyleMarketDetailView: View {
                   .foregroundStyle(AppDesign.danger)
                   .fixedSize(horizontal: false, vertical: true)
                 Spacer(minLength: 8)
-                Button("重试") {
+                Button {
                   AppHaptics.selection()
                   Task { await loadDetail() }
+                } label: {
+                  Text("重试")
+                    .font(.footnote.weight(.semibold))
+                    .foregroundStyle(AppDesign.accent)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 6)
+                    .liquidGlassCapsule(interactive: true, tint: AppDesign.accent)
+                    .frame(minWidth: 44, minHeight: 44)
+                    .contentShape(Rectangle())
                 }
-                .font(.footnote.weight(.semibold))
-                .foregroundStyle(AppDesign.accent)
-                .buttonStyle(.plain)
+                .buttonStyle(LiquidGlassPressButtonStyle(showPressOverlay: false))
               }
               .frame(maxWidth: .infinity, minHeight: 64)
               .padding(14)

@@ -310,34 +310,37 @@ private struct SwipeableTranslationRow: View {
       .allowsHitTesting(isSwipedOpen)
 
       RigidCardContainer(cornerRadius: AppDesign.Radius.panel) {
-        HStack(spacing: 12) {
-          Text(title)
-            .font(.body.weight(.medium))
-            .foregroundStyle(AppDesign.ink)
-            .lineLimit(1)
-          Spacer(minLength: 8)
-          HStack(spacing: 6) {
-            Text("默认目标")
-              .font(.caption2.weight(.semibold))
-              .foregroundStyle(AppDesign.accent)
-            KubaiLineIcon(.checkCircle, size: 18, strokeWidth: 2.1)
-              .foregroundStyle(AppDesign.accent)
+        Button {
+          if isSwipedOpen {
+            onSwipeClose()
+          } else {
+            onSelectDefault()
           }
-          .opacity(isDefault ? 1 : 0)
-          .accessibilityHidden(!isDefault)
-          .animation(.easeOut(duration: 0.16), value: isDefault)
+        } label: {
+          HStack(spacing: 12) {
+            Text(title)
+              .font(.body.weight(.medium))
+              .foregroundStyle(AppDesign.ink)
+              .lineLimit(1)
+            Spacer(minLength: 8)
+            HStack(spacing: 6) {
+              Text("默认目标")
+                .font(.caption2.weight(.semibold))
+                .foregroundStyle(AppDesign.accent)
+              KubaiLineIcon(.checkCircle, size: 18, strokeWidth: 2.1)
+                .foregroundStyle(AppDesign.accent)
+            }
+            .opacity(isDefault ? 1 : 0)
+            .accessibilityHidden(!isDefault)
+            .animation(.easeOut(duration: 0.16), value: isDefault)
+          }
+          .padding(.horizontal, 16)
+          .frame(minHeight: 54)
+          .contentShape(Rectangle())
         }
-        .padding(.horizontal, 16)
-        .frame(minHeight: 54)
+        .buttonStyle(FlatRowButtonStyle())
       }
       .offset(x: effectiveOffset)
-      .onTapGesture {
-        if isSwipedOpen {
-          onSwipeClose()
-        } else {
-          onSelectDefault()
-        }
-      }
       .simultaneousGesture(
         DragGesture(minimumDistance: 14)
           .updating($dragX) { value, state, _ in

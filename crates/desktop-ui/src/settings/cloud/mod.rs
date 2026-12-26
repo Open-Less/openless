@@ -1,4 +1,5 @@
 mod disclosure;
+mod external;
 mod local_recovery;
 mod review;
 mod state;
@@ -25,11 +26,24 @@ fn error_message(lang: Language, reason: &str) -> SharedString {
     let key = REASONS.get(reason).map_or("unknown", String::as_str);
     lang.t(&format!("cloudSyncE2ee.errors.{key}"))
 }
+pub(super) fn backend_error_key(error: &anyhow::Error) -> String {
+    if let Some(reason) = error.downcast_ref::<openless_core::BackendError>() {
+        reason
+            .details
+            .as_ref()
+            .and_then(|v| v["reason"].as_str())
+            .unwrap_or(&reason.message)
+            .to_owned()
+    } else {
+        error.to_string()
+    }
+}
 type Status = EncryptedSyncStatus;
 
 #[derive(Default)]
 pub(super) struct Cloud {
     prompt: disclosure::Prompt,
+    external: external::External,
     epoch: u64,
     marketplace: Option<bool>,
     market_loading: bool,
@@ -283,6 +297,7 @@ impl Cloud {
         self.error = None;
         self.recovery_error = None;
         self.quarantine_inspection = None;
+        self.external.leave();
     }
 
     pub(super) fn sync_origin(&mut self, origin: &str) -> bool {
@@ -357,6 +372,7 @@ impl Workspace {
         let epoch = state.epoch;
         cx.notify();
         self.refresh_local_recovery(cx);
+        self.refresh_external(cx);
         self.work(
             cx,
             async move { Ok(service.auth_status().await?.signed_in) },
@@ -388,6 +404,7 @@ impl Workspace {
                 }
             }
             Event::CloudSyncStateChanged(e) => {
+                self.refresh_external(cx);
                 if let Ok(status) = self.desktop.core.cloud_sync_e2ee_status() {
                     let scope = Scope::new(&status);
                     if e.service_origin != scope.origin
@@ -600,17 +617,7 @@ impl Workspace {
                     s.refresh_cloud(cx);
                 }
                 Err(error) => {
-                    let key =
-                        if let Some(reason) = error.downcast_ref::<openless_core::BackendError>() {
-                            reason
-                                .details
-                                .as_ref()
-                                .and_then(|v| v["reason"].as_str())
-                                .unwrap_or(&reason.message)
-                                .to_owned()
-                        } else {
-                            error.to_string()
-                        };
+                    let key = backend_error_key(&error);
                     let server_op = server_target.is_some();
                     let scope_changed = if server_op {
                         s.refresh_preferences();
@@ -711,6 +718,19 @@ impl Workspace {
         }
     }
     fn open_sync_step(&mut self, intent: Intent, w: &mut Window, cx: &mut Context<Self>) {
+        if intent == Intent::Enable {
+            let external_configured = self.settings.cloud.external.is_configured()
+                || (!self.settings.cloud.external.loaded
+                    && self
+                        .desktop
+                        .core
+                        .cloud_sync_external_status()
+                        .is_ok_and(|s| s.provider.is_some()));
+            if external_configured {
+                self.toast(self.t("desktop.extSyncOfficialBlockedHint"), true, cx);
+                return;
+            }
+        }
         let Ok(status) = self.desktop.core.cloud_sync_e2ee_status() else {
             return;
         };

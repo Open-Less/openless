@@ -257,7 +257,7 @@ struct DictusToolbarView: View {
       }
       .accessibilityLabel(Text(verbatim: model.localizer.text("开始说话")))
     }
-    .buttonStyle(.plain)
+    .buttonStyle(DictusFlatPressButtonStyle())
     .font(.subheadline.weight(.semibold))
     .lineLimit(1)
     .minimumScaleFactor(0.72)
@@ -306,7 +306,7 @@ struct DictusToolbarView: View {
           .frame(minWidth: 48, minHeight: KeyPlaneGeometry.toolbarHeight)
           .contentShape(Rectangle())
       }
-      .buttonStyle(.plain)
+      .buttonStyle(DictusFlatPressButtonStyle(pressedScale: 0.92))
       .accessibilityLabel(Text(verbatim: model.localizer.text(model.isCandidateDrawerExpanded ? "收起候选词" : "展开候选词")))
       .accessibilityIdentifier("keyboardCandidateDrawerToggle")
     }
@@ -388,7 +388,7 @@ struct DictusToolbarView: View {
             .frame(minWidth: 48, minHeight: KeyPlaneGeometry.toolbarHeight)
             .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(DictusFlatPressButtonStyle(pressedScale: 0.92))
         .opacity(model.canShowClipboard ? 1 : 0)
         .allowsHitTesting(model.canShowClipboard)
         .accessibilityHidden(!model.canShowClipboard)
@@ -412,7 +412,7 @@ struct DictusToolbarView: View {
             .frame(minWidth: 48, minHeight: KeyPlaneGeometry.toolbarHeight)
             .contentShape(Rectangle())
           }
-          .buttonStyle(.plain)
+          .buttonStyle(DictusFlatPressButtonStyle())
           .transition(.opacity)
           .accessibilityIdentifier("keyboardVoiceUndoButton")
         }

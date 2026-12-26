@@ -92,7 +92,7 @@ struct InterfacePreferencesScreen: View {
                         Circle()
                           .strokeBorder(AppDesign.ink, lineWidth: 2)
                           .frame(width: 40, height: 40)
-                          .matchedGeometryEffect(id: "accent-ring", in: swatchNS)
+                          .matchedGeometryIfMotion(id: "accent-ring", in: swatchNS, reduceMotion: reduceMotion)
                       }
                     }
                     .frame(maxWidth: .infinity)

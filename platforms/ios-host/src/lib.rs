@@ -434,6 +434,9 @@ impl CoreHost {
                                 accumulators.remove(&session_id);
                             }
                         }
+                        openless_core::BackendEventKind::CloudSyncStateChanged(_) => {
+                            broker_for_events.emit_event("cloudSyncStateChanged", json!({}));
+                        }
                         _ => {}
                     }
                 }
@@ -492,6 +495,12 @@ impl CoreHost {
                 | "retryLocalSyncRecovery"
                 | "quarantineLocalSyncRecovery"
                 | "acceptQuarantinedLocalState"
+                | "cloudSyncExternalConfigure"
+                | "cloudSyncExternalUnlock"
+                | "cloudSyncExternalSyncNow"
+                | "cloudSyncExternalResolve"
+                | "cloudSyncExternalSetEnabled"
+                | "cloudSyncExternalDisconnect"
         ) || (action == "startDictation"
             && args["stagedAudioPath"]
                 .as_str()
@@ -634,6 +643,13 @@ impl CoreHost {
                     .inspect_quarantined_sync_recovery(args)
                     .await
             }
+            "cloudSyncExternalStatus" => self.account_sync.external_sync_status(),
+            "cloudSyncExternalConfigure" => self.account_sync.external_sync_configure(args).await,
+            "cloudSyncExternalUnlock" => self.account_sync.external_sync_unlock(args).await,
+            "cloudSyncExternalSyncNow" => self.account_sync.external_sync_sync_now().await,
+            "cloudSyncExternalResolve" => self.account_sync.external_sync_resolve(args).await,
+            "cloudSyncExternalSetEnabled" => self.account_sync.external_sync_set_enabled(args).await,
+            "cloudSyncExternalDisconnect" => self.account_sync.external_sync_disconnect().await,
             other => Err(BackendError::new(
                 BackendErrorCode::Unsupported,
                 format!("unknown CoreHost action: {other}"),
@@ -650,6 +666,7 @@ impl CoreHost {
         let translation = library::list_translation_targets(&self.backend)?;
         let activity = library::get_activity_stats(&self.backend)?;
         let sync_status = self.account_sync.get_sync_status_local().ok();
+        let external_sync_status = self.account_sync.external_sync_status().ok();
         let vocabulary_snapshot = library::export_keyboard_vocabulary_snapshot(&self.backend)?;
         Ok(json!({
             "contractVersion": CONTRACT_VERSION,
@@ -660,6 +677,7 @@ impl CoreHost {
             "translation": translation,
             "activity": activity,
             "syncStatus": sync_status,
+            "externalSyncStatus": external_sync_status,
             "vocabularySnapshot": vocabulary_snapshot,
         }))
     }

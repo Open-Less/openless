@@ -80,12 +80,7 @@ struct LocalRecoveryConfirmSheet: View {
           .padding(12)
           .background(AppDesign.surface, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
 
-          if let submitError, !submitError.isEmpty {
-            Text(submitError)
-              .font(.caption)
-              .foregroundStyle(AppDesign.danger)
-              .fixedSize(horizontal: false, vertical: true)
-          }
+          FieldMessageSlot(error: submitError, lines: 2)
 
           Button {
             Task { await submit() }
@@ -122,6 +117,7 @@ struct LocalRecoveryConfirmSheet: View {
     .sheetContentEntrance()
     .presentationDetents([.medium, .large])
     .liquidGlassSheetPresentation()
+    .interactiveDismissDisabled(true)
   }
 
   private func submit() async {

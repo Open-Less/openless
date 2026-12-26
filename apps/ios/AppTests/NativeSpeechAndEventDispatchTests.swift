@@ -1076,6 +1076,34 @@ nonisolated struct NativeSpeechAndEventDispatchTests {
     ])
     return CoreHostEvent(name: "nativeTranscribeCancel", payloadData: data)
   }
+
+  @Test @MainActor
+  func testCloudSyncStateChangedEventDispatchesCallback() async throws {
+    let core = MockCoreControlPort()
+    let speech = MockNativeSpeechPort()
+    let voice = VoiceSessionUseCase(
+      core: core,
+      mailbox: MockVoiceMailboxPort(),
+      liveness: MockHostLivenessPort(),
+      audio: MockAudioRuntimePort(),
+      speech: speech,
+      stagedAudio: MockStagedAudioPort(),
+      permissions: MockPermissionPort(),
+      background: MockBackgroundProcessingPort(),
+      presentAsset: { _, _ in }
+    )
+    var fired = 0
+    let dispatcher = CoreHostEventDispatcher(
+      consumePCM: { _, _ in .forwardToMain },
+      feedPCM: { _, _ in },
+      voice: voice,
+      core: core,
+      onSyncStateChanged: { fired += 1 }
+    )
+    dispatcher.enqueueEvent(CoreHostEvent(name: "cloudSyncStateChanged", payloadData: Data("{}".utf8)))
+    #expect(fired == 1)
+    dispatcher.close()
+  }
 }
 
 private nonisolated final class LockedCounter: @unchecked Sendable {

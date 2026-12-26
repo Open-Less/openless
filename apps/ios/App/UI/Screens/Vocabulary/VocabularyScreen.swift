@@ -32,6 +32,7 @@ struct VocabularyScreen: View {
   @State private var showingCorrectionRules = false
   @State private var cardFrameRegistry = GlobalFrameRegistry()
   @State private var editingSourceID: String?
+  @State private var pressedEntryID: String?
   @AccessibilityFocusState private var focusedEntryID: String?
 
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -480,7 +481,7 @@ struct VocabularyScreen: View {
           .padding(.vertical, 5)
           .background(Capsule().fill(AppDesign.accentSoft))
         }
-        .buttonStyle(.plain)
+        .buttonStyle(LiquidGlassPressButtonStyle(pressedScale: 0.94))
         .accessibilityLabel("清除来源筛选")
       }
 
@@ -612,10 +613,10 @@ struct VocabularyScreen: View {
         } label: {
           KubaiLineIcon(.trash, size: 15, strokeWidth: 1.9)
             .foregroundStyle(AppDesign.inkTertiary)
-            .frame(width: 40, height: 40)
+            .frame(width: 44, height: 44)
             .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(LiquidGlassPressButtonStyle(pressedScale: 0.90))
       }
       .padding(.leading, 16)
       .padding(.trailing, 6)
@@ -687,10 +688,22 @@ struct VocabularyScreen: View {
         .frame(minHeight: 60)
       }
       .registerGlobalFrame(id: entry.id, in: cardFrameRegistry)
-      .opacity(editingSourceID == entry.id ? 0 : 1)
+      .opacity(editingSourceID == entry.id ? 0 : (pressedEntryID == entry.id ? 0.92 : 1))
+      .scaleEffect(pressedEntryID == entry.id && !reduceMotion ? 0.985 : 1.0)
+      .animation(
+        AppDesign.Motion.resolve(.spring(response: 0.22, dampingFraction: 0.82), reduceMotion: reduceMotion),
+        value: pressedEntryID == entry.id
+      )
       .accessibilityFocused($focusedEntryID, equals: entry.id)
       .onTapGesture(perform: activate)
-      .onLongPressGesture(minimumDuration: 0.35) {
+      .onLongPressGesture(minimumDuration: 0.35, pressing: { isPressing in
+        if isPressing {
+          pressedEntryID = entry.id
+        } else if pressedEntryID == entry.id {
+          pressedEntryID = nil
+        }
+      }) {
+        pressedEntryID = nil
         AppHaptics.impact(.medium)
         if !router.vocabSelectionMode {
           enterSelectionMode(initialID: entry.id)

@@ -1685,4 +1685,199 @@ nonisolated final class ApplicationUseCasesTests: XCTestCase {
     XCTAssertNotNil(useCase.correctionsState.error)
     XCTAssertEqual(mailbox.snapshots.count, snapshotCountBeforeFailure)
   }
+
+  @MainActor
+  func testExternalSyncLifecycleGuardsConcurrencyAndNoGithubDependency() async throws {
+    let core = MockCoreControlPort()
+    let cache = MockAccountIdentityCachePort()
+    let useCase = AccountSyncUseCase(core: core, cache: cache)
+
+    var statusPayload: [String: Any] = [
+      "provider": NSNull(),
+      "enabled": false,
+      "busy": false,
+      "locked": false,
+      "remembered": false,
+      "lastSuccess": NSNull(),
+      "error": NSNull(),
+      "review": NSNull(),
+      "revision": NSNull(),
+    ]
+    var syncNowCalls = 0
+    var syncGate: CheckedContinuation<Void, Never>?
+    var syncStarted: CheckedContinuation<Void, Never>?
+    var receivedReviewToken: String?
+    var receivedChoice: String?
+    var dataChangedCount = 0
+
+    useCase.onSyncDataChanged = {
+      dataChangedCount += 1
+    }
+
+    core.handlers["cloudSyncExternalStatus"] = { _ in
+      try JSONSerialization.data(withJSONObject: statusPayload)
+    }
+    core.handlers["cloudSyncExternalConfigure"] = { payload in
+      XCTAssertEqual(payload["consent"] as? Bool, true)
+      XCTAssertEqual(payload["remember"] as? Bool, false)
+      XCTAssertEqual(payload["password"] as? String, "StrongPass123")
+      XCTAssertEqual(payload["passwordConfirmation"] as? String, "StrongPass123")
+      let cfg = try XCTUnwrap(payload["config"] as? [String: Any])
+      XCTAssertEqual(cfg["provider"] as? String, "web_dav")
+      XCTAssertEqual(cfg["session_token"] as? String, "")
+      statusPayload = [
+        "provider": "web_dav",
+        "enabled": true,
+        "busy": false,
+        "locked": false,
+        "remembered": false,
+        "lastSuccess": NSNull(),
+        "error": NSNull(),
+        "review": "opaque-review-token-42",
+        "revision": "etag-v2",
+      ]
+      return try JSONSerialization.data(withJSONObject: statusPayload)
+    }
+    core.handlers["cloudSyncExternalResolve"] = { payload in
+      receivedReviewToken = payload["review"] as? String
+      receivedChoice = payload["choice"] as? String
+      statusPayload["review"] = NSNull()
+      statusPayload["lastSuccess"] = "2026-12-27T00:10:00Z"
+      return try JSONSerialization.data(withJSONObject: statusPayload)
+    }
+    core.handlers["cloudSyncExternalSyncNow"] = { _ in
+      syncNowCalls += 1
+      if let started = syncStarted {
+        syncStarted = nil
+        started.resume()
+      }
+      await withCheckedContinuation { cont in
+        syncGate = cont
+      }
+      return try JSONSerialization.data(withJSONObject: statusPayload)
+    }
+    core.handlers["cloudSyncExternalSetEnabled"] = { payload in
+      statusPayload["enabled"] = payload["enabled"] as? Bool ?? false
+      return try JSONSerialization.data(withJSONObject: statusPayload)
+    }
+    core.handlers["cloudSyncExternalDisconnect"] = { _ in
+      statusPayload = [
+        "provider": NSNull(),
+        "enabled": false,
+        "busy": false,
+        "locked": false,
+        "remembered": false,
+        "lastSuccess": NSNull(),
+        "error": NSNull(),
+        "review": NSNull(),
+        "revision": NSNull(),
+      ]
+      return try JSONSerialization.data(withJSONObject: statusPayload)
+    }
+
+    let config = ExternalSyncConfig(
+      provider: .webDav,
+      endpoint: "https://dav.example.com/openless/vault.enc",
+      username: "alice",
+      secret: "app-password-secret"
+    )
+
+    // Guard 1: explicit consent required.
+    do {
+      _ = try await useCase.configureExternalSync(
+        config: config,
+        password: "StrongPass123",
+        passwordConfirmation: "StrongPass123",
+        remember: false,
+        consent: false
+      )
+      XCTFail("Expected consent_required")
+    } catch let error as CoreBridgeError {
+      XCTAssertEqual(error.code, "consent_required")
+    }
+
+    // Guard 2: matching independent password confirmation required.
+    do {
+      _ = try await useCase.configureExternalSync(
+        config: config,
+        password: "StrongPass123",
+        passwordConfirmation: "OtherPass123",
+        remember: false,
+        consent: true
+      )
+      XCTFail("Expected password_confirmation_mismatch")
+    } catch let error as CoreBridgeError {
+      XCTAssertEqual(error.code, "password_confirmation_mismatch")
+    }
+
+    // Configure succeeds while completely signed out of GitHub and never caches secrets.
+    let configured = try await useCase.configureExternalSync(
+      config: config,
+      password: "StrongPass123",
+      passwordConfirmation: "StrongPass123",
+      remember: false,
+      consent: true
+    )
+    XCTAssertEqual(configured.provider, .webDav)
+    XCTAssertTrue(configured.needsReview)
+    XCTAssertNil(cache.cached)
+    XCTAssertFalse(core.calls.contains(where: { $0.action == "startGithubDeviceFlow" || $0.action == "getAuthStatus" }))
+    XCTAssertEqual(dataChangedCount, 0)
+
+    // Syncing is blocked while conflict review is pending.
+    do {
+      _ = try await useCase.syncExternalNow()
+      XCTFail("Expected restore_review_required")
+    } catch let error as CoreBridgeError {
+      XCTAssertEqual(error.code, "restore_review_required")
+    }
+
+    // Official sync cannot be enabled while an external target is configured.
+    do {
+      try await useCase.setSyncEnabled(true)
+      XCTFail("Expected external_sync_configured")
+    } catch let error as CoreBridgeError {
+      XCTAssertEqual(error.code, "external_sync_configured")
+    }
+
+    // Conflict resolution sends the opaque review token verbatim.
+    let resolved = try await useCase.resolveExternalConflict(review: "opaque-review-token-42", choice: .remote)
+    XCTAssertFalse(resolved.needsReview)
+    XCTAssertEqual(receivedReviewToken, "opaque-review-token-42")
+    XCTAssertEqual(receivedChoice, "remote")
+    XCTAssertEqual(dataChangedCount, 1)
+
+    // Foreground event refresh stays strictly read-only (no duplicate uploads).
+    useCase.handleCoreSyncStateChanged()
+    try await Task.sleep(for: .milliseconds(50))
+    XCTAssertEqual(syncNowCalls, 0)
+
+    // Concurrent syncNow calls coalesce/reject duplicates.
+    let startedTask = Task { @MainActor in
+      await withCheckedContinuation { cont in
+        syncStarted = cont
+      }
+    }
+    let firstSync = Task { @MainActor in
+      try await useCase.syncExternalNow()
+    }
+    await startedTask.value
+    do {
+      _ = try await useCase.syncExternalNow()
+      XCTFail("Expected busy on overlapping syncExternalNow")
+    } catch ApplicationFailure.busy {
+      // expected
+    }
+    syncGate?.resume()
+    syncGate = nil
+    _ = try await firstSync.value
+    XCTAssertEqual(syncNowCalls, 1)
+
+    // Pause and disconnect clear binding without touching GitHub cache.
+    let paused = try await useCase.setExternalSyncEnabled(false)
+    XCTAssertFalse(paused.enabled)
+    let disconnected = try await useCase.disconnectExternalSync()
+    XCTAssertFalse(disconnected.isConfigured)
+    XCTAssertNil(cache.cached)
+  }
 }

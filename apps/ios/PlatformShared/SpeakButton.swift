@@ -263,7 +263,7 @@ struct DictusRecordingActionCapsule: View {
       .frame(minWidth: DictusCapsuleMetrics.touchWidth, minHeight: 48)
       .contentShape(Rectangle())
     }
-    .buttonStyle(.plain)
+    .buttonStyle(DictusFlatPressButtonStyle(pressedScale: 0.93))
     .accessibilityIdentifier(role == .cancel ? "dictus.recording.cancel" : "dictus.recording.confirm")
   }
 }

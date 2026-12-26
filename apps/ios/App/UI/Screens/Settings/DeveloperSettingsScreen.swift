@@ -498,7 +498,7 @@ struct DeveloperSettingsScreen: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .contentShape(Rectangle())
       }
-      .buttonStyle(.plain)
+      .buttonStyle(FlatRowButtonStyle())
 
       if !channel.isLocalEngine {
         Menu {
@@ -958,10 +958,11 @@ private struct ProviderEditorSheet: View {
                 } label: {
                   KubaiLineIcon(.xmark, size: 13, strokeWidth: 2.2)
                     .foregroundStyle(AppDesign.inkTertiary)
-                    .frame(minWidth: 32, minHeight: 36)
+                    .frame(minWidth: 36, minHeight: 44)
                     .contentShape(Rectangle())
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(LiquidGlassPressButtonStyle(pressedScale: 0.90))
+                .accessibilityLabel("清空")
               }
 
               Button {
@@ -970,10 +971,11 @@ private struct ProviderEditorSheet: View {
               } label: {
                 KubaiLineIcon(maskAPIKey ? .eyeSlash : .eye, size: 17, strokeWidth: 1.85)
                   .foregroundStyle(AppDesign.inkSecondary)
-                  .frame(minWidth: 32, minHeight: 36)
+                  .frame(minWidth: 36, minHeight: 44)
                   .contentShape(Rectangle())
               }
-              .buttonStyle(.plain)
+              .buttonStyle(LiquidGlassPressButtonStyle(pressedScale: 0.90))
+              .accessibilityLabel(maskAPIKey ? "显示密钥" : "隐藏密钥")
 
               Button {
                 AppHaptics.selection()

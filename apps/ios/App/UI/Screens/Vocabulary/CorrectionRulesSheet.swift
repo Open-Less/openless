@@ -58,19 +58,21 @@ struct CorrectionRulesSheet: View {
     NavigationStack {
       ScrollView {
         VStack(alignment: .leading, spacing: 14) {
-          if let displayedError {
-            Text(displayedError)
-              .font(.caption)
-              .foregroundStyle(AppDesign.danger)
-              .fixedSize(horizontal: false, vertical: true)
-              .frame(maxWidth: .infinity, alignment: .leading)
-              .padding(.horizontal, 14)
-              .padding(.vertical, 10)
-              .background(
-                AppDesign.danger.opacity(0.10),
-                in: RoundedRectangle(cornerRadius: AppDesign.Radius.control, style: .continuous)
-              )
-              .accessibilityAddTraits(.isStaticText)
+          AnimatedHeightReveal(isExpanded: displayedError != nil) {
+            if let displayedError {
+              Text(displayedError)
+                .font(.caption)
+                .foregroundStyle(AppDesign.danger)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, 14)
+                .padding(.vertical, 10)
+                .background(
+                  AppDesign.danger.opacity(0.10),
+                  in: RoundedRectangle(cornerRadius: AppDesign.Radius.control, style: .continuous)
+                )
+                .accessibilityAddTraits(.isStaticText)
+            }
           }
 
           Text("保存后自动同步；正则和 {num} 规则仅在完整听写与润色时由核心执行，键盘离线输入仅应用字面规则。")
@@ -228,7 +230,7 @@ struct CorrectionRulesSheet: View {
           .padding(.vertical, 12)
           .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(FlatRowButtonStyle())
         .accessibilityLabel(rowAccessibilityLabel(for: rule, replacementText: replacementText, isNumWildcard: isNumWildcard))
         .accessibilityHint("编辑")
 
@@ -255,7 +257,7 @@ struct CorrectionRulesSheet: View {
             .frame(width: 44, height: 44)
             .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(LiquidGlassPressButtonStyle(pressedScale: 0.90))
         .disabled(isBusy)
         .accessibilityLabel(
           String(format: NSLocalizedString("删除规则 %@", comment: ""), rule.pattern)
@@ -467,18 +469,7 @@ private struct CorrectionRuleEditorSheet: View {
           }
 
           VStack(alignment: .leading, spacing: 8) {
-            Text(modeHint)
-              .font(.caption)
-              .foregroundStyle(AppDesign.inkSecondary)
-              .fixedSize(horizontal: false, vertical: true)
-
-            if let errorMessage, !errorMessage.isEmpty {
-              Text(errorMessage)
-                .font(.caption)
-                .foregroundStyle(AppDesign.danger)
-                .fixedSize(horizontal: false, vertical: true)
-                .accessibilityAddTraits(.isStaticText)
-            }
+            FieldMessageSlot(error: errorMessage, hint: modeHint, lines: 2)
           }
           .padding(.horizontal, 6)
         }

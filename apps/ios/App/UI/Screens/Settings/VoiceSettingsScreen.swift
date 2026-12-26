@@ -304,7 +304,7 @@ struct VoiceSettingsScreen: View {
           }
           .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(FlatRowButtonStyle())
 
         ZStack(alignment: .trailing) {
           switch status {

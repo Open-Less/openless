@@ -558,7 +558,10 @@ private struct RootFloatingChromeHost: View {
     let safeBottom = adaptiveWindow.safeAreaInsets.bottom
     let topFloor = safeTop + 56 + fabSize / 2
     let hasContextual = router.selectedTab == .vocab || router.selectedTab == .styles
-    let estimatedMenuHeight = measuredMenuSize.height > 80 ? measuredMenuSize.height : (hasContextual ? 224 : 164)
+    let itemCount = hasContextual ? 4 : 3
+    let estimatedMenuHeight = measuredMenuSize.height > 80
+      ? measuredMenuSize.height
+      : CGFloat(itemCount * 50 + (hasContextual ? 7 : 0) + 16)
 
     if let edge = resolvedRailEdge {
       // Duo vertical rail (`.trailing` on cover/landscape/split-right, `.leading` mirrored on split-left):

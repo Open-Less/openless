@@ -664,4 +664,110 @@ nonisolated final class ModelsAndDomainTests: XCTestCase {
       ProviderFailureMessage.specific(for: "channel_not_configured")
     )
   }
+
+  func testExternalSyncDTOsValidationAndRedaction() throws {
+    let encoder = JSONEncoder()
+    let decoder = JSONDecoder()
+
+    for (provider, expected) in [
+      (ExternalSyncProvider.webDav, "web_dav"),
+      (.s3, "s3"),
+      (.gitHub, "git_hub"),
+      (.azure, "azure"),
+    ] {
+      let data = try encoder.encode(provider)
+      XCTAssertEqual(String(decoding: data, as: UTF8.self), "\"\(expected)\"")
+      XCTAssertEqual(try decoder.decode(ExternalSyncProvider.self, from: data), provider)
+    }
+
+    for (choice, expected) in [(ExternalSyncChoice.local, "local"), (.remote, "remote")] {
+      let data = try encoder.encode(choice)
+      XCTAssertEqual(String(decoding: data, as: UTF8.self), "\"\(expected)\"")
+      XCTAssertEqual(try decoder.decode(ExternalSyncChoice.self, from: data), choice)
+    }
+
+    let config = ExternalSyncConfig(
+      provider: .s3,
+      endpoint: "https://s3.us-east-1.amazonaws.com/bucket/vault.enc",
+      username: "AKIA_TEST_KEY",
+      secret: "secret-never-log-xyz",
+      region: "us-east-1",
+      branch: "",
+      sessionToken: "session-never-log-abc"
+    )
+    let encodedConfig = try encoder.encode(config)
+    let jsonObj = try XCTUnwrap(JSONSerialization.jsonObject(with: encodedConfig) as? [String: Any])
+    XCTAssertEqual(jsonObj["provider"] as? String, "s3")
+    XCTAssertEqual(jsonObj["session_token"] as? String, "session-never-log-abc")
+    XCTAssertNil(jsonObj["sessionToken"])
+    XCTAssertEqual(try decoder.decode(ExternalSyncConfig.self, from: encodedConfig), config)
+    for rendered in [String(describing: config), String(reflecting: config)] {
+      XCTAssertFalse(rendered.contains(config.endpoint))
+      XCTAssertFalse(rendered.contains(config.username))
+      XCTAssertFalse(rendered.contains(config.secret))
+      XCTAssertFalse(rendered.contains(config.sessionToken))
+    }
+
+    XCTAssertNil(config.validationErrorMessage())
+    XCTAssertNotNil(ExternalSyncConfig(
+      provider: .webDav,
+      endpoint: "http://dav.example.com/vault.enc",
+      username: "alice",
+      secret: "pw"
+    ).validationErrorMessage())
+    XCTAssertNotNil(ExternalSyncConfig(
+      provider: .webDav,
+      endpoint: "https://dav.example.com/vault.enc",
+      username: "bad:user",
+      secret: "pw"
+    ).validationErrorMessage())
+    XCTAssertNil(ExternalSyncConfig(
+      provider: .gitHub,
+      endpoint: "owner/repo/sync/vault.enc",
+      secret: "pat-value",
+      branch: "main"
+    ).validationErrorMessage())
+    XCTAssertNotNil(ExternalSyncConfig(
+      provider: .gitHub,
+      endpoint: "owner/repo",
+      secret: "pat-value",
+      branch: "main"
+    ).validationErrorMessage())
+    XCTAssertNil(ExternalSyncConfig(
+      provider: .azure,
+      endpoint: "https://acct.blob.core.windows.net/c/vault.enc",
+      secret: "sv=2023-11-03&sig=abc123"
+    ).validationErrorMessage())
+    XCTAssertNotNil(ExternalSyncConfig(
+      provider: .azure,
+      endpoint: "https://acct.blob.core.windows.net/c/vault.enc?sig=inline",
+      secret: "sv=2023-11-03&sig=abc123"
+    ).validationErrorMessage())
+    XCTAssertNotNil(ExternalSyncConfig(
+      provider: .azure,
+      endpoint: "https://acct.blob.core.windows.net/c/vault.enc",
+      secret: "sv=2023-11-03&sp=rw"
+    ).validationErrorMessage())
+
+    let statusJSON = Data(
+      #"{"provider":"git_hub","enabled":true,"busy":false,"locked":true,"remembered":false,"lastSuccess":"2026-12-27T00:00:00Z","error":null,"review":null,"revision":"rev-1"}"#.utf8
+    )
+    let status = try decoder.decode(ExternalSyncStatus.self, from: statusJSON)
+    XCTAssertEqual(status.provider, .gitHub)
+    XCTAssertTrue(status.isConfigured)
+    XCTAssertEqual(status.summaryState, .locked)
+    XCTAssertEqual(ExternalSyncStatus().summaryState, .unconfigured)
+    XCTAssertEqual(ExternalSyncStatus(provider: .webDav, enabled: true, busy: true).summaryState, .busy)
+    XCTAssertEqual(ExternalSyncStatus(provider: .webDav, enabled: true, review: "tok").summaryState, .review)
+    XCTAssertEqual(ExternalSyncStatus(provider: .webDav, enabled: true, error: "unauthorized").summaryState, .error)
+    XCTAssertEqual(ExternalSyncStatus(provider: .webDav, enabled: false).summaryState, .paused)
+    XCTAssertEqual(ExternalSyncStatus(provider: .webDav, enabled: true).summaryState, .enabled)
+
+    let unknown = "secret_echo_never_shown"
+    XCTAssertFalse(AccountSyncErrorCatalog.message(for: unknown).contains(unknown))
+    XCTAssertEqual(
+      AccountSyncErrorCatalog.message(for: unknown),
+      AccountSyncErrorCatalog.message(for: "another_unknown")
+    )
+  }
 }

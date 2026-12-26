@@ -31,6 +31,7 @@ impl Workspace {
             && !self.guide_open()
             && !self.saving()
             && !self.settings.cloud.busy
+            && !self.settings.cloud.external.is_configured()
             && !self.settings.cloud.prompt.suppressed
             && w.is_window_active()
     }

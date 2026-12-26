@@ -370,7 +370,10 @@ final class ApplicationServices {
           try speechRef.feedPCM(sessionID: sessionID, data: data)
         },
         voice: voice,
-        core: bridge
+        core: bridge,
+        onSyncStateChanged: { [weak self] in
+          self?.account.handleCoreSyncStateChanged()
+        }
       )
       coreEventDispatcher = dispatcher
       bridge.setPCMSink { sessionID, pcm in

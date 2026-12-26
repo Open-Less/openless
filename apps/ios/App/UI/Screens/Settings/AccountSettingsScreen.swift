@@ -22,7 +22,19 @@ struct AccountSettingsScreen: View {
   @State private var initialLoadInFlight = false
   @State private var recoveryConfirmMode: LocalRecoveryConfirmMode?
   @State private var runningLocalRecovery = false
+  @State private var externalConfigSheetPresented = false
+  @State private var externalUnlockSheetPresented = false
+  @State private var externalConflictContext: ExternalConflictContext?
+  @State private var pendingExternalConflict: (String, String?)?
+  @State private var copiedUserCode = false
+  @State private var copyCodeResetTask: Task<Void, Never>?
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+  fileprivate struct ExternalConflictContext: Identifiable {
+    let id = UUID()
+    let review: String
+    let revision: String?
+  }
 
   enum LocalRecoveryConfirmMode: Identifiable, Hashable {
     case quarantine
@@ -100,6 +112,10 @@ struct AccountSettingsScreen: View {
         // 3. 8-Class Whitelist E2EE Cloud Sync Controls (always reachable so users can
         // configure self-hosted sync, inspect consent, unlock, or recover without loops)
         e2eeSyncSection
+          .padding(.top, AppDesign.Space.section)
+
+        // 3.5 External Object-Store E2EE Sync (WebDAV / S3 / GitHub Private Repo / Azure)
+        externalSyncSection
           .padding(.top, AppDesign.Space.section)
 
         // 4. 8-Class Whitelist Scope Disclosure
@@ -209,6 +225,51 @@ struct AccountSettingsScreen: View {
           }
         }
       )
+    }
+    .sheet(isPresented: $externalConfigSheetPresented, onDismiss: {
+      if let pending = pendingExternalConflict {
+        pendingExternalConflict = nil
+        externalConflictContext = ExternalConflictContext(review: pending.0, revision: pending.1)
+      }
+    }) {
+      ExternalSyncConfigSheet(
+        account: account,
+        dialogAPI: dialogAPI,
+        onNeedsConflictReview: { status in
+          if let review = status.review, !review.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            pendingExternalConflict = (review, status.revision)
+          }
+        }
+      )
+    }
+    .sheet(isPresented: $externalUnlockSheetPresented, onDismiss: {
+      if let pending = pendingExternalConflict {
+        pendingExternalConflict = nil
+        externalConflictContext = ExternalConflictContext(review: pending.0, revision: pending.1)
+      }
+    }) {
+      ExternalSyncUnlockSheet(
+        provider: account.externalStatus?.provider,
+        account: account,
+        dialogAPI: dialogAPI,
+        onNeedsConflictReview: { status in
+          if let review = status.review, !review.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            pendingExternalConflict = (review, status.revision)
+          }
+        }
+      )
+    }
+    .sheet(item: $externalConflictContext) { context in
+      ExternalSyncConflictSheet(
+        context: context,
+        provider: account.externalStatus?.provider,
+        account: account,
+        dialogAPI: dialogAPI
+      )
+    }
+    .onDisappear {
+      copyCodeResetTask?.cancel()
+      copyCodeResetTask = nil
     }
     .task {
       if account.status == nil {
@@ -363,17 +424,30 @@ struct AccountSettingsScreen: View {
           Button {
             AppHaptics.selection()
             UIPasteboard.general.string = flow.userCode
+            copiedUserCode = true
+            VoiceOverAnnouncer.announce(NSLocalizedString("已复制", comment: ""))
             dialogAPI.showToast("已复制", tone: .success)
+            copyCodeResetTask?.cancel()
+            copyCodeResetTask = Task { @MainActor in
+              try? await Task.sleep(for: .milliseconds(1500))
+              guard !Task.isCancelled else { return }
+              copiedUserCode = false
+            }
           } label: {
-            Text("复制登录代码")
-              .font(.caption.weight(.semibold))
-              .foregroundStyle(AppDesign.accent)
-              .padding(.horizontal, 12)
-              .padding(.vertical, 6)
-              .contentShape(Capsule())
-              .liquidGlassCapsule(interactive: true, tint: AppDesign.accent)
+            InlineCopyFeedbackLabel(
+              copied: copiedUserCode,
+              title: NSLocalizedString("复制登录代码", comment: ""),
+              copiedTitle: NSLocalizedString("已复制", comment: "")
+            )
+            .foregroundStyle(copiedUserCode ? AppDesign.success : AppDesign.accent)
+            .padding(.horizontal, 12)
+            .padding(.vertical, 6)
+            .contentShape(Capsule())
+            .liquidGlassCapsule(interactive: true, tint: copiedUserCode ? AppDesign.success : AppDesign.accent)
+            .frame(minHeight: 44)
           }
-          .buttonStyle(LiquidGlassPressButtonStyle())
+          .buttonStyle(LiquidGlassPressButtonStyle(showPressOverlay: false))
+          .accessibilityLabel(copiedUserCode ? NSLocalizedString("已复制", comment: "") : NSLocalizedString("复制登录代码", comment: ""))
         }
 
         LiquidGlassGroup(spacing: 10) {
@@ -440,16 +514,33 @@ struct AccountSettingsScreen: View {
               .foregroundStyle(AppDesign.inkSecondary)
               .fixedSize(horizontal: false, vertical: true)
 
-            HStack(spacing: 12) {
-              Text(report.localRuntimeAvailable ? "本机听写：可用" : "本机听写：已暂停")
-                .font(.caption)
-                .foregroundStyle(report.localRuntimeAvailable ? AppDesign.success : .orange)
-              Text(report.localEditingAvailable ? "本机编辑：可用" : "本机编辑：已暂停")
-                .font(.caption)
-                .foregroundStyle(report.localEditingAvailable ? AppDesign.success : .orange)
-              Text(report.syncFenced ? "云同步：已暂停" : "云同步：未暂停")
-                .font(.caption)
-                .foregroundStyle(AppDesign.inkSecondary)
+            ViewThatFits(in: .horizontal) {
+              HStack(spacing: 12) {
+                Text(report.localRuntimeAvailable ? "本机听写：可用" : "本机听写：已暂停")
+                  .font(.caption)
+                  .foregroundStyle(report.localRuntimeAvailable ? AppDesign.success : .orange)
+                  .lineLimit(1)
+                Text(report.localEditingAvailable ? "本机编辑：可用" : "本机编辑：已暂停")
+                  .font(.caption)
+                  .foregroundStyle(report.localEditingAvailable ? AppDesign.success : .orange)
+                  .lineLimit(1)
+                Text(report.syncFenced ? "云同步：已暂停" : "云同步：未暂停")
+                  .font(.caption)
+                  .foregroundStyle(AppDesign.inkSecondary)
+                  .lineLimit(1)
+              }
+
+              VStack(alignment: .leading, spacing: 4) {
+                Text(report.localRuntimeAvailable ? "本机听写：可用" : "本机听写：已暂停")
+                  .font(.caption)
+                  .foregroundStyle(report.localRuntimeAvailable ? AppDesign.success : .orange)
+                Text(report.localEditingAvailable ? "本机编辑：可用" : "本机编辑：已暂停")
+                  .font(.caption)
+                  .foregroundStyle(report.localEditingAvailable ? AppDesign.success : .orange)
+                Text(report.syncFenced ? "云同步：已暂停" : "云同步：未暂停")
+                  .font(.caption)
+                  .foregroundStyle(AppDesign.inkSecondary)
+              }
             }
 
             if let record = report.activeQuarantine {
@@ -477,50 +568,59 @@ struct AccountSettingsScreen: View {
               }
             }
 
-            if report.activeRestoreInProgress {
-              Text("正在处理本地恢复，请稍候。")
-                .font(.caption)
-                .foregroundStyle(AppDesign.inkTertiary)
+            AnimatedHeightReveal(isExpanded: report.activeRestoreInProgress) {
+              if report.activeRestoreInProgress {
+                Text("正在处理本地恢复，请稍候。")
+                  .font(.caption)
+                  .foregroundStyle(AppDesign.inkTertiary)
+              }
             }
 
-            if let summary = account.quarantinedInspection {
-              VStack(alignment: .leading, spacing: 4) {
-                Text("隔离摘要")
-                  .font(.caption.weight(.semibold))
-                  .foregroundStyle(AppDesign.ink)
-                Text(LocalSyncRecoveryText.candidateMatch(summary.localMatch))
-                  .font(.caption)
-                  .foregroundStyle(AppDesign.inkSecondary)
-                Text(
-                  String(
-                    format: NSLocalizedString("恢复前 %lld 项 · 恢复后 %lld 项", comment: ""),
-                    Int64(summary.beforeDocumentCount),
-                    Int64(summary.afterDocumentCount)
+            AnimatedHeightReveal(
+              isExpanded: account.quarantinedInspection != nil
+                || (report.kind == .quarantined && report.activeQuarantine?.preservedJournal == true)
+            ) {
+              if let summary = account.quarantinedInspection {
+                VStack(alignment: .leading, spacing: 4) {
+                  Text("隔离摘要")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(AppDesign.ink)
+                  Text(LocalSyncRecoveryText.candidateMatch(summary.localMatch))
+                    .font(.caption)
+                    .foregroundStyle(AppDesign.inkSecondary)
+                  Text(
+                    String(
+                      format: NSLocalizedString("恢复前 %lld 项 · 恢复后 %lld 项", comment: ""),
+                      Int64(summary.beforeDocumentCount),
+                      Int64(summary.afterDocumentCount)
+                    )
                   )
-                )
-                .font(.caption2.monospacedDigit())
-                .foregroundStyle(AppDesign.inkTertiary)
-                Text(summary.durablePhaseCommitted ? "恢复日志显示写入阶段已提交。" : "恢复日志显示写入阶段尚未提交。")
-                  .font(.caption2)
+                  .font(.caption2.monospacedDigit())
                   .foregroundStyle(AppDesign.inkTertiary)
+                  Text(summary.durablePhaseCommitted ? "恢复日志显示写入阶段已提交。" : "恢复日志显示写入阶段尚未提交。")
+                    .font(.caption2)
+                    .foregroundStyle(AppDesign.inkTertiary)
+                  Text("当前版本不会自动替您选择恢复前或恢复后镜像。")
+                    .font(.caption2)
+                    .foregroundStyle(AppDesign.inkTertiary)
+                }
+                .padding(10)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(AppDesign.surface, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+              } else if report.kind == .quarantined, report.activeQuarantine?.preservedJournal == true {
                 Text("当前版本不会自动替您选择恢复前或恢复后镜像。")
                   .font(.caption2)
                   .foregroundStyle(AppDesign.inkTertiary)
               }
-              .padding(10)
-              .frame(maxWidth: .infinity, alignment: .leading)
-              .background(AppDesign.surface, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-            } else if report.kind == .quarantined, report.activeQuarantine?.preservedJournal == true {
-              Text("当前版本不会自动替您选择恢复前或恢复后镜像。")
-                .font(.caption2)
-                .foregroundStyle(AppDesign.inkTertiary)
             }
 
-            if let err = account.localRecoveryError, !err.isEmpty {
-              Text(err)
-                .font(.caption)
-                .foregroundStyle(AppDesign.danger)
-                .fixedSize(horizontal: false, vertical: true)
+            AnimatedHeightReveal(isExpanded: !(account.localRecoveryError ?? "").isEmpty) {
+              if let err = account.localRecoveryError, !err.isEmpty {
+                Text(err)
+                  .font(.caption)
+                  .foregroundStyle(AppDesign.danger)
+                  .fixedSize(horizontal: false, vertical: true)
+              }
             }
           }
           .padding(16)
@@ -659,7 +759,30 @@ struct AccountSettingsScreen: View {
 
         FlatRowDivider()
 
-        if !hasUsableSyncIdentity {
+        AnimatedHeightReveal(isExpanded: account.externalStatus?.isConfigured == true) {
+          if account.externalStatus?.isConfigured == true {
+            VStack(spacing: 0) {
+              Text("已配置外部存储目标。如需使用官方或自建同步，请先断开外部目标。")
+                .font(.footnote)
+                .foregroundStyle(.orange)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, 16)
+                .padding(.vertical, 10)
+              FlatRowDivider()
+            }
+          }
+        }
+
+        if account.externalStatus?.isConfigured == true {
+          if syncInfo?.isEnabled == true {
+            pauseSyncRow
+          }
+          if needsResetOption {
+            if syncInfo?.isEnabled == true { FlatRowDivider() }
+            resetLocalSyncRow
+          }
+        } else if !hasUsableSyncIdentity {
           Text(
             isCustomServerMode
               ? "自建服务器地址已保存，但缺少访问 Token。请重新配置 Token 或切回官方服务器。"
@@ -841,6 +964,249 @@ struct AccountSettingsScreen: View {
     }
   }
 
+  // MARK: - External Object-Store E2EE Sync (WebDAV / S3 / GitHub Private Repo / Azure)
+
+  private var externalSyncSection: some View {
+    let ext = account.externalStatus
+    let isConfigured = ext?.isConfigured == true
+    let officialEnabled = syncInfo?.isEnabled == true
+    let summary = ext?.summaryState ?? .unconfigured
+    let isWorking = account.externalBusy || ext?.busy == true
+
+    return VStack(alignment: .leading, spacing: 0) {
+      FlatSectionHeader(title: "外部存储加密同步")
+      FlatGroupContainer {
+        if let ext, let provider = ext.provider {
+          HStack {
+            Text("存储目标")
+              .font(.body)
+              .foregroundStyle(AppDesign.ink)
+            Spacer()
+            Text(provider.displayTitle)
+              .font(.subheadline.weight(.medium))
+              .foregroundStyle(AppDesign.inkSecondary)
+              .lineLimit(1)
+          }
+          .padding(.horizontal, 16)
+          .frame(minHeight: 46)
+
+          FlatRowDivider()
+
+          HStack {
+            Text("状态")
+              .font(.body)
+              .foregroundStyle(AppDesign.ink)
+            Spacer()
+            HStack(spacing: 6) {
+              if isWorking {
+                CompactRingSpinner(color: AppDesign.accent, size: 12)
+              }
+              Text(externalStateLabel(summary))
+                .font(.subheadline.weight(.medium))
+                .foregroundStyle(externalStateColor(summary))
+                .lineLimit(1)
+            }
+          }
+          .padding(.horizontal, 16)
+          .frame(minHeight: 50)
+
+          FlatRowDivider()
+
+          HStack {
+            Text("上次同步")
+              .font(.body)
+              .foregroundStyle(AppDesign.ink)
+            Spacer()
+            Text(ext.lastSuccess.flatMap { $0.isEmpty ? nil : $0 } ?? "—")
+              .font(.caption.monospacedDigit())
+              .foregroundStyle(AppDesign.inkSecondary)
+          }
+          .padding(.horizontal, 16)
+          .frame(minHeight: 46)
+
+          FlatRowDivider()
+
+          HStack {
+            Text("记住密钥")
+              .font(.body)
+              .foregroundStyle(AppDesign.ink)
+            Spacer()
+            Text(ext.remembered ? "已开启" : "未开启（重启后需解锁）")
+              .font(.caption)
+              .foregroundStyle(AppDesign.inkSecondary)
+              .lineLimit(1)
+          }
+          .padding(.horizontal, 16)
+          .frame(minHeight: 46)
+
+          AnimatedHeightReveal(isExpanded: !(account.externalError ?? "").isEmpty) {
+            if let err = account.externalError, !err.isEmpty {
+              VStack(spacing: 0) {
+                FlatRowDivider()
+                Text(err)
+                  .font(.footnote)
+                  .foregroundStyle(AppDesign.danger)
+                  .fixedSize(horizontal: false, vertical: true)
+                  .frame(maxWidth: .infinity, alignment: .leading)
+                  .padding(.horizontal, 16)
+                  .padding(.vertical, 10)
+              }
+            }
+          }
+
+          if ext.locked {
+            FlatRowDivider()
+            actionRow(title: "输入密码解锁外部同步", tint: AppDesign.accent) {
+              externalUnlockSheetPresented = true
+            }
+            .disabled(isWorking || localSyncFenced)
+          } else if ext.needsReview, let review = ext.review {
+            FlatRowDivider()
+            actionRow(title: "审阅首连或冲突选择…", tint: .orange) {
+              externalConflictContext = ExternalConflictContext(review: review, revision: ext.revision)
+            }
+            .disabled(isWorking || localSyncFenced)
+          } else if ext.hasError {
+            FlatRowDivider()
+            actionRow(title: "重试外部同步", tint: AppDesign.accent) {
+              Task {
+                do {
+                  let updated = try await account.syncExternalNow()
+                  if updated.needsReview, let review = updated.review {
+                    externalConflictContext = ExternalConflictContext(review: review, revision: updated.revision)
+                  } else if !updated.hasError {
+                    dialogAPI.showToast("同步完成", tone: .success)
+                  }
+                } catch {
+                  dialogAPI.showToast(error.localizedDescription, tone: .error)
+                }
+              }
+            }
+            .disabled(isWorking || localSyncFenced || !ext.enabled)
+          }
+
+          if !ext.locked && !ext.needsReview {
+            FlatRowDivider()
+            if ext.enabled {
+              actionRow(title: "暂停外部同步", tint: AppDesign.inkSecondary) {
+                dialogAPI.confirm(
+                  title: "暂停外部存储同步？",
+                  message: "暂停后将停止同步，远端加密文件和本机数据都会保留。",
+                  confirmTitle: "暂停同步",
+                  destructive: false
+                ) {
+                  Task {
+                    do {
+                      _ = try await account.setExternalSyncEnabled(false)
+                      dialogAPI.showToast("已暂停外部同步", tone: .info)
+                    } catch {
+                      dialogAPI.showToast(error.localizedDescription, tone: .error)
+                    }
+                  }
+                }
+              }
+              .disabled(isWorking)
+            } else {
+              actionRow(title: "恢复外部同步", tint: AppDesign.accent) {
+                Task {
+                  do {
+                    _ = try await account.setExternalSyncEnabled(true)
+                    dialogAPI.showToast("已恢复外部同步", tone: .success)
+                  } catch {
+                    dialogAPI.showToast(error.localizedDescription, tone: .error)
+                  }
+                }
+              }
+              .disabled(isWorking || localSyncFenced)
+            }
+          }
+
+          FlatRowDivider()
+          actionRow(title: "断开外部目标…", tint: AppDesign.danger) {
+            dialogAPI.confirm(
+              title: "断开外部存储目标？",
+              message: "断开仅清除本机连接与同步状态，不会删除远端加密内容或本机词典、历史与风格。",
+              confirmTitle: "断开连接"
+            ) {
+              Task {
+                do {
+                  _ = try await account.disconnectExternalSync()
+                  dialogAPI.showToast("已断开外部存储目标", tone: .info)
+                } catch {
+                  dialogAPI.showToast(error.localizedDescription, tone: .error)
+                }
+              }
+            }
+          }
+          .disabled(isWorking)
+        } else {
+          Text("可直接连接 WebDAV、S3、GitHub 私有仓库或 Azure Blob，无需登录 GitHub 账号；桌面端与 iPhone 连接同一目标即可无感加密同步。")
+            .font(.footnote)
+            .foregroundStyle(AppDesign.inkSecondary)
+            .fixedSize(horizontal: false, vertical: true)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, 16)
+            .padding(.vertical, 12)
+
+          AnimatedHeightReveal(isExpanded: officialEnabled) {
+            if officialEnabled {
+              VStack(spacing: 0) {
+                FlatRowDivider()
+                Text("官方或自建同步正在启用，请先暂停后再配置外部存储目标。")
+                  .font(.footnote)
+                  .foregroundStyle(.orange)
+                  .fixedSize(horizontal: false, vertical: true)
+                  .frame(maxWidth: .infinity, alignment: .leading)
+                  .padding(.horizontal, 16)
+                  .padding(.vertical, 10)
+              }
+            }
+          }
+
+          FlatRowDivider()
+          actionRow(title: "配置外部存储目标…", tint: officialEnabled ? AppDesign.inkTertiary : AppDesign.accent) {
+            guard !officialEnabled else {
+              dialogAPI.showToast(AccountSyncErrorCatalog.message(for: "official_sync_enabled"), tone: .warning)
+              return
+            }
+            externalConfigSheetPresented = true
+          }
+          .disabled(isWorking || localSyncFenced || officialEnabled)
+        }
+      }
+      .animation(
+        AppDesign.Motion.resolve(AppDesign.Motion.accordionOpen, reduceMotion: reduceMotion),
+        value: isConfigured
+      )
+      .animation(
+        AppDesign.Motion.resolve(AppDesign.Motion.accordionOpen, reduceMotion: reduceMotion),
+        value: summary
+      )
+    }
+  }
+
+  private func externalStateLabel(_ state: ExternalSyncStatus.SummaryState) -> String {
+    switch state {
+    case .unconfigured: return NSLocalizedString("未配置", comment: "")
+    case .busy: return NSLocalizedString("正在同步变更…", comment: "")
+    case .review: return NSLocalizedString("待审阅冲突", comment: "")
+    case .locked: return NSLocalizedString("已锁定 · 待解锁", comment: "")
+    case .enabled: return NSLocalizedString("已启用 · 自动同步", comment: "")
+    case .paused: return NSLocalizedString("已暂停", comment: "")
+    case .error: return NSLocalizedString("需要处理", comment: "")
+    }
+  }
+
+  private func externalStateColor(_ state: ExternalSyncStatus.SummaryState) -> Color {
+    switch state {
+    case .enabled: AppDesign.success
+    case .busy: AppDesign.accent
+    case .review, .locked: .orange
+    case .error: AppDesign.danger
+    case .unconfigured, .paused: AppDesign.inkSecondary
+    }
+  }
+
   private var pauseSyncRow: some View {
     actionRow(title: "关闭同步", tint: AppDesign.inkSecondary) {
       dialogAPI.confirm(
@@ -960,8 +1326,8 @@ struct AccountSettingsScreen: View {
       .frame(minHeight: 50)
       .contentShape(Rectangle())
     }
-    .buttonStyle(.plain)
-    .disabled(account.busy || loadingDisclosure || preparingEnable || runningLocalRecovery)
+    .buttonStyle(FlatRowButtonStyle())
+    .disabled(account.busy || loadingDisclosure || preparingEnable || runningLocalRecovery || account.externalBusy)
   }
 
   private var displayedSyncError: String? {
@@ -1306,6 +1672,7 @@ private struct SyncDisclosureSheet: View {
     .sheetContentEntrance()
     .presentationDetents([.large])
     .liquidGlassSheetPresentation()
+    .interactiveDismissDisabled(true)
   }
 
   private func confirmConsent() async {
@@ -1403,10 +1770,11 @@ private struct SyncPasswordSheet: View {
             } label: {
               KubaiLineIcon(showPassword ? .eye : .eyeSlash, size: 17, strokeWidth: 1.85)
                 .foregroundStyle(AppDesign.inkSecondary)
-                .frame(minWidth: 32, minHeight: 36)
+                .frame(minWidth: 44, minHeight: 44)
                 .contentShape(Rectangle())
             }
-            .buttonStyle(.plain)
+            .buttonStyle(LiquidGlassPressButtonStyle(pressedScale: 0.90))
+            .accessibilityLabel(showPassword ? "隐藏密码" : "显示密码")
 
             Button {
               AppHaptics.selection()
@@ -1472,6 +1840,7 @@ private struct SyncPasswordSheet: View {
     .sheetContentEntrance()
     .presentationDetents([.medium, .large])
     .liquidGlassSheetPresentation()
+    .interactiveDismissDisabled(true)
   }
 
   private func submit() async {
@@ -1580,10 +1949,11 @@ private struct SyncServerOriginSheet: View {
             } label: {
               KubaiLineIcon(showToken ? .eye : .eyeSlash, size: 17, strokeWidth: 1.85)
                 .foregroundStyle(AppDesign.inkSecondary)
-                .frame(minWidth: 32, minHeight: 36)
+                .frame(minWidth: 44, minHeight: 44)
                 .contentShape(Rectangle())
             }
-            .buttonStyle(.plain)
+            .buttonStyle(LiquidGlassPressButtonStyle(pressedScale: 0.90))
+            .accessibilityLabel(showToken ? "隐藏 Token" : "显示 Token")
           }
         } header: {
           Text("自建同步服务器")
@@ -1646,6 +2016,7 @@ private struct SyncServerOriginSheet: View {
     .sheetContentEntrance()
     .presentationDetents([.medium, .large])
     .liquidGlassSheetPresentation()
+    .interactiveDismissDisabled(true)
   }
 }
 
@@ -1753,6 +2124,7 @@ private struct SyncConflictResolutionSheet: View {
     .sheetContentEntrance()
     .presentationDetents([.medium, .large])
     .liquidGlassSheetPresentation()
+    .interactiveDismissDisabled(true)
   }
 
   private func conflictItemTitle(_ item: SyncConflictItem) -> String {
@@ -1764,5 +2136,475 @@ private struct SyncConflictResolutionSheet: View {
       return item.id
     }
     return parts.joined(separator: " / ")
+  }
+}
+
+// MARK: - External Object-Store Config / Unlock / Conflict Sheets (Non-Dismissible Important Modals)
+
+private struct ExternalSyncConfigSheet: View {
+  @ObservedObject var account: AccountSyncUseCase
+  let dialogAPI: DialogAPI
+  let onNeedsConflictReview: (ExternalSyncStatus) -> Void
+
+  @State private var provider: ExternalSyncProvider = .webDav
+  @State private var endpoint = ""
+  @State private var username = ""
+  @State private var secret = ""
+  @State private var region = ""
+  @State private var branch = "main"
+  @State private var sessionToken = ""
+  @State private var password = ""
+  @State private var confirmPassword = ""
+  @State private var rememberKey = false
+  @State private var consentAccepted = false
+  @State private var showSecret = false
+  @State private var showPassword = false
+  @State private var submitting = false
+  @State private var submitError: String?
+  @Environment(\.dismiss) private var dismiss
+
+  private var trimmedEndpoint: String {
+    endpoint.trimmingCharacters(in: .whitespacesAndNewlines)
+  }
+
+  private var trimmedBranch: String {
+    branch.trimmingCharacters(in: .whitespacesAndNewlines)
+  }
+
+  private var trimmedRegion: String {
+    region.trimmingCharacters(in: .whitespacesAndNewlines)
+  }
+
+  private var trimmedSessionToken: String {
+    sessionToken.trimmingCharacters(in: .whitespacesAndNewlines)
+  }
+
+  private var canSubmit: Bool {
+    guard !submitting, consentAccepted else { return false }
+    guard !trimmedEndpoint.isEmpty, !secret.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+      return false
+    }
+    return SyncPasswordPolicy.meetsBasicRequirements(password) && password == confirmPassword
+  }
+
+  private var whitelistSummary: String {
+    AccountStatus.mobileWhitelistDocuments
+      .map(AccountSyncDocumentLabels.title(for:))
+      .joined(separator: "、")
+  }
+
+  var body: some View {
+    NavigationStack {
+      Form {
+        Section {
+          Picker("存储服务", selection: $provider) {
+            ForEach(ExternalSyncProvider.allCases) { item in
+              Text(item.displayTitle).tag(item)
+            }
+          }
+          .pickerStyle(.menu)
+        } footer: {
+          Text(provider.configurationHint)
+            .font(.caption)
+            .foregroundStyle(AppDesign.inkSecondary)
+        }
+        .listRowBackground(AppDesign.surface)
+
+        Section {
+          TextField(provider.endpointPlaceholder, text: $endpoint)
+            .textInputAutocapitalization(.never)
+            .autocorrectionDisabled()
+            .keyboardType(provider == .gitHub ? .asciiCapable : .URL)
+            .accessibilityLabel(provider.endpointLabel)
+
+          if let usernameLabel = provider.usernameLabel {
+            TextField(usernameLabel, text: $username)
+              .textInputAutocapitalization(.never)
+              .autocorrectionDisabled()
+              .keyboardType(.asciiCapable)
+          }
+
+          HStack(spacing: 8) {
+            Group {
+              if showSecret {
+                TextField(provider.secretLabel, text: $secret)
+              } else {
+                SecureField(provider.secretLabel, text: $secret)
+              }
+            }
+            .textInputAutocapitalization(.never)
+            .autocorrectionDisabled()
+            .keyboardType(.asciiCapable)
+            .privacySensitive()
+
+            Button {
+              AppHaptics.selection()
+              showSecret.toggle()
+            } label: {
+              KubaiLineIcon(showSecret ? .eye : .eyeSlash, size: 17, strokeWidth: 1.85)
+                .foregroundStyle(AppDesign.inkSecondary)
+                .frame(minWidth: 44, minHeight: 44)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(LiquidGlassPressButtonStyle(pressedScale: 0.90))
+            .accessibilityLabel(showSecret ? "隐藏凭据" : "显示凭据")
+          }
+
+          if provider == .s3 {
+            TextField("区域（例如 us-east-1）", text: $region)
+              .textInputAutocapitalization(.never)
+              .autocorrectionDisabled()
+              .keyboardType(.asciiCapable)
+            SecureField("Session Token（可选）", text: $sessionToken)
+              .textInputAutocapitalization(.never)
+              .autocorrectionDisabled()
+              .keyboardType(.asciiCapable)
+              .privacySensitive()
+          }
+
+          if provider == .gitHub {
+            TextField("分支（例如 main）", text: $branch)
+              .textInputAutocapitalization(.never)
+              .autocorrectionDisabled()
+              .keyboardType(.asciiCapable)
+          }
+        } header: {
+          Text("目标与凭据")
+        }
+        .listRowBackground(AppDesign.surface)
+
+        Section {
+          HStack(spacing: 8) {
+            Group {
+              if showPassword {
+                TextField("独立同步密码", text: $password)
+              } else {
+                SecureField("独立同步密码", text: $password)
+              }
+            }
+            .textInputAutocapitalization(.never)
+            .autocorrectionDisabled()
+            .privacySensitive()
+
+            Button {
+              AppHaptics.selection()
+              showPassword.toggle()
+            } label: {
+              KubaiLineIcon(showPassword ? .eye : .eyeSlash, size: 17, strokeWidth: 1.85)
+                .foregroundStyle(AppDesign.inkSecondary)
+                .frame(minWidth: 44, minHeight: 44)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(LiquidGlassPressButtonStyle(pressedScale: 0.90))
+            .accessibilityLabel(showPassword ? "隐藏密码" : "显示密码")
+          }
+
+          Group {
+            if showPassword {
+              TextField("再次输入独立同步密码", text: $confirmPassword)
+            } else {
+              SecureField("再次输入独立同步密码", text: $confirmPassword)
+            }
+          }
+          .textInputAutocapitalization(.never)
+          .autocorrectionDisabled()
+          .privacySensitive()
+
+          Toggle("在此设备上记住密钥", isOn: $rememberKey)
+            .tint(AppDesign.accent)
+        } header: {
+          Text("独立加密口令（12–128 位，含大小写字母和数字）")
+        } footer: {
+          Text("口令仅交给共享核心加密使用，不会写入普通偏好、日志或键盘扩展。")
+            .font(.caption)
+            .foregroundStyle(AppDesign.inkSecondary)
+        }
+        .listRowBackground(AppDesign.surface)
+
+        Section {
+          Text(
+            String(
+              format: NSLocalizedString("同步范围（客户端端到端加密）：%@。不包含录音文件、外观与键盘设置、同步口令及登录凭据。", comment: ""),
+              whitelistSummary
+            )
+          )
+            .font(.caption)
+            .foregroundStyle(AppDesign.inkSecondary)
+            .fixedSize(horizontal: false, vertical: true)
+
+          Toggle(isOn: $consentAccepted) {
+            Text("我已阅读并同意将上述八类数据加密同步至所选外部存储目标。")
+              .font(.footnote.weight(.medium))
+              .foregroundStyle(AppDesign.ink)
+              .fixedSize(horizontal: false, vertical: true)
+          }
+          .tint(AppDesign.accent)
+        } footer: {
+          FieldMessageSlot(error: submitError, lines: 2)
+        }
+        .listRowBackground(AppDesign.surface)
+      }
+      .opaqueRouteSurface()
+      .navigationTitle("配置外部存储同步")
+      .navigationBarTitleDisplayMode(.inline)
+      .toolbar {
+        ToolbarItem(placement: .cancellationAction) {
+          Button("取消") {
+            clearSensitiveFields()
+            dismiss()
+          }
+          .disabled(submitting)
+        }
+        ToolbarItem(placement: .confirmationAction) {
+          Button("连接并同步") {
+            Task { await submit() }
+          }
+          .disabled(!canSubmit)
+        }
+      }
+    }
+    .onChange(of: provider) { next in
+      endpoint = ""
+      username = ""
+      secret = ""
+      region = ""
+      branch = next == .gitHub ? "main" : ""
+      sessionToken = ""
+      submitError = nil
+    }
+    .onDisappear {
+      clearSensitiveFields()
+    }
+    .sheetContentEntrance()
+    .presentationDetents([.large])
+    .liquidGlassSheetPresentation()
+    .interactiveDismissDisabled(true)
+  }
+
+  private func clearSensitiveFields() {
+    username = ""
+    secret = ""
+    sessionToken = ""
+    password = ""
+    confirmPassword = ""
+  }
+
+  private func submit() async {
+    guard canSubmit else { return }
+    let config = ExternalSyncConfig(
+      provider: provider,
+      endpoint: trimmedEndpoint,
+      username: provider == .webDav || provider == .s3 ? username.trimmingCharacters(in: .whitespacesAndNewlines) : "",
+      secret: secret,
+      region: provider == .s3 ? trimmedRegion : "",
+      branch: provider == .gitHub ? trimmedBranch : "",
+      sessionToken: provider == .s3 ? trimmedSessionToken : ""
+    )
+    if let validationError = config.validationErrorMessage() {
+      submitError = validationError
+      return
+    }
+    submitting = true
+    submitError = nil
+    defer { submitting = false }
+    do {
+      let updated = try await account.configureExternalSync(
+        config: config,
+        password: password,
+        passwordConfirmation: confirmPassword,
+        remember: rememberKey,
+        consent: consentAccepted
+      )
+      clearSensitiveFields()
+      if updated.needsReview {
+        onNeedsConflictReview(updated)
+      } else {
+        dialogAPI.showToast("已连接外部存储目标", tone: .success)
+      }
+      dismiss()
+    } catch {
+      submitError = error.localizedDescription
+    }
+  }
+}
+
+private struct ExternalSyncUnlockSheet: View {
+  let provider: ExternalSyncProvider?
+  @ObservedObject var account: AccountSyncUseCase
+  let dialogAPI: DialogAPI
+  let onNeedsConflictReview: (ExternalSyncStatus) -> Void
+
+  @State private var password = ""
+  @State private var rememberKey = false
+  @State private var showPassword = false
+  @State private var submitting = false
+  @State private var submitError: String?
+  @Environment(\.dismiss) private var dismiss
+
+  var body: some View {
+    NavigationStack {
+      Form {
+        Section {
+          HStack(spacing: 8) {
+            Group {
+              if showPassword {
+                TextField("独立同步密码", text: $password)
+              } else {
+                SecureField("独立同步密码", text: $password)
+              }
+            }
+            .textInputAutocapitalization(.never)
+            .autocorrectionDisabled()
+            .privacySensitive()
+
+            Button {
+              AppHaptics.selection()
+              showPassword.toggle()
+            } label: {
+              KubaiLineIcon(showPassword ? .eye : .eyeSlash, size: 17, strokeWidth: 1.85)
+                .foregroundStyle(AppDesign.inkSecondary)
+                .frame(minWidth: 44, minHeight: 44)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(LiquidGlassPressButtonStyle(pressedScale: 0.90))
+            .accessibilityLabel(showPassword ? "隐藏密码" : "显示密码")
+          }
+
+          Toggle("在此设备上记住密钥", isOn: $rememberKey)
+            .tint(AppDesign.accent)
+        } header: {
+          Text(provider?.displayTitle ?? NSLocalizedString("外部存储加密同步", comment: ""))
+        } footer: {
+          FieldMessageSlot(error: submitError, lines: 2)
+        }
+        .listRowBackground(AppDesign.surface)
+      }
+      .opaqueRouteSurface()
+      .navigationTitle("解锁外部同步")
+      .navigationBarTitleDisplayMode(.inline)
+      .toolbar {
+        ToolbarItem(placement: .cancellationAction) {
+          Button("取消") {
+            password = ""
+            dismiss()
+          }
+          .disabled(submitting)
+        }
+        ToolbarItem(placement: .confirmationAction) {
+          Button("解锁") {
+            Task { await submit() }
+          }
+          .disabled(submitting || password.isEmpty)
+        }
+      }
+    }
+    .onDisappear {
+      password = ""
+    }
+    .sheetContentEntrance()
+    .presentationDetents([.medium])
+    .liquidGlassSheetPresentation()
+    .interactiveDismissDisabled(true)
+  }
+
+  private func submit() async {
+    guard !submitting, !password.isEmpty else { return }
+    submitting = true
+    submitError = nil
+    defer { submitting = false }
+    do {
+      let updated = try await account.unlockExternalSync(password: password, remember: rememberKey)
+      password = ""
+      if updated.needsReview {
+        onNeedsConflictReview(updated)
+      } else {
+        dialogAPI.showToast("已解锁外部同步", tone: .success)
+      }
+      dismiss()
+    } catch {
+      submitError = error.localizedDescription
+    }
+  }
+}
+
+private struct ExternalSyncConflictSheet: View {
+  let context: AccountSettingsScreen.ExternalConflictContext
+  let provider: ExternalSyncProvider?
+  @ObservedObject var account: AccountSyncUseCase
+  let dialogAPI: DialogAPI
+
+  @State private var choice: ExternalSyncChoice = .local
+  @State private var applying = false
+  @State private var submitError: String?
+  @Environment(\.dismiss) private var dismiss
+
+  var body: some View {
+    NavigationStack {
+      Form {
+        Section {
+          Text("检测到首连已有远端加密文件或同步冲突。所选一侧仅决定冲突项，不会丢弃另一侧非冲突数据。")
+            .font(.footnote)
+            .foregroundStyle(AppDesign.inkSecondary)
+            .fixedSize(horizontal: false, vertical: true)
+
+          if let rev = context.revision, !rev.isEmpty {
+            HStack {
+              Text("远端版本")
+                .font(.caption)
+                .foregroundStyle(AppDesign.inkSecondary)
+              Spacer()
+              Text(rev)
+                .font(.caption.monospaced())
+                .foregroundStyle(AppDesign.inkTertiary)
+                .lineLimit(1)
+            }
+          }
+
+          Picker("冲突优先侧", selection: $choice) {
+            Text("保留本机").tag(ExternalSyncChoice.local)
+            Text("使用云端").tag(ExternalSyncChoice.remote)
+          }
+          .pickerStyle(.segmented)
+        } header: {
+          Text(provider?.displayTitle ?? NSLocalizedString("外部存储加密同步", comment: ""))
+        } footer: {
+          FieldMessageSlot(error: submitError, lines: 2)
+        }
+        .listRowBackground(AppDesign.surface)
+      }
+      .opaqueRouteSurface()
+      .navigationTitle("审阅外部同步冲突")
+      .navigationBarTitleDisplayMode(.inline)
+      .toolbar {
+        ToolbarItem(placement: .cancellationAction) {
+          Button("取消") { dismiss() }
+            .disabled(applying)
+        }
+        ToolbarItem(placement: .confirmationAction) {
+          Button("确认选择") {
+            Task { await submit() }
+          }
+          .disabled(applying)
+        }
+      }
+    }
+    .sheetContentEntrance()
+    .presentationDetents([.medium])
+    .liquidGlassSheetPresentation()
+    .interactiveDismissDisabled(true)
+  }
+
+  private func submit() async {
+    guard !applying else { return }
+    applying = true
+    submitError = nil
+    defer { applying = false }
+    do {
+      _ = try await account.resolveExternalConflict(review: context.review, choice: choice)
+      dialogAPI.showToast("冲突已处理", tone: .success)
+      dismiss()
+    } catch {
+      submitError = error.localizedDescription
+    }
   }
 }

@@ -259,7 +259,7 @@ struct KeyboardClipboardPanel: View {
         .padding(.trailing, 4)
         .contentShape(Rectangle())
       }
-      .buttonStyle(.plain)
+      .buttonStyle(DictusFlatPressButtonStyle(pressedScale: 0.985, pressedOpacity: 0.78))
 
       HStack(spacing: 2) {
         Button {
@@ -278,7 +278,7 @@ struct KeyboardClipboardPanel: View {
             .frame(width: 42, height: 42)
             .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(DictusFlatPressButtonStyle(pressedScale: 0.90))
         .accessibilityLabel(Text(verbatim: localizer.text("预览")))
 
         Button {
@@ -295,7 +295,7 @@ struct KeyboardClipboardPanel: View {
             .frame(width: 42, height: 42)
             .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(DictusFlatPressButtonStyle(pressedScale: 0.90))
         .accessibilityLabel(Text(verbatim: localizer.text("删除")))
       }
     }
@@ -374,7 +374,7 @@ struct KeyboardClipboardPanel: View {
             .contentShape(Capsule())
             .dictusGlassCapsule(interactive: true)
           }
-          .buttonStyle(.plain)
+          .buttonStyle(DictusFlatPressButtonStyle())
 
           Button(role: .destructive) {
             model.onDelete(item.id)
@@ -394,7 +394,7 @@ struct KeyboardClipboardPanel: View {
               .contentShape(Capsule())
               .dictusGlassCapsule(tint: KeyboardThemeColors.recordingRedColor, interactive: true)
           }
-          .buttonStyle(.plain)
+          .buttonStyle(DictusFlatPressButtonStyle())
 
           Spacer()
 
@@ -410,7 +410,7 @@ struct KeyboardClipboardPanel: View {
               .contentShape(Capsule())
               .dictusGlassProminentCapsule(tint: KeyboardThemeColors.voicePrimaryColor, interactive: true)
           }
-          .buttonStyle(.plain)
+          .buttonStyle(DictusFlatPressButtonStyle())
         }
       }
       .opacity(previewControlsVisible || reduceMotion ? 1 : 0)
@@ -440,7 +440,7 @@ struct KeyboardClipboardPanel: View {
               .contentShape(Capsule())
               .dictusGlassCapsule(interactive: true)
           }
-          .buttonStyle(.plain)
+          .buttonStyle(DictusFlatPressButtonStyle())
 
           Button(role: .destructive) {
             model.onClearHistory(false)
@@ -454,7 +454,7 @@ struct KeyboardClipboardPanel: View {
               .contentShape(Capsule())
               .dictusGlassProminentCapsule(tint: KeyboardThemeColors.recordingRedColor, interactive: true)
           }
-          .buttonStyle(.plain)
+          .buttonStyle(DictusFlatPressButtonStyle())
         }
       }
       Spacer(minLength: 4)
@@ -477,7 +477,7 @@ struct KeyboardClipboardPanel: View {
         .frame(width: 42, height: 42)
         .contentShape(Rectangle())
     }
-    .buttonStyle(.plain)
+    .buttonStyle(DictusFlatPressButtonStyle(pressedScale: 0.92))
     .accessibilityLabel(Text(verbatim: accessibilityLabel))
     .accessibilityIdentifier(identifier)
   }

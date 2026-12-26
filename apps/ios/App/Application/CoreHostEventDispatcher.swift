@@ -27,6 +27,7 @@ final class CoreHostEventDispatcher {
   private let feedPCM: @MainActor (String, Data) throws -> Void
   private let voice: VoiceSessionUseCase
   private let core: any CoreControlPort
+  private let onSyncStateChanged: (@MainActor () -> Void)?
   private nonisolated let coalescer: OffMainPCMCoalescer
   private var sessions: [UUID: Session] = [:]
   private var operations: [UUID: Task<Void, Never>] = [:]
@@ -45,12 +46,14 @@ final class CoreHostEventDispatcher {
     voice: VoiceSessionUseCase,
     core: any CoreControlPort,
     coalescerThresholdBytes: Int = 2_048,
-    coalescerMaxTotalBytes: Int = AudioPCM.bytesPerSecond * SharedContract.maxRecordingSeconds
+    coalescerMaxTotalBytes: Int = AudioPCM.bytesPerSecond * SharedContract.maxRecordingSeconds,
+    onSyncStateChanged: (@MainActor () -> Void)? = nil
   ) {
     self.consumePCM = consumePCM
     self.feedPCM = feedPCM
     self.voice = voice
     self.core = core
+    self.onSyncStateChanged = onSyncStateChanged
     coalescer = OffMainPCMCoalescer(thresholdBytes: coalescerThresholdBytes, maxTotalBytes: coalescerMaxTotalBytes)
   }
 
@@ -69,6 +72,7 @@ final class CoreHostEventDispatcher {
     switch event.name {
     case "partialTranscript": voice.handlePartialTranscriptEvent(event)
     case "nativeCaptureStart": voice.handleNativeCaptureStartEvent(event)
+    case "cloudSyncStateChanged": onSyncStateChanged?()
     case "nativeTranscribeCancel":
       guard let payload = try? event.decodePayload(SessionPayload.self),
             let id = UUID(uuidString: payload.session) else { return }

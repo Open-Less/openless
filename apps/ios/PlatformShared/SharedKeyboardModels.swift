@@ -387,3 +387,23 @@ extension View {
     modifier(DictusGlassPanelModifier(cornerRadius: cornerRadius, interactive: interactive, tint: tint))
   }
 }
+
+/// Crisp, zero-layout-shift flat press feedback for keyboard toolbar and clipboard buttons.
+/// Honors Reduce Motion and leaves button bounds, padding, and candidate geometry untouched.
+struct DictusFlatPressButtonStyle: ButtonStyle {
+  var pressedScale: CGFloat = 0.95
+  var pressedOpacity: Double = 0.72
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+  func makeBody(configuration: Configuration) -> some View {
+    configuration.label
+      .opacity(configuration.isPressed ? pressedOpacity : 1.0)
+      .scaleEffect(configuration.isPressed && !reduceMotion ? pressedScale : 1.0)
+      .animation(
+        reduceMotion
+          ? .easeOut(duration: 0.10)
+          : .easeOut(duration: configuration.isPressed ? 0.05 : 0.14),
+        value: configuration.isPressed
+      )
+  }
+}

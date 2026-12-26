@@ -10,7 +10,8 @@
 use std::sync::Arc;
 
 use openless_core::cloud_sync_e2ee::{
-    ConflictSide, ConsentScope, EnableStep, EncryptedSyncStatus, KeyState, RestoreMode,
+    ConflictSide, ConsentScope, EnableStep, EncryptedSyncStatus, ExternalChoice,
+    ExternalSyncConfig, ExternalSyncProvider, ExternalSyncStatus, KeyState, RestoreMode,
     SyncConflictChoice, SyncState, CONSENT_VERSION, MOBILE_PRODUCT_SYNC_DOCUMENTS,
 };
 use openless_core::cloud_sync_e2ee_store::{
@@ -27,6 +28,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use tokio::sync::Mutex;
+use zeroize::Zeroize;
 
 const VERIFIED_PROFILE_ACCOUNT: &str = "github.verified_profile";
 const SYNC_DISCLOSURE_JSON: &str = include_str!("../../../shared/sync-disclosure.json");
@@ -1154,6 +1156,285 @@ impl AccountSyncController {
             .await?;
         Self::redact_quarantined_summary(&summary)
     }
+
+    // MARK: - External Object-Store E2EE Sync (WebDAV / S3 / GitHub private repo / Azure)
+
+    fn encode_external_status(status: ExternalSyncStatus) -> Result<Value, BackendError> {
+        serde_json::to_value(status).map_err(|_| {
+            BackendError::new(
+                BackendErrorCode::Internal,
+                "failed to encode external sync status",
+            )
+        })
+    }
+
+    fn zeroize_json_value(value: &mut Value) {
+        match value {
+            Value::String(s) => s.zeroize(),
+            Value::Array(items) => {
+                for item in items {
+                    Self::zeroize_json_value(item);
+                }
+            }
+            Value::Object(map) => {
+                for item in map.values_mut() {
+                    Self::zeroize_json_value(item);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn take_optional_string(
+        map: &mut serde_json::Map<String, Value>,
+        key: &str,
+    ) -> Result<String, BackendError> {
+        match map.remove(key) {
+            None | Some(Value::Null) => Ok(String::new()),
+            Some(Value::String(s)) => Ok(s),
+            Some(mut other) => {
+                Self::zeroize_json_value(&mut other);
+                Err(BackendError::new(
+                    BackendErrorCode::InvalidArgument,
+                    format!("{key} must be a string"),
+                ))
+            }
+        }
+    }
+
+    fn take_non_empty_secret(
+        args: &mut Value,
+        keys: &[&str],
+    ) -> Option<String> {
+        let map = args.as_object_mut()?;
+        for key in keys {
+            if let Some(value) = map.remove(*key) {
+                match value {
+                    Value::String(s) if !s.is_empty() => {
+                        return Some(s);
+                    }
+                    mut other => {
+                        Self::zeroize_json_value(&mut other);
+                    }
+                }
+            }
+        }
+        None
+    }
+
+    fn parse_external_config(args: &mut Value) -> Result<ExternalSyncConfig, BackendError> {
+        let mut raw = match args.as_object_mut().and_then(|obj| obj.remove("config")) {
+            Some(Value::Object(map)) => map,
+            Some(mut other) => {
+                Self::zeroize_json_value(&mut other);
+                return Err(BackendError::new(
+                    BackendErrorCode::InvalidArgument,
+                    "config is required",
+                ));
+            }
+            None => {
+                return Err(BackendError::new(
+                    BackendErrorCode::InvalidArgument,
+                    "config is required",
+                ));
+            }
+        };
+
+        let result = (|| {
+            let provider_value = raw.remove("provider").ok_or_else(|| {
+                BackendError::new(BackendErrorCode::InvalidArgument, "provider is required")
+            })?;
+            let provider: ExternalSyncProvider =
+                serde_json::from_value(provider_value).map_err(|_| {
+                    BackendError::new(
+                        BackendErrorCode::InvalidArgument,
+                        "invalid external sync provider",
+                    )
+                })?;
+            let endpoint = Self::take_optional_string(&mut raw, "endpoint")?;
+            let username = Self::take_optional_string(&mut raw, "username")?;
+            let secret = Self::take_optional_string(&mut raw, "secret")?;
+            let region = Self::take_optional_string(&mut raw, "region")?;
+            let branch = Self::take_optional_string(&mut raw, "branch")?;
+            let session_token = Self::take_optional_string(&mut raw, "session_token")?;
+            if !raw.is_empty() {
+                return Err(BackendError::new(
+                    BackendErrorCode::InvalidArgument,
+                    "unexpected field in external sync config",
+                ));
+            }
+            if secret.trim().is_empty() {
+                let mut config = ExternalSyncConfig {
+                    provider,
+                    endpoint,
+                    username,
+                    secret,
+                    region,
+                    branch,
+                    session_token,
+                };
+                config.endpoint.zeroize();
+                config.username.zeroize();
+                config.secret.zeroize();
+                config.session_token.zeroize();
+                return Err(Self::sync_reason_error(
+                    BackendErrorCode::InvalidArgument,
+                    "invalid_argument",
+                ));
+            }
+            Ok(ExternalSyncConfig {
+                provider,
+                endpoint,
+                username,
+                secret,
+                region,
+                branch,
+                session_token,
+            })
+        })();
+
+        for value in raw.values_mut() {
+            Self::zeroize_json_value(value);
+        }
+        result
+    }
+
+    pub fn external_sync_status(&self) -> Result<Value, BackendError> {
+        let status = self.backend.cloud_sync_external_status()?;
+        Self::encode_external_status(status)
+    }
+
+    /// Configures an external encrypted object-store target (WebDAV / S3 / GitHub private repo / Azure)
+    /// without borrowing GitHub marketplace sign-in state. Requires explicit consent and two matching
+    /// independent sync passwords.
+    pub async fn external_sync_configure(&self, mut args: Value) -> Result<Value, BackendError> {
+        let consent = args["consent"].as_bool() == Some(true);
+        let remember = args["remember"].as_bool().unwrap_or(false);
+        let mut password = Self::take_non_empty_secret(&mut args, &["password"]);
+        let mut confirmation =
+            Self::take_non_empty_secret(&mut args, &["passwordConfirmation", "confirmation"]);
+
+        if !consent {
+            if let Some(p) = password.as_mut() {
+                p.zeroize();
+            }
+            if let Some(c) = confirmation.as_mut() {
+                c.zeroize();
+            }
+            Self::zeroize_json_value(&mut args);
+            return Err(Self::sync_reason_error(
+                BackendErrorCode::PermissionDenied,
+                "consent_required",
+            ));
+        }
+
+        let Some(mut password) = password else {
+            if let Some(c) = confirmation.as_mut() {
+                c.zeroize();
+            }
+            Self::zeroize_json_value(&mut args);
+            return Err(BackendError::new(
+                BackendErrorCode::InvalidArgument,
+                "password is required",
+            ));
+        };
+
+        let Some(mut confirmation) = confirmation else {
+            password.zeroize();
+            Self::zeroize_json_value(&mut args);
+            return Err(Self::sync_reason_error(
+                BackendErrorCode::InvalidArgument,
+                "password_confirmation_mismatch",
+            ));
+        };
+
+        if password != confirmation {
+            password.zeroize();
+            confirmation.zeroize();
+            Self::zeroize_json_value(&mut args);
+            return Err(Self::sync_reason_error(
+                BackendErrorCode::InvalidArgument,
+                "password_confirmation_mismatch",
+            ));
+        }
+        confirmation.zeroize();
+        drop(confirmation);
+
+        let config = match Self::parse_external_config(&mut args) {
+            Ok(cfg) => cfg,
+            Err(err) => {
+                password.zeroize();
+                Self::zeroize_json_value(&mut args);
+                return Err(err);
+            }
+        };
+        Self::zeroize_json_value(&mut args);
+
+        let status = self
+            .backend
+            .cloud_sync_external_configure(config, password, remember, consent)
+            .await?;
+        Self::encode_external_status(status)
+    }
+
+    pub async fn external_sync_unlock(&self, mut args: Value) -> Result<Value, BackendError> {
+        let remember = args["remember"].as_bool().unwrap_or(false);
+        let password = Self::take_non_empty_secret(&mut args, &["password"]);
+        Self::zeroize_json_value(&mut args);
+        let Some(password) = password else {
+            return Err(BackendError::new(
+                BackendErrorCode::InvalidArgument,
+                "password is required",
+            ));
+        };
+        let status = self
+            .backend
+            .cloud_sync_external_unlock(password, remember)
+            .await?;
+        Self::encode_external_status(status)
+    }
+
+    pub async fn external_sync_sync_now(&self) -> Result<Value, BackendError> {
+        let status = self.backend.cloud_sync_external_sync_now().await?;
+        Self::encode_external_status(status)
+    }
+
+    pub async fn external_sync_resolve(&self, args: Value) -> Result<Value, BackendError> {
+        let review = args["review"]
+            .as_str()
+            .filter(|s| !s.trim().is_empty())
+            .map(str::to_owned)
+            .ok_or_else(|| {
+                BackendError::new(BackendErrorCode::InvalidArgument, "review token is required")
+            })?;
+        let choice_value = args.get("choice").cloned().ok_or_else(|| {
+            BackendError::new(BackendErrorCode::InvalidArgument, "choice is required")
+        })?;
+        let choice: ExternalChoice = serde_json::from_value(choice_value).map_err(|_| {
+            BackendError::new(
+                BackendErrorCode::InvalidArgument,
+                "invalid external conflict choice",
+            )
+        })?;
+        let status = self
+            .backend
+            .cloud_sync_external_resolve(review, choice)
+            .await?;
+        Self::encode_external_status(status)
+    }
+
+    pub async fn external_sync_set_enabled(&self, args: Value) -> Result<Value, BackendError> {
+        let enabled = args["enabled"].as_bool().ok_or_else(|| {
+            BackendError::new(BackendErrorCode::InvalidArgument, "enabled is required")
+        })?;
+        let status = self.backend.cloud_sync_external_set_enabled(enabled).await?;
+        Self::encode_external_status(status)
+    }
+
+    pub async fn external_sync_disconnect(&self) -> Result<Value, BackendError> {
+        let status = self.backend.cloud_sync_external_disconnect().await?;
+        Self::encode_external_status(status)
+    }
 }
 
 #[cfg(test)]
@@ -1508,6 +1789,206 @@ mod tests {
                 .unwrap();
             assert_eq!(accepted["kind"], "healthy");
             assert_eq!(accepted["syncFenced"], false);
+        });
+        host.shutdown();
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn external_sync_wire_names_validation_and_secret_redaction() {
+        assert_eq!(
+            serde_json::to_value(ExternalSyncProvider::WebDav).unwrap(),
+            json!("web_dav")
+        );
+        assert_eq!(
+            serde_json::to_value(ExternalSyncProvider::S3).unwrap(),
+            json!("s3")
+        );
+        assert_eq!(
+            serde_json::to_value(ExternalSyncProvider::GitHub).unwrap(),
+            json!("git_hub")
+        );
+        assert_eq!(
+            serde_json::to_value(ExternalSyncProvider::Azure).unwrap(),
+            json!("azure")
+        );
+        assert_eq!(
+            serde_json::to_value(ExternalChoice::Local).unwrap(),
+            json!("local")
+        );
+        assert_eq!(
+            serde_json::to_value(ExternalChoice::Remote).unwrap(),
+            json!("remote")
+        );
+
+        let status = AccountSyncController::encode_external_status(ExternalSyncStatus::default())
+            .unwrap();
+        assert_eq!(status["provider"], Value::Null);
+        assert_eq!(status["enabled"], false);
+        assert_eq!(status["busy"], false);
+        assert_eq!(status["locked"], false);
+        assert_eq!(status["remembered"], false);
+        assert!(status.get("lastSuccess").is_some());
+        assert!(status.get("endpoint").is_none());
+        assert!(status.get("secret").is_none());
+
+        let root = temp_dir("external-sync-guards");
+        let host = make_host(&root);
+        host.runtime.block_on(async {
+            let initial = host.inner.account_sync.external_sync_status().unwrap();
+            assert_eq!(initial["provider"], Value::Null);
+            assert_eq!(initial["enabled"], false);
+
+            let secret = "super-secret-value-123";
+            let password = "StrongPassword123";
+            let endpoint = "http://insecure.example/vault.enc";
+
+            let no_consent = host
+                .inner
+                .account_sync
+                .external_sync_configure(json!({
+                    "consent": false,
+                    "password": password,
+                    "passwordConfirmation": password,
+                    "remember": false,
+                    "config": {
+                        "provider": "web_dav",
+                        "endpoint": endpoint,
+                        "username": "alice",
+                        "secret": secret,
+                        "region": "",
+                        "branch": "",
+                        "session_token": "",
+                    }
+                }))
+                .await
+                .unwrap_err();
+            assert_reason(no_consent, "consent_required");
+
+            let mismatch = host
+                .inner
+                .account_sync
+                .external_sync_configure(json!({
+                    "consent": true,
+                    "password": password,
+                    "passwordConfirmation": "DifferentPassword123",
+                    "remember": false,
+                    "config": {
+                        "provider": "s3",
+                        "endpoint": endpoint,
+                        "username": "AKIA_TEST",
+                        "secret": secret,
+                        "region": "us-east-1",
+                        "branch": "",
+                        "session_token": "",
+                    }
+                }))
+                .await
+                .unwrap_err();
+            assert_reason(mismatch, "password_confirmation_mismatch");
+
+            let bad_provider = host
+                .inner
+                .account_sync
+                .external_sync_configure(json!({
+                    "consent": true,
+                    "password": password,
+                    "passwordConfirmation": password,
+                    "remember": false,
+                    "config": {
+                        "provider": "dropbox",
+                        "endpoint": endpoint,
+                        "username": "",
+                        "secret": secret,
+                        "region": "",
+                        "branch": "",
+                        "session_token": "",
+                    }
+                }))
+                .await
+                .unwrap_err();
+            assert!(!bad_provider.message.contains(secret));
+            assert!(!bad_provider.message.contains(password));
+
+            let empty_secret = host
+                .inner
+                .account_sync
+                .external_sync_configure(json!({
+                    "consent": true,
+                    "password": password,
+                    "passwordConfirmation": password,
+                    "remember": false,
+                    "config": {
+                        "provider": "azure",
+                        "endpoint": "https://acct.blob.core.windows.net/c/vault.enc",
+                        "username": "",
+                        "secret": "   ",
+                        "region": "",
+                        "branch": "",
+                        "session_token": "",
+                    }
+                }))
+                .await
+                .unwrap_err();
+            assert_reason(empty_secret, "invalid_argument");
+
+            // Without GitHub login, Core validates the target directly (never fails with sign_in_required).
+            let insecure_err = host
+                .inner
+                .account_sync
+                .external_sync_configure(json!({
+                    "consent": true,
+                    "password": password,
+                    "passwordConfirmation": password,
+                    "remember": false,
+                    "config": {
+                        "provider": "web_dav",
+                        "endpoint": endpoint,
+                        "username": "alice",
+                        "secret": secret,
+                        "region": "",
+                        "branch": "",
+                        "session_token": "",
+                    }
+                }))
+                .await
+                .unwrap_err();
+            assert_ne!(
+                insecure_err
+                    .details
+                    .as_ref()
+                    .and_then(|d| d.get("reason"))
+                    .and_then(Value::as_str),
+                Some("sign_in_required")
+            );
+            assert!(!insecure_err.message.contains(secret));
+            assert!(!insecure_err.message.contains(password));
+            assert!(!insecure_err.message.contains(endpoint));
+
+            assert!(host
+                .inner
+                .account_sync
+                .external_sync_unlock(json!({ "password": "" }))
+                .await
+                .is_err());
+            assert!(host
+                .inner
+                .account_sync
+                .external_sync_resolve(json!({ "review": "   ", "choice": "local" }))
+                .await
+                .is_err());
+            assert!(host
+                .inner
+                .account_sync
+                .external_sync_resolve(json!({ "review": "rev-token", "choice": "auto" }))
+                .await
+                .is_err());
+            assert!(host
+                .inner
+                .account_sync
+                .external_sync_set_enabled(json!({}))
+                .await
+                .is_err());
         });
         host.shutdown();
         let _ = std::fs::remove_dir_all(root);

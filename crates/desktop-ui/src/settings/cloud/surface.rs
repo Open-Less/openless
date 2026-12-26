@@ -351,25 +351,27 @@ impl Workspace {
                 d.child(self.marketplace_account(cx))
             });
         let Ok(status) = self.desktop.core.cloud_sync_e2ee_status() else {
-            return root.child(
-                self.group_card("cloudSyncE2ee.title").child(
-                    self.empty_state(
-                        "cloud-sync-unavailable",
-                        EmptySize::Card,
-                        EmptyKind::Failed,
-                        self.t("emptyStates.failed.cloudSyncUnavailableTitle"),
-                    )
-                    .icon("circle-alert")
-                    .primary(
-                        EmptyAction::new(
-                            "retry-cloud-sync-status",
-                            self.t("emptyStates.tryAgain"),
-                            self.click(cx, |s, _, cx| s.refresh_cloud(cx)),
+            return root
+                .child(
+                    self.group_card("cloudSyncE2ee.title").child(
+                        self.empty_state(
+                            "cloud-sync-unavailable",
+                            EmptySize::Card,
+                            EmptyKind::Failed,
+                            self.t("emptyStates.failed.cloudSyncUnavailableTitle"),
                         )
-                        .retry(self.settings.cloud.busy),
+                        .icon("circle-alert")
+                        .primary(
+                            EmptyAction::new(
+                                "retry-cloud-sync-status",
+                                self.t("emptyStates.tryAgain"),
+                                self.click(cx, |s, _, cx| s.refresh_cloud(cx)),
+                            )
+                            .retry(self.settings.cloud.busy),
+                        ),
                     ),
-                ),
-            );
+                )
+                .child(self.external_sync_card(None, cx));
         };
         self.settings.cloud.sync_origin(&status.service_origin);
         let (target, access) = state::resolve_access(state::AccessInput {
@@ -403,6 +405,9 @@ impl Workspace {
         }
         let unlocked = signed && status.key_state == KeyState::Unlocked;
         let busy = self.settings.cloud.busy || status.sync_state == SyncState::Syncing;
+        let external_configured = self.settings.cloud.external.is_configured();
+        let external_busy = self.settings.cloud.external.op_busy;
+        let external_blocks_enable = external_configured || external_busy;
         let task = status.task_id.is_some();
         let consent_current = status.consent_version.as_deref() == Some(CONSENT_VERSION)
             && !self
@@ -466,9 +471,30 @@ impl Workspace {
                             }
                         },
                     )
-                    .disabled(!access.can_toggle() || busy || status.recovery_required),
+                    .disabled(
+                        !access.can_toggle()
+                            || busy
+                            || status.recovery_required
+                            || (!status.enabled && external_blocks_enable),
+                    ),
                 ),
-            );
+            )
+            .child(crate::motion::Disclosure {
+                id: "ext-sync-official-blocked".into(),
+                body: external_configured.then(|| {
+                    div()
+                        .w_full()
+                        .px(dp(12.))
+                        .py(dp(10.))
+                        .rounded(radius::inner(radius::CARD, 16.))
+                        .bg(p.surface)
+                        .child(paragraph(
+                            self.t("desktop.extSyncOfficialBlockedHint"),
+                            12.5,
+                            p.secondary,
+                        ))
+                }),
+            });
         let op = |key: &'static str, enabled: bool, action: fn() -> Operation| {
             let scope = scope.clone();
             p.button(key, self.t(key)).when_else(
@@ -642,6 +668,7 @@ impl Workspace {
                 if target == state::AuthTarget::Github
                     && host_credential_available
                     && !status.recovery_required
+                    && !external_blocks_enable
                 {
                     empty = empty.secondary(EmptyAction::new(
                         "setup",
@@ -685,7 +712,7 @@ impl Workspace {
                         p.primary("setup", self.t("cloudSyncE2ee.enable"))
                     };
                     controls = controls.child(setup_btn.when_else(
-                        !busy,
+                        !busy && !external_blocks_enable,
                         |d| {
                             d.on_press(self.click(cx, |s, w, cx| {
                                 s.open_sync_step(Intent::Enable, w, cx)
@@ -770,7 +797,7 @@ impl Workspace {
                     controls = controls.child(
                         p.primary("setup", self.t("cloudSyncE2ee.enable"))
                             .when_else(
-                                !busy,
+                                !busy && !external_blocks_enable,
                                 |d| {
                                     d.on_press(self.click(cx, |s, w, cx| {
                                         s.open_sync_step(Intent::Enable, w, cx)
@@ -934,8 +961,10 @@ impl Workspace {
             id: "cloud-active-error".into(),
             body: error_banner,
         });
-        root.child(card).when(show_reset_cache, |d| {
-            d.child(self.cloud_reset_cache_card(cx))
-        })
+        root.child(card)
+            .child(self.external_sync_card(Some(&status), cx))
+            .when(show_reset_cache, |d| {
+                d.child(self.cloud_reset_cache_card(cx))
+            })
     }
 }

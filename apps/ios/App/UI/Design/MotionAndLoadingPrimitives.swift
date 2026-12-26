@@ -866,6 +866,8 @@ struct StreamingAIAnswerCard: View {
   @State private var takingLonger = false
   @State private var slowTimerTask: Task<Void, Never>?
   @State private var caretVisible = true
+  @State private var copied = false
+  @State private var copyResetTask: Task<Void, Never>?
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
   var body: some View {
@@ -957,20 +959,25 @@ struct StreamingAIAnswerCard: View {
                 Button {
                   AppHaptics.selection()
                   onCopy()
-                } label: {
-                  HStack(spacing: 5) {
-                    KubaiLineIcon(.copy, size: 13, strokeWidth: 2.0)
-                    Text("复制")
-                      .font(.caption.weight(.semibold))
+                  copied = true
+                  VoiceOverAnnouncer.announce(NSLocalizedString("已复制", comment: ""))
+                  copyResetTask?.cancel()
+                  copyResetTask = Task { @MainActor in
+                    try? await Task.sleep(for: .milliseconds(1500))
+                    guard !Task.isCancelled else { return }
+                    copied = false
                   }
-                  .foregroundStyle(AppDesign.accent)
-                  .padding(.horizontal, 12)
-                  .padding(.vertical, 6)
-                  .liquidGlassCapsule(interactive: true, tint: AppDesign.accent)
-                  .frame(minWidth: 44, minHeight: 44, alignment: .leading)
-                  .contentShape(Rectangle())
+                } label: {
+                  InlineCopyFeedbackLabel(copied: copied, title: NSLocalizedString("复制", comment: ""))
+                    .foregroundStyle(copied ? AppDesign.success : AppDesign.accent)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 6)
+                    .liquidGlassCapsule(interactive: true, tint: copied ? AppDesign.success : AppDesign.accent)
+                    .frame(minWidth: 44, minHeight: 44, alignment: .leading)
+                    .contentShape(Rectangle())
                 }
                 .buttonStyle(LiquidGlassPressButtonStyle(showPressOverlay: false))
+                .accessibilityLabel(copied ? NSLocalizedString("已复制", comment: "") : NSLocalizedString("复制", comment: ""))
               }
 
               Button {
@@ -1010,6 +1017,9 @@ struct StreamingAIAnswerCard: View {
     .onDisappear {
       slowTimerTask?.cancel()
       slowTimerTask = nil
+      copyResetTask?.cancel()
+      copyResetTask = nil
+      copied = false
       updateCaret(streaming: false)
     }
   }
@@ -1105,5 +1115,56 @@ extension View {
     } else {
       self.matchedGeometryEffect(id: id, in: namespace, properties: properties, anchor: anchor, isSource: isSource)
     }
+  }
+}
+
+// MARK: - 13. Zero-Shift Inline Copy Feedback Label (`copy` <-> `check` Cross-Fade)
+
+struct InlineCopyFeedbackLabel: View {
+  let copied: Bool
+  let title: String
+  var copiedTitle: String? = nil
+  var iconSize: CGFloat = 13
+  var strokeWidth: CGFloat = 2.0
+  var font: Font = .caption.weight(.semibold)
+
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+  private var resolvedCopiedTitle: String {
+    copiedTitle ?? NSLocalizedString("已复制", comment: "")
+  }
+
+  var body: some View {
+    ZStack {
+      // Hidden width probes reserve the wider label so toggling never shifts neighboring buttons.
+      HStack(spacing: 5) {
+        KubaiLineIcon(.copy, size: iconSize, strokeWidth: strokeWidth)
+        Text(title).font(font).lineLimit(1)
+      }
+      .hidden()
+      .accessibilityHidden(true)
+
+      HStack(spacing: 5) {
+        KubaiLineIcon(.check, size: iconSize, strokeWidth: strokeWidth + 0.3)
+        Text(resolvedCopiedTitle).font(font).lineLimit(1)
+      }
+      .hidden()
+      .accessibilityHidden(true)
+
+      HStack(spacing: 5) {
+        ZStack {
+          KubaiLineIcon(.copy, size: iconSize, strokeWidth: strokeWidth)
+            .opacity(copied ? 0 : 1)
+          KubaiLineIcon(.check, size: iconSize, strokeWidth: strokeWidth + 0.3)
+            .opacity(copied ? 1 : 0)
+        }
+        .frame(width: iconSize + 1, height: iconSize + 1)
+
+        Text(copied ? resolvedCopiedTitle : title)
+          .font(font)
+          .lineLimit(1)
+      }
+    }
+    .animation(reduceMotion ? .easeOut(duration: 0.12) : .easeOut(duration: 0.16), value: copied)
   }
 }

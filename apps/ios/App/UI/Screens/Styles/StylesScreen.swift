@@ -18,6 +18,7 @@ struct StylesScreen: View {
   @State private var selectButtonPulse = 0
   @State private var cardFrameRegistry = GlobalFrameRegistry()
   @State private var lastLiftedStyleID: String?
+  @State private var pressedStyleID: String?
   @AccessibilityFocusState private var focusedStyleID: String?
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
   @Environment(\.appAccentColor) private var appAccentColor
@@ -292,7 +293,7 @@ struct StylesScreen: View {
             }
           }
         }
-        .buttonStyle(.plain)
+        .buttonStyle(LiquidGlassPressButtonStyle(pressedScale: 0.90))
         .disabled(!style.canRemove)
         .accessibilityHidden(true)
         .transition(reduceMotion ? .opacity : .scale(scale: 0.72).combined(with: .opacity))
@@ -309,11 +310,23 @@ struct StylesScreen: View {
       }
       compactStyleCard(style: style, isActive: isActive, isSelecting: isSelecting)
         .registerGlobalFrame(id: style.id, in: cardFrameRegistry)
-        .opacity(isLiftedSource ? 0 : 1)
+        .opacity(isLiftedSource ? 0 : (pressedStyleID == style.id ? 0.92 : 1))
+        .scaleEffect(pressedStyleID == style.id && !reduceMotion ? 0.985 : 1.0)
+        .animation(
+          AppDesign.Motion.resolve(.spring(response: 0.22, dampingFraction: 0.82), reduceMotion: reduceMotion),
+          value: pressedStyleID == style.id
+        )
         .accessibilityFocused($focusedStyleID, equals: style.id)
         .zoomTransitionSource(id: "style-\(style.id)", in: zoomNS)
         .onTapGesture(perform: activate)
-        .onLongPressGesture(minimumDuration: 0.35) {
+        .onLongPressGesture(minimumDuration: 0.35, pressing: { isPressing in
+          if isPressing {
+            pressedStyleID = style.id
+          } else if pressedStyleID == style.id {
+            pressedStyleID = nil
+          }
+        }) {
+          pressedStyleID = nil
           guard !isSelecting else { return }
           presentCenteredLift(for: style, isActive: isActive)
         }

@@ -443,7 +443,7 @@ struct HistoryScreen: View {
           .frame(width: 44, height: 44)
           .contentShape(Rectangle())
       }
-      .buttonStyle(.plain)
+      .buttonStyle(LiquidGlassPressButtonStyle(pressedScale: 0.90))
       .accessibilityLabel("删除未归档录音")
 
       WidthHoldingActionButton(
@@ -552,18 +552,23 @@ struct HistoryScreen: View {
             }
           }
         }
-        .buttonStyle(.plain)
+        .buttonStyle(LiquidGlassPressButtonStyle(pressedScale: 0.90))
         .accessibilityHidden(true)
         .transition(reduceMotion ? .opacity : .scale(scale: 0.72).combined(with: .opacity))
       }
 
       RigidCardContainer(shadowEnabled: true) {
         VStack(alignment: .leading, spacing: 8) {
-          Text(entry.displayText.isEmpty ? "未生成文字，点按查看详情" : entry.displayText)
-            .font(.body)
-            .foregroundStyle(AppDesign.ink)
-            .lineLimit(3)
-            .frame(maxWidth: .infinity, alignment: .leading)
+          Button(action: activate) {
+            Text(entry.displayText.isEmpty ? "未生成文字，点按查看详情" : entry.displayText)
+              .font(.body)
+              .foregroundStyle(AppDesign.ink)
+              .multilineTextAlignment(.leading)
+              .lineLimit(3)
+              .frame(maxWidth: .infinity, alignment: .leading)
+              .contentShape(Rectangle())
+          }
+          .buttonStyle(FlatRowButtonStyle())
 
           HStack(spacing: 8) {
             Text(entry.date?.formatted(date: .omitted, time: .shortened) ?? entry.createdAt)
@@ -605,6 +610,8 @@ struct HistoryScreen: View {
                 .foregroundStyle(AppDesign.accent)
             }
           }
+          .contentShape(Rectangle())
+          .onTapGesture(perform: activate)
 
           if let failureMessage = entry.providerFailureMessage {
             Text(failureMessage)
@@ -617,7 +624,6 @@ struct HistoryScreen: View {
         .padding(14)
       }
       .zoomTransitionSource(id: "history-\(entry.id)", in: zoomNS)
-      .onTapGesture(perform: activate)
       .accessibilityElement(children: .combine)
       .accessibilityAddTraits(.isButton)
       .accessibilityAddTraits(selectionMode && selected ? .isSelected : [])
@@ -888,6 +894,8 @@ struct HistoryDetailView: View {
   @State private var repolishing = false
   @State private var retranscribing = false
   @State private var retranscribeError: String?
+  @State private var copiedSlot: String?
+  @State private var copyResetTask: Task<Void, Never>?
   @Environment(\.dismiss) private var dismiss
 
   init(
@@ -930,24 +938,31 @@ struct HistoryDetailView: View {
               LiquidGlassGroup(spacing: 10) {
                 HStack(spacing: 10) {
                   Button {
-                    AppHaptics.selection()
-                    UIPasteboard.general.string = liveEntry.displayText
-                    dialogAPI.showToast("已复制", tone: .success)
+                    copyWithFeedback(liveEntry.displayText, slot: "final")
                   } label: {
-                    HStack(spacing: 5) {
-                      KubaiLineIcon(.copy, size: 14, strokeWidth: 2.0)
-                      Text("复制")
-                        .font(.caption.weight(.semibold))
-                    }
-                    .foregroundStyle(AppDesign.accent)
+                    InlineCopyFeedbackLabel(
+                      copied: copiedSlot == "final",
+                      title: NSLocalizedString("复制", comment: ""),
+                      copiedTitle: NSLocalizedString("已复制", comment: ""),
+                      iconSize: 14
+                    )
+                    .foregroundStyle(copiedSlot == "final" ? AppDesign.success : AppDesign.accent)
                     .padding(.horizontal, 12)
                     .padding(.vertical, 7)
-                    .liquidGlassCapsule(interactive: true, tint: AppDesign.accent)
+                    .liquidGlassCapsule(
+                      interactive: true,
+                      tint: copiedSlot == "final" ? AppDesign.success : AppDesign.accent
+                    )
                     .frame(minWidth: 44, minHeight: 44, alignment: .leading)
                     .contentShape(Rectangle())
                   }
                   .buttonStyle(LiquidGlassPressButtonStyle(showPressOverlay: false))
                   .disabled(liveEntry.displayText.isEmpty)
+                  .accessibilityLabel(
+                    copiedSlot == "final"
+                      ? NSLocalizedString("已复制", comment: "")
+                      : NSLocalizedString("复制", comment: "")
+                  )
 
                   if providers.configuration.canPolish && !availableStyles.isEmpty {
                     Menu {
@@ -1025,19 +1040,30 @@ struct HistoryDetailView: View {
                     .textSelection(.enabled)
                     .frame(maxWidth: .infinity, alignment: .leading)
                   Button {
-                    AppHaptics.selection()
-                    UIPasteboard.general.string = liveEntry.originalText
-                    dialogAPI.showToast("已复制", tone: .success)
+                    copyWithFeedback(liveEntry.originalText, slot: "original")
                   } label: {
-                    Text("复制")
-                      .font(.caption.weight(.semibold))
-                      .foregroundStyle(AppDesign.accent)
-                      .padding(.horizontal, 12)
-                      .padding(.vertical, 6)
-                      .contentShape(Capsule())
-                      .liquidGlassCapsule(interactive: true, tint: AppDesign.accent)
+                    InlineCopyFeedbackLabel(
+                      copied: copiedSlot == "original",
+                      title: NSLocalizedString("复制", comment: ""),
+                      copiedTitle: NSLocalizedString("已复制", comment: ""),
+                      iconSize: 13
+                    )
+                    .foregroundStyle(copiedSlot == "original" ? AppDesign.success : AppDesign.accent)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 6)
+                    .contentShape(Capsule())
+                    .liquidGlassCapsule(
+                      interactive: true,
+                      tint: copiedSlot == "original" ? AppDesign.success : AppDesign.accent
+                    )
+                    .frame(minWidth: 44, minHeight: 44, alignment: .leading)
                   }
-                  .buttonStyle(LiquidGlassPressButtonStyle())
+                  .buttonStyle(LiquidGlassPressButtonStyle(showPressOverlay: false))
+                  .accessibilityLabel(
+                    copiedSlot == "original"
+                      ? NSLocalizedString("已复制", comment: "")
+                      : NSLocalizedString("复制", comment: "")
+                  )
                 }
                 .padding(16)
               }
@@ -1077,6 +1103,8 @@ struct HistoryDetailView: View {
                       Text(audioDurationLabel)
                         .font(.caption.monospacedDigit())
                         .foregroundStyle(AppDesign.inkSecondary)
+                        .lineLimit(1)
+                        .frame(minWidth: 108, alignment: .leading)
                     }
 
                     Spacer()
@@ -1199,7 +1227,27 @@ struct HistoryDetailView: View {
     .onDisappear {
       repolishTask?.cancel()
       repolishTask = nil
+      copyResetTask?.cancel()
+      copyResetTask = nil
+      copiedSlot = nil
       audioPlayer.stop()
+    }
+  }
+
+  private func copyWithFeedback(_ text: String, slot: String) {
+    guard !text.isEmpty else { return }
+    AppHaptics.selection()
+    UIPasteboard.general.string = text
+    copiedSlot = slot
+    VoiceOverAnnouncer.announce(NSLocalizedString("已复制", comment: ""))
+    dialogAPI.showToast("已复制", tone: .success)
+    copyResetTask?.cancel()
+    copyResetTask = Task { @MainActor in
+      try? await Task.sleep(for: .milliseconds(1500))
+      guard !Task.isCancelled else { return }
+      if copiedSlot == slot {
+        copiedSlot = nil
+      }
     }
   }
 
