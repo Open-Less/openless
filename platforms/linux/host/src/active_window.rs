@@ -361,6 +361,45 @@ mod niri_tests {
         }
     }
 }
+/// Independently verify both keyboard focus and the WM's active client. A
+/// background accessibility update must never substitute for either signal.
+pub(crate) fn x11_keyboard_owner() -> Option<u32> {
+    use x11rb::connection::Connection;
+    use x11rb::protocol::xproto::{AtomEnum, ConnectionExt};
+    if std::env::var_os("WAYLAND_DISPLAY").is_some() {
+        return None;
+    }
+    let (conn, screen) = x11rb::connect(None).ok()?;
+    let root = conn.setup().roots.get(screen)?.root;
+    let read = |window, name: &[u8], kind: AtomEnum| {
+        let atom = conn.intern_atom(true, name).ok()?.reply().ok()?.atom;
+        if atom == 0 {
+            return None;
+        }
+        let reply = conn.get_property(false, window, atom, kind, 0, 1).ok()?.reply().ok()?;
+        if reply.bytes_after != 0 || reply.value_len != 1 {
+            return None;
+        }
+        reply.value32()?.next()
+    };
+    let active = || read(root, b"_NET_ACTIVE_WINDOW", AtomEnum::WINDOW);
+    let keyboard = || Some(conn.get_input_focus().ok()?.reply().ok()?.focus);
+    let top = active().filter(|&id| id > 1 && id != root)?;
+    let focus = keyboard()?;
+    let mut window = focus;
+    for _ in 0..8 {
+        if window == top {
+            let pid = read(top, b"_NET_WM_PID", AtomEnum::CARDINAL)?;
+            return (pid != 0 && active()? == top && keyboard()? == focus).then_some(pid);
+        }
+        if window <= 1 || window == root {
+            break;
+        }
+        window = conn.query_tree(window).ok()?.reply().ok()?.parent;
+    }
+    None
+}
+
 #[cfg(feature = "x11-clipboard")]
 fn detect_x11(title: bool) -> Option<ActiveApp> {
     use x11rb::connection::Connection;

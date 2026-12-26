@@ -51,6 +51,8 @@ pub struct TextAccess {
 struct NativeTarget {
     connection: Arc<SyncConnection>,
     owner: String,
+    pid: u32,
+    checking_focus: bool,
     path: dbus::Path<'static>,
     captured: Instant,
     epoch: u64,
@@ -79,8 +81,8 @@ impl TextAccess {
         let mut current = self.target.lock().unwrap();
         // The WM sees switches even if the other client has no AT-SPI
         // support. A return to the same editor needs a fresh capture.
-        if current.as_ref().is_some_and(NativeTarget::grab_active) {
-            log::debug!("[text-target] active window changed during grab");
+        if current.as_ref().is_some_and(|t| t.grab_active() || t.checking_focus) {
+            log::debug!("[text-target] active window changed during grab or focus check");
             revoke(&mut current);
             self.focus_changed.notify_all();
         }
@@ -178,8 +180,11 @@ impl TextAccess {
                     if detail != "focused" {
                         return true;
                     }
-                    {
+                    let previous_pid = {
                         let mut current = target.lock().unwrap();
+                        if generation_for_events.load(Ordering::Acquire) != epoch {
+                            return true;
+                        }
                         if let Some(entry) = current.as_mut().filter(|item| same(item)) {
                             if focused == 0 {
                                 log::debug!("[text-target] field blurred grab={}", entry.grab_active());
@@ -214,9 +219,14 @@ impl TextAccess {
                             current.as_ref().is_some_and(same),
                             current.as_ref().is_some_and(NativeTarget::grab_active)
                         );
-                        revoke(&mut current);
-                        focus_changed.notify_all();
-                    }
+                        // Block all old capabilities immediately. Keep only the
+                        // field identity while we establish who sent the signal.
+                        current.as_mut().map(|entry| {
+                            entry.alive.store(false, Ordering::Release);
+                            entry.checking_focus = true;
+                            entry.pid
+                        })
+                    };
                     let bus = metadata_for_events.with_proxy(
                         "org.freedesktop.DBus",
                         "/org/freedesktop/DBus",
@@ -227,8 +237,36 @@ impl TextAccess {
                         "GetConnectionUnixProcessID",
                         (owner.clone(),),
                     ) else {
+                        let mut current = target.lock().unwrap();
+                        if generation_for_events.load(Ordering::Acquire) == epoch {
+                            revoke(&mut current);
+                            focus_changed.notify_all();
+                        }
                         return true;
                     };
+                    let background = background_access_update(
+                        pid, gui_pid, previous_pid, crate::active_window::x11_keyboard_owner,
+                    );
+                    {
+                        let mut current = target.lock().unwrap();
+                        if generation_for_events.load(Ordering::Acquire) != epoch {
+                            return true;
+                        }
+                        if let Some(entry) = current.as_mut().filter(|_| background) {
+                            // A WM switch or disable removes the field even
+                            // during this probe. Never restore a blurred field
+                            // until its own focus notification arrives.
+                            entry.checking_focus = false;
+                            if entry.blurred.is_none() {
+                                entry.alive = Arc::new(AtomicBool::new(true));
+                            }
+                            log::debug!("[text-target] background UI signal, editor still owns keyboard");
+                            focus_changed.notify_all();
+                            return true;
+                        }
+                        revoke(&mut current);
+                        focus_changed.notify_all();
+                    }
                     if owned_process(pid, gui_pid) {
                         log::debug!("[text-target] focus belonged to the application");
                         return true;
@@ -243,6 +281,8 @@ impl TextAccess {
                     let mut candidate = NativeTarget {
                         connection: metadata_for_events.clone(),
                         owner,
+                        pid,
+                        checking_focus: false,
                         path,
                         captured: Instant::now(),
                         epoch,
@@ -376,7 +416,7 @@ impl TextAccess {
                     current,
                     deadline.saturating_duration_since(Instant::now()),
                     |entry| entry.as_ref().is_some_and(|t| {
-                        Arc::ptr_eq(&t.field, field) && t.grab_return_pending()
+                        Arc::ptr_eq(&t.field, field) && (t.checking_focus || t.grab_return_pending())
                     }),
                 ).unwrap();
                 current.as_ref().filter(|t| Arc::ptr_eq(&t.field, field)
@@ -414,6 +454,16 @@ fn revoke(slot: &mut Option<NativeTarget>) {
         target.alive.store(false, Ordering::Release);
     }
 }
+fn background_access_update(
+    sender: u32,
+    gui_pid: Option<u32>,
+    editor: Option<u32>,
+    keyboard_owner: impl FnOnce() -> Option<u32>,
+) -> bool {
+    (sender == std::process::id() || Some(sender) == gui_pid)
+        && editor.is_some_and(|pid| pid != sender && keyboard_owner() == Some(pid))
+}
+
 fn owned_process(mut pid: u32, gui_pid: Option<u32>) -> bool {
     if pid == std::process::id() {
         return true;
@@ -1174,6 +1224,22 @@ impl InsertionTarget {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn only_our_own_background_signal_can_preserve_a_verified_keyboard_target() {
+        let app = std::process::id();
+        let editor = app + 1;
+        let other = app + 2;
+        let check = |sender, top| background_access_update(sender, None, Some(editor), || top);
+        assert!(check(app, Some(editor)));
+        assert!(!check(app, Some(app)));
+        assert!(!check(app, Some(other)));
+        assert!(!check(app, None));
+        assert!(!check(editor, Some(editor)));
+        assert!(!check(other, Some(editor)));
+        assert!(!background_access_update(app, None, None, || None));
+        assert!(background_access_update(other, Some(other), Some(editor), || Some(editor)));
+    }
+
     #[test]
     fn released_grab_only_allows_the_existing_short_metadata_window() {
         let now = Instant::now();
