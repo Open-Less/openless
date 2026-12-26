@@ -19,7 +19,6 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 
-/** Stable root, bounded draft geometry, and real Service presentation without onCreate/JNI. */
 @RunWith(AndroidJUnit4::class)
 class ImeSurfaceHostInstrumentedTest {
     private val instrumentation = InstrumentationRegistry.getInstrumentation()
@@ -132,10 +131,37 @@ class ImeSurfaceHostInstrumentedTest {
         return service
     }
 
-    private fun field(service: OpenLessImeService, name: String): Any? =
-        OpenLessImeService::class.java.getDeclaredField(name).apply { isAccessible = true }.get(service)
+    private fun field(owner: Any, name: String): Any? =
+        owner.javaClass.getDeclaredField(name).apply { isAccessible = true }.get(owner)
     private fun setField(service: OpenLessImeService, name: String, value: Any?) {
         OpenLessImeService::class.java.getDeclaredField(name).apply { isAccessible = true }.set(service, value)
+    }
+
+    @Test fun strokeFloatingToolbarDragLiftsActualShellAndRestoresPosition() {
+        onMain {
+            val service=newService()
+            val prefs=service.getSharedPreferences("openless_ime_ui",0)
+            prefs.edit().putString("ime_keyboard_form","Floating").commit()
+            val panel=ImeStrokePanel(service,ImePalette.resolve(true),service.buildKeyboardHeader(),false,{},{},{})
+            val wrap=OpenLessImeService::class.java.getDeclaredMethod("applyKeyboardRaise",View::class.java).apply { isAccessible=true }
+            val shell=wrap.invoke(service,panel) as ImeFlexShell
+            val w=context.resources.displayMetrics.widthPixels;val h=dp(700)
+            fun layout(v:View) { v.measure(View.MeasureSpec.makeMeasureSpec(w,View.MeasureSpec.EXACTLY),View.MeasureSpec.makeMeasureSpec(h,View.MeasureSpec.EXACTLY));v.layout(0,0,w,h) }
+            layout(shell)
+            val before=shell.touchBounds()
+            val logo=shell.findViewWithTag<View>("ime-toolbar-more")
+            val rect=android.graphics.Rect(0,0,logo.width,logo.height);shell.offsetDescendantRectToMyCoords(logo,rect)
+            fun send(action:Int,dx:Float,dy:Float) {
+                val e=android.view.MotionEvent.obtain(10,20,action,rect.exactCenterX()+dx,rect.exactCenterY()+dy,0)
+                shell.dispatchTouchEvent(e);e.recycle()
+            }
+            send(0,0f,0f);send(2,dp(20).toFloat(),-dp(100).toFloat());send(2,dp(30).toFloat(),-dp(140).toFloat());layout(shell);send(1,dp(30).toFloat(),-dp(140).toFloat())
+            assertTrue(shell.touchBounds().bottom<before.bottom)
+            assertTrue(prefs.getInt("ime_floating_y",0)>0)
+            val restored=wrap.invoke(service,PreferredView(service,dp(300))) as ImeFlexShell;layout(restored)
+            assertEquals(shell.touchBounds().bottom,restored.touchBounds().bottom)
+            assertFalse(shell.touchBounds().contains(0,0))
+        }
     }
 
     private class ControlProbe(context: Context) : ImeControlSlot(context) {
@@ -160,7 +186,7 @@ class ImeSurfaceHostInstrumentedTest {
             val service = newService()
             val panel = ImeTypingPanel(service, ImePalette.resolve(false), View(service),
                 onAction = { error("Unexpected key: $it") }, onFeedback = {},
-                onVoiceStart = { false }, onVoiceEnd = { ends.add(it) })
+                onVoiceStart = { true }, onVoiceEnd = { ends.add(it) })
             panel.renderKeyboard(ImeKeyboardLayer.LETTERS, ImeTypingLanguage.ENGLISH,
                 ImeLetterCase.LOWER, "Enter", englishUi = false)
             measure(panel, dp(300), View.MeasureSpec.EXACTLY)
@@ -255,19 +281,21 @@ class ImeSurfaceHostInstrumentedTest {
         assertEquals(listOf(true, true), ends)
     }
 
-    private class HeldSpace(private val panel: ImeTypingPanel, slots: List<ControlProbe>) {
-        private val keys = slots.single { it.model is ImeControlContent.Keys }
-        private val space = (keys.model as ImeControlContent.Keys).faces.single { it.spec.action == ImeKeyAction.Space }
-        private val grid = keys.parent as View
+    private class HeldSpace(private val panel: ImeTypingPanel) {
+        private val space = checkNotNull(panel.findViewWithTag<View>("ime-key-space"))
+        private val grid = space.parent as ViewGroup
+        private val arbiter = grid.javaClass.getDeclaredField("arbiter").apply { isAccessible = true }.get(grid) as ImeTouchArbiter
         private val down = SystemClock.uptimeMillis()
         private val held = ImeTypingPanel::class.java.getDeclaredField("holdingVoice").apply { isAccessible = true }
         val holding get() = held.getBoolean(panel)
 
         init {
             send(MotionEvent.ACTION_DOWN)
-            assertTrue((keys.model as ImeControlContent.Keys).faces.single { it.pressed }.spec.action == ImeKeyAction.Space)
-            // Only bypass the detached fixture's long-press timer and microphone admission.
-            held.setBoolean(panel, true)
+            assertTrue(space.isPressed)
+            val pending = checkNotNull(arbiter.session(0))
+            arbiter.tick(pending.deadline + 1)
+            assertEquals(ImeTouchArbiter.State.VOICE, arbiter.session(0)?.state)
+            assertTrue(holding)
         }
 
         fun send(action: Int, rise: Int = 0) {
@@ -278,7 +306,7 @@ class ImeSurfaceHostInstrumentedTest {
     }
 
     @Test fun heldSpaceCanCancelStartingBeforeFirstSessionFrame() = withTypingPanel(true) { panel, slots, ends ->
-        val space = HeldSpace(panel, slots)
+        val space = HeldSpace(panel)
         val service = panel.context as OpenLessImeService
         val owner = ImeRequestOwner(field(service, "sessionEpoch") as Long, 41L)
         // Seed the admitted request without a microphone or JNI. The source contract
@@ -313,7 +341,7 @@ class ImeSurfaceHostInstrumentedTest {
     }
 
     @Test fun typingVoiceHeldSpaceCancelClearsPointerBeforeUp() = withTypingPanel(true) { panel, slots, ends ->
-        val space = HeldSpace(panel, slots)
+        val space = HeldSpace(panel)
         panel.renderVoice("Starting", false, true, cancellable = false)
         val slot = slots.single { it.model is ImeControlContent.VoiceCancel }
         space.send(MotionEvent.ACTION_MOVE)
@@ -328,7 +356,7 @@ class ImeSurfaceHostInstrumentedTest {
     }
 
     @Test fun processingBeforeSpaceUpKeepsCancelWithoutAnotherHostFrame() = withTypingPanel(true) { panel, slots, ends ->
-        val space = HeldSpace(panel, slots)
+        val space = HeldSpace(panel)
         panel.renderVoice("Recording", true, false, cancellable = true)
         val slot = slots.single { it.model is ImeControlContent.VoiceCancel }
         val recording = slot.cancelButton()
@@ -356,7 +384,7 @@ class ImeSurfaceHostInstrumentedTest {
     }
 
     @Test fun spaceUpCannotRestoreLostCancelGrant() = withTypingPanel(true) { panel, slots, ends ->
-        val space = HeldSpace(panel, slots)
+        val space = HeldSpace(panel)
         panel.renderVoice("Processing", false, true, cancellable = true)
         val slot = slots.single { it.model is ImeControlContent.VoiceCancel }
         val owned = slot.cancelButton()
@@ -369,7 +397,7 @@ class ImeSurfaceHostInstrumentedTest {
     }
 
     @Test fun processingCancelAfterSpaceUpExpiresOnHide() = withTypingPanel(true) { panel, slots, ends ->
-        val space = HeldSpace(panel, slots)
+        val space = HeldSpace(panel)
         panel.renderVoice("Processing", false, true, cancellable = true)
         val slot = slots.single { it.model is ImeControlContent.VoiceCancel }
         space.send(MotionEvent.ACTION_UP)
@@ -385,7 +413,7 @@ class ImeSurfaceHostInstrumentedTest {
     }
 
     @Test fun spaceReleaseWhileRecordingWaitsForProcessingGrant() = withTypingPanel(true) { panel, slots, ends ->
-        val space = HeldSpace(panel, slots)
+        val space = HeldSpace(panel)
         panel.renderVoice("Recording", true, false, cancellable = true)
         val slot = slots.single { it.model is ImeControlContent.VoiceCancel }
         val recording = slot.cancelButton()
@@ -402,7 +430,7 @@ class ImeSurfaceHostInstrumentedTest {
 
     @Test fun cancelledSpaceNeverTransfersProcessingCancel() {
         for (swipe in listOf(true, false)) withTypingPanel(true) { panel, slots, ends ->
-            val space = HeldSpace(panel, slots)
+            val space = HeldSpace(panel)
             panel.renderVoice("Processing", false, true, cancellable = true)
             val slot = slots.single { it.model is ImeControlContent.VoiceCancel }
             val held = slot.cancelButton()
@@ -429,8 +457,10 @@ class ImeSurfaceHostInstrumentedTest {
             service.refreshInputView()
             val second = field(service, "keyboardSurface") as ViewGroup
             same = field(service, "surfaceHost") === root && second.parent === root
-            changed = first !== second &&
-                (second.getChildAt(0).background as? ColorDrawable)?.color == ImePalette.resolve(false).surface
+            // The shared shell now wraps RaisedKeyboardHost on every input page.
+            val raised = second.getChildAt(0) as ViewGroup
+            changed = first !== second && second is ImeFlexShell &&
+                (raised.getChildAt(0).background as? ColorDrawable)?.color == ImePalette.resolve(false).surface
         }
         assertTrue(same)
         assertTrue(changed)
@@ -453,7 +483,6 @@ class ImeSurfaceHostInstrumentedTest {
             start = editor.selectionStart
             end = editor.selectionEnd
             same = field(service, "surfaceHost") === root
-            // Use only the presentation path; never submit text to any host or backend.
             setField(service, "draftEdit", null)
             setField(service, "draftToken", 2L)
             service.refreshInputView()

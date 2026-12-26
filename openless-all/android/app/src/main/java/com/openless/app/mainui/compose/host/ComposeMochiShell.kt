@@ -37,6 +37,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.platform.LocalConfiguration
+import com.openless.app.NativeKeyboardSettingsActivity.Destination
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.heading
@@ -112,11 +113,13 @@ internal object ComposeHostGlobalNavigationContract {
  * therefore remain fixed when a future shell surface applies a transition.
  */
 @Composable
-fun ComposeMochiShell(
+internal fun ComposeMochiShell(
     state: ComposeHostState,
     onIntent: (ComposeHostIntent) -> Unit,
     modifier: Modifier = Modifier,
     lightCanvas: OpenLessLightCanvas = OpenLessTheme.tokens.appearance.lightCanvas,
+    openKeyboardSettings: ((Destination) -> Unit)? = null,
+    enableKeyboard: (() -> Unit)? = null,
 ) {
     // Share the page's visibility decision with the sibling chrome, not its transform.
     val words = rememberPageEntry(state, WordEntry.entries)
@@ -140,7 +143,8 @@ fun ComposeMochiShell(
     ) {
         OpenLessPageLayer(transparent = !wordPage) {
             ShellStage {
-                ComposeMochiShellContent(state, onIntent, words, preferences, about, primary, detail)
+                ComposeMochiShellContent(state, onIntent, words, preferences, about, primary, detail,
+                    openKeyboardSettings, enableKeyboard)
             }
         }
     }
@@ -220,6 +224,8 @@ private fun ComposeMochiShellContent(
     aboutState: MutableState<SettingsRowDestination?>,
     primary: Boolean,
     detail: Boolean,
+    openKeyboardSettings: ((Destination) -> Unit)?,
+    enableKeyboard: (() -> Unit)?,
 ) {
     val modifier = Modifier.fillMaxSize().safeDrawingPadding()
     // A terminal host only accepts ReturnToViews. A restored sheet or FAB must not trap focus.
@@ -259,7 +265,16 @@ private fun ComposeMochiShellContent(
                     val interactive = primary && !state.primaryNavigation.fabMenuOpen
                     PrimaryContent(source, { if (interactive) forwardPrimaryIntent(it, latestPreferences, onIntent) }, primary, detail,
                         preferencesState, { if (interactive) aboutState.value = it },
-                        { if (interactive) words = it }, { if (interactive) preferences = it }, wordList)
+                        { if (interactive) words = it }, { entry ->
+                            if (interactive) {
+                                val destination = entry.keyboardDestination
+                                when {
+                                    destination != null && openKeyboardSettings != null -> openKeyboardSettings(destination)
+                                    entry == SettingsEntry.Installation && enableKeyboard != null -> enableKeyboard()
+                                    else -> preferences = entry
+                                }
+                            }
+                        }, wordList)
                 }
             }
         },
@@ -369,6 +384,7 @@ internal fun rememberHomeShortcut(
     state: ComposeHostState,
     primary: Boolean,
     slot: MutableState<SettingsEntry?>,
+    openSettings: ((SettingsEntry) -> Unit)? = null,
 ): (OverviewShortcutDestination) -> Unit {
     if (!interactiveHome(state, primary)) return {}
 
@@ -376,9 +392,14 @@ internal fun rememberHomeShortcut(
     // previous callbacks without requiring backend readiness for local navigation.
     val current = remember(slot, state.bridge.lifecycle) { mutableStateOf(true) }
     DisposableEffect(current) { onDispose { current.value = false } }
+    val latestOpen by rememberUpdatedState(openSettings)
     return { destination ->
         // UI callbacks can arrive in one turn, before primary is recomputed.
-        if (current.value && slot.value == null) slot.value = settingsEntryForShortcut(destination)
+        if (current.value && slot.value == null) {
+            val open = latestOpen
+            if (open == null) slot.value = settingsEntryForShortcut(destination)
+            else open(settingsEntryForShortcut(destination))
+        }
     }
 }
 
@@ -426,7 +447,12 @@ private fun PrimaryContent(
                             // "Add OpenLess Keyboard" is installation, not the preferences link.
                             SettingsRowDestination.Keyboard -> openSettings(SettingsEntry.Installation)
                             SettingsRowDestination.Voice -> openSettings(SettingsEntry.Voice)
+                            SettingsRowDestination.Schemes -> openSettings(SettingsEntry.Schemes)
+                            SettingsRowDestination.Layout -> openSettings(SettingsEntry.Layout)
+                            SettingsRowDestination.Feedback -> openSettings(SettingsEntry.Feedback)
                             SettingsRowDestination.Typing -> openSettings(SettingsEntry.Typing)
+                            SettingsRowDestination.Hardware -> openSettings(SettingsEntry.Hardware)
+                            SettingsRowDestination.Computer -> openSettings(SettingsEntry.Computer)
                             in aboutDestinations -> openAbout(destination)
                             else -> Unit // Appearance and retention controls edit in place.
                         }
@@ -460,7 +486,7 @@ private fun PrimaryContent(
                             reserveDockClearance = false,
                             state = overviewUiStateForHost(state, primary),
                             onIntent = { value -> onIntent(ComposeHostIntent.Overview(value)) },
-                            onShortcut = rememberHomeShortcut(state, primary, preferencesState),
+                            onShortcut = rememberHomeShortcut(state, primary, preferencesState, openSettings),
                             shortcutOwner = owner.takeIf { interactiveHome(state, primary) },
                             initialScrollPosition = scrollPositionForRoute(state.bridge),
                             onScrollPositionChanged = { position ->

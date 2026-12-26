@@ -8,6 +8,8 @@ import android.widget.Button
 import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.ScrollView
+import com.openless.app.NativeKeyboardSettingsActivity
+import com.openless.app.NativeKeyboardSettingsActivity.Destination
 import com.openless.app.mainui.components.*
 import com.openless.app.mainui.capture.MainRecordingPort
 import com.openless.app.mainui.capture.MainRecordingCard
@@ -395,6 +397,16 @@ class NativeMainScreen(
         }
     }
     private fun settings() {
+        line(t("输入与语音", "Input and speech"), strong = true)
+        fun keyboard(title: String, page: Destination) {
+            card(title) { activity.startActivity(NativeKeyboardSettingsActivity.intent(activity, page)) }
+        }
+        keyboard(t("输入方案与词库", "Input schemes and dictionaries"), Destination.Schemes)
+        keyboard(t("外观与布局", "Keyboard appearance and layout"), Destination.Layout)
+        keyboard(t("按键反馈与手势", "Key feedback and gestures"), Destination.Feedback)
+        keyboard(t("打字习惯", "Typing habits"), Destination.Typing)
+        keyboard(t("外接键盘", "External keyboard"), Destination.Hardware)
+        keyboard(t("连接电脑", "Connect to computer"), Destination.Computer)
         line(t("读取真实设置，不改变权限或后台服务。", "Reads actual settings without changing permissions or background services."))
         load("get_settings_snapshot", decode = NativeScreenData::settingsSnapshot) { snapshot ->
             val prefs=snapshot.preferences

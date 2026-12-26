@@ -22,7 +22,7 @@ android {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
     }
-    sourceSets.getByName("main").setRoot(module.resolve("src/main").absolutePath)
+    (this as com.android.build.gradle.BaseExtension).sourceSets.getByName("main").setRoot(module.resolve("src/main").absolutePath)
 }
 
 kotlin {
@@ -37,9 +37,12 @@ composeCompiler {
 
 dependencies {
     implementation(platform(libs.mochi.bom))
-    api("androidx.compose.ui:ui")
-    api("androidx.compose.ui:ui-graphics")
-    api("androidx.compose.foundation:foundation")
+    api("androidx.compose.ui:ui:1.10.3")
+    api("androidx.compose.ui:ui-graphics:1.10.3")
+    api("androidx.compose.foundation:foundation:1.10.3")
+    // Keep consumers on the same Kotlin runtime as Backdrop.
+    api("org.jetbrains.kotlin:kotlin-stdlib:2.3.10")
+    api("androidx.savedstate:savedstate:1.3.3")
     api(libs.mochi.capsule)
     api(libs.mochi.immutable)
     implementation(libs.mochi.shapes)

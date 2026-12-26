@@ -10,6 +10,39 @@ import org.junit.Test
 
 class SettingsRouteContractTest {
     @Test
+    fun nestedKeyboardControlsResolveToTheirOwnPageAcrossLocales() {
+        val snapshot = SettingsRouteSnapshot(SettingsRouteTheme.SYSTEM, 30, false, 4L)
+        val cases = mapOf(
+            SettingsRowDestination.Typing to listOf("英文单词提示", "双击空格", "中数自动空格", "自动大写", "SMS code", "自动排版", "word suggestions"),
+            SettingsRowDestination.Hardware to listOf("数字小键盘选词", "语音快捷键", "Ctrl + 空格", "ctrl+space", "Tap Shift", "number pad"),
+            SettingsRowDestination.Feedback to listOf("手写", "滑行输入", "glide typing", "handwriting"),
+            SettingsRowDestination.Schemes to listOf("fuzzy pinyin", "wubi", "本地词库"),
+            SettingsRowDestination.Layout to listOf("单手模式", "number row", "one-handed mode"),
+        )
+        for (chinese in listOf(true, false)) for ((destination, queries) in cases) for (query in queries) {
+            val matches = settingsRouteSearchSections(snapshot, " $query ", chinese = chinese)
+            val all = matches.input + matches.speech + matches.devices
+            assertEquals(query, listOf(destination), all.map { it.destination })
+            assertFalse(query, matches.showTrial)
+        }
+    }
+
+    @Test
+    fun feedbackKeepsRevisionAndExplainsInvalidDaysInBothLocales() {
+        val saved = SettingsRouteFeedback.Saved(42)
+        assertEquals("设置已保存（修订版 42）", settingsFeedbackText(saved, true))
+        assertEquals("Settings saved (revision 42).", settingsFeedbackText(saved, false))
+        val draft = SettingsRouteDraft.from(SettingsRouteSnapshot(SettingsRouteTheme.SYSTEM, 30, false, 4L))
+        for (value in listOf("", "-1", "2147483648")) {
+            val error = requireNotNull(draft.copy(retentionDaysText = value).validationMessage)
+            val feedback = SettingsRouteFeedback.Validation(error)
+            assertTrue(settingsFeedbackText(feedback, true).contains("保留天数"))
+            assertEquals(error, settingsFeedbackText(feedback, false))
+        }
+        assertTrue(settingsFeedbackText(SettingsRouteFeedback.Conflict(4, 5), true).contains("重新加载"))
+    }
+
+    @Test
     fun saveRequestIsTypedAndRejectsInvalidRetentionInput() {
         val snapshot = SettingsRouteSnapshot(SettingsRouteTheme.SYSTEM, 30, false, 4L)
         val edited = SettingsRouteState.ready(snapshot)
@@ -348,6 +381,67 @@ class SettingsRouteContractTest {
     }
 
     @Test
+    fun inputRowsExposeDistinctSearchableKeyboardDestinations() {
+        val snapshot = SettingsRouteSnapshot(SettingsRouteTheme.SYSTEM, 30, false, 4L)
+        val sections = settingsRouteSearchSections(snapshot, "", chinese = true)
+        assertEquals(listOf("keyboard", "schemes", "layout", "feedback", "typing"), sections.input.map { it.id })
+        assertEquals(listOf("输入方案与词库", "外观与布局", "按键反馈与手势", "打字习惯"), sections.input.drop(1).map { it.title })
+        assertEquals(listOf("voice"), sections.speech.map { it.id })
+        assertEquals(listOf("hardware", "computer"), sections.devices.map { it.id })
+        assertEquals(listOf("外接键盘", "连接电脑"), sections.devices.map { it.title })
+        assertEquals(SettingsRowDestination.Computer, settingsRouteSearchSections(snapshot, "配对").devices.single().destination)
+        assertEquals(SettingsRowDestination.Schemes, settingsRouteSearchSections(snapshot, "词库").input.single().destination)
+        assertEquals(SettingsRowDestination.Layout, settingsRouteSearchSections(snapshot, "layout", chinese = true).input.single().destination)
+    }
+
+    @Test
+    fun groupedOrderPlacesHighFrequencyFirstAndDiagnosticsLastWithBilingualSearch() {
+        val snapshot = SettingsRouteSnapshot(SettingsRouteTheme.SYSTEM, 30, false, 4L)
+        // Group order: keyboard high-frequency, then speech/polishing, then devices/remote.
+        val all = settingsRouteSearchSections(snapshot, "", chinese = true)
+        assertEquals(listOf("keyboard", "schemes", "layout", "feedback", "typing"), all.input.map { it.id })
+        assertEquals(listOf("voice"), all.speech.map { it.id })
+        assertEquals(listOf("hardware", "computer"), all.devices.map { it.id })
+        // Retention/debug (diagnostics-adjacent) are still searchable and last in UI order.
+        assertEquals(listOf("retention", "debug-audio"), all.retention.map { it.id })
+        // Chinese and English keywords both hit high-frequency, device/remote and diagnostics rows.
+        val queries = mapOf(
+            "词库" to "schemes", "dictionary" to "schemes",
+            "润色" to "voice", "polishing" to "voice", "翻译" to "voice", "translation" to "voice",
+            "外接键盘" to "hardware", "external keyboard" to "hardware",
+            "连接电脑" to "computer", "connect to computer" to "computer", "配对" to "computer", "remote" to "computer",
+            "保留天数" to "retention", "retention" to "retention",
+            "调试音频" to "debug-audio", "debug audio" to "debug-audio",
+        )
+        for (chinese in listOf(true, false)) for ((query, id) in queries) {
+            val s = settingsRouteSearchSections(snapshot, query, chinese = chinese)
+            val found = (s.input + s.speech + s.devices + s.retention + s.appearance + s.about).map { it.id }
+            assertTrue("$query (chinese=$chinese) should hit $id in $found", id in found)
+        }
+    }
+
+    @Test
+    fun localizedSearchDoesNotShowTrialOrEmptyHintForUnrelatedSections() {
+        val snapshot = SettingsRouteSnapshot(SettingsRouteTheme.SYSTEM, 30, false, 4L)
+        fun search(q: String) = settingsRouteSearchSections(snapshot, q, chinese = true)
+        assertTrue(search("").showTrial)
+        assertTrue(search(" 试打 ").hasVisibleSections)
+        assertTrue(search("试打").showTrial)
+        assertFalse(search("隐私").showTrial)
+        assertFalse(search("隐私").showSave)
+        assertTrue(search("主题").showSave)
+        assertTrue(search("主题").retention.isEmpty())
+        assertTrue(search("历史").showSave)
+        assertEquals("跟随系统", SettingsRouteTheme.SYSTEM.displayName(true))
+        assertEquals("Dark", SettingsRouteTheme.DARK.displayName(false))
+        assertEquals("隐私与数据", search("privacy").about.single().title)
+        assertEquals("retention", search("历史").retention.single().id)
+        assertEquals("feedback", search("震动").input.single().id)
+        assertEquals("computer", search("配对").devices.single().id)
+        assertFalse(search("无匹配项目").hasVisibleSections)
+    }
+
+    @Test
     fun searchSectionsUseDisplayedValuesForVisibilityAndEmptyState() {
         val snapshot = SettingsRouteSnapshot(SettingsRouteTheme.SYSTEM, 30, false, 4L)
 
@@ -364,8 +458,11 @@ class SettingsRouteContractTest {
     fun routeSourceUsesLiquidSearchSectionsAndFullDockClearanceWithoutPlatformAccess() {
         val source = locateRouteRoot().resolve("settings/SettingsRoute.kt").readText()
         assertTrue(source.contains("OpenLessSearchField"))
-        assertTrue(source.contains("Input & voice"))
-        assertTrue(source.contains("Help & about"))
+        assertTrue(source.contains("Typing & keyboard") && source.contains("输入习惯与键盘功能"))
+        assertTrue(source.contains("Speech, polishing and translation") && source.contains("语音、润色与翻译"))
+        assertTrue(source.contains("Devices & remote") && source.contains("设备与远程"))
+        assertTrue(source.contains("Privacy & help") && source.contains("隐私与帮助"))
+        assertTrue(source.contains("if (matchedSections.showTrial)"))
         assertTrue(source.contains("SETTINGS_ROUTE_VERSION"))
         assertTrue(source.contains("dockClearance"))
         assertTrue(source.contains("settingsFeedbackOffersReload(feedback)"))

@@ -7,7 +7,6 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class InputLearningRulesTest {
-    /** The old query: every match, scored and fully sorted. */
     private fun naiveStrokeRank(
         fileOrder: List<Pair<String, String>>,
         pattern: String,
@@ -24,14 +23,13 @@ class InputLearningRulesTest {
     @Test fun strokeRankingMatchesTheOldFullSortOnRandomData() {
         val random = java.util.Random(42)
         val chars = (0 until 60).map { "字$it" }
-        val freq = chars.associateWith { (random.nextInt(5) * 100).toLong() }  // plenty of ties
+        val freq = chars.associateWith { (random.nextInt(5) * 100).toLong() }
         val fileOrder = (0 until 400).map {
             chars[random.nextInt(chars.size)] to (1..(1 + random.nextInt(5))).map { "hspnz"[random.nextInt(5)] }.joinToString("")
         }
         val sorted = fileOrder.sortedByDescending { freq[it.first] ?: 0L }
         listOf("h", "s", "hs", "p*", "*z", "hsp", "nn", "zzzzzz").forEach { pattern ->
             val matching = fileOrder.filter { strokeCodeMatches(pattern, it.second) }.map { it.first }.distinct()
-            // Distinct scores: real ones carry a millisecond timestamp, so two picks never tie.
             val scores = matching.shuffled(random).take(3).withIndex().associate { (i, char) -> char to i * 50.0 + 1.0 }
             listOf(1, 5, 36).forEach { limit ->
                 assertEquals(

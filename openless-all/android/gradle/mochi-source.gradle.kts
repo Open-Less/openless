@@ -51,6 +51,15 @@ abstract class StageMochi : DefaultTask() {
             }
             into(destination)
         }
+        // Kotlin 2.2 requires a block body for the early returns in this pinned fork.
+        val haptics = destination.file("mochi-compose/src/main/java/ui/feice/mochi/haptic/BackendRichTap.kt").get().asFile
+        val source = haptics.readText()
+        val start = source.indexOf("private fun updateLoopParameter(")
+        val end = source.indexOf("    fun stop()", start)
+        val method = source.substring(start, end)
+        check(method.contains(": Boolean = try {"))
+        haptics.writeText(source.replaceRange(start, end,
+            method.replace(": Boolean = try {", ": Boolean { return try {").trimEnd() + "\n    }\n\n"))
         logger.lifecycle("Mochi Android modules: ${repository.get()} @ $pin")
     }
 }

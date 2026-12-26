@@ -3,6 +3,7 @@ package com.openless.app
 import android.content.Context
 import android.graphics.Canvas
 import android.graphics.Paint
+import android.graphics.RectF
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.StateListDrawable
@@ -15,25 +16,7 @@ import android.view.ViewConfiguration
 import android.widget.TextView
 import kotlin.math.abs
 
-/**
- * 通用动作键（剪贴板 / 笔画 / 语音 footer 共用）。
- *
- * 交互契约：
- * - 轻点（UP 在当前边界内）→ [onAction] 恰好一次。
- * - 按住超过 [holdDelayMs] → 有 [onHold] 时触发一次；否则 [repeatOnHold] 时按固定间隔重复
- *   [onAction]。hold / repeat 一旦触发，本次 UP 不再 [onAction]（互斥）。
- * - 有 [onSwipeUp] 的键：明确的向上手势允许终点越出**上边界**（横向需在合理范围内），
- *   中途即取消 hold timer，UP 时按当前终点解析：仍满足上滑 → 只触发 [onSwipeUp]；
- *   终点不再满足 → 不操作（不会退化成点击）。
- * - 无 [onSwipeUp] 的普通功能键：一旦移出边界，UP 不操作。
- * - ACTION_CANCEL / 多指：只清理手势，绝不执行任何动作。
- * - 未附着窗口时不启动/不续排定时器；detach 时清理全部定时器与待处理输入事件。
- * - performClick / performLongClick 供无障碍使用，与触摸路径共享同一互斥语义；
- *   若框架在触摸 tracking 中调用 performLongClick，会停掉 timer 并置 holdFired，
- *   避免随后的 UP 再次点击。
- *
- * 只做展示与手势分派：不读 Service/JNI/偏好，也不主动播放触觉或声音。
- */
+/** Shared action button supporting tap, hold/repeat, and upward swipe gestures. */
 internal class ImeActionButton(
     context: Context,
     private val palette: ImePalette,
@@ -61,6 +44,15 @@ internal class ImeActionButton(
     private var holdFired = false
     private var repeating = false
     private var policy = interactionPolicy
+
+    /** Optional small top hint (e.g. `0` on the stroke space key). */
+    var topHint: String? = null
+    /** Draw the microphone glyph instead of the text label (stroke space key). */
+    var micIcon: Boolean = false
+    /** Draw the small tray slot under the microphone. */
+    var trayIcon: Boolean = false
+    /** Draw a small globe badge in the upper-right corner (language key). */
+    var globeIcon: Boolean = false
 
     private val holdRunnable = object : Runnable {
         override fun run() {
@@ -98,14 +90,62 @@ internal class ImeActionButton(
     private val customMainPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { textAlign = Paint.Align.CENTER }
     private val customSubPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { textAlign = Paint.Align.CENTER }
 
+    private fun drawGlobe(canvas: Canvas) {
+        if (!globeIcon || width <= 0 || height <= 0) return
+        val gp = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = palette.secondaryText
+            style = Paint.Style.STROKE
+            strokeWidth = dpf(1.15f)
+            strokeCap = Paint.Cap.ROUND
+            strokeJoin = Paint.Join.ROUND
+        }
+        val rad = minOf(dpf(4.2f), minOf(width, height) * .16f).coerceAtLeast(dpf(2f))
+        val cx = width - rad - dpf(4.5f)
+        val cy = rad + dpf(4.5f)
+        canvas.drawCircle(cx, cy, rad, gp)
+        canvas.drawOval(RectF(cx - rad * .48f, cy - rad, cx + rad * .48f, cy + rad), gp)
+        canvas.drawLine(cx - rad, cy, cx + rad, cy, gp)
+    }
+
     override fun onDraw(canvas: Canvas) {
+        if (ImeKeyGeometry.drawPunctuation(this, canvas)) return
         val raw = text?.toString().orEmpty()
-        if ('\n' !in raw || width <= 0 || height <= 0) {
-            super.onDraw(canvas)
+        if (micIcon && width > 0 && height > 0) {
+            background?.apply { setBounds(0, 0, width, height); draw(canvas) }
+            val w = width.toFloat()
+            val h = height.toFloat()
+            val cx = w / 2f
+            topHint?.takeIf { it.isNotEmpty() }?.let { hint ->
+                val hintPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    color = palette.secondaryText
+                    textAlign = Paint.Align.CENTER
+                    typeface = this@ImeActionButton.typeface
+                    textSize = minOf(dpf(11f), h * .20f).coerceAtLeast(dpf(8f))
+                }
+                val fmp = hintPaint.fontMetrics
+                canvas.drawText(hint, cx, dpf(3f) - fmp.ascent, hintPaint)
+            }
+            val micPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = palette.secondaryText }
+            ImeIcons.microphone(canvas, micPaint, cx, h * .50f, minOf(w * .40f, h * .34f))
+            if (trayIcon) {
+                val trayPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    color = palette.secondaryText
+                    style = Paint.Style.STROKE
+                    strokeWidth = dpf(1.4f)
+                    strokeCap = Paint.Cap.ROUND
+                }
+                val half = minOf(w * .24f, dpf(26f))
+                val top = h * .82f
+                val bottom = minOf(h - dpf(3f), top + dpf(6f))
+                canvas.drawRoundRect(RectF(cx - half, top, cx + half, bottom), dpf(3f), dpf(3f), trayPaint)
+            }
             return
         }
-        // Custom centered two-line rendering (e.g. "1\n一", "历史\n长按编辑") so
-        // RelativeSizeSpan line metrics never push the main glyph off-center.
+        if ('\n' !in raw || width <= 0 || height <= 0) {
+            super.onDraw(canvas)
+            drawGlobe(canvas)
+            return
+        }
         background?.apply {
             setBounds(0, 0, width, height)
             draw(canvas)
@@ -151,6 +191,7 @@ internal class ImeActionButton(
             canvas.drawText(first, cx, top - mfm.ascent, customMainPaint)
             canvas.drawText(second, cx, top + (mfm.descent - mfm.ascent) + gap - sfm.ascent, customSubPaint)
         }
+        drawGlobe(canvas)
     }
 
     private fun fitWidth(paint: Paint, label: String, startSize: Float, maxWidth: Float): Float {
@@ -212,12 +253,20 @@ internal class ImeActionButton(
                 if (!tracking || event.getPointerId(0) != pointerId) return true
                 val dx = event.x - downX
                 val dy = event.y - downY
+                val swipe = onSwipeUp
+                // Upward swipe triggers as soon as the gesture qualifies, even while
+                // the finger is still inside the key bounds (no need to leave the key).
+                if (swipe != null && !holdFired && !swipeArmed && qualifiesSwipe(dx, dy)) {
+                    swipeArmed = true
+                    isPressed = false
+                    handler.removeCallbacks(holdRunnable)
+                    return true
+                }
                 if (inside(event.x, event.y)) {
                     if (!movedOutside && !swipeArmed) isPressed = true
                     return true
                 }
-                // 越界：有上滑能力且仍是明确向上手势时，允许越出上边界并取消 hold。
-                if (onSwipeUp != null && qualifiesSwipe(dx, dy)) {
+                if (swipe != null && qualifiesSwipe(dx, dy)) {
                     swipeArmed = true
                     isPressed = false
                     handler.removeCallbacks(holdRunnable)
@@ -263,11 +312,9 @@ internal class ImeActionButton(
     }
 
     override fun performClick(): Boolean {
-        // 框架/无障碍可能在手指仍按下时调用 click：先结束当前手势，避免 UP 再提交一次。
         val wasTracking = tracking
         if (wasTracking) cancelInteraction()
         if (!isEnabled) return false
-        // 触摸路径的 DOWN 已反馈过；无障碍 click 没有 DOWN，这里补一次反馈。
         commitClick(withFeedback = !wasTracking)
         return true
     }
@@ -275,20 +322,16 @@ internal class ImeActionButton(
     override fun performLongClick(): Boolean {
         if (!isEnabled) return false
         val wasTracking = tracking
-        // 框架/无障碍可能在手指仍按下时调用长按：停 timer 并标记，避免 UP 再 click。
         if (wasTracking) handler.removeCallbacks(holdRunnable)
         return commitHold(withFeedback = !wasTracking)
     }
 
-    /** 统一点击提交：触摸路径 DOWN 已反馈，故 withFeedback=false；无障碍路径补一次。 */
     private fun commitClick(withFeedback: Boolean) {
-        // 保留 TextView 自身的 click 语义（点击提示音等），再分发动作。
         super.performClick()
         if (withFeedback) onFeedback()
         onAction()
     }
 
-    /** 统一长按提交；触摸路径 DOWN 已反馈，故不重复，无障碍路径补一次。 */
     private fun commitHold(withFeedback: Boolean): Boolean {
         val hold = onHold
         if (hold != null) {
@@ -306,14 +349,12 @@ internal class ImeActionButton(
         return false
     }
 
-    /** 下发统一互动策略：值变化时先中止旧计时器/当前触摸；相同值不动进行中的交互。 */
     fun applyInteractionPolicy(policy: ImeInteractionPolicy) {
         if (policy == this.policy) return
         cancelInteraction()
         this.policy = policy
     }
 
-    /** 取消当前手势与全部定时器（模式切换、父容器重建等场景调用）。 */
     fun cancelInteraction() {
         handler.removeCallbacksAndMessages(null)
         tracking = false
@@ -332,17 +373,13 @@ internal class ImeActionButton(
 
     private fun inside(x: Float, y: Float): Boolean = x >= 0f && y >= 0f && x < width && y < height
 
-    /**
-     * 明确向上：纵向主导、超过阈值，且横向偏移仍在合理范围。
-     * 允许终点越出上边界（y<0），但左右不能飘太远。
-     */
     private fun qualifiesSwipe(dx: Float, dy: Float): Boolean {
         val threshold = swipeThreshold()
         val horizontalLimit = maxOf(width.toFloat(), dp(72).toFloat())
-        return dy < -threshold && abs(dy) > abs(dx) && abs(dx) <= horizontalLimit
+        return dy < -threshold && abs(dy) > abs(dx) * 0.55f && abs(dx) <= horizontalLimit
     }
 
-    private fun swipeThreshold(): Float = maxOf(touchSlop * 2f, dp(28).toFloat())
+    private fun swipeThreshold(): Float = maxOf(touchSlop.toFloat(), dp(10).toFloat())
 
     private fun dp(value: Int): Int = (value * resources.displayMetrics.density).toInt()
 

@@ -32,7 +32,6 @@ class OpenLessClipboardHistoryInstrumentedTest {
     @After fun tearDown() {
         unblock(staging)
         unblock(history)
-        // A successful save clears the singleton's temporary copy before the next test.
         OpenLessClipboardHistory.clearNonFavorites(context)
     }
 

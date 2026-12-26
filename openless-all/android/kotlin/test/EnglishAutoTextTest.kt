@@ -20,7 +20,6 @@ class EnglishAutoTextTest {
         assertFalse(EnglishAutoText.isSentenceStart("Hello"))
         assertFalse(EnglishAutoText.isSentenceStart("Hello "))
         assertFalse(EnglishAutoText.isSentenceStart("one, "))
-        // The mark must be followed by whitespace: "3." or "e.g." mid-word isn't an end yet.
         assertFalse(EnglishAutoText.isSentenceStart("Version 3."))
     }
 

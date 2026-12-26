@@ -1,20 +1,6 @@
 package com.openless.app
 
-// 纯 Kotlin 键盘布局与主题模型：不依赖 Android，不持有 Service/View 引用，
-// 仅供 IME 展示层消费，可在 JVM 单测中直接断言。
-//
-// 约定（未经真机验证，接线时需按实际交互确认）：
-// - `rows()` 只返回真实按键；字母第二行两侧各 0.5 键宽的留白由 View 侧加 inset，
-//   模型不生成虚假 spacer key。
-// - 层切换动作按"相对当前层"解释，由状态机保证结果唯一：
-//   ToggleNumbers: LETTERS→NUMBERS、NUMBERS/SYMBOLS→LETTERS（底行 ABC）
-//   ToggleSymbols: NUMBERS→SYMBOLS、SYMBOLS→NUMBERS（仅数字/符号层）
-//   底行键在 LETTERS 显示 "123"，其余层显示 "ABC"；第三行切换键在 NUMBERS
-//   显示 "#+="、在 SYMBOLS 显示 "123"（与现有键盘一致）。
-// - 语言键为显式按钮，标签表示**当前**输入语言（拼音 "中" / 英文 "EN"），
-//   点击切换；不再依赖空格长按。
-// - `auxiliary` 标记功能键（Shift/Backspace/层切换/语言），供 View 选择辅助色。
-// - 字母键 `action.value` 已按 `letterCase` 应用大小写；`label` 与之一致。
+// Pure keyboard layout and theme models for the IME presentation layer.
 
 internal enum class ImeKeyboardLayer { LETTERS, NUMBERS, SYMBOLS }
 
@@ -23,13 +9,15 @@ internal enum class ImeLetterCase { LOWER, SHIFT, CAPS_LOCK }
 internal enum class ImeTypingLanguage { ENGLISH, PINYIN }
 
 internal sealed class ImeKeyAction {
-    data class Text(val value: String) : ImeKeyAction()
+    data class Text(val value: String, val literalDecimal: Boolean = false) : ImeKeyAction()
     data object Shift : ImeKeyAction()
     data object Backspace : ImeKeyAction()
     data object Space : ImeKeyAction()
     data object Language : ImeKeyAction()
     data object ToggleNumbers : ImeKeyAction()
     data object ToggleSymbols : ImeKeyAction()
+    /** Opens the compact keyboard-mode/form popup anchored to the bottom row. */
+    data object ShowKeyboardModes : ImeKeyAction()
     data object Enter : ImeKeyAction()
 }
 
@@ -40,18 +28,14 @@ internal data class ImeKeySpec(
     val weight: Float = 1f,
     val secondary: String? = null,
     val auxiliary: Boolean = false,
+    // LOWER and SHIFT share a label, but require different key redraws.
+    val shiftCase: ImeLetterCase = ImeLetterCase.LOWER,
 )
 
 internal object ImeKeyboardLayouts {
     private const val SHIFT_WEIGHT = 1.5f
     private const val BACKSPACE_WEIGHT = 1.5f
     private const val ROW_TOGGLE_WEIGHT = 1.5f
-    private const val BOTTOM_MODE_WEIGHT = 1.3f
-    private const val LANGUAGE_WEIGHT = 1.1f
-    private const val BOTTOM_PUNCT_WEIGHT = 0.9f
-    private const val SPACE_WEIGHT = 3.5f
-    private const val SPACE_WIDE_WEIGHT = 4.6f
-    private const val ENTER_WEIGHT = 1.8f
 
     private val LETTER_ROW_1 = listOf("q", "w", "e", "r", "t", "y", "u", "i", "o", "p")
     private val LETTER_ROW_1_SECONDARY = listOf("1", "2", "3", "4", "5", "6", "7", "8", "9", "0")
@@ -60,30 +44,56 @@ internal object ImeKeyboardLayouts {
     private val LETTER_ROW_3 = listOf("z", "x", "c", "v", "b", "n", "m")
     private val LETTER_ROW_3_SECONDARY = listOf("'", "/", "-", "_", ":", ";", "?")
 
-    // 数字/符号层沿用现有键盘排布。
-    private val NUMBER_ROW_1 = listOf("1", "2", "3", "4", "5", "6", "7", "8", "9", "0")
-    private val NUMBER_ROW_2 = listOf("-", "/", ":", ";", "(", ")", "$", "&", "@", "\"")
-    private val NUMBER_ROW_3 = listOf(".", ",", "?", "!", "'")
-    private val SYMBOL_ROW_1 = listOf("[", "]", "{", "}", "#", "%", "^", "*", "+", "=")
-    private val SYMBOL_ROW_2 = listOf("_", "\\", "|", "~", "<", ">", "€", "£", "¥", "•")
-    private val SYMBOL_ROW_3 = listOf(".", ",", "?", "!", "'")
+    private val NUMBER_ROW_3 = listOf("。", "，", "、", "?", "!", ".")
+    private val SYMBOL_ROW_1 = listOf("_", "—", ";", "|", "%", "+", "-", "×", "÷", "=")
+    private val SYMBOL_ROW_2 = listOf("【", "】", "{", "}", "《", "》", "#", "$", "&", "·")
+    private val SYMBOL_ROW_3 = listOf("「", "」", "<", ">", "^", "*")
 
     fun rows(
         layer: ImeKeyboardLayer,
         language: ImeTypingLanguage,
         letterCase: ImeLetterCase,
         enterLabel: String,
+        composing: Boolean = false,
     ): List<List<ImeKeySpec>> {
         val content = when (layer) {
-            ImeKeyboardLayer.LETTERS -> lettersRows(letterCase)
-            ImeKeyboardLayer.NUMBERS -> numbersRows()
+            ImeKeyboardLayer.LETTERS -> lettersRows(letterCase, language, composing)
+            ImeKeyboardLayer.NUMBERS -> numbersRows(enterLabel)
             ImeKeyboardLayer.SYMBOLS -> symbolsRows()
         }
-        return content + listOf(bottomRow(layer, language, enterLabel))
+        return when (layer) {
+            ImeKeyboardLayer.SYMBOLS -> symbolPage("常用")
+            ImeKeyboardLayer.NUMBERS -> content
+            else -> content + listOf(bottomRow(layer, language, enterLabel))
+        }
     }
 
-    private fun lettersRows(letterCase: ImeLetterCase): List<List<ImeKeySpec>> {
-        val upper = letterCase != ImeLetterCase.LOWER
+    val symbolCategories = listOf("常用", "中", "英", "括号", "货币", "数学", "拼音", "日文")
+
+    fun symbolPage(category: String): List<List<ImeKeySpec>> {
+        val defaults = symbolsRows()
+        val values = when (category) {
+            "中" -> "， 。 、 ； ： ？ ！ … — · “ ” ‘ ’ （ ） 【 】 《 》 「 」 『 』 ﹏ ～".split(' ')
+            "英" -> listOf(",", ".", "/", ";", ":", "?", "!", "'", "\"", "`", "~", "@", "#", "$", "%", "&", "*", "_", "-", "\\", "|", "(", ")", "[", "]", "{")
+            "括号" -> "（ ） 【 】 《 》 「 」 『 』 ﹙ ﹚ ﹛ ﹜ 〔 〕 〈 〉 〖 〗 [ ] { } < >".split(' ')
+            "货币" -> "¥ $ € £ ¢ ₩ ₽ ₹ ₫ ฿ ₱ ₺ ₴ ₦ ₲ ₡ ₵ ₭ ₮ ₸ ¤ ￥ ＄ ￡ ￠ ₿".split(' ')
+            "数学" -> "+ − × ÷ = ≠ ≈ ≤ ≥ ± ∞ √ ∑ ∏ ∫ ∂ ∆ π ° ‰ ½ ¼ ¾ ² ³ %".split(' ')
+            "拼音" -> "ā á ǎ à ē é ě è ī í ǐ ì ō ó ǒ ò ū ú ǔ ù ǖ ǘ ǚ ǜ ü ê".split(' ')
+            "日文" -> "あ い う え お か き く け こ さ し す せ そ た ち つ て と な に ぬ ね の ん".split(' ')
+            else -> emptyList()
+        }
+        val content = if (values.isEmpty()) defaults else values.chunked(10).take(3).mapIndexed { row, chunk ->
+            val keys = chunk.mapIndexed { column, value -> ImeKeySpec("symbol_page_${row}_$column", value, ImeKeyAction.Text(value)) }
+            if (row == 2) listOf(ImeKeySpec("mode_numbers_row3", "123", ImeKeyAction.ToggleSymbols, weight = ROW_TOGGLE_WEIGHT, auxiliary = true)) + keys + backspaceKey() else keys
+        }
+        val categories = listOf(ImeKeySpec("mode_numbers", "←", ImeKeyAction.ToggleNumbers, weight = 1.35f)) + symbolCategories.mapIndexed { index, title ->
+            ImeKeySpec("symbol_category_$index", when(title) { "常用" -> "◷"; "括号" -> "{}"; "货币" -> "$¥"; "数学" -> "+−"; "拼音" -> "ǎ"; "日文" -> "あ"; else -> title }, ImeKeyAction.ToggleSymbols)
+        }
+        return content + listOf(categories)
+    }
+
+    private fun lettersRows(letterCase: ImeLetterCase, language:ImeTypingLanguage, composing: Boolean): List<List<ImeKeySpec>> {
+        val upper = language == ImeTypingLanguage.PINYIN || letterCase != ImeLetterCase.LOWER
         val row1 = LETTER_ROW_1.mapIndexed { index, key ->
             letterKey("letters_r1_c${index + 1}", key, upper, LETTER_ROW_1_SECONDARY[index])
         }
@@ -93,10 +103,11 @@ internal object ImeKeyboardLayouts {
         val row3 = buildList {
             add(
                 ImeKeySpec(
-                    id = "shift",
-                    label = if (letterCase == ImeLetterCase.CAPS_LOCK) "⇪" else "⇧",
-                    action = ImeKeyAction.Shift,
+                    id = if(language == ImeTypingLanguage.PINYIN && composing) "syllable_separator" else "shift",
+                    label = if(language == ImeTypingLanguage.PINYIN && composing) "分词" else if (letterCase == ImeLetterCase.CAPS_LOCK) "⇪" else "⇧",
+                    action = if(language == ImeTypingLanguage.PINYIN && composing) ImeKeyAction.Text("'") else ImeKeyAction.Shift,
                     weight = SHIFT_WEIGHT,
+                    shiftCase = if (language == ImeTypingLanguage.PINYIN && composing) ImeLetterCase.LOWER else letterCase,
                     auxiliary = true,
                 ),
             )
@@ -105,31 +116,27 @@ internal object ImeKeyboardLayouts {
             }
             add(backspaceKey())
         }
-        return listOf(row1, row2, row3)
+        return listOf(row1, row2, row3).map { row -> row.map { key ->
+            if (language == ImeTypingLanguage.PINYIN && key.id.startsWith("letters_"))
+                key.copy(action = ImeKeyAction.Text(key.label.lowercase())) else key
+        } }
     }
 
-    private fun numbersRows(): List<List<ImeKeySpec>> {
-        val row1 = NUMBER_ROW_1.mapIndexed { index, value ->
-            ImeKeySpec(id = "numbers_r1_c${index + 1}", label = value, action = ImeKeyAction.Text(value))
-        }
-        val row2 = NUMBER_ROW_2.mapIndexed { index, value ->
-            ImeKeySpec(id = "numbers_r2_c${index + 1}", label = value, action = ImeKeyAction.Text(value))
-        }
-        val row3 = buildList {
-            add(
-                ImeKeySpec(
-                    id = "mode_symbols",
-                    label = "#+=",
-                    action = ImeKeyAction.ToggleSymbols,
-                    weight = ROW_TOGGLE_WEIGHT,
-                    auxiliary = true,
-                ),
-            )
-            addAll(numberActionKeys())
-            add(backspaceKey())
-        }
-        return listOf(row1, row2, row3)
-    }
+    private fun numbersRows(enterLabel: String): List<List<ImeKeySpec>> = listOf(
+        listOf(numericSymbol("+"), numericDigit("1"), numericDigit("2"), numericDigit("3"), backspaceKey().copy(label = "删除", weight = 1f)),
+        listOf(numericSymbol("-"), numericDigit("4"), numericDigit("5"), numericDigit("6"), numericSymbol("@")),
+        listOf(numericSymbol("*"), numericDigit("7"), numericDigit("8"), numericDigit("9"), numericSymbol(".")),
+        listOf(numericSymbol("/")),
+        listOf(ImeKeySpec("mode_symbols", "符号", ImeKeyAction.ToggleSymbols, auxiliary = true),
+            ImeKeySpec("space", "空格", ImeKeyAction.Space), numericDigit("0"),
+            ImeKeySpec("mode_numbers", "返回", ImeKeyAction.ToggleNumbers, auxiliary = true),
+            ImeKeySpec("enter", "回车", ImeKeyAction.Enter)),
+    )
+
+    // Number-layer digits are active literal digits: every consumer must keep
+    // them as digits (never host-plan them into Han in nine-key mode).
+    private fun numericDigit(value: String) = ImeKeySpec("number_$value", value, ImeKeyAction.Text(value, literalDecimal = true))
+    private fun numericSymbol(value: String) = ImeKeySpec("numeric_symbol_$value", value, ImeKeyAction.Text(value, literalDecimal = value == "."), auxiliary = true)
 
     private fun symbolsRows(): List<List<ImeKeySpec>> {
         val row1 = SYMBOL_ROW_1.mapIndexed { index, value ->
@@ -148,14 +155,13 @@ internal object ImeKeyboardLayouts {
                     auxiliary = true,
                 ),
             )
-            addAll(numberActionKeys())
+            addAll(numberActionKeys(SYMBOL_ROW_3))
             add(backspaceKey())
         }
         return listOf(row1, row2, row3)
     }
 
-    /** 数字/符号层第三行的 `. , ? ! '`，两层共用同一排布。 */
-    private fun numberActionKeys(): List<ImeKeySpec> = NUMBER_ROW_3.mapIndexed { index, value ->
+    private fun numberActionKeys(values: List<String> = NUMBER_ROW_3): List<ImeKeySpec> = values.mapIndexed { index, value ->
         ImeKeySpec(
             id = "punct_r3_c${index + 1}",
             label = value,
@@ -168,66 +174,29 @@ internal object ImeKeyboardLayouts {
         language: ImeTypingLanguage,
         enterLabel: String,
     ): List<ImeKeySpec> = buildList {
-        add(
-            ImeKeySpec(
-                id = "mode_numbers",
-                // 底行在 LETTERS 显示 123；数字/符号层显示 ABC 以回到字母层。
-                label = if (layer == ImeKeyboardLayer.LETTERS) "123" else "ABC",
-                action = ImeKeyAction.ToggleNumbers,
-                weight = BOTTOM_MODE_WEIGHT,
-                auxiliary = true,
-            ),
-        )
-        add(
-            ImeKeySpec(
-                id = "language",
-                // 标签表示当前输入语言；点击切换（显式按钮，不依赖空格长按）。
-                label = if (language == ImeTypingLanguage.PINYIN) "中" else "EN",
-                action = ImeKeyAction.Language,
-                weight = LANGUAGE_WEIGHT,
-                auxiliary = true,
-            ),
-        )
         if (layer == ImeKeyboardLayer.LETTERS) {
+            // Xiaoyi-style bottom row with the language key merged with the
+            // keyboard-mode/form switch: short tap toggles 中/英, long press
+            // opens the compact mode popup. Punctuation flanks Space, then
+            // 123 immediately left of Enter. Space runs slightly narrower
+            // (3.4 -> 3.0) so the flanking keys breathe instead of crowding.
+            add(ImeKeySpec("mode_symbols", "符号", ImeKeyAction.ToggleSymbols, weight = 1f, auxiliary = true))
+            add(ImeKeySpec("language", if (language == ImeTypingLanguage.PINYIN) "中" else "EN", ImeKeyAction.Language, weight = 1.1f, auxiliary = true))
             val comma = if (language == ImeTypingLanguage.PINYIN) "，" else ","
-            add(
-                ImeKeySpec(
-                    id = "bottom_comma",
-                    label = comma,
-                    action = ImeKeyAction.Text(comma),
-                    weight = BOTTOM_PUNCT_WEIGHT,
-                    auxiliary = true,
-                ),
-            )
-        }
-        add(
-            ImeKeySpec(
-                id = "space",
-                label = "Space",
-                action = ImeKeyAction.Space,
-                weight = if (layer == ImeKeyboardLayer.LETTERS) SPACE_WEIGHT else SPACE_WIDE_WEIGHT,
-            ),
-        )
-        if (layer == ImeKeyboardLayer.LETTERS) {
             val period = if (language == ImeTypingLanguage.PINYIN) "。" else "."
-            add(
-                ImeKeySpec(
-                    id = "bottom_period",
-                    label = period,
-                    action = ImeKeyAction.Text(period),
-                    weight = BOTTOM_PUNCT_WEIGHT,
-                    auxiliary = true,
-                ),
-            )
+            add(ImeKeySpec("bottom_comma", comma, ImeKeyAction.Text(comma), weight = 1f))
+            add(ImeKeySpec("space", "Space", ImeKeyAction.Space, weight = 3.0f))
+            add(ImeKeySpec("bottom_period", period, ImeKeyAction.Text(period), weight = 1f))
+            add(ImeKeySpec("mode_numbers", "123", ImeKeyAction.ToggleNumbers, weight = 1f, auxiliary = true))
+            add(ImeKeySpec("enter", enterLabel, ImeKeyAction.Enter, weight = 1.6f))
+            return@buildList
         }
-        add(
-            ImeKeySpec(
-                id = "enter",
-                label = enterLabel,
-                action = ImeKeyAction.Enter,
-                weight = ENTER_WEIGHT,
-            ),
-        )
+        add(ImeKeySpec("mode_numbers", "←", ImeKeyAction.ToggleNumbers, weight = 1.4f, auxiliary = true))
+        // UI-only panel navigation is intercepted by KeyGrid, never committed as text.
+        add(ImeKeySpec("numeric_emoji", "☺", ImeKeyAction.ToggleSymbols, auxiliary = true))
+        add(ImeKeySpec("language", if (language == ImeTypingLanguage.PINYIN) "中" else "EN", ImeKeyAction.Language))
+        add(ImeKeySpec("space", "Space", ImeKeyAction.Space, weight = 3f))
+        add(ImeKeySpec("enter", enterLabel, ImeKeyAction.Enter, weight = 1.6f))
     }
 
     private fun letterKey(
@@ -254,10 +223,7 @@ internal object ImeKeyboardLayouts {
     )
 }
 
-/**
- * 键盘语义色（ARGB）。参照 iOS 键盘的语义分层，accent 为蓝色强调而非整片红色；
- * error 仅用于错误态。所有值不透明。
- */
+/** Opaque ARGB semantic palette for the keyboard UI. */
 internal data class ImePalette(
     val surface: Int,
     val key: Int,
@@ -269,29 +235,48 @@ internal data class ImePalette(
     val pressed: Int,
     val error: Int,
 ) {
+    val dark: Boolean get() = surface == 0xFF1D1D20.toInt()
+    val gradientEnd: Int get() = if (dark) surface else 0xFFC9CCD1.toInt()
+    val candidateEnd: Int get() = if (dark) surface else 0xFFD8DAE0.toInt()
+    val secondaryLabel: Int get() = if (dark) 0x4DFFFFFF else 0x4D000000
+    fun shadow(auxiliary: Boolean, highlighted: Boolean = false): Int = when {
+        highlighted && dark -> 0x4DFFFFFF
+        dark -> 0xA6000000.toInt()
+        auxiliary || highlighted -> 0x59000000
+        else -> 0x38000000
+    }
+    fun border(auxiliary: Boolean): Int = if (dark) {
+        if (auxiliary) 0x14FFFFFF else 0x26FFFFFF
+    } else if (auxiliary) 0x14000000 else 0x26000000
+    // Design-space values use independent width/height channels, never fixed dp.
+    fun keyRadius(widthPx: Float, heightPx: Float): Float = kotlin.math.round(16f * minOf(widthPx / 1080f, heightPx / 628f))
+
     companion object {
-        fun resolve(dark: Boolean): ImePalette = if (dark) {
+        fun resolve(dark: Boolean): ImePalette = ImeSemanticTokens.resolve(dark).palette
+        // Accent follows the app theme blue (OpenLessDesignSystem: light #2B5EED,
+        // dark #0A84FF); the former keyboard green is retired everywhere.
+        internal fun base(dark: Boolean): ImePalette = if (dark) {
             ImePalette(
-                surface = 0xFF1C1C1EL.toInt(),
-                key = 0xFF41454CL.toInt(),
-                auxiliary = 0xFF2F333BL.toInt(),
-                accent = 0xFF709EFFL.toInt(),
-                text = 0xFFFFFFFFL.toInt(),
-                secondaryText = 0xFF9FA5AEL.toInt(),
-                separator = 0xFF3A3A3CL.toInt(),
-                pressed = 0xFF5A6069L.toInt(),
+                surface = 0xFF1D1D20L.toInt(),
+                key = 0xFF626268L.toInt(),
+                auxiliary = 0xFF3A3A3FL.toInt(),
+                accent = 0xFF0A84FFL.toInt(),
+                text = 0xE6FFFFFFL.toInt(),
+                secondaryText = 0x73FFFFFFL.toInt(),
+                separator = 0x26FFFFFFL.toInt(),
+                pressed = 0xFF343438L.toInt(),
                 error = 0xFFFF453AL.toInt(),
             )
         } else {
             ImePalette(
-                surface = 0xFFD5D8DEL.toInt(),
+                surface = 0xFFD3D5DAL.toInt(),
                 key = 0xFFFFFFFFL.toInt(),
-                auxiliary = 0xFFD1D9E3L.toInt(),
+                auxiliary = 0xFFB2B6BDL.toInt(),
                 accent = 0xFF2B5EEDL.toInt(),
-                text = 0xFF000000L.toInt(),
-                secondaryText = 0xFF6B7280L.toInt(),
-                separator = 0xFFB9BEC7L.toInt(),
-                pressed = 0xFFE5E7EBL.toInt(),
+                text = 0xE6000000L.toInt(),
+                secondaryText = 0x73000000L.toInt(),
+                separator = 0x26000000L.toInt(),
+                pressed = 0xFFA5AAB3L.toInt(),
                 error = 0xFFD70015L.toInt(),
             )
         }

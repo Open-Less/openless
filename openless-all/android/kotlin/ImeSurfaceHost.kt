@@ -8,6 +8,7 @@ import android.view.ViewGroup
 import android.widget.FrameLayout
 import android.widget.ScrollView
 
+
 // Also copied by the non-Compose Android build. Only the standalone candidate
 // installs a factory; never retain an Activity, window, editor or service here.
 internal fun interface ImeControlFactory {
@@ -69,10 +70,11 @@ internal class ImeSurfaceHost(context: Context) : ViewGroup(context) {
 
     fun render(keyboard: View, draft: View?, draftKey: Any? = draft) {
         if (this.keyboard !== keyboard) {
-            this.keyboard?.let(::removeView)
+            val previous = this.keyboard
             (keyboard.parent as? ViewGroup)?.removeView(keyboard)
             this.keyboard = keyboard
             addView(keyboard, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
+            previous?.let(::removeView)
         }
         if (this.draft !== draft) {
             draftScroll.removeAllViews()
@@ -89,21 +91,31 @@ internal class ImeSurfaceHost(context: Context) : ViewGroup(context) {
     }
 
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+        // The standard InputMethodService window owns navigation-bar insets.
+        // Only RaisedKeyboardHost reserves the user's explicit keyboard raise.
         val width = MeasureSpec.getSize(widthMeasureSpec)
         val requestedLimit = MeasureSpec.getSize(heightMeasureSpec)
         val screenLimit = resources.displayMetrics.heightPixels.coerceAtLeast(1)
         val limit = if (MeasureSpec.getMode(heightMeasureSpec) == MeasureSpec.UNSPECIFIED || requestedLimit == 0) {
             screenLimit
         } else requestedLimit
-        // Reserve editor space against the screen, not this measured window.
-        // Subtracting it from every EXACT pass would shrink a wrap-content IME
-        // repeatedly as WindowManager acknowledges the previous measured size.
         val editorMargin = minOf(dp(48), screenLimit / 5)
-        val available = minOf(limit, (screenLimit - editorMargin).coerceAtLeast(0))
+        val available = (minOf(limit, (screenLimit - editorMargin).coerceAtLeast(0)) - paddingBottom).coerceAtLeast(0)
         val widthSpec = MeasureSpec.makeMeasureSpec(width, MeasureSpec.EXACTLY)
         val keys = keyboard
         if (keys == null) {
-            setMeasuredDimension(width, 0)
+            // cam302: extra children (camera overlay) must still get a real
+            // non-zero size even before any keyboard is rendered. Measure
+            // them against the available height instead of collapsing the
+            // host to 0, which pinned the overlay at 0x0.
+            var extraHeight = 0
+            for (i in 0 until childCount) {
+                val child = getChildAt(i)
+                if (child === draftScroll) continue
+                child.measure(widthSpec, MeasureSpec.makeMeasureSpec(available, MeasureSpec.AT_MOST))
+                if (child.measuredHeight > extraHeight) extraHeight = child.measuredHeight
+            }
+            setMeasuredDimension(width, extraHeight)
             return
         }
         keys.measure(widthSpec, MeasureSpec.makeMeasureSpec(0, MeasureSpec.UNSPECIFIED))
@@ -118,13 +130,38 @@ internal class ImeSurfaceHost(context: Context) : ViewGroup(context) {
         if (draft != null && draftScroll.measuredHeight != size.draft) {
             draftScroll.measure(widthSpec, MeasureSpec.makeMeasureSpec(size.draft, MeasureSpec.EXACTLY))
         }
-        setMeasuredDimension(width, keys.measuredHeight + if (draft != null) draftScroll.measuredHeight else 0)
+        var measuredHeight = keys.measuredHeight + (if (draft != null) draftScroll.measuredHeight else 0) + paddingBottom
+        // cam302: measure extra children (camera overlay) so onLayout can
+        // give them a real size; host height stays keyboard-driven when a
+        // keyboard exists (overlay fills that height, never 0x0/WRAP).
+        for (i in 0 until childCount) {
+            val child = getChildAt(i)
+            if (child === keys || child === draftScroll) continue
+            child.measure(widthSpec, MeasureSpec.makeMeasureSpec(measuredHeight.coerceAtLeast(available), MeasureSpec.EXACTLY))
+            if (measuredHeight == 0) measuredHeight = child.measuredHeight
+        }
+        setMeasuredDimension(width, measuredHeight)
     }
 
     override fun onLayout(changed: Boolean, left: Int, top: Int, right: Int, bottom: Int) {
         val draftHeight = if (draft != null) draftScroll.measuredHeight else 0
         if (draft != null) draftScroll.layout(0, 0, width, draftHeight)
         keyboard?.let { it.layout(0, draftHeight, width, draftHeight + it.measuredHeight) }
+        // Camera fix (a278cam): extra children added directly to this host (the in-IME camera
+        // overlay, MATCH_PARENT x MATCH_PARENT from showCameraOcrOverlay)
+        // were previously never measured or laid out, so they sat at
+        // 0x0 / unpositioned despite being "topmost". Measure/layout any
+        // such child to fill the host. Keyboard/draft children keep the
+        // existing path above.
+        for (i in 0 until childCount) {
+            val child = getChildAt(i)
+            if (child === keyboard || child === draftScroll) continue
+            child.measure(
+                MeasureSpec.makeMeasureSpec(maxOf(0, width - paddingLeft - paddingRight), MeasureSpec.EXACTLY),
+                MeasureSpec.makeMeasureSpec(maxOf(0, height - paddingTop - paddingBottom), MeasureSpec.EXACTLY),
+            )
+            child.layout(paddingLeft, paddingTop, paddingLeft + child.measuredWidth, paddingTop + child.measuredHeight)
+        }
         if (resetDraftScroll) {
             draftScroll.scrollTo(0, 0)
             resetDraftScroll = false

@@ -3,168 +3,276 @@ package com.openless.app
 import android.content.Context
 import android.os.Handler
 import android.os.Looper
-import java.util.concurrent.Executors
 
 /**
- * English word-completion candidates for the ABC keyboard layout. Same
- * architecture as StrokePhraseRepository (lazy asset load off a dedicated
- * background thread, an in-memory trie, an LRU query cache, base weight
- * re-ranked by a UserFrequency store at query time) — deliberately reused
- * rather than inventing a second indexing scheme, since it already satisfies
- * this feature's own "no full-dictionary scan per keystroke" requirement.
+ * English word suggestions backed by the bundled frequency lexicon
+ * (assets/english-frequency.tsv: word<TAB>frequency, descending; loaded once
+ * lazily on the query executor) plus a separate GPL-3.0 melt supplement
+ * (assets/english-melt-supplement.tsv: text<TAB>code, both verbatim from
+ * rime-ice's melt_en / melt_en_ext; see
+ * scripts/build-english-melt-supplement.py) and local user words. The
+ * supplement is a distinct asset/license from the CC BY-SA 4.0 frequency
+ * file and is never merged into it at build time; rows are unified only
+ * in memory here.
  *
- * The trie is a genuine PREFIX index (unlike StrokePhraseRepository's, which
- * indexes by suffix for its own "what comes after this confirmed text"
- * question): every node reachable by walking a prefix's characters from the
- * root holds that prefix's own top-N words by base frequency, so a query is
- * one node lookup, not a subtree walk.
+ * Verbatim storage: this provider returns the stored text exactly as
+ * bundled (base pair (w, w); supplement pair the source (text, code) --
+ * both halves verbatim, original case/spaces/punctuation kept), so
+ * proper forms such as AutoCAD and space-inserted forms such as
+ * "New York" (code NewYork) are not case-mangled here. Submission is
+ * NOT always as stored: EnglishAutoText.candidateText applies the real
+ * submission contract when a candidate is committed -- caps lock or a
+ * typed prefix of length > 1 that is all-uppercase uppercases the word,
+ * a typed prefix whose first character is uppercase titlecases the
+ * word's first character only (rest unchanged), and otherwise the word
+ * is submitted verbatim. Matching is case-insensitive, ordered
+ * deterministically as: base-frequency tier before supplement tier,
+ * then exact-case code prefix before case-folded-only code prefix, then
+ * bundled file order (the stable user-frequency score sorts above all
+ * of these; the first three of that order are then fixed, and only in
+ * the remainder may a fully folded-coded candidate move ahead).
+ * Same code
+ * with several texts keeps every text. Entries
+ * with an empty text/code or a control character are rejected on load
+ * and never emitted. Loading deduplicates only exact (code, text)
+ * pairs, so a supplement entry whose lowercase form coincides with a
+ * base word (Aaron/AI next to aaron/ai) is a distinct bundled entry.
+ * Bundled words, base and supplement alike, are never recorded as
+ * removable custom words (membership is by lowercase text in
+ * [lexiconSet], covering every bundled case form).
+ *
+ * Previously backed by Rime's melt_eng schema via OpenLessRime (JNI session
+ * "english"). The frequency asset was already packaged in the APK but unused
+ * by any code path (verified: no other reference to it in source). This
+ * replaces that one call site with the native lexicon; it does not disable
+ * English suggestions and does not fall back to Rime on any path.
  */
 internal class EnglishCandidateProvider(context: Context) {
     private val appContext = context.applicationContext
     private val userFrequency = EnglishUserFrequency(context)
-    private val executor = Executors.newSingleThreadExecutor { task ->
-        Thread(task, "openless-english-candidate").apply { isDaemon = true }
-    }
+    private val executor = LatestCandidateQuery()
+    private val main = Handler(Looper.getMainLooper())
 
-    private class Node {
-        val children = HashMap<Char, Node>()
-        // Filled in frequency-descending insertion order (see ensureLoaded()),
-        // so simply capping at NODE_TOP_N already keeps the top entries with
-        // no per-insert sort or eviction needed.
-        val topWords = ArrayList<Entry>(NODE_TOP_N)
-    }
-
-    private data class Entry(val word: String, val baseWeight: Int)
-
-    private val root = Node()
-    private val indexedWords = HashSet<String>()
-    // Words long-pressed away via forgetCustomWord() — the trie itself has
-    // no live-removal (only insertion; see insert()/walk()), so this is a
-    // cheap post-filter instead of rebuilding the index. Only ever touched
-    // from executor's thread, same as indexedWords/loaded.
-    private val excludedWords = HashSet<String>()
     private var loaded = false
+    /** Words the user typed that are not in the bundled lexicon (prefix-matched locally). */
+    private val customWords = HashSet<String>()
+    private val excludedWords = HashSet<String>()
 
-    /** Off the caller's thread; posts [callback] back to the main looper. */
+    /**
+     * Bundled lexicon entries in file order; list index is the rank
+     * tie-break. Base entries use their lowercase word as both code and
+     * text. Supplement entries keep the source text and code verbatim
+     * (original case in both), so exact-case code matches can be ranked
+     * above case-folded-only matches; the text is returned to the caller
+     * verbatim and candidateText applies its contract at submission.
+     */
+    private data class LexiconEntry(val code: String, val text: String)
+
+    /** Pre-folded bucket row: avoids re-folding or full-lexicon scans per query. */
+    private data class BucketEntry(
+        val entry: LexiconEntry,
+        val foldedCode: String,
+        val foldedText: String,
+        val baseTier: Int,
+        val index: Int,
+    )
+
+    @Volatile private var lexicon: List<LexiconEntry> = emptyList()
+    @Volatile private var lexiconBuckets: Map<Char, List<BucketEntry>> = emptyMap()
+    /** Count of leading base-frequency rows in [lexicon]; the rest are supplement tier. */
+    @Volatile private var baseRowCount: Int = 0
+    /** Lowercase text forms of every bundled entry (base + supplement). */
+    @Volatile private var lexiconSet: Set<String> = emptySet()
+
+    /**
+     * Deterministic match ordering (requirement 6), applied identically
+     * on every query. For a typed prefix exactly as typed (trimmed only):
+     * tier 0 = an exact-case code prefix match (`code.startsWith(typed)`);
+     * tier 1 = a case-insensitive-only code prefix match
+     * (`code.lowercase().startsWith(typed.lowercase())`). Base-frequency
+     * rows sort before supplement rows within each tier, then bundled
+     * file order. A stable user-frequency score sort sits above this
+     * ordering. Returned texts are verbatim and are deduplicated only by
+     * exact text (first ranked occurrence wins) so one code keeps all
+     * of its distinct texts. Only after that original order is fixed are
+     * its first three entries held in place and, in the remainder, texts
+     * having any code whose folded form equals the folded input move
+     * ahead (stable within each group).
+     */
+    private data class RankedEntry(
+        val text: String,
+        val baseTier: Int,
+        val caseTier: Int,
+        val index: Int,
+        val fullyCoded: Boolean = false,
+    )
+
     fun queryTopN(prefix: String, limit: Int = 3, callback: (List<String>) -> Unit) {
-        val normalized = prefix.trim().lowercase()
-        if (normalized.isEmpty()) {
+        val typed = prefix.trim()
+        val normalized = typed.lowercase()
+        if (normalized.isEmpty() || normalized.any { it.isISOControl() }) {
+            cancelPendingQuery()
             callback(emptyList())
             return
         }
-        executor.execute {
-            ensureLoaded()
-            val candidates = walk(normalized)
-            val ranked = candidates
-                .asSequence()
-                .filter { it.word !in excludedWords }
-                .sortedByDescending { it.baseWeight + userFrequency.score(it.word) }
-                .map { it.word }
-                .distinct()
-                .take(limit)
-                .toList()
-            Handler(Looper.getMainLooper()).post { callback(ranked) }
+        executor.lookup {
+            val result = runCatching {
+                ensureLoaded()
+                // Match by code, not text: supplement codes include alias
+                // codes (e.g. "Sep" -> "September") and spaceless codes
+                // ("NewYork" -> "New York") whose text may not start with
+                // the typed prefix. Base codes equal their lowercase texts.
+                // Custom words lead (preserving the prior custom-first
+                // merge), then bundled rows in [RankedEntry] order.
+                val customMatches = customWords
+                    .filter { it.startsWith(normalized) && it !in excludedWords }
+                val bucket = lexiconBuckets[normalized.first()].orEmpty()
+                val ranked = bucket.mapNotNull { row ->
+                    if (!row.foldedCode.startsWith(normalized)) return@mapNotNull null
+                    if (row.foldedText in excludedWords) return@mapNotNull null
+                    RankedEntry(
+                        text = row.entry.text,
+                        baseTier = row.baseTier,
+                        caseTier = if (row.entry.code.startsWith(typed)) 0 else 1,
+                        index = row.index,
+                        fullyCoded = normalized.length >= 2 && row.foldedCode == normalized,
+                    )
+                }.sortedWith(compareBy({ it.baseTier }, { it.caseTier }, { it.index }))
+                val orderedTexts = (customMatches + ranked.map { it.text }).distinct()
+                // Score is computed exactly once per distinct text; the
+                // descending sort below is the original order.
+                val scores = orderedTexts.associateWith { userFrequency.score(it) }
+                val byScore = orderedTexts.sortedByDescending { scores[it] ?: 0.0 }
+                // A text may carry several codes (one per lexicon row);
+                // it is a full folded-code match if ANY of its codes folds
+                // to the whole normalized input (length >= 2). The flag is
+                // per text, so multi-code texts cannot be missed by looking
+                // only at the row that won deduplication.
+                val fullyCoded = ranked.filter { it.fullyCoded }.map { it.text }.toSet()
+                // Hold the original first three in place; only the
+                // remainder is stably partitioned (full matches first).
+                val head = byScore.take(3)
+                val tail = byScore.drop(3)
+                (head + tail.filter { it in fullyCoded } + tail.filterNot { it in fullyCoded })
+                    .take(limit)
+            }.getOrElse { failure ->
+                android.util.Log.w(
+                    "OpenLessEnglish",
+                    "english query failed: ${failure.javaClass.simpleName}",
+                )
+                emptyList()
+            }
+            main.post { callback(result) }
         }
     }
 
-    /** True only for a word the user's own typing added (see recordCommit()) — the bundled base dictionary isn't user-removable. */
     fun isCustomWord(word: String): Boolean = userFrequency.hasCustomWord(word)
 
-    /**
-     * "Forget" a word this keyboard only knows because the user typed it
-     * once (long-press on an English candidate — see
-     * OpenLessImeService.forgetEnglishCandidate()). Un-marks it as custom
-     * (so a future cold start's ensureLoaded() won't re-index it) and hides
-     * it from this session's own suggestions immediately, without needing
-     * to rebuild the trie.
-     */
+    /** Removes a learned custom word and hides it from future suggestions. */
     fun forgetCustomWord(word: String) {
         val normalized = word.trim().lowercase()
         if (normalized.isEmpty()) return
         executor.execute {
             userFrequency.removeCustomWord(normalized)
+            customWords.remove(normalized)
             excludedWords.add(normalized)
         }
     }
 
-    /**
-     * Call once a word is actually committed (typed to completion and
-     * followed by a boundary, or tapped from the candidate bar) — boosts its
-     * ranking for next time, and — if it wasn't already indexed at all —
-     * inserts it as an implicit custom word so future prefixes of it can
-     * find it, which is what makes "user custom words" work without a
-     * separate explicit add step.
-     */
     fun recordCommit(word: String) {
         val normalized = word.trim().lowercase()
         if (normalized.length < 2) return
         executor.execute {
             ensureLoaded()
             userFrequency.record(normalized)
-            if (normalized !in indexedWords) {
+            if (normalized !in customWords && normalized !in lexiconSet) {
                 userFrequency.addCustomWord(normalized)
-                insert(normalized, CUSTOM_WORD_BASE_WEIGHT)
+                customWords.add(normalized)
             }
         }
     }
 
-    fun shutdown() = executor.shutdownNow()
+    fun cancelPendingQuery() = executor.cancelPending()
+
+    fun shutdown() {
+        cancelPendingQuery()
+        executor.shutdown()
+    }
+
+    private companion object {
+        const val FREQUENCY_ASSET = "english-frequency.tsv"
+        const val SUPPLEMENT_ASSET = "english-melt-supplement.tsv"
+    }
+
+    private fun String.isValidEntry(): Boolean =
+        isNotEmpty() && none { it.isISOControl() }
 
     private fun ensureLoaded() {
         if (loaded) return
         synchronized(this) {
             if (loaded) return
-            runCatching {
-                appContext.assets.open("english-frequency.tsv").bufferedReader().useLines { lines ->
-                    lines.forEach { line ->
-                        val parts = line.split('\t', limit = 2)
-                        val word = parts.getOrNull(0) ?: return@forEach
-                        val weight = parts.getOrNull(1)?.toIntOrNull() ?: 0
-                        // Frequencies in the source file span many orders of
-                        // magnitude (millions down to hundreds); dividing
-                        // into log-ish buckets keeps the ranking formula's
-                        // baseWeight comparable in scale to userFrequency's
-                        // own score() range instead of always drowning it
-                        // out for the small handful of extremely common words.
-                        if (word.isNotEmpty() && weight > 0) insert(word, bucketWeight(weight))
-                    }
+            runCatching { customWords.addAll(userFrequency.customWords()) }
+            // Same lazy single-load discipline as other lexicons in this
+            // codebase: read on the query executor, never on the UI thread.
+            // A missing/corrupt asset degrades to custom-words-only, exactly
+            // as a failed Rime query previously degraded to custom-only
+            // (the getOrElse above); it never re-enters any Rime path.
+            val baseRows = runCatching {
+                appContext.assets.open(FREQUENCY_ASSET).bufferedReader().useLines { lines ->
+                    lines.map { it.substringBefore('\t').trim() }
+                        .filter { it.isValidEntry() }
+                        .distinct()
+                        .map { LexiconEntry(code = it, text = it) }
+                        .toList()
                 }
-            }
-            // User-added custom words from a previous session need to be
-            // re-indexed on every fresh load too, not just remembered as a
-            // set — the trie itself is rebuilt from scratch each process.
-            runCatching {
-                userFrequency.customWords().forEach { word ->
-                    if (word !in indexedWords) insert(word, CUSTOM_WORD_BASE_WEIGHT)
+            }.getOrDefault(emptyList())
+            // Separate GPL-3.0 supplement (see class doc). A missing/corrupt
+            // supplement degrades to the frequency lexicon alone. Text and
+            // code are kept verbatim (original case, spaces, punctuation);
+            // empty/control-char entries are rejected. No code- or
+            // text-uniqueness dedup: one code keeps all of its texts, and
+            // a (code, text) pair already carried verbatim by the base
+            // frequency self-code is the only duplicate dropped.
+            val supplementRows = runCatching {
+                appContext.assets.open(SUPPLEMENT_ASSET).bufferedReader().useLines { lines ->
+                    lines.filter { !it.startsWith("#") }
+                        .map { line ->
+                            LexiconEntry(
+                                code = line.substringAfter('\t', "").trim(),
+                                text = line.substringBefore('\t').trim(),
+                            )
+                        }
+                        .filter { it.text.isValidEntry() && it.code.isValidEntry() }
+                        .toList()
                 }
+            }.getOrDefault(emptyList())
+            val seenTexts = HashSet<String>()
+            val seenPairs = HashSet<Pair<String, String>>()
+            val merged = ArrayList<LexiconEntry>(baseRows.size + supplementRows.size)
+            for (entry in baseRows) {
+                seenTexts.add(entry.text.lowercase())
+                if (seenPairs.add(entry.code to entry.text)) merged += entry
             }
+            baseRowCount = merged.size
+            for (entry in supplementRows) {
+                seenTexts.add(entry.text.lowercase())
+                if (seenPairs.add(entry.code to entry.text)) merged += entry
+            }
+            lexicon = merged
+            lexiconBuckets = merged.mapIndexedNotNull { index, entry ->
+                val foldedCode = entry.code.lowercase()
+                foldedCode.firstOrNull()?.let { first ->
+                    first to BucketEntry(
+                        entry = entry,
+                        foldedCode = foldedCode,
+                        foldedText = entry.text.lowercase(),
+                        baseTier = if (index < baseRowCount) 0 else 1,
+                        index = index,
+                    )
+                }
+            }.groupBy({ it.first }, { it.second })
+            lexiconSet = seenTexts
             loaded = true
         }
-    }
-
-    private fun insert(word: String, baseWeight: Int) {
-        if (!indexedWords.add(word)) return
-        val entry = Entry(word, baseWeight)
-        var node = root
-        for (character in word) {
-            node = node.children.getOrPut(character) { Node() }
-            if (node.topWords.size < NODE_TOP_N) node.topWords += entry
-        }
-    }
-
-    private fun walk(prefix: String): List<Entry> {
-        var node = root
-        for (character in prefix) {
-            node = node.children[character] ?: return emptyList()
-        }
-        return node.topWords
-    }
-
-    /** Roughly log-scaled: millions -> ~140, thousands -> ~90, hundreds -> ~60. */
-    private fun bucketWeight(rawCount: Int): Int = (kotlin.math.ln(rawCount.toDouble()) * 10).toInt()
-
-    private companion object {
-        const val NODE_TOP_N = 20
-        const val CUSTOM_WORD_BASE_WEIGHT = 70
     }
 }

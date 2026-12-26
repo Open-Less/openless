@@ -6,10 +6,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.util.UUID
 
-/** Trusted process-owned registry bridge. Constructing/subscribing never loads
- * JNI, initializes Core, requests a permission or starts audio. All methods and
- * event delivery share the main queue; a snapshot cannot race observer install.
- */
+/** Main-thread bridge between CaptureGateway and the native capture registry. */
 class NativeCaptureGateway(private val transport: CaptureControlTransport) : CaptureGateway, NativeCoreEvents.Listener, AutoCloseable {
     private data class Replay(var bound: String? = null, var terminal: CaptureServiceEvent? = null)
     private data class Registration(val lease: CaptureServiceLease, val observer: (CaptureServiceEvent) -> Unit,
@@ -42,8 +39,6 @@ class NativeCaptureGateway(private val transport: CaptureControlTransport) : Cap
     fun abandon(request: CapturePromotionRequest) { main();control("abandon",requestJson(request)) }
     fun cancelAdmission(request: CapturePromotionRequest) {main();control("cancel_admission",requestJson(request))}
 
-
-
     private fun main() {
         check(Looper.myLooper() == Looper.getMainLooper()) { "Capture registry bridge requires the main queue" }
         check(!closed) { "Capture registry bridge is closed" }
@@ -52,7 +47,6 @@ class NativeCaptureGateway(private val transport: CaptureControlTransport) : Cap
     fun setPermission(epoch: Long, granted: Boolean) {
         main(); require(epoch >= 0)
         control("set_permission", JSONObject().put("epoch", epoch).put("granted", granted))
-        // Merely records real permission state; never replays a previous action.
     }
 
     fun setOwner(origin: CaptureOrigin, ownerGeneration: Long, targetEpoch: Long,
@@ -63,9 +57,6 @@ class NativeCaptureGateway(private val transport: CaptureControlTransport) : Cap
             .put("visibleResumed", visibleResumed).put("windowAttached", windowAttached))
     }
 
-    /** Must be called directly for a fresh explicit UI action after permission
-     * state is known. This only registers admission; no start command is sent.
-     */
     fun beginUserAction(origin: CaptureOrigin, requestId: Long, ownerGeneration: Long,
         targetEpoch: Long, permissionEpoch: Long, actionId: Long, ttlMs: Long): CapturePromotionRequest {
         main()
@@ -90,8 +81,6 @@ class NativeCaptureGateway(private val transport: CaptureControlTransport) : Cap
     }
     override fun promoted(lease: CaptureServiceLease): Boolean {
         main(); if (!valid(lease)) return false
-        // Transport failures remain exceptions. They must never be converted to
-        // false: the native registry may have accepted the receipt before error.
         return try {
             val accepted=bool("promoted", leaseJson(lease))
             promotionEvent(lease.request, if(accepted) Promotion.Confirmed(lease) else Promotion.Rejected(lease.request,CapturePromotionFailure.ADMISSION_REJECTED))
@@ -124,8 +113,6 @@ class NativeCaptureGateway(private val transport: CaptureControlTransport) : Cap
         check(nextRegistration < Long.MAX_VALUE) { "Capture observer identity exhausted" }
         val id = ++nextRegistration
         val registration = Registration(lease, observer)
-        // Install before the synchronous snapshot control call. Native events are
-        // enqueued to this same main queue and cannot fall between these steps.
         registrations[id] = registration
         try {
             val snapshot = control("snapshot", leaseJson(lease)) as? JSONArray ?: error("Invalid capture snapshot")
@@ -136,8 +123,6 @@ class NativeCaptureGateway(private val transport: CaptureControlTransport) : Cap
                 check(event.lease == lease) { "Capture snapshot lease mismatch" }
                 event
             }
-            // Fold the entire snapshot before notifying: terminal quarantine must
-            // not be overwritten by a delayed released record or replayed bound.
             for (event in events) fold(event)
             deliver(registration)
             trimReplay()
@@ -169,17 +154,16 @@ class NativeCaptureGateway(private val transport: CaptureControlTransport) : Cap
             is CaptureServiceEvent.SessionBound -> {
                 if (current.terminal is CaptureServiceEvent.UnboundAdmissionRetired) return
                 if (current.bound == null) current.bound = event.sessionId
-                // A second session cannot retarget this lease, even after release.
             }
             is CaptureServiceEvent.Quarantined -> {
                 if (current.bound != null && current.bound != event.sessionId) return
                 current.bound = event.sessionId
-                current.terminal = event // quarantine dominates any late success.
+                current.terminal = event
             }
             is CaptureServiceEvent.ReleaseConfirmed -> {
                 if (current.terminal is CaptureServiceEvent.Quarantined || current.terminal is CaptureServiceEvent.UnboundAdmissionRetired) return
                 if (current.bound != null && current.bound != event.sessionId) return
-                current.bound = event.sessionId // snapshot may contain terminal only.
+                current.bound = event.sessionId
                 current.terminal = event
             }
             is CaptureServiceEvent.UnboundAdmissionRetired -> {
@@ -263,7 +247,6 @@ class NativeCaptureGateway(private val transport: CaptureControlTransport) : Cap
         closed = true
         eventSubscription?.close(); eventSubscription = null
         registrations.clear(); replay.clear();promotionObservers.clear()
-        // Registry/service ownership is not cancelled by unsubscribing the UI bridge.
     }
     companion object {
         private const val MAX_CONTROL_BYTES = 131_072

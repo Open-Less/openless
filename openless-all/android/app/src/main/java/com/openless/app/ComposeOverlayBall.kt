@@ -278,6 +278,7 @@ internal class ComposeOverlayBall(context: Context) : OverlayBallWindow(context)
     override fun dispatchTouchEvent(event: MotionEvent): Boolean {
         if (disposed || !isAttachedToWindow) return true
         val action = event.actionMasked
+        if (action == MotionEvent.ACTION_DOWN) dispatchNativeTouch?.invoke(event)
         if (action == MotionEvent.ACTION_DOWN) {
             resetGesture()
             down = frame
@@ -294,6 +295,13 @@ internal class ComposeOverlayBall(context: Context) : OverlayBallWindow(context)
             (action != MotionEvent.ACTION_CANCEL && event.getPointerId(0) != pointerId) ||
             event.pointerCount > 1 || action == MotionEvent.ACTION_POINTER_DOWN ||
             action == MotionEvent.ACTION_POINTER_UP
+        if (action == MotionEvent.ACTION_POINTER_DOWN || action == MotionEvent.ACTION_POINTER_UP ||
+            (action != MotionEvent.ACTION_CANCEL && !interrupted)) {
+            dispatchNativeTouch?.invoke(event)
+        }
+        if (action == MotionEvent.ACTION_CANCEL && !interrupted && start.active && livePress(start)) {
+            cancelNativeRecording?.invoke()
+        }
         if (!start.expanded) {
             if (interrupted) gestureOwner?.invoke() else super.dispatchTouchEvent(event)
         }

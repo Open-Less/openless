@@ -16,7 +16,6 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 
-/** Only fake editor connections; no service onCreate, Native, microphone or user text. */
 @RunWith(AndroidJUnit4::class)
 class ImeEditingSafetyInstrumentedTest {
     private val instrumentation = InstrumentationRegistry.getInstrumentation()
@@ -45,6 +44,21 @@ class ImeEditingSafetyInstrumentedTest {
             text = edit.text.toString()
         }
         assertEquals("a", text)
+    }
+
+    @Test fun repeatedBackspaceKeepsExactlyOneEditorMutationPerKey() = onMain {
+        val prefix = "keep"
+        val suffix = "x😀".repeat(49) + "文"
+        val edit = EditText(context).apply { setText(prefix + suffix + "selected"); setSelection(prefix.length + suffix.length, length()) }
+        val ime = service(edit, base(edit))
+        ime.deleteBackward() // One press deletes the whole selection, then 99 code points.
+        var expected = suffix
+        assertEquals(prefix + expected, edit.text.toString())
+        repeat(99) {
+            expected = expected.substring(0, expected.offsetByCodePoints(expected.length, -1))
+            ime.deleteBackward()
+            assertEquals(prefix + expected, edit.text.toString())
+        }
     }
 
     @Test fun backspacePreservesSelectionReplacementSemantics() {
@@ -113,8 +127,6 @@ class ImeEditingSafetyInstrumentedTest {
         assertTrue(selections.isEmpty())
     }
 
-    // ---- PR1508 P1: pinyin composing span ownership across text targets ----
-
     private fun bareService(): OpenLessImeService {
         val service = OpenLessImeService()
         ContextWrapper::class.java.getDeclaredMethod("attachBaseContext", Context::class.java)
@@ -122,7 +134,6 @@ class ImeEditingSafetyInstrumentedTest {
         return service
     }
 
-    /** Injects the host field's connection into the service's InputMethodService connection fields. */
     private fun attachHostConnection(service: OpenLessImeService, connection: InputConnection) {
         var attached = 0
         var cls: Class<*>? = service.javaClass
@@ -140,82 +151,29 @@ class ImeEditingSafetyInstrumentedTest {
         assertTrue("InputMethodService must expose an InputConnection field", attached > 0)
     }
 
-    private fun clearPinyinComposing(service: OpenLessImeService) {
-        OpenLessImeService::class.java.getDeclaredMethod("clearPinyinComposingInEditor")
-            .apply { isAccessible = true }.invoke(service)
-    }
-
-    private fun composingSpanStart(edit: EditText): Int =
-        BaseInputConnection.getComposingSpanStart(edit.text)
-
-    /** Counts empty composing writes so a regression fails loudly, not silently. */
-    private class CountingConnection(base: InputConnection) : InputConnectionWrapper(base, false) {
-        var emptyComposingWrites = 0
-        override fun setComposingText(text: CharSequence?, newCursorPosition: Int): Boolean {
-            if (text.isNullOrEmpty()) emptyComposingWrites++
-            return super.setComposingText(text, newCursorPosition)
-        }
-    }
-
     @Test
-    fun staleDraftComposingIsNotWrittenToNewHostConnection() {
+    fun clearingLocalSpellingAfterTargetChangeLeavesBothEditorsUntouched() {
         onMain {
-            val hostEdit = EditText(context).apply { setText("host original"); setSelection(1, 5) }
-            val host = CountingConnection(base(hostEdit))
-            val draftEdit = EditText(context).apply { setText("draft") }
-            val draft = base(draftEdit)
             val service = bareService()
-            attachHostConnection(service, host)
-            draft.setComposingText("ni", 1)
-            set(service, "pinyinComposingActive", true)
-            set(service, "pinyinComposingConnection", draft)
-            // Target already flipped back to the host while the old code still
-            // believed the draft composition was live (PR1508 review path).
-            set(service, "draftEdit", null)
-            set(service, "draftConnection", null)
-            clearPinyinComposing(service)
-            assertEquals("host original", hostEdit.text.toString())
-            assertEquals(1, hostEdit.selectionStart)
-            assertEquals(5, hostEdit.selectionEnd)
-            assertEquals(0, host.emptyComposingWrites)
+            val controller = RimePinyinController(context)
+            set(service, "rimePinyinController\$delegate", lazyOf(controller))
+            val clear = OpenLessImeService::class.java.getDeclaredMethod("clearPinyinEncoding")
+                .apply { isAccessible = true }
+            val old = EditText(context).apply { setText("old field"); setSelection(1, 3) }
+            attachHostConnection(service, base(old))
+            RimePinyinController::class.java.getDeclaredField("encoding").apply { isAccessible = true }
+                .set(controller, "ni")
+            val next = EditText(context).apply { setText("new field"); setSelection(2, 5) }
+            attachHostConnection(service, base(next))
+            clear.invoke(service)
+            assertTrue(controller.isEmpty())
+            assertEquals("old field", old.text.toString())
+            assertEquals("new field", next.text.toString())
+            assertEquals(1, old.selectionStart); assertEquals(3, old.selectionEnd)
+            assertEquals(2, next.selectionStart); assertEquals(5, next.selectionEnd)
+            assertEquals(-1, BaseInputConnection.getComposingSpanStart(old.text))
+            assertEquals(-1, BaseInputConnection.getComposingSpanStart(next.text))
+            controller.shutdown()
         }
-    }
-
-    @Test
-    fun closeDraftClearsDraftComposingOnItsOwnConnectionBeforeTargetFlip() {
-        var spanAfterCleanup = 0
-        var hostText = ""
-        var hostStart = -1
-        var hostEnd = -1
-        var hostWrites = 0
-        onMain {
-            val hostEdit = EditText(context).apply { setText("host original"); setSelection(2, 6) }
-            val host = CountingConnection(base(hostEdit))
-            val draftEdit = EditText(context).apply { setText("draft") }
-            val draft = base(draftEdit)
-            val service = bareService()
-            attachHostConnection(service, host)
-            draft.setComposingText("ni", 1)
-            set(service, "draftEdit", draftEdit)
-            set(service, "draftConnection", draft)
-            set(service, "pinyinComposingActive", true)
-            set(service, "pinyinComposingConnection", draft)
-            // First step of closeDraft(): clear while the draft is still current.
-            clearPinyinComposing(service)
-            spanAfterCleanup = composingSpanStart(draftEdit)
-            // Then the target flips back to the host; the later reset must be a no-op.
-            set(service, "draftEdit", null)
-            set(service, "draftConnection", null)
-            clearPinyinComposing(service)
-            hostText = hostEdit.text.toString()
-            hostStart = hostEdit.selectionStart
-            hostEnd = hostEdit.selectionEnd
-            hostWrites = host.emptyComposingWrites
-        }
-        assertEquals(-1, spanAfterCleanup)
-        assertEquals("host original", hostText)
-        assertEquals(2, hostStart)
-        assertEquals(6, hostEnd)
-        assertEquals(0, hostWrites)
     }
 }

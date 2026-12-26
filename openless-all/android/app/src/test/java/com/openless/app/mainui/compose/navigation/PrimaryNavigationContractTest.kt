@@ -178,8 +178,12 @@ class PrimaryNavigationContractTest {
         }
 
         assertEquals(32, state.backStack.size)
-        assertEquals(PrimaryNavigationRoute.Vocabulary, state.backStack.first())
-        assertEquals(PrimaryNavigationRoute.Settings, state.backStack.last())
+        // Each transition pushes the route being left. After eight moves we leave Styles.
+        val cycle = listOf(
+            PrimaryNavigationRoute.Styles(), PrimaryNavigationRoute.Vocabulary,
+            PrimaryNavigationRoute.Settings, PrimaryNavigationRoute.Home,
+        )
+        assertEquals(List(32) { cycle[it % cycle.size] }, state.backStack)
     }
 
     @Test
@@ -250,7 +254,8 @@ class PrimaryNavigationContractTest {
         assertFalse(fabSource.contains("Open navigation actions"))
         assertFalse(fabSource.contains("Close navigation actions"))
         assertFalse(fabSource.contains("Navigation actions"))
-        assertTrue(fabSource.contains("OpenFabRoute(route)"))
+        val portal = root.resolve("assembly/PrimaryAssembly.kt").readText().substringAfter("internal fun FabPortal(")
+        assertTrue(portal.contains("send(PrimaryNavigationIntent.OpenFabRoute(route))"))
         assertTrue(fabSource.contains("enabled = state.enabled"))
         assertTrue(fabSource.contains("invisibleToUser"))
         assertTrue(navigationSource.contains("MainDockModel.label"))

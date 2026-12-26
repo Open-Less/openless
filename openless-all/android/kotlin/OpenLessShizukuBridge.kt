@@ -11,10 +11,7 @@ import org.json.JSONObject
 import rikka.shizuku.Shizuku
 import rikka.sui.Sui
 
-/**
- * Optional Shizuku integration for accessibility diagnostics, recovery, and paste injection.
- * Complements [OpenLessAccessibilityService]; paste tier 2 uses [injectPasteKey].
- */
+/** Optional Shizuku bridge for accessibility diagnostics, recovery, and paste injection. */
 @Keep
 object OpenLessShizukuBridge {
     private const val TAG = "OpenLessShizuku"
@@ -149,10 +146,7 @@ object OpenLessShizukuBridge {
         } == true
     }
 
-    /**
-     * MTK/Xiaomi ROMs NPE in UserService app_process startup; Shizuku.newProcess is private but
-     * callable via reflection and does not spawn com.openless.app:* processes.
-     */
+    /** Runs paste key injection via reflected Shizuku.newProcess without spawning a UserService. */
     internal fun injectPasteKeyViaShizukuShell(): Boolean {
         if (!Shizuku.pingBinder()) {
             return false
@@ -353,8 +347,6 @@ object OpenLessShizukuBridge {
         if (writtenEnabled == baselineEnabled) {
             return false
         }
-        // Never auto-disable global accessibility during rollback. Concurrent services may
-        // have been enabled after our write and still depend on accessibility_enabled=1.
         if (writtenEnabled == "1" && baselineEnabled != "1") {
             return false
         }

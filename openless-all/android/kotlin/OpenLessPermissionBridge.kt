@@ -21,6 +21,14 @@ object OpenLessPermissionBridge {
 
     private val requestInFlight = AtomicBoolean(false)
 
+    /** One-shot IME overlay resume hook for the CAMERA result (set by the IME service). */
+    @Volatile private var cameraPermissionListener: ((Boolean) -> Unit)? = null
+
+    @JvmStatic
+    fun setCameraPermissionListener(listener: ((Boolean) -> Unit)?) {
+        cameraPermissionListener = listener
+    }
+
     @Keep
     @JvmStatic
     fun requestRecordAudioPermission(context: Context): Boolean {
@@ -58,10 +66,19 @@ object OpenLessPermissionBridge {
         requestInFlight.set(false)
     }
 
-    /**
-     * Safe overlay permission query for Rust JNI / WebView IPC threads. HyperOS and some OEM skins
-     * may throw from Settings.canDrawOverlays off the main thread.
-     */
+    @Keep
+    @JvmStatic
+    fun resolveCameraPermission(granted: Boolean) {
+        Log.i(TAG, "CAMERA permission completed granted=$granted")
+        val listener = cameraPermissionListener
+        cameraPermissionListener = null
+        if (listener != null) {
+            runCatching { listener(granted) }
+                .onFailure { Log.w(TAG, "camera permission resume failed", it) }
+        }
+    }
+
+    /** Thread-safe overlay permission check for Rust JNI and native UI threads. */
     @Keep
     @JvmStatic
     fun canDrawOverlaysSafely(context: Context): Boolean {

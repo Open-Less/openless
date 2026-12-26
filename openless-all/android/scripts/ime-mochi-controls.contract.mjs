@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 const read = path => readFileSync(new URL('../' + path, import.meta.url), 'utf8').replaceAll('\r\n', '\n');
 const app = 'app/src/main/java/com/openless/app/';
-const typing = read('kotlin/ImeTypingPanel.kt');
+const typing = read('kotlin/ImeTypingPanel.kt') + read('kotlin/ImeTouchArbiter.kt');
 const strip = read('kotlin/ImeCandidateStrip.kt');
 const host = read(app + 'ComposeImeControls.kt');
 const ui = read(app + 'mainui/compose/designsystem/OpenLessImeControls.kt');
@@ -17,16 +17,18 @@ const mutate = (source, before, after) => {
   return mutant;
 };
 const contract = (grid, choices, controls) => {
-  assert.match(grid, /!didRepeat[\s\S]*else if \(!wasLongPress\)/);
-  assert.match(grid, /handler.removeCallbacks\(hold\)\s+handler.removeCallbacks\(repeat\)/);
+  const release = grid.split('fun up(pointer:')[1].split('private fun suppress')[0];
+  assert.match(release, /State.PRESSED -> if \(validRelease\) effect\(s, Action.TAP\)/);
+  assert.equal(release.match(/Action\.TAP/g)?.length, 1);
+  assert.match(grid, /fun cancelTouch\([\s\S]*repeatValid=false[\s\S]*captures.clear\(\)[\s\S]*handler.removeCallbacks\(pulse\)/);
   assert.match(grid, /grid.invalidateActions\(\)\s+preeditControls\?\.cancelInteractions/);
   assert.match(choices, /it.label == label && \(it.forget != null\) == canForget/);
-  assert.match(choices, /candidateControls.cancelInteractions\(\)/);
+  assert.match(choices, /fun cancelInteractions\([\s\S]*candidateControls\?\.cancelInteractions\(\)/);
   assert.match(controls, /current\(\)\s+while \(true\)[\s\S]*PointerEventPass.Initial[\s\S]*change.consume\(\)/);
   assert.doesNotMatch(grid + choices + controls, /ui\.feice\.mochi|currentInputConnection|OpenLessNative\./);
 };
 contract(typing, strip, ui);
-const repeating = mutate(typing, '!didRepeat', 'true');
+const repeating = mutate(typing, 'State.PRESSED -> if (validRelease) effect(s, Action.TAP)', 'State.PRESSED -> effect(s, Action.TAP)');
 const staleChoice = mutate(strip, 'it.label == label', 'true');
 const unconsumed = mutate(ui, 'change.consume()', 'Unit');
 assert.throws(() => contract(repeating, strip, ui), assert.AssertionError);
@@ -42,9 +44,7 @@ assert.match(read('kotlin/ImeStrokePanel.kt'), /ImeCandidateStrip\(/);
 const voiceStart = service.split('private fun buildKeyboardView()')[1]
   .split('onVoiceStart = {')[1].split('onVoiceEnd = {')[0];
 const startingGrant = start => {
-  assert.ok(start.includes('toggleDictation() if (recording) { ' +
-    'viewVoiceOwner = ImeRequestOwner(sessionEpoch, imeRequestId) ' +
-    'typingVoiceOwner = viewVoiceOwner renderVoiceUi() } recording'));
+  assert.match(start, /toggleDictation\(holdCapture = true\).*if \(recording\) \{ viewVoiceOwner = ImeRequestOwner\(sessionEpoch, imeRequestId\) typingVoiceOwner = viewVoiceOwner renderVoiceUi\(\) \} recording/);
 };
 const startCode = voiceStart.replace(/\/\/[^\n]*/g, '').replace(/\s+/g, ' ');
 startingGrant(startCode);
@@ -129,13 +129,16 @@ for (const [before, after] of [
 // A key's icon box is independent of the button target and the candidate strip.
 const keyGlyphs = ({ layouts, ui, adapter, glyphs }) => {
   const keyboard = blocks(layouts)('object ImeKeyboardLayouts {');
-  assert.ok(keyboard.includes('id = "shift", label = if (letterCase == ImeLetterCase.CAPS_LOCK) "⇪" else "⇧", ' +
-    'action = ImeKeyAction.Shift,'));
+  const composing = 'if(language == ImeTypingLanguage.PINYIN && composing)';
+  assert.ok(keyboard.includes(`id = ${composing} "syllable_separator" else "shift", ` +
+    `label = ${composing} "分词" else if (letterCase == ImeLetterCase.CAPS_LOCK) "⇪" else "⇧", ` +
+    `action = ${composing} ImeKeyAction.Text("'") else ImeKeyAction.Shift,`));
   assert.ok(keyboard.includes('fun backspaceKey(): ImeKeySpec = ImeKeySpec( id = "backspace", ' +
     'label = "⌫", action = ImeKeyAction.Backspace,'));
   for (const layer of ['letters', 'numbers', 'symbols']) {
     const rows = keyboard.split(`private fun ${layer}Rows(`)[1]?.split('private fun ')[0];
-    assert.ok(rows?.includes('add(backspaceKey()) } return listOf(row1, row2, row3)'), layer);
+    assert.ok(rows?.includes(layer === 'numbers' ? 'backspaceKey().copy(label = "删除", weight = 1f)' :
+      'add(backspaceKey()) } return listOf(row1, row2, row3)'), layer);
   }
   const block = blocks(ui);
   const entry = block('fun OpenLessImeControls(');
@@ -176,7 +179,7 @@ for (const layer of ['letters', 'numbers', 'symbols']) {
   const end = layouts.indexOf('private fun ', start + 1);
   assert.ok(start >= 0 && end > start, layer);
   const rows = layouts.slice(start, end);
-  const mutant = mutate(layouts, rows, rows.replace('add(backspaceKey())', ''));
+  const mutant = mutate(layouts, rows, rows.replace('backspaceKey()', 'otherKey()'));
   assert.throws(() => keyGlyphs({ ...sources, layouts: mutant }), assert.AssertionError, layer);
 }
 for (const [file, before, after] of [

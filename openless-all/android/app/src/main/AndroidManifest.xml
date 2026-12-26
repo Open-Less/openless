@@ -2,7 +2,12 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
     <queries><package android:name="moe.shizuku.privileged.api" /></queries>
     <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
+    <uses-permission android:name="android.permission.CAMERA" />
+    <uses-permission android:name="android.permission.RECEIVE_SMS" />
+    <uses-permission android:name="android.permission.READ_CONTACTS" />
+    <uses-permission android:name="android.permission.READ_CALENDAR" />
     <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
     <uses-permission android:name="android.permission.VIBRATE" />
     <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
@@ -14,6 +19,8 @@
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
     <uses-feature android:name="android.hardware.microphone" android:required="false" />
+    <uses-feature android:name="android.hardware.camera" android:required="false" />
+    <uses-feature android:name="android.hardware.camera.autofocus" android:required="false" />
     <uses-feature android:name="android.software.leanback" android:required="false" />
     <application
         android:name=".OpenLessApplication"
@@ -37,12 +44,37 @@
         <activity android:name=".OpenLessBackendWarmupActivity"
             android:exported="false" android:excludeFromRecents="true"
             android:launchMode="singleTask" />
+        <activity android:name=".NativeKeyboardSettingsActivity"
+            android:exported="false" android:windowSoftInputMode="adjustResize" />
         <activity android:name=".OpenLessKeyboardSettingsActivity"
             android:exported="false" android:windowSoftInputMode="adjustResize" />
         <activity android:name=".OpenLessLocalMigrationActivity"
             android:exported="false" android:windowSoftInputMode="adjustResize" />
+        <activity android:name=".RemoteMicrophoneActivity" android:exported="false" />
+        <activity android:name=".ImeContactsActivity" android:exported="false" android:launchMode="singleTask" />
+        <receiver android:name=".ImeSmsReceiver" android:exported="true" android:permission="android.permission.BROADCAST_SMS">
+            <intent-filter android:priority="999"><action android:name="android.provider.Telephony.SMS_RECEIVED" /></intent-filter>
+        </receiver>
+        <activity android:name=".ImeSmsConsentActivity" android:exported="false" android:launchMode="singleTask" />
         <activity android:name=".MicrophonePermissionActivity" android:exported="false"
             android:theme="@android:style/Theme.Translucent.NoTitleBar" />
+        <activity android:name=".CameraPermissionActivity" android:exported="false"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar"
+            android:taskAffinity="" android:excludeFromRecents="true" />
+        <!-- Foreground photo capture for 拍照输入: owns the CAMERA permission
+             request + CameraX preview lifecycle the IME window cannot hold.
+             It MUST stay a translucent floating card in its own task
+             (taskAffinity=""): sharing the launcher task pulled the singleTask
+             MainActivity in front of the app the user was typing in. The
+             launch intent adds NEW_TASK | MULTIPLE_TASK, stateUnchanged keeps
+             the host IME from being torn down, and finishing this task returns
+             to the original input field so the IME can commit the selection. -->
+        <activity android:name=".ImeCameraCaptureActivity" android:exported="false"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar"
+            android:taskAffinity=""
+            android:excludeFromRecents="true" android:launchMode="singleTask"
+            android:configChanges="orientation|screenSize|keyboardHidden"
+            android:windowSoftInputMode="stateUnchanged|adjustNothing" />
         <activity android:name=".OverlayPermissionActivity" android:exported="false"
             android:theme="@android:style/Theme.Translucent.NoTitleBar" />
         <activity android:name=".ShizukuPermissionActivity" android:exported="false"
@@ -64,6 +96,8 @@
             <intent-filter><action android:name="android.view.InputMethod" /></intent-filter>
             <meta-data android:name="android.view.im" android:resource="@xml/openless_ime_method" />
         </service>
+        <service android:name=".mainui.core.NativeSyncJobService" android:exported="true"
+            android:permission="android.permission.BIND_JOB_SERVICE" />
         <service android:name=".OpenLessRuntimeService" android:exported="false"
             android:foregroundServiceType="specialUse">
             <property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"

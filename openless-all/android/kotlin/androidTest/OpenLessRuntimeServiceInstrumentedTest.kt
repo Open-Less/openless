@@ -22,7 +22,6 @@ import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
 
-/** Runs the actual service and Android notification lifecycle, without the Rust backend. */
 @RunWith(AndroidJUnit4::class)
 class OpenLessRuntimeServiceInstrumentedTest {
     private val instrumentation = InstrumentationRegistry.getInstrumentation()
@@ -34,7 +33,6 @@ class OpenLessRuntimeServiceInstrumentedTest {
         if (Build.VERSION.SDK_INT >= 33) {
             instrumentation.uiAutomation.grantRuntimePermission(context.packageName, "android.permission.POST_NOTIFICATIONS")
         }
-        // Make starts user-visible/foreground; do not bypass Android's FGS start restrictions.
         activity = instrumentation.startActivitySync(
             Intent(context, OpenLessKeyboardSettingsActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
         )
@@ -115,8 +113,6 @@ class OpenLessRuntimeServiceInstrumentedTest {
         awaitText("后台运行服务已就绪")
         val original = instance()
         assertNotNull(original)
-        // Hold the Android main thread while real JNI-like workers release then acquire.
-        // The old release's queued reconciliation must read the NEW demand, not stop it.
         instrumentation.runOnMainSync {
             worker { OpenLessRuntimeService.releaseAuthorization(context) }
             worker { OpenLessRuntimeService.acquireAuthorization(context) }
@@ -132,12 +128,9 @@ class OpenLessRuntimeServiceInstrumentedTest {
         instrumentation.runOnMainSync {
             worker { OpenLessRuntimeService.acquireAuthorization(context) }
             worker { OpenLessRuntimeService.releaseAuthorization(context) }
-            // The system has queued the start while the main thread is blocked.
-            // A second startService call would clear the foreground-start requirement.
             assertTrue("initial foreground start was accepted", running())
         }
         await("released-before-start runtime stopped") { !running() && notification() == null }
-        // A redundant release must neither underflow nor create another service.
         OpenLessRuntimeService.releaseAuthorization(context)
         instrumentation.waitForIdleSync()
         assertFalse(OpenLessRuntimeService.authorizationActive())
@@ -147,8 +140,6 @@ class OpenLessRuntimeServiceInstrumentedTest {
     @Test fun queuedIdleCallbackCannotStopANewerForegroundStart() {
         val exits = starts("rtexit")
         instrumentation.runOnMainSync {
-            // This callback arrives first, while Android is waiting for the newer
-            // foreground start to be promoted.
             context.startService(serviceIntent.setAction("com.openless.app.action.RUNTIME_EXITED"))
             worker { OpenLessRuntimeService.acquireAuthorization(context) }
             worker { OpenLessRuntimeService.releaseAuthorization(context) }
@@ -166,7 +157,6 @@ class OpenLessRuntimeServiceInstrumentedTest {
             val startId = startId(service)
             assertEquals(Service.START_STICKY, service.onStartCommand(null, 0, startId))
             OpenLessRuntimeService.setImeRequested(context, false)
-            // Model lost process-local demand before a sticky null-intent delivery.
             assertEquals(Service.START_NOT_STICKY, service.onStartCommand(null, 0, startId))
         }
         assertEquals(sticky + 2, starts("sticky"))
@@ -195,7 +185,6 @@ class OpenLessRuntimeServiceInstrumentedTest {
 
     private fun starts(key: String): Int {
         var count = 0
-        // RestartStats' shared date formatter is main-thread-owned in this fixture.
         instrumentation.runOnMainSync { count = OpenLessProcessRestartStats(context, key).today() }
         return count
     }
@@ -209,14 +198,12 @@ class OpenLessRuntimeServiceInstrumentedTest {
         failure.get()?.let { throw AssertionError("worker failed", it) }
     }
 
-    // Observe the actual instance only for deterministic callback/race assertions.
     private fun instance(): OpenLessRuntimeService? =
         OpenLessRuntimeService::class.java.getDeclaredField("runningService").let {
             it.isAccessible = true
             it.get(null) as OpenLessRuntimeService?
         }
 
-    // Simulate callbacks with the real start ID so Android accepts stopSelfResult.
     private fun startId(service: OpenLessRuntimeService): Int =
         OpenLessRuntimeService::class.java.getDeclaredField("lastStartId").let {
             it.isAccessible = true
@@ -231,11 +218,6 @@ class OpenLessRuntimeServiceInstrumentedTest {
     private fun notification(): Notification? = context.getSystemService(NotificationManager::class.java)
         .activeNotifications.firstOrNull { it.id == 42002 }?.notification
     private fun text() = notification()?.extras?.getCharSequence(Notification.EXTRA_TEXT)?.toString()
-    // Android 12+ may defer a DEFAULT FGS notification even after the service is
-    // foreground. Keep the service-start assertion separate and unchanged; only
-    // the notification observation accounts for the emulator's actual policy.
-    // AOSP ActivityManagerConstants: deferred_fgs_notification_interval defaults
-    // to 10_000ms, longer than this fixture's ordinary 5_000ms lifecycle budget.
     private val notificationDeferralMs: Long by lazy {
         if (Build.VERSION.SDK_INT < 31) 0L else {
             val descriptor = instrumentation.uiAutomation.executeShellCommand(

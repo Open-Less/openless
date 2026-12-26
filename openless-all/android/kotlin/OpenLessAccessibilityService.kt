@@ -292,7 +292,6 @@ class OpenLessAccessibilityService : AccessibilityService() {
         runCatching { capturedInsertionCleanup?.invoke(this) }
     }
 
-    /** No edit action: discard only this service instance's matching native capture. */
     internal fun releaseCapturedInsertionTarget(generation: Long) {
         if (capturedInsertionStrict && generation > 0L && selectionGeneration == generation) invalidateSelectionTarget()
     }
@@ -363,7 +362,6 @@ class OpenLessAccessibilityService : AccessibilityService() {
         val capturedNode = capturedSelectionNode
         val root = rootInActiveWindow ?: return AccessibilityPasteResult.NO_FOCUSED_EDITOR
         val target = try {
-            // The main panel temporarily owns focus until its task moves to the background.
             if (root.packageName?.toString() == this.packageName) {
                 return AccessibilityPasteResult.NO_FOCUSED_EDITOR
             }
@@ -783,8 +781,6 @@ class OpenLessAccessibilityService : AccessibilityService() {
     }
 
     companion object {
-        // Native-only optional cleanup seam; shared/legacy builds retain null
-        // without depending on native UI classes or exposing target plaintext.
         @Volatile internal var capturedInsertionCleanup: ((OpenLessAccessibilityService) -> Unit)? = null
 
         internal fun sendVocabularyCommand(operation: String, generation: Long = 0L) {
@@ -812,7 +808,6 @@ class OpenLessAccessibilityService : AccessibilityService() {
         @Keep @JvmStatic fun armVocabularyObservation(generation: Long) = sendVocabularyCommand("arm", generation)
         @Keep @JvmStatic fun disarmVocabularyObservation(generation: Long) = sendVocabularyCommand("disarm", generation)
         @Keep @JvmStatic fun showVocabularySuggestions(json: String) = sendVocabularyCommand("refresh")
-        /** Matches [isEnabled] / Settings.Secure component id format (full class name). */
         @JvmStatic
         fun serviceComponentId(): String =
             "${BuildConfig.APPLICATION_ID}/${OpenLessAccessibilityService::class.java.name}"
@@ -842,7 +837,6 @@ class OpenLessAccessibilityService : AccessibilityService() {
             return captureSelectedTextFromAccessibilityProcess()
         }
 
-        /** Captures a versioned target fingerprint for a later selection replace. */
         @JvmStatic
         @Keep
         fun captureSelectionTarget(): String {
@@ -885,7 +879,6 @@ class OpenLessAccessibilityService : AccessibilityService() {
             }
         }
 
-        /** Replaces the captured range or complete captured field; no append/paste fallback. */
         @JvmStatic
         @Keep
         fun replaceCapturedSelection(generation: Long, replacementText: String): String {

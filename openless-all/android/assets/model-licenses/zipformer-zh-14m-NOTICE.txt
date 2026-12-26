@@ -1,0 +1,5 @@
+Sherpa-ONNX Streaming Zipformer zh 14M (2023-02-23)
+Source: https://huggingface.co/csukuangfj/sherpa-onnx-streaming-zipformer-zh-14M-2023-02-23
+Revision: 204ad334e2e683fd295359930cc16fc0432a23ac
+License: Apache License, Version 2.0 (zipformer-zh-14m-APACHE-2.0.txt)
+OpenLess redistributes the pinned model files unmodified.

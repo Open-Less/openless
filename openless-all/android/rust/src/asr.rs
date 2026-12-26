@@ -1,5 +1,3 @@
-//! Native Android provider ports. No application handle, UI coordinator or implicit executor.
-//! Sherpa implementation is extracted from the existing desktop/Android native modules.
 use futures_util::future::BoxFuture;
 use openless_core::*;
 use std::{
@@ -11,6 +9,9 @@ use std::{
 };
 #[path = "asr/blocking_decode.rs"]
 mod blocking_decode;
+#[cfg(any(test, all(target_os = "android", target_arch = "aarch64")))]
+#[path = "asr/inference_threads.rs"]
+mod inference_threads;
 #[path = "asr/models.rs"]
 mod models;
 #[path = "asr/sherpa.rs"]
@@ -31,8 +32,6 @@ pub struct AsrPorts {
     spawner: Arc<dyn TaskSpawner>,
 }
 impl AsrPorts {
-    /// Attach only a real recorder authorized by the host's capture-admission registry.
-    /// Omni and conventional cloud/local routes share that same recorder and injected executor.
     pub fn dictation_engine(
         &self,
         recorder: Arc<dyn AudioRecorder>,
@@ -59,8 +58,6 @@ impl AsrPorts {
     }
 }
 
-/// Preserve `<data>/models` and custom `<base>/OpenLess/models` verbatim.
-/// ModelStore performs absolute/traversal validation; this function does not access disk.
 pub fn models_root(data_dir: &std::path::Path, base: Option<&str>) -> PathBuf {
     match base.map(str::trim).filter(|s| !s.is_empty()) {
         Some(base) => PathBuf::from(base).join("OpenLess").join("models"),
@@ -93,7 +90,6 @@ pub fn build(
     for id in SHARED_CLOUD_ASR_PROVIDER_TYPES {
         router.register(*id, Arc::clone(&cloud))?;
     }
-    // Register on unsupported architectures too, but return an explicit Unsupported error, never cloud fallback.
     for id in [sherpa::PROVIDER_ID, "sherpa-onnx"] {
         router.register(id, native.clone())?;
     }
@@ -129,7 +125,6 @@ fn unsupported() -> BackendError {
 fn native_error(error: anyhow::Error) -> BackendError {
     BackendError::new(BackendErrorCode::Provider, format!("{error:#}"))
 }
-// Preserve metadata-only diagnostic observations without the old Recorder/Coordinator dependency.
 fn diagnostic(
     probe: &str,
     hypotheses: &[&str],

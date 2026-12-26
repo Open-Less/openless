@@ -19,7 +19,6 @@ import org.robolectric.annotation.Config
 import org.robolectric.annotation.LooperMode
 import java.util.Locale
 
-/** Host effects only; no JNI, microphone or production Application. */
 class FakeMainRecordingPort(var current: MainRecordingState = MainRecordingState(available = true)) : MainRecordingPort {
     var starts = 0
     var stops = 0

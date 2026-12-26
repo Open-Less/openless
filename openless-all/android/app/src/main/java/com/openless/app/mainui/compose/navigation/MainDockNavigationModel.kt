@@ -50,7 +50,7 @@ class MainDockUiState(
 
     /** A bounded immutable route history shared by the dock and primary adapter. */
     val backStack: List<String> get() = backStackSnapshot
-    val expanded: Boolean get() = route.destination == MainDestination.STYLE
+    val expanded: Boolean get() = plan.expanded
     val plan: MainDockPlan get() = MainDockModel.plan(route.destination)
     val entries: List<MainDockEntry> get() = plan.primary + plan.styles
     val selectedEntries: List<MainDockEntry>

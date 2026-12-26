@@ -15,6 +15,7 @@ import urllib.request
 APP = Path(__file__).resolve().parents[1]
 CACHE = Path(os.environ.get('OPENLESS_CACHE_ROOT', '/data-win/openless-cache')) / 'mobile-rime'
 SOURCES = {
+    'predict': ('rime/librime-predict', '920bd41ebf6f9bf6855d14fbe80212e54e749791'),
     'rime': ('rime/librime', '1.17.0'),
     'yaml': ('jbeder/yaml-cpp', '0.8.0'),
     'leveldb': ('google/leveldb', '1.23'),
@@ -26,6 +27,7 @@ SOURCES = {
 }
 
 REQUIRED_FILES = {
+    'predict-920bd41ebf6f9bf6855d14fbe80212e54e749791': ('src/predict_db.cc', 'tools/build_predict.cc', 'LICENSE'),
     'rime-1.17.0': ('CMakeLists.txt',),
     'yaml-0.8.0': ('CMakeLists.txt',),
     'leveldb-1.23': ('CMakeLists.txt',),
@@ -87,6 +89,47 @@ def fetch(name, url):
 
 def run(*args):
     subprocess.run([str(x) for x in args], check=True)
+
+def build_prediction_data(src, boost, rime_build, data):
+    root = CACHE / 'build-predict-host'
+    root.mkdir(exist_ok=True)
+    executable = root / ('build_predict.exe' if os.name == 'nt' else 'build_predict')
+    rime = src['rime']
+    predict = src['predict']
+    marisa = src['opencc'] / 'deps/marisa-0.2.6'
+    run(os.environ.get('CXX_FOR_BUILD', 'c++'), '-std=c++17', '-O2', '-pthread',
+        *('-I' + str(path) for path in [boost, rime / 'include', rime / 'src', rime_build / 'src',
+                                       predict / 'src', marisa / 'include', marisa / 'lib']),
+        predict / 'tools/build_predict.cc', predict / 'src/predict_db.cc',
+        rime / 'src/rime/dict/mapped_file.cc', rime / 'src/rime/dict/string_table.cc',
+        *sorted((marisa / 'lib').rglob('*.cc')), '-o', executable)
+    counts = {}
+    with (src['ice'] / 'cn_dicts/base.dict.yaml').open(encoding='utf-8') as corpus:
+        for line in corpus:
+            if line.strip() == '...':
+                break
+        for line in corpus:
+            fields = line.rstrip('\r\n').split('\t')
+            if len(fields) != 3 or not fields[2].isascii() or not fields[2].isdigit():
+                continue
+            phrase, weight = fields[0], int(fields[2])
+            if weight < 10_000 or not phrase or any(c.isspace() for c in phrase):
+                continue
+            for i in range(max(1, len(phrase) - 4), min(9, len(phrase))):
+                entries = counts.setdefault(phrase[:i], {})
+                suffix = phrase[i:]
+                entries[suffix] = max(weight, entries.get(suffix, 0))
+    temporary = root / 'predict.db'
+    temporary.unlink(missing_ok=True)
+    with subprocess.Popen([str(executable), str(temporary)], stdin=subprocess.PIPE, encoding='utf-8') as process:
+        with process.stdin as stream:
+            for prefix, entries in sorted(counts.items()):
+                for suffix, weight in sorted(entries.items(), key=lambda item: (-item[1], item[0]))[:32]:
+                    stream.write(f'{prefix}\t{suffix}\t{weight}\n')
+        if process.wait():
+            raise RuntimeError('Failed to build Rime prediction DB')
+    shutil.copy2(temporary, data / 'predict.db')
+    shutil.copy2(predict / 'LICENSE', data / 'librime-predict-LICENSE')
 
 def main():
     parser = argparse.ArgumentParser()
@@ -219,6 +262,8 @@ def main():
     (data / 'openless_pinyin_private.schema.yaml').write_text(private)
     (data / 'manifest.json').write_text(json.dumps([p.name for p in data.iterdir() if p.is_file() and p.name != 'manifest.json']))
     shutil.copy2(APP / 'third_party/rime-stroke/LICENSE', data / 'stroke-LICENSE')
+    if opts.platform == 'android':
+        build_prediction_data(src, boost, directory, data)
     shutil.copy2(src['rime'] / 'LICENSE', data / 'librime-LICENSE')
     for name, path in [('boost', boost / 'LICENSE_1_0.txt'),
                        ('yaml-cpp', src['yaml'] / 'LICENSE'),
@@ -239,7 +284,10 @@ def main():
         checkout_key = hashlib.sha256(str(APP).encode('utf-8')).hexdigest()[:12]
         bridge = root / ('build-bridge-' + checkout_key)
         run(cmake, '-S', APP / 'mobile-ime', '-B', bridge, *common,
-            '-DOPENLESS_RIME_PREFIX=' + str(prefix))
+            '-DOPENLESS_RIME_PREFIX=' + str(prefix),
+            '-DOPENLESS_PREDICT_SOURCE=' + str(src['predict']),
+            '-DOPENLESS_RIME_SOURCE=' + str(src['rime']),
+            '-DOPENLESS_RIME_BUILD=' + str(directory), '-DOPENLESS_BOOST_SOURCE=' + str(boost))
         run(cmake, '--build', bridge, '--parallel', opts.jobs)
         if not opts.stage:
             print('Android JNI: ' + str(bridge / 'libopenless_rime.so'), flush=True)

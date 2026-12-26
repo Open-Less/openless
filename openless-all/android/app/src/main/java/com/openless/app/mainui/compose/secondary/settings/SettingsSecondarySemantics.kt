@@ -13,7 +13,6 @@ object SettingsSecondarySemantics {
     const val MICROPHONE_PERMISSION = "$VOICE_SECTION.microphone_permission"
     const val CAPTURE_METHOD = "$VOICE_SECTION.capture_method"
     const val CAPTURE_METHOD_PORTAL = "$CAPTURE_METHOD.portal"
-    const val DICTUS_PREVIEW = "$KEYBOARD_SECTION.dictus_preview"
     const val KEYBOARD_HEIGHT = "$KEYBOARD_SECTION.height"
     const val VOICE_BUTTON_POSITION = "$KEYBOARD_SECTION.voice_button_position"
     const val VIBRATION = "$KEYBOARD_SECTION.vibration"

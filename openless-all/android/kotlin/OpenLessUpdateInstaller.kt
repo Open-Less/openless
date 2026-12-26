@@ -9,7 +9,6 @@ import androidx.annotation.Keep
 import androidx.core.content.FileProvider
 import java.io.File
 
-/** Triggers system package installer for a downloaded APK via FileProvider. */
 @Keep
 object OpenLessUpdateInstaller {
     @Keep

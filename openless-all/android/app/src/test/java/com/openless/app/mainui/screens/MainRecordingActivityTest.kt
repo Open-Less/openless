@@ -76,6 +76,9 @@ class MainRecordingActivityTest {
     private lateinit var oldLocale: Locale
     private var controller: ActivityController<MainActivity>? = null
     @Before fun setup() {
+        // The startup spinner continuously schedules frames; idle() must not run
+        // every future frame before the fixture has a chance to answer startup.
+        android.provider.Settings.Global.putFloat(RuntimeEnvironment.getApplication().contentResolver, android.provider.Settings.Global.ANIMATOR_DURATION_SCALE, 0f)
         oldLocale = Locale.getDefault(); Locale.setDefault(Locale.US)
         app = RuntimeEnvironment.getApplication() as RecordingTestApplication
         app.data.voiceSupported = true
@@ -90,12 +93,25 @@ class MainRecordingActivityTest {
         controller = Robolectric.buildActivity(MainActivity::class.java,
             Intent(app, MainActivity::class.java).putExtra(HostModeResolver.EXTRA_FORCE_VIEWS, forceViews))
             .setup().visible().windowFocusChanged(true)
+        // Match a finger-driven phone: keyboard focus must not scroll a newly
+        // enabled action back into view while testing a deliberately clipped label.
+        androidx.test.platform.app.InstrumentationRegistry.getInstrumentation().setInTouchMode(true)
         settle()
         return controller!!.get()
     }
     private fun settle() {
         repeat(10) { app.data.drainWorker(); shadowOf(Looper.getMainLooper()).idle() }
         controller?.get()?.let { activity ->
+            // SDK 29 Robolectric leaves AttachInfo at GONE even after visible() and
+            // windowFocusChanged(true). Simulate the window manager's visibility
+            // notification for a resumed, focused host; never alter card visibility.
+            val decor = activity.window.decorView
+            if (activity.lifecycle.currentState == androidx.lifecycle.Lifecycle.State.RESUMED &&
+                decor.hasWindowFocus() && decor.isAttachedToWindow && decor.windowVisibility == View.GONE) {
+                val info = org.robolectric.util.ReflectionHelpers.getField<Any>(decor, "mAttachInfo")
+                org.robolectric.util.ReflectionHelpers.setField(info, "mWindowVisibility", View.VISIBLE)
+                decor.dispatchWindowVisibilityChanged(View.VISIBLE)
+            }
             // A permission label can go from GONE to VISIBLE on the first traversal.
             repeat(2) {
                 val view = root(activity)
@@ -134,9 +150,16 @@ class MainRecordingActivityTest {
         assertArrayEquals(arrayOf(Manifest.permission.RECORD_AUDIO), request.requestedPermissions)
         if (allowed) shadowOf(app).grantPermissions(Manifest.permission.RECORD_AUDIO)
         else shadowOf(app).denyPermissions(Manifest.permission.RECORD_AUDIO)
+        dismissSystemPermissionDialog(activity)
         activity.onRequestPermissionsResult(request.requestCode, request.requestedPermissions,
             intArrayOf(if (allowed) PackageManager.PERMISSION_GRANTED else PackageManager.PERMISSION_DENIED))
         settle()
+    }
+
+    // Activity.dispatchRequestPermissionsResult normally clears this SDK 29 flag
+    // before delivering the callback. Direct simulated callbacks skip that step.
+    private fun dismissSystemPermissionDialog(activity: MainActivity) {
+        org.robolectric.util.ReflectionHelpers.setField(activity, "mHasCurrentPermissionsRequest", false)
     }
 
     @Test fun grantedPermissionAtStartupDoesNotStartWithoutAnExplicitTap() {
@@ -392,6 +415,7 @@ class MainRecordingActivityTest {
         val activity = start()
         button(activity, "Enable microphone").performClick()
         val old = shadowOf(activity).lastRequestedPermission
+        dismissSystemPermissionDialog(activity)
         tapDock(activity, "History")
         tapDock(activity, "Home")
         assertTrue(button(activity, "Enable microphone").isEnabled)
@@ -425,6 +449,7 @@ class MainRecordingActivityTest {
         repeat(5) {
             assertTrue(button(activity, "Enable microphone").performClick())
             assertTrue(retired.add(shadowOf(activity).lastRequestedPermission.requestCode))
+            dismissSystemPermissionDialog(activity)
             tapDock(activity, "History")
             assertEquals(baseline, registryBytes(activity))
             tapDock(activity, "Home")
@@ -450,6 +475,7 @@ class MainRecordingActivityTest {
         val old = shadowOf(activity).lastRequestedPermission
         controller!!.windowFocusChanged(false).pause()
         shadowOf(Looper.getMainLooper()).idleFor(2, TimeUnit.MINUTES)
+        dismissSystemPermissionDialog(activity)
         controller!!.resume().windowFocusChanged(true); settle()
         assertFalse(button(activity, "Enable microphone").isEnabled)
         shadowOf(Looper.getMainLooper()).idleFor(2, TimeUnit.MINUTES); settle()
@@ -469,6 +495,7 @@ class MainRecordingActivityTest {
         val baseline = registryBytes(original)
         button(original, "Enable microphone").performClick()
         val old = shadowOf(original).lastRequestedPermission
+        dismissSystemPermissionDialog(original)
         controller!!.recreate()
         controller!!.windowFocusChanged(true); settle()
         val activity = controller!!.get()

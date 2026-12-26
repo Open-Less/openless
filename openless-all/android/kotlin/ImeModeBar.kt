@@ -10,7 +10,6 @@ import android.view.accessibility.AccessibilityNodeInfo
 import android.widget.LinearLayout
 import android.widget.TextView
 
-/** Each mode is a real accessible control, rather than one canvas hit region. */
 internal class ImeModeBar(
     context: Context,
     palette: ImePalette,

@@ -17,17 +17,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 
-/**
- * 独立草稿栏的 View 级仪器测试：不启动 Activity、不触达 Service/JNI/InputConnection/网络。
- *
- * - 真实 [EditText] + fake 回调，`instrumentation.runOnMainSync` 内构建/布局/点击；
- * - 覆盖：重挂保留 editor 内容与选区、render 不写 editor、confirm/cancel 单次且各一次反馈、
- *   submitting 真正禁用、错误态色/可读 a11y、confirm accent、detach 后旧挂起聚焦不夺权、
- *   不同 AT_MOST 尺寸下控件不重叠可点击、cancelInteractions 清 pressed。
- *
- * 限制：测试不附着真实窗口（`isAttachedToWindow` 恒为 false），因此只断言"父节点归属/无夺权"
- * 这类结构性约束；真实光标聚焦需要真机/Activity 场景，本文件不声称已实测。
- */
+/** View-level instrumentation tests for [ImeDraftBar]. */
 @RunWith(AndroidJUnit4::class)
 class ImeDraftBarInstrumentedTest {
 
@@ -176,7 +166,6 @@ class ImeDraftBarInstrumentedTest {
 
     @Test
     fun confirmAccentIsAppliedToConfirmBackground() {
-        // GradientDrawable.getColor() 仅 API 24+ 暴露；低版本设备跳过该色值读取。
         org.junit.Assume.assumeTrue(Build.VERSION.SDK_INT >= Build.VERSION_CODES.N)
         lateinit var bar: ImeDraftBar
         val accent = 0xFF00C853.toInt()

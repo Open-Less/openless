@@ -1,8 +1,5 @@
 package com.openless.app.mainui.capture
 
-/** Immutable identity of an explicitly user-initiated, pre-registered admission.
- * An Intent carrying these strings is NOT itself permission or user-action proof.
- */
 enum class CaptureOrigin { MAIN, IME, OVERLAY }
 
 /** Rust u64 values are mapped only within the positive signed-JNI Long range. */
@@ -30,39 +27,25 @@ sealed class CaptureServiceEvent {
     data class SessionBound(override val lease: CaptureServiceLease, val sessionId: String) : CaptureServiceEvent()
     /** Proven pre-session retirement from the registry, not generic start failure. */
     data class UnboundAdmissionRetired(override val lease: CaptureServiceLease) : CaptureServiceEvent()
-    /** May only be emitted after the real recorder has stopped and released.
-     * Neither stop-command completion nor generic Core "done" is sufficient.
-     */
+    /** Emitted after the underlying recorder has stopped and released. */
     data class ReleaseConfirmed(override val lease: CaptureServiceLease, val sessionId: String) : CaptureServiceEvent()
     data class Quarantined(override val lease: CaptureServiceLease, val sessionId: String) : CaptureServiceEvent()
 }
 
-/** Implemented by the process-owned Application. No default/always-OK gateway.
- * Methods are called on the Android main thread. The implementation must bind
- * the real originating UI action + target/owner epoch to the native admission,
- * not merely check RECORD_AUDIO, current-IME, overlay permission, or dataReady.
- */
+/** Process-owned gateway binding UI capture admissions to native sessions. */
 interface CaptureGateway {
     fun validateLaunch(request: CapturePromotionRequest): Boolean
     /** Claims one live admission for this exact Service generation. No audio is started. */
     fun claimService(lease: CaptureServiceLease): Boolean
-    /** Called ONLY after Android has accepted microphone FGS promotion. A false
-     * result must mean no audio/Core start was admitted; it is safe to retire.
-     * Core session reservation/start belongs to the caller, never the Service.
-     */
+    /** Acknowledges microphone FGS promotion for this service lease. */
     fun promoted(lease: CaptureServiceLease): Boolean
     fun launchFailed(request: CapturePromotionRequest, failure: CapturePromotionFailure)
     fun promotionFailed(lease: CaptureServiceLease, failure: CapturePromotionFailure)
-    /** Atomically register observer and replay current binding/teardown state,
-     * then future events: never lose release between snapshot and subscription.
-     * Close only unsubscribes this observer; it must not cancel another owner.
-     */
+    /** Registers an observer and replays current binding/teardown state atomically. */
     fun observe(lease: CaptureServiceLease, observer: (CaptureServiceEvent) -> Unit): AutoCloseable
     /** Enqueue identity-bound end intent; never infer release from this return. */
     fun requestEnd(lease: CaptureServiceLease, sessionId: String, action: CaptureEndAction): Boolean
-    /** Revoke only this service generation's lease and arrange native teardown
-     * if it owns capture. Do not globally cancel the latest unrelated session.
-     */
+    /** Revokes this service lease and triggers native teardown if it owns capture. */
     fun revokeService(lease: CaptureServiceLease)
 }
 

@@ -298,7 +298,7 @@ class AssemblyContractTest {
         reject(row().put("note", JSONArray()))
         reject(row().put("note", "x".repeat(4097)))
         for (raw in listOf(row(), row().put("note", JSONObject.NULL), row().put("note", "manual"))) {
-            val word = VocabularyWord("1", "fixture")
+            val word = VocabularyWord("1", "fixture", enabled = false)
             assertEquals(word, decodeDictionary(JSONArray().put(raw), filter).words.single())
             assertEquals(VocabularyResult.Added(word), vocabularyWrite { decodeAddedWord(raw, filter) })
         }
@@ -332,7 +332,15 @@ class AssemblyContractTest {
         val exit = switch.substringAfter("val close = { words = null; refresh() }", "")
         assertTrue(exit.substringAfter("CompositionLocalProvider(LocalPageExit provides close)", "")
             .contains("VocabularyPage(state, entry, refresh, close)"))
-        assertTrue(switch.substringAfter("PrimaryBack(state, onIntent)").contains("{ if (interactive) preferences = it }, wordList)"))
+        val links = switch.substringAfter("PrimaryBack(state, onIntent)").substringAfter("if (interactive) {").substringBefore("}, wordList)")
+        assertTrue(links.contains("openKeyboardSettings(destination)"))
+        assertTrue(links.contains("entry == SettingsEntry.Installation && enableKeyboard != null -> enableKeyboard()"))
+        assertTrue(links.contains("else -> preferences = entry"))
+        assertEquals("Home", SettingsEntry.Keyboard.keyboardDestination?.name)
+        for (entry in listOf(SettingsEntry.Schemes, SettingsEntry.Layout, SettingsEntry.Feedback, SettingsEntry.Typing, SettingsEntry.Hardware, SettingsEntry.Computer)) {
+            assertEquals(entry.name, entry.keyboardDestination?.name)
+            assertTrue(shell.contains("SettingsRowDestination.$entry -> openSettings(SettingsEntry.$entry)"))
+        }
         val words = shell.substringAfter("PrimaryRouteId.VOCABULARY -> key(").substringBefore("GlobalDockAndFab(")
         assertTrue(words.contains("val placeholder = state.bridge.vocabularyLoading"))
         assertTrue(words.contains("initialScrollPosition = initial"))
@@ -410,9 +418,7 @@ class AssemblyContractTest {
         assertTrue(primary.contains("modifier.focusRequester(targets[index])"))
         assertTrue(primary.contains(".focusProperties { fabTraversal(targets, index) }"))
         val routeFab = portal.substringAfter("FabAction(").substringBefore(") {")
-        assertTrue(routeFab.contains("label = label,"))
-        assertTrue(routeFab.contains("targets = targets,"))
-        assertTrue(routeFab.contains("index = index,"))
+        assertTrue(routeFab.startsWith("label, targets, index,"))
         assertTrue(portal.contains("FabAction(accessibilityLabels.closeFab, targets, targets.lastIndex)"))
         assertTrue(portal.contains("Lifecycle.Event.ON_RESUME) targets.first().requestFocus()"))
         assertTrue(portal.contains("lifecycle.addObserver(observer)"))

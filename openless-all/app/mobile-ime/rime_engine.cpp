@@ -4,11 +4,16 @@
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
+#include <fstream>
 #include <map>
 #include <limits>
 #include <mutex>
 #include <stdexcept>
 #include <string>
+#ifdef OPENLESS_PREDICT_DB
+#include <memory>
+#include "predict_db.h"
+#endif
 
 // librime is linked statically: referencing the module keeps its registration
 // (and the user dictionary manager behind it) from being dropped by the linker.
@@ -19,8 +24,12 @@ const char* const kPinyinSchemas[] = {"openless_pinyin_private", "openless_pinyi
 const char* const kUserDict = "pinyin_simp";
 std::mutex mutex;
 RimeApi* api = nullptr;
+bool reload_pending = false;
 std::string shared_dir, user_dir;
-struct Session { std::string pending; unsigned long revision = 0; bool learning = false; };
+#ifdef OPENLESS_PREDICT_DB
+std::unique_ptr<rime::PredictDb> prediction;
+#endif
+struct Session { std::string pending; unsigned long revision = 0; bool learning = false; bool exact = false; };
 std::map<RimeSessionId, Session> sessions;
 std::string quote(const std::string& value) {
     std::string out = "\"";
@@ -94,6 +103,22 @@ RimeLeversApi* levers() {
     return levers;
 }
 std::string request(const std::string& op, const std::string& handle, const std::string& arg) {
+    if (op == "reload_model") {
+#ifdef OPENLESS_PREDICT_DB
+        prediction.reset();
+#endif
+        // Octagram caches GramDb by language on the registered component, not
+        // the session. Recreate the registry even when removing the model.
+        if (api) {
+            destroy_all_sessions();
+            api->finalize();
+            api = nullptr;
+            reload_pending = true;
+        }
+        if (!reload_pending) throw std::runtime_error("Rime is not initialized");
+        // A failed deployment must allow a retry after detaching the model.
+        return request("initialize", shared_dir, user_dir);
+    }
     if (op == "initialize") {
         if (api) {
             if (shared_dir != handle || user_dir != arg) throw std::runtime_error("Rime already initialized with another profile");
@@ -118,10 +143,35 @@ std::string request(const std::string& op, const std::string& handle, const std:
         // and points it into the user data dir, where dictionary backups go.
         candidate->run_task("installation_update");
         api = candidate;
+        reload_pending = false;
         rime_require_module_levers();
         return "{\"ok\":true}";
     }
     if (!api) throw std::runtime_error("Rime is not initialized");
+#ifdef OPENLESS_PREDICT_DB
+    // Context-only lookup. Never parse a session handle or mutate composition.
+    if (op == "predict") {
+        std::string out = "{\"ok\":true,\"candidates\":[";
+        if (arg.empty()) return out + "]}";
+        if (!prediction) {
+            auto db = std::make_unique<rime::PredictDb>(rime::path{shared_dir.c_str()} / "predict.db");
+            if (!db->Load()) return out + "]}";
+            prediction = std::move(db);
+        }
+        // The generator indexes at most eight Unicode scalars (32 UTF-8 bytes).
+        for (size_t start = arg.size() > 32 ? arg.size() - 32 : 0; start < arg.size(); ++start) {
+            if ((static_cast<unsigned char>(arg[start]) & 0xc0) == 0x80) continue;
+            const auto* rows = prediction->Lookup(arg.substr(start));
+            if (!rows || !rows->size) continue;
+            for (size_t i = 0; i < rows->size && i < 32; ++i) {
+                if (i) out += ',';
+                out += quote(prediction->GetEntryText(rows->begin()[i]));
+            }
+            break;
+        }
+        return out + "]}";
+    }
+#endif
     if (op == "redeploy") {
         // Rebuild after a schema .custom.yaml changed; deleting the compiled
         // schema keeps a same-second rewrite from looking up to date.
@@ -153,17 +203,40 @@ std::string request(const std::string& op, const std::string& handle, const std:
         if (!levers()->restore_user_dict(arg.c_str())) throw std::runtime_error("Rime user dictionary import failed");
         return "{\"ok\":true}";
     }
-    if (op == "create") {
+    if (op == "create" || op == "create_exact") {
+        std::string schema = arg == "learning" ? "openless_pinyin_learning" : "openless_pinyin_private";
+        if (op == "create_exact") {
+            const bool initials = arg == "android_full";
+            schema = initials ? "openless_pinyin_initials" : "openless_pinyin_exact";
+            // Private live-query schema: never learn from synthetic selections, and
+            // don't inherit fuzzy patches from either legacy Pinyin profile.
+            const auto path = user_dir + "/" + schema + ".schema.yaml";
+            const auto compiled = user_dir + "/build/" + schema + ".schema.yaml";
+            if (!std::filesystem::is_regular_file(compiled)) {
+                std::ofstream out(path, std::ios::trunc);
+                out << "schema:\n  schema_id: " << schema << "\n  name: OpenLess live Pinyin\n  version: '1'\n"
+                    << "engine:\n  processors: [speller, selector, express_editor]\n"
+                    << "  segmentors: [abc_segmentor, fallback_segmentor]\n  translators: [script_translator]\n"
+                    << "  filters: [uniquifier]\nspeller:\n  alphabet: abcdefghijklmnopqrstuvwxyz\n  delimiter: \" '\"\n";
+                if (initials) out << "  algebra:\n    - 'abbrev/^([a-z]).+$/$1/'\n    - 'abbrev/^(zh|ch|sh).+$/$1/'\n";
+                out << "translator:\n  dictionary: rime_ice\n  prism: " << schema
+                    << "\n  enable_user_dict: false\n  contextual_suggestions: false\n  enable_sentence: true\n"
+                    << "  enable_completion: false\n  enable_word_completion: false\n  enable_correction: false\n";
+                out.close();
+                if (!out || !api->deploy_schema(path.c_str())) throw std::runtime_error("Live Pinyin schema unavailable");
+            }
+        }
         auto id = api->create_session();
         if (!id) throw std::runtime_error("Rime session creation failed");
-        if (!api->select_schema(id, arg == "learning" ? "openless_pinyin_learning" : "openless_pinyin_private")) {
+        if (!api->select_schema(id, schema.c_str())) {
             api->destroy_session(id);
             throw std::runtime_error("Rime pinyin_simp schema unavailable");
         }
         api->set_option(id, "ascii_mode", False);
         // Sessions with learning disabled must not update the user dictionary.
         Session session;
-        session.learning = arg == "learning";
+        session.learning = op == "create" && arg == "learning";
+        session.exact = op == "create_exact";
         sessions.emplace(id, session);
         return snapshot(id);
     }
@@ -175,6 +248,16 @@ std::string request(const std::string& op, const std::string& handle, const std:
         api->destroy_session(id); sessions.erase(id); return "{\"ok\":true}";
     }
     auto& session = sessions.at(id);
+    if (op == "set_spelling") {
+        if (!session.exact || arg.empty() || arg.size() > 128 ||
+            arg.find_first_not_of("abcdefghijklmnopqrstuvwxyz'") != std::string::npos)
+            throw std::runtime_error("Invalid private Pinyin spelling");
+        // Previous probe commits are private scratch, never editor writes.
+        api->clear_composition(id);
+        session.pending.clear();
+        if (!api->set_input(id, arg.c_str())) throw std::runtime_error("Cannot set Pinyin spelling");
+        return "{\"ok\":true,\"revision\":" + std::to_string(++session.revision) + "}";
+    }
     int candidate_offset = 0;
     int candidate_limit = 64;
     if (op == "candidates" && !arg.empty()) {
