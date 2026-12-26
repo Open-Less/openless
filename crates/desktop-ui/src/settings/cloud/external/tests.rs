@@ -504,7 +504,10 @@ fn pause_while_busy_and_credential_update_guards() {
     assert!(!ext.accept_poll(poll_before_pause));
     assert_eq!(ext.finish_op(op_seq, pause_commit_at_start), Some(true));
     assert!(!ext.is_busy());
-    assert_eq!(ext.pause_op_error.as_deref(), Some("transport_failed"));
+    assert_eq!(
+        ext.pause_op_error,
+        Some(gpui::SharedString::from("transport_failed"))
+    );
     // Disconnect rejects pause request.
     let (disc_seq, disc_commit) = ext.begin_op(ExternalActiveOp::Disconnect);
     assert!(ext.is_disconnecting());
