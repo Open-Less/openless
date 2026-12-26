@@ -5,19 +5,24 @@ IOS_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$IOS_DIR"
 
 if ! command -v xcrun >/dev/null 2>&1; then
-  echo "Mac Catalyst type checking requires Xcode or the macOS Command Line Tools." >&2
+  echo "Swift type checking requires Xcode or the macOS Command Line Tools." >&2
   exit 1
 fi
 
-SWIFTC="$(xcrun --sdk macosx --find swiftc)"
-SDK="$(xcrun --sdk macosx --show-sdk-path)"
+case "${1:-}" in
+  '') SDK_NAME=macosx; TARGET_SUFFIX=-macabi; PLATFORM='Mac Catalyst' ;;
+  --device) SDK_NAME=iphoneos; TARGET_SUFFIX=''; PLATFORM='iOS device' ;;
+  *) echo "Usage: $0 [--device]" >&2; exit 2 ;;
+esac
+SWIFTC="$(xcrun --sdk "$SDK_NAME" --find swiftc)"
+SDK="$(xcrun --sdk "$SDK_NAME" --show-sdk-path)"
 IOS_VERSION="$(awk '/^[[:space:]]+IPHONEOS_DEPLOYMENT_TARGET: / { gsub(/"/, "", $2); print $2; exit }' project.yml)"
 if [[ -z "$IOS_VERSION" ]]; then
   echo "Could not read IPHONEOS_DEPLOYMENT_TARGET from project.yml." >&2
   exit 1
 fi
 
-CHECK_DIR="$(mktemp -d -t openless-catalyst-types)"
+CHECK_DIR="$(mktemp -d -t openless-swift-types)"
 trap 'rm -rf "$CHECK_DIR"' EXIT
 
 # Import the same ObjC bridge header as SwiftPM without building or linking the package.
@@ -26,8 +31,8 @@ MODULE_MAP="$CHECK_DIR/OpenLessNativeBridge.modulemap"
 printf 'module OpenLessNativeBridge { header "%s" export * }\n' "$NATIVE_BRIDGE" > "$MODULE_MAP"
 
 SWIFT_FLAGS=(
-  -target "arm64-apple-ios${IOS_VERSION}-macabi" -sdk "$SDK"
-  -swift-version 6 -strict-concurrency=complete -warnings-as-errors
+  -target "arm64-apple-ios${IOS_VERSION}${TARGET_SUFFIX}" -sdk "$SDK"
+  -swift-version 6 -strict-concurrency=complete
   -module-cache-path "$CHECK_DIR/ModuleCache"
 )
 IMPORTS=(
@@ -39,10 +44,22 @@ APP_FLAGS=(
   -enable-upcoming-feature NonisolatedNonsendingByDefault
 )
 
-echo "Checking Mac Catalyst types for iOS $IOS_VERSION using $SDK"
+if [[ "$SDK_NAME" == iphoneos ]]; then
+  # Match the app and extension's approachable-concurrency settings in Xcode.
+  APP_FLAGS+=(-enable-upcoming-feature InferIsolatedConformances)
+  # Base.xcconfig selects these UIKit declarations by SDK, not Swift version.
+  SDK_VERSION="$(xcrun --sdk "$SDK_NAME" --show-sdk-version)"
+  if [[ "$SDK_VERSION" == 27.0* ]]; then
+    APP_FLAGS+=(-D OPENLESS_PRE_DUO_SDK)
+  fi
+else
+  SWIFT_FLAGS+=(-warnings-as-errors)
+fi
+
+echo "Checking $PLATFORM types for iOS $IOS_VERSION using $SDK"
 HAS_UIKIT=true
 if ! printf 'import UIKit\n' | "$SWIFTC" "${SWIFT_FLAGS[@]}" -typecheck - > "$CHECK_DIR/UIKit.log" 2>&1; then
-  if [[ $(< "$CHECK_DIR/UIKit.log") != *"no such module 'UIKit'"* ]]; then
+  if [[ "$SDK_NAME" == iphoneos || $(< "$CHECK_DIR/UIKit.log") != *"no such module 'UIKit'"* ]]; then
     cat "$CHECK_DIR/UIKit.log" >&2
     exit 1
   fi
@@ -62,6 +79,9 @@ if [[ -d "$SHERPA_SLICE" ]]; then
   printf 'import SherpaOnnxC\nlet _ = SherpaOnnxCreateOfflineRecognizer\n' \
     | "$SWIFTC" "${SWIFT_FLAGS[@]}" -typecheck -
   echo "Checking LocalSpeech including the Sherpa-ONNX C interface"
+elif [[ "$SDK_NAME" == iphoneos ]]; then
+  echo "Device type checking requires the bootstrapped Sherpa-ONNX headers." >&2
+  exit 1
 else
   echo "Checking LocalSpeech without Sherpa-ONNX. Run scripts/bootstrap-local-speech.sh for native headers."
 fi
@@ -123,7 +143,7 @@ if [[ "$status" != 0 ]]; then
 fi
 
 if [[ "$HAS_UIKIT" == true ]]; then
-  echo "Mac Catalyst type checking passed for OpenLess and OpenLessKeyboard."
+  echo "$PLATFORM type checking passed for OpenLess and OpenLessKeyboard."
 else
   echo "Mac Catalyst type checking passed for the listed App and keyboard subsets. UIKit, PiP and keyboard extension bridging need the full SDK."
 fi

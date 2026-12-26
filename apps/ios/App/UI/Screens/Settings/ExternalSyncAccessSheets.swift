@@ -297,11 +297,6 @@ struct ExternalSyncConfigSheet: View {
       sessionToken = ""
       submitError = nil
     }
-    .onAppear {
-      if account.externalStatus?.enabled == true || account.externalPausePending {
-        showedPauseSection = true
-      }
-    }
     .onDisappear {
       clearSensitiveFields()
     }

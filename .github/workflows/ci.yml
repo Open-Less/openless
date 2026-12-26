@@ -233,6 +233,9 @@ jobs:
       - name: Prepare LocalSpeech xcframeworks
         run: bash apps/ios/scripts/bootstrap-local-speech.sh
 
+      - name: Type-check the complete iOS app and keyboard against the device SDK
+        run: bash apps/ios/scripts/check-catalyst-types.sh --device
+
       - name: Test LocalSpeech SwiftPM package
         run: swift test --package-path apps/ios/Packages/LocalSpeech
 
