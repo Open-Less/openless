@@ -467,6 +467,77 @@ fn native_text_probe_preserves_original_candidate_authority() {
 }
 
 #[test]
+fn mobile_native_selection_waits_for_editor_receipt_without_replay() {
+    for platform in [Platform::Android, Platform::Harmony] {
+        for outcome in [
+            tx::WriteResult::Applied,
+            tx::WriteResult::NotApplied,
+            tx::WriteResult::OutcomeUnknown,
+        ] {
+            let mut d = Driver::new(platform);
+            d.refresh("ni");
+            d.bridge.controller.native_engine = native_rank_fixture();
+            d.bridge.controller.native_resources_ready = true;
+            let scope = d.bridge.controller.transaction.scope().into();
+            let revision = d.revision();
+            ok(&d.send(Command::QueryNativeCandidates { scope, revision }));
+            let snapshot = d.bridge.controller.transaction.snapshot().unwrap();
+            let row = &snapshot.candidates()[0];
+            assert_eq!(row.text(), "你");
+            let candidate = Some(Id(row.id().0));
+            let revision = d.revision();
+            d.bridge.executor.fault = Fault::Slow;
+            let select = || Command::LockAndCommit {
+                revision,
+                candidate,
+                learning: None,
+            };
+            let response = d.send(select());
+            ok(&response);
+            let token = write_token(&response);
+            assert_eq!(d.bridge.executor.writes, 0);
+            let _ = d.send(select());
+            assert_eq!(d.bridge.executor.pending.len(), 1);
+            if outcome == tx::WriteResult::NotApplied {
+                d.bridge.executor.pending.pop_front().unwrap();
+            } else {
+                assert_eq!(d.bridge.executor.finish_slow().1, tx::WriteResult::Applied);
+            }
+            ok(&d.send(Command::AckHostWrite { token, outcome }));
+            let _ = d.send(Command::AckHostWrite {
+                token,
+                outcome: tx::WriteResult::Applied,
+            });
+            if outcome == tx::WriteResult::NotApplied {
+                assert_eq!(
+                    d.bridge
+                        .controller
+                        .transaction
+                        .snapshot()
+                        .unwrap()
+                        .raw()
+                        .text(),
+                    "ni"
+                );
+                assert_eq!(d.bridge.executor.writes, 0);
+            } else {
+                if outcome == tx::WriteResult::OutcomeUnknown {
+                    let _ = d.send(select());
+                    assert_eq!(
+                        d.bridge.controller.transaction.phase(),
+                        tx::Phase::OutcomeUnknown
+                    );
+                }
+                assert_eq!(d.bridge.executor.documents[&Id(10)], "你");
+                assert_eq!(d.bridge.executor.writes, 1);
+            }
+            assert!(d.bridge.executor.pending.is_empty());
+            d.bridge.executor.assert_zero_violations();
+        }
+    }
+}
+
+#[test]
 fn native_query_protocol_uses_ranked_engine_and_rejects_stale_revision() {
     let mut direct = native_rank_fixture();
     let mut direct_tx = tx::ImeTransaction::new(tx::SessionId(90));
