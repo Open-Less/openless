@@ -365,6 +365,19 @@ mod span_tests {
     }
 
     #[test]
+    fn explicit_separator_is_consumed_once_even_after_multiple_words() {
+        let d = Dictionary::new(vec![fixture(Kind::Pinyin, &[
+            ("wo", "我", 10000), ("zhu", "住", 10000), ("xi", "西", 10000),
+        ])]);
+        for raw in ["wo'zhu'", "wo'zhu'xi"] {
+            let result = query(&d, raw, FULL);
+            let ends: Vec<_> = result.choices.iter().filter(|c| c.text == "我住")
+                .map(|c| c.bytes.end).collect();
+            assert_eq!(ends, [7], "{raw}");
+        }
+    }
+
+    #[test]
     fn implicit_split_yields_to_unsplit_but_apostrophe_is_respected() {
         let d = Dictionary::new(vec![fixture(
             Kind::Pinyin,
@@ -1097,7 +1110,19 @@ pub(super) fn search(
             && req.raw.bytes().all(|b| b.is_ascii_lowercase());
         let mut first = None;
         let mut rows = Vec::new();
+        // The silent transition copies exact paths to the next beam. Prefer
+        // that span so selecting a prefix cannot leave a leading apostrophe.
+        // Keep the shorter path if its longer counterpart did not survive.
+        let before_separator = req.stamp.mode == Mode::Keys(Scheme::Full)
+            && req.raw.as_bytes().get(at) == Some(&b'\'')
+            && silent_boundary(req.stamp.mode, req.raw.as_bytes(), at);
         for path in beam {
+            if before_separator && !path.completion && choices.iter().any(|c: &Choice| {
+                c.bytes.end == at + 1 && c.text == path.text && !c.completion
+                    && path.last.is_some_and(|(_, source)| source == c.source)
+            }) {
+                continue;
+            }
             if eligible && first.is_none() && path.first_end == at
                 && path.tier == phonetic::EXACT && !path.completion
                 && matches!(path.last, Some((_, Kind::Pinyin)))
