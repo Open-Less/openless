@@ -286,8 +286,19 @@ export class NativePinyin {
     }
     return reply;
   }
+  private editSerial: number = 0;
+  private replacing: boolean = false;
   private async replace(raw: string, source: string = raw, boundary: number = 0, lockedTail?: string): Promise<PinyinState> {
     if (raw.length > 128) throw new Error('请分段输入');
+    const edit = ++this.editSerial;
+    this.replacing = true;
+    try {
+      return await this.resolveEdit(raw, source, boundary, lockedTail);
+    } finally {
+      if (edit === this.editSerial) this.replacing = false;
+    }
+  }
+  private async resolveEdit(raw: string, source: string, boundary: number, lockedTail?: string): Promise<PinyinState> {
     const request = String(++this.sequence);
     const reply = raw ? await this.query(raw, request) : undefined;
     if (String(this.sequence) !== request) throw new Error('原生候选已过期');
@@ -376,6 +387,8 @@ export class NativePinyin {
       if (code === 32 || code === 65293) operation = 'confirm';
       else if ((code >= 97 && code <= 122) || code === 39) return this.replace(this.raw + String.fromCharCode(code));
     }
+    // The visible revision still belongs to the previous draft during lookup.
+    if (this.replacing) throw new Error('候选正在更新');
     if (operation === 'select_absolute') {
       const parts = argument.split('@');
       if (parts.length !== 2 || !decimal(parts[0]) || parts[1] !== String(this.revision)) throw new Error('候选已更新');
