@@ -43,6 +43,10 @@ public enum VoicePhase: Equatable, Hashable, Sendable {
   case polishFailed(InsertionRequest)
   case failed(String)
 
+  public static func missingInputTargetMessage(savedToHistory: Bool) -> String {
+    savedToHistory ? "无法定位当前输入框，结果已保存至历史" : "无法定位当前输入框，未插入语音文本"
+  }
+
   public var isBusy: Bool {
     switch self {
     case .preparing, .recording, .processing, .inserting:

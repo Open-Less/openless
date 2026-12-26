@@ -1568,9 +1568,7 @@ final class VoiceSessionUseCase: ObservableObject {
       }
     } else if activeSessionFromKeyboard {
       recovery.interrupt(sessionID: intent.sessionID, discard: outcome.historyId != nil)
-      failSession(outcome.historyId == nil
-        ? "无法定位当前输入框，未插入语音文本"
-        : "无法定位当前输入框，结果已保存至历史")
+      failSession(VoicePhase.missingInputTargetMessage(savedToHistory: outcome.historyId != nil))
       return false
     }
     resetToIdle()

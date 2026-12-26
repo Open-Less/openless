@@ -280,8 +280,7 @@ final class KeyboardVoiceCoordinator: ObservableObject {
 
   func handleMemoryWarning() {
     if activeChannel == .webView && phase.isBusy {
-      abandonWebViewCapture()
-      failVoice("系统内存不足，录音已中止")
+      abandonWebViewCapture(failure: "系统内存不足，录音已中止")
     } else if !phase.isBusy {
       partialText = ""
       statusBanner = nil
@@ -663,9 +662,13 @@ final class KeyboardVoiceCoordinator: ObservableObject {
     }
   }
 
-  private func abandonWebViewCapture() {
+  private func abandonWebViewCapture(failure: String? = nil) {
     let sessionID = activeIntent?.sessionID
-    resetVoiceState(to: .idle)
+    if let failure {
+      failVoice(failure)
+    } else {
+      resetVoiceState(to: .idle)
+    }
     if let sessionID, let capturePort {
       Task { await capturePort.cancel(sessionID: sessionID) }
     }
@@ -1072,11 +1075,6 @@ final class KeyboardVoiceCoordinator: ObservableObject {
     mailbox: Mailbox,
     banner: String?
   ) {
-    guard let contextProvider else {
-      resetVoiceState(to: .idle)
-      return
-    }
-    let currentTarget = contextProvider.currentInputTarget(includeHostBundle: true)
     let record = PendingColdVoiceRecord(
       sessionID: intent.sessionID,
       rawText: rawText,
@@ -1084,10 +1082,14 @@ final class KeyboardVoiceCoordinator: ObservableObject {
       durationMs: durationMs,
       mode: intent.mode
     )
-    try? mailbox.appendPendingColdVoiceRecord(record)
+    let savedToHistory = (try? mailbox.appendPendingColdVoiceRecord(record)) != nil
+    guard intent.inputTarget.hasDeliverableTarget, let contextProvider else {
+      failVoice(VoicePhase.missingInputTargetMessage(savedToHistory: savedToHistory))
+      return
+    }
+    let currentTarget = contextProvider.currentInputTarget(includeHostBundle: true)
     guard intent.inputTarget.acceptsDelivery(to: currentTarget, allowReturn: false, active: true) else {
-      resetVoiceState(to: .idle)
-      showTransientBanner("输入框已切换，未插入语音文本")
+      failVoice("输入框已切换，未插入语音文本")
       return
     }
     insert(finalText, sessionID: intent.sessionID, target: currentTarget, using: contextProvider)
@@ -1563,18 +1565,18 @@ final class KeyboardVoiceCoordinator: ObservableObject {
   }
 
   private func restorableRecoveryDraft() -> InsertionRequest? {
-    guard let candidate = retryDraft ?? suspendedRecoveryDraft,
+    guard !isSuspended,
+          let candidate = retryDraft ?? suspendedRecoveryDraft,
           let mailbox = mailboxProvider(),
-          let saved = try? mailbox.polishDraft(candidate.id) else { return nil }
-    if let target = contextProvider?.currentInputTarget(includeHostBundle: true) {
-      let valid = saved.target.acceptsDelivery(
-        to: target,
-        allowReturn: true,
-        active: isLiveRecoverySession(for: saved)
-      )
-      guard valid else { return nil }
-    }
-    return saved
+          let saved = try? mailbox.polishDraft(candidate.id),
+          let target = contextProvider?.currentInputTarget(includeHostBundle: true)
+    else { return nil }
+    let valid = saved.target.acceptsDelivery(
+      to: target,
+      allowReturn: true,
+      active: isLiveRecoverySession(for: saved)
+    )
+    return valid ? saved : nil
   }
 
   private func failVoiceBeforeStart(_ message: String, preserving draft: InsertionRequest?) {

@@ -1613,22 +1613,38 @@ nonisolated struct VoiceSessionUseCaseTests {
     #expect(try !host.hasPendingInsertion())
   }
 
-  @Test @MainActor
-  func postFinishFailuresRecoverSameTargetDraftAndUnrelatedDraftsAvoidPerKeystrokeSQLite() async throws {
-    final class EmptyDrainCapturePort: AudioCapturePort, @unchecked Sendable {
-      var isAvailable: Bool { get async { true } }
-      func start(
-        sessionID: UUID,
-        onPCM: @escaping @Sendable (Data) -> Void,
-        onLevel: @escaping @Sendable (Float) -> Void,
-        onElapsed: @escaping @Sendable (TimeInterval) -> Void,
-        onFailure: @escaping @Sendable (String) -> Void
-      ) async throws {}
-      func stopAndDrain() async -> URL? { nil }
-      func cancel() async {}
-      func cancel(sessionID: UUID) async {}
+  @MainActor
+  private final class TestWebCapture: AudioCapturePort {
+    let cancelledStream: AsyncStream<UUID>
+    private let cancelledContinuation: AsyncStream<UUID>.Continuation
+    var nextURL: URL?
+    var lastStartedSessionID: UUID?
+
+    init() {
+      let (stream, continuation) = AsyncStream<UUID>.makeStream()
+      self.cancelledStream = stream
+      self.cancelledContinuation = continuation
     }
 
+    var isAvailable: Bool { get async { true } }
+    func start(
+      sessionID: UUID,
+      onPCM: @escaping @Sendable (Data) -> Void,
+      onLevel: @escaping @Sendable (Float) -> Void,
+      onElapsed: @escaping @Sendable (TimeInterval) -> Void,
+      onFailure: @escaping @Sendable (String) -> Void
+    ) async throws {
+      lastStartedSessionID = sessionID
+    }
+    func stopAndDrain() async -> URL? { nextURL }
+    func cancel() async {}
+    func cancel(sessionID: UUID) async {
+      cancelledContinuation.yield(sessionID)
+    }
+  }
+
+  @Test @MainActor
+  func postFinishFailuresRecoverSameTargetDraftAndUnrelatedDraftsAvoidPerKeystrokeSQLite() async throws {
     let suite = "openless-postfinish-\(UUID().uuidString)"
     let dir = FileManager.default.temporaryDirectory.appendingPathComponent(suite)
     let defaults = try #require(UserDefaults(suiteName: suite))
@@ -1647,7 +1663,7 @@ nonisolated struct VoiceSessionUseCaseTests {
         return keyboard
       },
       livenessProvider: { liveness },
-      capturePort: EmptyDrainCapturePort(),
+      capturePort: TestWebCapture(),
       appGroupIdentifierProvider: { nil },
       defaults: defaults
     )
@@ -1752,5 +1768,171 @@ nonisolated struct VoiceSessionUseCaseTests {
       #expect(!coordinator.tryDeliverPendingInsertionsIfNeeded())
     }
     #expect(mailboxReads == readsBeforeTyping)
+  }
+
+  @Test @MainActor
+  func webViewMemoryWarningRestoresOnlyTheLiveDraftAndReleasesCapture() async throws {
+    let suite = "openless-memwarn-\(UUID().uuidString)"
+    let dir = FileManager.default.temporaryDirectory.appendingPathComponent(suite)
+    let defaults = try #require(UserDefaults(suiteName: suite))
+    defer {
+      defaults.removePersistentDomain(forName: suite)
+      try? FileManager.default.removeItem(at: dir)
+    }
+    let host = try Mailbox(url: dir.appendingPathComponent("mailbox.sqlite3"))
+    let keyboard = try Mailbox(url: host.databaseURL)
+    let context = RecordingMockKeyboardContext(documentIdentifier: "", hostBundleHint: nil, trackContext: true)
+    context.beforeHashOverride = InputTarget.contextHash("Live note: ")
+    context.afterHashOverride = ""
+
+    let liveness = ToggleableMockLiveness()
+    let capture = TestWebCapture()
+
+    let coordinator = KeyboardVoiceCoordinator(
+      mailboxProvider: { keyboard },
+      livenessProvider: { liveness },
+      capturePort: capture,
+      appGroupIdentifierProvider: { nil },
+      defaults: defaults
+    )
+    coordinator.contextProvider = context
+    coordinator.activate()
+    defer { coordinator.deactivate() }
+
+    var prefs = KeyboardPreferences()
+    func beginWithDraft(_ original: String) async throws -> InsertionRequest {
+      prefs.captureStrategy = .pipHostOnly
+      try host.writePreferences(prefs)
+      coordinator.refreshSharedState()
+      await coordinator.startVoice()
+      let command = try #require(try host.consumeCommand())
+      let draft = InsertionRequest(
+        sessionID: command.sessionID, text: original, rawText: original,
+        target: command.intent.inputTarget, retryIntent: command.intent
+      )
+      try host.storeInsertion(draft)
+      #expect(coordinator.tryDeliverPendingInsertions())
+      #expect(coordinator.phase == .polishFailed(draft))
+      prefs.captureStrategy = .webViewOnly
+      try host.writePreferences(prefs)
+      coordinator.refreshSharedState()
+      return draft
+    }
+
+    func interruptCapture(_ interrupt: () -> Void) async throws {
+      await coordinator.startVoice()
+      try #require(coordinator.phase == .recording)
+      let session = try #require(capture.lastStartedSessionID)
+      var cancelledIter = capture.cancelledStream.makeAsyncIterator()
+      interrupt()
+      let cancelled = await cancelledIter.next()
+      #expect(cancelled == session)
+    }
+
+    let first = try await beginWithDraft("ctx original")
+    try await interruptCapture { coordinator.handleMemoryWarning() }
+    #expect(coordinator.phase == .polishFailed(first))
+    #expect(coordinator.statusBanner == "系统内存不足，录音已中止")
+
+    try await interruptCapture {
+      context.beforeHashOverride = InputTarget.contextHash("Edited elsewhere: ")
+      coordinator.handleMemoryWarning()
+    }
+    #expect(coordinator.phase == .failed("系统内存不足，录音已中止"))
+    #expect(try host.polishDraft(first.id)?.rawText == "ctx original")
+
+    context.beforeHashOverride = InputTarget.contextHash("Live note: ")
+    let second = try await beginWithDraft("ctx still live")
+    try await interruptCapture { coordinator.handleMemoryWarning() }
+    #expect(coordinator.phase == .polishFailed(second))
+    coordinator.insertOriginal()
+    #expect(context.insertedTexts == ["ctx still live"])
+    #expect(coordinator.phase == .idle)
+
+    _ = try await beginWithDraft("no resurrect")
+    try await interruptCapture { coordinator.prepareForExtensionSuspension() }
+    coordinator.handleMemoryWarning()
+    #expect(coordinator.phase == .idle)
+    coordinator.activate()
+    #expect(coordinator.phase == .idle)
+  }
+
+  @Test @MainActor
+  func localZeroJumpClassifiesUndeliverableVsSwitchedTargetsConsistently() async throws {
+    @MainActor
+    final class StubLocalTranscriber: KeyboardSpeechTranscribing {
+      var result: String
+      var onTranscribe: (@MainActor () -> Void)?
+      init(result: String) { self.result = result }
+      func isAvailable(localeIdentifier: String) async -> Bool { true }
+      func transcribeStagedPCM(at pcmURL: URL, localeIdentifier: String) async throws -> String {
+        onTranscribe?()
+        return result
+      }
+    }
+
+    let suite = "openless-zerojump-target-\(UUID().uuidString)"
+    let dir = FileManager.default.temporaryDirectory.appendingPathComponent(suite)
+    let defaults = try #require(UserDefaults(suiteName: suite))
+    defer {
+      defaults.removePersistentDomain(forName: suite)
+      try? FileManager.default.removeItem(at: dir)
+    }
+    let host = try Mailbox(url: dir.appendingPathComponent("mailbox.sqlite3"))
+    let keyboard = try Mailbox(url: host.databaseURL)
+    var prefs = KeyboardPreferences()
+    prefs.captureStrategy = .webViewOnly
+    try host.writePreferences(prefs)
+
+    let liveness = ToggleableMockLiveness()
+    liveness.isHot = false
+    let capture = TestWebCapture()
+    let transcriber = StubLocalTranscriber(result: "本地转写结果")
+
+    let coordinator = KeyboardVoiceCoordinator(
+      mailboxProvider: { keyboard },
+      livenessProvider: { liveness },
+      capturePort: capture,
+      localTranscriber: transcriber,
+      appGroupIdentifierProvider: { nil },
+      defaults: defaults
+    )
+
+    let emptyHostContext = RecordingMockKeyboardContext(documentIdentifier: "", hostBundleHint: "com.tencent.xin")
+    emptyHostContext.beforeHashOverride = ""
+    emptyHostContext.afterHashOverride = ""
+    coordinator.contextProvider = emptyHostContext
+    coordinator.activate()
+    defer { coordinator.deactivate() }
+
+    let pcm1 = dir.appendingPathComponent("local-1.pcm")
+    try Data(repeating: 1, count: 640).write(to: pcm1)
+    capture.nextURL = pcm1
+
+    await coordinator.startVoice()
+    #expect(coordinator.phase == .recording)
+    await coordinator.finishVoice()
+    #expect(coordinator.phase == .failed("无法定位当前输入框，结果已保存至历史"))
+    #expect(coordinator.statusBanner == "无法定位当前输入框，结果已保存至历史")
+    #expect(emptyHostContext.insertedTexts.isEmpty)
+    let savedRecords = try host.drainPendingColdVoiceRecords()
+    #expect(savedRecords.map(\.finalText) == ["本地转写结果"])
+
+    let switchedContext = RecordingMockKeyboardContext(documentIdentifier: "doc-origin", hostBundleHint: "com.apple.mobilenotes")
+    coordinator.contextProvider = switchedContext
+    transcriber.onTranscribe = {
+      switchedContext.documentIdentifier = "doc-switched"
+    }
+    let pcm2 = dir.appendingPathComponent("local-2.pcm")
+    try Data(repeating: 2, count: 640).write(to: pcm2)
+    capture.nextURL = pcm2
+
+    await coordinator.startVoice()
+    #expect(coordinator.phase == .recording)
+    await coordinator.finishVoice()
+    #expect(coordinator.phase == .failed("输入框已切换，未插入语音文本"))
+    #expect(coordinator.statusBanner == "输入框已切换，未插入语音文本")
+    #expect(switchedContext.insertedTexts.isEmpty)
+    #expect(try host.drainPendingColdVoiceRecords().map(\.finalText) == ["本地转写结果"])
   }
 }
