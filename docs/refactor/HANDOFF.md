@@ -1,6 +1,6 @@
-# OpenLess · Phase 3 本地交接
+# OpenLess · Phase 4 本地交接
 
-更新于 2026-12-26。Phase 3 的实现、复审、集中验证及本地提交已收口。Phase 4 另行启动。新会话可复制[接手提示词](PROMPT.txt)。
+更新于 2026-12-26。Phase 3 的实现、复审、集中验证及本地提交已收口。Phase 4 已获授权并在原工作树推进。新会话可复制[接手提示词](PROMPT.txt)。
 
 ## 现场
 
@@ -13,7 +13,7 @@
 1. 执行 `git worktree list`，在已有隔离工作树核对 `git status --short --branch --ignore-submodules=none`、`git log -5 --oneline` 和 `git submodule status`。保留未提交改动，并检查两个服务的实际 HEAD 和工作树状态。
 2. 依次读[目标](GOAL.md)、[进度和证据](PROGRESS.md)、[任务池](TASK_POOL.md)。[架构地图](../architecture.md)、[同步决策](ADR/0011-sync-v2.md)及[连续输入决策](ADR/0012-input-lifecycle.md)用于定位实际调用方。旧审计仅供追溯。
 3. 对照 [PR 检查](https://github.com/Open-Less/openless/pull/1712/checks)的受测提交和本地 HEAD，分别记录结果。重建缓存需要时间。按本次授权和改动范围选择复验，不重复全仓审计。
-4. 未单独授权 Phase 4 时停在交接点。没有新授权时保持本地提交和暂缓草稿，不推送、合并、打开自动合并或发布。开发期间不操作生产环境，尤其不得清理 V1 云端数据。
+4. Phase 4 的工程收敛、Grok Build 云端编译、原始安装包交付和独立验包已获授权。保持本地提交和暂缓草稿，不推送、合并、打开自动合并或发布。开发期间不操作生产环境，尤其不得清理 V1 云端数据。
 
 ## 复验入口
 

@@ -1,5 +1,5 @@
-请接手 OpenLess 全面重构。Phase 3 已在原隔离工作树完成本地实现和集中验证，主仓和两个服务均有未推送提交。用 git worktree list 定位 refactor/openless-clean-architecture。保留原工作树、分支、两个子模块和暂缓草稿 PR #1712，不重置或覆盖已有修改。
+请接手 OpenLess 全面重构。Phase 4 已获授权，沿用原隔离工作树，主仓和两个服务均有未推送提交。用 git worktree list 定位 refactor/openless-clean-architecture。保留原工作树、分支、两个子模块和暂缓草稿 PR #1712，不重置或覆盖已有修改。
 
 在原工作树核对 git status、git log、git submodule status 与 PR 最新检查的提交。依次阅读 docs/refactor/GOAL.md、PROGRESS.md 和 TASK_POOL.md，按需查架构地图及 ADR。优先沿实际调用方定位，不从旧交接提交重新开始，不重复全仓审计。
 
-本次只执行我另行明确授权的范围。Phase 4 需要单独启动。所有开发工作保护本地配置、历史、凭据、录音和键盘交互，保留 Android 与鸿蒙。遵循 GOAL.md 的分派与验证纪律，区分实机、宿主测试、交叉编译与待验收项。未经明确授权，不推送、不合并、不开启自动合并、不发布。开发期间禁止操作生产数据。
+继续本地 Phase 4 工程收敛和验收。先核对已有云端任务、安装包和校验值，再决定需要补哪些实测。按 PHASE4.md 分工，验包使用实际返回的原始文件。所有开发工作保护本地配置、历史、凭据、录音和键盘交互，保留 Android 与鸿蒙。遵循 GOAL.md 的分派与验证纪律，区分实机、宿主测试、交叉编译与待验收项。未经明确授权，不推送、不合并、不开启自动合并、不发布。开发期间禁止操作生产数据。
