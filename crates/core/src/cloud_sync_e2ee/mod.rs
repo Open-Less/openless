@@ -5,6 +5,10 @@ mod dto;
 mod github;
 mod limited;
 mod local;
+mod objects;
+mod object_store;
+mod portable;
+pub use object_store::{Config as ExternalSyncConfig, Provider as ExternalSyncProvider};
 #[cfg(test)]
 pub(crate) use limited::tests::TestAccount;
 pub use limited::{LimitedSyncExport, LimitedSyncStore, SyncAccountProvider, VerifiedSyncAccount};

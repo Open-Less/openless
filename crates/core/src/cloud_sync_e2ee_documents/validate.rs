@@ -835,10 +835,18 @@ pub(crate) fn validate_scope(scope: &SyncScope) -> DocumentResult<()> {
     {
         return Err(DocumentError::InvalidDocument);
     }
-    let github_id =
-        Revision::parse(&scope.owner_github_id).map_err(|_| DocumentError::InvalidDocument)?;
-    if github_id.get() == 0 {
-        return Err(DocumentError::InvalidDocument);
+    if scope.service_origin == super::OBJECT_ORIGIN {
+        let digest = scope.owner_github_id.strip_prefix("external-v1:")
+            .ok_or(DocumentError::InvalidDocument)?;
+        if digest.len() != 64 || !digest.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)) {
+            return Err(DocumentError::InvalidDocument);
+        }
+    } else {
+        let github_id =
+            Revision::parse(&scope.owner_github_id).map_err(|_| DocumentError::InvalidDocument)?;
+        if github_id.get() == 0 {
+            return Err(DocumentError::InvalidDocument);
+        }
     }
     for id in [&scope.vault_id, &scope.key_id] {
         uuid_v4(id)?;

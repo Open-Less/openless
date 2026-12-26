@@ -98,6 +98,7 @@ fn reopened_service(fixture: &Fixture, server: &Server) -> EncryptedSyncService 
             github_client_id: CLIENT.into(),
             mobile_product_whitelist: false,
         },
+        crate::cloud_sync_e2ee::object_store::open_target,
         marketplace,
         local,
         fixture.data.clone(),

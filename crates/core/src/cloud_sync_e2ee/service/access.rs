@@ -122,6 +122,7 @@ impl EncryptedSyncService {
         let mut runtime = self.0.runtime.lock().await;
         let result = async {
             self.initialize(&mut runtime).await?;
+            self.require_no_external(&runtime)?;
             runtime.connection = None;
             runtime.metadata = None;
             runtime.snapshot = None;
@@ -198,6 +199,7 @@ impl EncryptedSyncService {
         use_system_proxy: bool,
         require_custom: bool,
     ) -> SyncResult<()> {
+        self.require_no_external(runtime)?;
         self.check_cancelled()?;
         if runtime.retry_at.is_some_and(|at| at > Instant::now()) {
             return Err(error("rate_limited"));

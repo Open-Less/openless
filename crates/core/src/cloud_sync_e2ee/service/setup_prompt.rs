@@ -21,7 +21,7 @@ impl EncryptedSyncService {
             return Ok(false);
         };
         self.initialize(&mut runtime).await?;
-        if runtime.settings.enabled || runtime.settings.prompted {
+        if runtime.external.is_some() || runtime.settings.enabled || runtime.settings.prompted {
             return Ok(false);
         }
         let status = crate::provider_resolution::credentials_status(

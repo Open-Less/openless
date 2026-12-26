@@ -43,6 +43,7 @@ pub(crate) fn build(
             github_client_id,
             mobile_product_whitelist,
         },
+        crate::cloud_sync_e2ee::object_store::open_target,
         marketplace,
         local,
         store.clone(),

@@ -87,6 +87,59 @@ impl OpenLessBackend {
             .ok_or_else(|| crate::cloud_sync_e2ee::error("service_unavailable"))
     }
 
+    pub fn cloud_sync_external_status(&self) -> Result<ExternalSyncStatus, BackendError> {
+        Ok(self.encrypted_sync_service()?.external_status())
+    }
+
+    pub async fn cloud_sync_external_configure(
+        &self,
+        config: ExternalSyncConfig,
+        password: String,
+        remember: bool,
+        consent: bool,
+    ) -> Result<ExternalSyncStatus, BackendError> {
+        self.encrypted_sync_service()?
+            .external_configure(config, password, remember, consent)
+            .await
+    }
+
+    pub async fn cloud_sync_external_unlock(
+        &self,
+        password: String,
+        remember: bool,
+    ) -> Result<ExternalSyncStatus, BackendError> {
+        self.encrypted_sync_service()?
+            .external_unlock(password, remember)
+            .await
+    }
+
+    pub async fn cloud_sync_external_sync_now(&self) -> Result<ExternalSyncStatus, BackendError> {
+        self.encrypted_sync_service()?.external_sync_now().await
+    }
+
+    pub async fn cloud_sync_external_resolve(
+        &self,
+        review: String,
+        choice: ExternalChoice,
+    ) -> Result<ExternalSyncStatus, BackendError> {
+        self.encrypted_sync_service()?
+            .external_resolve(review, choice)
+            .await
+    }
+
+    pub async fn cloud_sync_external_set_enabled(
+        &self,
+        enabled: bool,
+    ) -> Result<ExternalSyncStatus, BackendError> {
+        self.encrypted_sync_service()?
+            .external_set_enabled(enabled)
+            .await
+    }
+
+    pub async fn cloud_sync_external_disconnect(&self) -> Result<ExternalSyncStatus, BackendError> {
+        self.encrypted_sync_service()?.external_disconnect().await
+    }
+
     pub fn cloud_sync_e2ee_status(&self) -> Result<EncryptedSyncStatus, BackendError> {
         Ok(self.encrypted_sync_service()?.status())
     }

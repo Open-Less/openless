@@ -311,6 +311,9 @@ pub struct DocumentKey {
     pub id: String,
 }
 
+/// Private local namespace for object-store targets. Never used as a network origin.
+pub(crate) const OBJECT_ORIGIN: &str = "https://objects.openless.invalid";
+
 /// Origin/account/vault/key/device binding for protected local state and restore ownership.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]

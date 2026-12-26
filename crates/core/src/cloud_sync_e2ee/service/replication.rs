@@ -177,6 +177,7 @@ impl EncryptedSyncService {
                 let mut forced = tokio::select! {
                     changed = changes.changed() => { if changed.is_err() { break; } false },
                     _ = service.0.wake.notified() => true,
+                    _ = tokio::time::sleep(Duration::from_secs(180)), if service.external_status().enabled => true,
                 };
                 if service.0.shutdown.load(Ordering::Acquire) { break; }
                 let first = Instant::now();
@@ -201,6 +202,11 @@ impl EncryptedSyncService {
     }
 
     async fn auto_sync(&self, startup: bool) {
+        if self.external_status().provider.is_some() {
+            let mut runtime = self.0.runtime.lock().await;
+            self.auto_external(&mut runtime).await;
+            return;
+        }
         // A LocalOnly writer can overlap the debounce/capture boundary without
         // emitting another dirty generation when it finishes. Retain this
         // trigger briefly instead of losing it after SourceChanged. This budget
@@ -265,6 +271,7 @@ impl EncryptedSyncService {
         self.0.wake.notify_waiters();
         let mut runtime = self.0.runtime.lock().await;
         runtime.key = None;
+        runtime.external = None;
         runtime.preview = None;
         runtime.connection = None;
     }
@@ -291,6 +298,7 @@ impl EncryptedSyncService {
         self.update(|s| *s = EncryptedSyncStatus::initial(self.remote_origin()));
         let result = async {
             self.load_client_state(&mut runtime).await?;
+            self.pause_external_for_repair(&mut runtime).await?;
             let settings = &mut runtime.settings;
             settings.enabled = false;
             settings.last_success = None;

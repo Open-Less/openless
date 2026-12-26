@@ -1,0 +1,399 @@
+use super::*;
+
+#[derive(Default)]
+struct Object {
+    bytes: Vec<u8>,
+    commits: usize,
+    puts: usize,
+    unchanged: usize,
+    reads: usize,
+    lose_response: bool,
+}
+
+impl Object {
+    fn tag(&self) -> String {
+        format!("\"v{}\"", self.commits)
+    }
+
+    fn respond(&mut self, header: &str, body: &[u8]) -> Option<Vec<u8>> {
+        let field = |name: &str| {
+            header
+                .lines()
+                .filter_map(|line| line.split_once(':'))
+                .find(|(key, _)| key.eq_ignore_ascii_case(name))
+                .map(|(_, value)| value.trim())
+        };
+        let tag = self.tag();
+        let code = if header.starts_with("PROPFIND / ") {
+            207
+        } else if header.starts_with("DELETE /object.dat ") {
+            self.bytes.clear();
+            204
+        } else if header.starts_with("GET /object.dat ") {
+            self.reads += 1;
+            if self.bytes.is_empty() {
+                404
+            } else if field("if-none-match") == Some(tag.as_str()) {
+                self.unchanged += 1;
+                304
+            } else {
+                200
+            }
+        } else if header.starts_with("PUT /object.dat ") {
+            self.puts += 1;
+            let valid = if self.bytes.is_empty() {
+                field("if-none-match") == Some("*") && field("if-match").is_none()
+            } else {
+                field("if-match") == Some(tag.as_str()) && field("if-none-match").is_none()
+            };
+            if valid && !body.is_empty() {
+                self.bytes = body.to_vec();
+                self.commits += 1;
+                if std::mem::take(&mut self.lose_response) {
+                    return None;
+                }
+                201
+            } else {
+                412
+            }
+        } else {
+            405
+        };
+        let payload = if code == 200 {
+            self.bytes.as_slice()
+        } else {
+            &[]
+        };
+        let mut reply = format!(
+            "HTTP/1.1 {code} Test\r\nConnection: close\r\nETag: {}\r\nContent-Length: {}\r\n\r\n",
+            self.tag(),
+            payload.len()
+        )
+        .into_bytes();
+        reply.extend_from_slice(payload);
+        Some(reply)
+    }
+}
+
+struct Dav {
+    config: ExternalSyncConfig,
+    object: Arc<Mutex<Object>>,
+    task: tokio::task::JoinHandle<()>,
+}
+
+impl Drop for Dav {
+    fn drop(&mut self) {
+        self.task.abort();
+    }
+}
+
+impl Dav {
+    async fn start() -> Self {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let config = ExternalSyncConfig {
+            provider: ExternalSyncProvider::WebDav,
+            endpoint: format!("https://{}/object.dat", listener.local_addr().unwrap()),
+            username: "openless-external-loopback-fixture".into(),
+            secret: "fixture-app-password".into(),
+            region: String::new(),
+            branch: String::new(),
+            session_token: String::new(),
+        };
+        let object = Arc::new(Mutex::new(Object::default()));
+        let state = object.clone();
+        let task = tokio::spawn(async move {
+            while let Ok((mut socket, _)) = listener.accept().await {
+                let state = state.clone();
+                tokio::spawn(async move {
+                    let mut request = Vec::new();
+                    let mut buf = [0; 8192];
+                    loop {
+                        let Ok(n) = socket.read(&mut buf).await else {
+                            return;
+                        };
+                        if n == 0 || request.len() > 1024 * 1024 {
+                            return;
+                        }
+                        request.extend_from_slice(&buf[..n]);
+                        let Some(end) = request.windows(4).position(|w| w == b"\r\n\r\n") else {
+                            continue;
+                        };
+                        let head = String::from_utf8_lossy(&request[..end]);
+                        let length = head
+                            .lines()
+                            .filter_map(|l| l.split_once(':'))
+                            .find(|(k, _)| k.eq_ignore_ascii_case("content-length"))
+                            .and_then(|(_, v)| v.trim().parse::<usize>().ok())
+                            .unwrap_or(0);
+                        let body = &request[end + 4..];
+                        if body.len() < length {
+                            continue;
+                        }
+                        let reply = state.lock().unwrap().respond(&head, &body[..length]);
+                        if let Some(bytes) = reply {
+                            let _ = socket.write_all(&bytes).await;
+                        }
+                        return;
+                    }
+                });
+            }
+        });
+        Self {
+            config,
+            object,
+            task,
+        }
+    }
+
+    async fn join(&self, client: &Fixture) -> ExternalSyncStatus {
+        client
+            .service
+            .external_configure(self.config.clone(), PASSWORD.into(), false, true)
+            .await
+            .unwrap()
+    }
+
+    fn writes(&self) -> (usize, usize) {
+        let object = self.object.lock().unwrap();
+        (object.puts, object.commits)
+    }
+}
+
+fn preference(client: &Fixture, id: &str) -> Value {
+    client
+        .data
+        .documents
+        .lock()
+        .unwrap()
+        .documents
+        .iter()
+        .find(|d| d.id == id)
+        .unwrap()
+        .value
+        .clone()
+}
+
+fn add_preference(client: &Fixture) {
+    client
+        .data
+        .documents
+        .lock()
+        .unwrap()
+        .documents
+        .push(LogicalDocument {
+            id: "futureSidebar".into(),
+            kind: DocumentKind::Preferences,
+            schema_version: 1,
+            value: json!("private-sidebar"),
+        });
+    client.data.generation.fetch_add(1, Ordering::AcqRel);
+}
+
+#[tokio::test]
+async fn joining_requires_consent_password_and_review_of_the_current_object() {
+    let server = Server::start().await;
+    let dav = Dav::start().await;
+    let a = Fixture::new(&server).await;
+    let b = Fixture::new(&server).await;
+    assert!(a
+        .service
+        .external_configure(dav.config.clone(), PASSWORD.into(), false, false)
+        .await
+        .is_err());
+    assert_eq!(dav.object.lock().unwrap().reads, 0);
+    assert_eq!(dav.writes(), (0, 0));
+    a.data.edit("private-first-layout");
+    let created = dav.join(&a).await;
+    assert!(created.enabled && created.review.is_none() && created.last_success.is_some());
+    assert_eq!(dav.writes(), (1, 1));
+    let bytes = dav.object.lock().unwrap().bytes.clone();
+    let wire = String::from_utf8_lossy(&bytes);
+    for text in [
+        "private-first-layout",
+        "fixture-channel",
+        PASSWORD,
+        &dav.config.secret,
+    ] {
+        assert!(!wire.contains(text));
+    }
+    let store = object_store::open_target(&dav.config).unwrap();
+    let password =
+        openless_sync_client::crypto::NormalizedPassword::new(SecretInput::new(PASSWORD.into()))
+            .unwrap();
+    let (image, _) = portable::unlock(store.identity(), &bytes, &password).unwrap();
+    assert!(image
+        .documents
+        .documents
+        .iter()
+        .any(|d| d.value == json!("private-first-layout")));
+
+    let wrong = Fixture::new(&server).await;
+    assert!(wrong
+        .service
+        .external_configure(
+            dav.config.clone(),
+            "{{SECRET_ujgu2elr}}".into(),
+            false,
+            true
+        )
+        .await
+        .is_err());
+    assert_eq!(
+        preference(&wrong, "futureLayout"),
+        json!("private-fixture-history")
+    );
+    b.data.edit("private-local-layout");
+    add_preference(&b);
+    let stale = dav.join(&b).await.review.unwrap();
+    assert_eq!(
+        preference(&b, "futureLayout"),
+        json!("private-local-layout")
+    );
+    assert_eq!(dav.writes(), (1, 1));
+
+    a.data.edit("private-newer-layout");
+    a.service.external_sync_now().await.unwrap();
+    let before = dav.writes();
+    assert_eq!(before, (2, 2));
+    assert!(b
+        .service
+        .external_resolve(stale.clone(), ExternalChoice::Local)
+        .await
+        .is_err());
+    assert_eq!(dav.writes(), before);
+    assert_eq!(
+        preference(&b, "futureLayout"),
+        json!("private-local-layout")
+    );
+    let _ = b.service.external_sync_now().await;
+    let current = b.service.external_status().review.unwrap();
+    assert_ne!(stale, current);
+    b.service
+        .external_resolve(current, ExternalChoice::Remote)
+        .await
+        .unwrap();
+    assert_eq!(
+        preference(&b, "futureLayout"),
+        json!("private-newer-layout")
+    );
+    assert_eq!(preference(&b, "futureSidebar"), json!("private-sidebar"));
+    a.service.external_sync_now().await.unwrap();
+    assert_eq!(preference(&a, "futureSidebar"), json!("private-sidebar"));
+}
+
+#[tokio::test]
+async fn separate_edits_converge_and_lost_put_response_does_not_duplicate_a_write() {
+    let server = Server::start().await;
+    let dav = Dav::start().await;
+    let a = Fixture::new(&server).await;
+    let b = Fixture::new(&server).await;
+    dav.join(&a).await;
+    b.data.edit("local-before-join");
+    let review = dav.join(&b).await.review.unwrap();
+    b.service
+        .external_resolve(review, ExternalChoice::Remote)
+        .await
+        .unwrap();
+    a.data.edit("private-shared-layout");
+    add_preference(&b);
+    a.service.external_sync_now().await.unwrap();
+    b.service.external_sync_now().await.unwrap();
+    a.service.external_sync_now().await.unwrap();
+    for client in [&a, &b] {
+        assert_eq!(
+            preference(client, "futureLayout"),
+            json!("private-shared-layout")
+        );
+        assert_eq!(
+            preference(client, "futureSidebar"),
+            json!("private-sidebar")
+        );
+    }
+    let writes = dav.writes();
+    let unchanged = dav.object.lock().unwrap().unchanged;
+    a.service.external_sync_now().await.unwrap();
+    assert!(dav.object.lock().unwrap().unchanged > unchanged);
+    assert_eq!(dav.writes(), writes);
+
+    b.data.edit("committed-before-disconnect");
+    dav.object.lock().unwrap().lose_response = true;
+    let _ = b.service.external_sync_now().await;
+    let committed = (writes.0 + 1, writes.1 + 1);
+    assert_eq!(dav.writes(), committed);
+    let status = b.service.external_sync_now().await.unwrap();
+    assert!(status.review.is_none() && status.error.is_none());
+    assert_eq!(dav.writes(), committed);
+    a.service.external_sync_now().await.unwrap();
+    assert_eq!(
+        preference(&a, "futureLayout"),
+        json!("committed-before-disconnect")
+    );
+    assert_eq!(dav.writes(), committed);
+}
+
+#[tokio::test]
+async fn paused_target_survives_restart_and_disconnect_preserves_remote_bytes() {
+    let server = Server::start().await;
+    let dav = Dav::start().await;
+    let client = Fixture::new(&server).await;
+    dav.join(&client).await;
+    let paused = client.service.external_set_enabled(false).await.unwrap();
+    assert!(!paused.enabled && paused.locked);
+    let reads = dav.object.lock().unwrap().reads;
+    client.data.edit("pending-while-paused");
+    assert!(client.service.external_sync_now().await.is_err());
+    assert!(client
+        .service
+        .prepare_enable(CONSENT_VERSION.into())
+        .await
+        .is_err());
+    assert_eq!(dav.object.lock().unwrap().reads, reads);
+    assert_eq!(dav.writes(), (1, 1));
+    client.service.external_set_enabled(true).await.unwrap();
+    client.service.shutdown().await;
+    let reopened = client.reopen(&server);
+    assert!(reopened.external_sync_now().await.is_err());
+    reopened
+        .start(Arc::new(crate::TokioTaskSpawner))
+        .await
+        .unwrap();
+    wait_for_auto_sync(|| reopened.external_status().provider.is_some()).await;
+    let status = reopened.external_status();
+    assert!(status.locked && !status.remembered);
+    assert!(
+        !reopened
+            .external_unlock(PASSWORD.into(), false)
+            .await
+            .unwrap()
+            .locked
+    );
+    reopened.external_sync_now().await.unwrap();
+    let bytes = dav.object.lock().unwrap().bytes.clone();
+    let writes = dav.writes();
+    assert!(reopened
+        .external_disconnect()
+        .await
+        .unwrap()
+        .provider
+        .is_none());
+    assert_eq!(dav.writes(), writes);
+    assert_eq!(dav.object.lock().unwrap().bytes, bytes);
+    reopened.shutdown().await;
+}
+
+#[tokio::test]
+async fn enabled_official_sync_blocks_external_configuration_before_network_access() {
+    let server = Server::start().await;
+    let dav = Dav::start().await;
+    let client = Fixture::new(&server).await;
+    client.prepare().await;
+    client.create(false).await.unwrap();
+    assert!(client
+        .service
+        .external_configure(dav.config.clone(), PASSWORD.into(), false, true)
+        .await
+        .is_err());
+    assert_eq!(dav.object.lock().unwrap().reads, 0);
+    assert_eq!(dav.writes(), (0, 0));
+    assert!(client.service.external_status().provider.is_none());
+}

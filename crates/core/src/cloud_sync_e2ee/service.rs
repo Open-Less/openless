@@ -2,6 +2,7 @@
 
 mod access;
 mod commit;
+mod external;
 mod replication;
 mod review;
 mod setup_prompt;
@@ -146,6 +147,7 @@ struct PreviewState {
 
 #[derive(Default)]
 struct Runtime {
+    external: Option<external::Target>,
     initialized: bool,
     settings: ClientSettings,
     connection: Option<Connection>,
@@ -158,6 +160,8 @@ struct Runtime {
 }
 
 struct Shared {
+    objects: super::objects::OpenTarget,
+    external_status: Mutex<ExternalSyncStatus>,
     config: SyncServiceConfig,
     github: Arc<dyn GithubIdentity>,
     data: Arc<dyn SyncServiceData>,
@@ -182,6 +186,7 @@ pub(crate) struct EncryptedSyncService(Arc<Shared>);
 impl EncryptedSyncService {
     pub(crate) fn new(
         config: SyncServiceConfig,
+        objects: super::objects::OpenTarget,
         github: Arc<dyn GithubIdentity>,
         local: LocalStorage,
         data: Arc<dyn SyncServiceData>,
@@ -194,6 +199,8 @@ impl EncryptedSyncService {
             .unwrap_or_else(|| config.origin.clone());
         let status = EncryptedSyncStatus::initial(initial_origin);
         Self(Arc::new(Shared {
+            objects,
+            external_status: Mutex::default(),
             config,
             github,
             data,
@@ -428,6 +435,7 @@ impl EncryptedSyncService {
         if self.0.local.sign_out_pending().await? {
             self.finish_device_sign_out(runtime).await?;
         }
+        self.load_external(runtime).await?;
         runtime.initialized = true;
         Ok(())
     }

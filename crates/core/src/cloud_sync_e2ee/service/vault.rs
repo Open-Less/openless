@@ -491,6 +491,7 @@ impl EncryptedSyncService {
         self.initialize(&mut runtime).await?;
         let result = async {
             if enabled {
+                self.require_no_external(&runtime)?;
                 if runtime.settings.consent_version.as_deref() != Some(CONSENT_VERSION) {
                     return Err(error("consent_required"));
                 }

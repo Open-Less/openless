@@ -6,6 +6,28 @@ use serde::{Deserialize, Serialize};
 
 pub const CONSENT_VERSION: &str = "encrypted-hybrid-sync-v2";
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ExternalChoice {
+    Local,
+    Remote,
+}
+
+/// Read-only projection. Endpoints, object names and credentials stay in the service.
+#[derive(Clone, Default, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExternalSyncStatus {
+    pub provider: Option<super::ExternalSyncProvider>,
+    pub enabled: bool,
+    pub busy: bool,
+    pub locked: bool,
+    pub remembered: bool,
+    pub last_success: Option<String>,
+    pub error: Option<String>,
+    pub review: Option<String>,
+    pub revision: Option<String>,
+}
+
 pub const MOBILE_PRODUCT_SYNC_DOCUMENTS: &[&str] = &[
     "stylePacks",
     "dictionary",

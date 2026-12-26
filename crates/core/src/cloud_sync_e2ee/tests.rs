@@ -875,6 +875,7 @@ impl Fixture {
                 github_client_id: CLIENT.into(),
                 mobile_product_whitelist,
             },
+            crate::cloud_sync_e2ee::object_store::open_target,
             marketplace.clone(),
             local,
             data.clone(),
@@ -907,6 +908,7 @@ impl Fixture {
                 github_client_id: CLIENT.into(),
                 mobile_product_whitelist: false,
             },
+            crate::cloud_sync_e2ee::object_store::open_target,
             self.marketplace.clone(),
             self.local(server),
             self.data.clone(),
@@ -3045,3 +3047,5 @@ async fn public_verified_account_facade_does_not_enable_or_authenticate_full_syn
     assert!(fixture.marketplace.verified_sync_account().await.is_err());
     assert_eq!(server.state.lock().unwrap().requests, requests);
 }
+
+mod external;
