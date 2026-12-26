@@ -585,10 +585,13 @@ async fn materialized_preference_receipt_invalidates_ui_once() {
     fixture.service.shutdown().await;
 }
 
+fn client_cache_filename() -> String {
+    use sha2::{Digest, Sha256};
+    format!("{}.enc", hex::encode(Sha256::digest(b"device\0client")))
+}
+
 #[tokio::test]
 async fn earlier_client_cache_is_never_consent_and_local_extensions_survive_v2_reset() {
-    use sha2::{Digest, Sha256};
-
     let server = Server::start().await;
     let fixture = Fixture::new(&server).await;
     let local = fixture.local(&server);
@@ -597,10 +600,7 @@ async fn earlier_client_cache_is_never_consent_and_local_extensions_survive_v2_r
         .write("device", "local-preferences", original.clone())
         .await
         .unwrap();
-    let legacy = fixture.root.join("protected").join(format!(
-        "{}.enc",
-        hex::encode(Sha256::digest(b"device\0client"))
-    ));
+    let legacy = fixture.root.join("protected").join(client_cache_filename());
     let old_bytes = b"opaque previous client state";
     crate::fs_ops::write(&legacy, old_bytes).unwrap();
     assert!(!local.initialized().unwrap());
@@ -620,9 +620,38 @@ async fn earlier_client_cache_is_never_consent_and_local_extensions_survive_v2_r
     assert_eq!(actual, original);
 }
 
+fn cache_snapshot(
+    dir: &std::path::Path,
+) -> std::collections::BTreeMap<std::ffi::OsString, Vec<u8>> {
+    crate::fs_ops::read_dir(dir)
+        .unwrap()
+        .map(|entry| {
+            let entry = entry.unwrap();
+            (
+                entry.file_name(),
+                crate::fs_ops::read(entry.path()).unwrap(),
+            )
+        })
+        .collect()
+}
+
+fn isolated_cache(protected: &std::path::Path) -> Option<std::path::PathBuf> {
+    crate::fs_ops::read_dir(protected)
+        .unwrap()
+        .map(Result::unwrap)
+        .find(|item| item.file_name().to_string_lossy().starts_with("isolated-cloud-"))
+        .map(|entry| entry.path())
+}
+
 #[tokio::test]
 async fn damaged_remote_cache_can_be_isolated_without_clearing_device_data_or_restore_evidence() {
-    for missing_key in [false, true] {
+    for record in [
+        "client",
+        "last-seen-revision",
+        "baseline",
+        "pending",
+        "missing-key",
+    ] {
         let server = Server::start().await;
         let fixture = Fixture::new(&server).await;
         fixture.prepare().await;
@@ -630,16 +659,18 @@ async fn damaged_remote_cache_can_be_isolated_without_clearing_device_data_or_re
         let cache = protected.join("cloud-v2");
         let old = protected.join("old-client.enc");
         crate::fs_ops::write(&old, b"legacy ciphertext").unwrap();
-        if missing_key {
-            fixture.vault.secrets.lock().unwrap().clear();
-        } else {
-            let path = crate::fs_ops::read_dir(&cache)
-                .unwrap()
-                .next()
-                .unwrap()
-                .unwrap()
-                .path();
-            crate::fs_ops::write(path, b"damaged cache").unwrap();
+        let account =
+            LocalStorage::account_namespace(&server.origin, AuthMode::Github, OWNER).unwrap();
+        // Exercise each record independently. Directory iteration order varies by filesystem.
+        match record {
+            "missing-key" => fixture.vault.secrets.lock().unwrap().clear(),
+            "client" => crate::fs_ops::write(cache.join(client_cache_filename()), b"damaged cache")
+                .unwrap(),
+            _ => fixture
+                .local(&server)
+                .write(&account, record, "invalid document")
+                .await
+                .unwrap(),
         }
         let restarted = fixture.reopen(&server);
         let failure = restarted
@@ -647,6 +678,9 @@ async fn damaged_remote_cache_can_be_isolated_without_clearing_device_data_or_re
             .await
             .unwrap_err();
         assert_eq!(failure.message, "recovery_required");
+        // Preparing a connection can save a fresh encrypted client envelope.
+        // Reset must preserve the complete directory from this point onward.
+        let before = cache_snapshot(&cache);
         fixture.data.fail_restore.store(true, Ordering::Release);
         assert!(restarted.reset_local_state().await.is_err());
         assert!(cache.exists());
@@ -656,21 +690,44 @@ async fn damaged_remote_cache_can_be_isolated_without_clearing_device_data_or_re
         assert!(locked.reset_local_state().await.is_err());
         assert!(cache.exists());
         fixture.vault.deny.store(false, Ordering::Release);
-        let status = restarted.reset_local_state().await.unwrap();
+        let status = fixture.reopen(&server).reset_local_state().await.unwrap();
         assert!(!status.enabled && !status.key_remembered);
         assert!(status.consent_version.is_none());
         assert_eq!(crate::fs_ops::read(&old).unwrap(), b"legacy ciphertext");
         assert!(!cache.exists());
-        assert!(crate::fs_ops::read_dir(&protected).unwrap().any(|item| item
-            .unwrap()
-            .file_name()
-            .to_string_lossy()
-            .starts_with("isolated-cloud-")));
+        let isolated = isolated_cache(&protected)
+            .unwrap_or_else(|| panic!("missing isolated cache for {record}"));
+        assert!(
+            cache_snapshot(&isolated) == before,
+            "changed evidence for {record}"
+        );
         let after = fixture.reopen(&server);
         let next = after.prepare_enable(CONSENT_VERSION.into()).await.unwrap();
         assert_eq!(next.next_step, EnableStep::Create);
         assert!(server.state.lock().unwrap().puts.is_empty());
     }
+}
+
+#[tokio::test]
+async fn reset_preserves_orphaned_account_state_when_client_is_missing() {
+    let server = Server::start().await;
+    let fixture = Fixture::new(&server).await;
+    fixture.prepare().await;
+    let protected = fixture.root.join("protected");
+    let cache = protected.join("cloud-v2");
+    let account = LocalStorage::account_namespace(&server.origin, AuthMode::Github, OWNER).unwrap();
+    fixture
+        .local(&server)
+        .write(&account, "pending", "orphan")
+        .await
+        .unwrap();
+    crate::fs_ops::remove_file(cache.join(client_cache_filename())).unwrap();
+    let before = cache_snapshot(&cache);
+    assert!(!before.is_empty());
+    fixture.reopen(&server).reset_local_state().await.unwrap();
+    assert!(!cache.exists());
+    assert!(cache_snapshot(&isolated_cache(&protected).unwrap()) == before);
+    fixture.service.shutdown().await;
 }
 
 #[tokio::test]
@@ -697,6 +754,7 @@ async fn reset_forgets_unlock_key_and_live_session_without_signing_out() {
     assert!(!status.enabled && !status.key_remembered);
     assert!(status.vault_id.is_none() && status.remote_revision.is_none());
     assert!(!has_unlock_key());
+    assert!(isolated_cache(&fixture.root.join("protected")).is_none());
     assert!(!fixture.local(&server).initialized().unwrap());
     assert_eq!(
         fixture

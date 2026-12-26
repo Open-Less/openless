@@ -535,8 +535,7 @@ impl EncryptedSyncService {
                 Ok(Some(settings)) if settings.version == PROTOCOL_VERSION => {
                     runtime.settings = settings;
                 }
-                Ok(None) => {}
-                Ok(Some(_)) => damaged = true,
+                Ok(_) => damaged = true,
                 Err(failure) if failure.message == "recovery_required" => damaged = true,
                 Err(failure) => return Err(failure),
             }
@@ -547,6 +546,17 @@ impl EncryptedSyncService {
                     return Err(failure);
                 }
                 damaged = true;
+            }
+            // The client and pending upload can both be readable while the
+            // rollback marker or merge base is damaged. Validate those records
+            // before removing the cache, including after a cold restart.
+            if !damaged && runtime.settings.owner_id.is_some() {
+                if let Err(failure) = self.validate_reset_cache(&runtime).await {
+                    if failure.message != "recovery_required" {
+                        return Err(failure);
+                    }
+                    damaged = true;
+                }
             }
             self.0.local.reset(damaged).await?;
             *runtime = Runtime {
@@ -559,6 +569,17 @@ impl EncryptedSyncService {
         .await;
         self.finish(&mut runtime, &result);
         result.map(|()| self.status())
+    }
+
+    async fn validate_reset_cache(&self, runtime: &Runtime) -> SyncResult<()> {
+        let local = &self.0.local;
+        local
+            .read::<Revision>(&self.storage_owner(runtime)?, "last-seen-revision")
+            .await?;
+        local
+            .read::<Baseline>(&self.image_owner(runtime)?, "baseline")
+            .await?;
+        Ok(())
     }
 
     pub(super) async fn forget_unlock_material(&self, runtime: &Runtime) -> SyncResult<()> {
