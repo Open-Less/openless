@@ -478,17 +478,30 @@ final class RecordingMockKeyboardContext: KeyboardVoiceContextProviding {
   var hasFullAccess: Bool = true
   var insertedTexts: [String] = []
   var deletedCount: Int = 0
+  var documentIdentifier: String
+  var beforeHashOverride: String?
+  var afterHashOverride: String?
   var hostBundleHint: String?
   private let trackContext: Bool
   private var beforeBuffer: String = ""
 
-  init(hostBundleHint: String? = "com.apple.mobilenotes", trackContext: Bool = false) {
+  init(
+    documentIdentifier: String = "doc-stress-1",
+    hostBundleHint: String? = "com.apple.mobilenotes",
+    trackContext: Bool = false
+  ) {
+    self.documentIdentifier = documentIdentifier
     self.hostBundleHint = hostBundleHint
     self.trackContext = trackContext
   }
 
   func currentInputTarget() -> InputTarget {
-    InputTarget(documentIdentifier: "doc-stress-1", beforeHash: "a1", afterHash: "b2", hostBundleHint: hostBundleHint)
+    InputTarget(
+      documentIdentifier: documentIdentifier,
+      beforeHash: beforeHashOverride ?? "a1",
+      afterHash: afterHashOverride ?? "b2",
+      hostBundleHint: hostBundleHint
+    )
   }
   func currentBeforeContext() -> String? { trackContext ? beforeBuffer : nil }
   func currentAfterContext() -> String? { nil }

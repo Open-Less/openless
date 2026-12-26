@@ -106,6 +106,11 @@ final class KeyboardVoiceCoordinator: ObservableObject {
   private(set) var isSuspended = false
   private var needsPendingInsertionCheck = true
   private var retryDraft: InsertionRequest?
+  private var suspendedRecoveryDraft: InsertionRequest?
+  /// Session ID of a `polishFailed` draft originated by this exact unbroken foreground keyboard
+  /// session. Cleared on deactivation/suspension so restored drafts never gain fake `active`.
+  private var liveRecoverySessionID: UUID?
+  private var liveCaptureSessionID: UUID?
   private var pendingFinishAfterPrepare = false
   private var lastSyncedDefaultTranslation: String?
   private var pendingLocalOverrideStyleID: String?
@@ -222,6 +227,9 @@ final class KeyboardVoiceCoordinator: ObservableObject {
   /// (for example while switching to Main App) to prevent `0xDEAD10CC` SQLite file-lock kills.
   func prepareForExtensionSuspension() {
     isSuspended = true
+    liveCaptureSessionID = nil
+    liveRecoverySessionID = nil
+    suspendedRecoveryDraft = nil
     stopObservingDarwinNotifications()
     stopTimers()
     if activeChannel == .none && phase == .preparing {
@@ -233,6 +241,9 @@ final class KeyboardVoiceCoordinator: ObservableObject {
 
   func deactivate() {
     isSuspended = true
+    liveCaptureSessionID = nil
+    liveRecoverySessionID = nil
+    suspendedRecoveryDraft = nil
     stopObservingDarwinNotifications()
     stopTimers()
     switch activeChannel {
@@ -408,24 +419,27 @@ final class KeyboardVoiceCoordinator: ObservableObject {
 
   func startVoice(mode: VoiceIntentMode? = nil, targetLanguage: String? = nil) async {
     guard !isSuspended, !phase.isBusy else { return }
-    dismissRecovery()
+    let existingRecoveryDraft: InsertionRequest? = {
+      if case .polishFailed(let draft) = phase { return draft }
+      return nil
+    }()
     guard let contextProvider else { return }
     guard contextProvider.hasFullAccess else {
-      failVoice("请在系统设置中开启完全访问以使用语音输入")
+      failVoiceBeforeStart("请在系统设置中开启完全访问以使用语音输入", preserving: existingRecoveryDraft)
       return
     }
     guard let mailbox = mailboxProvider() else {
-      failVoice(ContractError.unavailable.localizedDescription)
+      failVoiceBeforeStart(ContractError.unavailable.localizedDescription, preserving: existingRecoveryDraft)
       return
     }
     guard capabilities.hasActiveProvider else {
-      failVoice("请先在主应用中启用语音识别服务")
+      failVoiceBeforeStart("请先在主应用中启用语音识别服务", preserving: existingRecoveryDraft)
       return
     }
 
     let resolvedMode = mode ?? activeMode
     if resolvedMode == .translation && !capabilities.canTranslate {
-      failVoice("请先在主应用中配置翻译模型")
+      failVoiceBeforeStart("请先在主应用中配置翻译模型", preserving: existingRecoveryDraft)
       return
     }
     let resolvedTargetLanguage: String?
@@ -450,7 +464,9 @@ final class KeyboardVoiceCoordinator: ObservableObject {
       inputTarget: inputTarget
     )
 
+    suspendedRecoveryDraft = existingRecoveryDraft
     activeIntent = intent
+    liveCaptureSessionID = intent.sessionID
     partialText = ""
     audioLevel = 0
     elapsedSeconds = 0
@@ -625,10 +641,11 @@ final class KeyboardVoiceCoordinator: ObservableObject {
   }
 
   private func cancelVoice(preserveStagedAudio: Bool) async {
+    guard phase.isBusy else { return }
     let previousChannel = activeChannel
     let previousIntent = activeIntent
-    let draft = retryDraft
-    resetVoiceState(to: draft.map(VoicePhase.polishFailed) ?? .idle)
+    let restoredDraft = restorableRecoveryDraft()
+    resetVoiceState(to: restoredDraft.map(VoicePhase.polishFailed) ?? .idle)
 
     if previousChannel == .webView, let previousIntent {
       await capturePort?.cancel(sessionID: previousIntent.sessionID)
@@ -671,29 +688,58 @@ final class KeyboardVoiceCoordinator: ObservableObject {
 
     do {
       let resolution = try mailbox.resolveAndClaimPendingInsertion(
-        for: currentTarget, sessionID: activeIntent?.sessionID, allowSameHostFallback: true
+        for: currentTarget,
+        sessionID: activeIntent?.sessionID,
+        liveSessionID: liveCaptureSessionID ?? liveRecoverySessionID,
+        allowSameHostFallback: true
       )
-      defer { needsPendingInsertionCheck = (try? mailbox.hasPendingInsertion()) != false }
       switch resolution {
       case .claimed(let request):
         insert(request.text, sessionID: request.sessionID, target: currentTarget, using: contextProvider)
         try? mailbox.acknowledgeInsertion(request.id)
+        needsPendingInsertionCheck = false
         return true
       case .polishFailed(let draft):
+        let isLiveOrigin = liveCaptureSessionID == draft.sessionID || liveRecoverySessionID == draft.sessionID
+        liveRecoverySessionID = isLiveOrigin ? draft.sessionID : nil
         resetVoiceState(to: .polishFailed(draft))
+        needsPendingInsertionCheck = true
         return true
       case .targetChanged:
+        needsPendingInsertionCheck = false
         failVoice("输入框已切换，未插入语音文本")
       case .none:
         if let retryDraft, let intent = activeIntent,
            Date().timeIntervalSince(intent.createdAt) > VoiceIPCCommand.lifetime,
            !isHostProcessing(intent.sessionID),
-           let saved = try mailbox.polishDraft(retryDraft.id) {
+           let saved = try mailbox.polishDraft(retryDraft.id),
+           saved.target.acceptsDelivery(
+             to: currentTarget,
+             allowReturn: true,
+             active: isLiveRecoverySession(for: saved)
+           ) {
           resetVoiceState(to: .polishFailed(saved))
+          needsPendingInsertionCheck = true
           return true
         }
+        if case .polishFailed(let shownDraft) = phase {
+          let stillValid = (try? mailbox.polishDraft(shownDraft.id)) != nil
+            && shownDraft.target.acceptsDelivery(
+              to: currentTarget,
+              allowReturn: true,
+              active: isLiveRecoverySession(for: shownDraft)
+            )
+          if stillValid {
+            needsPendingInsertionCheck = true
+          } else {
+            resetVoiceState(to: .idle)
+            needsPendingInsertionCheck = false
+          }
+        } else {
+          needsPendingInsertionCheck = false
+        }
       case .waitingForOtherHost:
-        break
+        needsPendingInsertionCheck = false
       }
     } catch {
       // A busy App Group database must not permanently disable the fast path.
@@ -722,8 +768,8 @@ final class KeyboardVoiceCoordinator: ObservableObject {
     guard case .polishFailed(let draft) = phase else { return }
     if let mailbox = mailboxProvider() {
       try? mailbox.discardInsertion(draft.id)
-      needsPendingInsertionCheck = (try? mailbox.hasPendingInsertion()) != false
     }
+    needsPendingInsertionCheck = false
     resetVoiceState(to: .idle)
   }
 
@@ -731,14 +777,16 @@ final class KeyboardVoiceCoordinator: ObservableObject {
     guard !isSuspended, case .polishFailed(let draft) = phase,
           let contextProvider, let mailbox = mailboxProvider() else { return }
     let target = contextProvider.currentInputTarget(includeHostBundle: true)
+    let sessionID = isLiveRecoverySession(for: draft) ? draft.sessionID : nil
     do {
-      guard let request = try mailbox.claimInsertion(draft.id, target: target) else {
+      guard let request = try mailbox.claimInsertion(draft.id, target: target, sessionID: sessionID) else {
+        if tryDeliverPendingInsertions() { return }
         failVoice("输入框已切换，未插入语音文本")
         return
       }
       insert(request.rawText, sessionID: request.sessionID, target: target, using: contextProvider)
       try? mailbox.acknowledgeInsertion(request.id)
-      needsPendingInsertionCheck = (try? mailbox.hasPendingInsertion()) != false
+      needsPendingInsertionCheck = false
     } catch {
       showTransientBanner("暂时无法读取原文，请重试")
     }
@@ -748,8 +796,9 @@ final class KeyboardVoiceCoordinator: ObservableObject {
     guard !isSuspended, case .polishFailed(let draft) = phase,
           let original = draft.retryIntent, let mailbox = mailboxProvider(),
           let target = contextProvider?.currentInputTarget(includeHostBundle: true) else { return }
-    guard draft.target.acceptsDelivery(to: target, allowReturn: true, active: false) else {
-      dismissRecovery()
+    let isLiveSession = isLiveRecoverySession(for: draft)
+    guard draft.target.acceptsDelivery(to: target, allowReturn: true, active: isLiveSession) else {
+      resetVoiceState(to: .idle)
       failVoice("输入框已切换，未插入语音文本")
       return
     }
@@ -760,6 +809,7 @@ final class KeyboardVoiceCoordinator: ObservableObject {
     let command = VoiceIPCCommand(action: .retryPolish, intent: intent, retryInsertionID: draft.id)
     retryDraft = draft
     activeIntent = intent
+    liveCaptureSessionID = intent.sessionID
     phase = .processing
     let state = await probeHost()
     guard activeIntent?.sessionID == intent.sessionID, !isSuspended else { return }
@@ -1111,7 +1161,8 @@ final class KeyboardVoiceCoordinator: ObservableObject {
       // The user released the hold while waiting for the original host.
       // Don't start a fresh microphone after sending that host a cancellation.
       if self.pendingFinishAfterPrepare {
-        self.resetVoiceState(to: .idle)
+        let restored = self.restorableRecoveryDraft()
+        self.resetVoiceState(to: restored.map(VoicePhase.polishFailed) ?? .idle)
         return
       }
       if self.captureStrategy == .pipHostOnly {
@@ -1128,6 +1179,7 @@ final class KeyboardVoiceCoordinator: ObservableObject {
         inputTarget: intent.inputTarget
       )
       self.activeIntent = fallbackIntent
+      self.liveCaptureSessionID = fallbackIntent.sessionID
       if let capturePort = self.capturePort {
         let available = await capturePort.isAvailable
         guard self.isPreparing(fallbackIntent), self.activeChannel == .none else { return }
@@ -1295,10 +1347,14 @@ final class KeyboardVoiceCoordinator: ObservableObject {
     // The global idle status may be left over from startup or the previous recording.
     // Only a status for this request can advance or reset it.
     guard status.sessionID == expectedSession else {
-      if retryDraft != nil, activeChannel == .coldHostLaunch, status.phase == .idle,
-         let request = activeIntent, status.updatedAt >= request.createdAt,
-         !tryDeliverPendingInsertions() {
-        failVoice("润色未完成，原文已保留")
+      if status.phase == .idle,
+         let request = activeIntent,
+         status.updatedAt >= request.createdAt
+      {
+        if tryDeliverPendingInsertions() { return }
+        if retryDraft != nil, activeChannel == .coldHostLaunch {
+          failVoice("润色未完成，原文已保留")
+        }
       }
       return
     }
@@ -1502,11 +1558,49 @@ final class KeyboardVoiceCoordinator: ObservableObject {
     localTranscribeTask = nil
   }
 
+  private func isLiveRecoverySession(for draft: InsertionRequest) -> Bool {
+    !isSuspended && liveRecoverySessionID == draft.sessionID
+  }
+
+  private func restorableRecoveryDraft() -> InsertionRequest? {
+    guard let candidate = retryDraft ?? suspendedRecoveryDraft,
+          let mailbox = mailboxProvider(),
+          let saved = try? mailbox.polishDraft(candidate.id) else { return nil }
+    if let target = contextProvider?.currentInputTarget(includeHostBundle: true) {
+      let valid = saved.target.acceptsDelivery(
+        to: target,
+        allowReturn: true,
+        active: isLiveRecoverySession(for: saved)
+      )
+      guard valid else { return nil }
+    }
+    return saved
+  }
+
+  private func failVoiceBeforeStart(_ message: String, preserving draft: InsertionRequest?) {
+    if let draft {
+      phase = .polishFailed(draft)
+      showTransientBanner(message)
+    } else {
+      failVoice(message)
+    }
+  }
+
   private func resetVoiceState(to nextPhase: VoicePhase) {
     stopTimers()
     pendingFinishAfterPrepare = false
     activeIntent = nil
+    liveCaptureSessionID = nil
     retryDraft = nil
+    suspendedRecoveryDraft = nil
+    if case .polishFailed(let draft) = nextPhase {
+      if liveRecoverySessionID != draft.sessionID {
+        liveRecoverySessionID = nil
+      }
+      needsPendingInsertionCheck = true
+    } else {
+      liveRecoverySessionID = nil
+    }
     activeChannel = .none
     audioLevel = 0
     elapsedSeconds = 0
@@ -1515,7 +1609,7 @@ final class KeyboardVoiceCoordinator: ObservableObject {
   }
 
   private func failVoice(_ message: String) {
-    if let draft = retryDraft, let saved = try? mailboxProvider()?.polishDraft(draft.id) {
+    if let saved = restorableRecoveryDraft() {
       resetVoiceState(to: .polishFailed(saved))
     } else {
       resetVoiceState(to: .failed(message))

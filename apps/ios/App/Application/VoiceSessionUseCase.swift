@@ -109,6 +109,7 @@ final class VoiceSessionUseCase: ObservableObject {
   private let permissions: (any PermissionPort)?
 
   private var activeIntent: KeyboardVoiceIntent?
+  private var activeSessionFromKeyboard = false
   private var isForeground = true
   private var isInBackground = false
   private var lastStatusPublishAt = Date.distantPast
@@ -596,6 +597,7 @@ final class VoiceSessionUseCase: ObservableObject {
     activeProcessingBackgroundRelease = nil
     activeSessionID = nil
     activeIntent = nil
+    activeSessionFromKeyboard = false
     activeAuxiliarySessionID = nil
     cancellingSessionID = nil
     captureOwnerID = nil
@@ -696,7 +698,7 @@ final class VoiceSessionUseCase: ObservableObject {
     guard !isClosed, !command.isExpired(), command.sessionID == command.intent.sessionID else { return nil }
     switch command.action {
     case .startPiP:
-      return await beginCapture(command.intent)
+      return await beginCapture(command.intent, fromKeyboard: true)
     case .stopPiP:
       guard activeSessionID == command.sessionID else { return nil }
       if isPreparing(command.sessionID) {
@@ -733,7 +735,7 @@ final class VoiceSessionUseCase: ObservableObject {
     case .retryPolish:
       return await retryPolish(command)
     case .processStagedAudio:
-      return await beginStagedAudio(command)
+      return await beginStagedAudio(command, fromKeyboard: true)
     }
   }
 
@@ -760,10 +762,14 @@ final class VoiceSessionUseCase: ObservableObject {
   }
 
   func startSession(intent: KeyboardVoiceIntent) async {
-    await beginCapture(intent)?.value
+    await beginCapture(intent, fromKeyboard: false)?.value
   }
 
-  private func reserve(_ intent: KeyboardVoiceIntent, phase next: VoicePhase) async -> Bool {
+  private func reserve(
+    _ intent: KeyboardVoiceIntent,
+    phase next: VoicePhase,
+    fromKeyboard: Bool = false
+  ) async -> Bool {
     guard !isClosed, !cancelledNativeTranscribeSessions.contains(intent.sessionID) else { return false }
     if phase.isBusy {
       // A newly admitted recording takes ownership even if a previous provider
@@ -781,6 +787,7 @@ final class VoiceSessionUseCase: ObservableObject {
     }
     activeSessionID = intent.sessionID
     activeIntent = intent
+    activeSessionFromKeyboard = fromKeyboard
     partialText = ""
     liveLevel = 0
     elapsedSeconds = 0
@@ -790,8 +797,11 @@ final class VoiceSessionUseCase: ObservableObject {
     return true
   }
 
-  private func beginCapture(_ intent: KeyboardVoiceIntent) async -> Task<Void, Never>? {
-    guard await reserve(intent, phase: .preparing) else { return nil }
+  private func beginCapture(
+    _ intent: KeyboardVoiceIntent,
+    fromKeyboard: Bool = false
+  ) async -> Task<Void, Never>? {
+    guard await reserve(intent, phase: .preparing, fromKeyboard: fromKeyboard) else { return nil }
     scheduleCaptureWatchdog(id: intent.sessionID, phase: .preparing, seconds: 8)
     return Task { @MainActor in
       guard isPreparing(intent.sessionID) else { return }
@@ -1025,12 +1035,19 @@ final class VoiceSessionUseCase: ObservableObject {
   private func retryPolish(_ command: VoiceIPCCommand) async -> Task<Void, Never>? {
     let intent = command.intent
     guard !isClosed, !cancelledNativeTranscribeSessions.contains(intent.sessionID) else { return nil }
-    guard !phase.isBusy, let id = command.retryInsertionID,
+    guard let id = command.retryInsertionID,
           let draft = try? mailbox.polishDraft(id), let original = draft.retryIntent,
           original.mode == intent.mode, original.stylePackID == intent.stylePackID,
-          original.targetLanguage == intent.targetLanguage, draft.target == intent.inputTarget,
-          await reserve(intent, phase: .processing) else {
-      reportStagedAudioFailure(command.sessionID, error: "原文已保留，请在历史中重试")
+          original.targetLanguage == intent.targetLanguage, draft.target == intent.inputTarget else {
+      if !phase.isBusy {
+        reportStagedAudioFailure(command.sessionID, error: "原文已保留，请在历史中重试")
+      }
+      return nil
+    }
+    guard await reserve(intent, phase: .processing, fromKeyboard: true) else {
+      if !phase.isBusy {
+        reportStagedAudioFailure(command.sessionID, error: "原文已保留，请在历史中重试")
+      }
       return nil
     }
     let endProcessing = background?.begin(onExpiration: { [weak self] in
@@ -1071,6 +1088,12 @@ final class VoiceSessionUseCase: ObservableObject {
           rawText: draft.rawText, finalText: result.finalText, polishApplied: true,
           polishFailed: false, historyId: draft.historyID
         ), for: intent, replacing: id)
+      } catch ContractError.invalidTransition {
+        guard !Task.isCancelled, activeSessionID == intent.sessionID, cancellingSessionID != intent.sessionID else {
+          return
+        }
+        // Draft was already claimed/inserted as original or explicitly dismissed while retry was in flight.
+        resetToIdle()
       } catch {
         guard !Task.isCancelled, activeSessionID == intent.sessionID, cancellingSessionID != intent.sessionID else {
           return
@@ -1088,7 +1111,8 @@ final class VoiceSessionUseCase: ObservableObject {
 
   private func beginStagedAudio(
     _ command: VoiceIPCCommand,
-    originalRecordedAt: Date? = nil
+    originalRecordedAt: Date? = nil,
+    fromKeyboard: Bool = false
   ) async -> Task<Void, Never>? {
     pruneRecoverableStagedAudios()
     guard let filename = command.stagedAudioFilename,
@@ -1106,7 +1130,7 @@ final class VoiceSessionUseCase: ObservableObject {
     let active = StagedAudioClip(
       intent: command.intent, filename: filename, audioURL: audioURL, recordedAt: originalRecordedAt ?? Date()
     )
-    guard await reserve(command.intent, phase: .processing) else {
+    guard await reserve(command.intent, phase: .processing, fromKeyboard: fromKeyboard) else {
       if !isClosed, activeSessionID != command.sessionID {
         if explicitlyCancelledSessions.contains(command.sessionID) {
           recovery.discard(url: audioURL)
@@ -1508,9 +1532,11 @@ final class VoiceSessionUseCase: ObservableObject {
     // Write insertion to Mailbox BEFORE updating shared-memory status so the keyboard's
     // Darwin `.insertionReady` handler claims & inserts immediately in 1 single round-trip
     // (eliminating the previous 3 sequential SQLite commits + 3 Darwin broadcasts!).
-    if !intent.inputTarget.documentIdentifier.isEmpty || intent.inputTarget.hostBundleHint != nil {
+    if intent.inputTarget.hasDeliverableTarget {
       let resolvedTarget: InputTarget
-      if intent.inputTarget.documentIdentifier.isEmpty, let host = intent.inputTarget.hostBundleHint {
+      if intent.inputTarget.documentIdentifier.isEmpty,
+         let host = intent.inputTarget.hostBundleHint, !host.isEmpty
+      {
         resolvedTarget = InputTarget(
           documentIdentifier: "host:\(host)",
           beforeHash: intent.inputTarget.beforeHash,
@@ -1540,6 +1566,12 @@ final class VoiceSessionUseCase: ObservableObject {
         }
         try mailbox.storeInsertion(insertion, replacing: draftID)
       }
+    } else if activeSessionFromKeyboard {
+      recovery.interrupt(sessionID: intent.sessionID, discard: outcome.historyId != nil)
+      failSession(outcome.historyId == nil
+        ? "无法定位当前输入框，未插入语音文本"
+        : "无法定位当前输入框，结果已保存至历史")
+      return false
     }
     resetToIdle()
     return true
@@ -1578,6 +1610,7 @@ final class VoiceSessionUseCase: ObservableObject {
     publishHostStatus(force: true)
     activeSessionID = nil
     activeIntent = nil
+    activeSessionFromKeyboard = false
     clearCapturePipeline()
     publishLiveness()
   }
@@ -1586,6 +1619,7 @@ final class VoiceSessionUseCase: ObservableObject {
     cancelPhaseTask()
     activeSessionID = nil
     activeIntent = nil
+    activeSessionFromKeyboard = false
     clearCapturePipeline()
     liveLevel = 0
     elapsedSeconds = 0

@@ -1212,4 +1212,545 @@ nonisolated struct VoiceSessionUseCaseTests {
     ))
     #expect(voice.errorMessage == ProviderFailureMessage.generic)
   }
+
+  @Test @MainActor
+  func aSuspendedRecordingCannotAuthorizeAnonymousTextInAnotherField() async throws {
+    let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let defaults = try #require(UserDefaults(suiteName: dir.lastPathComponent))
+    defer { defaults.removePersistentDomain(forName: dir.lastPathComponent) }
+    let mailbox = try Mailbox(url: dir.appendingPathComponent("mailbox.sqlite3"))
+    let context = RecordingMockKeyboardContext(documentIdentifier: "", hostBundleHint: nil)
+    let liveness = ToggleableMockLiveness()
+    let coordinator = KeyboardVoiceCoordinator(
+      mailboxProvider: { mailbox }, livenessProvider: { liveness },
+      appGroupIdentifierProvider: { nil }, defaults: defaults
+    )
+    coordinator.contextProvider = context
+    coordinator.activate()
+    defer { coordinator.deactivate() }
+    await coordinator.startVoice()
+    let start = try #require(try mailbox.consumeCommand())
+    try mailbox.writeHostStatus(VoiceHostStatus(sessionID: start.sessionID, phase: .processing))
+    coordinator.pollHostStatusNow()
+    #expect(coordinator.phase == .processing)
+    coordinator.prepareForExtensionSuspension()
+    try mailbox.storeInsertion(InsertionRequest(
+      sessionID: start.sessionID, text: "private", target: start.intent.inputTarget
+    ))
+    // Both fields expose the same surrounding hashes and no host or document ID.
+    let other = RecordingMockKeyboardContext(documentIdentifier: "", hostBundleHint: nil)
+    coordinator.contextProvider = other
+    coordinator.activate()
+    #expect(other.insertedTexts.isEmpty)
+    #expect(!coordinator.tryDeliverPendingInsertions())
+    #expect(context.insertedTexts.isEmpty)
+    #expect(coordinator.phase == .failed("输入框已切换，未插入语音文本"))
+  }
+
+  @Test @MainActor
+  func polishFailureRecoversAcrossProcessRestartPreemptsStuckProcessingAndSupportsContextOnlyTargets() async throws {
+    let suite = "openless-restart-\(UUID().uuidString)"
+    let dir = FileManager.default.temporaryDirectory.appendingPathComponent(suite)
+    let defaults = try #require(UserDefaults(suiteName: suite))
+    defer {
+      defaults.removePersistentDomain(forName: suite)
+      try? FileManager.default.removeItem(at: dir)
+    }
+    let dbURL = dir.appendingPathComponent("mailbox.sqlite3")
+
+    // Process 1: dictation finishes with polishFailed on a document target.
+    let host1 = try Mailbox(url: dbURL)
+    let context1 = RecordingMockKeyboardContext(trackContext: true)
+    context1.beforeHashOverride = InputTarget.contextHash("Draft: ")
+    let target = context1.currentInputTarget(includeHostBundle: true)
+
+    let core1 = MockCoreControlPort()
+    let staged1 = MockStagedAudioPort()
+    let voice1 = VoiceSessionUseCase(
+      core: core1, mailbox: MailboxApplicationAdapter(mailbox: host1), liveness: MockHostLivenessPort(),
+      audio: MockAudioRuntimePort(), speech: MockNativeSpeechPort(), stagedAudio: staged1
+    )
+    let firstIntent = KeyboardVoiceIntent(mode: .dictation, stylePackID: "coding", inputTarget: target)
+    let firstName = StreamingStagedAudio.filename(for: firstIntent.sessionID)
+    staged1.files[firstName] = dir.appendingPathComponent(firstName)
+    core1.handlers["processStagedAudio"] = { _ in
+      Data(#"{"rawText":"git diff --stat","polishApplied":false,"polishFailed":true,"historyId":"hist-restart"}"#.utf8)
+    }
+    await voice1.handleIPCCommand(VoiceIPCCommand(
+      action: .processStagedAudio, intent: firstIntent, stagedAudioFilename: firstName
+    ))
+    await voice1.close().value
+    host1.close(checkpoint: true)
+
+    // Process 2 (fresh Host + fresh Keyboard after restart): Keyboard restores polishFailed draft.
+    let host2 = try Mailbox(url: dbURL)
+    let keyboard2 = try Mailbox(url: dbURL)
+    let liveness2 = ToggleableMockLiveness()
+    let coordinator2 = KeyboardVoiceCoordinator(
+      mailboxProvider: { keyboard2 }, livenessProvider: { liveness2 },
+      appGroupIdentifierProvider: { nil }, defaults: defaults
+    )
+    coordinator2.contextProvider = context1
+    coordinator2.activate()
+    defer { coordinator2.deactivate() }
+
+    guard case .polishFailed(let restoredDraft) = coordinator2.phase else {
+      Issue.record("Restarted keyboard must restore pending polishFailed draft on matching target")
+      return
+    }
+    #expect(restoredDraft.rawText == "git diff --stat")
+
+    // Simulate a stuck older `.processing` session on Host 2 when retryPolish arrives.
+    let core2 = MockCoreControlPort()
+    let staged2 = MockStagedAudioPort()
+    let voice2 = VoiceSessionUseCase(
+      core: core2, mailbox: MailboxApplicationAdapter(mailbox: host2), liveness: MockHostLivenessPort(),
+      audio: MockAudioRuntimePort(), speech: MockNativeSpeechPort(), stagedAudio: staged2
+    )
+    let (stuckEntered, signalStuckEntered) = AsyncStream<Void>.makeStream()
+    let (stuckHold, releaseStuck) = AsyncStream<Void>.makeStream()
+    let stuckIntent = KeyboardVoiceIntent(
+      mode: .dictation, stylePackID: "coding", inputTarget: target,
+      createdAt: Date().addingTimeInterval(-1)
+    )
+    let stuckName = StreamingStagedAudio.filename(for: stuckIntent.sessionID)
+    staged2.files[stuckName] = dir.appendingPathComponent(stuckName)
+    core2.handlers["processStagedAudio"] = { _ in
+      signalStuckEntered.finish()
+      for await _ in stuckHold {}
+      return Data(#"{"rawText":"stale","finalText":"stale","polishApplied":false}"#.utf8)
+    }
+    try host2.writeCommand(VoiceIPCCommand(
+      action: .processStagedAudio, intent: stuckIntent, stagedAudioFilename: stuckName
+    ))
+    await voice2.processPendingIPCCommand()
+    for await _ in stuckEntered {}
+    #expect(voice2.phase == .processing)
+
+    // retryPolish preempts the stuck `.processing` session and delivers polished text via `.idle` status poll.
+    core2.handlers["polishText"] = { payload in
+      #expect(payload["text"] as? String == "git diff --stat")
+      return Data(#"{"finalText":"Run `git diff --stat`.","polishApplied":true}"#.utf8)
+    }
+    await coordinator2.retryPolish()
+    let retryCmd = try #require(try host2.consumeCommand())
+    await voice2.handleIPCCommand(retryCmd)
+    releaseStuck.finish()
+    await Task.yield()
+
+    coordinator2.pollHostStatusNow()
+    #expect(context1.insertedTexts == ["Run `git diff --stat`."])
+    #expect(coordinator2.phase == .idle)
+    #expect(try !host2.hasPendingInsertion())
+
+    // Context-hash-only target (empty documentIdentifier, nil hostBundleHint):
+    // works ONLY within the same unbroken foreground keyboard session, never gains fake active after restart.
+    let contextOnly = RecordingMockKeyboardContext(documentIdentifier: "", hostBundleHint: nil, trackContext: true)
+    contextOnly.beforeHashOverride = InputTarget.contextHash("Existing line: ")
+    contextOnly.afterHashOverride = ""
+    let ctxTarget = contextOnly.currentInputTarget(includeHostBundle: true)
+    #expect(ctxTarget.hasDeliverableTarget)
+
+    let coordinator3 = KeyboardVoiceCoordinator(
+      mailboxProvider: { keyboard2 }, livenessProvider: { liveness2 },
+      appGroupIdentifierProvider: { nil }, defaults: defaults
+    )
+    coordinator3.contextProvider = contextOnly
+    coordinator3.activate()
+
+    await coordinator3.startVoice()
+    let startCtxCmd = try #require(try host2.consumeCommand())
+    let ctxIntent = startCtxCmd.intent
+    let ctxName = StreamingStagedAudio.filename(for: ctxIntent.sessionID)
+    staged2.files[ctxName] = dir.appendingPathComponent(ctxName)
+    core2.handlers["processStagedAudio"] = { _ in
+      Data(#"{"rawText":"raw fallback","polishApplied":false,"polishFailed":true,"historyId":"hist-ctx"}"#.utf8)
+    }
+    await voice2.handleIPCCommand(VoiceIPCCommand(
+      action: .processStagedAudio, intent: ctxIntent, stagedAudioFilename: ctxName
+    ))
+    #expect(coordinator3.tryDeliverPendingInsertions())
+    guard case .polishFailed(let ctxDraft) = coordinator3.phase else {
+      Issue.record("Live foreground session must present context-only polishFailed draft")
+      return
+    }
+    // Benign textDidChange in the same unbroken session keeps recovery alive.
+    #expect(coordinator3.tryDeliverPendingInsertions())
+    #expect(coordinator3.phase == .polishFailed(ctxDraft))
+    // After deactivation/restart, the same context-only draft MUST NOT gain fake active on a new coordinator.
+    coordinator3.deactivate()
+    let coordinator4 = KeyboardVoiceCoordinator(
+      mailboxProvider: { keyboard2 }, livenessProvider: { liveness2 },
+      appGroupIdentifierProvider: { nil }, defaults: defaults
+    )
+    coordinator4.contextProvider = contextOnly
+    coordinator4.activate()
+    defer { coordinator4.deactivate() }
+    #expect(coordinator4.phase == .idle)
+    #expect(try keyboard2.claimInsertion(ctxDraft.id, target: ctxTarget, sessionID: nil) == nil)
+    // Cleanup via provable original sessionID succeeds.
+    let claimedOriginal = try keyboard2.claimInsertion(ctxDraft.id, target: ctxTarget, sessionID: ctxIntent.sessionID)
+    #expect(claimedOriginal?.rawText == "raw fallback")
+    try keyboard2.acknowledgeInsertion(ctxDraft.id)
+    #expect(try !host2.hasPendingInsertion())
+
+    // Host-only empty keyboard target (no doc ID, no context hashes):
+    // must NOT enqueue an undeliverable zombie row or hang the keyboard for 45s;
+    // must retain history/outcome and fail promptly on Host & Keyboard.
+    let emptyHostContext = RecordingMockKeyboardContext(documentIdentifier: "", hostBundleHint: "com.tencent.xin")
+    emptyHostContext.beforeHashOverride = ""
+    emptyHostContext.afterHashOverride = ""
+    let hostOnlyEmpty = emptyHostContext.currentInputTarget(includeHostBundle: true)
+    #expect(!hostOnlyEmpty.hasDeliverableTarget)
+
+    let coordinatorEmpty = KeyboardVoiceCoordinator(
+      mailboxProvider: { keyboard2 }, livenessProvider: { liveness2 },
+      appGroupIdentifierProvider: { nil }, defaults: defaults
+    )
+    coordinatorEmpty.contextProvider = emptyHostContext
+    coordinatorEmpty.activate()
+    defer { coordinatorEmpty.deactivate() }
+
+    await coordinatorEmpty.startVoice()
+    let emptyStartCmd = try #require(try host2.consumeCommand())
+    try host2.writeHostStatus(VoiceHostStatus(sessionID: emptyStartCmd.sessionID, phase: .recording))
+    coordinatorEmpty.pollHostStatusNow()
+    await coordinatorEmpty.finishVoice()
+    #expect(coordinatorEmpty.phase == .processing)
+
+    let emptyName = StreamingStagedAudio.filename(for: emptyStartCmd.sessionID)
+    staged2.files[emptyName] = dir.appendingPathComponent(emptyName)
+    core2.handlers["processStagedAudio"] = { _ in
+      Data(#"{"rawText":"empty host field","finalText":"Empty host field.","polishApplied":true,"historyId":"hist-empty"}"#.utf8)
+    }
+    await voice2.handleIPCCommand(VoiceIPCCommand(
+      action: .processStagedAudio, intent: emptyStartCmd.intent, stagedAudioFilename: emptyName
+    ))
+    #expect(voice2.lastOutcome?.finalText == "Empty host field.")
+    #expect(voice2.lastOutcome?.historyId == "hist-empty")
+    #expect(try !host2.hasPendingInsertion())
+    #expect(try host2.hostStatus()?.sessionID == emptyStartCmd.sessionID)
+    #expect(try host2.hostStatus()?.phase == .failed("无法定位当前输入框，结果已保存至历史"))
+
+    coordinatorEmpty.pollHostStatusNow()
+    #expect(coordinatorEmpty.phase == .failed("无法定位当前输入框，结果已保存至历史"))
+    #expect(emptyHostContext.insertedTexts.isEmpty)
+
+    // Legitimate in-app non-keyboard session (empty target, not admitted via keyboard IPC)
+    // still completes cleanly in `.idle` with zero mailbox insertion.
+    core2.handlers["startDictation"] = { _ in Data("{}".utf8) }
+    core2.handlers["finishDictation"] = { _ in
+      Data(#"{"rawText":"in app trial","finalText":"In-app trial.","polishApplied":true,"historyId":"hist-trial"}"#.utf8)
+    }
+    await voice2.startSession(intent: KeyboardVoiceIntent(mode: .dictation))
+    await voice2.finishSession()
+    #expect(voice2.phase == .idle)
+    #expect(voice2.errorMessage == nil)
+    #expect(voice2.lastOutcome?.finalText == "In-app trial.")
+    #expect(try !host2.hasPendingInsertion())
+  }
+
+  @Test @MainActor
+  func polishRecoverySurvivesValidationFailureQuickHoldCancelAndRetryClaimInterleaving() async throws {
+    let suite = "openless-hold-cancel-\(UUID().uuidString)"
+    let dir = FileManager.default.temporaryDirectory.appendingPathComponent(suite)
+    let defaults = try #require(UserDefaults(suiteName: suite))
+    defer {
+      defaults.removePersistentDomain(forName: suite)
+      try? FileManager.default.removeItem(at: dir)
+    }
+    let host = try Mailbox(url: dir.appendingPathComponent("mailbox.sqlite3"))
+    let keyboard = try Mailbox(url: host.databaseURL)
+    let context = RecordingMockKeyboardContext(documentIdentifier: "doc-hold-1", trackContext: true)
+    let liveness = ToggleableMockLiveness()
+    let coordinator = KeyboardVoiceCoordinator(
+      mailboxProvider: { keyboard }, livenessProvider: { liveness },
+      appGroupIdentifierProvider: { nil }, defaults: defaults
+    )
+    coordinator.contextProvider = context
+    coordinator.activate()
+    defer { coordinator.deactivate() }
+
+    let core = MockCoreControlPort()
+    let staged = MockStagedAudioPort()
+    let audio = MockAudioRuntimePort()
+    let voice = VoiceSessionUseCase(
+      core: core, mailbox: MailboxApplicationAdapter(mailbox: host), liveness: MockHostLivenessPort(),
+      audio: audio, speech: MockNativeSpeechPort(), stagedAudio: staged
+    )
+
+    let target = context.currentInputTarget(includeHostBundle: true)
+    let firstIntent = KeyboardVoiceIntent(mode: .dictation, stylePackID: "coding", inputTarget: target)
+    let firstName = StreamingStagedAudio.filename(for: firstIntent.sessionID)
+    staged.files[firstName] = dir.appendingPathComponent(firstName)
+    core.handlers["processStagedAudio"] = { _ in
+      Data(#"{"rawText":"preserve me","polishApplied":false,"polishFailed":true,"historyId":"h-hold"}"#.utf8)
+    }
+    await voice.handleIPCCommand(VoiceIPCCommand(
+      action: .processStagedAudio, intent: firstIntent, stagedAudioFilename: firstName
+    ))
+    #expect(coordinator.tryDeliverPendingInsertions())
+    guard case .polishFailed(let draft) = coordinator.phase else {
+      Issue.record("Expected polishFailed recovery draft")
+      return
+    }
+
+    // 1. Validation failure (no full access) + subsequent hold-end cancel must preserve draft.
+    context.hasFullAccess = false
+    await coordinator.startVoice()
+    #expect(coordinator.phase == .polishFailed(draft))
+    await coordinator.cancelVoice()
+    #expect(coordinator.phase == .polishFailed(draft))
+    #expect(try host.polishDraft(draft.id)?.rawText == "preserve me")
+    context.hasFullAccess = true
+
+    // 2. Quick hold start (entering `.preparing` -> `.recording`) followed by cancel restores draft without deleting it.
+    await coordinator.startVoice()
+    #expect(coordinator.phase == .preparing)
+    let startCmd = try #require(try host.consumeCommand())
+    try host.writeHostStatus(VoiceHostStatus(sessionID: startCmd.sessionID, phase: .recording))
+    coordinator.pollHostStatusNow()
+    #expect(coordinator.phase == .recording)
+
+    await coordinator.cancelVoice()
+    #expect(coordinator.phase == .polishFailed(draft))
+    #expect(try host.polishDraft(draft.id)?.rawText == "preserve me")
+    _ = try? host.consumeCommand()
+
+    // 2b. `.polishFailed` -> `.failed` transition when retrying on a switched document must NOT delete the draft;
+    //     returning to the original document restores `.polishFailed(draft)`.
+    context.documentIdentifier = "doc-other-field"
+    await coordinator.retryPolish()
+    #expect(coordinator.phase == .failed("输入框已切换，未插入语音文本"))
+    #expect(try host.polishDraft(draft.id)?.rawText == "preserve me")
+    context.documentIdentifier = "doc-hold-1"
+    #expect(coordinator.tryDeliverPendingInsertions())
+    #expect(coordinator.phase == .polishFailed(draft))
+
+    // 3. Stale retryPolish (older than active recording) must NEVER preempt the active recording or clobber hostStatus.
+    let activeStartIntent = KeyboardVoiceIntent(
+      mode: .dictation, stylePackID: "coding", inputTarget: target,
+      createdAt: Date()
+    )
+    core.handlers["startDictation"] = { _ in Data("{}".utf8) }
+    await voice.handleIPCCommand(VoiceIPCCommand(action: .startPiP, intent: activeStartIntent))
+    #expect(voice.phase == .recording)
+    #expect(audio.startCount == 1)
+    #expect(audio.cancelCount == 0)
+
+    let staleRetryIntent = KeyboardVoiceIntent(
+      mode: .dictation, stylePackID: "coding", inputTarget: target,
+      createdAt: activeStartIntent.createdAt.addingTimeInterval(-5)
+    )
+    await voice.handleIPCCommand(VoiceIPCCommand(
+      action: .retryPolish, intent: staleRetryIntent, retryInsertionID: draft.id
+    ))
+    #expect(voice.phase == .recording)
+    #expect(voice.activeSessionID == activeStartIntent.sessionID)
+    #expect(audio.cancelCount == 0)
+    #expect(try host.hostStatus()?.sessionID == activeStartIntent.sessionID)
+    #expect(try host.hostStatus()?.phase == .recording)
+
+    // 4. Newer retryPolish preempts the active recording: releases audio capture cleanly (without restarting mic)
+    //    and delivers polished text; if insertOriginal() races right after replacement, it delivers the retry result.
+    let newerRetryIntent = KeyboardVoiceIntent(
+      mode: .dictation, stylePackID: "coding", inputTarget: target,
+      createdAt: activeStartIntent.createdAt.addingTimeInterval(2)
+    )
+    core.handlers["polishText"] = { _ in
+      Data(#"{"finalText":"Preserved and polished.","polishApplied":true}"#.utf8)
+    }
+    await voice.handleIPCCommand(VoiceIPCCommand(
+      action: .retryPolish, intent: newerRetryIntent, retryInsertionID: draft.id
+    ))
+    #expect(audio.cancelCount == 1)
+    #expect(audio.startCount == 1)
+    #expect(voice.phase == .idle)
+
+    // Keyboard still displays `.polishFailed(draft)` right as user taps insertOriginal() after retry replaced draft:
+    coordinator.insertOriginal()
+    #expect(context.insertedTexts == ["Preserved and polished."])
+    #expect(coordinator.phase == .idle)
+    #expect(try !host.hasPendingInsertion())
+
+    // 5. Reverse interleaving: insertOriginal() claims draft while retryPolish is in-flight ->
+    //    original text is inserted and host finishes cleanly (`.idle`, no error) without double-inserting.
+    let secondIntent = KeyboardVoiceIntent(mode: .dictation, stylePackID: "coding", inputTarget: target)
+    let secondName = StreamingStagedAudio.filename(for: secondIntent.sessionID)
+    staged.files[secondName] = dir.appendingPathComponent(secondName)
+    core.handlers["processStagedAudio"] = { _ in
+      Data(#"{"rawText":"original wins","polishApplied":false,"polishFailed":true,"historyId":"h-race"}"#.utf8)
+    }
+    await voice.handleIPCCommand(VoiceIPCCommand(
+      action: .processStagedAudio, intent: secondIntent, stagedAudioFilename: secondName
+    ))
+    #expect(coordinator.tryDeliverPendingInsertions())
+    guard case .polishFailed(let draft2) = coordinator.phase else {
+      Issue.record("Expected second polishFailed draft")
+      return
+    }
+    let (retryEntered, signalRetryEntered) = AsyncStream<Void>.makeStream()
+    let (retryHold, releaseRetry) = AsyncStream<Void>.makeStream()
+    core.handlers["polishText"] = { _ in
+      signalRetryEntered.finish()
+      for await _ in retryHold {}
+      return Data(#"{"finalText":"Should not double-insert.","polishApplied":true}"#.utf8)
+    }
+    let inFlightRetry = KeyboardVoiceIntent(mode: .dictation, stylePackID: "coding", inputTarget: target)
+    try host.writeCommand(VoiceIPCCommand(
+      action: .retryPolish, intent: inFlightRetry, retryInsertionID: draft2.id
+    ))
+    await voice.processPendingIPCCommand()
+    for await _ in retryEntered {}
+
+    coordinator.insertOriginal()
+    #expect(context.insertedTexts.last == "original wins")
+    releaseRetry.finish()
+    try await Task.sleep(for: .milliseconds(30))
+    #expect(voice.phase == .idle)
+    #expect(voice.errorMessage == nil)
+    #expect(try !host.hasPendingInsertion())
+  }
+
+  @Test @MainActor
+  func postFinishFailuresRecoverSameTargetDraftAndUnrelatedDraftsAvoidPerKeystrokeSQLite() async throws {
+    final class EmptyDrainCapturePort: AudioCapturePort, @unchecked Sendable {
+      var isAvailable: Bool { get async { true } }
+      func start(
+        sessionID: UUID,
+        onPCM: @escaping @Sendable (Data) -> Void,
+        onLevel: @escaping @Sendable (Float) -> Void,
+        onElapsed: @escaping @Sendable (TimeInterval) -> Void,
+        onFailure: @escaping @Sendable (String) -> Void
+      ) async throws {}
+      func stopAndDrain() async -> URL? { nil }
+      func cancel() async {}
+      func cancel(sessionID: UUID) async {}
+    }
+
+    let suite = "openless-postfinish-\(UUID().uuidString)"
+    let dir = FileManager.default.temporaryDirectory.appendingPathComponent(suite)
+    let defaults = try #require(UserDefaults(suiteName: suite))
+    defer {
+      defaults.removePersistentDomain(forName: suite)
+      try? FileManager.default.removeItem(at: dir)
+    }
+    let host = try Mailbox(url: dir.appendingPathComponent("mailbox.sqlite3"))
+    let keyboard = try Mailbox(url: host.databaseURL)
+    let context = RecordingMockKeyboardContext(documentIdentifier: "doc-post-1", trackContext: true)
+    let liveness = ToggleableMockLiveness()
+    var mailboxReads = 0
+    let coordinator = KeyboardVoiceCoordinator(
+      mailboxProvider: {
+        mailboxReads += 1
+        return keyboard
+      },
+      livenessProvider: { liveness },
+      capturePort: EmptyDrainCapturePort(),
+      appGroupIdentifierProvider: { nil },
+      defaults: defaults
+    )
+    coordinator.contextProvider = context
+    coordinator.activate()
+    defer { coordinator.deactivate() }
+
+    let target = context.currentInputTarget(includeHostBundle: true)
+    let draftIntent = KeyboardVoiceIntent(mode: .dictation, stylePackID: "coding", inputTarget: target)
+    let draft = InsertionRequest(
+      sessionID: draftIntent.sessionID,
+      text: "prior raw",
+      rawText: "prior raw",
+      target: target,
+      retryIntent: draftIntent
+    )
+    try host.storeInsertion(draft)
+    #expect(coordinator.tryDeliverPendingInsertions())
+    #expect(coordinator.phase == .polishFailed(draft))
+
+    // 1. Post-finish empty/no PCM (`stopAndDrain() == nil` via WebView capture):
+    //    must recover prior same-target draft AND preserve the error banner.
+    var prefs = KeyboardPreferences()
+    prefs.captureStrategy = .webViewOnly
+    try host.writePreferences(prefs)
+    coordinator.refreshSharedState()
+
+    await coordinator.startVoice()
+    #expect(coordinator.phase == .recording)
+    await coordinator.finishVoice()
+    #expect(coordinator.phase == .polishFailed(draft))
+    #expect(coordinator.statusBanner == "未检测到有效语音，请重试")
+
+    // 2. Post-finish host processing failure: recovers prior draft AND keeps failure banner.
+    prefs.captureStrategy = .pipHostOnly
+    try host.writePreferences(prefs)
+    coordinator.refreshSharedState()
+
+    await coordinator.startVoice()
+    let startCmd = try #require(try host.consumeCommand())
+    #expect(startCmd.action == .startPiP)
+    try host.writeHostStatus(VoiceHostStatus(sessionID: startCmd.sessionID, phase: .recording))
+    coordinator.pollHostStatusNow()
+    await coordinator.finishVoice()
+    #expect(try host.consumeCommand()?.action == .stopPiP)
+    #expect(coordinator.phase == .processing)
+
+    try host.writeHostStatus(VoiceHostStatus(
+      sessionID: startCmd.sessionID,
+      phase: .failed("网络超时"),
+      errorMessage: "网络超时"
+    ))
+    coordinator.pollHostStatusNow()
+    #expect(coordinator.phase == .polishFailed(draft))
+    #expect(coordinator.statusBanner == "网络超时")
+
+    // 3. Subsequent successful delivery releases `suspendedRecoveryDraft` (a later failure does not resurrect it).
+    await coordinator.startVoice()
+    let okCmd = try #require(try host.consumeCommand())
+    #expect(okCmd.action == .startPiP)
+    try host.writeHostStatus(VoiceHostStatus(sessionID: okCmd.sessionID, phase: .recording))
+    coordinator.pollHostStatusNow()
+    await coordinator.finishVoice()
+    #expect(try host.consumeCommand()?.action == .stopPiP)
+    try host.storeInsertion(InsertionRequest(
+      sessionID: okCmd.sessionID,
+      text: "Fresh text.",
+      rawText: "fresh text",
+      target: target
+    ))
+    #expect(coordinator.tryDeliverPendingInsertions())
+    #expect(context.insertedTexts == ["Fresh text."])
+    #expect(coordinator.phase == .idle)
+
+    // Verify suspendedRecoveryDraft was released on success: a later recording failure shows `.failed`, not `draft`.
+    await coordinator.startVoice()
+    let afterOkCmd = try #require(try host.consumeCommand())
+    #expect(afterOkCmd.action == .startPiP)
+    try host.writeHostStatus(VoiceHostStatus(
+      sessionID: afterOkCmd.sessionID,
+      phase: .failed("普通错误"),
+      errorMessage: "普通错误"
+    ))
+    coordinator.pollHostStatusNow()
+    #expect(coordinator.phase == .failed("普通错误"))
+
+    // 4. Inactive unrelated draft still pending in SQLite must NOT trigger per-keystroke SQLite reads.
+    context.documentIdentifier = "doc-unrelated-typing"
+    coordinator.activate()
+    #expect(coordinator.phase == .failed("普通错误"))
+    // Clear transient failure and confirm idle typing in an unrelated document does zero SQLite reads.
+    await coordinator.startVoice()
+    let unrelatedCmd = try #require(try host.consumeCommand())
+    try host.writeHostStatus(VoiceHostStatus(sessionID: unrelatedCmd.sessionID, phase: .recording))
+    coordinator.pollHostStatusNow()
+    await coordinator.cancelVoice()
+    coordinator.activate()
+    #expect(coordinator.phase == .idle)
+    #expect(try host.hasPendingInsertion())
+    let readsBeforeTyping = mailboxReads
+    for _ in 0..<20 {
+      #expect(!coordinator.tryDeliverPendingInsertionsIfNeeded())
+    }
+    #expect(mailboxReads == readsBeforeTyping)
+  }
 }

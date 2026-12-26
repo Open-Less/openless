@@ -261,6 +261,7 @@ struct MailboxTransactionTests {
     let claimed = try mailbox.resolveAndClaimPendingInsertion(
       for: sameContextField,
       sessionID: session2,
+      liveSessionID: session2,
       allowSameHostFallback: true,
       now: now.addingTimeInterval(4)
     )
@@ -534,5 +535,360 @@ struct MailboxTransactionTests {
     print(String(format: "[IPC BENCH] SQLite read =%.2f us vs mmap read =%.2f us (%.1fx faster)", sqliteReadUs, shmReadUs, sqliteReadUs / max(0.01, shmReadUs)))
     #expect(shmWriteUs < sqliteWriteUs)
     #expect(shmReadUs < sqliteReadUs)
+  }
+
+  @Test("InputTarget deliverability agrees with acceptsDelivery and blocks cross-app or mixed-identity leakage")
+  func targetDeliverabilityAndCrossAppCounterexamples() throws {
+    let hashH = InputTarget.contextHash("Shared prefix: ")
+
+    // 1. Predicate agreement: every non-deliverable target must also be rejected by acceptsDelivery.
+    let nonDeliverable: [InputTarget] = [
+      InputTarget(documentIdentifier: ""),
+      InputTarget(documentIdentifier: "detached", beforeHash: hashH, hostBundleHint: "com.apple.mobilenotes"),
+      InputTarget(documentIdentifier: "", beforeHash: "", afterHash: "", hostBundleHint: "com.tencent.xin"),
+      InputTarget(documentIdentifier: "host:com.tencent.xin", beforeHash: "", afterHash: "", hostBundleHint: "com.tencent.xin"),
+      InputTarget(documentIdentifier: "", selectionHash: ""),
+      InputTarget(documentIdentifier: "host:", beforeHash: "", afterHash: "", hostBundleHint: nil),
+    ]
+    for target in nonDeliverable {
+      #expect(!target.hasDeliverableTarget)
+      #expect(!target.acceptsDelivery(to: target, allowReturn: true, active: true))
+    }
+
+    // Deliverable targets agree with acceptsDelivery under their valid continuity proof.
+    let docEmpty = InputTarget(documentIdentifier: "doc-real-empty")
+    #expect(docEmpty.hasDeliverableTarget)
+    #expect(docEmpty.acceptsDelivery(to: docEmpty, allowReturn: false, active: false))
+
+    // Legitimate non-draft host bridging (neither side has a real document ID, same host + context) succeeds on return.
+    let hostWithContext = InputTarget(
+      documentIdentifier: "host:com.tencent.xin",
+      beforeHash: hashH,
+      hostBundleHint: "com.tencent.xin"
+    )
+    let returnedSameHostNoDocID = InputTarget(
+      documentIdentifier: "",
+      beforeHash: hashH,
+      hostBundleHint: "com.tencent.xin"
+    )
+    #expect(hostWithContext.hasDeliverableTarget)
+    #expect(hostWithContext.acceptsDelivery(to: returnedSameHostNoDocID, allowReturn: true, active: false))
+
+    // Same-host mixed document identity (both directions) MUST reject `allowReturn` without active proof,
+    // and only accept when `active == true` (same live foreground session).
+    let notesContextOnly = InputTarget(
+      documentIdentifier: "",
+      beforeHash: hashH,
+      hostBundleHint: "com.apple.mobilenotes"
+    )
+    let notesHostSynthetic = InputTarget(
+      documentIdentifier: "host:com.apple.mobilenotes",
+      beforeHash: hashH,
+      hostBundleHint: "com.apple.mobilenotes"
+    )
+    let notesDoc1 = InputTarget(
+      documentIdentifier: "notes-doc-1",
+      beforeHash: hashH,
+      hostBundleHint: "com.apple.mobilenotes"
+    )
+    let notesDoc2 = InputTarget(
+      documentIdentifier: "notes-doc-2",
+      beforeHash: hashH,
+      hostBundleHint: "com.apple.mobilenotes"
+    )
+    // Anonymous/host-synthetic -> identified doc in same host: reject on allowReturn, allow only when active.
+    #expect(!notesContextOnly.acceptsDelivery(to: notesDoc2, allowReturn: true, active: false))
+    #expect(!notesHostSynthetic.acceptsDelivery(to: notesDoc2, allowReturn: true, active: false))
+    #expect(notesContextOnly.acceptsDelivery(to: notesDoc2, allowReturn: false, active: true))
+    // Reverse: identified doc -> anonymous/host-synthetic in same host: reject on allowReturn, allow only when active.
+    #expect(!notesDoc1.acceptsDelivery(to: notesContextOnly, allowReturn: true, active: false))
+    #expect(!notesDoc1.acceptsDelivery(to: notesHostSynthetic, allowReturn: true, active: false))
+    #expect(notesDoc1.acceptsDelivery(to: notesContextOnly, allowReturn: false, active: true))
+
+    let emptyHostPrefixContext = InputTarget(documentIdentifier: "host:", beforeHash: hashH, hostBundleHint: nil)
+    #expect(emptyHostPrefixContext.hasDeliverableTarget)
+    #expect(emptyHostPrefixContext.acceptsDelivery(to: emptyHostPrefixContext, allowReturn: false, active: true))
+    #expect(!emptyHostPrefixContext.acceptsDelivery(to: emptyHostPrefixContext, allowReturn: true, active: false))
+
+    let syntheticHostA = InputTarget(documentIdentifier: "host:com.app.a", beforeHash: hashH, hostBundleHint: nil)
+    let syntheticHostB = InputTarget(documentIdentifier: "host:com.app.b", beforeHash: hashH, hostBundleHint: nil)
+    #expect(!syntheticHostA.acceptsDelivery(to: syntheticHostB, allowReturn: true, active: true))
+
+    // 2. Cross-app & mixed-identity counterexamples for context-only draft {doc:"", host:nil, beforeHash:H}.
+    let (mailbox, dir) = try makeTempMailbox()
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let now = Date(timeIntervalSince1970: 1_700_000_000)
+
+    let contextOnlyA = InputTarget(documentIdentifier: "", beforeHash: hashH, afterHash: "", hostBundleHint: nil)
+    #expect(contextOnlyA.hasDeliverableTarget)
+    let ctxIntent = KeyboardVoiceIntent(mode: .dictation, stylePackID: "coding", inputTarget: contextOnlyA)
+    let ctxDraft = InsertionRequest(
+      sessionID: ctxIntent.sessionID,
+      text: "app A secret raw",
+      rawText: "app A secret raw",
+      target: contextOnlyA,
+      createdAt: now,
+      retryIntent: ctxIntent
+    )
+    try mailbox.storeInsertion(ctxDraft)
+
+    // Mixed identity targets (one side has doc ID or host, other side does not) must ALWAYS be rejected.
+    let mixedTargets: [InputTarget] = [
+      InputTarget(documentIdentifier: "app-b-doc", beforeHash: hashH, hostBundleHint: "com.app.b"),
+      InputTarget(documentIdentifier: "", beforeHash: hashH, hostBundleHint: "com.app.b"),
+      InputTarget(documentIdentifier: "app-b-doc", beforeHash: hashH, hostBundleHint: nil),
+    ]
+    for other in mixedTargets {
+      #expect(!contextOnlyA.acceptsDelivery(to: other, allowReturn: true, active: true))
+      #expect(!contextOnlyA.acceptsDelivery(to: other, allowReturn: true, active: false))
+      #expect(try mailbox.claimInsertion(ctxDraft.id, target: other, sessionID: ctxIntent.sessionID, now: now.addingTimeInterval(5)) == nil)
+    }
+    // Reverse mixed identity: real doc + host must not bridge into anonymous target with nil host.
+    let identifiedA = InputTarget(documentIdentifier: "doc-a", beforeHash: hashH, hostBundleHint: "com.app.a")
+    #expect(!identifiedA.acceptsDelivery(to: contextOnlyA, allowReturn: true, active: true))
+
+    // After restart (sessionID == nil, no live foreground proof), context-only draft must NEVER gain fake active.
+    mailbox.close(checkpoint: true)
+    let reopened = try Mailbox(url: mailbox.databaseURL)
+    let afterRestart = try reopened.resolveAndClaimPendingInsertion(
+      for: contextOnlyA,
+      sessionID: nil,
+      liveSessionID: nil,
+      allowSameHostFallback: true,
+      now: now.addingTimeInterval(15)
+    )
+    #expect(afterRestart == .none)
+    #expect(try reopened.claimInsertion(ctxDraft.id, target: contextOnlyA, sessionID: nil, now: now.addingTimeInterval(20)) == nil)
+    // Same-host mixed-identity recovery draft across restart (sessionID == nil) must NOT deliver to another doc.
+    let notesHostDraftIntent = KeyboardVoiceIntent(mode: .dictation, stylePackID: "coding", inputTarget: notesHostSynthetic)
+    let notesHostDraft = InsertionRequest(
+      sessionID: notesHostDraftIntent.sessionID,
+      text: "notes synthetic raw",
+      rawText: "notes synthetic raw",
+      target: notesHostSynthetic,
+      createdAt: now,
+      retryIntent: notesHostDraftIntent
+    )
+    let notesDocDraftIntent = KeyboardVoiceIntent(mode: .dictation, stylePackID: "coding", inputTarget: notesDoc1)
+    let notesDocDraft = InsertionRequest(
+      sessionID: notesDocDraftIntent.sessionID,
+      text: "notes doc1 raw",
+      rawText: "notes doc1 raw",
+      target: notesDoc1,
+      createdAt: now,
+      retryIntent: notesDocDraftIntent
+    )
+    try reopened.storeInsertion(notesHostDraft)
+    try reopened.storeInsertion(notesDocDraft)
+    #expect(try reopened.resolveAndClaimPendingInsertion(
+      for: notesDoc2, sessionID: nil, allowSameHostFallback: true, now: now.addingTimeInterval(30)
+    ) == .none)
+    #expect(try reopened.claimInsertion(notesHostDraft.id, target: notesDoc2, sessionID: nil, now: now.addingTimeInterval(30)) == nil)
+    #expect(try reopened.claimInsertion(notesDocDraft.id, target: notesContextOnly, sessionID: nil, now: now.addingTimeInterval(30)) == nil)
+    // Cleanup via provable original sessionID succeeds.
+    let sameSessionClaim = try reopened.claimInsertion(
+      ctxDraft.id,
+      target: contextOnlyA,
+      sessionID: ctxIntent.sessionID,
+      now: now.addingTimeInterval(90)
+    )
+    #expect(sameSessionClaim?.rawText == "app A secret raw")
+    try reopened.acknowledgeInsertion(ctxDraft.id, now: now.addingTimeInterval(91))
+  }
+
+  @Test("Recovery drafts survive restart with real/host identity, preserve earlier cursor drafts, and isolate retry/claim races")
+  func polishDraftRecoveryAndConcurrentClaim() throws {
+    let (mailbox, dir) = try makeTempMailbox()
+    defer { try? FileManager.default.removeItem(at: dir) }
+
+    let now = Date(timeIntervalSince1970: 1_700_000_000)
+
+    // 1. Host-bridged polishFailed draft survives process restart (close + reopen) past 60s up to 300s
+    //    without needing fake active, while rejecting a different host app with the exact same text hash.
+    let wechatTarget = InputTarget(
+      documentIdentifier: "host:com.tencent.xin",
+      beforeHash: InputTarget.contextHash("hello "),
+      afterHash: "",
+      hostBundleHint: "com.tencent.xin"
+    )
+    let otherHostSameHash = InputTarget(
+      documentIdentifier: "host:com.other.app",
+      beforeHash: InputTarget.contextHash("hello "),
+      afterHash: "",
+      hostBundleHint: "com.other.app"
+    )
+    let wechatIntent = KeyboardVoiceIntent(mode: .dictation, stylePackID: "coding", inputTarget: wechatTarget)
+    let wechatDraft = InsertionRequest(
+      sessionID: wechatIntent.sessionID,
+      text: "wechat raw",
+      rawText: "wechat raw",
+      target: wechatTarget,
+      createdAt: now,
+      retryIntent: wechatIntent
+    )
+    try mailbox.storeInsertion(wechatDraft)
+    mailbox.close(checkpoint: true)
+
+    let reopened = try Mailbox(url: mailbox.databaseURL)
+    #expect(try reopened.resolveAndClaimPendingInsertion(
+      for: otherHostSameHash,
+      sessionID: nil,
+      allowSameHostFallback: true,
+      now: now.addingTimeInterval(110)
+    ) == .none)
+    #expect(try reopened.insertion(wechatDraft.id)?.state == .pending)
+
+    let recovered = try reopened.resolveAndClaimPendingInsertion(
+      for: wechatTarget,
+      sessionID: nil,
+      allowSameHostFallback: true,
+      now: now.addingTimeInterval(120)
+    )
+    #expect(recovered == .polishFailed(wechatDraft))
+    let claimedAfterRestart = try reopened.claimInsertion(
+      wechatDraft.id,
+      target: wechatTarget,
+      sessionID: nil,
+      now: now.addingTimeInterval(125)
+    )
+    #expect(claimedAfterRestart?.rawText == "wechat raw")
+    try reopened.acknowledgeInsertion(wechatDraft.id, now: now.addingTimeInterval(126))
+
+    // 2. Same document, different cursor position (pos A vs pos B): claiming a new dictation at pos B
+    //    and polling pos B MUST NOT delete or emit targetChanged for pos A's earlier recovery draft.
+    let notesPosA = InputTarget(
+      documentIdentifier: "notes-doc-1",
+      beforeHash: InputTarget.contextHash("Paragraph A: "),
+      hostBundleHint: "com.apple.mobilenotes"
+    )
+    let notesPosB = InputTarget(
+      documentIdentifier: "notes-doc-1",
+      beforeHash: InputTarget.contextHash("Paragraph B: "),
+      hostBundleHint: "com.apple.mobilenotes"
+    )
+    let notesPosBAfter = InputTarget(
+      documentIdentifier: "notes-doc-1",
+      beforeHash: InputTarget.contextHash("Paragraph B: Fresh utterance."),
+      hostBundleHint: "com.apple.mobilenotes"
+    )
+    let posAIntent = KeyboardVoiceIntent(mode: .dictation, stylePackID: "coding", inputTarget: notesPosA)
+    let posADraft = InsertionRequest(
+      sessionID: posAIntent.sessionID,
+      text: "old pos A raw",
+      rawText: "old pos A raw",
+      target: notesPosA,
+      createdAt: now,
+      retryIntent: posAIntent
+    )
+    let freshPosB = InsertionRequest(
+      sessionID: UUID(),
+      text: "Fresh utterance.",
+      rawText: "fresh utterance",
+      target: notesPosB,
+      createdAt: now.addingTimeInterval(2),
+      retryIntent: nil
+    )
+    try reopened.storeInsertion(posADraft)
+    try reopened.storeInsertion(freshPosB)
+
+    let retrySessionID = UUID()
+    let resolvedPosB = try reopened.resolveAndClaimPendingInsertion(
+      for: notesPosB,
+      sessionID: freshPosB.sessionID,
+      allowSameHostFallback: true,
+      now: now.addingTimeInterval(3)
+    )
+    guard case .claimed(let claimedFresh) = resolvedPosB else {
+      Issue.record("Expected fresh utterance at pos B to be claimed")
+      return
+    }
+    #expect(claimedFresh.id == freshPosB.id)
+    try reopened.acknowledgeInsertion(freshPosB.id, now: now.addingTimeInterval(3.1))
+
+    // Polling after pos B insertion must neither fail with targetChanged nor retire pos A's draft.
+    #expect(try reopened.resolveAndClaimPendingInsertion(
+      for: notesPosBAfter,
+      sessionID: nil,
+      allowSameHostFallback: true,
+      now: now.addingTimeInterval(4)
+    ) == .none)
+    #expect(try reopened.insertion(posADraft.id)?.state == .pending)
+
+    // In-flight retry finishes and atomically replaces pos A's draft without invalidTransition.
+    let polishedPosA = InsertionRequest(
+      sessionID: retrySessionID,
+      text: "Polished pos A.",
+      rawText: posADraft.rawText,
+      target: notesPosA,
+      createdAt: now.addingTimeInterval(5)
+    )
+    try reopened.storeInsertion(polishedPosA, replacing: posADraft.id, now: now.addingTimeInterval(5))
+    #expect(try reopened.insertion(posADraft.id) == nil)
+
+    let claimedPolishedPosA = try reopened.resolveAndClaimPendingInsertion(
+      for: notesPosA,
+      sessionID: retrySessionID,
+      allowSameHostFallback: true,
+      now: now.addingTimeInterval(6)
+    )
+    guard case .claimed(let deliveredPosA) = claimedPolishedPosA else {
+      Issue.record("Expected polished retry result for pos A to be claimed")
+      return
+    }
+    #expect(deliveredPosA.text == "Polished pos A.")
+
+    // 3. Reverse interleaving: user claims original BEFORE retry finishes -> original succeeds,
+    //    and late storeInsertion(replacing:) is cleanly rejected without double-insert.
+    let draft2Intent = KeyboardVoiceIntent(mode: .dictation, stylePackID: "coding", inputTarget: notesPosA)
+    let draft2 = InsertionRequest(
+      sessionID: draft2Intent.sessionID,
+      text: "second raw",
+      rawText: "second raw",
+      target: notesPosA,
+      createdAt: now.addingTimeInterval(10),
+      retryIntent: draft2Intent
+    )
+    let retry2Session = UUID()
+    try reopened.storeInsertion(draft2)
+    let claimedOriginal2 = try reopened.claimInsertion(draft2.id, target: notesPosA, now: now.addingTimeInterval(12))
+    #expect(claimedOriginal2?.rawText == "second raw")
+    let latePolished2 = InsertionRequest(
+      sessionID: retry2Session,
+      text: "Late polished 2.",
+      rawText: "second raw",
+      target: notesPosA,
+      createdAt: now.addingTimeInterval(13)
+    )
+    #expect(throws: ContractError.invalidTransition) {
+      try reopened.storeInsertion(latePolished2, replacing: draft2.id, now: now.addingTimeInterval(13))
+    }
+
+    // 4. Mid-insertion crash recovery transitions `.attempting` -> `.uncertain` so restart never double-inserts
+    //    and allows a subsequent recording on the same target to claim cleanly.
+    reopened.close(checkpoint: true)
+    let afterCrash = try Mailbox(url: mailbox.databaseURL)
+    try afterCrash.recoverUncertainInsertions()
+    #expect(try afterCrash.insertion(deliveredPosA.id)?.state == .uncertain)
+
+    let nextInsertion = InsertionRequest(
+      sessionID: UUID(),
+      text: "After restart.",
+      rawText: "after restart",
+      target: notesPosA,
+      createdAt: now.addingTimeInterval(15)
+    )
+    try afterCrash.storeInsertion(nextInsertion)
+    let claimedNext = try afterCrash.resolveAndClaimPendingInsertion(
+      for: notesPosA,
+      sessionID: nextInsertion.sessionID,
+      allowSameHostFallback: true,
+      now: now.addingTimeInterval(16)
+    )
+    guard case .claimed(let delivered) = claimedNext else {
+      Issue.record("Expected post-restart insertion to claim cleanly")
+      return
+    }
+    #expect(delivered.id == nextInsertion.id)
+    #expect(delivered.text == "After restart.")
   }
 }

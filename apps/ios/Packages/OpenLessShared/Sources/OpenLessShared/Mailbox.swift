@@ -1,6 +1,20 @@
 import CSQLite
 import Foundation
 
+private extension InsertionRequest {
+  static let validAge: ClosedRange<TimeInterval> = -2...300
+  static let handoffWindow: TimeInterval = 60
+
+  func canDeliver(to destination: InputTarget, age: TimeInterval, liveSessionID: UUID?, allowReturn: Bool) -> Bool {
+    let withinWindow = age <= (retryIntent == nil ? Self.handoffWindow : Self.validAge.upperBound)
+    return target.acceptsDelivery(
+      to: destination,
+      allowReturn: withinWindow && allowReturn,
+      active: withinWindow && liveSessionID == sessionID
+    )
+  }
+}
+
 /// App Group SQLite WAL transactional mailbox shared across the Main App and Keyboard Extension.
 /// Uses an internal recursive lock to serialize handle access within a process and SQLite WAL
 /// `BEGIN IMMEDIATE` transactions for cross-process consistency.
@@ -404,7 +418,11 @@ public final class Mailbox: @unchecked Sendable {
 
   // MARK: - Transactional Insertion Claim & ACK
 
-  public func storeInsertion(_ request: InsertionRequest, replacing draftID: UUID? = nil) throws {
+  public func storeInsertion(
+    _ request: InsertionRequest,
+    replacing draftID: UUID? = nil,
+    now: Date = Date()
+  ) throws {
     guard request.text.utf8.count <= SharedContract.maxTextBytes,
           request.rawText.utf8.count <= SharedContract.maxTextBytes
     else {
@@ -416,9 +434,9 @@ public final class Mailbox: @unchecked Sendable {
     pending.ackedAt = nil
     let data = try SharedContract.encode(pending)
     if let draftID {
-      // A newer recording, manual insertion or dismissal invalidates the retry.
+      // Claiming or dismissing this draft invalidates a retry in flight.
       try transaction {
-        guard let draft = try polishDraft(draftID), draft.target == pending.target else {
+        guard let draft = try polishDraft(draftID, now: now), draft.target == pending.target else {
           throw ContractError.invalidTransition
         }
         try discardInsertion(draftID)
@@ -431,7 +449,7 @@ public final class Mailbox: @unchecked Sendable {
 
   public func polishDraft(_ id: UUID, now: Date = Date()) throws -> InsertionRequest? {
     guard let row = try insertion(id), row.state == .pending, row.retryIntent != nil,
-          (-2...300).contains(now.timeIntervalSince(row.createdAt)) else { return nil }
+          InsertionRequest.validAge.contains(now.timeIntervalSince(row.createdAt)) else { return nil }
     return row
   }
 
@@ -466,19 +484,23 @@ public final class Mailbox: @unchecked Sendable {
   }
 
   /// Atomically transitions `.pending` -> `.attempting` BEFORE UIKit calls `insertText`.
-  /// Rejects mismatched `InputTarget` documents or expired requests (> 300s) by transitioning
-  /// them to `.targetChanged`, preventing double-insertions and wrong-field insertions.
+  /// Rejects mismatched `InputTarget` documents or expired requests (> 300s). Non-draft insertions
+  /// transition to `.targetChanged` on mismatch; unexpired recovery drafts are preserved so a
+  /// wrong-app or wrong-field probe never destroys another field's draft.
   public func claimInsertion(
     _ id: UUID,
     target: InputTarget,
+    sessionID: UUID? = nil,
     now: Date = Date()
   ) throws -> InsertionRequest? {
     try transaction {
       guard var item = try insertion(id), item.state == .pending else { return nil }
       let age = now.timeIntervalSince(item.createdAt)
-      let targetValid = item.target.acceptsDelivery(to: target, allowReturn: age <= 60, active: false)
-      guard targetValid, age <= 300, age >= -2 else {
-        try updateInsertionStateLocked(id, state: .targetChanged, claimedAt: nil, ackedAt: nil)
+      let validAge = InsertionRequest.validAge.contains(age)
+      guard validAge, item.canDeliver(to: target, age: age, liveSessionID: sessionID, allowReturn: true) else {
+        if !validAge || item.retryIntent == nil {
+          try updateInsertionStateLocked(id, state: .targetChanged, claimedAt: nil, ackedAt: nil)
+        }
         return nil
       }
       try updateInsertionStateLocked(id, state: .attempting, claimedAt: now, ackedAt: nil)
@@ -512,9 +534,12 @@ public final class Mailbox: @unchecked Sendable {
 
   /// A return via another app may change the input view identifier. Keep other
   /// apps' results pending during that handoff, and claim an eligible row once.
+  /// A pending session filters results across suspension. Only an uninterrupted
+  /// foreground session can authorize a match based on context alone.
   public func resolveAndClaimPendingInsertion(
     for target: InputTarget,
     sessionID: UUID? = nil,
+    liveSessionID: UUID? = nil,
     allowSameHostFallback: Bool = false,
     now: Date = Date()
   ) throws -> PendingInsertionResolution {
@@ -557,20 +582,26 @@ public final class Mailbox: @unchecked Sendable {
           continue
         }
         let age = now.timeIntervalSince(item.createdAt)
-        guard age <= 300, age >= -2 else {
+        guard InsertionRequest.validAge.contains(age) else {
           try updateInsertionStateLocked(id, state: .targetChanged, claimedAt: nil, ackedAt: nil)
           continue
         }
 
-        if item.target.acceptsDelivery(
-          to: target, allowReturn: allowSameHostFallback && age <= 60,
-          active: sessionID == item.sessionID && age <= 60
+        let isRecoveryDraft = item.retryIntent != nil
+        if item.canDeliver(
+          to: target, age: age, liveSessionID: liveSessionID, allowReturn: allowSameHostFallback
         ) {
-          if item.retryIntent != nil { return .polishFailed(item) }
+          if isRecoveryDraft { return .polishFailed(item) }
           try updateInsertionStateLocked(id, state: .attempting, claimedAt: now, ackedAt: nil)
           item.state = .attempting
           item.claimedAt = now
           return .claimed(item)
+        }
+
+        // Preserve unexpired recovery drafts (including drafts at another cursor position,
+        // another host app, or undergoing retry) until explicit dismissal, claim, replacement, or 300s expiry.
+        if isRecoveryDraft {
+          continue
         }
 
         // If a fresh insertion is waiting for a specific host app (e.g. WeChat) while the keyboard
@@ -586,7 +617,7 @@ public final class Mailbox: @unchecked Sendable {
 
         try updateInsertionStateLocked(id, state: .targetChanged, claimedAt: nil, ackedAt: nil)
         item.state = .targetChanged
-        if latestTargetChanged == nil, age <= 60 {
+        if latestTargetChanged == nil, age <= InsertionRequest.handoffWindow {
           let belongsToActiveSession = sessionID != nil && item.sessionID == sessionID
           let sameHost = !(item.target.hostBundleHint?.isEmpty ?? true)
             && item.target.hostBundleHint == target.hostBundleHint

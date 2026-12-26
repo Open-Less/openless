@@ -424,18 +424,47 @@ public struct InputTarget: Codable, Equatable, Hashable, Sendable {
     !documentIdentifier.isEmpty && documentIdentifier != "detached" && !documentIdentifier.hasPrefix("host:")
   }
 
-  /// A host hint may bridge a missing identifier, never two different documents.
+  private var hasContextAnchor: Bool {
+    !beforeHash.isEmpty || !afterHash.isEmpty || selectionHash?.isEmpty == false
+  }
+
+  private var effectiveHostHint: String? {
+    if let host = hostBundleHint, !host.isEmpty { return host }
+    if documentIdentifier.hasPrefix("host:") {
+      let suffix = String(documentIdentifier.dropFirst(5))
+      return suffix.isEmpty ? nil : suffix
+    }
+    return nil
+  }
+
+  /// True when the target carries a real document ID or a non-detached context anchor
+  /// that `acceptsDelivery(to:allowReturn:active:)` can validate.
+  /// Returns false for empty in-app/history targets, `"detached"`, and host-only empty fields.
+  public var hasDeliverableTarget: Bool {
+    guard documentIdentifier != "detached" else { return false }
+    if hasDocumentIdentity { return true }
+    return hasContextAnchor
+  }
+
+  /// A host hint may bridge a missing identifier when neither side carries a real document ID,
+  /// never two different documents or two different hosts. Mixed document identity (one side has a
+  /// real document ID, the other does not) requires an active same-session proof, never `allowReturn`.
   /// Cursor movement and edits invalidate even a stable document identifier.
   public func acceptsDelivery(to other: InputTarget, allowReturn: Bool, active: Bool) -> Bool {
     guard beforeHash == other.beforeHash, afterHash == other.afterHash,
           selectionHash == other.selectionHash else { return false }
-    if let source = hostBundleHint, let destination = other.hostBundleHint,
-       !source.isEmpty, !destination.isEmpty, source != destination { return false }
+    let host = effectiveHostHint
+    let destination = other.effectiveHostHint
+    if let host, let destination, host != destination { return false }
     if hasDocumentIdentity && other.hasDocumentIdentity { return matchesDocument(other) }
     guard documentIdentifier != "detached", other.documentIdentifier != "detached",
-          !beforeHash.isEmpty || !afterHash.isEmpty || selectionHash != nil else { return false }
-    let sameHost = hostBundleHint?.isEmpty == false && hostBundleHint == other.hostBundleHint
-    return active || (allowReturn && sameHost)
+          hasContextAnchor, host == destination else { return false }
+    if hasDocumentIdentity != other.hasDocumentIdentity {
+      // A known document may temporarily stop exposing its identifier. A
+      // previously anonymous field cannot vouch for a newly identified one.
+      return active && (host != nil || hasDocumentIdentity)
+    }
+    return active || (allowReturn && host != nil)
   }
 
   public func matchesDocument(_ other: InputTarget) -> Bool {

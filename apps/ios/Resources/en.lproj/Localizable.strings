@@ -2368,6 +2368,8 @@
 "音频输入设备已断开，请重试。" = "Audio input device disconnected. Please try again.";
 "音频设备配置已变更，请重试。" = "Audio hardware configuration changed. Please try again.";
 "系统内存不足，录音已中止" = "Recording stopped due to low system memory.";
+"无法定位当前输入框，未插入语音文本" = "The input field could not be identified. The text was not inserted.";
+"无法定位当前输入框，结果已保存至历史" = "The input field could not be identified. The text was saved to History.";
 "输入框已切换，未插入语音文本" = "Text field changed; voice text was not inserted.";
 "主应用已停止响应，请重试" = "Main app stopped responding. Please try again.";
 "主应用录音连接中断，请重试" = "Recording connection to main app was interrupted. Please try again.";
