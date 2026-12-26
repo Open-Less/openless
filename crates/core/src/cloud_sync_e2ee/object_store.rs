@@ -65,8 +65,9 @@ impl Objects for Store {
         &'a self,
         expected: Option<&'a str>,
         body: &'a [u8],
+        permit: &'a (dyn Fn() -> bool + Sync),
     ) -> BoxFuture<'a, Result<(), StoreError>> {
-        Box::pin(Store::write(self, expected, body))
+        Box::pin(Store::write(self, expected, body, permit))
     }
 }
 
@@ -347,6 +348,7 @@ impl Store {
         &self,
         expected_version: Option<&str>,
         bytes: &[u8],
+        permit: &(dyn Fn() -> bool + Sync),
     ) -> Result<(), StoreError> {
         if bytes.is_empty() {
             return Err(Invalid);
@@ -355,9 +357,9 @@ impl Store {
             return Err(TooLarge);
         }
         if self.config.provider == Provider::GitHub {
-            return self.github_write(expected_version, bytes).await;
+            return self.github_write(expected_version, bytes, permit).await;
         }
-        put(self.request(Some(bytes), expected_version)?, false).await
+        put(self.request(Some(bytes), expected_version)?, false, permit).await
     }
 }
 
@@ -380,7 +382,16 @@ async fn get(req: RequestBuilder) -> Result<Response, StoreError> {
         .map_err(|e| if e.is_builder() { Invalid } else { Unavailable })
 }
 
-async fn put(req: RequestBuilder, github: bool) -> Result<(), StoreError> {
+async fn put(
+    req: RequestBuilder,
+    github: bool,
+    permit: &(dyn Fn() -> bool + Sync),
+) -> Result<(), StoreError> {
+    // GitHub's privacy probe can finish after a pause or disconnect request.
+    // A refusal here is known unsent, unlike cancellation after send().
+    if !permit() {
+        return Err(Cancelled);
+    }
     let res = req.send().await.map_err(|e| {
         if e.is_builder() {
             Invalid

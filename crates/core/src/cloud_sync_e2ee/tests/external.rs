@@ -740,7 +740,7 @@ mod independent_storage_interoperability {
             Ok(objects::Read::Unchanged)
         ));
         assert_eq!(
-            inspect.write(None, b"duplicate create").await,
+            inspect.write(None, b"duplicate create", &|| true).await,
             Err(objects::StoreError::Conflict)
         );
         let joined = b
@@ -756,7 +756,7 @@ mod independent_storage_interoperability {
         b.data.edit("peer-revision");
         b.service.external_sync_now().await.unwrap();
         assert_eq!(
-            inspect.write(Some(&version), &bytes).await,
+            inspect.write(Some(&version), &bytes, &|| true).await,
             Err(objects::StoreError::Conflict)
         );
         a.service.external_sync_now().await.unwrap();

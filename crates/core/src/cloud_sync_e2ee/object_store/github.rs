@@ -172,6 +172,7 @@ impl Store {
         &self,
         expected: Option<&str>,
         bytes: &[u8],
+        permit: &(dyn Fn() -> bool + Sync),
     ) -> Result<(), StoreError> {
         let mut body = serde_json::json!({"message":"Sync encrypted snapshot","branch":self.config.branch,"content":STANDARD.encode(bytes)});
         if let Some(v) = expected {
@@ -182,6 +183,7 @@ impl Store {
             self.github(self.client.put(self.target.clone()))
                 .json(&body),
             true,
+            permit,
         )
         .await
     }

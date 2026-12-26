@@ -370,7 +370,9 @@ impl EncryptedSyncService {
         }
         match target
             .store
-            .write(proposal.expected.as_deref(), &bytes)
+            .write(proposal.expected.as_deref(), &bytes, &|| {
+                self.check_external_running().is_ok()
+            })
             .await
         {
             Ok(()) | Err(StoreError::OutcomeUnknown) => {}

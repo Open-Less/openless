@@ -68,6 +68,7 @@ enum Command {
 
 fn transport_error(failure: StoreError) -> BackendError {
     error(match failure {
+        StoreError::Cancelled => "cancelled",
         StoreError::Invalid => "invalid_config",
         StoreError::Unauthorized => "unauthorized",
         StoreError::Conflict => "revision_conflict",
