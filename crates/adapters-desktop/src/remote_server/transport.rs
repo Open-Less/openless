@@ -41,7 +41,10 @@ mod assets {
 }
 
 const MAX_TOTAL_CONNECTIONS: usize = 64;
-const MAX_CONNECTIONS_PER_PEER: usize = 4;
+// Page assets can keep several HTTP/1 connections while a phone opens its socket.
+const MAX_WEBSOCKETS_PER_PEER: usize = 4;
+const MAX_CONNECTIONS_PER_PEER: usize = MAX_WEBSOCKETS_PER_PEER + 8;
+const HTTP_CONNECTION_LIFETIME: Duration = Duration::from_secs(30);
 const MAX_WS_MESSAGE_BYTES: usize = 1024 * 1024;
 const TLS_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(5);
 
@@ -96,17 +99,21 @@ struct TransportState {
     on_session: SessionCallback,
 }
 
-#[derive(Clone, Copy)]
-struct PeerIp(IpAddr);
+struct PeerLimits {
+    connections: Arc<Semaphore>,
+    websockets: Arc<Semaphore>,
+}
 
 struct ConnectionLease {
+    ip: IpAddr,
+    peer: Arc<PeerLimits>,
     _total: OwnedSemaphorePermit,
     _peer: OwnedSemaphorePermit,
 }
 
 struct ConnectionLimits {
     total: Arc<Semaphore>,
-    peers: Mutex<HashMap<IpAddr, Weak<Semaphore>>>,
+    peers: Mutex<HashMap<IpAddr, Weak<PeerLimits>>>,
 }
 
 impl ConnectionLimits {
@@ -118,19 +125,26 @@ impl ConnectionLimits {
     }
 
     fn try_acquire(&self, ip: IpAddr) -> Option<Arc<ConnectionLease>> {
+        let total = self.total.clone().try_acquire_owned().ok()?;
+        let peer = self.peer(ip);
         Some(Arc::new(ConnectionLease {
-            _total: self.total.clone().try_acquire_owned().ok()?,
-            _peer: self.peer(ip).try_acquire_owned().ok()?,
+            ip,
+            _total: total,
+            _peer: peer.connections.clone().try_acquire_owned().ok()?,
+            peer,
         }))
     }
 
-    fn peer(&self, ip: IpAddr) -> Arc<Semaphore> {
+    fn peer(&self, ip: IpAddr) -> Arc<PeerLimits> {
         let mut peers = self.peers.lock().unwrap_or_else(|e| e.into_inner());
         peers.retain(|_, peer| peer.strong_count() != 0);
         if let Some(peer) = peers.get(&ip).and_then(Weak::upgrade) {
             return peer;
         }
-        let peer = Arc::new(Semaphore::new(MAX_CONNECTIONS_PER_PEER));
+        let peer = Arc::new(PeerLimits {
+            connections: Arc::new(Semaphore::new(MAX_CONNECTIONS_PER_PEER)),
+            websockets: Arc::new(Semaphore::new(MAX_WEBSOCKETS_PER_PEER)),
+        });
         peers.insert(ip, Arc::downgrade(&peer));
         peer
     }
@@ -275,7 +289,6 @@ async fn index_handler(
 async fn ws_upgrade(
     headers: axum::http::HeaderMap,
     State(state): State<Arc<TransportState>>,
-    axum::Extension(PeerIp(peer_ip)): axum::Extension<PeerIp>,
     axum::Extension(lease): axum::Extension<Arc<ConnectionLease>>,
     ws: WebSocketUpgrade,
 ) -> impl IntoResponse {
@@ -283,23 +296,28 @@ async fn ws_upgrade(
         Ok(pair) => pair,
         Err(status) => return status.into_response(),
     };
+    let Ok(upgrade) = lease.peer.websockets.clone().try_acquire_owned() else {
+        return axum::http::StatusCode::TOO_MANY_REQUESTS.into_response();
+    };
     let on_session = Arc::clone(&state.on_session);
     let backend = Arc::clone(&state.backend);
     let shutdown = state.conn_shutdown_rx.clone();
-    let mut response =
-        ws.max_message_size(MAX_WS_MESSAGE_BYTES)
-            .on_upgrade(move |socket| async move {
-                // Keep both total and per-peer permits held through the upgraded WS lifetime.
-                let _lease = lease;
-                on_session(WsSession {
-                    socket,
-                    peer_ip,
-                    browser_cookie,
-                    backend,
-                    shutdown,
-                })
-                .await;
-            });
+    let mut response = ws
+        .max_frame_size(MAX_WS_MESSAGE_BYTES)
+        .max_message_size(MAX_WS_MESSAGE_BYTES)
+        .on_upgrade(move |socket| async move {
+            // Keep both total and per-peer permits held through the upgraded WS lifetime.
+            let peer_ip = lease.ip;
+            let _permits = (lease, upgrade);
+            on_session(WsSession {
+                socket,
+                peer_ip,
+                browser_cookie,
+                backend,
+                shutdown,
+            })
+            .await;
+        });
     if let Some(cookie) = set_cookie {
         response
             .headers_mut()
@@ -369,7 +387,6 @@ where
                     let mut closing = conn_shutdown_rx.clone();
                     let service = router
                         .clone()
-                        .layer(axum::Extension(PeerIp(peer.ip())))
                         .layer(axum::Extension(lease.clone()));
                     connections.spawn(async move {
                         let _lease = lease;
@@ -388,7 +405,8 @@ where
                         tokio::select! {
                             biased;
                             _ = closing.changed() => {},
-                            _ = builder.serve_connection_with_upgrades(io, service) => {},
+                            _ = tokio::time::timeout(HTTP_CONNECTION_LIFETIME,
+                                builder.serve_connection_with_upgrades(io, service)) => {},
                         }
                     });
                 }
@@ -428,23 +446,100 @@ mod tests {
         ))
     }
 
-    async fn http_get(
-        addr: SocketAddr,
-        path: &str,
-        connection: &str,
-        extra_headers: &str,
-    ) -> String {
-        let mut stream = tokio::net::TcpStream::connect(addr).await.unwrap();
-        let req = format!(
-            "GET {path} HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: {connection}\r\n{extra_headers}\r\n"
-        );
-        stream.write_all(req.as_bytes()).await.unwrap();
-        let mut buf = Vec::new();
-        tokio::time::timeout(Duration::from_secs(2), stream.read_to_end(&mut buf))
+    use tokio::io::{AsyncBufReadExt, BufReader};
+    use tokio_rustls::{client::TlsStream, rustls, TlsConnector};
+
+    struct Browser {
+        port: u16,
+        tls: TlsConnector,
+        ca: Vec<u8>,
+    }
+
+    impl Browser {
+        async fn start() -> (Self, RemoteServerHandle) {
+            openless_remote_tls::install_tls_crypto_provider();
+            let dir = tempfile::tempdir().unwrap();
+            let identity =
+                openless_remote_tls::load_or_create(dir.path(), &["localhost".into()]).unwrap();
+            let ca = identity.trust_cert;
+            let mut roots = rustls::RootCertStore::empty();
+            roots.add(ca.clone().into()).unwrap();
+            let config = rustls::ClientConfig::builder_with_provider(Arc::clone(
+                identity.server_config.crypto_provider(),
+            ))
+            .with_safe_default_protocol_versions()
+            .unwrap()
+            .with_root_certificates(roots)
+            .with_no_client_auth();
+            let handle = start(
+                RemoteServerConfig {
+                    port: 0,
+                    cert_dir: dir.path().into(),
+                    backend: fixture_backend(),
+                    runtime: tokio::runtime::Handle::current(),
+                },
+                |mut session| async move {
+                    tokio::select! {
+                        _ = session.socket.recv() => {},
+                        _ = session.shutdown.changed() => {},
+                    }
+                },
+            )
             .await
-            .expect("HTTP response should finish promptly")
-            .unwrap();
-        String::from_utf8_lossy(&buf).into_owned()
+            .ok()
+            .expect("remote input must start");
+            let client = Self {
+                port: handle.binding.port,
+                tls: TlsConnector::from(Arc::new(config)),
+                ca,
+            };
+            (client, handle)
+        }
+
+        async fn request(
+            &self,
+            path: &str,
+            origin: Option<&str>,
+        ) -> (String, Vec<u8>, TlsStream<tokio::net::TcpStream>) {
+            tokio::time::timeout(Duration::from_secs(5), async {
+                let tcp = tokio::net::TcpStream::connect(("127.0.0.1", self.port))
+                    .await
+                    .unwrap();
+                let mut tls = self
+                    .tls
+                    .connect("localhost".try_into().unwrap(), tcp)
+                    .await
+                    .unwrap();
+                let extra = match origin {
+                    None => "Connection: keep-alive\r\n".to_owned(),
+                    Some(origin) => format!(
+                        "Connection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\n\
+                         Sec-WebSocket-Key: {{SECRET_r17dg424}}==\r\nOrigin: {origin}\r\n"
+                    ),
+                };
+                let request = format!(
+                    "GET {path} HTTP/1.1\r\nHost: localhost:{}\r\n{extra}\r\n",
+                    self.port
+                );
+                tls.write_all(request.as_bytes()).await.unwrap();
+                tls.flush().await.unwrap();
+                let mut reader = BufReader::new(tls);
+                let mut headers = String::new();
+                while !headers.ends_with("\r\n\r\n") {
+                    assert_ne!(reader.read_line(&mut headers).await.unwrap(), 0, "{path}");
+                }
+                let headers = headers.to_ascii_lowercase();
+                let length = headers
+                    .lines()
+                    .find_map(|line| line.strip_prefix("content-length: "))
+                    .map_or(0, |size| size.parse().unwrap());
+                let mut body = vec![0; length];
+                reader.read_exact(&mut body).await.unwrap();
+                (headers, body, reader.into_inner())
+            })
+            .await
+            .expect("browser request timed out")
+        }
     }
 
     #[test]
@@ -513,80 +608,58 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn router_serves_assets_cert_routes_and_rejects_cross_origin_ws() {
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let addr = listener.local_addr().unwrap();
-        let (_tx, rx) = watch::channel(false);
-        let state = Arc::new(TransportState {
-            backend: fixture_backend(),
-            cert_der: b"dummy-der".to_vec(),
-            conn_shutdown_rx: rx,
-            on_session: Arc::new(|_| Box::pin(async {})),
-        });
-        let app = build_router(state);
-        let server = tokio::spawn(async move {
-            let limits = ConnectionLimits::new();
-            loop {
-                let Ok((tcp, peer)) = listener.accept().await else {
-                    break;
-                };
-                let lease = limits.try_acquire(peer.ip()).unwrap();
-                let service = app
-                    .clone()
-                    .layer(axum::Extension(PeerIp(peer.ip())))
-                    .layer(axum::Extension(lease));
-                tokio::spawn(async move {
-                    let _ = hyper_util::server::conn::auto::Builder::new(TokioExecutor::new())
-                        .serve_connection_with_upgrades(
-                            TokioIo::new(tcp),
-                            hyper_util::service::TowerToHyperService::new(service),
-                        )
-                        .await;
-                });
-            }
-        });
-
-        let index = http_get(addr, "/", "close", "").await;
-        assert!(index.starts_with("HTTP/1.1 200 OK"));
-        assert!(index
-            .to_ascii_lowercase()
-            .contains("cache-control: no-store"));
-        assert!(index
-            .to_ascii_lowercase()
-            .contains("__host-ol_remote_device="));
+    async fn browser_assets_and_websockets_share_a_peer_without_starvation() {
+        let (browser, handle) = Browser::start().await;
+        let paths = [
+            "/",
+            "/style.css",
+            "/app.js",
+            "/icon.png",
+            "/mic.png",
+            "/done.png",
+        ];
+        let assets =
+            futures_util::future::join_all(paths.map(|path| browser.request(path, None))).await;
+        for (headers, body, _) in &assets {
+            assert!(headers.starts_with("http/1.1 200 ok") && !body.is_empty());
+        }
+        let (headers, index, _) = &assets[0];
+        assert!(headers.contains("cache-control: no-store"));
+        assert!(headers.contains("__host-ol_remote_device="));
+        let index = std::str::from_utf8(index).unwrap();
         assert!(!index.contains("%%OL_LANG%%") && !index.contains("%%OL_DEFAULT_MODE%%"));
-
-        let css = http_get(addr, "/style.css", "close", "").await;
-        assert!(css
-            .to_ascii_lowercase()
+        assert!(assets[1]
+            .0
             .contains("content-type: text/css; charset=utf-8"));
-        assert!(css.contains(include_str!("../../../../shared/motion.css")));
+        assert!(std::str::from_utf8(&assets[1].1)
+            .unwrap()
+            .contains(include_str!("../../../../shared/motion.css")));
 
-        let cer = http_get(addr, "/cert.cer", "close", "").await;
-        assert!(cer
-            .to_ascii_lowercase()
-            .contains("application/x-x509-ca-cert"));
-        assert!(cer.ends_with("dummy-der"));
+        let origin = format!("https://localhost:{}", browser.port);
+        let mut sessions = Vec::new();
+        for _ in 0..MAX_WEBSOCKETS_PER_PEER {
+            let (response, _, socket) = browser.request("/ws", Some(&origin)).await;
+            assert!(response.starts_with("http/1.1 101 "), "{response}");
+            sessions.push(socket);
+        }
+        let (response, _, _) = browser.request("/ws", Some(&origin)).await;
+        assert!(response.starts_with("http/1.1 429 "), "{response}");
+        handle.shutdown().await;
+        drop((assets, sessions));
+    }
 
-        let mobileconfig = http_get(addr, "/cert.mobileconfig", "close", "").await;
-        assert!(mobileconfig
-            .to_ascii_lowercase()
-            .contains("application/x-apple-aspen-config"));
-        assert!(mobileconfig.contains("<plist"));
-
-        let bad_origin = http_get(
-            addr,
-            "/ws",
-            "close, Upgrade",
-            "Upgrade: websocket\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nOrigin: https://evil.example\r\n",
-        )
-        .await;
-        assert!(
-            bad_origin.starts_with("HTTP/1.1 403 Forbidden"),
-            "{bad_origin}"
-        );
-
-        server.abort();
+    #[tokio::test]
+    async fn certificate_routes_match_presented_authority_and_reject_cross_origin_ws() {
+        let (browser, handle) = Browser::start().await;
+        let (headers, body, _) = browser.request("/cert.cer", None).await;
+        assert!(headers.contains("application/x-x509-ca-cert"));
+        assert_eq!(body, browser.ca);
+        let (headers, body, _) = browser.request("/cert.mobileconfig", None).await;
+        assert!(headers.contains("application/x-apple-aspen-config"));
+        assert!(std::str::from_utf8(&body).unwrap().contains("<plist"));
+        let (headers, _, _) = browser.request("/ws", Some("https://evil.example")).await;
+        assert!(headers.starts_with("http/1.1 403 forbidden"), "{headers}");
+        handle.shutdown().await;
     }
 
     #[tokio::test]
