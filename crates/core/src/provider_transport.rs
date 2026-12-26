@@ -113,7 +113,7 @@ impl ProviderTransport for ReqwestProviderTransport {
             if cancellation.is_cancelled() {
                 return Err(ProviderTransportError::Cancelled);
             }
-            let client = crate::net::credential_http();
+            let client = crate::net::credential_http_for_url(&request.url);
             let mut builder = client.get(&request.url).timeout(request.timeout);
             for (name, value) in request.headers {
                 builder = builder.header(name, value);

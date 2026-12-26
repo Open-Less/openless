@@ -689,7 +689,7 @@ async fn validate_dashscope_probe(resolved: &ResolvedProvider) -> Result<(), Bac
         DASHSCOPE_ASR_VALIDATE_SAMPLE_URL,
         resolved.bailian_protocol,
     );
-    let response = crate::net::credential_http()
+    let response = crate::net::credential_http_for_url(&url)
         .post(url)
         .header("Authorization", format!("Bearer {api_key}"))
         .header("Content-Type", "application/json")
