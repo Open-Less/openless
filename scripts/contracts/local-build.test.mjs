@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
+import { readVersionState } from '../cicd/lib/version.mjs';
 import { REPO_ROOT } from '../cicd/lib/context.mjs';
 import { resolveLocalBuild } from '../cicd/lib/platforms/local.mjs';
 
@@ -138,10 +139,13 @@ for (const retired of [
 
 const releaseAllDryRun = captureCli(['release', 'all', '--dry-run']);
 assert.equal(releaseAllDryRun.status, 0, releaseAllDryRun.stderr);
-assert.match(releaseAllDryRun.stdout, /git tag v2\.0\.5-Beta\.2-tauri <HEAD>/);
-assert.match(releaseAllDryRun.stdout, /gh workflow run release\.yml .* -f tag=v2\.0\.5-Beta\.2-tauri -f platforms=all -f publish_beta=true/);
-assert.match(releaseAllDryRun.stdout, /gh release download v2\.0\.5-Beta\.2-tauri/);
-assert.match(releaseAllDryRun.stdout, /release\.yml seals and publishes Beta/);
+const { version, parsed } = readVersionState();
+const expectedTag = `v${version.split('+')[0]}-tauri`;
+assert.ok(releaseAllDryRun.stdout.includes(`git tag ${expectedTag} <HEAD>`));
+const dispatch = releaseAllDryRun.stdout.split('\n').find((line) => line.includes('gh workflow run release.yml '));
+assert.ok(dispatch?.includes(`-f tag=${expectedTag} -f platforms=all -f publish_beta=${parsed.isPrerelease}`));
+assert.ok(releaseAllDryRun.stdout.includes(`gh release download ${expectedTag}`));
+if (parsed.isPrerelease) assert.match(releaseAllDryRun.stdout, /release\.yml seals and publishes Beta/);
 
 const releaseAllDraftDryRun = captureCli(['release', 'all', '--draft', '--dry-run']);
 assert.equal(releaseAllDraftDryRun.status, 0, releaseAllDraftDryRun.stderr);
