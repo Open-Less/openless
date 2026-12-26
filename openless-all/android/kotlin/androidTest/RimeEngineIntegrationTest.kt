@@ -92,6 +92,23 @@ class RimeEngineIntegrationTest {
         assertTrue((0 until rows.length()).any { rows.getString(it) == "预报" })
     }
 
+    @Test fun predictionUsesBoundedSuffixWithoutChangingPrivateComposition() {
+        OpenLessRime.initialize(InstrumentationRegistry.getInstrumentation().targetContext)
+        val session = OpenLessRime.request("create", "", "private").getString("session")
+        try {
+            typePinyin(session, "nihao")
+            val before = OpenLessRime.request("state", session)
+            for (context in listOf("", "###")) {
+                assertEquals(0, OpenLessRime.request("predict", "", context).getJSONArray("candidates").length())
+            }
+            val rows = OpenLessRime.request("predict", "", "中".repeat(50) + "今天天气").getJSONArray("candidates")
+            assertTrue(rows.length() in 1..32)
+            assertTrue((0 until rows.length()).any { rows.getString(it) == "预报" })
+            val after = OpenLessRime.request("state", session)
+            for (key in listOf("revision", "input", "preedit", "commit")) assertEquals(before.get(key), after.get(key))
+        } finally { OpenLessRime.request("destroy", session) }
+    }
+
     @Test fun externalCandidateUsesRevisionAndPendingCommitContract() {
         OpenLessRime.initialize(InstrumentationRegistry.getInstrumentation().targetContext)
         val session = OpenLessRime.request("create", "", "private").getString("session")

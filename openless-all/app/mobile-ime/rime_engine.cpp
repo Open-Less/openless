@@ -10,6 +10,10 @@
 #include <mutex>
 #include <stdexcept>
 #include <string>
+#ifdef OPENLESS_PREDICT_DB
+#include <memory>
+#include "predict_db.h"
+#endif
 
 // librime is linked statically: referencing the module keeps its registration
 // (and the user dictionary manager behind it) from being dropped by the linker.
@@ -22,6 +26,9 @@ std::mutex mutex;
 RimeApi* api = nullptr;
 bool reload_pending = false;
 std::string shared_dir, user_dir;
+#ifdef OPENLESS_PREDICT_DB
+std::unique_ptr<rime::PredictDb> prediction;
+#endif
 struct Session { std::string pending; unsigned long revision = 0; bool learning = false; bool exact = false; };
 std::map<RimeSessionId, Session> sessions;
 std::string quote(const std::string& value) {
@@ -97,6 +104,9 @@ RimeLeversApi* levers() {
 }
 std::string request(const std::string& op, const std::string& handle, const std::string& arg) {
     if (op == "reload_model") {
+#ifdef OPENLESS_PREDICT_DB
+        prediction.reset();
+#endif
         // Octagram caches GramDb by language on the registered component, not
         // the session. Recreate the registry even when removing the model.
         if (api) {
@@ -138,6 +148,30 @@ std::string request(const std::string& op, const std::string& handle, const std:
         return "{\"ok\":true}";
     }
     if (!api) throw std::runtime_error("Rime is not initialized");
+#ifdef OPENLESS_PREDICT_DB
+    // Context-only lookup. Never parse a session handle or mutate composition.
+    if (op == "predict") {
+        std::string out = "{\"ok\":true,\"candidates\":[";
+        if (arg.empty()) return out + "]}";
+        if (!prediction) {
+            auto db = std::make_unique<rime::PredictDb>(rime::path{shared_dir.c_str()} / "predict.db");
+            if (!db->Load()) return out + "]}";
+            prediction = std::move(db);
+        }
+        // The generator indexes at most eight Unicode scalars (32 UTF-8 bytes).
+        for (size_t start = arg.size() > 32 ? arg.size() - 32 : 0; start < arg.size(); ++start) {
+            if ((static_cast<unsigned char>(arg[start]) & 0xc0) == 0x80) continue;
+            const auto* rows = prediction->Lookup(arg.substr(start));
+            if (!rows || !rows->size) continue;
+            for (size_t i = 0; i < rows->size && i < 32; ++i) {
+                if (i) out += ',';
+                out += quote(prediction->GetEntryText(rows->begin()[i]));
+            }
+            break;
+        }
+        return out + "]}";
+    }
+#endif
     if (op == "redeploy") {
         // Rebuild after a schema .custom.yaml changed; deleting the compiled
         // schema keeps a same-second rewrite from looking up to date.
