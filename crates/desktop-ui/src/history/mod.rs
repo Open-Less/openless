@@ -614,10 +614,10 @@ impl Workspace {
         {
             list.scroll_to_reveal_item(index);
         }
-        let (kicker_key, title_key, desc_key) = if notes {
-            ("quickNote.kicker", "quickNote.title", "quickNote.desc")
+        let (title_key, desc_key) = if notes {
+            ("quickNote.title", "quickNote.desc")
         } else {
-            ("history.kicker", "history.title", "history.desc")
+            ("history.title", "history.desc")
         };
         let title = self.t(title_key);
         let can_clear = self.history.can_clear;
@@ -636,7 +636,7 @@ impl Workspace {
             .flex_shrink_0()
             .gap(dp(12.))
             .mb(dp(24.))
-            .child(p.heading(self.t(kicker_key), title, self.t(desc_key)))
+            .child(p.heading("", title, self.t(desc_key)))
             .when(!notes, |d| d.child(action));
         let detail = narrow && self.history.detail && selected.is_some();
         let mut panels = div().flex().gap(dp(16.)).flex_1().min_h_0();

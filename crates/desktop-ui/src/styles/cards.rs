@@ -217,10 +217,9 @@ impl Workspace {
         let toolbar = row()
             .flex_shrink_0()
             .gap(dp(8.))
-            .items_start()
-            .when(stacked, |d| d.flex_col())
+            .when(stacked, |d| d.flex_col().items_start())
             .child(p.heading(
-                self.t("style.pack.kicker"),
+                "",
                 self.t("style.pack.title"),
                 self.t("style.pack.desc"),
             ))
@@ -230,7 +229,6 @@ impl Workspace {
                     p.solid("import", p.accent())
                         .named(import_name)
                         .rounded(radius::md())
-                        .when(!stacked, |d| d.mt(dp(40.)))
                         .when_else(
                             self.packs.importing,
                             |d| d.opacity(0.55).cursor_default(),
