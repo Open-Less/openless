@@ -173,12 +173,19 @@ answers = [
     "接着运行 cargo test --locked。",
     "按住期间保留 snake_case。",
     "Ctrl+K 用于测试长按。",
-    "仅用回车结束录音，不能把换行送进编辑器。",
+    "仅用回车结束录音，不能把换行送进编辑器。\n"
+    + "\n".join(
+        f"核对 crates/core/src/task_{i:03}.rs 的 retry_{i:03}：\n    let value_{i:03} = input_{i:03}.trim();"
+        for i in range(128)
+    )
+    + "\n保留上面的缩进和标识符，最后一行到此结束 🚀。",
     "切回原窗口也不能沿用旧目标。",
     "不得送到刚切换的窗口。",
 ]
-for i in range(len(answers)):
-    Path("expected" + str(i + 1)).write_text("".join(answers[:i + 1]))
+for i, answer in enumerate(answers, 1):
+    Path(f"answer{i}").write_text(answer)
+    if i <= 5:
+        Path(f"expected{i}").write_text("".join(answers[:i]))
 
 class Asr(BaseHTTPRequestHandler):
     def do_POST(self):
@@ -236,6 +243,25 @@ call update_setting_fields <<'SETTINGS' >/dev/null
 {"edits":{"/audioCueOnRecord":false,"/polishSkipMaxChars":256,"/multimodalPipelineEnabled":false,"/streamingInsert":false,"/cursorContextEnabled":true,"/translationHotkey":{"primary":"F10","modifiers":[]},"/skipAutoStyleHotkey":{"primary":"","modifiers":[]}}}
 SETTINGS
 
+check_history() {
+  python3 - "$1" <<'CHECK'
+import json, sys
+from pathlib import Path
+
+n = int(sys.argv[1])
+entries = json.loads(Path("history.json").read_text())
+assert len(entries) == n
+for i, entry in enumerate(reversed(entries), 1):
+    answer = Path(f"answer{i}").read_text()
+    assert entry["finalText"] == answer, f"history changed transcript {i}"
+    expected = "inserted" if i <= 5 else "failed"
+    assert entry["insertStatus"] == expected, (i, entry["insertStatus"])
+    if i == n == 5:
+        assert len(answer) > 8192
+        print(f"PASS long prompt: {len(answer)} characters, {len(answer.splitlines())} lines in history")
+CHECK
+}
+
 editor=$(timeout 5 xdotool search --sync --onlyvisible --name '^OpenLess input fixture$' | head -1)
 timeout 5 xdotool windowactivate --sync "$editor"
 for i in {1..50}; do
@@ -257,6 +283,7 @@ for round in 1 2 3 4 5; do
       xdotool keydown Control_L keydown k
       ;;
     5)
+      call set_active_style_pack <<<'{"id":"builtin.raw"}' >/dev/null
       call update_setting_fields <<<'{"edits":{"/hotkey/mode":"toggle","/enterToFinishRecording":true,"/dictationHotkey":{"primary":"F9","modifiers":[]}}}' >/dev/null
       sleep .15
       xdotool key F9
@@ -281,11 +308,7 @@ for round in 1 2 3 4 5; do
     sleep .1
   done
   call list_history <<<'{}' >history.json
-  python3 - "$round" <<'CHECK'
-import json, sys
-entries = json.load(open("history.json"))
-assert len(entries) == int(sys.argv[1]) and all(e["insertStatus"] == "inserted" for e in entries)
-CHECK
+  check_history "$round"
   cmp "expected$round" editor
   test "$(cat requests)" = "$round"
   test "$(xdotool getactivewindow)" = "$editor"
@@ -328,15 +351,7 @@ for round in 6 7; do
     if python3 -c 'import sys,json;sys.exit(len(json.load(open("history.json")))!=int(sys.argv[1]))' "$round"; then break; fi
     sleep .1
   done
-  python3 - "$round" <<'CHECK'
-import json, sys
-from pathlib import Path
-n = int(sys.argv[1])
-entries = json.load(open("history.json"))
-answer = Path(f"expected{n}").read_text()[len(Path(f"expected{n-1}").read_text()):]
-assert len(entries) == n and entries[0]["finalText"] == answer
-assert entries[0]["insertStatus"] == "failed", entries[0]["insertStatus"]
-CHECK
+  check_history "$round"
   test "$(xdotool getactivewindow)" = "$expected_window"
   test "$(xclip -o -selection clipboard)" = "clipboard sentinel"
   cmp expected5 editor
