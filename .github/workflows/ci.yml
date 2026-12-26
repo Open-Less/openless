@@ -4,7 +4,8 @@ on:
   push:
     branches: [main, beta]
   pull_request:
-    branches: [main, beta]
+    # Exercise follow-up changes against the integration branch before it lands on beta.
+    branches: [main, beta, refactor/openless-clean-architecture]
     types: [opened, synchronize, reopened, labeled]
   workflow_dispatch:
     inputs:
