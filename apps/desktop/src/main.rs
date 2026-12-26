@@ -147,9 +147,11 @@ fn connect(
     use openless_core::usage_ledger::{UsageLedger, UsageRecorder};
     let usage = UsageLedger::at_data_dir(&root)
         .and_then(|ledger| {
-            UsageRecorder::start_with_change_listener(Arc::new(ledger), move || {
-                let _ = notify.try_send(HostMessage::UsageChanged);
-            })
+            let changed = openless_desktop_host::usage::listener(move || {
+                let notify = notify.clone();
+                async move { notify.send(HostMessage::UsageChanged).await.is_ok() }
+            });
+            UsageRecorder::start_with_change_listener(Arc::new(ledger), changed)
         })
         .map_err(|error| log::warn!("usage recorder: {error}"))
         .ok()

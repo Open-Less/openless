@@ -230,10 +230,15 @@ pub(crate) enum Refresh {
     History,
     Styles,
 }
+impl Refresh {
+    fn merge(self, pending: Option<Self>) -> Self {
+        if pending.is_some_and(|scope| scope != self) { Self::All } else { self }
+    }
+}
 struct Snapshot {
     guide: Option<crate::guide::Startup>,
     ui_read: bool,
-    history: Option<(Vec<DictationSession>, Overview)>,
+    history: Option<(u64, Vec<DictationSession>, Overview)>,
     styles: Option<Vec<StylePack>>,
     locale: String,
     scale: String,
@@ -311,6 +316,9 @@ impl Workspace {
             return;
         }
         self.check_date(cx);
+        if matches!(self.page, Page::Overview | Page::History | Page::QuickNote) {
+            self.reconcile_history(cx);
+        }
         self.schedule_cloud_prompt(cx);
         match self.page {
             Page::Settings => self.settings_on_focus(cx),
@@ -503,6 +511,14 @@ impl Workspace {
     pub(crate) fn activate_page(&mut self, page: Page, cx: &mut Context<Self>) {
         self.go(page, cx);
     }
+    fn reconcile_history(&mut self, cx: &mut Context<Self>) {
+        if self.ready
+            && (self.history_unavailable
+                || self.history.loaded_revision != Some(self.desktop.core.history_revision()))
+        {
+            self.refresh(Refresh::History, cx);
+        }
+    }
     pub fn go(&mut self, page: Page, cx: &mut Context<Self>) {
         if self.has_dialog() {
             return;
@@ -543,7 +559,15 @@ impl Workspace {
         log::trace!("Navigation {page:?}");
         match page {
             Page::Settings => self.route_settings("general", "", cx),
-            Page::Overview => self.check_date(cx),
+            Page::Overview => {
+                self.check_date(cx);
+                self.reconcile_history(cx);
+            }
+            Page::History | Page::QuickNote => {
+                self.selected = None;
+                self.history.show_latest();
+                self.reconcile_history(cx);
+            }
             Page::Rules => self.routing(true, cx),
             Page::Marketplace => self.market_load(cx),
             Page::Usage => self.read_usage(cx),
@@ -562,7 +586,11 @@ impl Workspace {
         self.settings_event(&event.kind, cx);
         self.sync_event(&event.kind, cx);
         match event.kind {
-            Event::HistoryChanged(_) => self.refresh(Refresh::History, cx),
+            Event::HistoryChanged(change) => {
+                if self.history.loaded_revision.is_none_or(|seen| seen < change.revision) {
+                    self.refresh(Refresh::History, cx);
+                }
+            }
             Event::StylePacksChanged(_) => self.refresh(Refresh::Styles, cx),
             Event::CloudSyncRestoreCompleted(_) => {
                 self.desktop.platform.preferences_changed();
@@ -641,10 +669,7 @@ impl Workspace {
 
     pub(crate) fn refresh(&mut self, scope: Refresh, cx: &mut Context<Self>) {
         if self.loading {
-            self.reload_after = Some(match self.reload_after {
-                Some(pending) if pending != scope => Refresh::All,
-                _ => scope,
-            });
+            self.reload_after = Some(scope.merge(self.reload_after));
             return;
         }
         self.loading = true;
@@ -681,9 +706,14 @@ impl Workspace {
             };
             tokio::task::spawn_blocking(move || {
                 let history = if scope != Refresh::Styles {
-                    core.list_history().ok().map(|records| {
+                    // Sample before reading the database. A commit during this
+                    // load must leave a newer generation for reconciliation.
+                    let revision = core.history_revision();
+                    core.list_history().inspect_err(|e| {
+                        log::warn!("history view read failed ({:?})", e.code);
+                    }).ok().map(|records| {
                         let overview = Overview::load(&core, &records);
-                        (records, overview)
+                        (revision, records, overview)
                     })
                 } else {
                     None
@@ -712,7 +742,7 @@ impl Workspace {
                 match result {
                     Ok(snapshot) => {
                         crate::startup::mark(crate::startup::Step::Data);
-                        if let Some((records, overview)) = snapshot.history {
+                        if let Some((revision, records, overview)) = snapshot.history {
                             let (recent_offset, recent_item_h) = {
                                 let st = s.recent_scroll.0.borrow();
                                 (
@@ -734,10 +764,22 @@ impl Workspace {
                             } else {
                                 None
                             };
+                            if s.page == Page::History
+                                && s.history.follows_latest(s.selected.as_deref(), s.records.first().map(|r| r.id.as_str()))
+                                && s.records.first().map(|r| &r.id) != records.first().map(|r| &r.id)
+                            {
+                                s.selected = None;
+                                s.history.show_latest();
+                            }
                             s.history.invalidate();
+                            s.history.loaded_revision = Some(revision);
                             s.history_unavailable = false;
+                            s.resolve_notification("history-load-failed", cx);
                             s.records = records;
                             s.overview.update(overview);
+                            if s.desktop.core.history_revision() != revision {
+                                s.reload_after = Some(Refresh::History.merge(s.reload_after));
+                            }
                             if let Some((old_ix, anchor_id)) = recent_anchor
                                 && let Some(new_ix) =
                                     s.records.iter().position(|r| r.id == anchor_id)
@@ -774,6 +816,7 @@ impl Workspace {
                         }
                         if let Some(styles) = snapshot.styles {
                             s.styles = styles;
+                            s.history.snapshot_generation = s.history.snapshot_generation.wrapping_add(1);
                             s.resolve_notification("styles-load-failed", cx);
                             if s.page == Page::Styles {
                                 s.fetch_icons(cx)
@@ -1725,6 +1768,16 @@ async fn run_copy_blocking(
 mod tests {
     use super::{CopyCompletion, CopyTracker, ToastTone, run_copy_blocking};
     use crate::locale::{LANGUAGES, Language};
+
+    #[test]
+    fn midnight_and_late_recording_updates_coalesce_without_losing_other_changes() {
+        use super::Refresh::*;
+        assert!(matches!(History.merge(None), History));
+        assert!(matches!(History.merge(Some(History)), History));
+        assert!(matches!(Styles.merge(Some(History)), All));
+        assert!(matches!(History.merge(Some(Styles)), All));
+        assert!(matches!(History.merge(Some(All)), All));
+    }
 
     #[test]
     fn copy_tracker_serializes_attempts_and_guards_stale_timers() {

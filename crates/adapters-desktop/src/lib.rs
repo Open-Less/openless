@@ -11,4 +11,5 @@ pub mod remote_server;
 pub mod selection;
 pub mod style_zip_transfer;
 pub mod update_source;
+pub mod usage;
 pub mod vocab_card_placement;

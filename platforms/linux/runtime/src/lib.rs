@@ -589,9 +589,10 @@ fn init_host(headless: bool, host_events: mpsc::Sender<DesktopEvent>) -> Host {
     let usage_events = host.host_events.clone();
     match openless_linux_host::LinuxBackendBuilder::from_shared_providers_with_usage_listener(
         config,
-        move || {
-            let _ = usage_events.try_send(DesktopEvent::UsageChanged);
-        },
+        openless_desktop_host::usage::listener(move || {
+            let events = usage_events.clone();
+            async move { events.send(DesktopEvent::UsageChanged).await.is_ok() }
+        }),
     )
     .and_then(|builder| {
         builder

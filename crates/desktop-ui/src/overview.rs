@@ -242,8 +242,7 @@ impl Overview {
 
 impl Workspace {
     pub(crate) fn check_date(&mut self, cx: &mut Context<Self>) {
-        if !self.loading
-            && self
+        if self
                 .overview
                 .buckets
                 .last()
@@ -335,11 +334,7 @@ impl Workspace {
             d.hash(&mut h);
             vals.hash(&mut h);
         }
-        self.records.len().hash(&mut h);
-        if let Some(first) = self.records.first() {
-            first.id.hash(&mut h);
-            first.final_text.len().hash(&mut h);
-        }
+        self.history.snapshot_generation.hash(&mut h);
         self.copied.hash(&mut h);
         self.loading.hash(&mut h);
         self.ready.hash(&mut h);

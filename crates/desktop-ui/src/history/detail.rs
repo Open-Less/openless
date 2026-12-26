@@ -459,6 +459,7 @@ impl Workspace {
     fn history_doc_cache_key(&self, r: &DictationSession, tab: Tab, has_audio: bool) -> (u64, bool) {
         use std::hash::{DefaultHasher, Hash, Hasher};
         let mut h = DefaultHasher::new();
+        self.history.snapshot_generation.hash(&mut h);
         r.id.hash(&mut h);
         r.final_text.len().hash(&mut h);
         r.raw_transcript.len().hash(&mut h);

@@ -55,6 +55,8 @@ pub struct History {
     query: String,
     notes: bool,
     dirty: bool,
+    pub(crate) snapshot_generation: u64,
+    pub(crate) loaded_revision: Option<u64>,
     detail: bool,
     list: Option<ListState>,
     reveal: bool,
@@ -114,12 +116,32 @@ impl Render for HistoryListView {
 
 impl History {
     pub fn invalidate(&mut self) {
+        self.snapshot_generation = self.snapshot_generation.wrapping_add(1);
         self.dirty = true;
         self.materials_inspected = false;
         self.verified_materials.clear();
         self.materials_revision = self.materials_revision.wrapping_add(1);
         *self.escaped_html.borrow_mut() = None;
     }
+    pub(crate) fn follows_latest(&self, selected: Option<&str>, first: Option<&str>) -> bool {
+        !self.detail
+            && self.query.is_empty()
+            && self.playing.is_none()
+            && self.pending.is_none()
+            && self.learning.is_none()
+            && self.originals.is_none()
+            && self.list.as_ref().is_none_or(|list| list.logical_scroll_top().item_ix == 0)
+            && (selected.is_none() || selected == first)
+    }
+
+    pub(crate) fn show_latest(&mut self) {
+        self.reveal = true;
+        self.dirty = true;
+        if let Some(list) = &self.list {
+            list.scroll_to(ListOffset { item_ix: 0, offset_in_item: px(0.) });
+        }
+    }
+
     pub fn leave(&mut self, core: &openless_core::OpenLessBackend) {
         self.originals = None;
         self.detail = false;
@@ -364,14 +386,12 @@ impl Workspace {
         self.history.visible.len().hash(&mut h);
         self.history.query.hash(&mut h);
         self.selected.hash(&mut h);
-        self.records.len().hash(&mut h);
-        if let Some(first) = self.records.first() {
-            first.id.hash(&mut h);
-            first.final_text.len().hash(&mut h);
-        }
+        self.history.snapshot_generation.hash(&mut h);
         if let Some(orig) = &self.history.originals {
             true.hash(&mut h);
-            orig.len().hash(&mut h);
+            for id in self.history.visible_ids.iter().filter(|id| orig.contains(*id)) {
+                id.hash(&mut h);
+            }
         } else {
             false.hash(&mut h);
         }
@@ -1190,6 +1210,27 @@ fn format_history_stamp(
 mod tests {
     use super::format_history_stamp;
     use jiff::{civil::Date, tz::TimeZone};
+
+    #[test]
+    fn history_revisions_cover_in_place_updates_and_follow_only_the_live_head() {
+        let mut history = super::History::default();
+        let initial = history.snapshot_generation;
+        history.invalidate();
+        let draft = history.snapshot_generation;
+        history.invalidate();
+        assert_ne!(initial, draft);
+        assert_ne!(draft, history.snapshot_generation);
+        assert!(history.follows_latest(Some("A"), Some("A")));
+        assert!(!history.follows_latest(Some("A"), Some("B")));
+        history.query = "query".into();
+        assert!(!history.follows_latest(Some("A"), Some("A")));
+        history.query.clear();
+        history.detail = true;
+        assert!(!history.follows_latest(Some("A"), Some("A")));
+        history.detail = false;
+        history.pending = Some(super::Pending::Polish);
+        assert!(!history.follows_latest(Some("A"), Some("A")));
+    }
 
     #[test]
     fn history_stamp_preserves_multilingual_same_day_year_and_cross_year_formats() {

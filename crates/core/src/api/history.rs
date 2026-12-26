@@ -3,6 +3,11 @@
 use super::*;
 
 impl OpenLessBackend {
+    /// A cheap freshness watermark for a suspended or hidden history view.
+    pub fn history_revision(&self) -> u64 {
+        self.input_history.revision.load(std::sync::atomic::Ordering::Acquire)
+    }
+
     pub fn list_history(&self) -> Result<Vec<DictationSession>, BackendError> {
         self.history.list_visible()
     }
