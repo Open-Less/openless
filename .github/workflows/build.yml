@@ -318,7 +318,7 @@ jobs:
       github.event_name == 'workflow_dispatch' && inputs.smoke &&
       needs.plan.outputs.cache_only != 'true' &&
       contains(needs.plan.outputs.macos_matrix, 'aarch64')
-    runs-on: macos-latest
+    runs-on: xcode-27
     timeout-minutes: 12
     steps:
       - uses: actions/checkout@v6

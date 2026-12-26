@@ -23,7 +23,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.ref }}-${{ github.event_name }}-${{ inputs.platform || 'auto' }}-${{ inputs.macos_runner || 'macos-latest' }}
+  group: ci-${{ github.ref }}-${{ github.event_name }}-${{ inputs.platform || 'auto' }}-${{ inputs.macos_runner || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && 'xcode-27') || 'macos-latest' }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch' }}
 
 jobs:
@@ -230,7 +230,7 @@ jobs:
     name: macOS Checks
     needs: [plan]
     if: needs.plan.outputs.macos == 'true'
-    runs-on: ${{ inputs.macos_runner || 'macos-latest' }}
+    runs-on: ${{ inputs.macos_runner || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && 'xcode-27') || 'macos-latest' }}
     timeout-minutes: 65
     env:
       OPENLESS_BUNDLE_ID: com.openless.app.nativeqa
