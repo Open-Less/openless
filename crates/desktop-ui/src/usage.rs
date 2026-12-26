@@ -33,6 +33,13 @@ impl Default for Usage {
     }
 }
 
+const METRIC_CARD_MIN_H_DP: f32 = 96.;
+const METRIC_CARD_GAP_DP: f32 = 8.;
+const METRIC_GRID_GAP_DP: f32 = 14.;
+const METRIC_TITLE_LINE_H_DP: f32 = 18.;
+const CACHE_SUBCARD_GAP_DP: f32 = 12.;
+const CACHE_EMPTY_NOTE_KEY: &str = "desktop.usageCacheEmptyNote";
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum CacheTagTone {
     Accent,
@@ -62,6 +69,10 @@ fn format_reported_metric(sum: u128, reported_calls: usize) -> String {
     format_compact_count(sum)
 }
 
+fn format_sample_ratio(reported_calls: usize, eligible_calls: usize) -> Option<String> {
+    (eligible_calls > 0).then(|| format!("{reported_calls}/{eligible_calls}"))
+}
+
 fn format_hit_rate(metrics: &UsageMetrics) -> String {
     metrics
         .hit_rate_percent()
@@ -78,6 +89,31 @@ fn format_covered_tokens(metrics: &UsageMetrics) -> Option<String> {
             format_compact_count(metrics.comparable_input_tokens)
         )
     })
+}
+
+fn format_cache_rate_detail(metrics: &UsageMetrics, coverage_label: &str) -> Option<String> {
+    if metrics.eligible_calls == 0 {
+        return None;
+    }
+    Some(match format_covered_tokens(metrics) {
+        Some(tokens) => format!("{tokens} · {coverage_label}"),
+        None => coverage_label.to_owned(),
+    })
+}
+
+fn usage_stretched_row(gap_dp: f32) -> Div {
+    let mut line = div().flex().flex_row().w_full().min_w_0().gap(dp(gap_dp));
+    line.style().align_items = Some(AlignItems::Stretch);
+    line
+}
+
+fn usage_metric_card_shell(p: Palette) -> Div {
+    p.card()
+        .flex_1()
+        .min_w_0()
+        .min_h(dp(METRIC_CARD_MIN_H_DP))
+        .justify_between()
+        .gap(dp(METRIC_CARD_GAP_DP))
 }
 
 fn cache_status_tags(status: CacheCoverageStatus) -> Vec<(&'static str, CacheTagTone)> {
@@ -292,22 +328,22 @@ impl Workspace {
         );
         let segments = p.segments();
         let periods = segments.track().children([7usize, 30].into_iter().map(|n| {
-            segments
-                .item(
-                    ("days", n),
-                    self.t(&format!("overview.period.last{n}Days")),
-                    u.days == n,
-                )
-                .on_press(self.click(cx, move |s, _, cx| {
-                    s.usage.days = n;
-                    s.read_usage(cx);
-                    cx.notify();
-                }))
+            p.tabular(segments.item(
+                ("days", n),
+                self.t(&format!("overview.period.last{n}Days")),
+                u.days == n,
+            ))
+            .on_press(self.click(cx, move |s, _, cx| {
+                s.usage.days = n;
+                s.read_usage(cx);
+                cx.notify();
+            }))
         }));
         let compact = self.prefs.stacked_row_layout || self.size.width < 970.;
         let header = row()
             .flex_none()
             .flex_wrap()
+            .min_h(dp(36.))
             .justify_between()
             .gap(dp(10.))
             .child(
@@ -442,9 +478,9 @@ impl Workspace {
                         p,
                         cols,
                         8,
-                        96.,
-                        14.,
-                        14.,
+                        METRIC_CARD_MIN_H_DP,
+                        METRIC_GRID_GAP_DP,
+                        METRIC_GRID_GAP_DP,
                     ))
                     .child(
                         p.card()
@@ -503,7 +539,7 @@ impl Workspace {
             return page.child(skel_body);
         }
         if u.tab == 2 {
-            return page.child(self.service_report(&summary));
+            return page.child(self.service_report(&summary, compact));
         }
         let mut content = col()
             .id(("usage", u.tab))
@@ -526,10 +562,7 @@ impl Workspace {
             for ((purpose_kind, model), data) in &summary.by_purpose {
                 let status_tags = cache_status_tags(data.cache_status());
                 let coverage = self.cache_coverage_label(data);
-                let rate_subtitle = match format_covered_tokens(data) {
-                    Some(tokens) => format!("{tokens} · {coverage}"),
-                    None => coverage,
-                };
+                let rate_subtitle = format_cache_rate_detail(data, &coverage);
                 content = content.child(
                     p.card()
                         .gap(dp(13.))
@@ -575,7 +608,10 @@ impl Workspace {
                                                 data.input_tokens,
                                                 data.input_reported_calls,
                                             ),
-                                            format!("{}/{}", data.input_reported_calls, data.calls),
+                                            Some(format!(
+                                                "{}/{}",
+                                                data.input_reported_calls, data.calls
+                                            )),
                                         ),
                                         (
                                             "ledger.output",
@@ -583,10 +619,10 @@ impl Workspace {
                                                 data.output_tokens,
                                                 data.output_reported_calls,
                                             ),
-                                            format!(
+                                            Some(format!(
                                                 "{}/{}",
                                                 data.output_reported_calls, data.calls
-                                            ),
+                                            )),
                                         ),
                                         (
                                             "ledger.reads",
@@ -594,10 +630,9 @@ impl Workspace {
                                                 data.cached_input_tokens,
                                                 data.cache_read_reported_calls,
                                             ),
-                                            format!(
-                                                "{}/{}",
+                                            format_sample_ratio(
                                                 data.cache_read_reported_calls,
-                                                data.eligible_calls
+                                                data.eligible_calls,
                                             ),
                                         ),
                                         (
@@ -606,10 +641,9 @@ impl Workspace {
                                                 data.cache_write_input_tokens,
                                                 data.cache_write_reported_calls,
                                             ),
-                                            format!(
-                                                "{}/{}",
+                                            format_sample_ratio(
                                                 data.cache_write_reported_calls,
-                                                data.eligible_calls
+                                                data.eligible_calls,
                                             ),
                                         ),
                                         ("ledger.rate", format_hit_rate(data), rate_subtitle),
@@ -623,7 +657,12 @@ impl Workspace {
                                                 p.numeric(value, 17., p.ink)
                                                     .font_weight(FontWeight::SEMIBOLD),
                                             )
-                                            .child(p.numeric(subtitle, 11., p.muted))
+                                            .when_some(subtitle, |d, subtitle| {
+                                                d.child(
+                                                    p.tabular(paragraph(subtitle, 11., p.muted))
+                                                        .font_family(p.fonts.numbers),
+                                                )
+                                            })
                                     }),
                                 ),
                         ),
@@ -666,67 +705,126 @@ impl Workspace {
                     .map_or_else(|| "—".to_owned(), |ms| self.lang.duration(ms).to_string()),
             ),
         ];
+        let metric_cols = if compact { 2 } else { 4 };
+        let rate_badge = format_sample_ratio(totals.comparable_calls, totals.eligible_calls);
+        // Use explicit flex rows instead of GPUI's implicit-row CSS grid with `h_full()` so
+        // row 1 never stretches to the combined 2-row height or hides row 2 under later cards.
         content = content.child(
-            div()
-                .grid()
-                .grid_cols(if compact { 2 } else { 4 })
+            col()
                 .w_full()
-                .gap(dp(14.))
+                .gap(dp(METRIC_GRID_GAP_DP))
                 .flex_shrink_0()
-                .children(metrics.iter().map(|(key, glyph, value)| {
-                    p.card()
-                        .w_full()
-                        .h_full()
-                        .min_h(dp(96.))
-                        .justify_between()
-                        .gap(dp(9.))
-                        .child(
-                            row()
-                                .gap(dp(7.))
-                                .items_start()
-                                .child(icon(glyph, 14., p.secondary).mt(dp(2.)))
+                .children(metrics.chunks(metric_cols).map(|chunk| {
+                    usage_stretched_row(METRIC_GRID_GAP_DP).children(chunk.iter().map(
+                        |(key, glyph, value)| {
+                            usage_metric_card_shell(p)
                                 .child(
-                                    paragraph(self.t(&format!("ledger.{key}")), 12., p.secondary)
-                                        .flex_1()
-                                        .line_clamp(2)
-                                        .text_ellipsis(),
-                                ),
-                        )
-                        .child(
-                            row()
-                                .justify_between()
-                                .gap(dp(6.))
-                                .min_w_0()
-                                .child(
-                                    p.numeric(value.clone(), 22., p.ink)
-                                        .min_w_0()
-                                        .overflow_hidden()
-                                        .font_weight(FontWeight::SEMIBOLD),
-                                )
-                                .when(*key == "rate", |d1| {
-                                    d1.child(p.numeric_badge(
-                                        format!(
-                                            "{}/{}",
-                                            totals.comparable_calls, totals.eligible_calls
+                                    row()
+                                        .gap(dp(7.))
+                                        .items_start()
+                                        .child(icon(glyph, 14., p.secondary).mt(dp(2.)))
+                                        .child(
+                                            paragraph(
+                                                self.t(&format!("ledger.{key}")),
+                                                12.,
+                                                p.secondary,
+                                            )
+                                            .flex_1()
+                                            .line_height(dp(METRIC_TITLE_LINE_H_DP))
+                                            .line_clamp(2)
+                                            .text_ellipsis(),
                                         ),
-                                        38.,
-                                    ))
-                                }),
-                        )
+                                )
+                                .child(
+                                    row()
+                                        .flex_wrap()
+                                        .justify_between()
+                                        .gap(dp(6.))
+                                        .min_w_0()
+                                        .child(
+                                            p.numeric(value.clone(), 22., p.ink)
+                                                .min_w_0()
+                                                .overflow_hidden()
+                                                .font_weight(FontWeight::SEMIBOLD),
+                                        )
+                                        .when_some(
+                                            (*key == "rate")
+                                                .then(|| rate_badge.clone())
+                                                .flatten(),
+                                            |d1, ratio| d1.child(p.numeric_badge(ratio, 38.)),
+                                        ),
+                                )
+                        },
+                    ))
                 })),
         );
         let cache_tags = cache_status_tags(totals.cache_status());
+        let has_eligible_cache = totals.eligible_calls > 0;
         let cache_coverage = self.cache_coverage_label(totals);
-        let cache_rate_detail = match format_covered_tokens(totals) {
-            Some(tokens) => format!("{tokens} · {cache_coverage}"),
-            None => cache_coverage,
-        };
+        let cache_rate_detail = format_cache_rate_detail(totals, &cache_coverage);
+        let cache_reads_detail =
+            format_sample_ratio(totals.cache_read_reported_calls, totals.eligible_calls);
+        let cache_writes_detail =
+            format_sample_ratio(totals.cache_write_reported_calls, totals.eligible_calls);
         let cache_rate_color = if matches!(totals.cache_status(), CacheCoverageStatus::Hits { .. })
         {
             p.green
         } else {
             p.ink
         };
+        let cache_tiles = if compact {
+            col().w_full().gap(dp(CACHE_SUBCARD_GAP_DP))
+        } else {
+            usage_stretched_row(CACHE_SUBCARD_GAP_DP)
+        }
+        .children(
+            [
+                (
+                    "ledger.rate",
+                    format_hit_rate(totals),
+                    cache_rate_color,
+                    cache_rate_detail,
+                ),
+                (
+                    "ledger.reads",
+                    format_reported_metric(
+                        totals.cached_input_tokens,
+                        totals.cache_read_reported_calls,
+                    ),
+                    p.ink,
+                    cache_reads_detail,
+                ),
+                (
+                    "ledger.writes",
+                    format_reported_metric(
+                        totals.cache_write_input_tokens,
+                        totals.cache_write_reported_calls,
+                    ),
+                    p.ink,
+                    cache_writes_detail,
+                ),
+            ]
+            .into_iter()
+            .map(|(key, value, value_color, detail)| {
+                col()
+                    .when_else(compact, |d| d.w_full().min_w_0(), |d| d.flex_1().min_w_0())
+                    .gap(dp(3.))
+                    .p(dp(12.))
+                    .rounded(radius::inner(radius::CARD, 16.))
+                    .bg(p.bg)
+                    .child(paragraph(self.t(key), 12., p.secondary))
+                    .child(
+                        p.numeric(value, 20., value_color)
+                            .font_weight(FontWeight::SEMIBOLD),
+                    )
+                    .when_some(detail, |d, detail| {
+                        d.child(
+                            p.tabular(paragraph(detail, 11.5, p.muted))
+                                .font_family(p.fonts.numbers),
+                        )
+                    })
+            }),
+        );
         let cache_card = p
             .card()
             .flex_shrink_0()
@@ -734,6 +832,7 @@ impl Workspace {
             .child(
                 row()
                     .flex_wrap()
+                    .min_h(dp(24.))
                     .justify_between()
                     .gap(dp(8.))
                     .child(
@@ -750,57 +849,13 @@ impl Workspace {
                     }),
             )
             .child(
-                div()
-                    .grid()
-                    .grid_cols(if compact { 1 } else { 3 })
+                col()
                     .w_full()
-                    .gap(dp(12.))
-                    .children([
-                        (
-                            "ledger.rate",
-                            format_hit_rate(totals),
-                            cache_rate_color,
-                            cache_rate_detail,
-                        ),
-                        (
-                            "ledger.reads",
-                            format_reported_metric(
-                                totals.cached_input_tokens,
-                                totals.cache_read_reported_calls,
-                            ),
-                            p.ink,
-                            format!(
-                                "{}/{}",
-                                totals.cache_read_reported_calls, totals.eligible_calls
-                            ),
-                        ),
-                        (
-                            "ledger.writes",
-                            format_reported_metric(
-                                totals.cache_write_input_tokens,
-                                totals.cache_write_reported_calls,
-                            ),
-                            p.ink,
-                            format!(
-                                "{}/{}",
-                                totals.cache_write_reported_calls, totals.eligible_calls
-                            ),
-                        ),
-                    ]
-                    .into_iter()
-                    .map(|(key, value, value_color, detail)| {
-                        col()
-                            .gap(dp(3.))
-                            .p(dp(12.))
-                            .rounded(radius::inner(radius::CARD, 16.))
-                            .bg(p.bg)
-                            .child(paragraph(self.t(key), 12., p.secondary))
-                            .child(
-                                p.numeric(value, 20., value_color)
-                                    .font_weight(FontWeight::SEMIBOLD),
-                            )
-                            .child(p.numeric(detail, 11.5, p.muted))
-                    })),
+                    .gap(dp(3.))
+                    .child(cache_tiles)
+                    .when(!has_eligible_cache, |d| {
+                        d.child(paragraph(self.t(CACHE_EMPTY_NOTE_KEY), 11.5, p.muted))
+                    }),
             )
             .child(paragraph(self.t("usage.cacheDenominatorNote"), 11.5, p.muted));
         content = content.child(cache_card);
@@ -818,6 +873,7 @@ impl Workspace {
             .gap(dp(14.))
             .child(
                 row()
+                    .flex_wrap()
                     .justify_between()
                     .gap(dp(8.))
                     .child(
@@ -835,7 +891,7 @@ impl Workspace {
                         12.,
                         p.muted,
                     ))
-                    .child(p.numeric_badge(self.lang.count("ledger.peak", peak), 78.)),
+                    .child(p.numeric_badge(self.lang.count("ledger.peak", peak), 84.)),
             )
             .child(if d.days.is_empty() {
                 crate::skeleton::chart_bars("usage-daily-skel", p, u.days.min(15))
@@ -920,7 +976,7 @@ impl Workspace {
             .to_string()
     }
 
-    fn service_report(&self, summary: &UsageSummary) -> Div {
+    fn service_report(&self, summary: &UsageSummary, compact: bool) -> Div {
         let d = &self.usage.data;
         let p = self.p;
         let mut models = summary.by_model.iter().collect::<Vec<_>>();
@@ -1000,20 +1056,22 @@ impl Workspace {
                             )
                             .child(
                                 row()
+                                    .flex_wrap()
                                     .justify_between()
                                     .gap(dp(8.))
                                     .child(
                                         p.numeric(format_hit_rate(t), 17., rate_color)
                                             .font_weight(FontWeight::SEMIBOLD),
                                     )
-                                    .child(p.numeric(
-                                        match format_covered_tokens(t) {
-                                            Some(tokens) => format!("{tokens} · {coverage}"),
-                                            None => coverage,
+                                    .when_some(
+                                        format_cache_rate_detail(t, &coverage),
+                                        |r, detail| {
+                                            r.child(
+                                                p.tabular(paragraph(detail, 12., p.muted).w_auto())
+                                                    .font_family(p.fonts.numbers),
+                                            )
                                         },
-                                        12.,
-                                        p.muted,
-                                    )),
+                                    ),
                             )
                             .when(t.eligible_calls > 0, |card| {
                                 card.child(
@@ -1044,6 +1102,7 @@ impl Workspace {
         let right = panel("ledger.calls").child(
             col()
                 .id("calls")
+                .flex_1()
                 .overflow_y_scroll()
                 .gap(dp(8.))
                 .when(calls.is_empty(), |d| {
@@ -1066,7 +1125,9 @@ impl Workspace {
                         .flex_shrink_0()
                         .child(
                             row()
+                                .flex_wrap()
                                 .justify_between()
+                                .gap(dp(6.))
                                 .child(p.badge(self.t(stage)).bg(p.subtle))
                                 .child(p.numeric(n.to_string(), 13., p.ink)),
                         )
@@ -1082,26 +1143,34 @@ impl Workspace {
                         )
                 })),
         );
-        div()
-            .flex()
-            .gap(dp(16.))
-            .min_h_0()
-            .flex_1()
-            .child(left)
-            .child(right)
+        if compact {
+            col().gap(dp(12.))
+        } else {
+            div().flex().flex_row().gap(dp(16.))
+        }
+        .min_h_0()
+        .flex_1()
+        .child(left)
+        .child(right)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::{
-        CacheTagTone, Date, build_usage_days, cache_status_tags, format_covered_tokens,
-        format_hit_rate, format_reported_metric, usage_day_index,
+        CACHE_EMPTY_NOTE_KEY, CacheTagTone, Date, METRIC_CARD_MIN_H_DP, METRIC_GRID_GAP_DP,
+        build_usage_days, cache_status_tags, format_cache_rate_detail, format_covered_tokens,
+        format_hit_rate, format_reported_metric, format_sample_ratio, usage_day_index,
+        usage_metric_card_shell, usage_stretched_row,
     };
-    use crate::locale::{LANGUAGES, Language};
+    use crate::{
+        locale::{LANGUAGES, Language},
+        widgets::Palette,
+    };
+    use gpui::{AlignItems, DefiniteLength, Display, FlexDirection, Length, Styled, px};
     use openless_core::usage_ledger::{
         CacheCoverageStatus, CacheInputAccounting, ServiceKind, ServiceOutcome, ServicePurpose,
-        UsageFilter, UsageRecord, aggregate_usage,
+        UsageFilter, UsageMetrics, UsageRecord, aggregate_usage,
     };
 
     fn sample_record(purpose: ServicePurpose, kind: ServiceKind) -> UsageRecord {
@@ -1176,6 +1245,7 @@ mod tests {
             "usage.cacheStatusWithWrites",
             "usage.cacheCoverage",
             "usage.cacheDenominatorNote",
+            CACHE_EMPTY_NOTE_KEY,
         ];
         for (code, _) in LANGUAGES {
             let lang = Language::new(code);
@@ -1265,5 +1335,145 @@ mod tests {
         );
         assert_eq!(format_reported_metric(0, 0), "—");
         assert_eq!(format_reported_metric(0, 1), "0");
+    }
+
+    #[test]
+    fn cache_display_avoids_zero_over_zero_when_empty_and_preserves_coverage_with_data() {
+        // Empty ledger: dashes only, no 0/0 badges or subtitles.
+        let empty = UsageMetrics::default();
+        assert_eq!(format_hit_rate(&empty), "—");
+        assert_eq!(
+            format_reported_metric(empty.cached_input_tokens, empty.cache_read_reported_calls),
+            "—"
+        );
+        assert_eq!(
+            format_reported_metric(
+                empty.cache_write_input_tokens,
+                empty.cache_write_reported_calls
+            ),
+            "—"
+        );
+        assert_eq!(
+            format_sample_ratio(empty.comparable_calls, empty.eligible_calls),
+            None
+        );
+        assert_eq!(
+            format_sample_ratio(empty.cache_read_reported_calls, empty.eligible_calls),
+            None
+        );
+        assert_eq!(
+            format_sample_ratio(empty.cache_write_reported_calls, empty.eligible_calls),
+            None
+        );
+        assert_eq!(format_cache_rate_detail(&empty, "0/0 covered"), None);
+        assert_eq!(
+            cache_status_tags(empty.cache_status()),
+            vec![("usage.cacheStatusNoEligible", CacheTagTone::Muted)]
+        );
+
+        // Non-eligible calls only (e.g. ASR): records exist, eligible_calls stays 0.
+        let mut asr = sample_record(ServicePurpose::Dictation, ServiceKind::Asr);
+        asr.input_tokens = None;
+        asr.output_tokens = None;
+        asr.cached_input_tokens = None;
+        let asr_only = aggregate_usage(&[asr], &UsageFilter::default());
+        assert_eq!(asr_only.totals.calls, 1);
+        assert_eq!(asr_only.totals.eligible_calls, 0);
+        assert_eq!(format_sample_ratio(0, asr_only.totals.eligible_calls), None);
+        assert_eq!(
+            format_cache_rate_detail(&asr_only.totals, "0/0 covered"),
+            None
+        );
+
+        // Eligible call without cache fields: real denominator (0/1) stays visible.
+        let mut unreported = sample_record(ServicePurpose::Question, ServiceKind::Llm);
+        unreported.cached_input_tokens = None;
+        let unreported_summary = aggregate_usage(&[unreported], &UsageFilter::default());
+        assert_eq!(unreported_summary.totals.eligible_calls, 1);
+        assert_eq!(
+            format_sample_ratio(
+                unreported_summary.totals.cache_read_reported_calls,
+                unreported_summary.totals.eligible_calls
+            )
+            .as_deref(),
+            Some("0/1")
+        );
+        assert_eq!(
+            format_cache_rate_detail(&unreported_summary.totals, "0/1 covered").as_deref(),
+            Some("0/1 covered")
+        );
+        assert_eq!(format_hit_rate(&unreported_summary.totals), "—");
+
+        // Populated partial coverage with writes: ratios, tokens, and hit rate stay intact.
+        let hit = sample_record(ServicePurpose::DictationPostprocess, ServiceKind::Llm);
+        let mut write_only = sample_record(ServicePurpose::DictationPostprocess, ServiceKind::Llm);
+        write_only.cached_input_tokens = None;
+        write_only.cache_write_input_tokens = Some(250);
+        let populated = aggregate_usage(&[hit, write_only], &UsageFilter::default());
+        assert_eq!(populated.totals.eligible_calls, 2);
+        assert_eq!(format_hit_rate(&populated.totals), "80.0%");
+        assert_eq!(
+            format_sample_ratio(
+                populated.totals.comparable_calls,
+                populated.totals.eligible_calls
+            )
+            .as_deref(),
+            Some("1/2")
+        );
+        assert_eq!(
+            format_sample_ratio(
+                populated.totals.cache_read_reported_calls,
+                populated.totals.eligible_calls
+            )
+            .as_deref(),
+            Some("1/2")
+        );
+        assert_eq!(
+            format_sample_ratio(
+                populated.totals.cache_write_reported_calls,
+                populated.totals.eligible_calls
+            )
+            .as_deref(),
+            Some("1/2")
+        );
+        assert_eq!(
+            format_cache_rate_detail(&populated.totals, "1/2 covered").as_deref(),
+            Some("800 / 1K · 1/2 covered")
+        );
+    }
+
+    #[test]
+    fn metric_card_uses_stretch_row_and_content_height_without_h_full() {
+        let mut row_el = usage_stretched_row(METRIC_GRID_GAP_DP);
+        let row_style = row_el.style();
+        assert_eq!(row_style.display, Some(Display::Flex));
+        assert_eq!(row_style.flex_direction, Some(FlexDirection::Row));
+        assert_eq!(row_style.align_items, Some(AlignItems::Stretch));
+
+        let mut card_el = usage_metric_card_shell(Palette::new(false));
+        let card_style = card_el.style();
+        assert!(
+            card_style.size.height.is_none(),
+            "metric card must not set h_full() inside multi-row summary layout"
+        );
+        assert_eq!(card_style.flex_grow, Some(1.));
+        let min_h_matches = match card_style.min_size.height {
+            Some(Length::Definite(DefiniteLength::Absolute(len))) => {
+                len.to_pixels(px(16.)) == px(METRIC_CARD_MIN_H_DP)
+            }
+            _ => false,
+        };
+        assert!(
+            min_h_matches,
+            "metric card min height must match skeleton height ({METRIC_CARD_MIN_H_DP}dp)"
+        );
+        let min_w_is_zero = match card_style.min_size.width {
+            Some(Length::Definite(DefiniteLength::Absolute(len))) => {
+                len.to_pixels(px(16.)) == px(0.)
+            }
+            Some(Length::Definite(DefiniteLength::Fraction(f))) => f == 0.,
+            _ => false,
+        };
+        assert!(min_w_is_zero, "metric card must allow shrinking to 0");
     }
 }
