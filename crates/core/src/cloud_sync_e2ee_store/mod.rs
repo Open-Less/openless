@@ -148,6 +148,13 @@ impl CoreSyncStore {
         self.inner.gate.generation()
     }
 
+    pub(crate) fn user_commit_ms(&self, generation: Revision) -> Option<i64> {
+        if self.is_identity_unavailable() {
+            return None;
+        }
+        self.inner.gate.user_commit_ms(generation)
+    }
+
     pub fn bind_android_migration_state(
         &self,
         state: Arc<dyn crate::local_migration_bundle::AndroidMigrationState>,

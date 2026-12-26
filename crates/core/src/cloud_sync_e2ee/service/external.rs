@@ -23,6 +23,7 @@ struct Binding {
     enabled: bool,
     remember: bool,
     epoch: u64,
+    alternate: bool,
     last_success: Option<String>,
     revision: Option<Revision>,
     generation: Option<Revision>,

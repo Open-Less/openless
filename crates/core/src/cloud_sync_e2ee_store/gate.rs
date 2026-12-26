@@ -273,7 +273,10 @@ pub(crate) fn begin_unobserved_atomic(
     if observed {
         return Ok(None);
     }
-    gate.begin_mutation().map(Some).map_err(backend_error)
+    // The persistence fallback advances generation as User without an explicit origin.
+    let mut permit = gate.begin_mutation().map_err(backend_error)?;
+    permit.implicit_write = true;
+    Ok(Some(permit))
 }
 
 pub(crate) fn note_successful_write(path: &Path) {
@@ -405,6 +408,8 @@ struct State {
     identity_fault: bool,
     epoch: u64,
     pending_change: Option<ChangeOrigin>,
+    // Process-local evidence only. A reopened generation has no known commit time.
+    user_commit: Option<(Revision, i64)>,
 }
 
 pub struct SyncWriteGate {
@@ -582,6 +587,7 @@ impl SyncWriteGate {
             identity_fault: false,
             epoch: 0,
             pending_change: None,
+            user_commit: None,
         };
         let runtime_blocked = AtomicBool::new(sync_recovery_needed(&initial_state));
         let restore_fenced = AtomicBool::new(restore_fence_needed(&initial_state));
@@ -602,6 +608,18 @@ impl SyncWriteGate {
             return Err(DocumentError::RecoveryRequired);
         }
         Ok(state.stored.generation)
+    }
+
+    pub(super) fn user_commit_ms(&self, generation: Revision) -> Option<i64> {
+        let state = self.lock().ok()?;
+        if state.stored.generation != generation
+            || has_active_writers(&state)
+            || self.runtime_blocked.load(Ordering::Acquire)
+        {
+            return None;
+        }
+        let (committed, millis) = state.user_commit?;
+        (committed == generation).then_some(millis)
     }
 
     /// Optimistic read token; no writes or restore may be in flight at either observation.
@@ -748,6 +766,7 @@ impl SyncWriteGate {
                 gate: Arc::clone(self),
                 id,
                 degraded: true,
+                implicit_write: false,
                 finished: false,
             });
         }
@@ -762,6 +781,7 @@ impl SyncWriteGate {
                 gate: Arc::clone(self),
                 id,
                 degraded: true,
+                implicit_write: false,
                 finished: false,
             });
         }
@@ -771,6 +791,7 @@ impl SyncWriteGate {
             gate: Arc::clone(self),
             id,
             degraded: false,
+            implicit_write: false,
             finished: false,
         })
     }
@@ -969,6 +990,7 @@ pub struct MutationPermit {
     gate: Arc<SyncWriteGate>,
     id: String,
     degraded: bool,
+    implicit_write: bool,
     finished: bool,
 }
 
@@ -1022,6 +1044,18 @@ impl MutationPermit {
             state.active_tracked.remove(&self.id);
             self.gate.refresh_runtime_flag(&state);
             if origin != ChangeOrigin::LocalOnly {
+                // Multiple generation advances before writers drain cannot be attributed
+                // to a single edit. An unmodified outer permit may still abort normally.
+                state.user_commit = (origin == ChangeOrigin::User
+                    && !self.implicit_write
+                    && state.pending_change.is_none()
+                    && !self.gate.runtime_blocked.load(Ordering::Acquire))
+                .then(|| {
+                    (
+                        state.stored.generation,
+                        crate::timestamps::epoch_millis(jiff::Timestamp::now()),
+                    )
+                });
                 state.pending_change = Some(origin);
             }
             let publish = if !has_active_writers(&state) {
@@ -1436,6 +1470,57 @@ mod tests {
         }
     }
     #[test]
+    fn user_commit_is_bound_to_one_generation_and_lost_on_reopen() {
+        let temp = Temp::new();
+        let gate = open_for_data_dir(&temp.0).unwrap();
+        let path = temp.0.join("preferences.json");
+        let mut previous = Revision::new(0);
+        for bytes in [b"{}".as_slice(), b"{ }"] {
+            let before = crate::timestamps::epoch_millis(jiff::Timestamp::now());
+            with_registered_mutation(&path, ChangeOrigin::User, || {
+                crate::persistence::atomic_write(&path, bytes)
+            })
+            .unwrap();
+            let after = crate::timestamps::epoch_millis(jiff::Timestamp::now());
+            let current = gate.generation().unwrap();
+            assert_eq!(current, previous.checked_next().unwrap());
+            assert_eq!(gate.user_commit_ms(previous), None);
+            let time = gate.user_commit_ms(current).unwrap();
+            assert!((before..=after).contains(&time));
+            assert_eq!(gate.user_commit_ms(current), Some(time));
+            previous = current;
+        }
+        drop(gate);
+        let reopened = open_for_data_dir(&temp.0).unwrap();
+        assert_eq!(reopened.generation().unwrap(), previous);
+        assert_eq!(reopened.user_commit_ms(previous), None);
+    }
+
+    #[test]
+    fn non_user_and_overlapping_generation_advances_have_no_user_time() {
+        let temp = Temp::new();
+        let gate = open_for_data_dir(&temp.0).unwrap();
+        crate::persistence::atomic_write(&temp.0.join("preferences.json"), b"{}").unwrap();
+        assert_eq!(gate.generation().unwrap(), Revision::new(1));
+        assert_eq!(gate.user_commit_ms(Revision::new(1)), None);
+        for origin in [
+            ChangeOrigin::LocalOnly,
+            ChangeOrigin::Restore,
+            ChangeOrigin::Recovery,
+        ] {
+            let generation = gate.begin_mutation().unwrap().commit(origin).unwrap();
+            assert_eq!(gate.user_commit_ms(generation), None);
+        }
+        let first = gate.begin_mutation().unwrap();
+        let second = gate.begin_mutation().unwrap();
+        let one = first.commit(ChangeOrigin::User).unwrap();
+        assert_eq!(gate.user_commit_ms(one), None);
+        let two = second.commit(ChangeOrigin::User).unwrap();
+        assert_eq!(gate.user_commit_ms(one), None);
+        assert_eq!(gate.user_commit_ms(two), None);
+    }
+
+    #[test]
     fn nested_completion_flushes_only_after_last_abort_or_local_only_commit() {
         for local_only in [false, true] {
             let temp = Temp::new();
@@ -1717,6 +1802,7 @@ mod tests {
         );
         drop(permit);
         assert!(generation.get() >= 2);
+        assert_eq!(reopened.user_commit_ms(generation), None);
         assert!(!reopened.recovery_required().unwrap());
         assert_eq!(reopened.generation().unwrap(), generation);
     }
@@ -1742,6 +1828,7 @@ mod tests {
         let reconciled = permit.accept_reconciled_capture().unwrap();
         drop(permit);
         assert_eq!(reconciled, Revision::new(1));
+        assert_eq!(gate.user_commit_ms(reconciled), None);
         assert!(!gate.recovery_required().unwrap());
         assert_eq!(gate.generation().unwrap(), Revision::new(1));
     }
@@ -1778,6 +1865,7 @@ mod tests {
         assert_eq!(crate::fs_ops::read(path).unwrap(), b"{}");
         let permit = gate.try_exclusive_recovery().unwrap();
         assert_eq!(permit.generation().unwrap(), Revision::new(1));
+        assert_eq!(gate.user_commit_ms(Revision::new(1)), None);
         assert!(!gate.lock().unwrap().stored.incomplete_mutations.is_empty());
     }
     #[test]

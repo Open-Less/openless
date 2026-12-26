@@ -227,12 +227,18 @@ fn reject_unsafe_targets_and_untrusted_conditions() {
             "rotated"
         }
         .into();
-        cfg.username = "changed".into();
         cfg.session_token = "changed".into();
         assert_eq!(
             before.identity(),
             Store::new(&cfg, false).unwrap().identity()
         );
+        cfg.username = "changed".into();
+        let switched = Store::new(&cfg, false).unwrap();
+        if provider == Provider::WebDav {
+            assert_ne!(before.identity(), switched.identity());
+        } else {
+            assert_eq!(before.identity(), switched.identity());
+        }
     }
 }
 

@@ -286,3 +286,21 @@ fn persisted_edits_reject_duplicate_keys() {
     pending.push(pending[0].clone());
     assert!(serde_json::from_value::<LocalEdits>(state).is_err());
 }
+
+#[test]
+fn missed_generation_cannot_make_an_old_edit_outrank_a_newer_peer() {
+    let base = fixture(&documents("system"));
+    let remote = edit(&base, &documents("dark"), 20_000);
+    let mut two_edits = documents("light").documents().clone();
+    two_edits.documents[0].value = json!(false);
+    let local = validate_sync_documents(two_edits, base.revision).unwrap();
+    let mut edits = LocalEdits::default();
+    let last = Some(Revision::new(1));
+    let current = Revision::new(3);
+    let time = edits.contiguous(last, current).then_some(30_000);
+    assert_eq!(time, None);
+    edits.observe(Some(&base), &local, current, time);
+    assert!(merge(Some(&base), &local, &edits, &remote, 40_000, None).is_err());
+    assert!(edits.contiguous(last, Revision::new(4)));
+    assert!(!edits.contiguous(last, Revision::new(5)));
+}

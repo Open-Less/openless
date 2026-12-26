@@ -359,7 +359,9 @@ async fn paused_target_survives_restart_and_disconnect_preserves_remote_bytes() 
         .unwrap();
     wait_for_auto_sync(|| reopened.external_status().provider.is_some()).await;
     let status = reopened.external_status();
-    assert!(status.locked && !status.remembered);
+    assert!(status.locked && !status.remembered && !status.enabled);
+    assert_eq!(dav.object.lock().unwrap().reads, reads);
+    reopened.external_set_enabled(true).await.unwrap();
     assert!(
         !reopened
             .external_unlock(PASSWORD.into(), false)

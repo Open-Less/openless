@@ -204,6 +204,7 @@ impl EncryptedSyncService {
             enabled: true,
             remember: false,
             epoch: runtime.settings.local_image_epoch,
+            alternate: false,
             last_success: None,
             revision: None,
             generation: None,
@@ -318,8 +319,9 @@ impl EncryptedSyncService {
         else {
             return Err(error("outcome_unknown"));
         };
-        let head = self.authenticate(target, version, found.clone()).await?;
-        if found == bytes {
+        let accepted = found == bytes;
+        let head = self.authenticate(target, version, found).await?;
+        if accepted {
             self.finish_proposal(target, proposal, &head).await?;
             return Ok(None);
         }

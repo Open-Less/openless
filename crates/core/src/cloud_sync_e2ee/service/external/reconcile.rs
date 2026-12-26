@@ -9,6 +9,14 @@ struct Capture {
     edits: LocalEdits,
 }
 
+fn slot(alternate: bool) -> &'static str {
+    if alternate {
+        "baseline-b"
+    } else {
+        "baseline-a"
+    }
+}
+
 impl EncryptedSyncService {
     async fn baseline_image(&self, target: &Target) -> SyncResult<Option<Image>> {
         let Some(revision) = target.binding.revision else {
@@ -17,7 +25,7 @@ impl EncryptedSyncService {
         let image = self
             .0
             .local
-            .read::<Image>(&target.owner(), "baseline")
+            .read::<Image>(&target.owner(), slot(target.binding.alternate))
             .await?
             .ok_or_else(|| error("recovery_required"))?;
         if image.revision != revision
@@ -56,13 +64,11 @@ impl EncryptedSyncService {
             .read::<LocalEdits>(&owner, "observed")
             .await?
             .unwrap_or_default();
-        let modified = self
-            .0
-            .data
-            .local_modified_at()
-            .as_deref()
-            .and_then(crate::timestamps::parse_timestamp)
-            .map(crate::timestamps::epoch_millis);
+        let modified = if edits.contiguous(target.binding.generation, local.generation) {
+            self.0.data.user_commit_ms(local.generation)
+        } else {
+            None
+        };
         if self.0.data.generation()? != local.generation {
             return Err(error("stale_review"));
         }
@@ -110,12 +116,18 @@ impl EncryptedSyncService {
         let scope = target.scope(self.0.data.device().id.clone());
         let image = &head.image;
         let scoped = self.sync_documents_at(image.documents.clone(), image.revision)?;
+        // Publish into the inactive slot first. The atomic binding replacement is the
+        // only commit point, so a restart always sees a matching revision and image.
+        let mut next = target.binding.clone();
+        next.alternate = !next.alternate;
+        self.0
+            .local
+            .write(&id, slot(next.alternate), image.clone())
+            .await?;
         self.0
             .data
             .baseline(scope, scoped.documents().clone(), image.revision)
             .await?;
-        self.0.local.write(&id, "baseline", image.clone()).await?;
-        let mut next = target.binding.clone();
         next.revision = Some(image.revision);
         next.version = Some(head.version.clone());
         next.generation = Some(generation);

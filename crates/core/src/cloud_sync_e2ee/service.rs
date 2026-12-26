@@ -71,6 +71,10 @@ pub(crate) trait SyncServiceData: Send + Sync {
         revision: Revision,
     ) -> BoxFuture<'_, SyncResult<()>>;
     fn generation(&self) -> SyncResult<Revision>;
+    /// The caller must verify that its baseline immediately precedes this generation.
+    fn user_commit_ms(&self, _generation: Revision) -> Option<i64> {
+        None
+    }
     fn device(&self) -> SourceDevice;
     fn local_modified_at(&self) -> Option<String> {
         None

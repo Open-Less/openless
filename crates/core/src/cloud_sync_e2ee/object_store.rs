@@ -167,7 +167,15 @@ impl Store {
             Provider::GitHub => "GitHub",
             Provider::Azure => "Azure",
         };
-        let identity = hex::encode(Sha256::digest(format!("{namespace}\n{target}\n{branch}")));
+        // Some DAV servers resolve the same URL relative to the authenticated user's home.
+        let principal = if config.provider == Provider::WebDav {
+            config.username.as_str()
+        } else {
+            ""
+        };
+        let identity = hex::encode(Sha256::digest(format!(
+            "{namespace}\n{target}\n{branch}\n{principal}"
+        )));
         let mut builder = Client::builder()
             .redirect(reqwest::redirect::Policy::none())
             .retry(reqwest::retry::never())

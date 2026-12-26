@@ -83,6 +83,15 @@ impl LocalEdits {
             .map(|i| &self.pending[i])
     }
 
+    /// After a gap the last commit could have touched a different record.
+    /// A later timestamp is evidence only for a single contiguous generation.
+    pub(crate) fn contiguous(&self, acknowledged: Option<Revision>, next: Revision) -> bool {
+        self.generation
+            .max(acknowledged)
+            .and_then(|last| last.checked_next().ok())
+            == Some(next)
+    }
+
     pub fn observe(
         &mut self,
         baseline: Option<&Image>,

@@ -426,6 +426,10 @@ impl SyncServiceData for CoreSyncStore {
                 .map_err(document_error)
         })
     }
+    fn user_commit_ms(&self, generation: Revision) -> Option<i64> {
+        CoreSyncStore::user_commit_ms(self, generation)
+    }
+
     fn generation(&self) -> SyncResult<Revision> {
         CoreSyncStore::generation(self).map_err(document_error)
     }
