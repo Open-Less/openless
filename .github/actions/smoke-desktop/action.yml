@@ -120,27 +120,8 @@ runs:
             raise AssertionError(f'Expected bottom-centered capsule {expected} on {width}x{height}, saw {seen}')
         PY
         /usr/bin/python3 "$GITHUB_WORKSPACE/scripts/cicd/lib/acceptance/linux-first-frame.py" "$window"
-        /usr/bin/python3 - "$window" "$RUNNER_TEMP/native-guide.png" <<'PY'
-        import pyatspi, subprocess, sys, time
-        desktop = pyatspi.Registry.getDesktop(0)
-        def find(root):
-            for child in root:
-                if child.name == 'Explore first':
-                    return child
-                found = find(child)
-                if found is not None:
-                    return found
-        for _ in range(40):
-            action = find(desktop)
-            if action is not None:
-                print('AT-SPI', action.getRoleName(), action.name)
-                subprocess.run(['import', '-window', sys.argv[1], '-resize', '1200x900>', sys.argv[2]], check=True)
-                assert action.queryAction().doAction(0)
-                break
-            time.sleep(0.25)
-        else:
-            raise RuntimeError('No onboarding action in the AT-SPI session')
-        PY
+        /usr/bin/python3 "$GITHUB_WORKSPACE/platforms/linux/scripts/check-history-surface.py" \
+          "$app" guide "$window" "$RUNNER_TEMP/native-guide.png"
         sleep 1
         capture overview
         control() { printf '%s\n' "$2" | "$APP" ctl config call "$1"; }

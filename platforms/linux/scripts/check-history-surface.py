@@ -1,4 +1,4 @@
-"""Drive just the visible OpenLess frame on the dictation fixture's private bus."""
+"""Inspect the visible OpenLess frame on each Linux fixture's private bus."""
 import subprocess
 import sys
 import time
@@ -12,23 +12,34 @@ from gi.repository import GLib
 
 pid = int(sys.argv[1])
 mode = sys.argv[2]
-desktop = pyatspi.Registry.getDesktop(0)
 deadline = time.monotonic() + 9
 expected = None
 if mode.isdecimal():
     expected = Path(f"answer{mode}").read_text().splitlines()[0]
 
 
+def live_children(parent):
+    # AT-SPI gets the count and each child separately. A replacement between
+    # those calls may return NULL instead of raising an out-of-range error.
+    # Discard this read rather than interpreting a partial tree as an absence.
+    if parent is None:
+        raise IndexError("AT-SPI desktop is not available")
+    for child in parent:
+        if child is None:
+            raise IndexError("AT-SPI child was replaced while enumerating")
+        yield child
+
+
 def visible_items():
     # Neither the GTK receiver nor the test server is evidence that the
     # history view refreshed. AccessKit publishes only on-screen text.
-    for app in desktop:
+    for app in live_children(pyatspi.Registry.getDesktop(0)):
         if app.get_process_id() != pid:
             continue
-        for frame in app:
+        for frame in live_children(app):
             if frame.name != "OpenLess":
                 continue
-            for item in frame:
+            for item in live_children(frame):
                 name = item.name
                 if name:
                     yield name, item
@@ -54,8 +65,8 @@ def has_record(items, summary):
     return False
 
 
-def wait_for(label, accepts):
-    limit = time.monotonic() + 6
+def wait_for(label, accepts, timeout=6):
+    limit = time.monotonic() + timeout
     while time.monotonic() < limit:
         try:
             for name, item in visible_items():
@@ -64,7 +75,7 @@ def wait_for(label, accepts):
         except (GLib.Error, RuntimeError, IndexError):
             pass
         time.sleep(0.05)
-    raise AssertionError(f"Missing visible recovery control or feedback: {label}")
+    raise AssertionError(f"Missing visible OpenLess control or feedback: {label}")
 
 
 def check_recovery():
@@ -84,6 +95,13 @@ def check_recovery():
         print(f"PASS actual inbox action: {label}, visible confirmation and exact X11 clipboard")
 
 
+if mode == "guide":
+    action = wait_for("Explore first", lambda name: name == "Explore first", timeout=10)
+    print("AT-SPI", action.getRoleName(), action.name)
+    subprocess.run(["import", "-window", sys.argv[3], "-resize", "1200x900>", sys.argv[4]], check=True)
+    assert action.queryAction().doAction(0)
+    sys.exit(0)
+
 if mode == "recovery":
     check_recovery()
     sys.exit(0)
@@ -99,20 +117,22 @@ nodes = {}
 while time.monotonic() < deadline:
     try:
         nodes = dict(visible_items())
-        if mode == "ready":
-            if "Explore first" in nodes and not skipped:
-                assert nodes["Explore first"].queryAction().doAction(0)
-                skipped = True
-            elif "History" in nodes and "Explore first" not in nodes:
-                break
-        elif "Locally stored transcripts." in nodes:
+        if mode != "ready" and "Locally stored transcripts." in nodes:
             if mode == "empty" and "No dictations yet" in nodes:
                 break
             if expected and has_record(nodes, expected) and "No dictations yet" not in nodes:
                 break
     except (GLib.Error, RuntimeError, IndexError):
         # An AccessKit update can replace a node while AT-SPI reads it.
-        pass
+        time.sleep(0.1)
+        continue
+    # Actions have side effects. Never replay one on a failed D-Bus response.
+    if mode == "ready":
+        if "Explore first" in nodes and not skipped:
+            assert nodes["Explore first"].queryAction().doAction(0)
+            skipped = True
+        elif "History" in nodes and "Explore first" not in nodes:
+            break
     time.sleep(0.1)
 else:
     from collections import Counter
