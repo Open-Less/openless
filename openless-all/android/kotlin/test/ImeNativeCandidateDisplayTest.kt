@@ -5,6 +5,23 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class ImeNativeCandidateDisplayTest {
+    @Test fun firstPageRestoresOnlyAnAuthorizedFirstSyllableAndKeepsTheOtherHandles() {
+        for ((raw, end) in listOf("nihao" to 2, "ni'hao" to 3)) {
+            val words = listOf("你好", "拟好", "尼好", "泥好", "腻好", "逆好").mapIndexed { i, text ->
+                row(i.toString(), text, raw.length)
+            }
+            val prefix = row("71", "你", end)
+            val wrong = row("72", "你", end - 1)
+            val ordered = ImeChineseCandidateOrder.nativeMenu(raw, words + wrong + prefix)
+            assertEquals(words.take(5) + prefix + words.last() + wrong, ordered)
+            assertSame(prefix, ordered[5])
+            assertEquals(end, ordered[5].getInt("consume_end"))
+            assertEquals(words + wrong, ImeChineseCandidateOrder.nativeMenu(raw, words + wrong))
+            val mixed = words.take(5) + row("73", "hello", raw.length) + words.last() + prefix
+            assertEquals(mixed, ImeChineseCandidateOrder.nativeMenu(raw, mixed))
+        }
+    }
+
     private fun row(id: String, text: String, end: Int? = null) = JSONObject()
         .put("id", id).put("text", text).also { if (end != null) it.put("consume_end", end) }
 

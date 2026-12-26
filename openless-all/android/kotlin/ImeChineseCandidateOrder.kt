@@ -109,7 +109,21 @@ internal object ImeChineseCandidateOrder {
         fun complete(row: org.json.JSONObject) = row.optInt("consume_end", -1) == raw.length &&
             hanCount(row.getString("text")) == budget
         if (han.none(::complete)) return rows
-        val ordered = (han.filter(::complete) + han.filterNot(::complete)).iterator()
+        val ranked = (han.filter(::complete) + han.filterNot(::complete)).toMutableList()
+        // Keep the top five and non-Han slots. Restore one first-syllable
+        // choice from the actor's original list, never a new grant.
+        if (rows.size > 6 && rows.take(6).all { isChineseCandidate(it.optString("text")) }) {
+            val first = ImePinyinPrior.segmented(runs.first()).substringBefore(' ')
+            val end = first.length + if (raw.getOrNull(first.length) == '\'') 1 else 0
+            val prefix = han.firstOrNull {
+                it.optInt("consume_end", -1) == end && hanCount(it.getString("text")) == 1
+            }
+            if (prefix != null && ranked.indexOf(prefix) > 5) {
+                ranked.remove(prefix)
+                ranked.add(5, prefix)
+            }
+        }
+        val ordered = ranked.iterator()
         return rows.map { if (isChineseCandidate(it.optString("text"))) ordered.next() else it }
     }
 
