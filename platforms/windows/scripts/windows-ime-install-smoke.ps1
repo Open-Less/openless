@@ -330,6 +330,22 @@ if ($InstallerKind -eq "nsis") {
 }
 
 $installRoot = Assert-OpenLessImeInstalled
+if ($InstallerKind -eq "nsis" -and $env:RUNNER_ENVIRONMENT -eq 'github-hosted') {
+  $comKey = "Software\Classes\CLSID\$TextServiceClsid\InprocServer32"
+  $installed = @(
+    $installRoot
+    (Join-Path $installRoot 'openless.exe')
+    (Get-DefaultRegistryValue -View Registry64 -SubKey $comKey -Label "x64 COM")
+    (Get-DefaultRegistryValue -View Registry32 -SubKey $comKey -Label "x86 COM")
+  )
+  foreach ($path in $installed) {
+    $owner = (Get-Acl -LiteralPath $path).GetOwner([System.Security.Principal.SecurityIdentifier])
+    if ($owner.Value -ne 'S-1-5-32-544') {
+      throw "New NSIS object does not belong to the Administrators group: $path"
+    }
+  }
+  Write-Host "[ok] Administrators own the fresh install root, executable and both registered DLLs"
+}
 if (-not $SkipUninstall) {
   Uninstall-OpenLess -InstallRoot $installRoot
   Assert-OpenLessImeUninstalled

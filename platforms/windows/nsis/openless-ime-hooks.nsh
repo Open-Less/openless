@@ -4,6 +4,38 @@
 !searchreplace OPENLESS_IME_BUILD_TAG "${OPENLESS_IME_BUILD_TAG}" " " "_"
 !define OPENLESS_IME_FILENAME "OpenLessIme-${VERSION}-${OPENLESS_IME_BUILD_TAG}.dll"
 
+; Tauri creates $INSTDIR before calling NSIS_HOOK_PREINSTALL. Select the
+; Administrators group already present in this elevated process as owner
+; before the first SetOutPath, so CREATOR OWNER is not a per-user grant.
+; Existing directories and ACLs remain subject to the native path checks.
+Section "-OpenLess machine file owner"
+  Push $0
+  Push $1
+  Push $2
+  Push $3
+  StrCpy $3 0
+  System::Call 'kernel32::GetCurrentProcess() p.r0'
+  ; TOKEN_ADJUST_DEFAULT only. TOKEN_OWNER contains one pointer to the SID.
+  System::Call 'advapi32::OpenProcessToken(p r0, i 0x0080, *p .r1) i.r0'
+  ${If} $0 != 0
+    System::Call 'advapi32::ConvertStringSidToSidW(w "S-1-5-32-544", *p .r2) i.r0'
+    ${If} $0 != 0
+      System::Call 'advapi32::SetTokenInformation(p r1, i 4, *p r2, i ${NSIS_PTR_SIZE}) i.r3'
+      System::Call 'kernel32::LocalFree(p r2)'
+    ${EndIf}
+    System::Call 'kernel32::CloseHandle(p r1)'
+  ${EndIf}
+  ${If} $3 != 1
+    DetailPrint "OpenLess could not select a machine owner for new installation files"
+    SetErrorLevel 0x40004
+    Abort
+  ${EndIf}
+  Pop $3
+  Pop $2
+  Pop $1
+  Pop $0
+SectionEnd
+
 !macro OPENLESS_IME_STAGE_AND_REPLACE PLATFORM_DIR ENV_VAR FAILURE_CODE
   ; Install each build under a new name. TSF client processes can keep an old
   ; DLL mapped for their whole lifetime, so reusing a release path can leave the
