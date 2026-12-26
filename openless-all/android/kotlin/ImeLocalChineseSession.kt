@@ -13,7 +13,7 @@ internal class ImeLocalChineseSession(
     private val dictionary: (String) -> java.io.InputStream = { context.applicationContext.assets.open(it) },
     private val worker: java.util.concurrent.ExecutorService = Executors.newSingleThreadExecutor(),
     private val autoWrite: ((String) -> ((String) -> Unit)?)? = null,
-    private val commit: (String) -> Unit,
+    private val commit: (String) -> ImePendingWrite.Outcome,
 ) {
     private val app = context.applicationContext
     private val main = Handler(Looper.getMainLooper())
@@ -23,6 +23,8 @@ internal class ImeLocalChineseSession(
     private var words = emptyList<String>()
     private var spelling: String? = null
     private var pending = false
+    private var uncertain = false
+    private var rejected = false
     private val deferred = ArrayDeque<ImeKeyAction>()
     val rawPinyin get() = if (active() in setOf("double", "pinyin9")) code else ""
     val composing get() = code.isNotEmpty() || strokes.isNotEmpty()
@@ -37,8 +39,15 @@ internal class ImeLocalChineseSession(
         render()
     }
     fun close() { reset(); worker.shutdownNow() }
+    private var editorEpoch = 0L
     fun reset() {
+        editorEpoch++
+        resetDraft()
+    }
+    private fun resetDraft() {
         generation++
+        uncertain = false
+        rejected = false
         correction = null
         code = ""; spelling = null; words = emptyList(); strokes = emptyList(); pending = false; deferred.clear()
         panel()?.resetLocalInk()
@@ -64,9 +73,34 @@ internal class ImeLocalChineseSession(
             }) }, code.ifEmpty { null }, error ?: mode, composition = ticket, displayFrame = true, formatted = spelling)
         }
     }
-    private fun choose(text: String) {
-        clear()
-        commit(text)
+    private fun choose(text: String): Boolean {
+        if (uncertain) return false
+        val ticket = generation
+        val mode = active()
+        val outcome = commit(text)
+        if (ticket != generation || active() != mode) return false
+        if (outcome == ImePendingWrite.Outcome.APPLIED) {
+            val remaining = deferred.toList()
+            val epoch = editorEpoch
+            resetDraft()
+            render()
+            if (editorEpoch != epoch || active() != mode) return false
+            replay(remaining)
+            return true
+        }
+        rejected = true
+        uncertain = outcome == ImePendingWrite.Outcome.UNKNOWN
+        render(if (uncertain) "上屏未确认，请核对输入框后清空草稿" else "未上屏，请重试")
+        return false
+    }
+
+    private fun replay(actions: List<ImeKeyAction>) {
+        val epoch = editorEpoch
+        val mode = active()
+        for (action in actions) {
+            if (epoch != editorEpoch || active() != mode) return
+            if (rejected) deferred.addLast(action) else handle(action)
+        }
     }
     private fun query(mode: String, decode: () -> ImeChineseIndex.Result) {
         val ticket = ++generation
@@ -119,7 +153,9 @@ internal class ImeLocalChineseSession(
                 render(if (result.isFailure) "本地词典或模板不可用" else null)
                 val actions = deferred.toList()
                 deferred.clear()
-                if (result.isSuccess) actions.forEach { handle(it) }
+                // A failed lookup still has a draft. Replay in order using the
+                // same raw-code fallback as a boundary pressed after failure.
+                replay(actions)
             }
         }
     }
@@ -162,6 +198,9 @@ internal class ImeLocalChineseSession(
     }
     fun handle(action: ImeKeyAction): Boolean {
         val mode = active() ?: return false
+        if (uncertain) return action is ImeKeyAction.Text || action == ImeKeyAction.Space ||
+            action == ImeKeyAction.Enter || action == ImeKeyAction.Backspace
+        rejected = false
         finishCorrection()
         val fullWubi = mode == "wubi" && code.length == 4
         val boundary = action is ImeKeyAction.Text && (fullWubi || action.literalDecimal ||
@@ -206,7 +245,10 @@ internal class ImeLocalChineseSession(
                 }
                 if (!valid) { choose((words.firstOrNull() ?: code) + action.value); return true }
                 if (key == "'" && (code.isEmpty() || code.endsWith(key))) return true
-                if (fullWubi) choose(words.firstOrNull() ?: return true)
+                if (fullWubi && !choose(words.firstOrNull() ?: code)) {
+                    if (rejected) deferred.addLast(action)
+                    return true
+                }
                 if (code.length >= 64) return true
                 code += key
             }

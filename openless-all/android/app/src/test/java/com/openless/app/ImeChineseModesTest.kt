@@ -49,7 +49,7 @@ class ImeChineseModesTest {
         val worker = java.util.concurrent.Executors.newSingleThreadExecutor()
         val commits = mutableListOf<String>()
         var mode = "pinyin9"
-        val session = ImeLocalChineseSession(context, { mode }, { null }, ::dictionary, worker) { commits.add(it) }
+        val session = ImeLocalChineseSession(context, { mode }, { null }, ::dictionary, worker) { commits.add(it); ImePendingWrite.Outcome.APPLIED }
         try {
             assertEquals("644269264", ImeChineseCodes.t9("migaoyang"))
             for ((scheme, code, expected) in listOf(
@@ -83,7 +83,7 @@ class ImeChineseModesTest {
             activity.setContentView(panel)
             panel.renderKeyboard(ImeKeyboardLayer.LETTERS, ImeTypingLanguage.PINYIN, ImeLetterCase.LOWER, "回车", false)
             val worker = java.util.concurrent.Executors.newSingleThreadExecutor()
-            session = ImeLocalChineseSession(activity, { mode }, { panel }, ::dictionary, worker) { commits.add(it) }
+            session = ImeLocalChineseSession(activity, { mode }, { panel }, ::dictionary, worker) { commits.add(it); ImePendingWrite.Outcome.APPLIED }
             try {
                 for ((id, code) in listOf("pinyin9" to "64426", "double" to "nihc", "wubi" to "wqvb")) {
                     session.reset(); ImeKeyboardModeConfig.activate(prefs, id)
@@ -136,7 +136,19 @@ class ImeChineseModesTest {
                 pager.showPage(index, false)
                 panel.sizePanel()
                 pager.showPage(index, false)
+                // showPage recreates option cards to refresh the active mode.
+                panel.sizePanel()
                 val page = pager.findViewWithTag<View>("ime-tool-page-$index")
+                if (index >= pager.pageCount - 2) {
+                    val input = index == pager.pageCount - 2
+                    val prefix = if (input) "ime-tools-input" else "ime-tools-keyboard-form"
+                    val ids = if (input) ImeKeyboardChoices.all.map { it.id } else listOf("normal", "onehand", "floating", "thumb")
+                    for (id in ids) {
+                        val tile = pager.findViewWithTag<View>("$prefix-$id")
+                        assertTrue("$prefix-$id", tile.isClickable && tile.isShown && tile.getGlobalVisibleRect(android.graphics.Rect()))
+                    }
+                    return@repeat
+                }
                 val tiles = page.tree().filter { it.tag?.toString()?.startsWith("ime-toolbar-") == true }
                 assertTrue("page $index has no tool tiles", tiles.isNotEmpty())
                 tiles.forEach { tile ->
@@ -222,7 +234,7 @@ class ImeChineseModesTest {
                 results.add(first)
                 val replace: (String) -> Unit = { results[results.lastIndex] = it }
                 replace
-            }) { results.add(it) }
+            }) { results.add(it); ImePendingWrite.Outcome.APPLIED }
             session.render()
             panel.sizePanel()
             val canvas = panel.tree().filterIsInstance<ImeHandwritingView>().single()

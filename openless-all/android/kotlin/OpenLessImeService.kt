@@ -231,8 +231,10 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
     private val localChinese by lazy {
         ImeLocalChineseSession(this, ::localChineseMode, { typingPanel }, autoWrite = ::writeInk) { text ->
             if (!dictationEditingLocked() && pendingKeyboardChoice == null && localChineseMode() != null) {
-                if (commitPinyinText(text) != ImePendingWrite.Outcome.APPLIED) updateStatus("上屏未确认，请检查输入框")
-            }
+                commitPinyinText(text).also {
+                    if (it != ImePendingWrite.Outcome.APPLIED) updateStatus("上屏未确认，请检查输入框")
+                }
+            } else ImePendingWrite.Outcome.NOT_SENT
         }
     }
     private fun stopLiveIme(preservePresentation: Boolean = false) {
