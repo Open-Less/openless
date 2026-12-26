@@ -194,7 +194,7 @@ jobs:
               ;;
           esac
           if [ "$p" = all ] && [ "$release_signing" = true ] && grep -q -- '-Beta\.' VERSION &&
-             [ -f openless-all/ios/scripts/build.sh ]; then ios=true; fi
+             [ -f apps/ios/scripts/build.sh ]; then ios=true; fi
           if [ "$CACHE_ONLY" = 'true' ] && { [ "$ios" = true ] || [ "$linux" = true ]; }; then
             echo '::error::Release cache warming supports macOS and Windows only.'
             exit 1
@@ -256,18 +256,19 @@ jobs:
         with:
           node-version: '24'
           cache: npm
-          cache-dependency-path: openless-all/desktop/packaging/package-lock.json
+          cache-dependency-path: packaging/desktop/package-lock.json
 
       - uses: ./.github/actions/setup-rust
         id: rust
         with:
           targets: ${{ matrix.rust_target }}
           cache-key: gpui-macos-${{ matrix.arch }}-${{ matrix.runner }}-${{ inputs.full_beta && 'beta' || needs.plan.outputs.mode }}
+          registry-key: darwin-cargo-registry
           profile: ${{ inputs.full_beta && 'beta' || needs.plan.outputs.mode }}
           desktop-package: 'true'
           persistent-beta: ${{ inputs.full_beta && matrix.arch == 'aarch64' && runner.environment == 'self-hosted' && vars.OPENLESS_MACOS_BETA_RUNNER != '' }}
           machine-image: ${{ vars.OPENLESS_BETA_TOOLCHAIN_ID }}
-          workspaces: openless-all/desktop -> target
+          workspaces: apps/desktop -> target
 
       - name: Build, ad-hoc sign, strip quarantine & verify macOS DMG
         if: needs.plan.outputs.cache_only != 'true' || steps.rust.outputs.target-cache-hit != 'true'
@@ -307,9 +308,34 @@ jobs:
           retention-days: 14
           if-no-files-found: error
           path: |
-            openless-all/desktop/target/release/bundle/dmg/*.dmg
-            openless-all/desktop/target/release/bundle/macos/*.app.tar.gz
-            openless-all/desktop/target/release/bundle/macos/*.app.tar.gz.sig
+            apps/desktop/target/release/bundle/dmg/*.dmg
+            apps/desktop/target/release/bundle/macos/*.app.tar.gz
+            apps/desktop/target/release/bundle/macos/*.app.tar.gz.sig
+
+  verify-macos-dmg:
+    name: Install and launch the downloaded Apple silicon DMG
+    needs: [plan, macos]
+    if: >-
+      github.event_name == 'workflow_dispatch' && inputs.smoke &&
+      needs.plan.outputs.cache_only != 'true' &&
+      contains(needs.plan.outputs.macos_matrix, 'aarch64')
+    runs-on: xcode-27
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ needs.plan.outputs.source_sha }}
+          submodules: false
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
+        with:
+          name: openless-macos-aarch64
+          path: ${{ runner.temp }}/original
+          digest-mismatch: error
+      - name: Verify the disk image, installed application and restart
+        env:
+          EXPECTED_VERSION: ${{ needs.plan.outputs.version }}
+        run: bash scripts/cicd/lib/acceptance/macos-dmg.sh "$RUNNER_TEMP/original" "$EXPECTED_VERSION"
 
   windows:
     name: Build Windows (x64)
@@ -328,7 +354,7 @@ jobs:
         with:
           node-version: '24'
           cache: npm
-          cache-dependency-path: openless-all/desktop/packaging/package-lock.json
+          cache-dependency-path: packaging/desktop/package-lock.json
 
       - uses: actions/setup-python@v6
         with:
@@ -339,16 +365,18 @@ jobs:
         with:
           targets: x86_64-pc-windows-msvc
           cache-key: gpui-windows-x64-${{ inputs.full_beta && 'beta' || needs.plan.outputs.mode }}
+          registry-key: windows-cargo-registry
           profile: ${{ inputs.full_beta && 'beta' || needs.plan.outputs.mode }}
           desktop-package: 'true'
           persistent-beta: ${{ inputs.full_beta && runner.environment == 'self-hosted' && vars.OPENLESS_WINDOWS_BETA_RUNNER != '' }}
           machine-image: ${{ vars.OPENLESS_BETA_TOOLCHAIN_ID }}
-          workspaces: openless-all/desktop -> target
+          workspaces: apps/desktop -> target
 
       - uses: ./.github/actions/build-windows-ime
         if: needs.plan.outputs.cache_only != 'true' && hashFiles('.github/actions/build-windows-ime/action.yml') != ''
 
       - name: Build Windows TSF IME, NSIS & MSI installers + provenance
+        id: windows_package
         if: needs.plan.outputs.cache_only != 'true' || steps.rust.outputs.target-cache-hit != 'true'
         shell: bash
         env:
@@ -368,6 +396,19 @@ jobs:
           [ -n "$DIAG_FLAG" ] && args+=("$DIAG_FLAG")
           node scripts/cicd/cli.mjs "${args[@]}"
 
+      - name: Retain the exact installer for a failed manual smoke check
+        if: >-
+          failure() && steps.windows_package.outcome == 'failure' &&
+          github.event_name == 'workflow_dispatch' && inputs.platform == 'windows' &&
+          inputs.smoke && needs.plan.outputs.release_signing != 'true'
+        uses: actions/upload-artifact@v6
+        with:
+          name: windows-install-diagnostics
+          path: apps/desktop/target/release/bundle/nsis/*.exe
+          if-no-files-found: warn
+          retention-days: 1
+          compression-level: 0
+
       - uses: ./.github/actions/save-rust-target-cache
         with:
           hit: ${{ steps.rust.outputs.target-cache-hit }}
@@ -384,12 +425,12 @@ jobs:
           retention-days: 14
           if-no-files-found: error
           path: |
-            openless-all/desktop/target/release/bundle/nsis/*.exe
-            openless-all/desktop/target/release/bundle/nsis/*.exe.sig
-            openless-all/desktop/target/release/bundle/msi/*.msi
-            openless-all/desktop/target/release/bundle/msi/*.msi.sig
-            openless-all/desktop/target/release/openless.pdb
-            openless-all/desktop/target/release/bundle/provenance/*.json
+            apps/desktop/target/release/bundle/nsis/*.exe
+            apps/desktop/target/release/bundle/nsis/*.exe.sig
+            apps/desktop/target/release/bundle/msi/*.msi
+            apps/desktop/target/release/bundle/msi/*.msi.sig
+            apps/desktop/target/release/openless.pdb
+            apps/desktop/target/release/bundle/provenance/*.json
 
   ios:
     name: Build iOS ${{ (inputs.full_beta || inputs.platform == 'release-candidate') && 'Signed' || 'Unsigned' }} IPA
@@ -409,7 +450,7 @@ jobs:
         run: echo "version=$(xcodebuild -version | tr '\n' '-')" >> "$GITHUB_OUTPUT"
 
       - name: Prepare isolated mobile Core
-        run: python3 openless-all/ios/scripts/prepare-core.py
+        run: python3 apps/ios/scripts/prepare-core.py
 
       - uses: ./.github/actions/cache-ios-native
         with:
@@ -420,10 +461,12 @@ jobs:
         with:
           targets: aarch64-apple-ios
           cache-key: ios-device-${{ steps.xcode.outputs.version }}
+          registry-key: darwin-cargo-registry
           profile: release
           persistent-beta: ${{ inputs.full_beta && runner.environment == 'self-hosted' && vars.OPENLESS_IOS_BETA_RUNNER != '' }}
           machine-image: ${{ vars.OPENLESS_BETA_TOOLCHAIN_ID }}
-          workspaces: openless-all/ios/CoreHost -> ../.build/core-ios16
+          workspaces: . -> apps/ios/.build/core-ios16
+          source-workspaces: platforms/ios-host -> target
 
       - uses: ./.github/actions/cache-ios-core
         id: ios_core
@@ -467,7 +510,7 @@ jobs:
           IOS_KEYBOARD_PROFILE_BASE64: ${{ secrets.IOS_KEYBOARD_PROFILE_BASE64 }}
         run: |
           python3 scripts/cicd/lib/release/sign-ios-device.py "$RUNNER_TEMP/ios-derived/Build/Products/Release-iphoneos/OpenLess.app" \
-            "$RUNNER_TEMP/ios-ipa-out/OpenLess_${FULL_VERSION}_ios_arm64-${SOURCE:0:8}-signed.ipa" openless-all/ios/scripts/validate-product.py
+            "$RUNNER_TEMP/ios-ipa-out/OpenLess_${FULL_VERSION}_ios_arm64-${SOURCE:0:8}-signed.ipa" apps/ios/scripts/validate-product.py
 
       - name: Verify delivered IPA version and build
         env:
@@ -497,8 +540,8 @@ jobs:
         with:
           key: ${{ steps.ios_core.outputs.key }}
           path: |
-            openless-all/ios/Frameworks/device/libOpenLessCore.a
-            openless-all/ios/Resources/Licenses/Rust
+            apps/ios/Frameworks/device/libOpenLessCore.a
+            apps/ios/Resources/Licenses/Rust
 
   linux:
     name: Build Linux Packages (.deb & .rpm)
@@ -509,3 +552,86 @@ jobs:
       source_sha: ${{ needs.plan.outputs.source_sha }}
       mode: ${{ needs.plan.outputs.mode }}
       remote_objects: ${{ inputs.full_beta || vars.OPENLESS_LINUX_REMOTE_OBJECTS == 'true' }}
+
+  verify-windows-install:
+    name: Install the downloaded Windows packages and verify TSF on Server 2022
+    needs: [plan, windows]
+    if: >-
+      !cancelled() && github.event_name == 'workflow_dispatch' && inputs.smoke &&
+      needs.plan.outputs.cache_only != 'true' &&
+      (needs.windows.result == 'success' ||
+       (inputs.platform == 'windows' && needs.windows.result == 'failure' &&
+        needs.plan.outputs.release_signing != 'true'))
+    runs-on: windows-2022
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ needs.plan.outputs.source_sha }}
+          submodules: false
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
+        with:
+          name: ${{ needs.windows.result == 'success' && 'openless-windows-x64' || 'windows-install-diagnostics' }}
+          path: ${{ needs.windows.result == 'success' && format('{0}/original', runner.temp) || format('{0}/original/bundle/nsis', runner.temp) }}
+          digest-mismatch: error
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+      - name: Verify the installers selected by this release channel on a fresh runner
+        shell: bash
+        env:
+          EXPECTED_VERSION: ${{ needs.plan.outputs.version }}
+          VERIFY_DIAGNOSTIC_NSIS: ${{ needs.windows.result == 'failure' }}
+        run: |
+          node --input-type=module <<'JS'
+          import { createHash } from 'node:crypto';
+          import { readFileSync } from 'node:fs';
+          import { join } from 'node:path';
+          import { windowsInstallerPaths } from './scripts/cicd/lib/artifacts.mjs';
+          import { runWindowsInstallerSmoke } from './scripts/cicd/lib/platforms/windows.mjs';
+          const releaseRoot = join(process.env.RUNNER_TEMP, 'original');
+          const bundles = process.env.VERIFY_DIAGNOSTIC_NSIS === 'true' ? 'nsis' : 'all';
+          const installers = windowsInstallerPaths({ releaseRoot, version: process.env.EXPECTED_VERSION, bundles });
+          for (const { kind, path } of installers) {
+            console.log(kind, 'SHA256', createHash('sha256').update(readFileSync(path)).digest('hex'));
+          }
+          runWindowsInstallerSmoke({ installers });
+          JS
+
+  verify-linux-install:
+    name: Install the downloaded Linux package and test dictation
+    needs: [plan, linux]
+    if: github.event_name == 'workflow_dispatch' && inputs.smoke && needs.plan.outputs.cache_only != 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ needs.plan.outputs.source_sha }}
+          submodules: false
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
+        with:
+          name: openless-linux-x86_64
+          path: ${{ runner.temp }}/original
+          digest-mismatch: error
+      - name: Verify published bytes and run the installed application
+        shell: bash
+        run: |
+          set -euo pipefail
+          packages="$RUNNER_TEMP/original"
+          (cd "$packages" && sha256sum --check --strict SHA256SUMS && sha256sum ./*.deb ./*.rpm)
+          deb=("$packages"/OpenLess-Linux-*.deb)
+          test "${#deb[@]}" -eq 1
+          test "$(dpkg-deb -f "${deb[0]}" Package)" = openless
+          sudo apt-get -o Acquire::Retries=3 update
+          sudo apt-get -o Acquire::Retries=3 install --no-install-recommends -y "${deb[0]}" \
+            mesa-vulkan-drivers xvfb xauth openbox dbus-x11 xdotool x11-utils xclip \
+            pulseaudio pulseaudio-utils gnome-keyring python3-gi python3-dbus \
+            gir1.2-gtk-3.0 at-spi2-core python3-pyatspi libglib2.0-bin fonts-noto-cjk
+          export PATH="/usr/bin:$PATH"
+          timeout 90 bash platforms/linux/scripts/test-launch-focus.sh /usr/bin/openless
+          bash platforms/linux/scripts/test-desktop-dictation.sh /usr/bin/openless
+          sudo apt-get remove -y openless
+          test ! -e /usr/bin/openless

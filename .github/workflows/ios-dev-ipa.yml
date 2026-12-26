@@ -4,7 +4,23 @@ on:
   push:
     branches: [design/mobile-ios-ui-baseline]
     paths:
-      - openless-all/ios/**
+      - apps/ios/**
+      - platforms/ios-host/**
+      - platforms/shared/**
+      - crates/domain/**
+      - crates/application/**
+      - crates/adapters-storage/**
+      - crates/core/**
+      - crates/micyou-dsp/**
+      - crates/micyou-infer/**
+      - shared/**
+      - .github/actions/cache-ios-*/**
+      - .github/actions/setup-rust/**
+      - scripts/cicd/**
+      - scripts/rust-deps.mjs
+      - scripts/read-cargo-toml.py
+      - Cargo.toml
+      - Cargo.lock
       - .github/workflows/ios-dev-ipa.yml
   workflow_dispatch:
 
@@ -25,7 +41,7 @@ jobs:
         with:
           persist-credentials: false
       - name: Verify shared sources untouched
-        run: git diff --exit-code HEAD -- openless-all/app
+        run: git diff --exit-code HEAD -- Cargo.toml Cargo.lock crates platforms shared
       - uses: actions/setup-node@v6
         with:
           node-version: '24'
@@ -38,17 +54,16 @@ jobs:
           components: clippy
           cache-key: ios-host-${{ steps.xcode.outputs.version }}
           profile: check
-          workspaces: |
-            openless-all/app -> target
-            openless-all/ios/CoreHost -> target
+          workspaces: . -> target
+          source-workspaces: platforms/ios-host -> target
       - uses: ./.github/actions/cache-ios-native
         with:
           xcode-version: ${{ steps.xcode.outputs.version }}
       - name: Prepare LocalSpeech xcframeworks
-        run: bash openless-all/ios/scripts/bootstrap-local-speech.sh
+        run: bash apps/ios/scripts/bootstrap-local-speech.sh
       - name: Test LocalSpeech SwiftPM package
         timeout-minutes: 5
-        run: swift test --package-path openless-all/ios/Packages/LocalSpeech
+        run: swift test --package-path apps/ios/Packages/LocalSpeech
       - name: Run iOS host, Core, SwiftPM, prediction and audio checks
         timeout-minutes: 25
         run: node scripts/cicd/cli.mjs check ios
@@ -60,7 +75,7 @@ jobs:
           paths: ${{ steps.rust.outputs.target-cache-paths }}
           save: ${{ steps.rust.outputs.target-cache-save }}
       - name: Verify shared sources remained untouched
-        run: git diff --exit-code -- openless-all/app
+        run: git diff --exit-code -- Cargo.toml Cargo.lock crates platforms shared
 
   ios-device-build:
     name: iOS Unsigned Device IPA
@@ -72,7 +87,7 @@ jobs:
         with:
           persist-credentials: false
       - name: Prepare isolated mobile Core
-        run: python3 openless-all/ios/scripts/prepare-core.py
+        run: python3 apps/ios/scripts/prepare-core.py
       - name: Resolve Xcode cache identity
         id: xcode
         run: echo "version=$(xcodebuild -version | tr '\n' '-')" >> "$GITHUB_OUTPUT"
@@ -85,7 +100,8 @@ jobs:
           targets: aarch64-apple-ios
           cache-key: ios-device-${{ steps.xcode.outputs.version }}
           profile: release
-          workspaces: openless-all/ios/CoreHost -> ../.build/core-ios16
+          workspaces: . -> apps/ios/.build/core-ios16
+          source-workspaces: platforms/ios-host -> target
       - uses: ./.github/actions/cache-ios-core
         id: ios_core
       - name: Build, validate and package unsigned IPA
@@ -98,9 +114,9 @@ jobs:
           mv "$IPA_OUT_DIR/SHA256SUMS" "$IPA_OUT_DIR/SHA256SUMS.txt"
           (cd "$IPA_OUT_DIR" && shasum -a 256 -c SHA256SUMS.txt)
       - name: Verify shared sources untouched
-        run: git diff --exit-code -- openless-all/app
+        run: git diff --exit-code -- Cargo.toml Cargo.lock crates platforms shared
       - name: Test SenseVoice model installation
-        working-directory: openless-all/ios
+        working-directory: apps/ios
         run: swift test --package-path Packages/LocalSpeech
 
       - uses: ./.github/actions/save-rust-target-cache

@@ -1,0 +1,10 @@
+# Exact versions verified on Python 3.11.18 (darwin/arm64).
+# pycryptodome provides pure-C/Python (no Rust) Argon2id, HKDF-SHA3-256,
+# SHA3-256, SHAKE256, X25519, ML-KEM-768 keygen, Hybrid.MLKEM768_X25519 public
+# key derivation, ML-DSA-65, Ed25519, and XChaCha20-Poly1305 (24-byte nonce).
+# cryptography (backed by OpenSSL 4.1.1) provides raw ML-KEM-768
+# encapsulate/decapsulate and cross-checks the other primitives.
+pycryptodome==4.8.0
+cryptography==51.0.1
+cffi==2.1.1
+pycparser==3.12

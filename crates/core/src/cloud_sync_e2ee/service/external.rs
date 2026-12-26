@@ -1,0 +1,386 @@
+//! Single-device selection, consent and protected key lifetime for portable sync.
+mod reconcile;
+mod transfer;
+
+use super::*;
+use crate::cloud_sync_e2ee::{
+    objects::{Objects, Read, StoreError},
+    portable::{self, Image, LocalEdits},
+    ExternalSyncConfig,
+};
+use base64::{engine::general_purpose::STANDARD, Engine};
+use documents::ConflictSide;
+use sha2::{Digest, Sha256};
+
+const BINDING: &str = "external-v1";
+
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Binding {
+    config: ExternalSyncConfig,
+    vault: String,
+    key: String,
+    enabled: bool,
+    remember: bool,
+    epoch: u64,
+    alternate: bool,
+    last_success: Option<String>,
+    revision: Option<Revision>,
+    generation: Option<Revision>,
+    version: Option<String>,
+}
+
+pub(super) struct Target {
+    binding: Binding,
+    store: Box<dyn Objects>,
+    key: Option<Arc<DerivedKey>>,
+    review: Option<Review>,
+    retry_at: Option<Instant>,
+    failures: u32,
+}
+
+struct Review {
+    token: String,
+    generation: Revision,
+    version: String,
+    digest: String,
+}
+
+enum Command {
+    Configure(Box<ExternalSyncConfig>, SecretInput, bool, bool),
+    Unlock(SecretInput, bool),
+    Sync,
+    Resolve(String, ExternalChoice),
+    Enable(bool),
+    Disconnect,
+}
+
+fn transport_error(failure: StoreError) -> BackendError {
+    error(match failure {
+        StoreError::Invalid => "invalid_config",
+        StoreError::Unauthorized => "unauthorized",
+        StoreError::Conflict => "revision_conflict",
+        StoreError::Unavailable => "transport_failed",
+        StoreError::TooLarge => "payload_too_large",
+        StoreError::Unsafe => "unsafe_target",
+        StoreError::OutcomeUnknown => "outcome_unknown",
+    })
+}
+
+fn now_ms() -> i64 {
+    crate::timestamps::epoch_millis(jiff::Timestamp::now())
+}
+
+fn owner(identity: &str) -> String {
+    format!("external-v1:{identity}")
+}
+
+impl Target {
+    fn new(binding: Binding, store: Box<dyn Objects>) -> Self {
+        Self {
+            binding,
+            store,
+            key: None,
+            review: None,
+            failures: 0,
+            retry_at: None,
+        }
+    }
+
+    fn owner(&self) -> String {
+        owner(self.store.identity())
+    }
+
+    fn scope(&self, device_id: String) -> SyncScope {
+        SyncScope {
+            service_origin: documents::OBJECT_ORIGIN.into(),
+            owner_github_id: self.owner(),
+            vault_id: self.binding.vault.clone(),
+            key_id: self.binding.key.clone(),
+            device_id,
+        }
+    }
+
+    fn key(&self) -> SyncResult<Arc<DerivedKey>> {
+        self.key.clone().ok_or_else(|| error("unlock_required"))
+    }
+
+    fn status(&self) -> ExternalSyncStatus {
+        ExternalSyncStatus {
+            provider: Some(self.binding.config.provider),
+            enabled: self.binding.enabled,
+            locked: self.key.is_none(),
+            remembered: self.binding.remember,
+            last_success: self.binding.last_success.clone(),
+            revision: self.binding.revision.map(|v| v.as_str().to_owned()),
+            review: self.review.as_ref().map(|v| v.token.clone()),
+            ..Default::default()
+        }
+    }
+}
+
+impl EncryptedSyncService {
+    pub(crate) fn external_status(&self) -> ExternalSyncStatus {
+        self.0
+            .external_status
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+    }
+
+    fn publish_external(
+        &self,
+        runtime: &Runtime,
+        busy: bool,
+        failure: Option<&BackendError>,
+    ) -> ExternalSyncStatus {
+        let mut status = runtime
+            .external
+            .as_ref()
+            .map(Target::status)
+            .unwrap_or_default();
+        status.busy = busy;
+        // Backend errors carry stable reason codes. Transport errors, URLs and secrets are never surfaced.
+        status.error = failure.map(|v| {
+            v.details
+                .as_ref()
+                .and_then(|d| d.get("reason"))
+                .and_then(|r| r.as_str())
+                .filter(|s| s.len() < 96 && s.bytes().all(|b| b.is_ascii_lowercase() || b == b'_'))
+                .unwrap_or("sync_failed")
+                .to_owned()
+        });
+        let mut live = self
+            .0
+            .external_status
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if *live != status {
+            *live = status.clone();
+            drop(live);
+            self.update(|_| {});
+        }
+        status
+    }
+
+    pub(super) fn require_no_external(&self, runtime: &Runtime) -> SyncResult<()> {
+        if runtime.external.is_some() {
+            Err(error("external_sync_active"))
+        } else {
+            Ok(())
+        }
+    }
+
+    async fn require_no_official(&self, runtime: &Runtime) -> SyncResult<()> {
+        if runtime.settings.enabled
+            || runtime.preview.is_some()
+            || self.status().pending_operation_id.is_some()
+            || (runtime.settings.owner_id.is_some()
+                && self
+                    .0
+                    .local
+                    .read::<Pending>(&self.image_owner(runtime)?, "pending")
+                    .await?
+                    .is_some())
+        {
+            return Err(error("official_sync_active"));
+        }
+        Ok(())
+    }
+
+    pub(super) async fn load_external(&self, runtime: &mut Runtime) -> SyncResult<()> {
+        if runtime.external.is_some() {
+            return Ok(());
+        }
+        let Some(binding) = self.0.local.read::<Binding>("device", BINDING).await? else {
+            return Ok(());
+        };
+        let store = (self.0.objects)(&binding.config).map_err(transport_error)?;
+        let mut target = Target::new(binding, store);
+        let scope = target.scope(self.0.data.device().id.clone());
+        documents::validate_scope(&scope).map_err(document_error)?;
+        if runtime.settings.enabled || target.binding.epoch != runtime.settings.local_image_epoch {
+            target.binding.enabled = false;
+            target.binding.remember = false;
+        }
+        runtime.external = Some(target);
+        self.publish_external(runtime, false, None);
+        Ok(())
+    }
+
+    async fn save_binding(&self, binding: &Binding) -> SyncResult<()> {
+        self.0.local.write("device", BINDING, binding.clone()).await
+    }
+
+    pub(crate) async fn external_configure(
+        &self,
+        config: ExternalSyncConfig,
+        password: String,
+        remember: bool,
+        consent: bool,
+    ) -> SyncResult<ExternalSyncStatus> {
+        self.external_command(Command::Configure(
+            Box::new(config),
+            SecretInput::new(password),
+            remember,
+            consent,
+        ))
+        .await
+    }
+    pub(crate) async fn external_unlock(
+        &self,
+        password: String,
+        remember: bool,
+    ) -> SyncResult<ExternalSyncStatus> {
+        self.external_command(Command::Unlock(SecretInput::new(password), remember))
+            .await
+    }
+    pub(crate) async fn external_sync_now(&self) -> SyncResult<ExternalSyncStatus> {
+        self.external_command(Command::Sync).await
+    }
+    pub(crate) async fn external_resolve(
+        &self,
+        review: String,
+        choice: ExternalChoice,
+    ) -> SyncResult<ExternalSyncStatus> {
+        self.external_command(Command::Resolve(review, choice))
+            .await
+    }
+    pub(crate) async fn external_set_enabled(
+        &self,
+        enabled: bool,
+    ) -> SyncResult<ExternalSyncStatus> {
+        self.external_command(Command::Enable(enabled)).await
+    }
+    pub(crate) async fn external_disconnect(&self) -> SyncResult<ExternalSyncStatus> {
+        self.external_command(Command::Disconnect).await
+    }
+
+    async fn external_command(&self, command: Command) -> SyncResult<ExternalSyncStatus> {
+        let mut runtime = self.0.runtime.try_lock().map_err(|_| error("busy"))?;
+        if self.0.shutdown.load(Ordering::Acquire) {
+            return Err(error("cancelled"));
+        }
+        self.initialize(&mut runtime).await?;
+        self.publish_external(&runtime, true, None);
+        let result = self.apply_external(&mut runtime, command).await;
+        let status = self.publish_external(&runtime, false, result.as_ref().err());
+        result.map(|()| status)
+    }
+
+    async fn apply_external(&self, runtime: &mut Runtime, command: Command) -> SyncResult<()> {
+        if let Command::Configure(config, input, remember, consent) = command {
+            if !consent {
+                return Err(error("consent_required"));
+            }
+            self.require_no_external(runtime)?;
+            self.require_no_official(runtime).await?;
+            return self
+                .configure_target(runtime, *config, input, remember)
+                .await;
+        }
+        if !matches!(command, Command::Disconnect | Command::Enable(false)) {
+            self.require_no_official(runtime).await?;
+        }
+        let target = runtime
+            .external
+            .as_mut()
+            .ok_or_else(|| error("external_not_configured"))?;
+        if matches!(command, Command::Disconnect) {
+            // Persist suspension before revoking the credential. A crash cannot restart a transfer.
+            self.pause_target(target).await?;
+            self.0
+                .local
+                .forget(&target.owner(), &target.binding.vault, &target.binding.key)
+                .await?;
+            self.0.local.remove("device", BINDING).await?;
+            runtime.external = None;
+            return Ok(());
+        }
+        if let Command::Enable(false) = command {
+            return self.pause_target(target).await;
+        }
+        if target.binding.epoch != runtime.settings.local_image_epoch {
+            return Err(error("recovery_required"));
+        }
+        if let Command::Enable(true) = command {
+            let mut binding = target.binding.clone();
+            binding.enabled = true;
+            self.save_binding(&binding).await?;
+            target.binding = binding;
+            target.retry_at = None;
+            self.0.wake.notify_one();
+            return Ok(());
+        }
+        if let Command::Unlock(input, remember) = command {
+            self.unlock_target(target, input, remember).await?;
+            if !target.binding.enabled {
+                return Ok(());
+            }
+            return self.replicate(target, None).await;
+        }
+        if !target.binding.enabled {
+            return Err(error("sync_disabled"));
+        }
+        let approval = match command {
+            Command::Resolve(token, side) => Some((token, side)),
+            _ => None,
+        };
+        self.replicate(target, approval).await
+    }
+
+    async fn pause_target(&self, target: &mut Target) -> SyncResult<()> {
+        let mut binding = target.binding.clone();
+        binding.enabled = false;
+        self.save_binding(&binding).await?;
+        target.binding = binding;
+        target.review = None;
+        target.key = None;
+        Ok(())
+    }
+
+    pub(super) async fn pause_external_for_repair(&self, runtime: &mut Runtime) -> SyncResult<()> {
+        if let Some(target) = runtime.external.as_mut() {
+            self.pause_target(target).await?;
+            self.publish_external(runtime, false, None);
+        }
+        Ok(())
+    }
+
+    pub(super) async fn auto_external(&self, runtime: &mut Runtime) {
+        if self.0.shutdown.load(Ordering::Acquire) || runtime.settings.enabled {
+            return;
+        }
+        let Some(target) = runtime.external.as_mut() else {
+            return;
+        };
+        if target.binding.epoch != runtime.settings.local_image_epoch {
+            return;
+        }
+        let can_sync = target.binding.enabled
+            && target.review.is_none()
+            && (target.key.is_some() || target.binding.remember)
+            && target.retry_at.is_none_or(|at| at <= Instant::now());
+        let result = async {
+            self.0.data.recover().await?;
+            if can_sync {
+                self.replicate(target, None).await
+            } else {
+                self.observe_while_paused(target).await
+            }
+        }
+        .await;
+        if !can_sync && result.is_ok() {
+            return;
+        }
+        if result.is_err() {
+            target.failures = (target.failures + 1).min(6);
+            target.retry_at =
+                Some(Instant::now() + Duration::from_secs((15 << target.failures).min(900)));
+        } else {
+            target.failures = 0;
+            target.retry_at = None;
+        }
+        self.publish_external(runtime, false, result.as_ref().err());
+    }
+}

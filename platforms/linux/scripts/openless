@@ -1,0 +1,48 @@
+#!/usr/bin/env bash
+# Preserve the CLI and older desktop entries across a GPUI package upgrade.
+set -euo pipefail
+launcher=$0
+while [[ -L "$launcher" ]]; do
+  directory=$(cd -P -- "$(dirname -- "$launcher")" && pwd)
+  launcher=$(readlink "$launcher")
+  [[ "$launcher" == /* ]] || launcher="$directory/$launcher"
+done
+bin_dir=$(cd -P -- "$(dirname -- "$launcher")" && pwd)
+share="$bin_dir/../share/openless"
+lib="$bin_dir/../lib/openless"
+export OPENLESS_LAUNCHER="$bin_dir/openless"
+app="$lib/openless"
+if [[ "$(<"$share/edition")" == cli ]]; then
+  app="$lib/openless-cli"
+  export OPENLESS_EDITION=cli
+fi
+if [[ ${1:-} == ctl || ${1:-} == cli || ${1:-} == --ctl ]]; then
+  shift
+  exec "$app" --ctl "$@"
+fi
+args=()
+while (($#)); do
+  case "$1" in
+    --version|-V) cat "$share/version"; exit 0 ;;
+    --help|-h)
+      printf '%s\n' 'OpenLess' 'Usage: openless [--minimized] [--toggle-dictation | --cancel-dictation]' \
+        '       openless --headless' '       openless ctl --help' 'Desktop renderer: GPUI'
+      exit 0 ;;
+    --frontend=*) frontend=${1#*=} ;;
+    --frontend)
+      (($# >= 2)) || { echo '--frontend requires a value' >&2; exit 2; }
+      frontend=$2; shift ;;
+    --headless|--minimized|--toggle-dictation|--cancel-dictation|--cancel|--toggle-qa)
+      args+=("$1"); shift; continue ;;
+    *) echo "Unknown option: $1 (see --help)" >&2; exit 2 ;;
+  esac
+  case "$frontend" in
+    auto|qt|gtk|gpui) ;;
+    *) echo "Unknown frontend: $frontend" >&2; exit 2 ;;
+  esac
+  shift
+done
+if [[ ${OPENLESS_EDITION:-} == cli && " ${args[*]:-} " != *" --headless "* ]]; then
+  exec "$app" --headless "${args[@]+"${args[@]}"}"
+fi
+exec "$app" "${args[@]}"

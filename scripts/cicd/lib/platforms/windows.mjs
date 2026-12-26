@@ -1,7 +1,7 @@
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import {
-  APP_ROOT,
   REPO_ROOT,
   WINDOWS_ROOT,
   DESKTOP_ROOT,
@@ -14,11 +14,33 @@ import {
 } from '../context.mjs';
 import { buildCargoEnv } from '../toolchain.mjs';
 import { parseVersion, readVersionState } from '../version.mjs';
-import { stageExistingPlatformOutputs } from '../artifacts.mjs';
-import { ensureNodeModules } from './frontend.mjs';
-import { checkNativeExecutable, checkRuntime, desktopCheckEnv } from './desktop.mjs';
+import { requireWindowsInstaller, stageExistingPlatformOutputs, windowsInstallerPaths } from '../artifacts.mjs';
+import { ensureNodeModules } from '../installer.mjs';
+import { checkNativeExecutable, checkRuntime, desktopCheckEnv, desktopLayout } from './desktop.mjs';
 
-const PROTOCOL_REVISION = '0x4F4C0009';
+// The Rust sender and the TSF service must agree on every current wire tag.
+// The older submit tag is accepted by the receiver only.
+export function windowsImeRevision(
+  sender = readFileSync(join(WINDOWS_ROOT, 'src/ime_protocol.rs'), 'utf8'),
+  service = readFileSync(join(WINDOWS_ROOT, 'ime/src/tsf_session_state.h'), 'utf8'),
+) {
+  const replies = new Map();
+  for (const [, field, hex] of service.matchAll(/^inline constexpr uint32_t k((?:CopyData|Status|MaxSubmit)\w+)\s*=\s*(0x[\da-f]+);/gmi)) {
+    if (field === 'CopyDataSubmitLegacy') continue;
+    replies.set(field.toUpperCase(), Number(hex));
+  }
+  let revision;
+  for (const [, field, hex] of sender.matchAll(/^pub const IME_((?:COPYDATA|STATUS|MAX_SUBMIT)_\w+): (?:usize|u32)\s*=\s*(0x[\da-f_]+);/gmi)) {
+    const key = field.replaceAll('_', '');
+    const value = Number(hex.replaceAll('_', ''));
+    if (replies.get(key) !== value) throw new Error('Windows IME protocol mismatch for ' + field);
+    replies.delete(key);
+    if (field === 'STATUS_PROTOCOL_VERSION') revision = value;
+  }
+  if (!revision || replies.size) throw new Error('Incomplete Windows IME protocol definition');
+  return '0x' + revision.toString(16).toUpperCase().padStart(8, '0');
+}
+
 const WINDOWS_RESOURCES = {
   'target/native-licenses/LICENSE': 'licenses/LICENSE',
   'target/native-licenses/THIRD-PARTY.txt': 'licenses/THIRD-PARTY.txt',
@@ -52,17 +74,28 @@ function findTauriWixTool(toolName, env = process.env) {
 export function prepareWixOverlay({
   bundleRoot = DESKTOP_ROOT,
   windowsRoot = WINDOWS_ROOT,
+  targetDir = '',
   imeDllX64,
   imeDllX86,
+  imeSetupExe,
+  version,
 } = {}) {
   const confPath = join(bundleRoot, 'tauri.conf.json');
   const conf = JSON.parse(readFileSync(confPath, 'utf8'));
-  const parsed = parseVersion(readVersionState().version);
+  const parsed = parseVersion(version ?? readVersionState().version);
+  const resolvedTarget = targetDir ? resolve(targetDir) : resolve(bundleRoot, 'target');
+  const isDefaultTarget = resolvedTarget === resolve(bundleRoot, 'target');
+  const resources = isDefaultTarget
+    ? WINDOWS_RESOURCES
+    : {
+        [join(resolvedTarget, 'native-licenses', 'LICENSE')]: 'licenses/LICENSE',
+        [join(resolvedTarget, 'native-licenses', 'THIRD-PARTY.txt')]: 'licenses/THIRD-PARTY.txt',
+      };
 
   const overlay = {
     bundle: {
       createUpdaterArtifacts: false,
-      resources: WINDOWS_RESOURCES,
+      resources,
       windows: {
         wix: {
           version: parsed.wixVersion,
@@ -74,19 +107,24 @@ export function prepareWixOverlay({
   const fragmentIndex = baseFragments.findIndex(
     (entry) => entry.replace(/\\/g, '/').endsWith('/openless-ime.wxs') || entry === 'openless-ime.wxs',
   );
+  const configuredFragment =
+    fragmentIndex >= 0 ? resolve(bundleRoot, baseFragments[fragmentIndex]) : '';
   const fragmentSource =
-    fragmentIndex >= 0
-      ? resolve(bundleRoot, baseFragments[fragmentIndex])
+    configuredFragment && existsSync(configuredFragment)
+      ? configuredFragment
       : join(windowsRoot, 'wix', 'openless-ime.wxs');
 
-  if (parsed.msiSupported && existsSync(fragmentSource) && imeDllX64 && imeDllX86) {
+  if (parsed.msiSupported && existsSync(fragmentSource) && imeDllX64 && imeDllX86 && imeSetupExe) {
     let xml = readFileSync(fragmentSource, 'utf8');
     xml = xml.split('$(env.OPENLESS_IME_DLL_X64)').join(escapeXml(imeDllX64));
     xml = xml.split('$(env.OPENLESS_IME_DLL_X86)').join(escapeXml(imeDllX86));
+    xml = xml.split('$(env.OPENLESS_IME_SETUP_EXE)').join(escapeXml(imeSetupExe));
     xml = xml.split('{{version}}').join(escapeXml(parsed.version));
 
-    const resolvedRel = 'target/openless-ime.wxs';
-    const resolvedPath = join(bundleRoot, resolvedRel);
+    const resolvedRel = isDefaultTarget
+      ? 'target/openless-ime.wxs'
+      : join(resolvedTarget, 'openless-ime.wxs');
+    const resolvedPath = isDefaultTarget ? join(bundleRoot, resolvedRel) : resolvedRel;
     mkdirSync(dirname(resolvedPath), { recursive: true });
     writeFileSync(resolvedPath, xml, 'utf8');
 
@@ -101,7 +139,7 @@ export function prepareWixOverlay({
     overlay.bundle.windows.nsis = { compression: 'zlib' };
   }
 
-  const overlayPath = join(bundleRoot, 'target', 'tauri.native.json');
+  const overlayPath = join(resolvedTarget, 'tauri.native.json');
   mkdirSync(dirname(overlayPath), { recursive: true });
   const content = `${JSON.stringify(overlay, null, 2)}\n`;
   if (!existsSync(overlayPath) || readFileSync(overlayPath, 'utf8') !== content) {
@@ -110,9 +148,13 @@ export function prepareWixOverlay({
   return { overlayPath, parsed };
 }
 
-export function buildWindowsImeDlls({ dryRun = false, env = process.env } = {}) {
+export function buildWindowsImeDlls({
+  dryRun = false,
+  env = process.env,
+  targetDir = desktopLayout('windows', env).targetDir,
+} = {}) {
   const imeScript = join(WINDOWS_ROOT, 'scripts', 'windows-ime-build.ps1');
-  const imeRoot = join(DESKTOP_ROOT, 'target', 'windows-ime-msvc');
+  const imeRoot = join(targetDir, 'windows-ime-msvc');
   const targets = [
     { platform: 'x64', folder: 'x64', key: 'OPENLESS_IME_DLL_X64' },
     { platform: 'Win32', folder: 'x86', key: 'OPENLESS_IME_DLL_X86' },
@@ -122,8 +164,18 @@ export function buildWindowsImeDlls({ dryRun = false, env = process.env } = {}) 
     const outDir = join(imeRoot, t.folder, 'Release');
     const objDir = join(imeRoot, 'obj', t.folder, 'Release');
     const dllPath = join(outDir, 'OpenLessIme.dll');
+    const setupExePath = t.platform === 'x64' ? join(outDir, 'OpenLessImeSetup.exe') : '';
     outputs[t.key] = dllPath;
-    if (env.OPENLESS_PREBUILT_WINDOWS_IME === '1' && existsSync(dllPath)) continue;
+    if (setupExePath) {
+      outputs.OPENLESS_IME_SETUP_EXE = setupExePath;
+    }
+    if (
+      env.OPENLESS_PREBUILT_WINDOWS_IME === '1' &&
+      existsSync(dllPath) &&
+      (!setupExePath || existsSync(setupExePath))
+    ) {
+      continue;
+    }
     runCommand(
       'pwsh',
       [
@@ -142,7 +194,7 @@ export function buildWindowsImeDlls({ dryRun = false, env = process.env } = {}) 
         objDir,
       ],
       {
-        cwd: APP_ROOT,
+        cwd: REPO_ROOT,
         env,
         dryRun,
         title: `Build Windows TSF IME (${t.platform})`,
@@ -151,17 +203,19 @@ export function buildWindowsImeDlls({ dryRun = false, env = process.env } = {}) 
     if (!dryRun && !existsSync(dllPath)) {
       throw new Error(`Expected OpenLessIme.dll at ${dllPath}`);
     }
+    if (!dryRun && setupExePath && !existsSync(setupExePath)) {
+      throw new Error(`Expected OpenLessImeSetup.exe at ${setupExePath}`);
+    }
   }
   return outputs;
 }
 
-function repairMsiWithLight({ version, env, dryRun, releaseRoot }) {
+function repairMsiWithLight({ version, env, dryRun, releaseRoot, targetDir, msiPath }) {
   const wixRoot = join(releaseRoot, 'wix', 'x64');
   const mainObj = join(wixRoot, 'main.wixobj');
   const imeObj = join(wixRoot, 'openless-ime.wixobj');
   const locale = join(wixRoot, 'locale.wxl');
-  const msiDir = join(releaseRoot, 'bundle', 'msi');
-  const msiPath = join(msiDir, `OpenLess_${version}_x64_en-US.msi`);
+  const msiDir = dirname(msiPath);
 
   if (dryRun) return msiPath;
   if (existsSync(msiPath)) return msiPath;
@@ -172,8 +226,8 @@ function repairMsiWithLight({ version, env, dryRun, releaseRoot }) {
 
   if (!existsSync(imeObj)) {
     const candle = findTauriWixTool('candle.exe', env);
-    const wxsCandidate = existsSync(join(DESKTOP_ROOT, 'target', 'openless-ime.wxs'))
-      ? join(DESKTOP_ROOT, 'target', 'openless-ime.wxs')
+    const wxsCandidate = existsSync(join(targetDir, 'openless-ime.wxs'))
+      ? join(targetDir, 'openless-ime.wxs')
       : join(WINDOWS_ROOT, 'wix', 'openless-ime.wxs');
     const renderedWxs = join(wixRoot, 'openless-ime.rendered.wxs');
     const content = readFileSync(wxsCandidate, 'utf8').replaceAll('{{version}}', version);
@@ -227,7 +281,7 @@ function writeWindowsProvenanceAndSymbols({ version, diagnostics, dryRun, env, r
     ref: env.GITHUB_REF || 'local',
     app_version: version,
     platform: 'windows',
-    protocol_revision: PROTOCOL_REVISION,
+    protocol_revision: windowsImeRevision(),
     issue_1266_diagnostics: Boolean(diagnostics),
   };
   writeFileSync(
@@ -270,42 +324,23 @@ function writeWindowsProvenanceAndSymbols({ version, diagnostics, dryRun, env, r
   }
 }
 
-export function runWindowsInstallerSmoke({ includeMsi = true, dryRun = false, env = process.env, releaseRoot = join(DESKTOP_ROOT, 'target', 'release') } = {}) {
+export function runWindowsInstallerSmoke({ installers, dryRun = false, env = process.env }) {
   const smokeScript = join(WINDOWS_ROOT, 'scripts', 'windows-ime-install-smoke.ps1');
-  const pwshCmd = `
-$ErrorActionPreference = 'Stop'
-$smokeScript = '${smokeScript.replace(/'/g, "''")}'
-$policy = 'HKLM:\\SOFTWARE\\Policies\\Microsoft\\Windows\\Installer'
-$policyName = 'DisableAutomaticApplicationShutdown'
-$previous = (Get-ItemProperty -LiteralPath $policy -Name $policyName -ErrorAction SilentlyContinue).$policyName
-try {
-  New-Item -Path $policy -Force | Out-Null
-  New-ItemProperty -LiteralPath $policy -Name $policyName -PropertyType DWord -Value 1 -Force | Out-Null
-  $nsis = Get-ChildItem "${releaseRoot}\\bundle\\nsis\\*.exe" -ErrorAction Stop | Select-Object -First 1
-  if (-not $nsis) { throw "NSIS installer not found." }
-  $nsisLog = Join-Path ($env:RUNNER_TEMP ?? $env:TEMP) 'openless-nsis-install.log'
-  powershell.exe -NoProfile -ExecutionPolicy Bypass -File $smokeScript -InstallerPath $nsis.FullName -InstallerKind nsis -InstallerLogPath $nsisLog
-  if ($LASTEXITCODE -ne 0) { throw "NSIS installer smoke failed with exit $LASTEXITCODE" }
-  if ('${includeMsi ? '1' : '0'}' -eq '1') {
-    $msi = Get-ChildItem "${releaseRoot}\\bundle\\msi\\*.msi" -ErrorAction Stop | Select-Object -First 1
-    if (-not $msi) { throw "MSI installer not found." }
-    powershell.exe -NoProfile -ExecutionPolicy Bypass -File $smokeScript -InstallerPath $msi.FullName -InstallerKind msi
-    if ($LASTEXITCODE -ne 0) { throw "MSI installer smoke failed with exit $LASTEXITCODE" }
+  // Check the complete selection before the first machine-wide install.
+  if (!dryRun) installers.forEach(requireWindowsInstaller);
+  for (const { kind, path } of installers) {
+    const args = [
+      '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', smokeScript,
+      '-InstallerPath', path, '-InstallerKind', kind,
+    ];
+    if (kind === 'nsis') {
+      args.push('-InstallerLogPath', join(env.RUNNER_TEMP || env.TEMP || tmpdir(), 'openless-nsis-install.log'));
+    }
+    runCommand('powershell.exe', args, {
+      cwd: WINDOWS_ROOT, env, dryRun,
+      title: `Verify Windows ${kind.toUpperCase()} installer and TSF IME registration`,
+    });
   }
-} finally {
-  if ($null -ne $previous) {
-    New-ItemProperty -LiteralPath $policy -Name $policyName -PropertyType DWord -Value $previous -Force | Out-Null
-  } else {
-    Remove-ItemProperty -LiteralPath $policy -Name $policyName -ErrorAction SilentlyContinue
-  }
-}
-`;
-  runCommand('pwsh', ['-NoProfile', '-Command', pwshCmd], {
-    cwd: WINDOWS_ROOT,
-    env,
-    dryRun,
-    title: 'Verify Windows NSIS/MSI installers & TSF IME registration',
-  });
 }
 
 export function buildWindows({
@@ -326,7 +361,7 @@ export function buildWindows({
   const cargoEnv = buildCargoEnv({ baseEnv: env, platform: 'windows', mode });
   checkRuntime('windows', cargoEnv, dryRun);
   const target = `x86_64-pc-windows-${toolchain}`;
-  const targetDir = join(DESKTOP_ROOT, 'target');
+  const targetDir = desktopLayout('windows', cargoEnv).targetDir;
   const targetArgs = toolchain === 'gnu' ? ['--target', target] : [];
   const profile = mode === 'debug' ? 'debug' : 'release';
   const releaseRoot = join(targetDir, ...(targetArgs.length ? [target] : []), profile);
@@ -343,28 +378,26 @@ export function buildWindows({
     cwd: DESKTOP_ROOT, env: compile, dryRun, title: 'Collect locked Windows dependency notices',
   });
 
-  const imeEnv = buildWindowsImeDlls({ dryRun, env: compile });
+  const imeEnv = buildWindowsImeDlls({ dryRun, env: compile, targetDir });
   const { overlayPath, parsed } = dryRun
     ? {
         overlayPath: join(targetDir, 'tauri.native.json'),
         parsed: parseVersion(readVersionState().version),
       }
     : prepareWixOverlay({
+        targetDir,
         imeDllX64: imeEnv.OPENLESS_IME_DLL_X64,
         imeDllX86: imeEnv.OPENLESS_IME_DLL_X86,
+        imeSetupExe: imeEnv.OPENLESS_IME_SETUP_EXE,
       });
-  const wantNsis = bundles === 'all' || bundles.includes('nsis');
-  const wantMsi = (bundles === 'all' || bundles.includes('msi')) && parsed.msiSupported && parsed.channel !== 'beta';
-  if (!wantNsis && !wantMsi) throw new Error('This build requires an NSIS installer');
+  const targetTriple = targetArgs.length ? target : '';
+  const installers = windowsInstallerPaths({ releaseRoot, version: parsed.version, bundles });
   const cli = resolveTauriCliInvocation(PACKAGING_ROOT);
   const sign = buildEnv.TAURI_SIGNING_PRIVATE_KEY || buildEnv.TAURI_SIGNING_PRIVATE_KEY_PATH;
-  for (const kind of [wantNsis && 'nsis', wantMsi && 'msi'].filter(Boolean)) {
-    const dir = join(releaseRoot, 'bundle', kind);
-    const suffix = kind === 'msi' ? '.msi' : '-setup.exe';
-    if (!dryRun && existsSync(dir)) {
-      for (const old of readdirSync(dir)) {
-        if (old.startsWith('OpenLess_') && (old.endsWith(suffix) || old.endsWith(suffix + '.sig'))) rmSync(join(dir,old));
-      }
+  for (const { kind, path: installerPath } of installers) {
+    if (!dryRun) {
+      rmSync(installerPath, { force: true });
+      rmSync(`${installerPath}.sig`, { force: true });
     }
     runCommand(cli.command, [
       ...cli.prefixArgs, 'bundle', '--ci', '--no-binary-patching', ...targetArgs,
@@ -374,26 +407,40 @@ export function buildWindows({
       cwd: DESKTOP_ROOT, env: { ...compile, ...imeEnv }, dryRun,
       allowFailure: kind === 'msi', title: `Package the native Windows ${kind.toUpperCase()} installer`,
     });
-    if (kind === 'msi') repairMsiWithLight({ version: parsed.version, releaseRoot, env: compile, dryRun });
+    if (kind === 'msi') {
+      repairMsiWithLight({
+        version: parsed.version,
+        targetDir,
+        releaseRoot,
+        msiPath: installerPath,
+        env: { ...compile, ...imeEnv },
+        dryRun,
+      });
+    }
     if (!dryRun) {
-      const file = readdirSync(dir).find(name => name.startsWith('OpenLess_') && name.endsWith(suffix));
-      if (!file) throw new Error(`Missing ${kind} installer`);
+      requireWindowsInstaller({ kind, path: installerPath });
       if (sign && profile === 'release' && kind === 'nsis') {
-        runCommand(process.execPath, ['scripts/sign-update.mjs','windows','x86_64',join(dir,file)],
-          { cwd: DESKTOP_ROOT, env: buildEnv, title:'Sign GPUI update' });
+        runCommand(process.execPath, ['scripts/sign-update.mjs', 'windows', 'x86_64', installerPath],
+          { cwd: DESKTOP_ROOT, env: buildEnv, title: 'Sign GPUI update' });
       }
     }
   }
   writeWindowsProvenanceAndSymbols({ version: parsed.version, diagnostics, dryRun, env: compile, releaseRoot });
-  if (smoke) runWindowsInstallerSmoke({ includeMsi: wantMsi, dryRun, env: compile, releaseRoot });
+  if (smoke) runWindowsInstallerSmoke({ installers, dryRun, env: compile });
   const shouldStage = !isCi(env) || env.OPENLESS_STAGE_ARTIFACTS === '1';
   if (shouldStage) {
     const staged = dryRun
       ? join(REPO_ROOT, 'artifacts', 'windows')
-      : stageExistingPlatformOutputs('windows', { mode, clean: true });
-    if (dryRun || staged) {
-      process.stdout.write(`[artifacts] Windows outputs: ${staged || join(REPO_ROOT, 'artifacts', 'windows')}\n`);
-    }
+      : stageExistingPlatformOutputs('windows', {
+          mode,
+          clean: true,
+          env: buildEnv,
+          targetTriple,
+          version: parsed.version,
+          bundles,
+        });
+    if (!staged) throw new Error('No Windows outputs found for the selected build');
+    process.stdout.write(`[artifacts] Windows outputs: ${staged}\n`);
   }
 }
 
@@ -418,14 +465,23 @@ export function checkWindows({
       '-Toolchain',
       'msvc',
     ],
-    { cwd: APP_ROOT, env: cargoEnv, dryRun, title: 'Check Windows build prerequisites' },
+    { cwd: REPO_ROOT, env: cargoEnv, dryRun, title: 'Check Windows build prerequisites' },
   );
 
   checkNativeExecutable('windows', cargoEnv, dryRun);
   runCommand('cargo', [
-    'test', '--locked', '--manifest-path', 'crates/openless-desktop-host/Cargo.toml', '--timings',
+    'test', '--locked', '--package', 'openless-desktop', '--package', 'openless-desktop-host', '--lib', '--tests', '--timings',
   ], {
-    cwd: APP_ROOT, env: cargoEnv, dryRun, title: 'Verify shared Windows host contracts',
+    cwd: REPO_ROOT, env: cargoEnv, dryRun, title: 'Verify shared Windows host contracts',
+  });
+
+  runCommand('cargo', ['test', '--locked', '--package', 'openless-desktop', '--package', 'openless-windows', '--lib'], {
+    cwd: REPO_ROOT, env: cargoEnv, dryRun, title: 'Verify Windows platform primitives and the TSF wire protocol',
+  });
+  runCommand('cargo', [
+    'test', '--locked', '--package', 'openless-desktop', '--bin', 'openless', '--', '--test-threads=1',
+  ], {
+    cwd: REPO_ROOT, env: cargoEnv, dryRun, title: 'Verify the Windows desktop host on its native target',
   });
 
   const py = dryRun ? { command: 'python', prefixArgs: [] } : resolvePythonCommand(cargoEnv);
@@ -433,12 +489,7 @@ export function checkWindows({
   runCommand(
     py.command,
     [...py.prefixArgs, join(WINDOWS_ROOT, 'scripts', 'test-windows-hang-diagnostics.py')],
-    { cwd: APP_ROOT, env: cargoEnv, dryRun, title: 'Run Windows hang diagnostics tests' },
-  );
-  runCommand(
-    py.command,
-    [...py.prefixArgs, join(APP_ROOT, 'scripts', 'test-recorder-module.py')],
-    { cwd: APP_ROOT, env: cargoEnv, dryRun, title: 'Run Windows native recorder module tests' },
+    { cwd: REPO_ROOT, env: cargoEnv, dryRun, title: 'Run Windows hang diagnostics tests' },
   );
   runCommand(
     'pwsh',
@@ -463,8 +514,16 @@ export function checkWindows({
       '--test',
       'windows_lifecycle',
     ],
-    { cwd: APP_ROOT, env: cargoEnv, dryRun, title: 'Run Windows audio COM lifecycle tests' },
+    { cwd: REPO_ROOT, env: cargoEnv, dryRun, title: 'Run Windows audio COM lifecycle tests' },
   );
 
-  buildWindowsImeDlls({ dryRun, env: cargoEnv });
+  const { OPENLESS_IME_SETUP_EXE: setup } = buildWindowsImeDlls({ dryRun, env: cargoEnv });
+  const root = join(env.ProgramW6432 || env.ProgramFiles || 'C:\\Program Files', 'OpenLess');
+  runCommand(setup, [
+    'preflight', root,
+    join(root, 'windows-ime', 'x64', 'OpenLessIme-check.dll'),
+    join(root, 'windows-ime', 'x86', 'OpenLessIme-check.dll'),
+  ], {
+    cwd: REPO_ROOT, env: cargoEnv, dryRun, title: 'Check the machine IME path without registering a service',
+  });
 }

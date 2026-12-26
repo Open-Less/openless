@@ -1,0 +1,7 @@
+[submodule "services/cloud-sync"]
+	path = services/cloud-sync
+	url = https://github.com/Open-Less/openless-cloud-sync
+[submodule "services/marketplace"]
+	path = services/marketplace
+	url = https://github.com/Open-Less/openless-marketplace
+	update = none

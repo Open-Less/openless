@@ -31,9 +31,9 @@
 
 ## Native desktop and command socket
 
-[The Linux bootstrap](../../openless-all/desktop/linux/main.rs) connects [the desktop runtime](../../openless-all/linux/runtime/src/desktop.rs) to GPUI over a bounded channel. The command-line client uses the local control socket. Desktop launch, session locking and tray commands share the same backend and storage namespace.
+[The Linux bootstrap](../../apps/desktop/linux/main.rs) connects [the desktop runtime](../../platforms/linux/runtime/src/desktop.rs) to GPUI over a bounded channel. The command-line client uses the local control socket. Desktop launch, session locking and tray commands share the same backend and storage namespace.
 
-The selection shortcut invokes ordinary polish when voice instructions are disabled. With voice instructions enabled, press again to finish recording. Attachment scopes, source validation and entry settings for Ask live in [openless-ask-host](../../openless-all/app/crates/openless-ask-host/src/) (PNG, JPEG and text PDFs). The [CLI adapter](../../openless-all/linux/runtime/src/ask.rs) keeps the existing command names for local clients; desktop and CLI use separate conversations and revoke outstanding work on session changes.
+The selection shortcut invokes ordinary polish when voice instructions are disabled. With voice instructions enabled, press again to finish recording. Attachment scopes, source validation and entry settings for Ask live in [openless-ask-host](../../crates/ask-host/src/) (PNG, JPEG and text PDFs). The [CLI adapter](../../platforms/linux/runtime/src/ask.rs) keeps the existing command names for local clients; desktop and CLI use separate conversations and revoke outstanding work on session changes.
 
 ## Verification
 

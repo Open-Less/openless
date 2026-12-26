@@ -1,0 +1,239 @@
+[
+  {
+    "section": "general",
+    "id": "",
+    "icon": "mic",
+    "titleKey": "modal.sections.general",
+    "descriptionKey": "modal.descriptions.general"
+  },
+  {
+    "section": "shortcuts",
+    "id": "",
+    "icon": "bolt",
+    "titleKey": "modal.sections.shortcuts",
+    "descriptionKey": "modal.descriptions.shortcuts"
+  },
+  {
+    "section": "services",
+    "id": "",
+    "icon": "sparkle",
+    "titleKey": "modal.sections.services",
+    "descriptionKey": "modal.descriptions.services"
+  },
+  {
+    "section": "cloudServices",
+    "id": "",
+    "icon": "cloud",
+    "titleKey": "modal.sections.cloudServices",
+    "descriptionKey": "modal.descriptions.cloudServices"
+  },
+  {
+    "section": "appearance",
+    "id": "",
+    "icon": "settings",
+    "titleKey": "modal.sections.appearance",
+    "descriptionKey": "modal.descriptions.appearance"
+  },
+  {
+    "section": "privacy",
+    "id": "",
+    "icon": "shield",
+    "titleKey": "modal.sections.privacy",
+    "descriptionKey": "modal.descriptions.privacy"
+  },
+  {
+    "section": "advanced",
+    "id": "",
+    "icon": "flask",
+    "titleKey": "modal.sections.advanced",
+    "descriptionKey": "modal.descriptions.advanced"
+  },
+  {
+    "section": "about",
+    "id": "",
+    "icon": "info",
+    "titleKey": "modal.sections.about",
+    "descriptionKey": "modal.descriptions.about",
+    "keywords": "website docs documentation source github feedback issues qq community credits rare ui kubai 官网 文档 源码仓库 反馈渠道 社区 QQ 群 组件来源 开源"
+  },
+  {
+    "section": "general",
+    "id": "recording",
+    "icon": "mic",
+    "titleKey": "settings.generalPages.recordingTitle",
+    "descriptionKey": "settings.generalPages.recordingDesc",
+    "keywords": "microphone audio mute cue recording hotkey enter return finish 麦克风 录音 静音 提示音 回车 结束录音"
+  },
+  {
+    "section": "general",
+    "id": "translation",
+    "icon": "translate",
+    "titleKey": "shiftTranslation.title",
+    "descriptionKey": "shiftTranslation.description",
+    "keywords": "shift translate translation language 翻译 快捷键"
+  },
+  {
+    "section": "general",
+    "id": "capsule",
+    "icon": "layout",
+    "titleKey": "settings.generalPages.capsuleTitle",
+    "descriptionKey": "settings.generalPages.capsuleDesc",
+    "keywords": "capsule floating bar display 胶囊 悬浮窗 显示"
+  },
+  {
+    "section": "general",
+    "id": "textInput",
+    "icon": "pencil",
+    "titleKey": "settings.generalPages.textInputTitle",
+    "descriptionKey": "settings.generalPages.textInputDesc",
+    "keywords": "paste clipboard typing insert enter return auto send delay 文本输入 粘贴 上屏 回车 自动发送 延时"
+  },
+  {
+    "section": "general",
+    "id": "phone",
+    "icon": "link",
+    "titleKey": "settings.generalPages.phoneTitle",
+    "descriptionKey": "settings.generalPages.phoneDesc",
+    "keywords": "phone remote input lan qr 手机 远程输入 局域网"
+  },
+  {
+    "section": "advanced",
+    "id": "localModels",
+    "icon": "mic",
+    "titleKey": "experimentalAsr.title",
+    "beta": true,
+    "descriptionKey": "modal.advancedPages.localModels",
+    "platforms": [
+      "macos"
+    ],
+    "keywords": "local speech model sherpa onnx textstream sensevoice gemma 本地语音模型 本地模型 支持库 离线"
+  },
+  {
+    "section": "advanced",
+    "id": "cursorContext",
+    "icon": "search",
+    "titleKey": "settings.advancedPages.cursorContextTitle",
+    "beta": true,
+    "descriptionKey": "modal.advancedPages.cursorContext",
+    "keywords": "cursor context vocabulary learning expression 光标上下文 词汇学习 表达学习 术语"
+  },
+  {
+    "section": "advanced",
+    "id": "dictationReferences",
+    "icon": "paperclip",
+    "titleKey": "settings.advancedPages.dictationReferencesTitle",
+    "beta": true,
+    "keywords": "copied materials clipboard image 复制素材 剪贴板 图片"
+  },
+  {
+    "section": "advanced",
+    "id": "voiceEnhancement",
+    "icon": "mic",
+    "titleKey": "settings.advancedPages.voiceEnhancementTitle",
+    "beta": true,
+    "descriptionKey": "modal.advancedPages.voiceEnhancement",
+    "keywords": "voice enhancement dsp noise echo 语音增强 降噪 回声消除"
+  },
+  {
+    "section": "advanced",
+    "id": "liveInput",
+    "icon": "keyboard",
+    "titleKey": "settings.advancedPages.liveInputTitle",
+    "beta": true,
+    "descriptionKey": "modal.advancedPages.liveInput",
+    "platforms": [
+      "windows",
+      "linux"
+    ],
+    "keywords": "live input 边说边输 实时输入"
+  },
+  {
+    "section": "advanced",
+    "id": "polishStrategy",
+    "icon": "pencil",
+    "titleKey": "settings.advancedPages.polishStrategyTitle",
+    "beta": true,
+    "descriptionKey": "modal.advancedPages.polishStrategy",
+    "keywords": "polish strategy prompt 润色策略"
+  },
+  {
+    "section": "advanced",
+    "id": "webSearch",
+    "icon": "search",
+    "titleKey": "settings.advancedPages.webSearchTitle",
+    "descriptionKey": "modal.advancedPages.webSearch",
+    "keywords": "web search 联网搜索 搜索"
+  },
+  {
+    "section": "advanced",
+    "id": "startupDiagnostics",
+    "icon": "bolt",
+    "titleKey": "settings.advancedPages.startupDiagnosticsTitle",
+    "descriptionKey": "modal.advancedPages.startupDiagnostics",
+    "keywords": "startup diagnostics latency 启动诊断"
+  },
+  {
+    "section": "advanced",
+    "id": "customSyncServer",
+    "icon": "cloud",
+    "titleKey": "cloudSyncE2ee.customServerTitle",
+    "descriptionKey": "modal.advancedPages.customSyncServer",
+    "keywords": "custom sync server cloud e2ee 自定义同步服务器 云同步"
+  },
+  {
+    "section": "advanced",
+    "id": "debug",
+    "icon": "bolt",
+    "titleKey": "settings.debug.title",
+    "descriptionKey": "modal.advancedPages.debug",
+    "keywords": "debug error log audio export 调试 错误日志 导出"
+  },
+  {
+    "section": "services",
+    "id": "llm",
+    "icon": "sparkle",
+    "titleKey": "settings.providers.llmTitle",
+    "descriptionKey": "modal.descriptions.services",
+    "keywords": "llm polish model api key openai deepseek claude gemini 语言模型 润色 渠道"
+  },
+  {
+    "section": "services",
+    "id": "asr",
+    "icon": "mic",
+    "titleKey": "settings.providers.asrTitle",
+    "descriptionKey": "modal.descriptions.services",
+    "keywords": "asr speech recognition whisper qwen groq 语音识别 转写 渠道"
+  },
+  {
+    "section": "services",
+    "id": "omni",
+    "icon": "bolt",
+    "titleKey": "settings.providers.omniTitle",
+    "descriptionKey": "modal.descriptions.services",
+    "keywords": "omni multimodal audio llm 多模态 端到端"
+  },
+  {
+    "section": "services",
+    "id": "models",
+    "platforms": ["linux", "windows"],
+    "icon": "mic",
+    "titleKey": "localAsr.title",
+    "descriptionKey": "modal.descriptions.services",
+    "keywords": "local models offline download 本地模型 离线下载"
+  },
+  {
+    "section": "services",
+    "id": "connections",
+    "icon": "link",
+    "titleKey": "settings.network.title",
+    "descriptionKey": "modal.descriptions.services",
+    "keywords": "network proxy timeout base url 网络 代理 连接"
+  },
+  {
+    "section": "services",
+    "id": "deepseek",
+    "icon": "sparkle",
+    "titleKey": "modal.serviceViews.deepseek",
+    "descriptionKey": "modal.descriptions.services"
+  }
+]

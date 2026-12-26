@@ -5,12 +5,18 @@
 OpenLess on Linux no longer depends on a single input method or compositor protocol at runtime.
 
 ### Text Insertion (`LinuxTextInserter`)
-1. **Fcitx5 focused ticket** (`CaptureFocusedDictationTarget` -> `CommitDictationTarget`) — zero clipboard interference, full Unicode, password-field safe.
-2. **AT-SPI2 `EditableText`** (auto-enabled in graphical desktop sessions; optional in headless) — verified editable text controls with stale-content rejection and full-field voice edit support.
+1. **Fcitx5 focused ticket** binds an edit to the original input context and operation. Losing focus or entering a sensitive field invalidates the ticket.
+2. **AT-SPI2 `EditableText`** requires an explicit grant. Enable **Accessibility text targets** in the permissions section of Settings. OpenLess restores the saved choice when the desktop session becomes active again. Disabling access also takes effect after restart.
 3. **IBus dynamic engine** (when Fcitx5 is not ready and `enable_linux_ibus` is enabled) — verified non-password surrounding-text commit.
 4. **RemoteDesktop Portal v2 keyboard** (when authorized and backed by live AT-SPI text/caret proof) — printable Unicode keysyms with postimage verification.
 5. **Session Clipboard Fallback** (`wl-copy` on Wayland -> `xclip` / `xsel` on X11/XWayland -> running Fcitx5) — returns `CopiedFallback` instead of dropping dictated text in terminals or non-AT-SPI apps.
 6. **Terminal Direct Output** (`openless ctl dictate`) — prints recognized text straight to `stdout` for Zsh/Bash/Fish/tmux/Neovim cursor insertion.
+
+### Keeping indentation in Geany
+
+Geany can add indentation at every newline in an input method commit. With Fcitx5, OpenLess waits for the final transcript. A single line still uses the input method. For multiple lines, enable text access **before** recording and keep the same editor focused. OpenLess uses one verified AT-SPI edit, checks the resulting text and caret, and skips automatic Return. File references appear as paths in the text.
+
+If the editor or its original range cannot be verified, OpenLess stops the multiline edit. It also stops if the Fcitx5 addon cannot identify the program. Check the editor and History before retrying. OpenLess will not paste into a different window or replay an edit with an uncertain outcome.
 
 ### Global Hotkeys
 1. **XDG GlobalShortcuts Portal** (Wayland/KDE/GNOME/wlroots, auto-requested on Wayland graphical sessions when Fcitx5 is absent; uses Freedesktop Shortcuts Spec XKB keysym triggers).
@@ -48,12 +54,12 @@ Headless startup disables tray and GUI presentation. The CLI package still requi
 
 ### Building packages
 
-Run `./build test linux` from the repository root to run the Linux checks and stage the DEB/RPM outputs in `artifacts/linux/`, or `./build linux` to build packages only. Version values come from the centralized [version.json](../version.json) (`version` + `revision`); `VERSION` and `openless-all/linux/host/package-revision` are generated mirrors. For individual editions on a host with DEB and RPM tools, use the underlying package scripts:
+Run `./build test linux` from the repository root to run the Linux checks and stage the DEB/RPM outputs in `artifacts/linux/`, or `./build linux` to build packages only. Version values come from the centralized [version.json](../version.json) (`version` + `revision`); `VERSION` and `platforms/linux/host/package-revision` are generated mirrors. For individual editions on a host with DEB and RPM tools, use the underlying package scripts:
 
 ```sh
 export OPENLESS_LINUX_VERSION="$(node --input-type=module -e 'import {readLinuxPackageVersion} from "./scripts/cicd/lib/platforms/linux.mjs"; console.log(readLinuxPackageVersion())')"
-bash openless-all/linux/scripts/package-linux.sh --edition all
-bash openless-all/linux/scripts/verify-linux-host-packages.sh
+bash platforms/linux/scripts/package-linux.sh --edition all
+bash platforms/linux/scripts/verify-linux-host-packages.sh
 ```
 
 Choose `--edition cli` or `--edition ui` for one package set. The UI edition uses `OPENLESS_DESKTOP_BINARY` for a prebuilt executable. The CLI edition uses `OPENLESS_HOST_BINARY` and skips GUI and Fcitx5 builds. `OPENLESS_PACKAGE_OUTPUT` selects the artifact output directory (staging uses a temporary `.stage.*` subdirectory inside it). The package verifier checks metadata, payloads and dependencies for both editions.

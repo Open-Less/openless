@@ -1,0 +1,93 @@
+[workspace]
+resolver = "3"
+members = [
+    "crates/build-support",
+    "crates/domain",
+    "crates/sync-protocol",
+    "crates/sync-client",
+    "crates/application",
+    "crates/adapters-storage",
+    "crates/micyou-dsp",
+    "crates/micyou-infer",
+    "crates/ask-host",
+    "crates/capsule-core",
+    "crates/core",
+    "crates/adapters-desktop",
+    "crates/remote-tls",
+    "crates/desktop-audio",
+    "crates/asr-supervisor",
+    "crates/sherpa-engine",
+    "vendor/cpal",
+    "apps/desktop",
+    "crates/desktop-ui",
+    "apps/desktop/linux",
+    "platforms/shared",
+    "platforms/macos",
+    "platforms/windows",
+    "platforms/linux/native",
+    "platforms/linux/host",
+    "platforms/linux/runtime",
+    "platforms/ios-host",
+    "platforms/android/rust",
+    "platforms/harmony/rust",
+]
+# Host-neutral checks by default. Each product is selected explicitly by ./build.
+default-members = [
+    "crates/build-support",
+    "crates/domain",
+    "crates/sync-protocol",
+    "crates/sync-client",
+    "crates/application",
+    "crates/adapters-storage",
+    "crates/micyou-dsp",
+    "crates/micyou-infer",
+    "crates/ask-host",
+    "crates/capsule-core",
+    "crates/core",
+    "crates/remote-tls",
+]
+exclude = [
+    "services/cloud-sync",
+    "services/marketplace",
+    "vendor/gpui",
+    "vendor/foundry-local-sdk",
+    "vendor/sherpa-onnx-sys",
+    "crates/xattr-compat",
+]
+
+[workspace.dependencies]
+jiff = "1.1.1"
+cpal = { version = "=0.18.2", path = "vendor/cpal", default-features = false }
+axum = { version = "0.8.9", default-features = false, features = ["ws", "http1", "tokio"] }
+hyper-util = { version = "0.1", features = ["tokio", "server-auto", "server", "http1"] }
+local-ip-address = "0.6"
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12", "logging"] }
+
+[workspace.lints.rust]
+unsafe_op_in_unsafe_fn = "warn"
+
+[profile.dev]
+debug = 0
+
+[profile.release]
+strip = "symbols"
+lto = "thin"
+
+[profile.ios-release]
+inherits = "release"
+debug = 1
+strip = "none"
+
+[profile.release.package.openless-android-host]
+opt-level = "s"
+codegen-units = 1
+strip = "debuginfo"
+
+[patch.crates-io]
+gpui = { path = "vendor/gpui" }
+# zed-async-tar uses the xattr 0.2 API which expects Linux ENOATTR. Delegate to xattr 1.
+xattr = { path = "crates/xattr-compat" }
+
+# Keep the native runtime ABI pins. Only the SDK archive readers use updated zip.
+foundry-local-sdk = { path = "vendor/foundry-local-sdk" }
+sherpa-onnx-sys = { path = "vendor/sherpa-onnx-sys" }

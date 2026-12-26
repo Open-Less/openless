@@ -11,7 +11,7 @@ on:
       platform:
         description: Select all platforms, the three desktop builds, or a specific area
         type: choice
-        options: [auto, all, frontend, desktop, macos, windows, linux, linux-x11, capsule]
+        options: [auto, all, contracts, arch, desktop, macos, windows, linux, linux-x11, ios, capsule]
         default: auto
       macos_runner:
         description: macOS runner (fallback to xcode-27 or macos-15-intel when hosted macos-latest ARM64 pool is saturated)
@@ -23,7 +23,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.ref }}-${{ github.event_name }}-${{ inputs.platform || 'auto' }}-${{ inputs.macos_runner || 'macos-latest' }}
+  group: ci-${{ github.ref }}-${{ github.event_name }}-${{ inputs.platform || 'auto' }}-${{ inputs.macos_runner || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && 'xcode-27') || 'macos-latest' }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch' }}
 
 jobs:
@@ -33,7 +33,8 @@ jobs:
     timeout-minutes: 5
     outputs:
       version: ${{ steps.version.outputs.version }}
-      frontend: ${{ steps.impact.outputs.frontend }}
+      contracts: ${{ steps.impact.outputs.contracts }}
+      arch: ${{ steps.impact.outputs.arch }}
       macos: ${{ steps.impact.outputs.macos }}
       windows: ${{ steps.impact.outputs.windows }}
       linux: ${{ steps.impact.outputs.linux }}
@@ -72,28 +73,124 @@ jobs:
           node scripts/cicd/cli.mjs impact --base "$BASE_SHA" --compare-trees \
             --platform "$INPUT_PLATFORM" --labels "$PR_LABELS" --github-output
 
-  frontend:
-    name: Frontend Bundle & Contracts
+  contracts:
+    name: Repository & Platform Contracts
     needs: [plan]
-    if: needs.plan.outputs.frontend == 'true'
+    if: needs.plan.outputs.contracts == 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v6
         with:
           submodules: false
           persist-credentials: false
 
-      - uses: ./.github/actions/build-frontend
-        id: frontend
+      - uses: actions/setup-node@v6
         with:
-          source-sha: ${{ github.sha }}
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: scripts/package-lock.json
 
-      - uses: ./.github/actions/setup-node-deps
-        if: steps.frontend.outputs.cache-hit == 'true'
+      - name: Exercise TSF lifecycle, receipts and installer transactions
+        run: |
+          for source in tsf_session_state_test ime_registration_core_test; do
+            g++ -std=c++17 -Wall -Wextra -Wpedantic -Wconversion -Wsign-conversion -Werror \
+              -DNDEBUG -fsanitize=address,undefined -fno-sanitize-recover=all \
+              "platforms/windows/ime/tests/$source.cpp" -o "$RUNNER_TEMP/$source"
+            "$RUNNER_TEMP/$source"
+          done
 
-      - name: Run full frontend contract suite
-        run: node scripts/cicd/cli.mjs check frontend --prebuilt-dist openless-all/app/dist
+      - name: Initialize the pinned toolchain before parallel contract checks
+        run: cargo --version
+
+      - name: Run repository & platform contract suite
+        run: node scripts/cicd/cli.mjs check contracts
+
+  arch:
+    name: Architecture Gate
+    needs: [plan]
+    if: needs.plan.outputs.arch == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          submodules: false
+          persist-credentials: false
+
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+
+      - uses: ./.github/actions/setup-rust
+        id: rust
+        with:
+          components: clippy
+          cache-key: arch-gate
+          registry-key: linux-cargo-registry
+          profile: check
+          cache-on-failure: 'false'
+          workspaces: . -> target
+
+      - name: Restore cached cargo-deny binary
+        id: cargo_deny_cache
+        uses: actions/cache/restore@v5
+        with:
+          path: ~/.cargo/bin/cargo-deny
+          key: cargo-deny-0.22.3-${{ runner.os }}-${{ runner.arch }}
+
+      - name: Install cargo-deny (0.22.3)
+        if: steps.cargo_deny_cache.outputs.cache-hit != 'true'
+        env:
+          RUNNER_OS: ${{ runner.os }}
+          RUNNER_ARCH: ${{ runner.arch }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$HOME/.cargo/bin"
+          if [[ "$RUNNER_OS" == Linux && "$RUNNER_ARCH" == X64 ]]; then
+            tmp="$(mktemp -d)"
+            trap 'rm -rf "$tmp"' EXIT
+            url="https://github.com/EmbarkStudios/cargo-deny/releases/download/0.22.3/cargo-deny-0.22.3-x86_64-unknown-linux-musl.tar.gz"
+            sha256="f035cdae94653ba549241b4ef9e442b35649e9f7f5c1ee462381571763a9ff8c"
+            if curl -fsSL --retry 3 --connect-timeout 20 --max-time 60 "$url" -o "$tmp/cargo-deny.tar.gz"; then
+              echo "$sha256  $tmp/cargo-deny.tar.gz" | sha256sum -c -
+              tar -xzf "$tmp/cargo-deny.tar.gz" -C "$tmp"
+              bin="$(find "$tmp" -type f -name cargo-deny | head -n 1)"
+              test -n "$bin"
+              install -m 0755 "$bin" "$HOME/.cargo/bin/cargo-deny"
+              test "$("$HOME/.cargo/bin/cargo-deny" --version)" = "cargo-deny 0.22.3"
+              exit 0
+            fi
+            echo "::warning::Prebuilt cargo-deny download failed; falling back to cargo install."
+          fi
+          cargo install --locked cargo-deny --version 0.22.3
+
+      - name: Save cargo-deny binary cache
+        if: >-
+          steps.cargo_deny_cache.outputs.cache-hit != 'true' &&
+          (github.event_name == 'workflow_dispatch' ||
+           (github.event_name == 'pull_request' &&
+            github.event.pull_request.head.repo.full_name == github.repository &&
+            startsWith(github.ref, 'refs/pull/') && endsWith(github.ref, '/merge')) ||
+           (github.event_name != 'pull_request' &&
+            (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/beta')))
+        uses: actions/cache/save@v5
+        continue-on-error: true
+        with:
+          path: ~/.cargo/bin/cargo-deny
+          key: ${{ steps.cargo_deny_cache.outputs.cache-primary-key }}
+
+      - uses: ./.github/actions/setup-linux-deps
+
+      - name: Run architecture checks
+        run: node scripts/cicd/cli.mjs check arch
+
+      - uses: ./.github/actions/save-rust-target-cache
+        with:
+          hit: ${{ steps.rust.outputs.target-cache-hit }}
+          key: ${{ steps.rust.outputs.target-cache-key }}
+          paths: ${{ steps.rust.outputs.target-cache-paths }}
+          save: ${{ steps.rust.outputs.target-cache-save }}
 
   ios:
     name: iOS Checks
@@ -123,20 +220,28 @@ jobs:
         with:
           components: clippy
           cache-key: ios-host-${{ steps.xcode.outputs.version }}
+          registry-key: darwin-cargo-registry
           profile: check
-          workspaces: |
-            openless-all/app -> target
-            openless-all/ios/CoreHost -> target
+          workspaces: . -> target
+          source-workspaces: platforms/ios-host -> target
 
       - uses: ./.github/actions/cache-ios-native
         with:
           xcode-version: ${{ steps.xcode.outputs.version }}
 
       - name: Prepare LocalSpeech xcframeworks
-        run: bash openless-all/ios/scripts/bootstrap-local-speech.sh
+        run: bash apps/ios/scripts/bootstrap-local-speech.sh
 
       - name: Test LocalSpeech SwiftPM package
-        run: swift test --package-path openless-all/ios/Packages/LocalSpeech
+        run: swift test --package-path apps/ios/Packages/LocalSpeech
+
+      - name: Exercise Core cancellation, credential redirects, audio segmentation and Windows restore on Apple hosts
+        run: |
+          cargo test --locked -p openless-core --lib -- \
+            recording_snapshot_revoked_while_provider_credentials_wait_never_dispatches_old_documents \
+            async_policy_request_does_not_follow_redirects_with_credentials \
+            seventy_three_seconds_rotates_at_fifty_and_keeps_the_tail \
+            windows_to_macos_keeps_local_runtime_and_preserves_the_windows_profile
 
       - name: Run iOS host, SwiftPM, prediction and audio checks
         run: node scripts/cicd/cli.mjs check ios --skip-core-tests
@@ -152,7 +257,7 @@ jobs:
     name: macOS Checks
     needs: [plan]
     if: needs.plan.outputs.macos == 'true'
-    runs-on: ${{ inputs.macos_runner || 'macos-latest' }}
+    runs-on: ${{ inputs.macos_runner || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && 'xcode-27') || 'macos-latest' }}
     timeout-minutes: 65
     env:
       OPENLESS_BUNDLE_ID: com.openless.app.nativeqa
@@ -171,19 +276,33 @@ jobs:
         run: >-
           python3 -m pip install --quiet --disable-pip-version-check
           --target "$RUNNER_TEMP/macos-dmg-python" --require-hashes
-          -r openless-all/macos/scripts/macos-dmg-requirements.txt
+          -r platforms/macos/scripts/macos-dmg-requirements.txt
 
       - name: Test macOS DMG layout script
         env:
           PYTHONPATH: ${{ runner.temp }}/macos-dmg-python
-        run: python3 openless-all/macos/scripts/macos-dmg-layout.test.py
+        run: python3 platforms/macos/scripts/macos-dmg-layout.test.py
+
+      - name: Check the nonactivating AppKit access guide in both appearances
+        run: |
+          mkdir -p "$RUNNER_TEMP/guide"
+          OPENLESS_GUIDE_OUTPUT="$RUNNER_TEMP/guide" node scripts/contracts/macos-accessibility-guide.test.mjs
+
+      - uses: actions/upload-artifact@v6
+        if: always()
+        with:
+          name: macos-access-guide
+          path: ${{ runner.temp }}/guide/*.png
+          if-no-files-found: error
+          retention-days: 5
 
       - uses: ./.github/actions/setup-rust
         id: rust
         with:
           cache-key: gpui-macos-${{ runner.arch }}
+          registry-key: darwin-cargo-registry
           profile: check
-          workspaces: openless-all/desktop -> target
+          workspaces: apps/desktop -> target
 
       - name: Build GPUI and check macOS delivery and selection
         run: node scripts/cicd/cli.mjs check macos
@@ -225,8 +344,9 @@ jobs:
         id: rust
         with:
           cache-key: gpui-windows-x64
+          registry-key: windows-cargo-registry
           profile: check
-          workspaces: openless-all/desktop -> target
+          workspaces: apps/desktop -> target
 
       - name: Run Windows Rust, COM, runtime & TSF IME checks
         run: node scripts/cicd/cli.mjs check windows
@@ -255,11 +375,8 @@ jobs:
           components: clippy
           cache-key: capsule
           registry-key: linux-cargo-registry
-          registry-workspaces: |
-            openless-all/app -> target
-            openless-all/desktop/linux -> target
           profile: check
-          workspaces: openless-all/app -> ../desktop/linux/target
+          workspaces: . -> apps/desktop/linux/target
       - run: node scripts/cicd/cli.mjs check capsule --shared-only
 
       - uses: ./.github/actions/save-rust-target-cache
@@ -294,12 +411,9 @@ jobs:
         with:
           cache-key: linux-checks
           registry-key: linux-cargo-registry
-          registry-workspaces: |
-            openless-all/app -> target
-            openless-all/desktop/linux -> target
           profile: check
           cache-on-failure: 'false'
-          workspaces: openless-all/desktop/linux -> target
+          workspaces: apps/desktop/linux -> target
 
       - name: Build GPUI and check the Linux host
         if: inputs.platform != 'linux-x11'
@@ -310,12 +424,14 @@ jobs:
 
       - name: Exercise real X11 clipboard transfers
         if: contains(github.event.pull_request.labels.*.name, 'ci:validate-linux') || inputs.platform == 'linux' || inputs.platform == 'linux-x11'
-        working-directory: openless-all/app
+        working-directory: .
         run: |
           sudo apt-get install -y --no-install-recommends xvfb xauth xclip
           # The server must stay ready between tests when the last X11 client disconnects.
-          xvfb-run -a --server-args='-screen 0 1280x1024x24 -noreset' \
-            cargo test --locked -p openless-linux-host --lib references_x11_ -- --ignored --test-threads=1
+          for suite in references_x11_ x11_hotkeys::tests::xvfb::; do
+            xvfb-run -a --server-args='-screen 0 1280x1024x24 -noreset' \
+              cargo test --locked -p openless-linux-host --lib "$suite" -- --ignored --test-threads=1
+          done
 
       - uses: ./.github/actions/save-rust-target-cache
         with:
@@ -348,15 +464,17 @@ jobs:
           components: clippy
           cache-key: linux-contracts
           registry-key: linux-cargo-registry
-          registry-workspaces: |
-            openless-all/app -> target
-            openless-all/desktop/linux -> target
           profile: check
           cache-on-failure: 'false'
-          workspaces: openless-all/app -> target
+          workspaces: . -> target
 
       - name: Test and lint the Linux host and runtime contracts
         run: node scripts/cicd/cli.mjs check linux --contracts-only
+
+      - name: Verify legacy credential interoperability in a private wallet
+        run: |
+          sudo apt-get install -y --no-install-recommends gnome-keyring libsecret-tools libglib2.0-bin dbus-daemon
+          cargo test --locked --package openless-desktop-host --package openless-linux-host --package openless-linux-runtime --lib -- private_wallet_roundtrip --ignored --nocapture
 
       - uses: ./.github/actions/save-rust-target-cache
         with:
@@ -389,16 +507,54 @@ jobs:
         with:
           cache-key: core-tests
           registry-key: linux-cargo-registry
-          registry-workspaces: |
-            openless-all/app -> target
-            openless-all/desktop/linux -> target
           profile: check
           cache-on-failure: 'false'
-          workspaces: openless-all/app -> target
+          workspaces: . -> target
 
       - name: Test shared Core and ask host
-        working-directory: openless-all/app
+        working-directory: .
         run: cargo test --locked -p openless-core -p openless-ask-host
+
+      - name: Check out pinned cloud-sync server and resolve cache key
+        id: cloud_sync_cache_key
+        run: |
+          set -euo pipefail
+          git submodule update --init -- services/cloud-sync
+          sub_sha="$(git ls-tree HEAD -- services/cloud-sync | awk '{print $3}')"
+          [[ "$sub_sha" =~ ^[0-9a-f]{40}$ ]]
+          rustc_sig="$(rustc -vV | sha256sum | awk '{print $1}')"
+          echo "key=cloud-sync-bin-v1-${RUNNER_OS}-${RUNNER_ARCH}-${sub_sha}-${rustc_sig:0:16}" >> "$GITHUB_OUTPUT"
+
+      - name: Restore cached cloud-sync test server binary
+        id: cloud_sync_cache
+        uses: actions/cache/restore@v5
+        with:
+          path: services/cloud-sync/target/release/openless-cloud-sync
+          key: ${{ steps.cloud_sync_cache_key.outputs.key }}
+
+      - name: Verify V2 clients against the pinned sync server
+        run: |
+          set -euo pipefail
+          if [ ! -x services/cloud-sync/target/release/openless-cloud-sync ]; then
+            (cd services/cloud-sync && cargo build --release --locked --target-dir target)
+          fi
+          cargo test --locked -p openless-sync-protocol -p openless-sync-client
+          cargo test --locked -p openless-sync-client --lib service_tests:: -- --ignored
+
+      - name: Save cached cloud-sync test server binary
+        if: >-
+          steps.cloud_sync_cache.outputs.cache-hit != 'true' &&
+          (github.event_name == 'workflow_dispatch' ||
+           (github.event_name == 'pull_request' &&
+            github.event.pull_request.head.repo.full_name == github.repository &&
+            startsWith(github.ref, 'refs/pull/') && endsWith(github.ref, '/merge')) ||
+           (github.event_name != 'pull_request' &&
+            (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/beta')))
+        uses: actions/cache/save@v5
+        continue-on-error: true
+        with:
+          path: services/cloud-sync/target/release/openless-cloud-sync
+          key: ${{ steps.cloud_sync_cache.outputs.key }}
 
       - uses: ./.github/actions/save-rust-target-cache
         with:
@@ -434,21 +590,18 @@ jobs:
           components: clippy
           cache-key: core-lints
           registry-key: linux-cargo-registry
-          registry-workspaces: |
-            openless-all/app -> target
-            openless-all/desktop/linux -> target
           profile: check
           cache-on-failure: 'false'
-          workspaces: openless-all/app -> target
+          workspaces: . -> target
 
       - name: Lint shared Core and test desktop host TLS contracts
-        working-directory: openless-all/app
+        working-directory: .
         run: |
           cargo clippy --locked -p openless-core --all-targets -- -D warnings
-          cargo test --locked --manifest-path crates/openless-desktop-host/Cargo.toml --target-dir target --test remote_tls
+          cargo test --locked -p openless-remote-tls --target-dir target
 
       - name: Verify shared core and Linux host boundaries
-        working-directory: openless-all/app
+        working-directory: .
         run: |
           node scripts/filesystem-native-crosscheck.mjs --host-only
           pwsh -NoProfile -File scripts/check-core-deps.ps1
@@ -456,7 +609,7 @@ jobs:
           pwsh -NoProfile -File scripts/check-core-secret-surface.ps1
           pwsh -NoProfile -File scripts/check-core-test-isolation.ps1
           pwsh -NoProfile -File scripts/check-core-runtime-seam.ps1
-          pwsh -NoProfile -File ../linux/scripts/check-linux-public-surface.ps1
+          pwsh -NoProfile -File platforms/linux/scripts/check-linux-public-surface.ps1
 
       - uses: ./.github/actions/save-rust-target-cache
         with:
@@ -480,7 +633,8 @@ jobs:
     if: always()
     needs:
       - plan
-      - frontend
+      - contracts
+      - arch
       - ios
       - macos
       - windows
@@ -496,7 +650,8 @@ jobs:
       - name: Verify required CI job outcomes
         env:
           PLAN: ${{ needs.plan.result }}
-          FRONTEND: ${{ needs.frontend.result }}
+          CONTRACTS: ${{ needs.contracts.result }}
+          ARCH: ${{ needs.arch.result }}
           IOS: ${{ needs.ios.result }}
           MACOS: ${{ needs.macos.result }}
           WINDOWS: ${{ needs.windows.result }}
@@ -511,7 +666,8 @@ jobs:
           [ "$PLAN" = "success" ] || { echo "::error::plan job failed ($PLAN)"; exit 1; }
           failed=()
           for pair in \
-            "frontend:$FRONTEND" \
+            "contracts:$CONTRACTS" \
+            "arch:$ARCH" \
             "ios:$IOS" \
             "macos:$MACOS" \
             "windows:$WINDOWS" \

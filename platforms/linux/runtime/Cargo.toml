@@ -1,0 +1,38 @@
+[package]
+name = "openless-linux-runtime"
+version = "0.1.0"
+license = "AGPL-3.0-only"
+edition = "2021"
+publish = false
+
+[[bin]]
+name = "openless-cli"
+path = "src/cli.rs"
+
+[dependencies]
+openless-application = { path = "../../../crates/application" }
+openless-asr-supervisor = { path = "../../../crates/asr-supervisor" }
+openless-sherpa-engine = { path = "../../../crates/sherpa-engine", optional = true }
+openless-ask-host = { path = "../../../crates/ask-host", features = ["attachments"] }
+openless-desktop-host = { path = "../../../crates/adapters-desktop" }
+serde_json = "1"
+base64 = "0.23.1"
+parking_lot = "0.12"
+tempfile = "3"
+anyhow = "1"
+uuid = { version = "1", features = ["v4"] }
+log = "0.4"
+libc = "0.2"
+futures-util = "0.3"
+serde = { version = "1", features = ["derive"] }
+tokio = { version = "1.54", features = ["rt-multi-thread", "signal"] }
+openless-core = { path = "../../../crates/core", features = ["ask-attachments"] }
+openless-linux-host = { path = "../host", default-features = false }
+
+[dev-dependencies]
+openless-adapters-storage = { path = "../../../crates/adapters-storage" }
+
+[features]
+default = ["x11-clipboard", "local-asr"]
+x11-clipboard = ["openless-linux-host/x11-clipboard"]
+local-asr = ["openless-linux-host/local-asr", "dep:openless-sherpa-engine"]

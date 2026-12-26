@@ -1,0 +1,37 @@
+[package]
+name = "openless-desktop-audio"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.99"
+license = "AGPL-3.0-only"
+publish = false
+
+[dependencies]
+openless-application = { path = "../application" }
+anyhow = "1"
+hound = "3.5"
+crossbeam-queue = "0.3"
+openless-domain = { path = "../domain" }
+cpal.workspace = true
+log = "0.4"
+thiserror = "2"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+coreaudio-sys = "0.2"
+core-foundation = "0.10"
+objc2-core-audio = "0.3.2"
+block2 = "0.6.2"
+dispatch2 = "0.3.1"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+openless-linux-native = { path = "../../platforms/linux/native" }
+pulseaudio = "=0.3.2"
+socket2 = "0.6"
+libc = "0.2"
+
+[target.'cfg(windows)'.dependencies]
+windows-core = "0.58"
+windows = { version = "0.58", features = ["implement", "Win32_Foundation", "Win32_Media_Audio", "Win32_Media_Audio_Endpoints", "Win32_System_Com", "Win32_System_Variant"] }
+
+[lints]
+workspace = true

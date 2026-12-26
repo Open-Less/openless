@@ -9,7 +9,47 @@ runs:
       run: |
         sudo apt-get install --no-install-recommends -y mesa-vulkan-drivers \
           xvfb xauth openbox dbus-x11 pulseaudio fonts-noto-cjk fonts-noto-core xdotool imagemagick xcompmgr x11-utils sway grim \
-          at-spi2-core python3-pyatspi libglib2.0-bin
+          at-spi2-core python3-pyatspi libglib2.0-bin python3-gi gir1.2-gtk-3.0 \
+          python3-dbus fcitx5 gnome-keyring xclip pulseaudio-utils
+    - name: Verify native launcher errors and shutdown
+      shell: bash
+      run: |
+        set -euo pipefail
+        work=apps/desktop
+        desktop_pkg=openless-desktop
+        example_bin=startup_failure
+        runner=()
+        if [[ "$RUNNER_OS" == Linux ]]; then
+          work=apps/desktop/linux
+          desktop_pkg=openless-linux-desktop
+          runner=(dbus-run-session -- xvfb-run -a)
+        elif [[ "$RUNNER_OS" == macOS ]]; then
+          export MACOSX_DEPLOYMENT_TARGET="${MACOSX_DEPLOYMENT_TARGET:-14.0}"
+        elif [[ "$RUNNER_OS" == Windows ]]; then
+          example_bin=startup_failure.exe
+        fi
+        example="$PWD/$work/target/debug/examples/$example_bin"
+        if [[ ! -f "$example" ]]; then
+          cargo build --locked --target-dir "$work/target" -p "$desktop_pkg" -p openless-ui --example startup_failure
+        fi
+        if (( ${#runner[@]} > 0 )); then
+          "${runner[@]}" "$example"
+        else
+          "$example"
+        fi
+    - name: Verify Linux input ownership and continuous dictation in private sessions
+      if: runner.os == 'Linux'
+      shell: bash
+      run: |
+        set -euo pipefail
+        app="$PWD/apps/desktop/linux/target/debug/openless"
+        addon="$PWD/platforms/linux/fcitx5-plugin/build"
+        # Ubuntu installs the D-Bus and GTK bindings for its system interpreter.
+        export PATH="/usr/bin:$PATH"
+        bash platforms/linux/scripts/test-fcitx5-hotkeys.sh "$addon"
+        bash platforms/linux/scripts/test-hotkey-ownership.sh "$app" "$addon"
+        timeout 90 bash platforms/linux/scripts/test-launch-focus.sh "$app"
+        bash platforms/linux/scripts/test-desktop-dictation.sh "$app"
     - name: Package the Linux binary and verify installed files
       if: runner.os == 'Linux'
       shell: bash
@@ -18,14 +58,14 @@ runs:
         export OPENLESS_LINUX_FAST=1
         export OPENLESS_SKIP_FCITX5_PLUGIN=1
         export OPENLESS_LINUX_VERSION="$(node --input-type=module -e 'import {readLinuxPackageVersion} from "./scripts/cicd/lib/platforms/linux.mjs"; console.log(readLinuxPackageVersion())')"
-        export OPENLESS_DESKTOP_BINARY="$PWD/openless-all/desktop/linux/target/debug/openless"
+        export OPENLESS_DESKTOP_BINARY="$PWD/apps/desktop/linux/target/debug/openless"
         export OPENLESS_PACKAGE_OUTPUT="$RUNNER_TEMP/packages"
-        bash openless-all/linux/scripts/package-linux.sh --formats deb
-        bash openless-all/linux/scripts/verify-linux-host-packages.sh --formats deb
+        bash platforms/linux/scripts/package-linux.sh --formats deb
+        bash platforms/linux/scripts/verify-linux-host-packages.sh --formats deb
         dpkg-deb -x "$OPENLESS_PACKAGE_OUTPUT"/*.deb "$RUNNER_TEMP/installed"
     - name: Launch with a private Linux session
       if: runner.os == 'Linux'
-      working-directory: openless-all/desktop
+      working-directory: apps/desktop
       shell: bash
       run: |
         set -euo pipefail
@@ -48,27 +88,38 @@ runs:
         done
         python3 -c 'import json; s=json.load(open("status.json")); assert s["ok"] and not s["headless"]'
         window=$(timeout 30 xdotool search --sync --onlyvisible --name '^OpenLess$' | head -1)
-        sleep 2
         capture() {
           import -window "$window" -resize '1200x900>' "$RUNNER_TEMP/native-$1.png"
         }
-        capture guide
-        import -window root -resize '1200x900>' "$RUNNER_TEMP/native-capsule.png"
-        python3 - <<'PY'
-        import subprocess
+        python3 - "$window" <<'PY'
+        import subprocess, sys, time
         def query(*args):
             return subprocess.check_output(['xdotool', *args], text=True).strip()
         width, height = map(int, query('getdisplaygeometry').split())
-        found = False
-        for native in query('search','--onlyvisible','--class','^openless$').splitlines():
-            geo = dict(line.split('=',1) for line in query('getwindowgeometry','--shell',native).splitlines())
-            x, y, w, h = (int(geo[key]) for key in ['X','Y','WIDTH','HEIGHT'])
-            if w == 460 and h == 172:
-                assert abs(x*2+w-width)<=2 and abs(y+h-height)<=1, geo
-                found = True
-        assert found, 'No visible recording capsule'
-        assert query('getactivewindow','getwindowname') == 'OpenLess', 'Capsule took focus'
+        # The fresh profile starts at 110%. CapsuleMetrics rounds each stage dimension up.
+        expected = tuple((n * 110 + 99) // 100 for n in (460, 172))
+        end = time.monotonic() + 10
+        seen = set()
+        while time.monotonic() < end:
+            for native in query('search','--onlyvisible','--class','^openless$').splitlines():
+                if native == sys.argv[1]:
+                    continue
+                geo = dict(line.split('=',1) for line in query('getwindowgeometry','--shell',native).splitlines())
+                x, y, w, h = (int(geo[key]) for key in ['X','Y','WIDTH','HEIGHT'])
+                seen.add((x,y,w,h))
+                if (w,h) == expected and abs(x*2+w-width)<=2 and abs(y+h-height)<=1:
+                    assert query('getactivewindow') == sys.argv[1], 'Capsule took focus'
+                    print('Bottom-centered capsule at default scale:', geo)
+                    break
+            else:
+                time.sleep(0.1)
+                continue
+            break
+        else:
+            raise AssertionError(f'Expected bottom-centered capsule {expected} on {width}x{height}, saw {seen}')
         PY
+        capture guide
+        import -window root -resize '1200x900>' "$RUNNER_TEMP/native-capsule.png"
         /usr/bin/python3 - <<'PY'
         import pyatspi, time
         desktop = pyatspi.Registry.getDesktop(0)
@@ -164,13 +215,13 @@ runs:
         SH
     - name: Verify the macOS bundle
       if: runner.os == 'macOS'
-      working-directory: openless-all/desktop
+      working-directory: apps/desktop
       shell: bash
       run: ./scripts/bundle-macos.sh "$PWD/target/debug/openless" "$RUNNER_TEMP"
     - name: Launch the Windows executable
       if: runner.os == 'Windows'
       shell: powershell
-      working-directory: openless-all/desktop
+      working-directory: apps/desktop
       run: |
         Add-Type -AssemblyName System.Drawing,System.Windows.Forms,UIAutomationClient,UIAutomationTypes
         Add-Type @'

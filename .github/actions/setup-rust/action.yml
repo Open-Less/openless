@@ -19,17 +19,13 @@ inputs:
   workspaces:
     description: Cargo workspace -> target directory specification used by the target cache
     required: false
-    default: 'openless-all/desktop -> target'
+    default: 'apps/desktop -> target'
   source-workspaces:
     description: Optional workspace specification whose source files hash into the target cache key (defaults to workspaces)
     required: false
     default: ''
   registry-key:
     description: Optional shared partition for the Cargo registry/dependency cache (defaults to cache-key)
-    required: false
-    default: ''
-  registry-workspaces:
-    description: Optional workspace specification for the registry cache lockfile hash (defaults to workspaces)
     required: false
     default: ''
   profile:
@@ -90,7 +86,7 @@ runs:
         mem_gib="$(node -p 'Math.floor(require("node:os").totalmem() / (1024 ** 3))')"
         {
           echo "CARGO_TERM_COLOR=always"
-          if [ "$DESKTOP_PACKAGE" != 'true' ] && { [ "${RUNNER_OS:-}" = 'Windows' ] || [ "$mem_gib" -le 10 ]; }; then
+          if [ "$DESKTOP_PACKAGE" != 'true' ] && [ "$mem_gib" -le 10 ]; then
             echo "CARGO_BUILD_JOBS=${CARGO_BUILD_JOBS:-2}"
             echo "CMAKE_BUILD_PARALLEL_LEVEL=${CMAKE_BUILD_PARALLEL_LEVEL:-2}"
           fi
@@ -114,7 +110,7 @@ runs:
         fi
 
         if [ "${RUNNER_OS:-}" = "macOS" ]; then
-          wrapper="$GITHUB_WORKSPACE/openless-all/macos/scripts/rustc-macos-proc-macro-wrapper.sh"
+          wrapper="$GITHUB_WORKSPACE/platforms/macos/scripts/rustc-macos-proc-macro-wrapper.sh"
           if [ "$INPUT_PROFILE" != "check" ]; then
             echo "CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16" >> "$GITHUB_ENV"
             echo "CARGO_PROFILE_RELEASE_STRIP=debuginfo" >> "$GITHUB_ENV"
@@ -137,7 +133,8 @@ runs:
         INPUT_TARGETS: ${{ inputs.targets }}
         INPUT_PROFILE: ${{ inputs.profile }}
         INPUT_CACHE_KEY: ${{ inputs.cache-key }}
-        SAVE_ALLOWED: ${{ github.event_name == 'workflow_dispatch' || (github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/beta')) }}
+        # GitHub isolates these entries to the PR merge ref. Never write from fork PRs.
+        SAVE_ALLOWED: ${{ github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && startsWith(github.ref, 'refs/pull/') && endsWith(github.ref, '/merge')) || (github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/beta')) }}
       run: |
         set -euo pipefail
         node scripts/cicd/lib/rust-cache.mjs plan \
@@ -155,10 +152,10 @@ runs:
       with:
         prefix-key: ${{ inputs.prefix-key }}
         shared-key: ${{ inputs.registry-key != '' && inputs.registry-key || inputs.cache-key }}
-        workspaces: ${{ inputs.registry-workspaces != '' && inputs.registry-workspaces || inputs.workspaces }}
+        workspaces: . -> target
         cache-targets: false
         cache-on-failure: ${{ inputs.desktop-package != 'true' && inputs.cache-on-failure == 'true' }}
-        save-if: ${{ github.event_name == 'workflow_dispatch' || (github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/beta')) }}
+        save-if: ${{ github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && startsWith(github.ref, 'refs/pull/') && endsWith(github.ref, '/merge')) || (github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/beta')) }}
 
     - name: Restore source-hashed Cargo target cache
       id: target-cache
@@ -221,8 +218,8 @@ runs:
             process.env.MACHINE_IMAGE, "{workspace-path-hash}");
           console.log(`CARGO_BUILD_BUILD_DIR=${dir}`);' >> "$GITHUB_ENV"
 
-    - name: Set desktop package compiler concurrency
-      if: inputs.desktop-package == 'true'
+    - name: Set desktop compiler concurrency
+      if: inputs.desktop-package == 'true' || runner.os == 'Windows'
       shell: bash
       run: |
         set -euo pipefail

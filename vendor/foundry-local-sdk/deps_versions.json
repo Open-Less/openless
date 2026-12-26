@@ -1,0 +1,12 @@
+{
+    "foundry-local-core":  {
+                               "python":  "1.2.1",
+                               "nuget":  "1.2.1"
+                           },
+    "onnxruntime":  {
+                        "version":  "1.26.0"
+                    },
+    "onnxruntime-genai":  {
+                              "version":  "0.14.1"
+                          }
+}

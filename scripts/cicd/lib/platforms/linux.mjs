@@ -1,8 +1,8 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { APP_ROOT, LINUX_ROOT, REPO_ROOT, isCi, runCommand } from '../context.mjs';
+import { LINUX_ROOT, REPO_ROOT, isCi, runCommand } from '../context.mjs';
 import { buildCargoEnv } from '../toolchain.mjs';
-import { checkRuntime } from './desktop.mjs';
+import { checkRuntime, desktopLayout, linuxPackageLayout } from './desktop.mjs';
 import { readPackageRevision, readVersionState } from '../version.mjs';
 import { stageExistingPlatformOutputs } from '../artifacts.mjs';
 
@@ -24,6 +24,11 @@ export function buildLinux({
   if (!['all', 'deb', 'rpm'].includes(format)) throw new Error(`Unknown Linux package format: ${format}`);
 
   const cargoEnv = buildCargoEnv({ baseEnv: env, platform: 'linux', mode });
+  const packaging = packageArtifacts && mode !== 'debug';
+  const layout = desktopLayout('linux', env);
+  const packages = linuxPackageLayout(env);
+  cargoEnv.CARGO_TARGET_DIR = packaging ? packages.targetDir : layout.targetDir;
+  if (packaging) cargoEnv.OPENLESS_PACKAGE_OUTPUT = packages.outputDir;
   const ciFast = env.OPENLESS_LINUX_CI === '1';
   if (ciFast) {
     // CI packaging validates installers, ELF linkage and payload contents, not
@@ -33,41 +38,50 @@ export function buildLinux({
   }
 
   checkRuntime('linux', cargoEnv, dryRun);
-  if (!packageArtifacts || mode === 'debug') {
-    runCommand(
-      'cargo',
-      ['build', '--locked', '--manifest-path', '../desktop/linux/Cargo.toml', '--bin', 'openless',
-        ...(mode === 'debug' ? [] : ['--release'])],
-      { cwd: APP_ROOT, env: cargoEnv, dryRun, title: `Build Linux GPUI desktop (${mode})` },
-    );
+  if (!packaging) {
+    const { manifest } = layout;
+    // Match openless-ui's startup probe in the same Cargo graph for debug CI builds.
+    const buildArgs = mode === 'debug'
+      ? [
+          'build', '--locked', '--manifest-path', manifest,
+          '--package', 'openless-linux-desktop', '--package', 'openless-ui',
+          '--bin', 'openless', '--example', 'startup_failure',
+        ]
+      : ['build', '--locked', '--manifest-path', manifest, '--bin', 'openless', '--release'];
+    runCommand('cargo', buildArgs, {
+      cwd: REPO_ROOT,
+      env: cargoEnv,
+      dryRun,
+      title: `Build Linux GPUI desktop (${mode})`,
+    });
   }
 
   // The RPM always builds its own plugin inside Fedora.
-  if (format !== 'rpm' || mode === 'debug' || !packageArtifacts) {
+  if (format !== 'rpm' || !packaging) {
     const pluginDir = join(LINUX_ROOT, 'fcitx5-plugin');
     const pluginBuildDir = join(pluginDir, 'build');
-    const config = packageArtifacts && mode !== 'debug' ? ['-DCMAKE_BUILD_TYPE=Release'] : [];
+    const config = packaging ? ['-DCMAKE_BUILD_TYPE=Release'] : [];
     runCommand('cmake', ['-S', pluginDir, '-B', pluginBuildDir, ...config], {
-      cwd: APP_ROOT,
+      cwd: REPO_ROOT,
       env: cargoEnv,
       dryRun,
       title: 'Configure Linux Fcitx5 plugin (CMake)',
     });
     runCommand('cmake', ['--build', pluginBuildDir, '--parallel'], {
-      cwd: APP_ROOT,
+      cwd: REPO_ROOT,
       env: cargoEnv,
       dryRun,
       title: 'Build Linux Fcitx5 plugin',
     });
     runCommand('ctest', ['--test-dir', pluginBuildDir, '--output-on-failure'], {
-      cwd: APP_ROOT,
+      cwd: REPO_ROOT,
       env: cargoEnv,
       dryRun,
       title: 'Run Linux Fcitx5 plugin contract tests',
     });
   }
 
-  if (packageArtifacts && mode !== 'debug') {
+  if (packaging) {
     const linuxVersion = readLinuxPackageVersion();
     const pkgEnv = {
       ...cargoEnv,
@@ -76,7 +90,7 @@ export function buildLinux({
     if (mode === 'fast' || ciFast) pkgEnv.OPENLESS_LINUX_FAST = '1';
     if (format !== 'rpm') pkgEnv.OPENLESS_SKIP_FCITX5_PLUGIN = '1';
     runCommand('bash', [join(LINUX_ROOT, 'scripts', 'build-linux-packages.sh'), format], {
-      cwd: APP_ROOT,
+      cwd: REPO_ROOT,
       env: pkgEnv,
       dryRun,
       title: `Build and verify Ubuntu deb and Fedora RPM (${linuxVersion})`,
@@ -86,10 +100,9 @@ export function buildLinux({
   if (shouldStage) {
     const staged = dryRun
       ? join(REPO_ROOT, 'artifacts', 'linux')
-      : stageExistingPlatformOutputs('linux', { mode, clean: true });
-    if (dryRun || staged) {
-      process.stdout.write(`[artifacts] Linux outputs: ${staged || join(REPO_ROOT, 'artifacts', 'linux')}\n`);
-    }
+      : stageExistingPlatformOutputs('linux', { mode, clean: true, env: cargoEnv, format: packaging ? format : 'none' });
+    if (!staged) throw new Error('No Linux outputs found for the selected build');
+    process.stdout.write(`[artifacts] Linux outputs: ${staged}\n`);
   }
 }
 
@@ -113,23 +126,26 @@ export function checkLinux({
   if (!buildOnly) {
     runCommand(
       'cargo',
-      ['metadata', '--no-deps', '--locked', '--offline', '--format-version', '1', '--manifest-path', 'Cargo.toml'],
-      { cwd: APP_ROOT, env: cargoEnv, dryRun, capture: true, title: 'Validate app workspace metadata' },
+      ['metadata', '--no-deps', '--locked', '--offline', '--format-version', '1'],
+      { cwd: REPO_ROOT, env: cargoEnv, dryRun, capture: true, title: 'Validate root workspace metadata' },
     );
     runCommand(
       'cargo',
-      ['test', '--locked', '-p', 'openless-linux-host', '-p', 'openless-linux-runtime', '--all-targets'],
-      { cwd: APP_ROOT, env: cargoEnv, dryRun, title: 'Test Linux host and runtime' },
+      [
+        'test', '--locked', '--package', 'openless-desktop-host',
+        '--package', 'openless-linux-host', '--package', 'openless-linux-runtime', '--all-targets',
+      ],
+      { cwd: REPO_ROOT, env: cargoEnv, dryRun, title: 'Test the shared desktop host, Linux host and runtime' },
     );
     runCommand(
       'cargo',
       ['clippy', '--locked', '-p', 'openless-linux-host', '--all-targets', '--', '-D', 'warnings'],
-      { cwd: APP_ROOT, env: cargoEnv, dryRun, title: 'Lint Linux host with clippy' },
+      { cwd: REPO_ROOT, env: cargoEnv, dryRun, title: 'Lint Linux host with clippy' },
     );
     runCommand(
       'cargo',
-      ['check', '--locked', '-p', 'openless-linux-runtime', '--no-default-features', '--features', 'portal-tokio'],
-      { cwd: APP_ROOT, env: cargoEnv, dryRun, title: 'Check Linux runtime without optional features' },
+      ['check', '--locked', '-p', 'openless-linux-runtime', '--no-default-features'],
+      { cwd: REPO_ROOT, env: cargoEnv, dryRun, title: 'Check Linux runtime without optional features' },
     );
     runCommand(
       'cargo',
@@ -140,9 +156,9 @@ export function checkLinux({
         'openless-linux-runtime',
         '--no-default-features',
         '--features',
-        'portal-tokio,x11-clipboard',
+        'x11-clipboard',
       ],
-      { cwd: APP_ROOT, env: cargoEnv, dryRun, title: 'Check Linux runtime with x11-clipboard only' },
+      { cwd: REPO_ROOT, env: cargoEnv, dryRun, title: 'Check Linux runtime with x11-clipboard only' },
     );
   }
 

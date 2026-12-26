@@ -1,0 +1,45 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<Wix xmlns="http://schemas.microsoft.com/wix/2006/wi">
+  <Fragment>
+    <!-- This payload is available even when the installed files are missing. -->
+    <Binary Id="OpenLessImeSetup" SourceFile="$(env.OPENLESS_IME_SETUP_EXE)" />
+    <DirectoryRef Id="INSTALLDIR">
+      <Directory Id="OpenLessImeDirectory" Name="windows-ime">
+        <Directory Id="OpenLessImeX64Directory" Name="x64">
+          <Component Id="OpenLessImeDllX64Component" Guid="{B787DE6F-DF71-4D68-9DE8-04D3665A26F3}" Win64="yes">
+            <File Id="OpenLessImeDllX64" Name="OpenLessIme-{{version}}.dll" Source="$(env.OPENLESS_IME_DLL_X64)" KeyPath="yes" />
+          </Component>
+        </Directory>
+        <Directory Id="OpenLessImeX86Directory" Name="x86">
+          <!-- The x86 TSF DLL is intentionally packaged inside the x64 MSI
+               under INSTALLDIR\windows-ime\x86 and registered against the 32-bit
+               CLSID view by OpenLessImeSetup.exe. Mark the MSI component as 64-bit
+               so WiX accepts it under the x64 INSTALLDIR. -->
+          <Component Id="OpenLessImeDllX86Component" Guid="{A2E61B9A-4034-4ABF-A42F-964A9B1F08BB}" Win64="yes">
+            <File Id="OpenLessImeDllX86" Name="OpenLessIme-{{version}}.dll" Source="$(env.OPENLESS_IME_DLL_X86)" KeyPath="yes" />
+          </Component>
+        </Directory>
+      </Directory>
+    </DirectoryRef>
+
+    <!-- MSI directory properties end in a backslash. The dot keeps the closing quote literal. -->
+    <CustomAction Id="RollbackOpenLessIme" BinaryKey="OpenLessImeSetup" Execute="rollback" Impersonate="no"
+      ExeCommand='rollback "[INSTALLDIR]." "[#OpenLessImeDllX64]" "[#OpenLessImeDllX86]" "[ProductCode]"'
+      Return="check" />
+    <CustomAction Id="RegisterOpenLessIme" BinaryKey="OpenLessImeSetup" Execute="deferred" Impersonate="no"
+      ExeCommand='install "[INSTALLDIR]." "[#OpenLessImeDllX64]" "[#OpenLessImeDllX86]" "[ProductCode]"'
+      Return="check" />
+    <CustomAction Id="UnregisterOpenLessIme" BinaryKey="OpenLessImeSetup" Execute="deferred" Impersonate="no"
+      ExeCommand='uninstall "[INSTALLDIR]." "[#OpenLessImeDllX64]" "[#OpenLessImeDllX86]" "[ProductCode]"'
+      Return="check" />
+    <CustomAction Id="CommitOpenLessIme" BinaryKey="OpenLessImeSetup" Execute="commit" Impersonate="no"
+      ExeCommand='commit "[INSTALLDIR]." "[#OpenLessImeDllX64]" "[#OpenLessImeDllX86]" "[ProductCode]"'
+      Return="check" />
+    <InstallExecuteSequence>
+      <Custom Action="RollbackOpenLessIme" Before="UnregisterOpenLessIme" />
+      <Custom Action="UnregisterOpenLessIme" Before="RemoveFiles"><![CDATA[Installed AND REMOVE~="ALL"]]></Custom>
+      <Custom Action="RegisterOpenLessIme" After="InstallFiles"><![CDATA[NOT REMOVE]]></Custom>
+      <Custom Action="CommitOpenLessIme" After="RegisterOpenLessIme" />
+    </InstallExecuteSequence>
+  </Fragment>
+</Wix>

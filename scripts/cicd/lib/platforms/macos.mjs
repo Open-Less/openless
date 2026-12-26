@@ -1,7 +1,6 @@
-import { existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import {
-  APP_ROOT,
   MACOS_ROOT,
   DESKTOP_ROOT,
   PACKAGING_ROOT,
@@ -14,8 +13,8 @@ import {
 import { buildCargoEnv, sanitizeSigningEnv } from '../toolchain.mjs';
 import { readVersionState } from '../version.mjs';
 import { stageExistingPlatformOutputs } from '../artifacts.mjs';
-import { ensureNodeModules } from './frontend.mjs';
-import { checkNativeExecutable, checkRuntime, desktopCheckEnv } from './desktop.mjs';
+import { ensureNodeModules } from '../installer.mjs';
+import { checkNativeExecutable, checkRuntime, desktopCheckEnv, desktopLayout, resolveMacosProductName } from './desktop.mjs';
 
 export function setupAppleSigningKeychain(env, dryRun) {
   const sanitized = sanitizeSigningEnv(env);
@@ -171,8 +170,12 @@ export function buildMacos({
   const signing = setupAppleSigningKeychain(cargoEnv, dryRun);
 
   try {
+    const targetDir = desktopLayout('macos', signing.env).targetDir;
+    const product = resolveMacosProductName(signing.env);
     const buildEnv = {
       ...signing.env,
+      CARGO_TARGET_DIR: targetDir,
+      OPENLESS_APP_DIR_NAME: product,
       INSTALL: install && !isCi(env) ? '1' : '0',
       OPENLESS_BUILD_MODE: mode,
       OPENLESS_TARGET_ARCH: arch === 'x86_64' || arch === 'x64' ? 'x86_64' : 'aarch64',
@@ -185,15 +188,14 @@ export function buildMacos({
       title: `Build & package macOS (${arch}, mode=${mode})`,
     });
 
+    const profile = mode === 'debug' ? 'debug' : 'release';
+    const { version } = readVersionState();
     if (smoke) {
       const updaterArch = buildEnv.OPENLESS_TARGET_ARCH;
-      const target = buildEnv.CARGO_TARGET_DIR || join(DESKTOP_ROOT, 'target');
-      const profile = mode === 'debug' ? 'debug' : 'release';
-      const product = buildEnv.OPENLESS_APP_DIR_NAME || 'OpenLess';
-      const appPath = join(target, profile, 'bundle', 'macos', `${product}.app`);
+      const appPath = join(targetDir, profile, 'bundle', 'macos', `${product}.app`);
       runMacosBundleSmoke({
         appPath,
-        expectedVersion: readVersionState().version,
+        expectedVersion: version,
         arch: updaterArch,
         dryRun,
       });
@@ -203,10 +205,11 @@ export function buildMacos({
     if (shouldStage) {
       const staged = dryRun
         ? join(REPO_ROOT, 'artifacts', 'macos')
-        : stageExistingPlatformOutputs('macos', { mode, clean: true });
-      if (dryRun || staged) {
-        process.stdout.write(`[artifacts] macOS outputs: ${staged || join(REPO_ROOT, 'artifacts', 'macos')}\n`);
+        : stageExistingPlatformOutputs('macos', { mode, clean: true, env: buildEnv, version });
+      if (!dryRun && !staged) {
+        throw new Error(`No macOS build outputs found under ${join(targetDir, profile)}`);
       }
+      process.stdout.write(`[artifacts] macOS outputs: ${staged}\n`);
     }
   } finally {
     signing.cleanup();
@@ -228,32 +231,33 @@ export function checkMacos({
   try {
     const contracts = ['prompt_contract', 'dictation_target_capture', 'settings_field_updates', 'selection_contract'];
     runCommand('cargo', [
-      'test', '--locked', '-p', 'openless-core',
+      'test', '--locked', '--package', 'openless-desktop', '--package', 'openless-core',
       ...contracts.flatMap((name) => ['--test', name]),
       '--', '--test-threads=1',
     ], {
-      cwd: APP_ROOT, env: { ...cargoEnv, TMPDIR: scratch }, dryRun,
+      cwd: REPO_ROOT, env: { ...cargoEnv, TMPDIR: scratch }, dryRun,
       title: 'Verify Core settings, selection and dictation contracts',
     });
   } finally {
     if (scratch) rmSync(scratch, { recursive: true, force: true });
   }
 
-  runCommand('cargo', ['test', '--locked', '--test', 'apple_speech', '--', '--test-threads=1'], {
+  runCommand('cargo', ['test', '--locked', '--bin', 'openless', '--', '--test-threads=1'], {
     cwd: DESKTOP_ROOT, env: cargoEnv, dryRun,
-    title: 'Verify the Apple Speech bridge',
+    title: 'Verify macOS desktop binary unit tests',
   });
 
   const delivery = [
     'clipboard_delivery', 'material_delivery', 'selection_bound_native',
-    'selection_direct_delivery', 'selection_recovery_notice', 'vocab_card_anchor',
+    'selection_direct_delivery', 'selection_recovery_notice', 'selection_value_outcome',
+    'vocab_card_anchor',
   ];
   runCommand('cargo', [
-    'test', '--locked', '--manifest-path', 'crates/openless-desktop-host/Cargo.toml',
+    'test', '--locked', '--package', 'openless-desktop', '--package', 'openless-macos', '--package', 'openless-ui', '--package', 'openless-desktop-host', '--lib',
     ...delivery.flatMap((name) => ['--test', name]),
     '--', '--test-threads=1',
   ], {
-    cwd: APP_ROOT, env: cargoEnv, dryRun,
+    cwd: REPO_ROOT, env: cargoEnv, dryRun,
     title: 'Verify host delivery, selection and suggestion positioning',
   });
 }

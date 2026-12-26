@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="openless-all/desktop/icons/128x128@2x.png" alt="OpenLess" width="128" height="128" />
+  <img src="shared/assets/desktop/128x128@2x.png" alt="OpenLess" width="128" height="128" />
 </p>
 
 <h1 align="center">OpenLess</h1>
@@ -218,7 +218,7 @@ OpenLess 是一款覆盖 **macOS、Windows、Linux、Android、iOS 与 HarmonyOS
 只需三步就能开始用：
 
 1. **下载安装**：前往 [GitHub Releases](https://github.com/Open-Less/openless/releases/latest) 或 [官网安装指南](https://openless.top/zh/docs/installation/) 获取对应系统的安装包（macOS 也支持 Homebrew）。
-2. **配置语音与模型服务**：打开应用，填入你常用的语音识别与大模型 API Key（或者直接选用本地离线模型），具体配置步骤见 [官网配置文档](https://openless.top/zh/docs/setup/)。
+2. **配置语音与模型服务**：打开应用，填入你常用的语音识别与大模型 API Key（或者直接选用本地离线模型），具体配置步骤见 [首次配置指引](docs/guides/first-time-setup.zh.md) 与 [官网配置文档](https://openless.top/zh/docs/setup/)。
 3. **设置快捷键，开始说**：授予麦克风和输入权限，设一个顺手的全局快捷键，把光标点进任何输入框，按住就能开始说话。
 
 ### 常用文档入口
@@ -226,12 +226,13 @@ OpenLess 是一款覆盖 **macOS、Windows、Linux、Android、iOS 与 HarmonyOS
 | 想做什么 | 文档入口 |
 | --- | --- |
 | 下载各平台安装包与查看版本更新 | [GitHub Releases](https://github.com/Open-Less/openless/releases/latest) · [官网安装指南](https://openless.top/zh/docs/installation/) · [中文使用指南](USAGE.zh.md) |
+| 首次配置（凭据、新旧控制台区别、报错排查、快速验证与长提示词起步） | [首次配置指引](docs/guides/first-time-setup.zh.md) · [官网配置入门](https://openless.top/zh/docs/setup/) |
 | 配置 ASR、LLM、多模态或 DeepSeek 大统一 | [官网配置入门](https://openless.top/zh/docs/setup/) · [语音与模型配置入口](docs/guides/speech-services.md) |
 | 查看更多语音润色与结构化 Prompt 样例 | [官网语音输入指南](https://openless.top/zh/docs/voice-input/) · [润色参考样例（JSONL）](docs/references/polish-reference-examples.sample.jsonl) |
 | 用手机浏览器给电脑语音输入 | [手机远程输入指南](docs/guides/remote-input.md) |
 | macOS Homebrew 安装用户开启更新提醒 | [Homebrew 更新提醒](docs/guides/homebrew.md) |
 | 查看三层架构、全平台客户端形态、验收进度与子模块/子文档 | [架构、全平台形态与模块索引](docs/architecture.md) |
-| 从源码构建各端应用与浏览完整文档目录 | [全平台构建指南](openless-all/README.zh.md) · [仓库文档总目录](docs/index.md) |
+| 从源码构建各端应用与浏览完整文档目录 | [全平台构建指南](docs/development/building.zh.md) · [仓库文档总目录](docs/index.md) |
 
 ---
 
@@ -243,13 +244,13 @@ OpenLess 是一款覆盖 **macOS、Windows、Linux、Android、iOS 与 HarmonyOS
 
 ## 参与贡献
 
-欢迎提 Issue 和 PR，所有 PR 请统一提向 `beta` 分支（`main` 为正式版分支）。共享源码与构建根保留在 `openless-all/app`；各端源码与打包资产位于同级的 `android`、`harmony`、`linux`、`windows`、`macos` 和 `ios`。想了解六端模块划分、客户端形态与架构细节，可以先看 [docs/architecture.md](docs/architecture.md)；本地编译与开发环境配置见 [openless-all/README.zh.md](openless-all/README.zh.md)。
+欢迎提 Issue 和 PR，所有 PR 请统一提向 `beta` 分支（`main` 为正式版分支）。Rust 工作区已统一到根目录 [`Cargo.toml`](Cargo.toml) 与 `Cargo.lock`（默认构建无需私有凭据，`services/cloud-sync` 与 `services/marketplace` 保持各自构建边界）。应用入口位于 [`apps/`](apps/)（`desktop`、`ios`），平台原语与共享宿主辅助代码位于 [`platforms/`](platforms/)（`macos`、`windows`、`linux`、`ios-host`、`shared`、`mobile-ime`），桌面打包位于 [`packaging/desktop/`](packaging/desktop/)，核心、界面与共享 crate 位于 [`crates/`](crates/)（`core`、`adapters-desktop`、`capsule-core`、`ask-host`、`desktop-ui`、`desktop-audio`、`micyou-dsp`、`micyou-infer`、`remote-tls`、`sherpa-engine`、`xattr-compat`），共享资源位于 [`shared/`](shared/)（`assets`、`locales`、`contract`、`licenses`），定制依赖位于 [`vendor/`](vendor/)（`gpui`、`cpal`、`rime-stroke`、`foundry-local-sdk`、`sherpa-onnx-sys`）。Android（`platforms/android/`）与 HarmonyOS（`platforms/harmony/`）与四端默认构建保持隔离。模块划分见 [docs/architecture.md](docs/architecture.md)，本地构建见 [docs/development/building.zh.md](docs/development/building.zh.md)。
 
 ## 致谢与第三方署名
 
 感谢赞助商、每一位开发者和贡献者，以及 LinuxDo 社区朋友们一路上的建议、测试与支持。
 
-- **Rare UI**（Copyright (c) 2026 Swami Malode，[MIT + Commons Clause + Attribution](openless-all/app/public/licenses/rare-ui-LICENSE.txt)）：年度活动卡片、密码框眼睛动效、轻量通知面板与「随便问」交互参考自 Rare UI。
+- **Rare UI**（Copyright (c) 2026 Swami Malode，[MIT + Commons Clause + Attribution](shared/licenses/rare-ui-LICENSE.txt)）：年度活动卡片、密码框眼睛动效、轻量通知面板与「随便问」交互参考自 Rare UI。
 
 完整署名清单见 [docs/ATTRIBUTION.md](docs/ATTRIBUTION.md)，也可在应用内「设置 → 关于与更新 → 组件来源」查看。
 

@@ -1,0 +1,4759 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>OpenLess · iPhone Duo 交互设计展示</title>
+<style>
+  :root {
+    --studio-bg: #e8ecf2;
+    --studio-bar: rgba(255, 255, 255, 0.78);
+    --studio-panel: rgba(255, 255, 255, 0.84);
+    --studio-ink: #111827;
+    --studio-ink-2: rgba(17, 24, 39, 0.66);
+    --studio-ink-3: rgba(17, 24, 39, 0.44);
+    --studio-border: rgba(15, 23, 42, 0.09);
+    --studio-seg-bg: rgba(15, 23, 42, 0.06);
+    --studio-accent: #2b5eed;
+    --studio-accent-soft: rgba(43, 94, 237, 0.12);
+    --studio-stage-glow: radial-gradient(ellipse 68% 62% at 50% 48%, rgba(255, 255, 255, 0.72), rgba(226, 232, 242, 0.25) 60%, transparent 100%);
+    --font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Display", "SF Pro Text", "PingFang SC", "Helvetica Neue", sans-serif;
+    --spring: cubic-bezier(0.32, 0.72, 0, 1);
+    --spring-bounce: cubic-bezier(0.22, 1.24, 0.36, 1);
+  }
+
+  body.studio-dark {
+    --studio-bg: #0b0c10;
+    --studio-bar: rgba(20, 22, 28, 0.82);
+    --studio-panel: rgba(24, 26, 32, 0.86);
+    --studio-ink: #f8fafc;
+    --studio-ink-2: rgba(248, 250, 252, 0.68);
+    --studio-ink-3: rgba(248, 250, 252, 0.42);
+    --studio-border: rgba(255, 255, 255, 0.10);
+    --studio-seg-bg: rgba(255, 255, 255, 0.08);
+    --studio-accent: #5baaff;
+    --studio-accent-soft: rgba(91, 170, 255, 0.18);
+    --studio-stage-glow: radial-gradient(ellipse 64% 60% at 50% 48%, rgba(61, 126, 255, 0.11), rgba(15, 23, 42, 0.06) 55%, transparent 100%);
+  }
+
+  * { box-sizing: border-box; }
+
+  html, body {
+    margin: 0;
+    width: 100%;
+    height: 100%;
+    overflow: hidden;
+    background: var(--studio-bg);
+    color: var(--studio-ink);
+    font: 13px/1.45 var(--font-sans);
+    -webkit-font-smoothing: antialiased;
+    transition: background-color 220ms ease, color 220ms ease;
+  }
+
+  button, input, select {
+    font: inherit;
+    color: inherit;
+  }
+
+  button {
+    border: 0;
+    background: transparent;
+    cursor: pointer;
+    padding: 0;
+  }
+
+  button:focus-visible, input:focus-visible, select:focus-visible {
+    outline: 2px solid var(--studio-accent);
+    outline-offset: 2px;
+  }
+
+  /* ==================== Outer Studio Shell ==================== */
+  .studio {
+    height: 100dvh;
+    display: grid;
+    grid-template-rows: auto 1fr auto;
+    grid-template-columns: 1fr auto;
+  }
+
+  .studio-header {
+    grid-column: 1 / -1;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 10px 18px;
+    background: var(--studio-bar);
+    backdrop-filter: blur(22px) saturate(160%);
+    -webkit-backdrop-filter: blur(22px) saturate(160%);
+    border-bottom: 1px solid var(--studio-border);
+    z-index: 20;
+    flex-wrap: wrap;
+  }
+
+  .studio-brand {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    min-width: 0;
+    flex-shrink: 0;
+  }
+
+  .studio-brand-title {
+    font-size: 15px;
+    font-weight: 650;
+    letter-spacing: -0.02em;
+    white-space: nowrap;
+  }
+
+  .studio-brand-sub {
+    font-size: 12px;
+    color: var(--studio-ink-2);
+    white-space: nowrap;
+  }
+
+  .posture-bar {
+    display: flex;
+    align-items: center;
+    gap: 2px;
+    padding: 3px;
+    border-radius: 999px;
+    background: var(--studio-seg-bg);
+    overflow-x: auto;
+    scrollbar-width: none;
+    max-width: 100%;
+  }
+
+  .posture-bar::-webkit-scrollbar { display: none; }
+
+  .posture-btn {
+    padding: 6px 11px;
+    border-radius: 999px;
+    font-size: 12px;
+    font-weight: 500;
+    color: var(--studio-ink-2);
+    white-space: nowrap;
+    transition: background-color 160ms ease, color 160ms ease, box-shadow 160ms ease;
+  }
+
+  .posture-btn:hover { color: var(--studio-ink); }
+
+  .posture-btn[aria-pressed="true"] {
+    background: #fff;
+    color: #111827;
+    font-weight: 600;
+    box-shadow: 0 1px 4px rgba(15, 23, 42, 0.14);
+  }
+
+  body.studio-dark .posture-btn[aria-pressed="true"] {
+    background: rgba(255, 255, 255, 0.16);
+    color: #fff;
+    box-shadow: inset 0 0.5px 0 rgba(255, 255, 255, 0.2), 0 1px 4px rgba(0, 0, 0, 0.35);
+  }
+
+  .studio-actions {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-shrink: 0;
+  }
+
+  .tool-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    height: 30px;
+    padding: 0 10px;
+    border-radius: 999px;
+    font-size: 12px;
+    font-weight: 500;
+    color: var(--studio-ink-2);
+    background: var(--studio-seg-bg);
+    white-space: nowrap;
+    transition: background-color 160ms ease, color 160ms ease;
+  }
+
+  .tool-pill:hover { color: var(--studio-ink); }
+
+  .tool-pill[aria-pressed="true"] {
+    background: var(--studio-accent-soft);
+    color: var(--studio-accent);
+    font-weight: 600;
+  }
+
+  .tool-pill svg { width: 14px; height: 14px; flex-shrink: 0; }
+
+  /* ==================== Main Stage ==================== */
+  .stage-wrap {
+    position: relative;
+    overflow: hidden;
+    background: var(--studio-stage-glow);
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    min-width: 0;
+    min-height: 0;
+  }
+
+  .context-subbar {
+    position: absolute;
+    top: 12px;
+    left: 50%;
+    transform: translateX(-50%);
+    z-index: 15;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding: 4px;
+    border-radius: 999px;
+    background: var(--studio-panel);
+    border: 1px solid var(--studio-border);
+    backdrop-filter: blur(18px);
+    -webkit-backdrop-filter: blur(18px);
+    box-shadow: 0 6px 20px rgba(15, 23, 42, 0.08);
+    max-width: calc(100% - 28px);
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+
+  .context-subbar[hidden] { display: none; }
+
+  .subbar-label {
+    font-size: 11px;
+    font-weight: 600;
+    color: var(--studio-ink-3);
+    padding: 0 6px 0 8px;
+    white-space: nowrap;
+  }
+
+  .subbar-btn {
+    padding: 4px 10px;
+    border-radius: 999px;
+    font-size: 11.5px;
+    font-weight: 500;
+    color: var(--studio-ink-2);
+    white-space: nowrap;
+    transition: background-color 150ms ease, color 150ms ease;
+  }
+
+  .subbar-btn[aria-pressed="true"] {
+    background: var(--studio-accent);
+    color: #fff;
+    font-weight: 600;
+  }
+
+  .device-scaler {
+    position: relative;
+    transform-origin: center center;
+    transition: transform 280ms var(--spring);
+    will-change: transform;
+  }
+
+  /* ==================== Physical Hardware Bezel ==================== */
+  .device-chassis {
+    position: relative;
+    padding: 9px;
+    background: linear-gradient(145deg, #323640, #16181d 48%, #2c303a);
+    border-radius: 62px;
+    box-shadow:
+      0 0 0 1px rgba(255, 255, 255, 0.16) inset,
+      0 0 0 1.5px rgba(0, 0, 0, 0.45),
+      0 28px 64px -16px rgba(15, 23, 42, 0.34),
+      0 8px 20px -6px rgba(15, 23, 42, 0.18);
+    transition: border-radius 280ms var(--spring), padding 280ms var(--spring);
+  }
+
+  .device-chassis.posture-cover {
+    /* Authentic iPhone Duo closed outer display: flat straight left hinge edge, square top-left & bottom-left corners */
+    border-radius: 4px 62px 62px 4px;
+    padding: 9px 9px 9px 14px;
+    box-shadow:
+      inset 4px 0 0 rgba(255, 255, 255, 0.18),
+      inset 6px 0 6px rgba(0, 0, 0, 0.45),
+      0 0 0 1px rgba(255, 255, 255, 0.12) inset,
+      0 26px 58px -14px rgba(15, 23, 42, 0.36);
+  }
+
+  .device-chassis.posture-cover::before {
+    /* Brushed titanium hinge spine on the straight left edge */
+    content: "";
+    position: absolute;
+    left: 0;
+    top: 14px;
+    bottom: 14px;
+    width: 6px;
+    border-radius: 2px 0 0 2px;
+    background: linear-gradient(180deg, #686d78, #b5bac4 18%, #5b606b 50%, #a5aab5 82%, #585d68);
+    pointer-events: none;
+  }
+
+  .device-chassis.posture-inner {
+    border-radius: 42px;
+  }
+
+  .device-screen {
+    position: relative;
+    overflow: hidden;
+    border-radius: 53px;
+    background: var(--ol-canvas);
+    color: var(--ol-ink);
+    transition: border-radius 280ms var(--spring);
+    /* OpenLess Light Theme Tokens (exact AppDesign.swift) */
+    --ol-canvas: #eceef2;
+    --ol-surface: #f8f9fb;
+    --ol-surface-2: #e3e6ec;
+    --ol-surface-3: #d5d9e2;
+    --ol-ink: #111827;
+    --ol-ink-2: rgba(31, 41, 55, 0.76);
+    --ol-ink-3: rgba(31, 41, 55, 0.58);
+    --ol-border: rgba(15, 23, 42, 0.08);
+    --ol-sep: rgba(31, 41, 55, 0.13);
+    --ol-accent: #2b5eed;
+    --ol-accent-soft: rgba(43, 94, 237, 0.11);
+    --ol-dictus-blue: #3d7eff;
+    --ol-success: #34c759;
+    --ol-danger: #ff3b30;
+    --ol-card-shadow: 0 2px 10px rgba(15, 23, 42, 0.04);
+    /* Apple iOS 27 Liquid Glass Tokens (Light) */
+    --lg-bg: linear-gradient(160deg, rgba(255, 255, 255, 0.74), rgba(246, 249, 255, 0.56));
+    --lg-panel-bg: linear-gradient(165deg, rgba(255, 255, 255, 0.80), rgba(242, 246, 255, 0.64));
+    --lg-border: rgba(255, 255, 255, 0.88);
+    --lg-outer-rim: rgba(15, 23, 42, 0.12);
+    --lg-shadow:
+      inset 0 1px 0.5px rgba(255, 255, 255, 0.96),
+      inset 0 -0.5px 1px rgba(15, 23, 42, 0.06),
+      0 0 0 0.5px var(--lg-outer-rim),
+      0 10px 28px -6px rgba(15, 23, 42, 0.14),
+      0 2px 8px rgba(15, 23, 42, 0.06);
+    --lg-pill-active: rgba(15, 23, 42, 0.085);
+    --lg-hover: rgba(43, 94, 237, 0.10);
+    --lg-blur: blur(22px) saturate(185%);
+    --kb-bg: #e4e7ee;
+    --kb-key: #ffffff;
+    --kb-key-pressed: #e7e8ec;
+    --kb-key-text: #000000;
+  }
+
+  .device-screen.theme-dark {
+    --ol-canvas: #000000;
+    --ol-surface: #1c1c1e;
+    --ol-surface-2: #2c2c2e;
+    --ol-surface-3: #3a3a3c;
+    --ol-ink: #ffffff;
+    --ol-ink-2: rgba(235, 235, 245, 0.72);
+    --ol-ink-3: rgba(235, 235, 245, 0.52);
+    --ol-border: rgba(255, 255, 255, 0.09);
+    --ol-sep: rgba(84, 84, 88, 0.65);
+    --ol-accent: #5baaff;
+    --ol-accent-soft: rgba(91, 170, 255, 0.18);
+    --ol-dictus-blue: #3d7eff;
+    --ol-success: #30d158;
+    --ol-danger: #ff453a;
+    --ol-card-shadow: none;
+    /* Apple iOS 27 Liquid Glass Tokens (Dark) */
+    --lg-bg: linear-gradient(160deg, rgba(48, 50, 58, 0.72), rgba(26, 28, 34, 0.62));
+    --lg-panel-bg: linear-gradient(165deg, rgba(46, 48, 56, 0.78), rgba(24, 25, 30, 0.70));
+    --lg-border: rgba(255, 255, 255, 0.24);
+    --lg-outer-rim: rgba(255, 255, 255, 0.15);
+    --lg-shadow:
+      inset 0 1px 0.5px rgba(255, 255, 255, 0.26),
+      inset 0 -0.5px 1px rgba(0, 0, 0, 0.45),
+      0 0 0 0.5px var(--lg-outer-rim),
+      0 14px 34px -6px rgba(0, 0, 0, 0.58);
+    --lg-pill-active: rgba(255, 255, 255, 0.16);
+    --lg-hover: rgba(91, 170, 255, 0.18);
+    --lg-blur: blur(24px) saturate(190%);
+    --kb-bg: #1c1c1e;
+    --kb-key: #3d3d3d;
+    --kb-key-pressed: #262626;
+    --kb-key-text: #ffffff;
+  }
+
+  .device-chassis.posture-cover .device-screen {
+    border-radius: 0 53px 53px 0;
+  }
+
+  .device-chassis.posture-inner .device-screen {
+    border-radius: 34px;
+  }
+
+  /* ==================== Split-Screen Outer Multi-App Stage ==================== */
+  .split-host {
+    display: flex;
+    width: 100%;
+    height: 100%;
+    position: relative;
+    background: #101216;
+  }
+
+  .split-host.side-left { flex-direction: row; }
+  .split-host.side-right { flex-direction: row-reverse; }
+
+  .split-divider {
+    width: 14px;
+    flex-shrink: 0;
+    background: #0d0f13;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    position: relative;
+    z-index: 30;
+  }
+
+  .split-divider::after {
+    content: "";
+    width: 4px;
+    height: 44px;
+    border-radius: 99px;
+    background: rgba(255, 255, 255, 0.34);
+  }
+
+  .companion-app {
+    flex: 1;
+    min-width: 0;
+    height: 100%;
+    background: var(--ol-surface);
+    color: var(--ol-ink);
+    display: flex;
+    flex-direction: column;
+    padding: 20px 20px 20px 20px;
+    opacity: 0.92;
+    position: relative;
+  }
+
+  .companion-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding-bottom: 14px;
+    border-bottom: 0.5px solid var(--ol-sep);
+  }
+
+  .companion-title { font-size: 20px; font-weight: 700; }
+  .companion-badge {
+    font-size: 11px;
+    padding: 3px 9px;
+    border-radius: 99px;
+    background: var(--ol-surface-2);
+    color: var(--ol-ink-2);
+  }
+
+  .companion-notes {
+    margin-top: 16px;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+
+  .companion-note-card {
+    background: var(--ol-canvas);
+    border: 0.5px solid var(--ol-border);
+    border-radius: 16px;
+    padding: 12px 14px;
+  }
+
+  .companion-note-card strong { display: block; font-size: 14px; margin-bottom: 4px; }
+  .companion-note-card p { margin: 0; font-size: 12.5px; color: var(--ol-ink-2); line-height: 1.5; }
+
+  /* ==================== OpenLess App Viewport (L1 - L7) ==================== */
+  .ol-window {
+    position: relative;
+    width: 100%;
+    height: 100%;
+    overflow: hidden;
+    background: var(--ol-canvas);
+    color: var(--ol-ink);
+    flex: 1;
+    min-width: 0;
+  }
+
+  /* L1 Persistent Shared Canvas */
+  .ol-canvas-bg {
+    position: absolute;
+    inset: 0;
+    pointer-events: none;
+    background: var(--ol-canvas);
+  }
+
+  .device-screen:not(.theme-dark) .ol-canvas-bg.atmospheric {
+    background:
+      radial-gradient(circle 340px at 50% 0, rgba(43, 94, 237, 0.085) 18px, rgba(43, 94, 237, 0.032) 185px, transparent 340px),
+      var(--ol-canvas);
+  }
+
+  /* System Status Bars */
+  .sys-status-top {
+    position: absolute;
+    top: 0;
+    left: 0;
+    right: 0;
+    height: 54px;
+    padding: 14px 26px 0;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    font-size: 14px;
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
+    z-index: 70;
+    pointer-events: none;
+  }
+
+  .sys-status-top.compact-top {
+    height: 30px;
+    padding: 4px 24px 0;
+    font-size: 13px;
+  }
+
+  .sys-island {
+    position: absolute;
+    left: 50%;
+    top: 11px;
+    transform: translateX(-50%);
+    width: 120px;
+    height: 34px;
+    border-radius: 20px;
+    background: #060608;
+    z-index: 71;
+    pointer-events: none;
+  }
+
+  .sys-status-icons {
+    display: flex;
+    align-items: center;
+    gap: 5px;
+  }
+
+  /* Inner Camera .occlusion badge (optional active simulation) */
+  .inner-cam-occlusion {
+    position: absolute;
+    top: 10px;
+    right: 16px;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding: 4px 10px 4px 6px;
+    border-radius: 99px;
+    background: #06070a;
+    color: #fff;
+    font-size: 10.5px;
+    font-weight: 600;
+    z-index: 75;
+    box-shadow: 0 2px 10px rgba(0, 0, 0, 0.25);
+    pointer-events: none;
+  }
+
+  .inner-cam-occlusion .cam-lens {
+    width: 14px;
+    height: 14px;
+    border-radius: 50%;
+    background: radial-gradient(circle at 38% 35%, #374a75, #0b1020 65%, #040508);
+    border: 1.5px solid rgba(255, 255, 255, 0.14);
+  }
+
+  .inner-cam-occlusion .cam-dot {
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: #30d158;
+  }
+
+  /* Fold Crease Visuals (.division) */
+  .fold-cue-v {
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    left: calc(50% - 10px);
+    width: 20px;
+    pointer-events: none;
+    z-index: 62;
+    background: linear-gradient(90deg, transparent, rgba(15, 23, 42, 0.05) 45%, rgba(255, 255, 255, 0.18) 52%, transparent);
+  }
+
+  .fold-division-v {
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    width: 24px;
+    pointer-events: none;
+    z-index: 62;
+    background: linear-gradient(90deg, transparent, rgba(15, 23, 42, 0.14) 44%, rgba(255, 255, 255, 0.42) 52%, rgba(15, 23, 42, 0.09) 62%, transparent);
+  }
+
+  .device-screen.theme-dark .fold-division-v {
+    background: linear-gradient(90deg, transparent, rgba(0, 0, 0, 0.65) 44%, rgba(255, 255, 255, 0.14) 52%, rgba(0, 0, 0, 0.5) 62%, transparent);
+  }
+
+  .fold-division-h {
+    position: absolute;
+    left: 0;
+    right: 0;
+    height: 24px;
+    pointer-events: none;
+    z-index: 62;
+    background: linear-gradient(180deg, transparent, rgba(15, 23, 42, 0.14) 44%, rgba(255, 255, 255, 0.42) 52%, rgba(15, 23, 42, 0.09) 62%, transparent);
+  }
+
+  .device-screen.theme-dark .fold-division-h {
+    background: linear-gradient(180deg, transparent, rgba(0, 0, 0, 0.65) 44%, rgba(255, 255, 255, 0.14) 52%, rgba(0, 0, 0, 0.5) 62%, transparent);
+  }
+
+  /* ==================== Liquid Glass Surface Primitives ==================== */
+  .lg-surface {
+    background: var(--lg-bg);
+    backdrop-filter: var(--lg-blur);
+    -webkit-backdrop-filter: var(--lg-blur);
+    box-shadow: var(--lg-shadow);
+    border: 0.5px solid var(--lg-border);
+  }
+
+  .lg-panel {
+    background: var(--lg-panel-bg);
+    backdrop-filter: blur(28px) saturate(195%);
+    -webkit-backdrop-filter: blur(28px) saturate(195%);
+    box-shadow:
+      inset 0 1px 0.5px var(--lg-border),
+      0 0 0 0.5px var(--lg-outer-rim),
+      0 18px 44px -8px rgba(15, 23, 42, 0.24),
+      0 4px 12px rgba(15, 23, 42, 0.08);
+    border: 0.5px solid var(--lg-border);
+  }
+
+  .device-screen.theme-dark .lg-panel {
+    box-shadow:
+      inset 0 1px 0.5px rgba(255, 255, 255, 0.28),
+      0 0 0 0.5px rgba(255, 255, 255, 0.14),
+      0 22px 52px -6px rgba(0, 0, 0, 0.72);
+  }
+
+  /* ==================== Official iPhone Duo Vertical Rail (L4) ==================== */
+  .duo-rail {
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    width: 82px;
+    z-index: 56;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    padding: 18px 0 24px;
+    pointer-events: none;
+  }
+
+  .duo-rail.edge-trailing { right: 0; }
+  .duo-rail.edge-leading { left: 0; }
+
+  .duo-rail > * { pointer-events: auto; }
+
+  .rail-status {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 6px;
+    font-size: 14px;
+    font-weight: 650;
+    font-variant-numeric: tabular-nums;
+    pointer-events: none;
+  }
+
+  .rail-camera-cutout {
+    width: 28px;
+    height: 28px;
+    border-radius: 50%;
+    background: radial-gradient(circle at 38% 36%, #2a3652, #07080d 62%, #000);
+    border: 1.5px solid rgba(255, 255, 255, 0.08);
+    margin-bottom: 2px;
+  }
+
+  .rail-status-mini {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    opacity: 0.86;
+  }
+
+  .rail-back-slot {
+    margin-top: 10px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+  }
+
+  .rail-back-btn {
+    width: 44px;
+    height: 44px;
+    border-radius: 50%;
+    display: grid;
+    place-items: center;
+    color: var(--ol-ink);
+    transition: transform 180ms var(--spring);
+  }
+
+  .rail-back-btn:active { transform: scale(0.92); }
+
+  /* Apple iPhone Duo Vertical Rail — Page Toolbar Slot (Blank Space Controls) */
+  .rail-page-tools {
+    margin-top: 10px;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 8px;
+  }
+
+  .rail-tool-btn {
+    width: 44px;
+    height: 44px;
+    border-radius: 50%;
+    display: grid;
+    place-items: center;
+    color: var(--ol-ink);
+    transition: transform 160ms var(--spring), background 180ms ease, color 180ms ease, box-shadow 180ms ease;
+  }
+
+  .rail-tool-btn:active { transform: scale(0.92); }
+  .rail-tool-btn svg { width: 19px; height: 19px; }
+
+  .rail-tool-btn.active {
+    background: var(--ol-accent);
+    color: #ffffff;
+    border: 0.5px solid rgba(255, 255, 255, 0.42);
+    box-shadow: 0 6px 18px rgba(43, 94, 237, 0.32);
+  }
+
+  .rail-pill-group {
+    width: 44px;
+    padding: 3px 0;
+    border-radius: 999px;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 2px;
+  }
+
+  .rail-pill-btn {
+    width: 38px;
+    height: 40px;
+    border-radius: 999px;
+    display: grid;
+    place-items: center;
+    color: var(--ol-ink);
+    transition: background-color 150ms ease, transform 150ms var(--spring), color 150ms ease;
+  }
+
+  .rail-pill-btn:hover { background: var(--lg-hover); }
+  .rail-pill-btn:active { transform: scale(0.92); }
+  .rail-pill-btn svg { width: 18px; height: 18px; }
+
+  .rail-pill-sep {
+    width: 22px;
+    height: 0.5px;
+    background: var(--ol-sep);
+  }
+
+  /* L6 Page Management Popover Menu (Vocabulary ··· / History ···) */
+  .page-popover {
+    position: absolute;
+    z-index: 59;
+    width: 216px;
+    padding: 8px;
+    border-radius: 24px;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity 170ms ease, transform 280ms var(--spring-bounce);
+  }
+
+  .page-popover.open {
+    opacity: 1;
+    pointer-events: auto;
+    transform: translate3d(0, 0, 0) scale(1) !important;
+  }
+
+  .page-popover.anchor-rail-left {
+    transform-origin: 100% 22px;
+    transform: translate3d(12px, 0, 0) scale(0.84);
+  }
+
+  .page-popover.anchor-rail-right {
+    transform-origin: 0% 22px;
+    transform: translate3d(-12px, 0, 0) scale(0.84);
+  }
+
+  .page-popover.anchor-top-right {
+    transform-origin: calc(100% - 22px) 0%;
+    transform: translate3d(0, -10px, 0) scale(0.84);
+  }
+
+  .page-popover-head {
+    font-size: 11px;
+    font-weight: 600;
+    color: var(--ol-ink-3);
+    padding: 4px 12px 2px;
+  }
+
+  .page-popover-item {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    min-height: 40px;
+    padding: 0 12px;
+    border-radius: 16px;
+    font-size: 14px;
+    font-weight: 500;
+    color: var(--ol-ink);
+    text-align: left;
+    transition: background-color 140ms ease, transform 140ms var(--spring);
+  }
+
+  .page-popover-item:hover { background: var(--lg-hover); }
+  .page-popover-item:active { transform: scale(0.97); }
+  .page-popover-item.active { color: var(--ol-accent); font-weight: 600; }
+  .page-popover-item.danger { color: var(--ol-danger); }
+
+  /* Read-Only State-Driven Status Pill (Zero Manual Refresh Button) */
+  .reactive-state-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    height: 28px;
+    padding: 0 10px;
+    border-radius: 999px;
+    font-size: 11.5px;
+    font-weight: 500;
+    color: var(--ol-ink-2);
+    background: var(--ol-surface-2);
+    border: 0.5px solid var(--ol-border);
+    max-width: 210px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    pointer-events: none;
+  }
+
+  .reactive-dot {
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: var(--ol-success);
+    flex-shrink: 0;
+  }
+
+  /* Interactive Selection Rings & Floating Selection Action Bar */
+  .select-ring {
+    width: 21px;
+    height: 21px;
+    border-radius: 50%;
+    border: 1.5px solid var(--ol-ink-3);
+    display: grid;
+    place-items: center;
+    flex-shrink: 0;
+    color: transparent;
+    transition: background-color 140ms ease, border-color 140ms ease;
+  }
+
+  .select-ring.checked {
+    background: var(--ol-accent);
+    border-color: var(--ol-accent);
+    color: #ffffff;
+  }
+
+  .selection-dock {
+    position: absolute;
+    left: 16px;
+    right: 16px;
+    z-index: 44;
+    display: flex;
+    justify-content: center;
+    pointer-events: none;
+  }
+
+  .selection-dock-inner {
+    pointer-events: auto;
+    height: 46px;
+    padding: 0 10px 0 16px;
+    border-radius: 999px;
+    display: inline-flex;
+    align-items: center;
+    gap: 10px;
+    font-size: 13.5px;
+    font-weight: 600;
+  }
+
+  .selection-del-btn {
+    height: 32px;
+    padding: 0 13px;
+    border-radius: 999px;
+    background: var(--ol-danger);
+    color: #ffffff;
+    font-size: 12.5px;
+    font-weight: 600;
+  }
+
+  .selection-del-btn:disabled {
+    opacity: 0.4;
+    cursor: default;
+  }
+
+  .filter-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    height: 26px;
+    padding: 0 9px;
+    border-radius: 999px;
+    background: var(--ol-accent-soft);
+    color: var(--ol-accent);
+    font-size: 11.5px;
+    font-weight: 600;
+  }
+
+  .rail-spacer { flex: 1; }
+
+  .rail-controls-stack {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 8px;
+  }
+
+  /* Independent circular + button (Horizontal & Vertical) */
+  .ol-fab-btn {
+    width: 54px;
+    height: 54px;
+    border-radius: 50%;
+    display: grid;
+    place-items: center;
+    color: var(--ol-ink);
+    transition:
+      width 280ms var(--spring),
+      height 280ms var(--spring),
+      transform 180ms var(--spring),
+      background 200ms ease;
+    position: relative;
+    z-index: 60;
+  }
+
+  .ol-fab-btn.horiz {
+    width: 60px;
+    height: 60px;
+  }
+
+  .ol-fab-btn.minimized {
+    width: 44px;
+    height: 44px;
+  }
+
+  .ol-fab-btn:active { transform: scale(0.92); }
+
+  .ol-fab-btn svg {
+    width: 22px;
+    height: 22px;
+    transition: transform 320ms var(--spring);
+  }
+
+  .ol-fab-btn.open svg {
+    transform: rotate(45deg);
+  }
+
+  .ol-fab-btn.minimized svg {
+    width: 19px;
+    height: 19px;
+  }
+
+  /* Native Vertical 4-Tab Liquid Glass Pill (Duo Official) */
+  .duo-vtabs {
+    position: relative;
+    width: 54px;
+    height: 216px;
+    border-radius: 999px;
+    padding: 4px;
+    display: grid;
+    grid-template-rows: repeat(4, 1fr);
+    transition: width 280ms var(--spring), height 280ms var(--spring);
+  }
+
+  .duo-vtabs.minimized {
+    width: 48px;
+    height: 48px;
+    grid-template-rows: 1fr;
+  }
+
+  .duo-vtabs-lens {
+    position: absolute;
+    left: 4px;
+    right: 4px;
+    top: 4px;
+    height: calc((100% - 8px) / 4);
+    border-radius: 999px;
+    background: var(--lg-pill-active);
+    transition: transform 320ms var(--spring), opacity 180ms ease;
+    pointer-events: none;
+  }
+
+  .duo-vtabs.minimized .duo-vtabs-lens { opacity: 0; }
+
+  .duo-vtab {
+    position: relative;
+    z-index: 1;
+    display: grid;
+    place-items: center;
+    color: var(--ol-ink);
+    border-radius: 999px;
+    transition: color 180ms ease, opacity 160ms ease;
+  }
+
+  .duo-vtab[aria-current="page"] { color: var(--ol-accent); }
+  .duo-vtab svg { width: 22px; height: 22px; }
+
+  .duo-vtabs.minimized .duo-vtab:not([aria-current="page"]) { display: none; }
+
+  /* ==================== Horizontal Bottom Native Liquid Glass Dock (L4) ==================== */
+  .bottom-dock-wrap {
+    position: absolute;
+    left: 0;
+    right: 0;
+    bottom: 18px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 8px;
+    padding: 0 16px;
+    z-index: 56;
+    pointer-events: none;
+  }
+
+  .bottom-dock-wrap.phone-inset { bottom: 26px; }
+  .bottom-dock-wrap > * { pointer-events: auto; }
+
+  .ol-htabs {
+    position: relative;
+    height: 62px;
+    width: min(328px, calc(100% - 68px));
+    border-radius: 999px;
+    padding: 4px;
+    display: grid;
+    grid-template-columns: repeat(4, 1fr);
+    transition: width 280ms var(--spring), height 280ms var(--spring);
+  }
+
+  .ol-htabs.minimized {
+    width: 48px;
+    height: 48px;
+    grid-template-columns: 1fr;
+  }
+
+  .ol-htabs-lens {
+    position: absolute;
+    top: 4px;
+    bottom: 4px;
+    left: 4px;
+    width: calc((100% - 8px) / 4);
+    border-radius: 999px;
+    background: var(--lg-pill-active);
+    transition: transform 320ms var(--spring), opacity 180ms ease;
+    pointer-events: none;
+  }
+
+  .ol-htabs.minimized .ol-htabs-lens { opacity: 0; }
+
+  .ol-htab {
+    position: relative;
+    z-index: 1;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 2px;
+    color: var(--ol-ink);
+    border-radius: 999px;
+    transition: color 180ms ease;
+  }
+
+  .ol-htab[aria-current="page"] { color: var(--ol-accent); font-weight: 600; }
+  .ol-htab svg { width: 21px; height: 21px; }
+  .ol-htab span { font-size: 10.5px; line-height: 1; }
+  .ol-htabs.minimized .ol-htab:not([aria-current="page"]) { display: none; }
+  .ol-htabs.minimized .ol-htab span { display: none; }
+
+  /* ==================== L5 Scrim + L6 Full Liquid Glass `+` Flyout Menu ==================== */
+  .ol-scrim {
+    position: absolute;
+    inset: 0;
+    z-index: 52;
+    background: rgba(15, 23, 42, 0.14);
+    backdrop-filter: blur(5px);
+    -webkit-backdrop-filter: blur(5px);
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity 220ms ease;
+  }
+
+  .device-screen.theme-dark .ol-scrim {
+    background: rgba(0, 0, 0, 0.44);
+  }
+
+  .ol-scrim.open {
+    opacity: 1;
+    pointer-events: auto;
+  }
+
+  .fab-menu {
+    position: absolute;
+    z-index: 58;
+    width: 208px;
+    padding: 8px;
+    border-radius: 28px;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    opacity: 0;
+    pointer-events: none;
+    transition:
+      opacity 180ms ease,
+      transform 320ms var(--spring-bounce);
+  }
+
+  .fab-menu.open {
+    opacity: 1;
+    pointer-events: auto;
+    transform: translate3d(0, 0, 0) scale(1) !important;
+  }
+
+  .fab-menu.anchor-up {
+    transform-origin: calc(100% - 28px) 100%;
+    transform: translate3d(0, 14px, 0) scale(0.76);
+  }
+
+  .fab-menu.anchor-left {
+    transform-origin: 100% calc(100% - 26px);
+    transform: translate3d(14px, 0, 0) scale(0.78);
+  }
+
+  .fab-menu.anchor-right {
+    transform-origin: 0% calc(100% - 26px);
+    transform: translate3d(-14px, 0, 0) scale(0.78);
+  }
+
+  .fab-menu-sep {
+    height: 0.5px;
+    margin: 3px 12px;
+    background: var(--ol-sep);
+  }
+
+  .fab-menu-item {
+    display: flex;
+    align-items: center;
+    gap: 11px;
+    min-height: 46px;
+    padding: 0 14px;
+    border-radius: 20px;
+    font-size: 15.5px;
+    font-weight: 500;
+    color: var(--ol-ink);
+    text-align: left;
+    position: relative;
+    transition: background-color 140ms ease, transform 160ms var(--spring), box-shadow 140ms ease;
+  }
+
+  .fab-menu-item:hover {
+    background: var(--lg-hover);
+    box-shadow: inset 0 0.5px 0 rgba(255, 255, 255, 0.55);
+  }
+
+  .fab-menu-item:active {
+    transform: scale(0.96);
+  }
+
+  .fab-menu-item.contextual {
+    color: var(--ol-accent);
+    font-weight: 600;
+  }
+
+  .fab-menu-item svg { width: 20px; height: 20px; flex-shrink: 0; }
+
+  /* ==================== L2 Content Viewport ==================== */
+  .ol-viewport {
+    position: absolute;
+    inset: 0;
+    display: flex;
+    flex-direction: column;
+    z-index: 10;
+    min-width: 0;
+    min-height: 0;
+  }
+
+  .ol-header-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    min-height: 54px;
+    padding: 6px var(--page-pad, 16px) 10px;
+    flex-shrink: 0;
+  }
+
+  .ol-header-row.compact-h { min-height: 44px; padding-top: 2px; padding-bottom: 6px; }
+
+  .ol-title {
+    font-size: 30px;
+    font-weight: 700;
+    letter-spacing: -0.025em;
+    line-height: 1.15;
+    margin: 0;
+    white-space: nowrap;
+  }
+
+  .ol-header-brand {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+  }
+
+  .ol-brand-circle {
+    width: 42px;
+    height: 42px;
+    border-radius: 50%;
+    display: grid;
+    place-items: center;
+  }
+
+  .ol-icon-btn {
+    width: 44px;
+    height: 44px;
+    border-radius: 50%;
+    display: grid;
+    place-items: center;
+    color: var(--ol-ink);
+    flex-shrink: 0;
+    transition: transform 150ms var(--spring);
+  }
+
+  .ol-icon-btn:active { transform: scale(0.93); }
+  .ol-icon-btn svg { width: 19px; height: 19px; }
+
+  .ol-pill-group {
+    display: flex;
+    align-items: center;
+    gap: 2px;
+    padding: 0 4px;
+    border-radius: 999px;
+    height: 44px;
+  }
+
+  .ol-pill-group .ol-icon-btn {
+    width: 40px;
+    height: 40px;
+    background: transparent;
+    box-shadow: none;
+    border: 0;
+    backdrop-filter: none;
+  }
+
+  /* Inline Search Bar in Settings Header & Vocab */
+  .ol-search-row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex: 1;
+    justify-content: flex-end;
+    min-width: 0;
+  }
+
+  .ol-search-pill {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    height: 44px;
+    padding: 0 14px;
+    border-radius: 999px;
+    flex: 1;
+    max-width: 420px;
+    min-width: 0;
+  }
+
+  .ol-search-pill svg { width: 17px; height: 17px; color: var(--ol-ink-2); flex-shrink: 0; }
+
+  .ol-search-pill input {
+    border: 0;
+    background: transparent;
+    outline: none;
+    font-size: 15px;
+    flex: 1;
+    min-width: 0;
+    color: var(--ol-ink);
+  }
+
+  .ol-search-pill input::placeholder { color: var(--ol-ink-3); }
+
+  .ol-clear-mini {
+    width: 24px;
+    height: 24px;
+    border-radius: 50%;
+    display: grid;
+    place-items: center;
+    background: var(--ol-surface-2);
+    color: var(--ol-ink-2);
+    flex-shrink: 0;
+  }
+
+  .ol-clear-mini svg { width: 11px; height: 11px; }
+
+  /* Scroll Area */
+  .ol-scroll {
+    flex: 1;
+    overflow-y: auto;
+    overflow-x: hidden;
+    padding: 4px var(--page-pad, 16px) var(--scroll-bottom, 96px);
+    scrollbar-width: none;
+    min-height: 0;
+  }
+
+  .ol-scroll::-webkit-scrollbar { display: none; }
+
+  .ol-content-center {
+    max-width: 1080px;
+    margin: 0 auto;
+    width: 100%;
+  }
+
+  /* ==================== L3 Rigid Card & Section Components ==================== */
+  .ol-card {
+    background: var(--ol-surface);
+    border: 0.5px solid var(--ol-border);
+    border-radius: 24px;
+    box-shadow: var(--ol-card-shadow);
+    overflow: hidden;
+  }
+
+  .ol-section-head {
+    font-size: 13px;
+    font-weight: 600;
+    color: var(--ol-ink-2);
+    padding: 0 6px 6px;
+  }
+
+  .ol-group {
+    display: flex;
+    flex-direction: column;
+    margin-bottom: 20px;
+  }
+
+  .ol-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    min-height: 52px;
+    padding: 10px 16px;
+    font-size: 16px;
+    text-align: left;
+    width: 100%;
+    position: relative;
+    transition: background-color 140ms ease;
+  }
+
+  .ol-row.clickable:hover { background: rgba(120, 128, 145, 0.07); }
+  .ol-row.selected { background: var(--ol-accent-soft); color: var(--ol-accent); }
+
+  .ol-row + .ol-row::before {
+    content: "";
+    position: absolute;
+    top: 0;
+    left: 52px;
+    right: 0;
+    height: 0.5px;
+    background: var(--ol-sep);
+  }
+
+  .ol-row.plain-sep + .ol-row::before { left: 16px; }
+
+  .ol-row-left {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    min-width: 0;
+  }
+
+  .ol-row-left svg { width: 21px; height: 21px; flex-shrink: 0; }
+
+  .ol-row-right {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    color: var(--ol-ink-2);
+    font-size: 15px;
+    flex-shrink: 0;
+  }
+
+  .ol-row.selected .ol-row-right { color: var(--ol-accent); }
+  .ol-row-right svg { width: 13px; height: 13px; color: var(--ol-ink-3); }
+
+  /* Home Hero Carousel + 2x2 Shortcuts */
+  .home-grid {
+    display: grid;
+    gap: 18px;
+    align-items: start;
+  }
+
+  .home-grid.two-col {
+    grid-template-columns: minmax(300px, 1.32fr) minmax(260px, 1fr);
+  }
+
+  .hero-stage {
+    height: 176px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 14px;
+    position: relative;
+    background: linear-gradient(180deg, #94baf5, #cce0fc 54%, #eef4fc);
+  }
+
+  .device-screen.theme-dark .hero-stage {
+    background: #242427;
+  }
+
+  .hero-footer {
+    padding: 14px 18px 16px;
+    display: flex;
+    align-items: flex-end;
+    justify-content: space-between;
+    gap: 12px;
+    background: var(--ol-surface);
+  }
+
+  .hero-title { font-size: 19px; font-weight: 700; margin: 0 0 4px; }
+  .hero-sub { font-size: 13.5px; color: var(--ol-ink-2); margin: 0; line-height: 1.4; }
+
+  .hero-dots {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-shrink: 0;
+    padding-bottom: 2px;
+  }
+
+  .hero-dot {
+    width: 6.5px;
+    height: 6.5px;
+    border-radius: 99px;
+    background: var(--ol-ink-3);
+    opacity: 0.45;
+    transition: width 220ms var(--spring), opacity 180ms ease;
+  }
+
+  .hero-dot.active {
+    width: 15px;
+    background: var(--ol-ink);
+    opacity: 1;
+  }
+
+  .shortcut-grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 12px;
+  }
+
+  .shortcut-card {
+    padding: 16px;
+    border-radius: 22px;
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+    gap: 24px;
+    min-height: 102px;
+    text-align: left;
+    transition: transform 160ms var(--spring);
+  }
+
+  .shortcut-card:active { transform: scale(0.97); }
+  .shortcut-card svg.sc-ico { width: 23px; height: 23px; }
+
+  .shortcut-foot {
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    font-size: 15.5px;
+    font-weight: 600;
+  }
+
+  .shortcut-foot svg { width: 12px; height: 12px; color: var(--ol-ink-3); }
+
+  /* Vocabulary & Styles Grids */
+  .cards-grid {
+    display: grid;
+    gap: 10px;
+    grid-template-columns: 1fr;
+  }
+
+  .cards-grid.cols-2 { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+  .cards-grid.cols-3 { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; }
+
+  .word-card {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    min-height: 60px;
+    padding: 11px 16px;
+  }
+
+  .word-phrase { font-size: 16px; font-weight: 500; }
+  .word-card.disabled .word-phrase { text-decoration: line-through; color: var(--ol-ink-2); }
+
+  .word-badge {
+    display: inline-block;
+    margin-left: 6px;
+    padding: 2px 7px;
+    border-radius: 99px;
+    font-size: 11px;
+    font-weight: 500;
+    background: var(--ol-accent-soft);
+    color: var(--ol-accent);
+  }
+
+  .word-meta { font-size: 11.5px; color: var(--ol-ink-3); margin-top: 3px; font-variant-numeric: tabular-nums; }
+
+  .word-status {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 12px;
+    color: var(--ol-ink-2);
+    flex-shrink: 0;
+  }
+
+  .word-status::before {
+    content: "";
+    width: 6.5px;
+    height: 6.5px;
+    border-radius: 50%;
+    background: var(--ol-success);
+  }
+
+  .word-card.disabled .word-status::before { background: var(--ol-ink-3); }
+
+  /* Style Card */
+  .style-card {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    padding: 12px 14px;
+    min-height: 68px;
+  }
+
+  .style-card.active {
+    border: 1px solid rgba(43, 94, 237, 0.52);
+  }
+
+  .device-screen.theme-dark .style-card.active {
+    border-color: rgba(91, 170, 255, 0.55);
+  }
+
+  .style-ico-box {
+    width: 36px;
+    height: 36px;
+    border-radius: 10px;
+    display: grid;
+    place-items: center;
+    background: var(--ol-surface-2);
+    color: var(--ol-ink-2);
+    flex-shrink: 0;
+  }
+
+  .style-card.active .style-ico-box {
+    background: var(--ol-accent-soft);
+    color: var(--ol-accent);
+  }
+
+  .style-ico-box svg { width: 18px; height: 18px; }
+  .style-name { font-size: 16px; font-weight: 600; }
+  .style-meta { font-size: 11.5px; color: var(--ol-ink-3); margin-top: 2px; font-variant-numeric: tabular-nums; }
+
+  .style-use-btn {
+    margin-left: auto;
+    min-height: 32px;
+    padding: 0 12px;
+    border-radius: 99px;
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--ol-ink);
+    flex-shrink: 0;
+  }
+
+  .style-active-tag {
+    margin-left: auto;
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--ol-accent);
+    flex-shrink: 0;
+  }
+
+  .style-active-tag svg { width: 15px; height: 15px; }
+
+  /* Settings Split & Two-Col */
+  .settings-two-col {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 18px;
+    align-items: start;
+  }
+
+  .split-two-pane {
+    display: grid;
+    height: 100%;
+    min-height: 0;
+    overflow: hidden;
+  }
+
+  .pane-col {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+    min-height: 0;
+    overflow: hidden;
+  }
+
+  .account-hero {
+    display: flex;
+    align-items: center;
+    gap: 14px;
+    padding: 14px 16px;
+    min-height: 84px;
+  }
+
+  .account-avatar {
+    width: 54px;
+    height: 54px;
+    border-radius: 50%;
+    display: grid;
+    place-items: center;
+    background: var(--ol-surface-2);
+    color: var(--ol-ink-2);
+    flex-shrink: 0;
+  }
+
+  .account-avatar svg { width: 26px; height: 26px; }
+
+  /* Empty State */
+  .ol-empty {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    text-align: center;
+    padding: 46px 20px 26px;
+    gap: 8px;
+    color: var(--ol-ink-2);
+  }
+
+  .ol-empty svg { width: 32px; height: 32px; color: var(--ol-ink-3); }
+  .ol-empty strong { font-size: 16.5px; color: var(--ol-ink); }
+  .ol-empty p { margin: 0; font-size: 13.5px; max-width: 240px; }
+
+  .ol-primary-btn {
+    margin-top: 8px;
+    padding: 0 20px;
+    height: 40px;
+    border-radius: 99px;
+    background: var(--ol-accent);
+    color: #fff;
+    font-size: 14px;
+    font-weight: 600;
+  }
+
+  /* History Cards + Bottom Floating Search */
+  .hist-card {
+    padding: 13px 16px;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+
+  .hist-text { font-size: 15px; line-height: 1.45; }
+  .hist-foot {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    font-size: 11.5px;
+    color: var(--ol-ink-3);
+  }
+
+  .hist-pill-warn {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    padding: 2px 8px;
+    border-radius: 99px;
+    background: rgba(255, 149, 0, 0.14);
+    color: #c26100;
+    font-weight: 600;
+  }
+
+  .device-screen.theme-dark .hist-pill-warn { color: #ffb340; }
+
+  .hist-repolish-btn {
+    padding: 3px 9px;
+    border-radius: 99px;
+    background: var(--ol-accent-soft);
+    color: var(--ol-accent);
+    font-size: 11.5px;
+    font-weight: 600;
+  }
+
+  .bottom-search-dock {
+    position: absolute;
+    left: 16px;
+    right: 16px;
+    bottom: 14px;
+    z-index: 40;
+    display: flex;
+    justify-content: center;
+    pointer-events: none;
+  }
+
+  .bottom-search-dock > * { pointer-events: auto; }
+
+  /* ==================== Dictus Keyboard & #1680 Recovery Demo ==================== */
+  .host-chat-stage {
+    flex: 1;
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+    overflow: hidden;
+  }
+
+  .host-chat-nav {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 8px 16px 10px;
+    border-bottom: 0.5px solid var(--ol-sep);
+  }
+
+  .host-chat-body {
+    flex: 1;
+    overflow-y: auto;
+    padding: 14px 16px;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    scrollbar-width: none;
+  }
+
+  .chat-bubble {
+    max-width: 82%;
+    padding: 10px 13px;
+    border-radius: 18px;
+    font-size: 14px;
+    line-height: 1.45;
+  }
+
+  .chat-bubble.in {
+    align-self: flex-start;
+    background: var(--ol-surface);
+    border: 0.5px solid var(--ol-border);
+  }
+
+  .chat-bubble.out {
+    align-self: flex-end;
+    background: var(--ol-dictus-blue);
+    color: #fff;
+  }
+
+  .host-composer {
+    margin: 0 14px 10px;
+    padding: 10px 14px;
+    border-radius: 20px;
+    background: var(--ol-surface);
+    border: 0.5px solid var(--ol-border);
+    min-height: 44px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+  }
+
+  .composer-text {
+    font-size: 14.5px;
+    line-height: 1.4;
+    flex: 1;
+    word-break: break-word;
+  }
+
+  .composer-caret {
+    display: inline-block;
+    width: 2px;
+    height: 16px;
+    background: var(--ol-dictus-blue);
+    vertical-align: -2px;
+    margin-left: 1px;
+    animation: blinkCaret 1.05s steps(1) infinite;
+  }
+
+  @keyframes blinkCaret {
+    0%, 55% { opacity: 1; }
+    56%, 100% { opacity: 0; }
+  }
+
+  .dictus-kb {
+    width: 100%;
+    background: var(--kb-bg);
+    border-top: 0.5px solid var(--ol-border);
+    padding-bottom: var(--kb-pad-b, 10px);
+    flex-shrink: 0;
+    user-select: none;
+  }
+
+  .dictus-toolbar {
+    width: 100%;
+    height: 52px;
+    padding: 0 var(--kb-pad-x, 8px);
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    position: relative;
+  }
+
+  .dictus-split-band {
+    display: grid;
+    width: 100%;
+    align-items: center;
+  }
+
+  .kb-candidate-strip {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    height: 38px;
+    padding: 0 var(--kb-pad-x, 8px);
+    border-bottom: 0.5px solid var(--ol-border);
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+
+  .kb-candidate-strip::-webkit-scrollbar { display: none; }
+
+  .kb-cand-chip {
+    height: 26px;
+    padding: 0 11px;
+    border-radius: 999px;
+    background: var(--kb-key);
+    color: var(--kb-key-text);
+    font-size: 12.5px;
+    font-weight: 500;
+    white-space: nowrap;
+    box-shadow: 0 1px 0 rgba(15, 23, 42, 0.08);
+  }
+
+  .kb-home-bar {
+    width: 132px;
+    height: 4.5px;
+    border-radius: 999px;
+    background: var(--ol-ink);
+    opacity: 0.2;
+    margin: 8px auto 0;
+  }
+
+  .kb-dismiss-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    height: 28px;
+    padding: 0 10px;
+    border-radius: 999px;
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--ol-accent);
+    background: var(--ol-accent-soft);
+  }
+
+  .kb-tool-pill {
+    height: 36px;
+    padding: 0 11px;
+    border-radius: 99px;
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    font-size: 12.5px;
+    font-weight: 500;
+    color: var(--ol-ink);
+    flex-shrink: 0;
+  }
+
+  .kb-tool-circle {
+    width: 36px;
+    height: 36px;
+    border-radius: 50%;
+    display: grid;
+    place-items: center;
+    color: var(--ol-ink);
+    flex-shrink: 0;
+  }
+
+  .kb-mic-capsule {
+    width: 56px;
+    height: 36px;
+    border-radius: 18px;
+    background: linear-gradient(135deg, #6ba3ff, #2563eb);
+    color: #fff;
+    display: grid;
+    place-items: center;
+    box-shadow: inset 0 1px 0.5px rgba(255, 255, 255, 0.42), 0 3px 10px rgba(61, 126, 255, 0.34);
+    flex-shrink: 0;
+    transition: transform 140ms var(--spring);
+  }
+
+  .kb-mic-capsule:active { transform: scale(0.93); }
+  .kb-mic-capsule svg { width: 17px; height: 17px; }
+
+  /* Dictus 30-Bar Recording Overlay */
+  .kb-rec-overlay {
+    width: 100%;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+
+  .kb-rec-action {
+    width: 52px;
+    height: 36px;
+    border-radius: 18px;
+    display: grid;
+    place-items: center;
+    flex-shrink: 0;
+  }
+
+  .kb-rec-action.confirm { color: #16a34a; }
+  .device-screen.theme-dark .kb-rec-action.confirm { color: #22c55e; }
+
+  .kb-wave-pill {
+    flex: 1;
+    height: 36px;
+    border-radius: 18px;
+    padding: 0 12px;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+  }
+
+  .kb-wave-bars {
+    flex: 1;
+    height: 22px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 2px;
+  }
+
+  .kb-wave-bar {
+    flex: 1;
+    min-width: 2px;
+    max-width: 3.5px;
+    border-radius: 99px;
+    background: var(--ol-dictus-blue);
+    transition: height 80ms linear;
+  }
+
+  .kb-rec-timer {
+    font-size: 12px;
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
+    color: var(--ol-ink-2);
+    flex-shrink: 0;
+  }
+
+  /* #1680 Polish Failed Recoverable Toolbar Strip */
+  .kb-recovery-strip {
+    width: 100%;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+  }
+
+  .kb-recov-badge {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    font-size: 12px;
+    font-weight: 600;
+    color: #c26100;
+    padding: 0 8px;
+    height: 34px;
+    border-radius: 99px;
+    background: rgba(255, 149, 0, 0.14);
+    white-space: nowrap;
+  }
+
+  .device-screen.theme-dark .kb-recov-badge { color: #ffb340; }
+
+  .kb-recov-btn {
+    height: 34px;
+    padding: 0 11px;
+    border-radius: 99px;
+    font-size: 12px;
+    font-weight: 600;
+    white-space: nowrap;
+    transition: transform 140ms var(--spring);
+  }
+
+  .kb-recov-btn:active { transform: scale(0.95); }
+  .kb-recov-btn.primary { background: var(--ol-dictus-blue); color: #fff; }
+  .kb-recov-btn.secondary { color: var(--ol-ink); }
+  .kb-recov-close { width: 34px; height: 34px; border-radius: 50%; display: grid; place-items: center; color: var(--ol-ink-2); }
+
+  .kb-draft-banner {
+    margin: 0 14px 8px;
+    padding: 9px 12px;
+    border-radius: 14px;
+    background: rgba(255, 149, 0, 0.11);
+    border: 0.5px solid rgba(255, 149, 0, 0.34);
+    font-size: 12px;
+    line-height: 1.45;
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+  }
+
+  .kb-draft-banner strong { color: #b45309; }
+  .device-screen.theme-dark .kb-draft-banner strong { color: #fbbf24; }
+
+  /* 4-Row Key Grid (100% Full Edge-to-Edge Docked Width) */
+  .kb-rows {
+    display: flex;
+    flex-direction: column;
+    gap: var(--kb-row-gap, 8px);
+    padding: 4px var(--kb-pad-x, 6.5px) 2px;
+    width: 100%;
+  }
+
+  .kb-row {
+    display: flex;
+    gap: var(--kb-col-gap, 5.5px);
+    width: 100%;
+  }
+
+  .kb-key {
+    height: var(--kb-key-h, 42px);
+    border-radius: 9px;
+    background: var(--kb-key);
+    color: var(--kb-key-text);
+    display: grid;
+    place-items: center;
+    font-size: 17px;
+    font-weight: 400;
+    box-shadow: 0 1px 0 rgba(15, 23, 42, 0.12);
+    transition: background-color 80ms ease, transform 80ms ease;
+    flex: var(--u, 1) 1 0;
+  }
+
+  .kb-key:active { background: var(--kb-key-pressed); transform: scale(0.95); }
+  .kb-key.aux { font-size: 14px; font-weight: 500; }
+  .kb-key.mic-key { background: linear-gradient(135deg, #6ba3ff, #2563eb); color: #fff; }
+  .kb-key.ret-key { background: var(--ol-dictus-blue); color: #fff; font-weight: 600; font-size: 14px; }
+  .kb-spacer { flex: 0.5 1 0; }
+
+  /* Keyboard Height Slider */
+  .ol-slider {
+    width: 100%;
+    accent-color: var(--ol-accent);
+    margin: 6px 0 4px;
+    cursor: pointer;
+  }
+
+  .ol-select {
+    border: 0;
+    background: transparent;
+    color: var(--ol-accent);
+    font-size: 15px;
+    font-weight: 500;
+    text-align: right;
+    cursor: pointer;
+  }
+
+  /* ==================== L7 In-Viewport Toast & Contextual Sheet ==================== */
+  .ol-toast {
+    position: absolute;
+    left: 50%;
+    transform: translate(-50%, -14px);
+    z-index: 80;
+    padding: 9px 16px;
+    border-radius: 99px;
+    font-size: 13px;
+    font-weight: 600;
+    pointer-events: none;
+    opacity: 0;
+    white-space: nowrap;
+    max-width: calc(100% - 40px);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    transition: opacity 180ms ease, transform 240ms var(--spring);
+  }
+
+  .ol-toast.show {
+    opacity: 1;
+    transform: translate(-50%, 0);
+  }
+
+  .ol-modal-sheet {
+    position: absolute;
+    left: 50%;
+    top: 50%;
+    transform: translate(-50%, -44%) scale(0.92);
+    width: min(320px, calc(100% - 36px));
+    padding: 18px;
+    border-radius: 26px;
+    z-index: 64;
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity 180ms ease, transform 260ms var(--spring);
+  }
+
+  .ol-modal-sheet.open {
+    opacity: 1;
+    pointer-events: auto;
+    transform: translate(-50%, -50%) scale(1);
+  }
+
+  .ol-modal-sheet h4 { margin: 0 0 10px; font-size: 16.5px; }
+  .ol-modal-sheet input {
+    width: 100%;
+    height: 42px;
+    padding: 0 12px;
+    border-radius: 14px;
+    border: 0.5px solid var(--ol-border);
+    background: var(--ol-surface);
+    color: var(--ol-ink);
+    font-size: 15px;
+  }
+
+  .ol-modal-actions {
+    display: flex;
+    justify-content: flex-end;
+    gap: 8px;
+    margin-top: 14px;
+  }
+
+  .ol-modal-btn {
+    height: 36px;
+    padding: 0 15px;
+    border-radius: 99px;
+    font-size: 13.5px;
+    font-weight: 600;
+  }
+
+  .ol-modal-btn.cancel { background: var(--ol-surface-2); color: var(--ol-ink); }
+  .ol-modal-btn.save { background: var(--ol-accent); color: #fff; }
+
+  /* ==================== Reserved Regions / Safe Area X-Ray Overlay ==================== */
+  .xray-layer {
+    position: absolute;
+    inset: 0;
+    z-index: 78;
+    pointer-events: none;
+    display: none;
+  }
+
+  .xray-on .xray-layer { display: block; }
+
+  .xray-rect {
+    position: absolute;
+    border: 1.5px dashed;
+    display: flex;
+    align-items: flex-start;
+    justify-content: flex-start;
+    padding: 3px 6px;
+    font-size: 10px;
+    font-weight: 700;
+    font-variant-numeric: tabular-nums;
+    letter-spacing: 0.01em;
+  }
+
+  .xray-safe { border-color: rgba(43, 94, 237, 0.85); background: rgba(43, 94, 237, 0.08); color: #1d4ed8; }
+  .xray-rail { border-color: rgba(16, 185, 129, 0.9); background: rgba(16, 185, 129, 0.11); color: #047857; }
+  .xray-division { border-color: rgba(245, 158, 11, 0.95); background: rgba(245, 158, 11, 0.16); color: #b45309; }
+  .xray-occlusion { border-color: rgba(168, 85, 247, 0.95); background: rgba(168, 85, 247, 0.18); color: #7e22ce; }
+
+  .device-screen.theme-dark .xray-safe { color: #93c5fd; }
+  .device-screen.theme-dark .xray-rail { color: #6ee7b7; }
+  .device-screen.theme-dark .xray-division { color: #fcd34d; }
+  .device-screen.theme-dark .xray-occlusion { color: #d8b4fe; }
+
+  /* ==================== Bottom Page Switcher Bar ==================== */
+  .studio-footer {
+    grid-column: 1 / -1;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 9px 18px;
+    background: var(--studio-bar);
+    backdrop-filter: blur(22px);
+    -webkit-backdrop-filter: blur(22px);
+    border-top: 1px solid var(--studio-border);
+    z-index: 20;
+    flex-wrap: wrap;
+  }
+
+  .page-tabs {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+
+  .page-tab-btn {
+    padding: 6px 12px;
+    border-radius: 999px;
+    font-size: 12.5px;
+    font-weight: 500;
+    color: var(--studio-ink-2);
+    white-space: nowrap;
+    transition: background-color 150ms ease, color 150ms ease;
+  }
+
+  .page-tab-btn:hover { color: var(--studio-ink); background: var(--studio-seg-bg); }
+
+  .page-tab-btn[aria-pressed="true"] {
+    background: var(--studio-accent);
+    color: #fff;
+    font-weight: 600;
+  }
+
+  .footer-hint {
+    font-size: 11.5px;
+    color: var(--studio-ink-3);
+    white-space: nowrap;
+  }
+
+  /* ==================== Collapsible Side Spec Telemetry Panel ==================== */
+  .telemetry-panel {
+    width: 288px;
+    border-left: 1px solid var(--studio-border);
+    background: var(--studio-panel);
+    backdrop-filter: blur(20px);
+    -webkit-backdrop-filter: blur(20px);
+    padding: 16px;
+    overflow-y: auto;
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+    transition: width 240ms var(--spring), padding 240ms var(--spring), opacity 180ms ease;
+  }
+
+  .telemetry-panel.collapsed {
+    width: 0;
+    padding: 16px 0;
+    border-left-width: 0;
+    opacity: 0;
+    pointer-events: none;
+    overflow: hidden;
+  }
+
+  .tel-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+  }
+
+  .tel-head h2 {
+    margin: 0;
+    font-size: 13.5px;
+    font-weight: 650;
+  }
+
+  .tel-grid {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 8px;
+  }
+
+  .tel-cell {
+    padding: 9px 10px;
+    border-radius: 12px;
+    background: var(--studio-seg-bg);
+  }
+
+  .tel-cell.full { grid-column: 1 / -1; }
+  .tel-k { font-size: 11px; color: var(--studio-ink-3); margin-bottom: 2px; }
+  .tel-v { font-size: 12.5px; font-weight: 600; font-variant-numeric: tabular-nums; word-break: break-word; }
+
+  .tel-rule-box {
+    padding: 11px 12px;
+    border-radius: 14px;
+    background: var(--studio-accent-soft);
+    border: 0.5px solid rgba(43, 94, 237, 0.22);
+    font-size: 12px;
+    line-height: 1.5;
+  }
+
+  .tel-rule-box strong {
+    display: block;
+    color: var(--studio-accent);
+    margin-bottom: 3px;
+    font-size: 12px;
+  }
+
+  .tel-checklist {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    font-size: 11.5px;
+    color: var(--studio-ink-2);
+  }
+
+  .tel-check-item {
+    display: flex;
+    align-items: flex-start;
+    gap: 6px;
+    line-height: 1.4;
+  }
+
+  .tel-dot {
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: #22c55e;
+    margin-top: 5px;
+    flex-shrink: 0;
+  }
+
+  /* Reduced Motion */
+  body.reduced-motion *,
+  body.reduced-motion *::before,
+  body.reduced-motion *::after {
+    transition-duration: 0.01ms !important;
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    *, *::before, *::after {
+      transition-duration: 0.01ms !important;
+      animation-duration: 0.01ms !important;
+    }
+  }
+
+  @media (max-width: 1120px) {
+    .telemetry-panel {
+      position: fixed;
+      top: 56px;
+      right: 0;
+      bottom: 50px;
+      z-index: 30;
+      box-shadow: -12px 0 32px rgba(0, 0, 0, 0.14);
+    }
+  }
+</style>
+</head>
+<body>
+<div class="studio">
+  <header class="studio-header">
+    <div class="studio-brand">
+      <svg width="26" height="26" viewBox="0 0 100 100" aria-hidden="true">
+        <rect x="2" y="2" width="96" height="96" rx="24" fill="#ffffff" stroke="rgba(15,23,42,0.12)" stroke-width="2"/>
+        <path d="M 80.07 39.06 A 32 32 0 1 0 80.07 60.94" fill="none" stroke="#1e2330" stroke-width="11.5" stroke-linecap="butt"/>
+        <defs>
+          <linearGradient id="olBrandGrad" x1="0" y1="0" x2="1" y2="0">
+            <stop offset="0%" stop-color="#0b3ce8"/>
+            <stop offset="100%" stop-color="#357bff"/>
+          </linearGradient>
+        </defs>
+        <rect x="65" y="45.5" width="23" height="9" rx="4.5" fill="url(#olBrandGrad)"/>
+      </svg>
+      <div>
+        <div class="studio-brand-title">OpenLess · iPhone Duo 设计规范</div>
+        <div class="studio-brand-sub">状态驱动零刷新 · 侧栏页面操作槽位 · 官方全宽贴边键盘 &amp; #1680 恢复态</div>
+      </div>
+    </div>
+
+    <nav class="posture-bar" id="postureBar" aria-label="切换设备形态"></nav>
+
+    <div class="studio-actions">
+      <button class="tool-pill" id="btnTheme" aria-pressed="false" title="切换浅色与深色模式"></button>
+      <button class="tool-pill" id="btnXray" aria-pressed="false" title="显示安全区、折痕与遮挡透视层">透视层</button>
+      <button class="tool-pill" id="btnSamples" aria-pressed="true" title="切换空态与示例数据">示例数据</button>
+      <button class="tool-pill" id="btnMinimize" aria-pressed="false" title="切换滚动收起导航态">收起导航</button>
+      <button class="tool-pill" id="btnReduced" aria-pressed="false" title="模拟减弱动态效果">减弱动效</button>
+      <button class="tool-pill" id="btnTelemetry" aria-pressed="true" title="展开或收起规范遥测面板">规范面板</button>
+    </div>
+  </header>
+
+  <main class="stage-wrap" id="stageWrap">
+    <div class="context-subbar" id="contextSubbar" hidden></div>
+    <div class="device-scaler" id="deviceScaler">
+      <div class="device-chassis" id="deviceChassis">
+        <div class="device-screen" id="deviceScreen"></div>
+      </div>
+    </div>
+  </main>
+
+  <aside class="telemetry-panel" id="telemetryPanel" aria-label="实时几何与 Apple HIG 遥测">
+    <div class="tel-head">
+      <h2>实时几何与规范遥测</h2>
+      <button class="tool-pill" id="btnCloseTel" style="height:24px;padding:0 8px;font-size:11px">收起</button>
+    </div>
+    <div class="tel-grid" id="telGrid"></div>
+    <div class="tel-rule-box" id="telRule"></div>
+    <div>
+      <div class="tel-k" style="margin-bottom:6px">当前交互验证点</div>
+      <div class="tel-checklist" id="telChecks"></div>
+    </div>
+  </aside>
+
+  <footer class="studio-footer">
+    <nav class="page-tabs" id="pageTabs" aria-label="切换展示页面"></nav>
+    <span class="footer-hint">可点击侧栏 `⌕ / ··· / 风格` 操作槽、`+` 按钮、词条与风格卡片、全宽键盘及 `#1680` 恢复按钮 · 按 Esc 收起浮层</span>
+  </footer>
+</div>
+
+<script>
+(() => {
+  // ==================== Authentic Kubai Line Vector Paths (from KubaiIcons.swift) ====================
+  const ICON_SVG = {
+    chart: `<path d="M4 20L20 20M7 17L7 13M12 17L12 8M17 17L17 3"/>`,
+    book: `<path d="M12 9A3 3 0 0 1 15 6H19.5A1.5 1.5 0 0 1 21 7.5V15.5A1.5 1.5 0 0 1 19.5 17H15A3 3 0 0 0 12 20A3 3 0 0 0 9 17H4.5A1.5 1.5 0 0 1 3 15.5V7.5A1.5 1.5 0 0 1 4.5 6H9A3 3 0 0 1 12 9ZM12 9V20"/>`,
+    sparkles: `<path d="M9.44 8.11C10.08 5.83 10.32 5 11 5S11.92 5.83 12.56 8.11L13.15 10.22C13.3 10.7 13.3 10.7 13.78 10.85L15.89 11.44C18.17 12.08 19 12.32 19 13S18.17 13.92 15.89 14.56L13.78 15.15C13.3 15.3 13.3 15.3 13.15 15.78L12.56 17.89C11.92 20.17 11.68 21 11 21S10.08 20.17 9.44 17.89L8.85 15.78C8.7 15.3 8.7 15.3 8.22 15.15L6.11 14.56C3.83 13.92 3 13.68 3 13S3.83 12.08 6.11 11.44L8.22 10.85C8.7 10.7 8.7 10.7 8.85 10.22Z"/><path d="M19 2.5V7.5M16.5 5H21.5"/>`,
+    sliders: `<path d="M4 7H13.25M18.75 7H20M4 17H5.25M10.75 17H20"/><circle cx="16" cy="7" r="2.75"/><circle cx="8" cy="17" r="2.75"/>`,
+    plus: `<path d="M12 5V19M5 12H19"/>`,
+    grid: `<rect x="4" y="4" width="6" height="6" rx="1.6"/><rect x="14" y="4" width="6" height="6" rx="1.6"/><rect x="4" y="14" width="6" height="6" rx="1.6"/><rect x="14" y="14" width="6" height="6" rx="1.6"/>`,
+    translate: `<path d="M9 3V6M3 6H15M12.5 6C11 9.5 8 13.6 3.25 16.5M5.75 9.5L11 14.75M12.5 21L16.75 11L21 21M14.2 17H19.3"/>`,
+    clock: `<path d="M4.76 10.37A7.75 7.75 0 1 1 6.77 17.86M3.52 7.1L4.76 10.37L8.04 9.12M12 8.13V12.38L15.31 14.29"/>`,
+    cloudUpload: `<path d="M7.5 18H6A4 4 0 0 1 5.6 10.02A5.5 5.5 0 0 1 16.4 8.5A3.8 3.8 0 0 1 18 18H16.5M12 20V11M8.8 14.2L12 11L15.2 14.2"/>`,
+    search: `<circle cx="10.5" cy="10.5" r="6.25"/><path d="M15.2 15.2L20 20"/>`,
+    more: `<circle cx="6" cy="12" r="1.4" fill="currentColor" stroke="none"/><circle cx="12" cy="12" r="1.4" fill="currentColor" stroke="none"/><circle cx="18" cy="12" r="1.4" fill="currentColor" stroke="none"/>`,
+    mic: `<rect x="9" y="3" width="6" height="11" rx="3"/><path d="M19 10.6A7 7 0 0 1 5 10.6M12 17.6V21M9 21H15"/>`,
+    keyboard: `<rect x="3" y="6" width="18" height="12" rx="3.2"/><path d="M7 10H7.01M10.3 10H10.31M13.7 10H13.71M17 10H17.01M8 14H16"/>`,
+    keyboardPlus: `<path d="M21 11.4V9.5C21 7.2 19.8 6 17.5 6H6.5C4.2 6 3 7.2 3 9.5V14.5C3 16.8 4.2 18 6.5 18H12.2M8 14H12.1M18 13V19M15 16H21"/>`,
+    pencil: `<path d="M15.2 5.2L18.8 8.8M5 19L6.1 14.6L16.3 4.4A1.8 1.8 0 0 1 18.8 4.4L19.6 5.2A1.8 1.8 0 0 1 19.6 7.7L9.4 17.9Z"/>`,
+    waveform: `<path d="M4 10V14M8 7V17M12 4V20M16 7V17M20 10V14"/>`,
+    brush: `<path d="M12 3V21M4 8H12M3 12H12M4 16H12"/><circle cx="12" cy="12" r="9"/>`,
+    braces: `<rect x="3" y="3" width="18" height="18" rx="4.5"/><path d="M9.5 8A1.2 1.2 0 0 0 8.3 9.2V10.8A1.2 1.2 0 0 1 7.1 12A1.2 1.2 0 0 1 8.3 13.2V14.8A1.2 1.2 0 0 0 9.5 16M14.5 8A1.2 1.2 0 0 1 15.7 9.2V10.8A1.2 1.2 0 0 0 16.9 12A1.2 1.2 0 0 0 15.7 13.2V14.8A1.2 1.2 0 0 1 14.5 16"/>`,
+    help: `<circle cx="12" cy="12" r="8.5"/><path d="M9.6 9.3A2.4 2.4 0 1 1 12 12.3V13.4"/><circle cx="12" cy="16.4" r="0.9" fill="currentColor" stroke="none"/>`,
+    shield: `<path d="M5 6A3 3 0 0 1 8 3H16A3 3 0 0 1 19 6V11.5A9.9 9.9 0 0 1 12 21A9.9 9.9 0 0 1 5 11.5ZM8.75 11.5L11 13.75L15.25 9.5"/>`,
+    doc: `<rect x="5" y="3" width="14" height="18" rx="3.2"/><path d="M10.2 9.5L8.2 12L10.2 14.5M13.8 9.5L15.8 12L13.8 14.5"/>`,
+    person: `<circle cx="12" cy="8.5" r="3.6"/><path d="M5.5 19.5A6.5 6.5 0 0 1 18.5 19.5"/>`,
+    check: `<path d="M5.5 12.5L10 17L18.5 7.5"/>`,
+    checkCircle: `<circle cx="12" cy="12" r="8.5"/><path d="M8.2 12.4L10.8 15L16 9.4"/>`,
+    trash: `<path d="M4.5 7H19.5M9.5 7V4.8A1.3 1.3 0 0 1 10.8 3.5H13.2A1.3 1.3 0 0 1 14.5 4.8V7M6.8 7L7.6 19.2A1.8 1.8 0 0 0 9.4 20.8H14.6A1.8 1.8 0 0 0 16.4 19.2L17.2 7M10.2 11V16.5M13.8 11V16.5"/>`,
+    chevR: `<path d="M9 5.5L15.5 12L9 18.5"/>`,
+    chevL: `<path d="M15 5.5L8.5 12L15 18.5"/>`,
+    xmark: `<path d="M6.5 6.5L17.5 17.5M17.5 6.5L6.5 17.5"/>`,
+    clipboard: `<rect x="6" y="5" width="12" height="15" rx="2.2"/><path d="M9.5 5V4A1.5 1.5 0 0 1 11 2.5H13A1.5 1.5 0 0 1 14.5 4V5"/>`,
+    undo: `<path d="M9 7L4.5 11.5L9 16M5 11.5H14.5A4.5 4.5 0 0 1 14.5 20.5H12"/>`,
+    sun: `<circle cx="12" cy="12" r="4"/><path d="M12 2.5V5M12 19V21.5M4.9 4.9L6.7 6.7M17.3 17.3L19.1 19.1M2.5 12H5M19 12H21.5M4.9 19.1L6.7 17.3M17.3 6.7L19.1 4.9"/>`,
+    moon: `<path d="M19.5 14.5A7.5 7.5 0 0 1 9.5 4.5A7.8 7.8 0 1 0 19.5 14.5Z"/>`,
+    warn: `<path d="M12 4L20.5 19H3.5ZM12 9.5V13.8"/><circle cx="12" cy="16.4" r="0.85" fill="currentColor" stroke="none"/>`,
+    globe: `<circle cx="12" cy="12" r="8.5"/><path d="M3.8 12H20.2M12 3.5C14.5 6 15.6 8.9 15.6 12C15.6 15.1 14.5 18 12 20.5C9.5 18 8.4 15.1 8.4 12C8.4 8.9 9.5 6 12 3.5Z"/>`,
+    backspace: `<path d="M9.5 6H19A2 2 0 0 1 21 8V16A2 2 0 0 1 19 18H9.5L4 12ZM12.5 9.8L16.5 14.2M16.5 9.8L12.5 14.2"/>`
+  };
+
+  function icon(name, size = 20, stroke = 1.9) {
+    return `<svg width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="${stroke}" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${ICON_SVG[name] || ''}</svg>`;
+  }
+
+  function brandLogoSVG(size = 24) {
+    return `<svg width="${size}" height="${size}" viewBox="0 0 100 100" aria-hidden="true">
+      <rect x="2" y="2" width="96" height="96" rx="22" fill="#ffffff"/>
+      <path d="M 80.07 39.06 A 32 32 0 1 0 80.07 60.94" fill="none" stroke="#1e2330" stroke-width="11.5" stroke-linecap="butt"/>
+      <rect x="65" y="45.5" width="23" height="9" rx="4.5" fill="#2b5eed"/>
+    </svg>`;
+  }
+
+  // ==================== Data & Posture Definitions ====================
+  const POSTURES = [
+    {
+      id: 'phone',
+      label: '直板 iPhone（基线）',
+      w: 393, h: 852,
+      chassisClass: '',
+      railEdge: null,
+      safeTop: 54, safeBottom: 34,
+      division: null,
+      supportsInnerCam: false,
+      ruleTitle: '直板基线 · 顶栏页面操作 + 底部原生横栏 + 全宽键盘',
+      ruleBody: 'verticalBarEdge 为 .unspecified：页面操作位于顶栏右侧（词典搜索框固定在标题下方），底部为原生 4 项横栏 + 右侧 +；全局无手动刷新按钮；键盘 393pt 贴边全宽。'
+    },
+    {
+      id: 'cover',
+      label: 'Duo · 合起外屏',
+      w: 466, h: 678,
+      chassisClass: 'posture-cover',
+      railEdge: 'trailing',
+      safeTop: 14, safeBottom: 14,
+      division: null,
+      supportsInnerCam: false,
+      ruleTitle: 'Duo 合起外屏 · 右侧栏承载页面操作槽位 + 官方 466pt 全宽键盘',
+      ruleBody: '右侧 82pt 官方竖栏上部空白区承载词典 ···、风格双钮、设置 ⌕（词典搜索框保留正文顶部）；当唤起键盘时侧栏自动退让，键盘 100% 铺满 466pt 底部全宽，零右侧空白。'
+    },
+    {
+      id: 'inner-portrait',
+      label: 'Duo · 内屏竖屏',
+      w: 669, h: 951,
+      chassisClass: 'posture-inner',
+      railEdge: null,
+      safeTop: 32, safeBottom: 22,
+      division: null,
+      supportsInnerCam: true,
+      ruleTitle: 'Duo 7.6" 内屏竖屏 · Medium 两列 + 底部横栏 + 669pt 宽幅键盘',
+      ruleBody: '内屏竖屏恢复底部原生 4 项横栏 + 右侧 +，页面操作位于顶栏右侧，词典搜索框固定在正文顶部；唤起键盘时 100% 铺满 669pt 贴边宽幅键面，无右侧空白。'
+    },
+    {
+      id: 'inner-landscape',
+      label: 'Duo · 内屏横屏',
+      w: 951, h: 669,
+      chassisClass: 'posture-inner',
+      railEdge: 'trailing',
+      safeTop: 16, safeBottom: 16,
+      division: null,
+      supportsInnerCam: true,
+      ruleTitle: 'Duo 7.6" 内屏横屏 · 右侧栏页面操作槽 + 官方 951pt 全宽键盘',
+      ruleBody: '右侧竖栏承载页面操作槽（点设置 ⌕ 在左目录顶部展开搜索框）与 + / 4 标签；唤起键盘时侧栏自动退让，键盘 100% 铺满 951pt 边缘，彻底消除右侧留白与 72pt 窄缩。'
+    },
+    {
+      id: 'half-vertical',
+      label: 'Duo · 半展开（竖向折痕）',
+      w: 951, h: 669,
+      chassisClass: 'posture-inner',
+      railEdge: 'trailing',
+      safeTop: 16, safeBottom: 16,
+      division: { axis: 'vertical', x: 463, w: 24 },
+      supportsInnerCam: true,
+      ruleTitle: '半展开竖向 .division · 侧栏浮层不跨缝 + 键盘全宽中轴分体',
+      ruleBody: '卡片、原位搜索框、侧栏 ··· 菜单与 + 菜单均严格约束在单侧面板内；唤起键盘时 951pt 全宽贴边并沿 .division 折痕带对称分体排布，零按键跨缝、零右侧偏斜空白。'
+    },
+    {
+      id: 'half-horizontal',
+      label: 'Duo · 半展开（横向折痕）',
+      w: 669, h: 951,
+      chassisClass: 'posture-inner',
+      railEdge: null,
+      safeTop: 32, safeBottom: 22,
+      division: { axis: 'horizontal', y: 463, h: 24 },
+      supportsInnerCam: true,
+      ruleTitle: '半展开横向 .division · 上编辑 / 下 100% 全宽贴边键盘',
+      ruleBody: '水平折痕上方承载宿主编辑区或设置预览，下方承载控制项或 669pt 100% 贴边全宽 Tabletop 键盘与单栏听写工具条，无右侧留白。'
+    },
+    {
+      id: 'split',
+      label: 'Duo · 双应用分屏',
+      w: 951, h: 669,
+      chassisClass: 'posture-inner',
+      railEdge: 'trailing', // Dynamically mirrored by state.splitSide ('left' -> 'leading', 'right' -> 'trailing')
+      safeTop: 16, safeBottom: 16,
+      division: null,
+      isSplitApp: true,
+      supportsInnerCam: true,
+      ruleTitle: '双应用分屏 · 外缘镜像页面操作槽 + 468pt 满宽键盘',
+      ruleBody: '右窗竖栏在右、左窗竖栏在左，页面操作槽与 + 菜单同步镜像向窗内展开；唤起键盘时侧栏退让，键盘 100% 铺满当前 468pt 分配窗口宽度，无侧栏空槽。'
+    }
+  ];
+
+  const PAGES = [
+    { id: 'home', label: '概览', tab: 'home' },
+    { id: 'vocab', label: '词典', tab: 'vocab' },
+    { id: 'styles', label: '风格', tab: 'styles' },
+    { id: 'style-market', label: '风格市场', tab: 'styles', isSub: true },
+    { id: 'settings', label: '设置', tab: 'settings' },
+    { id: 'keyboard-detail', label: '设置 · 键盘详情', tab: 'settings', isSub: true },
+    { id: 'history', label: '历史', tab: 'home', isSub: true },
+    { id: 'keyboard-dictation', label: '键盘与听写', tab: 'home', isKeyboardDemo: true }
+  ];
+
+  const TABS = [
+    { id: 'home', label: '概览', icon: 'chart' },
+    { id: 'vocab', label: '词典', icon: 'book' },
+    { id: 'styles', label: '风格', icon: 'sparkles' },
+    { id: 'settings', label: '设置', icon: 'sliders' }
+  ];
+
+  const SAMPLE_WORDS = [
+    { id: 'w1', phrase: 'OpenLess', src: 'manual', hits: 42, enabled: true },
+    { id: 'w2', phrase: 'Liquid Glass', src: 'learned', hits: 19, enabled: true },
+    { id: 'w3', phrase: 'iPhone Duo', src: 'manual', hits: 14, enabled: true },
+    { id: 'w4', phrase: 'SenseVoice', src: 'learned', hits: 27, enabled: true },
+    { id: 'w5', phrase: 'DictusEngine', src: 'manual', hits: 8, enabled: true },
+    { id: 'w6', phrase: 'UIKeyboardLayoutGuide', src: 'learned', hits: 3, enabled: false }
+  ];
+
+  const SAMPLE_HISTORY = [
+    {
+      id: 'h1', day: '今天', time: '14:26', style: '清晰结构', duration: '0:08',
+      text: '把词典三点菜单、风格操作和设置搜索移入 iPhone Duo 右侧竖栏空白槽，键盘全宽贴边消除右侧留白。',
+      raw: '把词典三点菜单风格操作和设置搜索都移到 iphone duo 右侧空白槽键盘全宽贴边消除右侧留白',
+      polishFailed: false
+    },
+    {
+      id: 'h2', day: '今天', time: '11:04', style: '轻度润色', duration: '0:05',
+      text: '下午三点同步一下 1680 润色失败恢复状态的真机验收结果',
+      raw: '下午三点同步一下 1680 润色失败恢复状态的真机验收结果',
+      polishFailed: true
+    },
+    {
+      id: 'h3', day: '昨天', time: '19:42', style: '正式表达', duration: '0:12',
+      text: '桌面端与移动端统一取消手动刷新按钮，所有状态更新均由用户操作实时触发。',
+      raw: '桌面端跟移动端都不要刷新按钮全部改成由用户操作触发状态更新',
+      polishFailed: false
+    }
+  ];
+
+  const INITIAL_STYLES = [
+    { id: 'raw', name: '原文', version: '1.0.0', author: '', builtin: true },
+    { id: 'clean', name: '轻度润色', version: '3.1.0', author: '' },
+    { id: 'build', name: '专为构建而生', version: '2.1.0', author: '@appergb' },
+    { id: 'note', name: '清晰结构', version: '5.1.0', author: '' },
+    { id: 'formal', name: '正式表达', version: '4.1.0', author: '' }
+  ];
+
+  const MARKET_STYLES = [
+    { id: 'mkt-review', name: '技术评审纪要', version: '1.4.0', author: '@openless', desc: '提炼决策结论、风险项与行动清单' },
+    { id: 'mkt-mail', name: '简洁商务邮件', version: '2.0.2', author: '@kubai', desc: '口语自动转为得体清晰邮件段落' },
+    { id: 'mkt-bilingual', name: '中英术语对齐', version: '1.2.0', author: '@appergb', desc: '保留技术专有名词大小写与中英空格' },
+    { id: 'mkt-podcast', name: '访谈逐字精修', version: '1.1.0', author: '@community', desc: '剔除口头禅并保留说话人语气节奏' }
+  ];
+
+  const HERO_SLIDES = [
+    { title: '按住说话，松手即写', sub: '在任意应用唤起官方全宽贴边键盘，自动识别并整理为自然表达' },
+    { title: '风格与翻译', sub: '多风格智能润色与实时语言切换，操作即同步' },
+    { title: '状态驱动同步', sub: '零手动刷新按钮，变更实时落盘并端到端加密同步' }
+  ];
+
+  // ==================== Reactive UI State ====================
+  const state = {
+    posture: 'cover',
+    page: 'settings',
+    dark: false,
+    xray: false,
+    samples: true,
+    minimized: false,
+    reducedMotion: false,
+    telemetryOpen: true,
+    innerCamActive: false,
+    splitSide: 'right', // 'right' => rail on trailing edge; 'left' => rail on leading edge
+    fabOpen: false,
+    pageMenuOpen: null, // 'vocab' | 'history' | null
+    modalKind: null, // 'addWord' | 'importStyle' | null
+    heroIdx: 0,
+    activeStyle: 'note',
+    styles: INITIAL_STYLES.map(s => ({ ...s })),
+    stylesSelectionMode: false,
+    selectedStyles: [],
+    marketQuery: '',
+    words: SAMPLE_WORDS.map(w => ({ ...w })),
+    vocabQuery: '',
+    vocabSource: 'all', // 'all' | 'learned' | 'manual'
+    vocabSelectionMode: false,
+    selectedWords: [],
+    history: SAMPLE_HISTORY.map(h => ({ ...h })),
+    historyQuery: '',
+    historyFilter: 'all', // 'all' | 'failed'
+    historySelectionMode: false,
+    selectedHistory: [],
+    settingsSearchOpen: false,
+    settingsQuery: '',
+    kbHeight: 100,
+    kbVoicePos: '顶部工具栏',
+    kbSpaceHold: '移动光标',
+    syncStatusText: '状态驱动就绪 · 变更自动同步',
+    // Keyboard & Dictation interactive demo state
+    dictationMode: 'idle', // 'idle' | 'recording' | 'polishFailed' | 'retrying'
+    composerText: '今天下午评审 iPhone Duo 侧栏操作槽与官方全宽键盘。',
+    lastInsertedLen: 0,
+    recSeconds: 4,
+    failedRawText: '请确认词典三点菜单和设置搜索已移至右侧空白槽，且键盘铺满全宽无右侧留白。',
+    failedReason: 'LLM 超时 (polishFailed) · 麦克风与队列锁已释放',
+    toastMsg: '',
+    toastTimer: null
+  };
+
+  let waveInterval = null;
+  let waveHeights = Array.from({ length: 30 }, (_, i) => 6 + Math.round(Math.sin(i * 0.6) * 5 + 5));
+
+  // ==================== DOM References ====================
+  const postureBar = document.getElementById('postureBar');
+  const pageTabs = document.getElementById('pageTabs');
+  const stageWrap = document.getElementById('stageWrap');
+  const contextSubbar = document.getElementById('contextSubbar');
+  const deviceScaler = document.getElementById('deviceScaler');
+  const deviceChassis = document.getElementById('deviceChassis');
+  const deviceScreen = document.getElementById('deviceScreen');
+  const telemetryPanel = document.getElementById('telemetryPanel');
+  const telGrid = document.getElementById('telGrid');
+  const telRule = document.getElementById('telRule');
+  const telChecks = document.getElementById('telChecks');
+
+  const btnTheme = document.getElementById('btnTheme');
+  const btnXray = document.getElementById('btnXray');
+  const btnSamples = document.getElementById('btnSamples');
+  const btnMinimize = document.getElementById('btnMinimize');
+  const btnReduced = document.getElementById('btnReduced');
+  const btnTelemetry = document.getElementById('btnTelemetry');
+  const btnCloseTel = document.getElementById('btnCloseTel');
+
+  // ==================== Geometry Solver (Mirrors AdaptiveLayout.swift) ====================
+  function getPosture() {
+    return POSTURES.find(p => p.id === state.posture) || POSTURES[0];
+  }
+
+  function solveGeometry() {
+    const p = getPosture();
+    const isSplit = Boolean(p.isSplitApp);
+    const isKeyboardDocked = state.page === 'keyboard-dictation';
+    const winW = isSplit ? 468 : p.w;
+    const winH = p.h;
+    const systemRailEdge = isSplit
+      ? (state.splitSide === 'left' ? 'leading' : 'trailing')
+      : p.railEdge;
+    // Apple Official iPhone Duo Keyboard Rule:
+    // When the onscreen keyboard is docked at the bottom, the app's side vertical rail yields
+    // so the docked keyboard spans 100% edge-to-edge full width with ZERO right-side blank gutter!
+    const railEdge = isKeyboardDocked ? null : systemRailEdge;
+    const railW = railEdge ? 82 : 0;
+    const usableW = winW - railW;
+    const kbFullWidth = winW;
+    const safeTopEffective = (isKeyboardDocked && systemRailEdge)
+      ? (p.id === 'cover' ? 36 : 30)
+      : p.safeTop;
+    const usableH = winH - safeTopEffective - p.safeBottom;
+    const division = p.division;
+    const hasVDiv = division && division.axis === 'vertical';
+    const hasHDiv = division && division.axis === 'horizontal';
+    const vLeftW = hasVDiv ? division.x : usableW;
+    const vRightW = hasVDiv ? (usableW - division.x - division.w) : 0;
+    const effectiveW = hasVDiv ? Math.max(vLeftW, vRightW) : usableW;
+    const tier = effectiveW >= 800 ? 'wide' : (effectiveW >= 640 ? 'medium' : 'compact');
+    const pagePad = tier === 'compact' ? 16 : 24;
+    const usesTwoCol = hasVDiv ? (vLeftW >= 288 && vRightW >= 288) : (tier !== 'compact');
+    const canSplitSettings = hasVDiv
+      ? (vLeftW >= 300 && vRightW >= 344)
+      : (tier === 'wide');
+    const innerCam = p.supportsInnerCam && state.innerCamActive;
+    const fabDirection = railEdge === 'trailing'
+      ? 'left'
+      : (railEdge === 'leading' ? 'right' : 'up');
+    return {
+      posture: p,
+      isSplit,
+      isKeyboardDocked,
+      winW, winH,
+      systemRailEdge,
+      railEdge, railW,
+      usableW, usableH,
+      kbFullWidth,
+      safeTopEffective,
+      division, hasVDiv, hasHDiv, vLeftW, vRightW,
+      effectiveW, tier, pagePad,
+      usesTwoCol, canSplitSettings,
+      innerCam, fabDirection
+    };
+  }
+
+  function recordStateMutation(statusNote, toastText) {
+    state.syncStatusText = statusNote;
+    if (toastText) showToast(toastText);
+  }
+
+  function showToast(msg) {
+    state.toastMsg = msg;
+    clearTimeout(state.toastTimer);
+    renderToastOnly();
+    state.toastTimer = setTimeout(() => {
+      state.toastMsg = '';
+      renderToastOnly();
+    }, 2400);
+  }
+
+  function renderToastOnly() {
+    const el = deviceScreen.querySelector('.ol-toast');
+    if (!el) return;
+    el.textContent = state.toastMsg;
+    el.classList.toggle('show', Boolean(state.toastMsg));
+  }
+
+  // ==================== Waveform Loop for Recording Mode ====================
+  function syncRecordingTimer() {
+    if (state.page === 'keyboard-dictation' && state.dictationMode === 'recording') {
+      if (!waveInterval) {
+        let ticks = 0;
+        waveInterval = setInterval(() => {
+          ticks += 1;
+          if (!state.reducedMotion) {
+            waveHeights = waveHeights.map((_, i) => {
+              const centerBias = 1 - Math.abs(i - 14.5) / 16 * 0.45;
+              const amp = 4 + Math.random() * 17 * centerBias;
+              return Math.round(amp);
+            });
+            const bars = deviceScreen.querySelectorAll('.kb-wave-bar');
+            bars.forEach((bar, i) => { bar.style.height = `${waveHeights[i] || 6}px`; });
+          }
+          if (ticks % 10 === 0) {
+            state.recSeconds += 1;
+            const timerEl = deviceScreen.querySelector('.kb-rec-timer');
+            if (timerEl) timerEl.textContent = formatTimer(state.recSeconds);
+          }
+        }, 100);
+      }
+    } else if (waveInterval) {
+      clearInterval(waveInterval);
+      waveInterval = null;
+    }
+  }
+
+  function formatTimer(sec) {
+    const m = String(Math.floor(sec / 60)).padStart(2, '0');
+    const s = String(sec % 60).padStart(2, '0');
+    return `${m}:${s}`;
+  }
+
+  function esc(str) {
+    return String(str).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+  }
+
+  // ==================== Mini Hero Illustrations ====================
+  function renderHeroArtwork(idx) {
+    if (idx === 0) {
+      return `<div style="width:246px;border-radius:14px;overflow:hidden;border:0.5px solid var(--ol-border);background:var(--kb-bg);box-shadow:0 8px 20px rgba(15,23,42,0.12)">
+        <div style="height:28px;padding:0 8px;display:flex;align-items:center;justify-content:space-between">
+          <span style="font-size:10px;padding:2px 7px;border-radius:99px;background:var(--kb-key);color:var(--ol-ink)">轻度润色</span>
+          <span style="width:34px;height:20px;border-radius:99px;background:linear-gradient(135deg,#6ba3ff,#2563eb);display:grid;place-items:center;color:#fff">${icon('mic', 11, 2.2)}</span>
+        </div>
+        <div style="display:grid;gap:4px;padding:4px 6px 6px">
+          <div style="display:grid;grid-template-columns:repeat(10,1fr);gap:3px">${'QWERTYUIOP'.split('').map(k => `<span style="height:20px;border-radius:5px;background:var(--kb-key);display:grid;place-items:center;font-size:9px;color:var(--kb-key-text)">${k}</span>`).join('')}</div>
+          <div style="display:grid;grid-template-columns:repeat(9,1fr);gap:3px;padding:0 10px">${'ASDFGHJKL'.split('').map(k => `<span style="height:20px;border-radius:5px;background:var(--kb-key);display:grid;place-items:center;font-size:9px;color:var(--kb-key-text)">${k}</span>`).join('')}</div>
+          <div style="display:grid;grid-template-columns:1.4fr 4.4fr 2fr;gap:3px">
+            <span style="height:20px;border-radius:5px;background:var(--kb-key);display:grid;place-items:center;font-size:8.5px;color:var(--kb-key-text)">123</span>
+            <span style="height:20px;border-radius:5px;background:var(--kb-key);display:grid;place-items:center;font-size:8.5px;color:var(--kb-key-text)">空格</span>
+            <span style="height:20px;border-radius:5px;background:#3d7eff;display:grid;place-items:center;font-size:8.5px;color:#fff">换行</span>
+          </div>
+        </div>
+      </div>`;
+    }
+    if (idx === 1) {
+      return `<div style="display:flex;align-items:center;gap:12px">
+        <div class="lg-surface" style="padding:12px 14px;border-radius:18px;display:flex;align-items:center;gap:8px;font-size:13px;font-weight:600">${icon('sparkles', 18)}清晰结构</div>
+        <div style="color:var(--ol-accent)">${icon('chevR', 16, 2.2)}</div>
+        <div class="lg-surface" style="padding:12px 14px;border-radius:18px;display:flex;align-items:center;gap:8px;font-size:13px;font-weight:600">${icon('translate', 18)}English</div>
+      </div>`;
+    }
+    return `<div style="display:flex;align-items:center;gap:12px">
+      <div class="lg-surface" style="width:52px;height:52px;border-radius:16px;display:grid;place-items:center;color:var(--ol-accent)">${icon('shield', 24)}</div>
+      <div style="text-align:left">
+        <div style="font-size:14px;font-weight:700">端到端加密同步</div>
+        <div style="font-size:11.5px;color:var(--ol-ink-2);margin-top:2px">8 类产品资产跨端安全互通</div>
+      </div>
+    </div>`;
+  }
+
+  // ==================== Page Renderers ====================
+  function renderHome(g) {
+    const slide = HERO_SLIDES[state.heroIdx];
+    const topRightPad = g.innerCam && !g.railEdge ? 'padding-right:108px;' : '';
+    const shortcuts = [
+      { id: 'voice', title: '语音设置', icon: 'mic', action: 'toast:语音设置（Apple 系统语音 / SenseVoice）' },
+      { id: 'kb', title: '键盘设置', icon: 'keyboard', action: 'page:keyboard-detail' },
+      { id: 'typing', title: '打字设置', icon: 'pencil', action: 'toast:打字设置（中文全拼 / 智能标点）' },
+      { id: 'install', title: '试用官方全宽键盘', icon: 'keyboardPlus', action: 'page:keyboard-dictation' }
+    ];
+    const heroCard = `<div class="ol-card">
+      <div class="hero-stage">${renderHeroArtwork(state.heroIdx)}</div>
+      <div class="hero-footer">
+        <div>
+          <h3 class="hero-title">${slide.title}</h3>
+          <p class="hero-sub">${slide.sub}</p>
+        </div>
+        <div class="hero-dots" role="tablist" aria-label="画报切换">
+          ${HERO_SLIDES.map((_, i) => `<button class="hero-dot ${i === state.heroIdx ? 'active' : ''}" data-hero-dot="${i}" aria-label="第 ${i + 1} 张"></button>`).join('')}
+        </div>
+      </div>
+    </div>`;
+    const shortcutBlock = `<div>
+      <div class="ol-section-head">设置快捷入口</div>
+      <div class="shortcut-grid">
+        ${shortcuts.map(s => `<button class="ol-card shortcut-card" data-home-act="${s.action}">
+          <span class="sc-ico">${icon(s.icon, 23, 1.85)}</span>
+          <span class="shortcut-foot">${s.title}${icon('chevR', 12, 2.2)}</span>
+        </button>`).join('')}
+      </div>
+    </div>`;
+
+    let bodyHTML = '';
+    if (g.hasVDiv) {
+      bodyHTML = `<div style="display:grid;grid-template-columns:${g.vLeftW - g.pagePad * 2}px ${g.division.w + g.pagePad * 2}px 1fr;gap:0;align-items:start">
+        <div>${heroCard}</div>
+        <div></div>
+        <div>${shortcutBlock}</div>
+      </div>`;
+    } else if (g.hasHDiv) {
+      const topH = g.division.y - g.safeTopEffective - 58;
+      bodyHTML = `<div style="display:flex;flex-direction:column;height:100%">
+        <div style="height:${topH}px;overflow-y:auto;padding-bottom:12px">${heroCard}</div>
+        <div style="height:${g.division.h}px;flex-shrink:0"></div>
+        <div style="flex:1;overflow-y:auto;padding-top:10px">${shortcutBlock}</div>
+      </div>`;
+    } else {
+      bodyHTML = `<div class="ol-content-center"><div class="home-grid ${g.usesTwoCol ? 'two-col' : ''}">${heroCard}${shortcutBlock}</div></div>`;
+    }
+
+    // Zero manual refresh buttons anywhere — purely state-driven read-only status indicator
+    return `
+      <div class="ol-header-row" style="${topRightPad}${g.hasVDiv ? `width:${g.vLeftW}px;` : ''}">
+        <div class="ol-header-brand">
+          <div class="ol-brand-circle lg-surface">${brandLogoSVG(24)}</div>
+          <h1 class="ol-title">OpenLess</h1>
+        </div>
+        <span class="reactive-state-pill" aria-live="polite" title="状态驱动自动更新（无手动刷新按钮）">
+          <span class="reactive-dot"></span>
+          <span>${esc(state.syncStatusText)}</span>
+        </span>
+      </div>
+      <div class="ol-scroll">${bodyHTML}</div>
+    `;
+  }
+
+  function renderVocab(g) {
+    const list = state.samples ? state.words : [];
+    const q = state.vocabQuery.trim().toLowerCase();
+    const filtered = list.filter(w => {
+      if (state.vocabSource !== 'all' && w.src !== state.vocabSource) return false;
+      return !q || w.phrase.toLowerCase().includes(q);
+    });
+    const topRightPad = g.innerCam && !g.railEdge ? 'padding-right:108px;' : '';
+    const searchMaxW = g.hasVDiv ? `${g.vLeftW - g.pagePad * 2}px` : '1080px';
+    const selMode = state.vocabSelectionMode;
+
+    const renderCard = w => {
+      const checked = state.selectedWords.includes(w.id);
+      return `<button class="ol-card word-card clickable ${w.enabled ? '' : 'disabled'}" data-word-card="${w.id}" style="width:100%;text-align:left">
+        <div style="display:flex;align-items:center;gap:12px;min-width:0">
+          ${selMode ? `<span class="select-ring ${checked ? 'checked' : ''}">${icon('check', 12, 2.6)}</span>` : ''}
+          <div style="min-width:0">
+            <div><span class="word-phrase">${esc(w.phrase)}</span>${w.src === 'learned' ? '<span class="word-badge">自动添加</span>' : ''}</div>
+            <div class="word-meta">${w.hits ? `使用次数 ${w.hits} · ` : ''}${selMode ? '点按勾选' : '点按切换启停（自动同步词库）'}</div>
+          </div>
+        </div>
+        <span class="word-status">${w.enabled ? '已启用' : '已停用'}</span>
+      </button>`;
+    };
+
+    let listHTML = '';
+    if (!filtered.length) {
+      listHTML = `<div class="ol-empty" style="${g.hasVDiv ? `width:${g.vLeftW - g.pagePad * 2}px;` : ''}">
+        ${icon('book', 32, 1.7)}
+        <strong>${q || state.vocabSource !== 'all' ? '没有匹配的词条' : '还没有词条'}</strong>
+        <p>${q || state.vocabSource !== 'all' ? '试试其他来源筛选或搜索词。' : '点击独立 + 按钮，在 Liquid Glass 菜单中选择「添加新词」。'}</p>
+        ${q || state.vocabSource !== 'all' ? `<button class="ol-primary-btn" data-vocab-filter="all">显示所有词条</button>` : `<button class="ol-primary-btn" data-open-modal="addWord">添加词条</button>`}
+      </div>`;
+    } else if (g.hasVDiv) {
+      const leftItems = filtered.filter((_, i) => i % 2 === 0);
+      const rightItems = filtered.filter((_, i) => i % 2 === 1);
+      listHTML = `<div style="display:grid;grid-template-columns:${g.vLeftW - g.pagePad * 2}px ${g.division.w + g.pagePad * 2}px 1fr;align-items:start">
+        <div class="cards-grid">${leftItems.map(renderCard).join('')}</div>
+        <div></div>
+        <div class="cards-grid">${rightItems.map(renderCard).join('')}</div>
+      </div>`;
+    } else {
+      listHTML = `<div class="ol-content-center"><div class="cards-grid ${g.usesTwoCol ? 'cols-2' : ''}">${filtered.map(renderCard).join('')}</div></div>`;
+    }
+
+    const filterLabel = state.vocabSource === 'learned' ? '仅自动添加' : (state.vocabSource === 'manual' ? '仅手动添加' : '');
+    const headerTrailing = g.railEdge
+      ? '' // On iPhone Duo vertical rail postures, Vocabulary `···` moves into the right/left vertical rail blank space!
+      : (selMode
+          ? `<button class="kb-tool-pill lg-surface" data-exit-vocab-sel style="font-weight:600;color:var(--ol-accent)">完成</button>`
+          : `<button class="ol-icon-btn ${state.pageMenuOpen === 'vocab' ? 'rail-tool-btn active' : 'lg-surface'}" data-toggle-pagemenu="vocab" aria-label="词典管理" aria-expanded="${state.pageMenuOpen === 'vocab'}">${icon('more', 19)}</button>`);
+
+    const dockBottom = g.railEdge ? 16 : 92;
+    const selectionBar = selMode ? `<div class="selection-dock" style="bottom:${dockBottom}px;${g.hasVDiv ? `width:${g.vLeftW - 32}px;` : ''}">
+      <div class="selection-dock-inner lg-panel">
+        <span>已选 ${state.selectedWords.length} 项</span>
+        <button class="selection-del-btn" data-vocab-batch-del ${state.selectedWords.length ? '' : 'disabled'}>删除所选</button>
+      </div>
+    </div>` : '';
+
+    // CRITICAL USER RULE: Vocabulary `···` moves to Duo right rail blank space,
+    // while Vocabulary search bar (`搜索词条`) STAYS in its exact original position at the top of Vocabulary content!
+    return `
+      <div class="ol-header-row" style="${topRightPad}${g.hasVDiv ? `width:${g.vLeftW}px;` : ''}">
+        <div style="display:flex;align-items:center;gap:8px;min-width:0">
+          <h1 class="ol-title">${selMode ? '选择词条' : '词典'}</h1>
+          ${filterLabel ? `<button class="filter-chip" data-vocab-filter="all" title="清除筛选">${filterLabel} ${icon('xmark', 10, 2.4)}</button>` : ''}
+        </div>
+        ${headerTrailing}
+      </div>
+      <div style="padding:0 var(--page-pad) 10px;${g.hasVDiv ? `width:${g.vLeftW}px;` : ''}">
+        <div class="ol-search-pill lg-surface" style="max-width:${searchMaxW}">
+          ${icon('search', 16)}
+          <input id="vocabSearchInput" type="search" placeholder="搜索词条" value="${esc(state.vocabQuery)}" aria-label="搜索词条">
+          ${state.vocabQuery ? `<button class="ol-clear-mini" data-clear-vocab aria-label="清空">${icon('xmark', 11, 2.4)}</button>` : ''}
+        </div>
+      </div>
+      <div class="ol-scroll" style="${selMode ? `padding-bottom:${dockBottom + 62}px;` : ''}">${listHTML}</div>
+      ${selectionBar}
+    `;
+  }
+
+  function renderStyles(g) {
+    const topRightPad = g.innerCam && !g.railEdge ? 'padding-right:108px;' : '';
+    const selMode = state.stylesSelectionMode;
+    const packs = state.samples ? state.styles : state.styles.filter(s => s.builtin);
+
+    const renderCard = st => {
+      const active = state.activeStyle === st.id;
+      const checked = state.selectedStyles.includes(st.id);
+      const meta = [st.version, st.author, st.builtin ? '内置保底' : ''].filter(Boolean).join(' · ');
+      if (selMode) {
+        return `<button class="ol-card style-card clickable ${active ? 'active' : ''}" data-style-select="${st.id}" style="width:100%;text-align:left;opacity:${st.builtin ? 0.62 : 1}">
+          ${st.builtin
+            ? `<span class="word-badge" style="margin-left:0">内置</span>`
+            : `<span class="select-ring ${checked ? 'checked' : ''}">${icon('check', 12, 2.6)}</span>`}
+          <div class="style-ico-box">${icon(st.id === 'raw' ? 'doc' : 'sparkles', 18)}</div>
+          <div style="min-width:0;flex:1">
+            <div class="style-name">${esc(st.name)}</div>
+            <div class="style-meta">${esc(st.builtin ? '内置「原文」风格不可删除' : meta)}</div>
+          </div>
+        </button>`;
+      }
+      return `<div class="ol-card style-card ${active ? 'active' : ''}">
+        <div class="style-ico-box">${icon(st.id === 'raw' ? 'doc' : 'sparkles', 18)}</div>
+        <div style="min-width:0;flex:1">
+          <div class="style-name">${esc(st.name)}</div>
+          <div class="style-meta">${esc(meta)}</div>
+        </div>
+        ${active
+          ? `<span class="style-active-tag">当前风格${icon('checkCircle', 15, 2.1)}</span>`
+          : `<button class="style-use-btn lg-surface" data-use-style="${st.id}">使用</button>`}
+      </div>`;
+    };
+
+    let listHTML = '';
+    if (g.hasVDiv) {
+      const leftItems = packs.filter((_, i) => i % 2 === 0);
+      const rightItems = packs.filter((_, i) => i % 2 === 1);
+      listHTML = `<div style="display:grid;grid-template-columns:${g.vLeftW - g.pagePad * 2}px ${g.division.w + g.pagePad * 2}px 1fr;align-items:start">
+        <div class="cards-grid">${leftItems.map(renderCard).join('')}</div>
+        <div></div>
+        <div class="cards-grid">${rightItems.map(renderCard).join('')}</div>
+      </div>`;
+    } else {
+      const colClass = g.usableW >= 900 ? 'cols-3' : (g.usesTwoCol ? 'cols-2' : '');
+      listHTML = `<div class="ol-content-center"><div class="cards-grid ${colClass}">${packs.map(renderCard).join('')}</div></div>`;
+    }
+
+    // On Duo vertical rail postures, Styles top-right controls (`选择风格` + `风格市场`) move into the vertical rail blank space!
+    const headerTrailing = g.railEdge
+      ? ''
+      : (selMode
+          ? `<button class="kb-tool-pill lg-surface" data-exit-styles-sel style="font-weight:600;color:var(--ol-accent)">完成</button>`
+          : `<div class="ol-pill-group lg-surface">
+              <button class="ol-icon-btn" data-enter-styles-sel aria-label="选择风格" title="选择风格">${icon('checkCircle', 18)}</button>
+              <button class="ol-icon-btn" data-home-act="page:style-market" aria-label="风格市场" title="风格市场">${icon('grid', 17)}</button>
+            </div>`);
+
+    const dockBottom = g.railEdge ? 16 : 92;
+    const selectionBar = selMode ? `<div class="selection-dock" style="bottom:${dockBottom}px;${g.hasVDiv ? `width:${g.vLeftW - 32}px;` : ''}">
+      <div class="selection-dock-inner lg-panel">
+        <span>已选 ${state.selectedStyles.length} 个自定义风格</span>
+        <button class="selection-del-btn" data-styles-batch-del ${state.selectedStyles.length ? '' : 'disabled'}>卸载所选</button>
+      </div>
+    </div>` : '';
+
+    return `
+      <div class="ol-header-row" style="${topRightPad}${g.hasVDiv ? `width:${g.vLeftW}px;` : ''}">
+        <h1 class="ol-title">${selMode ? '选择风格' : '风格'}</h1>
+        ${headerTrailing}
+      </div>
+      <div class="ol-scroll" style="${selMode ? `padding-bottom:${dockBottom + 62}px;` : ''}">${listHTML}</div>
+      ${selectionBar}
+    `;
+  }
+
+  function renderStyleMarket(g) {
+    const q = state.marketQuery.trim().toLowerCase();
+    const list = MARKET_STYLES.filter(m => !q || m.name.toLowerCase().includes(q) || m.desc.toLowerCase().includes(q) || m.author.toLowerCase().includes(q));
+    const renderMarketCard = m => {
+      const installed = state.styles.some(s => s.id === m.id);
+      return `<div class="ol-card style-card ${installed ? 'active' : ''}">
+        <div class="style-ico-box">${icon('sparkles', 18)}</div>
+        <div style="min-width:0;flex:1">
+          <div class="style-name">${esc(m.name)}</div>
+          <div class="style-meta">${esc(m.version)} · ${esc(m.author)} · ${esc(m.desc)}</div>
+        </div>
+        ${installed
+          ? `<span class="style-active-tag">已安装${icon('checkCircle', 15, 2.1)}</span>`
+          : `<button class="style-use-btn lg-surface" data-install-style="${m.id}" style="color:var(--ol-accent)">安装</button>`}
+      </div>`;
+    };
+
+    let bodyHTML = '';
+    if (!list.length) {
+      bodyHTML = `<div class="ol-empty">${icon('grid', 32)}<strong>没有匹配的风格包</strong><p>试试其他关键词（结果随输入实时状态驱动过滤）。</p></div>`;
+    } else if (g.hasVDiv) {
+      const leftItems = list.filter((_, i) => i % 2 === 0);
+      const rightItems = list.filter((_, i) => i % 2 === 1);
+      bodyHTML = `<div style="display:grid;grid-template-columns:${g.vLeftW - g.pagePad * 2}px ${g.division.w + g.pagePad * 2}px 1fr;align-items:start">
+        <div class="cards-grid">${leftItems.map(renderMarketCard).join('')}</div>
+        <div></div>
+        <div class="cards-grid">${rightItems.map(renderMarketCard).join('')}</div>
+      </div>`;
+    } else {
+      const colClass = g.usableW >= 900 ? 'cols-3' : (g.usesTwoCol ? 'cols-2' : '');
+      bodyHTML = `<div class="ol-content-center"><div class="cards-grid ${colClass}">${list.map(renderMarketCard).join('')}</div></div>`;
+    }
+
+    const searchBottom = g.railEdge ? 14 : 90;
+    const searchWidthStyle = g.hasVDiv ? `width:${g.vLeftW - 32}px;justify-content:flex-start;` : '';
+    return `
+      <div class="ol-header-row" style="${g.hasVDiv ? `width:${g.vLeftW}px;` : ''}">
+        <div style="display:flex;align-items:center;gap:8px">
+          ${g.railEdge ? '' : `<button class="ol-icon-btn lg-surface" data-home-act="page:styles" aria-label="返回风格">${icon('chevL', 18)}</button>`}
+          <h1 class="ol-title" style="font-size:26px">风格市场</h1>
+        </div>
+      </div>
+      <div class="ol-scroll" style="padding-bottom:${searchBottom + 66}px">${bodyHTML}</div>
+      <div class="bottom-search-dock" style="bottom:${searchBottom}px;${searchWidthStyle}">
+        <div class="ol-search-pill lg-surface" style="max-width:560px;height:48px">
+          ${icon('search', 17)}
+          <input id="marketSearchInput" type="search" placeholder="搜索风格市场" value="${esc(state.marketQuery)}" aria-label="搜索风格市场">
+          ${state.marketQuery ? `<button class="ol-clear-mini" data-clear-market aria-label="清空">${icon('xmark', 11, 2.4)}</button>` : ''}
+        </div>
+      </div>
+    `;
+  }
+
+  function renderSettingsCatalogGroups(g, isSplitCatalog = false) {
+    const q = state.settingsQuery.trim().toLowerCase();
+    const match = txt => !q || txt.toLowerCase().includes(q);
+    const showAccount = match('账户与同步 github e2ee 云同步 appergb 状态驱动');
+    const groups = [
+      {
+        id: 'input', title: '输入与文字', rows: [
+          { id: 'voice', title: '语音识别', val: '系统语音', icon: 'waveform', kw: '语音 voice sensevoice apple', action: 'toast:语音识别（Apple 系统语音 / SenseVoice 229 MB）' },
+          { id: 'keyboard', title: '键盘', val: `${state.kbHeight}%`, icon: 'keyboard', kw: '键盘 keyboard 高度 预览 dictus 全宽', action: 'page:keyboard-detail', selected: state.page === 'keyboard-detail' },
+          { id: 'typing', title: '默认打字布局', val: '中文全拼', icon: 'sliders', kw: '打字 typing 拼音 模糊音', action: 'toast:打字设置（中文全拼 / 句首大写 / 智能标点）' }
+        ]
+      },
+      {
+        id: 'pref', title: '界面语言与外观', rows: [
+          { id: 'appearance', title: '界面语言与外观', val: state.dark ? '深色' : '浅色', icon: 'brush', kw: '语言 外观 深色 浅色 主题', action: 'toggleTheme' },
+          { id: 'dev', title: '开发者模式', val: '传统处理', icon: 'braces', kw: '开发者 api llm asr omni', action: 'toast:开发者模式（配置变更自动同步，无手动刷新按钮）' }
+        ]
+      },
+      {
+        id: 'about', title: '关于', rows: [
+          { id: 'help', title: '帮助中心', val: '', icon: 'help', kw: '帮助 引导', action: 'toast:帮助中心' },
+          { id: 'privacy', title: '数据与认证', val: '', icon: 'shield', kw: '隐私 安全', action: 'toast:数据与认证（本地优先 + 8 类 E2EE 白名单自动同步）' },
+          { id: 'license', title: '开源许可', val: '', icon: 'doc', kw: '开源 license', action: 'toast:开源许可' }
+        ]
+      }
+    ];
+
+    const accountHTML = showAccount ? `<div class="ol-group">
+      <button class="ol-card account-hero clickable" data-home-act="toast:账户与同步（状态驱动自动增量同步，无手动刷新按钮）" style="text-align:left;width:100%">
+        <span class="account-avatar">${icon('person', 26)}</span>
+        <div style="min-width:0;flex:1">
+          <div style="font-size:16.5px;font-weight:650">${state.samples ? 'appergb' : '账户与同步'}</div>
+          <div style="font-size:12.5px;color:var(--ol-ink-2);margin-top:3px">${state.samples ? esc(state.syncStatusText) : '账号登录与端到端加密自动同步'}</div>
+        </div>
+        <span style="color:var(--ol-ink-3)">${icon('chevR', 13)}</span>
+      </button>
+    </div>` : '';
+
+    const renderGroup = grp => {
+      const rows = grp.rows.filter(r => match(`${r.title} ${r.val} ${r.kw}`));
+      if (!rows.length) return '';
+      return `<div class="ol-group">
+        <div class="ol-section-head">${grp.title}</div>
+        <div class="ol-card">
+          ${rows.map(r => `<button class="ol-row clickable ${isSplitCatalog && r.selected ? 'selected' : ''}" data-home-act="${r.action}">
+            <span class="ol-row-left">${icon(r.icon, 20)}<span>${r.title}</span></span>
+            <span class="ol-row-right">${r.val ? `<span>${esc(r.val)}</span>` : ''}${icon('chevR', 13)}</span>
+          </button>`).join('')}
+        </div>
+      </div>`;
+    };
+
+    const leftHTML = accountHTML + renderGroup(groups[0]);
+    const rightHTML = renderGroup(groups[1]) + renderGroup(groups[2]) + (q ? '' : `<div style="text-align:center;font-size:11.5px;color:var(--ol-ink-3);padding:4px 0 8px">OpenLess 1.0.0 (29)</div>`);
+
+    if (!leftHTML && !rightHTML) {
+      return `<div class="ol-empty">${icon('search', 30)}<strong>没有匹配的设置项</strong><p>试试搜索「键盘」「语音」或「外观」。</p></div>`;
+    }
+
+    if (isSplitCatalog || q || !g.usesTwoCol) {
+      return leftHTML + rightHTML;
+    }
+    if (g.hasVDiv) {
+      return `<div style="display:grid;grid-template-columns:${g.vLeftW - g.pagePad * 2}px ${g.division.w + g.pagePad * 2}px 1fr;align-items:start">
+        <div>${leftHTML}</div>
+        <div></div>
+        <div>${rightHTML}</div>
+      </div>`;
+    }
+    return `<div class="settings-two-col"><div>${leftHTML}</div><div>${rightHTML}</div></div>`;
+  }
+
+  function renderSettingsHeader(g, availWidth) {
+    const keepTitle = availWidth >= 560;
+    const topRightPad = g.innerCam && !g.railEdge && !g.hasVDiv ? 'padding-right:108px;' : '';
+
+    // CRITICAL USER RULE: On iPhone Duo vertical-rail postures (`g.railEdge`),
+    // Settings search button (`⌕`) moves into the right/left vertical rail blank space!
+    // Clicking `⌕` in the vertical rail expands the search input bar cleanly at the top of Settings
+    // while toggling the rail button into active close (`×`), keeping the title row completely uncluttered!
+    if (g.railEdge) {
+      if (!state.settingsSearchOpen) {
+        return `<div class="ol-header-row" style="${topRightPad}">
+          <h1 class="ol-title">设置</h1>
+        </div>`;
+      }
+      return `<div class="ol-header-row" style="${topRightPad}">
+        ${keepTitle ? '<h1 class="ol-title">设置</h1>' : ''}
+        <div class="ol-search-row" style="justify-content:flex-start">
+          <div class="ol-search-pill lg-surface" style="max-width:${keepTitle ? '420px' : '100%'}">
+            ${icon('search', 16)}
+            <input id="settingsSearchInput" type="search" placeholder="搜索设置项…" value="${esc(state.settingsQuery)}" aria-label="搜索设置项">
+            ${state.settingsQuery ? `<button class="ol-clear-mini" data-clear-ssearch aria-label="清空搜索词">${icon('xmark', 11, 2.4)}</button>` : ''}
+          </div>
+        </div>
+      </div>`;
+    }
+
+    if (!state.settingsSearchOpen) {
+      return `<div class="ol-header-row" style="${topRightPad}">
+        <h1 class="ol-title">设置</h1>
+        <button class="ol-icon-btn lg-surface" data-toggle-ssearch aria-label="搜索设置">${icon('search', 18)}</button>
+      </div>`;
+    }
+    return `<div class="ol-header-row" style="${topRightPad}">
+      ${keepTitle ? '<h1 class="ol-title">设置</h1>' : ''}
+      <div class="ol-search-row">
+        <div class="ol-search-pill lg-surface">
+          ${icon('search', 16)}
+          <input id="settingsSearchInput" type="search" placeholder="搜索设置项…" value="${esc(state.settingsQuery)}" aria-label="搜索设置项">
+          ${state.settingsQuery ? `<button class="ol-clear-mini" data-clear-ssearch aria-label="清空">${icon('xmark', 11, 2.4)}</button>` : ''}
+        </div>
+        <button class="ol-icon-btn lg-surface" data-toggle-ssearch aria-label="关闭搜索">${icon('xmark', 17, 2.2)}</button>
+      </div>
+    </div>`;
+  }
+
+  function renderSettings(g) {
+    const headW = g.hasVDiv ? g.vLeftW : g.usableW;
+    return `
+      <div style="${g.hasVDiv ? `width:${g.vLeftW}px;` : ''}">${renderSettingsHeader(g, headW)}</div>
+      <div class="ol-scroll"><div class="ol-content-center">${renderSettingsCatalogGroups(g, false)}</div></div>
+    `;
+  }
+
+  function renderKeyboardDetailContent(g, detailWidth) {
+    const keyH = Math.round(35 * (state.kbHeight / 100));
+    const isThumb = detailWidth < g.kbFullWidth - 40;
+    const activeStyleName = (state.styles.find(s => s.id === state.activeStyle) || INITIAL_STYLES[3]).name;
+
+    // 1:1 proportional preview reflecting Apple's official full-width edge-to-edge Duo keyboard (zero right-side blank gutter!)
+    let previewBar = '';
+    if (g.hasVDiv) {
+      previewBar = `<div class="dictus-kb" style="border-radius:18px;overflow:hidden;border:0.5px solid var(--ol-border);--kb-key-h:${keyH}px;--kb-pad-x:5px;--kb-col-gap:4px;--kb-row-gap:5px;--kb-pad-b:6px">
+        <div style="display:grid;grid-template-columns:1fr 12px 1fr;align-items:center;height:42px;padding:0 6px">
+          <div style="display:flex;align-items:center;gap:5px">
+            <span class="kb-tool-circle lg-surface" style="width:28px;height:28px">${icon('clipboard', 13)}</span>
+          </div>
+          <div style="height:100%;background:linear-gradient(90deg,transparent,rgba(15,23,42,0.10),transparent)"></div>
+          <div style="display:flex;align-items:center;justify-content:flex-end;gap:5px">
+            <span class="kb-tool-pill lg-surface" style="height:28px;font-size:11px;padding:0 9px">${icon('sparkles', 11)}${esc(activeStyleName)}</span>
+            ${state.kbVoicePos === '顶部工具栏' ? `<span class="kb-mic-capsule" style="width:42px;height:28px">${icon('mic', 13)}</span>` : ''}
+          </div>
+        </div>
+        <div style="display:grid;grid-template-columns:1fr 12px 1fr;padding:2px 6px 4px">
+          <div style="display:flex;flex-direction:column;gap:5px">
+            <div class="kb-row">${'QWERT'.split('').map(k => `<span class="kb-key" style="font-size:12.5px">${k}</span>`).join('')}</div>
+            <div class="kb-row">${'ASDFG'.split('').map(k => `<span class="kb-key" style="font-size:12.5px">${k}</span>`).join('')}</div>
+            <div class="kb-row"><span class="kb-key aux" style="--u:1.4;font-size:12px">⇧</span>${'ZXCV'.split('').map(k => `<span class="kb-key" style="font-size:12.5px">${k}</span>`).join('')}</div>
+            <div class="kb-row"><span class="kb-key aux" style="--u:1.2;font-size:11px">123</span><span class="kb-key aux" style="--u:1.1;font-size:11px">中</span><span class="kb-key aux" style="--u:2.7;font-size:11px">空格</span></div>
+          </div>
+          <div style="background:linear-gradient(90deg,transparent,rgba(15,23,42,0.10),transparent)"></div>
+          <div style="display:flex;flex-direction:column;gap:5px">
+            <div class="kb-row">${'YUIOP'.split('').map(k => `<span class="kb-key" style="font-size:12.5px">${k}</span>`).join('')}</div>
+            <div class="kb-row">${'HJKL'.split('').map(k => `<span class="kb-key" style="font-size:12.5px">${k}</span>`).join('')}</div>
+            <div class="kb-row">${'BNM'.split('').map(k => `<span class="kb-key" style="font-size:12.5px">${k}</span>`).join('')}<span class="kb-key aux" style="--u:1.5">${icon('backspace', 14)}</span></div>
+            <div class="kb-row"><span class="kb-key aux" style="--u:${state.kbVoicePos === '底部按键行' ? 2.1 : 3.1};font-size:11px">空格</span>${state.kbVoicePos === '底部按键行' ? `<span class="kb-key mic-key" style="--u:1.1">${icon('mic', 12)}</span>` : ''}<span class="kb-key ret-key" style="--u:1.8;font-size:11px">换行</span></div>
+          </div>
+        </div>
+      </div>`;
+    } else {
+      previewBar = `<div class="dictus-kb" style="border-radius:18px;overflow:hidden;border:0.5px solid var(--ol-border);--kb-key-h:${keyH}px;--kb-pad-x:6.5px;--kb-col-gap:5px;--kb-row-gap:5px;--kb-pad-b:6px">
+        <div class="dictus-toolbar" style="height:44px">
+          <span class="kb-tool-circle lg-surface" style="width:30px;height:30px">${icon('clipboard', 14)}</span>
+          <span style="flex:1"></span>
+          <span class="kb-tool-pill lg-surface" style="height:30px;font-size:11.5px">${icon('sparkles', 12)}${esc(activeStyleName)}</span>
+          ${state.kbVoicePos === '顶部工具栏' ? `<span class="kb-mic-capsule" style="width:46px;height:30px">${icon('mic', 14)}</span>` : ''}
+        </div>
+        <div class="kb-rows">
+          <div class="kb-row">${'QWERTYUIOP'.split('').map(k => `<span class="kb-key" style="font-size:14px">${k}</span>`).join('')}</div>
+          <div class="kb-row"><span class="kb-spacer"></span>${'ASDFGHJKL'.split('').map(k => `<span class="kb-key" style="font-size:14px">${k}</span>`).join('')}<span class="kb-spacer"></span></div>
+          <div class="kb-row"><span class="kb-key aux" style="--u:1.5">⇧</span>${'ZXCVBNM'.split('').map(k => `<span class="kb-key" style="font-size:14px">${k}</span>`).join('')}<span class="kb-key aux" style="--u:1.5">${icon('backspace', 15)}</span></div>
+          <div class="kb-row">
+            <span class="kb-key aux" style="--u:1.25">123</span>
+            <span class="kb-key aux" style="--u:1.15">中</span>
+            <span class="kb-key aux" style="--u:${state.kbVoicePos === '底部按键行' ? 3.9 : 5.0}">空格</span>
+            ${state.kbVoicePos === '底部按键行' ? `<span class="kb-key mic-key" style="--u:1.5">${icon('mic', 14)}</span>` : ''}
+            <span class="kb-key ret-key" style="--u:2.2">换行</span>
+          </div>
+        </div>
+      </div>`;
+    }
+
+    const controls = `
+      <div class="ol-group" style="margin-top:16px">
+        <div class="ol-section-head">键盘高度</div>
+        <div class="ol-card" style="padding:14px 16px">
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:8px">
+            <span style="font-size:15.5px">高度比例</span>
+            <div style="display:flex;align-items:center;gap:8px">
+              ${state.kbHeight !== 100 ? `<button class="hist-repolish-btn" data-reset-kbh>重置</button>` : ''}
+              <strong style="font-variant-numeric:tabular-nums">${state.kbHeight}%</strong>
+            </div>
+          </div>
+          <input type="range" class="ol-slider" id="kbHeightSlider" min="90" max="120" step="10" value="${state.kbHeight}" aria-label="键盘高度比例">
+          <div style="display:flex;justify-content:space-between;font-size:11px;color:var(--ol-ink-3);font-variant-numeric:tabular-nums">
+            <span>90%</span><span>100%</span><span>110%</span><span>120%</span>
+          </div>
+        </div>
+      </div>
+      <div class="ol-group">
+        <div class="ol-section-head">语音与交互</div>
+        <div class="ol-card">
+          <label class="ol-row plain-sep">
+            <span>语音按钮位置</span>
+            <select class="ol-select" id="kbVoicePosSelect" aria-label="语音按钮位置">
+              ${['顶部工具栏', '底部按键行', '仅长按空格'].map(o => `<option ${state.kbVoicePos === o ? 'selected' : ''}>${o}</option>`).join('')}
+            </select>
+          </label>
+          <label class="ol-row plain-sep">
+            <span>空格键长按</span>
+            <select class="ol-select" id="kbSpaceSelect" aria-label="空格键长按">
+              ${['移动光标', '按住录音'].map(o => `<option ${state.kbSpaceHold === o ? 'selected' : ''}>${o}</option>`).join('')}
+            </select>
+          </label>
+        </div>
+      </div>
+      <div class="ol-group">
+        <div class="ol-section-head">官方全宽贴边键盘与 #1680 试用</div>
+        <div class="ol-card">
+          <button class="ol-row plain-sep clickable" data-home-act="page:keyboard-dictation">
+            <span>试用 100% 贴边全宽键盘（零右侧留白）</span>
+            <span class="ol-row-right">${icon('chevR', 13)}</span>
+          </button>
+        </div>
+      </div>
+    `;
+
+    const previewSection = `<div class="ol-group" style="margin-bottom:0">
+      <div style="display:flex;align-items:center;justify-content:space-between;padding:0 6px 6px;gap:8px">
+        <span class="ol-section-head" style="padding:0">1:1 实时键面预览${isThumb ? ' · 缩略预览' : ''}${g.hasVDiv ? ' · 折痕分体' : ''}</span>
+        <span style="font-size:11.5px;color:var(--ol-ink-3);font-variant-numeric:tabular-nums">全宽 ${g.kbFullWidth} × ${Math.round(52 + 216 * (state.kbHeight / 100))} pt</span>
+      </div>
+      ${previewBar}
+    </div>`;
+
+    if (g.hasHDiv) {
+      const topH = g.division.y - g.safeTopEffective - 58;
+      return `<div style="display:flex;flex-direction:column;height:100%">
+        <div style="height:${topH}px;overflow-y:auto;padding-bottom:10px">${previewSection}</div>
+        <div style="height:${g.division.h}px;flex-shrink:0"></div>
+        <div style="flex:1;overflow-y:auto;padding-top:8px">${controls}</div>
+      </div>`;
+    }
+    return previewSection + controls;
+  }
+
+  function renderKeyboardDetailPage(g) {
+    if (g.canSplitSettings) {
+      const catalogW = g.hasVDiv ? g.vLeftW : Math.round(Math.min(340, Math.max(296, g.usableW * 0.36)));
+      const gapW = g.hasVDiv ? g.division.w : 18;
+      const detailW = g.usableW - catalogW - gapW;
+      return `<div class="split-two-pane" style="grid-template-columns:${catalogW}px ${gapW}px 1fr">
+        <div class="pane-col">
+          ${renderSettingsHeader(g, catalogW)}
+          <div class="ol-scroll">${renderSettingsCatalogGroups(g, true)}</div>
+        </div>
+        <div></div>
+        <div class="pane-col">
+          <div class="ol-header-row">
+            <div style="display:flex;align-items:center;gap:8px">
+              <button class="ol-icon-btn lg-surface" data-home-act="page:settings" aria-label="返回设置目录">${icon('chevL', 18)}</button>
+              <h2 style="margin:0;font-size:22px;font-weight:700">键盘</h2>
+            </div>
+          </div>
+          <div class="ol-scroll">${renderKeyboardDetailContent(g, detailW)}</div>
+        </div>
+      </div>`;
+    }
+
+    return `
+      <div class="ol-header-row">
+        <div style="display:flex;align-items:center;gap:8px">
+          ${g.railEdge ? '' : `<button class="ol-icon-btn lg-surface" data-home-act="page:settings" aria-label="返回设置">${icon('chevL', 18)}</button>`}
+          <h1 class="ol-title" style="font-size:24px">键盘</h1>
+        </div>
+      </div>
+      <div class="ol-scroll"><div class="ol-content-center" style="max-width:680px">${renderKeyboardDetailContent(g, g.usableW)}</div></div>
+    `;
+  }
+
+  function renderHistory(g) {
+    const entries = state.samples ? state.history : [];
+    const q = state.historyQuery.trim().toLowerCase();
+    const selMode = state.historySelectionMode;
+    const filtered = entries.filter(e => {
+      if (state.historyFilter === 'failed' && !e.polishFailed) return false;
+      return !q || e.text.toLowerCase().includes(q) || e.raw.toLowerCase().includes(q);
+    });
+
+    const renderEntry = e => {
+      const checked = state.selectedHistory.includes(e.id);
+      if (selMode) {
+        return `<button class="ol-card hist-card clickable" data-hist-select="${e.id}" style="width:100%;text-align:left;flex-direction:row;align-items:center;gap:12px">
+          <span class="select-ring ${checked ? 'checked' : ''}">${icon('check', 12, 2.6)}</span>
+          <div style="min-width:0;flex:1">
+            <div class="hist-text">${esc(e.text)}</div>
+            <div class="hist-foot" style="margin-top:4px"><span>${e.day} ${e.time} · ${e.style} · ${e.duration}</span></div>
+          </div>
+        </button>`;
+      }
+      return `<div class="ol-card hist-card">
+        <div class="hist-text">${esc(e.text)}</div>
+        <div class="hist-foot">
+          <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
+            <span>${e.day} ${e.time} · ${e.style} · ${e.duration}</span>
+            ${e.polishFailed ? `<span class="hist-pill-warn">${icon('warn', 12)}润色未完成，原文已保留</span>` : ''}
+          </div>
+          ${e.polishFailed ? `<button class="hist-repolish-btn" data-repolish="${e.id}">重新润色</button>` : ''}
+        </div>
+      </div>`;
+    };
+
+    let bodyHTML = '';
+    if (!filtered.length) {
+      bodyHTML = `<div class="ol-empty">${icon('clock', 32)}<strong>${q || state.historyFilter !== 'all' ? '没有匹配记录' : '还没有识别记录'}</strong><p>${q || state.historyFilter !== 'all' ? '试试其他筛选条件或关键词。' : '开始语音听写后，记录将安全保存在本机。'}</p>${state.historyFilter !== 'all' ? `<button class="ol-primary-btn" data-hist-filter="all">显示全部记录</button>` : ''}</div>`;
+    } else if (g.hasVDiv) {
+      const leftItems = filtered.filter((_, i) => i % 2 === 0);
+      const rightItems = filtered.filter((_, i) => i % 2 === 1);
+      bodyHTML = `<div style="display:grid;grid-template-columns:${g.vLeftW - g.pagePad * 2}px ${g.division.w + g.pagePad * 2}px 1fr;align-items:start">
+        <div class="cards-grid">${leftItems.map(renderEntry).join('')}</div>
+        <div></div>
+        <div class="cards-grid">${rightItems.map(renderEntry).join('')}</div>
+      </div>`;
+    } else {
+      bodyHTML = `<div class="ol-content-center"><div class="cards-grid ${g.usesTwoCol ? 'cols-2' : ''}">${filtered.map(renderEntry).join('')}</div></div>`;
+    }
+
+    const searchBottom = g.railEdge ? 14 : 90;
+    const searchWidthStyle = g.hasVDiv ? `width:${g.vLeftW - 32}px;justify-content:flex-start;` : '';
+    const headerTrailing = g.railEdge
+      ? '' // On iPhone Duo vertical rail postures, History `···` moves into the vertical rail Page Toolbar Slot!
+      : (selMode
+          ? `<button class="kb-tool-pill lg-surface" data-exit-hist-sel style="font-weight:600;color:var(--ol-accent)">完成</button>`
+          : `<button class="ol-icon-btn ${state.pageMenuOpen === 'history' ? 'rail-tool-btn active' : 'lg-surface'}" data-toggle-pagemenu="history" aria-label="历史管理" aria-expanded="${state.pageMenuOpen === 'history'}">${icon('more', 19)}</button>`);
+
+    const bottomDock = selMode
+      ? `<div class="selection-dock" style="bottom:${searchBottom}px;${searchWidthStyle}">
+          <div class="selection-dock-inner lg-panel">
+            <span>已选 ${state.selectedHistory.length} 条记录</span>
+            <button class="selection-del-btn" data-hist-batch-del ${state.selectedHistory.length ? '' : 'disabled'}>删除所选</button>
+          </div>
+        </div>`
+      : `<div class="bottom-search-dock" style="bottom:${searchBottom}px;${searchWidthStyle}">
+          <div class="ol-search-pill lg-surface" style="max-width:560px;height:48px">
+            ${icon('search', 17)}
+            <input id="historySearchInput" type="search" placeholder="搜索历史记录" value="${esc(state.historyQuery)}" aria-label="搜索历史记录">
+            ${state.historyQuery ? `<button class="ol-clear-mini" data-clear-hist aria-label="清空">${icon('xmark', 11, 2.4)}</button>` : ''}
+          </div>
+        </div>`;
+
+    return `
+      <div class="ol-header-row" style="${g.hasVDiv ? `width:${g.vLeftW}px;` : ''}">
+        <div style="display:flex;align-items:center;gap:8px">
+          ${g.railEdge ? '' : `<button class="ol-icon-btn lg-surface" data-home-act="page:home" aria-label="返回">${icon('chevL', 18)}</button>`}
+          <h1 class="ol-title" style="font-size:26px">${selMode ? '选择记录' : '历史'}</h1>
+          ${state.historyFilter === 'failed' ? `<button class="filter-chip" data-hist-filter="all">仅看未完成 ${icon('xmark', 10, 2.4)}</button>` : ''}
+        </div>
+        ${headerTrailing}
+      </div>
+      <div class="ol-scroll" style="padding-bottom:${searchBottom + 66}px">${bodyHTML}</div>
+      ${bottomDock}
+    `;
+  }
+
+  // ==================== Apple Official iPhone Duo 100% Full-Width Docked Keyboard ====================
+  function renderKeyboardDictationDemo(g) {
+    const mode = state.dictationMode;
+    const activeStyleName = (state.styles.find(s => s.id === state.activeStyle) || INITIAL_STYLES[3]).name;
+    const scaleFactor = state.kbHeight / 100;
+
+    // Posture-authentic Apple official iPhone Duo keyplane geometry (100% edge-to-edge full width, ZERO right-side blank gutter!)
+    const isWideInner = g.posture.id === 'inner-landscape' || g.posture.id === 'inner-portrait';
+    const isPhone = g.posture.id === 'phone';
+    const baseKeyH = g.hasHDiv
+      ? 52
+      : (g.posture.id === 'inner-portrait'
+          ? 46
+          : (g.posture.id === 'inner-landscape' || g.hasVDiv ? 43 : (isPhone ? 42 : 41)));
+    const keyH = Math.round(baseKeyH * scaleFactor);
+    const padX = g.posture.id === 'inner-landscape' ? 10 : (g.posture.id === 'inner-portrait' || g.hasHDiv || g.hasVDiv ? 8 : 6.5);
+    const colGap = isWideInner || g.hasHDiv ? 6.5 : 5.5;
+    const rowGap = g.hasHDiv ? 10 : (isWideInner ? 8.5 : 7.5);
+    const padB = isPhone ? 10 : (g.hasHDiv ? 14 : 8);
+
+    const kbWidthNote = `官方贴边全宽 ${g.kbFullWidth} pt · 对称边距 ${padX}pt · 零右侧留白`;
+    const draftBanner = mode === 'polishFailed'
+      ? `<div class="kb-draft-banner">
+          <strong>#1680 可恢复态（isBusy = false，绝不阻塞新录音）</strong>
+          <span>已保留原文：「${esc(state.failedRawText)}」</span>
+          <span style="color:var(--ol-ink-3)">${esc(state.failedReason)}</span>
+        </div>`
+      : '';
+
+    const renderFullToolbar = () => {
+      if (mode === 'recording') {
+        return `<div class="kb-rec-overlay">
+          <button class="kb-rec-action lg-surface" data-dict-act="cancel" aria-label="取消录音">${icon('xmark', 16, 2.2)}</button>
+          <div class="kb-wave-pill lg-surface">
+            <div class="kb-wave-bars">
+              ${waveHeights.map(h => `<span class="kb-wave-bar" style="height:${state.reducedMotion ? 10 : h}px"></span>`).join('')}
+            </div>
+            <span class="kb-rec-timer">${formatTimer(state.recSeconds)}</span>
+          </div>
+          <button class="kb-rec-action confirm lg-surface" data-dict-act="confirm" aria-label="完成并转写">${icon('check', 17, 2.5)}</button>
+        </div>`;
+      }
+      if (mode === 'polishFailed') {
+        return `<div class="kb-recovery-strip">
+          <span class="kb-recov-badge">${icon('warn', 13)}润色失败 · 原文已保留</span>
+          <span style="flex:1"></span>
+          <button class="kb-recov-btn primary" data-dict-act="retryPolish">重试润色</button>
+          <button class="kb-recov-btn secondary lg-surface" data-dict-act="insertRaw">插入原文</button>
+          <button class="kb-recov-close lg-surface" data-dict-act="dismissFail" aria-label="取消恢复">${icon('xmark', 14, 2.2)}</button>
+        </div>`;
+      }
+      if (mode === 'retrying') {
+        return `<div class="kb-recovery-strip">
+          <span class="kb-tool-pill lg-surface" style="flex:1;justify-content:center;color:var(--ol-accent);font-weight:600">${icon('sparkles', 14)}正在基于已保留原文重试润色…</span>
+        </div>`;
+      }
+      return `
+        <button class="kb-tool-circle lg-surface" data-toast="已打开离线剪贴板历史" aria-label="剪贴板">${icon('clipboard', 15)}</button>
+        ${state.lastInsertedLen > 0 ? `<button class="kb-tool-pill lg-surface" data-dict-act="undo">${icon('undo', 13)}撤销</button>` : ''}
+        <span style="flex:1"></span>
+        <button class="kb-tool-pill lg-surface" data-toast="当前润色风格：${esc(activeStyleName)}">${icon('sparkles', 13)}${esc(activeStyleName)}</button>
+        ${state.kbVoicePos !== '仅长按空格' ? `<button class="kb-mic-capsule" data-dict-act="startRec" aria-label="开始语音听写">${icon('mic', 17)}</button>` : ''}
+      `;
+    };
+
+    // Half-Open Vertical Division (.division): 100% Full Edge-to-Edge Width + Central Crease-Avoidance Split!
+    if (g.hasVDiv) {
+      const leftW = g.division.x;
+      const gapW = g.division.w;
+      let splitToolbarLeft = '';
+      let splitToolbarRight = '';
+      if (mode === 'recording') {
+        splitToolbarLeft = `
+          <button class="kb-rec-action lg-surface" data-dict-act="cancel" aria-label="取消录音">${icon('xmark', 16, 2.2)}</button>
+          <span class="kb-tool-pill lg-surface" style="color:var(--ol-dictus-blue);font-weight:600">${icon('mic', 13)}录音中 · ${formatTimer(state.recSeconds)}</span>
+        `;
+        splitToolbarRight = `
+          <div class="kb-wave-pill lg-surface" style="flex:1">
+            <div class="kb-wave-bars">
+              ${waveHeights.slice(0, 20).map(h => `<span class="kb-wave-bar" style="height:${state.reducedMotion ? 10 : h}px"></span>`).join('')}
+            </div>
+          </div>
+          <button class="kb-rec-action confirm lg-surface" data-dict-act="confirm" aria-label="完成并转写">${icon('check', 17, 2.5)}</button>
+        `;
+      } else if (mode === 'polishFailed') {
+        splitToolbarLeft = `<span class="kb-recov-badge">${icon('warn', 13)}润色失败 · 原文已安全保留</span>`;
+        splitToolbarRight = `
+          <span style="flex:1"></span>
+          <button class="kb-recov-btn primary" data-dict-act="retryPolish">重试润色</button>
+          <button class="kb-recov-btn secondary lg-surface" data-dict-act="insertRaw">插入原文</button>
+          <button class="kb-recov-close lg-surface" data-dict-act="dismissFail" aria-label="取消恢复">${icon('xmark', 14, 2.2)}</button>
+        `;
+      } else if (mode === 'retrying') {
+        splitToolbarLeft = `<span class="kb-tool-pill lg-surface" style="color:var(--ol-accent);font-weight:600">${icon('sparkles', 14)}正在重试润色…</span>`;
+        splitToolbarRight = `<span style="flex:1"></span><span class="kb-tool-pill lg-surface">请稍候</span>`;
+      } else {
+        splitToolbarLeft = `
+          <button class="kb-tool-circle lg-surface" data-toast="已打开离线剪贴板历史" aria-label="剪贴板">${icon('clipboard', 15)}</button>
+          ${state.lastInsertedLen > 0 ? `<button class="kb-tool-pill lg-surface" data-dict-act="undo">${icon('undo', 13)}撤销</button>` : ''}
+        `;
+        splitToolbarRight = `
+          <span style="flex:1"></span>
+          <button class="kb-tool-pill lg-surface" data-toast="当前润色风格：${esc(activeStyleName)}">${icon('sparkles', 13)}${esc(activeStyleName)}</button>
+          <button class="kb-mic-capsule" data-dict-act="startRec" aria-label="开始语音听写">${icon('mic', 17)}</button>
+        `;
+      }
+
+      return `<div style="display:flex;flex-direction:column;height:100%;width:100%">
+        <div style="flex:1;display:grid;grid-template-columns:${leftW}px ${gapW}px 1fr;min-height:0;overflow:hidden">
+          <div class="host-chat-stage">
+            <div class="host-chat-nav">
+              <div style="display:flex;align-items:center;gap:8px">
+                <button class="kb-dismiss-pill" data-home-act="page:keyboard-detail">${icon('chevL', 13, 2.3)}收起键盘</button>
+                <strong style="font-size:15.5px">宿主备忘录</strong>
+              </div>
+            </div>
+            <div class="host-chat-body">
+              <div class="chat-bubble in">iPhone Duo 半开竖向折痕下，键盘如何避免右侧留白且不压折痕？</div>
+              <div class="chat-bubble out">侧栏随 UIKeyboardLayoutGuide 自动退让，键盘 100% 铺满 951pt 全宽，并沿中轴 .division 对称分体避让。</div>
+            </div>
+          </div>
+          <div></div>
+          <div class="host-chat-stage">
+            <div class="host-chat-nav" style="justify-content:flex-end">
+              <span style="font-size:11px;color:var(--ol-ink-3);font-variant-numeric:tabular-nums">全宽 ${g.kbFullWidth}pt · 中轴 .division 分体避让</span>
+            </div>
+            <div style="flex:1;display:flex;flex-direction:column;justify-content:flex-end;padding-top:12px">
+              ${draftBanner}
+              <div class="host-composer">
+                <div class="composer-text">${esc(state.composerText)}<span class="composer-caret"></span></div>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div class="dictus-kb" style="--kb-key-h:${keyH}px;--kb-pad-x:${padX}px;--kb-col-gap:${colGap}px;--kb-row-gap:${rowGap}px;--kb-pad-b:10px">
+          <div class="dictus-split-band" style="grid-template-columns:${leftW}px ${gapW}px 1fr;height:52px">
+            <div style="display:flex;align-items:center;gap:6px;padding:0 ${padX}px">${splitToolbarLeft}</div>
+            <div></div>
+            <div style="display:flex;align-items:center;gap:6px;padding:0 ${padX}px">${splitToolbarRight}</div>
+          </div>
+          <div class="dictus-split-band" style="grid-template-columns:${leftW}px ${gapW}px 1fr;align-items:start">
+            <div class="kb-rows">
+              <div class="kb-row">${'qwert'.split('').map(k => `<button class="kb-key" data-kb-key="${k}">${k.toUpperCase()}</button>`).join('')}</div>
+              <div class="kb-row"><span style="flex:0.25 1 0"></span>${'asdfg'.split('').map(k => `<button class="kb-key" data-kb-key="${k}">${k.toUpperCase()}</button>`).join('')}</div>
+              <div class="kb-row"><button class="kb-key aux" style="--u:1.45" data-kb-key="shift">⇧</button>${'zxcv'.split('').map(k => `<button class="kb-key" data-kb-key="${k}">${k.toUpperCase()}</button>`).join('')}</div>
+              <div class="kb-row">
+                <button class="kb-key aux" style="--u:1.25" data-toast="已切换数字与标点页">123</button>
+                <button class="kb-key aux" style="--u:1.2" data-toast="已切换中/英离线输入引擎">中</button>
+                <button class="kb-key aux" style="--u:3.4" data-kb-key="space">空格</button>
+              </div>
+            </div>
+            <div></div>
+            <div class="kb-rows">
+              <div class="kb-row">${'yuiop'.split('').map(k => `<button class="kb-key" data-kb-key="${k}">${k.toUpperCase()}</button>`).join('')}</div>
+              <div class="kb-row">${'hjkl'.split('').map(k => `<button class="kb-key" data-kb-key="${k}">${k.toUpperCase()}</button>`).join('')}<span style="flex:0.45 1 0"></span></div>
+              <div class="kb-row">${'bnm'.split('').map(k => `<button class="kb-key" data-kb-key="${k}">${k.toUpperCase()}</button>`).join('')}<button class="kb-key aux" style="--u:1.55" data-kb-key="back">${icon('backspace', 17)}</button></div>
+              <div class="kb-row">
+                <button class="kb-key aux" style="--u:3.5" data-kb-key="space">空格</button>
+                <button class="kb-key ret-key" style="--u:2.2" data-kb-key="ret">发送</button>
+              </div>
+            </div>
+          </div>
+          <div class="kb-home-bar" aria-hidden="true"></div>
+        </div>
+      </div>`;
+    }
+
+    const hostTopRightPad = g.innerCam ? 'padding-right:112px;' : '';
+    const hostArea = `<div class="host-chat-stage">
+      <div class="host-chat-nav" style="${hostTopRightPad}">
+        <div style="display:flex;align-items:center;gap:8px;min-width:0">
+          <button class="kb-dismiss-pill" data-home-act="page:keyboard-detail">${icon('chevL', 13, 2.3)}收起键盘</button>
+          <strong style="font-size:15.5px;white-space:nowrap">宿主输入框 · 备忘录</strong>
+        </div>
+        <span style="font-size:11px;color:var(--ol-ink-3);font-variant-numeric:tabular-nums;white-space:nowrap">${kbWidthNote}</span>
+      </div>
+      <div class="host-chat-body">
+        <div class="chat-bubble in">对标 Apple 官方 iPhone Duo 键盘实现后，键盘右侧的大块空白彻底消除了吗？</div>
+        <div class="chat-bubble out">已彻底修复：系统键盘弹起时侧边竖栏自动退让，键面按 inputView.bounds.width 100% 贴边全宽排布（废除 UIScreen.main 与 sideInset=72）。</div>
+      </div>
+      ${draftBanner}
+      <div class="host-composer">
+        <div class="composer-text">${esc(state.composerText)}<span class="composer-caret"></span></div>
+      </div>
+    </div>`;
+
+    const wideModifierU = isWideInner ? 1.65 : 1.5;
+    const candidateStrip = g.hasHDiv ? `<div class="kb-candidate-strip">
+      ${['iPhone Duo', '全宽贴边键盘', 'Liquid Glass', '状态驱动更新'].map(phrase => `<button class="kb-cand-chip" data-kb-phrase="${phrase}">${phrase}</button>`).join('')}
+    </div>` : '';
+
+    const kbHTML = `<div class="dictus-kb" style="--kb-key-h:${keyH}px;--kb-pad-x:${padX}px;--kb-col-gap:${colGap}px;--kb-row-gap:${rowGap}px;--kb-pad-b:${padB}px">
+      ${candidateStrip}
+      <div class="dictus-toolbar">${renderFullToolbar()}</div>
+      <div class="kb-rows">
+        <div class="kb-row">
+          ${g.posture.id === 'inner-landscape' ? `<button class="kb-key aux" style="--u:1.35" data-kb-key="space">⇥</button>` : ''}
+          ${'qwertyuiop'.split('').map(k => `<button class="kb-key" data-kb-key="${k}">${k.toUpperCase()}</button>`).join('')}
+        </div>
+        <div class="kb-row">
+          ${g.posture.id === 'inner-landscape' ? `<button class="kb-key aux" style="--u:1.55" data-toast="已切换中/英大小写锁定">中/英</button>` : '<span class="kb-spacer"></span>'}
+          ${'asdfghjkl'.split('').map(k => `<button class="kb-key" data-kb-key="${k}">${k.toUpperCase()}</button>`).join('')}
+          ${g.posture.id === 'inner-landscape' ? `<button class="kb-key ret-key" style="--u:1.7" data-kb-key="ret">发送</button>` : '<span class="kb-spacer"></span>'}
+        </div>
+        <div class="kb-row">
+          <button class="kb-key aux" style="--u:${wideModifierU}" data-kb-key="shift">⇧</button>
+          ${'zxcvbnm'.split('').map(k => `<button class="kb-key" data-kb-key="${k}">${k.toUpperCase()}</button>`).join('')}
+          <button class="kb-key aux" style="--u:${wideModifierU}" data-kb-key="back">${icon('backspace', 17)}</button>
+        </div>
+        <div class="kb-row">
+          <button class="kb-key aux" style="--u:1.3" data-toast="已切换数字与标点页">123</button>
+          <button class="kb-key aux" style="--u:1.25" data-toast="已切换中/英离线输入引擎">中</button>
+          <button class="kb-key aux" style="--u:${state.kbVoicePos === '底部按键行' ? 4.2 : 5.3}" data-kb-key="space">空格</button>
+          ${state.kbVoicePos === '底部按键行' ? `<button class="kb-key mic-key" style="--u:1.4" data-dict-act="startRec" aria-label="语音输入">${icon('mic', 16)}</button>` : ''}
+          <button class="kb-key ret-key" style="--u:2.3" data-kb-key="ret">发送</button>
+        </div>
+      </div>
+      <div class="kb-home-bar" aria-hidden="true"></div>
+    </div>`;
+
+    if (g.hasHDiv) {
+      const topH = g.division.y - g.safeTopEffective;
+      return `<div style="display:flex;flex-direction:column;height:100%;width:100%">
+        <div style="height:${topH}px;display:flex;flex-direction:column;overflow:hidden">${hostArea}</div>
+        <div style="height:${g.division.h}px;flex-shrink:0"></div>
+        <div style="flex:1;display:flex;flex-direction:column;justify-content:flex-end">${kbHTML}</div>
+      </div>`;
+    }
+    return `<div style="display:flex;flex-direction:column;height:100%;width:100%">${hostArea}${kbHTML}</div>`;
+  }
+
+  // ==================== Navigation Chrome, Duo Rail Page Toolbar Slot & Liquid Glass Popovers ====================
+  function activeTabId() {
+    const p = PAGES.find(x => x.id === state.page);
+    return p ? p.tab : 'home';
+  }
+
+  function fabMenuItemsForTab(tabId) {
+    const items = [];
+    if (tabId === 'vocab') items.push({ id: 'addWord', title: '添加新词', icon: 'plus', contextual: true });
+    if (tabId === 'styles') items.push({ id: 'importStyle', title: '导入风格包', icon: 'cloudUpload', contextual: true });
+    items.push(
+      { id: 'market', title: '风格市场', icon: 'grid' },
+      { id: 'translation', title: '翻译', icon: 'translate' },
+      { id: 'history', title: '历史', icon: 'clock' }
+    );
+    return items;
+  }
+
+  function renderFabMenu(g) {
+    const tabId = activeTabId();
+    const items = fabMenuItemsForTab(tabId);
+    const hasCtx = items[0] && items[0].contextual;
+    const min = state.minimized;
+    let posStyle = '';
+    let anchorClass = 'anchor-up';
+
+    if (g.railEdge === 'trailing') {
+      anchorClass = 'anchor-left';
+      const bottomOffset = min ? (24 + 48 + 8) : (24 + 216 + 8 - 10);
+      posStyle = `right:${g.railW + 10}px;bottom:${bottomOffset}px;`;
+    } else if (g.railEdge === 'leading') {
+      anchorClass = 'anchor-right';
+      const bottomOffset = min ? (24 + 48 + 8) : (24 + 216 + 8 - 10);
+      posStyle = `left:${g.railW + 10}px;bottom:${bottomOffset}px;`;
+    } else {
+      anchorClass = 'anchor-up';
+      const dockBottom = g.posture.id === 'phone' ? 26 : 18;
+      const fabSz = min ? 44 : 60;
+      const groupW = min ? (48 + 8 + 44) : (Math.min(328, g.usableW - 32 - 60 - 8) + 8 + 60);
+      const rightEdge = Math.max(16, (g.winW - groupW) / 2);
+      posStyle = `right:${rightEdge}px;bottom:${dockBottom + fabSz + 12}px;`;
+    }
+
+    return `<div class="fab-menu lg-panel ${anchorClass} ${state.fabOpen ? 'open' : ''}" style="${posStyle}" role="menu" aria-label="快捷入口菜单">
+      ${items.map((item, idx) => `
+        ${idx === 1 && hasCtx ? '<div class="fab-menu-sep"></div>' : ''}
+        <button class="fab-menu-item ${item.contextual ? 'contextual' : ''}" data-fab-action="${item.id}" role="menuitem">
+          ${icon(item.icon, 20, 1.9)}
+          <span>${item.title}</span>
+        </button>
+      `).join('')}
+    </div>`;
+  }
+
+  function renderPagePopover(g) {
+    if (!state.pageMenuOpen) return `<div class="page-popover lg-panel"></div>`;
+    let anchorClass = 'anchor-top-right';
+    let posStyle = '';
+    const isCover = g.posture.id === 'cover';
+    const hasBackAbove = state.page === 'history';
+    const railTop = (isCover ? 98 : 66) + (hasBackAbove ? 54 : 0);
+
+    if (g.railEdge === 'trailing') {
+      anchorClass = 'anchor-rail-left';
+      posStyle = `right:${g.railW + 10}px;top:${railTop}px;`;
+    } else if (g.railEdge === 'leading') {
+      anchorClass = 'anchor-rail-right';
+      posStyle = `left:${g.railW + 10}px;top:${railTop}px;`;
+    } else {
+      anchorClass = 'anchor-top-right';
+      posStyle = `right:${g.pagePad}px;top:${g.safeTopEffective + 54}px;`;
+    }
+
+    if (state.pageMenuOpen === 'vocab') {
+      const srcs = [
+        { id: 'all', label: '所有词条' },
+        { id: 'learned', label: '仅自动添加' },
+        { id: 'manual', label: '仅手动添加' }
+      ];
+      return `<div class="page-popover lg-panel ${anchorClass} open" style="${posStyle}" role="menu" aria-label="词典管理菜单">
+        <div class="page-popover-head">来源筛选（实时状态驱动）</div>
+        ${srcs.map(s => `<button class="page-popover-item ${state.vocabSource === s.id ? 'active' : ''}" data-vocab-filter="${s.id}" role="menuitem">
+          <span>${s.label}</span>
+          ${state.vocabSource === s.id ? icon('check', 15, 2.3) : ''}
+        </button>`).join('')}
+        <div class="fab-menu-sep"></div>
+        <button class="page-popover-item" data-enter-vocab-sel role="menuitem">
+          <span>选择词条</span>
+          ${icon('checkCircle', 16, 1.9)}
+        </button>
+        <button class="page-popover-item" data-open-modal="addWord" role="menuitem">
+          <span>添加新词</span>
+          ${icon('plus', 16, 2.0)}
+        </button>
+        <button class="page-popover-item danger" data-vocab-clear-disabled role="menuitem">
+          <span>清理已停用词条</span>
+          ${icon('trash', 15, 1.9)}
+        </button>
+      </div>`;
+    }
+
+    if (state.pageMenuOpen === 'history') {
+      return `<div class="page-popover lg-panel ${anchorClass} open" style="${posStyle}" role="menu" aria-label="历史管理菜单">
+        <div class="page-popover-head">记录筛选</div>
+        <button class="page-popover-item ${state.historyFilter === 'all' ? 'active' : ''}" data-hist-filter="all" role="menuitem">
+          <span>全部识别记录</span>
+          ${state.historyFilter === 'all' ? icon('check', 15, 2.3) : ''}
+        </button>
+        <button class="page-popover-item ${state.historyFilter === 'failed' ? 'active' : ''}" data-hist-filter="failed" role="menuitem">
+          <span>仅看润色未完成</span>
+          ${state.historyFilter === 'failed' ? icon('check', 15, 2.3) : ''}
+        </button>
+        <div class="fab-menu-sep"></div>
+        <button class="page-popover-item" data-enter-hist-sel role="menuitem">
+          <span>选择记录</span>
+          ${icon('checkCircle', 16, 1.9)}
+        </button>
+        <button class="page-popover-item danger" data-hist-clear-all role="menuitem">
+          <span>清空历史记录</span>
+          ${icon('trash', 15, 1.9)}
+        </button>
+      </div>`;
+    }
+
+    return `<div class="page-popover lg-panel"></div>`;
+  }
+
+  function renderRailPageTools(g) {
+    if (state.page === 'vocab') {
+      if (state.vocabSelectionMode) {
+        return `<button class="rail-tool-btn active" data-exit-vocab-sel title="完成选择" aria-label="完成选择">${icon('check', 18, 2.4)}</button>`;
+      }
+      return `<button class="rail-tool-btn ${state.pageMenuOpen === 'vocab' ? 'active' : 'lg-surface'}" data-toggle-pagemenu="vocab" title="词典管理菜单" aria-label="词典管理菜单" aria-expanded="${state.pageMenuOpen === 'vocab'}">${icon('more', 19, 2.1)}</button>`;
+    }
+
+    if (state.page === 'styles') {
+      if (state.stylesSelectionMode) {
+        return `<button class="rail-tool-btn active" data-exit-styles-sel title="完成选择" aria-label="完成选择">${icon('check', 18, 2.4)}</button>`;
+      }
+      return `<div class="rail-pill-group lg-surface" role="group" aria-label="风格页面操作">
+        <button class="rail-pill-btn" data-enter-styles-sel title="选择风格" aria-label="选择风格">${icon('checkCircle', 18, 2.0)}</button>
+        <div class="rail-pill-sep"></div>
+        <button class="rail-pill-btn" data-home-act="page:style-market" title="风格市场" aria-label="风格市场">${icon('grid', 17, 2.0)}</button>
+      </div>`;
+    }
+
+    if (state.page === 'settings' || (state.page === 'keyboard-detail' && g.canSplitSettings)) {
+      return `<button class="rail-tool-btn ${state.settingsSearchOpen ? 'active' : 'lg-surface'}" data-toggle-ssearch title="${state.settingsSearchOpen ? '关闭设置搜索' : '搜索设置'}" aria-label="${state.settingsSearchOpen ? '关闭设置搜索' : '搜索设置'}" aria-pressed="${state.settingsSearchOpen}">${icon(state.settingsSearchOpen ? 'xmark' : 'search', 18, 2.1)}</button>`;
+    }
+
+    if (state.page === 'history') {
+      if (state.historySelectionMode) {
+        return `<button class="rail-tool-btn active" data-exit-hist-sel title="完成选择" aria-label="完成选择">${icon('check', 18, 2.4)}</button>`;
+      }
+      return `<button class="rail-tool-btn ${state.pageMenuOpen === 'history' ? 'active' : 'lg-surface'}" data-toggle-pagemenu="history" title="历史管理菜单" aria-label="历史管理菜单" aria-expanded="${state.pageMenuOpen === 'history'}">${icon('more', 19, 2.1)}</button>`;
+    }
+
+    return '';
+  }
+
+  function describeRailSlot(g) {
+    if (g.isKeyboardDocked) return '停靠键盘激活 → 侧栏自动退让，键盘独占 100% 底部全宽';
+    if (!g.railEdge) return '底部横栏姿态 → 页面操作归位顶栏右侧';
+    if (state.page === 'home') return '概览页无手动刷新按钮 → 侧栏操作槽保持纯净留白';
+    if (state.page === 'vocab') return '侧栏操作槽：词典 ··· 菜单（词典搜索框保留正文顶部原位）';
+    if (state.page === 'styles') return '侧栏操作槽：竖向双钮胶囊（选择风格 + 风格市场）';
+    if (state.page === 'style-market') return '侧栏返回槽：‹ 返回风格列表';
+    if (state.page === 'settings' || (state.page === 'keyboard-detail' && g.canSplitSettings)) {
+      return state.settingsSearchOpen ? '侧栏操作槽：关闭搜索 ×（联动顶部内联搜索框）' : '侧栏操作槽：设置搜索 ⌕（点按展开顶部搜索框）';
+    }
+    if (state.page === 'keyboard-detail') return '侧栏返回槽：‹ 返回设置目录';
+    if (state.page === 'history') return '侧栏返回槽 ‹ + 下方页面操作槽 ··· 历史管理';
+    return '侧栏操作槽就绪';
+  }
+
+  function renderNavChrome(g) {
+    if (g.isKeyboardDocked) return '';
+    const pageMeta = PAGES.find(x => x.id === state.page);
+    const currentTab = activeTabId();
+    const activeIdx = Math.max(0, TABS.findIndex(t => t.id === currentTab));
+    const showBack = pageMeta && pageMeta.isSub && !(state.page === 'keyboard-detail' && g.canSplitSettings);
+    const backTarget = state.page === 'keyboard-detail'
+      ? 'settings'
+      : (state.page === 'style-market' ? 'styles' : 'home');
+
+    if (g.railEdge) {
+      const railToolsHTML = renderRailPageTools(g);
+      return `<aside class="duo-rail edge-${g.railEdge}" aria-label="iPhone Duo 官方侧边竖栏">
+        <div class="rail-status">
+          ${g.posture.id === 'cover' ? '<div class="rail-camera-cutout" aria-hidden="true"></div>' : ''}
+          <span>9:41</span>
+          <div class="rail-status-mini">
+            <svg width="16" height="12" viewBox="0 0 18 12" fill="currentColor" aria-hidden="true"><rect x="1" y="7" width="2.6" height="4" rx="1"/><rect x="5" y="5" width="2.6" height="6" rx="1"/><rect x="9" y="3" width="2.6" height="8" rx="1"/><rect x="13" y="1" width="2.6" height="10" rx="1"/></svg>
+            <svg width="18" height="10" viewBox="0 0 22 12" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><rect x="1" y="1.5" width="17" height="9" rx="2.2"/><rect x="3" y="3.5" width="12" height="5" rx="1" fill="currentColor" stroke="none"/><path d="M20 4.5V7.5"/></svg>
+          </div>
+        </div>
+        ${showBack ? `<div class="rail-back-slot">
+          <button class="rail-back-btn lg-surface" data-home-act="page:${backTarget}" title="返回" aria-label="返回">${icon('chevL', 19, 2.2)}</button>
+        </div>` : ''}
+        ${railToolsHTML ? `<div class="rail-page-tools" aria-label="侧栏页面操作槽位">${railToolsHTML}</div>` : ''}
+        <div class="rail-spacer"></div>
+        <div class="rail-controls-stack">
+          <button class="ol-fab-btn lg-surface ${state.fabOpen ? 'open' : ''} ${state.minimized ? 'minimized' : ''}" data-toggle-fab aria-label="${state.fabOpen ? '关闭快捷菜单' : '打开快捷入口'}" aria-expanded="${state.fabOpen}">
+            ${icon('plus', 22, 2.1)}
+          </button>
+          <nav class="duo-vtabs lg-surface ${state.minimized ? 'minimized' : ''}" aria-label="主导航">
+            <div class="duo-vtabs-lens" style="transform:translateY(${activeIdx * 100}%)"></div>
+            ${TABS.map(t => `<button class="duo-vtab" data-nav-tab="${t.id}" aria-current="${t.id === currentTab ? 'page' : 'false'}" title="${t.label}" aria-label="${t.label}">${icon(t.icon, 21, t.id === currentTab ? 2.1 : 1.85)}</button>`).join('')}
+          </nav>
+        </div>
+      </aside>`;
+    }
+
+    return `<div class="bottom-dock-wrap ${g.posture.id === 'phone' ? 'phone-inset' : ''}">
+      <nav class="ol-htabs lg-surface ${state.minimized ? 'minimized' : ''}" aria-label="主导航">
+        <div class="ol-htabs-lens" style="transform:translateX(${activeIdx * 100}%)"></div>
+        ${TABS.map(t => `<button class="ol-htab" data-nav-tab="${t.id}" aria-current="${t.id === currentTab ? 'page' : 'false'}" aria-label="${t.label}">
+          ${icon(t.icon, 20, t.id === currentTab ? 2.1 : 1.85)}
+          <span>${t.label}</span>
+        </button>`).join('')}
+      </nav>
+      <button class="ol-fab-btn horiz lg-surface ${state.fabOpen ? 'open' : ''} ${state.minimized ? 'minimized' : ''}" data-toggle-fab aria-label="${state.fabOpen ? '关闭快捷菜单' : '打开快捷入口'}" aria-expanded="${state.fabOpen}">
+        ${icon('plus', 22, 2.1)}
+      </button>
+    </div>`;
+  }
+
+  function renderXrayOverlay(g) {
+    const rects = [];
+    if (g.isKeyboardDocked) {
+      rects.push(`<div class="xray-rect xray-safe" style="top:0;left:0;right:0;height:${g.safeTopEffective}px">safeArea.top ${g.safeTopEffective}pt（侧栏已随键盘自动退让）</div>`);
+      rects.push(`<div class="xray-rect xray-rail" style="left:0;right:0;bottom:0;height:262px">UIKeyboardLayoutGuide: ${g.kbFullWidth}pt 100% 贴边全宽 · 零右侧空白</div>`);
+    } else if (!g.railEdge) {
+      rects.push(`<div class="xray-rect xray-safe" style="top:0;left:0;right:0;height:${g.safeTopEffective}px">safeArea.top ${g.safeTopEffective}pt</div>`);
+      rects.push(`<div class="xray-rect xray-safe" style="bottom:0;left:0;right:0;height:${g.posture.safeBottom}px">safeArea.bottom ${g.posture.safeBottom}pt</div>`);
+    } else {
+      const side = g.railEdge === 'trailing' ? 'right:0;' : 'left:0;';
+      rects.push(`<div class="xray-rect xray-rail" style="top:0;bottom:0;${side}width:${g.railW}px">.${g.railEdge} (${g.railW}pt 含页面操作槽)</div>`);
+    }
+    if (g.hasVDiv) {
+      rects.push(`<div class="xray-rect xray-division" style="top:0;bottom:0;left:${g.division.x}px;width:${g.division.w}px">.division</div>`);
+    }
+    if (g.hasHDiv) {
+      rects.push(`<div class="xray-rect xray-division" style="left:0;right:0;top:${g.division.y}px;height:${g.division.h}px">.division (horizontal)</div>`);
+    }
+    if (g.innerCam) {
+      const camRight = g.railEdge === 'trailing' ? (g.railW + 10) : 14;
+      rects.push(`<div class="xray-rect xray-occlusion" style="top:6px;right:${camRight}px;width:96px;height:30px">.occlusion</div>`);
+    }
+    return `<div class="xray-layer">${rects.join('')}</div>`;
+  }
+
+  function renderModalSheet() {
+    if (!state.modalKind) return `<div class="ol-modal-sheet lg-panel"></div>`;
+    if (state.modalKind === 'addWord') {
+      return `<div class="ol-modal-sheet lg-panel open" role="dialog" aria-label="添加新词">
+        <h4>添加新词（Liquid Glass）</h4>
+        <input id="modalWordInput" type="text" placeholder="输入人名、产品名或专有术语…" autofocus>
+        <div class="ol-modal-actions">
+          <button class="ol-modal-btn cancel" data-close-modal>取消</button>
+          <button class="ol-modal-btn save" data-save-word>保存并自动同步</button>
+        </div>
+      </div>`;
+    }
+    return `<div class="ol-modal-sheet lg-panel open" role="dialog" aria-label="导入风格包">
+      <h4>导入风格包（Liquid Glass）</h4>
+      <p style="margin:0;font-size:13.5px;color:var(--ol-ink-2);line-height:1.5">从系统文件选择器导入 <code style="font-size:12px">.zip</code> 风格包，校验后即时状态驱动写入「风格」列表与键盘扩展。</p>
+      <div class="ol-modal-actions">
+        <button class="ol-modal-btn cancel" data-close-modal>取消</button>
+        <button class="ol-modal-btn save" data-import-style-confirm>导入并同步</button>
+      </div>
+    </div>`;
+  }
+
+  function renderAppWindow(g) {
+    let pageHTML = '';
+    if (state.page === 'home') pageHTML = renderHome(g);
+    else if (state.page === 'vocab') pageHTML = renderVocab(g);
+    else if (state.page === 'styles') pageHTML = renderStyles(g);
+    else if (state.page === 'style-market') pageHTML = renderStyleMarket(g);
+    else if (state.page === 'settings') pageHTML = renderSettings(g);
+    else if (state.page === 'keyboard-detail') pageHTML = renderKeyboardDetailPage(g);
+    else if (state.page === 'history') pageHTML = renderHistory(g);
+    else if (state.page === 'keyboard-dictation') pageHTML = renderKeyboardDictationDemo(g);
+
+    const padLeft = g.railEdge === 'leading' ? g.railW : 0;
+    const padRight = g.railEdge === 'trailing' ? g.railW : 0;
+    const padTop = g.safeTopEffective;
+    const scrollBottom = g.railEdge ? 20 : (g.posture.id === 'phone' ? 106 : 98);
+    const showTopStatus = !g.railEdge;
+    const isPhone = g.posture.id === 'phone';
+    const isCoverKeyboard = g.isKeyboardDocked && g.posture.id === 'cover';
+    const camRight = g.railEdge === 'trailing' ? (g.railW + 12) : 16;
+    const statusRightStyle = (g.innerCam && !g.railEdge) ? 'padding-right:122px;' : '';
+
+    return `<div class="ol-window" style="--page-pad:${g.pagePad}px;--scroll-bottom:${scrollBottom}px">
+      <div class="ol-canvas-bg ${g.isKeyboardDocked ? '' : 'atmospheric'}"></div>
+      ${isPhone ? '<div class="sys-island" aria-hidden="true"></div>' : ''}
+      ${showTopStatus ? `<div class="sys-status-top ${isPhone ? '' : 'compact-top'}" style="${isCoverKeyboard ? 'height:36px;padding:6px 18px 0;' : ''}${statusRightStyle}">
+        <span>9:41</span>
+        <span class="sys-status-icons">
+          <svg width="15" height="11" viewBox="0 0 18 12" fill="currentColor" aria-hidden="true"><rect x="1" y="7" width="2.6" height="4" rx="1"/><rect x="5" y="5" width="2.6" height="6" rx="1"/><rect x="9" y="3" width="2.6" height="8" rx="1"/><rect x="13" y="1" width="2.6" height="10" rx="1"/></svg>
+          <svg width="20" height="11" viewBox="0 0 24 12" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><rect x="1" y="1.5" width="18" height="9" rx="2.2"/><rect x="3" y="3.5" width="13" height="5" rx="1" fill="currentColor" stroke="none"/><path d="M21 4.5V7.5"/></svg>
+          ${isCoverKeyboard ? '<span class="rail-camera-cutout" style="width:22px;height:22px;margin:0 0 0 6px" aria-hidden="true"></span>' : ''}
+        </span>
+      </div>` : ''}
+      ${g.innerCam ? `<div class="inner-cam-occlusion" style="right:${camRight}px"><span class="cam-lens"></span><span class="cam-dot"></span><span>内屏相机</span></div>` : ''}
+      ${g.posture.id === 'inner-portrait' || g.posture.id === 'inner-landscape' ? '<div class="fold-cue-v" aria-hidden="true"></div>' : ''}
+      ${g.hasVDiv ? `<div class="fold-division-v" style="left:${g.division.x}px" aria-hidden="true"></div>` : ''}
+      ${g.hasHDiv ? `<div class="fold-division-h" style="top:${g.division.y}px" aria-hidden="true"></div>` : ''}
+      <div class="ol-viewport" style="padding-top:${padTop}px;padding-left:${padLeft}px;padding-right:${padRight}px">
+        ${pageHTML}
+      </div>
+      <div class="ol-scrim ${state.fabOpen || state.modalKind || state.pageMenuOpen ? 'open' : ''}" data-dismiss-overlay></div>
+      ${g.isKeyboardDocked ? '' : renderFabMenu(g)}
+      ${g.isKeyboardDocked ? '' : renderPagePopover(g)}
+      ${renderModalSheet()}
+      ${renderNavChrome(g)}
+      <div class="ol-toast lg-panel ${state.toastMsg ? 'show' : ''}" style="top:${padTop + 54}px">${esc(state.toastMsg)}</div>
+      ${renderXrayOverlay(g)}
+    </div>`;
+  }
+
+  function renderSplitCompanion() {
+    return `<div class="companion-app" aria-label="相邻分屏应用">
+      <div class="companion-header">
+        <span class="companion-title">备忘录</span>
+        <span class="companion-badge">相邻分屏应用</span>
+      </div>
+      <div class="companion-notes">
+        <div class="companion-note-card">
+          <strong>会议纪要 · iPhone Duo 适配</strong>
+          <p>分屏左窗竖栏与页面操作槽（词典 ··· / 风格双钮 / 设置 ⌕）镜像位于左外缘；唤起键盘时侧栏自动退让，键盘 100% 铺满当前分屏窗口全宽。</p>
+        </div>
+        <div class="companion-note-card">
+          <strong>跨端零刷新铁律</strong>
+          <p>桌面端与移动端均不出现任何刷新按钮，增删词条、切换风格或修改偏好即时更新状态。</p>
+        </div>
+      </div>
+    </div>`;
+  }
+
+  // ==================== Context Subbar & Telemetry ====================
+  function renderContextSubbar(g) {
+    const parts = [];
+    if (g.isSplit) {
+      parts.push(`<span class="subbar-label">分屏窗口位置</span>
+        <button class="subbar-btn" data-split-side="left" aria-pressed="${state.splitSide === 'left'}">左窗（左外缘竖栏）</button>
+        <button class="subbar-btn" data-split-side="right" aria-pressed="${state.splitSide === 'right'}">右窗（右外缘竖栏）</button>`);
+    }
+    if (g.posture.supportsInnerCam) {
+      parts.push(`<span class="subbar-label">内屏遮挡</span>
+        <button class="subbar-btn" data-toggle-cam aria-pressed="${state.innerCamActive}">内屏摄像头 .occlusion</button>`);
+    }
+    if (state.page === 'keyboard-dictation') {
+      parts.push(`<span class="subbar-label">听写状态</span>
+        <button class="subbar-btn" data-dict-mode="idle" aria-pressed="${state.dictationMode === 'idle'}">官方全宽待机键面</button>
+        <button class="subbar-btn" data-dict-mode="recording" aria-pressed="${state.dictationMode === 'recording'}">轻量录音中（30 柱波形）</button>
+        <button class="subbar-btn" data-dict-mode="polishFailed" aria-pressed="${state.dictationMode === 'polishFailed'}">#1680 润色失败可恢复态</button>`);
+    }
+    if (parts.length) {
+      contextSubbar.hidden = false;
+      contextSubbar.innerHTML = parts.join('');
+    } else {
+      contextSubbar.hidden = true;
+      contextSubbar.innerHTML = '';
+    }
+  }
+
+  function renderTelemetry(g) {
+    const divStr = g.hasVDiv
+      ? `Vertical x:${g.division.x} w:${g.division.w}pt`
+      : (g.hasHDiv ? `Horizontal y:${g.division.y} h:${g.division.h}pt` : '无活动分隔');
+    const occStr = g.innerCam ? 'Active (内屏相机 96×30pt)' : '无活动遮挡';
+    const edgeStr = g.isKeyboardDocked
+      ? `键盘全宽接管 (系统 .${g.systemRailEdge || 'unspecified'} 侧栏已退让)`
+      : `.${g.railEdge || 'unspecified'}`;
+
+    telGrid.innerHTML = `
+      <div class="tel-cell"><div class="tel-k">窗口尺寸 W × H</div><div class="tel-v">${g.winW} × ${g.winH} pt</div></div>
+      <div class="tel-cell"><div class="tel-k">${g.isKeyboardDocked ? '官方键盘全宽' : '有效内容宽 / 档位'}</div><div class="tel-v">${g.isKeyboardDocked ? `${g.kbFullWidth} pt (100% 贴边)` : `${g.usableW} pt · ${g.tier}`}</div></div>
+      <div class="tel-cell"><div class="tel-k">verticalBarEdge</div><div class="tel-v">${edgeStr}</div></div>
+      <div class="tel-cell"><div class="tel-k">状态更新模式</div><div class="tel-v">纯状态驱动（0 刷新按钮）</div></div>
+      <div class="tel-cell full"><div class="tel-k">侧栏页面操作槽位（Page Toolbar Slot）</div><div class="tel-v">${describeRailSlot(g)}</div></div>
+      <div class="tel-cell full"><div class="tel-k">reservedRegions (.division / .occlusion)</div><div class="tel-v">${divStr} · ${occStr}</div></div>
+    `;
+
+    telRule.innerHTML = `<strong>${g.posture.ruleTitle}</strong>${g.posture.ruleBody}`;
+
+    const checks = [
+      '桌面端与移动端全局 0 手动刷新按钮，由用户操作实时触发状态更新',
+      g.railEdge
+        ? '词典 ···、风格双钮、设置 ⌕、历史 ··· 已移入侧栏空白槽；词典搜索框保留正文顶部原位'
+        : '非竖栏姿态下页面操作归位顶栏右侧，词典搜索框同样固定在正文顶部',
+      '官方 iPhone Duo 停靠键盘 100% 铺满底部全宽，侧栏自动退让，彻底消除键盘右侧大块空白',
+      state.page === 'keyboard-dictation'
+        ? '#1680 润色失败前已释放麦克风与队列锁，全宽 52pt 恢复条支持重试/插入原文/取消/新录'
+        : '独立 + 旋转 45° → ×，展开菜单与侧栏弹出层全套 Liquid Glass 且零跨折痕'
+    ];
+    telChecks.innerHTML = checks.map(c => `<div class="tel-check-item"><span class="tel-dot"></span><span>${c}</span></div>`).join('');
+  }
+
+  // ==================== Auto-Fit Scaling ====================
+  function fitDevice() {
+    const p = getPosture();
+    const padX = 52;
+    const padY = contextSubbar.hidden ? 48 : 96;
+    const availW = Math.max(240, stageWrap.clientWidth - padX);
+    const availH = Math.max(240, stageWrap.clientHeight - padY);
+    const frameW = p.w + 22;
+    const frameH = p.h + 22;
+    const scale = Math.min(availW / frameW, availH / frameH, 1.0);
+    deviceScaler.style.transform = `scale(${scale.toFixed(4)})`;
+    deviceScaler.style.marginTop = contextSubbar.hidden ? '0px' : '34px';
+  }
+
+  // ==================== Master Render ====================
+  function render() {
+    const g = solveGeometry();
+    document.body.classList.toggle('studio-dark', state.dark);
+    document.body.classList.toggle('reduced-motion', state.reducedMotion);
+    telemetryPanel.classList.toggle('collapsed', !state.telemetryOpen);
+
+    postureBar.innerHTML = POSTURES.map(p =>
+      `<button class="posture-btn" data-posture="${p.id}" aria-pressed="${state.posture === p.id}">${p.label}</button>`
+    ).join('');
+
+    pageTabs.innerHTML = PAGES.map(pg =>
+      `<button class="page-tab-btn" data-page="${pg.id}" aria-pressed="${state.page === pg.id}">${pg.label}</button>`
+    ).join('');
+
+    btnTheme.innerHTML = `${icon(state.dark ? 'moon' : 'sun', 14)}${state.dark ? '深色' : '浅色'}`;
+    btnTheme.setAttribute('aria-pressed', state.dark);
+    btnXray.setAttribute('aria-pressed', state.xray);
+    btnSamples.setAttribute('aria-pressed', state.samples);
+    btnSamples.textContent = state.samples ? '示例数据' : '空态';
+    btnMinimize.setAttribute('aria-pressed', state.minimized);
+    btnReduced.setAttribute('aria-pressed', state.reducedMotion);
+    btnTelemetry.setAttribute('aria-pressed', state.telemetryOpen);
+
+    deviceChassis.className = `device-chassis ${g.posture.chassisClass}`;
+    deviceScreen.className = `device-screen ${state.dark ? 'theme-dark' : ''} ${state.xray ? 'xray-on' : ''}`;
+    deviceScreen.style.width = `${g.posture.w}px`;
+    deviceScreen.style.height = `${g.posture.h}px`;
+
+    if (g.isSplit) {
+      deviceScreen.innerHTML = `<div class="split-host side-${state.splitSide}">
+        ${renderAppWindow(g)}
+        <div class="split-divider" aria-hidden="true"></div>
+        ${renderSplitCompanion()}
+      </div>`;
+    } else {
+      deviceScreen.innerHTML = renderAppWindow(g);
+    }
+
+    renderContextSubbar(g);
+    renderTelemetry(g);
+    syncRecordingTimer();
+    requestAnimationFrame(fitDevice);
+  }
+
+  function closeFloatingMenus() {
+    state.fabOpen = false;
+    state.pageMenuOpen = null;
+    state.modalKind = null;
+  }
+
+  // ==================== Event Delegation ====================
+  postureBar.addEventListener('click', e => {
+    const btn = e.target.closest('[data-posture]');
+    if (!btn) return;
+    state.posture = btn.dataset.posture;
+    closeFloatingMenus();
+    render();
+  });
+
+  pageTabs.addEventListener('click', e => {
+    const btn = e.target.closest('[data-page]');
+    if (!btn) return;
+    state.page = btn.dataset.page;
+    closeFloatingMenus();
+    render();
+  });
+
+  contextSubbar.addEventListener('click', e => {
+    const splitBtn = e.target.closest('[data-split-side]');
+    if (splitBtn) {
+      state.splitSide = splitBtn.dataset.splitSide;
+      closeFloatingMenus();
+      render();
+      return;
+    }
+    if (e.target.closest('[data-toggle-cam]')) {
+      state.innerCamActive = !state.innerCamActive;
+      render();
+      return;
+    }
+    const dictBtn = e.target.closest('[data-dict-mode]');
+    if (dictBtn) {
+      state.dictationMode = dictBtn.dataset.dictMode;
+      if (state.dictationMode === 'recording') state.recSeconds = 1;
+      render();
+    }
+  });
+
+  btnTheme.onclick = () => { state.dark = !state.dark; render(); };
+  btnXray.onclick = () => { state.xray = !state.xray; render(); };
+  btnSamples.onclick = () => {
+    state.samples = !state.samples;
+    if (state.samples && !state.words.length) state.words = SAMPLE_WORDS.map(w => ({ ...w }));
+    if (state.samples && !state.history.length) state.history = SAMPLE_HISTORY.map(h => ({ ...h }));
+    render();
+  };
+  btnMinimize.onclick = () => { state.minimized = !state.minimized; render(); };
+  btnReduced.onclick = () => { state.reducedMotion = !state.reducedMotion; render(); };
+  btnTelemetry.onclick = () => { state.telemetryOpen = !state.telemetryOpen; render(); };
+  btnCloseTel.onclick = () => { state.telemetryOpen = false; render(); };
+
+  // In-Device Interactive Controls
+  deviceScreen.addEventListener('click', e => {
+    const tabBtn = e.target.closest('[data-nav-tab]');
+    if (tabBtn) {
+      if (state.minimized && tabBtn.dataset.navTab === activeTabId()) {
+        state.minimized = false;
+      } else {
+        state.page = tabBtn.dataset.navTab;
+      }
+      closeFloatingMenus();
+      render();
+      return;
+    }
+
+    if (e.target.closest('[data-toggle-fab]')) {
+      state.modalKind = null;
+      state.pageMenuOpen = null;
+      state.fabOpen = !state.fabOpen;
+      render();
+      return;
+    }
+
+    const togglePageMenu = e.target.closest('[data-toggle-pagemenu]');
+    if (togglePageMenu) {
+      const targetMenu = togglePageMenu.dataset.togglePagemenu;
+      state.fabOpen = false;
+      state.modalKind = null;
+      state.pageMenuOpen = state.pageMenuOpen === targetMenu ? null : targetMenu;
+      render();
+      return;
+    }
+
+    if (e.target.closest('[data-dismiss-overlay]') || e.target.closest('[data-close-modal]')) {
+      closeFloatingMenus();
+      render();
+      return;
+    }
+
+    const fabAct = e.target.closest('[data-fab-action]');
+    if (fabAct) {
+      const act = fabAct.dataset.fabAction;
+      closeFloatingMenus();
+      if (act === 'history') {
+        state.page = 'history';
+        render();
+      } else if (act === 'market') {
+        state.page = 'style-market';
+        render();
+      } else if (act === 'addWord') {
+        state.modalKind = 'addWord';
+        render();
+      } else if (act === 'importStyle') {
+        state.modalKind = 'importStyle';
+        render();
+      } else if (act === 'translation') {
+        render();
+        showToast('已打开实时翻译目标语言列表（限宽 680pt）');
+      }
+      return;
+    }
+
+    const openModal = e.target.closest('[data-open-modal]');
+    if (openModal) {
+      state.pageMenuOpen = null;
+      state.fabOpen = false;
+      state.modalKind = openModal.dataset.openModal;
+      render();
+      return;
+    }
+
+    // Vocabulary Interactive Controls (State-Driven, Zero Refresh Buttons)
+    const vocabFilter = e.target.closest('[data-vocab-filter]');
+    if (vocabFilter) {
+      state.vocabSource = vocabFilter.dataset.vocabFilter;
+      state.pageMenuOpen = null;
+      render();
+      return;
+    }
+
+    if (e.target.closest('[data-enter-vocab-sel]')) {
+      state.vocabSelectionMode = true;
+      state.selectedWords = [];
+      state.pageMenuOpen = null;
+      render();
+      return;
+    }
+
+    if (e.target.closest('[data-exit-vocab-sel]')) {
+      state.vocabSelectionMode = false;
+      state.selectedWords = [];
+      render();
+      return;
+    }
+
+    const wordCard = e.target.closest('[data-word-card]');
+    if (wordCard) {
+      const wid = wordCard.dataset.wordCard;
+      if (state.vocabSelectionMode) {
+        if (state.selectedWords.includes(wid)) {
+          state.selectedWords = state.selectedWords.filter(x => x !== wid);
+        } else {
+          state.selectedWords.push(wid);
+        }
+        render();
+      } else {
+        const target = state.words.find(w => w.id === wid);
+        if (target) {
+          target.enabled = !target.enabled;
+          recordStateMutation(
+            `词条「${target.phrase}」已${target.enabled ? '启用' : '停用'} · 已自动同步`,
+            `已${target.enabled ? '启用' : '停用'}「${target.phrase}」，状态已自动同步至键盘词库`
+          );
+          render();
+        }
+      }
+      return;
+    }
+
+    if (e.target.closest('[data-vocab-batch-del]')) {
+      if (!state.selectedWords.length) return;
+      const count = state.selectedWords.length;
+      state.words = state.words.filter(w => !state.selectedWords.includes(w.id));
+      state.selectedWords = [];
+      state.vocabSelectionMode = false;
+      recordStateMutation(`已删除 ${count} 条词条 · 自动同步完成`, `已删除 ${count} 条词条并自动更新键盘词库`);
+      render();
+      return;
+    }
+
+    if (e.target.closest('[data-vocab-clear-disabled]')) {
+      const before = state.words.length;
+      state.words = state.words.filter(w => w.enabled);
+      const removed = before - state.words.length;
+      state.pageMenuOpen = null;
+      recordStateMutation(
+        removed ? `已清理 ${removed} 条停用词 · 自动同步` : '当前无停用词条',
+        removed ? `已清理 ${removed} 条已停用词条并自动同步状态` : '当前没有已停用的词条'
+      );
+      render();
+      return;
+    }
+
+    if (e.target.closest('[data-save-word]')) {
+      const inp = deviceScreen.querySelector('#modalWordInput');
+      const phrase = (inp && inp.value || '').trim();
+      if (!phrase) { showToast('请输入词条内容'); return; }
+      state.samples = true;
+      state.words.unshift({ id: `w-${Date.now()}`, phrase, src: 'manual', hits: 0, enabled: true });
+      state.modalKind = null;
+      recordStateMutation(`新增词条「${phrase}」· 已自动同步`, `已添加词条「${phrase}」并自动同步至键盘与云端`);
+      render();
+      return;
+    }
+
+    // Styles & Style Market Interactive Controls (State-Driven, Zero Refresh Buttons)
+    if (e.target.closest('[data-enter-styles-sel]')) {
+      state.stylesSelectionMode = true;
+      state.selectedStyles = [];
+      render();
+      return;
+    }
+
+    if (e.target.closest('[data-exit-styles-sel]')) {
+      state.stylesSelectionMode = false;
+      state.selectedStyles = [];
+      render();
+      return;
+    }
+
+    const styleSel = e.target.closest('[data-style-select]');
+    if (styleSel) {
+      const sid = styleSel.dataset.styleSelect;
+      const st = state.styles.find(s => s.id === sid);
+      if (!st || st.builtin) {
+        showToast('内置「原文」风格不可删除');
+        return;
+      }
+      if (state.selectedStyles.includes(sid)) {
+        state.selectedStyles = state.selectedStyles.filter(x => x !== sid);
+      } else {
+        state.selectedStyles.push(sid);
+      }
+      render();
+      return;
+    }
+
+    if (e.target.closest('[data-styles-batch-del]')) {
+      if (!state.selectedStyles.length) return;
+      const count = state.selectedStyles.length;
+      state.styles = state.styles.filter(s => s.builtin || !state.selectedStyles.includes(s.id));
+      if (!state.styles.some(s => s.id === state.activeStyle)) state.activeStyle = 'raw';
+      state.selectedStyles = [];
+      state.stylesSelectionMode = false;
+      recordStateMutation(`已卸载 ${count} 个风格 · 状态已自动同步`, `已卸载 ${count} 个风格并自动更新键盘风格列表`);
+      render();
+      return;
+    }
+
+    const installStyle = e.target.closest('[data-install-style]');
+    if (installStyle) {
+      const m = MARKET_STYLES.find(x => x.id === installStyle.dataset.installStyle);
+      if (m && !state.styles.some(s => s.id === m.id)) {
+        state.samples = true;
+        state.styles.push({ id: m.id, name: m.name, version: m.version, author: m.author });
+        state.activeStyle = m.id;
+        recordStateMutation(`已安装「${m.name}」· 自动同步就绪`, `已安装并启用「${m.name}」（状态驱动即时生效）`);
+        render();
+      }
+      return;
+    }
+
+    if (e.target.closest('[data-import-style-confirm]')) {
+      const importedId = 'zip-tech-summary';
+      if (!state.styles.some(s => s.id === importedId)) {
+        state.styles.push({ id: importedId, name: '技术评审摘要', version: '1.0.0', author: '@local' });
+      }
+      state.activeStyle = importedId;
+      state.modalKind = null;
+      recordStateMutation('已导入「技术评审摘要」· 自动同步', '已导入并启用风格包「技术评审摘要 1.0.0」');
+      render();
+      return;
+    }
+
+    const useStyle = e.target.closest('[data-use-style]');
+    if (useStyle) {
+      state.activeStyle = useStyle.dataset.useStyle;
+      const st = state.styles.find(s => s.id === state.activeStyle);
+      recordStateMutation(`当前风格：${st ? st.name : ''} · 已同步键盘`, `已切换当前润色风格为「${st ? st.name : ''}」`);
+      render();
+      return;
+    }
+
+    const heroDot = e.target.closest('[data-hero-dot]');
+    if (heroDot) {
+      state.heroIdx = Number(heroDot.dataset.heroDot);
+      render();
+      return;
+    }
+
+    // Settings Search (Works identically from Duo Right/Left Vertical Rail `⌕` and Bottom-Bar Top Header `⌕`)
+    if (e.target.closest('[data-toggle-ssearch]')) {
+      state.settingsSearchOpen = !state.settingsSearchOpen;
+      if (!state.settingsSearchOpen) state.settingsQuery = '';
+      closeFloatingMenus();
+      render();
+      if (state.settingsSearchOpen) {
+        const inp = deviceScreen.querySelector('#settingsSearchInput');
+        if (inp) inp.focus();
+      }
+      return;
+    }
+
+    if (e.target.closest('[data-clear-ssearch]')) {
+      state.settingsQuery = '';
+      render();
+      const inp = deviceScreen.querySelector('#settingsSearchInput');
+      if (inp) inp.focus();
+      return;
+    }
+
+    if (e.target.closest('[data-clear-vocab]')) {
+      state.vocabQuery = '';
+      render();
+      return;
+    }
+
+    if (e.target.closest('[data-clear-market]')) {
+      state.marketQuery = '';
+      render();
+      return;
+    }
+
+    if (e.target.closest('[data-clear-hist]')) {
+      state.historyQuery = '';
+      render();
+      return;
+    }
+
+    if (e.target.closest('[data-reset-kbh]')) {
+      state.kbHeight = 100;
+      recordStateMutation('键盘高度已重置 100% · 自动同步', '键盘高度已重置为 100% 并实时同步');
+      render();
+      return;
+    }
+
+    // History Interactive Controls
+    const histFilter = e.target.closest('[data-hist-filter]');
+    if (histFilter) {
+      state.historyFilter = histFilter.dataset.histFilter;
+      state.pageMenuOpen = null;
+      render();
+      return;
+    }
+
+    if (e.target.closest('[data-enter-hist-sel]')) {
+      state.historySelectionMode = true;
+      state.selectedHistory = [];
+      state.pageMenuOpen = null;
+      render();
+      return;
+    }
+
+    if (e.target.closest('[data-exit-hist-sel]')) {
+      state.historySelectionMode = false;
+      state.selectedHistory = [];
+      render();
+      return;
+    }
+
+    const histSel = e.target.closest('[data-hist-select]');
+    if (histSel) {
+      const hid = histSel.dataset.histSelect;
+      if (state.selectedHistory.includes(hid)) {
+        state.selectedHistory = state.selectedHistory.filter(x => x !== hid);
+      } else {
+        state.selectedHistory.push(hid);
+      }
+      render();
+      return;
+    }
+
+    if (e.target.closest('[data-hist-batch-del]')) {
+      if (!state.selectedHistory.length) return;
+      const count = state.selectedHistory.length;
+      state.history = state.history.filter(h => !state.selectedHistory.includes(h.id));
+      state.selectedHistory = [];
+      state.historySelectionMode = false;
+      recordStateMutation(`已删除 ${count} 条历史 · 状态已更新`, `已删除 ${count} 条识别记录`);
+      render();
+      return;
+    }
+
+    if (e.target.closest('[data-hist-clear-all]')) {
+      state.history = [];
+      state.historySelectionMode = false;
+      state.pageMenuOpen = null;
+      recordStateMutation('历史记录已清空 · 状态已同步', '已清空本机历史记录（点击顶栏「空态/示例数据」可恢复示例）');
+      render();
+      return;
+    }
+
+    const repolish = e.target.closest('[data-repolish]');
+    if (repolish) {
+      const target = state.history.find(h => h.id === repolish.dataset.repolish);
+      if (target) {
+        target.polishFailed = false;
+        target.text = '下午三点同步 #1680 润色失败恢复状态的真机验收结果。';
+        recordStateMutation('历史条目重新润色完成 · 自动同步', '已基于保留原文完成重新润色并更新状态');
+        render();
+      }
+      return;
+    }
+
+    const homeAct = e.target.closest('[data-home-act]');
+    if (homeAct) {
+      const val = homeAct.dataset.homeAct;
+      closeFloatingMenus();
+      if (val.startsWith('page:')) {
+        state.page = val.slice(5);
+        render();
+      } else if (val === 'toggleTheme') {
+        state.dark = !state.dark;
+        recordStateMutation(`外观已切至${state.dark ? '深色' : '浅色'} · 实时生效`);
+        render();
+      } else if (val.startsWith('toast:')) {
+        showToast(val.slice(6));
+      }
+      return;
+    }
+
+    const toastEl = e.target.closest('[data-toast]');
+    if (toastEl) {
+      showToast(toastEl.dataset.toast);
+      return;
+    }
+
+    // Official Full-Width Keyboard & #1680 Dictation Demo Actions
+    const candChip = e.target.closest('[data-kb-phrase]');
+    if (candChip) {
+      if (state.dictationMode === 'polishFailed') state.dictationMode = 'idle';
+      state.composerText += candChip.dataset.kbPhrase;
+      state.lastInsertedLen = candChip.dataset.kbPhrase.length;
+      render();
+      return;
+    }
+
+    const kbKey = e.target.closest('[data-kb-key]');
+    if (kbKey) {
+      const k = kbKey.dataset.kbKey;
+      if (state.dictationMode === 'polishFailed') state.dictationMode = 'idle';
+      if (k === 'back') state.composerText = Array.from(state.composerText).slice(0, -1).join('');
+      else if (k === 'space') state.composerText += ' ';
+      else if (k === 'ret') { state.composerText = ''; showToast('已发送至宿主应用'); }
+      else if (k !== 'shift') state.composerText += k;
+      state.lastInsertedLen = 0;
+      render();
+      return;
+    }
+
+    const dictAct = e.target.closest('[data-dict-act]');
+    if (dictAct) {
+      const act = dictAct.dataset.dictAct;
+      if (act === 'startRec') {
+        state.dictationMode = 'recording';
+        state.recSeconds = 1;
+        render();
+      } else if (act === 'cancel') {
+        state.dictationMode = 'idle';
+        render();
+        showToast('已取消录音并立即释放麦克风');
+      } else if (act === 'confirm') {
+        const inserted = '已完成 iPhone Duo 侧栏操作槽与官方全宽键盘验收。';
+        state.composerText += inserted;
+        state.lastInsertedLen = inserted.length;
+        state.dictationMode = 'idle';
+        recordStateMutation('新听写记录已落盘 · 状态流已同步', '已事务校验上屏，可一键撤销');
+        render();
+      } else if (act === 'retryPolish') {
+        state.dictationMode = 'retrying';
+        render();
+        setTimeout(() => {
+          const polished = '请确认词典三点菜单与设置搜索已移至右侧空白槽，且官方键盘 100% 铺满全宽无右侧留白。';
+          state.composerText += polished;
+          state.lastInsertedLen = polished.length;
+          state.dictationMode = 'idle';
+          recordStateMutation('#1680 重试润色成功 · 已同步历史', '重试润色成功，已准确上屏');
+          render();
+        }, state.reducedMotion ? 80 : 620);
+      } else if (act === 'insertRaw') {
+        state.composerText += state.failedRawText;
+        state.lastInsertedLen = state.failedRawText.length;
+        state.dictationMode = 'idle';
+        recordStateMutation('已插入保留原文 · 历史同步完成', '已直接插入保留原文（支持一键撤销）');
+        render();
+      } else if (act === 'dismissFail') {
+        state.dictationMode = 'idle';
+        render();
+        showToast('已取消恢复条，原文仍安全保留在历史记录中');
+      } else if (act === 'undo') {
+        if (state.lastInsertedLen > 0) {
+          const chars = Array.from(state.composerText);
+          state.composerText = chars.slice(0, Math.max(0, chars.length - state.lastInsertedLen)).join('');
+          state.lastInsertedLen = 0;
+          render();
+          showToast('已撤销最近一次语音插入');
+        }
+      }
+    }
+  });
+
+  deviceScreen.addEventListener('input', e => {
+    if (e.target.id === 'vocabSearchInput') {
+      state.vocabQuery = e.target.value;
+      const pos = e.target.selectionStart;
+      render();
+      const inp = deviceScreen.querySelector('#vocabSearchInput');
+      if (inp) { inp.focus(); inp.setSelectionRange(pos, pos); }
+    } else if (e.target.id === 'marketSearchInput') {
+      state.marketQuery = e.target.value;
+      const pos = e.target.selectionStart;
+      render();
+      const inp = deviceScreen.querySelector('#marketSearchInput');
+      if (inp) { inp.focus(); inp.setSelectionRange(pos, pos); }
+    } else if (e.target.id === 'settingsSearchInput') {
+      state.settingsQuery = e.target.value;
+      const pos = e.target.selectionStart;
+      render();
+      const inp = deviceScreen.querySelector('#settingsSearchInput');
+      if (inp) { inp.focus(); inp.setSelectionRange(pos, pos); }
+    } else if (e.target.id === 'historySearchInput') {
+      state.historyQuery = e.target.value;
+      const pos = e.target.selectionStart;
+      render();
+      const inp = deviceScreen.querySelector('#historySearchInput');
+      if (inp) { inp.focus(); inp.setSelectionRange(pos, pos); }
+    } else if (e.target.id === 'kbHeightSlider') {
+      state.kbHeight = Number(e.target.value);
+      state.syncStatusText = `键盘高度 ${state.kbHeight}% · 实时同步共享配置`;
+      render();
+    }
+  });
+
+  deviceScreen.addEventListener('change', e => {
+    if (e.target.id === 'kbVoicePosSelect') {
+      state.kbVoicePos = e.target.value;
+      if (state.kbVoicePos === '仅长按空格') state.kbSpaceHold = '按住录音';
+      state.syncStatusText = `语音入口：${state.kbVoicePos} · 已自动同步`;
+      render();
+    } else if (e.target.id === 'kbSpaceSelect') {
+      state.kbSpaceHold = e.target.value;
+      state.syncStatusText = `空格长按：${state.kbSpaceHold} · 已自动同步`;
+      render();
+    }
+  });
+
+  window.addEventListener('keydown', e => {
+    if (e.key === 'Enter' && state.modalKind === 'addWord') {
+      const saveBtn = deviceScreen.querySelector('[data-save-word]');
+      if (saveBtn) { e.preventDefault(); saveBtn.click(); }
+      return;
+    }
+    if (e.key !== 'Escape') return;
+    if (state.modalKind) { state.modalKind = null; render(); }
+    else if (state.pageMenuOpen) { state.pageMenuOpen = null; render(); }
+    else if (state.fabOpen) { state.fabOpen = false; render(); }
+    else if (state.settingsSearchOpen) { state.settingsSearchOpen = false; state.settingsQuery = ''; render(); }
+  });
+
+  new ResizeObserver(fitDevice).observe(stageWrap);
+  render();
+})();
+</script>
+</body>
+</html>

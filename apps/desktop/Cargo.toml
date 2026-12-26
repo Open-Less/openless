@@ -1,0 +1,93 @@
+[package]
+name = "openless-desktop"
+default-run = "openless"
+description = "OpenLess voice input"
+authors = ["OpenLess"]
+version = "2.0.5-Beta.4"
+edition = "2021"
+rust-version = "1.99"
+license = "AGPL-3.0-only"
+publish = false
+
+[[bin]]
+name = "openless"
+path = "src/main.rs"
+test = true
+
+[features]
+issue-1266-diagnostics = []
+perf-bench = ["openless-ui/perf-bench"]
+
+[[example]]
+name = "gpui_bench"
+path = "examples/gpui_bench.rs"
+required-features = ["perf-bench"]
+
+[build-dependencies]
+cc = "1"
+openless-build-support = { path = "../../crates/build-support" }
+
+[dev-dependencies]
+openless-asr-supervisor = { path = "../../crates/asr-supervisor", features = ["host-tests"] }
+
+[dependencies]
+openless-host-profiles = { path = "../../platforms/shared" }
+openless-adapters-storage = { path = "../../crates/adapters-storage" }
+openless-asr-supervisor = { path = "../../crates/asr-supervisor" }
+openless-desktop-audio = { path = "../../crates/desktop-audio" }
+openless-remote-tls = { path = "../../crates/remote-tls" }
+openless-sherpa-engine = { path = "../../crates/sherpa-engine" }
+semver = "1"
+minisign-verify = "0.3"
+flate2 = "1"
+openless-ui = { path = "../../crates/desktop-ui" }
+openless-core = { path = "../../crates/core" }
+openless-desktop-host = { path = "../../crates/adapters-desktop" }
+cpal.workspace = true
+anyhow = "1"
+auto-launch = "=0.6.0"
+async-channel = "2"
+base64 = "0.23"
+tempfile = "3"
+tar = "0.4"
+futures-util = "0.3"
+log = "0.4"
+env_logger = { version = "0.11", default-features = false, features = ["auto-color"] }
+parking_lot = "0.12"
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "stream", "system-proxy"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.11"
+thiserror = "2"
+tokio = { version = "1", features = ["rt-multi-thread", "sync", "time", "macros", "net", "fs", "io-util", "process"] }
+uuid = { version = "1", features = ["v4", "serde"] }
+zip = { version = "9", default-features = false, features = ["deflate"] }
+url = "2"
+zeroize = "1"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+openless-macos = { path = "../../platforms/macos" }
+libc = "0.2"
+keyring = { version = "3.6.3", default-features = false, features = ["apple-native"] }
+security-framework = "=3.7.0"
+block2 = "0.5"
+core-foundation = "0.10"
+core-graphics = "0.24"
+dispatch2 = "0.3"
+coreaudio-sys = "0.2"
+objc2 = { version = "0.5", features = ["exception"] }
+objc2-foundation = {version = "0.2",features = ["NSString"]}
+
+[target.'cfg(windows)'.build-dependencies]
+embed-resource = "3"
+
+[target.'cfg(target_os = "windows")'.dependencies]
+openless-windows = { path = "../../platforms/windows" }
+enigo = "0.3"
+image = { version = "=0.25.10", default-features = false, features = ["png"] }
+keyring = { version = "3.6.3", default-features = false, features = ["windows-native"] }
+windows-core = "0.58"
+windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_Security", "Win32_System_DataExchange", "Win32_System_LibraryLoader", "Win32_System_Threading", "Win32_UI_WindowsAndMessaging"] }
+foundry-local-sdk = { version = "=1.2.1", features = ["winml"] }
+windows = { version = "0.58", features = ["implement", "Win32_UI_Accessibility", "Win32_System_Variant", "Win32_Foundation", "Win32_Globalization", "Win32_Graphics_Dwm", "Win32_Graphics_Gdi", "Win32_Media_Audio", "Win32_Media_Audio_Endpoints", "Win32_Security", "Win32_Storage_FileSystem", "Win32_System_Com", "Win32_System_DataExchange", "Win32_System_Diagnostics_ToolHelp", "Win32_System_JobObjects", "Win32_System_Ole", "Win32_System_Registry", "Win32_System_Threading", "Win32_UI_HiDpi", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_Shell", "Win32_UI_TextServices", "Win32_UI_WindowsAndMessaging"] }
+winreg = "0.56"

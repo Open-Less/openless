@@ -34,27 +34,32 @@ Separately distributed dev builds may use ad-hoc signing.
 
 Install the desktop DEB or RPM for the GPUI interface and Fcitx5 integration. Use the CLI edition for a headless installation. Both editions use the same profile.
 
-1. Follow the [package guide](openless-all/README.md#packages) or the [Linux CLI instructions](docs/linux-cli-and-fallbacks.md).
+1. Follow the [package guide](docs/development/building.md#packages) or the [Linux CLI instructions](docs/linux-cli-and-fallbacks.md).
 2. Check the shortcut status in Settings. Enable the OpenLess addon if you use Fcitx5.
-3. Update with your distribution's package tools.
+3. For multiline dictation in Geany with Fcitx5, turn on **Accessibility text targets** in the permissions section of Settings. Focus the editor before recording and leave the cursor there until insertion finishes. If OpenLess cannot verify the field, check History for the transcript.
+4. Update with your distribution's package tools.
 
-### Android (8.0+)
+### Android (8.0+, pending native integration)
 
+> Android (`com.openless.app`) is currently isolated from the default four-platform build while native host porting completes (`readyForDistribution=false` in [`platforms/android/rust/src/lib.rs`](platforms/android/rust/src/lib.rs)). Building from source cannot yet produce an installable finished APK; see [`platforms/android/README.md`](platforms/android/README.md) and [`docs/development/future-platforms.md`](docs/development/future-platforms.md) for SDK, signing, upgrade, and gating requirements.
+
+For existing published Release APKs:
 1. Download `OpenLess_<version>_arm64-v8a.apk` from [GitHub Releases](https://github.com/Open-Less/openless/releases/latest) (use `armeabi-v7a` for older 32-bit devices).
-2. Allow installing unknown apps and install the APK.
+2. Allow installing unknown apps and install the APK. Keep matching signing identity and monotonic `versionCode` to preserve local data across upgrades.
 3. Grant microphone permission on first recording. To dictate into other apps, enable the OpenLess keyboard in system input-method settings and switch to it.
 4. Check for updates under **Settings → About & updates**.
 
 ### iOS (16+)
 
-1. Native iOS app, keyboard extension, and Rust `CoreHost` live under [`openless-all/ios/`](openless-all/ios/) (unsigned device `.ipa` builds via `./build ios` or `./build ios --cloud`; sign with Xcode / AltStore / SideStore / Sideloadly to install on an iPhone).
-2. See [docs/design/ios-ui-architecture-redesign.md](docs/design/ios-ui-architecture-redesign.md), [openless-all/ios/KEYBOARD.md](openless-all/ios/KEYBOARD.md), and [openless-all/ios/MATERIALS.md](openless-all/ios/MATERIALS.md) for architecture entry points, keyboard notes, and external materials.
+1. Native iOS app and keyboard extension live under [`apps/ios/`](apps/ios/), and Rust `CoreHost` lives under [`platforms/ios-host/`](platforms/ios-host/) (unsigned device `.ipa` builds via `./build ios` or `./build ios --cloud`; sign with Xcode / AltStore / SideStore / Sideloadly to install on an iPhone).
+2. See [docs/design/ios-iphone-duo-design.md](docs/design/ios-iphone-duo-design.md), [apps/ios/KEYBOARD.md](apps/ios/KEYBOARD.md), and [apps/ios/MATERIALS.md](apps/ios/MATERIALS.md) for architecture entry points, keyboard notes, and external materials.
 
-### HarmonyOS (adapting)
+### HarmonyOS (pending native integration)
 
-1. Download the unsigned `OpenLess_harmony_arm64.hap` from the release assets.
-2. Sign it for your device before installing (devices reject unsigned HAPs; debug certificate must match bundle `openless.hm.com` and profile must include your device). DevEco Studio automatic signing handles this, or place signing files in `~/.local/share/harmony/signing/local-test` (`OPENLESS_HARMONY_SIGNING_DIR`).
-3. Install with DevEco Studio or `hdc`. Open the main app once to configure speech services before using the input method.
+> HarmonyOS (`openless.hm.com`) is isolated from the default four-platform build while native ArkUI replaces the ArkWeb main UI. Packaging fails closed unless a verified standalone `OPENLESS_HARMONY_WEB_DIST` bundle is supplied (no placeholder status page). See [`platforms/harmony/README.md`](platforms/harmony/README.md) and [`docs/development/future-platforms.md`](docs/development/future-platforms.md).
+
+1. Devices reject unsigned HAPs. Sideloading requires a signed `.hap` whose signing certificate and profile match bundle `openless.hm.com` and include your device UDID (`OPENLESS_HARMONY_SIGNING_DIR`); AppGallery distribution requires a signed `.app` package.
+2. Install with DevEco Studio or `hdc`/`bm` (matching certificate and strictly increasing `versionCode` preserve local data). Open the main app once to configure speech services before using the input method.
 
 ---
 
@@ -114,6 +119,7 @@ Desktop hosts provide a standalone **Ask** window and selected-text rewrite work
 
 ### Dictionary & Optional Cursor Context
 
+- **Correction rules** replace recurring recognition errors. Start with literal text, use `{num}` for numbers, or enable regular expressions. See [matching and replacement examples](docs/guides/correction-rules.md).
 - **Personal Dictionary**: Add names, domain terms, and acronyms under **Dictionary**. Enabled entries are sent as ASR hotwords (where supported) and injected into the polish prompt.
 - **Learn from Corrections (experimental, opt-in)**: Under **Settings → Experiments & Extensions**, OpenLess can observe post-insertion edits in supported editors and suggest new terms for explicit confirmation (never silently added, never uploaded).
 - **Cursor Context (opt-in, off by default)**: Under **Settings → Privacy → Data storage**, OpenLess can read a few hundred characters around the caret (macOS / Windows UIA / Android IME `InputConnection`) to disambiguate homophones. Password fields, Secure Input, password managers, and terminals are always excluded.
@@ -122,7 +128,7 @@ Desktop hosts provide a standalone **Ask** window and selected-text rewrite work
 
 - **History**: Inspect every recording's raw transcript and polished result in **History**.
 - **Mobile Remote Input**: Turn on Remote Input on desktop, verify the local HTTPS certificate SHA-256 fingerprint on your phone, enter the pairing code, and dictate from your phone straight to your computer's cursor. See [docs/guides/remote-input.md](docs/guides/remote-input.md).
-- **Encrypted Cloud Sync**: Sign in with GitHub under **Settings → Cloud Services**, review the scope disclosure, and set a sync passphrase. Settings, registered service keys, and history text are end-to-end encrypted locally before upload; keep your sync passphrase safe.
+- **Encrypted Cloud Sync V2** is opt-in under **Settings → Cloud Services**. For the built-in service, sign in with GitHub, review and confirm the scope, then set or enter a sync passphrase. OpenLess encrypts registered service keys, private history text and supported settings on your device before upload. Recordings, model weights and login tokens stay on your device. Leave sync off if you want to exclude keys or history. Keep your sync passphrase safe.
 
 ### Changing Hotkeys
 
