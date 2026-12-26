@@ -811,10 +811,8 @@ impl Workspace {
             .overflow_hidden()
             .size_full()
             .child(search)
-            .child(crate::motion::Disclosure {
-                id: "history-originals-bar".into(),
-                body: show_originals
-                    .then(|| div().pt(dp(12.)).child(self.original_buttons_for(ws))),
+            .when(show_originals, |d| {
+                d.child(div().pt(dp(12.)).child(self.original_buttons_for(ws)))
             });
         if rows > 0 {
             let ws_rows = ws.clone();

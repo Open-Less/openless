@@ -1367,7 +1367,7 @@ impl Workspace {
         cx: &mut Context<Self>,
         on_success: impl FnOnce(&mut Self, u64, &mut Context<Self>) + 'static,
     ) {
-        self.enqueue_copy(text, Some(key.into()), cx, move |s, ok, seq, cx| {
+        self.enqueue_copy(text, Some(key.into()), true, cx, move |s, ok, seq, cx| {
             if ok {
                 on_success(s, seq, cx);
             }
@@ -1381,7 +1381,7 @@ impl Workspace {
         cx: &mut Context<Self>,
         on_complete: impl FnOnce(&mut Self, bool, u64, &mut Context<Self>) + 'static,
     ) {
-        self.enqueue_copy(text, Some(key.into()), cx, on_complete);
+        self.enqueue_copy(text, Some(key.into()), false, cx, on_complete);
     }
 
     pub(crate) fn copy_with_success(
@@ -1390,7 +1390,7 @@ impl Workspace {
         cx: &mut Context<Self>,
         on_success: impl FnOnce(&mut Self, u64, &mut Context<Self>) + 'static,
     ) {
-        self.enqueue_copy(text, None, cx, move |s, ok, seq, cx| {
+        self.enqueue_copy(text, None, true, cx, move |s, ok, seq, cx| {
             if ok {
                 on_success(s, seq, cx);
             }
@@ -1401,12 +1401,14 @@ impl Workspace {
         &mut self,
         text: String,
         feedback_key: Option<String>,
+        show_toast: bool,
         cx: &mut Context<Self>,
         on_complete: impl FnOnce(&mut Self, bool, u64, &mut Context<Self>) + 'static,
     ) {
         let req = CopyRequest {
             text,
             feedback_key,
+            show_toast,
             on_complete: Box::new(on_complete),
         };
         let next = self.copy_state.submit(req);
@@ -1424,6 +1426,7 @@ impl Workspace {
         let CopyRequest {
             text,
             feedback_key,
+            show_toast,
             on_complete,
         } = req;
         self.work(
@@ -1438,7 +1441,9 @@ impl Workspace {
                     s.ui.copy_seq = completion.seq;
                     s.copied = None;
                     s.copy_feedback = None;
-                    s.toast_status(s.t(completion.toast_key), completion.tone, cx);
+                    if show_toast {
+                        s.toast_status(s.t(completion.toast_key), completion.tone, cx);
+                    }
                     if completion.succeeded {
                         if let Some(key) = feedback_key {
                             s.copied = Some(key.clone());
@@ -2047,6 +2052,7 @@ type CopyCallback = Box<dyn FnOnce(&mut Workspace, bool, u64, &mut Context<Works
 struct CopyRequest {
     text: String,
     feedback_key: Option<String>,
+    show_toast: bool,
     on_complete: CopyCallback,
 }
 

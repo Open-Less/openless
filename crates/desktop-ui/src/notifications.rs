@@ -821,10 +821,16 @@ impl NotificationOverlay {
         item: &NotificationItem,
         show_content: bool,
         in_inbox: bool,
+        can_close: bool,
         cx: &Context<Self>,
     ) -> Div {
         let id = item.id;
         let time = Self::relative_time(lang, item.created_at);
+        let (inline_time, sub_time) = if in_inbox {
+            (None, Some(time))
+        } else {
+            (Some(time), None)
+        };
         let interactive = in_inbox || item.exiting_screen.is_none();
         let is_read = in_inbox && item.read;
         let is_recovery = item.spec.keep_on_action;
@@ -842,22 +848,45 @@ impl NotificationOverlay {
             .child(
                 row()
                     .w_full()
+                    .items_start()
                     .gap(dp(8.))
-                    .child({
-                        use crate::hover::HoverExt as _;
-                        label(item.spec.title.clone(), 14., title_color)
-                            .line_height(dp(20.))
-                            .font_weight(FontWeight::SEMIBOLD)
+                    .child(
+                        paragraph(item.spec.title.clone(), 14., title_color)
+                            .w_auto()
                             .flex_1()
                             .min_w_0()
-                            .truncate()
-                            .hover_if_truncated(p, 14., FontWeight::SEMIBOLD, item.spec.title.clone())
+                            .line_height(dp(20.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .line_clamp(3)
+                            .text_ellipsis(),
+                    )
+                    .when(in_inbox && can_close, |d| {
+                        let close_label = lang.t("common.close");
+                        d.child(
+                            row()
+                                .id(("inbox-dismiss", id))
+                                .named(close_label)
+                                .flex_shrink_0()
+                                .size(dp(22.))
+                                .justify_center()
+                                .rounded(dp(8.))
+                                .cursor_pointer()
+                                .hover(move |s| s.bg(p.hover))
+                                .active(move |s| s.bg(p.active))
+                                .on_press(cx.listener(move |s, _, _, cx| {
+                                    cx.stop_propagation();
+                                    s.dismiss_from_inbox(id, true, cx);
+                                }))
+                                .child(icon("x", 12., p.muted)),
+                        )
                     })
-                    .child(
-                        p.numeric(time, 12., p.muted)
-                            .flex_shrink_0(),
-                    ),
+                    .when_some(inline_time, |d, t| {
+                        d.child(p.numeric(t, 12., p.muted).flex_shrink_0())
+                    }),
             )
+            .when_some(sub_time, |d, t| {
+                d.child(p.numeric(t, 11.5, p.muted).flex_shrink_0())
+            })
             .when(!item.spec.body.is_empty(), |d| {
                 d.child(
                     paragraph(item.spec.body.clone(), 13., body_color)
@@ -872,6 +901,7 @@ impl NotificationOverlay {
                         .w_full()
                         .pt(dp(6.))
                         .gap(dp(8.))
+                        .flex_wrap()
                         .justify_end()
                         .children(ordered.into_iter().map(|(act_idx, act)| {
                             let btn_id: ElementId = if in_inbox {
@@ -993,16 +1023,22 @@ impl NotificationOverlay {
 
         let header = row()
             .w_full()
+            .min_w_0()
+            .gap(dp(8.))
             .px(dp(4.))
             .pb(dp(8.))
             .justify_between()
             .child(
                 row()
+                    .flex_1()
+                    .min_w_0()
                     .gap(dp(8.))
-                    .child(
-                        label(self.lang.t("desktop.notifications"), 15., p.ink)
-                            .font_weight(FontWeight::SEMIBOLD),
-                    )
+                    .child(p.truncated(
+                        self.lang.t("desktop.notifications"),
+                        15.,
+                        FontWeight::SEMIBOLD,
+                        p.ink,
+                    ))
                     .when(!inbox_items.is_empty(), |d| {
                         d.child(p.numeric_badge(inbox_items.len().to_string(), 22.))
                     }),
@@ -1055,9 +1091,7 @@ impl NotificationOverlay {
                 .overflow_y_scroll()
                 .gap(dp(8.))
                 .children(inbox_items.into_iter().map(|item| {
-                    let id = item.id;
                     let can_close = !item.spec.is_sticky_decision();
-                    let close_label = self.lang.t("common.close");
                     let card_bg = if item.read { p.bg } else { p.card };
                     let card_border = if item.read {
                         p.line.opacity(if p.dark { 0.72 } else { 0.65 })
@@ -1065,35 +1099,15 @@ impl NotificationOverlay {
                         border_col
                     };
                     div()
-                        .relative()
                         .w_full()
                         .p(dp(12.))
                         .rounded(radius::inner(radius::CARD_SM, 8.))
                         .bg(card_bg)
                         .border_1()
                         .border_color(card_border)
-                        .child(Self::render_card_body(p, self.lang, item, true, true, cx))
-                        .when(can_close, |d| {
-                            d.child(
-                                row()
-                                    .id(("inbox-dismiss", id))
-                                    .named(close_label)
-                                    .absolute()
-                                    .top(dp(6.))
-                                    .right(dp(6.))
-                                    .size(dp(22.))
-                                    .justify_center()
-                                    .rounded(dp(8.))
-                                    .cursor_pointer()
-                                    .hover(move |s| s.bg(p.hover))
-                                    .active(move |s| s.bg(p.active))
-                                    .on_press(cx.listener(move |s, _, _, cx| {
-                                        cx.stop_propagation();
-                                        s.dismiss_from_inbox(id, true, cx);
-                                    }))
-                                    .child(icon("x", 12., p.muted)),
-                            )
-                        })
+                        .child(Self::render_card_body(
+                            p, self.lang, item, true, true, can_close, cx,
+                        ))
                 }))
                 .into_any_element()
         };
@@ -1409,7 +1423,7 @@ impl Render for NotificationOverlay {
 
             let height_cell = item.height_dp.clone();
             let card_hovered = self.hovered_card == Some(id) && !is_exiting;
-            let body = Self::render_card_body(p, self.lang, item, show_content, false, cx);
+            let body = Self::render_card_body(p, self.lang, item, show_content, false, false, cx);
 
             let card_inner = div()
                 .w(dp(card_w))

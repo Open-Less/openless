@@ -301,17 +301,27 @@ impl Workspace {
     ) {
         let notif_key = unsaved_dictation_key(id);
         let Some(text) = self.desktop.core.unsaved_dictation_text(id, original) else {
-            if !self.desktop.core.has_unsaved_dictation(id) {
+            let shown_in_inbox = if !self.desktop.core.has_unsaved_dictation(id) {
                 self.prune_unsaved_dictations(cx);
+                false
             } else {
-                self.finish_unsaved_copy_feedback(&notif_key, action_idx, false, cx);
+                self.finish_unsaved_copy_feedback(&notif_key, action_idx, false, cx)
+            };
+            if !shown_in_inbox {
+                self.toast(self.t("insertFallbackCard.copyFailed"), true, cx);
             }
-            self.toast(self.t("insertFallbackCard.copyFailed"), true, cx);
             return;
         };
         let copy_key = format!("{notif_key}:{action_idx}");
         self.copy_for_key_result(copy_key, text, cx, move |ws, ok, _seq, cx| {
-            ws.finish_unsaved_copy_feedback(&notif_key, action_idx, ok, cx);
+            if !ws.finish_unsaved_copy_feedback(&notif_key, action_idx, ok, cx) {
+                let (key, tone) = if ok {
+                    ("common.copied", crate::toast::ToastTone::Done)
+                } else {
+                    ("insertFallbackCard.copyFailed", crate::toast::ToastTone::Error)
+                };
+                ws.toast_status(ws.t(key), tone, cx);
+            }
         });
     }
 
@@ -321,7 +331,7 @@ impl Workspace {
         action_idx: usize,
         ok: bool,
         cx: &mut Context<Self>,
-    ) {
+    ) -> bool {
         let (seq, count) = self.notifications_view.update(cx, |overlay, cx| {
             let seq = overlay.set_action_copy_result(notif_key, action_idx, ok, cx);
             (seq, overlay.unread_count())
@@ -342,6 +352,7 @@ impl Workspace {
             })
             .detach();
         }
+        seq.is_some()
     }
     fn expire_feedback(&mut self, delay: Duration, cx: &mut Context<Self>) {
         let epoch = self.overlay.cards.epoch;
