@@ -88,6 +88,11 @@ if mode == "recovery":
     check_recovery()
     sys.exit(0)
 
+if mode == "usage":
+    wait_for("weighted cache rate", lambda name: name == "45.0%")
+    print("PASS visible weighted cache hit rate: 900/2000 = 45.0%, three comparable calls out of four")
+    sys.exit(0)
+
 
 skipped = False
 nodes = {}
