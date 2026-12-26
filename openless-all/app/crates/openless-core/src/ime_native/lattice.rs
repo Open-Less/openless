@@ -827,7 +827,6 @@ pub(super) fn search(
         && req.stamp.policy.field == FieldKind::Normal
         && req.touches.is_empty()
         && req.locked_prefix.is_empty()
-        && req.previous.is_empty()
         && req.raw.bytes().all(|b| b.is_ascii_lowercase())
         && lex.models().chars.is_none()
         && lex.models().words.is_none();

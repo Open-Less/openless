@@ -1100,6 +1100,30 @@ mod tests {
         assert_eq!(score(&read), score(&ordinary) + 250);
         let again = engine.generate_text(raw, "", tx.scope(), policy).unwrap();
         assert_eq!(score(&read), score(&again));
+
+        for allow_personalization in [false, true] {
+            let policy = PrivacyPolicy { allow_personalization, ..policy };
+            tx.enter_editor(policy, Target::Verified).unwrap();
+            tx.refresh(2..2, raw, "今天", "").unwrap();
+            let seen = std::cell::Cell::new(false);
+            let personal = |previous: &str, text: &str| {
+                assert!(allow_personalization);
+                if previous == "今天" && text == "河流的" {
+                    seen.set(true);
+                    return 30;
+                }
+                0
+            };
+            let contextual = engine.generate_text_with_personal(
+                raw, "今天", tx.scope(), policy, &personal,
+            ).unwrap();
+            assert_eq!(seen.replace(false), allow_personalization);
+            let (_, transaction) = engine.query(&mut tx, &[], &personal).unwrap();
+            assert_eq!(seen.get(), allow_personalization);
+            assert_eq!(score(&transaction), score(&ordinary) + if allow_personalization { 30 } else { 0 });
+            assert_eq!(score(&contextual), score(&transaction) + 250);
+            assert_eq!(contextual.choices[0].text, transaction.choices[0].text);
+        }
     }
 
     #[test]
