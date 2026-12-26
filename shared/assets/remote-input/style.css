@@ -14,10 +14,11 @@
   --ink: #09090b;
   --ink-2: #3f3f46;
   --ink-3: #52525b;
-  --ink-4: #71717a;
+  --ink-4: #63636c;
 
   --blue: #2563eb;
   --blue-hover: #1d4ed8;
+  --blue-active-ink: #1d4ed8;
   --blue-soft: #eff4ff;
   --blue-soft-active: #dbeafe;
   --blue-ring: rgba(37, 99, 235, 0.24);
@@ -32,9 +33,10 @@
   --ok-line: rgba(21, 128, 61, 0.3);
   --warn: #b45309;
   --danger: #dc353e;
+  --danger-text: #b4232c;
   --danger-hover: #c52a33;
   --danger-soft: rgba(220, 53, 62, 0.08);
-  --danger-line: rgba(220, 53, 62, 0.3);
+  --danger-line: rgba(180, 35, 44, 0.34);
   --danger-ring: rgba(220, 53, 62, 0.28);
 
   --shadow-sm: 0 1px 2px rgba(9, 9, 11, 0.05);
@@ -82,19 +84,21 @@
 
     --blue: #74b7ff;
     --blue-hover: #5aa3f5;
+    --blue-active-ink: #74b7ff;
     --blue-soft: rgba(116, 183, 255, 0.16);
-    --blue-soft-active: rgba(116, 183, 255, 0.26);
+    --blue-soft-active: rgba(116, 183, 255, 0.22);
     --blue-ring: rgba(116, 183, 255, 0.3);
     --on-accent: #ffffff;
     --accent-solid-bg: #2563eb;
-    --accent-solid-bg-hover: #3b82f6;
-    --accent-solid-bg-active: #1d4ed8;
+    --accent-solid-bg-hover: #1d4ed8;
+    --accent-solid-bg-active: #1e40af;
     --accent-solid-ink: #ffffff;
 
     --ok: #71cd89;
     --ok-soft: rgba(113, 205, 137, 0.14);
     --ok-line: rgba(113, 205, 137, 0.35);
     --danger: #fd8187;
+    --danger-text: #fd8187;
     --danger-hover: #dc353e;
     --danger-soft: rgba(253, 129, 135, 0.12);
     --danger-line: rgba(253, 129, 135, 0.36);
@@ -121,19 +125,21 @@
 
   --blue: #74b7ff;
   --blue-hover: #5aa3f5;
+  --blue-active-ink: #74b7ff;
   --blue-soft: rgba(116, 183, 255, 0.16);
-  --blue-soft-active: rgba(116, 183, 255, 0.26);
+  --blue-soft-active: rgba(116, 183, 255, 0.22);
   --blue-ring: rgba(116, 183, 255, 0.3);
   --on-accent: #ffffff;
   --accent-solid-bg: #2563eb;
-  --accent-solid-bg-hover: #3b82f6;
-  --accent-solid-bg-active: #1d4ed8;
+  --accent-solid-bg-hover: #1d4ed8;
+  --accent-solid-bg-active: #1e40af;
   --accent-solid-ink: #ffffff;
 
   --ok: #71cd89;
   --ok-soft: rgba(113, 205, 137, 0.14);
   --ok-line: rgba(113, 205, 137, 0.35);
   --danger: #fd8187;
+  --danger-text: #fd8187;
   --danger-hover: #dc353e;
   --danger-soft: rgba(253, 129, 135, 0.12);
   --danger-line: rgba(253, 129, 135, 0.36);
@@ -331,9 +337,7 @@ body {
   font-variant-numeric: tabular-nums;
   user-select: text;
   -webkit-user-select: text;
-  transition:
-    border-color var(--duration-hover) var(--ease-out),
-    box-shadow var(--duration-hover) var(--ease-out);
+  transition: border-color var(--duration-hover) var(--ease-out);
 }
 .pin-input::placeholder {
   color: var(--ink-4);
@@ -342,7 +346,6 @@ body {
 .pin-input:focus {
   outline: none;
   border-color: var(--blue);
-  box-shadow: 0 0 0 3px var(--blue-ring);
 }
 .pin-input:focus-visible {
   outline: 2px solid var(--blue);
@@ -392,10 +395,10 @@ body {
 }
 
 .hint-error {
-  color: var(--danger);
+  color: var(--danger-text);
   font-size: 13px;
   line-height: 1.45;
-  min-height: calc(1.45em * 2 + 16px);
+  min-height: calc(1.45em * 2 + 18px);
   margin: 10px 2px 0;
   padding: 8px 10px;
   border-radius: var(--control-radius);
@@ -404,10 +407,6 @@ body {
   overflow-wrap: anywhere;
   user-select: text;
   -webkit-user-select: text;
-  transition:
-    opacity var(--duration-hover) var(--ease-out),
-    background-color var(--duration-hover) var(--ease-out),
-    border-color var(--duration-hover) var(--ease-out);
 }
 /* Reserve vertical error space so #btn-connect never jumps on validation failure. */
 #pin-error[hidden] {
@@ -541,13 +540,16 @@ body {
   cursor: pointer;
   -webkit-appearance: none;
   appearance: none;
-  transition: background-color var(--duration-hover) var(--ease-out);
+  transition:
+    transform var(--duration-hover) var(--ease-out),
+    background-color var(--duration-hover) var(--ease-out);
 }
 .help-link:hover {
   background: var(--accent-solid-bg-hover);
 }
 .help-link:active {
   background: var(--accent-solid-bg-active);
+  transform: scale(0.985);
 }
 .help-link-ghost {
   background: var(--surface-2);
@@ -561,8 +563,8 @@ body {
 }
 .help-link-ghost:active {
   background: var(--blue-soft-active);
-  color: var(--blue);
-  border-color: var(--blue);
+  color: var(--blue-active-ink);
+  border-color: var(--blue-active-ink);
 }
 #copy-cert-link {
   min-width: 132px;
@@ -632,6 +634,7 @@ body {
   cursor: pointer;
   flex-shrink: 1;
   transition:
+    transform var(--duration-hover) var(--ease-out),
     background-color var(--duration-hover) var(--ease-out),
     color var(--duration-hover) var(--ease-out);
 }
@@ -641,6 +644,7 @@ body {
 .mode-btn:active:not(.active) {
   background: var(--surface-active);
   color: var(--ink);
+  transform: scale(0.97);
 }
 .mode-btn.active {
   background: var(--accent-solid-bg);
@@ -648,6 +652,7 @@ body {
 }
 .mode-btn.active:active {
   background: var(--accent-solid-bg-active);
+  transform: scale(0.97);
 }
 
 /* Anchored top-center stage so appearing results expand downward without jumping the thumb button. */
@@ -673,7 +678,7 @@ body {
   cursor: pointer;
   color: var(--accent-solid-ink);
   background: var(--accent-solid-bg);
-  box-shadow: 0 10px 26px -10px var(--blue-ring);
+  box-shadow: none;
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -681,7 +686,6 @@ body {
   gap: 6px;
   transition:
     transform var(--duration-hover) var(--ease-out),
-    box-shadow var(--duration-hover) var(--ease-out),
     background-color var(--duration-hover) var(--ease-out);
   user-select: none;
   -webkit-user-select: none;
@@ -691,6 +695,9 @@ body {
 }
 .record-btn:active:not(:disabled) {
   transform: scale(0.97);
+}
+.record-btn:active:not(:disabled):not(.recording) {
+  background: var(--accent-solid-bg-active);
 }
 
 .record-btn-ring {
@@ -723,8 +730,11 @@ body {
 
 .record-btn.recording {
   background: #dc353e;
-  box-shadow: 0 10px 26px -10px var(--danger-ring);
+  box-shadow: none;
   animation: breathe 1.6s var(--ease-in-out) infinite;
+}
+.record-btn.recording:active:not(:disabled) {
+  background: #c52a33;
 }
 .record-btn.recording .record-btn-ring {
   opacity: 0.75;
@@ -817,7 +827,7 @@ body {
   flex-shrink: 0;
 }
 .status-bar.is-error {
-  color: var(--danger);
+  color: var(--danger-text);
   border-color: var(--danger-line);
   background: var(--danger-soft);
 }
@@ -893,8 +903,9 @@ body {
 }
 .result-text {
   padding: 12px 14px;
-  max-height: 34vh;
+  max-height: clamp(112px, 24vh, 240px);
   overflow-y: auto;
+  overscroll-behavior: contain;
   border-radius: var(--r-lg);
   background: var(--surface);
   border: 1px solid var(--line);
@@ -911,8 +922,8 @@ body {
   align-self: flex-end;
   -webkit-appearance: none;
   appearance: none;
-  min-width: 104px;
-  min-height: 38px;
+  min-width: 112px;
+  min-height: 44px;
   text-align: center;
   border: 1px solid var(--line-strong);
   background: var(--surface);
@@ -920,10 +931,11 @@ body {
   font-size: 13px;
   font-weight: 600;
   font-family: inherit;
-  padding: 6px 14px;
+  padding: 10px 16px;
   border-radius: var(--control-radius);
   cursor: pointer;
   transition:
+    transform var(--duration-hover) var(--ease-out),
     background-color var(--duration-hover) var(--ease-out),
     border-color var(--duration-hover) var(--ease-out),
     color var(--duration-hover) var(--ease-out);
@@ -935,8 +947,9 @@ body {
 }
 .result-copy:active {
   background: var(--blue-soft-active);
-  border-color: var(--blue);
-  color: var(--blue);
+  border-color: var(--blue-active-ink);
+  color: var(--blue-active-ink);
+  transform: scale(0.97);
 }
 .result-copy.copied {
   background: var(--ok-soft);
@@ -1144,6 +1157,13 @@ body {
   *::before,
   *::after {
     transition-duration: 0ms !important;
+  }
+  .btn:active:not(:disabled),
+  .help-link:active,
+  .mode-btn:active,
+  .record-btn:active:not(:disabled),
+  .result-copy:active {
+    transform: none !important;
   }
   .record-btn,
   .record-btn-ring,

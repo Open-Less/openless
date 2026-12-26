@@ -135,7 +135,7 @@
           >
             <span class="record-btn-ring" aria-hidden="true"></span>
             <img class="record-btn-icon" src="/mic.png" alt="" width="56" height="56" />
-            <span class="record-btn-label" id="record-label">点击开始</span>
+            <span class="record-btn-label" id="record-label" data-i18n="labelToggleIdle">点击开始</span>
           </button>
 
           <div class="level-wrap" aria-hidden="true">
@@ -147,11 +147,11 @@
               <img class="status-icon" id="status-icon" alt="" width="16" height="16" hidden />
               <span class="dots" id="status-dots" hidden><i></i><i></i><i></i></span>
             </span>
-            <span class="status-text" id="status-text">准备就绪</span>
+            <span class="status-text" id="status-text" data-i18n="ready">准备就绪</span>
             <span class="status-indicator-spacer" aria-hidden="true"></span>
           </div>
 
-          <p class="rec-tip" id="rec-tip">点击大按钮开始录音，再次点击结束并识别。</p>
+          <p class="rec-tip" id="rec-tip" data-i18n="tipToggle">点击大按钮开始录音，再次点击结束并识别。</p>
 
           <!-- 电脑落字完成后回传的最终文字,让手机端直接看到这次识别/输入的结果 -->
           <div class="result-wrap" id="result-wrap" hidden>
@@ -214,7 +214,7 @@
             </svg>
           </div>
           <h2 id="offline-title" class="offline-title" data-i18n="offlineTitle">连接已断开</h2>
-          <p class="offline-sub" id="offline-reason">与电脑的连接已中断。</p>
+          <p class="offline-sub" id="offline-reason" data-i18n="offlineSub">与电脑的连接已中断。</p>
           <button id="btn-reconnect" class="btn btn-primary" type="button" data-i18n="btnReconnect">
             重新连接
           </button>

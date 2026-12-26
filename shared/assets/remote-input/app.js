@@ -2230,6 +2230,8 @@
     applyStaticI18n();
     installTruncationTooltips();
     syncModeUI();
+    setStatus(L.ready, null);
+    if (offlineReason) offlineReason.textContent = L.offlineSub;
     initInsertSwitch();
     initWakeLockSwitch();
     migrateLegacyPin();
