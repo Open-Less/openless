@@ -120,6 +120,59 @@ impl Native for Desktop {
 }
 
 #[test]
+fn ignored_shortcut_and_a_matching_draft_cannot_authorize_return() {
+    let (desktop, mut binding, original) = Desktop::fixture();
+    binding.range.length = 0;
+    desktop.fields.borrow_mut().get_mut(&1).unwrap().range = binding.range;
+    let mut polls = 0;
+    assert!(!bound_native::confirm_dispatched_paste(&desktop, &binding, &original, || {
+        polls += 1;
+        polls < 4
+    }));
+    assert_eq!(polls, 4);
+    assert_eq!(desktop.reads.borrow().len(), 4, "only the caret may be read");
+    assert!(desktop.writes.borrow().is_empty());
+}
+
+#[test]
+fn delayed_multiline_paste_must_match_both_text_and_caret_without_replaying() {
+    for scenario in ["accepted", "focus", "permission", "selection", "draft"] {
+        let (desktop, mut binding, _) = Desktop::fixture();
+        let text = "第一行 😀\nlet x = format_value(0.05);\n".repeat(300);
+        let caret = TextRange { start: 1 + text.encode_utf16().count() as u64, length: 0 };
+        binding.range.length = 0;
+        desktop.fields.borrow_mut().get_mut(&1).unwrap().range = binding.range;
+        let mut polls = 0;
+        let verified = bound_native::confirm_dispatched_paste(&desktop, &binding, &text, || {
+            polls += 1;
+            match polls {
+                1 => desktop.fields.borrow_mut().get_mut(&1).unwrap().range = caret,
+                2 => {
+                    let mut fields = desktop.fields.borrow_mut();
+                    let field = fields.get_mut(&1).unwrap();
+                    field.text = format!("前{text}后").encode_utf16().collect();
+                    match scenario {
+                        "focus" => desktop.focus.set(2),
+                        "permission" => desktop.permission.set(false),
+                        "selection" => field.range.length = 1,
+                        "draft" => field.text[1] = b'x' as u16,
+                        _ => {}
+                    }
+                }
+                _ => return false,
+            }
+            true
+        });
+        assert_eq!(verified, scenario == "accepted", "{scenario}");
+        assert!(desktop.writes.borrow().is_empty());
+        assert!(desktop.reads.borrow().iter().all(|control| *control == 1));
+        // A delayed Return must recheck even a previously confirmed receipt.
+        desktop.fields.borrow_mut().get_mut(&1).unwrap().text[1] = b'y' as u16;
+        assert!(!bound_native::confirm_dispatched_paste(&desktop, &binding, &text, || false));
+    }
+}
+
+#[test]
 fn direct_dictation_checks_the_complete_multiline_utf16_receipt_without_pasting_twice() {
     let text = "文件 src/main.rs 🧑‍💻\nlet value = do_work();\n".repeat(650);
     for case in 0..7 {

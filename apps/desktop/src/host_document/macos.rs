@@ -679,6 +679,29 @@ pub(crate) fn selection_paste_is_safe(
     .is_ok()
 }
 
+pub(crate) fn dictation_paste_confirmed(
+    target: &crate::selection::SelectionInsertionTarget,
+    text: &str,
+    mut next_observation: impl FnMut() -> bool,
+) -> bool {
+    use crate::selection::bound_native::{self, Binding, TextRange};
+    if !crate::selection::has_frozen_ax_binding(target) {
+        return false;
+    }
+    crate::selection::borrow_frozen_macos_target(target, |lease| {
+        let (control, window) = unsafe { lease.ax_objects() };
+        let (start, length) = lease.range().ok_or("selectionPolishTargetUnavailable")?;
+        let binding = Binding { control, window, range: TextRange { start, length } };
+        Ok(bound_native::confirm_dispatched_paste(
+            &FrozenSelectionNative { lease },
+            &binding,
+            text,
+            &mut next_observation,
+        ))
+    })
+    .unwrap_or(false)
+}
+
 pub(crate) fn selection_replacement_confirmed(
     target: &crate::selection::SelectionInsertionTarget,
     replacement: &str,

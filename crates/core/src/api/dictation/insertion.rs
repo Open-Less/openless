@@ -508,9 +508,9 @@ impl ActiveTextInsertion {
         match reconciliation {
             FinalReconciliation::InsertFinal(text) => {
                 let outcome = self.finish_platform(text).await?;
-                if eligible_for_auto_enter
-                    && matches!(outcome, InsertOutcome::Inserted | InsertOutcome::PasteSent)
-                {
+                // A posted shortcut is not a receipt from the editor. Sending Return
+                // in that state could submit a draft that predates this session.
+                if eligible_for_auto_enter && outcome == InsertOutcome::Inserted {
                     self.maybe_send_post_insert_return(&session_still_current)
                         .await;
                 }

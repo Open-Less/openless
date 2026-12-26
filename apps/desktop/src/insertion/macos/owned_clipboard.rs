@@ -488,6 +488,9 @@ pub(crate) fn is_own_offer() -> bool {
 }
 
 #[cfg(test)]
+mod editor_test;
+
+#[cfg(test)]
 mod receipt_tests {
     use super::*;
 

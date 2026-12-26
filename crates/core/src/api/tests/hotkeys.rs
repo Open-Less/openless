@@ -819,10 +819,10 @@ async fn auto_enter_after_insert_is_blocked_on_empty_fallback_error_streaming_ma
         assert_no_return(&inserter.actions(), "whitespace-only transcript");
     }
 
-    // 2. CopyFallback outcome
-    {
+    // 2. Neither fallback copying nor unacknowledged paste dispatch is a commit.
+    for outcome in [InsertOutcome::CopiedFallback, InsertOutcome::PasteSent] {
         let (mut test, _) = backend();
-        let inserter = FixtureTextInserter::with_outcome(InsertOutcome::CopiedFallback);
+        let inserter = FixtureTextInserter::with_outcome(outcome);
         test.backend.deps.text_inserter = Arc::new(inserter.clone());
         test.backend.deps.dictation_engine =
             Arc::new(FixtureDictationEngine::successful("hi", "hi"));
@@ -833,7 +833,7 @@ async fn auto_enter_after_insert_is_blocked_on_empty_fallback_error_streaming_ma
         core.set_preferences(prefs).unwrap();
         let _id = core.start_dictation().await.unwrap();
         core.stop_dictation().await.unwrap();
-        assert_no_return(&inserter.actions(), "CopiedFallback");
+        assert_no_return(&inserter.actions(), &format!("{outcome:?}"));
     }
 
     // 3. Insertion failure & OutcomeUnknown
