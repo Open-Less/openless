@@ -445,66 +445,73 @@ pub(crate) fn read_window_property(
 /// or a failed X11 query supplies no identity to follow.
 pub(crate) fn x11_focus() -> Option<X11Focus> {
     use x11rb::connection::Connection;
-    use x11rb::protocol::xproto::{AtomEnum, ConnectionExt};
+    use x11rb::protocol::xproto::AtomEnum;
     if std::env::var_os("WAYLAND_DISPLAY").is_some() {
         return None;
     }
     let (conn, screen) = x11rb::connect(None).ok()?;
     let root = conn.setup().roots.get(screen)?.root;
-    let active = || {
-        read_window_property(&conn, root, b"_NET_ACTIVE_WINDOW", AtomEnum::WINDOW)
-            .ok()
-            .flatten()
-    };
-    let pid_of = |window| read_window_property(&conn, window, b"_NET_WM_PID", AtomEnum::CARDINAL);
+    let top = read_window_property(&conn, root, b"_NET_ACTIVE_WINDOW", AtomEnum::WINDOW).ok()??;
+    read_keyboard_client(&conn, root, top)
+}
+
+pub(crate) fn read_keyboard_client(
+    conn: &impl x11rb::connection::Connection,
+    root: u32,
+    top: u32,
+) -> Option<X11Focus> {
+    use x11rb::protocol::xproto::{AtomEnum, ConnectionExt};
+    let pid_of = |window| read_window_property(conn, window, b"_NET_WM_PID", AtomEnum::CARDINAL);
     let keyboard = || Some(conn.get_input_focus().ok()?.reply().ok()?.focus);
-    let top = active()?;
     let focus = keyboard().filter(|&id| id > 1 && id != root)?;
-    if top == 0 {
-        log::debug!("[text-target] WM has no active client");
-        // The keyboard window itself must carry a PID. A child without one
-        // cannot be associated with a future foreground client by guessing.
-        let pid = pid_of(focus).ok()??;
-        if pid == 0 {
-            return None;
-        }
-        return (active()? == top && keyboard()? == focus).then_some(X11Focus {
-            keyboard: focus,
-            client: focus,
-            pid: Some(pid),
-            announced: false,
-        });
-    }
     if top == 1 || top == root {
         return None;
     }
+    if top == 0 {
+        log::debug!("[text-target] WM has no active client");
+    }
     let mut window = focus;
     for _ in 0..8 {
-        if window == top {
-            let pid = pid_of(top).ok()?;
-            if pid == Some(0) {
-                return None;
-            }
-            if pid.is_none() {
-                log::debug!("[text-target] active client has no PID");
-            }
-            if active()? != top || keyboard()? != focus {
-                log::debug!("[text-target] focus changed during X11 verification");
-                return None;
-            }
-            return Some(X11Focus {
-                keyboard: focus,
-                client: top,
-                pid,
-                announced: true,
-            });
-        }
         if window <= 1 || window == root {
             break;
         }
+        // GTK may focus a child of the managed window. During activation
+        // only the original keyboard window's own ancestry can supply a PID.
+        // It stays provisional until the WM names that exact ancestor.
+        if window == top || top == 0 {
+            let pid = pid_of(window).ok()?;
+            if pid == Some(0) {
+                return None;
+            }
+            if window == top || pid.is_some() {
+                let latest =
+                    read_window_property(conn, root, b"_NET_ACTIVE_WINDOW", AtomEnum::WINDOW)
+                        .ok()??;
+                let stable_client = latest == top || (top == 0 && latest == window);
+                if keyboard()? != focus || !stable_client {
+                    log::debug!("[text-target] focus changed during X11 verification");
+                    return None;
+                }
+                if top == 0 {
+                    log::debug!(
+                        "[text-target] provisional keyboard client child={} published={}",
+                        window != focus,
+                        latest == window
+                    );
+                } else if pid.is_none() {
+                    log::debug!("[text-target] active client has no PID");
+                }
+                return Some(X11Focus {
+                    keyboard: focus,
+                    client: window,
+                    pid,
+                    announced: top != 0,
+                });
+            }
+        }
         window = conn.query_tree(window).ok()?.reply().ok()?.parent;
     }
-    log::debug!("[text-target] keyboard focus is outside the active client");
+    log::debug!("[text-target] no matching client in keyboard ancestry");
     None
 }
 

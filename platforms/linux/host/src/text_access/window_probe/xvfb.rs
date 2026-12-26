@@ -1,5 +1,7 @@
 use super::{Observation, TextAccess, WindowProbe};
-use crate::active_window::{read_window_property, x11_focus, x11_keyboard_owner, PropertyError};
+use crate::active_window::{
+    read_keyboard_client, read_window_property, x11_focus, x11_keyboard_owner, PropertyError,
+};
 use x11rb::{
     connection::Connection,
     protocol::xproto::{
@@ -122,6 +124,70 @@ fn real_property_replies_distinguish_late_registration_from_errors() {
     assert!(
         matches!(awaiting_wm.observe(x11_focus, || true),Observation::Verified(w) if w.pid == pid && w.xid == editor)
     );
+
+    // A GTK key receiver can be a child with no WM properties of its own.
+    // The initial publication can land before the AT-SPI handler returns.
+    let child = conn.generate_id().unwrap();
+    conn.create_window(
+        x11rb::COPY_DEPTH_FROM_PARENT,
+        child,
+        editor,
+        0,
+        0,
+        60,
+        40,
+        0,
+        WindowClass::INPUT_OUTPUT,
+        0,
+        &CreateWindowAux::new(),
+    )
+    .unwrap()
+    .check()
+    .unwrap();
+    conn.map_window(child).unwrap().check().unwrap();
+    publish(0);
+    conn.set_input_focus(InputFocus::POINTER_ROOT, child, x11rb::CURRENT_TIME)
+        .unwrap()
+        .check()
+        .unwrap();
+    let before = access.probe_epoch();
+    let provisional = x11_focus().expect("PID-bearing parent of the keyboard XID");
+    assert!(provisional.owner().is_none());
+    assert_eq!(
+        (provisional.keyboard, provisional.client, provisional.pid),
+        (child, editor, Some(pid))
+    );
+    let first_hint = read_window_property(&conn, root, active, AtomEnum::WINDOW)
+        .unwrap()
+        .unwrap();
+    assert_eq!(first_hint, 0);
+    publish(editor);
+    let crossing = read_keyboard_client(&conn, root, first_hint);
+    assert!(crossing == Some(provisional));
+    access.active_window_changed();
+    let late =
+        WindowProbe::for_incomplete_focus(pid, Some(provisional), before, access.probe_epoch())
+            .expect("the original client was published once");
+    assert!(
+        matches!(late.observe(x11_focus, || true), Observation::Verified(w) if w.xid == editor && w.pid == pid)
+    );
+    conn.set_input_focus(InputFocus::POINTER_ROOT, editor, x11rb::CURRENT_TIME)
+        .unwrap()
+        .check()
+        .unwrap();
+    assert!(matches!(
+        late.observe(x11_focus, || panic!("keyboard child changed")),
+        Observation::Changed
+    ));
+    access.active_window_changed();
+    assert!(WindowProbe::for_incomplete_focus(
+        pid,
+        Some(provisional),
+        before,
+        access.probe_epoch()
+    )
+    .is_none());
+    println!("PASS X11 keyboard child, first parent publication and changed child refusal");
 
     conn.destroy_window(editor).unwrap().check().unwrap();
     assert!(matches!(read_pid(), Err(PropertyError::Query)));

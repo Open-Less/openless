@@ -54,27 +54,30 @@ impl WindowProbe {
         published: Option<ProbeEpoch>,
     ) -> Option<Self> {
         let anchor = observed?;
-        if initial != published || anchor.owner().is_some() {
+        if anchor.owner().is_some() || anchor.keyboard <= 1 || anchor.client <= 1 {
             return None;
         }
-        if !anchor.announced && (anchor.pid != Some(pid) || anchor.client != anchor.keyboard) {
+        if !anchor.announced && anchor.pid != Some(pid) {
             return None;
         }
-        Some(Self {
+        let probe = Self {
             pid,
             epoch: initial?,
             anchor,
             started: Instant::now(),
             attempt: 0,
-        })
+        };
+        // The first WM publication may race the initial X11 read itself.
+        probe.delay(probe.started, published)?;
+        Some(probe)
     }
 
     fn delay(self, now: Instant, epoch: Option<ProbeEpoch>) -> Option<Duration> {
         let elapsed = now.saturating_duration_since(self.started);
         let current = epoch?;
         // When the active hint was zero, allow one publication for the
-        // already identified keyboard XID and PID. observe() still requires
-        // the exact pair twice. Captured insertions never get this exception.
+        // already identified keyboard XID, client XID and PID. observe()
+        // checks all three twice. Captured insertions never get this exception.
         let first_publication =
             !self.anchor.announced && current.window == self.epoch.window.wrapping_add(1);
         if current.grab != self.epoch.grab
@@ -294,7 +297,11 @@ mod tests {
                 ..keyboard
             },
             X11Focus {
-                keyboard: 22,
+                keyboard: 0,
+                ..keyboard
+            },
+            X11Focus {
+                client: 1,
                 ..keyboard
             },
         ] {
@@ -308,6 +315,14 @@ mod tests {
             announced: true,
             ..keyboard
         };
+        let changed_child = X11Focus {
+            keyboard: 22,
+            ..active
+        };
+        assert!(matches!(
+            probe.observe(|| Some(changed_child), || panic!("new keyboard window")),
+            Observation::Changed
+        ));
         assert!(
             matches!(probe.observe(|| Some(active), || true), Observation::Verified(w) if Some(w) == active.owner())
         );

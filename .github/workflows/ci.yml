@@ -487,6 +487,7 @@ jobs:
               -- text_access::window_probe::xvfb:: --ignored --nocapture --test-threads=1 \
               | tee "$RUNNER_TEMP/x11-window-probe.log"
           grep -F 'PASS X11 late PID, first WM publication, malformed properties and destroyed window' "$RUNNER_TEMP/x11-window-probe.log"
+          grep -F 'PASS X11 keyboard child, first parent publication and changed child refusal' "$RUNNER_TEMP/x11-window-probe.log"
 
       - name: Verify legacy credential interoperability in a private wallet
         run: |
