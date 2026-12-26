@@ -77,12 +77,31 @@ export function checkRuntime(platform, env, dryRun) {
 
 export function checkNativeExecutable(platform, env, dryRun) {
   checkRuntime(platform, env, dryRun);
-  runCommand('cargo', ['build', '--locked', '--bin', 'openless', '--timings'], {
-    cwd: desktopLayout(platform, env).workspace,
-    env,
-    dryRun,
-    title: `Build the ${platform} GPUI executable`,
-  });
+  const desktopPackage = platform === 'linux' ? 'openless-linux-desktop' : 'openless-desktop';
+  // Build the desktop binary and openless-ui's startup probe together so Cargo
+  // resolves one feature graph instead of recompiling shared crates in smoke-desktop.
+  runCommand(
+    'cargo',
+    [
+      'build',
+      '--locked',
+      '--package',
+      desktopPackage,
+      '--package',
+      'openless-ui',
+      '--bin',
+      'openless',
+      '--example',
+      'startup_failure',
+      '--timings',
+    ],
+    {
+      cwd: desktopLayout(platform, env).workspace,
+      env,
+      dryRun,
+      title: `Build the ${platform} GPUI executable`,
+    },
+  );
 }
 
 export function checkCapsule({ dryRun = false, sharedOnly = false, env = process.env } = {}) {

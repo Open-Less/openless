@@ -16,12 +16,27 @@ runs:
       run: |
         set -euo pipefail
         work=apps/desktop
-        runner=(cargo run)
+        desktop_pkg=openless-desktop
+        example_bin=startup_failure
+        runner=()
         if [[ "$RUNNER_OS" == Linux ]]; then
           work=apps/desktop/linux
-          runner=(dbus-run-session -- xvfb-run -a cargo run)
+          desktop_pkg=openless-linux-desktop
+          runner=(dbus-run-session -- xvfb-run -a)
+        elif [[ "$RUNNER_OS" == macOS ]]; then
+          export MACOSX_DEPLOYMENT_TARGET="${MACOSX_DEPLOYMENT_TARGET:-14.0}"
+        elif [[ "$RUNNER_OS" == Windows ]]; then
+          example_bin=startup_failure.exe
         fi
-        "${runner[@]}" --locked --target-dir "$work/target" -p openless-ui --example startup_failure
+        example="$PWD/$work/target/debug/examples/$example_bin"
+        if [[ ! -f "$example" ]]; then
+          cargo build --locked --target-dir "$work/target" -p "$desktop_pkg" -p openless-ui --example startup_failure
+        fi
+        if (( ${#runner[@]} > 0 )); then
+          "${runner[@]}" "$example"
+        else
+          "$example"
+        fi
     - name: Verify Linux input ownership and continuous dictation in private sessions
       if: runner.os == 'Linux'
       shell: bash

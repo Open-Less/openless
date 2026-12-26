@@ -231,7 +231,7 @@ export function checkMacos({
   try {
     const contracts = ['prompt_contract', 'dictation_target_capture', 'settings_field_updates', 'selection_contract'];
     runCommand('cargo', [
-      'test', '--locked', '--package', 'openless-core',
+      'test', '--locked', '--package', 'openless-desktop', '--package', 'openless-core',
       ...contracts.flatMap((name) => ['--test', name]),
       '--', '--test-threads=1',
     ], {
@@ -253,7 +253,7 @@ export function checkMacos({
     'vocab_card_anchor',
   ];
   runCommand('cargo', [
-    'test', '--locked', '--manifest-path', 'crates/adapters-desktop/Cargo.toml', '--lib',
+    'test', '--locked', '--package', 'openless-desktop', '--package', 'openless-macos', '--package', 'openless-ui', '--package', 'openless-desktop-host', '--lib',
     ...delivery.flatMap((name) => ['--test', name]),
     '--', '--test-threads=1',
   ], {

@@ -86,7 +86,7 @@ runs:
         mem_gib="$(node -p 'Math.floor(require("node:os").totalmem() / (1024 ** 3))')"
         {
           echo "CARGO_TERM_COLOR=always"
-          if [ "$DESKTOP_PACKAGE" != 'true' ] && { [ "${RUNNER_OS:-}" = 'Windows' ] || [ "$mem_gib" -le 10 ]; }; then
+          if [ "$DESKTOP_PACKAGE" != 'true' ] && [ "$mem_gib" -le 10 ]; then
             echo "CARGO_BUILD_JOBS=${CARGO_BUILD_JOBS:-2}"
             echo "CMAKE_BUILD_PARALLEL_LEVEL=${CMAKE_BUILD_PARALLEL_LEVEL:-2}"
           fi
@@ -217,8 +217,8 @@ runs:
             process.env.MACHINE_IMAGE, "{workspace-path-hash}");
           console.log(`CARGO_BUILD_BUILD_DIR=${dir}`);' >> "$GITHUB_ENV"
 
-    - name: Set desktop package compiler concurrency
-      if: inputs.desktop-package == 'true'
+    - name: Set desktop compiler concurrency
+      if: inputs.desktop-package == 'true' || runner.os == 'Windows'
       shell: bash
       run: |
         set -euo pipefail

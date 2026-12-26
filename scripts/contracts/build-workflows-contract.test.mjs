@@ -147,6 +147,24 @@ for (const wfName of workflowFiles) {
       assert.ok(jobs['ci-gate'].needs.includes(job), job);
     }
     assert.match(jobs['core-tests'].steps.find((step) => step.run?.includes('cargo test'))?.run ?? '', /-p openless-core -p openless-ask-host/);
+    const coreTestsStepIds = jobs['core-tests'].steps.map((step) => step.id || step.name || '');
+    const submoduleIdx = coreTestsStepIds.indexOf('cloud_sync_cache_key');
+    const restoreSyncIdx = coreTestsStepIds.indexOf('cloud_sync_cache');
+    assert.ok(submoduleIdx >= 0 && restoreSyncIdx > submoduleIdx, 'cloud-sync cache restore must run after submodule checkout');
+    assert.equal(jobs['core-tests'].steps[restoreSyncIdx].uses, 'actions/cache/restore@v5');
+    const saveSyncStep = jobs['core-tests'].steps.find((step) => step.name === 'Save cached cloud-sync test server binary');
+    assert.equal(saveSyncStep?.uses, 'actions/cache/save@v5');
+    assert.match(String(saveSyncStep?.if ?? ''), /github\.event_name != 'pull_request'/);
+    const installDenyStep = jobs.arch.steps.find((step) => step.run?.includes('cargo install --locked cargo-deny'));
+    assert.match(installDenyStep?.run ?? '', /sha256sum -c -/, 'prebuilt cargo-deny must verify pinned SHA-256 before extraction');
+    assert.equal(jobs.macos.steps.find((step) => step.uses === './.github/actions/setup-rust')?.with?.['registry-key'], 'darwin-cargo-registry');
+    assert.equal(jobs.ios.steps.find((step) => step.uses === './.github/actions/setup-rust')?.with?.['registry-key'], 'darwin-cargo-registry');
+    assert.equal(jobs.windows.steps.find((step) => step.uses === './.github/actions/setup-rust')?.with?.['registry-key'], 'windows-cargo-registry');
+    assert.match(
+      jobs['linux-contracts'].steps.find((step) => step.run?.includes('private_wallet_roundtrip'))?.run ?? '',
+      /--package openless-desktop-host --package openless-linux-host --package openless-linux-runtime --lib -- private_wallet_roundtrip/,
+      'private_wallet_roundtrip must preserve runtime feature unification to avoid rebuilding Core',
+    );
     assert.doesNotMatch(raw, /cargo test .*openless-harmony-host/);
   }
 
@@ -174,6 +192,9 @@ for (const wfName of workflowFiles) {
   if (wfName === 'build.yml') {
     assert.doesNotMatch(raw, /printf 'MARKETING_VERSION/);
     assert.match(raw, /version check --github-output/);
+    assert.equal(doc.jobs.macos.steps.find((step) => step.uses === './.github/actions/setup-rust')?.with?.['registry-key'], 'darwin-cargo-registry');
+    assert.equal(doc.jobs.ios.steps.find((step) => step.uses === './.github/actions/setup-rust')?.with?.['registry-key'], 'darwin-cargo-registry');
+    assert.equal(doc.jobs.windows.steps.find((step) => step.uses === './.github/actions/setup-rust')?.with?.['registry-key'], 'windows-cargo-registry');
   }
 
   for (const [jobId, job] of Object.entries(doc.jobs ?? {})) {
@@ -279,5 +300,24 @@ for (const actionName of actionNames) {
     }
   }
 }
+
+const cacheIosNative = yaml.load(readFileSync(join(actionsDir, 'cache-ios-native', 'action.yml'), 'utf8'));
+assert.deepEqual(
+  cacheIosNative.runs.steps.filter((step) => step.uses).map((step) => step.uses),
+  ['actions/cache/restore@v5', 'actions/cache@v5'],
+  'cache-ios-native must restore read-only on PRs and restore+save on trusted branches',
+);
+assert.match(
+  String(cacheIosNative.runs.steps[1].if ?? ''),
+  /github\.event_name == 'pull_request'/,
+);
+assert.match(
+  String(cacheIosNative.runs.steps[2].if ?? ''),
+  /github\.event_name != 'pull_request'/,
+);
+
+const setupRust = readFileSync(join(actionsDir, 'setup-rust', 'action.yml'), 'utf8');
+assert.match(setupRust, /"\$mem_gib" -le 10/, 'setup-rust must keep low-memory runners capped at 2 jobs');
+assert.match(setupRust, /inputs\.desktop-package == 'true' \|\| runner\.os == 'Windows'/);
 
 console.log('build-workflows-contract.test.mjs passed');

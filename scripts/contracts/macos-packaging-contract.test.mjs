@@ -285,11 +285,11 @@ const checkDryRun = captureStdout(() =>
 const esc = (p) => normalize(p).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 assert.match(
   checkDryRun,
-  new RegExp(`\\[dry-run\\] \\(cwd=${esc(DESKTOP_ROOT)}\\) cargo build --locked --bin openless --timings`),
+  new RegExp(`\\[dry-run\\] \\(cwd=${esc(DESKTOP_ROOT)}\\) cargo build --locked --package openless-desktop --package openless-ui --bin openless --example startup_failure --timings`),
 );
 assert.match(
   checkDryRun,
-  new RegExp(`\\[dry-run\\] \\(cwd=${esc(REPO_ROOT)}\\) cargo test --locked --package openless-core`),
+  new RegExp(`\\[dry-run\\] \\(cwd=${esc(REPO_ROOT)}\\) cargo test --locked --package openless-desktop --package openless-core`),
 );
 const desktopManifest = readFileSync(join(DESKTOP_ROOT, 'Cargo.toml'), 'utf8');
 assert.doesNotMatch(desktopManifest, /^\s*test\s*=\s*false\s*$/m);
@@ -303,10 +303,10 @@ assert.doesNotMatch(checkDryRun, /--test apple_speech/);
 assert.match(
   checkDryRun,
   new RegExp(
-    `\\[dry-run\\] \\(cwd=${esc(REPO_ROOT)}\\) cargo test --locked --manifest-path crates/adapters-desktop/Cargo\\.toml`,
+    `\\[dry-run\\] \\(cwd=${esc(REPO_ROOT)}\\) cargo test --locked --package openless-desktop --package openless-macos --package openless-ui --package openless-desktop-host --lib`,
   ),
 );
 assert.doesNotMatch(checkDryRun, /crates\/openless-desktop-host/);
-assert.match(checkDryRun, /crates\/adapters-desktop\/Cargo\.toml --lib [^\n]*--test selection_value_outcome/);
+assert.match(checkDryRun, /--package openless-desktop-host --lib [^\n]*--test selection_value_outcome/);
 
 console.log('macos-packaging-contract.test.mjs passed');

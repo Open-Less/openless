@@ -470,12 +470,12 @@ export function checkWindows({
 
   checkNativeExecutable('windows', cargoEnv, dryRun);
   runCommand('cargo', [
-    'test', '--locked', '--manifest-path', 'crates/adapters-desktop/Cargo.toml', '--timings',
+    'test', '--locked', '--package', 'openless-desktop', '--package', 'openless-desktop-host', '--lib', '--tests', '--timings',
   ], {
     cwd: REPO_ROOT, env: cargoEnv, dryRun, title: 'Verify shared Windows host contracts',
   });
 
-  runCommand('cargo', ['test', '--locked', '--package', 'openless-windows', '--lib'], {
+  runCommand('cargo', ['test', '--locked', '--package', 'openless-desktop', '--package', 'openless-windows', '--lib'], {
     cwd: REPO_ROOT, env: cargoEnv, dryRun, title: 'Verify Windows platform primitives and the TSF wire protocol',
   });
   runCommand('cargo', [

@@ -263,6 +263,7 @@ jobs:
         with:
           targets: ${{ matrix.rust_target }}
           cache-key: gpui-macos-${{ matrix.arch }}-${{ matrix.runner }}-${{ inputs.full_beta && 'beta' || needs.plan.outputs.mode }}
+          registry-key: darwin-cargo-registry
           profile: ${{ inputs.full_beta && 'beta' || needs.plan.outputs.mode }}
           desktop-package: 'true'
           persistent-beta: ${{ inputs.full_beta && matrix.arch == 'aarch64' && runner.environment == 'self-hosted' && vars.OPENLESS_MACOS_BETA_RUNNER != '' }}
@@ -364,6 +365,7 @@ jobs:
         with:
           targets: x86_64-pc-windows-msvc
           cache-key: gpui-windows-x64-${{ inputs.full_beta && 'beta' || needs.plan.outputs.mode }}
+          registry-key: windows-cargo-registry
           profile: ${{ inputs.full_beta && 'beta' || needs.plan.outputs.mode }}
           desktop-package: 'true'
           persistent-beta: ${{ inputs.full_beta && runner.environment == 'self-hosted' && vars.OPENLESS_WINDOWS_BETA_RUNNER != '' }}
@@ -459,6 +461,7 @@ jobs:
         with:
           targets: aarch64-apple-ios
           cache-key: ios-device-${{ steps.xcode.outputs.version }}
+          registry-key: darwin-cargo-registry
           profile: release
           persistent-beta: ${{ inputs.full_beta && runner.environment == 'self-hosted' && vars.OPENLESS_IOS_BETA_RUNNER != '' }}
           machine-image: ${{ vars.OPENLESS_BETA_TOOLCHAIN_ID }}

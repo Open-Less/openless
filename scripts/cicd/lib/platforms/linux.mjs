@@ -40,12 +40,20 @@ export function buildLinux({
   checkRuntime('linux', cargoEnv, dryRun);
   if (!packaging) {
     const { manifest } = layout;
-    runCommand(
-      'cargo',
-      ['build', '--locked', '--manifest-path', manifest, '--bin', 'openless',
-        ...(mode === 'debug' ? [] : ['--release'])],
-      { cwd: REPO_ROOT, env: cargoEnv, dryRun, title: `Build Linux GPUI desktop (${mode})` },
-    );
+    // Match openless-ui's startup probe in the same Cargo graph for debug CI builds.
+    const buildArgs = mode === 'debug'
+      ? [
+          'build', '--locked', '--manifest-path', manifest,
+          '--package', 'openless-linux-desktop', '--package', 'openless-ui',
+          '--bin', 'openless', '--example', 'startup_failure',
+        ]
+      : ['build', '--locked', '--manifest-path', manifest, '--bin', 'openless', '--release'];
+    runCommand('cargo', buildArgs, {
+      cwd: REPO_ROOT,
+      env: cargoEnv,
+      dryRun,
+      title: `Build Linux GPUI desktop (${mode})`,
+    });
   }
 
   // The RPM always builds its own plugin inside Fedora.

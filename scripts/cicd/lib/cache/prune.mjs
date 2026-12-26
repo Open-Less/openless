@@ -18,6 +18,9 @@ export function extractCacheFamily(key) {
   if (k.startsWith('rust-target-')) {
     return k.replace(/-[0-9a-f]{16}$/, '');
   }
+  if (k.startsWith('cloud-sync-bin-')) {
+    return k.replace(/-[0-9a-f]{40}-[0-9a-f]{16}$/, '');
+  }
   if (k.startsWith('gradle-home-v1|')) {
     return k.replace(/-[0-9a-f]{40}$/, '');
   }

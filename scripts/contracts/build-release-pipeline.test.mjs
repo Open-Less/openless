@@ -267,6 +267,10 @@ try {
     extractCacheFamily('v3-rust-linux-cargo-registry-Linux-x64-aabbccdd-11223344'),
     'v3-rust-linux-cargo-registry-Linux-x64',
   );
+  assert.equal(
+    extractCacheFamily(`cloud-sync-bin-v1-Linux-X64-${'a'.repeat(40)}-${'b'.repeat(16)}`),
+    'cloud-sync-bin-v1-Linux-X64',
+  );
 
   const safePlan = planCachePruning(
     [{ id: 99, ref: 'refs/pull/100/merge', key: 'v2-rust-win', size_in_bytes: 0.5 * GB, created_at: '2026-12-01T10:00:00Z' }],
