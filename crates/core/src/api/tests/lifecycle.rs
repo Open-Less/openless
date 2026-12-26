@@ -33,37 +33,59 @@ async fn startup_catalog_does_not_pin_the_store_in_a_parked_executor() {
         .await
         .expect("shutdown must not depend on a queued task starting")
         .unwrap();
+    backend.start().await.unwrap();
     drop(backend);
     assert!(catalog.upgrade().is_none());
-    let queued = tasks.0.lock().unwrap().pop().unwrap();
-    queued.await;
+    let pending = std::mem::take(&mut *tasks.0.lock().unwrap());
+    assert_eq!(pending.len(), 2);
+    for task in pending {
+        task.await;
+    }
 }
 
-#[tokio::test]
-async fn startup_catalog_cancels_a_stalled_download_and_can_restart() {
-    use tokio::io::AsyncReadExt;
-    use tokio::time::{timeout, Duration};
-
+async fn catalog_fixture() -> (TestBackend, tokio::net::TcpListener) {
     let (mut backend, _) = backend();
     let server = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base = reqwest::Url::parse(&format!("http://{}/", server.local_addr().unwrap())).unwrap();
     backend.backend.app_styles = AppStyleStore::open(backend._data_dir.path(), Some(base));
+    (backend, server)
+}
+
+async fn catalog_request(server: &tokio::net::TcpListener) -> tokio::net::TcpStream {
+    use tokio::io::{AsyncBufReadExt, BufReader};
+
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        loop {
+            let (stream, _) = server.accept().await.unwrap();
+            let mut request = BufReader::new(stream);
+            let mut line = String::new();
+            if request.read_line(&mut line).await.is_err()
+                || !line.starts_with("GET /v1/app-catalog ")
+            {
+                continue;
+            }
+            loop {
+                line.clear();
+                assert_ne!(request.read_line(&mut line).await.unwrap(), 0);
+                if line == "\r\n" {
+                    return request.into_inner();
+                }
+            }
+        }
+    })
+    .await
+    .expect("catalog request")
+}
+
+#[tokio::test]
+async fn startup_catalog_cancels_a_stalled_download_and_can_restart() {
+    use tokio::time::{timeout, Duration};
+
+    let (backend, server) = catalog_fixture().await;
     let catalog = Arc::downgrade(&backend.app_styles.catalog);
     for _ in 0..2 {
         backend.start().await.unwrap();
-        let _connection = timeout(Duration::from_secs(5), async {
-            loop {
-                let (mut connection, _) = server.accept().await.unwrap();
-                let mut prefix = [0; 20];
-                if connection.read_exact(&mut prefix).await.is_ok()
-                    && &prefix == b"GET /v1/app-catalog "
-                {
-                    break connection;
-                }
-            }
-        })
-        .await
-        .expect("startup catalog request");
+        let _connection = catalog_request(&server).await;
         timeout(Duration::from_secs(2), backend.shutdown())
             .await
             .expect("shutdown should interrupt the HTTP wait")
@@ -72,6 +94,40 @@ async fn startup_catalog_cancels_a_stalled_download_and_can_restart() {
     }
     drop(backend);
     assert!(catalog.upgrade().is_none());
+}
+
+#[tokio::test]
+async fn startup_catalog_failure_leaves_a_waiting_manual_refresh_eligible() {
+    use tokio::io::AsyncWriteExt;
+
+    let (backend, server) = catalog_fixture().await;
+    backend.start().await.unwrap();
+    let mut automatic = catalog_request(&server).await;
+    let mut manual = Box::pin(backend.refresh_app_style_catalog());
+    assert!(futures_util::poll!(&mut manual).is_pending());
+    let reply = async {
+        automatic
+            .write_all(
+                b"HTTP/1.1 503 Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+            )
+            .await
+            .unwrap();
+        let mut retry = catalog_request(&server).await;
+        assert_eq!(
+            backend.app_style_routing().unwrap().catalog,
+            crate::app_catalog::AppCatalog::default()
+        );
+        let body = include_bytes!("../../../tests/fixtures/app-catalog.json");
+        let head = format!(
+            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+            body.len()
+        );
+        retry.write_all(head.as_bytes()).await.unwrap();
+        retry.write_all(body).await.unwrap();
+    };
+    let (updated, ()) = tokio::join!(manual, reply);
+    assert_eq!(updated.unwrap().catalog.reviewed_at, "fixture");
+    backend.shutdown().await.unwrap();
 }
 
 #[tokio::test]
