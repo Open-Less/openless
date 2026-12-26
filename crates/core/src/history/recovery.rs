@@ -47,6 +47,16 @@ impl Recovery {
         true
     }
 
+    pub(crate) fn sessions(&self) -> Vec<(SessionId, Duration)> {
+        let mut items = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        let now = Instant::now();
+        items.retain(|item| item.expires > now);
+        items
+            .iter()
+            .map(|entry| (entry.id, entry.expires.saturating_duration_since(now)))
+            .collect()
+    }
+
     pub(crate) fn remaining(&self, id: SessionId) -> Option<Duration> {
         let mut items = self.0.lock().unwrap_or_else(|e| e.into_inner());
         let now = Instant::now();
@@ -88,12 +98,25 @@ mod tests {
             assert!(recent.keep(*id, format!("raw {index}"), format!("output {index}")));
         }
         assert_eq!(recent.remaining(ids[0]), None);
+        assert_eq!(
+            recent
+                .sessions()
+                .into_iter()
+                .map(|(id, _)| id)
+                .collect::<Vec<_>>(),
+            ids[1..]
+        );
         assert!(recent.read(ids[0], false).is_none());
         let remaining = recent.remaining(ids[1]).unwrap();
         assert!(!remaining.is_zero() && remaining <= LIFETIME);
         assert_eq!(recent.read(ids[1], true).as_deref(), Some("raw 1"));
         assert_eq!(recent.read(ids[1], false).as_deref(), Some("output 1"));
         recent.0.lock().unwrap().front_mut().unwrap().expires = Instant::now();
+        let remaining = recent.sessions();
+        assert_eq!(remaining.len(), LIMIT - 1);
+        assert!(remaining
+            .iter()
+            .all(|(id, ttl)| *id != ids[1] && !ttl.is_zero() && *ttl <= LIFETIME));
         assert_eq!(recent.remaining(ids[1]), None);
         assert!(recent.read(ids[1], true).is_none());
         recent.discard(Some(ids[2]));
@@ -101,6 +124,7 @@ mod tests {
         assert!(recent.read(ids[2], false).is_none());
         assert!(recent.read(ids[3], false).is_some());
         recent.discard(None);
+        assert!(recent.sessions().is_empty());
         assert_eq!(recent.remaining(ids[3]), None);
         assert!(recent.read(ids[3], false).is_none());
         assert!(!recent.keep(ids[1], String::new(), " ".into()));

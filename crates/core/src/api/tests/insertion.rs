@@ -343,6 +343,12 @@ async fn a_failed_archive_only_offers_recovery_for_unacknowledged_pastes() {
 
         let unknown = outcome == InsertOutcome::PasteSent;
         assert_eq!(core.has_unsaved_dictation(id), unknown);
+        let sessions = core.unsaved_dictation_sessions();
+        assert_eq!(sessions.len(), usize::from(unknown));
+        if let Some((session, remaining)) = sessions.first() {
+            assert_eq!(*session, id);
+            assert!(!remaining.is_zero());
+        }
         assert_eq!(
             core.unsaved_dictation_text(id, true).as_deref(),
             unknown.then_some("synthetic raw text")
@@ -359,6 +365,7 @@ async fn a_failed_archive_only_offers_recovery_for_unacknowledged_pastes() {
         assert_eq!(offered, usize::from(unknown));
         let _ = core.delete_history(&id.to_string());
         assert!(!core.has_unsaved_dictation(id));
+        assert!(core.unsaved_dictation_sessions().is_empty());
         assert!(core.unsaved_dictation_text(id, false).is_none());
         core.shutdown().await.unwrap();
     }

@@ -26,6 +26,11 @@ impl OpenLessBackend {
         self.input_history.recovery.remaining(session)
     }
 
+    /// Oldest first. A lagged UI can rebuild its actions without enumerating the text.
+    pub fn unsaved_dictation_sessions(&self) -> Vec<(SessionId, std::time::Duration)> {
+        self.input_history.recovery.sessions()
+    }
+
     /// Explicit user recovery only. Never add a temporary result to the ordinary history read path.
     pub fn unsaved_dictation_text(&self, session: SessionId, original: bool) -> Option<String> {
         self.input_history.recovery.read(session, original)
