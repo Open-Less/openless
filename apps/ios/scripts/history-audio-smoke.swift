@@ -1,3 +1,4 @@
+import AVFoundation
 import Combine
 import Dispatch
 import Foundation
@@ -72,6 +73,13 @@ private nonisolated final class RecordingDriver: AudioSessionDriver {
       $0.removeAll()
     }
   }
+}
+
+/// Use a real decoder and its weak delegate slot without starting audio hardware.
+private nonisolated final class SilentPlayer: AVAudioPlayer {
+  var canStart = true
+  override func play() -> Bool { canStart }
+  override func stop() {}
 }
 
 @main
@@ -166,9 +174,74 @@ struct HistoryAudioSmoke {
     precondition(newError == missingMessage)
     precondition(newError != AudioSessionCoordinatorError.activationFailed.localizedDescription)
     try await verifyRecording()
-    await session.close()
     precondition(!player.isPlaying && player.error == newError && session.activeRole == nil)
     await driver.expectOperations([.historyPlayback, .historyPlayback, nil, .recording, nil])
-    print("History playback passed recording exclusion, missing file recovery, immediate retry and cancellation.")
+    try await verifyCallbacks(session, driver: driver, url: missing)
+    await session.close()
+    precondition(session.activeRole == nil && driver.operations.isEmpty)
+    print("History playback passed recording exclusion, missing file recovery, immediate retry, cancellation and delegate reuse.")
+  }
+
+  private static func verifyCallbacks(
+    _ session: AudioSessionCoordinator, driver: RecordingDriver, url: URL
+  ) async throws {
+    // PCM WAV, one silent 16-bit sample at 16 kHz.
+    let wav = Data([
+      82, 73, 70, 70, 38, 0, 0, 0, 87, 65, 86, 69, 102, 109, 116, 32,
+      16, 0, 0, 0, 1, 0, 1, 0, 128, 62, 0, 0, 0, 125, 0, 0, 2, 0, 16, 0,
+      100, 97, 116, 97, 2, 0, 0, 0, 0, 0
+    ])
+    let audio = try SilentPlayer(data: wav)
+    let history = HistoryAudioPlayer(audioSession: session) { _ in audio }
+    let changes = AsyncStream<Bool>.makeStream()
+    let observer = history.$isPlaying.dropFirst().sink { changes.continuation.yield($0) }
+    defer { observer.cancel() }
+    func expectPlaying(_ expected: Bool) async {
+      var events = changes.stream.makeAsyncIterator()
+      let changed = await events.next()
+      precondition(changed == expected && history.isPlaying == expected)
+    }
+
+    history.togglePlay(url: url)
+    await expectPlaying(true)
+    let previous = audio.delegate!
+    history.stop()
+    await expectPlaying(false)
+    history.togglePlay(url: url)
+    await expectPlaying(true)
+    let current = audio.delegate!
+    precondition(previous !== current)
+    previous.audioPlayerDecodeErrorDidOccur?(audio, error: AudioSessionCoordinatorError.interrupted)
+    current.audioPlayerDidFinishPlaying?(audio, successfully: true)
+    await expectPlaying(false)
+    precondition(audio.delegate == nil && history.error == nil)
+    await driver.expectOperations([.historyPlayback, nil, .historyPlayback, nil])
+
+    history.togglePlay(url: url)
+    await expectPlaying(true)
+    let failure = AudioSessionCoordinatorError.routeUnavailable
+    audio.delegate?.audioPlayerDecodeErrorDidOccur?(audio, error: failure)
+    await expectPlaying(false)
+    precondition(history.error == failure.localizedDescription)
+    audio.canStart = false
+    history.togglePlay(url: url)
+    precondition(history.error == nil)
+    await driver.expectOperations([.historyPlayback, nil, .historyPlayback, nil])
+    precondition(!history.isPlaying && audio.delegate == nil && history.error != nil)
+    precondition(session.activeRole == nil)
+
+    // Dismissing the detail screen must also relinquish a live playback lease.
+    audio.canStart = true
+    var detail: HistoryAudioPlayer? = HistoryAudioPlayer(audioSession: session) { _ in audio }
+    let started = AsyncStream<Bool>.makeStream()
+    let playback = detail!.$isPlaying.dropFirst().sink { started.continuation.yield($0) }
+    detail?.togglePlay(url: url)
+    var notifications = started.stream.makeAsyncIterator()
+    let active = await notifications.next()
+    precondition(active == true && session.activeRole == .historyPlayback)
+    playback.cancel()
+    detail = nil
+    await driver.expectOperations([.historyPlayback, nil])
+    precondition(audio.delegate == nil && session.activeRole == nil)
   }
 }

@@ -7,28 +7,32 @@ import OpenLessShared
 /// Never calls `AVAudioSession.sharedInstance()` directly, never blocks `@MainActor` on
 /// session activation/deactivation, and guarantees mutual exclusion with active recording.
 @MainActor
-final class HistoryAudioPlayer: NSObject, ObservableObject, AVAudioPlayerDelegate {
+final class HistoryAudioPlayer: ObservableObject {
   @Published private(set) var isPlaying = false
   @Published private(set) var currentTime: TimeInterval = 0
   @Published private(set) var duration: TimeInterval = 0
   @Published private(set) var error: String?
 
   private let audioSession: AudioSessionCoordinator
-  private var player: AVAudioPlayer?
-  private var activeLease: AudioSessionLease?
+  private let makePlayer: (URL) throws -> AVAudioPlayer
+  private var playback: Playback?
   private var playbackRevision: UInt64 = 0
   private var startTask: Task<Void, Never>?
   private var timer: Timer?
 
-  init(audioSession: AudioSessionCoordinator) {
+  init(
+    audioSession: AudioSessionCoordinator,
+    makePlayer: @escaping (URL) throws -> AVAudioPlayer = { try AVAudioPlayer(contentsOf: $0) }
+  ) {
     self.audioSession = audioSession
-    super.init()
+    self.makePlayer = makePlayer
   }
 
   isolated deinit {
     timer?.invalidate()
-    player?.stop()
-    if let lease = activeLease {
+    if let playback {
+      let lease = playback.lease
+      playback.stop()
       Task { [audioSession] in await audioSession.release(lease) }
     }
   }
@@ -50,9 +54,7 @@ final class HistoryAudioPlayer: NSObject, ObservableObject, AVAudioPlayerDelegat
     playbackRevision &+= 1
     startTask?.cancel()
     startTask = nil
-    stopLocalPlayer()
-    if let lease = activeLease {
-      activeLease = nil
+    if let lease = stopLocalPlayer() {
       Task { [audioSession] in await audioSession.release(lease) }
     }
   }
@@ -87,23 +89,26 @@ final class HistoryAudioPlayer: NSObject, ObservableObject, AVAudioPlayerDelegat
     }
 
     do {
-      let audioPlayer = try AVAudioPlayer(contentsOf: url)
-      audioPlayer.delegate = self
+      let audioPlayer = try makePlayer(url)
       guard playbackRevision == revision, !Task.isCancelled else {
         audioPlayer.stop()
         await audioSession.release(lease)
         return
       }
 
+      let request = Playback(player: audioPlayer, lease: lease) { [weak self] message in
+        guard let self, self.playbackRevision == revision else { return }
+        self.stop()
+        if let message { self.error = message }
+      }
       guard audioPlayer.play() else {
-        audioPlayer.stop()
+        request.stop()
         finishFailedStart(revision: revision, message: String(localized: "无法播放此录音"))
         await audioSession.release(lease)
         return
       }
 
-      player = audioPlayer
-      activeLease = lease
+      playback = request
       duration = audioPlayer.duration
       currentTime = 0
       isPlaying = true
@@ -133,8 +138,7 @@ final class HistoryAudioPlayer: NSObject, ObservableObject, AVAudioPlayerDelegat
     playbackRevision &+= 1
     startTask?.cancel()
     startTask = nil
-    activeLease = nil
-    stopLocalPlayer()
+    _ = stopLocalPlayer()
     switch reason {
     case .mediaServicesReset:
       error = String(localized: "系统音频服务已重置，请重新播放。")
@@ -145,47 +149,60 @@ final class HistoryAudioPlayer: NSObject, ObservableObject, AVAudioPlayerDelegat
     }
   }
 
-  private func stopLocalPlayer() {
+  private func stopLocalPlayer() -> AudioSessionLease? {
     timer?.invalidate()
     timer = nil
-    player?.delegate = nil
-    player?.stop()
-    player = nil
+    let request = playback
+    playback = nil
+    request?.stop()
     isPlaying = false
     currentTime = 0
+    return request?.lease
   }
 
   private func startTimer() {
     timer?.invalidate()
     timer = Timer.scheduledTimer(withTimeInterval: 0.1, repeats: true) { [weak self] _ in
       Task { @MainActor [weak self] in
-        guard let self, let player = self.player else { return }
+        guard let self, let player = self.playback?.player else { return }
         self.currentTime = player.currentTime
       }
     }
   }
 
-  nonisolated func audioPlayerDidFinishPlaying(_ player: AVAudioPlayer, successfully flag: Bool) {
-    let finishedID = ObjectIdentifier(player)
-    Task { @MainActor [weak self] in
-      // Guard against delayed callbacks from a previous track stopping a newer playback or recording.
-      guard let self, let current = self.player, ObjectIdentifier(current) == finishedID else {
-        return
-      }
-      self.stop()
-      if !flag { self.error = String(localized: "无法播放此录音") }
-    }
-  }
+  // AVAudioPlayer holds its delegate weakly. Keep it and its lease together
+  // so callbacks identify the request even when the player is reused.
+  @MainActor
+  private final class Playback: NSObject, AVAudioPlayerDelegate {
+    let player: AVAudioPlayer
+    let lease: AudioSessionLease
+    private let finish: @MainActor @Sendable (String?) -> Void
 
-  nonisolated func audioPlayerDecodeErrorDidOccur(_ player: AVAudioPlayer, error: (any Error)?) {
-    let failedID = ObjectIdentifier(player)
-    let message = error?.localizedDescription ?? String(localized: "无法播放此录音")
-    Task { @MainActor [weak self] in
-      guard let self, let current = self.player, ObjectIdentifier(current) == failedID else {
-        return
-      }
-      self.stop()
-      self.error = message
+    init(
+      player: AVAudioPlayer,
+      lease: AudioSessionLease,
+      finish: @escaping @MainActor @Sendable (String?) -> Void
+    ) {
+      self.player = player
+      self.lease = lease
+      self.finish = finish
+      super.init()
+      player.delegate = self
+    }
+
+    func stop() {
+      player.delegate = nil
+      player.stop()
+    }
+
+    nonisolated func audioPlayerDidFinishPlaying(_ player: AVAudioPlayer, successfully flag: Bool) {
+      let message = flag ? nil : String(localized: "无法播放此录音")
+      Task { @MainActor [finish] in finish(message) }
+    }
+
+    nonisolated func audioPlayerDecodeErrorDidOccur(_ player: AVAudioPlayer, error: (any Error)?) {
+      let message = error?.localizedDescription ?? String(localized: "无法播放此录音")
+      Task { @MainActor [finish] in finish(message) }
     }
   }
 }
