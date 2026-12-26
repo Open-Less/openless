@@ -1,4 +1,5 @@
 use super::*;
+mod lifecycle;
 const PEER: &str = "22222222-2222-4222-8222-222222222222";
 
 #[derive(Default)]
@@ -9,6 +10,10 @@ struct Object {
     unchanged: usize,
     reads: usize,
     lose_response: bool,
+    fail_receipt: bool,
+    fail_next_read: bool,
+    failed_at: Option<std::time::Instant>,
+    retry_delay: Option<std::time::Duration>,
 }
 
 impl Object {
@@ -32,7 +37,13 @@ impl Object {
             204
         } else if header.starts_with("GET /object.dat ") {
             self.reads += 1;
-            if self.bytes.is_empty() {
+            if let Some(start) = self.failed_at.take() {
+                self.retry_delay = Some(start.elapsed());
+            }
+            if std::mem::take(&mut self.fail_next_read) {
+                self.failed_at = Some(std::time::Instant::now());
+                500
+            } else if self.bytes.is_empty() {
                 404
             } else if field("if-none-match") == Some(tag.as_str()) {
                 self.unchanged += 1;
@@ -50,6 +61,9 @@ impl Object {
             if valid && !body.is_empty() {
                 self.bytes = body.to_vec();
                 self.commits += 1;
+                if std::mem::take(&mut self.fail_receipt) {
+                    self.fail_next_read = true;
+                }
                 if std::mem::take(&mut self.lose_response) {
                     return None;
                 }
@@ -217,7 +231,7 @@ async fn joining_requires_consent_password_and_review_of_the_current_object() {
     ] {
         assert!(!wire.contains(text));
     }
-    let store = object_store::open_target(&dav.config).unwrap();
+    let store = object_store::open_loopback(&dav.config).unwrap();
     let password =
         openless_sync_client::crypto::NormalizedPassword::new(SecretInput::new(PASSWORD.into()))
             .unwrap();
@@ -581,4 +595,85 @@ async fn remembered_key_recovers_after_restart_and_rejects_an_older_authenticate
     assert_eq!(dav.writes(), writes);
     assert_eq!(preference(&a, "futureLayout"), json!("peer-after-restart"));
     reopened.shutdown().await;
+}
+
+/// Exercised on ephemeral GitHub Linux workers by portable-storage.sh.
+#[tokio::test]
+#[ignore = "needs the isolated DAV, S3 and Azure Blob fixtures"]
+async fn independent_storage_interoperability() {
+    let var = |name| std::env::var(name).expect("cloud test environment required");
+    let server = Server::start().await;
+    for (provider, endpoint, username, secret) in [
+        (
+            ExternalSyncProvider::WebDav,
+            var("OL_DAV_HOST"),
+            "tester".to_owned(),
+            var("OL_DAV_PASSWORD"),
+        ),
+        (
+            ExternalSyncProvider::S3,
+            var("OL_S3_HOST"),
+            var("MINIO_ROOT_USER"),
+            var("MINIO_ROOT_PASSWORD"),
+        ),
+        (
+            ExternalSyncProvider::Azure,
+            var("OL_AZURE_HOST"),
+            String::new(),
+            var("OL_AZURE_SIGNATURE"),
+        ),
+    ] {
+        let config = ExternalSyncConfig {
+            provider,
+            endpoint,
+            username,
+            secret,
+            region: "us-east-1".into(),
+            branch: String::new(),
+            session_token: String::new(),
+        };
+        let inspect = object_store::open_loopback(&config).unwrap();
+        assert!(
+            matches!(inspect.read(None).await, Ok(objects::Read::Missing)),
+            "{provider:?}: missing proof"
+        );
+        let a = Fixture::new(&server).await;
+        let b = Fixture::with_device(&server, false, Some(PEER)).await;
+        a.data.edit("first-private-value");
+        a.service
+            .external_configure(config.clone(), PASSWORD.into(), false, true)
+            .await
+            .unwrap();
+        let objects::Read::Found { version, bytes } = inspect.read(None).await.unwrap() else {
+            panic!("missing object")
+        };
+        assert!(!String::from_utf8_lossy(&bytes).contains("first-private-value"));
+        assert!(matches!(
+            inspect.read(Some(&version)).await,
+            Ok(objects::Read::Unchanged)
+        ));
+        assert_eq!(
+            inspect.write(None, b"duplicate create").await,
+            Err(objects::StoreError::Conflict)
+        );
+        let joined = b
+            .service
+            .external_configure(config, PASSWORD.into(), false, true)
+            .await
+            .unwrap();
+        b.service
+            .external_resolve(joined.review.unwrap(), ExternalChoice::Remote)
+            .await
+            .unwrap();
+        assert_eq!(preference(&b, "futureLayout"), json!("first-private-value"));
+        b.data.edit("peer-revision");
+        b.service.external_sync_now().await.unwrap();
+        assert_eq!(
+            inspect.write(Some(&version), &bytes).await,
+            Err(objects::StoreError::Conflict)
+        );
+        a.service.external_sync_now().await.unwrap();
+        assert_eq!(preference(&a, "futureLayout"), json!("peer-revision"));
+        println!("PASS portable {provider:?}: authenticated create, unchanged, stale write, peer restore");
+    }
 }

@@ -10,6 +10,8 @@ mod github;
 mod s3;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+pub(super) use tests::open_loopback;
 
 const LIMIT: usize = 32 * 1024 * 1024;
 
@@ -183,22 +185,6 @@ impl Store {
             .user_agent("OpenLess-Sync")
             .connect_timeout(Duration::from_secs(10))
             .timeout(Duration::from_secs(90));
-        #[cfg(test)]
-        let target = {
-            const LOOPBACK_USER: &str = "openless-external-loopback-fixture";
-            let mut target = target;
-            if config.provider == Provider::WebDav
-                && config.username == LOOPBACK_USER
-                && target.port().is_some_and(|port| {
-                    port >= 1024
-                        && config.endpoint == format!("https://127.0.0.1:{port}/object.dat")
-                })
-            {
-                target.set_scheme("http").map_err(|_| Invalid)?;
-                builder = builder.no_proxy();
-            }
-            target
-        };
         if !use_system_proxy {
             builder = builder.no_proxy();
         }

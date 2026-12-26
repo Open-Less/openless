@@ -5,6 +5,21 @@ use tokio::{
     task::JoinHandle,
 };
 
+// A test composition root, kept outside the shipping store. Only ephemeral
+// loopback ports are allowed to use plaintext for independent emulators.
+pub(in crate::cloud_sync_e2ee) fn open_loopback(
+    config: &Config,
+) -> Result<Box<dyn Objects>, StoreError> {
+    let mut store = Store::new(config, false)?;
+    if store.target.host_str() != Some("127.0.0.1")
+        || store.target.port().is_none_or(|port| port < 1024)
+    {
+        return Err(Unsafe);
+    }
+    store.target.set_scheme("http").map_err(|_| Invalid)?;
+    Ok(Box::new(store))
+}
+
 fn config(provider: Provider) -> Config {
     Config {
         provider,

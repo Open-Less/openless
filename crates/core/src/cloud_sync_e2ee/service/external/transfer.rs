@@ -221,7 +221,6 @@ impl EncryptedSyncService {
         }
         self.set_key(&mut target, key, remember).await?;
         runtime.external = Some(target);
-        self.0.wake.notify_one();
         let target = runtime
             .external
             .as_mut()

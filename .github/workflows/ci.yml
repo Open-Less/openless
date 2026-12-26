@@ -516,6 +516,13 @@ jobs:
         working-directory: .
         run: cargo test --locked -p openless-core -p openless-ask-host
 
+      - name: Record synthetic request sizes for the four dictation fixtures
+        run: cargo test --locked -p openless-core -p openless-ask-host --test prompt_contract report_dictation_request_sizes -- --exact --nocapture
+
+      - name: Verify external storage with isolated WebDAV, S3 and Azure Blob servers
+        timeout-minutes: 6
+        run: bash scripts/cicd/lib/acceptance/portable-storage.sh
+
       - name: Check out pinned cloud-sync server and resolve cache key
         id: cloud_sync_cache_key
         run: |

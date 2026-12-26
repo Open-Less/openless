@@ -36,6 +36,8 @@ pub(super) struct Target {
     review: Option<Review>,
     retry_at: Option<Instant>,
     failures: u32,
+    observed_generation: Option<Revision>,
+    poll_from: Instant,
 }
 
 struct Review {
@@ -83,6 +85,8 @@ impl Target {
             key: None,
             review: None,
             failures: 0,
+            observed_generation: None,
+            poll_from: Instant::now(),
             retry_at: None,
         }
     }
@@ -125,6 +129,26 @@ impl Target {
 }
 
 impl EncryptedSyncService {
+    #[cfg(test)]
+    pub(crate) fn set_external_timing_for_test(&self, poll: Duration, retry: Duration) {
+        self.0.external_timing.set((poll, retry)).unwrap();
+    }
+
+    #[cfg(test)]
+    pub(crate) async fn wait_external_idle_for_test(&self) {
+        tokio::time::timeout(Duration::from_secs(15), self.0.external_idle.notified())
+            .await
+            .unwrap();
+    }
+
+    fn external_timing(&self) -> (Duration, Duration) {
+        #[cfg(test)]
+        if let Some(timing) = self.0.external_timing.get() {
+            return *timing;
+        }
+        (Duration::from_secs(180), Duration::from_secs(15))
+    }
+
     pub(crate) fn external_foreground(&self) {
         let Ok(runtime) = self.0.runtime.try_lock() else {
             return;
@@ -153,20 +177,29 @@ impl EncryptedSyncService {
         let delay = {
             let runtime = self.0.runtime.lock().await;
             runtime.external.as_ref().and_then(|target| {
-                if !target.binding.enabled
+                if self.0.quarantined.load(Ordering::Acquire)
+                    || runtime.settings.enabled
+                    || target.binding.epoch != runtime.settings.local_image_epoch
+                    || !target.binding.enabled
                     || target.review.is_some()
                     || (target.key.is_none() && !target.binding.remember)
                 {
                     return None;
                 }
-                Some(target.retry_at.map_or(Duration::from_secs(180), |at| {
-                    at.saturating_duration_since(Instant::now())
-                }))
+                // Rebuilding select after unrelated changes must not defer a due pull.
+                let due = target
+                    .retry_at
+                    .unwrap_or_else(|| target.poll_from + self.external_timing().0);
+                Some(due.saturating_duration_since(Instant::now()))
             })
         };
         match delay {
             Some(delay) => tokio::time::sleep(delay).await,
-            None => std::future::pending::<()>().await,
+            None => {
+                #[cfg(test)]
+                self.0.external_idle.notify_one();
+                std::future::pending::<()>().await
+            }
         }
     }
 
@@ -178,7 +211,7 @@ impl EncryptedSyncService {
             .clone()
     }
 
-    fn publish_external(
+    pub(super) fn publish_external(
         &self,
         runtime: &Runtime,
         busy: bool,
@@ -255,6 +288,7 @@ impl EncryptedSyncService {
         }
         runtime.external = Some(target);
         self.publish_external(runtime, false, None);
+        self.0.external_schedule.notify_one();
         Ok(())
     }
 
@@ -320,10 +354,22 @@ impl EncryptedSyncService {
         if self.0.shutdown.load(Ordering::Acquire) {
             return Err(error("cancelled"));
         }
+        if self.0.quarantined.load(Ordering::Acquire) {
+            return Err(error("recovery_required"));
+        }
         self.initialize(&mut runtime).await?;
         self.publish_external(&runtime, true, None);
         let result = self.apply_external(&mut runtime, command).await;
+        if result.is_ok() {
+            if let Some(target) = runtime.external.as_mut() {
+                target.poll_from = Instant::now();
+                target.retry_at = None;
+                target.failures = 0;
+            }
+        }
         let status = self.publish_external(&runtime, false, result.as_ref().err());
+        // A manual unlock or a resolved review changes the timer even without a local edit.
+        self.0.external_schedule.notify_one();
         result.map(|()| status)
     }
 
@@ -407,7 +453,10 @@ impl EncryptedSyncService {
     }
 
     pub(super) async fn auto_external(&self, runtime: &mut Runtime) {
-        if self.0.shutdown.load(Ordering::Acquire) || runtime.settings.enabled {
+        if self.0.shutdown.load(Ordering::Acquire)
+            || self.0.quarantined.load(Ordering::Acquire)
+            || runtime.settings.enabled
+        {
             return;
         }
         let Some(target) = runtime.external.as_mut() else {
@@ -425,17 +474,27 @@ impl EncryptedSyncService {
             if can_sync {
                 self.replicate(target, None).await
             } else {
-                self.observe_while_paused(target).await
+                // Never advance the acknowledged head or bypass pending PUT recovery.
+                let generation = self.0.data.generation()?;
+                if target.observed_generation != Some(generation) {
+                    self.observe_while_paused(target).await?;
+                    target.observed_generation = Some(generation);
+                }
+                Ok(())
             }
         }
         .await;
         if !can_sync && result.is_ok() {
             return;
         }
+        target.poll_from = Instant::now();
         if result.is_err() {
             target.failures = (target.failures + 1).min(6);
-            target.retry_at =
-                Some(Instant::now() + Duration::from_secs((15 << target.failures).min(900)));
+            target.retry_at = Some(
+                Instant::now()
+                    + (self.external_timing().1 * (1u32 << target.failures))
+                        .min(Duration::from_secs(900)),
+            );
         } else {
             target.failures = 0;
             target.retry_at = None;
