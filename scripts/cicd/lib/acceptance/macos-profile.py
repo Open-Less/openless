@@ -1,9 +1,10 @@
 """Verify the installed DMG on fresh and synthetic Beta.2 profiles on a disposable Mac."""
-from contextlib import closing
+from contextlib import closing, contextmanager
 from datetime import datetime, timezone
 import json
 import os
 from pathlib import Path
+import secrets
 import sqlite3
 import subprocess
 import sys
@@ -65,10 +66,57 @@ def verify_preserved(db, fixture):
     assert recording.read_bytes() == original, "recording changed during upgrade"
 
 
+@contextmanager
+def test_keychain(executable, home, upgrade):
+    if os.environ.get("RUNNER_ENVIRONMENT") != "github-hosted" or not __debug__:
+        raise RuntimeError("this check requires a disposable hosted Mac and Python assertions")
+    folder = home / "Library/Keychains"
+    folder.mkdir(parents=True, exist_ok=True)
+    keychain = folder / "openless-qa.keychain-db"
+    password = secrets.token_hex(32)
+    marker = secrets.token_hex(24)
+    account = ["-a", "credentials.v2", "-s", "com.openless.app"]
+    tool = "/usr/bin/security"
+
+    def security(*args, optional=False):
+        result = subprocess.run([tool, *args], env=dict(os.environ, HOME=str(home)),
+                                capture_output=True, text=True, timeout=15)
+        if result.returncode:
+            if optional:
+                return ""
+            raise RuntimeError(f"temporary keychain {args[0]} failed ({result.returncode})")
+        return result.stdout.strip().strip('"')
+
+    def verify():
+        if upgrade:
+            raw = security("find-generic-password", *account, "-w", keychain)
+            saved = json.loads(raw)
+            assert saved["web_search"] == marker, "unrelated synthetic credential changed"
+            assert saved["active"]["asr"] != "local-whisper", "retired channel still active"
+
+    previous = security("default-keychain", "-d", "user", optional=True)
+    security("create-keychain", "-p", password, keychain)
+    try:
+        security("unlock-keychain", "-p", password, keychain)
+        security("default-keychain", "-d", "user", "-s", keychain)
+        assert Path(security("default-keychain", "-d", "user")).samefile(keychain)
+        if upgrade:
+            data = {"version": 2, "active": {"asr": "local-whisper"}, "web_search": marker}
+            security("add-generic-password", *account, "-w", json.dumps(data),
+                     "-T", executable, "-T", tool, keychain)
+        yield verify
+    finally:
+        if previous and Path(previous).exists():
+            security("default-keychain", "-d", "user", "-s", previous)
+        security("delete-keychain", keychain)
+
+
 def launch(executable, home, database):
     env = dict(os.environ, HOME=str(home))
     assert not ENDPOINT.exists(), "unexpected existing single-instance endpoint"
-    process = subprocess.Popen([executable], env=env, stdout=subprocess.DEVNULL)
+    log = home / "launch.log"
+    with log.open("wb") as stderr:
+        process = subprocess.Popen([executable], env=env, stdout=subprocess.DEVNULL, stderr=stderr)
     try:
         deadline = time.monotonic() + 35
         while True:
@@ -93,6 +141,7 @@ def launch(executable, home, database):
     if ENDPOINT.exists():
         assert ENDPOINT.is_socket() and ENDPOINT.stat().st_ino == owner
         ENDPOINT.unlink()
+    assert b"credential migration will retry" not in log.read_bytes(), "macOS credential migration failed"
 
 
 def main(executable, root):
@@ -102,16 +151,19 @@ def main(executable, root):
         home.mkdir(mode=0o700)
         database = home / "Library/Application Support/OpenLess/openless.sqlite3"
         fixture = seed(database) if profile == "beta2" else None
-        for turn in range(2):
-            launch(executable, home, database)
-            with closing(sqlite3.connect(database.as_uri() + "?mode=ro", uri=True)) as db:
-                assert db.execute("PRAGMA integrity_check").fetchone() == ("ok",)
-                assert not db.execute("PRAGMA foreign_key_check").fetchall()
-                if fixture:
-                    verify_preserved(db, fixture)
-            print(f"PASS: installed DMG {profile} launch {turn + 1}, five single-instance cancellations, intact SQLite")
+        with test_keychain(executable, home, bool(fixture)) as verify_credentials:
+            for turn in range(2):
+                launch(executable, home, database)
+                verify_credentials()
+                with closing(sqlite3.connect(database.as_uri() + "?mode=ro", uri=True)) as db:
+                    assert db.execute("PRAGMA integrity_check").fetchone() == ("ok",)
+                    assert not db.execute("PRAGMA foreign_key_check").fetchall()
+                    if fixture:
+                        verify_preserved(db, fixture)
+                print(f"PASS: installed DMG {profile} launch {turn + 1}, five single-instance cancellations, intact SQLite")
         if fixture:
             print("PASS: synthetic Beta.2 history, preferences, dictionary and recording preserved")
+            print("PASS: isolated macOS Keychain migration removed the retired ASR selection and retained the synthetic credential")
 
 
 if __name__ == "__main__":
