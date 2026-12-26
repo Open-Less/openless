@@ -30,7 +30,7 @@ impl SiwcAccess {
         F: Fn(&str) + Send + Sync,
         C: Fn() -> bool + Send + Sync,
     {
-        self.infer_with_usage(body, timeouts, on_delta, should_cancel)
+        self.infer_with_usage(body, timeouts, None, on_delta, should_cancel)
             .await
             .0
     }
@@ -39,6 +39,7 @@ impl SiwcAccess {
         &self,
         body: &Value,
         timeouts: StreamingTimeouts,
+        total: Option<Duration>,
         on_delta: F,
         should_cancel: C,
     ) -> (
@@ -74,12 +75,11 @@ impl SiwcAccess {
             if !(200..300).contains(&status) {
                 let failure = match tokio::time::timeout(
                     timeouts.first_token.saturating_sub(started.elapsed()),
-                    json_response(Ok(response)),
+                    inference_failure(response, status, request_id.as_deref(), &mut reported),
                 )
                 .await
                 {
-                    Ok(Err(failure)) => failure,
-                    Ok(Ok(_)) => error("request_failed"),
+                    Ok(failure) => failure,
                     Err(_) => error("network_failed"),
                 };
                 self.record_error(failure.clone())
@@ -129,12 +129,13 @@ impl SiwcAccess {
                     }
                 }
             }
-            events.finish().map_err(|_| {
+            let finished = events.finish();
+            reported = events.reported_tokens();
+            finished.map_err(|_| {
                 LLMError::Siwc(
                     error("response_incomplete").with_http_context(status, request_id.as_deref()),
                 )
             })?;
-            reported = events.reported_tokens();
             self.check().await.map_err(LLMError::Siwc)?;
             if text.trim().is_empty() {
                 return Err(LLMError::Siwc(error("empty_response")));
@@ -146,12 +147,51 @@ impl SiwcAccess {
                 tokio::time::sleep(Duration::from_millis(25)).await;
             }
         };
+        let deadline = async {
+            match total {
+                Some(limit) => tokio::time::sleep(limit).await,
+                None => std::future::pending::<()>().await,
+            }
+        };
         let result = tokio::select! {
             biased;
             _ = cancelled => Err(LLMError::Siwc(error("cancelled"))),
             failure = self.cancelled() => Err(LLMError::Siwc(failure)),
+            _ = deadline => Err(LLMError::Timeout),
             result = call => result,
         };
         (result, reported)
     }
+}
+
+// Match json_response's size, zeroization and diagnostic rules for inference errors.
+async fn inference_failure(
+    mut response: reqwest::Response,
+    status: u16,
+    request_id: Option<&str>,
+    reported: &mut crate::usage_ledger::ReportedTokens,
+) -> SiwcError {
+    let mut bytes = zeroize::Zeroizing::new(Vec::new());
+    loop {
+        match response.chunk().await {
+            Ok(Some(part)) if part.len() <= 2 * 1024 * 1024 - bytes.len() => {
+                bytes.extend_from_slice(&part);
+            }
+            Ok(Some(_)) => return error("response_too_large"),
+            Ok(None) => break,
+            Err(_) => return error("network_failed"),
+        }
+    }
+    let value: Value = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
+    if let Some(tokens) = crate::usage_ledger::ReportedTokens::from_response(&value) {
+        reported.merge_report(tokens);
+    }
+    let mut failure = response_error(status, &value, request_id);
+    if let Some(code) = value["error"]
+        .as_str()
+        .and_then(|s| safe_identifier(Some(s)))
+    {
+        failure.code = code;
+    }
+    failure
 }

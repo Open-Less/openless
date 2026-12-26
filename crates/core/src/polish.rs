@@ -361,6 +361,7 @@ impl ActiveLLMProvider {
                     on_delta,
                     should_cancel,
                     strict_finish_check,
+                    None,
                 )
                 .await
             }
@@ -1036,29 +1037,20 @@ impl OpenAICompatibleLLMProvider {
     ) -> Result<String, LLMError> {
         let request_id = uuid::Uuid::new_v4();
         if let Some(access) = &self.siwc_access {
-            return match tokio::time::timeout(
-                budget,
-                access.infer_with_usage(
+            return match access
+                .infer_with_usage(
                     body,
                     StreamingTimeouts {
                         first_token: budget,
                         idle: budget,
                     },
+                    Some(budget),
                     |_| {},
                     || false,
-                ),
-            )
-            .await
+                )
+                .await
             {
-                Err(_) => {
-                    self.report_call(
-                        request_id,
-                        crate::usage_ledger::ReportedTokens::default(),
-                        crate::usage_ledger::ServiceOutcome::Failed,
-                    );
-                    Err(LLMError::Timeout)
-                }
-                Ok((Ok(text), usage)) => {
+                (Ok(text), usage) => {
                     self.report_call(
                         request_id,
                         usage,
@@ -1066,8 +1058,9 @@ impl OpenAICompatibleLLMProvider {
                     );
                     Ok(clean_polish_output(&text))
                 }
-                Ok((Err(error), usage)) => {
-                    let outcome = if matches!(&error, LLMError::Siwc(failure) if failure.code == "cancelled") {
+                (Err(error), usage) => {
+                    let outcome = if matches!(&error, LLMError::Siwc(failure) if failure.code == "cancelled")
+                    {
                         crate::usage_ledger::ServiceOutcome::Cancelled
                     } else {
                         crate::usage_ledger::ServiceOutcome::Failed
@@ -1121,13 +1114,11 @@ impl OpenAICompatibleLLMProvider {
 
         let mut reported = crate::usage_ledger::ReportedTokens::default();
         let result: Result<String, LLMError> = async {
-            let response = send_with_transient_retry(request).await?;
+            let response = send_observed_with_retry(request, &self.call_observer).await?;
 
             let status = response.status();
             let body_text = response.text().await.map_err(llm_error_from_reqwest)?;
 
-            let preview_end = BODY_PREVIEW_LIMIT.min(body_text.len());
-            let preview = safe_str_slice(&body_text, preview_end);
             log::info!(
                 "[llm] request_id={} HTTP {} response_bytes={}",
                 request_id,
@@ -1135,28 +1126,24 @@ impl OpenAICompatibleLLMProvider {
                 body_text.len()
             );
 
+            let metadata = serde_json::from_str::<Value>(&body_text).ok();
+            if self.has_usage_observer() {
+                reported = metadata.as_ref()
+                    .and_then(crate::usage_ledger::ReportedTokens::from_response)
+                    .unwrap_or_default();
+            }
             if !status.is_success() {
                 return Err(LLMError::InvalidResponse {
                     status: status.as_u16(),
-                    body: preview.to_string(),
+                    body: safe_str_slice(&body_text, BODY_PREVIEW_LIMIT.min(body_text.len())).to_string(),
                 });
-            }
-
-            if self.has_usage_observer() {
-                if let Ok(value) = serde_json::from_str::<serde_json::Value>(&body_text) {
-                    if let Some(usage) = crate::usage_ledger::ReportedTokens::from_response(&value)
-                    {
-                        reported = usage;
-                    }
-                }
             }
 
             let extracted =
                 crate::llm_protocol::extract_text_raw(self.config.protocol.format, &body_text)?;
             crate::llm_protocol::ensure_non_reasoning_empty(&extracted, false)?;
             let cleaned = clean_polish_output(&extracted);
-            let response_tier = serde_json::from_str::<Value>(&body_text)
-                .ok()
+            let response_tier = metadata
                 .and_then(|value| {
                     crate::llm_protocol::observed_response_service_tier(&value).map(str::to_string)
                 })
@@ -1204,20 +1191,18 @@ impl OpenAICompatibleLLMProvider {
             messages.push(json!({ "role": message.role, "content": message.content }));
         }
         let budget = Duration::from_secs(self.config.request_timeout_secs);
-        tokio::time::timeout(
-            budget,
-            self.chat_completion_messages_streaming(
-                messages,
-                StreamingTimeouts {
-                    first_token: budget,
-                    idle: budget,
-                },
-                on_delta,
-                should_cancel,
-            ),
+        self.chat_completion_messages_streaming_checked(
+            messages,
+            StreamingTimeouts {
+                first_token: budget,
+                idle: budget,
+            },
+            on_delta,
+            should_cancel,
+            false,
+            Some(budget),
         )
         .await
-        .map_err(|_| LLMError::Timeout)?
     }
 
     async fn chat_completion_messages_streaming<F, C>(
@@ -1231,7 +1216,15 @@ impl OpenAICompatibleLLMProvider {
         F: Fn(&str) + Send + Sync,
         C: Fn() -> bool + Send + Sync,
     {
-        self.chat_completion_messages_streaming_checked(messages, timeouts, on_delta, should_cancel, false).await
+        self.chat_completion_messages_streaming_checked(
+            messages,
+            timeouts,
+            on_delta,
+            should_cancel,
+            false,
+            None,
+        )
+        .await
     }
 
     async fn chat_completion_messages_streaming_checked<F, C>(
@@ -1241,6 +1234,7 @@ impl OpenAICompatibleLLMProvider {
         on_delta: F,
         should_cancel: C,
         require_complete: bool,
+        total: Option<Duration>,
     ) -> Result<String, LLMError>
     where
         F: Fn(&str) + Send + Sync,
@@ -1252,6 +1246,7 @@ impl OpenAICompatibleLLMProvider {
                 .infer_with_usage(
                     &self.chat_body(true, messages),
                     timeouts,
+                    total,
                     on_delta,
                     should_cancel,
                 )
@@ -1314,13 +1309,13 @@ impl OpenAICompatibleLLMProvider {
         tokio::pin!(cancellation);
         let mut reported = crate::usage_ledger::ReportedTokens::default();
         let mut cancelled = false;
-        let result: Result<String, LLMError> = async {
+        let call = async {
             let mut response = tokio::select! {
                 _ = &mut cancellation => {
                     cancelled = true;
                     return Err(LLMError::Network("cancelled".into()));
                 }
-                result = tokio::time::timeout(timeouts.first_token, send_with_transient_retry(request)) => {
+                result = tokio::time::timeout(timeouts.first_token, send_observed_with_retry(request, &self.call_observer)) => {
                     result.map_err(|_| LLMError::Timeout)??
                 }
             };
@@ -1335,6 +1330,7 @@ impl OpenAICompatibleLLMProvider {
                         result.map_err(|_| LLMError::Timeout)?.map_err(llm_error_from_reqwest)?
                     }
                 };
+                reported = reported_http_usage(&body_text);
                 return Err(LLMError::InvalidResponse {
                     status: status.as_u16(),
                     body: safe_str_slice(&body_text, BODY_PREVIEW_LIMIT.min(body_text.len()))
@@ -1431,8 +1427,13 @@ impl OpenAICompatibleLLMProvider {
                 });
             }
             Ok(full_text)
-        }
-        .await;
+        };
+        let result = match total {
+            Some(budget) => tokio::time::timeout(budget, call)
+                .await
+                .unwrap_or(Err(LLMError::Timeout)),
+            None => call.await,
+        };
         let outcome = if cancelled {
             crate::usage_ledger::ServiceOutcome::Cancelled
         } else if result.is_ok() {
@@ -1845,7 +1846,8 @@ impl CodexOAuthLLMProvider {
                 let body_text = response.text().await.map_err(llm_error_from_reqwest)?;
                 let preview_end = BODY_PREVIEW_LIMIT.min(body_text.len());
                 let preview = safe_str_slice(&body_text, preview_end);
-                log::error!("[llm] codex HTTP {} body={}", status.as_u16(), preview);
+                reported = reported_http_usage(&body_text);
+                log::error!("[llm] codex HTTP {}", status.as_u16());
                 return Err(LLMError::InvalidResponse {
                     status: status.as_u16(),
                     body: preview.to_string(),
@@ -1855,10 +1857,7 @@ impl CodexOAuthLLMProvider {
             let mut response = response;
             let mut buffer = String::new();
             let mut utf8_pending: Vec<u8> = Vec::new();
-            let mut full_text = String::new();
-            let mut final_text = String::new();
-            let mut completed = false;
-            let mut saw_reasoning = false;
+            let mut stream = CodexStream::default();
             loop {
                 if should_cancel() {
                     log::info!("[llm] codex stream cancelled by caller; breaking SSE loop");
@@ -1869,53 +1868,26 @@ impl CodexOAuthLLMProvider {
                 let Some(chunk) = chunk_opt else { break };
                 append_utf8_sse_chunk(&mut buffer, &mut utf8_pending, &chunk)?;
 
-                while let Some(idx) = buffer.find("\n\n") {
-                    let event = buffer[..idx].to_string();
-                    buffer.drain(..idx + 2);
-                    saw_reasoning |= crate::llm_protocol::inline_thinking_only(&full_text);
-                    let has_prior_text = !clean_polish_output(&full_text).trim().is_empty()
-                        || !final_text.trim().is_empty();
-                    validate_codex_completion(
-                        &event,
-                        &mut completed,
-                        &mut saw_reasoning,
-                        has_prior_text,
-                        &mut reported,
-                    )?;
-                    handle_codex_sse_event(
-                        &event,
-                        &mut full_text,
-                        &mut final_text,
-                        &mut saw_reasoning,
-                        &on_delta,
-                    );
+                let mut consumed = 0;
+                while let Some(idx) = buffer[consumed..].find("\n\n") {
+                    let end = consumed + idx;
+                    stream.consume(&buffer[consumed..end], false, &mut reported, &on_delta)?;
+                    consumed = end + 2;
                 }
+                buffer.drain(..consumed);
             }
             if !cancelled {
                 finish_utf8_sse_chunks(&mut buffer, &mut utf8_pending)?;
                 if !buffer.trim().is_empty() {
-                    saw_reasoning |= crate::llm_protocol::inline_thinking_only(&full_text);
-                    let has_prior_text = !clean_polish_output(&full_text).trim().is_empty()
-                        || !final_text.trim().is_empty();
-                    validate_codex_completion(
-                        &buffer,
-                        &mut completed,
-                        &mut saw_reasoning,
-                        has_prior_text,
-                        &mut reported,
-                    )?;
-                    if completed {
-                        handle_codex_sse_event(
-                            &buffer,
-                            &mut full_text,
-                            &mut final_text,
-                            &mut saw_reasoning,
-                            &on_delta,
-                        );
-                    }
+                    stream.consume(&buffer, true, &mut reported, &on_delta)?;
                 }
             }
-
+            let CodexStream {
+                mut full_text,
+                final_text,
+                completed,
+                saw_reasoning,
+            } = stream;
             if !completed || cancelled {
                 return Err(LLMError::ParseError("llmResponseIncomplete".into()));
             }
@@ -2066,6 +2038,13 @@ fn should_retry_transient(is_connect: bool, is_request: bool, is_timeout: bool) 
 pub(crate) async fn send_with_transient_retry(
     request: reqwest::RequestBuilder,
 ) -> Result<reqwest::Response, LLMError> {
+    send_observed_with_retry(request, &None).await
+}
+
+async fn send_observed_with_retry(
+    request: reqwest::RequestBuilder,
+    observer: &Option<LlmCallObserver>,
+) -> Result<reqwest::Response, LLMError> {
     check_document_dispatch()?;
     const RETRY_DELAY_MS: u64 = 500;
     let Some(initial) = request.try_clone() else {
@@ -2082,6 +2061,14 @@ pub(crate) async fn send_with_transient_retry(
             log::warn!("[llm] send transient {failure} failure, retry in {RETRY_DELAY_MS}ms");
             tokio::time::sleep(Duration::from_millis(RETRY_DELAY_MS)).await;
             check_document_dispatch()?;
+            // Only split the attempts once the retry actually starts. During
+            // backoff the outer observer still owns the sole pending attempt.
+            invoke_call_observer(
+                observer,
+                uuid::Uuid::new_v4(),
+                Default::default(),
+                crate::usage_ledger::ServiceOutcome::Failed,
+            );
             match request.send().await {
                 Ok(r) => Ok(r),
                 Err(e2) => Err(llm_error_from_reqwest(e2)),
@@ -2094,6 +2081,13 @@ pub(crate) async fn send_with_transient_retry(
 pub(crate) fn check_document_dispatch() -> Result<(), LLMError> {
     crate::host_document::permission::check_dispatch()
         .map_err(|_| LLMError::Network("document context permission expired".into()))
+}
+
+fn reported_http_usage(body: &str) -> crate::usage_ledger::ReportedTokens {
+    serde_json::from_str::<Value>(body)
+        .ok()
+        .and_then(|value| crate::usage_ledger::ReportedTokens::from_response(&value))
+        .unwrap_or_default()
 }
 
 fn codex_responses_url(base_url: &str) -> String {
@@ -2188,94 +2182,85 @@ fn codex_event_has_reasoning(value: &Value) -> bool {
         || crate::llm_protocol::output_items_have_reasoning(&value["output"])
 }
 
-fn validate_codex_completion(
-    event: &str,
-    completed: &mut bool,
-    saw_reasoning: &mut bool,
-    has_prior_text: bool,
-    reported: &mut crate::usage_ledger::ReportedTokens,
-) -> Result<(), LLMError> {
-    for data in event.lines().filter_map(|line| line.strip_prefix("data:")) {
-        if let Ok(value) = serde_json::from_str::<Value>(data.trim()) {
+#[derive(Default)]
+struct CodexStream {
+    full_text: String,
+    final_text: String,
+    completed: bool,
+    saw_reasoning: bool,
+}
+
+impl CodexStream {
+    fn consume(
+        &mut self,
+        event: &str,
+        tail: bool,
+        reported: &mut crate::usage_ledger::ReportedTokens,
+        on_delta: &impl Fn(&str),
+    ) -> Result<(), LLMError> {
+        // Validate the whole frame before publishing any of its deltas.
+        let mut values = Vec::new();
+        for data in event.lines().filter_map(|line| line.strip_prefix("data:")) {
+            let payload = data.trim();
+            if payload.is_empty() || payload == "[DONE]" {
+                continue;
+            }
+            let Ok(value) = serde_json::from_str::<Value>(payload) else {
+                log::warn!("[llm] invalid Codex SSE JSON");
+                continue;
+            };
             if let Some(tokens) = crate::usage_ledger::ReportedTokens::from_response(&value) {
                 reported.merge_report(tokens);
             }
-            *saw_reasoning |= codex_event_has_reasoning(&value);
+            self.saw_reasoning |= codex_event_has_reasoning(&value);
             match value["type"].as_str().unwrap_or_default() {
                 "response.failed" | "error" => {
-                    return Err(LLMError::ParseError("llmResponseIncomplete".into()))
+                    return Err(LLMError::ParseError("llmResponseIncomplete".into()));
                 }
-                "response.incomplete" => {
-                    let has_event_text =
-                        extract_codex_response_text(value.get("response").unwrap_or(&value))
-                            .is_some_and(|text| !text.trim().is_empty());
-                    if *saw_reasoning && !has_prior_text && !has_event_text {
+                "response.completed"
+                    if value["response"]["status"]
+                        .as_str()
+                        .is_none_or(|status| status == "completed") =>
+                {
+                    self.completed = true;
+                }
+                "response.incomplete" | "response.completed" => {
+                    self.saw_reasoning |=
+                        crate::llm_protocol::inline_thinking_only(&self.full_text);
+                    if self.saw_reasoning
+                        && self.final_text.trim().is_empty()
+                        && clean_polish_output(&self.full_text).trim().is_empty()
+                        && !extract_codex_response_text(value.get("response").unwrap_or(&value))
+                            .is_some_and(|text| !text.trim().is_empty())
+                    {
                         return Err(crate::llm_protocol::reasoning_no_text_error());
                     }
                     return Err(LLMError::ParseError("llmResponseIncomplete".into()));
                 }
-                "response.completed" => {
-                    if value["response"]["status"]
-                        .as_str()
-                        .is_some_and(|status| status != "completed")
-                    {
-                        let has_event_text =
-                            extract_codex_response_text(value.get("response").unwrap_or(&value))
-                                .is_some_and(|text| !text.trim().is_empty());
-                        if *saw_reasoning && !has_prior_text && !has_event_text {
-                            return Err(crate::llm_protocol::reasoning_no_text_error());
-                        }
-                        return Err(LLMError::ParseError("llmResponseIncomplete".into()));
-                    }
-                    *completed = true;
-                }
                 _ => {}
             }
+            values.push(value);
         }
-    }
-    Ok(())
-}
-
-fn handle_codex_sse_event<F>(
-    event: &str,
-    full_text: &mut String,
-    final_text: &mut String,
-    saw_reasoning: &mut bool,
-    on_delta: &F,
-) where
-    F: Fn(&str) + Send + Sync,
-{
-    for line in event.lines() {
-        let Some(payload) = line
-            .strip_prefix("data: ")
-            .or_else(|| line.strip_prefix("data:"))
-        else {
-            continue;
-        };
-        let payload = payload.trim();
-        if payload.is_empty() || payload == "[DONE]" {
-            continue;
+        if tail && !self.completed {
+            return Ok(());
         }
-        let v: Value = match serde_json::from_str(payload) {
-            Ok(v) => v,
-            Err(_) => {
-                log::warn!("[llm] invalid Codex SSE JSON");
-                continue;
-            }
-        };
-        *saw_reasoning |= codex_event_has_reasoning(&v);
-        if let Some(delta) = extract_codex_text_delta(&v) {
-            if !delta.is_empty() {
-                full_text.push_str(delta);
+        for value in values {
+            if let Some(delta) = extract_codex_text_delta(&value).filter(|s| !s.is_empty()) {
+                self.full_text.push_str(delta);
                 on_delta(delta);
             }
-        }
-        let event_type = v.get("type").and_then(|t| t.as_str()).unwrap_or_default();
-        if matches!(event_type, "response.done" | "response.completed") {
-            if let Some(text) = extract_codex_response_text(v.get("response").unwrap_or(&v)) {
-                *final_text = text;
+            if matches!(
+                value["type"].as_str(),
+                Some("response.done" | "response.completed")
+            ) {
+                if let Some(text) =
+                    extract_codex_response_text(value.get("response").unwrap_or(&value))
+                {
+                    self.final_text = text;
+                }
             }
         }
+        Ok(())
     }
 }
 
@@ -2947,8 +2932,8 @@ mod tests {
             ];
             let mut buffer = String::new();
             let mut pending = Vec::new();
-            let mut full_text = String::new();
-            let mut final_text = String::new();
+            let mut stream = CodexStream::default();
+            let mut reported = Default::default();
             let callbacks = StdMutex::new(Vec::new());
             for (index, frame) in frames.iter().enumerate() {
                 for byte in frame.as_bytes() {
@@ -2956,25 +2941,23 @@ mod tests {
                     while let Some(end) = buffer.find("\n\n") {
                         let event = buffer[..end].to_string();
                         buffer.drain(..end + 2);
-                        let mut saw_reasoning = false;
-                        handle_codex_sse_event(
-                            &event,
-                            &mut full_text,
-                            &mut final_text,
-                            &mut saw_reasoning,
-                            &|text| {
+                        stream
+                            .consume(&event, false, &mut reported, &|text| {
                                 callbacks.lock().unwrap().push(text.to_string());
-                            },
-                        );
+                            })
+                            .unwrap();
                     }
                 }
-                assert_eq!(full_text, if index == 0 { "你🙂" } else { "你🙂好" });
+                assert_eq!(stream.full_text, if index == 0 { "你🙂" } else { "你🙂好" });
                 assert_eq!(
                     callbacks.lock().unwrap().len(),
                     if index == 0 { 1 } else { 2 }
                 );
                 if index >= 2 {
-                    assert_eq!(final_text, "最终文本", "retain Codex completion fallback");
+                    assert_eq!(
+                        stream.final_text, "最终文本",
+                        "retain Codex completion fallback"
+                    );
                 }
             }
             finish_utf8_sse_chunks(&mut buffer, &mut pending).unwrap();
@@ -4323,11 +4306,23 @@ mod tests {
                 let body: Value = serde_json::from_slice(&request[header_end + 4..]).unwrap();
                 seen_bodies.push(body);
                 let event = content_event(reply);
-                write_chunked_sse_response(&mut stream, &[&event, b"data: [DONE]\n\n"]);
+                let usage = format!(
+                    "data: {{\"choices\":[],\"usage\":{{\"prompt_tokens\":{}}}}}\n\n",
+                    seen_bodies.len()
+                );
+                write_chunked_sse_response(
+                    &mut stream,
+                    &[&event, usage.as_bytes(), b"data: [DONE]\n\n"],
+                );
             }
             seen_bodies
         });
-        let provider = streaming_test_provider(addr);
+        let mut provider = streaming_test_provider(addr);
+        let calls = std::sync::Arc::new(StdMutex::new(Vec::new()));
+        let sink = calls.clone();
+        provider.set_call_observer(std::sync::Arc::new(move |id, usage, _| {
+            sink.lock().unwrap().push((id, usage.input));
+        }));
         let prior = vec![(
             "帮我买一张明天飞上海的机票".to_string(),
             "去买一张明天飞上海的机票。".to_string(),
@@ -4355,6 +4350,10 @@ mod tests {
         assert_eq!(*seen.lock().unwrap(), "今天直播间这款产品现在只要九十九。");
         let requests = server.join().unwrap();
         assert_eq!(requests.len(), 2);
+        let calls = calls.lock().unwrap();
+        assert_eq!(calls.len(), 2);
+        assert_ne!(calls[0].0, calls[1].0);
+        assert_eq!((calls[0].1, calls[1].1), (Some(1), Some(2)));
         assert!(requests[0]["messages"][1]["content"]
             .as_str()
             .unwrap()
@@ -4365,14 +4364,99 @@ mod tests {
             .contains("<recent>"));
     }
 
+    #[tokio::test]
+    async fn http_failures_report_only_explicit_usage_once_per_request() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let mut provider = streaming_test_provider(listener.local_addr().unwrap());
+        let server = thread::spawn(move || {
+            for status in [429, 500] {
+                for body in [
+                    r#"{"error":{"message":"private"},"usage":{"prompt_tokens":0,"completion_tokens":7}}"#,
+                    r#"{"error":{"code":42},"output_text":"usage: 88","usage":{"other":17}}"#,
+                ] {
+                    let (mut socket, _) = listener.accept().unwrap();
+                    let _ = read_http_request(&mut socket);
+                    write!(socket, "HTTP/1.1 {status} Error\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
+                }
+            }
+        });
+        let calls = std::sync::Arc::new(StdMutex::new(Vec::new()));
+        let sink = calls.clone();
+        provider.set_call_observer(std::sync::Arc::new(move |id, usage, outcome| {
+            sink.lock().unwrap().push((id, usage, outcome));
+        }));
+        for status in [429, 500] {
+            for _ in 0..2 {
+                let result = if status == 429 {
+                    provider
+                        .chat_completion("test", "test", Duration::from_secs(3))
+                        .await
+                } else {
+                    provider
+                        .chat_completion_messages_streaming(
+                            test_messages(),
+                            StreamingTimeouts::for_input(4),
+                            |_| {},
+                            || false,
+                        )
+                        .await
+                };
+                assert!(
+                    matches!(result, Err(LLMError::InvalidResponse { status: code, .. }) if code == status)
+                );
+            }
+        }
+        server.join().unwrap();
+        let calls = calls.lock().unwrap();
+        assert_eq!(calls.len(), 4);
+        let mut ids = std::collections::HashSet::new();
+        for (index, (id, usage, outcome)) in calls.iter().enumerate() {
+            assert!(ids.insert(*id));
+            assert_eq!(*outcome, crate::usage_ledger::ServiceOutcome::Failed);
+            if index % 2 == 0 {
+                assert_eq!(usage.input, Some(0));
+                assert_eq!(usage.output, Some(7));
+            } else {
+                assert_eq!(*usage, Default::default());
+            }
+        }
+    }
+
+    #[test]
+    fn codex_long_stream_keeps_deltas_and_terminal_usage() {
+        let mut stream = CodexStream::default();
+        let mut reported = Default::default();
+        let emitted = StdMutex::new(String::new());
+        let emit = |delta: &str| emitted.lock().unwrap().push_str(delta);
+        for _ in 0..4096 {
+            stream
+                .consume(
+                    r#"data: {"type":"response.output_text.delta","delta":"你🙂"}"#,
+                    false,
+                    &mut reported,
+                    &emit,
+                )
+                .unwrap();
+        }
+        stream
+            .consume(
+                r#"data: {"type":"response.completed","response":{"usage":{"output_tokens":123}}}"#,
+                true,
+                &mut reported,
+                &emit,
+            )
+            .unwrap();
+        assert!(stream.completed);
+        assert_eq!(reported.output, Some(123));
+        assert_eq!(stream.full_text, "你🙂".repeat(4096));
+        assert_eq!(stream.full_text, *emitted.lock().unwrap());
+    }
+
     #[test]
     fn codex_validation_keeps_failed_usage_without_counting_repeated_reports() {
         let mut reported = crate::usage_ledger::ReportedTokens::default();
-        let mut completed = false;
-        let mut reasoning = false;
-        let mut consume = |event| {
-            validate_codex_completion(event, &mut completed, &mut reasoning, false, &mut reported)
-        };
+        let mut stream = CodexStream::default();
+        let mut consume = |event| stream.consume(event, false, &mut reported, &|_| {});
         consume(r#"data: {"type":"response.output_text.delta","delta":"usage"}"#).unwrap();
         consume(r#"data: {"usage":{"input_tokens":30}}"#).unwrap();
         assert!(consume(
@@ -4382,25 +4466,23 @@ mod tests {
         assert_eq!(reported.input, Some(30));
         assert_eq!(reported.cached_input, Some(12));
         assert_eq!(reported.output, None);
-        assert!(!completed);
+        assert!(!stream.completed);
     }
 
     #[test]
     fn codex_validation_distinguishes_reasoning_exhaustion() {
-        let mut completed = false;
-        let mut saw_reasoning = false;
+        let mut stream = CodexStream::default();
         let mut reported = crate::usage_ledger::ReportedTokens::default();
-        let err = validate_codex_completion(
+        let err = stream.consume(
             "data: {\"type\":\"response.incomplete\",\"response\":{\"status\":\"incomplete\",\"output\":[{\"type\":\"reasoning\",\"summary\":\"secret\"}],\"usage\":{\"output_tokens_details\":{\"reasoning_tokens\":32}}}}\n\n",
-            &mut completed,
-            &mut saw_reasoning,
             false,
             &mut reported,
+            &|_| {},
         )
         .unwrap_err();
         assert_eq!(reported.reasoning, Some(32));
-        assert!(!completed);
-        assert!(saw_reasoning);
+        assert!(!stream.completed);
+        assert!(stream.saw_reasoning);
         assert_eq!(
             err.to_string(),
             format!(
