@@ -61,10 +61,50 @@ function Invoke-CheckedProcess {
   Write-Host "[run] $Label`: $FilePath $commandLine"
   $process = Start-Process -FilePath $FilePath -ArgumentList $commandLine -Wait -PassThru
   if ($process.ExitCode -notin $SuccessExitCodes) {
+    if ($Label -like 'NSIS *' -and $process.ExitCode -ge 0x10000 -and $process.ExitCode -lt 0x50000) {
+      $phase = @('', 'preflight', 'registration', 'unregistration', 'staging')[$process.ExitCode -shr 16]
+      $status = $process.ExitCode -band 0xffff
+      $detail = switch ($status) {
+        65535 { 'temporary file creation' }
+        65534 { 'helper extraction' }
+        65533 { 'helper process creation' }
+        default { "status $status" }
+      }
+      throw "$Label failed during TSF $phase ($detail), exit code $($process.ExitCode)"
+    }
     throw "$Label failed with exit code $($process.ExitCode)"
   }
   if ($process.ExitCode -eq 3010) {
     Write-Host "[ok] $Label succeeded; Windows requested a reboot (3010). Continuing payload/registry verification without rebooting."
+  }
+}
+
+function Write-InstallerDiagnostics {
+  if ($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted') {
+    return
+  }
+  $root = Join-Path $env:ProgramW6432 'OpenLess'
+  $paths = @($env:ProgramW6432, $env:CommonProgramW6432, $root, "$root\windows-ime")
+  foreach ($arch in @('x64', 'x86')) {
+    $dir = "$root\windows-ime\$arch"
+    $paths += $dir
+    $paths += @(Get-ChildItem -LiteralPath $dir -File -Filter 'OpenLessIme-*.dll' -ErrorAction SilentlyContinue |
+        ForEach-Object { $_.FullName })
+  }
+  foreach ($path in $paths) {
+    if ([string]::IsNullOrWhiteSpace($path)) { continue }
+    $item = Get-Item -LiteralPath $path -ErrorAction SilentlyContinue
+    if ($null -eq $item) {
+      Write-Host "[diagnostic] absent $path"
+      continue
+    }
+    $acl = Get-Acl -LiteralPath $path
+    Write-Host "[diagnostic] $path attributes=$($item.Attributes) owner=$($acl.Owner)"
+    foreach ($rule in $acl.Access) {
+      if ($rule.AccessControlType -eq 'Allow' -and ($rule.FileSystemRights -band 0x000d0156)) {
+        Write-Host "[diagnostic] $($rule.IdentityReference) $($rule.FileSystemRights) $($rule.PropagationFlags)"
+      }
+    }
   }
 }
 
@@ -253,6 +293,7 @@ if ($InstallerKind -eq "nsis") {
   try {
     Invoke-CheckedProcess -FilePath $InstallerPath -ArgumentList $nsisArguments -Label "NSIS install"
   } catch {
+    try { Write-InstallerDiagnostics } catch { Write-Warning "Could not collect NSIS path diagnostics" }
     if (-not [string]::IsNullOrWhiteSpace($InstallerLogPath)) {
       $logPresent = Test-Path -LiteralPath $InstallerLogPath -PathType Leaf
       Write-Host "[diagnostic] NSIS log path present: $logPresent"

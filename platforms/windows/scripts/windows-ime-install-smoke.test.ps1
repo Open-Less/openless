@@ -93,6 +93,21 @@ try {
 if ($script:CapturedArgumentLine -ne '/S /AllUsers /LOG="C:\runner temp\openless.log"') {
   throw "NSIS log argument was not preserved as a native quoted switch: $script:CapturedArgumentLine"
 }
+foreach ($case in @(
+  @{ Code = 0x10005; Detail = 'preflight (status 5)' },
+  @{ Code = 0x2fffd; Detail = 'registration (helper process creation)' },
+  @{ Code = 0x3fffe; Detail = 'unregistration (helper extraction)' },
+  @{ Code = 0x40002; Detail = 'staging (status 2)' }
+)) {
+  $script:TestExitCode = $case.Code
+  $message = ''
+  try {
+    Invoke-CheckedProcess -FilePath 'test-only.exe' -Label 'NSIS install'
+  } catch {
+    $message = $_.Exception.Message
+  }
+  if (-not $message.Contains($case.Detail)) { throw "Expected $($case.Detail), got $message" }
+}
 $nsisUninstallArgs = Join-ProcessArguments @('/S', '_?=C:\Program Files\OpenLess')
 if ($nsisUninstallArgs -ne '/S _?=C:\Program Files\OpenLess') {
   throw "NSIS _?= argument must stay unquoted with spaces: $nsisUninstallArgs"
