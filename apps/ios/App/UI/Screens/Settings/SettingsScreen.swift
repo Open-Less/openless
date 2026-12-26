@@ -656,6 +656,9 @@ struct SettingsScreen: View {
       }
       if let ext = account.externalStatus, let provider = ext.provider {
         let providerName = provider.displayTitle
+        if account.externalPausePending {
+          return "\(providerName) · \(NSLocalizedString("等待暂停…", comment: ""))"
+        }
         switch ext.summaryState {
         case .busy: return "\(providerName) · \(NSLocalizedString("正在同步变更…", comment: ""))"
         case .review: return "\(providerName) · \(NSLocalizedString("待审阅冲突", comment: ""))"

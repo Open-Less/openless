@@ -1,10 +1,10 @@
 use super::configuration::{ValidationError, build_external_config, validate_passwords};
 use super::{
-    BTreeMap, External, ExternalChoice, ExternalConflict, ExternalStateKind, ExternalSyncProvider,
-    ExternalSyncStatus, Language, REVIEW_PAGE_SIZE, Status, SyncState, can_configure_external,
-    conflict_category_key, conflict_counts, conflict_reason_key, conflict_time_display,
-    external_actions, external_error_key, format_conflict_time_in_tz, is_official_active,
-    review_matches, validate_resolve_choices,
+    BTreeMap, External, ExternalActiveOp, ExternalChoice, ExternalConflict, ExternalStateKind,
+    ExternalSyncProvider, ExternalSyncStatus, Language, REVIEW_PAGE_SIZE, Status, SyncState,
+    can_configure_external, conflict_category_key, conflict_counts, conflict_reason_key,
+    conflict_time_display, external_actions, external_error_key, format_conflict_time_in_tz,
+    is_official_active, review_matches, validate_resolve_choices,
 };
 use openless_core::cloud_sync_e2ee::{AuthState, DEFAULT_SYNC_SERVICE_ORIGIN, KeyState};
 
@@ -378,21 +378,23 @@ fn mutual_exclusion_and_action_matrix_respect_lock_and_review() {
         revision: Some("1".into()),
         conflicts: Vec::new(),
     };
-    let a = external_actions(&locked_review, false, false);
+    let a = external_actions(&locked_review, false, false, false, false);
     assert_eq!(a.state, ExternalStateKind::Locked);
     assert!(a.can_unlock);
     assert!(!a.can_review);
     assert!(!a.can_sync_now);
     assert!(a.can_pause);
+    assert!(!a.can_update_credentials);
     assert!(a.can_disconnect);
 
     let mut unlocked_review = locked_review.clone();
     unlocked_review.locked = false;
-    let a = external_actions(&unlocked_review, false, false);
+    let a = external_actions(&unlocked_review, false, false, false, false);
     assert_eq!(a.state, ExternalStateKind::Review);
     assert!(a.can_review);
     assert!(!a.can_sync_now);
     assert!(a.can_pause);
+    assert!(!a.can_update_credentials);
     assert!(a.can_disconnect);
 
     let paused = ExternalSyncStatus {
@@ -407,9 +409,107 @@ fn mutual_exclusion_and_action_matrix_respect_lock_and_review() {
         revision: None,
         conflicts: Vec::new(),
     };
-    assert!(external_actions(&paused, false, false).can_resume);
-    assert!(!external_actions(&paused, true, false).can_resume);
-    assert!(!external_actions(&paused, false, false).can_sync_now);
+    let a = external_actions(&paused, false, false, false, false);
+    assert_eq!(a.state, ExternalStateKind::Paused);
+    assert!(a.can_resume);
+    assert!(a.can_update_credentials);
+    assert!(!a.can_sync_now);
+    assert!(!a.can_pause);
+    assert!(!external_actions(&paused, true, false, false, false).can_resume);
+    assert!(!external_actions(&paused, true, false, false, false).can_update_credentials);
+    assert!(!external_actions(&paused, false, true, false, false).can_update_credentials);
+
+    let mut paused_locked = paused;
+    paused_locked.locked = true;
+    let a = external_actions(&paused_locked, false, false, false, false);
+    assert_eq!(a.state, ExternalStateKind::Paused);
+    assert!(a.can_resume);
+    assert!(a.can_update_credentials);
+    assert!(a.can_unlock);
+    assert!(!a.can_pause);
+    assert!(!a.can_sync_now);
+}
+
+#[test]
+fn pause_while_busy_and_credential_update_guards() {
+    let mut enabled_busy = ExternalSyncStatus {
+        provider: Some(ExternalSyncProvider::WebDav),
+        enabled: true,
+        busy: true,
+        locked: false,
+        remembered: false,
+        last_success: None,
+        error: None,
+        review: None,
+        revision: None,
+        conflicts: Vec::new(),
+    };
+
+    // Auto-sync busy: pause remains explicitly available; other actions stay blocked.
+    let a = external_actions(&enabled_busy, false, false, false, false);
+    assert_eq!(a.state, ExternalStateKind::Busy);
+    assert!(a.can_pause);
+    assert!(!a.can_sync_now);
+    assert!(!a.can_resume);
+    assert!(!a.can_update_credentials);
+    assert!(!a.can_unlock);
+    assert!(!a.can_review);
+    assert!(!a.can_disconnect);
+
+    // Manual SyncNow / Unlock / Resolve in flight (op_busy = true): pause still available.
+    enabled_busy.locked = true;
+    let a = external_actions(&enabled_busy, false, true, false, false);
+    assert_eq!(a.state, ExternalStateKind::Busy);
+    assert!(a.can_pause);
+    assert!(!a.can_unlock);
+    assert!(!a.can_disconnect);
+
+    // Waiting to pause: distinct state, duplicate pause rejected, all other actions blocked.
+    let a = external_actions(&enabled_busy, false, true, true, false);
+    assert_eq!(a.state, ExternalStateKind::Pausing);
+    assert!(!a.can_pause);
+    assert!(!a.can_sync_now);
+    assert!(!a.can_resume);
+    assert!(!a.can_update_credentials);
+    assert!(!a.can_unlock);
+    assert!(!a.can_review);
+    assert!(!a.can_disconnect);
+
+    // Disconnect remains mutually exclusive with pause.
+    let a = external_actions(&enabled_busy, false, true, false, true);
+    assert!(!a.can_pause);
+    assert!(!a.can_disconnect);
+
+    // State machine: stale op and stale poll after pause commit are flagged and rejected.
+    let mut ext = External::default();
+    ext.status = Some(ExternalSyncStatus {
+        provider: Some(ExternalSyncProvider::WebDav),
+        enabled: true,
+        busy: false,
+        locked: true,
+        ..ExternalSyncStatus::default()
+    });
+    assert!(ext.can_request_pause());
+    let (op_seq, pause_commit_at_start) = ext.begin_op(ExternalActiveOp::Unlock);
+    assert!(ext.can_request_pause());
+    let poll_before_pause = ext.begin_poll();
+    let pause_seq = ext.begin_pause();
+    assert!(!ext.can_request_pause());
+    assert!(ext.is_busy());
+    // Concurrent op error is preserved when pause finishes.
+    ext.pause_op_error = Some("transport_failed".into());
+    assert!(!ext.finish_pause(pause_seq.wrapping_add(1), true));
+    assert!(ext.finish_pause(pause_seq, true));
+    assert!(!ext.pause_pending);
+    assert!(!ext.accept_poll(poll_before_pause));
+    assert_eq!(ext.finish_op(op_seq, pause_commit_at_start), Some(true));
+    assert!(!ext.is_busy());
+    assert_eq!(ext.pause_op_error.as_deref(), Some("transport_failed"));
+    // Disconnect rejects pause request.
+    let (disc_seq, disc_commit) = ext.begin_op(ExternalActiveOp::Disconnect);
+    assert!(ext.is_disconnecting());
+    assert!(!ext.can_request_pause());
+    assert_eq!(ext.finish_op(disc_seq, disc_commit), Some(false));
 }
 
 #[test]
@@ -428,10 +528,10 @@ fn defaults_and_stale_callback_guards_fail_closed() {
     assert!(ext.accept_poll(poll2));
 
     let poll3 = ext.begin_poll();
-    let op1 = ext.begin_op();
-    let op2 = ext.begin_op();
-    assert!(!ext.finish_op(op1));
-    assert!(ext.finish_op(op2));
+    let (op1, op1_pause) = ext.begin_op(ExternalActiveOp::SyncNow);
+    let (op2, op2_pause) = ext.begin_op(ExternalActiveOp::SyncNow);
+    assert_eq!(ext.finish_op(op1, op1_pause), None);
+    assert_eq!(ext.finish_op(op2, op2_pause), Some(false));
     // Poll started before op finished is discarded.
     assert!(!ext.accept_poll(poll3));
 
@@ -731,6 +831,17 @@ fn sensitive_redaction_allowlists_and_timestamp_boundaries() {
             "desktop.extSyncReviewNoConflictsCheck",
             "desktop.extSyncErrChoicesRequired",
             "desktop.extSyncReviewStaleHint",
+            "desktop.extSyncStatePausing",
+            "desktop.extSyncPausePending",
+            "desktop.extSyncPausePendingShort",
+            "desktop.extSyncPauseWhileBusyDesc",
+            "desktop.extSyncUpdateCredsAction",
+            "desktop.extSyncUpdateCredsTitle",
+            "desktop.extSyncUpdateCredsDesc",
+            "desktop.extSyncUpdateCredsCheck",
+            "desktop.extSyncUpdateCredsSubmit",
+            "desktop.extSyncCredentialsUpdatedToast",
+            "desktop.extSyncErrTargetMismatch",
         ] {
             assert!(l.find(key).is_some(), "missing {key} for {code}");
         }

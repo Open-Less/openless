@@ -21,7 +21,7 @@ struct ExternalSyncConflictSheet: View {
   private var hasConflicts: Bool { !context.conflicts.isEmpty }
   private var totalPages: Int { max(1, (context.conflicts.count + Self.pageSize - 1) / Self.pageSize) }
   private var clampedPage: Int { min(max(0, page), totalPages - 1) }
-  private var interactive: Bool { !applying && !isStale }
+  private var interactive: Bool { !applying && !isStale && !account.externalPausePending }
 
   private var counts: (selected: Int, local: Int, remote: Int) {
     ExternalSyncConflictLabels.choiceCounts(conflicts: context.conflicts, choices: itemChoices)

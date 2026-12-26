@@ -22,7 +22,7 @@ struct AccountSettingsScreen: View {
   @State private var initialLoadInFlight = false
   @State private var recoveryConfirmMode: LocalRecoveryConfirmMode?
   @State private var runningLocalRecovery = false
-  @State private var externalConfigSheetPresented = false
+  @State private var externalConfigSheetMode: ExternalSyncConfigSheet.Mode?
   @State private var externalUnlockSheetPresented = false
   @State private var externalConflictContext: ExternalConflictContext?
   @State private var pendingExternalConflict: (String, String?, [ExternalSyncConflict])?
@@ -227,7 +227,7 @@ struct AccountSettingsScreen: View {
         }
       )
     }
-    .sheet(isPresented: $externalConfigSheetPresented, onDismiss: {
+    .sheet(item: $externalConfigSheetMode, onDismiss: {
       if let pending = pendingExternalConflict {
         pendingExternalConflict = nil
         externalConflictContext = ExternalConflictContext(
@@ -236,8 +236,9 @@ struct AccountSettingsScreen: View {
           conflicts: pending.2
         )
       }
-    }) {
+    }) { mode in
       ExternalSyncConfigSheet(
+        mode: mode,
         account: account,
         dialogAPI: dialogAPI,
         onNeedsConflictReview: { status in
@@ -978,9 +979,17 @@ struct AccountSettingsScreen: View {
   private var externalSyncSection: some View {
     let ext = account.externalStatus
     let isConfigured = ext?.isConfigured == true
-    let officialEnabled = syncInfo?.isEnabled == true
-    let summary = ext?.summaryState ?? .unconfigured
-    let isWorking = account.externalBusy || ext?.busy == true
+    let officialActive = account.isOfficialSyncActive
+    let otherBusy = account.busy || loadingDisclosure || preparingEnable || runningLocalRecovery
+    let actions = ExternalSyncActionState.evaluate(
+      status: ext,
+      officialActive: officialActive,
+      localSyncFenced: localSyncFenced,
+      operationInFlight: account.externalBusy,
+      pausePending: account.externalPausePending,
+      disconnectInFlight: account.externalDisconnectInFlight
+    )
+    let isWorking = account.externalBusy || account.externalPausePending || ext?.busy == true
 
     return VStack(alignment: .leading, spacing: 0) {
       FlatSectionHeader(title: "外部存储加密同步")
@@ -1007,17 +1016,29 @@ struct AccountSettingsScreen: View {
               .foregroundStyle(AppDesign.ink)
             Spacer()
             HStack(spacing: 6) {
-              if isWorking {
+              if actions.state == .busy || actions.state == .pausing {
                 CompactRingSpinner(color: AppDesign.accent, size: 12)
               }
-              Text(externalStateLabel(summary))
+              Text(externalStateLabel(actions.state, locked: ext.locked))
                 .font(.subheadline.weight(.medium))
-                .foregroundStyle(externalStateColor(summary))
+                .foregroundStyle(externalStateColor(actions.state))
                 .lineLimit(1)
             }
           }
           .padding(.horizontal, 16)
           .frame(minHeight: 50)
+
+          AnimatedHeightReveal(isExpanded: account.externalPausePending) {
+            if account.externalPausePending {
+              Text("正在等待当前传输结束并暂停…")
+                .font(.caption)
+                .foregroundStyle(AppDesign.accent)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, 16)
+                .padding(.bottom, 10)
+            }
+          }
 
           FlatRowDivider()
 
@@ -1065,10 +1086,13 @@ struct AccountSettingsScreen: View {
 
           if ext.locked {
             FlatRowDivider()
-            actionRow(title: "输入密码解锁外部同步", tint: AppDesign.accent) {
+            externalActionRow(
+              title: "输入密码解锁外部同步",
+              tint: AppDesign.accent,
+              enabled: actions.canUnlock && !otherBusy
+            ) {
               externalUnlockSheetPresented = true
             }
-            .disabled(isWorking || localSyncFenced)
           } else if ext.needsReview, let review = ext.review {
             if !ext.conflicts.isEmpty {
               FlatRowDivider()
@@ -1086,21 +1110,32 @@ struct AccountSettingsScreen: View {
               .padding(.vertical, 10)
             }
             FlatRowDivider()
-            actionRow(title: "审阅首连或冲突选择…", tint: .orange) {
+            externalActionRow(
+              title: "审阅首连或冲突选择…",
+              tint: .orange,
+              enabled: actions.canReview && !otherBusy
+            ) {
               externalConflictContext = ExternalConflictContext(
                 review: review,
                 revision: ext.revision,
                 conflicts: ext.conflicts
               )
             }
-            .disabled(isWorking || localSyncFenced)
-          } else if ext.hasError {
+          } else if ext.hasError && ext.enabled {
             FlatRowDivider()
-            actionRow(title: "重试外部同步", tint: AppDesign.accent) {
+            externalActionRow(
+              title: "重试外部同步",
+              tint: AppDesign.accent,
+              enabled: actions.canSyncNow && !otherBusy
+            ) {
               Task {
                 do {
                   let updated = try await account.syncExternalNow()
-                  if updated.needsReview, let review = updated.review {
+                  if updated.needsReview,
+                     !account.externalPausePending,
+                     account.externalStatus?.enabled == true,
+                     let review = updated.review
+                  {
                     externalConflictContext = ExternalConflictContext(
                       review: review,
                       revision: updated.revision,
@@ -1109,52 +1144,87 @@ struct AccountSettingsScreen: View {
                   } else if !updated.hasError {
                     dialogAPI.showToast("同步完成", tone: .success)
                   }
+                } catch ApplicationFailure.busy, is CancellationError {
+                  return
                 } catch {
                   dialogAPI.showToast(error.localizedDescription, tone: .error)
                 }
               }
             }
-            .disabled(isWorking || localSyncFenced || !ext.enabled)
           }
 
-          if !ext.locked && !ext.needsReview {
-            FlatRowDivider()
-            if ext.enabled {
-              actionRow(title: "暂停外部同步", tint: AppDesign.inkSecondary) {
-                dialogAPI.confirm(
-                  title: "暂停外部存储同步？",
-                  message: "暂停后将停止同步，远端加密文件和本机数据都会保留。",
-                  confirmTitle: "暂停同步",
-                  destructive: false
-                ) {
-                  Task {
-                    do {
-                      _ = try await account.setExternalSyncEnabled(false)
-                      dialogAPI.showToast("已暂停外部同步", tone: .info)
-                    } catch {
-                      dialogAPI.showToast(error.localizedDescription, tone: .error)
-                    }
-                  }
-                }
-              }
-              .disabled(isWorking)
-            } else {
-              actionRow(title: "恢复外部同步", tint: AppDesign.accent) {
+          FlatRowDivider()
+          if ext.enabled {
+            externalActionRow(
+              title: account.externalPausePending ? "等待暂停…" : "暂停外部同步",
+              tint: AppDesign.inkSecondary,
+              enabled: actions.canPause
+            ) {
+              let message = isWorking
+                ? "将登记暂停并等待当前传输结束后停止同步，不会中断现有传输；远端加密文件和本机数据都会保留。"
+                : "暂停后将停止同步，远端加密文件和本机数据都会保留。"
+              dialogAPI.confirm(
+                title: "暂停外部存储同步？",
+                message: message,
+                confirmTitle: "暂停同步",
+                destructive: false
+              ) {
+                guard account.externalStatus?.enabled == true,
+                      !account.externalPausePending,
+                      !account.externalDisconnectInFlight else { return }
                 Task {
                   do {
-                    _ = try await account.setExternalSyncEnabled(true)
-                    dialogAPI.showToast("已恢复外部同步", tone: .success)
+                    _ = try await account.setExternalSyncEnabled(false)
+                    dialogAPI.showToast("已暂停外部同步", tone: .info)
+                  } catch ApplicationFailure.busy, is CancellationError {
+                    return
                   } catch {
                     dialogAPI.showToast(error.localizedDescription, tone: .error)
                   }
                 }
               }
-              .disabled(isWorking || localSyncFenced)
+            }
+          } else {
+            externalActionRow(
+              title: "恢复外部同步",
+              tint: AppDesign.accent,
+              enabled: actions.canResume && !otherBusy
+            ) {
+              Task {
+                do {
+                  _ = try await account.setExternalSyncEnabled(true)
+                  dialogAPI.showToast("已恢复外部同步", tone: .success)
+                } catch ApplicationFailure.busy, is CancellationError {
+                  return
+                } catch {
+                  dialogAPI.showToast(error.localizedDescription, tone: .error)
+                }
+              }
+            }
+
+            FlatRowDivider()
+            externalActionRow(
+              title: "更新存储凭据…",
+              tint: AppDesign.ink,
+              enabled: actions.canUpdateCredentials && !otherBusy
+            ) {
+              guard let currentProvider = account.externalStatus?.provider,
+                    account.externalStatus?.enabled == false,
+                    !account.externalBusy,
+                    !account.externalPausePending,
+                    account.externalStatus?.busy != true,
+                    !localSyncFenced,
+                    !account.isOfficialSyncActive else { return }
+              externalConfigSheetMode = .updateCredentials(currentProvider)
             }
           }
 
           FlatRowDivider()
-          actionRow(title: "断开外部目标…", tint: AppDesign.danger) {
+          externalActionRow(
+            title: "断开外部目标…",
+            tint: AppDesign.danger,
+            enabled: actions.canDisconnect && !otherBusy
+          ) {
             dialogAPI.confirm(
               title: "断开外部存储目标？",
               message: "断开仅清除本机连接与同步状态，不会删除远端加密内容或本机词典、历史与风格。",
@@ -1164,13 +1234,14 @@ struct AccountSettingsScreen: View {
                 do {
                   _ = try await account.disconnectExternalSync()
                   dialogAPI.showToast("已断开外部存储目标", tone: .info)
+                } catch ApplicationFailure.busy, is CancellationError {
+                  return
                 } catch {
                   dialogAPI.showToast(error.localizedDescription, tone: .error)
                 }
               }
             }
           }
-          .disabled(isWorking)
         } else {
           Text("可直接连接 WebDAV、S3、GitHub 私有仓库或 Azure Blob，无需登录 GitHub 账号；桌面端与 iPhone 连接同一目标即可无感加密同步。")
             .font(.footnote)
@@ -1180,8 +1251,8 @@ struct AccountSettingsScreen: View {
             .padding(.horizontal, 16)
             .padding(.vertical, 12)
 
-          AnimatedHeightReveal(isExpanded: officialEnabled) {
-            if officialEnabled {
+          AnimatedHeightReveal(isExpanded: officialActive) {
+            if officialActive {
               VStack(spacing: 0) {
                 FlatRowDivider()
                 Text("官方或自建同步正在启用，请先暂停后再配置外部存储目标。")
@@ -1196,14 +1267,17 @@ struct AccountSettingsScreen: View {
           }
 
           FlatRowDivider()
-          actionRow(title: "配置外部存储目标…", tint: officialEnabled ? AppDesign.inkTertiary : AppDesign.accent) {
-            guard !officialEnabled else {
+          externalActionRow(
+            title: "配置外部存储目标…",
+            tint: officialActive ? AppDesign.inkTertiary : AppDesign.accent,
+            enabled: !isWorking && !localSyncFenced && !officialActive && !otherBusy
+          ) {
+            guard !account.isOfficialSyncActive else {
               dialogAPI.showToast(AccountSyncErrorCatalog.message(for: "official_sync_enabled"), tone: .warning)
               return
             }
-            externalConfigSheetPresented = true
+            externalConfigSheetMode = .initial
           }
-          .disabled(isWorking || localSyncFenced || officialEnabled)
         }
       }
       .animation(
@@ -1212,27 +1286,31 @@ struct AccountSettingsScreen: View {
       )
       .animation(
         AppDesign.Motion.resolve(AppDesign.Motion.accordionOpen, reduceMotion: reduceMotion),
-        value: summary
+        value: actions.state
       )
     }
   }
 
-  private func externalStateLabel(_ state: ExternalSyncStatus.SummaryState) -> String {
+  private func externalStateLabel(_ state: ExternalSyncActionState.StateKind, locked: Bool) -> String {
     switch state {
     case .unconfigured: return NSLocalizedString("未配置", comment: "")
+    case .pausing: return NSLocalizedString("等待暂停…", comment: "")
     case .busy: return NSLocalizedString("正在同步变更…", comment: "")
     case .review: return NSLocalizedString("待审阅冲突", comment: "")
     case .locked: return NSLocalizedString("已锁定 · 待解锁", comment: "")
     case .enabled: return NSLocalizedString("已启用 · 自动同步", comment: "")
-    case .paused: return NSLocalizedString("已暂停", comment: "")
+    case .paused:
+      return locked
+        ? NSLocalizedString("已暂停 · 已锁定", comment: "")
+        : NSLocalizedString("已暂停", comment: "")
     case .error: return NSLocalizedString("需要处理", comment: "")
     }
   }
 
-  private func externalStateColor(_ state: ExternalSyncStatus.SummaryState) -> Color {
+  private func externalStateColor(_ state: ExternalSyncActionState.StateKind) -> Color {
     switch state {
     case .enabled: AppDesign.success
-    case .busy: AppDesign.accent
+    case .busy, .pausing: AppDesign.accent
     case .review, .locked: .orange
     case .error: AppDesign.danger
     case .unconfigured, .paused: AppDesign.inkSecondary
@@ -1359,7 +1437,34 @@ struct AccountSettingsScreen: View {
       .contentShape(Rectangle())
     }
     .buttonStyle(FlatRowButtonStyle())
-    .disabled(account.busy || loadingDisclosure || preparingEnable || runningLocalRecovery || account.externalBusy)
+    .disabled(account.busy || loadingDisclosure || preparingEnable || runningLocalRecovery || account.externalBusy || account.externalPausePending)
+  }
+
+  private func externalActionRow(
+    title: String,
+    tint: Color,
+    enabled: Bool,
+    action: @escaping () -> Void
+  ) -> some View {
+    Button {
+      AppHaptics.selection()
+      action()
+    } label: {
+      HStack {
+        Text(title)
+          .font(.body.weight(.medium))
+          .foregroundStyle(enabled ? tint : AppDesign.inkTertiary)
+          .lineLimit(1)
+        Spacer()
+        KubaiLineIcon(.chevR, size: 13)
+          .foregroundStyle(AppDesign.inkTertiary)
+      }
+      .padding(.horizontal, 16)
+      .frame(minHeight: 50)
+      .contentShape(Rectangle())
+    }
+    .buttonStyle(FlatRowButtonStyle())
+    .disabled(!enabled)
   }
 
   private var displayedSyncError: String? {

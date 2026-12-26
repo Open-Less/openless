@@ -9,7 +9,7 @@ impl Workspace {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.settings.cloud.external.op_busy {
+        if self.settings.cloud.external.is_busy() {
             return;
         }
         let has_conflicts = !conflicts.is_empty();
@@ -85,7 +85,7 @@ impl Workspace {
             let p = s.p;
             let ext = &s.settings.cloud.external;
             let checked = ext.review_checked;
-            let disabled = ext.op_busy;
+            let disabled = ext.is_busy();
             let stale = ext.review_stale
                 || !ext
                     .status
@@ -115,7 +115,7 @@ impl Workspace {
                                     .hover(move |d| d.bg(if active { p.subtle } else { p.hover }))
                                     .active(move |d| d.bg(p.pressed_bg()))
                                     .on_press(s.click(cx, move |s, _, cx| {
-                                        if s.settings.cloud.external.op_busy
+                                        if s.settings.cloud.external.is_busy()
                                             || s.settings.cloud.external.review_stale
                                         {
                                             return;
@@ -193,7 +193,7 @@ impl Workspace {
                                         .hover(move |d| d.bg(p.hover))
                                         .active(move |d| d.bg(p.pressed_bg()))
                                         .on_press(s.click(cx, move |s, _, cx| {
-                                            if s.settings.cloud.external.op_busy {
+                                            if s.settings.cloud.external.is_busy() {
                                                 return;
                                             }
                                             if s.settings.cloud.external.fill_all_choices(side) {
@@ -292,7 +292,7 @@ impl Workspace {
                                             })
                                             .active(move |d| d.bg(p.pressed_bg()))
                                             .on_press(s.click(cx, move |s, _, cx| {
-                                                if s.settings.cloud.external.op_busy {
+                                                if s.settings.cloud.external.is_busy() {
                                                     return;
                                                 }
                                                 let _ = s
@@ -440,7 +440,7 @@ impl Workspace {
                                 .hover(move |d| d.bg(p.card))
                                 .active(move |d| d.bg(p.pressed_bg()))
                                 .on_press(s.click(cx, |s, _, cx| {
-                                    if s.settings.cloud.external.op_busy
+                                    if s.settings.cloud.external.is_busy()
                                         || s.settings.cloud.external.review_stale
                                     {
                                         return;

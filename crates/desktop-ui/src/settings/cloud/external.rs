@@ -34,6 +34,16 @@ const EXTERNAL_NOTIF_KEY: &str = "cloud-sync-external-attention";
 const REVIEW_PAGE_SIZE: usize = 10;
 const REVIEW_WIDTH: f32 = 640.;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ExternalActiveOp {
+    Configure { update_credentials: bool },
+    Unlock,
+    SyncNow,
+    Resolve,
+    SetEnabled(bool),
+    Disconnect,
+}
+
 #[derive(Default)]
 pub(super) struct External {
     status: Option<ExternalSyncStatus>,
@@ -42,6 +52,11 @@ pub(super) struct External {
     status_epoch: u64,
     op_seq: u64,
     pub(super) op_busy: bool,
+    active_op: Option<ExternalActiveOp>,
+    pause_seq: u64,
+    pause_pending: bool,
+    pause_commit_seq: u64,
+    pause_op_error: Option<SharedString>,
     op_error: Option<SharedString>,
     selected_provider: Option<ExternalSyncProvider>,
     consent_checked: bool,
@@ -61,6 +76,22 @@ pub(super) struct External {
 impl External {
     pub(super) fn is_configured(&self) -> bool {
         self.status.as_ref().is_some_and(|s| s.provider.is_some())
+    }
+
+    pub(super) fn is_busy(&self) -> bool {
+        self.op_busy || self.pause_pending
+    }
+
+    fn is_disconnecting(&self) -> bool {
+        self.op_busy && matches!(self.active_op, Some(ExternalActiveOp::Disconnect))
+    }
+
+    fn can_request_pause(&self) -> bool {
+        self.status
+            .as_ref()
+            .is_some_and(|s| s.provider.is_some() && s.enabled)
+            && !self.pause_pending
+            && !self.is_disconnecting()
     }
 
     pub(super) fn leave(&mut self) {
@@ -137,7 +168,7 @@ impl External {
     }
 
     fn review_can_submit(&self) -> bool {
-        !self.op_busy && !self.review_stale && self.review_checked && self.review_complete()
+        !self.is_busy() && !self.review_stale && self.review_checked && self.review_complete()
     }
 
     fn clamped_review_page(&self) -> usize {
@@ -163,19 +194,51 @@ impl External {
         true
     }
 
-    fn begin_op(&mut self) -> u64 {
+    fn begin_op(&mut self, kind: ExternalActiveOp) -> (u64, u64) {
         self.op_seq += 1;
         self.op_busy = true;
+        self.active_op = Some(kind);
         self.op_error = None;
-        self.op_seq
+        self.pause_op_error = None;
+        (self.op_seq, self.pause_commit_seq)
     }
 
-    fn finish_op(&mut self, seq: u64) -> bool {
+    /// Returns `None` if superseded by a newer op, or `Some(superseded_by_pause)`
+    /// when a pause committed while this op was in flight.
+    fn finish_op(&mut self, seq: u64, pause_commit_at_start: u64) -> Option<bool> {
         if seq != self.op_seq {
-            return false;
+            return None;
         }
         self.op_busy = false;
+        self.active_op = None;
         // Invalidate any status poll started before this authoritative op result arrived.
+        self.status_epoch += 1;
+        self.loading = false;
+        Some(self.pause_commit_seq > pause_commit_at_start)
+    }
+
+    fn begin_pause(&mut self) -> u64 {
+        self.pause_seq += 1;
+        self.pause_pending = true;
+        if !self.op_busy {
+            self.op_error = None;
+        }
+        self.pause_op_error = None;
+        // Invalidate any status poll started before pause was requested.
+        self.status_epoch += 1;
+        self.loading = false;
+        self.pause_seq
+    }
+
+    fn finish_pause(&mut self, seq: u64, committed: bool) -> bool {
+        if seq != self.pause_seq {
+            return false;
+        }
+        self.pause_pending = false;
+        if committed {
+            self.pause_commit_seq += 1;
+        }
+        // Invalidate any status poll started before this pause result arrived.
         self.status_epoch += 1;
         self.loading = false;
         true
@@ -185,6 +248,7 @@ impl External {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum ExternalStateKind {
     NotConfigured,
+    Pausing,
     Busy,
     Locked,
     Review,
@@ -199,6 +263,7 @@ struct ExternalActions {
     can_sync_now: bool,
     can_pause: bool,
     can_resume: bool,
+    can_update_credentials: bool,
     can_unlock: bool,
     can_review: bool,
     can_disconnect: bool,
@@ -208,14 +273,16 @@ fn is_official_active(status: Option<&Status>) -> bool {
     status.is_some_and(|s| s.enabled || s.sync_state == SyncState::Syncing || s.task_id.is_some())
 }
 
-fn can_configure_external(official_active: bool, external_configured: bool, op_busy: bool) -> bool {
-    !official_active && !external_configured && !op_busy
+fn can_configure_external(official_active: bool, external_configured: bool, busy: bool) -> bool {
+    !official_active && !external_configured && !busy
 }
 
 fn external_actions(
     status: &ExternalSyncStatus,
     official_active: bool,
     op_busy: bool,
+    pause_pending: bool,
+    disconnect_in_flight: bool,
 ) -> ExternalActions {
     if status.provider.is_none() {
         return ExternalActions {
@@ -223,22 +290,25 @@ fn external_actions(
             can_sync_now: false,
             can_pause: false,
             can_resume: false,
+            can_update_credentials: false,
             can_unlock: false,
             can_review: false,
             can_disconnect: false,
         };
     }
-    let busy = op_busy || status.busy;
+    let busy = op_busy || pause_pending || status.busy;
     let has_review = status.review.is_some();
     let has_error = status.error.is_some();
-    let state = if busy {
+    let state = if pause_pending {
+        ExternalStateKind::Pausing
+    } else if busy {
         ExternalStateKind::Busy
+    } else if !status.enabled {
+        ExternalStateKind::Paused
     } else if status.locked {
         ExternalStateKind::Locked
     } else if has_review {
         ExternalStateKind::Review
-    } else if !status.enabled {
-        ExternalStateKind::Paused
     } else if has_error {
         ExternalStateKind::Error
     } else {
@@ -247,8 +317,10 @@ fn external_actions(
     ExternalActions {
         state,
         can_sync_now: !busy && status.enabled && !status.locked && !has_review,
-        can_pause: !busy && status.enabled,
+        // Core queues setEnabled(false) behind the active transfer after registering stop.
+        can_pause: status.enabled && !pause_pending && !disconnect_in_flight,
         can_resume: !busy && !status.enabled && !official_active,
+        can_update_credentials: !busy && !status.enabled && !official_active,
         can_unlock: !busy && status.locked,
         // Never ignore lock when a review token is present.
         can_review: !busy && !status.locked && has_review,
@@ -398,6 +470,7 @@ fn conflict_time_display(
 fn state_label_key(state: ExternalStateKind) -> &'static str {
     match state {
         ExternalStateKind::NotConfigured => "desktop.extSyncStateNotConfigured",
+        ExternalStateKind::Pausing => "desktop.extSyncStatePausing",
         ExternalStateKind::Busy => "desktop.extSyncStateBusy",
         ExternalStateKind::Locked => "desktop.extSyncStateLocked",
         ExternalStateKind::Review => "desktop.extSyncStateReview",
@@ -448,6 +521,7 @@ enum ExternalOp {
         password: String,
         remember: bool,
         consent: bool,
+        update_credentials: bool,
     },
     Unlock {
         password: String,
@@ -467,9 +541,31 @@ enum ExternalOp {
 }
 
 impl ExternalOp {
+    fn active_kind(&self) -> ExternalActiveOp {
+        match self {
+            Self::Configure {
+                update_credentials, ..
+            } => ExternalActiveOp::Configure {
+                update_credentials: *update_credentials,
+            },
+            Self::Unlock { .. } => ExternalActiveOp::Unlock,
+            Self::SyncNow => ExternalActiveOp::SyncNow,
+            Self::Resolve { .. } | Self::ResolveItems { .. } => ExternalActiveOp::Resolve,
+            Self::SetEnabled(enabled) => ExternalActiveOp::SetEnabled(*enabled),
+            Self::Disconnect => ExternalActiveOp::Disconnect,
+        }
+    }
+
     fn success_key(&self) -> &'static str {
         match self {
-            Self::Configure { .. } => "desktop.extSyncConfiguredToast",
+            Self::Configure {
+                update_credentials: true,
+                ..
+            } => "desktop.extSyncCredentialsUpdatedToast",
+            Self::Configure {
+                update_credentials: false,
+                ..
+            } => "desktop.extSyncConfiguredToast",
             Self::Unlock { .. } => "desktop.extSyncUnlockedToast",
             Self::SyncNow => "desktop.extSyncSynced",
             Self::Resolve { .. } | Self::ResolveItems { .. } => "desktop.extSyncResolvedToast",
@@ -500,6 +596,7 @@ async fn execute_external(
             password,
             remember,
             consent,
+            update_credentials,
         } => {
             if !consent {
                 anyhow::bail!("consent_required");
@@ -509,9 +606,15 @@ async fn execute_external(
             {
                 anyhow::bail!("official_sync_enabled");
             }
-            Ok(core
-                .cloud_sync_external_configure(config, password, remember, consent)
-                .await?)
+            if update_credentials {
+                Ok(core
+                    .cloud_sync_external_update_credentials(config, password, remember, consent)
+                    .await?)
+            } else {
+                Ok(core
+                    .cloud_sync_external_configure(config, password, remember, consent)
+                    .await?)
+            }
         }
         ExternalOp::Unlock { password, remember } => {
             Ok(core.cloud_sync_external_unlock(password, remember).await?)
@@ -628,8 +731,12 @@ impl Workspace {
         self.settings.cloud.external.loaded = true;
         self.settings.cloud.external.status = Some(status.clone());
         match attention {
-            None => self.resolve_notification(EXTERNAL_NOTIF_KEY, cx),
-            Some((Some(_), _)) if !on_cloud && changed_attention => {
+            None if !self.settings.cloud.external.pause_pending => {
+                self.resolve_notification(EXTERNAL_NOTIF_KEY, cx)
+            }
+            Some((Some(_), _))
+                if !on_cloud && changed_attention && !self.settings.cloud.external.pause_pending =>
+            {
                 let body = if status.conflicts.is_empty() {
                     self.t("desktop.extSyncReviewBanner")
                 } else {
@@ -638,7 +745,9 @@ impl Workspace {
                 };
                 self.notify_external_attention(body, cx);
             }
-            Some((None, Some(code))) if !on_cloud && changed_attention => {
+            Some((None, Some(code)))
+                if !on_cloud && changed_attention && !self.settings.cloud.external.pause_pending =>
+            {
                 let body = external_error_message(self.lang, &code);
                 self.notify_external_attention(body, cx);
             }
@@ -662,20 +771,71 @@ impl Workspace {
     }
 
     fn run_external_op(&mut self, op: ExternalOp, cx: &mut Context<Self>) {
-        if self.settings.cloud.external.op_busy {
+        if matches!(op, ExternalOp::SetEnabled(false)) {
+            if !self.settings.cloud.external.can_request_pause() {
+                return;
+            }
+            let seq = self.settings.cloud.external.begin_pause();
+            let core = self.desktop.core.clone();
+            self.work(cx, execute_external(core, op), move |s, result, cx| {
+                if !s.settings.cloud.external.finish_pause(seq, result.is_ok()) {
+                    return;
+                }
+                match result {
+                    Ok(status) => {
+                        let preserved_error = s.settings.cloud.external.pause_op_error.take();
+                        if let Some(err) = preserved_error {
+                            s.settings.cloud.external.op_error = Some(err);
+                        } else if !s.settings.cloud.external.op_busy {
+                            s.settings.cloud.external.op_error = None;
+                        }
+                        s.apply_external_status(status.clone(), cx);
+                        if let Some(code) = status.error.as_deref() {
+                            s.toast(external_error_message(s.lang, code), true, cx);
+                        } else {
+                            s.toast(s.t("desktop.extSyncPausedToast"), false, cx);
+                        }
+                    }
+                    Err(error) => {
+                        let key = backend_error_key(&error);
+                        let label = external_error_message(s.lang, &key);
+                        if key != "cancelled" {
+                            s.settings.cloud.external.op_error = Some(label.clone());
+                        }
+                        s.toast(label, key != "cancelled", cx);
+                        if !s.settings.cloud.external.op_busy {
+                            s.refresh_external(cx);
+                        }
+                    }
+                }
+            });
+            cx.notify();
+            return;
+        }
+        if self.settings.cloud.external.is_busy() {
             return;
         }
         let modal = self.has_dialog().then(|| self.modal_id());
         let done_key = op.success_key();
+        let op_kind = op.active_kind();
         let is_disconnect = matches!(op, ExternalOp::Disconnect);
+        let is_update_credentials = matches!(
+            op,
+            ExternalOp::Configure {
+                update_credentials: true,
+                ..
+            }
+        );
         let progress_id = op
             .shows_progress()
             .then(|| self.start_progress_toast(self.t("desktop.extSyncProgress"), cx));
-        let seq = self.settings.cloud.external.begin_op();
+        let (seq, pause_commit_at_start) = self.settings.cloud.external.begin_op(op_kind);
         self.dialog_busy(true);
         let core = self.desktop.core.clone();
         self.work(cx, execute_external(core, op), move |s, result, cx| {
-            if !s.settings.cloud.external.finish_op(seq) {
+            let Some(superseded_by_pause) =
+                s.settings.cloud.external.finish_op(seq, pause_commit_at_start)
+            else {
                 if let Some(pid) = progress_id {
                     let _ = s.finish_progress_toast(
                         pid,
@@ -686,7 +846,8 @@ impl Workspace {
                     );
                 }
                 return;
-            }
+            };
+            let pause_still_pending = s.settings.cloud.external.pause_pending;
             let owner = modal.is_some_and(|id| s.modal_id() == id && s.has_dialog());
             match result {
                 Ok(status) => {
@@ -694,12 +855,30 @@ impl Workspace {
                     if owner {
                         s.confirmed(cx);
                     }
-                    if is_disconnect {
+                    if is_disconnect && !superseded_by_pause {
                         s.settings.cloud.external.selected_provider = None;
                     }
-                    s.settings.cloud.external.op_error = None;
-                    s.apply_external_status(status.clone(), cx);
-                    let (msg, tone) = if status.review.is_some() && !status.locked {
+                    if superseded_by_pause {
+                        if let Some(code) = status.error.as_deref() {
+                            s.settings.cloud.external.op_error =
+                                Some(external_error_message(s.lang, code));
+                        }
+                    } else {
+                        if pause_still_pending {
+                            if let Some(code) = status.error.as_deref() {
+                                s.settings.cloud.external.pause_op_error =
+                                    Some(external_error_message(s.lang, code));
+                            }
+                        } else {
+                            s.settings.cloud.external.op_error = None;
+                        }
+                        s.apply_external_status(status.clone(), cx);
+                    }
+                    let (msg, tone) = if status.review.is_some()
+                        && !status.locked
+                        && !superseded_by_pause
+                        && !pause_still_pending
+                    {
                         let text = if status.conflicts.is_empty() {
                             s.t("desktop.extSyncReviewBanner")
                         } else {
@@ -724,7 +903,11 @@ impl Workspace {
                 }
                 Err(error) => {
                     let key = backend_error_key(&error);
-                    let label = external_error_message(s.lang, &key);
+                    let label = if is_update_credentials && key == "external_target_mismatch" {
+                        s.t("desktop.extSyncErrTargetMismatch")
+                    } else {
+                        external_error_message(s.lang, &key)
+                    };
                     if let Some(pid) = progress_id {
                         let _ = s.finish_progress_toast(
                             pid,
@@ -737,6 +920,9 @@ impl Workspace {
                             None,
                             cx,
                         );
+                    }
+                    if pause_still_pending && key != "cancelled" {
+                        s.settings.cloud.external.pause_op_error = Some(label.clone());
                     }
                     if owner && key != "cancelled" {
                         s.problem(label, cx);
@@ -751,16 +937,22 @@ impl Workspace {
                         if owner {
                             s.confirmed(cx);
                         }
-                        s.settings.cloud.external.op_error = Some(label);
+                        s.settings.cloud.external.op_error = Some(label.clone());
+                        if progress_id.is_none() {
+                            s.toast(label, true, cx);
+                        }
                     }
-                    if matches!(
-                        key.as_str(),
-                        "stale_review"
-                            | "unlock_required"
-                            | "official_sync_enabled"
-                            | "external_sync_enabled"
-                            | "external_not_configured"
-                    ) {
+                    if !superseded_by_pause
+                        && !pause_still_pending
+                        && matches!(
+                            key.as_str(),
+                            "stale_review"
+                                | "unlock_required"
+                                | "official_sync_enabled"
+                                | "external_sync_enabled"
+                                | "external_not_configured"
+                        )
+                    {
                         if s.settings.cloud.external.review_token.is_some() {
                             s.settings.cloud.external.invalidate_review();
                             if owner {
@@ -776,25 +968,41 @@ impl Workspace {
     }
 
     fn open_external_pause(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        if self.settings.cloud.external.op_busy {
+        if !self.settings.cloud.external.can_request_pause() {
             return;
         }
+        let desc_key = if self.settings.cloud.external.is_busy()
+            || self
+                .settings
+                .cloud
+                .external
+                .status
+                .as_ref()
+                .is_some_and(|st| st.busy)
+        {
+            "desktop.extSyncPauseWhileBusyDesc"
+        } else {
+            "desktop.extSyncPauseDesc"
+        };
         self.dialog(
             crate::actions::DialogSpec::new(
                 self.t("desktop.extSyncPauseTitle"),
-                self.t("desktop.extSyncPauseDesc"),
+                self.t(desc_key),
                 self.t("desktop.extSyncPause"),
             ),
             w,
             cx,
-            |s, _, _, cx| s.run_external_op(ExternalOp::SetEnabled(false), cx),
+            |s, _, _, cx| {
+                s.confirmed(cx);
+                s.run_external_op(ExternalOp::SetEnabled(false), cx);
+            },
         );
         self.dialog_dismiss_label(self.t("common.cancel"));
         self.dialog_options(480., false, true);
     }
 
     fn open_external_disconnect(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        if self.settings.cloud.external.op_busy {
+        if self.settings.cloud.external.is_busy() {
             return;
         }
         self.destructive(

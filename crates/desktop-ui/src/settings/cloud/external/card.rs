@@ -13,8 +13,14 @@ impl Workspace {
         let default_status = ExternalSyncStatus::default();
         let status = ext.status.as_ref().unwrap_or(&default_status);
         let configured = status.provider.is_some();
-        let actions = external_actions(status, official_active, ext.op_busy);
-        let busy = ext.op_busy || status.busy;
+        let actions = external_actions(
+            status,
+            official_active,
+            ext.op_busy,
+            ext.pause_pending,
+            ext.is_disconnecting(),
+        );
+        let busy = ext.is_busy() || status.busy;
 
         let header = row()
             .items_start()
@@ -103,7 +109,11 @@ impl Workspace {
                 id: "ext-sync-busy".into(),
                 body: busy.then(|| {
                     row().pt(dp(10.)).min_h(dp(29.)).gap(dp(8.)).child(label(
-                        self.t("desktop.extSyncBusy"),
+                        self.t(if ext.pause_pending {
+                            "desktop.extSyncPausePending"
+                        } else {
+                            "desktop.extSyncBusy"
+                        }),
                         12.5,
                         p.blue,
                     ))
@@ -202,29 +212,68 @@ impl Workspace {
                 .busy(busy),
             );
             if status.enabled {
+                let pause_idle = self.t("desktop.extSyncPause");
+                let pause_waiting = self.t("desktop.extSyncPausePendingShort");
+                let pause_label = if ext.pause_pending {
+                    pause_waiting.clone()
+                } else {
+                    pause_idle.clone()
+                };
                 controls = controls.child(
-                    p.button("ext-sync-pause", self.t("desktop.extSyncPause"))
-                        .child(icon("pause", 13., p.secondary))
-                        .when_else(
-                            actions.can_pause,
-                            |d| d.on_press(self.click(cx, |s, w, cx| s.open_external_pause(w, cx))),
-                            |d| d.cursor_default().opacity(0.45),
-                        ),
+                    p.morph(
+                        "ext-sync-pause-state",
+                        p.control("ext-sync-pause")
+                            .bg(p.surface)
+                            .rounded(radius::md())
+                            .when_else(
+                                actions.can_pause,
+                                |d| {
+                                    d.on_press(
+                                        self.click(cx, |s, w, cx| s.open_external_pause(w, cx)),
+                                    )
+                                },
+                                |d| d.cursor_default().opacity(0.45),
+                            ),
+                        pause_label,
+                        p.text,
+                    )
+                    .leading("pause", 13., p.secondary)
+                    .lock_labels([pause_idle, pause_waiting])
+                    .pad_x(12.)
+                    .height(33.)
+                    .busy(false),
                 );
             } else {
-                controls = controls.child(
-                    p.button("ext-sync-resume", self.t("desktop.extSyncResume"))
-                        .child(icon("play", 13., p.secondary))
+                controls = controls
+                    .child(
+                        p.button("ext-sync-resume", self.t("desktop.extSyncResume"))
+                            .child(icon("play", 13., p.secondary))
+                            .when_else(
+                                actions.can_resume,
+                                |d| {
+                                    d.on_press(self.click(cx, |s, _, cx| {
+                                        s.run_external_op(ExternalOp::SetEnabled(true), cx)
+                                    }))
+                                },
+                                |d| d.cursor_default().opacity(0.45),
+                            ),
+                    )
+                    .child(
+                        p.button(
+                            "ext-sync-update-credentials",
+                            self.t("desktop.extSyncUpdateCredsAction"),
+                        )
+                        .child(icon("pencil", 13., p.secondary))
                         .when_else(
-                            actions.can_resume,
+                            actions.can_update_credentials,
                             |d| {
-                                d.on_press(self.click(cx, |s, _, cx| {
-                                    s.run_external_op(ExternalOp::SetEnabled(true), cx)
+                                d.on_press(self.click(cx, |s, w, cx| {
+                                    s.open_external_update_credentials(w, cx)
                                 }))
                             },
                             |d| d.cursor_default().opacity(0.45),
                         ),
-                );
+                    );
             }
             controls = controls.child(
                 p.button("ext-sync-disconnect", self.t("desktop.extSyncDisconnect"))
@@ -249,7 +298,7 @@ impl Workspace {
         } else {
             card = card.child(status_box);
             let allow_setup =
-                ext.loaded && can_configure_external(official_active, configured, ext.op_busy);
+                ext.loaded && can_configure_external(official_active, configured, ext.is_busy());
             let selected = ext.selected_provider;
             let segs = p.segments();
             let mut picker = segs.equal_track().w_full();

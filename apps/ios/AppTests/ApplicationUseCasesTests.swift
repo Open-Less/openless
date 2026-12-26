@@ -1979,4 +1979,301 @@ nonisolated final class ApplicationUseCasesTests: XCTestCase {
     let choices = try XCTUnwrap(payload["choices"] as? [String: String])
     XCTAssertEqual(choices, ["opaque-item-1": "local", "opaque-item-2": "remote"])
   }
+
+  func testExternalSyncPauseWhileBusyRejectsDuplicatesPreservesOutcomeAndUpdatesCredentials() async throws {
+    let core = MockCoreControlPort()
+    let cache = MockAccountIdentityCachePort()
+    let useCase = AccountSyncUseCase(core: core, cache: cache)
+
+    var statusPayload: [String: Any] = [
+      "provider": "web_dav",
+      "enabled": true,
+      "busy": false,
+      "locked": false,
+      "remembered": false,
+      "lastSuccess": NSNull(),
+      "error": NSNull(),
+      "review": NSNull(),
+      "revision": "etag-1",
+      "conflicts": [],
+    ]
+    var pauseCalls = 0
+    var syncStarted: CheckedContinuation<Void, Never>?
+    var syncGate: CheckedContinuation<Void, Never>?
+    var syncShouldFail = false
+    var pauseStarted: CheckedContinuation<Void, Never>?
+    var pauseGate: CheckedContinuation<Void, Never>?
+    var unlockStarted: CheckedContinuation<Void, Never>?
+    var unlockGate: CheckedContinuation<Void, Never>?
+    var disconnectStarted: CheckedContinuation<Void, Never>?
+    var disconnectGate: CheckedContinuation<Void, Never>?
+    var configureCalls = 0
+    var dataChangedCalls = 0
+
+    useCase.onSyncDataChanged = {
+      dataChangedCalls += 1
+    }
+
+    core.handlers["cloudSyncExternalStatus"] = { _ in
+      try JSONSerialization.data(withJSONObject: statusPayload)
+    }
+    core.handlers["cloudSyncExternalSyncNow"] = { _ in
+      if let started = syncStarted {
+        syncStarted = nil
+        started.resume()
+      }
+      await withCheckedContinuation { cont in
+        syncGate = cont
+      }
+      if syncShouldFail {
+        throw CoreBridgeError(code: "transport_failed", message: "network down")
+      }
+      statusPayload["lastSuccess"] = "2026-12-27T02:00:00Z"
+      return try JSONSerialization.data(withJSONObject: statusPayload)
+    }
+    core.handlers["cloudSyncExternalSetEnabled"] = { payload in
+      let enabled = payload["enabled"] as? Bool ?? false
+      if !enabled {
+        pauseCalls += 1
+        if let started = pauseStarted {
+          pauseStarted = nil
+          started.resume()
+        }
+        await withCheckedContinuation { cont in
+          pauseGate = cont
+        }
+        statusPayload["enabled"] = false
+        statusPayload["locked"] = true
+        statusPayload["review"] = NSNull()
+        statusPayload["conflicts"] = []
+      } else {
+        statusPayload["enabled"] = true
+      }
+      return try JSONSerialization.data(withJSONObject: statusPayload)
+    }
+    core.handlers["cloudSyncExternalUnlock"] = { _ in
+      if let started = unlockStarted {
+        unlockStarted = nil
+        started.resume()
+      }
+      await withCheckedContinuation { cont in
+        unlockGate = cont
+      }
+      // Return a deliberately stale enabled+unlocked snapshot.
+      return try JSONSerialization.data(withJSONObject: [
+        "provider": "web_dav",
+        "enabled": true,
+        "busy": false,
+        "locked": false,
+        "remembered": false,
+        "lastSuccess": NSNull(),
+        "error": NSNull(),
+        "review": NSNull(),
+        "revision": "etag-1",
+        "conflicts": [],
+      ])
+    }
+    core.handlers["cloudSyncExternalDisconnect"] = { _ in
+      if let started = disconnectStarted {
+        disconnectStarted = nil
+        started.resume()
+      }
+      await withCheckedContinuation { cont in
+        disconnectGate = cont
+      }
+      statusPayload["provider"] = NSNull()
+      statusPayload["enabled"] = false
+      statusPayload["locked"] = true
+      return try JSONSerialization.data(withJSONObject: statusPayload)
+    }
+    core.handlers["cloudSyncExternalConfigure"] = { payload in
+      XCTAssertEqual(payload["updateCredentials"] as? Bool, true)
+      configureCalls += 1
+      XCTAssertEqual(payload["consent"] as? Bool, true)
+      statusPayload["enabled"] = false
+      statusPayload["locked"] = true
+      return try JSONSerialization.data(withJSONObject: statusPayload)
+    }
+
+    await useCase.loadExternalStatus()
+    XCTAssertEqual(useCase.externalStatus?.enabled, true)
+
+    // Scenario 1: Manual SyncNow in flight -> Pause queues without cancelling SyncNow,
+    // duplicate pause is rejected, SyncNow success is preserved, then Pause commits.
+    let waitSync1 = Task { @MainActor in
+      await withCheckedContinuation { cont in syncStarted = cont }
+    }
+    let syncTask1 = Task { @MainActor in try await useCase.syncExternalNow() }
+    await waitSync1.value
+
+    let waitPause1 = Task { @MainActor in
+      await withCheckedContinuation { cont in pauseStarted = cont }
+    }
+    let pauseTask1 = Task { @MainActor in try await useCase.setExternalSyncEnabled(false) }
+    await waitPause1.value
+    XCTAssertTrue(useCase.externalPausePending)
+    XCTAssertEqual(pauseCalls, 1)
+
+    do {
+      _ = try await useCase.setExternalSyncEnabled(false)
+      XCTFail("Expected busy on duplicate pause request")
+    } catch ApplicationFailure.busy {
+      // expected
+    }
+    XCTAssertEqual(pauseCalls, 1)
+
+    syncGate?.resume()
+    syncGate = nil
+    let syncResult1 = try await syncTask1.value
+    XCTAssertEqual(syncResult1.lastSuccess, "2026-12-27T02:00:00Z")
+    XCTAssertTrue(useCase.externalPausePending)
+
+    pauseGate?.resume()
+    pauseGate = nil
+    let paused1 = try await pauseTask1.value
+    XCTAssertFalse(paused1.enabled)
+    XCTAssertTrue(paused1.locked)
+    XCTAssertFalse(useCase.externalPausePending)
+    XCTAssertEqual(useCase.externalStatus?.enabled, false)
+
+    // Scenario 2: SyncNow failure while pause is pending is NOT swallowed by pause success.
+    statusPayload["enabled"] = true
+    statusPayload["locked"] = false
+    await useCase.loadExternalStatus()
+    syncShouldFail = true
+    let waitSync2 = Task { @MainActor in
+      await withCheckedContinuation { cont in syncStarted = cont }
+    }
+    let syncTask2 = Task { @MainActor in try await useCase.syncExternalNow() }
+    await waitSync2.value
+
+    let waitPause2 = Task { @MainActor in
+      await withCheckedContinuation { cont in pauseStarted = cont }
+    }
+    let pauseTask2 = Task { @MainActor in try await useCase.setExternalSyncEnabled(false) }
+    await waitPause2.value
+
+    syncGate?.resume()
+    syncGate = nil
+    do {
+      _ = try await syncTask2.value
+      XCTFail("Expected transport_failed from SyncNow")
+    } catch let error as CoreBridgeError {
+      XCTAssertEqual(error.code, "transport_failed")
+    }
+    pauseGate?.resume()
+    pauseGate = nil
+    _ = try await pauseTask2.value
+    XCTAssertEqual(useCase.externalStatus?.enabled, false)
+    XCTAssertEqual(useCase.externalError, AccountSyncErrorCatalog.message(for: "transport_failed"))
+
+    // Scenario 3: Ordering B — pause commits BEFORE slow unlock returns stale enabled status.
+    statusPayload["enabled"] = true
+    statusPayload["locked"] = true
+    await useCase.loadExternalStatus()
+    let waitUnlock = Task { @MainActor in
+      await withCheckedContinuation { cont in unlockStarted = cont }
+    }
+    let unlockTask = Task { @MainActor in
+      try await useCase.unlockExternalSync(password: "StrongPass123", remember: false)
+    }
+    await waitUnlock.value
+
+    let waitPause3 = Task { @MainActor in
+      await withCheckedContinuation { cont in pauseStarted = cont }
+    }
+    let pauseTask3 = Task { @MainActor in try await useCase.setExternalSyncEnabled(false) }
+    await waitPause3.value
+
+    pauseGate?.resume()
+    pauseGate = nil
+    let paused3 = try await pauseTask3.value
+    XCTAssertFalse(paused3.enabled)
+    XCTAssertTrue(paused3.locked)
+
+    unlockGate?.resume()
+    unlockGate = nil
+    let staleUnlockResult = try await unlockTask.value
+    XCTAssertFalse(staleUnlockResult.locked)
+    // Committed paused state must NOT be overwritten by stale unlock status.
+    XCTAssertEqual(useCase.externalStatus?.enabled, false)
+    XCTAssertEqual(useCase.externalStatus?.locked, true)
+
+    // Scenario 4: Core auto-sync busy flag alone does not block explicit pause.
+    statusPayload["enabled"] = true
+    statusPayload["busy"] = true
+    statusPayload["locked"] = false
+    await useCase.loadExternalStatus()
+    let waitPause4 = Task { @MainActor in
+      await withCheckedContinuation { cont in pauseStarted = cont }
+    }
+    let pauseTask4 = Task { @MainActor in try await useCase.setExternalSyncEnabled(false) }
+    await waitPause4.value
+    statusPayload["busy"] = false
+    pauseGate?.resume()
+    pauseGate = nil
+    let paused4 = try await pauseTask4.value
+    XCTAssertFalse(paused4.enabled)
+
+    // Scenario 5: Credential update on paused target reuses configure and validates provider/consent.
+    let wrongProviderConfig = ExternalSyncConfig(
+      provider: .s3,
+      endpoint: "https://bucket.s3.example.com/vault.enc",
+      username: "AKIA_TEST",
+      secret: "secret-key"
+    )
+    do {
+      _ = try await useCase.configureExternalSync(
+        config: wrongProviderConfig,
+        password: "StrongPass123",
+        passwordConfirmation: "StrongPass123",
+        remember: false,
+        consent: true,
+        updatingCredentials: true
+      )
+      XCTFail("Expected external_target_mismatch on provider mismatch")
+    } catch let error as CoreBridgeError {
+      XCTAssertEqual(error.code, "external_target_mismatch")
+    }
+    XCTAssertEqual(configureCalls, 0)
+
+    let sameProviderConfig = ExternalSyncConfig(
+      provider: .webDav,
+      endpoint: "https://dav.example.com/openless/vault.enc",
+      username: "alice",
+      secret: "rotated-app-password"
+    )
+    let dataChangesBeforeUpdate = dataChangedCalls
+    let updated = try await useCase.configureExternalSync(
+      config: sameProviderConfig,
+      password: "StrongPass123",
+      passwordConfirmation: "StrongPass123",
+      remember: false,
+      consent: true,
+      updatingCredentials: true
+    )
+    XCTAssertEqual(configureCalls, 1)
+    XCTAssertFalse(updated.enabled)
+    XCTAssertEqual(dataChangedCalls, dataChangesBeforeUpdate)
+
+    // Scenario 6: Disconnect in flight blocks pause (mutual exclusion).
+    statusPayload["enabled"] = true
+    statusPayload["locked"] = false
+    await useCase.loadExternalStatus()
+    let waitDisc = Task { @MainActor in
+      await withCheckedContinuation { cont in disconnectStarted = cont }
+    }
+    let discTask = Task { @MainActor in try await useCase.disconnectExternalSync() }
+    await waitDisc.value
+    do {
+      _ = try await useCase.setExternalSyncEnabled(false)
+      XCTFail("Expected busy when disconnecting")
+    } catch ApplicationFailure.busy {
+      // expected
+    }
+    disconnectGate?.resume()
+    disconnectGate = nil
+    let disconnected = try await discTask.value
+    XCTAssertFalse(disconnected.isConfigured)
+  }
 }

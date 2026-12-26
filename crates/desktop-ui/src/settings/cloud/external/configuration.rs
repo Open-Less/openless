@@ -325,7 +325,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         if !self.settings.cloud.external.loaded
-            || self.settings.cloud.external.op_busy
+            || self.settings.cloud.external.is_busy()
             || self.settings.cloud.external.is_configured()
         {
             return;
@@ -401,7 +401,7 @@ impl Workspace {
                         .child(p.check(checked))
                         .child(paragraph(s.t("desktop.extSyncConsentCheck"), 13., p.text).flex_1())
                         .on_press(s.click(cx, |s, _, cx| {
-                            if s.settings.cloud.external.op_busy {
+                            if s.settings.cloud.external.is_busy() {
                                 return;
                             }
                             s.settings.cloud.external.consent_checked =
@@ -445,6 +445,9 @@ impl Workspace {
                 if !s.settings.cloud.external.consent_given {
                     return s.problem(error_message(s.lang, "consent_required"), cx);
                 }
+                if s.settings.cloud.external.is_busy() {
+                    return;
+                }
                 let (config, password) = match build_external_config(provider, &values) {
                     Ok(pair) => pair,
                     Err(err) => return s.problem(err.message(s.lang), cx),
@@ -460,6 +463,7 @@ impl Workspace {
                         password,
                         remember,
                         consent,
+                        update_credentials: false,
                     },
                     cx,
                 );
@@ -500,7 +504,7 @@ impl Workspace {
                                 cx.notify();
                             },
                         )
-                        .disabled(s.settings.cloud.external.op_busy),
+                        .disabled(s.settings.cloud.external.is_busy()),
                     ),
                 )
                 .child(paragraph(
@@ -513,10 +517,180 @@ impl Workspace {
         self.dialog_options(520., false, true);
     }
 
-    pub(super) fn open_external_unlock(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        if self.settings.cloud.external.op_busy {
+    /// Reuses `cloud_sync_external_configure` for paused, non-busy credential rotation.
+    /// Never prefills target parameters or credentials; Core verifies read-only access
+    /// against the same target identity while keeping sync paused.
+    pub(super) fn open_external_update_credentials(
+        &mut self,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(status) = self.settings.cloud.external.status.as_ref() else {
+            return;
+        };
+        let Some(provider) = status.provider else {
+            return;
+        };
+        if !self.settings.cloud.external.loaded
+            || self.settings.cloud.external.is_busy()
+            || status.busy
+            || status.enabled
+        {
             return;
         }
+        if self
+            .desktop
+            .core
+            .cloud_sync_e2ee_status()
+            .ok()
+            .is_some_and(|s| is_official_active(Some(&s)))
+        {
+            self.toast(self.t("desktop.extSyncOfficialActiveHint"), true, cx);
+            return;
+        }
+        self.settings.cloud.external.reset_dialog_flags();
+        let title = self.lang.fmt(
+            "desktop.extSyncUpdateCredsTitle",
+            &[("provider", self.t(provider_name_key(provider)).to_string())],
+        );
+        let fields = provider_fields(self.lang, provider);
+        self.dialog(
+            crate::actions::DialogSpec::new(
+                title,
+                self.t("desktop.extSyncUpdateCredsDesc"),
+                self.t("desktop.extSyncUpdateCredsSubmit"),
+            )
+            .fields(fields),
+            w,
+            cx,
+            move |s, values, _, cx| {
+                if !s.settings.cloud.external.consent_checked {
+                    return s.problem(error_message(s.lang, "consent_required"), cx);
+                }
+                let paused_same_provider = s
+                    .settings
+                    .cloud
+                    .external
+                    .status
+                    .as_ref()
+                    .is_some_and(|st| st.provider == Some(provider) && !st.enabled && !st.busy);
+                if !paused_same_provider || s.settings.cloud.external.is_busy() {
+                    return s.problem(s.t("desktop.extSyncErrTargetMismatch"), cx);
+                }
+                let (config, password) = match build_external_config(provider, &values) {
+                    Ok(pair) => pair,
+                    Err(err) => return s.problem(err.message(s.lang), cx),
+                };
+                let remember = s.settings.cloud.external.remember;
+                s.run_external_op(
+                    ExternalOp::Configure {
+                        config,
+                        password,
+                        remember,
+                        consent: true,
+                        update_credentials: true,
+                    },
+                    cx,
+                );
+            },
+        );
+        self.dialog_content(move |s, cx| {
+            let p = s.p;
+            let checked = s.settings.cloud.external.remember;
+            let confirmed = s.settings.cloud.external.consent_checked;
+            let busy = s.settings.cloud.external.is_busy();
+            col()
+                .gap(dp(10.))
+                .flex_shrink_0()
+                .when(provider == ExternalSyncProvider::GitHub, |d| {
+                    d.child(paragraph(
+                        s.t("desktop.extSyncNoMarketplaceOauthHint"),
+                        12.,
+                        p.secondary,
+                    ))
+                })
+                .when(provider == ExternalSyncProvider::S3, |d| {
+                    d.child(paragraph(
+                        s.t("desktop.extSyncRegionDefaultHint"),
+                        12.,
+                        p.secondary,
+                    ))
+                })
+                .child(paragraph(s.t("cloudSyncE2ee.passwordPolicy"), 12., p.muted))
+                .child(
+                    s.setting(
+                        "desktop.extSyncRememberKey",
+                        "",
+                        s.switch_control(
+                            "ext-sync-remember",
+                            s.t("desktop.extSyncRememberKey"),
+                            checked,
+                            cx,
+                            |s, value, _, cx| {
+                                s.settings.cloud.external.remember = value;
+                                cx.notify();
+                            },
+                        )
+                        .disabled(busy),
+                    ),
+                )
+                .child(paragraph(
+                    s.t("desktop.extSyncRememberKeyHint"),
+                    12.,
+                    p.muted,
+                ))
+                .child(
+                    row()
+                        .id("ext-sync-update-creds-check")
+                        .p(dp(12.))
+                        .gap(dp(12.))
+                        .rounded(radius::inner(radius::DIALOG, 20.))
+                        .when_else(
+                            !busy,
+                            |d| {
+                                d.cursor_pointer()
+                                    .hover(move |d| d.bg(p.card))
+                                    .active(move |d| d.bg(p.active))
+                                    .on_press(s.click(cx, |s, _, cx| {
+                                        if s.settings.cloud.external.is_busy() {
+                                            return;
+                                        }
+                                        s.settings.cloud.external.consent_checked =
+                                            !s.settings.cloud.external.consent_checked;
+                                        s.settings.cloud.external.consent_given =
+                                            s.settings.cloud.external.consent_checked;
+                                        s.dialog_options(
+                                            540.,
+                                            false,
+                                            s.settings.cloud.external.consent_checked,
+                                        );
+                                        cx.notify();
+                                    }))
+                            },
+                            |d| d.cursor_default().opacity(0.45),
+                        )
+                        .child(p.check(confirmed))
+                        .child(
+                            paragraph(s.t("desktop.extSyncUpdateCredsCheck"), 12.5, p.text)
+                                .flex_1(),
+                        ),
+                )
+        });
+        self.dialog_dismiss_label(self.t("common.cancel"));
+        self.dialog_options(540., false, false);
+    }
+
+    pub(super) fn open_external_unlock(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if self.settings.cloud.external.is_busy() {
+            return;
+        }
+        let show_pause = self
+            .settings
+            .cloud
+            .external
+            .status
+            .as_ref()
+            .is_some_and(|st| st.enabled);
         // Always default remember-key to OFF on unlock.
         self.settings.cloud.external.remember = false;
         self.dialog(
@@ -531,6 +705,9 @@ impl Workspace {
             w,
             cx,
             |s, values, _, cx| {
+                if s.settings.cloud.external.is_busy() {
+                    return;
+                }
                 let Some(password) = values.into_iter().next() else {
                     return s.problem(s.t("cloudSyncE2ee.passwordPolicy"), cx);
                 };
@@ -541,9 +718,21 @@ impl Workspace {
                 s.run_external_op(ExternalOp::Unlock { password, remember }, cx);
             },
         );
-        self.dialog_content(|s, cx| {
+        self.dialog_content(move |s, cx| {
             let p = s.p;
-            let checked = s.settings.cloud.external.remember;
+            let ext = &s.settings.cloud.external;
+            let checked = ext.remember;
+            let can_pause = ext.can_request_pause();
+            let pause_idle = s.t("desktop.extSyncPause");
+            let pause_waiting = s.t("desktop.extSyncPausePendingShort");
+            let pause_done = s.t("desktop.extSyncStatePaused");
+            let pause_label = if ext.pause_pending {
+                pause_waiting.clone()
+            } else if ext.status.as_ref().is_some_and(|st| !st.enabled) {
+                pause_done.clone()
+            } else {
+                pause_idle.clone()
+            };
             col()
                 .gap(dp(6.))
                 .flex_shrink_0()
@@ -561,7 +750,7 @@ impl Workspace {
                                 cx.notify();
                             },
                         )
-                        .disabled(s.settings.cloud.external.op_busy),
+                        .disabled(ext.is_busy()),
                     ),
                 )
                 .child(paragraph(
@@ -569,6 +758,56 @@ impl Workspace {
                     12.,
                     p.muted,
                 ))
+                .when(show_pause, |d| {
+                    d.child(
+                        row()
+                            .pt(dp(8.))
+                            .min_h(dp(41.))
+                            .justify_between()
+                            .gap(dp(12.))
+                            .child(
+                                paragraph(
+                                    s.t(if ext.pause_pending {
+                                        "desktop.extSyncPausePending"
+                                    } else if ext.status.as_ref().is_some_and(|st| !st.enabled) {
+                                        "desktop.extSyncPausedToast"
+                                    } else {
+                                        "desktop.extSyncPauseWhileBusyDesc"
+                                    }),
+                                    12.,
+                                    if ext.pause_pending { p.blue } else { p.muted },
+                                )
+                                .flex_1(),
+                            )
+                            .child(
+                                p.morph(
+                                    "ext-sync-unlock-pause-state",
+                                    p.control("ext-sync-unlock-pause")
+                                        .bg(p.surface)
+                                        .rounded(radius::md())
+                                        .when_else(
+                                            can_pause,
+                                            |b| {
+                                                b.on_press(s.click(cx, |s, _, cx| {
+                                                    s.run_external_op(
+                                                        ExternalOp::SetEnabled(false),
+                                                        cx,
+                                                    )
+                                                }))
+                                            },
+                                            |b| b.cursor_default().opacity(0.45),
+                                        ),
+                                    pause_label,
+                                    p.text,
+                                )
+                                .leading("pause", 13., p.secondary)
+                                .lock_labels([pause_idle, pause_waiting, pause_done])
+                                .pad_x(12.)
+                                .height(33.)
+                                .busy(false),
+                            ),
+                    )
+                })
         });
         self.dialog_dismiss_label(self.t("common.cancel"));
         self.dialog_options(500., false, true);

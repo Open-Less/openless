@@ -188,7 +188,7 @@ impl EncryptedSyncService {
         // Check identity before transmitting any replacement secret. Keep the
         // current binding, receipt journal and baseline intact on failure.
         if store.identity() != current.store.identity() {
-            return Err(error("invalid_config"));
+            return Err(error("external_target_mismatch"));
         }
         let mut binding = current.binding.clone();
         binding.config = config;

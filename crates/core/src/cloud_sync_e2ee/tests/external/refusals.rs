@@ -31,6 +31,16 @@ async fn refused_first_export_can_disconnect_after_restart_without_creating_an_o
         .provider
         .is_none());
     assert_eq!(dav.writes(), (1, 0));
+    let reads = dav.object.lock().unwrap().reads;
+    assert_eq!(
+        reopened
+            .external_update_credentials(dav.config.clone(), PASSWORD.into(), false, true)
+            .await
+            .unwrap_err()
+            .message,
+        "external_not_configured"
+    );
+    assert_eq!(dav.object.lock().unwrap().reads, reads);
     dav.object.lock().unwrap().reject_put = None;
     let status = reopened
         .external_configure(dav.config.clone(), PASSWORD.into(), false, true)
@@ -108,20 +118,36 @@ async fn paused_credentials_change_is_bound_to_the_original_target_and_preserves
     let rotated = rotate_password(&dav);
     let reads = dav.object.lock().unwrap().reads;
     assert!(service
-        .external_configure(rotated.clone(), PASSWORD.into(), false, true)
+        .external_update_credentials(rotated.clone(), PASSWORD.into(), false, true)
         .await
         .is_err());
     service.external_set_enabled(false).await.unwrap();
+    assert_eq!(
+        service
+            .external_configure(rotated.clone(), PASSWORD.into(), false, true)
+            .await
+            .unwrap_err()
+            .message,
+        "external_sync_active"
+    );
+    assert_eq!(
+        service
+            .external_update_credentials(rotated.clone(), PASSWORD.into(), false, false)
+            .await
+            .unwrap_err()
+            .message,
+        "consent_required"
+    );
     let mut another_user = rotated.clone();
     another_user.username.push_str("-elsewhere");
     for config in [other.config.clone(), another_user] {
         assert_eq!(
             service
-                .external_configure(config, PASSWORD.into(), false, true)
+                .external_update_credentials(config, PASSWORD.into(), false, true)
                 .await
                 .unwrap_err()
                 .message,
-            "invalid_config"
+            "external_target_mismatch"
         );
     }
     assert_eq!(other.object.lock().unwrap().reads, 0);
@@ -135,12 +161,12 @@ async fn paused_credentials_change_is_bound_to_the_original_target_and_preserves
         "unauthorized"
     );
     assert!(service
-        .external_configure(rotated.clone(), format!("{PASSWORD}wrong"), false, true)
+        .external_update_credentials(rotated.clone(), format!("{PASSWORD}wrong"), false, true)
         .await
         .is_err());
     assert!(service.external_status().locked);
     let updated = service
-        .external_configure(rotated, PASSWORD.into(), false, true)
+        .external_update_credentials(rotated, PASSWORD.into(), false, true)
         .await
         .unwrap();
     assert!(!updated.enabled && !updated.locked);

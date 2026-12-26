@@ -110,6 +110,18 @@ impl OpenLessBackend {
             .await
     }
 
+    pub async fn cloud_sync_external_update_credentials(
+        &self,
+        config: ExternalSyncConfig,
+        password: String,
+        remember: bool,
+        consent: bool,
+    ) -> Result<ExternalSyncStatus, BackendError> {
+        self.encrypted_sync_service()?
+            .external_update_credentials(config, password, remember, consent)
+            .await
+    }
+
     pub async fn cloud_sync_external_unlock(
         &self,
         password: String,

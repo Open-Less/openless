@@ -1308,6 +1308,14 @@ impl AccountSyncController {
     /// without borrowing GitHub marketplace sign-in state. Requires explicit consent and two matching
     /// independent sync passwords.
     pub async fn external_sync_configure(&self, mut args: Value) -> Result<Value, BackendError> {
+        let update = match args.get("updateCredentials") {
+            None => false,
+            Some(Value::Bool(value)) => *value,
+            Some(_) => {
+                Self::zeroize_json_value(&mut args);
+                return Err(BackendError::new(BackendErrorCode::InvalidArgument, "invalid update mode"));
+            }
+        };
         let consent = args["consent"].as_bool() == Some(true);
         let remember = args["remember"].as_bool().unwrap_or(false);
         let mut password = Self::take_non_empty_secret(&mut args, &["password"]);
@@ -1370,10 +1378,15 @@ impl AccountSyncController {
         };
         Self::zeroize_json_value(&mut args);
 
-        let status = self
-            .backend
-            .cloud_sync_external_configure(config, password, remember, consent)
-            .await?;
+        let status = if update {
+            self.backend
+                .cloud_sync_external_update_credentials(config, password, remember, consent)
+                .await?
+        } else {
+            self.backend
+                .cloud_sync_external_configure(config, password, remember, consent)
+                .await?
+        };
         Self::encode_external_status(status)
     }
 

@@ -934,4 +934,132 @@ nonisolated final class ModelsAndDomainTests: XCTestCase {
       )
     )
   }
+
+  func testExternalSyncActionStatePauseWhileBusyAndCredentialUpdate() {
+    let unconfigured = ExternalSyncActionState.evaluate(
+      status: nil,
+      officialActive: false,
+      localSyncFenced: false,
+      operationInFlight: false,
+      pausePending: false,
+      disconnectInFlight: false
+    )
+    XCTAssertEqual(unconfigured.state, .unconfigured)
+    XCTAssertFalse(unconfigured.canPause)
+    XCTAssertFalse(unconfigured.canUpdateCredentials)
+
+    // Core auto-sync busy: pause allowed, other actions blocked.
+    let autoBusy = ExternalSyncStatus(provider: .webDav, enabled: true, busy: true)
+    let autoBusyActions = ExternalSyncActionState.evaluate(
+      status: autoBusy,
+      officialActive: false,
+      localSyncFenced: false,
+      operationInFlight: false,
+      pausePending: false,
+      disconnectInFlight: false
+    )
+    XCTAssertEqual(autoBusyActions.state, .busy)
+    XCTAssertTrue(autoBusyActions.canPause)
+    XCTAssertFalse(autoBusyActions.canSyncNow)
+    XCTAssertFalse(autoBusyActions.canResume)
+    XCTAssertFalse(autoBusyActions.canUpdateCredentials)
+    XCTAssertFalse(autoBusyActions.canUnlock)
+    XCTAssertFalse(autoBusyActions.canReview)
+    XCTAssertFalse(autoBusyActions.canDisconnect)
+
+    // Unlocking while enabled: pause allowed, unlock/disconnect blocked.
+    let unlocking = ExternalSyncStatus(provider: .gitHub, enabled: true, busy: true, locked: true)
+    let unlockingActions = ExternalSyncActionState.evaluate(
+      status: unlocking,
+      officialActive: false,
+      localSyncFenced: false,
+      operationInFlight: true,
+      pausePending: false,
+      disconnectInFlight: false
+    )
+    XCTAssertEqual(unlockingActions.state, .busy)
+    XCTAssertTrue(unlockingActions.canPause)
+    XCTAssertFalse(unlockingActions.canUnlock)
+    XCTAssertFalse(unlockingActions.canDisconnect)
+
+    // Waiting to pause: distinct state, duplicate pause rejected, other actions blocked.
+    let pausingActions = ExternalSyncActionState.evaluate(
+      status: unlocking,
+      officialActive: false,
+      localSyncFenced: false,
+      operationInFlight: true,
+      pausePending: true,
+      disconnectInFlight: false
+    )
+    XCTAssertEqual(pausingActions.state, .pausing)
+    XCTAssertFalse(pausingActions.canPause)
+    XCTAssertFalse(pausingActions.canSyncNow)
+    XCTAssertFalse(pausingActions.canResume)
+    XCTAssertFalse(pausingActions.canUpdateCredentials)
+    XCTAssertFalse(pausingActions.canUnlock)
+    XCTAssertFalse(pausingActions.canReview)
+    XCTAssertFalse(pausingActions.canDisconnect)
+
+    // Disconnect in flight: pause is mutually exclusive.
+    let disconnectingActions = ExternalSyncActionState.evaluate(
+      status: ExternalSyncStatus(provider: .webDav, enabled: true),
+      officialActive: false,
+      localSyncFenced: false,
+      operationInFlight: true,
+      pausePending: false,
+      disconnectInFlight: true
+    )
+    XCTAssertFalse(disconnectingActions.canPause)
+    XCTAssertFalse(disconnectingActions.canDisconnect)
+
+    // Core pause_target sets enabled=false and locked=true; state remains paused and allows credential update.
+    let pausedLocked = ExternalSyncStatus(provider: .s3, enabled: false, locked: true)
+    XCTAssertEqual(pausedLocked.summaryState, .paused)
+    let pausedActions = ExternalSyncActionState.evaluate(
+      status: pausedLocked,
+      officialActive: false,
+      localSyncFenced: false,
+      operationInFlight: false,
+      pausePending: false,
+      disconnectInFlight: false
+    )
+    XCTAssertEqual(pausedActions.state, .paused)
+    XCTAssertTrue(pausedActions.canResume)
+    XCTAssertTrue(pausedActions.canUpdateCredentials)
+    XCTAssertTrue(pausedActions.canUnlock)
+    XCTAssertFalse(pausedActions.canPause)
+    XCTAssertFalse(pausedActions.canSyncNow)
+
+    // Busy, local recovery fencing, and official active block credential update and resume.
+    XCTAssertFalse(
+      ExternalSyncActionState.evaluate(
+        status: pausedLocked,
+        officialActive: false,
+        localSyncFenced: true,
+        operationInFlight: false,
+        pausePending: false,
+        disconnectInFlight: false
+      ).canUpdateCredentials
+    )
+    XCTAssertFalse(
+      ExternalSyncActionState.evaluate(
+        status: pausedLocked,
+        officialActive: true,
+        localSyncFenced: false,
+        operationInFlight: false,
+        pausePending: false,
+        disconnectInFlight: false
+      ).canUpdateCredentials
+    )
+    XCTAssertFalse(
+      ExternalSyncActionState.evaluate(
+        status: ExternalSyncStatus(provider: .s3, enabled: false, busy: true, locked: true),
+        officialActive: false,
+        localSyncFenced: false,
+        operationInFlight: false,
+        pausePending: false,
+        disconnectInFlight: false
+      ).canUpdateCredentials
+    )
+  }
 }

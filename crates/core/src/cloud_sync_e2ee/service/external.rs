@@ -58,6 +58,7 @@ impl Drop for StopRequest<'_> {
 
 enum Command {
     Configure(Box<ExternalSyncConfig>, SecretInput, bool, bool),
+    UpdateCredentials(Box<ExternalSyncConfig>, SecretInput, bool),
     Unlock(SecretInput, bool),
     Sync,
     Resolve(String, portable::Decision),
@@ -341,6 +342,25 @@ impl EncryptedSyncService {
         ))
         .await
     }
+    pub(crate) async fn external_update_credentials(
+        &self,
+        config: ExternalSyncConfig,
+        password: String,
+        remember: bool,
+        consent: bool,
+    ) -> SyncResult<ExternalSyncStatus> {
+        let input = SecretInput::new(password);
+        if !consent {
+            return Err(error("consent_required"));
+        }
+        self.external_command(Command::UpdateCredentials(
+            Box::new(config),
+            input,
+            remember,
+        ))
+        .await
+    }
+
     pub(crate) async fn external_unlock(
         &self,
         password: String,
@@ -416,18 +436,8 @@ impl EncryptedSyncService {
             if !consent {
                 return Err(error("consent_required"));
             }
+            self.require_no_external(runtime)?;
             self.require_no_official(runtime).await?;
-            if let Some(current) = runtime.external.as_mut() {
-                if current.binding.enabled {
-                    return Err(error("external_sync_active"));
-                }
-                if current.binding.epoch != runtime.settings.local_image_epoch {
-                    return Err(error("recovery_required"));
-                }
-                return self
-                    .replace_external_credentials(current, *config, input, remember)
-                    .await;
-            }
             return self
                 .configure_target(runtime, *config, input, remember)
                 .await;
@@ -467,6 +477,15 @@ impl EncryptedSyncService {
         }
         if target.binding.epoch != runtime.settings.local_image_epoch {
             return Err(error("recovery_required"));
+        }
+        // A stale credential sheet must never create a new target after disconnect.
+        if let Command::UpdateCredentials(config, input, remember) = command {
+            if target.binding.enabled {
+                return Err(error("external_sync_active"));
+            }
+            return self
+                .replace_external_credentials(target, *config, input, remember)
+                .await;
         }
         if let Command::Enable(true) = command {
             let mut binding = target.binding.clone();

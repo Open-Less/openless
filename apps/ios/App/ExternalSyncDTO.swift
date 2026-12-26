@@ -418,6 +418,87 @@ nonisolated enum ExternalSyncConflictLabels {
   }
 }
 
+nonisolated enum ExternalSyncActiveOperation: Equatable, Sendable {
+  case configure(updateCredentials: Bool)
+  case unlock
+  case syncNow
+  case resolve
+  case setEnabled(Bool)
+  case disconnect
+}
+
+nonisolated struct ExternalSyncActionState: Equatable, Sendable {
+  nonisolated enum StateKind: Equatable, Sendable {
+    case unconfigured
+    case pausing
+    case busy
+    case paused
+    case locked
+    case review
+    case error
+    case enabled
+  }
+
+  let state: StateKind
+  let canSyncNow: Bool
+  let canPause: Bool
+  let canResume: Bool
+  let canUpdateCredentials: Bool
+  let canUnlock: Bool
+  let canReview: Bool
+  let canDisconnect: Bool
+
+  static func evaluate(
+    status: ExternalSyncStatus?,
+    officialActive: Bool,
+    localSyncFenced: Bool,
+    operationInFlight: Bool,
+    pausePending: Bool,
+    disconnectInFlight: Bool
+  ) -> ExternalSyncActionState {
+    guard let status, status.isConfigured else {
+      return ExternalSyncActionState(
+        state: .unconfigured,
+        canSyncNow: false,
+        canPause: false,
+        canResume: false,
+        canUpdateCredentials: false,
+        canUnlock: false,
+        canReview: false,
+        canDisconnect: false
+      )
+    }
+    let busy = operationInFlight || pausePending || status.busy
+    let state: StateKind
+    if pausePending {
+      state = .pausing
+    } else if busy {
+      state = .busy
+    } else if !status.enabled {
+      state = .paused
+    } else if status.locked {
+      state = .locked
+    } else if status.needsReview {
+      state = .review
+    } else if status.hasError {
+      state = .error
+    } else {
+      state = .enabled
+    }
+    return ExternalSyncActionState(
+      state: state,
+      canSyncNow: !busy && status.enabled && !status.locked && !status.needsReview && !localSyncFenced,
+      // Core registers stop before waiting on the transfer lock.
+      canPause: status.enabled && !pausePending && !disconnectInFlight,
+      canResume: !busy && !status.enabled && !officialActive && !localSyncFenced,
+      canUpdateCredentials: !busy && !status.enabled && !officialActive && !localSyncFenced,
+      canUnlock: !busy && status.locked && !localSyncFenced,
+      canReview: !busy && !status.locked && status.needsReview && !localSyncFenced,
+      canDisconnect: !busy
+    )
+  }
+}
+
 /// Secret-free projection matching `openless_core::cloud_sync_e2ee::ExternalSyncStatus` camelCase JSON.
 nonisolated struct ExternalSyncStatus: Codable, Equatable, Sendable {
   nonisolated enum SummaryState: Equatable, Sendable {
@@ -499,9 +580,10 @@ nonisolated struct ExternalSyncStatus: Codable, Equatable, Sendable {
   var summaryState: SummaryState {
     guard isConfigured else { return .unconfigured }
     if busy { return .busy }
+    if !enabled { return .paused }
     if needsReview { return .review }
     if locked { return .locked }
     if hasError { return .error }
-    return enabled ? .enabled : .paused
+    return .enabled
   }
 }
