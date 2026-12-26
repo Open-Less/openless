@@ -2352,6 +2352,8 @@ impl WindowsStreamingState {
     }
 }
 
+type ReturnTarget = (crate::selection::SelectionInsertionTarget, u64);
+
 #[derive(Clone)]
 struct NativeTextInsertionSession {
     _references: Option<Arc<crate::dictation_references::TargetLease>>,
@@ -2365,7 +2367,7 @@ struct NativeTextInsertionSession {
     whole_text_inserted_cleanly: Arc<AtomicBool>,
     return_sent: Arc<AtomicBool>,
     post_insert_input_epoch: Arc<Mutex<Option<u64>>>,
-    post_insert_cursor_target: Arc<Mutex<Option<crate::selection::SelectionInsertionTarget>>>,
+    post_insert_cursor_target: Arc<Mutex<Option<ReturnTarget>>>,
     uncertain_outcome: Arc<Mutex<Option<BackendError>>>,
     streaming_state: Arc<Mutex<WindowsStreamingState>>,
     ime_target: Option<crate::insertion::windows_ime_ipc::ImeSubmitTarget>,
@@ -3291,8 +3293,12 @@ impl NativeTextInsertionSession {
         };
         let write_epoch = openless_core::dictation_references::observed_input_epoch();
 
+        let mut return_position = None;
         let outcome = match self.frozen_params.windows_insertion_mode {
             openless_core::shared_types::WindowsInsertionMode::Tsf => {
+                // A TSF receipt confirms delivery. Only EM_GETSEL has known UTF-16 units.
+                return_position = active_target.dictation_position()
+                    .and_then(|(start, _)| start.checked_add(text.encode_utf16().count() as u64));
                 let active_ime_target = if self.frozen_params.insert_at_current_cursor {
                     active_target.ime_submit_target()
                 } else {
@@ -3462,7 +3468,8 @@ impl NativeTextInsertionSession {
                             dispatch_confirmed: false,
                         },
                     );
-                    let status = crate::host_document::insert_with_delivery_check(
+                    let caret = crate::host_document::insert_with_delivery_check(
+                        &target,
                         &text,
                         || {
                             observe
@@ -3502,8 +3509,9 @@ impl NativeTextInsertionSession {
                         delivery_result.get(),
                         &target,
                         &explicitly_cancelled,
-                        status == crate::types::InsertStatus::Inserted,
+                        caret.is_some(),
                     )
+                    .map(|outcome| (outcome, caret))
                 })
                 .await
                 .map_err(|error| {
@@ -3513,7 +3521,10 @@ impl NativeTextInsertionSession {
                     ))
                 })?;
                 match result {
-                    Ok(outcome) => outcome,
+                    Ok((outcome, caret)) => {
+                        return_position = caret;
+                        outcome
+                    }
                     Err(error) => {
                         if error.code == BackendErrorCode::OutcomeUnknown {
                             return Err(self.record_uncertain_outcome(error));
@@ -3532,8 +3543,11 @@ impl NativeTextInsertionSession {
                 openless_core::dictation_references::observed_input_epoch(),
             )
         {
+            let Some(position) = return_position else {
+                return Ok(outcome);
+            };
             *self.post_insert_input_epoch.lock() = write_epoch;
-            *self.post_insert_cursor_target.lock() = Some(active_target);
+            *self.post_insert_cursor_target.lock() = Some((active_target, position));
             self.whole_text_inserted_cleanly
                 .store(true, Ordering::Release);
         }
@@ -3722,9 +3736,11 @@ impl TextInsertionSession for NativeTextInsertionSession {
                 );
                 return Ok(false);
             }
-            let Some(post_target) = session.post_insert_cursor_target.lock().clone() else {
+            let Some((post_target, position)) = session.post_insert_cursor_target.lock().clone() else {
                 return Ok(false);
             };
+            let tsf = session.frozen_params.windows_insertion_mode
+                == openless_core::shared_types::WindowsInsertionMode::Tsf;
             let cancelled = Arc::clone(&session.explicitly_cancelled);
             let uncertain_outcome = Arc::clone(&session.uncertain_outcome);
             runtime::spawn_blocking(move || {
@@ -3737,14 +3753,10 @@ impl TextInsertionSession for NativeTextInsertionSession {
                 {
                     return Ok(false);
                 }
-                if !crate::selection::post_insert_target_is_current(&post_target) {
-                    log::info!(
-                        "[core-adapter] skipping Windows post-insert Return because focus target changed, has a selection, or is not editable"
-                    );
-                    return Ok(false);
-                }
                 match crate::insertion::native::send_return(|| {
-                    !cancelled.load(Ordering::Acquire)
+                    crate::selection::post_insert_target_is_current(&post_target, position)
+                        && (!tsf || crate::host_document::focused_edit_position() == Some((position, 0)))
+                        && !cancelled.load(Ordering::Acquire)
                         && openless_windows::target_position::post_insert_epoch_matches(
                             expected_epoch,
                             openless_core::dictation_references::observed_input_epoch(),
@@ -4223,10 +4235,7 @@ mod tests {
         .unwrap_err();
         assert_eq!(partial.code, BackendErrorCode::OutcomeUnknown);
 
-        let paste = |dispatch_confirmed, after: &str| {
-            let editor_confirmed = openless_core::host_document::ObservedInsertion::delivered(
-                "old draft", after, "new text",
-            );
+        let paste = |dispatch_confirmed, editor_confirmed| {
             interpret_paste_delivery(
                 PasteDeliveryResult {
                     status: crate::types::InsertStatus::PasteSent,
@@ -4237,14 +4246,14 @@ mod tests {
                 editor_confirmed,
             )
         };
-        let dispatched = paste(true, "old draft").unwrap();
+        let dispatched = paste(true, false).unwrap();
         assert_eq!(dispatched, InsertOutcome::PasteSent);
         assert!(!can_arm_post_insert_return(dispatched, epoch, epoch));
         assert_eq!(
-            paste(false, "old draft").unwrap_err().code,
+            paste(false, false).unwrap_err().code,
             BackendErrorCode::OutcomeUnknown
         );
-        let confirmed = paste(true, "old draftnew text").unwrap();
+        let confirmed = paste(true, true).unwrap();
         assert_eq!(confirmed, InsertOutcome::Inserted);
         assert!(can_arm_post_insert_return(confirmed, epoch, epoch));
         assert!(!can_arm_post_insert_return(confirmed, epoch, Some(8)));

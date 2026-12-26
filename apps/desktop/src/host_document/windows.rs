@@ -95,6 +95,14 @@ pub(crate) fn focused_input_identity() -> Option<Vec<i32>> {
 }
 
 pub(crate) fn focused_input_position() -> Option<(u64, u64)> {
+    focused_position_with_fallback(focused_uia_position)
+}
+
+pub(crate) fn focused_edit_position() -> Option<(u64, u64)> {
+    focused_position_with_fallback(|| None)
+}
+
+fn focused_position_with_fallback(fallback: impl FnOnce() -> Option<(u64, u64)>) -> Option<(u64, u64)> {
     use windows::Win32::Foundation::{LPARAM, WPARAM};
     use windows::Win32::UI::WindowsAndMessaging::{
         GetClassNameW, GetGUIThreadInfo, GetWindowThreadProcessId, SendMessageTimeoutW,
@@ -112,14 +120,14 @@ pub(crate) fn focused_input_position() -> Option<(u64, u64)> {
         }
         let class = String::from_utf16_lossy(&class[..size as usize]).to_ascii_lowercase();
         if class != "edit" && !class.starts_with("richedit") {
-            return focused_uia_position();
+            return fallback();
         }
         let (mut start, mut end) = (u32::MAX, u32::MAX);
         let mut result = 0usize;
         const EM_GETSEL: u32 = 0x00b0;
         if SendMessageTimeoutW(info.hwndFocus, EM_GETSEL, WPARAM(&mut start as *mut u32 as usize),
             LPARAM(&mut end as *mut u32 as isize), SMTO_ABORTIFHUNG | SMTO_BLOCK, 200, Some(&mut result)).0 == 0
-            || start == u32::MAX || end < start { return None; }
+            || start == u32::MAX || end == u32::MAX || end < start { return None; }
         Some((start as u64, (end - start) as u64))
     }
 }
@@ -141,30 +149,50 @@ fn focused_uia_position() -> Option<(u64, u64)> {
         let selection = ranges
             .GetElement(0)
             .map_err(|_| "inputTargetUnavailable".to_string())?;
-        let offset = |endpoint| -> std::result::Result<u64, String> {
-            let range = selection
-                .Clone()
-                .map_err(|_| "inputTargetUnavailable".to_string())?;
-            range
-                .MoveEndpointByRange(TextPatternRangeEndpoint_Start, &selection, endpoint)
-                .map_err(|_| "inputTargetUnavailable".to_string())?;
-            let moved = range
-                .MoveEndpointByUnit(
-                    TextPatternRangeEndpoint_Start,
-                    TextUnit_Character,
-                    -i32::MAX,
-                )
-                .map_err(|_| "inputTargetUnavailable".to_string())?;
-            Ok(u64::from(moved.unsigned_abs()))
-        };
-        let start = offset(TextPatternRangeEndpoint_Start)?;
-        let end = offset(TextPatternRangeEndpoint_End)?;
-        Ok((
-            start,
-            end.checked_sub(start).ok_or("inputTargetUnavailable")?,
-        ))
+        let document = pattern.DocumentRange().map_err(|_| "inputTargetUnavailable")?;
+        uia_range_position(&selection, &document)
     })
     .ok()
+}
+
+unsafe fn uia_range_position(
+    selection: &IUIAutomationTextRange,
+    document: &IUIAutomationTextRange,
+) -> std::result::Result<(u64, u64), String> {
+    let offset = |endpoint| -> std::result::Result<u64, String> {
+        let range = selection
+            .Clone()
+            .map_err(|_| "inputTargetUnavailable".to_string())?;
+        range
+            .MoveEndpointByRange(TextPatternRangeEndpoint_Start, selection, endpoint)
+            .map_err(|_| "inputTargetUnavailable".to_string())?;
+        let moved = range
+            .MoveEndpointByUnit(
+                TextPatternRangeEndpoint_Start,
+                TextUnit_Character,
+                -i32::MAX,
+            )
+            .map_err(|_| "inputTargetUnavailable".to_string())?;
+        if moved > 0 || range
+            .CompareEndpoints(TextPatternRangeEndpoint_Start, document, TextPatternRangeEndpoint_Start)
+            .map_err(|_| "inputTargetUnavailable")? != 0
+        {
+            return Err("inputTargetUnavailable".into());
+        }
+        Ok(u64::from(moved.unsigned_abs()))
+    };
+    let start = offset(TextPatternRangeEndpoint_Start)?;
+    let end = offset(TextPatternRangeEndpoint_End)?;
+    let collapsed = selection
+        .CompareEndpoints(TextPatternRangeEndpoint_Start, selection, TextPatternRangeEndpoint_End)
+        .map_err(|_| "inputTargetUnavailable")? == 0;
+    if collapsed != (start == end) {
+        return Err("inputTargetUnavailable".into());
+    }
+    Ok((
+        start,
+        end.checked_sub(start).ok_or("inputTargetUnavailable")?,
+    ))
 }
 
 pub(crate) fn read_qa_selection() -> Option<String> {
@@ -563,6 +591,27 @@ mod voice_edit_tests {
     use super::*;
 
     #[test]
+    fn paste_requires_exact_replacement_and_caret_even_with_repeated_text() {
+        let snapshot = |left: &str, selected: &str, right: &str| DeliverySnapshot {
+            prefix: left.into(),
+            selected: selected.into(),
+            suffix: right.into(),
+            position: (left.encode_utf16().count() as u64, selected.encode_utf16().count() as u64),
+        };
+        let before = snapshot("", "", "abcX");
+        assert!(!before.confirms(&snapshot("abc", "", ""), "abc"));
+        assert!(before.confirms(&snapshot("abc", "", "abcX"), "abc"));
+        let mut stalled = snapshot("abc", "", "abcX");
+        stalled.position.0 = 0;
+        assert!(!before.confirms(&stalled, "abc"));
+        assert!(!before.confirms(&snapshot("abcabc", "", "X"), "abc"));
+        let draft = snapshot("稿😀", "旧", "尾");
+        assert!(draft.confirms(&snapshot("稿😀🎙", "", "尾"), "🎙"));
+        assert!(!draft.confirms(&snapshot("稿😀🎙", "尾", ""), "🎙"));
+        assert!(!draft.confirms(&snapshot("稿😀旧", "", "尾"), "旧"));
+    }
+
+    #[test]
     fn voice_edit_requires_the_original_control_complete_text_and_caret() {
         let target = VoiceEditTarget {
             runtime_id: vec![1, 2],
@@ -590,15 +639,82 @@ mod voice_edit_tests {
     }
 }
 
+// UIA TextUnit_Character is provider-defined. Split the document at the
+// actual range endpoints instead of indexing a Rust string with native units.
+struct DeliverySnapshot {
+    prefix: String,
+    selected: String,
+    suffix: String,
+    position: (u64, u64),
+}
+
+impl DeliverySnapshot {
+    fn confirms(&self, after: &Self, text: &str) -> bool {
+        !text.trim().is_empty()
+            && self.selected != text
+            && after.position.0 > self.position.0
+            && after.position.1 == 0
+            && after.selected.is_empty()
+            && after.prefix.strip_prefix(&self.prefix) == Some(text)
+            && after.suffix == self.suffix
+    }
+}
+
+unsafe fn delivery_snapshot(element: &IUIAutomationElement) -> Result<DeliverySnapshot> {
+    let unavailable = windows::core::Error::from_win32;
+    let position = focused_input_position().ok_or_else(unavailable)?;
+    let pattern = element.GetCurrentPatternAs::<IUIAutomationTextPattern>(UIA_TextPatternId)?;
+    let ranges = pattern.GetSelection()?;
+    if ranges.Length()? != 1 || element.CurrentIsPassword()?.as_bool() {
+        return Err(unavailable());
+    }
+    let selection = ranges.GetElement(0)?;
+    let start = TextPatternRangeEndpoint_Start;
+    let end = TextPatternRangeEndpoint_End;
+    if (selection.CompareEndpoints(start, &selection, end)? == 0) != (position.1 == 0) {
+        return Err(unavailable());
+    }
+    let document = pattern.DocumentRange()?;
+    let prefix = document.Clone()?;
+    prefix.MoveEndpointByRange(end, &selection, start)?;
+    let suffix = document.Clone()?;
+    suffix.MoveEndpointByRange(start, &selection, end)?;
+    let read = |range: &IUIAutomationTextRange| -> Result<String> {
+        let cap = ObservedInsertion::MAX_DOCUMENT_UTF16 + 1;
+        let value = range.GetText(cap as i32)?;
+        super::uia_text::decode_bounded_utf16(value.as_wide(), cap).map_err(|_| unavailable())
+    };
+    let full = read(&document)?;
+    let prefix = read(&prefix)?;
+    let selected = read(&selection)?;
+    let suffix = read(&suffix)?;
+    if full.strip_prefix(&prefix).and_then(|rest| rest.strip_prefix(&selected)) != Some(suffix.as_str())
+        || focused_input_position() != Some(position)
+    {
+        return Err(unavailable());
+    }
+    let range_position = if focused_edit_position().is_some() {
+        (prefix.encode_utf16().count() as u64, selected.encode_utf16().count() as u64)
+    } else {
+        uia_range_position(&selection, &document).map_err(|_| unavailable())?
+    };
+    if position != range_position {
+        return Err(unavailable());
+    }
+    Ok(DeliverySnapshot { prefix, selected, suffix, position })
+}
+
 pub(crate) fn insert_with_delivery_check(
+    target: &crate::selection::SelectionInsertionTarget,
     text: &str,
     consent: impl Fn() -> bool,
     insert: impl FnOnce() -> crate::types::InsertStatus,
-) -> crate::types::InsertStatus {
+) -> Option<u64> {
     use crate::types::InsertStatus;
     unsafe {
         if !consent() || CoInitializeEx(None, COINIT_MULTITHREADED).is_err() {
-            return insert();
+            insert();
+            return None;
         }
         struct ComGuard;
         impl Drop for ComGuard {
@@ -617,20 +733,25 @@ pub(crate) fn insert_with_delivery_check(
             if !consent() || element.CurrentIsPassword()?.as_bool() || !allowed_process(&element)? {
                 return Err(windows::core::Error::from_win32());
             }
-            let before = read_text(&element)?;
+            if !target.matches_frozen_control(&runtime_id(&element)?) {
+                return Err(windows::core::Error::from_win32());
+            }
+            let before = delivery_snapshot(&element)?;
+            if Some(before.position) != target.dictation_position()
+                || !crate::selection::dictation_destination_is_current(target)
+            {
+                return Err(windows::core::Error::from_win32());
+            }
             Ok((uia, element, window, before))
         })()
         .ok();
-        let status = insert();
-        if status != InsertStatus::PasteSent {
-            return status;
+        if insert() != InsertStatus::PasteSent {
+            return None;
         }
-        let Some((uia, element, window, before)) = snapshot else {
-            return status;
-        };
+        let (uia, element, window, before) = snapshot?;
         let started = Instant::now();
         while started.elapsed() < Duration::from_secs(1) && consent() {
-            let verified = (|| -> Result<bool> {
+            let verified = (|| -> Result<Option<u64>> {
                 if GetForegroundWindow() != window
                     || !uia
                         .CompareElements(&element, &uia.GetFocusedElement()?)?
@@ -639,18 +760,21 @@ pub(crate) fn insert_with_delivery_check(
                     return Err(windows::core::Error::from_win32());
                 }
                 if !consent() {
-                    return Ok(false);
+                    return Ok(None);
                 }
-                let after = read_text(&element)?;
-                Ok(ObservedInsertion::delivered(&before, &after, text))
+                let after = delivery_snapshot(&element)?;
+                Ok((before.confirms(&after, text)
+                    && consent()
+                    && crate::selection::post_insert_target_is_current(target, after.position.0))
+                    .then_some(after.position.0))
             })();
             match verified {
-                Ok(true) => return InsertStatus::Inserted,
+                Ok(Some(position)) => return Some(position),
                 Err(_) => break,
-                Ok(false) => std::thread::sleep(Duration::from_millis(50)),
+                Ok(None) => std::thread::sleep(Duration::from_millis(50)),
             }
         }
-        status
+        None
     }
 }
 struct Request {

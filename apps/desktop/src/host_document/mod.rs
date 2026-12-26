@@ -12,7 +12,7 @@ pub(crate) use macos::{
 };
 #[cfg(windows)]
 pub(crate) use windows::{
-    focused_input_identity, focused_input_position, focused_is_password_or_readonly,
+    focused_edit_position, focused_input_identity, focused_input_position, focused_is_password_or_readonly,
     insert_with_delivery_check, read_qa_selection, read_selection_full,
 };
 
