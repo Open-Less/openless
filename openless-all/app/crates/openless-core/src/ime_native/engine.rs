@@ -712,13 +712,39 @@ impl NativeImeEngine {
             && touches.is_empty()
         {
             if !preferred.is_empty() {
-                // Tail recovery: an exact leader that headed the page
-                // before recovery stays first; its completions follow
-                // in reserve order instead of displacing finished
-                // spellings. Other recoveries keep preferred-first.
+                // Abbreviations can also claim every byte. Reserve two slots
+                // only for dictionary-confirmed two-syllable readings.
+                let mut finished = [None; 2];
+                if let Some(leader) = tail_leader {
+                    let raw = reply.raw.as_str();
+                    let syllables = crate::ime_pro::syllables();
+                    let mut exact = HashSet::new();
+                    // Tail recovery accepts only lowercase ASCII, at most 16 bytes.
+                    for split in 1..raw.len() {
+                        let (a, b) = raw.split_at(split);
+                        if !syllables.contains(&a) || !syllables.contains(&b) {
+                            continue;
+                        }
+                        for pack in self.dictionary.packs().filter(|p| p.kind == Kind::Pinyin) {
+                            let key = a.bytes().chain([b' ']).chain(b.bytes());
+                            if let Some(node) = key.into_iter().try_fold(pack.root(), |n, k| n.child(k)) {
+                                exact.extend(node.postings().take(64).map(|(word, _)| word));
+                            }
+                        }
+                    }
+                    let full = reply.choices.iter().filter(|c| {
+                        c.id.0 != leader && c.source == Kind::Pinyin && !c.completion
+                            && c.bytes == (0..raw.len()) && c.text.chars().count() == 2
+                            && exact.contains(c.text.as_str())
+                    });
+                    for (slot, c) in finished.iter_mut().zip(full) {
+                        *slot = Some(c.id.0);
+                    }
+                }
                 reply.choices.sort_by_key(|c| {
                     (
                         tail_leader.is_some_and(|id| c.id.0 != id),
+                        !finished.contains(&Some(c.id.0)),
                         !preferred.contains(&c.id.0),
                     )
                 });
@@ -1039,6 +1065,31 @@ impl Reply {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn crowded_tail_keeps_three_finished_readings() {
+        use super::super::tests::fixture;
+        let pack = fixture(Kind::Pinyin, &[
+            ("quan li", "权利", 4_000_000), ("quan li", "权力", 500_000),
+            ("quan li", "全力", 280_000), ("quan lian", "全脸", 5500),
+            ("quan liang", "全量", 3300), ("quan liu", "泉流", 2400),
+            ("quan lian", "全连", 1100), ("quan ling", "犬羚", 900),
+        ]);
+        let mut engine = NativeImeEngine::new(Mode::Keys(Scheme::Full), vec![pack]).unwrap();
+        engine.set_models(Models::default());
+        let mut tx = ImeTransaction::new(SessionId(8));
+        tx.enter_editor(PrivacyPolicy {
+            field: FieldKind::Normal, allow_personalization: false,
+        }, Target::Verified).unwrap();
+        tx.refresh(0..0, "quanli", "", "").unwrap();
+        let (_, reply) = engine.query_ranked(&mut tx, &[], &|_, _| 0,
+            openless_ime_engine::protocol::FieldKind::Normal).unwrap();
+        let rows = &reply.choices;
+        assert_eq!(rows.iter().take(3).map(|c| c.text.as_str()).collect::<Vec<_>>(),
+                   ["权利", "权力", "全力"]);
+        assert!(rows[..3].iter().all(|c| !c.completion && c.bytes == (0..6)));
+        assert!(rows[3..].iter().filter(|c| c.completion).count() >= 4);
+    }
 
     #[test]
     fn tail_completion_yields_only_to_a_verified_first_reading() {
