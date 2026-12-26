@@ -805,6 +805,9 @@ for (const recovery of [{ kind: 'failed', hasAudioRecording: true }, { kind: 'un
   assert.match(html, /class="status-indicator"/);
   assert.match(css, /\.btn-primary:active:not\(:disabled\)\s*\{[^}]*--accent-solid-bg-active/s);
   assert.match(css, /\.result-copy:active\s*\{[^}]*--blue-soft-active/s);
+  // Repeated presses still need a visible change with scaling disabled.
+  assert.match(css, /\.result-copy\.copied:active\s*\{\s*border-color:\s*var\(--ok\)/);
+  assert.match(css, /#copy-cert-link\.copied:active\s*\{\s*border-color:\s*var\(--ok\)/);
   assert.match(css, /\.mode-btn:active:not\(\.active\)/);
   assert.match(css, /\.help-link:active\s*\{[^}]*--accent-solid-bg-active/s);
 

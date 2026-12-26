@@ -18,13 +18,25 @@ window.addEventListener('load', async () => {
   const bounds = id => node(id).getBoundingClientRect();
   const overflow = () => document.documentElement.scrollWidth > innerWidth;
   const mode = parent.location.hash;
-  // Keep natural transitions in the screenshots. Only settle the finite
-  // entrance of each container before comparing its children's screen rects.
+  // Save the natural entrance separately. Also sample both outcomes at the
+  // actual end of their CSS animations, without changing the page stylesheet.
+  const measured = mode === '#measure' || mode === '#reduced';
+  const reduced = matchMedia('(prefers-reduced-motion: reduce)').matches;
+  if (measured && reduced !== (mode === '#reduced')) {
+    frameElement.dataset.metrics = 'wrong-motion-preference';
+    return;
+  }
   function settleIntro(id) {
-    if (mode !== '#measure') return;
+    if (!measured && mode !== '#denied' && mode !== '#copied') return;
     for (const effect of node(id).getAnimations()) {
-      if (effect.animationName === 'fadeIn') effect.finish();
+      if (['fadeIn', 'ol-opacity-in'].includes(effect.animationName)) effect.finish();
     }
+  }
+  function visibleResult() {
+    return ['screen-rec', 'result-wrap', 'result-copy'].every(id => {
+      const style = getComputedStyle(node(id));
+      return style.opacity === '1' && style.visibility === 'visible' && bounds(id).height > 0;
+    });
   }
   function layoutBox(element) {
     let x = 0, y = 0;
@@ -64,7 +76,7 @@ window.addEventListener('load', async () => {
     frameElement.dataset.metrics = 'incorrect-ready-' + locale;
     return;
   }
-  if (!['#measure', '#denied', '#copied'].includes(mode)) return;
+  if (!measured && !['#denied', '#denied-intro', '#copied', '#copied-intro'].includes(mode)) return;
 
   // Simulate denied clipboard access, then success. The click goes through
   // the shipping event handler. Never touch the host clipboard or microphone.
@@ -95,7 +107,11 @@ window.addEventListener('load', async () => {
     frameElement.dataset.metrics = 'incorrect-failure-' + locale;
     return;
   }
-  if (mode === '#denied') return;
+  if (measured && !visibleResult()) {
+    frameElement.dataset.metrics = 'transparent-failure-' + locale;
+    return;
+  }
+  if (mode === '#denied' || mode === '#denied-intro') return;
   allow = true;
   button.click();
   await delay();
@@ -103,6 +119,10 @@ window.addEventListener('load', async () => {
   if (!button.classList.contains('copied') || button.classList.contains('copy-failed') ||
       copied !== node('result-text').textContent || original.height < 44) {
     frameElement.dataset.metrics = 'incorrect-retry-' + locale;
+    return;
+  }
+  if (measured && !visibleResult()) {
+    frameElement.dataset.metrics = 'transparent-retry-' + locale;
     return;
   }
   const visualShift = Math.max(...changes(original, denied, confirmed));
@@ -151,31 +171,45 @@ def main():
         args = [chrome, "--headless", "--disable-background-networking", "--no-first-run",
                 "--hide-scrollbars", "--window-size=1094,844",
                 f"--user-data-dir={root / 'profile'}"]
-        for key, fragment in [("pair", "#pin"), ("record", ""), ("denied", "#denied"), ("copied", "#copied")]:
+        for key, fragment in [
+            ("pair", "#pin"), ("record", ""),
+            ("denied-intro", "#denied-intro"), ("copied-intro", "#copied-intro"),
+            ("denied", "#denied"), ("copied", "#copied"),
+        ]:
             target = evidence / f"native-web-{key}.png"
             subprocess.run([*args, "--virtual-time-budget=900", f"--screenshot={target}", page.as_uri() + fragment],
                            check=True, timeout=20, capture_output=True)
             assert target.stat().st_size > 1024
-        result = subprocess.run([*args, "--virtual-time-budget=1800", "--dump-dom", page.as_uri() + "#measure"],
-                                capture_output=True, text=True, timeout=20, check=True)
-        values = re.findall(r'data-metrics="([^"]+)"', result.stdout)
-        details = re.findall(r'data-geometry="([^"]+)"', result.stdout)
-        for detail in details:
-            print("Copy delta x/y/w/h", detail)
-        assert len(values) == len(CASES), f"Unmeasured mobile views: {values}"
-        failures = []
-        for (lang, width, _), value in zip(CASES, values, strict=True):
-            if value.count(",") != 6:
-                failures.append(value)
-                continue
-            locale, actual, connect, record, copy, layout, overflow = value.split(",")
-            print(f"Mobile layout {locale} {actual}px: validation shift {connect}px, "
-                  f"result shift {record}px, copy denial and retry shift {copy}px, "
-                  f"offset shift {layout}px, horizontal overflow {overflow}")
-            if not (lang == locale and width == int(actual) and int(overflow) == 0 and
-                    all(0 <= float(shift) <= 0.5 for shift in (connect, record, copy, layout))):
-                failures.append(value)
-        assert not failures, f"Mobile layout failures: {failures}"
+        for mode, flag in [("measure", "--force-prefers-no-reduced-motion"),
+                           ("reduced", "--force-prefers-reduced-motion")]:
+            result = subprocess.run(
+                [*args, flag, "--virtual-time-budget=1800", "--dump-dom", page.as_uri() + "#" + mode],
+                capture_output=True, text=True, timeout=20, check=True)
+            check_layout(result.stdout, mode)
+
+
+def check_layout(markup, mode):
+    result_name = "reduced" if mode == "reduced" else "normal"
+    values = re.findall(r'data-metrics="([^"]+)"', markup)
+    details = re.findall(r'data-geometry="([^"]+)"', markup)
+    for detail in details:
+        print("Copy delta x/y/w/h", detail, result_name)
+    assert len(values) == len(CASES), f"Unmeasured mobile views: {values}"
+    failures = []
+    for (lang, width, _), value in zip(CASES, values, strict=True):
+        if value.count(",") != 6:
+            failures.append(value)
+            continue
+        locale, actual, connect, record, copy, layout, overflow = value.split(",")
+        print(f"Mobile layout {locale} {actual}px: validation shift {connect}px, "
+              f"result shift {record}px, copy denial and retry shift {copy}px, "
+              f"offset shift {layout}px, horizontal overflow {overflow} ({result_name})")
+        if not (lang == locale and width == int(actual) and int(overflow) == 0 and
+                all(0 <= float(shift) <= 0.5 for shift in (connect, record, copy, layout))):
+            failures.append(value)
+    assert not failures, f"Mobile layout failures: {failures}"
+    assert len(details) == len(CASES), f"Missing copy geometry for {result_name} motion"
+    print(f"PASS {result_name} motion: opaque copy failure and retry on {len(values)} mobile views")
 
 
 if __name__ == "__main__":

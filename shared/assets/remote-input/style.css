@@ -607,6 +607,9 @@ body {
   border-color: var(--ok-line);
   color: var(--ok);
 }
+#copy-cert-link.copied:active {
+  border-color: var(--ok);
+}
 #copy-cert-link.copy-failed,
 #copy-cert-link.copy-failed:hover,
 #copy-cert-link.copy-failed:active {
@@ -973,7 +976,10 @@ body {
   appearance: none;
   min-width: 112px;
   min-height: 44px;
+  max-width: 100%;
   text-align: center;
+  white-space: normal;
+  overflow-wrap: anywhere;
   border: 1px solid var(--line-strong);
   background: var(--surface);
   color: var(--ink);
@@ -1006,6 +1012,9 @@ body {
   background: var(--ok-soft);
   border-color: var(--ok-line);
   color: var(--ok);
+}
+.result-copy.copied:active {
+  border-color: var(--ok);
 }
 .result-copy.copy-failed,
 .result-copy.copy-failed:hover,
