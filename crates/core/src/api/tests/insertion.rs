@@ -221,11 +221,14 @@ async fn insertion_failure_persists_generated_text_and_releases_the_session() {
 
     assert!(backend.unsaved_dictation_text(session_id, false).is_none());
 
-    // Corrupt only the synthetic recording draft. Neither a stale draft nor a
-    // successful activity write can stand in for the generated text.
+    // Foreground capture skips the provisional write. Seed a stale draft for
+    // this session so the final upsert encounters a real storage error.
     let failed = backend.start_dictation().await.unwrap();
-    assert!(backend.read_history_entry(&failed.to_string()).unwrap().is_some());
+    let mut draft = history_session(&failed.to_string());
+    draft.error_code = Some("recording".into());
+    backend.append_history(draft, 0, None).unwrap();
     crate::store::debug_set_row_payload(&data_dir, "history_session", &failed.to_string(), "{");
+    assert!(backend.read_history_entry(&failed.to_string()).is_err());
     assert_eq!(backend.stop_dictation().await.unwrap_err().code, BackendErrorCode::Platform);
     assert_eq!(backend.unsaved_dictation_text(failed, false).as_deref(), Some("generated text"));
     assert_eq!(backend.unsaved_dictation_text(failed, true).as_deref(), Some("raw voice"));

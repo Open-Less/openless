@@ -1515,7 +1515,7 @@ mod tests {
         let seq_b = history.begin_open("B", 6, false);
         assert_ne!(seq_a, seq_b);
         assert_eq!(
-            history.resolve_pending_open(&[rec_a.clone()], 6, 6, true),
+            history.resolve_pending_open(std::slice::from_ref(&rec_a), 6, 6, true),
             PendingOpenOutcome::Waiting
         );
         assert_eq!(
@@ -1529,7 +1529,7 @@ mod tests {
         // Deleted or nonexistent record resolves to Missing only after a settled snapshot.
         history.begin_open("deleted", 7, false);
         assert_eq!(
-            history.resolve_pending_open(&[rec_a.clone()], 6, 7, false),
+            history.resolve_pending_open(std::slice::from_ref(&rec_a), 6, 7, false),
             PendingOpenOutcome::Waiting
         );
         assert_eq!(

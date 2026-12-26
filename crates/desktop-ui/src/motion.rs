@@ -17,7 +17,6 @@ pub enum MenuOrigin {
     TopRight,
     BottomLeft,
     BottomRight,
-    BottomCenter,
     LeftCenter,
     RightCenter,
 }
@@ -57,7 +56,6 @@ pub enum Effect {
     Notice,
     Menu(MenuOrigin),
     Badge,
-    Satellite,
     Tooltip,
 }
 
@@ -109,8 +107,6 @@ impl Effect {
             (Menu(_), true) => MENU_EXIT_MS,
             (Badge, false) => TOOLBAR_SURFACE_TRANSFORM_MS + cfg.toolbar_lag_ms,
             (Badge, true) => TOOLBAR_EXIT_MS,
-            (Satellite, false) => DURATION_SM_MS,
-            (Satellite, true) => DURATION_SM_EXIT_MS,
             (Tooltip, false) => cfg.tooltip_duration_ms,
             (Tooltip, true) => TOOLTIP_EXIT_MS,
         };
@@ -169,7 +165,6 @@ impl Effect {
             (Badge, false) => {
                 EASE_OUT.at((unscaled - cfg.toolbar_lag_ms) / TOOLBAR_SURFACE_OPACITY_MS)
             }
-            (Satellite, false) => EASE_OUT.at(unscaled / 140.),
             (Tooltip, false) => {
                 EASE_OUT.at(unscaled / TOOLTIP_OPACITY_MS.min(cfg.tooltip_duration_ms).max(1.))
             }
@@ -268,14 +263,6 @@ impl Effect {
                         1. - (1. - cfg.menu_squash) * t,
                     );
                 }
-                MenuOrigin::BottomCenter => {
-                    pivot = point(b.center().x, b.bottom());
-                    y = unit * (cfg.menu_offset * t);
-                    scale = size(
-                        1. - (1. - MENU_CROSS_SCALE) * t,
-                        1. - (1. - cfg.menu_squash) * t,
-                    );
-                }
                 MenuOrigin::LeftCenter => {
                     pivot = point(b.left(), b.center().y);
                     x = unit * (-cfg.submenu_offset * t);
@@ -296,14 +283,6 @@ impl Effect {
             Self::Badge => {
                 y = px(-3. * t);
                 scale = uniform(1. - 0.04 * t);
-            }
-            Self::Satellite => {
-                pivot.y = b.bottom();
-                y = px(if t < 0. { -24. * t } else { 26. * t });
-                scale = size(
-                    1. + if t < 0. { 0.08 * t } else { 0.16 * t },
-                    1. + if t < 0. { 0.1 * t } else { 0.3 * t },
-                );
             }
             Self::Tooltip => {
                 y = unit * (cfg.tooltip_offset * t);
@@ -368,10 +347,7 @@ impl Layer {
         } else {
             let (motion, alpha) = self.effect.progress(leaving, ms, cfg);
             let target = if leaving {
-                if matches!(
-                    self.effect,
-                    Effect::Page(_) | Effect::Section(_) | Effect::Satellite
-                ) {
+                if matches!(self.effect, Effect::Page(_) | Effect::Section(_)) {
                     Pose {
                         hidden: -1.,
                         ..HIDDEN

@@ -39,9 +39,6 @@ pub const PREVIEW_BUTTON_DURATION_MS: f32 = DURATION_SM_MS;
 
 pub const TOOLBAR_SURFACE_OPACITY_MS: f32 = 150.0;
 pub const TOOLBAR_SURFACE_TRANSFORM_MS: f32 = 180.0;
-pub const TOOLBAR_MATERIAL_MS: f32 = 250.0;
-pub const TOOLBAR_CONTENT_MS: f32 = 220.0;
-pub const TOOLBAR_BUTTON_DURATION_MS: f32 = DURATION_SM_MS;
 pub const TOOLBAR_LAG_MS: f32 = 30.0;
 pub const TOOLBAR_SLIDE_PX: f32 = 10.0;
 pub const TOOLBAR_EXIT_MS: f32 = DURATION_SM_EXIT_MS;
@@ -67,15 +64,12 @@ pub const EASE_TOAST_ENTER: Ease = Ease(0.25, 0.1, 0.25, 1.0);
 pub const EASE_IOS_SHEET: Ease = Ease(0.32, 0.72, 0.0, 1.0);
 
 pub const TOAST_OFFSET: f32 = 10.0;
-pub const TOAST_EXIT_OFFSET: f32 = 6.0;
 pub const TOAST_START_SCALE: f32 = 0.96;
 pub const TOAST_DURATION_MS: f32 = 500.0;
 pub const TOAST_STIFFNESS: f32 = 600.0;
 pub const TOAST_DAMPING: f32 = 30.0;
 pub const TOAST_OPACITY_MS: f32 = 320.0;
 pub const TOAST_EXIT_MS: f32 = 220.0;
-pub const TOAST_SHEEN_MS: f32 = 900.0;
-pub const TOAST_MORPH_WIDTH_MS: f32 = 380.0;
 pub const TOAST_LINE_OUT_MS: f32 = 180.0;
 pub const TOAST_LINE_IN_DELAY_MS: f32 = 100.0;
 pub const TOAST_LINE_IN_END_MS: f32 = 400.0;
@@ -357,10 +351,6 @@ impl MotionConfig {
     #[allow(dead_code)]
     pub fn toast_spring(&self) -> Spring {
         Spring::new(TOAST_STIFFNESS, self.toast_damping)
-    }
-
-    pub fn toolbar_content_lag_ms(&self) -> f32 {
-        self.toolbar_lag_ms * (2.0 / 3.0)
     }
 
     pub fn accordion_collapse_ms(&self) -> f32 {

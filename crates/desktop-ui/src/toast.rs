@@ -45,7 +45,6 @@ pub(crate) struct ToastRequest {
     pub(crate) action: Option<ToastAction>,
     pub(crate) restored_label: Option<SharedString>,
     pub(crate) duration_ms: Option<f32>,
-    pub(crate) sheen: bool,
 }
 
 impl ToastRequest {
@@ -59,7 +58,6 @@ impl ToastRequest {
             action: None,
             restored_label: None,
             duration_ms: Some(duration),
-            sheen: tone == ToastTone::Done,
         }
     }
 
@@ -78,7 +76,6 @@ impl ToastRequest {
             }),
             restored_label: None,
             duration_ms: Some(5500.),
-            sheen: false,
         }
     }
 
@@ -98,7 +95,6 @@ impl ToastRequest {
             }),
             restored_label: Some(restored_label.into()),
             duration_ms: Some(5500.),
-            sheen: false,
         }
     }
 
@@ -110,7 +106,6 @@ impl ToastRequest {
             action: None,
             restored_label: None,
             duration_ms: None,
-            sheen: false,
         }
     }
 }
@@ -415,7 +410,6 @@ impl ToastOverlay {
             action,
             restored_label: None,
             duration_ms: Some(duration),
-            sheen: tone == ToastTone::Done,
         };
         if let Some(active) = self.active.as_ref()
             && active.exiting.is_none()
@@ -590,7 +584,6 @@ impl ToastOverlay {
                 action: None,
                 restored_label: None,
                 duration_ms: Some(1500.),
-                sheen: true,
             };
             self.morph_active(req, true, cx);
         } else {
@@ -1215,10 +1208,11 @@ mod tests {
 
         let undo = ToastRequest::undo("Reset", "Undo", "Restored", Rc::new(|_, _, _| {}));
         assert!(undo.duration_ms.unwrap_or(0.) >= 5000.0);
-        assert!(!undo.sheen);
+        assert_eq!(undo.kind, ToastKind::Action { undo: true });
 
         let status = ToastRequest::status("Copied", ToastTone::Done);
-        assert!(status.sheen);
+        assert_eq!(status.kind, ToastKind::Status(ToastTone::Done));
+        assert_eq!(status.duration_ms, Some(short_done));
     }
 
     #[test]

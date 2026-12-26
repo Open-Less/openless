@@ -349,10 +349,8 @@ async fn paused_target_survives_restart_and_disconnect_preserves_remote_bytes() 
         .is_err());
     assert_eq!(dav.object.lock().unwrap().reads, reads);
     assert_eq!(dav.writes(), (1, 1));
-    client.service.external_set_enabled(true).await.unwrap();
     client.service.shutdown().await;
     let reopened = client.reopen(&server);
-    assert!(reopened.external_sync_now().await.is_err());
     reopened
         .start(Arc::new(crate::TokioTaskSpawner))
         .await
@@ -361,7 +359,19 @@ async fn paused_target_survives_restart_and_disconnect_preserves_remote_bytes() 
     let status = reopened.external_status();
     assert!(status.locked && !status.remembered && !status.enabled);
     assert_eq!(dav.object.lock().unwrap().reads, reads);
-    reopened.external_set_enabled(true).await.unwrap();
+    let resumed = reopened.external_set_enabled(true).await.unwrap();
+    assert!(resumed.enabled && resumed.locked);
+    reopened.shutdown().await;
+
+    // Enabling persists independently of unlocking when the password isn't remembered.
+    let reopened = client.reopen(&server);
+    assert_eq!(
+        reopened.external_sync_now().await.unwrap_err().message,
+        "unlock_required"
+    );
+    let status = reopened.external_status();
+    assert!(status.locked && !status.remembered && status.enabled);
+    assert_eq!(dav.object.lock().unwrap().reads, reads);
     assert!(
         !reopened
             .external_unlock(PASSWORD.into(), false)

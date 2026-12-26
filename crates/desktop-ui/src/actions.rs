@@ -1037,9 +1037,10 @@ impl Workspace {
             });
         let close_guard_slot = crate::motion::Disclosure {
             id: ("dialog-close-guard", self.modal_id()).into(),
-            body: show_close_guard
-                .then(|| dialog.close_guard.as_ref())
-                .flatten()
+            body: dialog
+                .close_guard
+                .as_ref()
+                .filter(|_| show_close_guard)
                 .map(|guard| {
                     div().w_full().pt(dp(12.)).child(warning_banner(
                         p,

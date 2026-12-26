@@ -9,6 +9,7 @@ use openless_capsule::{
 pub(super) const CAPSULE_OPEN_OPACITY_MS: f32 = 110.;
 pub(super) const CAPSULE_OPEN_TRANSFORM_MS: f32 = 130.;
 pub(super) const CAPSULE_EXIT_MS: f32 = 120.;
+const _: () = assert!(CAPSULE_EXIT_MS <= crate::motion::TOOLBAR_EXIT_MS);
 pub(super) const CAPSULE_WIDTH_MS: f32 = 180.;
 pub(super) const CAPSULE_CONTENT_MS: f32 = 150.;
 pub(super) const CAPSULE_CONTROLS_MS: f32 = 130.;
@@ -249,7 +250,6 @@ mod tests {
         assert_eq!(tr.opacity.value(0.30), 1.0);
         assert!(tr.update(&leaving, 0.30, 68., None, false));
         let exit_end = 0.30 + f64::from(CAPSULE_EXIT_MS) * 0.001;
-        assert!(CAPSULE_EXIT_MS <= crate::motion::TOOLBAR_EXIT_MS);
         assert_eq!(tr.opacity.value(exit_end), 0.0);
         assert!(!tr.opacity.active(exit_end));
     }
