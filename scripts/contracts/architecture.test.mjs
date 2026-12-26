@@ -20,6 +20,7 @@ function unit(name, dependencies = [], extra = {}) {
 }
 
 const graph = (...packages) => checkDependencyGraph({ packages, workspace_default_members: [] });
+assert.throws(() => graph(unit('openless-core', [{ name: 'chrono', rename: 'clock' }])), /Jiff/);
 const domain = unit('openless-domain');
 const application = unit('openless-application', ['openless-domain']);
 graph(domain, application, unit('openless-core', ['openless-application']), unit('openless-desktop', ['openless-core']));
@@ -153,8 +154,15 @@ try {
   const outsideDir = mkdtempSync(join(tmpdir(), 'openless-outside-'));
   try {
     writeFileSync(join(outsideDir, 'evil.rs'), '');
-    symlinkSync(join(outsideDir, 'evil.rs'), join(tmpRepo, 'apps/desktop/src/evil.rs'));
-    assert.throws(() => checkRepository(['Cargo.lock', 'apps/desktop/src/evil.rs'], opts), /Symlink escapes/);
+    const dirLink = process.platform === 'win32' ? 'junction' : 'dir';
+    symlinkSync(outsideDir, join(tmpRepo, 'apps/desktop/src/outside'), dirLink);
+    assert.throws(() => checkRepository(['Cargo.lock', 'apps/desktop/src/outside'], opts), /Symlink escapes/);
+    symlinkSync(join(tmpRepo, 'crates/adapters-desktop/src'), join(tmpRepo, 'crates/desktop-ui/src/host'), dirLink);
+    assert.throws(() => checkRepository(['Cargo.lock', 'crates/desktop-ui/src/host'], opts), /crosses package/);
+    if (process.platform !== 'win32') {
+      symlinkSync(join(tmpRepo, 'platforms/macos/host/src/ok.rs'), join(tmpRepo, 'apps/desktop/src/foreign.rs'));
+      assert.throws(() => checkRepository(['Cargo.lock', 'apps/desktop/src/foreign.rs'], opts), /crosses package/);
+    }
   } finally {
     rmSync(outsideDir, { recursive: true, force: true });
   }

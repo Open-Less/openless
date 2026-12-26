@@ -1,5 +1,5 @@
 import { existsSync, lstatSync, readFileSync, realpathSync } from 'node:fs';
-import { dirname, isAbsolute, join, posix, relative, resolve } from 'node:path';
+import { dirname, isAbsolute, join, posix, relative, resolve, sep } from 'node:path';
 import { REPO_ROOT, detectHostPlatform, runCommand } from './context.mjs';
 
 const entryPoints = new Set([
@@ -147,19 +147,19 @@ function findOwningPackage(file, packageRoots) {
   return null;
 }
 
-function checkSymlinkWithinRoot(repoRoot, file) {
+// Git lists directory symlinks as single entries, without the suffix of
+// the source files reachable through them. Check ownership before filtering.
+function checkSourceLink(repoRoot, file, packageRoots) {
   const full = join(repoRoot, file);
-  let stat;
-  try { stat = lstatSync(full); } catch { return; }
-  if (!stat.isSymbolicLink()) return;
-  let realRoot, realTarget;
-  try {
-    realRoot = realpathSync(repoRoot);
-    realTarget = realpathSync(full);
-  } catch {
-    throw new Error('Broken symlink in repository: ' + file);
+  if (!lstatSync(full, { throwIfNoEntry: false })?.isSymbolicLink()) return;
+  const root = realpathSync(repoRoot);
+  const target = realpathSync(full);
+  if (!isWithinDir(root, target)) throw new Error('Symlink escapes repository root: ' + file);
+  const destination = relative(root, target).split(sep).join('/');
+  const owner = findOwningPackage(file, packageRoots);
+  if (file === 'Cargo.lock' || owner !== findOwningPackage(destination, packageRoots)) {
+    throw new Error('Symlink crosses package boundary: ' + file + ' -> ' + destination);
   }
-  if (!isWithinDir(realRoot, realTarget)) throw new Error('Symlink escapes repository root: ' + file);
 }
 
 // Cargo resolves package renames and workspace dependencies for us, including
@@ -186,6 +186,7 @@ export function checkDependencyGraph(metadata) {
       if (dep.kind !== 'dev' && innerLayers.has(pkg.name) && domainTech.has(dep.name)) {
         throw new Error('Inner layer depends on infrastructure: ' + edge);
       }
+      if (dep.name === 'chrono') throw new Error('Use Jiff and the stored timestamp contract: ' + edge);
       if (uiCrates.has(dep.name) && !uiAllowed.has(pkg.name)) {
         throw new Error('Non-UI package depends on UI framework: ' + edge);
       }
@@ -245,8 +246,7 @@ export function checkCoreBoundary(file, source) {
   const body = normalized === 'crates/core/src/lib.rs'
     ? code.replace(CORE_HOST_PROFILES_FIXTURE, '')
     : code;
-  PATH_ATTR_RE.lastIndex = 0;
-  if (PATH_ATTR_RE.test(body) || /\binclude\s*!\s*[(\[{]/.test(body)) {
+  if (new RegExp(PATH_ATTR_RE.source).test(body) || /\binclude\s*!\s*[(\[{]/.test(body)) {
     throw new Error('Core features must use their owning module directory: ' + normalized);
   }
 }
@@ -324,7 +324,7 @@ export function checkRepository(files, { repoRoot = REPO_ROOT, packageRoots = []
   if (locks.length !== 1 || locks[0] !== 'Cargo.lock') {
     throw new Error('Expected one product lockfile at the root, found ' + locks.join(', '));
   }
-  checkSymlinkWithinRoot(repoRoot, 'Cargo.lock');
+  checkSourceLink(repoRoot, 'Cargo.lock', packageRoots);
   const lock = readFileSync(join(repoRoot, 'Cargo.lock'), 'utf8');
   const names = [...lock.matchAll(/^name = "([^"]+)"\r?$/gm)].map(match => match[1]);
   for (const name of ['cpal', 'gpui', 'alsa-sys']) {
@@ -338,15 +338,14 @@ export function checkRepository(files, { repoRoot = REPO_ROOT, packageRoots = []
   let crossCrateTotal = 0;
   const crossCrateByOwner = new Map();
   for (const file of files) {
+    if (/^(apps|crates|platforms)\//.test(file)) checkSourceLink(repoRoot, file, packageRoots);
     if (/^apps\/ios\/(?:App|Keyboard)\/.*\.swift$/.test(file)) {
-      checkSymlinkWithinRoot(repoRoot, file);
       const source = readFileSync(join(repoRoot, file), 'utf8');
       if (/\.refreshable\b|\bUIRefreshControl\b|\bButton\s*\(\s*"(?:刷新|Refresh|立即同步|Sync now)"/.test(source)) {
         throw new Error('Use lifecycle and change events instead of manual refresh: ' + file);
       }
     }
     if (!file.endsWith('.rs') || /^(vendor|services)\//.test(file)) continue;
-    checkSymlinkWithinRoot(repoRoot, file);
     const result = checkSourceBoundaries(file, readFileSync(join(repoRoot, file), 'utf8'), { repoRoot, packageRoots });
     legacyPaths += result.legacyPaths;
     crossCrateTotal += result.crossCratePaths;
@@ -376,7 +375,7 @@ export function runArchitectureChecks({ dryRun = false, structuralOnly = false }
     const packageRoots = workspace.packages
       .map(pkg => ({ name: pkg.name, dir: relative(root, dirname(pkg.manifest_path)).replaceAll('\\', '/') }))
       .sort((a, b) => b.dir.length - a.dir.length);
-    checkRepository(files.stdout.split('\0').filter(file => file && existsSync(join(REPO_ROOT, file))), {
+    checkRepository(files.stdout.split('\0').filter(file => file && lstatSync(join(REPO_ROOT, file), { throwIfNoEntry: false })), {
       repoRoot: REPO_ROOT,
       packageRoots,
     });
