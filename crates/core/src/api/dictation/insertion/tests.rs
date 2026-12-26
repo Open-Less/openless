@@ -403,9 +403,9 @@ async fn streaming_final_writes_only_the_missing_tail() {
         "[insert-diagnostics] session_id={session_id} "
     ));
     for operation in [
-        "attempt=1 operation=stream chars=1",
-        "attempt=2 operation=tail chars=1",
-        "attempt=3 operation=finalize chars=0",
+        "attempt=1 operation=stream bytes=3",
+        "attempt=2 operation=tail bytes=3",
+        "attempt=3 operation=finalize bytes=0",
     ] {
         assert!(
             logs.iter().any(|line| line.contains(operation)),
@@ -475,7 +475,7 @@ async fn native_streaming_unavailable_keeps_one_final_delivery() {
         "[insert-diagnostics] session_id={session_id} "
     ));
     assert_eq!(logs.len(), 2);
-    assert!(logs[0].contains("attempt=1 operation=insert_final chars=10"));
+    assert!(logs[0].contains("attempt=1 operation=insert_final bytes=10"));
     assert!(logs[1].contains("attempt=1 operation=insert_final result=Ok(Inserted)"));
 }
 

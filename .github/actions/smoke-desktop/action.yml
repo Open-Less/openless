@@ -148,7 +148,7 @@ runs:
         control get_capsule_snapshot '{}'
         control sherpa_engine_status '{}'
         xdotool windowactivate --sync "$window"
-        for step in history:ctrl+2 dialog:ctrl+3,ctrl+n styles:Escape,ctrl+4 translation:ctrl+8 settings:ctrl+comma; do
+        for step in history:ctrl+2 dialog:ctrl+3,ctrl+n styles:Escape,ctrl+4 automatic-styles:ctrl+6 translation:ctrl+8 usage:ctrl+u settings:ctrl+comma; do
           IFS=, read -ra keys <<<"${step#*:}"
           xdotool key --delay 90 "${keys[@]}"
           sleep 0.5
@@ -158,7 +158,7 @@ runs:
           xdotool key --delay 80 ctrl+k
           xdotool type --delay 25 "${page#*:}"
           xdotool key Return
-          sleep 0.7
+          sleep 1
           capture "${page%%:*}"
         done
         xdotool key alt+F4

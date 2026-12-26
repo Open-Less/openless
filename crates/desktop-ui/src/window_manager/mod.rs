@@ -539,7 +539,8 @@ impl<T: Render> ToolWindow<T> {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::overlay_reusable;
+    use gpui::{px, size};
 
     #[test]
     fn overlay_reusable_requires_matching_display_size_and_scale() {
