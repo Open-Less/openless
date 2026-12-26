@@ -1,6 +1,9 @@
 #ifdef NDEBUG
 #undef NDEBUG
 #endif
+#ifdef _WIN32
+#include <windows.h>
+#endif
 #include "../src/tsf_session_state.h"
 
 #include <cassert>

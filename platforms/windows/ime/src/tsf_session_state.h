@@ -75,7 +75,8 @@ struct RequestIdentity {
 };
 
 struct EditExecutionState {
-  Clock::time_point deadline = Clock::time_point::max();
+  // Consumers can include the Windows SDK before this header.
+  Clock::time_point deadline = (Clock::time_point::max)();
   uint32_t generation = 0;
   uint32_t token = 0;
   EditOp op = EditOp::kCommit;
