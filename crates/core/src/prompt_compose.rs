@@ -13,7 +13,7 @@
 //!   isolation guard, and the target payload (`<speech>`, `<selected_text>`,
 //!   or audio trigger) with output-only anchor.
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 
 use crate::prompts;
 use crate::shared_types::{ChineseScriptPreference, OutputLanguagePreference};
@@ -80,6 +80,7 @@ const MAX_SCENE_INLINE_CHARS: usize = 640;
 const RECENT_ENVELOPE_TAGS: &[&str] = &[
     "recent",
     "glossary",
+    "glossary_extra",
     "document",
     "speech",
     "selected_text",
@@ -304,6 +305,11 @@ pub fn compile_dictation_prompt(req: &PromptCompileRequest<'_>) -> CompiledPromp
         ),
         PromptInputKind::EditPlan | PromptInputKind::DirectSystem => unreachable!(),
     };
+    let target_block = if req.input_text.contains('<') && req.input_text.contains('_') {
+        prompts::escape_xml_envelope(&target_block, "glossary_extra")
+    } else {
+        target_block
+    };
     user_parts.push(target_block);
 
     if req.input_kind == PromptInputKind::SpeechTranscript {
@@ -337,17 +343,44 @@ fn strip_style_boilerplate(style_prompt: &str, materials_marker: &str) -> String
     lines.join("\n").trim().to_string()
 }
 
+fn spelling_rank(word: &str) -> (bool, &str) {
+    let mixed = word.chars().any(char::is_uppercase) && word.chars().any(char::is_lowercase);
+    (!mixed, word)
+}
+
+// The largest retained key can only decrease once full. Discarded keys never
+// re-enter, so neither a full sort nor an unbounded set of seen terms is needed.
+fn bounded_glossary(
+    words: &[String],
+    eligible: impl Fn(&str, &str) -> bool,
+) -> Vec<String> {
+    let mut kept = BTreeMap::<String, &str>::new();
+    for word in words.iter().map(|w| w.trim()).filter(|w| !w.is_empty()) {
+        let key = word.to_lowercase();
+        if kept.len() == MAX_GLOSSARY_ENTRIES
+            && kept.last_key_value().is_some_and(|(last, _)| &key > last)
+        {
+            continue;
+        }
+        if !eligible(&key, word) {
+            continue;
+        }
+        if let Some(previous) = kept.get_mut(&key) {
+            if spelling_rank(word) < spelling_rank(previous) {
+                *previous = word;
+            }
+        } else {
+            if kept.len() == MAX_GLOSSARY_ENTRIES {
+                kept.pop_last();
+            }
+            kept.insert(key, word);
+        }
+    }
+    kept.into_values().map(str::to_owned).collect()
+}
+
 fn static_sorted_glossary(all_hotwords: &[String]) -> Vec<String> {
-    let mut keyed: Vec<(String, &str)> = all_hotwords
-        .iter()
-        .map(|h| h.trim())
-        .filter(|h| !h.is_empty())
-        .map(|h| (h.to_lowercase(), h))
-        .collect();
-    keyed.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(b.1)));
-    keyed.dedup_by(|a, b| a.0 == b.0);
-    keyed.truncate(MAX_GLOSSARY_ENTRIES);
-    keyed.into_iter().map(|(_, raw)| raw.to_owned()).collect()
+    bounded_glossary(all_hotwords, |_, _| true)
 }
 
 fn select_matched_overflow_hotwords(
@@ -357,18 +390,6 @@ fn select_matched_overflow_hotwords(
     cursor_before: &str,
     cursor_after: &str,
 ) -> Vec<String> {
-    let mut keyed: Vec<(String, &str)> = all_hotwords
-        .iter()
-        .map(|h| h.trim())
-        .filter(|h| !h.is_empty())
-        .map(|h| (h.to_lowercase(), h))
-        .filter(|(lower, _)| !static_set.contains(lower))
-        .collect();
-    if keyed.is_empty() {
-        return Vec::new();
-    }
-    keyed.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(b.1)));
-    keyed.dedup_by(|a, b| a.0 == b.0);
     let before_tail: String = cursor_before
         .chars()
         .rev()
@@ -381,12 +402,10 @@ fn select_matched_overflow_hotwords(
     let match_window = format!("{input_text} {before_tail} {after_head}");
     let lower_window = match_window.to_lowercase();
     let ascii_tokens = extract_ascii_tokens(&match_window);
-    keyed
-        .into_iter()
-        .filter(|(_, hw)| hotword_matches_window(hw, &match_window, &lower_window, &ascii_tokens))
-        .take(MAX_GLOSSARY_ENTRIES)
-        .map(|(_, hw)| hw.to_owned())
-        .collect()
+    bounded_glossary(all_hotwords, |key, word| {
+        !static_set.contains(key)
+            && hotword_matches_window(word, &match_window, &lower_window, &ascii_tokens)
+    })
 }
 
 /// Use only matching terms for selected text. For speech, retain a bounded glossary
@@ -504,6 +523,10 @@ fn hotword_matches_window(
             } else {
                 2
             };
+            // Both normalized strings are ASCII. Length alone can rule out an edit match.
+            if tok.len().abs_diff(hw_norm.len()) > max_d {
+                continue;
+            }
             let tok_chars: Vec<char> = tok.chars().collect();
             if openless_domain::polish::bounded_levenshtein(&tok_chars, &hw_chars, max_d).is_some()
             {

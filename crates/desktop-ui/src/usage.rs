@@ -65,7 +65,9 @@ fn format_reported_metric(sum: u128, reported_calls: usize) -> String {
 fn format_hit_rate(metrics: &UsageMetrics) -> String {
     metrics
         .hit_rate_percent()
-        .map_or_else(|| "—".into(), |rate| format!("{rate:.1}%"))
+        .map_or_else(|| "—".into(), |rate| {
+            if rate > 0.0 && rate < 0.1 { "<0.1%".into() } else { format!("{rate:.1}%") }
+        })
 }
 
 fn format_covered_tokens(metrics: &UsageMetrics) -> Option<String> {
@@ -1231,6 +1233,11 @@ mod tests {
             .is_empty()
         );
 
+        let mut sparse = sample_record(ServicePurpose::DictationPostprocess, ServiceKind::Llm);
+        sparse.input_tokens = Some(10_000);
+        sparse.cached_input_tokens = Some(1);
+        let low = aggregate_usage(&[sparse], &UsageFilter::default());
+        assert_eq!(format_hit_rate(&low.totals), "<0.1%");
         let mut legacy = sample_record(ServicePurpose::DictationPostprocess, ServiceKind::Llm);
         legacy.input_accounting = None;
         let legacy_summary = aggregate_usage(&[legacy], &UsageFilter::default());

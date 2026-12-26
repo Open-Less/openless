@@ -328,9 +328,13 @@ impl Fixture {
                             mime = "text/event-stream";
                             let request: Value = serde_json::from_slice(&data[end..end+length]).unwrap();
                             let mut state = state.lock().unwrap(); state.requests.push(request);
-                            let terminal = if state.inference_error { "data: {\"type\":\"response.failed\",\"response\":{\"error\":{\"code\":\"subscription_sharing_usage_limit_exceeded\",\"param\":\"model\"}}}\r\n\r\n" }
+                            let terminal = if state.inference_error { "data: {\"type\":\"response.failed\",\"response\":{\"usage\":{\"input_tokens\":30,\"input_tokens_details\":{\"cached_tokens\":12}},\"error\":{\"code\":\"subscription_sharing_usage_limit_exceeded\",\"param\":\"model\"}}}\r\n\r\n" }
                                 else if state.incomplete { "" } else { "data: {\"type\":\"response.completed\",\"response\":{\"status\":\"completed\"}}\r\n\r\n" };
-                            format!("data: {{\"type\":\"response.output_text.delta\",\"delta\":\"你好🙂\"}}\r\n\r\n{terminal}")
+                            if state.inference_error {
+                                terminal.to_owned()
+                            } else {
+                                format!("data: {{\"type\":\"response.output_text.delta\",\"delta\":\"你好🙂\"}}\r\n\r\n{terminal}")
+                            }
                         }
                         _ => { status = 404; "{}".into() }
                     };
@@ -604,11 +608,12 @@ async fn siwc_catalog_and_full_sse_lifecycle_use_the_account_token() {
         other => panic!("{other}"),
     }
     f.state.lock().unwrap().inference_error = true;
-    let failure = access
-        .infer(&body, timeouts, |_| {}, || false)
-        .await
-        .unwrap_err();
-    match failure {
+    let (result, usage) = access
+        .infer_with_usage(&body, timeouts, |_| panic!("unexpected delta"), || false)
+        .await;
+    assert_eq!(usage.input, Some(30));
+    assert_eq!(usage.cached_input, Some(12));
+    match result.unwrap_err() {
         crate::polish::LLMError::Siwc(e) => {
             assert_eq!(e.code, "subscription_sharing_usage_limit_exceeded");
             assert_eq!(e.request_id.as_deref(), Some("req_fixture"));

@@ -202,6 +202,7 @@ pub(crate) async fn build_omni_provider_with_task_spawner(
             .map_err(crate::polish::LLMError::into_backend)?;
     }
     let provider = crate::omni::OmniProvider::with_task_spawner(config, task_spawner)
+        .with_cache_channel(provider_id)
         .with_transcription_hints(&context.polish.working_languages, &context.polish.hotwords);
     validate_omni_context(&provider, context)?;
     Ok(provider)

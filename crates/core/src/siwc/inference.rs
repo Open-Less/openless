@@ -105,7 +105,9 @@ impl SiwcAccess {
                 };
                 events.push(&chunk)?;
                 loop {
-                    let event = match events.next() {
+                    let next = events.next();
+                    reported = events.reported_tokens();
+                    let event = match next {
                         Err(LLMError::Siwc(failure)) => {
                             let failure = failure.with_http_context(status, request_id.as_deref());
                             self.record_error(failure.clone())
@@ -115,7 +117,6 @@ impl SiwcAccess {
                         }
                         other => other?,
                     };
-                    reported = events.reported_tokens();
                     let Some(event) = event else {
                         break;
                     };

@@ -1872,7 +1872,6 @@ impl CodexOAuthLLMProvider {
                 while let Some(idx) = buffer.find("\n\n") {
                     let event = buffer[..idx].to_string();
                     buffer.drain(..idx + 2);
-                    observe_codex_sse_usage(&event, &mut reported);
                     saw_reasoning |= crate::llm_protocol::inline_thinking_only(&full_text);
                     let has_prior_text = !clean_polish_output(&full_text).trim().is_empty()
                         || !final_text.trim().is_empty();
@@ -1881,6 +1880,7 @@ impl CodexOAuthLLMProvider {
                         &mut completed,
                         &mut saw_reasoning,
                         has_prior_text,
+                        &mut reported,
                     )?;
                     handle_codex_sse_event(
                         &event,
@@ -1894,7 +1894,6 @@ impl CodexOAuthLLMProvider {
             if !cancelled {
                 finish_utf8_sse_chunks(&mut buffer, &mut utf8_pending)?;
                 if !buffer.trim().is_empty() {
-                    observe_codex_sse_usage(&buffer, &mut reported);
                     saw_reasoning |= crate::llm_protocol::inline_thinking_only(&full_text);
                     let has_prior_text = !clean_polish_output(&full_text).trim().is_empty()
                         || !final_text.trim().is_empty();
@@ -1903,6 +1902,7 @@ impl CodexOAuthLLMProvider {
                         &mut completed,
                         &mut saw_reasoning,
                         has_prior_text,
+                        &mut reported,
                     )?;
                     if completed {
                         handle_codex_sse_event(
@@ -2193,9 +2193,13 @@ fn validate_codex_completion(
     completed: &mut bool,
     saw_reasoning: &mut bool,
     has_prior_text: bool,
+    reported: &mut crate::usage_ledger::ReportedTokens,
 ) -> Result<(), LLMError> {
     for data in event.lines().filter_map(|line| line.strip_prefix("data:")) {
         if let Ok(value) = serde_json::from_str::<Value>(data.trim()) {
+            if let Some(tokens) = crate::usage_ledger::ReportedTokens::from_response(&value) {
+                reported.merge_report(tokens);
+            }
             *saw_reasoning |= codex_event_has_reasoning(&value);
             match value["type"].as_str().unwrap_or_default() {
                 "response.failed" | "error" => {
@@ -2232,26 +2236,6 @@ fn validate_codex_completion(
     Ok(())
 }
 
-fn observe_codex_sse_usage(event: &str, reported: &mut crate::usage_ledger::ReportedTokens) {
-    for line in event.lines() {
-        let Some(payload) = line
-            .strip_prefix("data: ")
-            .or_else(|| line.strip_prefix("data:"))
-        else {
-            continue;
-        };
-        let payload = payload.trim();
-        if payload.is_empty() || payload == "[DONE]" {
-            continue;
-        }
-        if let Ok(value) = serde_json::from_str::<Value>(payload) {
-            if let Some(tokens) = crate::usage_ledger::ReportedTokens::from_response(&value) {
-                reported.merge_report(tokens);
-            }
-        }
-    }
-}
-
 fn handle_codex_sse_event<F>(
     event: &str,
     full_text: &mut String,
@@ -2274,11 +2258,8 @@ fn handle_codex_sse_event<F>(
         }
         let v: Value = match serde_json::from_str(payload) {
             Ok(v) => v,
-            Err(e) => {
-                log::warn!(
-                    "[llm] codex SSE parse skip: {e}; payload preview: {}",
-                    safe_str_slice(payload, 80)
-                );
+            Err(_) => {
+                log::warn!("[llm] invalid Codex SSE JSON");
                 continue;
             }
         };
@@ -4385,16 +4366,39 @@ mod tests {
     }
 
     #[test]
+    fn codex_validation_keeps_failed_usage_without_counting_repeated_reports() {
+        let mut reported = crate::usage_ledger::ReportedTokens::default();
+        let mut completed = false;
+        let mut reasoning = false;
+        let mut consume = |event| {
+            validate_codex_completion(event, &mut completed, &mut reasoning, false, &mut reported)
+        };
+        consume(r#"data: {"type":"response.output_text.delta","delta":"usage"}"#).unwrap();
+        consume(r#"data: {"usage":{"input_tokens":30}}"#).unwrap();
+        assert!(consume(
+            r#"data: {"type":"response.failed","response":{"usage":{"input_tokens":30,"input_tokens_details":{"cached_tokens":12}}}}"#
+        )
+        .is_err());
+        assert_eq!(reported.input, Some(30));
+        assert_eq!(reported.cached_input, Some(12));
+        assert_eq!(reported.output, None);
+        assert!(!completed);
+    }
+
+    #[test]
     fn codex_validation_distinguishes_reasoning_exhaustion() {
         let mut completed = false;
         let mut saw_reasoning = false;
+        let mut reported = crate::usage_ledger::ReportedTokens::default();
         let err = validate_codex_completion(
             "data: {\"type\":\"response.incomplete\",\"response\":{\"status\":\"incomplete\",\"output\":[{\"type\":\"reasoning\",\"summary\":\"secret\"}],\"usage\":{\"output_tokens_details\":{\"reasoning_tokens\":32}}}}\n\n",
             &mut completed,
             &mut saw_reasoning,
             false,
+            &mut reported,
         )
         .unwrap_err();
+        assert_eq!(reported.reasoning, Some(32));
         assert!(!completed);
         assert!(saw_reasoning);
         assert_eq!(
