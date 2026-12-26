@@ -209,6 +209,13 @@ jobs:
       - name: Test LocalSpeech SwiftPM package
         run: swift test --package-path apps/ios/Packages/LocalSpeech
 
+      - name: Exercise Core cancellation, credential redirects and audio segmentation on Apple hosts
+        run: |
+          cargo test --locked -p openless-core --lib -- \
+            recording_snapshot_revoked_while_provider_credentials_wait_never_dispatches_old_documents \
+            async_policy_request_does_not_follow_redirects_with_credentials \
+            seventy_three_seconds_rotates_at_fifty_and_keeps_the_tail
+
       - name: Run iOS host, SwiftPM, prediction and audio checks
         run: node scripts/cicd/cli.mjs check ios --skip-core-tests
 
@@ -465,6 +472,13 @@ jobs:
       - name: Test shared Core and ask host
         working-directory: .
         run: cargo test --locked -p openless-core -p openless-ask-host
+
+      - name: Verify V2 clients against the pinned sync server
+        run: |
+          git submodule update --init -- services/cloud-sync
+          (cd services/cloud-sync && cargo build --release --locked --target-dir target)
+          cargo test --locked -p openless-sync-protocol -p openless-sync-client
+          cargo test --locked -p openless-sync-client --lib service_tests:: -- --ignored
 
       - uses: ./.github/actions/save-rust-target-cache
         with:
