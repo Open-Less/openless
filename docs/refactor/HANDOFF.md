@@ -30,3 +30,7 @@
 - iOS 共享逻辑用 `swift test --package-path apps/ios/Packages/OpenLessShared`。解开未签名 IPA 后用 `python3 apps/ios/scripts/validate-product.py --unsigned-device Payload/OpenLess.app` 验证结构。签名权限、安装和键盘手感需要额外设备证据。
 - Linux 使用带有隔离 Secret Service 的环境。按 [CI](../../.github/workflows/ci.yml) 安装依赖后执行 `cargo test --locked -p openless-linux-host --lib private_wallet_roundtrip -- --ignored --nocapture`。`restore_omni_channels_without_an_active_item_roundtrips_after_reload` 是常规用例，去掉 `--ignored` 才能运行。构建 `openless-linux-desktop` 后将生成的 `openless` 可执行文件路径传给[桌面听写脚本](../../platforms/linux/scripts/test-desktop-dictation.sh)。
 - 工程门禁用 `./build check contracts` 和 `./build check arch`。四端环境和验收见[构建指南](../development/building.zh.md)及[任务池](TASK_POOL.md)。
+
+## Phase 4 交付状态
+
+当前本地 HEAD 为 7f3d6cce1bbe8c3f4adde55c20ad7e6af82cc9bc。未推送、未合并、未发布。最终源码归档为 Source/OpenLess-7f3d6cce1b.tar.gz，其 SOURCE-7f3d6cce1b.json 和两个服务 bundle 位于同一交付目录。Linux DEB、Windows NSIS、macOS DMG 均有独立 VM 证据。iOS 播放器修复已有本机严格测试和跨模型复审，新的 iOS 云构建仍需回传并核验未签名 IPA。Windows WINFULL10 的预灌满管道补测也仍在等待，不能用先前 PeekNamedPipe=-1 的结果替代。
