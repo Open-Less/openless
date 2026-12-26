@@ -33,4 +33,4 @@
 
 ## Phase 4 交付状态
 
-当前本地 HEAD 为 7f3d6cce1bbe8c3f4adde55c20ad7e6af82cc9bc。未推送、未合并、未发布。最终源码归档为 Source/OpenLess-7f3d6cce1b.tar.gz，其 SOURCE-7f3d6cce1b.json 和两个服务 bundle 位于同一交付目录。Linux DEB、Windows NSIS、macOS DMG 均有独立 VM 证据。iOS 播放器修复已有本机严格测试和跨模型复审，新的 iOS 云构建仍需回传并核验未签名 IPA。Windows WINFULL10 的预灌满管道补测已通过，证据在 Verification/Final/Windows-WINFULL10.txt。
+当前本地 HEAD 为 7f3d6cce1bbe8c3f4adde55c20ad7e6af82cc9bc。未推送、未合并、未发布。最终源码归档为 Source/OpenLess-7f3d6cce1b.tar.gz，其 SOURCE-7f3d6cce1b.json 和两个服务 bundle 位于同一交付目录。Linux DEB、Windows NSIS、macOS DMG 均有独立 VM 证据。iOS 播放器修复已有本机严格测试和跨模型复审。新的未签名 IPA 已回传并核验，构建中的 3 个 Core 环境测试失败和签名/设备缺口已记录在 Verification/Final。Windows WINFULL10 的预灌满管道补测已通过，证据在 Verification/Final/Windows-WINFULL10.txt。
