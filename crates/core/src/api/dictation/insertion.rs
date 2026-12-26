@@ -176,12 +176,11 @@ impl ActiveTextInsertion {
     fn begin_insert_attempt(&self, operation: &str, text: &str) -> u64 {
         let attempt = self.insert_attempts.fetch_add(1, Ordering::Relaxed) + 1;
         log::info!(
-            "[insert-diagnostics] session_id={} attempt={} operation={} chars={} hash={}",
+            "[insert-diagnostics] session_id={} attempt={} operation={} bytes={}",
             self.session_id,
             attempt,
             operation,
-            text.chars().count(),
-            crate::output_cleaning::privacy_text_hash(text),
+            text.len(),
         );
         attempt
     }
@@ -283,11 +282,7 @@ impl ActiveTextInsertion {
                 delta
             };
             let expected = delta.chars().count();
-            let result = if delta.is_empty() {
-                Ok(crate::ports::InsertWriteResult { written_chars: 0 })
-            } else {
-                self.write_text(delta.clone(), "stream").await
-            };
+            let result = self.write_text(delta.clone(), "stream").await;
             let mut state = self.state.lock().expect("text insertion lock poisoned");
             match result {
                 Ok(result) if result.written_chars >= expected => {
@@ -513,9 +508,9 @@ impl ActiveTextInsertion {
         match reconciliation {
             FinalReconciliation::InsertFinal(text) => {
                 let outcome = self.finish_platform(text).await?;
-                if eligible_for_auto_enter
-                    && matches!(outcome, InsertOutcome::Inserted | InsertOutcome::PasteSent)
-                {
+                // A posted shortcut is not a receipt from the editor. Sending Return
+                // in that state could submit a draft that predates this session.
+                if eligible_for_auto_enter && outcome == InsertOutcome::Inserted {
                     self.maybe_send_post_insert_return(&session_still_current)
                         .await;
                 }

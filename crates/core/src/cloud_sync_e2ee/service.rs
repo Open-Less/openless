@@ -178,8 +178,16 @@ struct Shared {
     auto_started: AtomicBool,
     shutdown: AtomicBool,
     auto_suspended: AtomicBool,
+    quarantined: AtomicBool,
+    #[cfg(test)]
+    external_idle: tokio::sync::Notify,
+    #[cfg(test)]
+    external_timing: std::sync::OnceLock<(Duration, Duration)>,
     sequence: AtomicU64,
     wake: tokio::sync::Notify,
+    external_foreground: tokio::sync::Notify,
+    external_stops: AtomicU64,
+    external_schedule: tokio::sync::Notify,
     #[cfg(test)]
     runtime_release_count: AtomicU64,
 }
@@ -217,8 +225,16 @@ impl EncryptedSyncService {
             auto_started: AtomicBool::new(false),
             shutdown: AtomicBool::new(false),
             auto_suspended: AtomicBool::new(false),
+            quarantined: AtomicBool::new(false),
+            #[cfg(test)]
+            external_idle: tokio::sync::Notify::new(),
+            #[cfg(test)]
+            external_timing: std::sync::OnceLock::new(),
             sequence: AtomicU64::new(0),
             wake: tokio::sync::Notify::new(),
+            external_foreground: tokio::sync::Notify::new(),
+            external_stops: AtomicU64::new(0),
+            external_schedule: tokio::sync::Notify::new(),
             #[cfg(test)]
             runtime_release_count: AtomicU64::new(0),
         }))

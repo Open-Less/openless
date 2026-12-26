@@ -292,6 +292,20 @@ jobs:
           [ -n "$SMOKE_FLAG" ] && args+=("$SMOKE_FLAG")
           node scripts/cicd/cli.mjs "${args[@]}"
 
+      - name: Measure release UI rendering and capsule reuse on an isolated Mac
+        if: >-
+          inputs.smoke && matrix.arch == 'aarch64' && runner.environment == 'github-hosted' &&
+          needs.plan.outputs.cache_only != 'true' && needs.plan.outputs.mode == 'release'
+        timeout-minutes: 20
+        env:
+          CARGO_TARGET_DIR: ${{ github.workspace }}/apps/desktop/target
+          MACOSX_DEPLOYMENT_TARGET: '14.0'
+          OPENLESS_BUILD_ID: ${{ needs.plan.outputs.source_sha }}
+        run: |
+          set -euo pipefail
+          cargo build --locked --release -p openless-desktop --features perf-bench --example gpui_bench
+          /usr/bin/time -l "$CARGO_TARGET_DIR/release/examples/gpui_bench"
+
       - uses: ./.github/actions/save-rust-target-cache
         with:
           hit: ${{ steps.rust.outputs.target-cache-hit }}
@@ -635,3 +649,17 @@ jobs:
           bash platforms/linux/scripts/test-desktop-dictation.sh /usr/bin/openless
           sudo apt-get remove -y openless
           test ! -e /usr/bin/openless
+
+      - name: Measure synthetic dictation tokens against the Beta.3 source
+        timeout-minutes: 4
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get -o Acquire::Retries=3 install -y --no-install-recommends python3-pip python3-requests
+          qa=scripts/cicd/lib/acceptance
+          curl -fsSL --retry 3 --max-time 30 -o "$RUNNER_TEMP/beta3-prompts.rs" \
+            https://raw.githubusercontent.com/Open-Less/openless/70f6ca08393d30f78e549a96101a720b715ebf51/crates/core/src/prompts.rs
+          /usr/bin/python3 -m pip install --disable-pip-version-check --quiet --only-binary=:all: \
+            --require-hashes --no-deps --target "$RUNNER_TEMP/tokenizer" -r "$qa/tokenizer-requirements.txt"
+          PYTHONPATH="$RUNNER_TEMP/tokenizer" TIKTOKEN_CACHE_DIR="$RUNNER_TEMP/tokenizer-cache" \
+            /usr/bin/python3 "$qa/prompt-budget.py" "$RUNNER_TEMP/beta3-prompts.rs"

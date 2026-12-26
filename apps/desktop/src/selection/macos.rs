@@ -74,7 +74,7 @@ pub(crate) fn capture_selection_insertion_target() -> SelectionInsertionTarget {
                 newly_enabled_ax = macos_ax::ensure_app_accessibility(pid);
             }
         }
-        let mut element = macos_ax::capture_focused_element();
+        let mut element = front_app_pid.and_then(macos_ax::capture_app_focus);
         if newly_enabled_ax
             && (element.is_none()
                 || element
@@ -82,7 +82,7 @@ pub(crate) fn capture_selection_insertion_target() -> SelectionInsertionTarget {
                     .is_some_and(|el| el.role().as_deref() == Some("AXWindow")))
         {
             std::thread::sleep(Duration::from_millis(40));
-            element = macos_ax::capture_focused_element();
+            element = front_app_pid.and_then(macos_ax::capture_app_focus);
         }
         let ax_window = element.as_ref().and_then(|element| element.window());
         let (_, read_only_target) = macos_ax::field_restrictions(element.as_deref());
@@ -843,6 +843,22 @@ fn selection_text_matches(expected: &str, actual: Option<&str>) -> bool {
     actual.is_some_and(|actual| actual == expected)
 }
 
+fn resolve_front_focus<T>(
+    pid: i32,
+    read: impl Fn(bool) -> Option<(i32, T)>,
+    global_allowed: impl FnOnce() -> bool,
+    front: impl Fn() -> Option<i32>,
+) -> Option<T> {
+    let (owner, element) = read(false).or_else(|| {
+        if front() == Some(pid) && global_allowed() {
+            read(true)
+        } else {
+            None
+        }
+    })?;
+    (owner == pid && front() == Some(pid)).then_some(element)
+}
+
 mod macos_ax {
     use std::ffi::{c_void, CStr};
     use std::os::raw::c_char;
@@ -1078,97 +1094,62 @@ mod macos_ax {
             }
         }
     }
+    // Per-app access can expose a target through its application element
+    // while the system-wide focus query is unavailable. Do not ask for global
+    // access, or fall back to another process if the front app has changed.
     pub(super) fn capture_focused_element() -> Option<std::sync::Arc<FocusedElement>> {
-        unsafe {
-            let system = AXUIElementCreateSystemWide();
-            if system.is_null() {
+        capture_app_focus(super::current_front_app_pid()?)
+    }
+
+    pub(super) fn capture_app_focus(pid: i32) -> Option<std::sync::Arc<FocusedElement>> {
+        let bundle = super::bundle_id_for_pid(pid);
+        if !crate::permissions::accessibility_allows(bundle.as_deref()) {
+            return None;
+        }
+        let read = |global| unsafe {
+            let root = if global {
+                AXUIElementCreateSystemWide()
+            } else {
+                AXUIElementCreateApplication(pid)
+            };
+            if root.is_null() {
                 return None;
             }
-            AXUIElementSetMessagingTimeout(system, 0.2);
-            let element = element_attribute(system, b"AXFocusedUIElement\0");
-            CFRelease(system as CFTypeRef);
-            element.map(|element| std::sync::Arc::new(FocusedElement(element as usize)))
-        }
+            AXUIElementSetMessagingTimeout(root, 0.2);
+            let focused = element_attribute(root, b"AXFocusedUIElement\0");
+            CFRelease(root as CFTypeRef);
+            let elem = FocusedElement(focused? as usize);
+            let mut owner = 0;
+            if AXUIElementGetPid(elem.raw() as AxUiElementRef, &mut owner) != AX_ERROR_SUCCESS {
+                return None;
+            }
+            Some((owner, elem))
+        };
+        super::resolve_front_focus(
+            pid,
+            read,
+            || crate::permissions::accessibility_allows(None),
+            super::current_front_app_pid,
+        )
+        .map(std::sync::Arc::new)
     }
 
     pub fn read_selected_text() -> Option<String> {
         if crate::insertion::unicode_keystroke::is_secure_input_enabled() {
             return None;
         }
-        unsafe {
-            let system = AXUIElementCreateSystemWide();
-            if system.is_null() {
-                return None;
-            }
-            AXUIElementSetMessagingTimeout(system, 0.2);
-            let focused_attr =
-                cfstring_from_static(b"AXFocusedUIElement\0").unwrap_or(std::ptr::null());
-            let selected_attr =
-                cfstring_from_static(b"AXSelectedText\0").unwrap_or(std::ptr::null());
-            if focused_attr.is_null() || selected_attr.is_null() {
-                if !system.is_null() {
-                    CFRelease(system as CFTypeRef);
-                }
-                if !focused_attr.is_null() {
-                    CFRelease(focused_attr);
-                }
-                if !selected_attr.is_null() {
-                    CFRelease(selected_attr);
-                }
-                return None;
-            }
-
-            let mut focused: CFTypeRef = std::ptr::null();
-            let err = AXUIElementCopyAttributeValue(system, focused_attr, &mut focused);
-            CFRelease(system as CFTypeRef);
-            CFRelease(focused_attr);
-            if err != AX_ERROR_SUCCESS
-                || focused.is_null()
-                || CFGetTypeID(focused) != AXUIElementGetTypeID()
-            {
-                if !focused.is_null() {
-                    CFRelease(focused);
-                }
-                CFRelease(selected_attr);
-                return None;
-            }
-            AXUIElementSetMessagingTimeout(focused as AxUiElementRef, 0.2);
-            if [b"AXRole\0".as_slice(), b"AXSubrole\0".as_slice()]
-                .iter()
-                .any(|name| {
-                    string_attribute(focused as AxUiElementRef, name).as_deref()
-                        == Some("AXSecureTextField")
-                })
-            {
-                CFRelease(focused);
-                CFRelease(selected_attr);
-                return None;
-            }
-
-            let mut selected: CFTypeRef = std::ptr::null();
-            let err2 = AXUIElementCopyAttributeValue(
-                focused as AxUiElementRef,
-                selected_attr,
-                &mut selected,
-            );
-            CFRelease(selected_attr);
-            if err2 == AX_ERROR_SUCCESS && !selected.is_null() {
-                let result = if CFGetTypeID(selected) == CFStringGetTypeID() {
-                    cfstring_to_rust(selected)
-                } else {
-                    None
-                };
-                CFRelease(selected);
-                if result.as_deref().is_some_and(|text| !text.is_empty()) {
-                    CFRelease(focused);
-                    return result;
-                }
-            }
-
-            let range_result = read_selected_text_via_range(focused as AxUiElementRef);
-            CFRelease(focused);
-            range_result
+        let focused = capture_focused_element()?;
+        if field_restrictions(Some(&focused)).0 {
+            return None;
         }
+        let raw = focused.raw() as AxUiElementRef;
+        let result = unsafe {
+            string_attribute(raw, b"AXSelectedText\0")
+                .filter(|text| !text.is_empty())
+                .or_else(|| read_selected_text_via_range(raw))
+        }?;
+        (focused.is_current() && !crate::insertion::unicode_keystroke::is_secure_input_enabled())
+            .then_some(result)
     }
 
     unsafe fn read_selected_text_via_range(focused: AxUiElementRef) -> Option<String> {
@@ -1546,6 +1527,52 @@ pub(crate) fn current_front_app_pid() -> Option<i32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn per_app_focus_precedes_global_queries_and_never_crosses_processes() {
+        let scoped = resolve_front_focus(
+            42,
+            |global| {
+                assert!(!global);
+                Some((42, "app"))
+            },
+            || panic!("global access is unnecessary"),
+            || Some(42),
+        );
+        assert_eq!(scoped, Some("app"));
+        for (global, foreground, owner, expected) in [
+            (false, 42, 42, None),
+            (true, 42, 42, Some("global")),
+            (true, 42, 43, None),
+            (true, 43, 42, None),
+        ] {
+            assert_eq!(
+                resolve_front_focus(
+                    42,
+                    |system| {
+                        if system {
+                            assert!(global && foreground == 42);
+                        }
+                        system.then_some((owner, "global"))
+                    },
+                    || global,
+                    || Some(foreground),
+                ),
+                expected,
+            );
+        }
+        for (owner, front) in [(43, Some(42)), (42, Some(43)), (42, None)] {
+            assert_eq!(
+                resolve_front_focus(
+                    42,
+                    |_| Some((owner, "stale")),
+                    || panic!("a mismatched app must stop the query"),
+                    || front,
+                ),
+                None,
+            );
+        }
+    }
 
     #[test]
     fn final_selection_check_requires_the_original_text() {

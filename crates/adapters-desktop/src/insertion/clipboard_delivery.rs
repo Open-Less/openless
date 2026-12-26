@@ -52,6 +52,15 @@ pub trait ClipboardDelivery {
         Ok((snapshot, rev))
     }
 
+    /// Paste writes may clear the clipboard before publishing their payload.
+    fn requires_rollback_snapshot(&self) -> bool {
+        false
+    }
+
+    /// A write can fail after the OS accepted a destructive clear. Only an exact
+    /// native ownership receipt authorizes replacing that failed write.
+    fn take_owned_failed_clear(&mut self) -> Option<u64> { None }
+
     /// Only backends that implement this operation may return an Items backup.
     fn restore_items(
         &mut self,
@@ -259,23 +268,36 @@ pub(crate) fn restore_snapshot(
 ) {
     match snapshot {
         ClipboardSnapshot::Text(previous) => {
-            if let Err(error) =
-                clipboard.write_text_with_intent(previous, Some(expected), WriteIntent::Restore)
+            if clipboard
+                .write_text_with_intent(previous, Some(expected), WriteIntent::Restore)
+                .is_err()
             {
-                log::warn!("[insertion] clipboard restore failed: {error}");
+                log::warn!("[insertion] clipboard restore failed");
             }
         }
         ClipboardSnapshot::Empty => {
-            if let Err(error) = clipboard.clear_if_revision(Some(expected)) {
-                log::warn!("[insertion] clipboard empty restore failed: {error}");
+            if clipboard.clear_if_revision(Some(expected)).is_err() {
+                log::warn!("[insertion] clipboard empty restore failed");
             }
         }
         ClipboardSnapshot::Items(items) => {
-            if let Err(error) = clipboard.restore_items(items, expected) {
-                log::warn!("[insertion] clipboard item restore failed: {error}");
+            if clipboard.restore_items(items, expected).is_err() {
+                log::warn!("[insertion] clipboard item restore failed");
             }
         }
         ClipboardSnapshot::NonText => {}
+    }
+}
+
+pub(crate) fn undo_failed_clear(
+    clipboard: &mut impl ClipboardDelivery,
+    previous: Option<&ClipboardSnapshot>,
+) {
+    let Some(revision) = clipboard.take_owned_failed_clear() else { return };
+    if clipboard.sequence() != Some(revision) { return; }
+    // A verified failed clear already restored an empty clipboard.
+    if let Some(snapshot @ (ClipboardSnapshot::Text(_) | ClipboardSnapshot::Items(_))) = previous {
+        restore_snapshot(clipboard, snapshot, revision);
     }
 }
 
@@ -363,7 +385,7 @@ pub fn insert_with_confirmation_result(
         return unconfirmed(InsertStatus::NotRequested);
     }
 
-    let (previous, write_expected, intent) = if restore_after_paste {
+    let (previous, write_expected) = if restore_after_paste || clipboard.requires_rollback_snapshot() {
         let inherited = clipboard
             .inspect_inherited_backup()
             .filter(|(_, lease_rev)| expected.is_none() || expected == Some(*lease_rev));
@@ -372,7 +394,7 @@ pub fn insert_with_confirmation_result(
                 log::warn!("[insertion] refusing temporary overwrite of non-text clipboard");
                 return unconfirmed(InsertStatus::Failed);
             }
-            (Some(snapshot), Some(lease_rev), WriteIntent::Transient)
+            (Some(snapshot), Some(lease_rev))
         } else {
             if let Some(exp) = expected {
                 clipboard.settle_expired_lease_unless(Some(exp));
@@ -384,8 +406,8 @@ pub fn insert_with_confirmation_result(
             }
             let (snapshot, backup_rev) = match clipboard.backup_snapshot() {
                 Ok(pair) => pair,
-                Err(error) => {
-                    log::warn!("[insertion] clipboard backup failed: {error}");
+                Err(_) => {
+                    log::warn!("[insertion] clipboard backup failed");
                     return unconfirmed(InsertStatus::Failed);
                 }
             };
@@ -400,7 +422,7 @@ pub fn insert_with_confirmation_result(
             if expected.is_some() && expected != Some(backup_rev) {
                 return unconfirmed(InsertStatus::NotRequested);
             }
-            (Some(snapshot), Some(backup_rev), WriteIntent::Transient)
+            (Some(snapshot), Some(backup_rev))
         }
     } else {
         if let Some(exp) = expected {
@@ -409,16 +431,22 @@ pub fn insert_with_confirmation_result(
                 return unconfirmed(InsertStatus::NotRequested);
             }
         }
-        (None, expected, WriteIntent::Explicit)
+        (None, expected)
     };
 
+    let intent = if restore_after_paste {
+        WriteIntent::Transient
+    } else {
+        WriteIntent::Explicit
+    };
     match clipboard.write_text_with_intent(text, write_expected, intent) {
         Ok(true) => {
             clipboard.clear_expired_lease();
         }
         Ok(false) => return unconfirmed(InsertStatus::NotRequested),
-        Err(error) => {
-            log::warn!("[insertion] clipboard write failed: {error}");
+        Err(_) => {
+            log::warn!("[insertion] clipboard write failed");
+            undo_failed_clear(clipboard, previous.as_ref());
             return unconfirmed(InsertStatus::Failed);
         }
     }
@@ -429,7 +457,7 @@ pub fn insert_with_confirmation_result(
     };
     let plan = ClipboardRestorePlan {
         inserted_text: text.to_string(),
-        previous,
+        previous: previous.filter(|_| restore_after_paste),
         sequence: write_rev,
     };
     if !still_current() {

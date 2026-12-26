@@ -141,6 +141,22 @@ for (const wfName of workflowFiles) {
     assert.ok(Object.hasOwn(jobs.plan.outputs, 'ios'));
     assert.ok(Object.hasOwn(jobs, 'ios'));
     assert.equal(jobs.ios['runs-on'], 'xcode-27');
+    const prepareSpeech = jobs.ios.steps.findIndex(
+      (step) => step.run?.includes('bootstrap-local-speech.sh'),
+    );
+    const checkDevice = jobs.ios.steps.findIndex(
+      (step) => step.run === 'bash apps/ios/scripts/check-catalyst-types.sh --device',
+    );
+    assert.ok(
+      prepareSpeech >= 0 && checkDevice > prepareSpeech,
+      'type-check the iOS UI after native headers are ready',
+    );
+    assert.ok(
+      !jobs.ios.steps[checkDevice]['continue-on-error'],
+      'device type errors must fail the PR',
+    );
+    const swiftCheck = readFileSync(join(REPO_ROOT, 'apps/ios/scripts/check-catalyst-types.sh'), 'utf8');
+    assert.match(swiftCheck, /--show-sdk-version[\s\S]*27\.0\*[\s\S]*-D OPENLESS_PRE_DUO_SDK/);
     assert.ok(jobs['ci-gate'].needs.includes('ios'));
     for (const job of ['linux-contracts', 'core-tests', 'core-lints']) {
       assert.ok(Object.hasOwn(jobs, job), job);
@@ -154,6 +170,10 @@ for (const wfName of workflowFiles) {
     assert.equal(jobs['core-tests'].steps[restoreSyncIdx].uses, 'actions/cache/restore@v5');
     const saveSyncStep = jobs['core-tests'].steps.find((step) => step.name === 'Save cached cloud-sync test server binary');
     assert.equal(saveSyncStep?.uses, 'actions/cache/save@v5');
+    const restoreSync = jobs['core-tests'].steps[restoreSyncIdx].with;
+    assert.equal(restoreSync.key, '${{ steps.cloud_sync_cache_key.outputs.key }}');
+    assert.equal(saveSyncStep.with.key, restoreSync.key, 'cache save must use the resolved submodule and compiler key');
+    assert.equal(saveSyncStep.with.path, restoreSync.path, 'save the same pinned server checked by the clients');
     assert.match(String(saveSyncStep?.if ?? ''), /github\.event_name != 'pull_request'/);
     const installDenyStep = jobs.arch.steps.find((step) => step.run?.includes('cargo install --locked cargo-deny'));
     assert.match(installDenyStep?.run ?? '', /sha256sum -c -/, 'prebuilt cargo-deny must verify pinned SHA-256 before extraction');

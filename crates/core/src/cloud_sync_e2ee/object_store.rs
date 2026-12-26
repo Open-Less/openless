@@ -10,6 +10,8 @@ mod github;
 mod s3;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+pub(super) use tests::open_loopback;
 
 const LIMIT: usize = 32 * 1024 * 1024;
 
@@ -63,8 +65,9 @@ impl Objects for Store {
         &'a self,
         expected: Option<&'a str>,
         body: &'a [u8],
+        permit: &'a (dyn Fn() -> bool + Sync),
     ) -> BoxFuture<'a, Result<(), StoreError>> {
-        Box::pin(Store::write(self, expected, body))
+        Box::pin(Store::write(self, expected, body, permit))
     }
 }
 
@@ -183,22 +186,6 @@ impl Store {
             .user_agent("OpenLess-Sync")
             .connect_timeout(Duration::from_secs(10))
             .timeout(Duration::from_secs(90));
-        #[cfg(test)]
-        let target = {
-            const LOOPBACK_USER: &str = "openless-external-loopback-fixture";
-            let mut target = target;
-            if config.provider == Provider::WebDav
-                && config.username == LOOPBACK_USER
-                && target.port().is_some_and(|port| {
-                    port >= 1024
-                        && config.endpoint == format!("https://127.0.0.1:{port}/object.dat")
-                })
-            {
-                target.set_scheme("http").map_err(|_| Invalid)?;
-                builder = builder.no_proxy();
-            }
-            target
-        };
         if !use_system_proxy {
             builder = builder.no_proxy();
         }
@@ -266,7 +253,33 @@ impl Store {
         if self.config.provider == Provider::GitHub {
             return self.github_read(known_version).await;
         }
-        let response = get(self.request(None, known_version)?).await?;
+        let mut response = get(self.request(None, known_version)?).await?;
+        // Apache can publish a weak validator during the first second after
+        // a write. A weak comparison cannot authorize a replacement. Discard
+        // the entire response and take one independent, unconditional snapshot.
+        let weak_dav = self.config.provider == Provider::WebDav
+            && matches!(response.status().as_u16(), 200 | 304)
+            && response
+                .headers()
+                .get(header::ETAG)
+                .is_some_and(|v| v.as_bytes().starts_with(b"W/"));
+        if weak_dav {
+            drop(response);
+            tokio::time::sleep(Duration::from_millis(1_100)).await;
+            response = get(self.request(None, None)?).await?;
+            if matches!(response.status().as_u16(), 304 | 404) {
+                return Err(Unsafe);
+            }
+        }
+        #[cfg(test)]
+        if std::env::var_os("OL_DAV_HOST").is_some() {
+            eprintln!(
+                "portable {:?} read status={} refreshed_weak={weak_dav} has_etag={}",
+                self.config.provider,
+                response.status().as_u16(),
+                response.headers().contains_key(header::ETAG)
+            );
+        }
         match response.status().as_u16() {
             304 if known_version.is_some() => Ok(Read::Unchanged),
             404 => self.missing(response).await,
@@ -335,6 +348,7 @@ impl Store {
         &self,
         expected_version: Option<&str>,
         bytes: &[u8],
+        permit: &(dyn Fn() -> bool + Sync),
     ) -> Result<(), StoreError> {
         if bytes.is_empty() {
             return Err(Invalid);
@@ -343,9 +357,9 @@ impl Store {
             return Err(TooLarge);
         }
         if self.config.provider == Provider::GitHub {
-            return self.github_write(expected_version, bytes).await;
+            return self.github_write(expected_version, bytes, permit).await;
         }
-        put(self.request(Some(bytes), expected_version)?, false).await
+        put(self.request(Some(bytes), expected_version)?, false, permit).await
     }
 }
 
@@ -368,7 +382,16 @@ async fn get(req: RequestBuilder) -> Result<Response, StoreError> {
         .map_err(|e| if e.is_builder() { Invalid } else { Unavailable })
 }
 
-async fn put(req: RequestBuilder, github: bool) -> Result<(), StoreError> {
+async fn put(
+    req: RequestBuilder,
+    github: bool,
+    permit: &(dyn Fn() -> bool + Sync),
+) -> Result<(), StoreError> {
+    // GitHub's privacy probe can finish after a pause or disconnect request.
+    // A refusal here is known unsent, unlike cancellation after send().
+    if !permit() {
+        return Err(Cancelled);
+    }
     let res = req.send().await.map_err(|e| {
         if e.is_builder() {
             Invalid
@@ -376,6 +399,10 @@ async fn put(req: RequestBuilder, github: bool) -> Result<(), StoreError> {
             OutcomeUnknown
         }
     })?;
+    #[cfg(test)]
+    if std::env::var_os("OL_DAV_HOST").is_some() {
+        eprintln!("portable write status={}", res.status().as_u16());
+    }
     match res.status().as_u16() {
         200 | 201 => Ok(()),
         204 if !github => Ok(()),
@@ -398,9 +425,14 @@ fn status(res: &Response, write: bool) -> StoreError {
         403 => Unauthorized,
         409 | 412 => Conflict,
         413 => TooLarge,
+        // A redirect can be the receipt for a completed PUT (e.g. 303).
+        // Never follow it. Re-read only the original object.
+        300..=399 if write => OutcomeUnknown,
         300..=399 => Unsafe,
         400 | 405 | 422 => Invalid,
-        408 | 500..=599 | 200..=299 if write => OutcomeUnknown,
+        408 if write => OutcomeUnknown,
+        400..=499 => Unavailable,
+        _ if write => OutcomeUnknown,
         _ => Unavailable,
     }
 }

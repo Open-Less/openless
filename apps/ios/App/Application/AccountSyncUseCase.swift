@@ -36,6 +36,8 @@ final class AccountSyncUseCase: ObservableObject {
   @Published private(set) var quarantinedInspection: LocalSyncQuarantinedSummary?
   @Published private(set) var externalStatus: ExternalSyncStatus?
   @Published private(set) var externalBusy = false
+  @Published private(set) var externalPausePending = false
+  @Published private(set) var externalActiveOperation: ExternalSyncActiveOperation?
   @Published private(set) var externalError: String?
 
   var onSyncDataChanged: (@MainActor () async -> Void)?
@@ -61,11 +63,26 @@ final class AccountSyncUseCase: ObservableObject {
   private var localRecoveryEpoch: UInt64 = 0
   private var externalStateRevision: UInt64 = 0
   private var externalOperationInFlight = false
+  private var externalOpSequence: UInt64 = 0
+  private var externalPauseSequence: UInt64 = 0
+  private var externalPauseCommitSequence: UInt64 = 0
+  private var externalOperationError: String?
   private var externalRefreshTask: Task<Void, Never>?
   private var externalRefreshID: UUID?
   private var externalRefreshPending = false
   private var syncEventRefreshTask: Task<Void, Never>?
   private var isClosed = false
+
+  var externalDisconnectInFlight: Bool {
+    externalOperationInFlight && externalActiveOperation == .disconnect
+  }
+
+  var isOfficialSyncActive: Bool {
+    status?.sync.isEnabled == true
+      || status?.sync.e2ee?.isSyncing == true
+      || !(status?.sync.e2ee?.taskId?.isEmpty ?? true)
+      || !(status?.sync.e2ee?.pendingOperationId?.isEmpty ?? true)
+  }
 
   init(core: any CoreControlPort, cache: any AccountIdentityCachePort) {
     self.core = core
@@ -828,7 +845,7 @@ final class AccountSyncUseCase: ObservableObject {
       await existing.value
       return
     }
-    guard !externalOperationInFlight else { return }
+    guard !externalOperationInFlight, !externalPausePending else { return }
 
     let refreshID = UUID()
     externalRefreshID = refreshID
@@ -840,12 +857,15 @@ final class AccountSyncUseCase: ObservableObject {
           self.externalRefreshID = nil
         }
       }
-      while !self.isClosed, !self.externalOperationInFlight {
+      while !self.isClosed, !self.externalOperationInFlight, !self.externalPausePending {
         self.externalRefreshPending = false
         let revision = self.externalStateRevision
         do {
           let data = try await self.core.send(action: "cloudSyncExternalStatus", payload: [:])
-          guard !self.isClosed, !self.externalOperationInFlight, self.externalStateRevision == revision else {
+          guard !self.isClosed,
+                !self.externalOperationInFlight,
+                !self.externalPausePending,
+                self.externalStateRevision == revision else {
             return
           }
           let next = try JSONDecoder().decode(ExternalSyncStatus.self, from: data)
@@ -870,17 +890,30 @@ final class AccountSyncUseCase: ObservableObject {
     password: String,
     passwordConfirmation: String,
     remember: Bool,
-    consent: Bool
+    consent: Bool,
+    updatingCredentials: Bool = false
   ) async throws -> ExternalSyncStatus {
     guard consent else {
       let message = AccountSyncErrorCatalog.message(for: "consent_required")
       externalError = message
       throw CoreBridgeError(code: "consent_required", message: message)
     }
-    if status?.sync.isEnabled == true {
+    if isOfficialSyncActive {
       let message = AccountSyncErrorCatalog.message(for: "official_sync_enabled")
       externalError = message
       throw CoreBridgeError(code: "official_sync_enabled", message: message)
+    }
+    if updatingCredentials {
+      guard let current = externalStatus, current.isConfigured else {
+        let message = NSLocalizedString("尚未配置外部同步目标。", comment: "")
+        externalError = message
+        throw CoreBridgeError(code: "external_not_configured", message: message)
+      }
+      guard !current.enabled, current.provider == config.provider else {
+        let message = NSLocalizedString("目标与当前已暂停配置不一致。请核对同一服务、地址、WebDAV 用户名与 GitHub 分支，或先断开后重新配置。", comment: "")
+        externalError = message
+        throw CoreBridgeError(code: "external_target_mismatch", message: message)
+      }
     }
     if let validationMessage = config.validationErrorMessage() {
       externalError = validationMessage
@@ -903,9 +936,14 @@ final class AccountSyncUseCase: ObservableObject {
       "passwordConfirmation": passwordConfirmation,
       "remember": remember,
       "consent": true,
+      "updateCredentials": updatingCredentials,
     ]
-    return try await mutateExternalSync(action: "cloudSyncExternalConfigure", payload: payload) { next in
-      if !next.locked && !next.needsReview && !next.hasError {
+    return try await mutateExternalSync(
+      action: "cloudSyncExternalConfigure",
+      payload: payload,
+      operation: .configure(updateCredentials: updatingCredentials)
+    ) { next in
+      if !updatingCredentials && !next.locked && !next.needsReview && !next.hasError {
         await self.onSyncDataChanged?()
       }
     }
@@ -923,7 +961,8 @@ final class AccountSyncUseCase: ObservableObject {
       payload: [
         "password": password,
         "remember": remember,
-      ]
+      ],
+      operation: .unlock
     ) { next in
       if !next.locked && !next.needsReview && !next.hasError {
         await self.onSyncDataChanged?()
@@ -938,7 +977,7 @@ final class AccountSyncUseCase: ObservableObject {
       externalError = message
       throw CoreBridgeError(code: "invalid_argument", message: message)
     }
-    guard !current.busy else { throw ApplicationFailure.busy }
+    guard !current.busy, !externalPausePending else { throw ApplicationFailure.busy }
     if current.locked {
       let message = AccountSyncErrorCatalog.message(for: "unlock_required")
       externalError = message
@@ -954,7 +993,11 @@ final class AccountSyncUseCase: ObservableObject {
       externalError = message
       throw CoreBridgeError(code: "sync_disabled", message: message)
     }
-    return try await mutateExternalSync(action: "cloudSyncExternalSyncNow", payload: [:]) { next in
+    return try await mutateExternalSync(
+      action: "cloudSyncExternalSyncNow",
+      payload: [:],
+      operation: .syncNow
+    ) { next in
       if !next.locked && !next.needsReview && !next.hasError {
         await self.onSyncDataChanged?()
       }
@@ -968,12 +1011,78 @@ final class AccountSyncUseCase: ObservableObject {
       externalError = message
       throw CoreBridgeError(code: "invalid_argument", message: message)
     }
+    if let live = externalStatus {
+      if live.locked {
+        let message = AccountSyncErrorCatalog.message(for: "unlock_required")
+        externalError = message
+        throw CoreBridgeError(code: "unlock_required", message: message)
+      }
+      if live.review != review || !live.conflicts.isEmpty {
+        let message = AccountSyncErrorCatalog.message(for: "stale_review")
+        externalError = message
+        throw CoreBridgeError(code: "stale_review", message: message)
+      }
+    }
     return try await mutateExternalSync(
       action: "cloudSyncExternalResolve",
       payload: [
         "review": review,
         "choice": choice.rawValue,
-      ]
+      ],
+      operation: .resolve
+    ) { next in
+      if !next.locked && !next.needsReview && !next.hasError {
+        await self.onSyncDataChanged?()
+      }
+    }
+  }
+
+  /// Resolves per-item external conflicts over the existing `cloudSyncExternalResolve` action.
+  /// Payload sends `{ review, choices: { opaqueId: "local" | "remote" } }` without `choice`.
+  @discardableResult
+  func resolveExternalConflictItems(
+    review: String,
+    choices: [String: ExternalSyncChoice]
+  ) async throws -> ExternalSyncStatus {
+    guard !review.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+      let message = AccountSyncErrorCatalog.message(for: "invalid_argument")
+      externalError = message
+      throw CoreBridgeError(code: "invalid_argument", message: message)
+    }
+    guard !choices.isEmpty, choices.keys.allSatisfy({ !$0.isEmpty }) else {
+      let code = choices.isEmpty ? "sync_conflict_choice_required" : "invalid_argument"
+      let message = AccountSyncErrorCatalog.message(for: code)
+      externalError = message
+      throw CoreBridgeError(code: code, message: message)
+    }
+    if let live = externalStatus {
+      if live.locked {
+        let message = AccountSyncErrorCatalog.message(for: "unlock_required")
+        externalError = message
+        throw CoreBridgeError(code: "unlock_required", message: message)
+      }
+      if live.review != review {
+        let message = AccountSyncErrorCatalog.message(for: "stale_review")
+        externalError = message
+        throw CoreBridgeError(code: "stale_review", message: message)
+      }
+      if let errorCode = ExternalSyncConflictLabels.validateChoices(
+        conflicts: live.conflicts,
+        choices: choices
+      ) {
+        let message = AccountSyncErrorCatalog.message(for: errorCode)
+        externalError = message
+        throw CoreBridgeError(code: errorCode, message: message)
+      }
+    }
+    let rawChoices = choices.mapValues(\.rawValue)
+    return try await mutateExternalSync(
+      action: "cloudSyncExternalResolve",
+      payload: [
+        "review": review,
+        "choices": rawChoices,
+      ],
+      operation: .resolve
     ) { next in
       if !next.locked && !next.needsReview && !next.hasError {
         await self.onSyncDataChanged?()
@@ -983,58 +1092,191 @@ final class AccountSyncUseCase: ObservableObject {
 
   @discardableResult
   func setExternalSyncEnabled(_ enabled: Bool) async throws -> ExternalSyncStatus {
-    try await mutateExternalSync(
+    if !enabled {
+      return try await requestExternalPause()
+    }
+    if isOfficialSyncActive {
+      let message = AccountSyncErrorCatalog.message(for: "official_sync_enabled")
+      externalError = message
+      throw CoreBridgeError(code: "official_sync_enabled", message: message)
+    }
+    return try await mutateExternalSync(
       action: "cloudSyncExternalSetEnabled",
-      payload: ["enabled": enabled]
+      payload: ["enabled": true],
+      operation: .setEnabled(true)
     )
   }
 
   @discardableResult
   func disconnectExternalSync() async throws -> ExternalSyncStatus {
-    try await mutateExternalSync(action: "cloudSyncExternalDisconnect", payload: [:])
+    try await mutateExternalSync(
+      action: "cloudSyncExternalDisconnect",
+      payload: [:],
+      operation: .disconnect
+    )
+  }
+
+  /// Queues `setEnabled(false)` even while another transfer or auto-sync holds Core's lock.
+  /// Core records the stop signal first and waits for the lock without aborting the transfer.
+  private func requestExternalPause() async throws -> ExternalSyncStatus {
+    try Task.checkCancellation()
+    guard !isClosed else { throw CancellationError() }
+    guard let current = externalStatus, current.isConfigured else {
+      let message = NSLocalizedString("尚未配置外部同步目标。", comment: "")
+      externalError = message
+      throw CoreBridgeError(code: "external_not_configured", message: message)
+    }
+    guard current.enabled else {
+      return current
+    }
+    guard !externalPausePending, !externalDisconnectInFlight else {
+      throw ApplicationFailure.busy
+    }
+
+    externalPauseSequence &+= 1
+    let pauseSeq = externalPauseSequence
+    externalPausePending = true
+    if !externalOperationInFlight {
+      externalError = nil
+    }
+    externalOperationError = nil
+    externalStateRevision &+= 1
+    defer {
+      if externalPauseSequence == pauseSeq {
+        externalPausePending = false
+      }
+    }
+
+    do {
+      let data = try await Task { @MainActor in
+        try await core.send(action: "cloudSyncExternalSetEnabled", payload: ["enabled": false])
+      }.value
+      guard pauseSeq == externalPauseSequence else {
+        throw CancellationError()
+      }
+      externalPauseCommitSequence &+= 1
+      externalStateRevision &+= 1
+      let next = try JSONDecoder().decode(ExternalSyncStatus.self, from: data)
+      let preservedError = externalOperationError
+      externalOperationError = nil
+      applyExternalStatus(next, preservedExplicitError: preservedError)
+      return next
+    } catch let coreError as CoreBridgeError {
+      guard pauseSeq == externalPauseSequence else { throw CancellationError() }
+      let message = AccountSyncErrorCatalog.message(for: coreError.code)
+      if coreError.code != "cancelled" {
+        externalError = message
+      }
+      if !externalOperationInFlight {
+        await refreshExternalStatusSnapshotAfterFailure()
+      }
+      throw CoreBridgeError(code: coreError.code, message: message)
+    } catch is CancellationError {
+      throw CancellationError()
+    } catch {
+      guard pauseSeq == externalPauseSequence else { throw CancellationError() }
+      let message = AccountSyncErrorCatalog.message(for: "transport_failed")
+      externalError = message
+      if !externalOperationInFlight {
+        await refreshExternalStatusSnapshotAfterFailure()
+      }
+      throw CoreBridgeError(code: "transport_failed", message: message)
+    }
   }
 
   private func mutateExternalSync(
     action: String,
     payload: [String: Any],
+    operation: ExternalSyncActiveOperation,
     afterCommit: (@MainActor (ExternalSyncStatus) async -> Void)? = nil
   ) async throws -> ExternalSyncStatus {
     try Task.checkCancellation()
     guard !isClosed else { throw CancellationError() }
-    guard !externalOperationInFlight, externalStatus?.busy != true else {
+    guard !externalOperationInFlight, !externalPausePending, externalStatus?.busy != true else {
       throw ApplicationFailure.busy
     }
     externalOperationInFlight = true
+    externalActiveOperation = operation
     externalBusy = true
     externalError = nil
+    externalOperationError = nil
+    externalOpSequence &+= 1
+    let opSeq = externalOpSequence
+    let pauseCommitAtStart = externalPauseCommitSequence
     externalStateRevision &+= 1
     defer {
-      externalOperationInFlight = false
-      externalBusy = false
+      if externalOpSequence == opSeq {
+        externalOperationInFlight = false
+        externalActiveOperation = nil
+        externalBusy = false
+      }
     }
 
     do {
       let data = try await Task { @MainActor in
         try await core.send(action: action, payload: payload)
       }.value
-      externalStateRevision &+= 1
       let next = try JSONDecoder().decode(ExternalSyncStatus.self, from: data)
+      let supersededByPause = externalPauseCommitSequence > pauseCommitAtStart
+      if supersededByPause {
+        // Keep the committed paused status intact while preserving the op's own outcome.
+        if let code = next.error, !code.isEmpty {
+          externalError = AccountSyncErrorCatalog.message(for: code)
+        }
+        if let afterCommit {
+          await afterCommit(next)
+        }
+        return next
+      }
+      externalStateRevision &+= 1
+      if externalPausePending {
+        if let code = next.error, !code.isEmpty {
+          externalOperationError = AccountSyncErrorCatalog.message(for: code)
+        }
+        applyExternalStatus(next, preservedExplicitError: externalOperationError)
+        if let afterCommit {
+          await afterCommit(next)
+        }
+        return next
+      }
       applyExternalStatus(next)
       if let afterCommit {
         await afterCommit(next)
       }
       return next
     } catch let coreError as CoreBridgeError {
-      let message = AccountSyncErrorCatalog.message(for: coreError.code)
-      externalError = message
-      await refreshExternalStatusSnapshotAfterFailure()
+      let isUpdateCredentials: Bool = {
+        if case .configure(let updateCredentials) = operation {
+          return updateCredentials
+        }
+        return false
+      }()
+      let message = (isUpdateCredentials && coreError.code == "external_target_mismatch")
+        ? NSLocalizedString("目标与当前已暂停配置不一致。请核对同一服务、地址、WebDAV 用户名与 GitHub 分支，或先断开后重新配置。", comment: "")
+        : AccountSyncErrorCatalog.message(for: coreError.code)
+      let supersededByPause = externalPauseCommitSequence > pauseCommitAtStart
+      if coreError.code != "cancelled" {
+        if externalPausePending {
+          externalOperationError = message
+        }
+        externalError = message
+      }
+      if !supersededByPause && !externalPausePending {
+        await refreshExternalStatusSnapshotAfterFailure()
+      }
       throw CoreBridgeError(code: coreError.code, message: message)
     } catch is CancellationError {
       throw CancellationError()
     } catch {
       let message = AccountSyncErrorCatalog.message(for: "transport_failed")
+      let supersededByPause = externalPauseCommitSequence > pauseCommitAtStart
+      if externalPausePending {
+        externalOperationError = message
+      }
       externalError = message
-      await refreshExternalStatusSnapshotAfterFailure()
+      if !supersededByPause && !externalPausePending {
+        await refreshExternalStatusSnapshotAfterFailure()
+      }
       throw CoreBridgeError(code: "transport_failed", message: message)
     }
   }
@@ -1051,10 +1293,16 @@ final class AccountSyncUseCase: ObservableObject {
     }
   }
 
-  private func applyExternalStatus(_ next: ExternalSyncStatus, preserveExplicitError: Bool = false) {
+  private func applyExternalStatus(
+    _ next: ExternalSyncStatus,
+    preserveExplicitError: Bool = false,
+    preservedExplicitError: String? = nil
+  ) {
     externalStatus = next
     if let code = next.error, !code.isEmpty {
       externalError = AccountSyncErrorCatalog.message(for: code)
+    } else if let preservedExplicitError, !preservedExplicitError.isEmpty {
+      externalError = preservedExplicitError
     } else if !preserveExplicitError {
       externalError = nil
     }

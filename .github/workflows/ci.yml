@@ -4,7 +4,8 @@ on:
   push:
     branches: [main, beta]
   pull_request:
-    branches: [main, beta]
+    # Exercise follow-up changes against the integration branch before it lands on beta.
+    branches: [main, beta, refactor/openless-clean-architecture]
     types: [opened, synchronize, reopened, labeled]
   workflow_dispatch:
     inputs:
@@ -23,7 +24,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.ref }}-${{ github.event_name }}-${{ inputs.platform || 'auto' }}-${{ inputs.macos_runner || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && 'xcode-27') || 'macos-latest' }}
+  group: ci-${{ github.ref }}-${{ github.event_name }}-${{ inputs.platform || 'auto' }}-${{ inputs.macos_runner || 'macos-latest' }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch' }}
 
 jobs:
@@ -232,6 +233,9 @@ jobs:
       - name: Prepare LocalSpeech xcframeworks
         run: bash apps/ios/scripts/bootstrap-local-speech.sh
 
+      - name: Type-check the complete iOS app and keyboard against the device SDK
+        run: bash apps/ios/scripts/check-catalyst-types.sh --device
+
       - name: Test LocalSpeech SwiftPM package
         run: swift test --package-path apps/ios/Packages/LocalSpeech
 
@@ -255,9 +259,10 @@ jobs:
 
   macos:
     name: macOS Checks
+    # Run desktop checks in the stable Apple silicon pool while iOS uses Xcode 27.
     needs: [plan]
     if: needs.plan.outputs.macos == 'true'
-    runs-on: ${{ inputs.macos_runner || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && 'xcode-27') || 'macos-latest' }}
+    runs-on: ${{ inputs.macos_runner || 'macos-latest' }}
     timeout-minutes: 65
     env:
       OPENLESS_BUNDLE_ID: com.openless.app.nativeqa
@@ -471,6 +476,19 @@ jobs:
       - name: Test and lint the Linux host and runtime contracts
         run: node scripts/cicd/cli.mjs check linux --contracts-only
 
+      - name: Verify missing and invalid window properties on a private X server
+        run: |
+          set -euo pipefail
+          sudo apt-get install -y --no-install-recommends xvfb xauth
+          unset WAYLAND_DISPLAY
+          xvfb-run -a --server-args='-screen 0 640x480x24 -noreset -nolisten tcp' \
+            env OPENLESS_PRIVATE_XVFB=1 cargo test --locked --lib \
+              --package openless-desktop-host --package openless-linux-host --package openless-linux-runtime \
+              -- text_access::window_probe::xvfb:: --ignored --nocapture --test-threads=1 \
+              | tee "$RUNNER_TEMP/x11-window-probe.log"
+          grep -F 'PASS X11 late PID, first WM publication, malformed properties and destroyed window' "$RUNNER_TEMP/x11-window-probe.log"
+          grep -F 'PASS X11 keyboard child, first parent publication and changed child refusal' "$RUNNER_TEMP/x11-window-probe.log"
+
       - name: Verify legacy credential interoperability in a private wallet
         run: |
           sudo apt-get install -y --no-install-recommends gnome-keyring libsecret-tools libglib2.0-bin dbus-daemon
@@ -515,6 +533,19 @@ jobs:
         working-directory: .
         run: cargo test --locked -p openless-core -p openless-ask-host
 
+      - name: Record synthetic request sizes for the four dictation fixtures
+        run: cargo test --locked -p openless-core -p openless-ask-host --test prompt_contract report_dictation_request_sizes -- --exact --nocapture
+
+      - name: Measure complete synthetic PCM replay with the virtual clock
+        run: >-
+          cargo test --locked -p openless-core -p openless-ask-host --lib
+          dictation_engine::tests::stable_capture_spills_only_when_archive_matches_processed_pcm
+          -- --exact --nocapture
+
+      - name: Verify external storage with isolated WebDAV, S3 and Azure Blob servers
+        timeout-minutes: 6
+        run: bash scripts/cicd/lib/acceptance/portable-storage.sh
+
       - name: Check out pinned cloud-sync server and resolve cache key
         id: cloud_sync_cache_key
         run: |
@@ -554,7 +585,7 @@ jobs:
         continue-on-error: true
         with:
           path: services/cloud-sync/target/release/openless-cloud-sync
-          key: ${{ steps.cloud_sync_cache.outputs.key }}
+          key: ${{ steps.cloud_sync_cache_key.outputs.key }}
 
       - uses: ./.github/actions/save-rust-target-cache
         with:

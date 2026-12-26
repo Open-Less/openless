@@ -499,13 +499,13 @@ pub(crate) fn apply(config: &OpenAICompatibleConfig, body: &mut Value) {
     }
 }
 
-pub(crate) fn apply_omni(config: &OmniConfig, body: &mut Value) {
+pub(crate) fn apply_omni(config: &OmniConfig, channel_id: &str, body: &mut Value) {
     let service = service_id(&config.base_url);
     let model = config.model.to_ascii_lowercase();
     let scope = AffinityScope {
         base_url: &config.base_url,
         provider_id: &config.provider_id,
-        channel_id: &config.provider_id,
+        channel_id,
         api_key: &config.api_key,
         model: &config.model,
         format: LlmRequestFormat::ChatCompletions,
@@ -564,6 +564,7 @@ pub(crate) fn routing_header(
 
 pub(crate) fn routing_header_omni(
     config: &OmniConfig,
+    channel_id: &str,
     body: &Value,
 ) -> Option<(&'static str, String)> {
     let name = "X-Prompt-Cache-Id";
@@ -580,7 +581,7 @@ pub(crate) fn routing_header_omni(
         AffinityScope {
             base_url: &config.base_url,
             provider_id: &config.provider_id,
-            channel_id: &config.provider_id,
+            channel_id,
             api_key: &config.api_key,
             model: &config.model,
             format: LlmRequestFormat::ChatCompletions,
@@ -1322,7 +1323,20 @@ mod tests {
         };
         assert!(supports_omni_usage(&omni_cfg));
         let mut body = chat("stable omni rules");
-        apply_omni(&omni_cfg, &mut body);
+        apply_omni(&omni_cfg, "channel-a", &mut body);
+        let mut other = chat("stable omni rules");
+        apply_omni(&omni_cfg, "channel-b", &mut other);
+        assert_ne!(body["prompt_cache_key"], other["prompt_cache_key"]);
+        let mut ark = omni_cfg.clone();
+        ark.base_url = "https://ark.cn-beijing.volces.com/api/v3".into();
+        ark.model = "doubao-seed-2-0-pro-260215".into();
+        let header = |channel| {
+            routing_header_omni(&ark, channel, &chat("stable omni rules"))
+                .unwrap()
+                .1
+        };
+        assert_eq!(header("channel-a"), header("channel-a"));
+        assert_ne!(header("channel-a"), header("channel-b"));
         assert!(body["prompt_cache_key"].as_str().is_some());
     }
 }

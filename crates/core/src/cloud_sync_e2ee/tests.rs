@@ -131,6 +131,8 @@ impl CredentialStore for Vault {
 }
 
 struct Data {
+    identity: Option<SourceDevice>,
+    commit_time: Mutex<Option<(Revision, i64)>>,
     documents: Mutex<DocumentSet>,
     baseline: Mutex<Option<ValidatedSyncDocuments>>,
     generation: AtomicU64,
@@ -182,6 +184,8 @@ impl Data {
             origin: ChangeOrigin::User,
         });
         Arc::new(Self {
+            identity: None,
+            commit_time: Mutex::new(None),
             documents: Mutex::new(set),
             baseline: Mutex::new(None),
             generation: AtomicU64::new(1),
@@ -216,13 +220,22 @@ impl Data {
     }
 }
 impl SyncServiceData for Data {
+    fn user_commit_ms(&self, generation: Revision) -> Option<i64> {
+        self.commit_time
+            .lock()
+            .unwrap()
+            .filter(|(observed, _)| *observed == generation)
+            .map(|(_, time)| time)
+    }
+
     fn export(&self, _scope: SyncScope) -> BoxFuture<'_, SyncResult<ExportedDocuments>> {
         Box::pin(async move {
             self.export_attempts.fetch_add(1, Ordering::AcqRel);
             if let Some(gate) = self.capture_gate.lock().unwrap().as_ref() {
                 gate.coherent_generation().map_err(document_error)?;
             }
-            let set = self.documents.lock().unwrap().clone();
+            let mut set = self.documents.lock().unwrap().clone();
+            if let Some(device) = self.identity.as_ref() { set.source_device = device.clone(); }
             let baseline = self.baseline.lock().unwrap();
             let documents = match baseline.as_ref() {
                 Some(base) => {
@@ -290,7 +303,7 @@ impl SyncServiceData for Data {
         Ok(Revision::new(self.generation.load(Ordering::Acquire)))
     }
     fn device(&self) -> SourceDevice {
-        self.documents.lock().unwrap().source_device.clone()
+        self.identity.clone().unwrap_or_else(|| self.documents.lock().unwrap().source_device.clone())
     }
     fn custom_server_origin(&self) -> Option<String> {
         self.custom_origin.lock().unwrap().clone()
@@ -834,6 +847,9 @@ impl Fixture {
         Self::with_scope(server, false).await
     }
     async fn with_scope(server: &Server, mobile_product_whitelist: bool) -> Self {
+        Self::with_device(server, mobile_product_whitelist, None).await
+    }
+    async fn with_device(server: &Server, mobile_product_whitelist: bool, device: Option<&str>) -> Self {
         let root =
             std::env::temp_dir().join(format!("openless-e2ee-service-{}", uuid::Uuid::new_v4()));
         let repos =
@@ -862,7 +878,13 @@ impl Fixture {
             )
             .unwrap(),
         );
-        let data = Data::new();
+        let mut data = Data::new();
+        if let Some(id) = device {
+            let mut identity = data.device();
+            identity.id = id.to_owned();
+            if mobile_product_whitelist { identity.os = "ios".into(); }
+            Arc::get_mut(&mut data).unwrap().identity = Some(identity);
+        }
         let local = LocalStorage::new(
             root.join("protected"),
             server.origin.clone(),
@@ -875,7 +897,7 @@ impl Fixture {
                 github_client_id: CLIENT.into(),
                 mobile_product_whitelist,
             },
-            crate::cloud_sync_e2ee::object_store::open_target,
+            crate::cloud_sync_e2ee::object_store::open_loopback,
             marketplace.clone(),
             local,
             data.clone(),
@@ -908,7 +930,7 @@ impl Fixture {
                 github_client_id: CLIENT.into(),
                 mobile_product_whitelist: false,
             },
-            crate::cloud_sync_e2ee::object_store::open_target,
+            crate::cloud_sync_e2ee::object_store::open_loopback,
             self.marketplace.clone(),
             self.local(server),
             self.data.clone(),

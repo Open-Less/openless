@@ -250,7 +250,7 @@ export function checkMacos({
   const delivery = [
     'clipboard_delivery', 'material_delivery', 'selection_bound_native',
     'selection_direct_delivery', 'selection_recovery_notice', 'selection_value_outcome',
-    'vocab_card_anchor',
+    'vocab_card_anchor', 'overlay_reentrancy',
   ];
   runCommand('cargo', [
     'test', '--locked', '--package', 'openless-desktop', '--package', 'openless-macos', '--package', 'openless-ui', '--package', 'openless-desktop-host', '--lib',

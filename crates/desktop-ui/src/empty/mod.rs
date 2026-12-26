@@ -670,12 +670,7 @@ impl RenderOnce for EmptyState {
                             .when_some(pic, |d, el| d.child(div().mb(dp(4.)).child(el)))
                             .child(title_node)
                             .when_some(self.description, |d, desc| {
-                                d.child(
-                                    p.body(desc, 13., p.muted)
-                                        .max_w(Palette::prose_max_w(13., 26.))
-                                        .text_center()
-                                        .flex_shrink_0(),
-                                )
+                                d.child(p.body(desc, 13., p.muted).text_center().flex_shrink_0())
                             })
                             .when(!actions.is_empty(), |d| {
                                 d.child(

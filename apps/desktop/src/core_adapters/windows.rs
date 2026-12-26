@@ -2352,6 +2352,8 @@ impl WindowsStreamingState {
     }
 }
 
+type ReturnTarget = (crate::selection::SelectionInsertionTarget, u64);
+
 #[derive(Clone)]
 struct NativeTextInsertionSession {
     _references: Option<Arc<crate::dictation_references::TargetLease>>,
@@ -2365,7 +2367,7 @@ struct NativeTextInsertionSession {
     whole_text_inserted_cleanly: Arc<AtomicBool>,
     return_sent: Arc<AtomicBool>,
     post_insert_input_epoch: Arc<Mutex<Option<u64>>>,
-    post_insert_cursor_target: Arc<Mutex<Option<crate::selection::SelectionInsertionTarget>>>,
+    post_insert_cursor_target: Arc<Mutex<Option<ReturnTarget>>>,
     uncertain_outcome: Arc<Mutex<Option<BackendError>>>,
     streaming_state: Arc<Mutex<WindowsStreamingState>>,
     ime_target: Option<crate::insertion::windows_ime_ipc::ImeSubmitTarget>,
@@ -3264,7 +3266,7 @@ impl NativeTextInsertionSession {
                         ))
                     })?;
                     return match result {
-                        Ok((outcome, _clean)) => Ok(outcome),
+                        Ok(outcome) => Ok(outcome),
                         Err(error) => {
                             if error.code == BackendErrorCode::OutcomeUnknown {
                                 Err(self.record_uncertain_outcome(error))
@@ -3291,8 +3293,12 @@ impl NativeTextInsertionSession {
         };
         let write_epoch = openless_core::dictation_references::observed_input_epoch();
 
-        let (outcome, clean) = match self.frozen_params.windows_insertion_mode {
+        let mut return_position = None;
+        let outcome = match self.frozen_params.windows_insertion_mode {
             openless_core::shared_types::WindowsInsertionMode::Tsf => {
+                // A TSF receipt confirms delivery. Only EM_GETSEL has known UTF-16 units.
+                return_position = active_target.dictation_position()
+                    .and_then(|(start, _)| start.checked_add(text.encode_utf16().count() as u64));
                 let active_ime_target = if self.frozen_params.insert_at_current_cursor {
                     active_target.ime_submit_target()
                 } else {
@@ -3406,7 +3412,7 @@ impl NativeTextInsertionSession {
                         ))
                     })?;
                     match result {
-                        Ok(pair) => pair,
+                        Ok(outcome) => outcome,
                         Err(error) => {
                             if error.code == BackendErrorCode::OutcomeUnknown {
                                 return Err(self.record_uncertain_outcome(error));
@@ -3415,13 +3421,7 @@ impl NativeTextInsertionSession {
                         }
                     }
                 } else {
-                    let clean = status == crate::types::InsertStatus::Inserted
-                        && input_epoch_matches(
-                            write_epoch,
-                            openless_core::dictation_references::observed_input_epoch(),
-                        )
-                        && !self.is_cancelled();
-                    (map_insert_status(status)?, clean)
+                    map_insert_status(status)?
                 }
             }
             openless_core::shared_types::WindowsInsertionMode::SendInput => {
@@ -3445,7 +3445,7 @@ impl NativeTextInsertionSession {
                     ))
                 })?;
                 match result {
-                    Ok(pair) => pair,
+                    Ok(outcome) => outcome,
                     Err(error) => {
                         if error.code == BackendErrorCode::OutcomeUnknown {
                             return Err(self.record_uncertain_outcome(error));
@@ -3468,7 +3468,8 @@ impl NativeTextInsertionSession {
                             dispatch_confirmed: false,
                         },
                     );
-                    let status = crate::host_document::insert_with_delivery_check(
+                    let caret = crate::host_document::insert_with_delivery_check(
+                        &target,
                         &text,
                         || {
                             observe
@@ -3508,8 +3509,9 @@ impl NativeTextInsertionSession {
                         delivery_result.get(),
                         &target,
                         &explicitly_cancelled,
-                        status == crate::types::InsertStatus::Inserted,
+                        caret.is_some(),
                     )
+                    .map(|outcome| (outcome, caret))
                 })
                 .await
                 .map_err(|error| {
@@ -3519,7 +3521,10 @@ impl NativeTextInsertionSession {
                     ))
                 })?;
                 match result {
-                    Ok(pair) => pair,
+                    Ok((outcome, caret)) => {
+                        return_position = caret;
+                        outcome
+                    }
                     Err(error) => {
                         if error.code == BackendErrorCode::OutcomeUnknown {
                             return Err(self.record_uncertain_outcome(error));
@@ -3530,17 +3535,19 @@ impl NativeTextInsertionSession {
             }
         };
 
-        if clean
-            && self.frozen_params.auto_enter_after_insert
+        if self.frozen_params.auto_enter_after_insert
             && !self.is_cancelled()
-            && write_epoch.is_some()
-            && input_epoch_matches(
+            && can_arm_post_insert_return(
+                outcome,
                 write_epoch,
                 openless_core::dictation_references::observed_input_epoch(),
             )
         {
+            let Some(position) = return_position else {
+                return Ok(outcome);
+            };
             *self.post_insert_input_epoch.lock() = write_epoch;
-            *self.post_insert_cursor_target.lock() = Some(active_target);
+            *self.post_insert_cursor_target.lock() = Some((active_target, position));
             self.whole_text_inserted_cleanly
                 .store(true, Ordering::Release);
         }
@@ -3600,7 +3607,7 @@ impl NativeTextInsertionSession {
             ))
         })?;
         match result {
-            Ok((outcome, _clean)) => Ok(outcome),
+            Ok(outcome) => Ok(outcome),
             Err(error) => {
                 if error.code == BackendErrorCode::OutcomeUnknown {
                     Err(self.record_uncertain_outcome(error))
@@ -3729,9 +3736,11 @@ impl TextInsertionSession for NativeTextInsertionSession {
                 );
                 return Ok(false);
             }
-            let Some(post_target) = session.post_insert_cursor_target.lock().clone() else {
+            let Some((post_target, position)) = session.post_insert_cursor_target.lock().clone() else {
                 return Ok(false);
             };
+            let tsf = session.frozen_params.windows_insertion_mode
+                == openless_core::shared_types::WindowsInsertionMode::Tsf;
             let cancelled = Arc::clone(&session.explicitly_cancelled);
             let uncertain_outcome = Arc::clone(&session.uncertain_outcome);
             runtime::spawn_blocking(move || {
@@ -3744,14 +3753,10 @@ impl TextInsertionSession for NativeTextInsertionSession {
                 {
                     return Ok(false);
                 }
-                if !crate::selection::post_insert_target_is_current(&post_target) {
-                    log::info!(
-                        "[core-adapter] skipping Windows post-insert Return because focus target changed, has a selection, or is not editable"
-                    );
-                    return Ok(false);
-                }
                 match crate::insertion::native::send_return(|| {
-                    !cancelled.load(Ordering::Acquire)
+                    crate::selection::post_insert_target_is_current(&post_target, position)
+                        && (!tsf || crate::host_document::focused_edit_position() == Some((position, 0)))
+                        && !cancelled.load(Ordering::Acquire)
                         && openless_windows::target_position::post_insert_epoch_matches(
                             expected_epoch,
                             openless_core::dictation_references::observed_input_epoch(),
@@ -3860,18 +3865,27 @@ fn resolve_delivery_target_blocking(
     }
 }
 
+fn can_arm_post_insert_return(
+    outcome: InsertOutcome,
+    write_epoch: Option<u64>,
+    current_epoch: Option<u64>,
+) -> bool {
+    outcome == InsertOutcome::Inserted
+        && openless_windows::target_position::post_insert_epoch_matches(write_epoch, current_epoch)
+}
+
 fn interpret_paste_delivery(
     result: crate::insertion::clipboard_delivery::PasteDeliveryResult,
     active_target: &crate::selection::SelectionInsertionTarget,
     explicitly_cancelled: &AtomicBool,
     ui_confirmed_inserted: bool,
-) -> Result<(InsertOutcome, bool), BackendError> {
+) -> Result<InsertOutcome, BackendError> {
     if ui_confirmed_inserted || result.status == crate::types::InsertStatus::Inserted {
-        return Ok((InsertOutcome::Inserted, true));
+        return Ok(InsertOutcome::Inserted);
     }
     if result.status == crate::types::InsertStatus::PasteSent {
         if result.dispatch_confirmed {
-            return Ok((InsertOutcome::PasteSent, true));
+            return Ok(InsertOutcome::PasteSent);
         }
         return Err(BackendError::new(
             BackendErrorCode::OutcomeUnknown,
@@ -3887,7 +3901,7 @@ fn interpret_paste_delivery(
             "dictation was cancelled before paste delivery",
         ));
     }
-    Ok((map_insert_status(result.status)?, false))
+    map_insert_status(result.status)
 }
 
 fn windows_clipboard_paste_guarded(
@@ -3896,7 +3910,7 @@ fn windows_clipboard_paste_guarded(
     explicitly_cancelled: &AtomicBool,
     write_epoch: Option<u64>,
     text: &str,
-) -> Result<(InsertOutcome, bool), BackendError> {
+) -> Result<InsertOutcome, BackendError> {
     let inserter = crate::insertion::TextInserter::new();
     // The transaction itself reports CopiedFallback when it still owns
     // the paste. A rejected write must never be retried as a blind copy.
@@ -3923,11 +3937,9 @@ fn windows_whole_text_sendinput_or_paste(
     explicitly_cancelled: &AtomicBool,
     write_epoch: Option<u64>,
     text: &str,
-) -> Result<(InsertOutcome, bool), BackendError> {
-    use openless_windows::text_input::{
-        GuardedSendInputResult, GuardedSendInputStopReason,
-    };
+) -> Result<InsertOutcome, BackendError> {
     use openless_windows::target_position::{input_epoch_matches, DictationTargetCheck};
+    use openless_windows::text_input::GuardedSendInputStopReason;
 
     let check_prewrite = || -> Result<(), DictationTargetCheck> {
         if explicitly_cancelled.load(Ordering::Acquire)
@@ -3964,7 +3976,7 @@ fn windows_whole_text_sendinput_or_paste(
                 ));
             }
             let status = crate::insertion::TextInserter::new().copy_fallback(text);
-            return Ok((map_insert_status(status)?, false));
+            return map_insert_status(status);
         }
         log::info!(
             "[core-adapter] Windows TSF failed on long/multiline text ({} chars); using guarded clipboard paste fallback",
@@ -3987,7 +3999,7 @@ fn windows_whole_text_sendinput_or_paste(
             ));
         }
         let status = crate::insertion::TextInserter::new().copy_fallback(text);
-        return Ok((map_insert_status(status)?, false));
+        return map_insert_status(status);
     }
 
     let send_result = openless_windows::text_input::type_unicode_chunk_guarded(
@@ -4031,29 +4043,18 @@ fn windows_whole_text_sendinput_or_paste(
         },
     );
 
-    match send_result {
-        GuardedSendInputResult::Completed { .. } => {
-            let clean = !explicitly_cancelled.load(Ordering::Acquire)
-                && !crate::selection::selection_insertion_target_is_cancelled(active_target)
-                && input_epoch_matches(
-                    write_epoch,
-                    openless_core::dictation_references::observed_input_epoch(),
-                );
-            Ok((InsertOutcome::Inserted, clean))
-        }
-        GuardedSendInputResult::StoppedBeforeAnyInput(GuardedSendInputStopReason::Cancelled) => {
+    interpret_sendinput_delivery(send_result, |reason| match reason {
+        GuardedSendInputStopReason::Cancelled => {
             Err(BackendError::new(
                 BackendErrorCode::Cancelled,
                 "dictation was cancelled before SendInput delivery",
             ))
         }
-        GuardedSendInputResult::StoppedBeforeAnyInput(
-            GuardedSendInputStopReason::TargetChanged | GuardedSendInputStopReason::InputPreempted,
-        ) => {
+        GuardedSendInputStopReason::TargetChanged | GuardedSendInputStopReason::InputPreempted => {
             let status = crate::insertion::TextInserter::new().copy_fallback(text);
-            Ok((map_insert_status(status)?, false))
+            map_insert_status(status)
         }
-        GuardedSendInputResult::StoppedBeforeAnyInput(GuardedSendInputStopReason::SendFailed) => {
+        GuardedSendInputStopReason::SendFailed => {
             if !params.allow_non_tsf_fallback {
                 return Err(BackendError::new(
                     BackendErrorCode::Platform,
@@ -4068,7 +4069,7 @@ fn windows_whole_text_sendinput_or_paste(
                     ));
                 }
                 let status = crate::insertion::TextInserter::new().copy_fallback(text);
-                return Ok((map_insert_status(status)?, false));
+                return map_insert_status(status);
             }
             windows_clipboard_paste_guarded(
                 params,
@@ -4078,6 +4079,21 @@ fn windows_whole_text_sendinput_or_paste(
                 text,
             )
         }
+    })
+}
+
+fn interpret_sendinput_delivery(
+    send_result: openless_windows::text_input::GuardedSendInputResult,
+    before_any_input: impl FnOnce(
+        openless_windows::text_input::GuardedSendInputStopReason,
+    ) -> Result<InsertOutcome, BackendError>,
+) -> Result<InsertOutcome, BackendError> {
+    use openless_windows::text_input::GuardedSendInputResult;
+
+    match send_result {
+        // SendInput acknowledges queued events even when the editor rejects every character.
+        GuardedSendInputResult::Completed { .. } => Ok(InsertOutcome::PasteSent),
+        GuardedSendInputResult::StoppedBeforeAnyInput(reason) => before_any_input(reason),
         GuardedSendInputResult::InterruptedAfterPartial { typed_chars, .. } => {
             log::warn!(
                 "[core-adapter] Windows SendInput stopped after {typed_chars} chars; refusing duplicate fallback"
@@ -4192,6 +4208,58 @@ impl openless_core::HostContextAdapter for NativeHostContextAdapter {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn dispatch_alone_cannot_submit_an_existing_draft_even_with_an_idle_input_monitor() {
+        use crate::insertion::clipboard_delivery::PasteDeliveryResult;
+        use openless_windows::text_input::{GuardedSendInputResult, GuardedSendInputStopReason};
+
+        let epoch = Some(7);
+        let no_fallback = |_| -> Result<InsertOutcome, BackendError> {
+            panic!("must not resend or copy after dispatch")
+        };
+        let sent = interpret_sendinput_delivery(
+            GuardedSendInputResult::Completed { typed_chars: 4 },
+            no_fallback,
+        )
+        .unwrap();
+        assert_eq!(sent, InsertOutcome::PasteSent);
+        assert!(!can_arm_post_insert_return(sent, epoch, epoch));
+        let partial = interpret_sendinput_delivery(
+            GuardedSendInputResult::InterruptedAfterPartial {
+                typed_chars: 1,
+                reason: GuardedSendInputStopReason::TargetChanged,
+            },
+            no_fallback,
+        )
+        .unwrap_err();
+        assert_eq!(partial.code, BackendErrorCode::OutcomeUnknown);
+
+        let paste = |dispatch_confirmed, editor_confirmed| {
+            interpret_paste_delivery(
+                PasteDeliveryResult {
+                    status: crate::types::InsertStatus::PasteSent,
+                    dispatch_confirmed,
+                },
+                &crate::selection::SelectionInsertionTarget::default(),
+                &AtomicBool::new(false),
+                editor_confirmed,
+            )
+        };
+        let dispatched = paste(true, false).unwrap();
+        assert_eq!(dispatched, InsertOutcome::PasteSent);
+        assert!(!can_arm_post_insert_return(dispatched, epoch, epoch));
+        assert_eq!(
+            paste(false, false).unwrap_err().code,
+            BackendErrorCode::OutcomeUnknown
+        );
+        let confirmed = paste(true, true).unwrap();
+        assert_eq!(confirmed, InsertOutcome::Inserted);
+        assert!(can_arm_post_insert_return(confirmed, epoch, epoch));
+        assert!(!can_arm_post_insert_return(confirmed, epoch, Some(8)));
+        assert!(!can_arm_post_insert_return(confirmed, None, None));
+    }
+
     #[test]
     fn foundry_notices_publish_before_transcription_finishes_and_stop_after_release() {
         use crate::asr::local::foundry_runtime::FoundryFallbackNotice;

@@ -3,6 +3,7 @@
 # Use no host input devices, session bus, audio hardware or persistent settings.
 set -euo pipefail
 app=$(realpath "$1")
+window_helpers=$(realpath "$(dirname "$0")/x11-fixture-windows.sh")
 test -x "$app"
 sandbox=$(mktemp -d)
 trap 'rm -rf -- "$sandbox"' EXIT
@@ -10,9 +11,11 @@ env -i PATH="$PATH" HOME="$sandbox" XDG_RUNTIME_DIR="$sandbox" \
   OPENLESS_DATA_DIR="$sandbox/data" PULSE_SERVER="unix:$sandbox/pulse/native" \
   LANG=C.UTF-8 LC_ALL=C.UTF-8 ALSA_CONFIG_PATH=/dev/null \
   dbus-run-session -- xvfb-run -a -s '-screen 0 1440x990x24' \
-  bash -euo pipefail -s -- "$app" <<'TEST'
+  bash -euo pipefail -s -- "$app" "$window_helpers" <<'TEST'
 cd "$HOME"
 app=$1
+source "$2"
+trap 'printf "Launch fixture failed at session line %d (exit %d)\n" "$LINENO" "$?" >&2' ERR
 mkdir -m 700 pulse
 cleanup() {
   result=$?
@@ -31,18 +34,11 @@ for i in {1..60}; do
   sleep .1
 done
 xmessage -title 'Editor fixture' 'Keep focus here' >/dev/null 2>&1 &
-editor=$(timeout 10 xdotool search --sync --onlyvisible --name '^Editor fixture$' | head -1)
-for i in {1..80}; do
-  if xprop -root _NET_CLIENT_LIST | grep -qF "$(printf '0x%x' "$editor")"; then break; fi
-  sleep .1
-done
+editor=$(mapped_client 'Editor fixture' 10)
 timeout 5 xdotool windowactivate --sync "$editor"
 check_focus() {
   test "$(xdotool getactivewindow)" = "$editor"
-  if xdotool search --onlyvisible --name '^OpenLess$'; then
-    echo 'Unexpected main window during CLI dispatch' >&2
-    return 1
-  fi
+  assert_main_hidden
   # Detect even temporary activation before focus has returned to the editor.
   if grep -vF "$(printf '0x%x' "$editor")" focus.log | grep -q 'window id'; then
     cat focus.log
@@ -82,7 +78,7 @@ check_focus
 kill "$watcher"
 wait "$watcher" || true
 timeout 6 "$app" --frontend=auto
-main=$(timeout 20 xdotool search --sync --onlyvisible --name '^OpenLess$' | head -1)
+main=$(mapped_client 'OpenLess' 20)
 # A visible mapped window may not yet be managed. Do not send the WM
 # close gesture until Openbox has announced it and GPUI handles deletion.
 for i in {1..80}; do
@@ -106,10 +102,7 @@ for i in {1..60}; do
   xdotool search --onlyvisible --name '^OpenLess$' >/dev/null || break
   sleep .1
 done
-if xdotool search --onlyvisible --name '^OpenLess$'; then
-  echo 'Explicitly opened main window did not close before the second CLI test' >&2
-  exit 1
-fi
+assert_main_hidden
 timeout 5 xdotool windowactivate --sync "$editor"
 track_focus
 for intent in --toggle-dictation --cancel-dictation; do
@@ -120,7 +113,7 @@ done
 kill "$watcher"
 wait "$watcher" || true
 timeout 6 "$app" --frontend=auto
-timeout 12 xdotool search --sync --onlyvisible --name '^OpenLess$'
+mapped_client 'OpenLess' 12
 timeout 6 "$app" ctl quit
 wait "$pid"
 echo 'PASS cold and forwarded CLI focus, explicit main window, close, reopen and exit'

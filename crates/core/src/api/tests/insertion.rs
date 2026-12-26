@@ -229,11 +229,21 @@ async fn insertion_failure_persists_generated_text_and_releases_the_session() {
     backend.append_history(draft, 0, None).unwrap();
     crate::store::debug_set_row_payload(&data_dir, "history_session", &failed.to_string(), "{");
     assert!(backend.read_history_entry(&failed.to_string()).is_err());
-    assert_eq!(backend.stop_dictation().await.unwrap_err().code, BackendErrorCode::Platform);
-    assert_eq!(backend.unsaved_dictation_text(failed, false).as_deref(), Some("generated text"));
-    assert_eq!(backend.unsaved_dictation_text(failed, true).as_deref(), Some("raw voice"));
+    assert_eq!(
+        backend.stop_dictation().await.unwrap_err().code,
+        BackendErrorCode::Platform
+    );
+    assert_eq!(
+        backend.unsaved_dictation_text(failed, false).as_deref(),
+        Some("generated text")
+    );
+    assert_eq!(
+        backend.unsaved_dictation_text(failed, true).as_deref(),
+        Some("raw voice")
+    );
     assert!(backend.replay_events_after(0).events.iter().any(|event| {
-        event.session_id == Some(failed) && matches!(&event.kind,
+        event.session_id == Some(failed)
+            && matches!(&event.kind,
             BackendEventKind::InsertFallback(payload)
             if payload.reason == crate::history::UNSAVED_DICTATION && payload.copied_text.is_none())
     }));
@@ -292,6 +302,73 @@ async fn dictation_runs_through_engine_inserter_and_host_actions() {
 #[tokio::test]
 async fn streaming_polish_deltas_flush_before_the_final_insert() {
     assert_streaming_polish_delivery(false, None).await;
+}
+
+#[tokio::test]
+async fn a_failed_archive_only_offers_recovery_for_unacknowledged_pastes() {
+    use crate::testing::{FixtureDictationEngine, FixtureTextInserter};
+
+    for (outcome, deferred) in [
+        (InsertOutcome::PasteSent, false),
+        (InsertOutcome::PasteSent, true),
+        (InsertOutcome::Inserted, false),
+        (InsertOutcome::CopiedFallback, true),
+    ] {
+        let (mut test, _) = backend();
+        test.backend.deps.text_inserter = Arc::new(FixtureTextInserter::with_outcome(outcome));
+        test.backend.deps.dictation_engine = Arc::new(FixtureDictationEngine::successful(
+            "synthetic raw text",
+            "synthetic final text",
+        ));
+        let core = Arc::new(test.backend);
+        core.start().await.unwrap();
+        let id = core.start_dictation().await.unwrap();
+        let mut draft = history_session(&id.to_string());
+        draft.error_code = Some("recording".into());
+        core.append_history(draft, 0, None).unwrap();
+        crate::store::debug_set_row_payload(
+            test._data_dir.path(),
+            "history_session",
+            &id.to_string(),
+            "{",
+        );
+        let result = if deferred {
+            core.stop_dictation_session_fast(id).await.unwrap()
+        } else {
+            core.stop_dictation_session(id).await.unwrap()
+        };
+        assert_eq!(result.inserted, outcome.into_status());
+        core.flush_pending_persistence().await;
+        assert!(core.read_history_entry(&id.to_string()).is_err());
+
+        let unknown = outcome == InsertOutcome::PasteSent;
+        assert_eq!(core.has_unsaved_dictation(id), unknown);
+        let sessions = core.unsaved_dictation_sessions();
+        assert_eq!(sessions.len(), usize::from(unknown));
+        if let Some((session, remaining)) = sessions.first() {
+            assert_eq!(*session, id);
+            assert!(!remaining.is_zero());
+        }
+        assert_eq!(
+            core.unsaved_dictation_text(id, true).as_deref(),
+            unknown.then_some("synthetic raw text")
+        );
+        assert_eq!(
+            core.unsaved_dictation_text(id, false).as_deref(),
+            unknown.then_some("synthetic final text")
+        );
+        let offered = core.replay_events_after(0).events.into_iter().filter(|event| {
+            event.session_id == Some(id) && matches!(&event.kind,
+                BackendEventKind::InsertFallback(payload)
+                if payload.reason == crate::history::UNSAVED_DICTATION && payload.copied_text.is_none())
+        }).count();
+        assert_eq!(offered, usize::from(unknown));
+        let _ = core.delete_history(&id.to_string());
+        assert!(!core.has_unsaved_dictation(id));
+        assert!(core.unsaved_dictation_sessions().is_empty());
+        assert!(core.unsaved_dictation_text(id, false).is_none());
+        core.shutdown().await.unwrap();
+    }
 }
 
 #[tokio::test]

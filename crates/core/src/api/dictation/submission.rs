@@ -258,12 +258,10 @@ impl OpenLessBackend {
 
         let insert_outcome = if context.insertion.enabled {
             log::info!(
-                "[insert-diagnostics] session_id={} phase=finalizing raw_chars={} raw_hash={} final_chars={} final_hash={} polish_failed={}",
+                "[insert-diagnostics] session_id={} phase=finalizing raw_bytes={} final_bytes={} polish_failed={}",
                 session_id,
-                engine_result.raw_text.chars().count(),
-                crate::output_cleaning::privacy_text_hash(&engine_result.raw_text),
-                engine_result.polished_text.chars().count(),
-                crate::output_cleaning::privacy_text_hash(&engine_result.polished_text),
+                engine_result.raw_text.len(),
+                engine_result.polished_text.len(),
                 engine_result.polish_failed,
             );
             let allow_auto_enter = context.output_target == DictationOutputTarget::ForegroundApp
@@ -303,29 +301,13 @@ impl OpenLessBackend {
                             provider_failure: engine_result.provider_failure,
                         },
                     );
-                    if archive == persistence::ArchiveOutcome::Unconfirmed
-                        && context.output_target == DictationOutputTarget::ForegroundApp
-                        && !self.backend_shutdown_requested.load(Ordering::Acquire)
-                        && self.input_history.recovery.keep(
+                    if archive == persistence::ArchiveOutcome::Unconfirmed {
+                        self.offer_unsaved_foreground_text(
+                            &context,
                             session_id,
                             engine_result.raw_text,
                             engine_result.polished_text,
-                        )
-                    {
-                        self.events.publish(
-                            Some(session_id),
-                            BackendEventKind::InsertFallback(crate::types::InsertFallbackPayload {
-                                reason: crate::history::UNSAVED_DICTATION.into(),
-                                copied_text: None,
-                            }),
                         );
-                        let inputs = Arc::downgrade(&self.input_history);
-                        self.deps.task_spawner.spawn(Box::pin(async move {
-                            tokio::time::sleep(crate::history::recovery::LIFETIME).await;
-                            if let Some(inputs) = inputs.upgrade() {
-                                inputs.recovery.discard(Some(session_id));
-                            }
-                        }));
                     }
                     let _ = self.cancel_text_insertion(session_id).await;
                     let _ = self.hide_dictation_feedback(session_id);

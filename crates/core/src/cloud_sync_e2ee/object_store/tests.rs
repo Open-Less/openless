@@ -5,6 +5,21 @@ use tokio::{
     task::JoinHandle,
 };
 
+// A test composition root, kept outside the shipping store. Only ephemeral
+// loopback ports are allowed to use plaintext for independent emulators.
+pub(in crate::cloud_sync_e2ee) fn open_loopback(
+    config: &Config,
+) -> Result<Box<dyn Objects>, StoreError> {
+    let mut store = Store::new(config, false)?;
+    if store.target.host_str() != Some("127.0.0.1")
+        || store.target.port().is_none_or(|port| port < 1024)
+    {
+        return Err(Unsafe);
+    }
+    store.target.set_scheme("http").map_err(|_| Invalid)?;
+    Ok(Box::new(store))
+}
+
 fn config(provider: Provider) -> Config {
     Config {
         provider,
@@ -35,6 +50,14 @@ fn reply(code: u16, headers: &str, body: &str) -> String {
 }
 
 async fn server(provider: Provider, replies: Vec<String>) -> (Store, JoinHandle<Vec<String>>) {
+    server_observing(provider, replies, |_| {}).await
+}
+
+async fn server_observing(
+    provider: Provider,
+    replies: Vec<String>,
+    observe: impl Fn(&str) + Send + 'static,
+) -> (Store, JoinHandle<Vec<String>>) {
     let mut store = Store::new(&config(provider), false).unwrap();
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     store.target = Url::parse(&format!(
@@ -68,7 +91,9 @@ async fn server(provider: Provider, replies: Vec<String>) -> (Store, JoinHandle<
                     }
                 }
             }
-            requests.push(String::from_utf8(buf).unwrap());
+            let request = String::from_utf8(buf).unwrap();
+            observe(&request);
+            requests.push(request);
             stream.write_all(response.as_bytes()).await.unwrap();
         }
         requests
@@ -97,8 +122,11 @@ async fn conditional_object_round_trips() {
             store.read(Some(&version)).await,
             Ok(Read::Unchanged)
         ));
-        assert_eq!(store.write(Some(&version), &bytes).await, Err(Conflict));
-        store.write(None, &bytes).await.unwrap();
+        assert_eq!(
+            store.write(Some(&version), &bytes, &|| true).await,
+            Err(Conflict)
+        );
+        store.write(None, &bytes, &|| true).await.unwrap();
         let wire = requests.await.unwrap();
         assert!(wire[1].contains("if-none-match: \"v1\""));
         assert!(wire[2].contains("if-match: \"v1\""));
@@ -119,6 +147,31 @@ async fn conditional_object_round_trips() {
             _ => unreachable!(),
         }
     }
+}
+
+#[tokio::test]
+async fn pausing_during_github_private_probe_prevents_dispatch() {
+    use std::sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc,
+    };
+    let enabled = Arc::new(AtomicBool::new(true));
+    let observed = Arc::clone(&enabled);
+    let (store, requests) = server_observing(
+        Provider::GitHub,
+        vec![reply(200, "", r#"{"private":true,"visibility":"private"}"#)],
+        move |request| {
+            assert!(request.starts_with("GET /repos/owner/repo HTTP/"));
+            // Pause after receiving the preflight and before replying to it.
+            observed.store(false, Ordering::Release);
+        },
+    )
+    .await;
+    let allowed = || enabled.load(Ordering::Acquire);
+    assert!(allowed());
+    assert_eq!(store.write(None, b"cipher", &allowed).await, Err(Cancelled));
+    assert_eq!(requests.await.unwrap().len(), 1);
+    assert!(!allowed());
 }
 
 #[tokio::test]
@@ -159,9 +212,12 @@ async fn github_private_only_and_blob_cas() {
         store.read(Some(&version)).await,
         Ok(Read::Unchanged)
     ));
-    assert_eq!(store.write(Some(&version), &bytes).await, Err(Conflict));
-    store.write(None, &bytes).await.unwrap();
-    assert_eq!(store.write(None, &bytes).await, Err(Unsafe));
+    assert_eq!(
+        store.write(Some(&version), &bytes, &|| true).await,
+        Err(Conflict)
+    );
+    store.write(None, &bytes, &|| true).await.unwrap();
+    assert_eq!(store.write(None, &bytes, &|| true).await, Err(Unsafe));
     let wire = requests.await.unwrap();
     assert!(wire
         .iter()
@@ -172,6 +228,72 @@ async fn github_private_only_and_blob_cas() {
     assert!(wire[7].contains(&format!("\"sha\":\"{version}\"")));
     assert!(!wire[9].contains("\"sha\""));
     assert!(wire[9].contains("\"content\":\"Y2lwaGVy\""));
+}
+
+#[tokio::test]
+async fn dav_weak_etag_refreshes_both_body_and_validator_before_conditional_write() {
+    let (store, requests) = server(
+        Provider::WebDav,
+        vec![
+            reply(200, "ETag: W/\"old\"\r\n", "first"),
+            reply(200, "ETag: \"new\"\r\n", "second"),
+            reply(204, "", ""),
+        ],
+    )
+    .await;
+    let Read::Found { version, bytes } = store.read(Some("\"previous\"")).await.unwrap() else {
+        panic!("expected a strong read-back")
+    };
+    assert_eq!(version, "\"new\"");
+    assert_eq!(bytes, b"second");
+    store
+        .write(Some(&version), b"next", &|| true)
+        .await
+        .unwrap();
+    let wire = requests.await.unwrap();
+    assert!(wire[0].contains("if-none-match: \"previous\""));
+    assert!(!wire[1].to_ascii_lowercase().contains("if-none-match"));
+    assert!(wire[2].contains("if-match: \"new\""));
+}
+
+#[tokio::test]
+async fn dav_persistently_weak_etag_never_authorizes_a_write() {
+    let (store, requests) = server(
+        Provider::WebDav,
+        vec![
+            reply(304, "ETag: W/\"old\"\r\n", ""),
+            reply(200, "ETag: W/\"old\"\r\n", "unverified"),
+        ],
+    )
+    .await;
+    assert!(matches!(store.read(Some("\"old\"")).await, Err(Unsafe)));
+    let wire = requests.await.unwrap();
+    assert_eq!(wire.len(), 2);
+    assert!(wire.iter().all(|req| req.starts_with("GET ")));
+}
+
+#[tokio::test]
+async fn a_put_redirect_is_not_a_refusal_or_permission_to_follow_a_location() {
+    let (store, requests) = server(
+        Provider::WebDav,
+        vec![
+            reply(303, "Location: /receipt\r\n", ""),
+            reply(307, "Location: /other\r\n", ""),
+            reply(408, "", ""),
+        ],
+    )
+    .await;
+    for _ in 0..3 {
+        assert_eq!(
+            store.write(None, b"cipher", &|| true).await,
+            Err(OutcomeUnknown)
+        );
+    }
+    let wire = requests.await.unwrap();
+    assert_eq!(wire.len(), 3);
+    assert!(wire
+        .iter()
+        .all(|request| request.starts_with("PUT /container/sync.bin ")));
 }
 
 #[tokio::test]
@@ -193,7 +315,10 @@ async fn reject_ambiguous_missing_redirect_weak_tag_and_lost_ack() {
     assert!(matches!(store.read(None).await, Err(Unsafe)));
     assert!(matches!(store.read(None).await, Err(Unsafe)));
     assert!(matches!(store.read(None).await, Err(Unauthorized)));
-    assert_eq!(store.write(None, b"cipher").await, Err(OutcomeUnknown));
+    assert_eq!(
+        store.write(None, b"cipher", &|| true).await,
+        Err(OutcomeUnknown)
+    );
     assert_eq!(requests.await.unwrap().len(), 6);
 }
 

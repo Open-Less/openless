@@ -174,10 +174,19 @@ impl EncryptedSyncService {
             // Keep observing after a failed cold unlock. An explicit recovery
             // or enable can resume the same worker without a process restart.
             loop {
+                if service.0.shutdown.load(Ordering::Acquire) { break; }
                 let mut forced = tokio::select! {
                     changed = changes.changed() => { if changed.is_err() { break; } false },
                     _ = service.0.wake.notified() => true,
-                    _ = tokio::time::sleep(Duration::from_secs(180)), if service.external_status().enabled => true,
+                    _ = service.0.external_foreground.notified() => {
+                        service.handle_external_foreground().await;
+                        continue;
+                    },
+                    _ = service.0.external_schedule.notified() => {
+                        if service.0.shutdown.load(Ordering::Acquire) { break; }
+                        continue;
+                    },
+                    _ = service.external_poll(), if service.external_status().enabled => true,
                 };
                 if service.0.shutdown.load(Ordering::Acquire) { break; }
                 let first = Instant::now();
@@ -201,6 +210,11 @@ impl EncryptedSyncService {
         recovery
     }
 
+    #[cfg(test)]
+    pub(crate) async fn run_auto_sync_for_test(&self) {
+        self.auto_sync(false).await;
+    }
+
     async fn auto_sync(&self, startup: bool) {
         if self.external_status().provider.is_some() {
             let mut runtime = self.0.runtime.lock().await;
@@ -218,9 +232,7 @@ impl EncryptedSyncService {
                 return;
             }
             let mut runtime = self.0.runtime.lock().await;
-            if self.auto_sync_suspended()
-                || !runtime.settings.enabled
-                || runtime.preview.is_some()
+            if self.auto_sync_suspended() || !runtime.settings.enabled || runtime.preview.is_some()
             {
                 return;
             }
@@ -268,7 +280,7 @@ impl EncryptedSyncService {
     pub(crate) async fn shutdown(&self) {
         self.0.shutdown.store(true, Ordering::Release);
         self.0.cancelled.store(true, Ordering::Release);
-        self.0.wake.notify_waiters();
+        self.0.wake.notify_one();
         let mut runtime = self.0.runtime.lock().await;
         runtime.key = None;
         runtime.external = None;
@@ -277,10 +289,13 @@ impl EncryptedSyncService {
     }
 
     pub(crate) async fn suspend_for_quarantine(&self) {
+        self.0.quarantined.store(true, Ordering::Release);
         self.0.auto_suspended.store(true, Ordering::Release);
         self.0.cancelled.store(true, Ordering::Release);
         let mut runtime = self.0.runtime.lock().await;
         *runtime = Runtime::default();
+        self.publish_external(&runtime, false, None);
+        self.0.external_schedule.notify_one();
         self.update(|s| *s = EncryptedSyncStatus::initial(self.remote_origin()));
         self.finish(&mut runtime, &Err::<(), _>(error("recovery_required")));
     }
@@ -291,10 +306,13 @@ impl EncryptedSyncService {
         &self,
         repair: impl std::future::Future<Output = SyncResult<()>>,
     ) -> SyncResult<()> {
+        self.0.quarantined.store(true, Ordering::Release);
         self.0.auto_suspended.store(true, Ordering::Release);
         self.0.cancelled.store(true, Ordering::Release);
         let mut runtime = self.0.runtime.lock().await;
         *runtime = Runtime::default();
+        self.publish_external(&runtime, false, None);
+        self.0.external_schedule.notify_one();
         self.update(|s| *s = EncryptedSyncStatus::initial(self.remote_origin()));
         let result = async {
             self.load_client_state(&mut runtime).await?;
@@ -311,6 +329,9 @@ impl EncryptedSyncService {
             repair.await
         }
         .await;
+        if result.is_ok() {
+            self.0.quarantined.store(false, Ordering::Release);
+        }
         self.finish(&mut runtime, &result);
         result
     }

@@ -39,6 +39,10 @@ impl SelectionInsertionTarget {
         self.password_target || self.read_only_target
     }
 
+    pub(crate) fn matches_frozen_control(&self, id: &[i32]) -> bool {
+        self.is_native_bound() && !id.is_empty() && self.dictation_control.as_deref() == Some(id)
+    }
+
     pub(crate) fn dictation_position(&self) -> Option<(u64, u64)> {
         self.dictation_position
     }
@@ -452,16 +456,17 @@ pub(crate) fn dictation_destination_is_current(target: &SelectionInsertionTarget
     verify_dictation_target(target, false).is_valid()
 }
 
-/// Re-verifies that the captured foreground window and (when bound) focused
-/// UIA control remain focused, editable, and free of a selection/backwards
-/// caret jump after whole-text insertion, without requiring the pre-insert
-/// caret offset to stay unchanged.
-pub(crate) fn post_insert_target_is_current(target: &SelectionInsertionTarget) -> bool {
-    verify_dictation_target_internal(target, false, || {
-        let observed = crate::host_document::focused_input_position();
-        target_position::post_insert_return_position_allows(target.dictation_position, observed)
-    })
-    .is_valid()
+fn exact_return_position(expected: u64, observed: Option<(u64, u64)>) -> bool {
+    observed == Some((expected, 0))
+}
+
+pub(crate) fn post_insert_target_is_current(target: &SelectionInsertionTarget, expected: u64) -> bool {
+    target.is_native_bound()
+        && verify_dictation_target_internal(target, false, || {
+            exact_return_position(expected, crate::host_document::focused_input_position())
+        })
+        .is_valid()
+        && native_input_target_is_current(target)
 }
 
 fn window_target_is_current(target: &SelectionInsertionTarget) -> bool {
@@ -995,6 +1000,14 @@ mod tests {
         assert!(!windows_target_matches_for_reactivation(
             0x1001, 4242, 0x1001, 9999, false, false
         ));
+    }
+
+    #[test]
+    fn return_requires_exact_known_collapsed_caret() {
+        assert!(super::exact_return_position(5, Some((5, 0))));
+        for observed in [None, Some((4, 0)), Some((6, 0)), Some((5, 1))] {
+            assert!(!super::exact_return_position(5, observed));
+        }
     }
 
     #[test]

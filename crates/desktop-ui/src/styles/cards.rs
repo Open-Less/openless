@@ -1,5 +1,117 @@
 use super::*;
 
+const STYLE_GRID_SIDEBAR_DP: f32 = 226.;
+const STYLE_GRID_SHELL_PAD_X_DP: f32 = 48.;
+const STYLE_GRID_LIST_PAD_X_DP: f32 = 16.;
+const STYLE_GRID_GAP_DP: f32 = 16.;
+const STYLE_CARD_PAD_X_DP: f32 = 24.;
+const STYLE_CARD_ICON_DP: f32 = 40.;
+const STYLE_CARD_HEADER_GAP_DP: f32 = 10.;
+const STYLE_CARD_ORIGIN_SLOT_DP: f32 = 24.;
+const STYLE_CARD_ORIGIN_GAP_DP: f32 = 6.;
+const STYLE_CARD_ACTION_H_DP: f32 = 27.;
+const STYLE_CARD_ACTION_GAP_DP: f32 = 8.;
+const STYLE_CARD_MIN_H_DP: f32 = 236.;
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct StyleGridLayout {
+    columns: u16,
+    reserve_origin_slot: bool,
+    actions_min_h_dp: f32,
+    card_min_h_dp: f32,
+}
+
+fn style_grid_columns(viewport_width_dp: f32, stacked_pref: bool) -> (bool, u16) {
+    let stacked = stacked_pref || viewport_width_dp <= 680.;
+    let columns = if stacked {
+        1
+    } else if viewport_width_dp <= 1080. {
+        2
+    } else {
+        3
+    };
+    (stacked, columns)
+}
+
+fn style_card_inner_width_dp(viewport_width_dp: f32, columns: u16) -> f32 {
+    let cols_f = f32::from(columns.max(1));
+    let available = (viewport_width_dp
+        - STYLE_GRID_SIDEBAR_DP
+        - STYLE_GRID_SHELL_PAD_X_DP
+        - STYLE_GRID_LIST_PAD_X_DP
+        - STYLE_GRID_GAP_DP * (cols_f - 1.))
+        .max(0.);
+    (available / cols_f - STYLE_CARD_PAD_X_DP).max(0.)
+}
+
+fn style_action_row_width_dp(
+    activate_w_dp: f32,
+    export_w_dp: f32,
+    edit_w_dp: f32,
+    has_delete: bool,
+) -> f32 {
+    let base = activate_w_dp + export_w_dp + edit_w_dp + STYLE_CARD_ACTION_GAP_DP * 2.;
+    if has_delete {
+        base + STYLE_CARD_ACTION_GAP_DP + STYLE_CARD_ACTION_H_DP
+    } else {
+        base
+    }
+}
+
+fn style_grid_layout(
+    viewport_width_dp: f32,
+    stacked_pref: bool,
+    reserve_origin_slot: bool,
+    max_action_row_w_dp: f32,
+) -> StyleGridLayout {
+    let (stacked, columns) = style_grid_columns(viewport_width_dp, stacked_pref);
+    let card_inner_w_dp = style_card_inner_width_dp(viewport_width_dp, columns);
+    let wraps_actions = !stacked && max_action_row_w_dp > card_inner_w_dp + 0.5;
+    let actions_min_h_dp = if wraps_actions {
+        STYLE_CARD_ACTION_H_DP * 2. + STYLE_CARD_ACTION_GAP_DP
+    } else {
+        STYLE_CARD_ACTION_H_DP
+    };
+    let card_min_h_dp = STYLE_CARD_MIN_H_DP
+        + if reserve_origin_slot {
+            STYLE_CARD_ORIGIN_SLOT_DP + STYLE_CARD_ORIGIN_GAP_DP
+        } else {
+            0.
+        }
+        + if wraps_actions {
+            STYLE_CARD_ACTION_H_DP + STYLE_CARD_ACTION_GAP_DP
+        } else {
+            0.
+        };
+    StyleGridLayout {
+        columns,
+        reserve_origin_slot,
+        actions_min_h_dp,
+        card_min_h_dp,
+    }
+}
+
+fn normalized_origin_author<'a>(origin: Option<&'a str>, dev_login: &str) -> Option<&'a str> {
+    let dev = dev_login.trim();
+    origin
+        .map(str::trim)
+        .filter(|author| !author.is_empty() && *author != dev)
+}
+
+fn style_activate_labels(
+    lang: &crate::locale::Language,
+    selection: bool,
+) -> [SharedString; 2] {
+    [
+        lang.t(if selection {
+            "style.pack.useForSelection"
+        } else {
+            "style.pack.activate"
+        }),
+        lang.t("style.pack.current"),
+    ]
+}
+
 fn card_id(pack: &StylePack, action: &'static str) -> ElementId {
     ElementId::NamedChild(
         Box::new(SharedString::from(pack.id.clone()).into()),
@@ -82,14 +194,7 @@ impl Workspace {
     pub fn styles_page(&self, w: &Window, cx: &Context<Self>) -> Div {
         let p = self.p;
         let selection = self.packs.selection;
-        let stacked = self.prefs.stacked_row_layout || self.size.width <= 680.;
-        let columns = if stacked {
-            1
-        } else if self.size.width <= 1080. {
-            2
-        } else {
-            3
-        };
+        let (stacked, _) = style_grid_columns(self.size.width, self.prefs.stacked_row_layout);
         let raw = self.styles.iter().find(|s| s.id == "builtin.raw");
         let mut packs = self
             .styles
@@ -112,10 +217,9 @@ impl Workspace {
         let toolbar = row()
             .flex_shrink_0()
             .gap(dp(8.))
-            .items_start()
-            .when(stacked, |d| d.flex_col())
+            .when(stacked, |d| d.flex_col().items_start())
             .child(p.heading(
-                self.t("style.pack.kicker"),
+                "",
                 self.t("style.pack.title"),
                 self.t("style.pack.desc"),
             ))
@@ -125,7 +229,6 @@ impl Workspace {
                     p.solid("import", p.accent())
                         .named(import_name)
                         .rounded(radius::md())
-                        .when(!stacked, |d| d.mt(dp(40.)))
                         .when_else(
                             self.packs.importing,
                             |d| d.opacity(0.55).cursor_default(),
@@ -205,7 +308,7 @@ impl Workspace {
                     .when_some(raw.filter(|_| !selection), |d, pack| {
                         let raw_base = self.style_label(pack);
                         let raw_active: SharedString =
-                            format!("{raw_base} ·{}", self.t("style.pack.active")).into();
+                            format!("{raw_base} · {}", self.t("style.pack.active")).into();
                         let title = if pack.active {
                             raw_active.clone()
                         } else {
@@ -254,14 +357,48 @@ impl Workspace {
                         .text_size(dp(12.)),
                     ),
             );
+        let activate_locks = style_activate_labels(&self.lang, selection);
+        let activate_w = (activate_locks
+            .iter()
+            .map(|text| p.text_width(w, text.clone(), 13., FontWeight::MEDIUM))
+            .fold(0_f32, f32::max)
+            + 28.)
+            .max(STYLE_CARD_ACTION_H_DP);
+        let export_w =
+            p.text_width(w, self.t("style.pack.exportShort"), 13., FontWeight::MEDIUM) + 46.;
+        let edit_w = p.text_width(w, self.t("style.pack.edit"), 13., FontWeight::MEDIUM) + 46.;
+        let reserve_origin_slot = packs.iter().any(|pack| {
+            normalized_origin_author(
+                pack.origin_author_login.as_deref(),
+                &self.prefs.marketplace_dev_login,
+            )
+            .is_some()
+        });
+        let max_action_row_w_dp = packs
+            .iter()
+            .map(|pack| {
+                style_action_row_width_dp(
+                    activate_w,
+                    export_w,
+                    edit_w,
+                    pack.kind != StylePackKind::Builtin,
+                )
+            })
+            .fold(0_f32, f32::max);
+        let layout = style_grid_layout(
+            self.size.width,
+            self.prefs.stacked_row_layout,
+            reserve_origin_slot,
+            max_action_row_w_dp,
+        );
         let elapsed = self.changed.elapsed().as_secs_f32() * 1000.;
         let grid = div()
             .grid()
-            .grid_cols(columns)
+            .grid_cols(layout.columns)
             .w_full()
-            .gap(dp(16.))
+            .gap(dp(STYLE_GRID_GAP_DP))
             .children(packs.into_iter().enumerate().map(|(i, pack)| {
-                let cell = self.style_card(pack, cx);
+                let cell = self.style_card(pack, layout, activate_locks.clone(), cx);
                 crate::motion::stagger(i, elapsed, w, cell)
             }))
             .child(
@@ -269,7 +406,7 @@ impl Workspace {
                     .id("new-pack")
                     .w_full()
                     .h_full()
-                    .min_h(dp(236.))
+                    .min_h(dp(layout.card_min_h_dp))
                     .items_center()
                     .justify_center()
                     .gap(dp(8.))
@@ -529,7 +666,13 @@ impl Workspace {
             }))
     }
 
-    fn style_card(&self, pack: &StylePack, cx: &Context<Self>) -> Div {
+    fn style_card(
+        &self,
+        pack: &StylePack,
+        layout: StyleGridLayout,
+        activate_locks: [SharedString; 2],
+        cx: &Context<Self>,
+    ) -> Div {
         let p = self.p;
         let name = self.style_label(pack);
         let selection = self.packs.selection;
@@ -540,81 +683,115 @@ impl Workspace {
         };
         let builtin = pack.kind == StylePackKind::Builtin;
         let pill = |title: SharedString| {
-            p.badge(title)
-                .text_color(p.secondary)
-                .bg(p.surface)
-                .rounded_full()
-                .px(dp(8.))
-                .h(dp(24.))
-                .flex_shrink_0()
-                .max_w_full()
-                .overflow_hidden()
+            p.tabular(
+                row()
+                    .min_w_0()
+                    .max_w_full()
+                    .h(dp(24.))
+                    .px(dp(8.))
+                    .rounded_full()
+                    .bg(p.surface)
+                    .text_color(p.secondary)
+                    .overflow_hidden()
+                    .child(
+                        crate::access::text(div(), &title, false)
+                            .min_w_0()
+                            .truncate()
+                            .text_size(dp(11.))
+                            .line_height(dp(15.))
+                            .hover_if_truncated(p, 11., FontWeight::NORMAL, title.clone())
+                            .child(title),
+                    ),
+            )
         };
-        let by = pack.origin_author_login.as_deref().filter(|author| {
-            !author.is_empty() && *author != self.prefs.marketplace_dev_login.trim()
-        });
-        let title = row()
+        let by = normalized_origin_author(
+            pack.origin_author_login.as_deref(),
+            &self.prefs.marketplace_dev_login,
+        );
+        let title_row = row()
             .w_full()
             .min_w_0()
-            .h(dp(24.))
-            .gap(dp(6.))
+            .min_h(dp(STYLE_CARD_ICON_DP))
+            .gap(dp(STYLE_CARD_HEADER_GAP_DP))
             .child(
-                label(name.clone(), 15., p.ink)
+                crate::access::text(div(), &name, false)
+                    .flex_1()
                     .min_w_0()
                     .truncate()
-                    .font_weight(FontWeight::SEMIBOLD),
+                    .text_size(dp(15.))
+                    .line_height(dp(22.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(p.ink)
+                    .hover_if_truncated(p, 15., FontWeight::SEMIBOLD, name.clone())
+                    .child(name.clone()),
             )
+            .child(self.style_icon(pack, cx));
+        let status_row = row()
+            .w_full()
+            .min_w_0()
+            .min_h(dp(24.))
+            .gap(dp(6.))
+            .flex_wrap()
             .child(pill(self.t(if builtin {
                 "style.pack.builtin"
             } else {
                 "style.pack.imported"
             })))
-            .when_some(by, |d, login| {
-                d.child(
-                    row()
-                        .gap(dp(4.))
-                        .pl(dp(4.))
-                        .pr(dp(8.))
-                        .h(dp(24.))
-                        .rounded_full()
-                        .bg(p.green.opacity(0.12))
-                        .flex_shrink_0()
-                        .max_w(dp(132.))
-                        .overflow_hidden()
-                        .child(self.github_avatar(login, 16.))
-                        .child(
-                            label(
-                                self.lang
-                                    .fmt("style.pack.derivativeBadge", &[("login", login.into())]),
-                                12.,
-                                p.green,
-                            )
-                            .min_w_0()
-                            .truncate(),
-                        ),
-                )
-            })
             .when(active, |d| {
                 d.child(
                     row()
-                        .flex_shrink_0()
+                        .min_w_0()
+                        .max_w_full()
                         .gap(dp(4.))
                         .child(icon("check", 14., p.blue))
                         .child(pill(self.t("style.pack.current"))),
                 )
             });
-        let header = row()
-            .items_start()
-            .gap(dp(10.))
-            .mb(dp(10.))
-            .child(
-                col()
-                    .flex_1()
-                    .gap(dp(8.))
-                    .child(title)
-                    .child(self.card_description(pack, cx)),
-            )
-            .child(self.style_icon(pack, cx));
+        let origin_row = layout.reserve_origin_slot.then(|| {
+            let slot = row()
+                .w_full()
+                .min_w_0()
+                .h(dp(STYLE_CARD_ORIGIN_SLOT_DP))
+                .flex_shrink_0();
+            if let Some(login) = by {
+                let badge_text = self
+                    .lang
+                    .fmt("style.pack.derivativeBadge", &[("login", login.into())]);
+                slot.child(
+                    row()
+                        .min_w_0()
+                        .max_w_full()
+                        .h(dp(STYLE_CARD_ORIGIN_SLOT_DP))
+                        .gap(dp(4.))
+                        .pl(dp(4.))
+                        .pr(dp(8.))
+                        .rounded_full()
+                        .bg(p.green.opacity(0.12))
+                        .overflow_hidden()
+                        .child(self.github_avatar(login, 16.))
+                        .child(
+                            crate::access::text(div(), &badge_text, false)
+                                .min_w_0()
+                                .truncate()
+                                .text_size(dp(12.))
+                                .line_height(dp(16.))
+                                .text_color(p.green)
+                                .hover_if_truncated(p, 12., FontWeight::NORMAL, badge_text.clone())
+                                .child(badge_text),
+                        ),
+                )
+            } else {
+                slot
+            }
+        });
+        let header = col()
+            .w_full()
+            .min_w_0()
+            .gap(dp(STYLE_CARD_ORIGIN_GAP_DP))
+            .mb(dp(8.))
+            .child(title_row)
+            .child(status_row)
+            .children(origin_row);
         let mode = if selection {
             self.t("style.pack.writtenPolish")
         } else {
@@ -678,9 +855,10 @@ impl Workspace {
         );
         let action = p
             .morph(card_id(pack, "activate"), action_shell, activation, action_fg)
-            .height(27.)
+            .height(STYLE_CARD_ACTION_H_DP)
             .pad_x(12.)
-            .border_inset(2.);
+            .border_inset(2.)
+            .lock_labels(activate_locks);
         let archive = self.t("style.pack.exportShort");
         let edit_title = self.t("style.pack.edit");
         let actions = row()
@@ -731,18 +909,117 @@ impl Workspace {
                         .on_press(self.click(cx, move |s, w, cx| s.remove_style(&remove, w, cx))),
                 )
             });
+        let footer = col()
+            .w_full()
+            .min_w_0()
+            .flex_shrink_0()
+            .pt(dp(8.))
+            .child(tags)
+            .child(
+                col()
+                    .w_full()
+                    .min_w_0()
+                    .min_h(dp(layout.actions_min_h_dp))
+                    .flex_shrink_0()
+                    .justify_start()
+                    .child(actions),
+            );
         col()
             .w_full()
             .h_full()
             .p(dp(12.))
             .rounded(radius::inner(radius::CARD, 8.))
-            .min_h(dp(236.))
+            .min_h(dp(layout.card_min_h_dp))
             .justify_between()
             .bg(if active { p.subtle } else { p.bg })
-            .child(col().w_full().min_w_0().child(header).child(tags))
-            .child(crate::motion::Disclosure {
-                id: card_id(pack, "actions-slot"),
-                body: Some(actions.flex_shrink_0()),
-            })
+            .child(
+                col()
+                    .w_full()
+                    .min_w_0()
+                    .child(header)
+                    .child(self.card_description(pack, cx)),
+            )
+            .child(footer)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        STYLE_CARD_ACTION_GAP_DP, STYLE_CARD_ACTION_H_DP, STYLE_CARD_HEADER_GAP_DP,
+        STYLE_CARD_ICON_DP, STYLE_CARD_MIN_H_DP, STYLE_CARD_ORIGIN_GAP_DP,
+        STYLE_CARD_ORIGIN_SLOT_DP, normalized_origin_author, style_action_row_width_dp,
+        style_card_inner_width_dp, style_grid_layout,
+    };
+
+    #[test]
+    fn style_grid_reserves_title_origin_and_action_slots_at_1200_110_percent() {
+        let viewport_dp = 1200. / 1.1;
+        let inner_w = style_card_inner_width_dp(viewport_dp, 3);
+        let title_slot_w = inner_w - STYLE_CARD_ICON_DP - STYLE_CARD_HEADER_GAP_DP;
+        assert!((inner_w - 232.303).abs() < 0.05);
+        assert!(title_slot_w > 180., "dedicated title slot collapsed: {title_slot_w}");
+
+        let action_w = style_action_row_width_dp(78., 86., 70., false);
+        let layout = style_grid_layout(viewport_dp, false, true, action_w);
+        assert_eq!(layout.columns, 3);
+        assert!(layout.reserve_origin_slot);
+        assert_eq!(
+            layout.actions_min_h_dp,
+            STYLE_CARD_ACTION_H_DP * 2. + STYLE_CARD_ACTION_GAP_DP
+        );
+        assert_eq!(
+            layout.card_min_h_dp,
+            STYLE_CARD_MIN_H_DP
+                + STYLE_CARD_ORIGIN_SLOT_DP
+                + STYLE_CARD_ORIGIN_GAP_DP
+                + STYLE_CARD_ACTION_H_DP
+                + STYLE_CARD_ACTION_GAP_DP
+        );
+    }
+
+    #[test]
+    fn style_grid_avoids_extra_reserved_height_when_wide_single_row_or_stacked() {
+        let single_row_w = style_action_row_width_dp(78., 86., 70., true);
+        let wide = style_grid_layout(1440., false, false, single_row_w);
+        assert_eq!(wide.columns, 3);
+        assert!(!wide.reserve_origin_slot);
+        assert_eq!(wide.actions_min_h_dp, STYLE_CARD_ACTION_H_DP);
+        assert_eq!(wide.card_min_h_dp, STYLE_CARD_MIN_H_DP);
+
+        let mixed = style_grid_layout(1024., false, true, single_row_w);
+        assert_eq!(mixed.columns, 2);
+        assert!(mixed.reserve_origin_slot);
+        assert_eq!(mixed.actions_min_h_dp, STYLE_CARD_ACTION_H_DP);
+
+        let stacked = style_grid_layout(640., false, false, single_row_w);
+        assert_eq!(stacked.columns, 1);
+        assert_eq!(stacked.actions_min_h_dp, STYLE_CARD_ACTION_H_DP);
+        assert_eq!(stacked.card_min_h_dp, STYLE_CARD_MIN_H_DP);
+
+        let narrow_wrapped = style_grid_layout(800., false, false, single_row_w);
+        assert_eq!(narrow_wrapped.columns, 2);
+        assert_eq!(
+            narrow_wrapped.actions_min_h_dp,
+            STYLE_CARD_ACTION_H_DP * 2. + STYLE_CARD_ACTION_GAP_DP
+        );
+    }
+
+    #[test]
+    fn origin_author_normalization_handles_whitespace_and_self_login() {
+        assert_eq!(normalized_origin_author(None, "dev"), None);
+        assert_eq!(normalized_origin_author(Some("   "), "dev"), None);
+        assert_eq!(normalized_origin_author(Some(" dev "), "dev"), None);
+        assert_eq!(
+            normalized_origin_author(Some(" octocat "), "dev"),
+            Some("octocat")
+        );
+    }
+
+    #[test]
+    fn action_row_width_accounts_for_optional_delete_button() {
+        let builtin = style_action_row_width_dp(80., 84., 70., false);
+        let imported = style_action_row_width_dp(80., 84., 70., true);
+        assert_eq!(imported - builtin, STYLE_CARD_ACTION_GAP_DP + STYLE_CARD_ACTION_H_DP);
     }
 }

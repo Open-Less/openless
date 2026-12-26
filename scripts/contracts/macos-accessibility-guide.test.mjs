@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, rmSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -27,9 +27,30 @@ if (process.platform !== 'darwin' || process.env.OPENLESS_SKIP_NATIVE_COMPILATIO
       ],
       { stdio: 'inherit' },
     );
-    // Hosted Mac builds also exercise a nonactivating panel in both appearances.
+    // Hosted Mac builds exercise both flows, both languages and both appearances.
     const screenshots = process.env.OPENLESS_GUIDE_OUTPUT;
     execFileSync(output, screenshots ? [screenshots] : [], { stdio: 'inherit' });
+    if (screenshots) {
+      const expected = [
+        'NSAppearanceNameAqua.png',
+        'NSAppearanceNameDarkAqua.png',
+        'legacy-en-NSAppearanceNameAqua.png',
+        'legacy-en-NSAppearanceNameDarkAqua.png',
+        'legacy-zh-NSAppearanceNameAqua.png',
+        'legacy-zh-NSAppearanceNameDarkAqua.png',
+        'scoped-en-NSAppearanceNameAqua.png',
+        'scoped-en-NSAppearanceNameDarkAqua.png',
+        'scoped-zh-NSAppearanceNameAqua.png',
+        'scoped-zh-NSAppearanceNameDarkAqua.png',
+        'scoped-zh-granted-NSAppearanceNameAqua.png',
+        'scoped-zh-granted-NSAppearanceNameDarkAqua.png',
+      ];
+      for (const name of expected) {
+        if (statSync(join(screenshots, name)).size <= 0) {
+          throw new Error(`Empty accessibility guide screenshot: ${name}`);
+        }
+      }
+    }
   } finally {
     rmSync(scratch, { recursive: true, force: true });
   }

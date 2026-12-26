@@ -17,6 +17,20 @@ impl OpenLessBackend {
         self.history.read_entry(id)
     }
 
+    /// Check a recovery action without copying either transcript into the UI.
+    pub fn has_unsaved_dictation(&self, session: SessionId) -> bool {
+        self.unsaved_dictation_remaining(session).is_some()
+    }
+
+    pub fn unsaved_dictation_remaining(&self, session: SessionId) -> Option<std::time::Duration> {
+        self.input_history.recovery.remaining(session)
+    }
+
+    /// Oldest first. A lagged UI can rebuild its actions without enumerating the text.
+    pub fn unsaved_dictation_sessions(&self) -> Vec<(SessionId, std::time::Duration)> {
+        self.input_history.recovery.sessions()
+    }
+
     /// Explicit user recovery only. Never add a temporary result to the ordinary history read path.
     pub fn unsaved_dictation_text(&self, session: SessionId, original: bool) -> Option<String> {
         self.input_history.recovery.read(session, original)

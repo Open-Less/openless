@@ -215,6 +215,8 @@ struct HttpState {
     refresh_delay: u64,
     refresh_gate: Option<Arc<tokio::sync::Notify>>,
     inference_error: bool,
+    stall_after_usage: bool,
+    inference_http_error: Option<(u16, Value)>,
     incomplete: bool,
     requests: Vec<Value>,
 }
@@ -328,9 +330,19 @@ impl Fixture {
                             mime = "text/event-stream";
                             let request: Value = serde_json::from_slice(&data[end..end+length]).unwrap();
                             let mut state = state.lock().unwrap(); state.requests.push(request);
-                            let terminal = if state.inference_error { "data: {\"type\":\"response.failed\",\"response\":{\"error\":{\"code\":\"subscription_sharing_usage_limit_exceeded\",\"param\":\"model\"}}}\r\n\r\n" }
+                            let terminal = if state.inference_error { "data: {\"type\":\"response.failed\",\"response\":{\"usage\":{\"input_tokens\":30,\"input_tokens_details\":{\"cached_tokens\":12}},\"error\":{\"code\":\"subscription_sharing_usage_limit_exceeded\",\"param\":\"model\"}}}\r\n\r\n" }
                                 else if state.incomplete { "" } else { "data: {\"type\":\"response.completed\",\"response\":{\"status\":\"completed\"}}\r\n\r\n" };
-                            format!("data: {{\"type\":\"response.output_text.delta\",\"delta\":\"你好🙂\"}}\r\n\r\n{terminal}")
+                            if let Some((code, body)) = &state.inference_http_error {
+                                status = *code;
+                                mime = "application/json";
+                                body.to_string()
+                            } else if state.stall_after_usage {
+                                "data: {\"type\":\"response.output_text.delta\",\"delta\":\"a\",\"usage\":{\"input_tokens\":17}}\n\n".to_owned()
+                            } else if state.inference_error {
+                                terminal.to_owned()
+                            } else {
+                                format!("data: {{\"type\":\"response.output_text.delta\",\"delta\":\"你好🙂\"}}\r\n\r\n{terminal}")
+                            }
                         }
                         _ => { status = 404; "{}".into() }
                     };
@@ -339,6 +351,12 @@ impl Fixture {
                     }
                     if delay > 0 {
                         tokio::time::sleep(Duration::from_millis(delay)).await;
+                    }
+                    if mime == "text/event-stream" && state.lock().unwrap().stall_after_usage {
+                        let reply = format!("HTTP/1.1 200 OK\r\nContent-Type: {mime}\r\nConnection: close\r\n\r\n{body}");
+                        let _ = socket.write_all(reply.as_bytes()).await;
+                        tokio::time::sleep(Duration::from_secs(5)).await;
+                        return;
                     }
                     let reply = format!("HTTP/1.1 {status} OK\r\nContent-Type: {mime}\r\nContent-Length: {}\r\nX-Request-Id: req_fixture\r\nConnection: close\r\n\r\n{body}", body.len());
                     let _ = socket.write_all(reply.as_bytes()).await;
@@ -604,11 +622,18 @@ async fn siwc_catalog_and_full_sse_lifecycle_use_the_account_token() {
         other => panic!("{other}"),
     }
     f.state.lock().unwrap().inference_error = true;
-    let failure = access
-        .infer(&body, timeouts, |_| {}, || false)
-        .await
-        .unwrap_err();
-    match failure {
+    let (result, usage) = access
+        .infer_with_usage(
+            &body,
+            timeouts,
+            None,
+            |_| panic!("unexpected delta"),
+            || false,
+        )
+        .await;
+    assert_eq!(usage.input, Some(30));
+    assert_eq!(usage.cached_input, Some(12));
+    match result.unwrap_err() {
         crate::polish::LLMError::Siwc(e) => {
             assert_eq!(e.code, "subscription_sharing_usage_limit_exceeded");
             assert_eq!(e.request_id.as_deref(), Some("req_fixture"));
@@ -1164,4 +1189,72 @@ async fn siwc_interrupted_disconnect_preserves_remote_revocation_warning() {
         status.error.as_ref().map(|e| e.code.as_str()),
         Some("remote_revocation_unconfirmed")
     );
+}
+
+#[tokio::test]
+async fn total_timeout_retains_siwc_usage_before_stall() {
+    let f = Fixture::new().await;
+    f.authorize().await;
+    f.state.lock().unwrap().stall_after_usage = true;
+    let mut config =
+        crate::polish::OpenAICompatibleConfig::new(PROVIDER_ID, "ChatGPT Plan", API_BASE, "", "z");
+    config.request_timeout_secs = 1;
+    let mut provider = crate::polish::OpenAICompatibleLLMProvider::new(config)
+        .with_siwc_access(f.service.access("channel").await.unwrap());
+    let calls = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let sink = calls.clone();
+    provider.set_call_observer(Arc::new(move |_, usage, outcome| {
+        sink.lock().unwrap().push((usage, outcome));
+    }));
+    let result = provider
+        .translate_to(
+            "test",
+            "English",
+            &[],
+            Default::default(),
+            Default::default(),
+            None,
+        )
+        .await;
+    assert!(matches!(result, Err(crate::polish::LLMError::Timeout)));
+    let calls = calls.lock().unwrap();
+    assert_eq!(calls.len(), 1);
+    let (usage, outcome) = calls[0];
+    assert_eq!(outcome, crate::usage_ledger::ServiceOutcome::Failed);
+    assert_eq!(usage.input, Some(17));
+    assert_eq!(usage.output, None);
+}
+
+#[tokio::test]
+async fn siwc_http_failure_keeps_status_and_only_structured_usage() {
+    use crate::polish::StreamingTimeouts;
+
+    for (status, body, expected) in [
+        (429, json!({"usage":{"input_tokens":17},"error":{"message":"private"}}), Some(17)),
+        (500, json!({"error":{"message":"private","count":22}}), None),
+    ] {
+        let f = Fixture::new().await;
+        f.authorize().await;
+        f.state.lock().unwrap().inference_http_error = Some((status, body));
+        let access = f.service.access("channel").await.unwrap();
+        let body = inference::request_body("z", vec![json!({"role":"user","content":"test"})]);
+        let (result, usage) = access.infer_with_usage(
+            &body,
+            StreamingTimeouts {
+                first_token: Duration::from_secs(3),
+                idle: Duration::from_secs(3),
+            },
+            None,
+            |_| panic!("unexpected delta"),
+            || false,
+        ).await;
+        assert_eq!(usage.input, expected);
+        assert_eq!(usage.output, None);
+        let Err(crate::polish::LLMError::Siwc(failure)) = result else {
+            panic!("expected SIWC failure");
+        };
+        assert_eq!(failure.http_status, Some(status));
+        assert_eq!(failure.request_id.as_deref(), Some("req_fixture"));
+        assert!(!failure.to_string().contains("private"));
+    }
 }

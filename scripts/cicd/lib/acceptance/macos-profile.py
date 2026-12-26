@@ -178,9 +178,21 @@ def startup_state(log):
     }
 
 
+def process_sample(pid):
+    # BSD ps reports the resident set in KiB and cumulative user + system CPU time.
+    row = subprocess.check_output(
+        ["/bin/ps", "-p", str(pid), "-o", "rss=", "-o", "time="], text=True, timeout=5,
+    ).split()
+    seconds = 0.0
+    for part in row[1].split(":"):
+        seconds = seconds * 60 + float(part)
+    return int(row[0]), seconds
+
+
 def launch(executable, log, database, verify_credentials):
     assert not ENDPOINT.exists(), "unexpected existing single-instance endpoint"
     env = dict(os.environ, RUST_LOG="warn,openless_ui::startup=debug,openless::persistence::credentials=info")
+    started = time.monotonic()
     with log.open("wb") as stderr:
         process = subprocess.Popen([executable], env=env, stdout=subprocess.DEVNULL, stderr=stderr)
     try:
@@ -194,6 +206,7 @@ def launch(executable, log, database, verify_credentials):
             ).returncode == 0:
                 break
             time.sleep(0.2)
+        socket_seconds = time.monotonic() - started
         owner = ENDPOINT.stat().st_ino
         # The store and instance socket exist before the startup worker finishes
         # reading the Keychain. Let the credential worker reach its own deadline.
@@ -208,6 +221,19 @@ def launch(executable, log, database, verify_credentials):
             if time.monotonic() >= deadline:
                 raise RuntimeError(f"application readiness or credential commit timed out: {state}")
             time.sleep(0.5)
+        ready_seconds = time.monotonic() - started
+        rss_start, cpu_start = process_sample(process.pid)
+        idle_start = time.monotonic()
+        time.sleep(2)
+        rss_end, cpu_end = process_sample(process.pid)
+        elapsed = time.monotonic() - idle_start
+        print("RESOURCE", log.stem, json.dumps({
+            "socket_and_database_ms": round(socket_seconds * 1000),
+            "verified_ready_ms": round(ready_seconds * 1000),
+            "rss_before_kib": rss_start, "rss_after_kib": rss_end,
+            "idle_sample_s": round(elapsed, 3),
+            "single_core_cpu_percent": round(100 * (cpu_end - cpu_start) / elapsed, 2),
+        }))
         for _ in range(5):
             subprocess.run([executable, "--cancel-dictation"], check=True, timeout=10)
             assert process.poll() is None, "the owning process exited during intent transfer"

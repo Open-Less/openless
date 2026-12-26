@@ -49,7 +49,7 @@ runs:
         bash platforms/linux/scripts/test-fcitx5-hotkeys.sh "$addon"
         bash platforms/linux/scripts/test-hotkey-ownership.sh "$app" "$addon"
         timeout 90 bash platforms/linux/scripts/test-launch-focus.sh "$app"
-        bash platforms/linux/scripts/test-desktop-dictation.sh "$app"
+        OPENLESS_HISTORY_EVIDENCE="$RUNNER_TEMP" bash platforms/linux/scripts/test-desktop-dictation.sh "$app"
     - name: Package the Linux binary and verify installed files
       if: runner.os == 'Linux'
       shell: bash
@@ -73,6 +73,7 @@ runs:
         export OPENLESS_DATA_DIR=$(mktemp -d)
         export APP="$RUNNER_TEMP/installed/usr/bin/openless"
         dbus-run-session -- xvfb-run -a bash -euo pipefail <<'SH'
+        source "$GITHUB_WORKSPACE/platforms/linux/scripts/x11-fixture-windows.sh"
         gdbus call --session --dest org.a11y.Bus --object-path /org/a11y/bus \
           --method org.freedesktop.DBus.Properties.Set org.a11y.Status IsEnabled '<true>'
         openbox >/dev/null 2>&1 &
@@ -87,7 +88,7 @@ runs:
           sleep 0.4
         done
         python3 -c 'import json; s=json.load(open("status.json")); assert s["ok"] and not s["headless"]'
-        window=$(timeout 30 xdotool search --sync --onlyvisible --name '^OpenLess$' | head -1)
+        window=$(mapped_client 'OpenLess' 30)
         capture() {
           import -window "$window" -resize '1200x900>' "$RUNNER_TEMP/native-$1.png"
         }
@@ -118,28 +119,9 @@ runs:
         else:
             raise AssertionError(f'Expected bottom-centered capsule {expected} on {width}x{height}, saw {seen}')
         PY
-        capture guide
-        import -window root -resize '1200x900>' "$RUNNER_TEMP/native-capsule.png"
-        /usr/bin/python3 - <<'PY'
-        import pyatspi, time
-        desktop = pyatspi.Registry.getDesktop(0)
-        def find(root):
-            for child in root:
-                if child.name == 'Explore first':
-                    return child
-                found = find(child)
-                if found is not None:
-                    return found
-        for _ in range(40):
-            action = find(desktop)
-            if action is not None:
-                print('AT-SPI', action.getRoleName(), action.name)
-                assert action.queryAction().doAction(0)
-                break
-            time.sleep(0.25)
-        else:
-            raise RuntimeError('No onboarding action in the AT-SPI session')
-        PY
+        /usr/bin/python3 "$GITHUB_WORKSPACE/scripts/cicd/lib/acceptance/linux-first-frame.py" "$window"
+        /usr/bin/python3 "$GITHUB_WORKSPACE/platforms/linux/scripts/check-history-surface.py" \
+          "$app" guide "$window" "$RUNNER_TEMP/native-guide.png"
         sleep 1
         capture overview
         control() { printf '%s\n' "$2" | "$APP" ctl config call "$1"; }
@@ -148,32 +130,59 @@ runs:
         control get_capsule_snapshot '{}'
         control sherpa_engine_status '{}'
         xdotool windowactivate --sync "$window"
-        for step in history:ctrl+2 dialog:ctrl+3,ctrl+n styles:Escape,ctrl+4 translation:ctrl+8 settings:ctrl+comma; do
+        for step in history:ctrl+2 dictionary:ctrl+3 dialog:ctrl+n styles:Escape,ctrl+4 marketplace:ctrl+5 automatic-styles:ctrl+6 corrections:ctrl+7 translation:ctrl+8 quick-notes:ctrl+9 usage:ctrl+u settings:ctrl+comma; do
           IFS=, read -ra keys <<<"${step#*:}"
           xdotool key --delay 90 "${keys[@]}"
           sleep 0.5
           capture "${step%%:*}"
         done
-        for page in "shortcuts:shortcuts" "models:models"; do
+        for page in "shortcuts:shortcuts" "models:models" "cloud:cloud services"; do
           xdotool key --delay 80 ctrl+k
           xdotool type --delay 25 "${page#*:}"
           xdotool key Return
-          sleep 0.7
+          sleep 1
           capture "${page%%:*}"
         done
         xdotool key alt+F4
         sleep 1
         kill -0 "$app"
-        if xdotool search --onlyvisible --name '^OpenLess$'; then echo 'Window still visible after close'; exit 1; fi
+        assert_main_hidden
         "$APP" ctl status --json
         timeout 10 "$APP" --frontend=auto
-        window=$(timeout 15 xdotool search --sync --onlyvisible --name '^OpenLess$' | head -1)
+        window=$(mapped_client 'OpenLess' 15)
         sleep 0.5
         capture reopened
         kill -0 "$app"
         "$APP" ctl quit
         wait "$app"
         if grep -Eq 'panicked at' /tmp/openless-native.log; then exit 1; fi
+        # Use the same disposable profile on a narrow screen. The boot hint is
+        # read before rendering and is never written into the runner's HOME.
+        /usr/bin/python3 "$GITHUB_WORKSPACE/scripts/cicd/lib/acceptance/usage-fixture.py"
+        printf '%s\n' '{"locale":"zh-CN","scale":"large"}' > "$OPENLESS_DATA_DIR/interface-boot.json"
+        LANGUAGE=zh_CN "$APP" >/tmp/openless-native-zh.log 2>&1 &
+        app=$!
+        trap 'cat /tmp/openless-native-zh.log' EXIT
+        window=$(mapped_client 'OpenLess' 30)
+        xdotool windowactivate --sync "$window"
+        xdotool windowsize "$window" 990 760
+        sleep 1
+        for step in overview:ctrl+1 automatic-styles:ctrl+6 usage:ctrl+u history:ctrl+2 dictionary:ctrl+3 styles:ctrl+4 marketplace:ctrl+5 corrections:ctrl+7 translation:ctrl+8 quick-notes:ctrl+9 settings:ctrl+comma; do
+          xdotool key --delay 80 "${step#*:}"
+          sleep 0.65
+          if [[ "$step" == usage:* ]]; then
+            /usr/bin/python3 "$GITHUB_WORKSPACE/platforms/linux/scripts/check-history-surface.py" "$app" usage
+          fi
+          capture "zh-${step%%:*}"
+          if [[ "$step" == usage:* ]]; then
+            xdotool mousemove --window "$window" 740 510 click --repeat 5 --delay 55 5
+            sleep 0.4
+            capture zh-usage-cache
+          fi
+        done
+        "$APP" ctl quit
+        wait "$app"
+        if grep -Eq 'panicked at' /tmp/openless-native-zh.log; then exit 1; fi
         SH
     - name: Exercise the Wayland layer in a headless compositor
       if: runner.os == 'Linux'
@@ -324,6 +333,10 @@ runs:
         } finally {
           if (!$app.HasExited) { Stop-Process -Id $app.Id }
         }
+    - name: Measure remote input layout in three unpaired mobile viewports
+      if: runner.os == 'Linux' && !cancelled()
+      shell: bash
+      run: python3 scripts/cicd/lib/acceptance/remote-input-layout.py
     - uses: actions/upload-artifact@v6
       if: always() && runner.os != 'macOS'
       with:

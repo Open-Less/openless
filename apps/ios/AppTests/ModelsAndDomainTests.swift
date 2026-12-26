@@ -770,4 +770,296 @@ nonisolated final class ModelsAndDomainTests: XCTestCase {
       AccountSyncErrorCatalog.message(for: "another_unknown")
     )
   }
+
+  func testExternalSyncConflictBackwardCompatibleDecodingRedactionAndValidation() throws {
+    let decoder = JSONDecoder()
+
+    // Legacy status payload missing `conflicts` and optional flags still decodes cleanly.
+    let legacyJSON = Data(#"{"provider":"web_dav","review":"rev-old"}"#.utf8)
+    let legacy = try decoder.decode(ExternalSyncStatus.self, from: legacyJSON)
+    XCTAssertEqual(legacy.provider, .webDav)
+    XCTAssertFalse(legacy.enabled)
+    XCTAssertFalse(legacy.busy)
+    XCTAssertFalse(legacy.locked)
+    XCTAssertFalse(legacy.remembered)
+    XCTAssertEqual(legacy.conflicts, [])
+    XCTAssertTrue(legacy.needsReview)
+
+    // Null conflicts field also defaults to empty.
+    let nullConflictsJSON = Data(
+      #"{"provider":"s3","enabled":true,"busy":false,"locked":false,"remembered":false,"conflicts":null}"#.utf8
+    )
+    let nullConflicts = try decoder.decode(ExternalSyncStatus.self, from: nullConflictsJSON)
+    XCTAssertEqual(nullConflicts.conflicts, [])
+
+    // Full camelCase conflict payload with missing optional fields in second item.
+    let conflictsJSON = Data(
+      #"""
+      {
+        "provider": "git_hub",
+        "enabled": true,
+        "busy": false,
+        "locked": false,
+        "remembered": false,
+        "review": "rev-token-1",
+        "conflicts": [
+          {"id":"opaque-cred-1","kind":"provider_credentials","reason":"delete_modify","sensitive":true,"localMs":1709164800000,"remoteMs":1709251200000},
+          {"id":"opaque-dict-2"}
+        ]
+      }
+      """#.utf8
+    )
+    let status = try decoder.decode(ExternalSyncStatus.self, from: conflictsJSON)
+    XCTAssertEqual(status.conflicts.count, 2)
+    let first = status.conflicts[0]
+    let second = status.conflicts[1]
+    XCTAssertEqual(first.kind, "provider_credentials")
+    XCTAssertEqual(first.reason, "delete_modify")
+    XCTAssertTrue(first.sensitive)
+    XCTAssertEqual(first.localMs, 1_709_164_800_000)
+    XCTAssertEqual(first.remoteMs, 1_709_251_200_000)
+    XCTAssertEqual(second.kind, "other")
+    XCTAssertEqual(second.reason, "other")
+    XCTAssertFalse(second.sensitive)
+    XCTAssertNil(second.localMs)
+    XCTAssertNil(second.remoteMs)
+
+    // Description redacts opaque IDs.
+    XCTAssertFalse(String(describing: first).contains("opaque-cred-1"))
+    XCTAssertFalse(String(reflecting: first).contains("opaque-cred-1"))
+
+    // Sensitive items always omit timestamps even when localMs/remoteMs are populated.
+    let utc = try XCTUnwrap(TimeZone(secondsFromGMT: 0))
+    let unknownDateText = NSLocalizedString("日期/时间未知", comment: "")
+    XCTAssertEqual(
+      ExternalSyncConflictLabels.displayTimeText(for: first, side: .local, timeZone: utc),
+      unknownDateText
+    )
+    XCTAssertEqual(
+      ExternalSyncConflictLabels.displayTimeText(for: first, side: .remote, timeZone: utc),
+      unknownDateText
+    )
+
+    // Unknown kind/reason fall back to safe allowlisted strings.
+    let rawLeak = ExternalSyncConflict(
+      id: "secret-id-99",
+      kind: "unlisted_secret_kind",
+      reason: "unlisted_secret_reason",
+      sensitive: false,
+      localMs: 1_709_164_800_000,
+      remoteMs: nil
+    )
+    XCTAssertFalse(ExternalSyncConflictLabels.categoryTitle(for: rawLeak.kind).contains("unlisted_secret_kind"))
+    XCTAssertFalse(ExternalSyncConflictLabels.reasonTitle(for: rawLeak.reason).contains("unlisted_secret_reason"))
+
+    // Timestamp formatting handles leap day, cross-day timezone, DST, and invalid epochs.
+    XCTAssertEqual(ExternalSyncConflictLabels.formattedTimestamp(1_709_164_800_000, timeZone: utc), "2024-02-29 00:00")
+    let tokyo = try XCTUnwrap(TimeZone(identifier: "Asia/Tokyo"))
+    XCTAssertEqual(ExternalSyncConflictLabels.formattedTimestamp(1_709_164_800_000 - 60_000, timeZone: tokyo), "2024-02-29 08:59")
+    let ny = try XCTUnwrap(TimeZone(identifier: "America/New_York"))
+    XCTAssertEqual(ExternalSyncConflictLabels.formattedTimestamp(1_710_053_940_000, timeZone: ny), "2024-03-10 01:59")
+    XCTAssertEqual(ExternalSyncConflictLabels.formattedTimestamp(1_710_053_940_000 + 120_000, timeZone: ny), "2024-03-10 03:01")
+    for invalid: Int64? in [nil, 0, -1, Int64.min, Int64.max] {
+      XCTAssertNil(ExternalSyncConflictLabels.formattedTimestamp(invalid, timeZone: utc))
+    }
+
+    // Choice validation & stale review detection.
+    XCTAssertEqual(
+      ExternalSyncConflictLabels.validateChoices(conflicts: status.conflicts, choices: [first.id: .local]),
+      "sync_conflict_choice_required"
+    )
+    XCTAssertEqual(
+      ExternalSyncConflictLabels.validateChoices(conflicts: status.conflicts, choices: ["unknown": .local]),
+      "stale_review"
+    )
+    let mixedChoices: [String: ExternalSyncChoice] = [first.id: .local, second.id: .remote]
+    XCTAssertNil(ExternalSyncConflictLabels.validateChoices(conflicts: status.conflicts, choices: mixedChoices))
+    let counts = ExternalSyncConflictLabels.choiceCounts(conflicts: status.conflicts, choices: mixedChoices)
+    XCTAssertEqual(counts.selected, 2)
+    XCTAssertEqual(counts.local, 1)
+    XCTAssertEqual(counts.remote, 1)
+    XCTAssertEqual(
+      ExternalSyncConflictLabels.validateChoices(conflicts: [], choices: [:]),
+      "stale_review"
+    )
+    XCTAssertEqual(
+      ExternalSyncConflictLabels.validateChoices(
+        conflicts: [ExternalSyncConflict(id: "dup", kind: "dictionary", reason: "both_modified"),
+                    ExternalSyncConflict(id: "dup", kind: "dictionary", reason: "both_modified")],
+        choices: ["dup": .local]
+      ),
+      "stale_review"
+    )
+
+    XCTAssertFalse(
+      ExternalSyncConflictLabels.hasStaleReview(
+        current: status,
+        review: "rev-token-1",
+        conflicts: status.conflicts
+      )
+    )
+    XCTAssertTrue(
+      ExternalSyncConflictLabels.hasStaleReview(
+        current: status,
+        review: "rev-token-other",
+        conflicts: status.conflicts
+      )
+    )
+    var lockedStatus = ExternalSyncStatus(
+      provider: .gitHub,
+      enabled: true,
+      locked: true,
+      review: "rev-token-1",
+      conflicts: status.conflicts
+    )
+    XCTAssertTrue(
+      ExternalSyncConflictLabels.hasStaleReview(
+        current: lockedStatus,
+        review: "rev-token-1",
+        conflicts: status.conflicts
+      )
+    )
+    lockedStatus = ExternalSyncStatus(
+      provider: .gitHub,
+      enabled: true,
+      locked: false,
+      review: "rev-token-1",
+      conflicts: [first]
+    )
+    XCTAssertTrue(
+      ExternalSyncConflictLabels.hasStaleReview(
+        current: lockedStatus,
+        review: "rev-token-1",
+        conflicts: status.conflicts
+      )
+    )
+  }
+
+  func testExternalSyncActionStatePauseWhileBusyAndCredentialUpdate() {
+    let unconfigured = ExternalSyncActionState.evaluate(
+      status: nil,
+      officialActive: false,
+      localSyncFenced: false,
+      operationInFlight: false,
+      pausePending: false,
+      disconnectInFlight: false
+    )
+    XCTAssertEqual(unconfigured.state, .unconfigured)
+    XCTAssertFalse(unconfigured.canPause)
+    XCTAssertFalse(unconfigured.canUpdateCredentials)
+
+    // Core auto-sync busy: pause allowed, other actions blocked.
+    let autoBusy = ExternalSyncStatus(provider: .webDav, enabled: true, busy: true)
+    let autoBusyActions = ExternalSyncActionState.evaluate(
+      status: autoBusy,
+      officialActive: false,
+      localSyncFenced: false,
+      operationInFlight: false,
+      pausePending: false,
+      disconnectInFlight: false
+    )
+    XCTAssertEqual(autoBusyActions.state, .busy)
+    XCTAssertTrue(autoBusyActions.canPause)
+    XCTAssertFalse(autoBusyActions.canSyncNow)
+    XCTAssertFalse(autoBusyActions.canResume)
+    XCTAssertFalse(autoBusyActions.canUpdateCredentials)
+    XCTAssertFalse(autoBusyActions.canUnlock)
+    XCTAssertFalse(autoBusyActions.canReview)
+    XCTAssertFalse(autoBusyActions.canDisconnect)
+
+    // Unlocking while enabled: pause allowed, unlock/disconnect blocked.
+    let unlocking = ExternalSyncStatus(provider: .gitHub, enabled: true, busy: true, locked: true)
+    let unlockingActions = ExternalSyncActionState.evaluate(
+      status: unlocking,
+      officialActive: false,
+      localSyncFenced: false,
+      operationInFlight: true,
+      pausePending: false,
+      disconnectInFlight: false
+    )
+    XCTAssertEqual(unlockingActions.state, .busy)
+    XCTAssertTrue(unlockingActions.canPause)
+    XCTAssertFalse(unlockingActions.canUnlock)
+    XCTAssertFalse(unlockingActions.canDisconnect)
+
+    // Waiting to pause: distinct state, duplicate pause rejected, other actions blocked.
+    let pausingActions = ExternalSyncActionState.evaluate(
+      status: unlocking,
+      officialActive: false,
+      localSyncFenced: false,
+      operationInFlight: true,
+      pausePending: true,
+      disconnectInFlight: false
+    )
+    XCTAssertEqual(pausingActions.state, .pausing)
+    XCTAssertFalse(pausingActions.canPause)
+    XCTAssertFalse(pausingActions.canSyncNow)
+    XCTAssertFalse(pausingActions.canResume)
+    XCTAssertFalse(pausingActions.canUpdateCredentials)
+    XCTAssertFalse(pausingActions.canUnlock)
+    XCTAssertFalse(pausingActions.canReview)
+    XCTAssertFalse(pausingActions.canDisconnect)
+
+    // Disconnect in flight: pause is mutually exclusive.
+    let disconnectingActions = ExternalSyncActionState.evaluate(
+      status: ExternalSyncStatus(provider: .webDav, enabled: true),
+      officialActive: false,
+      localSyncFenced: false,
+      operationInFlight: true,
+      pausePending: false,
+      disconnectInFlight: true
+    )
+    XCTAssertFalse(disconnectingActions.canPause)
+    XCTAssertFalse(disconnectingActions.canDisconnect)
+
+    // Core pause_target sets enabled=false and locked=true; state remains paused and allows credential update.
+    let pausedLocked = ExternalSyncStatus(provider: .s3, enabled: false, locked: true)
+    XCTAssertEqual(pausedLocked.summaryState, .paused)
+    let pausedActions = ExternalSyncActionState.evaluate(
+      status: pausedLocked,
+      officialActive: false,
+      localSyncFenced: false,
+      operationInFlight: false,
+      pausePending: false,
+      disconnectInFlight: false
+    )
+    XCTAssertEqual(pausedActions.state, .paused)
+    XCTAssertTrue(pausedActions.canResume)
+    XCTAssertTrue(pausedActions.canUpdateCredentials)
+    XCTAssertTrue(pausedActions.canUnlock)
+    XCTAssertFalse(pausedActions.canPause)
+    XCTAssertFalse(pausedActions.canSyncNow)
+
+    // Busy, local recovery fencing, and official active block credential update and resume.
+    XCTAssertFalse(
+      ExternalSyncActionState.evaluate(
+        status: pausedLocked,
+        officialActive: false,
+        localSyncFenced: true,
+        operationInFlight: false,
+        pausePending: false,
+        disconnectInFlight: false
+      ).canUpdateCredentials
+    )
+    XCTAssertFalse(
+      ExternalSyncActionState.evaluate(
+        status: pausedLocked,
+        officialActive: true,
+        localSyncFenced: false,
+        operationInFlight: false,
+        pausePending: false,
+        disconnectInFlight: false
+      ).canUpdateCredentials
+    )
+    XCTAssertFalse(
+      ExternalSyncActionState.evaluate(
+        status: ExternalSyncStatus(provider: .s3, enabled: false, busy: true, locked: true),
+        officialActive: false,
+        localSyncFenced: false,
+        operationInFlight: false,
+        pausePending: false,
+        disconnectInFlight: false
+      ).canUpdateCredentials
+    )
+  }
 }

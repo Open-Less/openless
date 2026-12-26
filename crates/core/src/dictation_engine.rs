@@ -6925,8 +6925,12 @@ mod tests {
         assert_eq!(starts.load(Ordering::Acquire), 0);
     }
 
-    #[tokio::test]
+    // The fixture has no network or hardware. Run the production pacing loop
+    // against Tokio's virtual clock while still replaying every PCM byte.
+    #[tokio::test(start_paused = true)]
     async fn stable_capture_spills_only_when_archive_matches_processed_pcm() {
+        let wall_start = std::time::Instant::now();
+        let replay_start = tokio::time::Instant::now();
         struct WaveformArchive {
             processed: bool,
             len: usize,
@@ -7030,6 +7034,11 @@ mod tests {
                 assert_eq!(archive.reads.load(Ordering::Acquire) > 0, processed);
             }
         }
+        let elapsed = replay_start.elapsed();
+        // 8 MiB of 16 kHz, signed 16-bit mono at twice real time takes
+        // about 131 s, excluding the last packet of each recovery segment.
+        assert!(elapsed >= std::time::Duration::from_secs(130), "missing replay pacing: {elapsed:?}");
+        println!("stable archive replay: virtual={elapsed:?}, wall={:?}", wall_start.elapsed());
     }
 
     #[tokio::test]

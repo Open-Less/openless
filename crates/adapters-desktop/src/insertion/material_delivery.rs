@@ -131,14 +131,18 @@ fn recover(
     parts: &[DeliveryPart],
     from: usize,
     receipt: Option<u64>,
+    previous: Option<&ClipboardSnapshot>,
 ) -> bool {
+    if receipt.is_none() || !clipboard.owns_write(receipt) { return false; }
     let pending = parts[from..].iter().map(part_text).collect::<String>();
-    !pending.is_empty()
-        && receipt.is_some()
-        && clipboard.owns_write(receipt)
-        && clipboard
-            .write_text_with_intent(&pending, receipt, WriteIntent::Explicit)
-            .unwrap_or(false)
+    if pending.is_empty() { return false; }
+    match clipboard.write_text_with_intent(&pending, receipt, WriteIntent::Explicit) {
+        Ok(copied) => copied,
+        Err(_) => {
+            clipboard_delivery::undo_failed_clear(clipboard, previous);
+            false
+        }
+    }
 }
 
 pub fn deliver(
@@ -152,7 +156,7 @@ pub fn deliver(
         return InsertStatus::NotRequested;
     }
 
-    let (previous, expected_first_rev) = if restore_after_paste {
+    let (previous, expected_first_rev) = if restore_after_paste || clipboard.requires_rollback_snapshot() {
         if let Some((snapshot, lease_rev)) = clipboard.inspect_inherited_backup() {
             if matches!(snapshot, ClipboardSnapshot::NonText) {
                 log::warn!("[references] refusing temporary overwrite of non-text clipboard");
@@ -163,8 +167,8 @@ pub fn deliver(
             clipboard.settle_expired_lease_unless(None);
             let (snapshot, backup_rev) = match clipboard.backup_snapshot() {
                 Ok(pair) => pair,
-                Err(error) => {
-                    log::warn!("[references] clipboard backup failed: {error}");
+                Err(_) => {
+                    log::warn!("[references] clipboard backup failed");
                     return InsertStatus::Failed;
                 }
             };
@@ -182,12 +186,13 @@ pub fn deliver(
         (None, None)
     };
 
+    let lease_restore = || previous.as_ref().filter(|_| restore_after_paste).cloned();
     let mut dispatched = false;
     let mut last_receipt: Option<u64> = None;
 
     for (index, part) in parts.iter().enumerate() {
         if !target.before() || last_receipt.is_some() && !clipboard.owns_write(last_receipt) {
-            let copied = recover(clipboard, parts, index, last_receipt);
+            let copied = recover(clipboard, parts, index, last_receipt, previous.as_ref());
             return if dispatched {
                 InsertStatus::PasteSent
             } else if copied {
@@ -215,12 +220,13 @@ pub fn deliver(
                                 InsertStatus::NotRequested
                             };
                         }
-                        Err(error) => {
-                            log::warn!("[references] clipboard material write: {error}");
+                        Err(_) => {
+                            log::warn!("[references] clipboard material write failed");
+                            clipboard_delivery::undo_failed_clear(clipboard, previous.as_ref());
                             if clipboard.sequence() == before {
                                 Some(fallback.as_str())
                             } else {
-                                let copied = recover(clipboard, parts, index, last_receipt);
+                                let copied = recover(clipboard, parts, index, last_receipt, previous.as_ref());
                                 return if dispatched {
                                     InsertStatus::PasteSent
                                 } else if copied {
@@ -237,7 +243,7 @@ pub fn deliver(
                                 || !target.before()
                                 || !clipboard.owns_write(receipt)
                             {
-                                let copied = recover(clipboard, parts, index, receipt);
+                                let copied = recover(clipboard, parts, index, receipt, previous.as_ref());
                                 return if dispatched {
                                     InsertStatus::PasteSent
                                 } else if copied {
@@ -255,7 +261,7 @@ pub fn deliver(
                                             if clipboard.handoff_deferred_lease(
                                                 DeferredPasteLease {
                                                     receipt_revision: receipt_rev,
-                                                    restore: previous.clone(),
+                                                    restore: lease_restore(),
                                                     window: DEFAULT_CONSUMPTION_WINDOW,
                                                 },
                                             ) {
@@ -265,7 +271,7 @@ pub fn deliver(
                                     }
                                     clipboard.wait_for_consumption();
                                     if !clipboard.owns_write(receipt) || !target.after(part) {
-                                        recover(clipboard, parts, index + 1, receipt);
+                                        recover(clipboard, parts, index + 1, receipt, previous.as_ref());
                                         return InsertStatus::PasteSent;
                                     }
                                     None
@@ -276,7 +282,7 @@ pub fn deliver(
                                             if clipboard.handoff_deferred_lease(
                                                 DeferredPasteLease {
                                                     receipt_revision: receipt_rev,
-                                                    restore: previous.clone(),
+                                                    restore: lease_restore(),
                                                     window: DEFAULT_CONSUMPTION_WINDOW,
                                                 },
                                             ) {
@@ -285,7 +291,7 @@ pub fn deliver(
                                         }
                                     }
                                     clipboard.wait_for_consumption();
-                                    recover(clipboard, parts, index + 1, receipt);
+                                    recover(clipboard, parts, index + 1, receipt, previous.as_ref());
                                     return InsertStatus::PasteSent;
                                 }
                                 Err(DispatchError::NotSent) => Some(fallback.as_str()),
@@ -303,7 +309,7 @@ pub fn deliver(
             continue;
         }
         if !target.before() || last_receipt.is_some() && !clipboard.owns_write(last_receipt) {
-            let copied = recover(clipboard, parts, index, last_receipt);
+            let copied = recover(clipboard, parts, index, last_receipt, previous.as_ref());
             return if dispatched {
                 InsertStatus::PasteSent
             } else if copied {
@@ -330,9 +336,10 @@ pub fn deliver(
                     InsertStatus::NotRequested
                 };
             }
-            Err(error) => {
-                log::warn!("[references] clipboard material write: {error}");
-                let copied = recover(clipboard, parts, index, last_receipt);
+            Err(_) => {
+                log::warn!("[references] clipboard material write failed");
+                clipboard_delivery::undo_failed_clear(clipboard, previous.as_ref());
+                let copied = recover(clipboard, parts, index, last_receipt, previous.as_ref());
                 return if dispatched {
                     InsertStatus::PasteSent
                 } else if copied {
@@ -345,7 +352,7 @@ pub fn deliver(
 
         let receipt = clipboard.owned_sequence();
         if receipt.is_none() || !target.before() || !clipboard.owns_write(receipt) {
-            let copied = recover(clipboard, parts, index, receipt);
+            let copied = recover(clipboard, parts, index, receipt, previous.as_ref());
             return if dispatched {
                 InsertStatus::PasteSent
             } else if copied {
@@ -363,7 +370,7 @@ pub fn deliver(
                     if let Some(receipt_rev) = receipt {
                         if clipboard.handoff_deferred_lease(DeferredPasteLease {
                             receipt_revision: receipt_rev,
-                            restore: previous.clone(),
+                            restore: lease_restore(),
                             window: DEFAULT_CONSUMPTION_WINDOW,
                         }) {
                             return InsertStatus::PasteSent;
@@ -371,11 +378,11 @@ pub fn deliver(
                     }
                 }
                 clipboard.wait_for_consumption();
-                recover(clipboard, parts, index + 1, receipt);
+                recover(clipboard, parts, index + 1, receipt, previous.as_ref());
                 return InsertStatus::PasteSent;
             }
             Err(DispatchError::NotSent) => {
-                let copied = recover(clipboard, parts, index, receipt);
+                let copied = recover(clipboard, parts, index, receipt, previous.as_ref());
                 return if dispatched {
                     InsertStatus::PasteSent
                 } else if copied {
@@ -390,7 +397,7 @@ pub fn deliver(
             if let Some(receipt_rev) = receipt {
                 if clipboard.handoff_deferred_lease(DeferredPasteLease {
                     receipt_revision: receipt_rev,
-                    restore: previous.clone(),
+                    restore: lease_restore(),
                     window: DEFAULT_CONSUMPTION_WINDOW,
                 }) {
                     return InsertStatus::PasteSent;
@@ -400,7 +407,7 @@ pub fn deliver(
         clipboard.wait_for_consumption();
         let text_part = DeliveryPart::Text(text.to_owned());
         if !clipboard.owns_write(receipt) || !target.after(&text_part) {
-            recover(clipboard, parts, index + 1, receipt);
+            recover(clipboard, parts, index + 1, receipt, previous.as_ref());
             return InsertStatus::PasteSent;
         }
     }

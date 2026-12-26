@@ -64,6 +64,20 @@ pub struct Settings {
     pub appearance: appearance::Appearance,
 }
 
+const SIDEBAR_WIDTH_DP: f32 = 226.;
+const SIDEBAR_PAD_X_DP: f32 = 12.;
+const SIDEBAR_HEADER_PL_DP: f32 = 8.;
+const SIDEBAR_HEADER_PR_DP: f32 = 4.;
+const SIDEBAR_HEADER_GAP_DP: f32 = 12.;
+const SIDEBAR_BELL_DP: f32 = 28.;
+const SIDEBAR_NAV_PAD_X_DP: f32 = 10.;
+const SIDEBAR_NAV_ICON_DP: f32 = 16.;
+const SIDEBAR_NAV_GAP_DP: f32 = 10.;
+
+fn settings_sidebar_top_pt_dp(is_macos: bool) -> f32 {
+    if is_macos { 44. } else { 16. }
+}
+
 fn normalized(text: &str) -> String {
     text.nfkc().flat_map(char::to_lowercase).collect()
 }
@@ -382,17 +396,21 @@ impl Workspace {
                     .min_h(dp(44.))
                     .flex_shrink_0()
                     .py(dp(8.))
-                    .px(dp(12.))
+                    .px(dp(SIDEBAR_NAV_PAD_X_DP))
                     .rounded(radius::md())
-                    .gap(dp(12.))
+                    .gap(dp(SIDEBAR_NAV_GAP_DP))
                     .cursor_pointer()
                     .when(active, |d| d.bg(p.active))
                     .when(!active, |d| d.hover(move |s| s.bg(p.hover)))
                     .active(move |s| s.bg(p.pressed_bg()))
-                    .child(icon(item.icon, 16., color))
+                    .child(icon(item.icon, SIDEBAR_NAV_ICON_DP, color))
                     .child(
-                        p.truncated(self.t(item.title_key), 14., FontWeight::MEDIUM, color)
-                            .flex_1(),
+                        paragraph(self.t(item.title_key), 13.5, color)
+                            .w_auto()
+                            .flex_1()
+                            .min_w_0()
+                            .font_weight(FontWeight::MEDIUM)
+                            .line_height(dp(18.)),
                     )
                     .on_press(self.click(cx, move |s, w, cx| {
                         w.focus(&s.focus);
@@ -427,37 +445,58 @@ impl Workspace {
                 .child(icon("external", 11., p.muted))
                 .on_press(self.click(cx, move |_, _, cx| cx.open_url(&url)))
         });
+        let back_label = self.t("uiRefinement.back");
         col()
             .h_full()
             .flex_shrink_0()
-            .w(dp(226.))
+            .w(dp(SIDEBAR_WIDTH_DP))
             .bg(p.side)
             .border_r_1()
             .border_color(p.line)
-            .px(dp(12.))
-            .pt(dp(if cfg!(target_os = "macos") { 44. } else { 16. }))
+            .px(dp(SIDEBAR_PAD_X_DP))
+            .pt(dp(settings_sidebar_top_pt_dp(cfg!(target_os = "macos"))))
             .pb(dp(16.))
             .gap(dp(12.))
             .child(
                 row()
                     .w_full()
-                    .justify_between()
+                    .pl(dp(SIDEBAR_HEADER_PL_DP))
+                    .pr(dp(SIDEBAR_HEADER_PR_DP))
+                    .justify_start()
+                    .gap(dp(SIDEBAR_HEADER_GAP_DP))
+                    .child(self.bell_button(&cx.entity(), "settings-bell", cx))
                     .child(
                         p.control("return")
-                            .px(dp(9.))
-                            .h(dp(34.))
+                            .named(back_label.clone())
+                            .flex_1()
+                            .min_w_0()
+                            .px(dp(6.))
+                            .h(dp(SIDEBAR_BELL_DP))
+                            .gap(dp(6.))
                             .justify_start()
                             .child(icon("chevLeft", 15., p.ink))
                             .child(
-                                label(self.t("uiRefinement.back"), 14., p.ink)
-                                    .font_weight(FontWeight::SEMIBOLD),
+                                crate::access::text(div(), &back_label, false)
+                                    .flex_1()
+                                    .min_w_0()
+                                    .truncate()
+                                    .text_size(dp(14.))
+                                    .line_height(dp(20.))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(p.ink)
+                                    .hover_if_truncated(
+                                        p,
+                                        14.,
+                                        FontWeight::SEMIBOLD,
+                                        back_label.clone(),
+                                    )
+                                    .child(back_label),
                             )
                             .on_press(self.click(cx, |s, w, cx| {
                                 w.focus(&s.focus);
                                 s.go(s.settings.previous, cx)
                             })),
-                    )
-                    .child(self.bell_button(&cx.entity(), "settings-bell", cx)),
+                    ),
             )
             .child(search)
             .child(
@@ -704,5 +743,62 @@ impl Workspace {
                     .pb(dp(35.))
                     .child(content.flex_shrink_0()),
             )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        SIDEBAR_BELL_DP, SIDEBAR_HEADER_GAP_DP, SIDEBAR_HEADER_PL_DP, SIDEBAR_HEADER_PR_DP,
+        SIDEBAR_NAV_GAP_DP, SIDEBAR_NAV_ICON_DP, SIDEBAR_NAV_PAD_X_DP, SIDEBAR_PAD_X_DP,
+        SIDEBAR_WIDTH_DP, settings_sidebar_top_pt_dp,
+    };
+
+    const SIDEBAR_BORDER_DP: f32 = 1.;
+
+    fn settings_sidebar_bell_origin_dp(is_macos: bool) -> (f32, f32) {
+        (
+            SIDEBAR_PAD_X_DP + SIDEBAR_HEADER_PL_DP,
+            settings_sidebar_top_pt_dp(is_macos),
+        )
+    }
+
+    fn settings_sidebar_nav_text_width_dp(sidebar_w_dp: f32) -> f32 {
+        (sidebar_w_dp
+            - SIDEBAR_PAD_X_DP * 2.
+            - SIDEBAR_BORDER_DP
+            - SIDEBAR_NAV_PAD_X_DP * 2.
+            - SIDEBAR_NAV_ICON_DP
+            - SIDEBAR_NAV_GAP_DP)
+            .max(0.)
+    }
+
+    fn settings_sidebar_back_slot_width_dp(sidebar_w_dp: f32) -> f32 {
+        (sidebar_w_dp
+            - SIDEBAR_PAD_X_DP * 2.
+            - SIDEBAR_BORDER_DP
+            - SIDEBAR_HEADER_PL_DP
+            - SIDEBAR_HEADER_PR_DP
+            - SIDEBAR_BELL_DP
+            - SIDEBAR_HEADER_GAP_DP)
+            .max(0.)
+    }
+
+    #[test]
+    fn settings_sidebar_bell_matches_main_sidebar_origin() {
+        assert_eq!(settings_sidebar_bell_origin_dp(true), (20., 44.));
+        assert_eq!(settings_sidebar_bell_origin_dp(false), (20., 16.));
+    }
+
+    #[test]
+    fn settings_sidebar_keeps_fixed_width_and_room_for_nav_and_back_button() {
+        let nav_text_w = settings_sidebar_nav_text_width_dp(SIDEBAR_WIDTH_DP);
+        let back_slot_w = settings_sidebar_back_slot_width_dp(SIDEBAR_WIDTH_DP);
+        assert_eq!(SIDEBAR_WIDTH_DP, 226.);
+        assert_eq!(nav_text_w, 155.);
+        assert!(nav_text_w > 149.);
+        assert_eq!(back_slot_w, 149.);
+        assert!(back_slot_w >= 120.);
+        assert_eq!(settings_sidebar_nav_text_width_dp(0.), 0.);
     }
 }

@@ -6,12 +6,19 @@
 static NSString *const OLGrantKey = @"OpenLessLastTrustedBuild";
 static NSString *const OLAppID = @"com.openless.app";
 
+static NSString *OLGrantBuildIdentity(NSString *build, NSString *version) {
+    // Some bundles use a numeric CFBundleVersion across several betas.
+    if (!build.length) return nil;
+    if (!version.length || [version isEqualToString:build]) return build;
+    return [NSString stringWithFormat:@"%@ (%@)", version, build];
+}
+
 static NSString *OLCurrentBuild(void) {
     NSBundle *bundle = NSBundle.mainBundle;
     if (![bundle.bundleIdentifier isEqualToString:OLAppID] ||
         ![bundle.bundleURL.pathExtension.lowercaseString isEqualToString:@"app"]) return nil;
-    NSString *build = [bundle objectForInfoDictionaryKey:@"CFBundleVersion"];
-    return build.length ? build : nil;
+    return OLGrantBuildIdentity([bundle objectForInfoDictionaryKey:@"CFBundleVersion"],
+                                [bundle objectForInfoDictionaryKey:@"CFBundleShortVersionString"]);
 }
 
 static BOOL OLCanRemoveGrant(NSString *current, NSString *previous, BOOL granted,
@@ -50,7 +57,7 @@ static BOOL OLRemovePreviousGrant(BOOL manual) {
         task.standardInput = NSFileHandle.fileHandleWithNullDevice;
         task.standardOutput = NSFileHandle.fileHandleWithNullDevice;
         task.standardError = NSFileHandle.fileHandleWithNullDevice;
-        if (AXIsProcessTrusted() || ![task launchAndReturnError:NULL]) return NO;
+        if (OLOtherInstance() || AXIsProcessTrusted() || ![task launchAndReturnError:NULL]) return NO;
         [task waitUntilExit];
         if (task.terminationStatus != 0) return NO;
         [prefs removeObjectForKey:OLGrantKey];

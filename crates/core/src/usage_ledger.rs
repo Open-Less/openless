@@ -218,12 +218,16 @@ impl ReportedTokens {
     }
 
     pub fn merge_report(&mut self, newer: Self) {
-        if newer.input.is_some()
-            || newer.cached_input.is_some()
-            || newer.cache_write_input.is_some()
-        {
-            self.input_accounting = newer.input_accounting;
-        }
+        // A cache count without a known convention also marks an earlier conflict.
+        let ambiguous = |report: &Self| {
+            report.input_accounting.is_none()
+                && (report.cached_input.is_some() || report.cache_write_input.is_some())
+        };
+        self.input_accounting = match (self.input_accounting, newer.input_accounting) {
+            _ if ambiguous(self) || ambiguous(&newer) => None,
+            (Some(a), Some(b)) if a != b => None,
+            (previous, next) => next.or(previous),
+        };
         if newer.input.is_some() {
             self.input = newer.input;
         }
@@ -1251,6 +1255,30 @@ mod tests {
         .unwrap();
         report.merge_report(ReportedTokens::from_response(&json!({"usage":{"prompt_tokens_details":{"cached_tokens":40},"cache_read_input_tokens":40}})).unwrap());
         assert_eq!(report.input_accounting, None);
+    }
+
+    #[test]
+    fn partial_usage_preserves_conventions_and_conflicts_without_adding_snapshots() {
+        use serde_json::json;
+        let parse = |usage| ReportedTokens::from_response(&json!({"usage": usage})).unwrap();
+        let inclusive = parse(json!({"input_tokens_details":{"cached_tokens":12}}));
+        let additive = parse(json!({"cache_read_input_tokens":12}));
+        for (first, other) in [(inclusive, additive), (additive, inclusive)] {
+            let mut report = first;
+            report.merge_report(parse(json!({"input_tokens":30})));
+            report.merge_report(parse(json!({"output_tokens":5})));
+            assert_eq!(report.input_accounting, first.input_accounting);
+            report.merge_report(first);
+            assert_eq!(report.input_accounting, first.input_accounting);
+            assert_eq!(
+                (report.input, report.output, report.cached_input),
+                (Some(30), Some(5), Some(12))
+            );
+            report.merge_report(other);
+            assert_eq!(report.input_accounting, None);
+            report.merge_report(first);
+            assert_eq!(report.input_accounting, None);
+        }
     }
 
     #[test]

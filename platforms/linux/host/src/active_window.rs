@@ -361,6 +361,160 @@ mod niri_tests {
         }
     }
 }
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) struct X11Window {
+    pub(crate) pid: u32,
+    pub(crate) xid: u32,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) struct X11Focus {
+    pub(crate) keyboard: u32,
+    pub(crate) client: u32,
+    pub(crate) pid: Option<u32>,
+    pub(crate) announced: bool,
+}
+
+impl X11Focus {
+    pub(crate) fn owner(self) -> Option<X11Window> {
+        if !self.announced {
+            return None;
+        }
+        Some(X11Window {
+            pid: self.pid?,
+            xid: self.client,
+        })
+    }
+}
+
+/// Independently verify both keyboard focus and the WM's active client. A
+/// background accessibility update must never substitute for either signal.
+pub(crate) fn x11_keyboard_owner() -> Option<X11Window> {
+    x11_focus()?.owner()
+}
+
+#[derive(Debug)]
+pub(crate) enum PropertyError {
+    Query,
+    Invalid,
+}
+
+/// Only a successful query confirming absence may seed metadata discovery.
+pub(crate) fn read_window_property(
+    conn: &impl x11rb::connection::Connection,
+    window: u32,
+    name: &[u8],
+    kind: x11rb::protocol::xproto::AtomEnum,
+) -> Result<Option<u32>, PropertyError> {
+    use x11rb::protocol::xproto::ConnectionExt;
+    let atom = conn
+        .intern_atom(true, name)
+        .map_err(|_| PropertyError::Query)?
+        .reply()
+        .map_err(|_| PropertyError::Query)?
+        .atom;
+    if atom == 0 {
+        return Ok(None);
+    }
+    let reply = conn
+        .get_property(false, window, atom, kind, 0, 1)
+        .map_err(|_| PropertyError::Query)?
+        .reply()
+        .map_err(|_| PropertyError::Query)?;
+    if reply.type_ == 0
+        && reply.format == 0
+        && reply.value_len == 0
+        && reply.bytes_after == 0
+        && reply.value.is_empty()
+    {
+        return Ok(None);
+    }
+    if reply.type_ != u32::from(kind)
+        || reply.format != 32
+        || reply.bytes_after != 0
+        || reply.value_len != 1
+        || reply.value.len() != 4
+    {
+        return Err(PropertyError::Invalid);
+    }
+    let mut values = reply.value32().ok_or(PropertyError::Invalid)?;
+    values.next().map(Some).ok_or(PropertyError::Invalid)
+}
+
+/// A stable focus without a PID may be sampled again. A conflicting focus
+/// or a failed X11 query supplies no identity to follow.
+pub(crate) fn x11_focus() -> Option<X11Focus> {
+    use x11rb::connection::Connection;
+    use x11rb::protocol::xproto::AtomEnum;
+    if std::env::var_os("WAYLAND_DISPLAY").is_some() {
+        return None;
+    }
+    let (conn, screen) = x11rb::connect(None).ok()?;
+    let root = conn.setup().roots.get(screen)?.root;
+    let top = read_window_property(&conn, root, b"_NET_ACTIVE_WINDOW", AtomEnum::WINDOW).ok()??;
+    read_keyboard_client(&conn, root, top)
+}
+
+pub(crate) fn read_keyboard_client(
+    conn: &impl x11rb::connection::Connection,
+    root: u32,
+    top: u32,
+) -> Option<X11Focus> {
+    use x11rb::protocol::xproto::{AtomEnum, ConnectionExt};
+    let pid_of = |window| read_window_property(conn, window, b"_NET_WM_PID", AtomEnum::CARDINAL);
+    let keyboard = || Some(conn.get_input_focus().ok()?.reply().ok()?.focus);
+    let focus = keyboard().filter(|&id| id > 1 && id != root)?;
+    if top == 1 || top == root {
+        return None;
+    }
+    if top == 0 {
+        log::debug!("[text-target] WM has no active client");
+    }
+    let mut window = focus;
+    for _ in 0..8 {
+        if window <= 1 || window == root {
+            break;
+        }
+        // GTK may focus a child of the managed window. During activation
+        // only the original keyboard window's own ancestry can supply a PID.
+        // It stays provisional until the WM names that exact ancestor.
+        if window == top || top == 0 {
+            let pid = pid_of(window).ok()?;
+            if pid == Some(0) {
+                return None;
+            }
+            if window == top || pid.is_some() {
+                let latest =
+                    read_window_property(conn, root, b"_NET_ACTIVE_WINDOW", AtomEnum::WINDOW)
+                        .ok()??;
+                let stable_client = latest == top || (top == 0 && latest == window);
+                if keyboard()? != focus || !stable_client {
+                    log::debug!("[text-target] focus changed during X11 verification");
+                    return None;
+                }
+                if top == 0 {
+                    log::debug!(
+                        "[text-target] provisional keyboard client child={} published={}",
+                        window != focus,
+                        latest == window
+                    );
+                } else if pid.is_none() {
+                    log::debug!("[text-target] active client has no PID");
+                }
+                return Some(X11Focus {
+                    keyboard: focus,
+                    client: window,
+                    pid,
+                    announced: top != 0,
+                });
+            }
+        }
+        window = conn.query_tree(window).ok()?.reply().ok()?.parent;
+    }
+    log::debug!("[text-target] no matching client in keyboard ancestry");
+    None
+}
+
 #[cfg(feature = "x11-clipboard")]
 fn detect_x11(title: bool) -> Option<ActiveApp> {
     use x11rb::connection::Connection;

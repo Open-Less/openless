@@ -480,6 +480,7 @@ impl Default for RichBoard {
 }
 
 struct RichClipboard {
+    destructive: bool,
     board: Arc<Mutex<RichBoard>>,
     native_verified: bool,
     receipt: Option<u64>,
@@ -529,6 +530,7 @@ impl RichClipboard {
     fn new(board: &Arc<Mutex<RichBoard>>, native_verified: bool) -> Self {
         Self {
             board: Arc::clone(board),
+            destructive: false,
             native_verified,
             receipt: None,
             coordinator: None,
@@ -546,6 +548,7 @@ impl RichClipboard {
     ) -> Self {
         Self {
             board: Arc::clone(board),
+            destructive: false,
             native_verified: true,
             receipt: None,
             coordinator: Some(Arc::clone(coordinator)),
@@ -556,6 +559,9 @@ impl RichClipboard {
 }
 
 impl ClipboardDelivery for RichClipboard {
+    fn requires_rollback_snapshot(&self) -> bool {
+        self.destructive
+    }
     fn text(&mut self) -> Result<Option<String>, String> {
         let mut board = self.board.lock().unwrap();
         board.text_reads += 1;
@@ -713,6 +719,9 @@ impl ClipboardDelivery for RichClipboard {
         &mut self,
         mut lease: openless_desktop_host::insertion::lease::DeferredPasteLease,
     ) -> bool {
+        if self.destructive {
+            assert!(lease.restore.is_none());
+        }
         let Some(coord) = &self.coordinator else {
             return false;
         };
@@ -1095,4 +1104,103 @@ fn insert_with_certainty_distinguishes_confirmed_paste_from_uncertain_or_fallbac
     );
     assert_eq!(late_stale.status, InsertStatus::CopiedFallback);
     assert!(!late_stale.dispatch_confirmed);
+}
+
+#[test]
+fn failed_native_write_after_clear_restores_only_an_uncontested_backup() {
+    use openless_desktop_host::insertion::lease::{ClipboardItem, ClipboardSnapshot as Snapshot};
+
+    struct Interrupted {
+        revision: u64,
+        contents: Snapshot,
+        failed_clear: Option<u64>,
+        intervening_copy: bool,
+        writes: usize,
+        fail_restore: bool,
+    }
+    impl ClipboardDelivery for Interrupted {
+        fn requires_rollback_snapshot(&self) -> bool { true }
+        fn text(&mut self) -> Result<Option<String>, String> { unreachable!() }
+        fn backup_snapshot(&mut self) -> Result<(Snapshot, Option<u64>), String> {
+            Ok((self.contents.clone(), self.sequence()))
+        }
+        fn sequence(&self) -> Option<u64> { Some(self.revision) }
+        fn take_owned_failed_clear(&mut self) -> Option<u64> { self.failed_clear.take() }
+        fn paste(&mut self) -> Result<(), DispatchError> { panic!("failed write must not dispatch") }
+        fn wait_for_consumption(&mut self) { panic!("nothing was dispatched") }
+        fn restore_items(&mut self, items: &[ClipboardItem], expected: u64) -> Result<bool, String> {
+            assert_eq!(expected, self.revision);
+            self.writes += 1;
+            self.contents = Snapshot::Items(items.into());
+            self.revision += 1;
+            Ok(true)
+        }
+        fn set_text(&mut self, text: &str) -> Result<(), String> {
+            self.writes += 1;
+            assert!(self.writes <= 2);
+            self.revision += 1;
+            if text == "original" && !self.fail_restore {
+                self.contents = Snapshot::Text(text.into());
+                return Ok(());
+            }
+            self.contents = Snapshot::Empty;
+            self.failed_clear = Some(self.revision);
+            if self.intervening_copy {
+                self.revision += 1;
+                self.contents = Snapshot::Text("newer copy".into());
+            }
+            Err("native write rejected".into())
+        }
+    }
+    let item = ClipboardItem(vec![("format".into(), vec![1])]);
+    for restore in [false, true] {
+        for (contents, race, fail_restore, writes) in [
+            (Snapshot::Text("original".into()), false, false, 2),
+            (Snapshot::Text("original".into()), true, false, 1),
+            (Snapshot::Text("original".into()), false, true, 2),
+            (Snapshot::Empty, false, false, 1),
+            (Snapshot::Items(vec![item.clone(), item.clone()].into()), false, false, 2),
+            (Snapshot::NonText, false, false, 0),
+        ] {
+            let mut board = Interrupted {
+                revision: 10, contents: contents.clone(), failed_clear: None,
+                intervening_copy: race, writes: 0, fail_restore,
+            };
+            assert_eq!(
+                clipboard_delivery::insert_with(&mut board, "new", restore, Some(10), || true),
+                InsertStatus::Failed,
+            );
+            assert_eq!(board.writes, writes);
+            let expected = if race {
+                Snapshot::Text("newer copy".into())
+            } else if fail_restore {
+                Snapshot::Empty
+            } else {
+                contents
+            };
+            assert_eq!(board.contents, expected);
+        }
+    }
+}
+
+#[test]
+fn rollback_only_snapshot_is_discarded_after_success_and_explicit_copy_skips_backup() {
+    use openless_desktop_host::insertion::lease::WriteIntent;
+    let board = Arc::new(Mutex::new(RichBoard {
+        state: RichState::Text("original".into()),
+        ..Default::default()
+    }));
+    let mut clipboard = RichClipboard::new(&board, true);
+    clipboard.destructive = true;
+    assert_eq!(
+        clipboard_delivery::insert_with(&mut clipboard, "speech", false, None, || true),
+        InsertStatus::PasteSent
+    );
+    {
+        let guard = board.lock().unwrap();
+        assert!(matches!(&guard.state, RichState::Text(text) if text == "speech"));
+        assert_eq!(guard.intents, [WriteIntent::Explicit]);
+    }
+    clipboard_delivery::copy_with(&mut clipboard, "copy", || true).unwrap();
+    assert_eq!(board.lock().unwrap().backup_calls, 1);
 }

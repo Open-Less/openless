@@ -16,6 +16,8 @@ struct Board {
     revision: u64,
     sent: Vec<String>,
     reject_image: bool,
+    interrupt_image: Option<bool>,
+    failed_clear: Option<u64>,
     unknown: Option<usize>,
     external: bool,
     target: Arc<AtomicBool>,
@@ -37,6 +39,8 @@ impl Default for Board {
             revision: 1,
             sent: vec![],
             reject_image: false,
+            interrupt_image: None,
+            failed_clear: None,
             unknown: None,
             external: false,
             target: Arc::new(AtomicBool::new(true)),
@@ -54,6 +58,12 @@ impl Default for Board {
     }
 }
 impl ClipboardDelivery for Board {
+    fn requires_rollback_snapshot(&self) -> bool {
+        self.interrupt_image.is_some()
+    }
+    fn take_owned_failed_clear(&mut self) -> Option<u64> {
+        self.failed_clear.take()
+    }
     fn text(&mut self) -> Result<Option<String>, String> {
         Ok(Some(self.value.clone()))
     }
@@ -122,6 +132,16 @@ impl ClipboardDelivery for Board {
 impl MaterialClipboard for Board {
     fn set_image(&mut self, path: &Path) -> Result<(), String> {
         self.image_writes += 1;
+        if let Some(race) = self.interrupt_image {
+            self.value.clear();
+            self.revision += 1;
+            self.failed_clear = Some(self.revision);
+            if race {
+                self.value = "external".into();
+                self.revision += 1;
+            }
+            return Err("image write interrupted".into());
+        }
         if self.reject_image {
             return Err("unsupported image".into());
         }
@@ -887,4 +907,24 @@ fn material_delivery_protects_non_text_empty_busy_and_skips_backup_without_resto
         mid_flight.snapshot,
         ClipboardSnapshot::Text("user copied mid-flight".into())
     );
+}
+
+#[test]
+fn interrupted_second_part_preserves_original_or_newer_copy_for_both_preferences() {
+    for restore in [false, true] {
+        for race in [false, true] {
+            let mut board = Board {
+                interrupt_image: Some(race),
+                ..Default::default()
+            };
+            let gate = Gate(board.target.clone());
+            assert_eq!(
+                material_delivery::deliver(&mut board, &parts(), restore, gate),
+                InsertStatus::PasteSent
+            );
+            assert_eq!(board.sent, ["speech before"]);
+            assert_eq!(board.value, if race { "external" } else { "original" });
+            assert!(board.failed_clear.is_none());
+        }
+    }
 }

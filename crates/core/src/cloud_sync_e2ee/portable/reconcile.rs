@@ -1,6 +1,7 @@
 use super::{
     error, DocumentKey, DocumentSet, Image, LocalEdits, Stamps, SyncResult, ValidatedSyncDocuments,
 };
+use crate::cloud_sync_e2ee::{ExternalChoice, ExternalConflict};
 use crate::cloud_sync_e2ee_documents::{
     diff_sync_documents, record_missing_tombstones, ConflictChoice, ConflictReason, ConflictSide,
     DocumentKind, LogicalDocument,
@@ -87,14 +88,25 @@ impl Stamps {
     }
 }
 
-pub(crate) fn merge(
+pub(crate) enum Decision {
+    All(ExternalChoice),
+    Items(BTreeMap<String, ExternalChoice>),
+}
+
+type Merged = (ValidatedSyncDocuments, Stamps, bool);
+pub(crate) enum Plan {
+    Review(Vec<ExternalConflict>),
+    Ready(Box<Merged>),
+}
+
+pub(crate) fn plan(
     baseline: Option<&Image>,
     local: &ValidatedSyncDocuments,
     edits: &LocalEdits,
     remote: &Image,
     now_ms: i64,
-    review: Option<ConflictSide>,
-) -> SyncResult<(ValidatedSyncDocuments, Stamps, bool)> {
+    review: Option<&Decision>,
+) -> SyncResult<Plan> {
     if let Some(base) = baseline {
         if base.vault_id != remote.vault_id
             || base.key_id != remote.key_id
@@ -128,41 +140,77 @@ pub(crate) fn merge(
     let edit_time =
         |key: &DocumentKey| left.get(key).map_or(0, |doc| edits.time(key, *doc, now_ms));
     let mut choices = Vec::new();
+    let mut conflicts = Vec::new();
+    let mut selected_count = 0;
     for conflict in preview.conflicts() {
-        let side = if let Some(side) = review {
-            side
-        } else {
-            let base = baseline.ok_or_else(|| error("conflict"))?;
-            let key = DocumentKey {
-                kind: conflict.kind,
-                id: conflict.document_id.clone(),
-            };
-            let local_ms = edit_time(&key);
-            let previous = base.stamps.time(&key);
-            let remote_ms = remote.stamps.time(&key);
-            if conflict.reason != ConflictReason::BothModified
-                || conflict.is_credential_unit
-                || matches!(
-                    key.kind,
-                    DocumentKind::Channels | DocumentKind::ProviderCredentials
-                )
-                || local_ms <= previous
-                || remote_ms <= previous
-                || remote_ms > now_ms
-                || local_ms / 1000 == remote_ms / 1000
-            {
-                return Err(error("conflict"));
+        let key = DocumentKey {
+            kind: conflict.kind,
+            id: conflict.document_id.clone(),
+        };
+        let local_ms = edit_time(&key);
+        let remote_ms = remote.stamps.time(&key);
+        let previous = baseline.map_or(0, |base| base.stamps.time(&key));
+        let sensitive = conflict.is_credential_unit
+            || matches!(
+                key.kind,
+                DocumentKind::Channels | DocumentKind::ProviderCredentials
+            );
+        let comparable = baseline.is_some()
+            && conflict.reason == ConflictReason::BothModified
+            && !sensitive
+            && local_ms > previous
+            && remote_ms > previous
+            && remote_ms <= now_ms
+            && local_ms / 1000 != remote_ms / 1000;
+        let chosen = match review {
+            Some(Decision::Items(items)) => items.get(&conflict.conflict_id).copied(),
+            Some(Decision::All(side)) if !comparable => Some(*side),
+            _ => None,
+        };
+        let side = if let Some(chosen) = chosen {
+            selected_count += 1;
+            match chosen {
+                ExternalChoice::Local => ConflictSide::Local,
+                ExternalChoice::Remote => ConflictSide::Remote,
             }
+        } else if comparable {
             if local_ms > remote_ms {
                 ConflictSide::Local
             } else {
                 ConflictSide::Remote
             }
+        } else {
+            let valid_time = |t: i64| (t > 0 && t <= now_ms).then_some(t);
+            conflicts.push(ExternalConflict {
+                id: conflict.conflict_id.clone(),
+                kind: serde_json::to_value(key.kind)
+                    .ok()
+                    .and_then(|v| v.as_str().map(str::to_owned))
+                    .ok_or_else(|| error("invalid_response"))?,
+                reason: match conflict.reason {
+                    ConflictReason::BothModified => "both_modified",
+                    ConflictReason::DeleteModify => "delete_modify",
+                    ConflictReason::NoCommonBaseline => "no_common_baseline",
+                }
+                .into(),
+                sensitive,
+                local_ms: valid_time(local_ms),
+                remote_ms: valid_time(remote_ms),
+            });
+            continue;
         };
         choices.push(ConflictChoice {
             conflict_id: conflict.conflict_id.clone(),
             side,
         });
+    }
+    if matches!(review, Some(Decision::Items(items)) if items.len() != selected_count)
+        || (review.is_some() && !conflicts.is_empty())
+    {
+        return Err(error("stale_review"));
+    }
+    if review.is_none() && (!conflicts.is_empty() || baseline.is_none()) {
+        return Ok(Plan::Review(conflicts));
     }
     let merged = preview.resolve(&choices).map_err(|_| error("conflict"))?;
     let old = baseline.map(|b| entries(&b.documents)).unwrap_or_default();
@@ -190,5 +238,30 @@ pub(crate) fn merge(
         };
         stamps.push((key, time));
     }
-    Ok((merged, Stamps(stamps), !choices.is_empty()))
+    Ok(Plan::Ready(Box::new((
+        merged,
+        Stamps(stamps),
+        !choices.is_empty(),
+    ))))
+}
+
+#[cfg(test)]
+pub(super) fn merge(
+    baseline: Option<&Image>,
+    local: &ValidatedSyncDocuments,
+    edits: &LocalEdits,
+    remote: &Image,
+    now_ms: i64,
+    review: Option<ConflictSide>,
+) -> SyncResult<Merged> {
+    let choice = review.map(|side| {
+        Decision::All(match side {
+            ConflictSide::Local => ExternalChoice::Local,
+            ConflictSide::Remote => ExternalChoice::Remote,
+        })
+    });
+    match plan(baseline, local, edits, remote, now_ms, choice.as_ref())? {
+        Plan::Ready(outcome) => Ok(*outcome),
+        Plan::Review(_) => Err(error("conflict")),
+    }
 }

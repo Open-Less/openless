@@ -1,4 +1,7 @@
 use super::*;
+mod lifecycle;
+mod refusals;
+const PEER: &str = "22222222-2222-4222-8222-222222222222";
 
 #[derive(Default)]
 struct Object {
@@ -8,6 +11,14 @@ struct Object {
     unchanged: usize,
     reads: usize,
     lose_response: bool,
+    fail_receipt: bool,
+    fail_next_read: bool,
+    failed_at: Option<std::time::Instant>,
+    retry_delay: Option<std::time::Duration>,
+    reject_put: Option<u16>,
+    retry_after: bool,
+    redirect_after_commit: bool,
+    authorization: Option<String>,
 }
 
 impl Object {
@@ -24,14 +35,26 @@ impl Object {
                 .map(|(_, value)| value.trim())
         };
         let tag = self.tag();
-        let code = if header.starts_with("PROPFIND / ") {
+        let code = if self
+            .authorization
+            .as_deref()
+            .is_some_and(|expected| field("authorization") != Some(expected))
+        {
+            401
+        } else if header.starts_with("PROPFIND / ") {
             207
         } else if header.starts_with("DELETE /object.dat ") {
             self.bytes.clear();
             204
         } else if header.starts_with("GET /object.dat ") {
             self.reads += 1;
-            if self.bytes.is_empty() {
+            if let Some(start) = self.failed_at.take() {
+                self.retry_delay = Some(start.elapsed());
+            }
+            if std::mem::take(&mut self.fail_next_read) {
+                self.failed_at = Some(std::time::Instant::now());
+                500
+            } else if self.bytes.is_empty() {
                 404
             } else if field("if-none-match") == Some(tag.as_str()) {
                 self.unchanged += 1;
@@ -46,13 +69,22 @@ impl Object {
             } else {
                 field("if-match") == Some(tag.as_str()) && field("if-none-match").is_none()
             };
-            if valid && !body.is_empty() {
+            if let Some(code) = self.reject_put {
+                code
+            } else if valid && !body.is_empty() {
                 self.bytes = body.to_vec();
                 self.commits += 1;
+                if std::mem::take(&mut self.fail_receipt) {
+                    self.fail_next_read = true;
+                }
                 if std::mem::take(&mut self.lose_response) {
                     return None;
                 }
-                201
+                if self.redirect_after_commit {
+                    303
+                } else {
+                    201
+                }
             } else {
                 412
             }
@@ -64,8 +96,13 @@ impl Object {
         } else {
             &[]
         };
+        let extra = match code {
+            303 => "Location: /not-the-object\r\n",
+            403 | 429 if self.retry_after => "Retry-After: 60\r\n",
+            _ => "",
+        };
         let mut reply = format!(
-            "HTTP/1.1 {code} Test\r\nConnection: close\r\nETag: {}\r\nContent-Length: {}\r\n\r\n",
+            "HTTP/1.1 {code} Test\r\n{extra}Connection: close\r\nETag: {}\r\nContent-Length: {}\r\n\r\n",
             self.tag(),
             payload.len()
         )
@@ -194,7 +231,7 @@ async fn joining_requires_consent_password_and_review_of_the_current_object() {
     let server = Server::start().await;
     let dav = Dav::start().await;
     let a = Fixture::new(&server).await;
-    let b = Fixture::new(&server).await;
+    let b = Fixture::with_device(&server, false, Some(PEER)).await;
     assert!(a
         .service
         .external_configure(dav.config.clone(), PASSWORD.into(), false, false)
@@ -216,7 +253,7 @@ async fn joining_requires_consent_password_and_review_of_the_current_object() {
     ] {
         assert!(!wire.contains(text));
     }
-    let store = object_store::open_target(&dav.config).unwrap();
+    let store = object_store::open_loopback(&dav.config).unwrap();
     let password =
         openless_sync_client::crypto::NormalizedPassword::new(SecretInput::new(PASSWORD.into()))
             .unwrap();
@@ -286,7 +323,7 @@ async fn separate_edits_converge_and_lost_put_response_does_not_duplicate_a_writ
     let server = Server::start().await;
     let dav = Dav::start().await;
     let a = Fixture::new(&server).await;
-    let b = Fixture::new(&server).await;
+    let b = Fixture::with_device(&server, false, Some(PEER)).await;
     dav.join(&a).await;
     b.data.edit("local-before-join");
     let review = dav.join(&b).await.review.unwrap();
@@ -329,6 +366,49 @@ async fn separate_edits_converge_and_lost_put_response_does_not_duplicate_a_writ
         json!("committed-before-disconnect")
     );
     assert_eq!(dav.writes(), committed);
+}
+
+#[tokio::test]
+async fn later_identical_edit_keeps_its_time_for_a_third_offline_peer() {
+    let server = Server::start().await;
+    let dav = Dav::start().await;
+    let early = Fixture::new(&server).await;
+    let late = Fixture::with_device(&server, false, Some(PEER)).await;
+    let offline =
+        Fixture::with_device(&server, false, Some("33333333-3333-4333-8333-333333333333")).await;
+    dav.join(&early).await;
+    for peer in [&late, &offline] {
+        let ticket = dav.join(peer).await.review.unwrap();
+        peer.service
+            .external_resolve(ticket, ExternalChoice::Remote)
+            .await
+            .unwrap();
+    }
+    assert_eq!(dav.writes(), (1, 1));
+    for (peer, text, ms) in [
+        (&early, "same-layout", 10_000),
+        (&offline, "older-offline-layout", 20_000),
+        (&late, "same-layout", 30_000),
+    ] {
+        peer.data.edit(text);
+        let generation = peer.data.generation().unwrap();
+        *peer.data.commit_time.lock().unwrap() = Some((generation, ms));
+    }
+    early.service.external_sync_now().await.unwrap();
+    assert_eq!(dav.writes(), (2, 2));
+    late.service.external_sync_now().await.unwrap();
+    assert_eq!(
+        dav.writes(),
+        (3, 3),
+        "the newer stamp alone must advance the head"
+    );
+    let status = offline.service.external_sync_now().await.unwrap();
+    assert!(status.review.is_none() && status.error.is_none());
+    assert_eq!(preference(&offline, "futureLayout"), json!("same-layout"));
+    for peer in [&early, &offline, &late] {
+        peer.service.external_sync_now().await.unwrap();
+    }
+    assert_eq!(dav.writes(), (3, 3), "matching clocks must not ping-pong");
 }
 
 #[tokio::test]
@@ -412,4 +492,275 @@ async fn enabled_official_sync_blocks_external_configuration_before_network_acce
     assert_eq!(dav.object.lock().unwrap().reads, 0);
     assert_eq!(dav.writes(), (0, 0));
     assert!(client.service.external_status().provider.is_none());
+}
+
+#[tokio::test]
+async fn first_join_requires_every_choice_and_can_keep_different_sides() {
+    let server = Server::start().await;
+    let dav = Dav::start().await;
+    let a = Fixture::new(&server).await;
+    let b = Fixture::with_device(&server, false, Some(PEER)).await;
+    assert_ne!(a.data.device().id, b.data.device().id);
+    add_preference(&a);
+    add_preference(&b);
+    a.data.edit("a-layout");
+    b.data.edit("b-layout");
+    b.data
+        .documents
+        .lock()
+        .unwrap()
+        .documents
+        .last_mut()
+        .unwrap()
+        .value = json!("b-sidebar");
+    dav.join(&a).await;
+    let review = dav.join(&b).await;
+    let token = review.review.unwrap();
+    assert_eq!(review.conflicts.len(), 2);
+    let public = serde_json::to_string(&review.conflicts).unwrap();
+    for private in [
+        "futureLayout",
+        "futureSidebar",
+        "b-layout",
+        "private-sidebar",
+    ] {
+        assert!(!public.contains(private));
+    }
+    let mut choices = std::collections::BTreeMap::new();
+    for (index, conflict) in review.conflicts.iter().enumerate() {
+        choices.insert(
+            conflict.id.clone(),
+            if index == 0 {
+                ExternalChoice::Local
+            } else {
+                ExternalChoice::Remote
+            },
+        );
+    }
+    let mut partial = choices.clone();
+    partial.pop_first();
+    assert!(b
+        .service
+        .external_resolve_items(token.clone(), partial)
+        .await
+        .is_err());
+    assert_eq!(dav.writes(), (1, 1));
+    b.service
+        .external_resolve_items(token, choices)
+        .await
+        .unwrap();
+    a.service.external_sync_now().await.unwrap();
+    for client in [&a, &b] {
+        let layout = preference(client, "futureLayout");
+        let sidebar = preference(client, "futureSidebar");
+        assert!(
+            (layout == json!("b-layout") && sidebar == json!("private-sidebar"))
+                || (layout == json!("a-layout") && sidebar == json!("b-sidebar"))
+        );
+    }
+    assert_eq!(
+        preference(&a, "futureLayout"),
+        preference(&b, "futureLayout")
+    );
+    assert_eq!(
+        preference(&a, "futureSidebar"),
+        preference(&b, "futureSidebar")
+    );
+}
+
+#[tokio::test]
+async fn mobile_sync_keeps_desktop_settings_and_applies_shared_channels_in_both_directions() {
+    let server = Server::start().await;
+    let dav = Dav::start().await;
+    let desktop = Fixture::new(&server).await;
+    let phone = Fixture::with_device(&server, true, Some(PEER)).await;
+    desktop.data.edit("desktop-only");
+    phone.data.edit("phone-only");
+    dav.join(&desktop).await;
+    let ticket = dav.join(&phone).await.review.unwrap();
+    phone
+        .service
+        .external_resolve(ticket, ExternalChoice::Remote)
+        .await
+        .unwrap();
+    let set_channel = |client: &Fixture, name: &str| {
+        client
+            .data
+            .documents
+            .lock()
+            .unwrap()
+            .documents
+            .iter_mut()
+            .find(|doc| doc.kind == DocumentKind::Channels)
+            .unwrap()
+            .value["name"] = json!(name);
+        client.data.generation.fetch_add(1, Ordering::AcqRel);
+    };
+    let channel = |client: &Fixture| {
+        client
+            .data
+            .documents
+            .lock()
+            .unwrap()
+            .documents
+            .iter()
+            .find(|doc| doc.kind == DocumentKind::Channels)
+            .unwrap()
+            .value["name"]
+            .clone()
+    };
+    set_channel(&phone, "Edited on phone");
+    phone.service.external_sync_now().await.unwrap();
+    desktop.service.external_sync_now().await.unwrap();
+    assert_eq!(channel(&desktop), json!("Edited on phone"));
+    set_channel(&desktop, "Edited on desktop");
+    desktop.service.external_sync_now().await.unwrap();
+    phone.service.external_sync_now().await.unwrap();
+    assert_eq!(channel(&phone), json!("Edited on desktop"));
+    assert_eq!(preference(&desktop, "futureLayout"), json!("desktop-only"));
+    assert_eq!(preference(&phone, "futureLayout"), json!("phone-only"));
+}
+
+#[tokio::test]
+async fn remembered_key_recovers_after_restart_and_rejects_an_older_authenticated_head() {
+    let server = Server::start().await;
+    let dav = Dav::start().await;
+    let a = Fixture::new(&server).await;
+    a.service
+        .external_configure(dav.config.clone(), PASSWORD.into(), true, true)
+        .await
+        .unwrap();
+    let old = dav.object.lock().unwrap().bytes.clone();
+    a.service.shutdown().await;
+    let b = Fixture::with_device(&server, false, Some(PEER)).await;
+    let ticket = dav.join(&b).await.review.unwrap();
+    b.service
+        .external_resolve(ticket, ExternalChoice::Remote)
+        .await
+        .unwrap();
+    b.data.edit("peer-after-restart");
+    b.service.external_sync_now().await.unwrap();
+    let reopened = a.reopen(&server);
+    reopened
+        .start(Arc::new(crate::TokioTaskSpawner))
+        .await
+        .unwrap();
+    wait_for_auto_sync(|| reopened.external_status().revision == Some("2".into())).await;
+    assert_eq!(preference(&a, "futureLayout"), json!("peer-after-restart"));
+    {
+        let mut object = dav.object.lock().unwrap();
+        object.bytes = old;
+        object.commits += 1;
+    }
+    let writes = dav.writes();
+    assert_eq!(
+        reopened.external_sync_now().await.unwrap_err().message,
+        "revision_conflict"
+    );
+    assert_eq!(dav.writes(), writes);
+    assert_eq!(preference(&a, "futureLayout"), json!("peer-after-restart"));
+    reopened.shutdown().await;
+}
+
+/// Run each isolated service independently so a failure cannot mask the others.
+mod independent_storage_interoperability {
+    use super::*;
+
+    #[tokio::test]
+    #[ignore = "needs an isolated Apache DAV server"]
+    async fn webdav() {
+        run(
+            ExternalSyncProvider::WebDav,
+            "OL_DAV_HOST",
+            "tester".into(),
+            "OL_DAV_PASSWORD",
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    #[ignore = "needs an isolated S3 server"]
+    async fn s3() {
+        run(
+            ExternalSyncProvider::S3,
+            "OL_S3_HOST",
+            var("MINIO_ROOT_USER"),
+            "MINIO_ROOT_PASSWORD",
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    #[ignore = "needs an isolated Azure Blob server"]
+    async fn azure() {
+        run(
+            ExternalSyncProvider::Azure,
+            "OL_AZURE_HOST",
+            String::new(),
+            "OL_AZURE_SIGNATURE",
+        )
+        .await;
+    }
+
+    fn var(name: &str) -> String {
+        std::env::var(name).expect("cloud test environment required")
+    }
+
+    async fn run(provider: ExternalSyncProvider, url: &str, username: String, credential: &str) {
+        let endpoint = var(url);
+        let secret = var(credential);
+        let server = Server::start().await;
+        let config = ExternalSyncConfig {
+            provider,
+            endpoint,
+            username,
+            secret,
+            region: "us-east-1".into(),
+            branch: String::new(),
+            session_token: String::new(),
+        };
+        let inspect = object_store::open_loopback(&config).unwrap();
+        assert!(
+            matches!(inspect.read(None).await, Ok(objects::Read::Missing)),
+            "{provider:?}: missing proof"
+        );
+        let a = Fixture::new(&server).await;
+        let b = Fixture::with_device(&server, false, Some(PEER)).await;
+        a.data.edit("first-private-value");
+        a.service
+            .external_configure(config.clone(), PASSWORD.into(), false, true)
+            .await
+            .unwrap();
+        let objects::Read::Found { version, bytes } = inspect.read(None).await.unwrap() else {
+            panic!("missing object")
+        };
+        assert!(!String::from_utf8_lossy(&bytes).contains("first-private-value"));
+        assert!(matches!(
+            inspect.read(Some(&version)).await,
+            Ok(objects::Read::Unchanged)
+        ));
+        assert_eq!(
+            inspect.write(None, b"duplicate create", &|| true).await,
+            Err(objects::StoreError::Conflict)
+        );
+        let joined = b
+            .service
+            .external_configure(config, PASSWORD.into(), false, true)
+            .await
+            .unwrap();
+        b.service
+            .external_resolve(joined.review.unwrap(), ExternalChoice::Remote)
+            .await
+            .unwrap();
+        assert_eq!(preference(&b, "futureLayout"), json!("first-private-value"));
+        b.data.edit("peer-revision");
+        b.service.external_sync_now().await.unwrap();
+        assert_eq!(
+            inspect.write(Some(&version), &bytes, &|| true).await,
+            Err(objects::StoreError::Conflict)
+        );
+        a.service.external_sync_now().await.unwrap();
+        assert_eq!(preference(&a, "futureLayout"), json!("peer-revision"));
+        println!("PASS portable {provider:?}: authenticated create, unchanged, stale write, peer restore");
+    }
 }

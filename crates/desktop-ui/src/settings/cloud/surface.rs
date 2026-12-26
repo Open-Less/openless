@@ -406,7 +406,7 @@ impl Workspace {
         let unlocked = signed && status.key_state == KeyState::Unlocked;
         let busy = self.settings.cloud.busy || status.sync_state == SyncState::Syncing;
         let external_configured = self.settings.cloud.external.is_configured();
-        let external_busy = self.settings.cloud.external.op_busy;
+        let external_busy = self.settings.cloud.external.is_busy();
         let external_blocks_enable = external_configured || external_busy;
         let task = status.task_id.is_some();
         let consent_current = status.consent_version.as_deref() == Some(CONSENT_VERSION)

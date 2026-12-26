@@ -90,6 +90,10 @@ unsafe fn focused_element_passing_the_gate(mut gate: GateInputs) -> GatedElement
     let Some(front_pid) = crate::selection::current_front_app_pid() else {
         return GatedElement::Unavailable("no foreground application");
     };
+    let front_bundle = crate::selection::bundle_id_for_pid(front_pid);
+    if !crate::permissions::accessibility_allows(front_bundle.as_deref()) {
+        return GatedElement::Unavailable("application access is not granted");
+    }
     let application = AXUIElementCreateApplication(front_pid);
     if application.is_null() {
         return GatedElement::Unavailable("application AX element unavailable");
@@ -104,10 +108,11 @@ unsafe fn focused_element_passing_the_gate(mut gate: GateInputs) -> GatedElement
     AXUIElementSetMessagingTimeout(focused, AX_MESSAGING_TIMEOUT_SECS);
 
     let mut pid: i32 = 0;
-    let owner = (AXUIElementGetPid(focused, &mut pid) == AX_ERROR_SUCCESS && pid > 0)
-        .then(|| crate::selection::bundle_id_for_pid(pid))
-        .flatten();
-    let Some(owner) = owner else {
+    if AXUIElementGetPid(focused, &mut pid) != AX_ERROR_SUCCESS || pid != front_pid {
+        CFRelease(focused as CFTypeRef);
+        return GatedElement::Unavailable("focused element is not owned by the foreground app");
+    }
+    let Some(owner) = front_bundle else {
         CFRelease(focused as CFTypeRef);
         return GatedElement::Unavailable("could not confirm which app owns the focused element");
     };
@@ -672,6 +677,29 @@ pub(crate) fn selection_paste_is_safe(
             .map_err(|error| error.message().to_string())
     })
     .is_ok()
+}
+
+pub(crate) fn dictation_paste_confirmed(
+    target: &crate::selection::SelectionInsertionTarget,
+    text: &str,
+    mut next_observation: impl FnMut() -> bool,
+) -> bool {
+    use crate::selection::bound_native::{self, Binding, TextRange};
+    if !crate::selection::has_frozen_ax_binding(target) {
+        return false;
+    }
+    crate::selection::borrow_frozen_macos_target(target, |lease| {
+        let (control, window) = unsafe { lease.ax_objects() };
+        let (start, length) = lease.range().ok_or("selectionPolishTargetUnavailable")?;
+        let binding = Binding { control, window, range: TextRange { start, length } };
+        Ok(bound_native::confirm_dispatched_paste(
+            &FrozenSelectionNative { lease },
+            &binding,
+            text,
+            &mut next_observation,
+        ))
+    })
+    .unwrap_or(false)
 }
 
 pub(crate) fn selection_replacement_confirmed(

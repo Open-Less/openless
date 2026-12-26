@@ -59,7 +59,7 @@ pub enum Effect {
     Tooltip,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 struct Pose {
     hidden: f32,
     opacity: f32,
@@ -73,6 +73,39 @@ const HIDDEN: Pose = Pose {
     hidden: 1.,
     opacity: 0.,
 };
+/// Opacity floor for non-directional existing-surface handoffs (`Effect::Settings` and
+/// reduced-motion `Effect::Fade` on page/section/screen switches) so transitions remain
+/// perceptible without flashing blank white or stacking two layers of text.
+const EXISTING_SETTLE_OPACITY_FROM: f32 = 0.86;
+
+fn is_existing_effect(effect: Effect) -> bool {
+    matches!(
+        effect,
+        Effect::Direct | Effect::Page(_) | Effect::Settings | Effect::Section(_)
+    )
+}
+
+fn handoff_start_pose(effect: Effect, opaque_handoff: bool) -> Pose {
+    if !opaque_handoff {
+        return HIDDEN;
+    }
+    match effect {
+        Effect::Direct => SHOWN,
+        // Directional page/section transitions glide in at full opacity with no outgoing
+        // layer underneath, eliminating stacked double text, translucency, and white flash.
+        Effect::Page(_) | Effect::Section(_) => Pose {
+            hidden: 1.,
+            opacity: 1.,
+        },
+        // Non-directional screen switches and reduced-motion fades settle gently from a
+        // high opaque-feeling floor (no spatial motion, no blank white flash).
+        Effect::Settings | Effect::Fade => Pose {
+            hidden: 0.,
+            opacity: EXISTING_SETTLE_OPACITY_FROM,
+        },
+        _ => HIDDEN,
+    }
+}
 
 impl Effect {
     fn duration(self, leaving: bool, cfg: &MotionConfig) -> f32 {
@@ -86,7 +119,8 @@ impl Effect {
             (Window, true) => DURATION_LG_EXIT_MS,
             (Accordion, false) => cfg.accordion_duration_ms + cfg.accordion_delay_ms,
             (Accordion, true) => cfg.accordion_collapse_ms(),
-            (Page(_) | Settings, false) => cfg.page_duration_ms,
+            (Page(_), false) => cfg.page_duration_ms,
+            (Settings, false) => PAGE_OPACITY_MS.min(cfg.page_duration_ms),
             (Page(_) | Settings, true) => PAGE_EXIT_MS,
             (Section(_), false) => SECTION_DURATION_MS,
             (Section(_), true) => SECTION_EXIT_MS,
@@ -299,6 +333,7 @@ type Recording = Rc<Cell<Option<(PaintRecording, Bounds<Pixels>)>>>;
 struct Layer {
     id: u64,
     effect: Effect,
+    opaque_handoff: bool,
     started: Option<Instant>,
     from: Pose,
     painted: Pose,
@@ -328,22 +363,22 @@ impl Layer {
         self.effect = effect;
     }
 
-    fn frame(
+    fn step(
         &mut self,
         now: Instant,
         leaving: bool,
-        w: &Window,
         cfg: &MotionConfig,
-    ) -> Option<Frame> {
+    ) -> Option<(Frame, bool)> {
         let ms = self.started.map_or(f32::INFINITY, |start| {
             now.saturating_duration_since(start).as_secs_f32() * 1000.
         });
-        if ms >= self.effect.duration(leaving, cfg) {
+        let animating = if ms >= self.effect.duration(leaving, cfg) {
             self.started = None;
             if leaving {
                 return None;
             }
             self.painted = SHOWN;
+            false
         } else {
             let (motion, alpha) = self.effect.progress(leaving, ms, cfg);
             let target = if leaving {
@@ -362,13 +397,16 @@ impl Layer {
                 hidden: self.from.hidden + (target.hidden - self.from.hidden) * motion,
                 opacity: self.from.opacity + (target.opacity - self.from.opacity) * alpha,
             };
-            w.request_animation_frame();
-        }
-        Some(Frame {
-            pose: self.painted,
-            effect: self.effect,
-            recording: self.recording.clone(),
-        })
+            true
+        };
+        Some((
+            Frame {
+                pose: self.painted,
+                effect: self.effect,
+                recording: self.recording.clone(),
+            },
+            animating,
+        ))
     }
 }
 
@@ -376,6 +414,103 @@ impl Layer {
 struct Layers {
     front: Option<Layer>,
     back: Option<Layer>,
+    last_viewport: Option<(Size<Pixels>, f32)>,
+}
+
+impl Layers {
+    #[allow(clippy::too_many_arguments)]
+    fn step(
+        &mut self,
+        id: u64,
+        effect: Effect,
+        existing: bool,
+        immediate: bool,
+        viewport: (Size<Pixels>, f32),
+        now: Instant,
+        cfg: &MotionConfig,
+        can_replay: impl Fn(&Layer) -> bool,
+    ) -> (Frame, Option<Frame>, bool) {
+        let resized = self.last_viewport.is_some_and(|prev| prev != viewport);
+        self.last_viewport = Some(viewport);
+        let start_pose = handoff_start_pose(effect, existing);
+        if self.front.as_ref().is_none_or(|f| f.id != id) {
+            let returning = if !existing && self.back.as_ref().is_some_and(|layer| layer.id == id) {
+                self.back.take()
+            } else {
+                None
+            };
+            let prior = self.back.take();
+            let current = self.front.take();
+            let had_front = current.is_some();
+            if existing {
+                // Never keep or replay an outgoing page/section/screen behind the incoming
+                // view, preventing double-layered text and card bleed-through.
+                self.back = None;
+            } else {
+                self.back = [prior, current]
+                    .into_iter()
+                    .flatten()
+                    .filter(|layer| can_replay(layer))
+                    .max_by(|a, b| a.painted.opacity.total_cmp(&b.painted.opacity))
+                    .map(|mut layer| {
+                        layer.retarget(now, effect);
+                        layer
+                    });
+            }
+            let settled = existing && (!had_front || resized || immediate);
+            let mut next = returning.unwrap_or_else(|| Layer {
+                id,
+                effect,
+                opaque_handoff: existing,
+                from: if settled { SHOWN } else { start_pose },
+                painted: if settled { SHOWN } else { start_pose },
+                started: None,
+                recording: Default::default(),
+            });
+            next.opaque_handoff = existing;
+            if !settled {
+                next.retarget(now, effect);
+            }
+            self.front = Some(next);
+        } else if existing {
+            self.back = None;
+            let front = self.front.as_mut().unwrap();
+            front.opaque_handoff = true;
+            if front.effect != effect && front.started.is_some() {
+                if !matches!(effect, Effect::Page(_) | Effect::Section(_)) {
+                    // Cancel any in-flight spatial offset immediately when reduced motion turns on.
+                    front.from.hidden = 0.;
+                    front.painted.hidden = 0.;
+                }
+                front.effect = effect;
+            }
+        }
+        if immediate || (existing && resized) {
+            self.back = None;
+            self.front.as_mut().unwrap().started = None;
+        }
+        let (current, mut animating) = self
+            .front
+            .as_mut()
+            .unwrap()
+            .step(now, false, cfg)
+            .unwrap();
+        let back = self.back.as_mut().and_then(|old| {
+            let (mut frame, old_animating) = old.step(now, true, cfg)?;
+            let remaining = 1. - current.pose.opacity;
+            if remaining < 0.012 {
+                return None;
+            }
+            frame.pose.opacity = frame.pose.opacity.min(remaining);
+            old.painted.opacity = frame.pose.opacity;
+            animating |= old_animating;
+            Some(frame)
+        });
+        if back.is_none() {
+            self.back = None;
+        }
+        (current, back, animating)
+    }
 }
 
 #[derive(Default, Clone)]
@@ -390,10 +525,7 @@ impl Surface {
         window: &Window,
     ) -> AnyElement {
         let cfg = config();
-        let existing = matches!(
-            effect,
-            Effect::Direct | Effect::Page(_) | Effect::Settings | Effect::Section(_)
-        );
+        let existing = is_existing_effect(effect);
         let immediate = effect == Effect::Direct || crate::capsule::transitions_disabled();
         let effect = if immediate {
             Effect::Direct
@@ -406,60 +538,15 @@ impl Surface {
         id.hash(&mut hash);
         let id = hash.finish();
         let now = Instant::now();
-        let mut state = self.0.borrow_mut();
-        if state.front.as_ref().is_none_or(|f| f.id != id) {
-            let returning = if state.back.as_ref().is_some_and(|layer| layer.id == id) {
-                state.back.take()
-            } else {
-                None
-            };
-            let prior = state.back.take();
-            let current = state.front.take();
-            state.back = [prior, current]
-                .into_iter()
-                .flatten()
-                .filter(|layer| layer.replayable(window))
-                .max_by(|a, b| a.painted.opacity.total_cmp(&b.painted.opacity))
-                .map(|mut layer| {
-                    layer.retarget(now, effect);
-                    layer
-                });
-            let settled = existing && state.back.is_none();
-            let mut next = returning.unwrap_or_else(|| Layer {
-                id,
-                effect,
-                from: HIDDEN,
-                painted: HIDDEN,
-                started: None,
-                recording: Default::default(),
-            });
-            if !settled {
-                next.retarget(now, effect);
-            }
-            state.front = Some(next);
-        }
-        if immediate || (existing && state.back.as_ref().is_some_and(|l| !l.replayable(window))) {
-            state.back = None;
-            state.front.as_mut().unwrap().started = None;
-        }
-        let current = state
-            .front
-            .as_mut()
-            .unwrap()
-            .frame(now, false, window, &cfg)
-            .unwrap();
-        let back = state.back.as_mut().and_then(|old| {
-            let mut frame = old.frame(now, true, window, &cfg)?;
-            let remaining = 1. - current.pose.opacity;
-            if remaining < 0.012 {
-                return None;
-            }
-            frame.pose.opacity = frame.pose.opacity.min(remaining);
-            old.painted.opacity = frame.pose.opacity;
-            Some(frame)
-        });
-        if back.is_none() {
-            state.back = None;
+        let viewport = (window.viewport_size(), window.scale_factor());
+        let (current, back, animating) = {
+            let mut state = self.0.borrow_mut();
+            state.step(id, effect, existing, immediate, viewport, now, &cfg, |layer| {
+                layer.replayable(window)
+            })
+        };
+        if animating {
+            window.request_animation_frame();
         }
         SurfaceElement {
             content: content.into_any_element(),
@@ -479,6 +566,7 @@ impl Surface {
         state.front = Some(Layer {
             id,
             effect,
+            opaque_handoff: is_existing_effect(effect),
             from: SHOWN,
             painted: SHOWN,
             started: None,
@@ -495,8 +583,9 @@ impl Surface {
     pub fn replay(&self, window: &Window) {
         let mut state = self.0.borrow_mut();
         if let Some(front) = state.front.as_mut() {
-            front.from = HIDDEN;
-            front.painted = HIDDEN;
+            let start = handoff_start_pose(front.effect, front.opaque_handoff);
+            front.from = start;
+            front.painted = start;
             front.started = Some(Instant::now());
             window.request_animation_frame();
         }
@@ -517,14 +606,17 @@ impl Surface {
             front.retarget(now, front.effect);
             state.back = Some(front);
         }
-        let Some(frame) = state
+        let Some((frame, animating)) = state
             .back
             .as_mut()
-            .and_then(|layer| layer.frame(now, true, window, &cfg))
+            .and_then(|layer| layer.step(now, true, &cfg))
         else {
             state.back = None;
             return None;
         };
+        if animating {
+            window.request_animation_frame();
+        }
         Some(
             canvas(|_, _, _| (), move |_, _, w, _| frame.replay(w, &cfg))
                 .absolute()
@@ -1113,5 +1205,231 @@ impl RenderOnce for RotatingIcon {
                 (icon, angle)
             })
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        EXISTING_SETTLE_OPACITY_FROM, Effect, Layers, MotionConfig, PAGE_DURATION_MS,
+        PAGE_OPACITY_MS, Pose, REDUCED, SECTION_DURATION_MS, SHOWN, is_existing_effect,
+    };
+    use gpui::{px, size};
+    use std::time::{Duration, Instant};
+
+    #[test]
+    fn settings_section_switch_keeps_single_opaque_layer_and_transition() {
+        let cfg = MotionConfig::default();
+        let t0 = Instant::now();
+        let vp = (size(px(1200.), px(800.)), 1.);
+        let mut layers = Layers::default();
+
+        // First mount settles immediately with no transition.
+        let (first, back0, anim0) =
+            layers.step(1, Effect::Section(1), true, false, vp, t0, &cfg, |_| true);
+        assert_eq!(first.pose, SHOWN);
+        assert!(back0.is_none());
+        assert!(!anim0);
+
+        // Switching from search results (1) to models (2) drops the outgoing layer,
+        // keeps full opacity on every frame (no white flash or bleed-through), and still glides.
+        let (start, back1, anim1) =
+            layers.step(2, Effect::Section(1), true, false, vp, t0, &cfg, |_| true);
+        assert!(back1.is_none());
+        assert!(anim1);
+        assert_eq!(start.pose, Pose { hidden: 1., opacity: 1. });
+
+        let mut prev_hidden = start.pose.hidden;
+        for ms in [40u64, 100, 180] {
+            let t = t0 + Duration::from_millis(ms);
+            let (frame, back, anim) =
+                layers.step(2, Effect::Section(1), true, false, vp, t, &cfg, |_| true);
+            assert!(back.is_none(), "outgoing layer leaked at {ms}ms");
+            assert_eq!(frame.pose.opacity, 1., "unexpected translucency at {ms}ms");
+            assert!(frame.pose.hidden > 0. && frame.pose.hidden < prev_hidden);
+            assert!(anim);
+            prev_hidden = frame.pose.hidden;
+        }
+
+        let end = t0 + Duration::from_millis(SECTION_DURATION_MS as u64 + 1);
+        let (settled, back_end, anim_end) =
+            layers.step(2, Effect::Section(1), true, false, vp, end, &cfg, |_| true);
+        assert!(back_end.is_none());
+        assert_eq!(settled.pose, SHOWN);
+        assert!(!anim_end);
+    }
+
+    #[test]
+    fn page_settings_and_reduced_motion_fade_never_overlap_or_blank_flash() {
+        let cfg = MotionConfig::default();
+        let t0 = Instant::now();
+        let vp = (size(px(1200.), px(800.)), 1.);
+
+        // Page switch: opaque glide, no outgoing layer.
+        let mut page = Layers::default();
+        page.step(1, Effect::Page(-1), true, false, vp, t0, &cfg, |_| true);
+        let (start, back, anim) =
+            page.step(2, Effect::Page(-1), true, false, vp, t0, &cfg, |_| true);
+        assert!(back.is_none());
+        assert!(anim);
+        assert_eq!(start.pose, Pose { hidden: 1., opacity: 1. });
+        let (mid, mid_back, mid_anim) = page.step(
+            2,
+            Effect::Page(-1),
+            true,
+            false,
+            vp,
+            t0 + Duration::from_millis((PAGE_DURATION_MS * 0.5) as u64),
+            &cfg,
+            |_| true,
+        );
+        assert!(mid_back.is_none());
+        assert!(mid_anim);
+        assert_eq!(mid.pose.opacity, 1.);
+        assert!(mid.pose.hidden > 0. && mid.pose.hidden < 1.);
+
+        // Non-directional Settings switch: gentle opaque-floor settle, finishes at PAGE_OPACITY_MS.
+        let mut screen = Layers::default();
+        screen.step(1, Effect::Settings, true, false, vp, t0, &cfg, |_| true);
+        let (s0, sb0, sanim0) =
+            screen.step(2, Effect::Settings, true, false, vp, t0, &cfg, |_| true);
+        assert!(sb0.is_none());
+        assert!(sanim0);
+        assert_eq!(s0.pose.hidden, 0.);
+        assert!((s0.pose.opacity - EXISTING_SETTLE_OPACITY_FROM).abs() < 1e-5);
+        let (smid, sbmid, sanim_mid) = screen.step(
+            2,
+            Effect::Settings,
+            true,
+            false,
+            vp,
+            t0 + Duration::from_millis((PAGE_OPACITY_MS * 0.5) as u64),
+            &cfg,
+            |_| true,
+        );
+        assert!(sbmid.is_none());
+        assert!(sanim_mid);
+        assert_eq!(smid.pose.hidden, 0.);
+        assert!(smid.pose.opacity > EXISTING_SETTLE_OPACITY_FROM && smid.pose.opacity < 1.);
+        let (sdone, sbdone, sanim_done) = screen.step(
+            2,
+            Effect::Settings,
+            true,
+            false,
+            vp,
+            t0 + Duration::from_millis(PAGE_OPACITY_MS as u64 + 1),
+            &cfg,
+            |_| true,
+        );
+        assert!(sbdone.is_none());
+        assert_eq!(sdone.pose, SHOWN);
+        assert!(!sanim_done);
+
+        // Reduced-motion fade on an existing switch: zero spatial motion, no blank dip, no overlap.
+        let mut reduced = Layers::default();
+        reduced.step(1, Effect::Fade, true, false, vp, t0, &cfg, |_| true);
+        let (r0, rb0, ranim0) = reduced.step(2, Effect::Fade, true, false, vp, t0, &cfg, |_| true);
+        assert!(rb0.is_none());
+        assert!(ranim0);
+        assert_eq!(r0.pose.hidden, 0.);
+        assert!((r0.pose.opacity - EXISTING_SETTLE_OPACITY_FROM).abs() < 1e-5);
+        let (rdone, _, ranim_done) = reduced.step(
+            2,
+            Effect::Fade,
+            true,
+            false,
+            vp,
+            t0 + Duration::from_millis(REDUCED as u64 + 1),
+            &cfg,
+            |_| true,
+        );
+        assert_eq!(rdone.pose, SHOWN);
+        assert!(!ranim_done);
+
+        // Turning reduced motion on mid-slide cancels spatial offset immediately.
+        let mut live = Layers::default();
+        live.step(1, Effect::Section(1), true, false, vp, t0, &cfg, |_| true);
+        live.step(2, Effect::Section(1), true, false, vp, t0, &cfg, |_| true);
+        let (switched, sback, _) = live.step(
+            2,
+            Effect::Fade,
+            true,
+            false,
+            vp,
+            t0 + Duration::from_millis(40),
+            &cfg,
+            |_| true,
+        );
+        assert!(sback.is_none());
+        assert_eq!(switched.pose.hidden, 0.);
+        assert_eq!(switched.pose.opacity, 1.);
+    }
+
+    #[test]
+    fn rapid_round_trips_and_resize_stay_single_layer_without_jumping() {
+        let cfg = MotionConfig::default();
+        let t0 = Instant::now();
+        let vp1 = (size(px(1200.), px(800.)), 1.);
+        let vp2 = (size(px(1024.), px(768.)), 1.);
+        let vp_hidpi = (size(px(1024.), px(768.)), 2.);
+        let mut layers = Layers::default();
+
+        layers.step(1, Effect::Section(1), true, false, vp1, t0, &cfg, |_| true);
+        for (idx, (id, dir, ms)) in [(2, 1i8, 0u64), (1, -1, 35), (3, 1, 70)]
+            .into_iter()
+            .enumerate()
+        {
+            let t = t0 + Duration::from_millis(ms);
+            let (frame, back, anim) =
+                layers.step(id, Effect::Section(dir), true, false, vp1, t, &cfg, |_| true);
+            assert!(back.is_none(), "step {idx} stacked layers");
+            assert_eq!(frame.pose.opacity, 1., "step {idx} dipped opacity");
+            assert_eq!(frame.pose.hidden, 1.);
+            assert!(anim);
+        }
+
+        // Window resize mid-animation settles immediately without jumping.
+        let (resized, rback, ranim) = layers.step(
+            3,
+            Effect::Section(1),
+            true,
+            false,
+            vp2,
+            t0 + Duration::from_millis(90),
+            &cfg,
+            |_| true,
+        );
+        assert!(rback.is_none());
+        assert_eq!(resized.pose, SHOWN);
+        assert!(!ranim);
+
+        // Switching pages on a display-scale change mounts directly settled.
+        let (scaled, sback, sanim) = layers.step(
+            4,
+            Effect::Section(1),
+            true,
+            false,
+            vp_hidpi,
+            t0 + Duration::from_millis(120),
+            &cfg,
+            |_| true,
+        );
+        assert!(sback.is_none());
+        assert_eq!(scaled.pose, SHOWN);
+        assert!(!sanim);
+
+        // Overlay effects retain cross-fade replay behavior.
+        assert!(!is_existing_effect(Effect::Dialog));
+        let mut dialog = Layers::default();
+        dialog.step(1, Effect::Dialog, false, false, vp1, t0, &cfg, |_| true);
+        let t_shown = t0 + Duration::from_millis(400);
+        let (d_settled, _, _) =
+            dialog.step(1, Effect::Dialog, false, false, vp1, t_shown, &cfg, |_| true);
+        assert_eq!(d_settled.pose.opacity, 1.);
+        let (d_front, d_back, d_anim) =
+            dialog.step(2, Effect::Dialog, false, false, vp1, t_shown, &cfg, |_| true);
+        assert_eq!(d_back.as_ref().map(|f| f.pose.opacity), Some(1.));
+        assert_eq!(d_front.pose.opacity, 0.);
+        assert!(d_anim);
     }
 }

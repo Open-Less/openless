@@ -279,10 +279,20 @@ fn remove_unchanged(path: &Path, hash: &str) -> bool {
         && fs::remove_file(path).is_ok()
 }
 
+fn available_copy_name(dir: &Path, sequence: u32, extension: &str) -> io::Result<String> {
+    let legacy = format!("copy{sequence}.{extension}");
+    match fs::symlink_metadata(dir.join(&legacy)) {
+        Ok(_) => Err(io::ErrorKind::AlreadyExists.into()),
+        Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(format!(".{legacy}")),
+        Err(err) => Err(err),
+    }
+}
+
 fn clear_flat_owned_files(dir: &Path, manifest: &CopyManifest) -> usize {
     let mut removed = 0;
     for (name, hash) in &manifest.temporary {
-        let Some((stem, ext)) = name.split_once('.') else { continue; };
+        let leaf = name.strip_prefix('.').unwrap_or(name);
+        let Some((stem, ext)) = leaf.split_once('.') else { continue; };
         let Some(n) = stem.strip_prefix("copy").and_then(|s| s.parse::<u32>().ok()) else { continue; };
         if stem != format!("copy{n}") || ext.is_empty() || !ext.bytes().all(|b| b.is_ascii_alphanumeric()) { continue; }
         let path = dir.join(name);
@@ -369,7 +379,14 @@ impl ReferenceStore {
                 .ok_or_else(|| io::Error::new(io::ErrorKind::PermissionDenied, "not an OpenLess copy directory"))?;
             let mut n = manifest.next_sequence.max(1);
             loop {
-                let filename = format!("copy{n}.{extension}");
+                let filename = match available_copy_name(dir, n, extension) {
+                    Ok(name) => name,
+                    Err(err) if err.kind() == io::ErrorKind::AlreadyExists => {
+                        n = n.checked_add(1).ok_or_else(invalid_store)?;
+                        continue;
+                    }
+                    Err(err) => return Err(err),
+                };
                 let path = dir.join(&filename);
                 match fs::create_private_file(&path) {
                     Ok(mut file) => {
@@ -404,7 +421,7 @@ impl ReferenceStore {
             }
         }
         if !is_regular_small_file(&dir.join(MARKER), 4096) { return Err(invalid_store()); }
-        let path = dir.join(format!("copy{sequence}.{extension}"));
+        let path = dir.join(available_copy_name(dir, sequence, extension)?);
         let mut file = fs::create_private_file(&path)?;
         file.write_all(bytes)?;
         Ok(path)
@@ -1122,6 +1139,7 @@ mod tests {
         assert!(!collector.references[0].path.exists());
         for (url, bytes) in urls.iter().zip([b"image".as_slice(), b"file".as_slice()]) {
             assert!(url.starts_with("file:///") && url.contains("%23") && url.contains("%25"));
+            assert!(url.contains("%20") && url.contains("%E7%B4%A0%E6%9D%90") && url.contains("/.copy"));
             let path = url::Url::parse(url).unwrap().to_file_path().unwrap();
             assert_eq!(fs::read(path).unwrap(), bytes);
         }
@@ -1130,6 +1148,31 @@ mod tests {
         assert_eq!(fs::read(foreign).unwrap(), b"private");
         drop(restarted);
         fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    fn references_mixed_names_reserve_slots_and_clean_only_unchanged_owned_files() {
+        let root = std::env::temp_dir().join(format!("refs-{}", uuid::Uuid::new_v4()));
+        let store = ReferenceStore::for_process(root.clone()).unwrap();
+        let mut manifest = read_copy_manifest(&root).unwrap();
+        for name in ["copy1.txt", ".copy2.txt", "copy4.txt", "..copy5.txt"] {
+            fs::write(root.join(name), b"original").unwrap();
+            if name != ".copy2.txt" {
+                manifest.temporary.insert(name.into(), fingerprint(b"original"));
+            }
+        }
+        write_copy_manifest(&root, &manifest).unwrap();
+        fs::write(root.join("copy4.txt"), b"edited").unwrap();
+        let new = ReferenceStore::write_bytes(&root, 1, "txt", b"new").unwrap();
+        assert_eq!(new, root.join(".copy3.txt"));
+        drop(store);
+        let restarted = ReferenceStore::for_process(root.clone()).unwrap();
+        assert!(!new.exists() && !root.join("copy1.txt").exists());
+        assert_eq!(fs::read(root.join(".copy2.txt")).unwrap(), b"original");
+        assert_eq!(fs::read(root.join("copy4.txt")).unwrap(), b"edited");
+        assert_eq!(fs::read(root.join("..copy5.txt")).unwrap(), b"original");
+        drop(restarted);
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
@@ -1144,7 +1187,7 @@ mod tests {
         write_copy_manifest(&root, &manifest).unwrap();
         let before = fs::read(root.join(COPY_MANIFEST)).unwrap();
         assert!(ReferenceStore::write_bytes(&root, 1, "txt", b"temporary").is_err());
-        assert!(!root.join("copy2.txt").exists());
+        assert!(!root.join(".copy2.txt").exists());
         assert_eq!(fs::read(&foreign).unwrap(), b"mine");
         assert_eq!(fs::read(root.join(COPY_MANIFEST)).unwrap(), before);
         drop(store);
@@ -1156,7 +1199,7 @@ mod tests {
         let root = std::env::temp_dir().join(format!("refs-{}", uuid::Uuid::new_v4()));
         let store = ReferenceStore::for_process(root.clone()).unwrap();
         let mut manifest = read_copy_manifest(&root).unwrap();
-        manifest.temporary.insert("copy1.png".into(), fingerprint(b"same"));
+        manifest.temporary.insert(".copy1.png".into(), fingerprint(b"same"));
         write_copy_manifest(&root, &manifest).unwrap();
         let path = ReferenceStore::store_bytes(&root, 1, "png", b"same", false).unwrap();
         drop(store);
@@ -1191,7 +1234,7 @@ mod tests {
         let first = ReferenceStore::for_process(root.clone()).unwrap();
         let old = first.begin("cancelled-recording", 0).unwrap();
         let copy1 = ReferenceStore::write_bytes(&old, 1, "png", b"local copy 1").unwrap();
-        assert_eq!(copy1.file_name().and_then(|v| v.to_str()), Some("copy1.png"));
+        assert_eq!(copy1.file_name().and_then(|v| v.to_str()), Some(".copy1.png"));
         let foreign = root.join("foreign");
         fs::create_dir(&foreign).unwrap();
         fs::write(foreign.join("original.pdf"), b"original").unwrap();
@@ -1200,7 +1243,7 @@ mod tests {
         assert!(copy1.exists(), "a live other process owns this copy");
         let current = concurrent.begin("current", u64::MAX).unwrap();
         let copy2 = ReferenceStore::write_bytes(&current, 1, "png", b"current").unwrap();
-        assert_eq!(copy2.file_name().and_then(|v| v.to_str()), Some("copy2.png"));
+        assert_eq!(copy2.file_name().and_then(|v| v.to_str()), Some(".copy2.png"));
         let clone = first.clone();
         drop(first);
         let third = ReferenceStore::for_process(root.clone()).unwrap();
@@ -1211,11 +1254,11 @@ mod tests {
         assert!(!copy2.exists(), "restart clears prior owned copies");
         let restarted = next_launch.begin("restarted", 0).unwrap();
         let fresh = ReferenceStore::write_bytes(&restarted, 1, "png", b"fresh").unwrap();
-        assert_eq!(fresh.file_name().and_then(|v| v.to_str()), Some("copy1.png"));
+        assert_eq!(fresh.file_name().and_then(|v| v.to_str()), Some(".copy1.png"));
         assert_eq!(next_launch.cleanup(now_epoch_ms().saturating_add(RETENTION_MS), RETENTION_MS, &HashSet::new()).unwrap(), 1);
         assert!(!fresh.exists());
         let after_expiry = ReferenceStore::write_bytes(&restarted, 1, "png", b"after expiry").unwrap();
-        assert_eq!(after_expiry.file_name().and_then(|v| v.to_str()), Some("copy1.png"));
+        assert_eq!(after_expiry.file_name().and_then(|v| v.to_str()), Some(".copy1.png"));
         assert!(foreign.join("original.pdf").exists());
         assert!(legacy.exists(), "unknown legacy process ownership cannot authorize deletion");
         drop(next_launch);

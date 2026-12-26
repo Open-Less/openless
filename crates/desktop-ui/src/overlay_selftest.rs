@@ -25,6 +25,63 @@ use std::{
 
 struct TestPlatform;
 
+// Exercise the exact backdrop, window-close and keyboard handlers with a
+// synthetic in-flight authorization. No OAuth credentials or network are used.
+fn exercise_login_guard(ws: &mut Workspace, w: &mut Window, cx: &mut Context<Workspace>) {
+    use crate::actions::{CloseGuardSpec, DialogSpec};
+    use std::cell::Cell;
+
+    let stops = Rc::new(Cell::new(0));
+    let count = stops.clone();
+    ws.dialog(
+        DialogSpec::new("Sign in", "Waiting for authorization", "Open GitHub"),
+        w,
+        cx,
+        |_, _, _, _| panic!("a close attempt cannot submit the login dialog"),
+    );
+    let id = ws.modal_id();
+    ws.dialog_options(440., false, false);
+    ws.dialog_close_guard(CloseGuardSpec {
+        title: ws.t("marketplace.oauth.cancelConfirmTitle"),
+        message: ws.t("marketplace.oauth.cancelConfirmBody"),
+        keep_label: ws.t("marketplace.oauth.cancelConfirmKeep"),
+        stop_label: ws.t("marketplace.oauth.cancelConfirmStop"),
+        active: Rc::new(|_| true),
+        on_stop: Rc::new(move |s, _, cx| {
+            count.set(count.get() + 1);
+            s.confirmed(cx);
+        }),
+    });
+    let key = |value: &str| KeyDownEvent {
+        keystroke: Keystroke::parse(value).unwrap(),
+        is_held: false,
+    };
+    ws.cancel_dialog(w, cx);
+    ws.cancel_dialog(w, cx);
+    ws.key(&key("escape"), w, cx);
+    assert!(ws.has_dialog());
+    assert_eq!(ws.modal_id(), id);
+    assert_eq!(stops.get(), 0);
+    ws.key(&key("enter"), w, cx);
+    assert!(ws.has_dialog(), "the default choice must continue sign-in");
+    assert!(ws.guard_dialog_quit(cx));
+    ws.check_dialog_quit(w, cx);
+    ws.key(&key("enter"), w, cx);
+    assert!(ws.has_dialog());
+    assert_eq!(ws.modal_id(), id);
+    assert_eq!(stops.get(), 0);
+    ws.key(&key("escape"), w, cx);
+    ws.key(&key("tab"), w, cx);
+    let mut held = key("enter");
+    held.is_held = true;
+    ws.key(&held, w, cx);
+    assert_eq!(stops.get(), 0);
+    ws.key(&key("enter"), w, cx);
+    assert_eq!(stops.get(), 1);
+    assert!(!ws.has_dialog());
+    println!("PASS guarded sign-in: outside click, Escape, close, continue and explicit cancel");
+}
+
 impl SettingsRuntime for TestPlatform {
     fn prepare(
         &self,
@@ -141,6 +198,22 @@ pub fn run() {
         gpui_component::init(cx);
 
         let view = cx.new(|cx| Workspace::new(desktop.clone(), cx));
+
+        view.update(cx, |ws, cx| {
+            ws.page = crate::shell::Page::Guide;
+            ws.defer_platform_start = true;
+            ws.settings_event(
+                &BackendEventKind::HotkeyStatusChanged(HotkeyStatus {
+                    state: HotkeyStatusState::Failed,
+                    adapter: HotkeyAdapterKind::MacEventTap,
+                    message: Some("Accessibility permission required".into()),
+                    last_error: None,
+                }), cx,
+            );
+            assert_eq!(ws.unread_notifications, 0);
+            ws.page = crate::shell::Page::Overview;
+            ws.defer_platform_start = false;
+        });
 
         // 1. Exact startup crash path: HotkeyStatusChanged(Failed) pushes a notification
         //    from inside Workspace::settings_event while Workspace is leased.
@@ -270,6 +343,10 @@ pub fn run() {
                 !view.read(cx).overlay.is_visible(),
                 "activating main workspace window must not spawn the recording capsule"
             );
+
+            window
+                .update(cx, |_, w, cx| view.update(cx, |ws, cx| exercise_login_guard(ws, w, cx)))
+                .expect("exercise protected modal with a live window");
 
             // Render initial workspace frame with no notifications.
             window
@@ -954,6 +1031,861 @@ pub fn run() {
                 ws.selection_confirm_closed(sel_id);
                 assert!(!ws.has_selection_preview(sel_id));
             });
+
+            // Temporary recovery notifications stay in the inbox across repeated copy/retry
+            // actions, remain clearly distinguishable once read, allow explicit close/clear,
+            // and prune on Core disappearance without touching ordinary dictation failures.
+            {
+                use crate::notifications::ActionCopyStatus;
+                notif_view.update(cx, |overlay, cx| overlay.clear_all_inbox(cx));
+                let base_unread = view.read(cx).unread_notifications;
+
+                // Stale UNSAVED_DICTATION event with no live Core recovery entry is ignored.
+                let stale_id = openless_core::SessionId::new();
+                let stale_key = crate::capsule::cards::unsaved_dictation_key(stale_id);
+                view.update(cx, |ws, cx| {
+                    ws.feedback_event(
+                        &openless_core::BackendEvent {
+                            sequence: 90,
+                            session_id: Some(stale_id),
+                            kind: BackendEventKind::InsertFallback(
+                                openless_core::types::InsertFallbackPayload {
+                                    reason: openless_core::history::UNSAVED_DICTATION.into(),
+                                    copied_text: None,
+                                },
+                            ),
+                        },
+                        cx,
+                    );
+                });
+                assert!(notif_view.read(cx).id_for_key(&stale_key).is_none());
+
+                // Production archive warning upgrades into the temporary recovery notification.
+                let rec_id = openless_core::SessionId::new();
+                let rec_key = crate::capsule::cards::unsaved_dictation_key(rec_id);
+                let out_runs = Arc::new(AtomicUsize::new(0));
+                let orig_runs = Arc::new(AtomicUsize::new(0));
+                let out_runs_cb = out_runs.clone();
+                let orig_runs_cb = orig_runs.clone();
+                let rec_notif_id = view.update(cx, |ws, cx| {
+                    ws.event(
+                        openless_core::BackendEvent {
+                            sequence: 91,
+                            session_id: Some(rec_id),
+                            kind: BackendEventKind::Notification(
+                                openless_core::types::NotificationPayload {
+                                    level: openless_core::NotificationLevel::Warning,
+                                    message: openless_core::history::HISTORY_WRITE_WARNING.into(),
+                                },
+                            ),
+                        },
+                        cx,
+                    );
+                    let spec = NotificationSpec::new(
+                        ws.t("desktop.archiveWarning"),
+                        ws.t("desktop.temporaryCopy"),
+                        NotifKind::Error,
+                    )
+                    .key(rec_key.clone())
+                    .keep_on_action()
+                    .action(NotifAction::primary(
+                        ws.t("desktop.copyOutput"),
+                        Rc::new(move |_, _, _| {
+                            out_runs_cb.fetch_add(1, Ordering::SeqCst);
+                        }),
+                    ))
+                    .action(NotifAction::secondary(
+                        ws.t("desktop.copyOriginal"),
+                        Rc::new(move |_, _, _| {
+                            orig_runs_cb.fetch_add(1, Ordering::SeqCst);
+                        }),
+                    ));
+                    ws.notify(spec, cx)
+                });
+                assert_eq!(notif_view.read(cx).on_screen_count(), 0);
+                assert_eq!(view.read(cx).unread_notifications, base_unread + 1);
+                assert_eq!(notif_view.read(cx).is_read_by_key(&rec_key), Some(false));
+
+                // Open the inbox directly so this synthetic UI-only entry (not backed by Core)
+                // stays visible through the copy/retry/read assertions below; pruning on
+                // `Workspace::toggle_notifications` is verified separately below.
+                view.update(cx, |ws, cx| {
+                    ws.notifications_view.update(cx, |overlay, cx| {
+                        overlay.toggle_inbox(cx);
+                    });
+                    ws.notification_inbox_open = true;
+                    cx.notify();
+                });
+                assert!(view.read(cx).notification_inbox_open);
+                window
+                    .update(cx, |_, w, cx| w.draw(cx).clear())
+                    .expect("draw unread temporary recovery notification");
+
+                // Output copy fails: inbox stays open, card stays unread, failure stays retryable.
+                window
+                    .update(cx, |_, w, cx| {
+                        notif_view.update(cx, |overlay, cx| {
+                            overlay.invoke_action(rec_notif_id, 0, w, cx);
+                        });
+                    })
+                    .expect("invoke recovery output action");
+                assert_eq!(out_runs.load(Ordering::SeqCst), 1);
+                assert!(view.read(cx).notification_inbox_open);
+                assert!(notif_view.read(cx).id_for_key(&rec_key).is_some());
+                view.update(cx, |ws, cx| {
+                    ws.finish_unsaved_copy_feedback(&rec_key, 0, false, cx);
+                });
+                assert_eq!(notif_view.read(cx).is_read_by_key(&rec_key), Some(false));
+                assert_eq!(view.read(cx).unread_notifications, base_unread + 1);
+                assert_eq!(
+                    notif_view
+                        .read(cx)
+                        .action_copy_status_by_key(&rec_key, 0),
+                    Some(ActionCopyStatus::Failed)
+                );
+                window
+                    .update(cx, |_, w, cx| w.draw(cx).clear())
+                    .expect("draw failed temporary recovery notification");
+
+                // Retry output copy succeeds: card stays in inbox as read, bell badge drops.
+                window
+                    .update(cx, |_, w, cx| {
+                        notif_view.update(cx, |overlay, cx| {
+                            overlay.invoke_action(rec_notif_id, 0, w, cx);
+                        });
+                    })
+                    .expect("retry recovery output action");
+                assert_eq!(out_runs.load(Ordering::SeqCst), 2);
+                view.update(cx, |ws, cx| {
+                    ws.finish_unsaved_copy_feedback(&rec_key, 0, true, cx);
+                });
+                assert!(view.read(cx).notification_inbox_open);
+                assert!(notif_view.read(cx).id_for_key(&rec_key).is_some());
+                assert_eq!(notif_view.read(cx).is_read_by_key(&rec_key), Some(true));
+                assert_eq!(view.read(cx).unread_notifications, base_unread);
+                assert_eq!(
+                    notif_view
+                        .read(cx)
+                        .action_copy_status_by_key(&rec_key, 0),
+                    Some(ActionCopyStatus::Copied)
+                );
+                window
+                    .update(cx, |_, w, cx| w.draw(cx).clear())
+                    .expect("draw read copied temporary recovery notification");
+
+                // Copy original can fail then retry to success without removing or un-reading.
+                window
+                    .update(cx, |_, w, cx| {
+                        notif_view.update(cx, |overlay, cx| {
+                            overlay.invoke_action(rec_notif_id, 1, w, cx);
+                        });
+                    })
+                    .expect("invoke recovery original action");
+                assert_eq!(orig_runs.load(Ordering::SeqCst), 1);
+                view.update(cx, |ws, cx| {
+                    ws.finish_unsaved_copy_feedback(&rec_key, 1, false, cx);
+                });
+                assert_eq!(notif_view.read(cx).is_read_by_key(&rec_key), Some(true));
+                assert_eq!(
+                    notif_view
+                        .read(cx)
+                        .action_copy_status_by_key(&rec_key, 1),
+                    Some(ActionCopyStatus::Failed)
+                );
+                window
+                    .update(cx, |_, w, cx| w.draw(cx).clear())
+                    .expect("draw original copy failed feedback");
+
+                window
+                    .update(cx, |_, w, cx| {
+                        notif_view.update(cx, |overlay, cx| {
+                            overlay.invoke_action(rec_notif_id, 1, w, cx);
+                        });
+                    })
+                    .expect("retry recovery original action");
+                assert_eq!(orig_runs.load(Ordering::SeqCst), 2);
+                view.update(cx, |ws, cx| {
+                    ws.finish_unsaved_copy_feedback(&rec_key, 1, true, cx);
+                });
+                assert_eq!(
+                    notif_view
+                        .read(cx)
+                        .action_copy_status_by_key(&rec_key, 1),
+                    Some(ActionCopyStatus::Copied)
+                );
+                // Clearing with a stale feedback sequence must not wipe the current status.
+                notif_view.update(cx, |overlay, cx| {
+                    overlay.clear_action_copy_feedback(&rec_key, 1, 0, cx);
+                });
+                assert_eq!(
+                    notif_view
+                        .read(cx)
+                        .action_copy_status_by_key(&rec_key, 1),
+                    Some(ActionCopyStatus::Copied)
+                );
+                assert!(notif_view.read(cx).id_for_key(&rec_key).is_some());
+
+                // Explicit close removes the recovery notification immediately.
+                notif_view.update(cx, |overlay, cx| {
+                    overlay.dismiss_from_inbox(rec_notif_id, true, cx);
+                });
+                assert!(notif_view.read(cx).id_for_key(&rec_key).is_none());
+
+                // Clear all removes recovery notifications while preserving sticky decisions,
+                // and pruning on HistoryChanged / inbox open removes only stale recovery entries.
+                view.update(cx, |ws, cx| {
+                    ws.notify(
+                        crate::capsule::cards::unsaved_dictation_notification_spec(ws.lang, rec_id),
+                        cx,
+                    );
+                });
+                assert!(notif_view.read(cx).id_for_key(&rec_key).is_some());
+                notif_view.update(cx, |overlay, cx| overlay.clear_all_inbox(cx));
+                assert!(notif_view.read(cx).id_for_key(&rec_key).is_none());
+
+                let ordinary_fail_id = openless_core::SessionId::new();
+                let ordinary_fail_key =
+                    crate::capsule::cards::unsaved_dictation_key(ordinary_fail_id);
+                let sticky_id = view.update(cx, |ws, cx| {
+                    let sticky = ws.notify(
+                        NotificationSpec::new("Keep sticky", "Decision", NotifKind::Update)
+                            .key("sticky-check")
+                            .decision()
+                            .action(NotifAction::primary("Open", Rc::new(|_, _, _| {}))),
+                        cx,
+                    );
+                    ws.notify(
+                        NotificationSpec::new("Ordinary fail", "Saved", NotifKind::Error)
+                            .key(ordinary_fail_key.clone())
+                            .action(NotifAction::primary("View", Rc::new(|_, _, _| {}))),
+                        cx,
+                    );
+                    ws.notify(
+                        crate::capsule::cards::unsaved_dictation_notification_spec(ws.lang, rec_id),
+                        cx,
+                    );
+                    ws.event(
+                        openless_core::BackendEvent {
+                            sequence: 92,
+                            session_id: None,
+                            kind: BackendEventKind::HistoryChanged(
+                                openless_core::types::HistoryChange { revision: 99 },
+                            ),
+                        },
+                        cx,
+                    );
+                    sticky
+                });
+                assert!(notif_view.read(cx).id_for_key(&rec_key).is_none());
+                assert!(
+                    notif_view
+                        .read(cx)
+                        .id_for_key(&ordinary_fail_key)
+                        .is_some()
+                );
+                assert!(notif_view.read(cx).id_for_key("sticky-check").is_some());
+
+                // Opening the inbox also prunes stale recovery notifications.
+                view.update(cx, |ws, cx| {
+                    if ws.notification_inbox_open {
+                        ws.toggle_notifications(cx);
+                    }
+                    ws.notify(
+                        crate::capsule::cards::unsaved_dictation_notification_spec(ws.lang, rec_id),
+                        cx,
+                    );
+                    ws.toggle_notifications(cx);
+                });
+                assert!(view.read(cx).notification_inbox_open);
+                assert!(notif_view.read(cx).id_for_key(&rec_key).is_none());
+                assert!(
+                    notif_view
+                        .read(cx)
+                        .id_for_key(&ordinary_fail_key)
+                        .is_some()
+                );
+
+                // Only an explicit inbox clear removes recovery actions.
+                view.update(cx, |ws, cx| {
+                    ws.notify(
+                        crate::capsule::cards::unsaved_dictation_notification_spec(ws.lang, rec_id),
+                        cx,
+                    );
+                });
+                notif_view.update(cx, |overlay, cx| overlay.clear_all_screen(cx));
+                assert!(notif_view.read(cx).id_for_key(&rec_key).is_some());
+                notif_view.update(cx, |overlay, cx| overlay.clear_all_inbox(cx));
+                assert!(notif_view.read(cx).id_for_key(&rec_key).is_none());
+                assert!(notif_view.read(cx).id_for_key("sticky-check").is_some());
+
+                // Ordinary sticky decision action still closes inbox and removes the entry.
+                view.update(cx, |ws, cx| {
+                    if !ws.notification_inbox_open {
+                        ws.toggle_notifications(cx);
+                    }
+                });
+                window
+                    .update(cx, |_, w, cx| {
+                        notif_view.update(cx, |overlay, cx| {
+                            overlay.invoke_action(sticky_id, 0, w, cx);
+                        });
+                    })
+                    .expect("invoke sticky decision action");
+                assert!(!view.read(cx).notification_inbox_open);
+                assert!(notif_view.read(cx).id_for_key("sticky-check").is_none());
+
+                // Danger action keeps original close-and-remove semantics.
+                let danger_runs = Arc::new(AtomicUsize::new(0));
+                let danger_runs_cb = danger_runs.clone();
+                let danger_id = view.update(cx, |ws, cx| {
+                    let id = ws.notify(
+                        NotificationSpec::new("Danger", "Confirm", NotifKind::Security)
+                            .key("danger-check")
+                            .urgent()
+                            .action(NotifAction::danger(
+                                "Delete",
+                                Rc::new(move |_, _, _| {
+                                    danger_runs_cb.fetch_add(1, Ordering::SeqCst);
+                                }),
+                            )),
+                        cx,
+                    );
+                    ws.toggle_notifications(cx);
+                    id
+                });
+                window
+                    .update(cx, |_, w, cx| {
+                        notif_view.update(cx, |overlay, cx| {
+                            overlay.invoke_action(danger_id, 0, w, cx);
+                        });
+                    })
+                    .expect("invoke danger action");
+                assert_eq!(danger_runs.load(Ordering::SeqCst), 1);
+                assert!(!view.read(cx).notification_inbox_open);
+                assert!(notif_view.read(cx).id_for_key("danger-check").is_none());
+
+                // Immediately re-pushing the same key during exit animation allocates a new ID,
+                // never lets the stale ID fire either callback or remove the new notification.
+                let danger_v2_runs = Arc::new(AtomicUsize::new(0));
+                let danger_v2_runs_cb = danger_v2_runs.clone();
+                let danger_v2_id = view.update(cx, |ws, cx| {
+                    ws.notify(
+                        NotificationSpec::new("Danger v2", "Confirm again", NotifKind::Security)
+                            .key("danger-check")
+                            .urgent()
+                            .action(NotifAction::danger(
+                                "Delete",
+                                Rc::new(move |_, _, _| {
+                                    danger_v2_runs_cb.fetch_add(1, Ordering::SeqCst);
+                                }),
+                            )),
+                        cx,
+                    )
+                });
+                assert_ne!(danger_v2_id, danger_id);
+                assert_eq!(
+                    notif_view.read(cx).id_for_key("danger-check"),
+                    Some(danger_v2_id)
+                );
+                assert!(notif_view.read(cx).is_on_screen_by_key("danger-check"));
+                window
+                    .update(cx, |_, w, cx| {
+                        w.draw(cx).clear();
+                        notif_view.update(cx, |overlay, cx| {
+                            overlay.invoke_action(danger_id, 0, w, cx);
+                            overlay.invoke_screen_action(danger_id, 0, w, cx);
+                        });
+                    })
+                    .expect("draw exiting shell alongside new danger card and ignore stale ID");
+                assert_eq!(danger_runs.load(Ordering::SeqCst), 1);
+                assert_eq!(danger_v2_runs.load(Ordering::SeqCst), 0);
+                assert_eq!(
+                    notif_view.read(cx).id_for_key("danger-check"),
+                    Some(danger_v2_id)
+                );
+                window
+                    .update(cx, |_, w, cx| {
+                        notif_view.update(cx, |overlay, cx| {
+                            overlay.invoke_action(danger_v2_id, 0, w, cx);
+                        });
+                    })
+                    .expect("invoke re-pushed danger action");
+                assert_eq!(danger_runs.load(Ordering::SeqCst), 1);
+                assert_eq!(danger_v2_runs.load(Ordering::SeqCst), 1);
+                assert!(notif_view.read(cx).id_for_key("danger-check").is_none());
+
+                // Resolving an urgent card immediately releases key and callback before exit ends.
+                let resolve_token = Arc::new(());
+                let resolve_token_cb = resolve_token.clone();
+                let resolve_old_id = view.update(cx, |ws, cx| {
+                    ws.notify(
+                        NotificationSpec::new("Resolve exit", "Pending", NotifKind::Security)
+                            .key("resolve-exit-check")
+                            .urgent()
+                            .action(NotifAction::danger(
+                                "Act",
+                                Rc::new(move |_, _, _| {
+                                    let _strong = Arc::strong_count(&resolve_token_cb);
+                                }),
+                            )),
+                        cx,
+                    )
+                });
+                assert_eq!(Arc::strong_count(&resolve_token), 2);
+                view.update(cx, |ws, cx| {
+                    ws.resolve_notification("resolve-exit-check", cx);
+                });
+                assert!(
+                    notif_view
+                        .read(cx)
+                        .id_for_key("resolve-exit-check")
+                        .is_none()
+                );
+                assert!(
+                    !notif_view
+                        .read(cx)
+                        .is_on_screen_by_key("resolve-exit-check")
+                );
+                assert_eq!(Arc::strong_count(&resolve_token), 1);
+                let resolve_v2_runs = Arc::new(AtomicUsize::new(0));
+                let resolve_v2_runs_cb = resolve_v2_runs.clone();
+                let resolve_new_id = view.update(cx, |ws, cx| {
+                    ws.notify(
+                        NotificationSpec::new("Resolve exit v2", "Pending", NotifKind::Security)
+                            .key("resolve-exit-check")
+                            .urgent()
+                            .action(NotifAction::danger(
+                                "Act",
+                                Rc::new(move |_, _, _| {
+                                    resolve_v2_runs_cb.fetch_add(1, Ordering::SeqCst);
+                                }),
+                            )),
+                        cx,
+                    )
+                });
+                assert_ne!(resolve_new_id, resolve_old_id);
+                window
+                    .update(cx, |_, w, cx| {
+                        notif_view.update(cx, |overlay, cx| {
+                            overlay.invoke_action(resolve_old_id, 0, w, cx);
+                        });
+                    })
+                    .expect("ignore stale resolved ID");
+                assert_eq!(resolve_v2_runs.load(Ordering::SeqCst), 0);
+                assert_eq!(
+                    notif_view.read(cx).id_for_key("resolve-exit-check"),
+                    Some(resolve_new_id)
+                );
+                view.update(cx, |ws, cx| {
+                    ws.resolve_notification("resolve-exit-check", cx);
+                });
+                assert!(
+                    notif_view
+                        .read(cx)
+                        .id_for_key("resolve-exit-check")
+                        .is_none()
+                );
+
+                // Force-closing from inbox immediately releases key and callback before exit ends.
+                let close_token = Arc::new(());
+                let close_token_cb = close_token.clone();
+                let close_old_id = view.update(cx, |ws, cx| {
+                    ws.notify(
+                        NotificationSpec::new("Close exit", "Pending", NotifKind::Error)
+                            .key("close-exit-check")
+                            .urgent()
+                            .action(NotifAction::primary(
+                                "Fix",
+                                Rc::new(move |_, _, _| {
+                                    let _strong = Arc::strong_count(&close_token_cb);
+                                }),
+                            )),
+                        cx,
+                    )
+                });
+                assert_eq!(Arc::strong_count(&close_token), 2);
+                notif_view.update(cx, |overlay, cx| {
+                    overlay.dismiss_from_inbox(close_old_id, true, cx);
+                });
+                assert!(notif_view.read(cx).id_for_key("close-exit-check").is_none());
+                assert!(!notif_view.read(cx).is_on_screen_by_key("close-exit-check"));
+                assert_eq!(Arc::strong_count(&close_token), 1);
+                let close_v2_runs = Arc::new(AtomicUsize::new(0));
+                let close_v2_runs_cb = close_v2_runs.clone();
+                let close_new_id = view.update(cx, |ws, cx| {
+                    ws.notify(
+                        NotificationSpec::new("Close exit v2", "Pending", NotifKind::Error)
+                            .key("close-exit-check")
+                            .urgent()
+                            .action(NotifAction::primary(
+                                "Fix",
+                                Rc::new(move |_, _, _| {
+                                    close_v2_runs_cb.fetch_add(1, Ordering::SeqCst);
+                                }),
+                            )),
+                        cx,
+                    )
+                });
+                assert_ne!(close_new_id, close_old_id);
+                window
+                    .update(cx, |_, w, cx| {
+                        notif_view.update(cx, |overlay, cx| {
+                            overlay.invoke_action(close_old_id, 0, w, cx);
+                        });
+                    })
+                    .expect("ignore stale closed ID");
+                assert_eq!(close_v2_runs.load(Ordering::SeqCst), 0);
+                assert_eq!(
+                    notif_view.read(cx).id_for_key("close-exit-check"),
+                    Some(close_new_id)
+                );
+                notif_view.update(cx, |overlay, cx| {
+                    overlay.dismiss_from_inbox(close_new_id, true, cx);
+                });
+                assert!(notif_view.read(cx).id_for_key("close-exit-check").is_none());
+
+                // Clear-all (screen and inbox) releases non-sticky exiting keys immediately.
+                let clear_old_id = view.update(cx, |ws, cx| {
+                    ws.notify(
+                        NotificationSpec::new("Clear exit", "Actionless", NotifKind::Error)
+                            .key("clear-exit-check")
+                            .urgent(),
+                        cx,
+                    )
+                });
+                notif_view.update(cx, |overlay, cx| overlay.clear_all_screen(cx));
+                assert!(notif_view.read(cx).id_for_key("clear-exit-check").is_none());
+                assert!(!notif_view.read(cx).is_on_screen_by_key("clear-exit-check"));
+                let clear_mid_id = view.update(cx, |ws, cx| {
+                    ws.notify(
+                        NotificationSpec::new("Clear exit v2", "Actionless", NotifKind::Error)
+                            .key("clear-exit-check")
+                            .urgent(),
+                        cx,
+                    )
+                });
+                assert_ne!(clear_mid_id, clear_old_id);
+                notif_view.update(cx, |overlay, cx| overlay.clear_all_inbox(cx));
+                assert!(notif_view.read(cx).id_for_key("clear-exit-check").is_none());
+                let clear_new_id = view.update(cx, |ws, cx| {
+                    ws.notify(
+                        NotificationSpec::new("Clear exit v3", "Actionless", NotifKind::Error)
+                            .key("clear-exit-check")
+                            .urgent(),
+                        cx,
+                    )
+                });
+                assert_ne!(clear_new_id, clear_mid_id);
+                notif_view.update(cx, |overlay, cx| overlay.clear_all_inbox(cx));
+                assert!(notif_view.read(cx).id_for_key("clear-exit-check").is_none());
+
+                // A sticky decision dismissed from screen stays in the inbox, merges in place
+                // with the same ID, blocks stale screen clicks, and runs the new inbox action.
+                let sticky_old_runs = Arc::new(AtomicUsize::new(0));
+                let sticky_old_runs_cb = sticky_old_runs.clone();
+                let sticky_old_token = Arc::new(());
+                let sticky_old_token_cb = sticky_old_token.clone();
+                let sticky_old_id = view.update(cx, |ws, cx| {
+                    ws.notify(
+                        NotificationSpec::new("Sticky original", "Pending", NotifKind::Error)
+                            .key("sticky-merge-exit")
+                            .urgent()
+                            .action(NotifAction::primary(
+                                "Review",
+                                Rc::new(move |_, _, _| {
+                                    let _strong = Arc::strong_count(&sticky_old_token_cb);
+                                    sticky_old_runs_cb.fetch_add(1, Ordering::SeqCst);
+                                }),
+                            )),
+                        cx,
+                    )
+                });
+                notif_view.update(cx, |overlay, cx| {
+                    overlay.dismiss_from_screen(sticky_old_id, false, cx);
+                });
+                assert!(!notif_view.read(cx).is_on_screen_by_key("sticky-merge-exit"));
+                assert_eq!(
+                    notif_view.read(cx).id_for_key("sticky-merge-exit"),
+                    Some(sticky_old_id)
+                );
+                let sticky_new_runs = Arc::new(AtomicUsize::new(0));
+                let sticky_new_runs_cb = sticky_new_runs.clone();
+                let sticky_merged_id = view.update(cx, |ws, cx| {
+                    ws.notify(
+                        NotificationSpec::new("Sticky merged", "Updated", NotifKind::Error)
+                            .key("sticky-merge-exit")
+                            .urgent()
+                            .action(NotifAction::primary(
+                                "Review",
+                                Rc::new(move |_, _, _| {
+                                    sticky_new_runs_cb.fetch_add(1, Ordering::SeqCst);
+                                }),
+                            )),
+                        cx,
+                    )
+                });
+                assert_eq!(sticky_merged_id, sticky_old_id);
+                assert_eq!(Arc::strong_count(&sticky_old_token), 1);
+                assert!(!notif_view.read(cx).is_on_screen_by_key("sticky-merge-exit"));
+                assert_eq!(
+                    notif_view
+                        .read(cx)
+                        .title_for_key("sticky-merge-exit")
+                        .as_ref()
+                        .map(|s| s.as_ref()),
+                    Some("Sticky merged")
+                );
+                window
+                    .update(cx, |_, w, cx| {
+                        notif_view.update(cx, |overlay, cx| {
+                            overlay.invoke_screen_action(sticky_old_id, 0, w, cx);
+                        });
+                    })
+                    .expect("block stale screen click on hidden sticky decision");
+                assert_eq!(sticky_old_runs.load(Ordering::SeqCst), 0);
+                assert_eq!(sticky_new_runs.load(Ordering::SeqCst), 0);
+                assert_eq!(
+                    notif_view.read(cx).id_for_key("sticky-merge-exit"),
+                    Some(sticky_old_id)
+                );
+                window
+                    .update(cx, |_, w, cx| {
+                        notif_view.update(cx, |overlay, cx| {
+                            overlay.invoke_action(sticky_old_id, 0, w, cx);
+                        });
+                    })
+                    .expect("invoke merged sticky decision from inbox");
+                assert_eq!(sticky_old_runs.load(Ordering::SeqCst), 0);
+                assert_eq!(sticky_new_runs.load(Ordering::SeqCst), 1);
+                assert!(notif_view.read(cx).id_for_key("sticky-merge-exit").is_none());
+                assert_eq!(notif_view.read(cx).on_screen_count(), 0);
+
+                // Shared recovery reconciliation handles dropped events, archive warning
+                // upgrade, late-warning suppression, replay idempotence, manual close/clear,
+                // expiry, and fifth-entry replacement without touching ordinary notices.
+                let ids: Vec<openless_core::SessionId> =
+                    (0..5).map(|_| openless_core::SessionId::new()).collect();
+                let keys: Vec<String> = ids
+                    .iter()
+                    .map(|id| crate::capsule::cards::unsaved_dictation_key(*id))
+                    .collect();
+                let ordinary_warn_id = openless_core::SessionId::new();
+                let ordinary_warn_key =
+                    crate::capsule::cards::unsaved_dictation_key(ordinary_warn_id);
+                let live_initial = [
+                    (ids[0], std::time::Duration::from_secs(30)),
+                    (ids[1], std::time::Duration::from_secs(60)),
+                ];
+                let unread_before = view.read(cx).unread_notifications;
+                let (sticky_keep_id, id1_notif) = view.update(cx, |ws, cx| {
+                    let sticky = ws.notify(
+                        NotificationSpec::new("Keep decision", "Pending", NotifKind::Update)
+                            .key("sticky-reconcile")
+                            .decision()
+                            .action(NotifAction::primary("Open", Rc::new(|_, _, _| {}))),
+                        cx,
+                    );
+                    ws.event(
+                        openless_core::BackendEvent {
+                            sequence: 93,
+                            session_id: Some(ordinary_warn_id),
+                            kind: BackendEventKind::Notification(
+                                openless_core::types::NotificationPayload {
+                                    level: openless_core::NotificationLevel::Warning,
+                                    message: openless_core::history::HISTORY_WRITE_WARNING.into(),
+                                },
+                            ),
+                        },
+                        cx,
+                    );
+                    ws.event(
+                        openless_core::BackendEvent {
+                            sequence: 94,
+                            session_id: Some(ids[1]),
+                            kind: BackendEventKind::Notification(
+                                openless_core::types::NotificationPayload {
+                                    level: openless_core::NotificationLevel::Warning,
+                                    message: openless_core::history::HISTORY_WRITE_WARNING.into(),
+                                },
+                            ),
+                        },
+                        cx,
+                    );
+                    ws.apply_unsaved_dictations(&live_initial, true, cx);
+                    let id1_notif = ws
+                        .notifications_view
+                        .read(cx)
+                        .id_for_key(&keys[1])
+                        .expect("rebuilt recovery entry for ids[1]");
+                    ws.finish_unsaved_copy_feedback(&keys[1], 0, true, cx);
+                    ws.finish_unsaved_copy_feedback(&keys[1], 1, false, cx);
+                    (sticky, id1_notif)
+                });
+                assert_eq!(notif_view.read(cx).on_screen_count(), 0);
+                assert!(notif_view.read(cx).id_for_key(&keys[0]).is_some());
+                assert!(notif_view.read(cx).id_for_key(&keys[1]).is_some());
+                assert!(notif_view.read(cx).id_for_key(&ordinary_warn_key).is_some());
+                assert_eq!(
+                    notif_view.read(cx).id_for_key("sticky-reconcile"),
+                    Some(sticky_keep_id)
+                );
+                assert_eq!(notif_view.read(cx).is_read_by_key(&keys[1]), Some(true));
+                assert_eq!(
+                    notif_view
+                        .read(cx)
+                        .action_copy_status_by_key(&keys[1], 0),
+                    Some(ActionCopyStatus::Copied)
+                );
+                assert_eq!(
+                    notif_view
+                        .read(cx)
+                        .action_copy_status_by_key(&keys[1], 1),
+                    Some(ActionCopyStatus::Failed)
+                );
+                // Unread count reflects sticky + ordinary archive warning + unread ids[0].
+                assert_eq!(view.read(cx).unread_notifications, unread_before + 3);
+
+                // Replaying reconciliation and a late archive warning preserve read/copy state.
+                view.update(cx, |ws, cx| {
+                    ws.event(
+                        openless_core::BackendEvent {
+                            sequence: 95,
+                            session_id: Some(ids[1]),
+                            kind: BackendEventKind::Notification(
+                                openless_core::types::NotificationPayload {
+                                    level: openless_core::NotificationLevel::Warning,
+                                    message: openless_core::history::HISTORY_WRITE_WARNING.into(),
+                                },
+                            ),
+                        },
+                        cx,
+                    );
+                    ws.apply_unsaved_dictations(
+                        &[
+                            (ids[0], std::time::Duration::from_secs(20)),
+                            (ids[1], std::time::Duration::from_secs(50)),
+                        ],
+                        true,
+                        cx,
+                    );
+                });
+                assert_eq!(notif_view.read(cx).id_for_key(&keys[1]), Some(id1_notif));
+                assert_eq!(notif_view.read(cx).is_read_by_key(&keys[1]), Some(true));
+                assert_eq!(
+                    notif_view
+                        .read(cx)
+                        .action_copy_status_by_key(&keys[1], 0),
+                    Some(ActionCopyStatus::Copied)
+                );
+                assert_eq!(
+                    notif_view
+                        .read(cx)
+                        .action_copy_status_by_key(&keys[1], 1),
+                    Some(ActionCopyStatus::Failed)
+                );
+                assert_eq!(view.read(cx).unread_notifications, unread_before + 3);
+
+                // Manual close suppresses resurrection while the session remains live.
+                let id0_notif = notif_view
+                    .read(cx)
+                    .id_for_key(&keys[0])
+                    .expect("ids[0] present");
+                notif_view.update(cx, |overlay, cx| {
+                    overlay.dismiss_from_inbox(id0_notif, true, cx);
+                });
+                view.update(cx, |ws, cx| {
+                    ws.event(
+                        openless_core::BackendEvent {
+                            sequence: 96,
+                            session_id: Some(ids[0]),
+                            kind: BackendEventKind::Notification(
+                                openless_core::types::NotificationPayload {
+                                    level: openless_core::NotificationLevel::Warning,
+                                    message: openless_core::history::HISTORY_WRITE_WARNING.into(),
+                                },
+                            ),
+                        },
+                        cx,
+                    );
+                    ws.apply_unsaved_dictations(&live_initial, true, cx);
+                });
+                assert!(notif_view.read(cx).id_for_key(&keys[0]).is_none());
+                assert!(view.read(cx).has_presented_unsaved_dictation(ids[0]));
+                assert!(notif_view.read(cx).id_for_key(&keys[1]).is_some());
+
+                // Clear all suppresses live entries from rebuilding while preserving sticky decisions.
+                notif_view.update(cx, |overlay, cx| overlay.clear_all_inbox(cx));
+                view.update(cx, |ws, cx| {
+                    ws.apply_unsaved_dictations(&live_initial, true, cx);
+                });
+                assert!(notif_view.read(cx).id_for_key(&keys[0]).is_none());
+                assert!(notif_view.read(cx).id_for_key(&keys[1]).is_none());
+                assert!(notif_view.read(cx).id_for_key("sticky-reconcile").is_some());
+
+                // Expiry cleans tracked IDs without touching sticky decisions or ordinary warnings.
+                let ordinary_after_clear_id = openless_core::SessionId::new();
+                let ordinary_after_clear_key =
+                    crate::capsule::cards::unsaved_dictation_key(ordinary_after_clear_id);
+                view.update(cx, |ws, cx| {
+                    ws.notify(
+                        NotificationSpec::new("Ordinary fail", "Saved", NotifKind::Error)
+                            .key(ordinary_after_clear_key.clone())
+                            .action(NotifAction::primary("View", Rc::new(|_, _, _| {}))),
+                        cx,
+                    );
+                    ws.apply_unsaved_dictations(&[], false, cx);
+                });
+                assert!(!view.read(cx).has_presented_unsaved_dictation(ids[0]));
+                assert!(!view.read(cx).has_presented_unsaved_dictation(ids[1]));
+                assert!(
+                    notif_view
+                        .read(cx)
+                        .id_for_key(&ordinary_after_clear_key)
+                        .is_some()
+                );
+                assert!(notif_view.read(cx).id_for_key("sticky-reconcile").is_some());
+
+                // Fifth entry evicts oldest and rebuilds only the missing new entry.
+                let four = [
+                    (ids[0], std::time::Duration::from_secs(30)),
+                    (ids[1], std::time::Duration::from_secs(60)),
+                    (ids[2], std::time::Duration::from_secs(90)),
+                    (ids[3], std::time::Duration::from_secs(120)),
+                ];
+                let replaced = [
+                    (ids[1], std::time::Duration::from_secs(50)),
+                    (ids[2], std::time::Duration::from_secs(80)),
+                    (ids[3], std::time::Duration::from_secs(110)),
+                    (ids[4], std::time::Duration::from_secs(150)),
+                ];
+                view.update(cx, |ws, cx| {
+                    ws.apply_unsaved_dictations(&four, true, cx);
+                    ws.finish_unsaved_copy_feedback(&keys[1], 0, true, cx);
+                    ws.apply_unsaved_dictations(&replaced, true, cx);
+                });
+                assert!(notif_view.read(cx).id_for_key(&keys[0]).is_none());
+                assert!(!view.read(cx).has_presented_unsaved_dictation(ids[0]));
+                assert!(notif_view.read(cx).id_for_key(&keys[1]).is_some());
+                assert_eq!(notif_view.read(cx).is_read_by_key(&keys[1]), Some(true));
+                assert_eq!(
+                    notif_view
+                        .read(cx)
+                        .action_copy_status_by_key(&keys[1], 0),
+                    Some(ActionCopyStatus::Copied)
+                );
+                assert!(notif_view.read(cx).id_for_key(&keys[4]).is_some());
+                assert!(view.read(cx).has_presented_unsaved_dictation(ids[4]));
+
+                // Final expiry clears all recovery notifications and tracked IDs.
+                view.update(cx, |ws, cx| {
+                    ws.apply_unsaved_dictations(&[], false, cx);
+                });
+                for (id, key) in ids.iter().zip(keys.iter()) {
+                    assert!(notif_view.read(cx).id_for_key(key).is_none());
+                    assert!(!view.read(cx).has_presented_unsaved_dictation(*id));
+                }
+                assert!(notif_view.read(cx).id_for_key("sticky-reconcile").is_some());
+            }
 
             let _ = window.update(cx, |_, w, _| {
                 w.remove_window();

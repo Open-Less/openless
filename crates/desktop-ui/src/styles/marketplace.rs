@@ -1873,7 +1873,7 @@ impl Workspace {
                     .gap(dp(8.))
                     .child(
                         p.heading(
-                            self.t("marketplace.kicker"),
+                            "",
                             self.t("marketplace.title"),
                             self.t("marketplace.desc"),
                         )

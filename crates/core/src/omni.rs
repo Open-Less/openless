@@ -60,6 +60,7 @@ pub struct OmniCallLabel {
 }
 
 pub struct OpenAICompatibleOmni {
+    channel_id: String,
     config: OmniConfig,
     client: reqwest::Client,
     call_observer: Option<crate::polish::LlmCallObserver>,
@@ -71,6 +72,7 @@ impl OpenAICompatibleOmni {
         Self {
             config,
             client,
+            channel_id: String::new(),
             call_observer: None,
         }
     }
@@ -126,7 +128,7 @@ impl OpenAICompatibleOmni {
             self.config.thinking_enabled,
             self.config.reasoning_effort.as_deref(),
         );
-        crate::prompt_cache::apply_omni(&self.config, &mut body);
+        crate::prompt_cache::apply_omni(&self.config, &self.channel_id, &mut body);
         body
     }
 
@@ -141,7 +143,8 @@ impl OpenAICompatibleOmni {
         for (key, value) in &self.config.extra_headers {
             request = request.header(key.as_str(), value.as_str());
         }
-        if let Some((name, value)) = crate::prompt_cache::routing_header_omni(&self.config, body) {
+        if let Some((name, value)) = crate::prompt_cache::routing_header_omni(&self.config, &self.channel_id, body)
+        {
             if !self
                 .config
                 .extra_headers
@@ -589,6 +592,13 @@ impl OmniProvider {
         }
     }
 
+    pub(crate) fn with_cache_channel(mut self, channel_id: &str) -> Self {
+        if let Self::OpenAI(provider) = &mut self {
+            provider.channel_id = channel_id.to_owned();
+        }
+        self
+    }
+
     pub fn with_transcription_hints(mut self, languages: &[String], hotwords: &[String]) -> Self {
         if let Self::GeminiTranscribe { provider, .. } = &mut self {
             provider.set_hints(languages, hotwords);
@@ -803,6 +813,7 @@ mod tests {
         let provider = OpenAICompatibleOmni {
             config: cfg,
             client: reqwest::Client::builder().no_proxy().build().unwrap(),
+            channel_id: String::new(),
             call_observer: None,
         };
         (provider, release, server)
@@ -854,6 +865,7 @@ mod tests {
         let provider = OpenAICompatibleOmni {
             config: cfg,
             client: reqwest::Client::builder().no_proxy().build().unwrap(),
+            channel_id: String::new(),
             call_observer: None,
         };
         (provider, server)
@@ -1091,6 +1103,7 @@ mod tests {
         let provider = OpenAICompatibleOmni {
             config: cfg,
             client: reqwest::Client::builder().no_proxy().build().unwrap(),
+            channel_id: String::new(),
             call_observer: None,
         };
 
@@ -1188,6 +1201,7 @@ mod tests {
         let provider = OpenAICompatibleOmni {
             config: cfg,
             client: reqwest::Client::builder().no_proxy().build().unwrap(),
+            channel_id: String::new(),
             call_observer: None,
         };
 

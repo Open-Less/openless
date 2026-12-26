@@ -7,8 +7,10 @@ if (( $# != 1 )); then
   exit 2
 fi
 app=$(realpath "$1")
+window_helpers=$(realpath "$(dirname "$0")/x11-fixture-windows.sh")
+history_surface=$(realpath "$(dirname "$0")/check-history-surface.py")
 test -x "$app"
-for tool in dbus-daemon dbus-run-session xvfb-run openbox xdotool xprop xclip xmessage gnome-keyring-daemon \
+for tool in dbus-daemon dbus-run-session xvfb-run openbox xdotool xprop xwininfo xclip xmessage gnome-keyring-daemon \
     pulseaudio pactl pacat gdbus python3; do
   command -v "$tool" >/dev/null || { echo "Missing $tool" >&2; exit 2; }
 done
@@ -16,14 +18,24 @@ sandbox=$(mktemp -d)
 trap 'rm -rf -- "$sandbox"' EXIT
 env -i HOME="$sandbox" XDG_RUNTIME_DIR="$sandbox" PATH="$PATH" LANG=C.UTF-8 \
   OPENLESS_DATA_DIR="$sandbox/data" PULSE_SERVER="unix:$sandbox/pulse/native" \
+  OPENLESS_LOG='info,openless_linux_host::text_access=debug,openless_linux_host::native_insertion=debug,openless_linux_host::active_window=debug' \
   ALSA_CONFIG_PATH=/dev/null NO_PROXY=127.0.0.1 HTTPS_PROXY=http://127.0.0.1:1 \
   HTTP_PROXY=http://127.0.0.1:1 \
   timeout 100 dbus-run-session -- xvfb-run -a -s '-screen 0 1440x990x24' \
-  bash -euo pipefail -s -- "$app" <<'SESSION'
+  bash -euo pipefail -s -- "$app" "$history_surface" "${OPENLESS_HISTORY_EVIDENCE:-}" "$window_helpers" <<'SESSION'
 cd "$HOME"
 app=$1
+history_surface=$2
+evidence=$3
+source "$4"
+trap 'printf "Dictation fixture failed at session line %d (exit %d)\n" "$LINENO" "$?" >&2' ERR
 cleanup() {
   if (( $? )); then
+    if [[ -n "$evidence" && -n "${main:-}" ]]; then
+      import -window "$main" "$evidence/native-history-failure.png" || true
+    fi
+    grep -E '\[text-target\]|\[insert-diagnostics\]' app.log 2>/dev/null | tail -80 || true
+    if [[ -f focus.log ]]; then tail -10 focus.log; fi
     grep -E "WARN|invalid|\[hotkey\]" app.log 2>/dev/null | tail -18 || true
     for f in editor app.log editor.log status.json history.json access.json keyring.log sysbus.log login1.log; do
       if [[ -f $f ]]; then echo "=== $f ==="; tail -c 1400 "$f"; echo; fi
@@ -161,6 +173,8 @@ check_text_access enabled
 call update_setting_fields <<<'{"edits":{"/hotkey/mode":"auto","/dictationHotkey":{"primary":"F9","modifiers":[]}}}' >/dev/null
 timeout 6 "$app" ctl quit
 wait "$pid"
+gdbus call --session --dest org.a11y.Bus --object-path /org/a11y/bus \
+  --method org.freedesktop.DBus.Properties.Set org.a11y.Status IsEnabled '<true>'
 "$app" --minimized >>app.log 2>&1 &
 pid=$!
 wait_phase Idle
@@ -173,7 +187,7 @@ check_text_access enabled
 
 # A real GTK widget receives edits. Only the transcription endpoint is simulated.
 python3 -u - >editor.log 2>&1 <<'EDITOR' &
-import array, io, json, threading, wave
+import array, io, json, threading, time, wave
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from email.parser import BytesParser
 from email.policy import default
@@ -195,6 +209,7 @@ answers = [
     + "\n保留上面的缩进和标识符，最后一行到此结束 🚀。",
     "切回原窗口也不能沿用旧目标。",
     "不得送到刚切换的窗口。",
+    "输入 foo_bar/src.ts",
 ]
 for i, answer in enumerate(answers, 1):
     Path(f"answer{i}").write_text(answer)
@@ -217,6 +232,14 @@ class Asr(BaseHTTPRequestHandler):
         index = self.server.calls
         self.server.calls += 1
         Path("requests").write_text(str(self.server.calls))
+        if self.server.calls == 8:
+            Path("transcribing").touch()
+            for _ in range(250):
+                if Path("deliver").exists():
+                    break
+                time.sleep(0.04)
+            else:
+                raise AssertionError("release the delayed transcription after switching windows")
         reply = json.dumps({"text": answers[index]}, ensure_ascii=False).encode()
         self.send_response(200)
         self.send_header("Content-Type", "application/json")
@@ -290,13 +313,48 @@ for i, entry in enumerate(reversed(entries), 1):
 CHECK
 }
 
-editor=$(timeout 5 xdotool search --sync --onlyvisible --name '^OpenLess input fixture$' | head -1)
-timeout 5 xdotool windowactivate --sync "$editor"
-for i in {1..50}; do
-  if call get_linux_text_access_status <<<'{}' >access.json && grep -Eq '"targetAvailable": *true' access.json; then break; fi
-  sleep .1
-done
-grep -Eq '"targetAvailable": *true' access.json
+editor=$(mapped_client 'OpenLess input fixture' 5)
+second=$(mapped_client 'OpenLess secondary fixture' 5)
+test "$second" != "$editor"
+focus_editor() {
+  timeout 5 xdotool windowactivate --sync "$editor"
+  for i in {1..50}; do
+    if test "$(xdotool getwindowfocus)" = "$editor" &&
+       call get_linux_text_access_status <<<'{}' >access.json &&
+       grep -Eq '"targetAvailable": *true' access.json; then
+      echo "PASS GTK editor acquired focus and text access ($1)"
+      return
+    fi
+    sleep .1
+  done
+  echo "No editable GTK focus after $1: editor=$editor active=$(xdotool getactivewindow) keyboard=$(xdotool getwindowfocus)" >&2
+  return 1
+}
+
+# Wait for the GTK bridge to expose a separately verified field before
+# showing the main window. A just-mapped widget can predate its AT-SPI tree.
+focus_editor "initial map"
+# Leave History open behind the editor for the entire run. Neither a new
+# navigation nor a foreground transition should be needed to see a commit.
+timeout 6 "$app" --frontend=auto
+main=$(mapped_client 'OpenLess' 15)
+timeout 5 xdotool windowactivate --sync "$main"
+xdotool windowmove "$main" 16 40 windowsize "$main" 1240 850
+xdotool windowmove "$editor" 802 270 windowsize "$editor" 610 480
+python3 "$history_surface" "$pid" ready
+xdotool key --clearmodifiers --delay 85 ctrl+2
+python3 "$history_surface" "$pid" empty
+
+check_visible_history() {
+  local rc=0
+  python3 "$history_surface" "$pid" "$1" || rc=$?
+  if [[ -n "$evidence" && ( "$1" == 1 || "$1" == 5 || "$1" == 7 || "$rc" != 0 ) ]]; then
+    import -window "$main" "$evidence/native-history-live-$1.png"
+  fi
+  return "$rc"
+}
+
+focus_editor "opening History"
 printf 'clipboard sentinel' | xclip -i -selection clipboard 2>clipboard.log
 stdbuf -oL xprop -spy -root _NET_ACTIVE_WINDOW >focus.log &
 for round in 1 2 3 4 5; do
@@ -336,6 +394,7 @@ for round in 1 2 3 4 5; do
     sleep .1
   done
   check_history "$round"
+  check_visible_history "$round"
   cmp "expected$round" editor
   test "$(cat requests)" = "$round"
   test "$(xdotool getactivewindow)" = "$editor"
@@ -344,12 +403,22 @@ for round in 1 2 3 4 5; do
     cat focus.log
     exit 1
   fi
+  if (( round == 1 )); then
+    awk '
+      /\[text-target\] focus candidate editable=true/ {
+        bound = /window_bound=true/
+        pending = /probe=true/
+        late = 0
+      }
+      /\[text-target\] verified late X11 metadata/ { late = 1 }
+      END { printf "First F9 focus metadata: bound=%d pending=%d late=%d\n", bound, pending, late }
+    ' app.log
+  fi
 done
 # When a passive grab masks focus events, even an X client without
 # accessibility support must invalidate the original field.
 xmessage -title "OpenLess X11 fixture" "Window without AT-SPI" >/dev/null 2>&1 &
-other=$(timeout 5 xdotool search --sync --onlyvisible --name '^OpenLess X11 fixture$' | head -1)
-second=$(timeout 5 xdotool search --sync --onlyvisible --name '^OpenLess secondary fixture$' | head -1)
+other=$(mapped_client 'OpenLess X11 fixture' 5)
 call update_setting_fields <<<'{"edits":{"/hotkey/mode":"hold","/dictationHotkey":{"primary":"F9","modifiers":[]}}}' >/dev/null
 timeout 5 xdotool windowactivate --sync "$editor"
 for round in 6 7; do
@@ -374,12 +443,68 @@ for round in 6 7; do
   xdotool keyup F9
   wait_phase Idle
   check_history "$round"
+  check_visible_history "$round"
   test "$(xdotool getactivewindow)" = "$expected_window"
   test "$(xclip -o -selection clipboard)" = "clipboard sentinel"
   cmp expected5 editor
   test ! -e misdirected
   test "$(cat requests)" = "$round"
 done
+# Refuse only history writes in this private fixture. The eighth recording loses
+# its destination as well. Its two copies must still reach the real clipboard.
+archive_fixture() {
+  python3 - "$1" <<'ARCHIVE'
+from contextlib import closing
+from pathlib import Path
+import sqlite3, sys
+
+database = Path.home() / "data" / "openless.sqlite3"
+assert database.is_file() and database.resolve() == database
+with closing(sqlite3.connect(database.as_uri() + "?mode=rw", uri=True)) as db, db:
+    assert db.execute("SELECT count(*) FROM history_session").fetchone() == (7,)
+    for operation in ("INSERT", "UPDATE"):
+        name = f"fixture_reject_{operation}"
+        if sys.argv[1] == "refuse":
+            db.execute(f"""CREATE TRIGGER {name} BEFORE {operation} ON history_session
+                           BEGIN SELECT RAISE(ABORT, 'fixture archive unavailable'); END""")
+        else:
+            assert sys.argv[1] == "restore"
+            db.execute(f"DROP TRIGGER {name}")
+ARCHIVE
+}
+call update_setting_fields <<<'{"edits":{"/chineseScriptPreference":"traditional"}}' >/dev/null
+archive_fixture refuse
+focus_editor "archive fault"
+xdotool keydown F9
+wait_phase Recording
+sleep .55
+xdotool keyup F9
+# Switch between two windows of one GTK process after the passive grab
+# has expired, then return before the ASR server releases its response.
+for i in {1..100}; do
+  if test -f transcribing; then break; fi
+  sleep .05
+done
+test -f transcribing
+sleep .2
+timeout 5 xdotool windowactivate --sync "$second"
+test "$(xdotool getactivewindow)" = "$second"
+sleep .2
+focus_editor "return during transcription"
+touch deliver
+wait_phase Idle
+test "$(cat requests)" = 8
+test "$(xclip -o -selection clipboard)" = "clipboard sentinel"
+cmp expected5 editor
+test ! -e misdirected
+timeout 5 xdotool windowactivate --sync "$main"
+python3 "$history_surface" "$pid" recovery
+echo "PASS delayed transcription rejected after a same-process window switch, unarchived text recovered"
+if [[ -n "$evidence" ]]; then
+  import -window "$main" "$evidence/native-history-recovery.png"
+fi
+archive_fixture restore
+check_history 7
 call disable_linux_text_access <<<'{}' >access.json
 check_text_access disabled
 timeout 6 "$app" ctl quit

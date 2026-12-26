@@ -76,6 +76,7 @@ pub enum WriteOutcome {
 pub enum ClipboardError {
     Unavailable(String),
     OwnershipLost,
+    ClearedBeforeFailure(WriteReceipt),
     WriteFailed(String),
     TooLarge,
 }
@@ -85,6 +86,7 @@ impl fmt::Display for ClipboardError {
         match self {
             Self::Unavailable(detail) => write!(f, "clipboard unavailable: {detail}"),
             Self::OwnershipLost => f.write_str("clipboard ownership changed"),
+            Self::ClearedBeforeFailure(_) => f.write_str("clipboard write failed after clearing"),
             Self::WriteFailed(detail) => write!(f, "clipboard write failed: {detail}"),
             Self::TooLarge => f.write_str("clipboard payload too large"),
         }

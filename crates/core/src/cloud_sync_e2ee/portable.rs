@@ -13,7 +13,9 @@ use zeroize::{Zeroize, Zeroizing};
 mod edits;
 pub(crate) use edits::LocalEdits;
 mod reconcile;
-pub(crate) use reconcile::merge;
+#[cfg(test)]
+use reconcile::merge;
+pub(crate) use reconcile::{plan, Decision, Plan};
 #[cfg(test)]
 mod tests;
 
@@ -30,7 +32,7 @@ pub(crate) struct Image {
 }
 
 // Zero explicitly means unknown. Never substitute the time of a sync request.
-#[derive(Clone, Default, Serialize, Deserialize)]
+#[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct Stamps(Vec<(DocumentKey, i64)>);
 
 impl Drop for Stamps {

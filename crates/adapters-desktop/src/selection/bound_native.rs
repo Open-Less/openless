@@ -131,6 +131,45 @@ pub fn confirm_replacement<N: Native>(
         .map_err(|_| Failure::WriteUnconfirmed)
 }
 
+/// Observe an already posted paste without issuing any more edits. Some
+/// editors announce the caret before the text becomes readable. Only inspect
+/// the expected range once the caret is in its committed position.
+pub fn confirm_dispatched_paste<N: Native>(
+    native: &N,
+    binding: &Binding<N::Control, N::Window>,
+    text: &str,
+    mut next_observation: impl FnMut() -> bool,
+) -> bool {
+    if text.is_empty() {
+        return false;
+    }
+    let Some((inserted, end)) = replacement_range(binding.range, text) else {
+        return false;
+    };
+    let caret = TextRange { start: end, length: 0 };
+    let mut advanced = false;
+    loop {
+        if native.guard(&binding.control, &binding.window).is_err() {
+            return false;
+        }
+        let Ok(current) = native.selected_range(&binding.control) else {
+            return false;
+        };
+        if current == caret {
+            advanced = true;
+            if native.text(&binding.control, inserted).is_ok_and(|value| value == text) {
+                return native.selected_range(&binding.control) == Ok(caret)
+                    && native.guard(&binding.control, &binding.window).is_ok();
+            }
+        } else if advanced || current != binding.range {
+            return false;
+        }
+        if !next_observation() {
+            return false;
+        }
+    }
+}
+
 pub fn checked_range<T>(
     is_ax_value: impl FnOnce() -> bool,
     is_cf_range: impl FnOnce() -> bool,

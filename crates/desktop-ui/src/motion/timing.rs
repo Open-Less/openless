@@ -567,7 +567,14 @@ pub fn trigger_replay(kind: MotionKind) -> u64 {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{
+        DURATION_SM_MS, DRAWER_DURATION_MS, DRAWER_EXIT_MS, EASE_IN, EASE_IN_OUT, EASE_OUT,
+        EASE_OUT_STRONG, EASE_OVERSHOOT, Ease, MENU_DURATION_MS, MENU_EXIT_MS, MORPH_WIDTH_MS,
+        MotionConfig, MotionKind, NOTIF_CLOSE_GAP_MS, NOTIF_DISMISS_MS, NOTIF_ENTER_MS,
+        NOTIF_EXPAND_MS, PAGE_DURATION_MS, PAGE_EXIT_MS, PANEL_DURATION_MS, PANEL_EXIT_MS,
+        PREVIEW_DURATION_MS, PREVIEW_EXIT_MS, REDUCED, SECTION_DURATION_MS, SECTION_EXIT_MS,
+        TOAST_DURATION_MS, TOAST_EXIT_MS, TOOLTIP_DURATION_MS, TOOLTIP_EXIT_MS, bezier_peak,
+    };
 
     #[test]
     fn canonical_curves_and_durations_follow_role_contracts() {

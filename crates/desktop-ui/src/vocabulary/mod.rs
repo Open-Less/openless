@@ -908,7 +908,7 @@ impl Workspace {
                     .items_start()
                     .gap(dp(10.))
                     .child(p.heading(
-                        self.t("vocab.kicker"),
+                        "",
                         self.t("vocab.title"),
                         self.t("vocab.desc"),
                     ))

@@ -87,6 +87,13 @@ impl OpenLessBackend {
             .ok_or_else(|| crate::cloud_sync_e2ee::error("service_unavailable"))
     }
 
+    /// A debounced hint only. Credentials are never unlocked by focusing a window.
+    pub fn cloud_sync_external_foreground(&self) {
+        if let Some(service) = &self.encrypted_sync {
+            service.external_foreground();
+        }
+    }
+
     pub fn cloud_sync_external_status(&self) -> Result<ExternalSyncStatus, BackendError> {
         Ok(self.encrypted_sync_service()?.external_status())
     }
@@ -100,6 +107,18 @@ impl OpenLessBackend {
     ) -> Result<ExternalSyncStatus, BackendError> {
         self.encrypted_sync_service()?
             .external_configure(config, password, remember, consent)
+            .await
+    }
+
+    pub async fn cloud_sync_external_update_credentials(
+        &self,
+        config: ExternalSyncConfig,
+        password: String,
+        remember: bool,
+        consent: bool,
+    ) -> Result<ExternalSyncStatus, BackendError> {
+        self.encrypted_sync_service()?
+            .external_update_credentials(config, password, remember, consent)
             .await
     }
 
@@ -124,6 +143,16 @@ impl OpenLessBackend {
     ) -> Result<ExternalSyncStatus, BackendError> {
         self.encrypted_sync_service()?
             .external_resolve(review, choice)
+            .await
+    }
+
+    pub async fn cloud_sync_external_resolve_items(
+        &self,
+        review: String,
+        choices: std::collections::BTreeMap<String, ExternalChoice>,
+    ) -> Result<ExternalSyncStatus, BackendError> {
+        self.encrypted_sync_service()?
+            .external_resolve_items(review, choices)
             .await
     }
 

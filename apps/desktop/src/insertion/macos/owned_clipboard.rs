@@ -248,36 +248,36 @@ unsafe fn commit_items(
     expected: Option<u64>,
     after_native_write: impl FnOnce(),
 ) -> Result<WriteOutcome, ClipboardError> {
-            let pre_clear: isize = msg_send![board, changeCount];
-            if let Some(exp) = expected {
-                if pre_clear < 0 || pre_clear as u64 != exp {
-                    return Ok(WriteOutcome::CasMismatch);
-                }
-            }
+    let pre_clear: isize = msg_send![board, changeCount];
+    if let Some(exp) = expected {
+        if pre_clear < 0 || pre_clear as u64 != exp {
+            return Ok(WriteOutcome::CasMismatch);
+        }
+    }
 
-            let clear_rev: isize = msg_send![board, clearContents];
-            let written: Bool = msg_send![board, writeObjects: objects];
-            after_native_write();
-            let after_rev: isize = msg_send![board, changeCount];
+    let clear_rev: isize = msg_send![board, clearContents];
+    let written: Bool = msg_send![board, writeObjects: objects];
+    after_native_write();
+    let after_rev: isize = msg_send![board, changeCount];
 
-            if !written.as_bool() {
-                return Err(ClipboardError::WriteFailed("clipboard write failed".into()));
-            }
-            if clear_rev < 0 || after_rev < 0 {
-                return Err(ClipboardError::Unavailable(
-                    "clipboard revision unavailable".into(),
-                ));
-            }
-            if after_rev != clear_rev {
-                return Err(ClipboardError::OwnershipLost);
-            }
+    if clear_rev < 0 || after_rev < 0 {
+        return Err(ClipboardError::Unavailable(
+            "clipboard revision unavailable".into(),
+        ));
+    }
+    if after_rev != clear_rev {
+        return Err(ClipboardError::OwnershipLost);
+    }
 
-            let receipt = WriteReceipt {
-                revision: after_rev as u64,
-                board_id: board_id(board),
-            };
-            LEDGER.record(receipt);
-            Ok(WriteOutcome::Written(receipt))
+    let receipt = WriteReceipt {
+        revision: after_rev as u64,
+        board_id: board_id(board),
+    };
+    LEDGER.record(receipt);
+    if !written.as_bool() {
+        return Err(ClipboardError::ClearedBeforeFailure(receipt));
+    }
+    Ok(WriteOutcome::Written(receipt))
 }
 
 // Prepare the entire replacement before touching the current pasteboard. A
@@ -486,6 +486,9 @@ pub(crate) fn is_own_offer() -> bool {
             .is_some_and(|rev| LEDGER.contains(board_id(board), rev))
     })
 }
+
+#[cfg(test)]
+mod editor_test;
 
 #[cfg(test)]
 mod receipt_tests {

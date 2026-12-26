@@ -617,7 +617,7 @@ fn wait_for_echo_delivery(
         if now >= DELIVERY_TOTAL_BUDGET {
             return KeyboardDeliveryOutcome::TimedOut;
         }
-        if now.saturating_sub(last_progress) >= DELIVERY_NO_PROGRESS_BUDGET {
+        if high_water != expected && now.saturating_sub(last_progress) >= DELIVERY_NO_PROGRESS_BUDGET {
             return KeyboardDeliveryOutcome::NoProgress;
         }
         let Some((offset, selected_length)) = read() else {
@@ -630,7 +630,9 @@ fn wait_for_echo_delivery(
         if selected_length != 0 || offset < high_water || offset > expected {
             return KeyboardDeliveryOutcome::Unavailable;
         }
-        // AX can expose the new caret before the text. Retry reads only.
+        // Once the caret arrives, give the editor the remainder of the total
+        // budget for text echo. A stationary caret before the target still
+        // times out early. Only read back; never post a second keystroke.
         if offset == expected {
             let matched = confirmed();
             if elapsed() >= DELIVERY_TOTAL_BUDGET {
@@ -644,7 +646,7 @@ fn wait_for_echo_delivery(
             high_water = offset;
             last_progress = now;
         }
-        if now.saturating_sub(last_progress) >= DELIVERY_NO_PROGRESS_BUDGET {
+        if high_water != expected && now.saturating_sub(last_progress) >= DELIVERY_NO_PROGRESS_BUDGET {
             return KeyboardDeliveryOutcome::NoProgress;
         }
         pause();

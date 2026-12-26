@@ -74,6 +74,7 @@
       helpCopied: '已复制 ✓',
       copy: '复制',
       copied: '已复制 ✓',
+      copyFailed: '复制失败',
     },
     'zh-TW': {
       wakeLockLabel: '錄音時保持螢幕開啟',
@@ -146,6 +147,7 @@
       helpCopied: '已複製 ✓',
       copy: '複製',
       copied: '已複製 ✓',
+      copyFailed: '複製失敗',
     },
     en: {
       wakeLockLabel: 'Keep screen awake while recording',
@@ -224,6 +226,7 @@
       helpCopied: 'Copied ✓',
       copy: 'Copy',
       copied: 'Copied ✓',
+      copyFailed: 'Copy failed',
     },
     es: {
       title: 'Entrada remota de OpenLess',
@@ -302,6 +305,7 @@
       helpCopied: 'Copiado ✓',
       copy: 'Copiar',
       copied: 'Copiado ✓',
+      copyFailed: 'Error al copiar',
     },
     fr: {
       title: 'Saisie à distance OpenLess',
@@ -382,6 +386,7 @@
       helpCopied: 'Copié ✓',
       copy: 'Copier',
       copied: 'Copié ✓',
+      copyFailed: 'Échec de la copie',
     },
     de: {
       title: 'OpenLess Ferneingabe',
@@ -462,6 +467,7 @@
       helpCopied: 'Kopiert ✓',
       copy: 'Kopieren',
       copied: 'Kopiert ✓',
+      copyFailed: 'Kopieren fehlgeschlagen',
     },
     ja: {
       wakeLockLabel: '録音中は画面をオンにする',
@@ -539,6 +545,7 @@
       helpCopied: 'コピーしました ✓',
       copy: 'コピー',
       copied: 'コピー済み ✓',
+      copyFailed: 'コピー失敗',
     },
     ko: {
       wakeLockLabel: '녹음 중 화면 켜짐 유지',
@@ -616,6 +623,7 @@
       helpCopied: '복사됨 ✓',
       copy: '복사',
       copied: '복사됨 ✓',
+      copyFailed: '복사 실패',
     },
   };
 
@@ -796,6 +804,7 @@
   var resultWrap = $('result-wrap');
   var resultText = $('result-text');
   var resultCopy = $('result-copy');
+  var resultCopyStatus = $('result-copy-status');
   var levelBar = $('level-bar');
   var recTip = $('rec-tip');
   var modeSwitch = $('mode-switch');
@@ -806,6 +815,7 @@
   var btnReconnect = $('btn-reconnect');
   var offlineReason = $('offline-reason');
   var copyCertBtn = $('copy-cert-link');
+  var copyCertStatus = $('copy-cert-status');
 
   var ws = null;
   var authed = false;
@@ -1005,6 +1015,8 @@
   }
 
   function showScreen(which) {
+    if (copyCertCtrl && which !== 'pin') copyCertCtrl.reset();
+    if (resultCopyCtrl && which !== 'rec') resultCopyCtrl.reset();
     screenPin.classList.toggle('active', which === 'pin');
     screenRec.classList.toggle('active', which === 'rec');
     screenOffline.classList.toggle('active', which === 'offline');
@@ -1109,17 +1121,15 @@
       clearResult();
       return;
     }
+    if (resultCopyCtrl) resultCopyCtrl.reset();
     resultText.textContent = text;
     resultWrap.hidden = false;
   }
   function clearResult() {
     if (!resultWrap) return;
+    if (resultCopyCtrl) resultCopyCtrl.reset();
     resultWrap.hidden = true;
     resultText.textContent = '';
-    if (resultCopy) {
-      resultCopy.classList.remove('copied');
-      resultCopy.textContent = L.copy || '复制';
-    }
   }
 
   var readyTimer = null;
@@ -1500,59 +1510,272 @@
     }
   });
 
-  function fallbackCopyText(text, cb) {
+  var COPY_SUCCESS_RESET_MS = 1500;
+  var COPY_FAILURE_RESET_MS = 2500;
+
+  function focusWithoutScroll(el) {
+    if (!el || typeof el.focus !== 'function') return;
     try {
-      var ta = document.createElement('textarea');
-      ta.value = text;
-      ta.style.position = 'fixed';
-      ta.style.opacity = '0';
-      document.body.appendChild(ta);
-      ta.select();
-      document.execCommand('copy');
-      document.body.removeChild(ta);
-      if (cb) cb();
+      el.focus({ preventScroll: true });
     } catch (e) {}
   }
-  if (copyCertBtn) {
-    copyCertBtn.addEventListener('click', function () {
-      var url = location.origin + '/cert.mobileconfig';
-      var ok = function () {
-        copyCertBtn.textContent = L.helpCopied;
-        setTimeout(function () {
-          copyCertBtn.textContent = L.helpCopyLink;
-        }, 1500);
-      };
-      if (navigator.clipboard && navigator.clipboard.writeText) {
-        navigator.clipboard.writeText(url).then(ok, function () {
-          fallbackCopyText(url, ok);
-        });
-      } else {
-        fallbackCopyText(url, ok);
+
+  function fallbackCopyText(text) {
+    if (
+      typeof document === 'undefined' ||
+      !document.body ||
+      typeof document.createElement !== 'function' ||
+      typeof document.execCommand !== 'function'
+    ) {
+      return false;
+    }
+
+    var prevFocus = document.activeElement || null;
+    var hasScroll =
+      typeof window !== 'undefined' &&
+      typeof window.scrollX === 'number' &&
+      typeof window.scrollY === 'number';
+    var prevScrollX = hasScroll ? window.scrollX : 0;
+    var prevScrollY = hasScroll ? window.scrollY : 0;
+    var sel =
+      typeof window !== 'undefined' && typeof window.getSelection === 'function'
+        ? window.getSelection()
+        : null;
+    var savedRanges = [];
+    if (sel && sel.rangeCount > 0 && typeof sel.getRangeAt === 'function') {
+      for (var i = 0; i < sel.rangeCount; i++) {
+        try {
+          savedRanges.push(sel.getRangeAt(i).cloneRange());
+        } catch (e) {}
       }
-    });
+    }
+
+    var ta = null;
+    var appended = false;
+    try {
+      ta = document.createElement('textarea');
+      ta.value = text;
+      ta.readOnly = true;
+      ta.tabIndex = -1;
+      if (typeof ta.setAttribute === 'function') {
+        ta.setAttribute('readonly', '');
+        ta.setAttribute('aria-hidden', 'true');
+      }
+      if (ta.style) {
+        ta.style.position = 'fixed';
+        ta.style.top = '0';
+        ta.style.left = '0';
+        ta.style.width = '1px';
+        ta.style.height = '1px';
+        ta.style.padding = '0';
+        ta.style.border = '0';
+        ta.style.margin = '0';
+        ta.style.outline = '0';
+        ta.style.background = 'transparent';
+        ta.style.opacity = '0';
+        ta.style.fontSize = '16px';
+        ta.style.pointerEvents = 'none';
+      }
+      document.body.appendChild(ta);
+      appended = true;
+      focusWithoutScroll(ta);
+      if (typeof ta.select === 'function') ta.select();
+      if (typeof ta.setSelectionRange === 'function') ta.setSelectionRange(0, text.length);
+      return document.execCommand('copy') === true;
+    } catch (e) {
+      return false;
+    } finally {
+      if (ta && typeof ta.blur === 'function') {
+        try {
+          ta.blur();
+        } catch (e) {}
+      }
+      if (appended && ta) {
+        try {
+          if (ta.parentNode && typeof ta.parentNode.removeChild === 'function') {
+            ta.parentNode.removeChild(ta);
+          } else if (document.body && typeof document.body.removeChild === 'function') {
+            document.body.removeChild(ta);
+          }
+        } catch (e) {}
+      }
+      if (
+        sel &&
+        savedRanges.length > 0 &&
+        typeof sel.removeAllRanges === 'function' &&
+        typeof sel.addRange === 'function'
+      ) {
+        try {
+          sel.removeAllRanges();
+          for (var j = 0; j < savedRanges.length; j++) sel.addRange(savedRanges[j]);
+        } catch (e) {}
+      }
+      if (
+        prevFocus &&
+        prevFocus !== ta &&
+        prevFocus !== document.body &&
+        prevFocus !== document.documentElement &&
+        prevFocus.isConnected !== false
+      ) {
+        focusWithoutScroll(prevFocus);
+      }
+      if (
+        hasScroll &&
+        typeof window.scrollTo === 'function' &&
+        (window.scrollX !== prevScrollX || window.scrollY !== prevScrollY)
+      ) {
+        try {
+          window.scrollTo(prevScrollX, prevScrollY);
+        } catch (e) {}
+      }
+    }
   }
 
-  if (resultCopy) {
-    resultCopy.addEventListener('click', function () {
-      var text = resultText.textContent || '';
-      if (!text) return;
-      var done = function () {
-        resultCopy.classList.add('copied');
-        resultCopy.textContent = L.copied || '已复制 ✓';
-        setTimeout(function () {
-          resultCopy.classList.remove('copied');
-          resultCopy.textContent = L.copy || '复制';
-        }, 1500);
-      };
-      if (navigator.clipboard && navigator.clipboard.writeText) {
-        navigator.clipboard.writeText(text).then(done, function () {
-          fallbackCopyText(text, done);
-        });
-      } else {
-        fallbackCopyText(text, done);
+  function createCopyFeedbackController(opts) {
+    var button = opts.button;
+    var live = opts.live;
+    if (!button) return null;
+
+    var generation = 0;
+    var timer = null;
+
+    function clearTimer() {
+      if (timer !== null) {
+        clearTimeout(timer);
+        timer = null;
       }
-    });
+    }
+
+    function setReserve(a, b) {
+      if (typeof button.setAttribute === 'function') {
+        button.setAttribute('data-copy-reserve-a', a);
+        button.setAttribute('data-copy-reserve-b', b);
+      }
+    }
+
+    function applyIdle() {
+      button.classList.remove('copied', 'copy-failed');
+      button.textContent = opts.idleLabel();
+      setReserve(opts.copiedLabel(), opts.failedLabel());
+      if (live) live.textContent = '';
+    }
+
+    function reset() {
+      generation++;
+      clearTimer();
+      applyIdle();
+    }
+
+    function isStale(gen, expectedText) {
+      return gen !== generation || (opts.isCurrent && !opts.isCurrent(expectedText));
+    }
+
+    function finish(gen, expectedText, ok) {
+      if (isStale(gen, expectedText)) return;
+      clearTimer();
+      if (ok) {
+        var copiedText = opts.copiedLabel();
+        button.classList.remove('copy-failed');
+        button.classList.add('copied');
+        button.textContent = copiedText;
+        setReserve(opts.idleLabel(), opts.failedLabel());
+        if (live) live.textContent = copiedText;
+      } else {
+        var failedText = opts.failedLabel();
+        button.classList.remove('copied');
+        button.classList.add('copy-failed');
+        button.textContent = failedText;
+        setReserve(opts.idleLabel(), opts.copiedLabel());
+        if (live) live.textContent = failedText;
+      }
+      timer = setTimeout(
+        function () {
+          timer = null;
+          if (gen !== generation) return;
+          applyIdle();
+        },
+        ok ? COPY_SUCCESS_RESET_MS : COPY_FAILURE_RESET_MS,
+      );
+    }
+
+    function tryFallback(gen, expectedText) {
+      if (isStale(gen, expectedText)) return;
+      finish(gen, expectedText, fallbackCopyText(expectedText));
+    }
+
+    function trigger() {
+      var text = opts.getText();
+      if (!text) return;
+      var gen = ++generation;
+      clearTimer();
+      if (live) live.textContent = '';
+
+      var clipboard = navigator.clipboard;
+      if (clipboard && typeof clipboard.writeText === 'function') {
+        var result;
+        try {
+          result = clipboard.writeText(text);
+        } catch (err) {
+          tryFallback(gen, text);
+          return;
+        }
+        if (result && typeof result.then === 'function') {
+          result.then(
+            function () {
+              finish(gen, text, true);
+            },
+            function () {
+              tryFallback(gen, text);
+            },
+          );
+          return;
+        }
+      }
+      tryFallback(gen, text);
+    }
+
+    button.addEventListener('click', trigger);
+    return { reset: reset };
   }
+
+  var copyCertCtrl = createCopyFeedbackController({
+    button: copyCertBtn,
+    live: copyCertStatus,
+    idleLabel: function () {
+      return L.helpCopyLink;
+    },
+    copiedLabel: function () {
+      return L.helpCopied;
+    },
+    failedLabel: function () {
+      return L.copyFailed;
+    },
+    getText: function () {
+      return location.origin + '/cert.mobileconfig';
+    },
+  });
+
+  var resultCopyCtrl = createCopyFeedbackController({
+    button: resultCopy,
+    live: resultCopyStatus,
+    idleLabel: function () {
+      return L.copy;
+    },
+    copiedLabel: function () {
+      return L.copied;
+    },
+    failedLabel: function () {
+      return L.copyFailed;
+    },
+    getText: function () {
+      return resultWrap && !resultWrap.hidden ? resultText.textContent || '' : '';
+    },
+    isCurrent: function (expectedText) {
+      return Boolean(
+        resultWrap && !resultWrap.hidden && (resultText.textContent || '') === expectedText,
+      );
+    },
+  });
 
   function updateRecordBtnUI() {
     recordBtn.classList.toggle('recording', recording);
@@ -2230,6 +2453,10 @@
     applyStaticI18n();
     installTruncationTooltips();
     syncModeUI();
+    setStatus(L.ready, null);
+    if (offlineReason) offlineReason.textContent = L.offlineSub;
+    if (copyCertCtrl) copyCertCtrl.reset();
+    if (resultCopyCtrl) resultCopyCtrl.reset();
     initInsertSwitch();
     initWakeLockSwitch();
     migrateLegacyPin();

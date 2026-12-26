@@ -12,7 +12,7 @@ pub(crate) mod native;
 
 use crate::types::{InsertStatus, PasteShortcut};
 use openless_desktop_host::insertion::lease::{
-    ClipboardSnapshot, DeferredPasteLease, LeaseBackend, LeaseCoordinator, WriteIntent,
+    ClipboardError, ClipboardSnapshot, DeferredPasteLease, LeaseBackend, LeaseCoordinator, WriteIntent,
     WriteOutcome, WriteReceipt, DEFAULT_CONSUMPTION_WINDOW,
 };
 use std::sync::{Arc, OnceLock};
@@ -161,15 +161,25 @@ impl Default for TextInserter {
 struct NativeClipboardDelivery {
     shortcut: PasteShortcut,
     receipt: Option<WriteReceipt>,
+    failed_clear: Option<WriteReceipt>,
     #[cfg(target_os = "macos")]
     backup_unavailable: bool,
 }
 
 impl NativeClipboardDelivery {
+    fn observe_write(&mut self, result: Result<WriteOutcome, ClipboardError>) -> Result<WriteOutcome, String> {
+        self.failed_clear = match &result {
+            Err(ClipboardError::ClearedBeforeFailure(receipt)) => Some(*receipt),
+            _ => None,
+        };
+        result.map_err(|error| error.to_string())
+    }
+
     fn new(shortcut: PasteShortcut) -> Self {
         Self {
             shortcut,
             receipt: None,
+            failed_clear: None,
             #[cfg(target_os = "macos")]
             backup_unavailable: false,
         }
@@ -189,7 +199,7 @@ impl material_delivery::MaterialClipboard for NativeClipboardDelivery {
         expected: Option<u64>,
     ) -> Result<bool, String> {
         let own_write = crate::dictation_references::self_write();
-        match owned_clipboard::write_image(path, expected).map_err(|error| error.to_string())? {
+        match self.observe_write(owned_clipboard::write_image(path, expected))? {
             WriteOutcome::Written(receipt) => {
                 own_write.commit_revision(Some(receipt.revision));
                 self.receipt = Some(receipt);
@@ -253,9 +263,7 @@ impl clipboard_delivery::ClipboardDelivery for NativeClipboardDelivery {
         intent: WriteIntent,
     ) -> Result<bool, String> {
         let own_write = crate::dictation_references::self_write();
-        match owned_clipboard::write_text(text, expected, intent)
-            .map_err(|error| error.to_string())?
-        {
+        match self.observe_write(owned_clipboard::write_text(text, expected, intent))? {
             WriteOutcome::Written(receipt) => {
                 own_write.commit_revision(Some(receipt.revision));
                 self.receipt = Some(receipt);
@@ -278,6 +286,14 @@ impl clipboard_delivery::ClipboardDelivery for NativeClipboardDelivery {
             }
             WriteOutcome::CasMismatch => Ok(false),
         }
+    }
+
+    fn requires_rollback_snapshot(&self) -> bool {
+        cfg!(target_os = "macos")
+    }
+
+    fn take_owned_failed_clear(&mut self) -> Option<u64> {
+        self.failed_clear.take().filter(owned_clipboard::owns).map(|r| r.revision)
     }
 
     fn verifies_write_natively(&self) -> bool {

@@ -1,0 +1,3 @@
+# GitHub-hosted Ubuntu 24.04, CPython 3.12, x86_64. Requests comes from Ubuntu.
+tiktoken==0.12.0 --hash=sha256:edde1ec917dfd21c1f2f8046b86348b0f54a2c0547f68149d8600859598769ad
+regex==2025.11.3 --hash=sha256:a12ab1f5c29b4e93db518f5e3872116b7e9b1646c9f9f426f777b50d44a09e8c
