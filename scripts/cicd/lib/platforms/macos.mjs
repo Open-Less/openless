@@ -253,7 +253,7 @@ export function checkMacos({
     'vocab_card_anchor',
   ];
   runCommand('cargo', [
-    'test', '--locked', '--manifest-path', 'crates/adapters-desktop/Cargo.toml',
+    'test', '--locked', '--manifest-path', 'crates/adapters-desktop/Cargo.toml', '--lib',
     ...delivery.flatMap((name) => ['--test', name]),
     '--', '--test-threads=1',
   ], {

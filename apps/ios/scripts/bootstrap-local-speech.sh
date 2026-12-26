@@ -66,14 +66,14 @@ SWIFT
   echo 'SenseVoice Small CoreML test fixture verified.'
 fi
 
-if [ ! -d "$FRAMEWORKS/sherpa-onnx.xcframework" ]; then
+if [ ! -s "$FRAMEWORKS/sherpa-onnx.xcframework/Info.plist" ]; then
   fetch 6b8e769cb153343270fdccbe92e3b3db0d1c421d67fa0989ab01fdf5b2fcf2de "$CACHE/sherpa.zip" \
     "https://github.com/k2-fsa/sherpa-onnx/releases/download/xcframework/sherpa-onnx-v1.13.8-ios-static.xcframework.zip"
   unzip -oq "$CACHE/sherpa.zip" -d "$FRAMEWORKS"
   rm -f "$CACHE/sherpa.zip"
 fi
 
-if [ ! -d "$FRAMEWORKS/onnxruntime.xcframework" ]; then
+if [ ! -s "$FRAMEWORKS/onnxruntime.xcframework/Info.plist" ]; then
   fetch 2c2299acbb461d26d4bac4bc85985d40e7c7177ed6072703ae0846d88b0b4599 "$CACHE/onnxruntime.zip" \
     "https://github.com/csukuangfj/onnxruntime-libs/releases/download/v1.28.2/onnxruntime-ios-static-xcframework-1.28.2.xcframework.zip"
   unzip -oq "$CACHE/onnxruntime.zip" -d "$FRAMEWORKS"

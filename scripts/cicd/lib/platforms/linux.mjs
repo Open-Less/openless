@@ -123,8 +123,11 @@ export function checkLinux({
     );
     runCommand(
       'cargo',
-      ['test', '--locked', '-p', 'openless-linux-host', '-p', 'openless-linux-runtime', '--all-targets'],
-      { cwd: REPO_ROOT, env: cargoEnv, dryRun, title: 'Test Linux host and runtime' },
+      [
+        'test', '--locked', '--package', 'openless-desktop-host',
+        '--package', 'openless-linux-host', '--package', 'openless-linux-runtime', '--all-targets',
+      ],
+      { cwd: REPO_ROOT, env: cargoEnv, dryRun, title: 'Test the shared desktop host, Linux host and runtime' },
     );
     runCommand(
       'cargo',

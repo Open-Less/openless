@@ -4,6 +4,8 @@
 set -euo pipefail
 root="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$root"
+# SwiftPM checks local binary targets even when running only the macOS tests.
+bash "$root/scripts/bootstrap-local-speech.sh"
 work="$(mktemp -d -t openless-voice)"
 trap 'rm -rf "$work"' EXIT
 mkdir -p "$work/Sources/OpenLess" "$work/Tests/OpenLessTests"

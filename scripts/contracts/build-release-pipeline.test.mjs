@@ -19,6 +19,7 @@ import {
   writeUpdaterManifest,
 } from '../cicd/lib/release/manifest.mjs';
 import { checkIos, hasCachedIosRime, hasCachedXcodeGen } from '../cicd/lib/platforms/ios.mjs';
+import { checkLinux } from '../cicd/lib/platforms/linux.mjs';
 import { setupAppleSigningKeychain } from '../cicd/lib/platforms/macos.mjs';
 import {
   copyIntoArtifactDir,
@@ -449,22 +450,30 @@ assert mod.tag_version("v2.0.3-Beta.6-tauri") == "2.0.3-Beta.6"
   assert.equal(readFileSync(join(copyRoot, 'windows', 'OpenLess_2.0.3-Beta.6_x64-setup.exe'), 'utf8'), 'win-nsis');
   assert.ok(platformOutputPaths('macos', { mode: 'release' }).some((p) => p.endsWith('*.dmg')));
 
-  const iosDryRun = [];
-  const originalStdoutWrite = process.stdout.write;
-  try {
-    process.stdout.write = (chunk) => {
-      iosDryRun.push(String(chunk));
-      return true;
-    };
-    checkIos({ dryRun: true });
-  } finally {
-    process.stdout.write = originalStdoutWrite;
+  function captureCheckPlan(run) {
+    const chunks = [];
+    const originalWrite = process.stdout.write;
+    try {
+      process.stdout.write = (chunk) => {
+        chunks.push(String(chunk));
+        return true;
+      };
+      run();
+      return chunks.join('');
+    } finally {
+      process.stdout.write = originalWrite;
+    }
   }
-  const iosPlan = iosDryRun.join('');
+  const iosPlan = captureCheckPlan(() => checkIos({ dryRun: true }));
   assert.match(iosPlan, /swift test --package-path apps\/ios\/Packages\/OpenLessShared --no-parallel/);
   assert.match(iosPlan, /cargo test --manifest-path platforms\/ios-host\/Cargo\.toml/);
   assert.match(iosPlan, /cargo test --manifest-path Cargo\.toml/);
   assert.match(iosPlan, /bash scripts\/test-audio\.sh/);
+  const voiceRunner = readFileSync(join(REPO_ROOT, 'apps/ios/scripts/test-voice-runtime.sh'), 'utf8');
+  assert.match(voiceRunner, /bash "\$root\/scripts\/bootstrap-local-speech\.sh"[\s\S]*swift test --package-path/);
+
+  const linuxPlan = captureCheckPlan(() => checkLinux({ dryRun: true, contractsOnly: true }));
+  assert.match(linuxPlan, /cargo test [^\n]*--package openless-desktop-host [^\n]*--all-targets/);
 } finally {
   rmSync(sandbox, { recursive: true, force: true });
 }

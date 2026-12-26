@@ -18,7 +18,14 @@ $mainSource += (Get-ChildItem -LiteralPath (Join-Path $repoRoot "platforms/linux
 $backendSource = Get-Content -Raw -LiteralPath (Join-Path $repoRoot "platforms/linux/host/src/backend.rs")
 $qaSource = Get-Content -Raw -LiteralPath (Join-Path $repoRoot "platforms/linux/host/src/qa.rs")
 $selectionSource = Get-Content -Raw -LiteralPath (Join-Path $repoRoot "platforms/linux/host/src/selection.rs")
-$remoteSource = Get-Content -Raw -LiteralPath (Join-Path $repoRoot "platforms/linux/host/src/remote_input.rs")
+function Read-ProductionRemoteSource([string]$path) {
+    $text = Get-Content -Raw -LiteralPath (Join-Path $repoRoot $path)
+    return ($text -split '(?m)^#\[cfg\(test\)\]\s*\r?\nmod tests\b', 2)[0]
+}
+$remoteSource = Read-ProductionRemoteSource 'platforms/linux/host/src/remote_input.rs'
+$desktopRemote = Read-ProductionRemoteSource 'apps/desktop/src/remote_server/mod.rs'
+$sharedTransport = Read-ProductionRemoteSource 'crates/adapters-desktop/src/remote_server/transport.rs'
+$sharedBrowser = Read-ProductionRemoteSource 'crates/adapters-desktop/src/remote_server/browser.rs'
 
 $forbidden = @(
     'pub use openless_core::domains::\*',
@@ -125,18 +132,24 @@ if ($qaProduction -notmatch 'answer_qa_with_context' -or
     exit 1
 }
 
-# RemoteInputService owns connection/session/sequence/replay state. The Linux
-# transport may decode the canonical frame and forward it, never keep a second
-# sequence state machine beside Core.
-if ($remoteSource -match 'RemoteStreamSequence|next_sequence|expected_sequence') {
-    Write-Error "Linux Remote Input transport must not retain Core sequence policy"
-    exit 1
+# Browser authentication and TLS have one owner, while the platform sessions
+# decode canonical frames. Only Core tracks the sequence of accepted audio.
+foreach ($adapter in @($remoteSource, $desktopRemote)) {
+    if ($adapter -notmatch 'transport::start\(' -or
+        $adapter -notmatch 'browser::authenticate_ws_hello\(' -or
+        $adapter -notmatch 'RemoteFrameCodec::decode\(' -or
+        $adapter -match 'TlsAcceptor|TcpListener::bind') {
+        throw 'Desktop remote sessions must use the shared TLS listener, browser authentication and Core frame codec'
+    }
 }
-
-foreach ($transportToken in @('RemoteFrameCodec::decode', '\.authenticate\(', 'TlsAcceptor')) {
-    if ($remoteSource -notmatch $transportToken) {
-        Write-Error "Linux Remote Input production transport is missing '$transportToken'"
-        exit 1
+if ($sharedTransport -notmatch 'TlsAcceptor::from\(' -or
+    $sharedTransport -notmatch 'openless_remote_tls::load_or_create\(' -or
+    $sharedBrowser -notmatch '\.authenticate\(') {
+    throw 'The desktop transport must load the server identity, terminate TLS and authenticate through Core'
+}
+foreach ($sourceText in @($remoteSource, $desktopRemote, $sharedTransport, $sharedBrowser)) {
+    if ($sourceText -match 'RemoteStreamSequence|next_sequence|expected_sequence') {
+        throw 'Remote Input adapters must not retain Core sequence policy'
     }
 }
 

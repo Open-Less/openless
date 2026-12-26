@@ -371,10 +371,11 @@ export function runArchitectureChecks({ dryRun = false, structuralOnly = false }
   run('cargo', ['deny', '--workspace', '--locked', 'check']);
   const host = detectHostPlatform();
   const packages = ['openless-build-support', 'openless-domain', 'openless-application', 'openless-adapters-storage', 'openless-host-profiles', 'openless-core', 'openless-ask-host', 'openless-capsule',
-    'openless-sync-protocol', 'openless-sync-client', 'openless-desktop-audio', 'openless-asr-supervisor', 'openless-sherpa-engine', 'openless-remote-tls'];
+    'openless-sync-protocol', 'openless-sync-client', 'openless-desktop-audio', 'openless-desktop-host',
+    'openless-asr-supervisor', 'openless-sherpa-engine', 'openless-remote-tls'];
   if (host === 'macos' || host === 'windows') {
     packages.push('openless-' + host);
-    packages.push('openless-desktop-host', 'openless-desktop', 'openless-ui');
+    packages.push('openless-desktop', 'openless-ui');
     if (host === 'macos') packages.push('openless-ios-host');
   } else if (host === 'linux') {
     packages.push('openless-linux-native', 'openless-linux-host', 'openless-linux-runtime', 'openless-linux-desktop', 'openless-ui');

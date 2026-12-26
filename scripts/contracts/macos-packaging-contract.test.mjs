@@ -307,5 +307,6 @@ assert.match(
   ),
 );
 assert.doesNotMatch(checkDryRun, /crates\/openless-desktop-host/);
+assert.match(checkDryRun, /crates\/adapters-desktop\/Cargo\.toml --lib [^\n]*--test selection_value_outcome/);
 
 console.log('macos-packaging-contract.test.mjs passed');
