@@ -62,6 +62,7 @@ zeroize = { version = "1", features = ["derive"] }
 zip = { version = "9.0.0", default-features = false, features = ["deflate"] }
 
 [dev-dependencies]
+tokio = { version = "1", features = ["test-util"] }
 openless-sync-client = { path = "../sync-client", features = ["test-loopback"] }
 openless-host-profiles = { path = "../../platforms/shared" }
 openless-adapters-storage = { path = "../adapters-storage", features = ["test-support"] }

@@ -24,7 +24,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.ref }}-${{ github.event_name }}-${{ inputs.platform || 'auto' }}-${{ inputs.macos_runner || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && 'xcode-27') || 'macos-latest' }}
+  group: ci-${{ github.ref }}-${{ github.event_name }}-${{ inputs.platform || 'auto' }}-${{ inputs.macos_runner || 'macos-latest' }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch' }}
 
 jobs:
@@ -256,9 +256,10 @@ jobs:
 
   macos:
     name: macOS Checks
+    # Run desktop checks in the stable Apple silicon pool while iOS uses Xcode 27.
     needs: [plan]
     if: needs.plan.outputs.macos == 'true'
-    runs-on: ${{ inputs.macos_runner || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && 'xcode-27') || 'macos-latest' }}
+    runs-on: ${{ inputs.macos_runner || 'macos-latest' }}
     timeout-minutes: 65
     env:
       OPENLESS_BUNDLE_ID: com.openless.app.nativeqa
@@ -518,6 +519,12 @@ jobs:
 
       - name: Record synthetic request sizes for the four dictation fixtures
         run: cargo test --locked -p openless-core -p openless-ask-host --test prompt_contract report_dictation_request_sizes -- --exact --nocapture
+
+      - name: Measure complete synthetic PCM replay with the virtual clock
+        run: >-
+          cargo test --locked -p openless-core -p openless-ask-host --lib
+          dictation_engine::tests::stable_capture_spills_only_when_archive_matches_processed_pcm
+          -- --exact --nocapture
 
       - name: Verify external storage with isolated WebDAV, S3 and Azure Blob servers
         timeout-minutes: 6

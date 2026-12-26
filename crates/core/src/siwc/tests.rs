@@ -1227,6 +1227,8 @@ async fn total_timeout_retains_siwc_usage_before_stall() {
 
 #[tokio::test]
 async fn siwc_http_failure_keeps_status_and_only_structured_usage() {
+    use crate::polish::StreamingTimeouts;
+
     for (status, body, expected) in [
         (429, json!({"usage":{"input_tokens":17},"error":{"message":"private"}}), Some(17)),
         (500, json!({"error":{"message":"private","count":22}}), None),
