@@ -42,6 +42,8 @@ macOS / Windows 默认使用 `com.openless.app.local` 与 `OpenLess Local`（Lin
 ./build test-macos       # 等价简写
 ```
 
+Windows 的 Beta 构建只生成 NSIS。安装测试在隔离 Windows 虚拟机的管理员终端运行。选择 Program Files 等由管理员管理的本机目录。[TSF 注册助手](../../platforms/windows/ime/src/registry.cpp)在注册前核验 x64 和 x86 两个 DLL 的实际路径。使用自定义 `CARGO_TARGET_DIR` 时，签名、安装测试与产物收集均使用本次构建的版本和架构。
+
 只运行检查而不构建产物时使用 `./build check <area>`（含 `./build check contracts` 运行 `scripts/contracts/` 契约测试、以及 `./build check arch [--structural-only]` 架构门禁入口）。本地打包命令 `./build macos|windows|linux|ios` 也会把产物整理到 `artifacts/<platform>/`。桌面端保留 [`packaging/desktop/`](../../packaging/desktop/) 独立打包 CLI（`@tauri-apps/cli`）与 `-tauri` 发布标签作为既有契约。
 
 ### 全平台目录与完整发布

@@ -115,7 +115,7 @@ For every active platform at once without local toolchains, use the cloud comman
 `./build all` organizes outputs into `artifacts/macos`, `artifacts/windows`, `artifacts/linux`, and `artifacts/ios`. Use `--download <dir>` for a different root. See the [artifact folder layout](cicd-and-releasing.md#artifact-folders).
 
 - macOS builds for the host architecture. The default output is under `apps/desktop/target/release/bundle/`. The app and DMG use ad hoc signing when no Developer ID identity is supplied. Building leaves the installed application alone by default.
-- Windows packages the GPUI executable and x86 and x64 TSF libraries. The NSIS installer and eligible stable MSI packages are under `apps/desktop/target/release/bundle/` for MSVC. Run the installer smoke check in a disposable Windows environment.
+- Windows packages the GPUI executable and x86 and x64 TSF libraries. The NSIS installer and eligible stable MSI packages are under `apps/desktop/target/release/bundle/` for MSVC. Beta builds produce only NSIS. Run installer smoke tests in an elevated shell on a disposable Windows VM. Choose a local administrator-managed install path such as Program Files. The [TSF registration helper](../../platforms/windows/ime/src/registry.cpp) checks both DLL paths before registration.
 - Linux produces DEB and RPM packages. The desktop edition includes the Fcitx5 addon. The CLI edition shares the backend, configuration format and commands.
 
 ## Versions and releases
