@@ -1,6 +1,9 @@
 //! Newest-first dictation history with retention and count caps.
 
 mod input;
+pub(crate) mod recovery;
+pub const HISTORY_WRITE_WARNING: &str = "无法确认本次输入已保存到历史记录。";
+pub const UNSAVED_DICTATION: &str = "unsaved_dictation";
 pub(crate) use input::InputHistory;
 
 use std::collections::HashMap;
@@ -377,14 +380,23 @@ impl HistoryStore {
         retention_days: u32,
         max_entries: Option<u32>,
     ) -> Result<(), BackendError> {
+        let mut session = session;
+        self.upsert_delivery(&mut session, retention_days, max_entries)
+    }
+
+    pub(crate) fn upsert_delivery(
+        &self,
+        replacement: &mut DictationSession,
+        retention_days: u32,
+        max_entries: Option<u32>,
+    ) -> Result<(), BackendError> {
         crate::cloud_sync_e2ee_store::gate::with_registered_mutation(
             self.path(),
             crate::cloud_sync_e2ee_store::gate::ChangeOrigin::User,
             || {
                 let _guard = self.lock_store()?;
                 let removed = self.write_locked(|tx| {
-                    let existing = crate::store::history_rows::load_by_id(tx, &session.id)?;
-                    let mut replacement = session;
+                    let existing = crate::store::history_rows::load_by_id(tx, &replacement.id)?;
                     if let Some(previous) = existing.as_ref() {
                         if replacement.has_audio_recording.is_none() {
                             replacement.has_audio_recording = previous.has_audio_recording;
@@ -395,7 +407,7 @@ impl HistoryStore {
                     }
                     write_with_retention(
                         tx,
-                        &replacement,
+                        replacement,
                         existing.as_ref(),
                         retention_days,
                         max_entries,

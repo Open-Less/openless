@@ -219,6 +219,24 @@ async fn insertion_failure_persists_generated_text_and_releases_the_session() {
     assert_eq!(backend.snapshot().dictation.phase, DictationPhase::Idle);
     assert!(backend.list_activity().unwrap().is_empty());
 
+    assert!(backend.unsaved_dictation_text(session_id, false).is_none());
+
+    // Corrupt only the synthetic recording draft. Neither a stale draft nor a
+    // successful activity write can stand in for the generated text.
+    let failed = backend.start_dictation().await.unwrap();
+    assert!(backend.read_history_entry(&failed.to_string()).unwrap().is_some());
+    crate::store::debug_set_row_payload(&data_dir, "history_session", &failed.to_string(), "{");
+    assert_eq!(backend.stop_dictation().await.unwrap_err().code, BackendErrorCode::Platform);
+    assert_eq!(backend.unsaved_dictation_text(failed, false).as_deref(), Some("generated text"));
+    assert_eq!(backend.unsaved_dictation_text(failed, true).as_deref(), Some("raw voice"));
+    assert!(backend.replay_events_after(0).events.iter().any(|event| {
+        event.session_id == Some(failed) && matches!(&event.kind,
+            BackendEventKind::InsertFallback(payload)
+            if payload.reason == crate::history::UNSAVED_DICTATION && payload.copied_text.is_none())
+    }));
+    let _ = backend.delete_history(&failed.to_string());
+    assert!(backend.unsaved_dictation_text(failed, true).is_none());
+
     let _ = crate::fs_ops::remove_dir_all(data_dir);
 }
 

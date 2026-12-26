@@ -17,6 +17,11 @@ impl OpenLessBackend {
         self.history.read_entry(id)
     }
 
+    /// Explicit user recovery only. Never add a temporary result to the ordinary history read path.
+    pub fn unsaved_dictation_text(&self, session: SessionId, original: bool) -> Option<String> {
+        self.input_history.recovery.read(session, original)
+    }
+
     pub fn enable_main_dictation_trace(&self) {
         self.main_dictation_trace.enable();
     }
@@ -118,6 +123,9 @@ impl OpenLessBackend {
     }
 
     pub(crate) fn delete_history_if_present(&self, id: &str) -> Result<bool, BackendError> {
+        if let Ok(id) = uuid::Uuid::parse_str(id) {
+            self.input_history.recovery.discard(Some(SessionId::from_uuid(id)));
+        }
         let removed = self.history.delete(id)?;
         if removed {
             self.publish_history_changed();
@@ -243,6 +251,7 @@ impl OpenLessBackend {
     }
 
     pub fn clear_history_with_removed_ids(&self) -> Result<Vec<String>, BackendError> {
+        self.input_history.recovery.discard(None);
         let ids = self.history.clear_with_removed_ids()?;
         self.publish_history_changed();
         Ok(ids)

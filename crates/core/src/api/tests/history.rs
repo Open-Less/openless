@@ -1570,3 +1570,60 @@ async fn multimodal_history_attributes_failure_to_the_frozen_omni_provider() {
 
     let _ = crate::fs_ops::remove_dir_all(data_dir);
 }
+
+#[test]
+fn failed_archive_reports_session_even_when_activity_succeeds() {
+    let (backend, _) = backend();
+    let id = SessionId::new();
+    let mut row = history_session(&id.to_string());
+    backend.append_history(row.clone(), 0, None).unwrap();
+    crate::store::debug_set_row_payload(backend.data_dir(), "history_session", &row.id, "{");
+    let revision = backend.history_revision();
+    let mut events = backend.subscribe();
+    row.final_text = "private input".repeat(1024);
+    assert!(!backend.input_history.complete(row, &backend.get_preferences()));
+    assert_eq!(backend.history_revision(), revision);
+    assert_eq!(backend.list_activity().unwrap()[0].count, 1);
+    let event = events.try_recv().unwrap();
+    assert_eq!(event.session_id, Some(id));
+    assert!(matches!(
+        event.kind,
+        BackendEventKind::Notification(payload)
+            if payload.level == crate::types::NotificationLevel::Warning
+                && !payload.message.contains("private input")
+    ));
+}
+
+#[test]
+fn terminal_write_replaces_draft_once_and_preserves_recent_recording() {
+    let (backend, _) = backend();
+    let mut row = history_session(&SessionId::new().to_string());
+    let mut draft = row.clone();
+    draft.error_code = Some("recording".into());
+    draft.has_audio_recording = Some(true);
+    draft.raw_transcript.clear();
+    draft.final_text.clear();
+    backend.append_history(draft, 0, None).unwrap();
+    row.raw_transcript = "long original".repeat(1024);
+    row.has_audio_recording = None;
+    let prefs = backend.get_preferences();
+    assert!(backend.input_history.complete(row.clone(), &prefs));
+    backend.input_history.write_session(row.clone(), &prefs).unwrap();
+    let recent = backend.recent_history_within_minutes(5).unwrap();
+    assert_eq!(recent.len(), 1);
+    assert_eq!(recent[0].id, row.id);
+    assert_eq!(recent[0].raw_transcript, row.raw_transcript);
+    assert_eq!(recent[0].has_audio_recording, Some(true));
+    assert_eq!(backend.list_activity().unwrap()[0].count, 1);
+}
+
+#[test]
+fn retention_pruned_terminal_row_is_not_reported_as_saved() {
+    let (backend, _) = backend();
+    let mut expired = history_session("expired");
+    expired.created_at = "2000-01-01T00:00:00Z".into();
+    let mut prefs = backend.get_preferences();
+    prefs.history_retention_days = 1;
+    assert!(!backend.input_history.archive(expired, &prefs));
+    assert!(backend.read_history_entry("expired").unwrap().is_none());
+}

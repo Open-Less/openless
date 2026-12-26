@@ -75,6 +75,49 @@ impl Workspace {
     pub(crate) fn feedback_event(&mut self, event: &BackendEvent, cx: &mut Context<Self>) {
         let core = &self.desktop.core;
         match &event.kind {
+            Event::InsertFallback(payload)
+                if payload.reason == openless_core::history::UNSAVED_DICTATION =>
+            {
+                use crate::notifications::{NotifAction, NotifKind, NotificationSpec};
+                let Some(id) = event.session_id else { return };
+                let copy = |original| {
+                    std::rc::Rc::new(
+                        move |workspace: &mut Workspace,
+                              _: &mut Window,
+                              cx: &mut Context<Workspace>| {
+                            if let Some(text) =
+                                workspace.desktop.core.unsaved_dictation_text(id, original)
+                            {
+                                workspace.copy(text, cx);
+                            } else {
+                                workspace.toast(
+                                    workspace.t("insertFallbackCard.copyFailed"),
+                                    true,
+                                    cx,
+                                );
+                            }
+                        },
+                    )
+                };
+                self.notify(
+                    NotificationSpec::new(
+                        self.t("desktop.archiveWarning"),
+                        self.t("desktop.temporaryCopy"),
+                        NotifKind::Error,
+                    )
+                    .key(format!("dictation-{id}"))
+                    .decision()
+                    .action(NotifAction::primary(
+                        self.t("desktop.copyOutput"),
+                        copy(false),
+                    ))
+                    .action(NotifAction::secondary(
+                        self.t("desktop.copyOriginal"),
+                        copy(true),
+                    )),
+                    cx,
+                );
+            }
             Event::InsertFallback(payload) => {
                 if core
                     .snapshot()
@@ -286,9 +329,7 @@ impl Workspace {
         };
         let screen = window_manager::work_area(display.as_ref());
         let base_width = if text.is_some() { 360. } else { VOCAB_WIDTH } * scale;
-        let width = base_width
-            .min(f32::from(screen.size.width) - 12.)
-            .max(140.);
+        let width = base_width.min(f32::from(screen.size.width) - 12.).max(140.);
         let base_height = if let Some(message) = &text {
             let units = message.chars().take(480).fold((0, 0), |(line, x), c| {
                 let step = if c.is_ascii() { 1 } else { 2 };
@@ -328,25 +369,32 @@ impl Workspace {
             p.ink = rgb(0x2a2a2d).into();
             p.line = black().opacity(0.10);
         }
-        match window_manager::open_popup_overlay(display.id(), screen, area, anchor, cx, move |_, cx| {
-            cx.new(|_| Card {
-                epoch,
-                scale,
-                text,
-                words,
-                desktop,
-                p,
-                lang,
-                created: Instant::now(),
-                copied: false,
-                copying: false,
-                copy_timer: None,
-                failed: false,
-                busy: None,
-                reduced: window_manager::reduced_motion(),
-                regions: Default::default(),
-            })
-        }) {
+        match window_manager::open_popup_overlay(
+            display.id(),
+            screen,
+            area,
+            anchor,
+            cx,
+            move |_, cx| {
+                cx.new(|_| Card {
+                    epoch,
+                    scale,
+                    text,
+                    words,
+                    desktop,
+                    p,
+                    lang,
+                    created: Instant::now(),
+                    copied: false,
+                    copying: false,
+                    copy_timer: None,
+                    failed: false,
+                    busy: None,
+                    reduced: window_manager::reduced_motion(),
+                    regions: Default::default(),
+                })
+            },
+        ) {
             Ok(window) => {
                 cards.visible = Some(window);
                 self.expire_feedback(ttl, cx);

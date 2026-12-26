@@ -283,7 +283,7 @@ impl OpenLessBackend {
                     if !self.mark_dictation_failed(session_id, &error) {
                         return Err(VoiceCaptureLifecycle::cancelled_error());
                     }
-                    self.persist_failed_dictation(
+                    let archive = self.persist_failed_dictation(
                         &context,
                         session_id,
                         FailedDictation {
@@ -303,6 +303,30 @@ impl OpenLessBackend {
                             provider_failure: engine_result.provider_failure,
                         },
                     );
+                    if archive == persistence::ArchiveOutcome::Unconfirmed
+                        && context.output_target == DictationOutputTarget::ForegroundApp
+                        && !self.backend_shutdown_requested.load(Ordering::Acquire)
+                        && self.input_history.recovery.keep(
+                            session_id,
+                            engine_result.raw_text,
+                            engine_result.polished_text,
+                        )
+                    {
+                        self.events.publish(
+                            Some(session_id),
+                            BackendEventKind::InsertFallback(crate::types::InsertFallbackPayload {
+                                reason: crate::history::UNSAVED_DICTATION.into(),
+                                copied_text: None,
+                            }),
+                        );
+                        let inputs = Arc::downgrade(&self.input_history);
+                        self.deps.task_spawner.spawn(Box::pin(async move {
+                            tokio::time::sleep(crate::history::recovery::LIFETIME).await;
+                            if let Some(inputs) = inputs.upgrade() {
+                                inputs.recovery.discard(Some(session_id));
+                            }
+                        }));
+                    }
                     let _ = self.cancel_text_insertion(session_id).await;
                     let _ = self.hide_dictation_feedback(session_id);
                     self.reset_dictation_session(session_id);

@@ -663,6 +663,7 @@ impl OpenLessBackend {
             *startup_refresh = None;
         }
         self.flush_pending_persistence().await;
+        self.input_history.recovery.discard(None);
         let _ = self
             .stop_voice_activation(crate::voice_activation::VoiceActivationStopReason::Disabled)
             .await;

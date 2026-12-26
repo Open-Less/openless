@@ -26,7 +26,9 @@ pub(in crate::api) fn insertion_failure_code(error: &BackendError) -> &'static s
         "insertTargetChanged"
     } else if error.code == BackendErrorCode::PermissionDenied {
         "insertAccessRequired"
-    } else if error.code == BackendErrorCode::Platform && error.message == "insert_clipboard_protected" {
+    } else if error.code == BackendErrorCode::Platform
+        && error.message == "insert_clipboard_protected"
+    {
         "insertClipboardProtected"
     } else {
         "insertFailed"
@@ -130,6 +132,23 @@ impl HistoryProviderAttribution {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(in crate::api) enum ArchiveOutcome {
+    Excluded,
+    Saved,
+    Unconfirmed,
+}
+
+fn excludes_dictation_history(target: DictationOutputTarget) -> bool {
+    matches!(
+        target,
+        DictationOutputTarget::CloudNote
+            | DictationOutputTarget::AskComposer
+            | DictationOutputTarget::VoiceEdit
+            | DictationOutputTarget::Qa
+    )
+}
+
 impl OpenLessBackend {
     fn history_source_for_context(context: &DictationContext) -> HistorySource {
         if context.output_target == DictationOutputTarget::QuickNote {
@@ -150,7 +169,7 @@ impl OpenLessBackend {
         let marker = self.cloud_note_marker(session_id);
         let prefs = self.get_preferences();
         let now = self.clock.now_utc();
-        tokio::task::spawn_blocking(move || {
+        let checkpoint = tokio::task::spawn_blocking(move || {
             // Keep restore/admission fenced even if the async caller is dropped.
             let _resources = resources;
             let gate = inputs.entries.recording_io(session_id);
@@ -163,28 +182,29 @@ impl OpenLessBackend {
                     return Err(VoiceCaptureLifecycle::cancelled_error());
                 }
             }
-            if !matches!(
-                context.output_target,
-                DictationOutputTarget::CloudNote | DictationOutputTarget::AskComposer
-            ) && !crate::fs_ops::is_file(&marker)
+            let checkpoint = if !excludes_dictation_history(context.output_target)
+                && !crate::fs_ops::is_file(&marker)
             {
                 let row =
                     recording_history_entry(&context, session_id, crate::timestamps::utc_text(now));
-                match inputs.entries.upsert_with_retention(
-                    row,
-                    prefs.history_retention_days,
-                    prefs.history_max_entries,
-                ) {
+                match inputs.write_session(row, &prefs) {
                     Ok(()) => {
                         inputs.publish_changed();
+                        "draft"
                     }
-                    Err(error) => log::warn!("failed to persist recording-start history: {error}"),
+                    Err(_) => {
+                        log::warn!("recording draft write unconfirmed");
+                        "draft_unconfirmed"
+                    }
                 }
-            }
+            } else {
+                "destination_excluded"
+            };
             ensure_capture_session(
                 &state.read().expect("backend state lock poisoned"),
                 session_id,
-            )
+            )?;
+            Ok(checkpoint)
         })
         .await
         .map_err(|_| {
@@ -193,7 +213,7 @@ impl OpenLessBackend {
                 "recording draft task interrupted",
             )
         })??;
-        self.trace_main_dictation_history(session_id, "draft");
+        self.trace_main_dictation_history(session_id, checkpoint);
         Ok(())
     }
 
@@ -302,18 +322,15 @@ impl OpenLessBackend {
         insert_outcome: Option<InsertOutcome>,
         engine_result: &crate::ports::EngineResult,
         references: &[crate::dictation_references::Reference],
-    ) {
+    ) -> ArchiveOutcome {
         let gate = self.history.recording_io(result.session_id);
         let _io = gate.lock().expect("recording IO poisoned");
-        if context.output_target == DictationOutputTarget::Qa
-            || context.output_target == DictationOutputTarget::VoiceEdit
-            || context.output_target == DictationOutputTarget::AskComposer
-            || context.output_target == DictationOutputTarget::CloudNote
+        if excludes_dictation_history(context.output_target)
             || self.is_cloud_note(result.session_id)
         {
             self.remove_recording_draft_locked(result.session_id);
             self.trace_main_dictation_history(result.session_id, "destination_excluded");
-            return;
+            return ArchiveOutcome::Excluded;
         }
         let preferences = self.get_preferences();
         let front_app = context.captured_front_app();
@@ -391,8 +408,20 @@ impl OpenLessBackend {
                 }
             }
         }
-        self.input_history.complete(session, &preferences);
-        self.trace_main_dictation_history(result.session_id, "completed");
+        let saved = self.input_history.complete(session, &preferences);
+        self.trace_main_dictation_history(
+            result.session_id,
+            if saved {
+                "completed"
+            } else {
+                "archive_unconfirmed"
+            },
+        );
+        if saved {
+            ArchiveOutcome::Saved
+        } else {
+            ArchiveOutcome::Unconfirmed
+        }
     }
 
     pub(in crate::api) fn persist_failed_dictation(
@@ -400,7 +429,7 @@ impl OpenLessBackend {
         context: &DictationContext,
         session_id: SessionId,
         failure: FailedDictation<'_>,
-    ) {
+    ) -> ArchiveOutcome {
         let FailedDictation {
             error_code,
             raw_text,
@@ -418,12 +447,9 @@ impl OpenLessBackend {
         } = failure;
         let gate = self.history.recording_io(session_id);
         let _io = gate.lock().expect("recording IO poisoned");
-        if matches!(
-            context.output_target,
-            DictationOutputTarget::CloudNote | DictationOutputTarget::AskComposer
-        ) || self.is_cloud_note(session_id)
-        {
-            return;
+        if excludes_dictation_history(context.output_target) || self.is_cloud_note(session_id) {
+            self.remove_recording_draft_locked(session_id);
+            return ArchiveOutcome::Excluded;
         }
         let preferences = self.get_preferences();
         let front_app = context.captured_front_app();
@@ -485,13 +511,29 @@ impl OpenLessBackend {
             polish_ms: attribution.polish_ms,
             references: failed_references,
         };
-        if let Err(error) = self.upsert_history(
-            session,
-            preferences.history_retention_days,
-            preferences.history_max_entries,
-        ) {
-            log::warn!("failed to persist dictation failure history: {error}");
+        if self.input_history.archive(session, &preferences) {
+            self.input_history.publish_changed();
+            self.trace_main_dictation_history(session_id, "failed");
+            ArchiveOutcome::Saved
+        } else {
+            self.trace_main_dictation_history(session_id, "archive_unconfirmed");
+            ArchiveOutcome::Unconfirmed
         }
-        self.trace_main_dictation_history(session_id, "failed");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn destinations_without_dictation_history_skip_drafts_and_terminal_writes() {
+        use DictationOutputTarget::*;
+        for target in [CloudNote, AskComposer, Qa, VoiceEdit] {
+            assert!(excludes_dictation_history(target));
+        }
+        for target in [ForegroundApp, QuickNote, Undecided] {
+            assert!(!excludes_dictation_history(target));
+        }
     }
 }
