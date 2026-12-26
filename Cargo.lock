@@ -6788,6 +6788,8 @@ name = "openless-macos"
 version = "0.1.0"
 dependencies = [
  "block2 0.5.1",
+ "cc",
+ "core-foundation 0.10.0",
  "dispatch2",
  "global-hotkey",
  "log",
@@ -6795,6 +6797,7 @@ dependencies = [
  "objc2-foundation 0.2.2",
  "openless-core",
  "parking_lot",
+ "serde",
  "tokio",
 ]
 

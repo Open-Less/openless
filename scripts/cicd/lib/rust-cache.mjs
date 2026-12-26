@@ -84,6 +84,7 @@ export function rustInputPaths(workspaces, repoRoot = REPO_ROOT) {
       'platforms/macos/host',
       'platforms/macos/src',
       'platforms/macos/Cargo.toml',
+      'platforms/macos/build.rs',
       'platforms/windows/host',
       'platforms/windows/src',
       'platforms/windows/Cargo.toml',

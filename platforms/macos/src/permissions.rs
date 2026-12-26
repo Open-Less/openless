@@ -90,6 +90,7 @@ fn map_speech_authorization(raw: i64) -> PermissionStatus {
 
 mod platform {
     use super::{PermissionStatus, Prompt};
+    use crate::{ax::AXIsProcessTrusted, event_tap::CFRelease};
     use block2::RcBlock;
     use dispatch2::DispatchQueue;
     use objc2::{
@@ -100,7 +101,6 @@ mod platform {
 
     #[link(name = "ApplicationServices", kind = "framework")]
     extern "C" {
-        fn AXIsProcessTrusted() -> bool;
         fn AXIsProcessTrustedWithOptions(options: *const c_void) -> bool;
         static kAXTrustedCheckOptionPrompt: *const c_void;
     }
@@ -115,7 +115,6 @@ mod platform {
             key_callbacks: *const c_void,
             value_callbacks: *const c_void,
         ) -> *const c_void;
-        fn CFRelease(cf: *const c_void);
         static kCFTypeDictionaryKeyCallBacks: c_void;
         static kCFTypeDictionaryValueCallBacks: c_void;
         static kCFBooleanTrue: *const c_void;

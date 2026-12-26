@@ -81,7 +81,10 @@ mod tests {
 
     #[test]
     fn maps_avcapture_microphone_mode_enum_values() {
-        assert_eq!(MacosMicrophoneMode::from_raw(0), MacosMicrophoneMode::Standard);
+        assert_eq!(
+            MacosMicrophoneMode::from_raw(0),
+            MacosMicrophoneMode::Standard
+        );
         assert_eq!(
             MacosMicrophoneMode::from_raw(1),
             MacosMicrophoneMode::WideSpectrum
@@ -90,7 +93,13 @@ mod tests {
             MacosMicrophoneMode::from_raw(2),
             MacosMicrophoneMode::VoiceIsolation
         );
-        assert_eq!(MacosMicrophoneMode::from_raw(-1), MacosMicrophoneMode::Unknown);
-        assert_eq!(MacosMicrophoneMode::VoiceIsolation.label(), "VoiceIsolation");
+        assert_eq!(
+            MacosMicrophoneMode::from_raw(-1),
+            MacosMicrophoneMode::Unknown
+        );
+        assert_eq!(
+            MacosMicrophoneMode::VoiceIsolation.label(),
+            "VoiceIsolation"
+        );
     }
 }

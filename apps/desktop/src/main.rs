@@ -90,7 +90,7 @@ mod insertion;
 )]
 mod issue1266_debug;
 #[cfg(target_os = "macos")]
-use openless_macos::permissions;
+use openless_macos::{ax, event_tap, microphone_mode as macos_mic_mode, permissions};
 #[cfg(windows)]
 use openless_windows::permissions;
 #[cfg_attr(
@@ -107,20 +107,11 @@ mod selection;
 mod unicode_keystroke;
 
 #[cfg(target_os = "macos")]
-#[path = "../../../platforms/macos/host/src/ax.rs"]
-mod ax;
-#[cfg(target_os = "macos")]
 #[path = "../../../platforms/macos/host/src/browser_scene/mod.rs"]
 mod browser_scene;
 #[cfg(target_os = "macos")]
-#[path = "../../../platforms/macos/host/src/event_tap.rs"]
-mod event_tap;
-#[cfg(target_os = "macos")]
 #[path = "../../../platforms/macos/host/src/macos_dictation_key.rs"]
 mod macos_dictation_key;
-#[cfg(target_os = "macos")]
-#[path = "../../../platforms/macos/host/src/macos_mic_mode.rs"]
-mod macos_mic_mode;
 #[cfg(target_os = "macos")]
 #[path = "../../../platforms/macos/host/src/macos_streaming_input.rs"]
 mod macos_streaming_input;
