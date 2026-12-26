@@ -83,6 +83,11 @@ async function exercise() {
   assert.deepEqual(locked.candidates, ['脏']);
   const open = await ime.request('filter_spelling', locked.revision + '@');
   const token = '1@' + open.revision;
+  groups = ['ang'];
+  await assert.rejects(ime.request('select_absolute', token), /更新/);
+  assert.equal((await ime.request('state')).commit, '');
+  await assert.rejects(ime.request('ack'), /待写入/);
+  groups = ['zcs'];
   const picked = await ime.request('select_absolute', token);
   assert.equal(picked.input, 'zang');
   assert.equal(picked.commit, '张');

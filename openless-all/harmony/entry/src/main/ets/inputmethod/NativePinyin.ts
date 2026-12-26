@@ -1,5 +1,5 @@
 // Mirrors the editor FIFO's state contract without running the Rime decoder.
-export interface SelectionRow { text: string; consume_end: number; lockedTail?: string; }
+export interface SelectionRow { text: string; consume_end: number; lockedTail?: string; fuzzyProbe?: string; }
 interface NativeRow extends SelectionRow { id: string; }
 interface Reply { status: string | null; generation: string; revision: string; candidates: NativeRow[]; }
 interface Event { event: string; reply?: Reply; }
@@ -320,7 +320,7 @@ export class NativePinyin {
           if (row.consume_end !== probe.length || !/^[\u3400-\u9fff]$/.test(row.text) ||
             choices.some((r: SelectionRow): boolean => r.text === row.text) ||
             extra.some((r: SelectionRow): boolean => r.text === row.text)) continue;
-          extra.push({ text: row.text, consume_end: raw.length });
+          extra.push({ text: row.text, consume_end: raw.length, fuzzyProbe: probe });
           break;
         }
       }
@@ -392,8 +392,11 @@ export class NativePinyin {
     if (operation === 'select_absolute') {
       const parts = argument.split('@');
       if (parts.length !== 2 || !decimal(parts[0]) || parts[1] !== String(this.revision)) throw new Error('候选已更新');
-      this.pending = this.choices[Number(parts[0])];
-      if (!this.pending) throw new Error('候选不存在');
+      const row = this.choices[Number(parts[0])];
+      if (!row) throw new Error('候选不存在');
+      // Group toggles do not advance the draft revision. Recheck before arming ACK.
+      if (row.fuzzyProbe && !this.variants(this.raw).includes(row.fuzzyProbe)) throw new Error('候选已更新');
+      this.pending = row;
     } else if (operation === 'external') {
       const prefix = String(this.revision) + '@';
       if (!argument.startsWith(prefix) || argument.length <= prefix.length) throw new Error('外部候选已更新');
