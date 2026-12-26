@@ -37,7 +37,6 @@ pub(super) struct Target {
     retry_at: Option<Instant>,
     failures: u32,
     observed_generation: Option<Revision>,
-    unsent_create: bool,
     poll_from: Instant,
 }
 
@@ -95,7 +94,6 @@ impl Target {
             review: None,
             failures: 0,
             observed_generation: None,
-            unsent_create: false,
             poll_from: Instant::now(),
             retry_at: None,
         }
@@ -418,8 +416,18 @@ impl EncryptedSyncService {
             if !consent {
                 return Err(error("consent_required"));
             }
-            self.require_no_external(runtime)?;
             self.require_no_official(runtime).await?;
+            if let Some(current) = runtime.external.as_mut() {
+                if current.binding.enabled {
+                    return Err(error("external_sync_active"));
+                }
+                if current.binding.epoch != runtime.settings.local_image_epoch {
+                    return Err(error("recovery_required"));
+                }
+                return self
+                    .replace_external_credentials(current, *config, input, remember)
+                    .await;
+            }
             return self
                 .configure_target(runtime, *config, input, remember)
                 .await;
@@ -434,15 +442,17 @@ impl EncryptedSyncService {
         if matches!(command, Command::Disconnect) {
             // Persist suspension before revoking the credential. A crash cannot restart a transfer.
             self.pause_target(target).await?;
-            if !target.unsent_create
-                && self
-                    .0
-                    .local
-                    .read::<transfer::Proposal>(&target.owner(), "pending")
-                    .await?
-                    .is_some()
+            let id = target.owner();
+            if let Some(proposal) = self
+                .0
+                .local
+                .read::<transfer::Proposal>(&id, "pending")
+                .await?
             {
-                return Err(error("outcome_unknown"));
+                if !proposal.can_discard() {
+                    return Err(error("outcome_unknown"));
+                }
+                self.0.local.remove(&id, "pending").await?;
             }
             self.0
                 .local

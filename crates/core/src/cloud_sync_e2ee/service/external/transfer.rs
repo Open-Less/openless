@@ -8,15 +8,25 @@ pub(super) struct Proposal {
     expected: Option<String>,
     generation: Revision,
     wire: String,
+    // Old journals have no dispatch marker. Treat them as possibly committed.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    uncommitted: bool,
 }
 
 impl Proposal {
     pub(super) fn new(expected: Option<String>, generation: Revision, bytes: Vec<u8>) -> Self {
         Self {
+            // Initial exports are journalled before the preflight read. Updates
+            // are journalled at dispatch and need no second copy in the usual case.
+            uncommitted: expected.is_none(),
             expected,
             generation,
             wire: STANDARD.encode(bytes),
         }
+    }
+
+    pub(super) fn can_discard(&self) -> bool {
+        self.uncommitted
     }
 
     fn bytes(&self) -> SyncResult<Vec<u8>> {
@@ -108,7 +118,7 @@ impl EncryptedSyncService {
             .remember(&id, &next.vault, &next.key, &key, remember)
             .await?;
         if let Err(failure) = self.save_binding(&next).await {
-            if remember {
+            if remember && !target.binding.remember {
                 self.0.local.forget(&id, &next.vault, &next.key).await?;
             }
             return Err(failure);
@@ -125,23 +135,68 @@ impl EncryptedSyncService {
         input: SecretInput,
         remember: bool,
     ) -> SyncResult<()> {
-        let bytes = match target.store.read(None).await.map_err(transport_error)? {
-            Read::Found { bytes, .. } => bytes,
-            Read::Missing => self
-                .0
-                .local
-                .read::<Proposal>(&target.owner(), "pending")
-                .await?
-                .filter(|p| p.expected.is_none())
-                .ok_or_else(|| error("cloud_deleted"))?
-                .bytes()?,
+        let (bytes, remote) = match target.store.read(None).await.map_err(transport_error)? {
+            Read::Found { bytes, version } => {
+                let digest = hex::encode(Sha256::digest(&bytes));
+                (bytes, Some((version, digest)))
+            }
+            Read::Missing => (
+                self.0
+                    .local
+                    .read::<Proposal>(&target.owner(), "pending")
+                    .await?
+                    .filter(|p| p.expected.is_none())
+                    .ok_or_else(|| error("cloud_deleted"))?
+                    .bytes()?,
+                None,
+            ),
             _ => return Err(error("invalid_response")),
         };
         let (image, key) = unlock(target.store.identity().into(), input, bytes).await?;
         if image.vault_id != target.binding.vault || image.key_id != target.binding.key {
             return Err(error("revision_conflict"));
         }
+        if let Some((version, digest)) = remote {
+            if target
+                .binding
+                .revision
+                .is_some_and(|revision| image.revision < revision)
+            {
+                return Err(error("revision_conflict"));
+            }
+            self.check_pin(
+                target.store.identity(),
+                &Head {
+                    image,
+                    version,
+                    digest,
+                },
+            )
+            .await?;
+        }
         self.set_key(target, key, remember).await
+    }
+
+    pub(super) async fn replace_external_credentials(
+        &self,
+        current: &mut Target,
+        config: ExternalSyncConfig,
+        input: SecretInput,
+        remember: bool,
+    ) -> SyncResult<()> {
+        let store = (self.0.objects)(&config).map_err(transport_error)?;
+        // Check identity before transmitting any replacement secret. Keep the
+        // current binding, receipt journal and baseline intact on failure.
+        if store.identity() != current.store.identity() {
+            return Err(error("invalid_config"));
+        }
+        let mut binding = current.binding.clone();
+        binding.config = config;
+        let mut replacement = Target::new(binding, store);
+        self.unlock_target(&mut replacement, input, remember)
+            .await?;
+        *current = replacement;
+        Ok(())
     }
 
     pub(super) async fn configure_target(
@@ -215,7 +270,6 @@ impl EncryptedSyncService {
         // Pins and encrypted conflict backups survive a disconnect, writable journals do not.
         self.0.local.remove(&id, "observed").await?;
         if let Some(proposal) = initial {
-            target.unsent_create = true;
             self.0.local.write(&id, "pending", proposal).await?;
         } else {
             self.0.local.remove(&id, "pending").await?;
@@ -305,13 +359,34 @@ impl EncryptedSyncService {
             }
             return Err(cancelled);
         }
-        target.unsent_create = false;
+        if proposal.uncommitted {
+            let mut dispatched = proposal.clone();
+            dispatched.uncommitted = false;
+            self.0.local.write(&id, "pending", dispatched).await?;
+            if let Err(cancelled) = self.check_external_running() {
+                self.0.local.write(&id, "pending", proposal.clone()).await?;
+                return Err(cancelled);
+            }
+        }
         match target
             .store
             .write(proposal.expected.as_deref(), &bytes)
             .await
         {
             Ok(()) | Err(StoreError::OutcomeUnknown) | Err(StoreError::Conflict) => {}
+            Err(
+                failure @ (StoreError::Unauthorized
+                | StoreError::Invalid
+                | StoreError::TooLarge
+                | StoreError::Unsafe),
+            ) if !recovering || proposal.uncommitted => {
+                // A proven refusal of this dispatch says nothing about an
+                // earlier uncertain attempt. Never clear such a receipt.
+                let mut rejected = proposal.clone();
+                rejected.uncommitted = true;
+                self.0.local.write(&id, "pending", rejected).await?;
+                return Err(transport_error(failure));
+            }
             Err(failure) => return Err(transport_error(failure)),
         }
         let Read::Found {

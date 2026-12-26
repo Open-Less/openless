@@ -1,5 +1,6 @@
 use super::*;
 mod lifecycle;
+mod refusals;
 const PEER: &str = "22222222-2222-4222-8222-222222222222";
 
 #[derive(Default)]
@@ -14,6 +15,8 @@ struct Object {
     fail_next_read: bool,
     failed_at: Option<std::time::Instant>,
     retry_delay: Option<std::time::Duration>,
+    reject_put: Option<u16>,
+    authorization: Option<String>,
 }
 
 impl Object {
@@ -30,7 +33,13 @@ impl Object {
                 .map(|(_, value)| value.trim())
         };
         let tag = self.tag();
-        let code = if header.starts_with("PROPFIND / ") {
+        let code = if self
+            .authorization
+            .as_deref()
+            .is_some_and(|expected| field("authorization") != Some(expected))
+        {
+            401
+        } else if header.starts_with("PROPFIND / ") {
             207
         } else if header.starts_with("DELETE /object.dat ") {
             self.bytes.clear();
@@ -58,7 +67,9 @@ impl Object {
             } else {
                 field("if-match") == Some(tag.as_str()) && field("if-none-match").is_none()
             };
-            if valid && !body.is_empty() {
+            if let Some(code) = self.reject_put {
+                code
+            } else if valid && !body.is_empty() {
                 self.bytes = body.to_vec();
                 self.commits += 1;
                 if std::mem::take(&mut self.fail_receipt) {
