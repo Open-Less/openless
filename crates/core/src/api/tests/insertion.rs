@@ -342,6 +342,7 @@ async fn a_failed_archive_only_offers_recovery_for_unacknowledged_pastes() {
         assert!(core.read_history_entry(&id.to_string()).is_err());
 
         let unknown = outcome == InsertOutcome::PasteSent;
+        assert_eq!(core.has_unsaved_dictation(id), unknown);
         assert_eq!(
             core.unsaved_dictation_text(id, true).as_deref(),
             unknown.then_some("synthetic raw text")
@@ -357,6 +358,7 @@ async fn a_failed_archive_only_offers_recovery_for_unacknowledged_pastes() {
         }).count();
         assert_eq!(offered, usize::from(unknown));
         let _ = core.delete_history(&id.to_string());
+        assert!(!core.has_unsaved_dictation(id));
         assert!(core.unsaved_dictation_text(id, false).is_none());
         core.shutdown().await.unwrap();
     }

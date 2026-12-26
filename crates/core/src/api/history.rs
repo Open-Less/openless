@@ -17,6 +17,11 @@ impl OpenLessBackend {
         self.history.read_entry(id)
     }
 
+    /// Check a recovery action without copying either transcript into the UI.
+    pub fn has_unsaved_dictation(&self, session: SessionId) -> bool {
+        self.input_history.recovery.contains(session)
+    }
+
     /// Explicit user recovery only. Never add a temporary result to the ordinary history read path.
     pub fn unsaved_dictation_text(&self, session: SessionId, original: bool) -> Option<String> {
         self.input_history.recovery.read(session, original)
