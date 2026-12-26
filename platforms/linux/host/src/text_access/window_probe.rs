@@ -5,6 +5,9 @@ use crate::active_window::{x11_focus, X11Focus};
 use std::sync::{atomic::Ordering, Arc};
 use std::time::{Duration, Instant};
 
+#[cfg(test)]
+mod xvfb;
+
 const IDLE: Duration = Duration::from_secs(1);
 const ATTEMPTS_MS: [u64; 3] = [4, 16, 48];
 const LIMIT: Duration = Duration::from_millis(80);

@@ -476,6 +476,18 @@ jobs:
       - name: Test and lint the Linux host and runtime contracts
         run: node scripts/cicd/cli.mjs check linux --contracts-only
 
+      - name: Verify missing and invalid window properties on a private X server
+        run: |
+          set -euo pipefail
+          sudo apt-get install -y --no-install-recommends xvfb xauth
+          unset WAYLAND_DISPLAY
+          xvfb-run -a --server-args='-screen 0 640x480x24 -noreset -nolisten tcp' \
+            env OPENLESS_PRIVATE_XVFB=1 cargo test --locked --lib \
+              --package openless-desktop-host --package openless-linux-host --package openless-linux-runtime \
+              -- text_access::window_probe::xvfb:: --ignored --nocapture --test-threads=1 \
+              | tee "$RUNNER_TEMP/x11-window-probe.log"
+          grep -F 'PASS X11 late PID, first WM publication, malformed properties and destroyed window' "$RUNNER_TEMP/x11-window-probe.log"
+
       - name: Verify legacy credential interoperability in a private wallet
         run: |
           sudo apt-get install -y --no-install-recommends gnome-keyring libsecret-tools libglib2.0-bin dbus-daemon
