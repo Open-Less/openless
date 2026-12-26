@@ -24,6 +24,10 @@ pub(in crate::api) fn insertion_failure_code(error: &BackendError) -> &'static s
         "insertOutcomeUnknown"
     } else if error.is_target_unavailable() {
         "insertTargetChanged"
+    } else if error.code == BackendErrorCode::PermissionDenied {
+        "insertAccessRequired"
+    } else if error.code == BackendErrorCode::Platform && error.message == "insert_clipboard_protected" {
+        "insertClipboardProtected"
     } else {
         "insertFailed"
     }

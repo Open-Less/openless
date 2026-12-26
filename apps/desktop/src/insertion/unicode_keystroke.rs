@@ -152,24 +152,7 @@ mod macos_impl {
             let kind = classify_mac_keystroke(ch, newline_mode);
             let mut end = ch.len_utf8();
             if kind == MacKeystroke::Unicode {
-                let run_end = remaining.find(['\r', '\n']).unwrap_or(remaining.len());
-                let run = &remaining[..run_end];
-                let mut units = 0;
-                end = 0;
-                for ch in run.chars() {
-                    if units + ch.len_utf16() > MAX_UNICODE_EVENT_UNITS {
-                        break;
-                    }
-                    units += ch.len_utf16();
-                    end += ch.len_utf8();
-                }
-                if &run[end..] == " " {
-                    let last = run[..end]
-                        .chars()
-                        .next_back()
-                        .expect("nonempty Unicode chunk");
-                    end -= last.len_utf8();
-                }
+                end = unicode_event_end(remaining);
             }
             let chunk = &remaining[..end];
             if let Err(e) = send(chunk, kind) {
@@ -193,6 +176,27 @@ mod macos_impl {
     }
 
     const MAX_UNICODE_EVENT_UNITS: usize = 20;
+
+    pub(super) fn unicode_event_end(remaining: &str) -> usize {
+        let mut units = 0;
+        let mut end = 0;
+        let mut previous = 0;
+        for ch in remaining.chars() {
+            if matches!(ch, '\r' | '\n') || units + ch.len_utf16() > MAX_UNICODE_EVENT_UNITS {
+                break;
+            }
+            previous = end;
+            units += ch.len_utf16();
+            end += ch.len_utf8();
+        }
+        // Keep a lone trailing space with its preceding scalar.
+        if let Some(rest) = remaining[end..].strip_prefix(' ') {
+            if rest.is_empty() || rest.starts_with(['\r', '\n']) {
+                return previous;
+            }
+        }
+        end
+    }
 
     fn partial_or_original(typed_chars: usize, source: TypeError) -> TypeError {
         if typed_chars == 0 {
@@ -907,6 +911,27 @@ pub(crate) use macos_impl::{
 #[cfg(test)]
 mod tests {
     use super::TypeError;
+
+    #[test]
+    fn long_unicode_runs_preserve_scalar_and_line_boundaries() {
+        use super::macos_impl::unicode_event_end;
+
+        let text = format!("{}尾🙂 \r\n", "界🙂a".repeat(10_000));
+        let mut rest = text.as_str();
+        while !rest.starts_with('\r') {
+            let end = unicode_event_end(rest);
+            let chunk = &rest[..end];
+            assert!((1..=20).contains(&chunk.encode_utf16().count()));
+            assert_ne!(chunk, " ");
+            rest = &rest[end..];
+        }
+        assert_eq!(rest, "\r\n");
+        for suffix in ["", "\r", "\n", "\r\n"] {
+            let line = format!("{}🙂 {suffix}", "a".repeat(18));
+            assert_eq!(unicode_event_end(&line), 18);
+            assert_eq!(unicode_event_end(&line[18..]), "🙂 ".len());
+        }
+    }
 
     #[test]
 

@@ -191,6 +191,11 @@ async fn insertion_failure_persists_generated_text_and_releases_the_session() {
         .expect_err("insertion must fail");
 
     assert_eq!(error.code, BackendErrorCode::Platform);
+    assert!(backend.replay_events_after(0).events.iter().any(|event| {
+        matches!(&event.kind, crate::BackendEventKind::DictationStateChanged(snapshot)
+            if snapshot.phase == DictationPhase::Failed
+                && snapshot.message.as_deref() == Some("insertFailed"))
+    }));
     let logs = crate::testing::logging::matching(&format!(
         "[insert-diagnostics] session_id={session_id} "
     ));

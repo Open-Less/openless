@@ -293,8 +293,11 @@ impl OpenLessBackend {
         let snapshot = state
             .session_mut(session_id)
             .expect("active session was checked");
+        let inserting = snapshot.phase == DictationPhase::Inserting;
         snapshot.phase = DictationPhase::Failed;
-        snapshot.message = Some(if error.is_empty_transcript() {
+        snapshot.message = Some(if inserting {
+            insertion_failure_code(error).to_string()
+        } else if error.is_empty_transcript() {
             "empty_transcript".to_string()
         } else if error.code == BackendErrorCode::InvalidState && error.is_target_unavailable() {
             "input_target_changed".to_string()

@@ -367,44 +367,60 @@ impl KeyboardDelivery {
         .is_ok()
     }
 
-    fn wait_for_receipt(&self) -> KeyboardDeliveryOutcome {
+    fn owns_keyboard_focus(&self) -> bool {
+        crate::selection::borrow_frozen_macos_target(&self.target, |lease| {
+            Ok(lease.owns_keyboard_focus())
+        })
+        .unwrap_or(false)
+    }
+
+    fn wait_for_receipt(&mut self, complete: bool, rollback: bool) -> KeyboardDeliveryOutcome {
         let started = Instant::now();
-        match self.progress.expected() {
-            DeliveryExpectation::NothingPosted => KeyboardDeliveryOutcome::Delivered,
+        let ops = LiveRollbackAxOps { delivery: self };
+        let mut echo = None;
+        let outcome = match self.progress.expected() {
+            DeliveryExpectation::NothingPosted => {
+                echo = self.progress.echo(&self.baseline, &ops, complete);
+                if echo.is_none() {
+                    return KeyboardDeliveryOutcome::Unavailable;
+                }
+                KeyboardDeliveryOutcome::Delivered
+            }
             DeliveryExpectation::Unavailable => KeyboardDeliveryOutcome::Unavailable,
-            DeliveryExpectation::Caret { start, expected } => wait_for_caret_delivery(
+            DeliveryExpectation::Caret { start, expected } => wait_for_echo_delivery(
                 start,
                 expected,
                 || {
-                    if crate::insertion::unicode_keystroke::is_secure_input_enabled() {
+                    if crate::insertion::unicode_keystroke::is_secure_input_enabled()
+                        || (!rollback && !self.owns_keyboard_focus())
+                        || (rollback && !self.verify_original_target(false))
+                    {
                         return None;
                     }
-                    // SAFETY: Only read the originally retained AX control here.
-                    let range = unsafe { copy_selected_range(self.element.as_ref()) }?;
+                    let range = ops.selected_range()?;
                     Some((caret_offset_from_location(range.location)?, range.length))
+                },
+                || {
+                    echo = self.progress.echo(&self.baseline, &ops, complete);
+                    echo.is_some()
                 },
                 || started.elapsed(),
                 || std::thread::sleep(Duration::from_millis(10)),
             ),
-        }
-    }
-
-    fn confirmed(&mut self, complete: bool) -> bool {
-        let ops = LiveRollbackAxOps { delivery: self };
-        let Some(echo) = self.progress.echo(&self.baseline, &ops, complete) else {
-            return false;
         };
-        self.progress.accept_echo(echo);
-        true
+        if outcome == KeyboardDeliveryOutcome::Delivered {
+            if !rollback && !self.owns_keyboard_focus() {
+                return KeyboardDeliveryOutcome::Unavailable;
+            }
+            if let Some(echo) = echo {
+                self.progress.accept_echo(echo);
+            }
+        }
+        outcome
     }
 
     pub(crate) fn is_ready_for_write(&mut self) -> bool {
-        self.wait_for_receipt() == KeyboardDeliveryOutcome::Delivered
-            && self.confirmed(false)
-            && crate::selection::borrow_frozen_macos_target(&self.target, |lease| {
-                Ok(lease.owns_keyboard_focus())
-            })
-            .unwrap_or(false)
+        self.wait_for_receipt(false, false) == KeyboardDeliveryOutcome::Delivered
     }
 
     pub(crate) fn record_posted(
@@ -423,12 +439,7 @@ impl KeyboardDelivery {
         if !self.progress.posted {
             return KeyboardDeliveryOutcome::Delivered;
         }
-        match self.wait_for_receipt() {
-            KeyboardDeliveryOutcome::Delivered if !self.confirmed(true) => {
-                KeyboardDeliveryOutcome::Unavailable
-            }
-            outcome => outcome,
-        }
+        self.wait_for_receipt(true, false)
     }
 
     pub(crate) fn abort_and_rollback(mut self) -> RollbackOutcome {
@@ -436,16 +447,13 @@ impl KeyboardDelivery {
             return RollbackOutcome::NothingToRollback;
         }
         let started = Instant::now();
-        let delivery_outcome = self.wait_for_receipt();
+        let delivery_outcome = self.wait_for_receipt(true, true);
         if delivery_outcome != KeyboardDeliveryOutcome::Delivered {
             log::info!(
                 "[insertion] skipping macOS streaming rollback: delivery_outcome={delivery_outcome:?} elapsed_ms={}",
                 started.elapsed().as_millis()
             );
             return RollbackOutcome::Skipped(RollbackSkipReason::DeliveryNotSettled);
-        }
-        if self.progress.soft_return && !self.confirmed(true) {
-            return RollbackOutcome::Skipped(RollbackSkipReason::DocumentModified);
         }
         let mut ops = LiveRollbackAxOps { delivery: &self };
         let outcome =
@@ -594,10 +602,11 @@ impl KeyboardDeliveryProgress {
     }
 }
 
-fn wait_for_caret_delivery(
+fn wait_for_echo_delivery(
     start: usize,
     expected: usize,
     mut read: impl FnMut() -> Option<(usize, isize)>,
+    mut confirmed: impl FnMut() -> bool,
     mut elapsed: impl FnMut() -> Duration,
     mut pause: impl FnMut(),
 ) -> KeyboardDeliveryOutcome {
@@ -621,8 +630,15 @@ fn wait_for_caret_delivery(
         if selected_length != 0 || offset < high_water || offset > expected {
             return KeyboardDeliveryOutcome::Unavailable;
         }
+        // AX can expose the new caret before the text. Retry reads only.
         if offset == expected {
-            return KeyboardDeliveryOutcome::Delivered;
+            let matched = confirmed();
+            if elapsed() >= DELIVERY_TOTAL_BUDGET {
+                return KeyboardDeliveryOutcome::TimedOut;
+            }
+            if matched {
+                return KeyboardDeliveryOutcome::Delivered;
+            }
         }
         if offset > high_water {
             high_water = offset;
