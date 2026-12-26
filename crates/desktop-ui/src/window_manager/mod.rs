@@ -210,6 +210,105 @@ pub(crate) fn open_popup_overlay<V: Render + 'static>(
     })
 }
 
+/// Checks whether a parked non-activating overlay matches the target display, logical stage
+/// size, and backing scale factor so reuse never introduces cross-monitor scaling glitches.
+#[cfg(any(target_os = "macos", test))]
+pub(crate) fn overlay_reusable(
+    parked_display: u32,
+    parked_size: Size<Pixels>,
+    parked_scale: f32,
+    target_display: u32,
+    target_size: Size<Pixels>,
+    target_scale: f32,
+) -> bool {
+    parked_display == target_display
+        && parked_size == target_size
+        && parked_scale.is_finite()
+        && target_scale.is_finite()
+        && parked_scale > 0.0
+        && (parked_scale - target_scale).abs() < 1e-3
+}
+
+/// Opens a recording-capsule popup. On macOS, defers native visibility until the first fresh
+/// frame is drawn and presented so default panel chrome or position never flashes on screen.
+#[cfg(target_os = "macos")]
+pub(crate) fn open_capsule_overlay<V: Render + 'static>(
+    display: DisplayId,
+    screen_work_area: Bounds<Pixels>,
+    desired_size: Size<Pixels>,
+    anchor: OverlayAnchor,
+    cx: &mut App,
+    build: impl FnOnce(&mut Window, &mut App) -> Entity<V>,
+) -> Result<ManagedOverlay<V>> {
+    let placed = place_popup_in_work_area(screen_work_area, desired_size, anchor);
+    let logical_size = placed.size;
+    let options = WindowOptions {
+        window_bounds: Some(WindowBounds::Windowed(placed)),
+        titlebar: None,
+        kind: WindowKind::PopUp,
+        focus: false,
+        show: false,
+        is_movable: false,
+        is_resizable: false,
+        is_minimizable: false,
+        display_id: Some(display),
+        window_background: WindowBackgroundAppearance::Transparent,
+        app_id: Some("OpenLess".into()),
+        ..Default::default()
+    };
+    let handle = cx.open_window(options, |window, cx| {
+        if !native::prepare_deferred_overlay(window, display, placed) {
+            native::prepare_overlay(window, display, logical_size, anchor, cx);
+        }
+        build(window, cx)
+    })?;
+    Ok(ManagedOverlay {
+        handle,
+        display,
+        logical_size,
+        anchor,
+    })
+}
+
+#[cfg(not(target_os = "macos"))]
+pub(crate) fn open_capsule_overlay<V: Render + 'static>(
+    display: DisplayId,
+    screen_work_area: Bounds<Pixels>,
+    desired_size: Size<Pixels>,
+    anchor: OverlayAnchor,
+    cx: &mut App,
+    build: impl FnOnce(&mut Window, &mut App) -> Entity<V>,
+) -> Result<ManagedOverlay<V>> {
+    open_popup_overlay(display, screen_work_area, desired_size, anchor, cx, build)
+}
+
+#[cfg(target_os = "macos")]
+pub(crate) fn display_scale(display: DisplayId) -> Option<f32> {
+    native::display_scale(display)
+}
+
+#[cfg(target_os = "macos")]
+pub(crate) fn prepare_reused_overlay(
+    window: &Window,
+    display: DisplayId,
+    screen_work_area: Bounds<Pixels>,
+    desired_size: Size<Pixels>,
+    anchor: OverlayAnchor,
+) -> bool {
+    let placed = place_popup_in_work_area(screen_work_area, desired_size, anchor);
+    native::prepare_deferred_overlay(window, display, placed)
+}
+
+#[cfg(target_os = "macos")]
+pub(crate) fn reveal_overlay(window: &Window) {
+    native::reveal_overlay(window);
+}
+
+#[cfg(target_os = "macos")]
+pub(crate) fn park_overlay(window: &Window) {
+    native::park_overlay(window);
+}
+
 fn attach_main_workspace(view: &Entity<Workspace>, window: &mut Window, cx: &mut App) {
     native::register_main_window(window, cx);
     let focus = view.read(cx).focus.clone();
@@ -435,5 +534,26 @@ impl<T: Render> ToolWindow<T> {
 
     pub(crate) fn dismiss(self, cx: &mut App) {
         let _ = self.handle.update(cx, |_, w, _| w.remove_window());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn overlay_reusable_requires_matching_display_size_and_scale() {
+        let s1 = size(px(460.0), px(172.0));
+        let s2 = size(px(560.0), px(188.0));
+
+        assert!(overlay_reusable(1, s1, 2.0, 1, s1, 2.0));
+        assert!(overlay_reusable(1, s1, 2.0, 1, s1, 2.0005));
+        assert!(!overlay_reusable(1, s1, 2.0, 2, s1, 2.0));
+        assert!(!overlay_reusable(1, s1, 2.0, 1, s2, 2.0));
+        assert!(!overlay_reusable(1, s1, 1.0, 1, s1, 2.0));
+        assert!(!overlay_reusable(1, s1, 1.25, 1, s1, 1.5));
+        assert!(!overlay_reusable(1, s1, 0.0, 1, s1, 0.0));
+        assert!(!overlay_reusable(1, s1, f32::NAN, 1, s1, 2.0));
+        assert!(!overlay_reusable(1, s1, 2.0, 1, s1, f32::INFINITY));
     }
 }
