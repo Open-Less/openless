@@ -16,7 +16,7 @@ pub(crate) use adapter::{build, build_local_store};
 pub use dto::*;
 pub(crate) use service::{EncryptedSyncService, SyncServiceConfig};
 
-pub const DEFAULT_SYNC_SERVICE_ORIGIN: &str = "https://apic.openless.top:9443";
+pub const DEFAULT_SYNC_SERVICE_ORIGIN: &str = "https://apic.openless.top:9444";
 pub(crate) const LIMITED_LOCAL_ROOT: &str = "encrypted-sync-limited-v1";
 
 #[derive(Debug, Clone)]

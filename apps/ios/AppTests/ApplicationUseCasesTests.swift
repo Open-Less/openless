@@ -954,7 +954,7 @@ nonisolated final class ApplicationUseCasesTests: XCTestCase {
         "remoteRevision": "9",
         "recoveryRequired": false,
         "hasCloudSnapshot": true,
-        "serviceOrigin": "https://apic.openless.top:9443",
+        "serviceOrigin": "https://apic.openless.top:9444",
         "consentVersion": "test-consent-v2",
         "currentConsentVersion": "test-consent-v2",
         "consentCurrent": true,
@@ -1001,7 +1001,7 @@ nonisolated final class ApplicationUseCasesTests: XCTestCase {
         "remoteRevision": "10",
         "recoveryRequired": false,
         "hasCloudSnapshot": true,
-        "serviceOrigin": "https://apic.openless.top:9443",
+        "serviceOrigin": "https://apic.openless.top:9444",
       ])
     }
     try await useCase.syncNow()
@@ -1467,7 +1467,7 @@ nonisolated final class ApplicationUseCasesTests: XCTestCase {
         "syncState": "disabled",
         "localGeneration": "1",
         "recoveryRequired": false,
-        "serviceOrigin": "https://apic.openless.top:9443",
+        "serviceOrigin": "https://apic.openless.top:9444",
       ])
     }
 
