@@ -350,7 +350,23 @@ export class ImeLiveController {
     this.render(this.raw,this.rows,`候选第 ${page+1} 页`);
   });}
   private pageRows(rows:LiveRow[],page:number,pages:number):LiveRow[]{if(page>0)rows.push({id:`page:${page-1}`,text:'‹ 上一页',revision:this.revision});if(page+1<pages)rows.push({id:`page:${page+1}`,text:'下一页 ›',revision:this.revision});return rows;}
-  candidateAction(row:LiveRow,action:string):void{if(this.blocked||row.id==='0'||row.id.includes(':'))return;this.sequence++;this.enqueue(async()=>{if(row.revision!==this.revision)return;await this.call('state',JSON.stringify((await this.capture()).state));await this.command({command:'candidate_action',revision:row.revision,candidate:row.id,action},true);});}
+  canActOnCandidate(row: LiveRow): boolean {
+    // The view owns a presentation copy, not the controller's row object.
+    return this.learning && !this.blocked && /^[1-9][0-9]*$/.test(row.id) && row.revision === this.revision &&
+      this.rows.some((r: LiveRow) => r.id === row.id && r.text === row.text && r.revision === row.revision);
+  }
+  candidateAction(row: LiveRow, action: string): void {
+    if (!['pin', 'unpin', 'lower', 'block'].includes(action) || !this.canActOnCandidate(row)) return;
+    const sequence = ++this.sequence;
+    this.enqueue(async () => {
+      if (sequence !== this.sequence || !this.canActOnCandidate(row)) return;
+      const snapshot = await this.capture();
+      if (sequence !== this.sequence || !this.canActOnCandidate(row)) return;
+      await this.call('state', JSON.stringify(snapshot.state));
+      if (sequence !== this.sequence || !this.canActOnCandidate(row)) return;
+      await this.command({command:'candidate_action',revision:row.revision,candidate:row.id,action},true);
+    });
+  }
   offerSuggestions(text:string):void{if(this.blocked||text.length>4096)return;this.enqueue(async()=>{
     if(this.raw)return;await this.refresh(await this.capture());const response=await this.command({command:'offer_suggestions',text});const event=response.events.find(e=>e.event==='suggestions');if(!event)return;
     this.rows=(event.suggestions||[]).map((s:SuggestionLabel,index:number)=>({id:`suggestion:${event.offer}:${index}`,text:s.label,revision:this.revision}));this.render(this.raw,this.rows,'一次性建议（仅本次输入）');

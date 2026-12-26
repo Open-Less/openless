@@ -783,7 +783,10 @@ class InputSession {
       if(text)actor.showClipboard(text,false);
     }).catch(()=>{imeStorage.setOrCreate('status','剪贴板读取未授权或不可用');});
   }
-  actorCandidateAction(row:LiveRow,action:string):void{if(this.liveRows.includes(row))this.live?.candidateAction(row,action);}
+  canActOnCandidate(row: LiveRow): boolean {
+    return !this.liveQuarantined && this.liveRows.includes(row) && this.live?.canActOnCandidate(row) === true;
+  }
+  actorCandidateAction(row:LiveRow,action:string):void{if(this.canActOnCandidate(row))this.live?.candidateAction(row,action);}
   actorDraftCursor(position:number):void{if(!this.liveQuarantined)this.live?.setDraftCursor(position);}
   /**
    * Move the pinyin caret without committing anything (Android

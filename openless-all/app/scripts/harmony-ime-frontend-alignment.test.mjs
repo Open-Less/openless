@@ -18,45 +18,6 @@ function method(name, source = panel, visibility = 'private ') {
   }
   return source.slice(start, end);
 }
-function probe() {
-  const calls = [];
-  const exports = {};
-  const source = `export class Probe {
-    spaceOwner=-1; spaceSliding=false; spaceX=0; spaceY=0; frontendEpoch=0;
-    spaceDrag=new FractionalDrag(); feedback=new GestureFeedback();
-    candidateScroller={fling:(_speed)=>{}};
-    candidateCancelled=false; candidatePress; candidateX=0; candidateY=0;
-    actorCandidateCancelled=false; actorCandidatePress; actorBlocked=false;
-    actorActive=false; actorEnabled=true; voiceHolding=false; deleteCancelled=false;
-    deleteSliding=false; deleteRepeated=false; deleteClearing=false;
-    invalidateKeyHold(){ calls.push(['invalidate']); }
-    cancelLetterPointer(){} stopInk(){}
-    handleKeyTouch(key,event){ calls.push(['hold',event.type]); }
-    ${['candidateTouch','chooseCandidate','candidateAccessibility','actorCandidateTouch','chooseActorCandidate','actorCandidateActions','spaceTouch','cancelFrontendTouch','deleteTouch','deleteClick'].map(name => method(name)).join('\n')}
-  }`;
-  vm.runInNewContext(ts.transpileModule(source, {
-    compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS },
-  }).outputText, { exports, calls, ...frontendPolicy,
-    TouchType: { Down:0, Move:1, Up:2, Cancel:3 },
-    AccessibilityAction: { ACCESSIBILITY_CLICK:1 },
-    AccessibilityActionInterceptResult: { ACTION_CONTINUE:0, ACTION_INTERCEPT:1 },
-    ActionSheet: { show: options => calls.push(['menu',options]) },
-    inputSession: {
-      beginDeletePress() {}, endDeletePress() {},
-      selectActorCandidate: row => calls.push(['actorSelect',row]),
-      actorCandidateAction: (row,action) => calls.push(['actorAction',row,action]),
-      selectCandidateHandle: handle => calls.push(['select',handle]),
-      moveCursor: step => calls.push(['cursor',step]),
-      actorMoveCursor: step => calls.push(['actorCursor',step]),
-      actorDeleteGesture: (...args) => calls.push(['delete',...args]),
-      actorClearField: () => calls.push(['clear']),
-      backspace: () => calls.push(['backspace']),
-    },
-  });
-  return { p:new exports.Probe(), calls };
-}
-const event = (type,x=0,y=0,id=7) => ({type,touches:type===2||type===3?[]:[{id,x,y}],changedTouches:[{id,x,y}]});
-
 test('exposure leases only append, never silently insert or reorder', () => {
   assert.deepEqual(Array.from(appendExposed(['A','B'], ['cloud','B','A','tail'])), ['A','B','cloud','tail']);
   assert.deepEqual(Array.from(appendExposed([], ['同词','同词'])), ['同词','同词'],'same text never collapses distinct local tokens');
@@ -98,73 +59,172 @@ test('feedback is once per semantic event and resets between gestures', () => {
   assert.equal(feedback.once('tap'),true); assert.equal(feedback.once('tap'),false);
   assert.equal(feedback.once('cursor'),true); feedback.reset(); assert.equal(feedback.once('tap'),true);
 });
-test('candidate UP uses DOWN handle, scroll/multitouch/Cancel cannot turn into taps', () => {
-  const {p,calls}=probe(); const a={token:'A'}, b={token:'B'};
-  p.candidateTouch(a,event(0)); p.chooseCandidate(b);
-  assert.equal(calls.find(c=>c[0]==='select')[1],a);
-  p.chooseCandidate(b); assert.equal(calls.filter(c=>c[0]==='select').length,1);
-  p.candidateTouch(a,event(0)); p.candidateTouch(a,event(1,12)); p.chooseCandidate(b);
-  p.candidateTouch(a,event(0)); p.candidateTouch(a,event(3)); p.chooseCandidate(b);
-  p.candidateTouch(a,event(0)); p.candidateTouch(a,{type:1,touches:[{id:7},{id:8}]}); p.chooseCandidate(b);
-  assert.equal(calls.filter(c=>c[0]==='select').length,1);
-  assert.equal(p.candidateAccessibility(b,1),1);
-  assert.equal(calls.filter(c=>c[0]==='select').length,2,'explicit accessible action does not depend on a physical DOWN');
-});
-test('actor click and long-press menu retain DOWN row and reject cancelled menu callbacks', () => {
-  const {p,calls}=probe(); const a={id:'1',text:'A',revision:'1'}, b={id:'2',text:'B',revision:'1'};
-  p.actorCandidateTouch(a,event(0)); p.chooseActorCandidate(b);
-  assert.equal(calls.find(c=>c[0]==='actorSelect')[1],a);
-  p.actorCandidateTouch(a,event(0)); p.actorCandidateActions(b);
-  const menu=calls.find(c=>c[0]==='menu')[1];
-  assert.equal(menu.title,'A'); p.chooseActorCandidate(b);
-  assert.equal(calls.filter(c=>c[0]==='actorSelect').length,1,'long press consumes tap');
-  p.cancelFrontendTouch(); menu.sheets[0].action();
-  assert.equal(calls.some(c=>c[0]==='actorAction'),false);
-});
-test('space drag anchors on recognition and retains fractional motion without an extra tap', () => {
-  const {p,calls}=probe();
-  p.spaceTouch('space:main',event(0)); p.spaceTouch('space:main',event(1,20));
-  assert.equal(calls.filter(c=>c[0]==='cursor').length,0);
-  for(let i=1;i<=28;i++)p.spaceTouch('space:main',event(1,20+i*0.5));
-  assert.deepEqual(calls.filter(c=>c[0]==='cursor'),[['cursor',4]]);
-  p.spaceTouch('space:main',event(2,34)); assert.equal(p.spaceSliding,true);
-  p.cancelFrontendTouch(); p.spaceTouch('space:main',event(1,100));
-  assert.equal(calls.filter(c=>c[0]==='cursor').length,1);
-  assert.equal(p.spaceOwner,-1); assert.equal(p.inkContext,undefined);
-});
-test('delete CANCEL and late repeat/UP never finalize a deletion', () => {
-  const {p,calls}=probe();
-  p.deleteTouch(event(0)); p.deleteTouch(event(1,-70)); p.deleteTouch(event(3));
-  p.deleteClick(true); p.deleteTouch(event(2,-70));
-  assert.equal(calls.some(c=>c[0]==='delete'&&c[2]===true),false);
-  assert.equal(calls.some(c=>c[0]==='backspace'),false);
-});
-test('unverified destructive gestures consume intent, including repeat and owner loss, without range edits', () => {
-  for (const [x,y] of [[-70,0],[0,-70],[70,0],[0,70]]) {
-    const {p,calls}=probe();
-    p.deleteTouch(event(0)); p.deleteTouch(event(1,x,y)); p.deleteTouch(event(2,x,y));
-    p.deleteClick(); p.deleteClick(true);
-    assert.equal(calls.some(c=>['delete','clear','backspace'].includes(c[0])),false);
+for(const live of [false,true]) test(`candidate UP uses DOWN identity; rejected touch cannot become a late click, live=${live}`,()=>{
+  for(const reason of ['tap','scroll','multi','cancel']) {
+    const {p,calls,send,offset,clock}=candidateProbe(live);
+    send(0);
+    if(reason==='scroll') {offset.xOffset=23;p.scrollMoved();}
+    if(reason==='multi') send(2,7,[7,8]);
+    if(reason==='cancel') send(3);
+    send(1); clock.now+=900; p.chooseFromClick(0,'你',2);
+    assert.deepEqual(calls,reason==='tap'?[live?'1':'你']:[],reason);
   }
-  const {p,calls}=probe();
-  p.deleteTouch(event(0)); p.deleteClick(true);
-  p.deleteTouch(event(1,-70)); p.deleteClick(true);
-  assert.equal(calls.filter(c=>c[0]==='backspace').length,1,'movement stops future repeats');
-  p.deleteTouch(event(0)); p.deleteTouch(event(1,0,0,8)); p.deleteClick();
-  assert.equal(calls.filter(c=>c[0]==='backspace').length,1,'missing owner cannot transfer to another pointer');
 });
-test('ordinary candidate callbacks need DOWN; accessibility remains an explicit identity path', () => {
-  const {p,calls}=probe(); const row={id:'1'}, handle={token:'A'};
-  p.chooseCandidate(handle); p.chooseActorCandidate(row);
-  assert.equal(calls.length,0);
-  p.candidateAccessibility(handle,1);
-  assert.equal(calls[0][1],handle);
+for (const scenario of ['cancel','replace','disabled','dismiss','epoch','unmount','lateClick','pin','unpin','lower','block'])
+test(`actor long-press consumes tap and validates DOWN row: ${scenario}`, async () => {
+  const {p,calls,send,session,clock}=candidateProbe(true);
+  const original=p.rows[0]; let menu,resolve,reject;
+  session.canActOnCandidate=()=>scenario!=='disabled';
+  session.actorCandidateAction=(row,action)=>calls.push([row,action]);
+  p.getUIContext=()=>({getPromptAction:()=>({showActionMenu:options=>{
+    menu=options; return new Promise((yes,no)=>{resolve=yes;reject=no});
+  }})});
+  send(0); p.downAt-=501; send(1); p.chooseFromClick(0,'你');
+  assert.deepEqual(calls,[]);
+  if(scenario==='disabled') return assert.equal(menu,undefined);
+  assert.equal(menu.title,'你');
+  assert.deepEqual(Array.from(menu.buttons,b=>b.text),['置顶','取消置顶','降低排序','屏蔽']);
+  if(scenario==='cancel') send(3,null,[]);
+  if(scenario==='replace') p.rows[0]={...original};
+  if(scenario==='epoch') clock.epoch++;
+  if(scenario==='unmount') p.aboutToDisappear();
+  if(scenario==='lateClick') { clock.now+=900; p.chooseFromClick(0,'你'); }
+  const index=['pin','unpin','lower','block'].indexOf(scenario);
+  if(['dismiss','lateClick'].includes(scenario)) reject(new Error('dismissed')); else resolve({index:Math.max(0,index)});
+  await new Promise(done=>setImmediate(done));
+  if(scenario==='lateClick') p.chooseFromClick(0,'你');
+  assert.deepEqual(calls,index<0?[]:[[original,scenario]]);
 });
-test('candidate owner loss cannot transfer to another single pointer', () => {
-  const {p,calls}=probe(); const row={id:'1'}, handle={token:'A'};
-  p.candidateTouch(handle,event(0)); p.candidateTouch(handle,event(1,0,0,8)); p.chooseCandidate(handle);
-  p.actorCandidateTouch(row,event(0)); p.actorCandidateTouch(row,event(2,0,0,8)); p.chooseActorCandidate(row);
-  assert.equal(calls.length,0);
+for (const live of [false,true]) for (const sign of [-1,1]) {
+  test(`space drag anchors on recognition and preserves fractional motion: live=${live}, sign=${sign}`,()=>{
+    const {cap,effects,session,timers}=fixture('空格');
+    cap.live=live;
+    session.moveCursor=step=>effects.push(['cursor',step]);
+    const send=(type,dx)=>cap.touch(keyEvent(type,1,20+sign*dx));
+    send(TouchType.Down,0);
+    const stale=[...timers.values()][0].fn;
+    send(TouchType.Move,20);
+    assert.equal(cap.sliding,true);
+    assert.equal(timers.size,0);
+    stale(); assert.deepEqual(effects,[]);
+    for(let i=1;i<=27;i++) send(TouchType.Move,20+i*0.5);
+    assert.deepEqual(effects,[]);
+    send(TouchType.Move,34);
+    const step=d=>live?['actorMoveCursor',d]:['cursor',d<0?3:4];
+    assert.deepEqual(effects,[step(sign)]);
+    send(TouchType.Move,20);
+    send(TouchType.Up,20); send(TouchType.Move,100);
+    assert.equal(cap.pointer,-1); assert.equal(cap.sliding,false);
+    assert.deepEqual(effects,[step(sign),step(-sign)]);
+    send(TouchType.Down,0); send(TouchType.Move,20); send(TouchType.Cancel,20);
+    send(TouchType.Move,100); send(TouchType.Up,100);
+    assert.deepEqual(effects,[step(sign),step(-sign)]);
+  });
+}
+import { TouchType, event as keyEvent, fixture } from './harmony-ime-key-fixture.mjs';
+test('current: delete CANCEL and late repeat/UP never finalize a deletion', () => {
+  const {cap,timers,effects}=fixture('⌫');
+  cap.touch(keyEvent(TouchType.Down));
+  const stale=[...timers.values()][0].fn;
+  cap.touch(keyEvent(TouchType.Move,1,-50));
+  cap.touch(keyEvent(TouchType.Cancel)); stale(); cap.touch(keyEvent(TouchType.Up,1,-50));
+  assert.deepEqual(effects,[['beginDeletePress'],['endDeletePress']]);
+});
+for (const [dx,dy] of [[-70,0],[0,-70],[70,0],[0,70]]) {
+  test(`current: unverified delete movement ${dx},${dy} never edits`,()=>{
+    for(const phase of [TouchType.Move,TouchType.Up]) {
+      const {cap,timers,effects,sandbox}=fixture('⌫');
+      sandbox.stateFlags.set('editorVerified',false);
+      cap.touch(keyEvent(TouchType.Down)); const stale=[...timers.values()][0].fn;
+      cap.touch(keyEvent(phase,1,20+dx,20+dy)); stale(); cap.touch(keyEvent(TouchType.Up,1,20+dx,20+dy));
+      assert.deepEqual(effects,[['beginDeletePress'],['endDeletePress']]);
+    }
+  });
+}
+test('current: movement stops repeat and a foreign pointer cannot inherit delete',()=>{
+  const {cap,timers,effects,fire}=fixture('⌫');
+  cap.touch(keyEvent(TouchType.Down)); fire(); const repeat=[...timers.values()][0].fn;
+  cap.touch(keyEvent(TouchType.Move,1,-50)); repeat(); cap.touch(keyEvent(TouchType.Up,1,-50));
+  cap.touch(keyEvent(TouchType.Down)); const stale=[...timers.values()][0].fn;
+  cap.touch(keyEvent(TouchType.Move,8)); stale(); cap.touch(keyEvent(TouchType.Up));
+  assert.deepEqual(effects,[['beginDeletePress'],['backspace',true],['endDeletePress'],['beginDeletePress'],['endDeletePress']]);
+});
+
+for(const live of [false,true]) test(`touch click needs DOWN; non-touch activation checks current label, live=${live}`,()=>{
+  const {p,calls}=candidateProbe(live);
+  p.chooseFromClick(0,'你',2);
+  p.chooseFromClick(0,'旧',0);
+  assert.deepEqual(calls,[]);
+  assert.equal(p.accessibleChoice(2,0,'你'),0);
+  assert.deepEqual(calls,[]);
+  assert.equal(p.accessibleChoice(1,0,'你'),1);
+  assert.deepEqual(calls,[live?'1':'你']);
+});
+function candidateProbe(live) {
+  const header=imeComponent('ImeHeaderBar'), calls=[], exports={};
+  const methods=['baseLabels','clearPressIdentity','choose','removeActive','touch','trackTouch','scrollMoved','chooseFromClick','accessibleChoice'];
+  const source=`export class Chips { menuGeneration=0; ${method('aboutToDisappear',header,'')} ${method('candidateMenu',header,'private async ')} ${methods.map(name=>method(name,header)).join('\n')} }`;
+  const clock={now:10000,epoch:4};
+  const session={actorCandidateLabel:r=>r.text,selectActorCandidate:r=>calls.push(r.id),selectCandidate:(_i,t)=>calls.push(t)};
+  const rows=[{id:'1',text:'你'}], offset={xOffset:0,yOffset:0};
+  vm.runInNewContext(ts.transpileModule(source,{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.CommonJS}}).outputText,
+    {exports,session,AccessibilityAction:{ACCESSIBILITY_CLICK:1},AccessibilityActionInterceptResult:{ACTION_CONTINUE:0,ACTION_INTERCEPT:1},
+      SourceType:{TouchScreen:2},Date:{now:()=>clock.now},imeStorage:{get:key=>key==='actorRows'?rows:key==='touchEpoch'?clock.epoch:undefined},TouchType:{Down:0,Up:1,Move:2,Cancel:3}});
+  const p=Object.assign(new exports.Chips(),{live,chinese:true,rows,words:['你'],activeIds:[],downId:-1,
+    chosenAt:0,suppressedClickAt:0,stripScroller:{currentOffset:()=>offset}});
+  const send=(type,id=7,ids=[id])=>{
+    const point=id=>({id,x:1,y:1});
+    const e={type,changedTouches:id===null?[]:[point(id)],touches:ids.map(point)};
+    p.touch(e,0,'你'); p.trackTouch(e);
+  };
+  return {p,calls,send,offset,session,clock};
+}
+for(const live of [true,false]) test(`candidate ignores UP after editor epoch changes, live=${live}`,()=>{
+  const {p,calls,send,clock}=candidateProbe(live);
+  send(0); clock.epoch++; send(1); p.chooseFromClick(0,'你');
+  assert.deepEqual(calls,[]);
+  send(0); send(1); assert.deepEqual(calls,[live?'1':'你']);
+});
+for(const live of [false,true]) for(const [reason,args] of [
+  ['foreign up',[1,8]],['foreign move',[2,8]],['empty cancel',[3,null,[]]],['second contact',[2,7,[7,8]]]
+]) test(`candidate owner loss: ${reason}, live=${live}`,()=>{
+  const {p,calls,send}=candidateProbe(live);
+  send(0); send(...args); send(1); p.chooseFromClick(0,'你');
+  assert.deepEqual(calls,[]);
+  send(0,9); send(1,9); p.chooseFromClick(0,'你');
+  assert.deepEqual(calls,[live?'1':'你']);
+});
+for(const live of [false,true]) test(`current candidate rejects replacement before UP, live=${live}`,()=>{
+  const {p,calls,send}=candidateProbe(live);
+  send(0);
+  if(live) p.rows[0]={id:'2',text:'你'};
+  else p.words=['妳'];
+  send(1); p.chooseFromClick(0,'你');
+  assert.deepEqual(calls,[]);
+  p.words=['你']; send(0); send(1); p.chooseFromClick(0,'你');
+  assert.deepEqual(calls,[live?'2':'你']);
+});
+for(const live of [false,true]) test(`candidate rejects same label after source switch, live=${live}`,()=>{
+  const {p,calls,send}=candidateProbe(live);
+  send(0); p.live=!live; send(1); p.chooseFromClick(0,'你');
+  assert.deepEqual(calls,[]);
+  send(0); send(1); p.chooseFromClick(0,'你');
+  assert.deepEqual(calls,[live?'你':'1']);
+});
+test('appending live candidates preserves the pressed row',()=>{
+  const {p,calls,send}=candidateProbe(true);
+  send(0); p.rows.push({id:'2',text:'你'}); send(1); p.chooseFromClick(0,'你');
+  assert.deepEqual(calls,['1']);
+});
+test('current chip scroll takeover suppresses its synthesized click',()=>{
+  const {p,calls,send,offset}=candidateProbe(false);
+  send(0); offset.xOffset=25; p.scrollMoved(); send(1); p.chooseFromClick(0,'你');
+  assert.deepEqual(calls,[]);
+});
+test('candidate chips bind click and touch to the same item',()=>{
+  const header=imeComponent('ImeHeaderBar');
+  assert.equal((header.match(/\.onTouch\(\(e: TouchEvent\) => this\.touch\(e, item\.index, item\.text\)\)/g)??[]).length,3);
+  assert.equal((header.match(/\.onClick\(\(e: ClickEvent\) => this\.chooseFromClick\(item\.index, item\.text, e\.source\)\)/g)??[]).length,3);
 });
 test('memory trim executes cache release while preserving exposure and the current decoder', () => {
   const session=readFileSync(new URL('ets/inputmethod/InputSession.ets',root),'utf8');
@@ -195,15 +255,32 @@ test('memory pressure is wired to bounded frontend release without retiring the 
   assert.ok(panel.includes('context.postFrameCallback(new ImePresentationFrame(apply))'));
   assert.ok(panel.includes('inputSession.unbindPresentationFrame()'));
 });
-test('semantic theme resolves every native token in both appearances; handwriting is lazy', () => {
+test('semantic theme resolves every native token exactly once in both appearances', () => {
   const theme=readFileSync(new URL('ets/inputmethod/ImeTheme.ets',root),'utf8');
   const names=[...theme.matchAll(/\$r\('app\.color\.([^']+)'\)/g)].map(m=>m[1]);
-  assert.equal(names.length,22);
+  assert.ok(names.length >= 24);
+  assert.equal(new Set(names).size,names.length);
+  assert.equal(names.length,theme.match(/static readonly \w+: Resource/g).length);
   for(const mode of ['base','dark']) {
     const colors=JSON.parse(readFileSync(new URL(`resources/${mode}/element/color.json`,root),'utf8')).color;
-    for(const name of names) assert.ok(colors.some(c=>c.name===name),`${mode}:${name}`);
+    for(const name of names) assert.equal(colors.filter(c=>c.name===name).length,1,`${mode}:${name}`);
   }
-  assert.ok(panel.includes('private inkContext?: CanvasRenderingContext2D;'));
-  assert.ok(method('cancelFrontendTouch').includes('this.inkContext = undefined'));
-  assert.ok(panel.includes('Scroll(this.candidateScroller)'),'native vp scrolling retains subpixel offsets without JS truncation');
+});
+const imeComponent = name => readFileSync(new URL(`ets/components/ime/${name}.ets`,root),'utf8');
+test('handwriting owns its canvas and clears timers and strokes on unmount', () => {
+  const ink=imeComponent('ImeInk'), letters=imeComponent('ImeQwertyKeyboard');
+  assert.doesNotMatch(panel+letters+imeComponent('ImeFunctionPanels'),/new CanvasRenderingContext2D/);
+  assert.match(panel,/this.keyboard === '手写' && this.zh\)\) \{\s*ImeFunctionPanels\(/);
+  assert.match(imeComponent('ImeFunctionPanels'),/else \{ ImeInk\(/);
+  assert.equal((letters.match(/'OverlayHandwriting' && this.pro && session.actorProConfig\(\).handwriting\) \{\s*ImeInk\(/g)??[]).length,2);
+  assert.match(ink,/private ctx: CanvasRenderingContext2D = new CanvasRenderingContext2D/);
+  assert.match(ink,/aboutToDisappear\(\): void \{\s*this.alive = false\s*this.clear\(\)\s*this.releaseStroke\(\)/);
+  assert.match(ink,/private clear\(\): void \{\s*clearTimeout\(this.timer\)\s*this.clearInk\(\)/);
+  assert.match(ink,/private clearInk\(\)[^}]*clearTimeout\(this.fadeTimer\)[^}]*this.ctx.clearRect[^}]*this.strokes = \[\]/);
+});
+test('candidate strip and expanded panel use distinct native scroll controllers', () => {
+  const header=imeComponent('ImeHeaderBar');
+  assert.ok(header.includes('Scroll(this.expanded ? this.scroller : this.stripScroller)'));
+  assert.ok(header.includes('.onDidScroll(() => this.scrollMoved())'));
+  assert.ok(header.includes('this.stripScroller.scrollTo({ xOffset: 0, yOffset: 0 })'));
 });

@@ -73,6 +73,11 @@ struct Candidates {
   // cleared on every terminal path (up, cancel, drag, multi-touch end,
   // scroll takeover, resetStrip) so no candidate text survives a press.
   private downCandidateText: string = ''
+  private downLive: boolean = false
+  private downRow?: LiveRow
+  private menuGeneration: number = 0
+  private pendingMenu?: number
+  private pressEpoch: number = 0
   // One-shot rejection armed when a press's identity no longer matches the
   // current list (or the round was cancelled); consumed by the next
   // chooseFromClick so the synthesized click cannot select the stale chip.
@@ -97,6 +102,8 @@ struct Candidates {
   private clearPressIdentity(): void {
     this.pressedIndex = -1
     this.downCandidateText = ''
+    this.downLive = false
+    this.downRow = undefined
   }
   private isHanText(text: string): boolean {
     // Unified_Ideograph, not a contiguous block range: 0x3400-0x9FFF also
@@ -151,6 +158,7 @@ struct Candidates {
     return out
   }
   private resetStrip(): void {
+    this.menuGeneration++
     this.downId = -1
     this.activeIds = []
     this.roundCancelled = false
@@ -226,8 +234,52 @@ struct Candidates {
   private removeActive(id: number): void {
     this.activeIds = this.activeIds.filter((active: number) => active !== id)
   }
+  aboutToDisappear(): void {
+    this.menuGeneration++
+  }
+  private async candidateMenu(row: LiveRow, index: number, title: string): Promise<void> {
+    const token = ++this.menuGeneration
+    const epoch = this.pressEpoch
+    if (epoch !== (imeStorage.get<number>('touchEpoch') ?? 0) || !session.canActOnCandidate(row)) return
+    this.pendingMenu = token
+    try {
+      const result = await this.getUIContext().getPromptAction().showActionMenu({
+        title: title,
+        buttons: [{ text: '置顶', color: '#2563EB' }, { text: '取消置顶', color: '#2563EB' },
+          { text: '降低排序', color: '#2563EB' }, { text: '屏蔽', color: '#D92D20' }]
+      })
+      const actions = ['pin', 'unpin', 'lower', 'block']
+      if (token !== this.menuGeneration || !this.live || epoch !== (imeStorage.get<number>('touchEpoch') ?? 0) ||
+        imeStorage.get<LiveRow[]>('actorRows')?.[index] !== row || session.actorCandidateLabel(row) !== title ||
+        !session.canActOnCandidate(row) || !actions[result.index]) return
+      session.actorCandidateAction(row, actions[result.index])
+    } catch (_) { /* Dismissal must not fall through to a normal selection. */ }
+    finally {
+      if (this.pendingMenu === token) {
+        this.pendingMenu = undefined
+        if (token === this.menuGeneration) this.suppressedClickAt = Date.now()
+      }
+    }
+  }
   private touch(e: TouchEvent, i: number, text: string): void {
+    if (e.type === TouchType.Down || e.type === TouchType.Cancel) this.menuGeneration++
     const p = e.changedTouches[0]
+    // A Scroll takeover can leave only a foreign pointer or an empty Cancel.
+    // Retire the owner before a late Up or a synthetic click can select.
+    const contactCount = e.touches?.length ?? 0
+    if ((!p && e.type === TouchType.Cancel) ||
+      (this.downId >= 0 && (e.type === TouchType.Move || e.type === TouchType.Up) &&
+        (!p || p.id !== this.downId || contactCount > 1 || e.changedTouches.length > 1))) {
+      this.downId = -1
+      this.activeIds = []
+      this.roundCancelled = false
+      this.dragged = false
+      this.pressRejected = true
+      this.pressRejectedAt = Date.now()
+      this.suppressedClickAt = this.pressRejectedAt
+      this.clearPressIdentity()
+      return
+    }
     if (!p) return
     if (e.type === TouchType.Down) {
       // A dragged round whose only finger has already lifted (the chip
@@ -235,7 +287,7 @@ struct Candidates {
       // finger landing while the first is still tracked is multi-touch.
       const staleRound = this.dragged && !this.roundCancelled && this.downId >= 0 && p.id !== this.downId &&
         this.activeIds.length === 0
-      const multi = e.changedTouches.length > 1 ||
+      const multi = contactCount > 1 || e.changedTouches.length > 1 ||
         (this.downId >= 0 && p.id !== this.downId && !staleRound) ||
         (this.roundCancelled && this.activeIds.length > 0 && Date.now() - this.suppressedClickAt <= 400)
       if (multi) {
@@ -261,10 +313,14 @@ struct Candidates {
       this.downX = p.x
       this.downY = p.y
       this.downAt = Date.now()
+      this.pressEpoch = imeStorage.get<number>('touchEpoch') ?? 0
       this.dragged = false
       this.pressRejected = false
       this.pressedIndex = i
       this.downCandidateText = this.baseLabels()[i] ?? text
+      this.downLive = this.live
+      // Compare the same storage objects used by choose, not UI wrappers.
+      this.downRow = this.live ? imeStorage.get<LiveRow[]>('actorRows')?.[i] : undefined
       const activeScroller = this.expanded && this.scroller ? this.scroller : this.stripScroller
       const offset = activeScroller.currentOffset()
       this.downScrollX = offset.xOffset
@@ -296,8 +352,12 @@ struct Candidates {
       this.dragged = false
       const pressed = this.pressedIndex
       const pressedText = this.downCandidateText
+      const heldRow = this.downRow
+      const sourceChanged = this.pressEpoch !== (imeStorage.get<number>('touchEpoch') ?? 0) ||
+        this.downLive !== this.live || (this.live &&
+        (!this.downRow || this.downRow !== imeStorage.get<LiveRow[]>('actorRows')?.[pressed]))
       this.clearPressIdentity()
-      if (dragged) {
+      if (dragged || sourceChanged) {
         this.suppressedClickAt = Date.now()
         this.pressRejected = true
         this.pressRejectedAt = Date.now()
@@ -312,6 +372,13 @@ struct Candidates {
         this.suppressedClickAt = Date.now()
         this.pressRejected = true
         this.pressRejectedAt = Date.now()
+        return
+      }
+      if (heldRow && Date.now() - this.downAt >= 500) {
+        this.pressRejected = true
+        this.suppressedClickAt = Date.now()
+        this.pressRejectedAt = this.suppressedClickAt
+        this.candidateMenu(heldRow, i, text)
         return
       }
       this.choose(i, text)
@@ -374,7 +441,17 @@ struct Candidates {
   // such path refreshes suppressedClickAt as it goes, so the timestamp
   // alone gates the synthesized click; accessibility (non-touch)
   // activation outside that short window still selects.
-  private chooseFromClick(i: number, text: string): void {
+  private accessibleChoice(action: AccessibilityAction, i: number, text: string): AccessibilityActionInterceptResult {
+    if (action !== AccessibilityAction.ACCESSIBILITY_CLICK) return AccessibilityActionInterceptResult.ACTION_CONTINUE
+    this.chooseFromClick(i, text)
+    return AccessibilityActionInterceptResult.ACTION_INTERCEPT
+  }
+  private chooseFromClick(i: number, text: string, source?: SourceType): void {
+    // Touch Up already owns selection. A delayed synthesized click has no
+    // press identity, even after the normal debounce window has expired.
+    if (source !== undefined && source === SourceType.TouchScreen) return
+    if (this.downId >= 0 || this.baseLabels()[i] !== text) return
+    if (this.pendingMenu !== undefined && this.pendingMenu === this.menuGeneration) return
     // Consume a one-shot press rejection first: the click synthesized by
     // the rejected/cancelled press must not select. A stale flag whose
     // synthesized click never arrived expires with the same 400ms window
@@ -414,7 +491,8 @@ struct Candidates {
   @Builder chip(item: CandidateItem) {
     Text(item.text).fontSize(`${this.fontVp()}vp`).fontColor(item.index === 0 ? ImeTheme.blue : ImeTheme.label)
       .textAlign(TextAlign.Center).accessibilityText(item.text)
-      .onClick(() => this.chooseFromClick(item.index, item.text))
+      .onClick((e: ClickEvent) => this.chooseFromClick(item.index, item.text, e.source))
+      .onAccessibilityActionIntercept((a: AccessibilityAction) => this.accessibleChoice(a, item.index, item.text))
       .onTouch((e: TouchEvent) => this.touch(e, item.index, item.text))
       .height(34).width(this.chipWidth(item)).flexShrink(0).padding({ left: 10, right: 10 })
       .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
@@ -434,7 +512,8 @@ struct Candidates {
           Text(item.text).fontSize(`${this.fontVp()}vp`).fontColor(item.index === 0 ? ImeTheme.blue : ImeTheme.label)
             .backgroundColor(item.index === 0 ? ImeTheme.elevated : Color.Transparent).borderRadius(8)
             .textAlign(TextAlign.Center).accessibilityText(item.text)
-            .onClick(() => this.chooseFromClick(item.index, item.text))
+            .onClick((e: ClickEvent) => this.chooseFromClick(item.index, item.text, e.source))
+            .onAccessibilityActionIntercept((a: AccessibilityAction) => this.accessibleChoice(a, item.index, item.text))
             .onTouch((e: TouchEvent) => this.touch(e, item.index, item.text))
             .width('100%').constraintSize({ minHeight: 46 })
             .maxLines(3).textOverflow({ overflow: TextOverflow.Clip })
@@ -443,7 +522,8 @@ struct Candidates {
           Text(item.text).fontSize(`${this.fontVp()}vp`).fontColor(item.index === 0 ? ImeTheme.blue : ImeTheme.label)
             .backgroundColor(item.index === 0 ? ImeTheme.elevated : Color.Transparent).borderRadius(8)
             .textAlign(TextAlign.Center).accessibilityText(item.text)
-            .onClick(() => this.chooseFromClick(item.index, item.text))
+            .onClick((e: ClickEvent) => this.chooseFromClick(item.index, item.text, e.source))
+            .onAccessibilityActionIntercept((a: AccessibilityAction) => this.accessibleChoice(a, item.index, item.text))
             .onTouch((e: TouchEvent) => this.touch(e, item.index, item.text))
             .width(this.cell()).height(46).padding({ left: 5, right: 5 })
             .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })

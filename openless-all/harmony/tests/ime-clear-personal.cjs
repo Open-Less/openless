@@ -129,6 +129,21 @@ function assertFailure(env, dispatched) {
 }
 
 async function main() {
+  for (const scenario of ['disabled', 'prediction', 'stale', 'replaced', 'unknown', 'valid']) {
+    await check('candidate preference: ' + scenario, async () => {
+      const { controller: c, commands } = makeEnv(() => ({}));
+      c.learning = scenario !== 'disabled';
+      c.revision = '8';
+      const row = { id: scenario === 'prediction' ? 'prediction' : '1', text: '你', revision: '8' };
+      c.rows = [row];
+      const presentation = { ...row };
+      if (scenario === 'stale') presentation.revision = '7';
+      c.candidateAction(presentation, scenario === 'unknown' ? 'other' : 'pin');
+      if (scenario === 'replaced') c.rows = [{ ...row, text: '妳' }];
+      await flush();
+      assert.deepEqual(commands, scenario === 'valid' ? ['candidate_action'] : []);
+    });
+  }
   // Normal path unchanged: all four clears acknowledged -> success hint,
   // samples dropped, exact original command order, nothing new dispatched.
   await check('ok-success-path-unchanged', async () => {

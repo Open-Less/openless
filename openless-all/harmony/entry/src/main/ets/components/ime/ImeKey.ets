@@ -723,7 +723,8 @@ export struct ImeKey {
       session.endDeletePress()
     }
     if (this.deleteSteps >= 0) {
-      if (!cancel && this.deleteSteps > 0 && this.live && this.owner === session.bindingVersion()) {
+      if (!cancel && this.deleteSteps > 0 && this.live && imeStorage.get<boolean>('editorVerified') === true &&
+        this.owner === session.bindingVersion()) {
         session.actorDeleteGesture(this.deleteSteps, true, false)
       }
       this.deleteSteps = -1
@@ -782,7 +783,23 @@ export struct ImeKey {
       return
     }
     const point = e.changedTouches.find((p: TouchObject) => e.type === TouchType.Down || p.id === this.pointer)
-    if (!point) return
+    if (!point) {
+      if (this.pressed && this.label === '⌫') this.finish(true)
+      return
+    }
+    if (this.pressed && this.label === '⌫' && (e.type === TouchType.Move || e.type === TouchType.Up)) {
+      const x = point.windowX - this.startX
+      const y = point.windowY - this.start
+      // A swipe can only finish a recognized, verified left drag. In
+      // particular, a displaced Up alone must never become a backspace.
+      if ((this.deleteSteps >= 0 && (x > -20 || y > 48)) ||
+        (Math.abs(x) >= 20 && (x > 0 || !this.live || this.consumed ||
+          imeStorage.get<boolean>('editorVerified') !== true ||
+          (e.type === TouchType.Up && this.deleteSteps < 0)))) {
+        this.finish(true)
+        return
+      }
+    }
     // A vertical escape before hold recognition cancels the tap as well as
     // the timer. Up may be the first event carrying the final displacement.
     if ((e.type === TouchType.Move || e.type === TouchType.Up) && this.pressed &&
@@ -832,9 +849,17 @@ export struct ImeKey {
         this.dragging = true
         this.consumed = true
         this.sliding = true
+        this.disarmHold()
+        // A single step at recognition is just the drag threshold. Preserve
+        // multi-step motion when the system coalesces a fast swipe.
+        if (Math.abs(dx) < 2 * 14) {
+          this.startX = point.windowX
+          return
+        }
       }
       if (this.dragging) {
         const steps = Math.trunc(dx / 14)
+        if (steps === 0) return
         this.startX += steps * 14
         if (this.live) session.actorMoveCursor(steps)
         else for (let i = 0; i < Math.min(16, Math.abs(steps)); i++) session.moveCursor(steps < 0 ? 3 : 4)
