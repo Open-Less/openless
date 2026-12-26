@@ -258,13 +258,27 @@ call update_setting_fields <<'SETTINGS' >/dev/null
 SETTINGS
 
 check_history() {
-  python3 - "$1" <<'CHECK'
-import json, sys
+  python3 - "$1" "$app" <<'CHECK'
+import json, subprocess, sys, time
 from pathlib import Path
 
 n = int(sys.argv[1])
-entries = json.loads(Path("history.json").read_text())
-assert len(entries) == n
+# Idle releases capture before the terminal history write has committed.
+deadline = time.monotonic() + 10
+while True:
+    raw = subprocess.check_output(
+        [sys.argv[2], "ctl", "config", "call", "list_history"], input=b"{}", timeout=6
+    )
+    Path("history.json").write_bytes(raw)
+    entries = json.loads(raw)
+    recording = any(entry.get("errorCode") == "recording" for entry in entries)
+    if len(entries) >= n and not recording:
+        break
+    if time.monotonic() >= deadline:
+        raise AssertionError(f"history did not settle: expected {n}, got {len(entries)}, recording={recording}")
+    time.sleep(0.1)
+assert len(entries) == n, (n, len(entries))
+assert len({entry["id"] for entry in entries}) == n, "duplicate history session"
 for i, entry in enumerate(reversed(entries), 1):
     answer = Path(f"answer{i}").read_text()
     assert entry["finalText"] == answer, f"history changed transcript {i}"
@@ -321,7 +335,6 @@ for round in 1 2 3 4 5; do
     if cmp -s "expected$round" editor; then break; fi
     sleep .1
   done
-  call list_history <<<'{}' >history.json
   check_history "$round"
   cmp "expected$round" editor
   test "$(cat requests)" = "$round"
@@ -360,11 +373,6 @@ for round in 6 7; do
   sleep .55
   xdotool keyup F9
   wait_phase Idle
-  for i in {1..100}; do
-    call list_history <<<'{}' >history.json
-    if python3 -c 'import sys,json;sys.exit(len(json.load(open("history.json")))!=int(sys.argv[1]))' "$round"; then break; fi
-    sleep .1
-  done
   check_history "$round"
   test "$(xdotool getactivewindow)" = "$expected_window"
   test "$(xclip -o -selection clipboard)" = "clipboard sentinel"
@@ -380,6 +388,8 @@ wait "$pid"
 pid=$!
 wait_phase Idle
 check_no_restore
+check_history 7
+echo "PASS seven distinct, settled dictation records survived restart"
 timeout 6 "$app" ctl quit
 wait "$pid"
 echo "PASS text access requires a grant and preserves both enable and disable across restart"
