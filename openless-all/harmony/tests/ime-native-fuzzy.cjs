@@ -1,0 +1,101 @@
+'use strict';
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const ts = require('typescript');
+function load(name) {
+  const source = fs.readFileSync(path.join(__dirname, '../entry/src/main/ets/inputmethod', name), 'utf8');
+  const exports = {};
+  const options = { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020 };
+  new Function('exports', ts.transpileModule(source, { compilerOptions: options }).outputText)(exports);
+  return exports;
+}
+const { nativeFuzzySyllables: variants, FUZZY_GROUP_IDS: ids } = load('ImeFuzzyPinyin.ts');
+const { pinyinComplete: complete, pinyinSyllables } = load('PinyinSyllables.ets');
+for (const [id, a, b] of [
+  ['zcs', 'zi', 'zhi'], ['zcs', 'ci', 'chi'], ['zcs', 'si', 'shi'],
+  ['nl', 'na', 'la'], ['fh', 'fa', 'ha'], ['rl', 'ran', 'lan'],
+  ['ang', 'xian', 'xiang'], ['ang', 'guan', 'guang'], ['eng', 'fen', 'feng'], ['ing', 'jin', 'jing']
+]) {
+  assert.deepEqual(variants(a, [id], complete), [b]);
+  assert.deepEqual(variants(b, [id], complete), [a]);
+  assert(!variants(a, ids.filter(g => g !== id), complete).includes(b));
+}
+for (const raw of ['', 'n', 'nihao', "xi'an", 'Liu', 'li2', 'tian\n', 'tiang']) {
+  assert.deepEqual(variants(raw, ids, complete), []);
+}
+let checks = 0;
+for (const raw of pinyinSyllables()) {
+  const singles = ids.map(id => variants(raw, [id], complete));
+  for (let mask = 0; mask < 1 << ids.length; mask++) {
+    const enabled = (_, i) => mask & (1 << i);
+    const groups = ids.filter(enabled);
+    const rows = variants(raw, groups, complete);
+    assert.deepEqual(rows, singles.filter(enabled).flat());
+    assert(rows.length <= 3 && rows.length === new Set(rows).size);
+    for (const row of rows) {
+      assert(row !== raw && complete(row));
+      assert(variants(row, groups, complete).includes(raw));
+    }
+    checks++;
+  }
+}
+console.log('PASS syllable/group combinations:', checks);
+const { NativePinyin } = load('NativePinyin.ts');
+async function exercise() {
+  let groups = [];
+  const calls = [];
+  let fault = '';
+  let release, notify;
+  const started = new Promise(resolve => { notify = resolve; });
+  const dispatch = async frame => {
+    const { request, command } = JSON.parse(frame);
+    const raw = command.request.raw;
+    calls.push([raw, request]);
+    const fuzzy = raw === 'zhang';
+    if (fuzzy && fault === 'delay') await new Promise(resolve => { release = resolve; notify(); });
+    if (fuzzy && fault === 'throw') throw Error('unavailable');
+    if (fuzzy && fault === 'off') groups = [];
+    const candidates = (fuzzy ? ['脏', '张三', '章', '张'] : ['脏']).map((text, i) =>
+      ({ id: String(i + 1), text, consume_end: text === '章' ? 2 : raw.length }));
+    const reply = { status: null, generation: '1', revision: fuzzy && fault === 'scope' ? '2' : '1', candidates };
+    return JSON.stringify({ ok: true, response: JSON.stringify({ request, events: [{ event: 'text_candidates', reply }] }) });
+  };
+  const ime = new NativePinyin('native:1', dispatch, true, complete, raw => variants(raw, groups, complete));
+  const key = c => ime.request('key', String(c.charCodeAt(0)));
+  for (const c of 'zang') await key(c);
+  assert.equal(calls.length, 4);
+  for (fault of ['throw', 'scope', 'off', '']) {
+    groups = ['zcs'];
+    const state = await ime.request('filter_spelling', (await ime.request('state')).revision + '@');
+    assert.equal(state.input, 'zang');
+    assert.deepEqual(state.candidates, fault ? ['脏'] : ['脏', '张']);
+  }
+  const current = await ime.request('state');
+  const before = calls.length;
+  const locked = await ime.request('filter_spelling', current.revision + '@zang');
+  assert.equal(calls.length, before + 1);
+  assert.deepEqual(locked.candidates, ['脏']);
+  const open = await ime.request('filter_spelling', locked.revision + '@');
+  const token = '1@' + open.revision;
+  const picked = await ime.request('select_absolute', token);
+  assert.equal(picked.input, 'zang');
+  assert.equal(picked.commit, '张');
+  await assert.rejects(ime.request('select_absolute', token));
+  assert.equal((await ime.request('ack')).input, '');
+  await assert.rejects(ime.request('ack'));
+  groups = [];
+  for (const c of 'zan') await key(c);
+  groups = ['zcs'];
+  fault = 'delay';
+  const old = key('g');
+  await started;
+  const cleared = await ime.request('clear');
+  release();
+  await assert.rejects(old, /过期/);
+  assert.deepEqual(await ime.request('state'), cleared);
+  assert.equal(new Set(calls.map(c => c[1])).size, calls.length);
+  console.log('PASS native selection and ACK');
+}
+const timer = setTimeout(() => { throw Error('probe did not complete'); }, 5000);
+exercise().catch(error => { console.error(error); process.exitCode = 1; }).finally(() => clearTimeout(timer));

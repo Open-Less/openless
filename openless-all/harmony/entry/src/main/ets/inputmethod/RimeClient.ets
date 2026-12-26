@@ -228,7 +228,7 @@ export async function enterCandidateEditor(handle: string, learning: boolean): P
   }
 }
 const pinyinSessions: Map<string, NativePinyin> = new Map<string, NativePinyin>();
-export async function createNativePinyin(dir: string, learning: boolean): Promise<RimeState> {
+export async function createNativePinyin(dir: string, learning: boolean, variants: (raw: string) => string[] = (): string[] => []): Promise<RimeState> {
   const config = JSON.stringify({ dataset: '11', replica: '92', native_asset_dir: dir });
   const created: ActorReply = JSON.parse(await nativeHost.imeCandidateCreate(config)) as ActorReply;
   if (!created.ok || !created.handle) throw new Error('原生拼音初始化失败');
@@ -240,7 +240,7 @@ export async function createNativePinyin(dir: string, learning: boolean): Promis
   }
   const session = 'native:' + handle;
   const decoder = new NativePinyin(session, (frame: string): Promise<string> =>
-    nativeHost.imeCandidateDispatchJson(handle, frame), learning, pinyinComplete);
+    nativeHost.imeCandidateDispatchJson(handle, frame), learning, pinyinComplete, variants);
   pinyinSessions.set(session, decoder);
   return decoder.request('state');
 }

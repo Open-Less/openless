@@ -55,6 +55,31 @@ export const FUZZY_GROUPS: FuzzyGroup[] = [
 
 export const FUZZY_GROUP_IDS: string[] = FUZZY_GROUPS.map((group: FuzzyGroup) => group.id);
 
+// Probe only complete single syllables. Never rewrite the editor's draft or
+// reinterpret an explicit syllable boundary. Each probe changes one feature.
+export function nativeFuzzySyllables(raw: string, groups: string[], complete: (text: string) => boolean): string[] {
+  if (!groups.length || !/^[a-z]{2,6}$/.test(raw) || !complete(raw)) return [];
+  const out: string[] = [];
+  const add = (value: string): void => {
+    if (value !== raw && !out.includes(value) && complete(value)) out.push(value);
+  };
+  const first = raw.charAt(0);
+  if (groups.includes('zcs') && 'zcs'.includes(first)) {
+    add(first + (raw.charAt(1) === 'h' ? raw.slice(2) : 'h' + raw.slice(1)));
+  }
+  for (const pair of ['nl', 'fh', 'rl']) {
+    if (groups.includes(pair) && pair.includes(first)) {
+      add(pair.charAt(first === pair.charAt(0) ? 1 : 0) + raw.slice(1));
+    }
+  }
+  for (const ending of ['ang', 'eng', 'ing']) {
+    if (!groups.includes(ending)) continue;
+    if (raw.endsWith(ending)) add(raw.slice(0, -1));
+    else if (raw.endsWith(ending.slice(0, 2))) add(raw + 'g');
+  }
+  return out;
+}
+
 /** Sane mask range: bits 0..9 only (0..1023). */
 export const FUZZY_MASK_MAX: number = 1023;
 

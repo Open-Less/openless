@@ -250,9 +250,11 @@ export class NativePinyin {
   private dispatch: (frame: string) => Promise<string>;
   private session: string;
   private learning: boolean;
+  private variants: (raw: string) => string[];
   private complete: (part: string) => boolean;
   constructor(session: string, dispatch: (frame: string) => Promise<string>, learning: boolean,
-    complete: (part: string) => boolean) {
+    complete: (part: string) => boolean, variants: (raw: string) => string[] = (): string[] => []) {
+    this.variants = variants;
     this.complete = complete;
     this.session = session;
     this.dispatch = dispatch;
@@ -264,33 +266,54 @@ export class NativePinyin {
       candidates: this.pending ? [] : this.choices.map((r: SelectionRow): string => r.text),
       commit: this.pending?.text || '', page: 0, hasNext: false };
   }
+  private async query(raw: string, request: string): Promise<Reply> {
+    const frame = JSON.stringify({ version: 1, request: request,
+      command: { command: 'text_candidates', request: { raw: raw, context: this.context, scheme: 'full' } } });
+    const outer: Envelope = JSON.parse(await this.dispatch(frame)) as Envelope;
+    if (!outer.ok || !outer.response) throw new Error('原生拼音不可用');
+    const result: Response = JSON.parse(outer.response) as Response;
+    const event = result.events.find((e: Event): boolean => e.event === 'text_candidates');
+    const reply = event?.reply;
+    if (result.request !== request || !reply || reply.status !== null || !decimal(reply.generation) ||
+      !decimal(reply.revision) || !Array.isArray(reply.candidates)) throw new Error('原生拼音回复无效');
+    const seen = new Set<string>();
+    for (const row of reply.candidates) {
+      if (!decimal(row.id) || seen.has(row.id) || typeof row.text !== 'string' || !row.text ||
+        !Number.isInteger(row.consume_end) || row.consume_end <= 0 || row.consume_end > raw.length) {
+        throw new Error('原生候选无效');
+      }
+      seen.add(row.id);
+    }
+    return reply;
+  }
   private async replace(raw: string, source: string = raw, boundary: number = 0, lockedTail?: string): Promise<PinyinState> {
     if (raw.length > 128) throw new Error('请分段输入');
     const request = String(++this.sequence);
-    let reply: Reply | undefined = undefined;
-    if (raw) {
-      const frame = JSON.stringify({ version: 1, request: request,
-        command: { command: 'text_candidates', request: { raw: raw, context: this.context, scheme: 'full' } } });
-      const outer: Envelope = JSON.parse(await this.dispatch(frame)) as Envelope;
-      if (!outer.ok || !outer.response) throw new Error('原生拼音不可用');
-      const result: Response = JSON.parse(outer.response) as Response;
-      const event = result.events.find((e: Event): boolean => e.event === 'text_candidates');
-      reply = event?.reply;
-      if (result.request !== request || !reply || reply.status !== null || !decimal(reply.generation) ||
-        !decimal(reply.revision) || !Array.isArray(reply.candidates)) throw new Error('原生拼音回复无效');
-      const seen = new Set<string>();
-      for (const row of reply.candidates) {
-        if (!decimal(row.id) || seen.has(row.id) || typeof row.text !== 'string' || !row.text ||
-          !Number.isInteger(row.consume_end) || row.consume_end <= 0 || row.consume_end > raw.length) {
-          throw new Error('原生候选无效');
-        }
-        seen.add(row.id);
-      }
-    }
+    const reply = raw ? await this.query(raw, request) : undefined;
     if (String(this.sequence) !== request) throw new Error('原生候选已过期');
     let choices: SelectionRow[] = reply ? selectionRows(raw, reply.candidates, this.complete) : [];
     if (!choices.length) {
       choices = initialWords(raw).map((text: string): SelectionRow => ({ text: text, consume_end: 1 }));
+    }
+    if (reply && !boundary && source === raw) {
+      const probes = this.variants(raw);
+      const extra: SelectionRow[] = [];
+      for (const probe of probes) {
+        const id = String(++this.sequence);
+        let result: Reply | undefined = undefined;
+        try { result = await this.query(probe, id); } catch (_) { /* Keep ordinary choices. */ }
+        if (String(this.sequence) !== id) throw new Error('原生候选已过期');
+        if (this.variants(raw).join(',') !== probes.join(',')) { extra.length = 0; break; }
+        if (!result || result.generation !== reply.generation || result.revision !== reply.revision) continue;
+        for (const row of result.candidates) {
+          if (row.consume_end !== probe.length || !/^[\u3400-\u9fff]$/.test(row.text) ||
+            choices.some((r: SelectionRow): boolean => r.text === row.text) ||
+            extra.some((r: SelectionRow): boolean => r.text === row.text)) continue;
+          extra.push({ text: row.text, consume_end: raw.length });
+          break;
+        }
+      }
+      choices.splice(Math.min(3, choices.length), 0, ...extra);
     }
     if (boundary > 0) {
       const units = raw.split("'");

@@ -5,7 +5,7 @@ import { BusinessError } from '@kit.BasicServicesKit';
 import { CandidateHandle, sameStrings, PresentationBatch, candidateContentKey, candidateAuthorized, actorSlotKey, ClipboardSuggestion, containsOtp, extractOtpCode, structuredClipboard, tunedFeedbackDuration, feedbackGain, clipboardNeedsPreview } from './FrontendPolicy';
 import { vibrator } from '@kit.SensorServiceKit';
 import { initializeRime, createNativePinyin, prepareNativeLexicon, rimeRequest, RimeState, cloudCandidates, refreshPublicDictionary, PublicDictionaryInfo, scheduleApplyFuzzyPinyin } from './RimeClient';
-import { FUZZY_GROUP_IDS, applyFuzzyGroup, fuzzyGroupsFromMask, normalizeFuzzyMask, parseFuzzyGroups, serializeFuzzyGroups } from './ImeFuzzyPinyin';
+import { nativeFuzzySyllables, FUZZY_GROUP_IDS, applyFuzzyGroup, fuzzyGroupsFromMask, normalizeFuzzyMask, parseFuzzyGroups, serializeFuzzyGroups } from './ImeFuzzyPinyin';
 import { ImeVocabulary, optionalPackHit } from '../data/ImeVocabulary';
 import { idiomWordsSync, idiomShardCachedForQuery, initIdiomCache, idiomWordsAsyncValidated, captureIdiomToken, idiomTokenCurrent, idiomFocusChanged } from '../data/ImeIdiomThuocl.ets'; // review294: explicit .ets wrapper (core is ImeIdiomThuoclCore.ts)
 import { medicalWordsSync, medicalFirstWordSync, medicalShardCachedForQuery, initMedicalCache, medicalWordsAsyncValidated, captureMedicalToken, medicalTokenCurrent, medicalFocusChanged, reorderCandidatesMedicalPriorityArkTs } from '../data/ImeMedicalThuocl.ets'; // THUOCL medical pack, default-on recall (core ImeMedicalThuoclCore.ts)
@@ -2139,7 +2139,10 @@ class InputSession {
       const actorLearning = await settings.get('actorLearning', false);
       const medicalPriority = await settings.get('medicalPriority', false);
       const actorPro = await settings.get('actorPro', '{}');
-      const fuzzyGroupsRaw = await settings.get('pinyin_fuzzy_groups', '');
+      // An explicit empty selection must not restore the legacy mask.
+      const fuzzyGroupsRaw = await settings.has('pinyin_fuzzy_groups')
+        ? await settings.get('pinyin_fuzzy_groups', '') : undefined;
+      const fuzzyEnabled = await settings.get('pinyin_fuzzy_enabled', true);
       const actorCalibration = await settings.get('actorCalibration', false);
       const actorGlide = await settings.get('actorGlide', false);
       // Personal history is intentionally absent from cold-start settings I/O.
@@ -2196,9 +2199,9 @@ class InputSession {
           } catch (_) {}
           this.fuzzyLegacyMask = legacyMask;
           const stored = typeof fuzzyGroupsRaw === 'string' ? parseFuzzyGroups(fuzzyGroupsRaw) : [];
-          this.activeFuzzyGroups = typeof fuzzyGroupsRaw === 'string' && fuzzyGroupsRaw.length > 0
+          this.activeFuzzyGroups = fuzzyEnabled !== true ? [] : typeof fuzzyGroupsRaw === 'string'
             ? stored : (legacyMask !== undefined ? fuzzyGroupsFromMask(legacyMask) : []);
-          this.fuzzyGroupsLoaded = true;
+          this.fuzzyGroupsLoaded = fuzzyEnabled === true;
           if (this.rimeSession && !this.rimeSession.startsWith('native:')) this.applyFuzzyOnQueue(generation, this.queueEpoch);
         }
         imeStorage.setOrCreate('actorCalibration',actorCalibration===true);
@@ -2287,7 +2290,9 @@ class InputSession {
       if (generation !== this.generation || epoch !== this.queueEpoch) return;
       const dir = await prepareNativeLexicon(context.filesDir, context.resourceManager);
       if (generation !== this.generation || epoch !== this.queueEpoch) return;
-      const state = await createNativePinyin(dir, learning && this.fullAccess() && !this.privacyRestricted());
+      const state = await createNativePinyin(dir, learning && this.fullAccess() && !this.privacyRestricted(),
+        (raw: string): string[] => generation === this.generation && this.fuzzyGroupsLoaded
+          ? nativeFuzzySyllables(raw, this.activeFuzzyGroups, pinyinComplete) : []);
       if (generation !== this.generation || epoch !== this.queueEpoch) { await rimeRequest('destroy', state.session); return; }
       this.rimeSession = state.session;
       imeStorage.setOrCreate('rimeReady', true);
