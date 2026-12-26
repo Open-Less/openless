@@ -292,6 +292,20 @@ jobs:
           [ -n "$SMOKE_FLAG" ] && args+=("$SMOKE_FLAG")
           node scripts/cicd/cli.mjs "${args[@]}"
 
+      - name: Measure release UI rendering and capsule reuse on an isolated Mac
+        if: >-
+          inputs.smoke && matrix.arch == 'aarch64' && runner.environment == 'github-hosted' &&
+          needs.plan.outputs.cache_only != 'true' && needs.plan.outputs.mode == 'release'
+        timeout-minutes: 20
+        env:
+          CARGO_TARGET_DIR: ${{ github.workspace }}/apps/desktop/target
+          MACOSX_DEPLOYMENT_TARGET: '14.0'
+          OPENLESS_BUILD_ID: ${{ needs.plan.outputs.source_sha }}
+        run: |
+          set -euo pipefail
+          cargo build --locked --release -p openless-desktop --features perf-bench --example gpui_bench
+          /usr/bin/time -l "$CARGO_TARGET_DIR/release/examples/gpui_bench"
+
       - uses: ./.github/actions/save-rust-target-cache
         with:
           hit: ${{ steps.rust.outputs.target-cache-hit }}

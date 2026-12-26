@@ -565,6 +565,7 @@ pub fn run(snapshot: fn() -> AllocSnapshot) {
             leaving: false,
             theme: CapsuleTheme::Light,
         });
+        let cold = Instant::now();
         let panel_entity = cx.new(|_| {
             Panel::new(
                 desktop.clone(),
@@ -588,6 +589,29 @@ pub fn run(snapshot: fn() -> AllocSnapshot) {
             )
             .expect("open hidden capsule window")
             .into();
+        panel_win.update(cx, |_, w, cx| w.draw(cx).clear()).expect("first hidden panel frame");
+        println!("Capsule create + first hidden draw: {} us", cold.elapsed().as_micros());
+        #[cfg(target_os = "macos")]
+        {
+            let mut times = Vec::with_capacity(30);
+            let a0 = snapshot();
+            for _ in 0..30 {
+                let mut fresh = (*cap_frame).clone();
+                fresh.session_id = uuid::Uuid::new_v4().to_string();
+                let start = Instant::now();
+                panel_win.update(cx, |_, w, cx| {
+                    panel_entity.update(cx, |panel, cx| {
+                        panel.measure_reset(w, Rc::new(fresh), meter.clone());
+                        cx.notify();
+                    });
+                    w.draw(cx).clear();
+                }).expect("fresh frame on scrubbed hidden panel");
+                times.push(start.elapsed().as_micros() as u64);
+            }
+            let a1 = snapshot();
+            print_stats("Capsule reset + first hidden draw", &mut times,
+                a1.allocs.saturating_sub(a0.allocs), a1.bytes.saturating_sub(a0.bytes), "");
+        }
         for _ in 0..5 {
             let _ = panel_win.update(cx, |_, w, cx| {
                 panel_entity.update(cx, |_, cx| cx.notify());

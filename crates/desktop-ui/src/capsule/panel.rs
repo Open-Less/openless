@@ -456,6 +456,16 @@ impl Panel {
         self.regions = super::regions::Regions::default();
         window_manager::set_overlay_regions(w, &[]);
     }
+    #[cfg(all(target_os = "macos", feature = "perf-bench"))]
+    pub(crate) fn measure_reset(&mut self, window: &mut Window, frame: Rc<Frame>, meter: Rc<Cell<f32>>) {
+        self.park(window);
+        assert!(self.parked && self.frame.transcript.is_empty() && self.frame.state.text.is_empty());
+        assert!(self.picker.is_none() && self.closing_picker.is_none() && self.last_rear_title.is_none());
+        self.reset_for_reuse(self.desktop.clone(), frame, self.lang, meter);
+        // The measurement window is hidden for its full lifetime.
+        self.reveal_gen = None;
+    }
+
     #[cfg(target_os = "macos")]
     pub(super) fn reset_for_reuse(
         &mut self,
