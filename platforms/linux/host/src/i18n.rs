@@ -106,14 +106,15 @@ impl LocalePref {
 }
 
 pub fn resolve_system_lang() -> Lang {
-    for variable in ["LC_ALL", "LC_MESSAGES", "LANG"] {
-        if let Ok(value) = std::env::var(variable) {
-            if let Some(lang) = Lang::parse(&value) {
-                return lang;
-            }
-        }
-    }
-    Lang::En
+    system_language_from(|key| std::env::var(key).ok())
+}
+
+fn system_language_from(lookup: impl Fn(&str) -> Option<String>) -> Lang {
+    ["LC_ALL", "LC_MESSAGES", "LANG"]
+        .into_iter()
+        .filter_map(lookup)
+        .find_map(|locale| Lang::parse(&locale))
+        .unwrap_or(Lang::En)
 }
 
 pub struct Msg {
@@ -489,19 +490,24 @@ mod tests {
 
     #[test]
     fn system_preference_resolves_from_the_host_locale() {
-        for (variable, value, expected) in [
-            ("LC_ALL", "zh_TW.UTF-8", Lang::ZhTw),
-            ("LC_MESSAGES", "ko_KR.UTF-8", Lang::Ko),
-            ("LANG", "ja_JP", Lang::Ja),
-        ] {
-            let prev = std::env::var(variable).ok();
-            std::env::set_var(variable, value);
-            assert_eq!(LocalePref::System.resolve(), expected);
-            match prev {
-                Some(value) => std::env::set_var(variable, value),
-                None => std::env::remove_var(variable),
-            }
-        }
+        let resolve = |all: Option<&str>, messages: Option<&str>, lang: Option<&str>| {
+            system_language_from(|key| {
+                match key {
+                    "LC_ALL" => all,
+                    "LC_MESSAGES" => messages,
+                    "LANG" => lang,
+                    _ => panic!("unexpected locale variable: {key}"),
+                }
+                .map(str::to_owned)
+            })
+        };
+        assert_eq!(
+            resolve(Some("zh_TW.UTF-8"), Some("ko_KR"), Some("ja_JP")),
+            Lang::ZhTw
+        );
+        assert_eq!(resolve(None, Some("ko_KR.UTF-8"), Some("ja_JP")), Lang::Ko);
+        assert_eq!(resolve(Some(""), None, Some("ja_JP")), Lang::Ja);
+        assert_eq!(resolve(None, None, None), Lang::En);
     }
 
     #[test]

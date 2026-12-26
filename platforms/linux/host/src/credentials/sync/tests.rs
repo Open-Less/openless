@@ -467,7 +467,16 @@ fn credential_writes_abort_on_known_error_fence_on_unknown_and_allow_local_read_
             |key, val| wallet.write_key(key, val),
         )
         .unwrap();
-    assert_eq!(gate.generation().unwrap().get(), 2);
+    // Normal readers must still fail closed. Only a recovery lease can
+    // inspect the revision until the interrupted credential write is reconciled.
+    assert_eq!(
+        gate.generation(),
+        Err(openless_core::cloud_sync_e2ee_documents::DocumentError::RecoveryRequired)
+    );
+    let recovery = gate.try_exclusive_recovery().unwrap();
+    assert_eq!(recovery.generation().unwrap().get(), 2);
+    drop(recovery);
+    assert!(gate.recovery_required().unwrap());
 }
 
 #[test]
