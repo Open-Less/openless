@@ -759,7 +759,7 @@ pub fn run() {
                 notif_view
                     .read(cx)
                     .title_for_key("dup-urgent")
-                    .as_deref(),
+                    .as_ref().map(|s| s.as_ref()),
                 Some("Critical v2")
             );
 
@@ -801,7 +801,7 @@ pub fn run() {
                 notif_view
                     .read(cx)
                     .title_for_key("dup-urgent")
-                    .as_deref(),
+                    .as_ref().map(|s| s.as_ref()),
                 Some("Critical restored")
             );
             assert!(!notif_view.read(cx).is_on_screen_by_key("dup-urgent"));

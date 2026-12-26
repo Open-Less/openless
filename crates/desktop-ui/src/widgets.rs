@@ -1000,8 +1000,7 @@ impl RenderOnce for MorphButton {
                             .max(min_w)
                     }
                 };
-                let measure_locked = |w: &mut Window,
-                                      text: &SharedString,
+                let measure_locked = |text: &SharedString,
                                       lead: Option<(&'static str, f32, Hsla)>,
                                       trail: Option<(&'static str, f32, Hsla)>| {
                     let mut width = measure(text, lead, trail);
@@ -1014,7 +1013,7 @@ impl RenderOnce for MorphButton {
                 };
 
                 let mut state = prior.unwrap_or_else(|| {
-                    let initial = measure_locked(w, &next_label, leading, trailing);
+                    let initial = measure_locked(&next_label, leading, trailing);
                     MorphState {
                         label: next_label.clone(),
                         leading,
@@ -1037,7 +1036,7 @@ impl RenderOnce for MorphButton {
                     state.was_busy = true;
                     state.settled_width.max(height).max(min_w)
                 } else {
-                    let measured = measure_locked(w, &next_label, leading, trailing);
+                    let measured = measure_locked(&next_label, leading, trailing);
                     if state.label != next_label
                         || state.leading != leading
                         || state.trailing != trailing

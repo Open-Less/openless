@@ -133,7 +133,8 @@ runs:
         INPUT_TARGETS: ${{ inputs.targets }}
         INPUT_PROFILE: ${{ inputs.profile }}
         INPUT_CACHE_KEY: ${{ inputs.cache-key }}
-        SAVE_ALLOWED: ${{ github.event_name == 'workflow_dispatch' || (github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/beta')) }}
+        # GitHub isolates these entries to the PR merge ref. Never write from fork PRs.
+        SAVE_ALLOWED: ${{ github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && startsWith(github.ref, 'refs/pull/') && endsWith(github.ref, '/merge')) || (github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/beta')) }}
       run: |
         set -euo pipefail
         node scripts/cicd/lib/rust-cache.mjs plan \
@@ -154,7 +155,7 @@ runs:
         workspaces: . -> target
         cache-targets: false
         cache-on-failure: ${{ inputs.desktop-package != 'true' && inputs.cache-on-failure == 'true' }}
-        save-if: ${{ github.event_name == 'workflow_dispatch' || (github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/beta')) }}
+        save-if: ${{ github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && startsWith(github.ref, 'refs/pull/') && endsWith(github.ref, '/merge')) || (github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/beta')) }}
 
     - name: Restore source-hashed Cargo target cache
       id: target-cache

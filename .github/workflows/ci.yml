@@ -169,6 +169,9 @@ jobs:
         if: >-
           steps.cargo_deny_cache.outputs.cache-hit != 'true' &&
           (github.event_name == 'workflow_dispatch' ||
+           (github.event_name == 'pull_request' &&
+            github.event.pull_request.head.repo.full_name == github.repository &&
+            startsWith(github.ref, 'refs/pull/') && endsWith(github.ref, '/merge')) ||
            (github.event_name != 'pull_request' &&
             (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/beta')))
         uses: actions/cache/save@v5
@@ -542,6 +545,9 @@ jobs:
         if: >-
           steps.cloud_sync_cache.outputs.cache-hit != 'true' &&
           (github.event_name == 'workflow_dispatch' ||
+           (github.event_name == 'pull_request' &&
+            github.event.pull_request.head.repo.full_name == github.repository &&
+            startsWith(github.ref, 'refs/pull/') && endsWith(github.ref, '/merge')) ||
            (github.event_name != 'pull_request' &&
             (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/beta')))
         uses: actions/cache/save@v5
