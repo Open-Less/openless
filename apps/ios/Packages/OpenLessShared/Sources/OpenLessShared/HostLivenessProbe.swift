@@ -1,4 +1,5 @@
 import Darwin
+import Dispatch
 import Foundation
 
 /// Atomic heartbeat metadata persisted to `host-heartbeat.json` in the App Group.
@@ -197,6 +198,8 @@ public final class HostLivenessProbe: Sendable {
     now: Date = Date(),
     maxAge: TimeInterval = HostLivenessProbe.defaultMaxAge
   ) async -> HostLivenessState {
+    let budget = max(0.005, min(timeout, 0.250))
+    let deadline = DispatchTime.now() + .nanoseconds(Int(budget * 1_000_000_000))
     let quick = checkLiveness(now: now, maxAge: maxAge)
     guard quick.shouldProbeResponsiveness, let groupID = appGroupIdentifier else { return quick }
     let heartbeat: HostHeartbeat
@@ -215,19 +218,20 @@ public final class HostLivenessProbe: Sendable {
 
     let responded = await withTaskCancellationHandler {
       await withCheckedContinuation { (continuation: CheckedContinuation<Bool, Never>) in
-        let clampedTimeout = max(0.005, min(timeout, 0.250))
-        let timeoutNanoseconds = UInt64(clampedTimeout * 1_000_000_000)
-        let deadlineNanos = DispatchTime.now().uptimeNanoseconds + timeoutNanoseconds
-        let timeout = DispatchWorkItem { arbiter.settle(responded: false) }
+        // Include heartbeat I/O and observer registration in the same monotonic budget.
+        let timer = DispatchSource.makeTimerSource(flags: .strict, queue: .global(qos: .userInteractive))
+        timer.setEventHandler { arbiter.settle(responded: false) }
+        timer.schedule(deadline: deadline, leeway: .nanoseconds(0))
+        timer.activate()
         guard arbiter.install(
           continuation: continuation,
-          timeout: timeout,
-          deadlineNanos: deadlineNanos
+          timeout: timer,
+          deadlineNanos: deadline.uptimeNanoseconds
         ) else { return }
-        DispatchQueue.global(qos: .userInteractive).asyncAfter(
-          deadline: .now() + .nanoseconds(Int(timeoutNanoseconds)),
-          execute: timeout
-        )
+        guard DispatchTime.now() < deadline else {
+          arbiter.settle(responded: false)
+          return
+        }
         center.post(.hostPing, appGroupIdentifier: groupID)
       }
     } onCancel: {
@@ -264,7 +268,7 @@ public final class HostLivenessProbe: Sendable {
 private final class PingPongArbiter: @unchecked Sendable {
   private let lock = NSLock()
   private var continuation: CheckedContinuation<Bool, Never>?
-  private var timeout: DispatchWorkItem?
+  private var timeout: DispatchSourceTimer?
   private var deadlineNanos: UInt64?
   private var result: Bool?
 
@@ -272,7 +276,7 @@ private final class PingPongArbiter: @unchecked Sendable {
   /// it immediately) when the handshake was already settled, e.g. by cancellation before suspension.
   func install(
     continuation: CheckedContinuation<Bool, Never>,
-    timeout: DispatchWorkItem,
+    timeout: DispatchSourceTimer,
     deadlineNanos: UInt64
   ) -> Bool {
     lock.lock()
@@ -290,12 +294,13 @@ private final class PingPongArbiter: @unchecked Sendable {
   }
 
   func recordResponse() {
+    let received = DispatchTime.now().uptimeNanoseconds
     lock.lock()
     guard result == nil, let deadlineNanos else {
       lock.unlock()
       return
     }
-    settleLocked(responded: DispatchTime.now().uptimeNanoseconds <= deadlineNanos)
+    settleLocked(responded: received <= deadlineNanos)
   }
 
   func settle(responded: Bool) {
