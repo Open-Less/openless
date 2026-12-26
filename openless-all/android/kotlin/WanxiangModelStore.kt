@@ -91,9 +91,23 @@ internal class WanxiangModelStore(
         } finally { staging.delete() }
     }
 
+    fun changeAndReload(mutation: () -> Unit, sync: (Boolean) -> Unit, reload: () -> Unit,
+                        unavailable: (Throwable) -> Unit) {
+        // Cancellation before atomic replacement leaves the active model untouched.
+        mutation()
+        try {
+            sync(valid())
+            reload()
+        } catch (error: Exception) {
+            // Detach only the engine links. Keep verified user data for a later retry.
+            runCatching { sync(false); reload() }.onFailure(unavailable)
+            throw error
+        }
+    }
+
     fun delete() {
-        check(!model.exists() || model.delete()) { "Cannot delete model" }
         check(!temporary.exists() || temporary.delete()) { "Cannot delete temporary download" }
+        check(!model.exists() || model.delete()) { "Cannot delete model" }
     }
     private fun ByteArray.hex() = joinToString("") { "%02x".format(it) }
 }

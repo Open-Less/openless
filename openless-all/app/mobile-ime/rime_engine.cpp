@@ -20,6 +20,7 @@ const char* const kPinyinSchemas[] = {"openless_pinyin_private", "openless_pinyi
 const char* const kUserDict = "pinyin_simp";
 std::mutex mutex;
 RimeApi* api = nullptr;
+bool reload_pending = false;
 std::string shared_dir, user_dir;
 struct Session { std::string pending; unsigned long revision = 0; bool learning = false; bool exact = false; };
 std::map<RimeSessionId, Session> sessions;
@@ -95,6 +96,19 @@ RimeLeversApi* levers() {
     return levers;
 }
 std::string request(const std::string& op, const std::string& handle, const std::string& arg) {
+    if (op == "reload_model") {
+        // Octagram caches GramDb by language on the registered component, not
+        // the session. Recreate the registry even when removing the model.
+        if (api) {
+            destroy_all_sessions();
+            api->finalize();
+            api = nullptr;
+            reload_pending = true;
+        }
+        if (!reload_pending) throw std::runtime_error("Rime is not initialized");
+        // A failed deployment must allow a retry after detaching the model.
+        return request("initialize", shared_dir, user_dir);
+    }
     if (op == "initialize") {
         if (api) {
             if (shared_dir != handle || user_dir != arg) throw std::runtime_error("Rime already initialized with another profile");
@@ -119,6 +133,7 @@ std::string request(const std::string& op, const std::string& handle, const std:
         // and points it into the user data dir, where dictionary backups go.
         candidate->run_task("installation_update");
         api = candidate;
+        reload_pending = false;
         rime_require_module_levers();
         return "{\"ok\":true}";
     }

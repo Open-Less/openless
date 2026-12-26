@@ -225,23 +225,11 @@ internal object OpenLessRime {
             store.syncTo(shared, verified)
             activeShared?.takeIf { it != shared }?.let { store.syncTo(it, verified) }
         }
-        try {
-            mutation()
-            sync(store.valid())
+        store.changeAndReload(mutation, ::sync, reload = {
             closingSessions("reload_model", "")
             isReady = true
             lastInitError = null
-        } catch (error: Exception) {
-            // Never leave a failed install exposed to native model parsing.
-            runCatching {
-                store.delete()
-                sync(false)
-                closingSessions("reload_model", "")
-                isReady = true
-                lastInitError = null
-            }.onFailure { initialized = false; isReady = false; lastInitError = it.message }
-            throw error
-        }
+        }, unavailable = { initialized = false; isReady = false; lastInitError = it.message })
         Unit
     }
 

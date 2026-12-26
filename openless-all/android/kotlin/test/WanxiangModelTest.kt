@@ -22,6 +22,44 @@ class WanxiangModelTest {
         override fun execute(command: Runnable) { pending.add(command) }
         fun run() { pending.removeFirst().run() }
     }
+    @Test fun cancellationBeforeMoveKeepsActiveModel() {
+        val store = store()
+        store.model.writeBytes(bytes)
+        val shared = folder.newFolder()
+        store.syncTo(shared, true)
+        var cancelled = false
+        val failure = runCatching {
+            store.download(bytes.inputStream(), { cancelled }, {}) { commit ->
+                cancelled = true
+                store.changeAndReload(commit, { fail() }, { fail() }, { fail() })
+            }
+        }.exceptionOrNull()
+        assertTrue(failure is java.util.concurrent.CancellationException)
+        assertTrue(store.valid())
+        assertTrue(File(shared, WanxiangModelStore.NAME).isFile)
+    }
+
+    @Test fun failedReloadDetachesLinksButPreservesDownload() {
+        for (recover in listOf(true, false)) {
+            val store = store()
+            val shared = folder.newFolder()
+            var attempts = 0
+            var unavailable = false
+            val failure = runCatching {
+                store.download(bytes.inputStream(), { false }, {}) { commit ->
+                    store.changeAndReload(commit, { store.syncTo(shared, it) }, {
+                        if (++attempts == 1 || !recover) error("reload $attempts")
+                    }, { unavailable = true })
+                }
+            }.exceptionOrNull()
+            assertEquals("reload 1", failure?.message)
+            assertEquals(2, attempts)
+            assertEquals(!recover, unavailable)
+            assertTrue(store.valid())
+            assertFalse(File(shared, WanxiangModelStore.NAME).exists())
+        }
+    }
+
     @Test fun atomicInstallNeverExposesPartialModel() {
         val store = store()
         var progress = 0L
