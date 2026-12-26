@@ -13,15 +13,15 @@ use windows::Win32::UI::WindowsAndMessaging::{
 const SUBCLASS_ID: usize = 1;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct CapsuleHitTestRect {
-    pub(crate) left: i32,
-    pub(crate) right: i32,
-    pub(crate) top: i32,
-    pub(crate) bottom: i32,
+pub(super) struct CapsuleHitTestRect {
+    pub(super) left: i32,
+    pub(super) right: i32,
+    pub(super) top: i32,
+    pub(super) bottom: i32,
 }
 
 impl CapsuleHitTestRect {
-    pub(crate) fn contains(self, x: i32, y: i32) -> bool {
+    fn contains(self, x: i32, y: i32) -> bool {
         x >= self.left && x < self.right && y >= self.top && y < self.bottom
     }
 }
@@ -30,7 +30,7 @@ impl CapsuleHitTestRect {
 /// rect distortion when a floating popup moves across monitors with different DPIs
 /// (for example 125% -> 100%, where Windows' suggested rect scales by 0.80x).
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub(crate) enum OverlayDpiPolicy {
+pub(super) enum OverlayDpiPolicy {
     BottomCenter {
         width: f32,
         height: f32,
@@ -188,7 +188,7 @@ unsafe extern "system" fn capsule_hit_test_subclass_proc(
     unsafe { DefSubclassProc(hwnd, msg, wparam, lparam) }
 }
 
-pub(crate) fn configure_capsule_overlay_window(
+pub(super) fn configure_capsule_overlay_window(
     hwnd: HWND,
     no_activate: bool,
     dpi_policy: OverlayDpiPolicy,
@@ -240,14 +240,14 @@ pub(crate) fn configure_capsule_overlay_window(
 }
 
 #[cfg(test)]
-pub(crate) fn install_capsule_hit_test_proc(
+fn install_capsule_hit_test_proc(
     hwnd: HWND,
     rect: CapsuleHitTestRect,
 ) -> windows::core::Result<()> {
     install_capsule_hit_test_rects(hwnd, vec![rect])
 }
 
-pub(crate) fn install_capsule_hit_test_rects(
+pub(super) fn install_capsule_hit_test_rects(
     hwnd: HWND,
     rects: Vec<CapsuleHitTestRect>,
 ) -> windows::core::Result<()> {
@@ -255,14 +255,14 @@ pub(crate) fn install_capsule_hit_test_rects(
 }
 
 #[cfg(test)]
-pub(crate) fn install_capsule_card_hit_test_proc(
+fn install_capsule_card_hit_test_proc(
     hwnd: HWND,
     rect: CapsuleHitTestRect,
 ) -> windows::core::Result<()> {
     install_capsule_hit_test_proc_with_activation(hwnd, vec![rect], true)
 }
 
-pub(crate) fn set_capsule_no_activate(hwnd: HWND, no_activate: bool) {
+pub(super) fn set_capsule_no_activate(hwnd: HWND, no_activate: bool) {
     let mut data = 0;
     unsafe {
         if GetWindowSubclass(

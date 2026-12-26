@@ -12,8 +12,6 @@ mod ask;
 mod host;
 mod hotkeys;
 mod lifecycle;
-#[path = "../../../shared/live_settings.rs"]
-mod live_settings;
 mod local_asr;
 mod recording_events;
 mod shortcut_capture;
@@ -646,7 +644,7 @@ fn init_host(headless: bool, host_events: mpsc::Sender<DesktopEvent>) -> Host {
                 let mut events = backend.subscribe();
                 runtime.spawn(async move {
                     let mut last = None;
-                    let mut current = live_settings::LiveSettings::default();
+                    let mut current = openless_desktop_host::live_settings::LiveSettings::default();
                     loop {
                         let prefs = backend.get_preferences();
                         let ready = backend.ensure_runtime_ready().is_ok();

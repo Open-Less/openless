@@ -6772,6 +6772,7 @@ dependencies = [
  "openless-ask-host",
  "openless-asr-supervisor",
  "openless-core",
+ "openless-desktop-host",
  "openless-linux-host",
  "openless-sherpa-engine",
  "parking_lot",

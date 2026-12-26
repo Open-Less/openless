@@ -147,9 +147,18 @@ try {
   assert.throws(() => checkSourceBoundaries('crates/desktop-ui/src/shell.rs', 'unsafe impl Send for Foo {}', opts), /platform adapters/);
   assert.throws(() => checkSourceBoundaries('platforms/macos/src/permissions.rs', 'let _ = Command::new("tccutil");', opts), /Permission queries/);
 
-  writeFileSync(join(tmpRepo, 'crates/desktop-ui/src/a.rs'), '#[path = "../../../platforms/windows/host/src/a.rs"] mod a;');
-  writeFileSync(join(tmpRepo, 'crates/desktop-ui/src/b.rs'), '#[path = "../../../platforms/windows/host/src/b.rs"] mod b;');
-  assert.throws(() => checkRepository(['Cargo.lock', 'crates/desktop-ui/src/a.rs', 'crates/desktop-ui/src/b.rs'], opts), /grew for openless-ui: 2 > 1/);
+  assert.throws(
+    () => checkSourceBoundaries('crates/desktop-ui/src/a.rs', '#[path = "../../../platforms/windows/host/src/a.rs"] mod a;', opts),
+    /Cross-crate/,
+  );
+  assert.throws(
+    () => checkSourceBoundaries('apps/desktop/src/main.rs', '#[path = "../../../platforms/shared/live_settings.rs"] mod settings;', opts),
+    /Disallowed cross-crate/,
+  );
+  assert.throws(
+    () => checkSourceBoundaries('crates/desktop-ui/src/window_manager/windows/extra.rs', 'unsafe fn f() {}', opts),
+    /platform adapters/,
+  );
 
   const outsideDir = mkdtempSync(join(tmpdir(), 'openless-outside-'));
   try {

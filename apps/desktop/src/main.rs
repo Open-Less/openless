@@ -33,8 +33,6 @@ mod updates;
 mod vocabulary_position;
 
 use openless_adapters_storage::filesystem;
-#[path = "../../../platforms/shared/live_settings.rs"]
-mod live_settings;
 
 #[cfg_attr(
     target_os = "macos",

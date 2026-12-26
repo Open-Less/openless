@@ -294,7 +294,14 @@ impl Platform {
         let (settings, updates) = async_channel::bounded(1);
         let backend = desktop_host::backend(&host).map(|core| Arc::downgrade(&core));
         runtime::spawn(async move {
-            let mut current = crate::live_settings::LiveSettings::default();
+            use openless_desktop_host::live_settings::LiveSettings;
+            #[cfg(windows)]
+            let mut current = LiveSettings::with_standby(|standby, device, processing| {
+                let hub = crate::recorder::warm_capture_hub();
+                hub.configure(standby || hub.activation_is_active(), device, processing);
+            });
+            #[cfg(not(windows))]
+            let mut current = LiveSettings::default();
             while updates.recv().await.is_ok() {
                 let Some(core) = backend.as_ref().and_then(Weak::upgrade) else {
                     break;

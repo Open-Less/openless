@@ -25,7 +25,6 @@ use windows::Win32::{
     },
 };
 
-#[path = "../../../../platforms/windows/host/src/capsule_hit_test.rs"]
 mod hit_test;
 
 #[link(name = "advapi32")]

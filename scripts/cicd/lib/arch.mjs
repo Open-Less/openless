@@ -43,7 +43,7 @@ const inward = new Map([
   ]],
   ['openless-linux-runtime', [
     'openless-application', 'openless-ask-host', 'openless-asr-supervisor',
-    'openless-core', 'openless-linux-host', 'openless-sherpa-engine',
+    'openless-core', 'openless-desktop-host', 'openless-linux-host', 'openless-sherpa-engine',
   ]],
   // Application composition roots
   ['openless-ios-host', ['openless-adapters-storage', 'openless-core', 'openless-host-profiles']],
@@ -78,12 +78,10 @@ const platformTargets = new Map([
   ['openless-linux-native', 'linux'],
 ]);
 const legacyCrossCrateLimits = new Map([
-  ['openless-desktop', { max: 37, targets: ['platforms/macos/host/src/', 'platforms/windows/host/src/', 'platforms/shared/'] }],
-  ['openless-core', { max: 2, targets: ['platforms/shared/src/', 'platforms/linux/host/src/'] }],
-  ['openless-ui', { max: 1, targets: ['platforms/windows/host/src/'] }],
-  ['openless-linux-runtime', { max: 1, targets: ['platforms/shared/'] }],
+  ['openless-desktop', { max: 36, targets: ['platforms/macos/host/src/', 'platforms/windows/host/src/'] }],
+  ['openless-core', { max: 1, targets: ['platforms/shared/src/'] }],
 ]);
-const MAX_LEGACY_PATHS = 58;
+const MAX_LEGACY_PATHS = 54;
 const CORE_HOST_PROFILES_FIXTURE =
   /#\[\s*cfg\s*\(\s*test\s*\)\s*\]\s*#\[\s*path\s*=\s*"\.\.\/\.\.\/\.\.\/platforms\/shared\/src\/lib\.rs"\s*\]\s*mod\s+host_profiles\s*;/;
 const PATH_ATTR_RE =
@@ -308,7 +306,7 @@ export function checkSourceBoundaries(file, source, { repoRoot = REPO_ROOT, pack
       throw new Error('Use the application file or host ports from the desktop UI: ' + normalized);
     }
     if (/\b(?:unsafe\s+(?:\{|extern\b|fn\b|impl\b|trait\b)|extern\s+")/.test(code) &&
-        !/\/(?:access\/platform|window_manager\/(?:macos|windows|linux))\.rs$/.test(normalized)) {
+        !/\/(?:access\/platform|window_manager\/(?:macos|windows|windows\/hit_test|linux))\.rs$/.test(normalized)) {
       throw new Error('Native calls belong to platform adapters, not desktop views: ' + normalized);
     }
   }

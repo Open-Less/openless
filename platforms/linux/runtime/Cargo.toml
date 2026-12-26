@@ -14,6 +14,7 @@ openless-application = { path = "../../../crates/application" }
 openless-asr-supervisor = { path = "../../../crates/asr-supervisor" }
 openless-sherpa-engine = { path = "../../../crates/sherpa-engine", optional = true }
 openless-ask-host = { path = "../../../crates/ask-host", features = ["attachments"] }
+openless-desktop-host = { path = "../../../crates/adapters-desktop" }
 serde_json = "1"
 base64 = "0.23.1"
 parking_lot = "0.12"
