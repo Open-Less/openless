@@ -73,27 +73,38 @@ runs:
         done
         python3 -c 'import json; s=json.load(open("status.json")); assert s["ok"] and not s["headless"]'
         window=$(timeout 30 xdotool search --sync --onlyvisible --name '^OpenLess$' | head -1)
-        sleep 2
         capture() {
           import -window "$window" -resize '1200x900>' "$RUNNER_TEMP/native-$1.png"
         }
-        capture guide
-        import -window root -resize '1200x900>' "$RUNNER_TEMP/native-capsule.png"
-        python3 - <<'PY'
-        import subprocess
+        python3 - "$window" <<'PY'
+        import subprocess, sys, time
         def query(*args):
             return subprocess.check_output(['xdotool', *args], text=True).strip()
         width, height = map(int, query('getdisplaygeometry').split())
-        found = False
-        for native in query('search','--onlyvisible','--class','^openless$').splitlines():
-            geo = dict(line.split('=',1) for line in query('getwindowgeometry','--shell',native).splitlines())
-            x, y, w, h = (int(geo[key]) for key in ['X','Y','WIDTH','HEIGHT'])
-            if w == 460 and h == 172:
-                assert abs(x*2+w-width)<=2 and abs(y+h-height)<=1, geo
-                found = True
-        assert found, 'No visible recording capsule'
-        assert query('getactivewindow','getwindowname') == 'OpenLess', 'Capsule took focus'
+        # The fresh profile starts at 110%. CapsuleMetrics rounds each stage dimension up.
+        expected = tuple((n * 110 + 99) // 100 for n in (460, 172))
+        end = time.monotonic() + 10
+        seen = set()
+        while time.monotonic() < end:
+            for native in query('search','--onlyvisible','--class','^openless$').splitlines():
+                if native == sys.argv[1]:
+                    continue
+                geo = dict(line.split('=',1) for line in query('getwindowgeometry','--shell',native).splitlines())
+                x, y, w, h = (int(geo[key]) for key in ['X','Y','WIDTH','HEIGHT'])
+                seen.add((x,y,w,h))
+                if (w,h) == expected and abs(x*2+w-width)<=2 and abs(y+h-height)<=1:
+                    assert query('getactivewindow') == sys.argv[1], 'Capsule took focus'
+                    print('Bottom-centered capsule at default scale:', geo)
+                    break
+            else:
+                time.sleep(0.1)
+                continue
+            break
+        else:
+            raise AssertionError(f'Expected bottom-centered capsule {expected} on {width}x{height}, saw {seen}')
         PY
+        capture guide
+        import -window root -resize '1200x900>' "$RUNNER_TEMP/native-capsule.png"
         /usr/bin/python3 - <<'PY'
         import pyatspi, time
         desktop = pyatspi.Registry.getDesktop(0)
