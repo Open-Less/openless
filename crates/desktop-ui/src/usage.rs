@@ -141,7 +141,7 @@ fn build_usage_days(today: Date, period: usize) -> Vec<(Date, usize)> {
 
 fn usage_day_index(today: Date, entry_day: Date, period: usize) -> Option<usize> {
     let days_ago = usize::try_from(today.since(entry_day).ok()?.get_days()).ok()?;
-    (days_ago < period).then_some(period - 1 - days_ago)
+    period.checked_sub(1)?.checked_sub(days_ago)
 }
 
 impl Report {
@@ -818,6 +818,7 @@ mod tests {
                 .any(|(d, _)| *d == Date::new(2024, 2, 29).unwrap())
         );
 
+        assert_eq!(usage_day_index(today, today, 0), None);
         assert_eq!(usage_day_index(today, today, 7), Some(6));
         assert_eq!(
             usage_day_index(today, Date::new(2024, 2, 29).unwrap(), 7),
