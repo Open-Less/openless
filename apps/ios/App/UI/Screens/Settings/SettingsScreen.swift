@@ -197,7 +197,7 @@ struct SettingsScreen: View {
         }
       }
     }
-    .duoPageActionToolbar(isVisible: adaptiveWindow.showsSideRailPageActions && !isSinglePaneDividedDetail) {
+    .duoPageActionToolbar(inNavigationBar: false, inSideRail: !isSinglePaneDividedDetail) {
       railSettingsSearchButton
     }
     .ignoresSafeArea(.container, edges: adaptiveWindow.usesSideRail ? .top : [])

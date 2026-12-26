@@ -53,7 +53,9 @@ public struct AdaptiveSideRailLayout: Equatable, Sendable {
   }
 
   /// Side-rail Page Action Slot toolbar items yield while the keyboard is docked so they never overlap inline search.
-  public var showsSideRailPageActions: Bool { activeSideRailEdge != nil }
+  public func showsPageActions(inNavigationBar: Bool = true, inSideRail: Bool = true) -> Bool {
+    usesSideRail ? inSideRail && activeSideRailEdge != nil : inNavigationBar
+  }
 
   public var prefersInlineTitleHeader: Bool {
     usesSideRail || AdaptiveWidthTier(width: usableWidth) != .compact || isPadIdiom

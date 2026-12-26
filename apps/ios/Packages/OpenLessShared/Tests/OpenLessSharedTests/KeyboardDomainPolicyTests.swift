@@ -62,7 +62,8 @@ struct KeyboardDomainPolicyTests {
       )
       #expect(browsing.usesSideRail)
       #expect(browsing.activeSideRailEdge == edge)
-      #expect(browsing.showsSideRailPageActions)
+      #expect(browsing.showsPageActions(inNavigationBar: false))
+      #expect(!browsing.showsPageActions(inSideRail: false))
       #expect(browsing.prefersInlineTitleHeader)
       #expect(!browsing.showsInlineSearchCloseButton)
 
@@ -74,7 +75,8 @@ struct KeyboardDomainPolicyTests {
       #expect(docked.usesSideRail)
       #expect(docked.prefersInlineTitleHeader)
       #expect(docked.activeSideRailEdge == nil)
-      #expect(!docked.showsSideRailPageActions)
+      #expect(!docked.showsPageActions())
+      #expect(!docked.showsPageActions(inNavigationBar: false))
       #expect(docked.showsInlineSearchCloseButton)
     }
 
@@ -83,7 +85,8 @@ struct KeyboardDomainPolicyTests {
       sideRailEdge: nil, usableWidth: 669, isDockedKeyboardVisible: false
     )
     #expect(!innerPortrait.usesSideRail)
-    #expect(!innerPortrait.showsSideRailPageActions)
+    #expect(innerPortrait.showsPageActions())
+    #expect(!innerPortrait.showsPageActions(inNavigationBar: false))
     #expect(innerPortrait.prefersInlineTitleHeader)
     #expect(innerPortrait.showsInlineSearchCloseButton)
 
@@ -94,6 +97,12 @@ struct KeyboardDomainPolicyTests {
     #expect(!standardPhone.usesSideRail)
     #expect(!standardPhone.prefersInlineTitleHeader)
     #expect(standardPhone.showsInlineSearchCloseButton)
+    #expect(standardPhone.showsPageActions(inSideRail: false))
+    let phoneTyping = AdaptiveSideRailLayout(
+      sideRailEdge: nil, usableWidth: 393, isDockedKeyboardVisible: true
+    )
+    #expect(phoneTyping.showsPageActions())
+    #expect(!phoneTyping.showsPageActions(inNavigationBar: false))
   }
 
   @Test("VoicePhase round-trips all cases including failed(String) and legacy strings")

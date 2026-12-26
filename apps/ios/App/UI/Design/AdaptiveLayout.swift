@@ -48,7 +48,7 @@ struct AdaptiveWindowGeometry: Equatable {
   }
 
   /// Keep the header and its focused search field mounted while the keyboard covers the rail.
-  private var railLayout: AdaptiveSideRailLayout {
+  fileprivate var railLayout: AdaptiveSideRailLayout {
     AdaptiveSideRailLayout(
       sideRailEdge: sideRailEdge,
       usableWidth: usableWidth,
@@ -59,7 +59,6 @@ struct AdaptiveWindowGeometry: Equatable {
 
   var usesSideRail: Bool { railLayout.usesSideRail }
   var activeSideRailEdge: AdaptiveSideRailEdge? { railLayout.activeSideRailEdge }
-  var showsSideRailPageActions: Bool { railLayout.showsSideRailPageActions }
   var showsInlineSearchCloseButton: Bool { railLayout.showsInlineSearchCloseButton }
 
   /// Measured side-rail band width from window safe area insets.
@@ -705,9 +704,15 @@ extension GeometryProxy {
 /// Attaches trailing page actions that migrate into Apple's iPhone Duo vertical side rail
 /// on iOS 27.1+ (`.axisBehavior(.verticalPreferred)`), and stay in the top-trailing
 /// navigation bar on horizontal-bar postures and iOS 16–26.
-struct DuoPageActionToolbarModifier<Actions: View>: ViewModifier {
-  let isVisible: Bool
+private struct DuoPageActionToolbarModifier<Actions: View>: ViewModifier {
+  @Environment(\.adaptiveWindow) private var window
+  let inNavigationBar: Bool
+  let inSideRail: Bool
   @ViewBuilder let actions: () -> Actions
+
+  private var isVisible: Bool {
+    window.railLayout.showsPageActions(inNavigationBar: inNavigationBar, inSideRail: inSideRail)
+  }
 
   func body(content: Content) -> some View {
     #if compiler(>=6.4) && !OPENLESS_PRE_DUO_SDK && !targetEnvironment(macCatalyst)
@@ -743,10 +748,13 @@ struct DuoPageActionToolbarModifier<Actions: View>: ViewModifier {
 
 extension View {
   func duoPageActionToolbar<Actions: View>(
-    isVisible: Bool = true,
+    inNavigationBar: Bool = true,
+    inSideRail: Bool = true,
     @ViewBuilder actions: @escaping () -> Actions
   ) -> some View {
-    modifier(DuoPageActionToolbarModifier(isVisible: isVisible, actions: actions))
+    modifier(DuoPageActionToolbarModifier(
+      inNavigationBar: inNavigationBar, inSideRail: inSideRail, actions: actions
+    ))
   }
 }
 
