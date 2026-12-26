@@ -313,6 +313,9 @@ export class NativePinyin {
           break;
         }
       }
+      // Without an exact row, space previously committed the literal draft.
+      // Keep that default and require an explicit tap for a fuzzy alternative.
+      if (!choices.length && extra.length) choices.push({ text: raw, consume_end: raw.length });
       choices.splice(Math.min(3, choices.length), 0, ...extra);
     }
     if (boundary > 0) {

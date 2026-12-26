@@ -58,6 +58,8 @@ async function exercise() {
     if (fuzzy && fault === 'off') groups = [];
     const candidates = (fuzzy ? ['脏', '张三', '章', '张'] : ['脏']).map((text, i) =>
       ({ id: String(i + 1), text, consume_end: text === '章' ? 2 : raw.length }));
+    if (!fuzzy && fault === 'empty') candidates.length = 0;
+    if (fuzzy && fault === 'empty') candidates.shift();
     const reply = { status: null, generation: '1', revision: fuzzy && fault === 'scope' ? '2' : '1', candidates };
     return JSON.stringify({ ok: true, response: JSON.stringify({ request, events: [{ event: 'text_candidates', reply }] }) });
   };
@@ -94,6 +96,13 @@ async function exercise() {
   release();
   await assert.rejects(old, /过期/);
   assert.deepEqual(await ime.request('state'), cleared);
+  fault = 'empty';
+  for (const c of 'zang') await key(c);
+  const fallback = await ime.request('state');
+  assert.equal(fallback.candidates[0], 'zang');
+  assert(fallback.candidates.includes('张'));
+  assert.equal((await ime.request('confirm')).commit, 'zang');
+  assert.equal((await ime.request('ack')).input, '');
   assert.equal(new Set(calls.map(c => c[1])).size, calls.length);
   console.log('PASS native selection and ACK');
 }
