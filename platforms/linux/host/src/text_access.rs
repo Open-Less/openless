@@ -92,6 +92,17 @@ impl TextAccess {
         }
     }
 
+    fn check_window(&self, expected: Option<X11Window>, generation: u64) -> Result<(), BackendError> {
+        // Some X11 clients omit _NET_WM_PID. AT-SPI remains authoritative
+        // for the field, but a known WM switch still revokes this capture.
+        if (expected.is_some() && x11_keyboard_owner() != expected)
+            || self.window_generation.load(Ordering::Acquire) != generation
+        {
+            return Err(changed());
+        }
+        Ok(())
+    }
+
     pub(crate) fn finish_x11_grab(&self, press_id: u64) {
         let mut current = self.target.lock().unwrap();
         if let Some(target) = current.as_mut() {
@@ -1171,14 +1182,7 @@ impl openless_core::ports::HostContextAdapter for InsertionTarget {
 
 impl InsertionTarget {
     fn check_window(&self) -> Result<(), BackendError> {
-        if let Some(expected) = self.target.x11_window {
-            if x11_keyboard_owner() != Some(expected)
-                || self.window_generation != self.access.window_generation.load(Ordering::Acquire)
-            {
-                return Err(changed());
-            }
-        }
-        Ok(())
+        self.access.check_window(self.target.x11_window, self.window_generation)
     }
 
     pub(crate) fn program(&self) -> &str {
@@ -1248,6 +1252,18 @@ impl InsertionTarget {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn switching_away_and_back_revokes_capture_even_without_window_pid() {
+        let access = TextAccess::default();
+        let captured = access.window_generation.load(Ordering::Acquire);
+        assert!(access.check_window(None, captured).is_ok());
+        access.active_window_changed();
+        access.active_window_changed();
+        assert_eq!(access.check_window(None, captured).unwrap_err().code, BackendErrorCode::InvalidState);
+        let fresh = access.window_generation.load(Ordering::Acquire);
+        assert!(access.check_window(None, fresh).is_ok());
+    }
+
     #[test]
     fn only_our_own_background_signal_can_preserve_a_verified_keyboard_target() {
         let app = std::process::id();
