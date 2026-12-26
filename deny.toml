@@ -25,9 +25,21 @@ allow = [
 # These two pinned MicYou packages distribute their original LICENSE file
 # (GPLv3 with MicYou Plugin Exception), which remains the controlling text.
 exceptions = [
-    { crate = "micyou-dsp@0.1.0", allow = ["GPL-3.0-or-later"] },
-    { crate = "micyou-infer@0.1.0", allow = ["GPL-3.0-or-later"] },
+    { crate = "micyou-dsp@0.1.0", allow = ["LicenseRef-MicYou-GPLv3-PluginException-1.0"] },
+    { crate = "micyou-infer@0.1.0", allow = ["LicenseRef-MicYou-GPLv3-PluginException-1.0"] },
 ]
+
+# The plugin exception has no standard SPDX identifier. cargo-deny accepts
+# this custom identifier only for the two files verified by sync-micyou.py.
+[[licenses.clarify]]
+crate = "micyou-dsp@0.1.0"
+expression = "LicenseRef-MicYou-GPLv3-PluginException-1.0"
+license-files = [{ path = "LICENSE", hash = 0x4ba01e9b }]
+
+[[licenses.clarify]]
+crate = "micyou-infer@0.1.0"
+expression = "LicenseRef-MicYou-GPLv3-PluginException-1.0"
+license-files = [{ path = "LICENSE", hash = 0x4ba01e9b }]
 
 [sources]
 unknown-registry = "deny"

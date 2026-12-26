@@ -384,8 +384,7 @@ export function runArchitectureChecks({ dryRun = false, structuralOnly = false }
   run('python3', ['scripts/check-vendor.py']);
   run('python3', ['scripts/sync-micyou.py', '--verify']);
   if (structuralOnly) return;
-  // Keep end-of-maintenance notices visible without downgrading vulnerabilities.
-  run('cargo', ['deny', '--locked', 'check', '--warn', 'unmaintained']);
+  run('cargo', ['deny', '--workspace', '--locked', 'check']);
   const host = detectHostPlatform();
   const packages = ['openless-build-support', 'openless-domain', 'openless-application', 'openless-adapters-storage', 'openless-host-profiles', 'openless-core', 'openless-ask-host', 'openless-capsule',
     'openless-sync-protocol', 'openless-sync-client', 'openless-desktop-audio', 'openless-asr-supervisor', 'openless-sherpa-engine', 'openless-remote-tls'];
