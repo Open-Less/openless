@@ -4,8 +4,21 @@ import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFile
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { DESKTOP_ROOT, PACKAGING_ROOT, REPO_ROOT, WINDOWS_ROOT } from '../cicd/lib/context.mjs';
-import { platformOutputPaths } from '../cicd/lib/artifacts.mjs';
-import { buildWindows, buildWindowsImeDlls, checkWindows, prepareWixOverlay, windowsImeRevision } from '../cicd/lib/platforms/windows.mjs';
+import {
+  listArtifactFiles,
+  platformOutputPaths,
+  stageExistingPlatformOutputs,
+  windowsInstallerPaths,
+} from '../cicd/lib/artifacts.mjs';
+import {
+  buildWindows,
+  buildWindowsImeDlls,
+  checkWindows,
+  prepareWixOverlay,
+  runWindowsInstallerSmoke,
+  windowsImeRevision,
+} from '../cicd/lib/platforms/windows.mjs';
+import { readVersionState } from '../cicd/lib/version.mjs';
 
 // Exercise both ends of the native protocol. A release cannot report a stale
 // revision or succeed if the sender and the installed service drift apart.
@@ -206,7 +219,136 @@ const customWinPaths = platformOutputPaths('windows', {
 }).map((p) => p.replaceAll('\\', '/'));
 assert.ok(customWinPaths.includes(`${normWinTarget}/x86_64-pc-windows-gnu/release/openless.exe`));
 assert.ok(customWinPaths.includes(`${normWinTarget}/windows-ime-msvc/x64/Release/OpenLessIme.dll`));
+assert.ok(customWinPaths.some((p) => p.endsWith('/bundle/nsis/*.exe')));
+assert.ok(customWinPaths.some((p) => p.endsWith('/bundle/msi/*.msi')));
 assert.ok(customWinPaths.every((p) => p.startsWith(`${normWinTarget}/`)));
+
+// Verify exact version+format installer selection, mixed historical artifacts, Beta MSI gate, and missing-file failure.
+const stagingSandbox = mkdtempSync(join(tmpdir(), 'openless-win-staging-'));
+try {
+  const targetDir = join(stagingSandbox, "OpenLess 'Target' Dir");
+  const artifactsDir = join(stagingSandbox, 'artifacts');
+  const releaseDir = join(targetDir, 'release');
+  const nsisDir = join(releaseDir, 'bundle', 'nsis');
+  const msiDir = join(releaseDir, 'bundle', 'msi');
+  const provDir = join(releaseDir, 'bundle', 'provenance');
+  const x64ImeDir = join(targetDir, 'windows-ime-msvc', 'x64', 'Release');
+  const x86ImeDir = join(targetDir, 'windows-ime-msvc', 'x86', 'Release');
+  for (const dir of [nsisDir, msiDir, provDir, x64ImeDir, x86ImeDir]) mkdirSync(dir, { recursive: true });
+  const touch = (file, body = 'data') => writeFileSync(file, body, 'utf8');
+  touch(join(nsisDir, 'OpenLess_2.0.5_x64-setup.exe'), 'nsis-205');
+  touch(join(nsisDir, 'OpenLess_2.0.5_x64-setup.exe.sig'), 'sig-205');
+  touch(join(nsisDir, 'OpenLess_2.0.4_x64-setup.exe'), 'nsis-204');
+  touch(join(nsisDir, 'OpenLess_2.0.4_x64-setup.exe.sig'), 'sig-204');
+  touch(join(nsisDir, 'OpenLess_2.0.6-Beta.1_x64-setup.exe'), 'nsis-beta');
+  touch(join(nsisDir, 'OpenLess_2.0.6-1_x64-setup.exe'), 'nsis-num-beta');
+  touch(join(nsisDir, 'Other.exe'), 'other');
+  touch(join(msiDir, 'OpenLess_2.0.5_x64_en-US.msi'), 'msi-205');
+  touch(join(msiDir, 'OpenLess_2.0.5_x64_en-US.msi.sig'), 'msi-sig-205');
+  touch(join(msiDir, 'OpenLess_2.0.4_x64_en-US.msi'), 'msi-204');
+  touch(join(msiDir, 'OpenLess_2.0.6-Beta.1_x64_en-US.msi'), 'stale-beta-msi');
+  touch(join(msiDir, 'OpenLess_2.0.6-1_x64_en-US.msi'), 'stale-num-beta-msi');
+  touch(join(provDir, 'openless-provenance.json'), '{}');
+  touch(join(releaseDir, 'openless.exe'), 'exe');
+  touch(join(releaseDir, 'openless.pdb'), 'pdb');
+  touch(join(x64ImeDir, 'OpenLessIme.dll'), 'x64');
+  touch(join(x86ImeDir, 'OpenLessIme.dll'), 'x86');
+
+  const env = { ...cleanEnv, CARGO_TARGET_DIR: targetDir };
+  const stage = (version, bundles = 'all') => stageExistingPlatformOutputs('windows', {
+    mode: 'release', root: artifactsDir, clean: true, env, version, bundles,
+  });
+  stage('2.0.5');
+  assert.deepEqual(listArtifactFiles(artifactsDir), [
+    'windows/OpenLess_2.0.5_x64-setup.exe',
+    'windows/OpenLess_2.0.5_x64-setup.exe.sig',
+    'windows/OpenLess_2.0.5_x64_en-US.msi',
+    'windows/OpenLess_2.0.5_x64_en-US.msi.sig',
+    'windows/ime/x64/OpenLessIme.dll',
+    'windows/ime/x86/OpenLessIme.dll',
+    'windows/openless.exe',
+    'windows/openless.pdb',
+    'windows/provenance/openless-provenance.json',
+  ]);
+  // Historical unrelated outputs in the source target remain untouched.
+  assert.ok(existsSync(join(nsisDir, 'OpenLess_2.0.4_x64-setup.exe')));
+  assert.ok(existsSync(join(nsisDir, 'Other.exe')));
+  assert.ok(existsSync(join(msiDir, 'OpenLess_2.0.4_x64_en-US.msi')));
+
+  // Beta builds (both text and numeric prerelease) never select stale MSIs or stale signatures.
+  for (const betaVersion of ['2.0.6-Beta.1', '2.0.6-1']) {
+    stage(betaVersion);
+    assert.deepEqual(listArtifactFiles(artifactsDir), [
+      `windows/OpenLess_${betaVersion}_x64-setup.exe`,
+      'windows/ime/x64/OpenLessIme.dll',
+      'windows/ime/x86/OpenLessIme.dll',
+      'windows/openless.exe',
+      'windows/openless.pdb',
+      'windows/provenance/openless-provenance.json',
+    ]);
+  }
+
+  // NSIS-only selection on stable excludes MSI even when it exists.
+  stage('2.0.5', 'nsis');
+  assert.ok(listArtifactFiles(artifactsDir).includes('windows/OpenLess_2.0.5_x64-setup.exe'));
+  assert.ok(!listArtifactFiles(artifactsDir).some((f) => f.endsWith('.msi')));
+
+  // Missing selected installer throws and does not fall back to older versions or leave stale staged output.
+  assert.throws(
+    () => stage('2.0.9'),
+    /Missing requested NSIS installer: .*OpenLess_2\.0\.9_x64-setup\.exe/,
+  );
+  assert.deepEqual(listArtifactFiles(artifactsDir), []);
+
+  // Missing MSI fails even when NSIS for the requested version and an older MSI exist.
+  rmSync(join(msiDir, 'OpenLess_2.0.5_x64_en-US.msi'));
+  assert.throws(
+    () => stage('2.0.5'),
+    /Missing requested MSI installer: .*OpenLess_2\.0\.5_x64_en-US\.msi/,
+  );
+  assert.deepEqual(listArtifactFiles(artifactsDir), []);
+
+  // Direct smoke dry-run uses exact argv paths (spaces and single quotes safe) with zero HKLM policy mutation or wildcards.
+  const installers = windowsInstallerPaths({ releaseRoot: releaseDir, version: '2.0.5' });
+  const stableSmoke = captureDryRun(() => runWindowsInstallerSmoke({ installers, dryRun: true, env }));
+  assert.equal((stableSmoke.match(/powershell\.exe -NoProfile -ExecutionPolicy Bypass -File /g) ?? []).length, 2);
+  for (const { kind, path } of installers) {
+    assert.ok(stableSmoke.includes(`-InstallerPath ${JSON.stringify(path)} -InstallerKind ${kind}`));
+  }
+  assert.doesNotMatch(stableSmoke, /HKLM:|DisableAutomaticApplicationShutdown|Get-ChildItem|Select-Object -First 1|\*\.exe|\*\.msi/);
+  assert.throws(() => runWindowsInstallerSmoke({ installers, env }), /Missing requested MSI installer/);
+  assert.throws(
+    () => windowsInstallerPaths({ releaseRoot: releaseDir, version: '2.0.6-Beta.1', bundles: 'msi' }),
+    /No Windows installer/,
+  );
+  const currentVersion = readVersionState().version;
+  const currentPaths = windowsInstallerPaths({ releaseRoot: releaseDir, version: currentVersion });
+  const buildSmokePlan = captureDryRun(() =>
+    buildWindows({ toolchain: 'msvc', mode: 'release', smoke: true, dryRun: true, env: { ...env, CI: 'true' } }),
+  );
+  assert.ok(buildSmokePlan.includes(`-InstallerPath ${JSON.stringify(currentPaths.find(({ kind }) => kind === 'nsis').path)} -InstallerKind nsis`));
+  assert.equal(
+    buildSmokePlan.includes('-InstallerKind msi'),
+    currentPaths.some(({ kind }) => kind === 'msi'),
+  );
+  assert.doesNotMatch(buildSmokePlan, /HKLM:|DisableAutomaticApplicationShutdown|Get-ChildItem|Select-Object -First 1/);
+} finally {
+  rmSync(stagingSandbox, { recursive: true, force: true });
+}
+
+// Verify windows-ime-install-smoke.ps1 enforces elevation, has no policy mutation, and disables Restart Manager per msiexec call.
+const smokeScriptSource = readFileSync(join(WINDOWS_ROOT, 'scripts', 'windows-ime-install-smoke.ps1'), 'utf8');
+assert.match(smokeScriptSource, /if \(-not \(Test-IsAdministrator\)\)/);
+assert.match(smokeScriptSource, /Assert-OpenLessImeInstalled/);
+assert.match(smokeScriptSource, /Assert-OpenLessImeUninstalled/);
+assert.doesNotMatch(smokeScriptSource, /HKLM:\\SOFTWARE\\Policies|DisableAutomaticApplicationShutdown/);
+const msiexecCalls = smokeScriptSource.match(/Invoke-CheckedProcess -FilePath "msiexec\.exe"[^\r\n]+/g) ?? [];
+assert.equal(msiexecCalls.length, 2);
+for (const flag of ['/x', '/i']) {
+  const call = msiexecCalls.find((line) => line.includes(`"${flag}"`));
+  assert.ok(call, `Missing msiexec ${flag} invocation`);
+  assert.ok(call.includes('"MSIRESTARTMANAGERCONTROL=Disable"'), `Missing MSIRESTARTMANAGERCONTROL=Disable on ${flag}`);
+}
 
 // Verify Windows PowerShell scripts do not retain pre-migration relative paths.
 const windowsScriptsDir = join(WINDOWS_ROOT, 'scripts');

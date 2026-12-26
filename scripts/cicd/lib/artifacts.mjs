@@ -1,6 +1,7 @@
 import {
   cpSync,
   existsSync,
+  lstatSync,
   mkdirSync,
   readdirSync,
   renameSync,
@@ -10,6 +11,7 @@ import {
 import { basename, join, relative, resolve } from 'node:path';
 import { IOS_ROOT, REPO_ROOT } from './context.mjs';
 import { desktopLayout, linuxPackageLayout, resolveMacosProductName } from './platforms/desktop.mjs';
+import { parseVersion } from './version.mjs';
 
 export const DEFAULT_ARTIFACTS_DIR = join(REPO_ROOT, 'artifacts');
 
@@ -240,6 +242,28 @@ function outputEntry(pattern, target = '') {
   return { pattern, target };
 }
 
+// Keep inventory globbing separate from the named files a build may sign, run or deliver.
+export function windowsInstallerPaths({ releaseRoot, version, bundles = 'all' }) {
+  const parsed = parseVersion(version);
+  const kinds = new Set(bundles === 'all' ? ['nsis', 'msi'] : String(bundles).split(',').map(item => item.trim()));
+  const installers = [];
+  if (kinds.has('nsis')) {
+    installers.push({ kind: 'nsis', path: join(releaseRoot, 'bundle', 'nsis', `OpenLess_${parsed.version}_x64-setup.exe`) });
+  }
+  if (kinds.has('msi') && parsed.msiSupported && parsed.channel !== 'beta') {
+    installers.push({ kind: 'msi', path: join(releaseRoot, 'bundle', 'msi', `OpenLess_${parsed.version}_x64_en-US.msi`) });
+  }
+  if (!installers.length) throw new Error('No Windows installer selected for ' + version);
+  return installers;
+}
+
+export function requireWindowsInstaller({ kind, path }) {
+  const file = lstatSync(path, { throwIfNoEntry: false });
+  if (!file?.isFile() || !file.size) {
+    throw new Error(`Missing requested ${kind.toUpperCase()} installer: ${path}`);
+  }
+}
+
 /**
  * Resolve local build outputs into `{ pattern, target }` entries.
  * `target` is the path relative to `artifacts/<platform>`; empty means the
@@ -247,7 +271,7 @@ function outputEntry(pattern, target = '') {
  */
 export function platformOutputEntries(
   platform,
-  { mode = 'debug', env = process.env, targetTriple = '', format = 'all', version = '' } = {},
+  { mode = 'debug', env = process.env, targetTriple = '', format = 'all', version = '', bundles = 'all' } = {},
 ) {
   const profile = mode === 'debug' ? 'debug' : 'release';
   const normalized = normalizePlatform(platform);
@@ -277,12 +301,18 @@ export function platformOutputEntries(
   }
   if (normalized === 'windows') {
     const resolvedTarget = desktopLayout('windows', env).targetDir;
-    const base = join(resolvedTarget, ...(targetTriple ? [targetTriple] : []), profile);
+    const base = join(resolvedTarget, targetTriple, profile);
+    const installers = version
+      ? windowsInstallerPaths({ releaseRoot: base, version, bundles }).flatMap(({ kind, path }) => [
+          { ...outputEntry(path), installer: kind },
+          outputEntry(path + '.sig'),
+        ])
+      : ['nsis/*.exe', 'msi/*.msi'].flatMap(name => {
+          const pattern = join(base, 'bundle', name);
+          return [outputEntry(pattern), outputEntry(pattern + '.sig')];
+        });
     return [
-      outputEntry(join(base, 'bundle', 'nsis', '*.exe')),
-      outputEntry(join(base, 'bundle', 'nsis', '*.exe.sig')),
-      outputEntry(join(base, 'bundle', 'msi', '*.msi')),
-      outputEntry(join(base, 'bundle', 'msi', '*.msi.sig')),
+      ...installers,
       outputEntry(join(base, 'bundle', 'provenance', '*.json'), 'provenance/'),
       outputEntry(join(base, 'openless.pdb')),
       outputEntry(join(base, 'openless.exe')),
@@ -322,12 +352,15 @@ export function platformOutputPaths(platform, options = {}) {
   return platformOutputEntries(platform, options).map((entry) => entry.pattern);
 }
 
-export function existingPlatformOutputs(platform, { mode = 'debug', sourceDir = '', ...options } = {}) {
+export function existingPlatformOutputs(platform, { mode = 'debug', sourceDir = '', requireInstallers = false, ...options } = {}) {
   const entries = platformOutputEntries(platform, { mode, ...options });
   const resolved = [];
   const seen = new Set();
   for (const entry of entries) {
     const pattern = sourceDir ? join(sourceDir, basename(entry.pattern)) : entry.pattern;
+    if (requireInstallers && entry.installer) {
+      requireWindowsInstaller({ kind: entry.installer, path: pattern });
+    }
     for (const source of expandGlob(pattern)) {
       if (seen.has(source)) continue;
       seen.add(source);
@@ -348,7 +381,7 @@ export function stageExistingPlatformOutputs(
 ) {
   const normalized = normalizePlatform(platform);
   if (clean) clearArtifactDir(normalized, root);
-  const sources = existingPlatformOutputs(normalized, { mode, sourceDir, ...options });
+  const sources = existingPlatformOutputs(normalized, { mode, sourceDir, ...options, requireInstallers: true });
   if (sources.length === 0) return null;
   return copyIntoArtifactDir(normalized, sources, root);
 }

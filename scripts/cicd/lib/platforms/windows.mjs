@@ -1,4 +1,5 @@
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import {
   REPO_ROOT,
@@ -13,7 +14,7 @@ import {
 } from '../context.mjs';
 import { buildCargoEnv } from '../toolchain.mjs';
 import { parseVersion, readVersionState } from '../version.mjs';
-import { stageExistingPlatformOutputs } from '../artifacts.mjs';
+import { requireWindowsInstaller, stageExistingPlatformOutputs, windowsInstallerPaths } from '../artifacts.mjs';
 import { ensureNodeModules } from '../installer.mjs';
 import { checkNativeExecutable, checkRuntime, desktopCheckEnv, desktopLayout } from './desktop.mjs';
 
@@ -209,13 +210,12 @@ export function buildWindowsImeDlls({
   return outputs;
 }
 
-function repairMsiWithLight({ version, env, dryRun, releaseRoot, targetDir = desktopLayout('windows', env).targetDir }) {
+function repairMsiWithLight({ version, env, dryRun, releaseRoot, targetDir, msiPath }) {
   const wixRoot = join(releaseRoot, 'wix', 'x64');
   const mainObj = join(wixRoot, 'main.wixobj');
   const imeObj = join(wixRoot, 'openless-ime.wixobj');
   const locale = join(wixRoot, 'locale.wxl');
-  const msiDir = join(releaseRoot, 'bundle', 'msi');
-  const msiPath = join(msiDir, `OpenLess_${version}_x64_en-US.msi`);
+  const msiDir = dirname(msiPath);
 
   if (dryRun) return msiPath;
   if (existsSync(msiPath)) return msiPath;
@@ -324,43 +324,23 @@ function writeWindowsProvenanceAndSymbols({ version, diagnostics, dryRun, env, r
   }
 }
 
-export function runWindowsInstallerSmoke({ includeMsi = true, dryRun = false, env = process.env, releaseRoot = join(desktopLayout('windows', env).targetDir, 'release') } = {}) {
+export function runWindowsInstallerSmoke({ installers, dryRun = false, env = process.env }) {
   const smokeScript = join(WINDOWS_ROOT, 'scripts', 'windows-ime-install-smoke.ps1');
-  const bundle = join(releaseRoot, 'bundle');
-  const pwshCmd = `
-$ErrorActionPreference = 'Stop'
-$smokeScript = '${smokeScript.replace(/'/g, "''")}'
-$policy = 'HKLM:\\SOFTWARE\\Policies\\Microsoft\\Windows\\Installer'
-$policyName = 'DisableAutomaticApplicationShutdown'
-$previous = (Get-ItemProperty -LiteralPath $policy -Name $policyName -ErrorAction SilentlyContinue).$policyName
-try {
-  New-Item -Path $policy -Force | Out-Null
-  New-ItemProperty -LiteralPath $policy -Name $policyName -PropertyType DWord -Value 1 -Force | Out-Null
-  $nsis = Get-ChildItem -LiteralPath '${join(bundle, 'nsis').replace(/'/g, "''")}' -Filter '*.exe' -ErrorAction Stop | Select-Object -First 1
-  if (-not $nsis) { throw "NSIS installer not found." }
-  $nsisLog = Join-Path ($env:RUNNER_TEMP ?? $env:TEMP) 'openless-nsis-install.log'
-  powershell.exe -NoProfile -ExecutionPolicy Bypass -File $smokeScript -InstallerPath $nsis.FullName -InstallerKind nsis -InstallerLogPath $nsisLog
-  if ($LASTEXITCODE -ne 0) { throw "NSIS installer smoke failed with exit $LASTEXITCODE" }
-  if ('${includeMsi ? '1' : '0'}' -eq '1') {
-    $msi = Get-ChildItem -LiteralPath '${join(bundle, 'msi').replace(/'/g, "''")}' -Filter '*.msi' -ErrorAction Stop | Select-Object -First 1
-    if (-not $msi) { throw "MSI installer not found." }
-    powershell.exe -NoProfile -ExecutionPolicy Bypass -File $smokeScript -InstallerPath $msi.FullName -InstallerKind msi
-    if ($LASTEXITCODE -ne 0) { throw "MSI installer smoke failed with exit $LASTEXITCODE" }
+  // Check the complete selection before the first machine-wide install.
+  if (!dryRun) installers.forEach(requireWindowsInstaller);
+  for (const { kind, path } of installers) {
+    const args = [
+      '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', smokeScript,
+      '-InstallerPath', path, '-InstallerKind', kind,
+    ];
+    if (kind === 'nsis') {
+      args.push('-InstallerLogPath', join(env.RUNNER_TEMP || env.TEMP || tmpdir(), 'openless-nsis-install.log'));
+    }
+    runCommand('powershell.exe', args, {
+      cwd: WINDOWS_ROOT, env, dryRun,
+      title: `Verify Windows ${kind.toUpperCase()} installer and TSF IME registration`,
+    });
   }
-} finally {
-  if ($null -ne $previous) {
-    New-ItemProperty -LiteralPath $policy -Name $policyName -PropertyType DWord -Value $previous -Force | Out-Null
-  } else {
-    Remove-ItemProperty -LiteralPath $policy -Name $policyName -ErrorAction SilentlyContinue
-  }
-}
-`;
-  runCommand('pwsh', ['-NoProfile', '-Command', pwshCmd], {
-    cwd: WINDOWS_ROOT,
-    env,
-    dryRun,
-    title: 'Verify Windows NSIS/MSI installers & TSF IME registration',
-  });
 }
 
 export function buildWindows({
@@ -410,18 +390,14 @@ export function buildWindows({
         imeDllX86: imeEnv.OPENLESS_IME_DLL_X86,
         imeSetupExe: imeEnv.OPENLESS_IME_SETUP_EXE,
       });
-  const wantNsis = bundles === 'all' || bundles.includes('nsis');
-  const wantMsi = (bundles === 'all' || bundles.includes('msi')) && parsed.msiSupported && parsed.channel !== 'beta';
-  if (!wantNsis && !wantMsi) throw new Error('This build requires an NSIS installer');
+  const targetTriple = targetArgs.length ? target : '';
+  const installers = windowsInstallerPaths({ releaseRoot, version: parsed.version, bundles });
   const cli = resolveTauriCliInvocation(PACKAGING_ROOT);
   const sign = buildEnv.TAURI_SIGNING_PRIVATE_KEY || buildEnv.TAURI_SIGNING_PRIVATE_KEY_PATH;
-  for (const kind of [wantNsis && 'nsis', wantMsi && 'msi'].filter(Boolean)) {
-    const dir = join(releaseRoot, 'bundle', kind);
-    const suffix = kind === 'msi' ? '.msi' : '-setup.exe';
-    if (!dryRun && existsSync(dir)) {
-      for (const old of readdirSync(dir)) {
-        if (old.startsWith('OpenLess_') && (old.endsWith(suffix) || old.endsWith(suffix + '.sig'))) rmSync(join(dir,old));
-      }
+  for (const { kind, path: installerPath } of installers) {
+    if (!dryRun) {
+      rmSync(installerPath, { force: true });
+      rmSync(`${installerPath}.sig`, { force: true });
     }
     runCommand(cli.command, [
       ...cli.prefixArgs, 'bundle', '--ci', '--no-binary-patching', ...targetArgs,
@@ -431,18 +407,26 @@ export function buildWindows({
       cwd: DESKTOP_ROOT, env: { ...compile, ...imeEnv }, dryRun,
       allowFailure: kind === 'msi', title: `Package the native Windows ${kind.toUpperCase()} installer`,
     });
-    if (kind === 'msi') repairMsiWithLight({ version: parsed.version, targetDir, releaseRoot, env: { ...compile, ...imeEnv }, dryRun });
+    if (kind === 'msi') {
+      repairMsiWithLight({
+        version: parsed.version,
+        targetDir,
+        releaseRoot,
+        msiPath: installerPath,
+        env: { ...compile, ...imeEnv },
+        dryRun,
+      });
+    }
     if (!dryRun) {
-      const file = readdirSync(dir).find(name => name.startsWith('OpenLess_') && name.endsWith(suffix));
-      if (!file) throw new Error(`Missing ${kind} installer`);
+      requireWindowsInstaller({ kind, path: installerPath });
       if (sign && profile === 'release' && kind === 'nsis') {
-        runCommand(process.execPath, ['scripts/sign-update.mjs','windows','x86_64',join(dir,file)],
-          { cwd: DESKTOP_ROOT, env: buildEnv, title:'Sign GPUI update' });
+        runCommand(process.execPath, ['scripts/sign-update.mjs', 'windows', 'x86_64', installerPath],
+          { cwd: DESKTOP_ROOT, env: buildEnv, title: 'Sign GPUI update' });
       }
     }
   }
   writeWindowsProvenanceAndSymbols({ version: parsed.version, diagnostics, dryRun, env: compile, releaseRoot });
-  if (smoke) runWindowsInstallerSmoke({ includeMsi: wantMsi, dryRun, env: compile, releaseRoot });
+  if (smoke) runWindowsInstallerSmoke({ installers, dryRun, env: compile });
   const shouldStage = !isCi(env) || env.OPENLESS_STAGE_ARTIFACTS === '1';
   if (shouldStage) {
     const staged = dryRun
@@ -451,7 +435,9 @@ export function buildWindows({
           mode,
           clean: true,
           env: buildEnv,
-          targetTriple: targetArgs.length ? target : '',
+          targetTriple,
+          version: parsed.version,
+          bundles,
         });
     if (!staged) throw new Error('No Windows outputs found for the selected build');
     process.stdout.write(`[artifacts] Windows outputs: ${staged}\n`);

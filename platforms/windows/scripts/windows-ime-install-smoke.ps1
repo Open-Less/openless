@@ -231,7 +231,7 @@ function Uninstall-OpenLess {
       Remove-Item -LiteralPath $uninstaller -Force -ErrorAction SilentlyContinue
     }
   } else {
-    Invoke-CheckedProcess -FilePath "msiexec.exe" -ArgumentList @("/x", $InstallerPath, "/qn", "/norestart") -Label "MSI uninstall" -SuccessExitCodes @(0, 3010)
+    Invoke-CheckedProcess -FilePath "msiexec.exe" -ArgumentList @("/x", $InstallerPath, "/qn", "/norestart", "MSIRESTARTMANAGERCONTROL=Disable") -Label "MSI uninstall" -SuccessExitCodes @(0, 3010)
   }
 }
 
@@ -285,7 +285,7 @@ if ($InstallerKind -eq "nsis") {
     throw
   }
 } else {
-  Invoke-CheckedProcess -FilePath "msiexec.exe" -ArgumentList @("/i", $InstallerPath, "/qn", "/norestart") -Label "MSI install" -SuccessExitCodes @(0, 3010)
+  Invoke-CheckedProcess -FilePath "msiexec.exe" -ArgumentList @("/i", $InstallerPath, "/qn", "/norestart", "MSIRESTARTMANAGERCONTROL=Disable") -Label "MSI install" -SuccessExitCodes @(0, 3010)
 }
 
 $installRoot = Assert-OpenLessImeInstalled
