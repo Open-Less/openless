@@ -35,7 +35,48 @@ window.addEventListener('load', async () => {
   const received = bounds('btn-record');
   const delta = Math.max(Math.abs(idle.x - received.x), Math.abs(idle.y - received.y));
   if (first.width < 44 || idle.width < 44 || !document.querySelector('.brand-logo-img').naturalWidth) return;
-  frameElement.dataset.metrics = [document.documentElement.lang, innerWidth, shift, delta,
+  const locale = document.documentElement.lang;
+  const ready = {'zh-CN': '准备就绪', en: 'Ready', de: 'Bereit'};
+  if (node('status-text').textContent !== ready[locale]) {
+    frameElement.dataset.metrics = 'incorrect-ready-' + locale;
+    return;
+  }
+  if (parent.location.hash !== '#measure') return;
+
+  // Simulate denied clipboard access, then success. The click goes through
+  // the shipping event handler. Never touch the host clipboard or microphone.
+  let allow = false;
+  let copied;
+  Object.defineProperty(navigator, 'clipboard', {value: {
+    async writeText(text) {
+      if (!allow) throw new Error('denied');
+      copied = text;
+    }
+  }});
+  document.execCommand = () => false;
+  const button = node('result-copy');
+  const original = button.getBoundingClientRect();
+  const delay = () => new Promise(resolve => setTimeout(resolve, 32));
+  button.click();
+  await delay();
+  const denied = button.getBoundingClientRect();
+  if (!button.classList.contains('copy-failed') || button.classList.contains('copied') ||
+      copied !== undefined || document.querySelector('textarea')) {
+    frameElement.dataset.metrics = 'incorrect-failure-' + locale;
+    return;
+  }
+  allow = true;
+  button.click();
+  await delay();
+  const confirmed = button.getBoundingClientRect();
+  if (!button.classList.contains('copied') || button.classList.contains('copy-failed') ||
+      copied !== node('result-text').textContent || original.height < 44) {
+    frameElement.dataset.metrics = 'incorrect-retry-' + locale;
+    return;
+  }
+  const changes = [denied, confirmed].flatMap(rect =>
+    ['x','y','width','height'].map(key => Math.abs(original[key] - rect[key])));
+  frameElement.dataset.metrics = [locale, innerWidth, shift, delta, Math.max(...changes),
     Number(pinOverflow || overflow())].join(',');
 });
 </script>
@@ -80,16 +121,18 @@ def main():
             subprocess.run([*args, f"--screenshot={target}", page.as_uri() + fragment],
                            check=True, timeout=20, capture_output=True)
             assert target.stat().st_size > 1024
-        result = subprocess.run([*args, "--dump-dom", page.as_uri()],
+        result = subprocess.run([*args, "--dump-dom", page.as_uri() + "#measure"],
                                 capture_output=True, text=True, timeout=20, check=True)
         values = re.findall(r'data-metrics="([^"]+)"', result.stdout)
         assert len(values) == len(CASES), f"Unmeasured mobile views: {values}"
         for (lang, width, _), value in zip(CASES, values, strict=True):
-            locale, actual, connect, record, overflow = value.split(",")
+            assert value.count(",") == 5, value
+            locale, actual, connect, record, copy, overflow = value.split(",")
             print(f"Mobile layout {locale} {actual}px: validation shift {connect}px, "
-                  f"result shift {record}px, horizontal overflow {overflow}")
+                  f"result shift {record}px, copy denial and retry shift {copy}px, "
+                  f"horizontal overflow {overflow}")
             assert lang == locale and width == int(actual)
-            assert max(float(connect), float(record)) <= 0.5 and int(overflow) == 0
+            assert max(float(connect), float(record), float(copy)) <= 0.5 and int(overflow) == 0
 
 
 if __name__ == "__main__":

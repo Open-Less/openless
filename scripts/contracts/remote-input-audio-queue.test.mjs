@@ -32,6 +32,7 @@ function fakeElement() {
     },
     focus() {},
     select() {},
+    remove() { this.parentNode?.removeChild(this); },
   };
 }
 
@@ -133,7 +134,11 @@ async function openRemotePage(options = {}) {
   const document = {
     hidden: false,
     title: '',
-    body: { appendChild() {}, removeChild() {} },
+    body: {
+      children: new Set(),
+      appendChild(child) { child.parentNode = this; this.children.add(child); },
+      removeChild(child) { child.parentNode = null; this.children.delete(child); },
+    },
     getElementById: element,
     querySelectorAll: () => [],
     createElement: fakeElement,
@@ -176,6 +181,7 @@ async function openRemotePage(options = {}) {
     location: { host: 'localhost:8443', origin: 'https://localhost:8443', reload() {} },
     navigator: {
       language: lang,
+      clipboard: options.clipboard,
       wakeLock:
         wakeLockMode === 'unsupported'
           ? undefined
@@ -806,6 +812,86 @@ for (const recovery of [{ kind: 'failed', hasAudioRecording: true }, { kind: 'un
   assert.equal(a11yPage.element('btn-record').attrs['aria-pressed'], 'true');
   assert.equal(a11yPage.element('btn-record').attrs['aria-label'], 'Release to stop');
   a11yPage.socket.onmessage({ data: JSON.stringify({ type: 'status', kind: 'error' }) });
+}
+
+// Real handlers, deterministic platform replies and no access to any host clipboard.
+for (const id of ['result-copy', 'copy-cert-link']) {
+  const expected = id === 'result-copy' ? '字典 · foo_bar\n  0123' : 'https://localhost:8443/cert.mobileconfig';
+  const writes = [];
+  const page = await openRemotePage({
+    lang: 'en',
+    clipboard: { writeText(text) { writes.push(text); return Promise.reject(new Error('denied')); } },
+  });
+  page.socket.onmessage({ data: JSON.stringify({ type: 'result', text: expected }) });
+  const button = page.element(id);
+  const live = page.element(id === 'result-copy' ? 'result-copy-status' : 'copy-cert-status');
+  for (const fallback of [false, 'throws', true]) {
+    let invoked = 0;
+    page.document.execCommand = (command) => {
+      assert.equal(command, 'copy');
+      assert.equal([...page.document.body.children][0]?.value, expected);
+      invoked++;
+      if (fallback === 'throws') throw new Error('unsupported');
+      return fallback;
+    };
+    button.listeners.click();
+    await page.flush();
+    assert.equal(invoked, 1);
+    assert.equal(page.document.body.children.size, 0, 'temporary textarea must be removed');
+    assert.equal(button.classList.contains('copy-failed'), fallback !== true);
+    assert.equal(button.textContent, fallback === true ? 'Copied ✓' : 'Copy failed');
+    assert.equal(live.textContent, button.textContent);
+  }
+  assert.deepEqual(writes, [expected, expected, expected]);
+  await page.advance(1500);
+  assert.equal(button.classList.contains('copied'), false);
+  assert.equal(live.textContent, '');
+}
+
+for (const [lang, failure] of [
+  ['zh-CN', '复制失败'], ['zh-TW', '複製失敗'], ['en', 'Copy failed'], ['es', 'Error al copiar'],
+  ['fr', 'Échec de la copie'], ['de', 'Kopieren fehlgeschlagen'], ['ja', 'コピー失敗'], ['ko', '복사 실패'],
+]) {
+  const page = await openRemotePage({ lang });
+  page.socket.onmessage({ data: JSON.stringify({ type: 'result', text: 'sample' }) });
+  const button = page.element('result-copy');
+  page.document.execCommand = () => false;
+  button.listeners.click();
+  await page.flush();
+  assert.equal(button.textContent, failure, lang);
+  assert.equal(button.classList.contains('copy-failed'), true);
+  assert.equal(page.document.body.children.size, 0);
+}
+
+{
+  let rejectOld;
+  const writes = [];
+  const page = await openRemotePage({
+    lang: 'en',
+    clipboard: {
+      writeText(text) {
+        writes.push(text);
+        return writes.length === 1 ? new Promise((_, reject) => { rejectOld = reject; }) : Promise.resolve();
+      },
+    },
+  });
+  let fallbacks = 0;
+  page.document.execCommand = () => { fallbacks++; return true; };
+  const button = page.element('result-copy');
+  const show = (text) => page.socket.onmessage({ data: JSON.stringify({ type: 'result', text }) });
+  show('old');
+  button.listeners.click();
+  show('new');
+  button.listeners.click();
+  await page.flush();
+  assert.deepEqual(writes, ['old', 'new']);
+  assert.equal(button.classList.contains('copied'), true);
+  rejectOld(new Error('old request failed'));
+  await page.flush();
+  assert.equal(fallbacks, 0, 'an obsolete copy must not replace the new clipboard');
+  assert.equal(button.classList.contains('copied'), true);
+  show('next');
+  assert.equal(button.classList.contains('copied'), false, 'new results must not inherit the prior receipt');
 }
 
 console.log('remote-input-audio-queue.test.mjs passed');
