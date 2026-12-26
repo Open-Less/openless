@@ -1,3 +1,4 @@
+use crate::active_window::{x11_keyboard_owner, X11Window};
 use dbus::blocking::{stdintf::org_freedesktop_dbus::Properties, SyncConnection};
 use openless_core::{BackendError, BackendErrorCode};
 use std::sync::{
@@ -44,6 +45,7 @@ impl KeyboardGrab {
 pub struct TextAccess {
     enabled: Arc<AtomicBool>,
     generation: Arc<AtomicU64>,
+    window_generation: Arc<AtomicU64>,
     target: Arc<Mutex<Option<NativeTarget>>>,
     focus_changed: Arc<Condvar>,
 }
@@ -51,7 +53,7 @@ pub struct TextAccess {
 struct NativeTarget {
     connection: Arc<SyncConnection>,
     owner: String,
-    pid: u32,
+    x11_window: Option<X11Window>,
     checking_focus: bool,
     path: dbus::Path<'static>,
     captured: Instant,
@@ -78,6 +80,8 @@ impl TextAccess {
     }
 
     pub(crate) fn active_window_changed(&self) {
+        // A switch away and back invalidates even a released key's lease.
+        self.window_generation.fetch_add(1, Ordering::AcqRel);
         let mut current = self.target.lock().unwrap();
         // The WM sees switches even if the other client has no AT-SPI
         // support. A return to the same editor needs a fresh capture.
@@ -180,7 +184,7 @@ impl TextAccess {
                     if detail != "focused" {
                         return true;
                     }
-                    let previous_pid = {
+                    let previous_window = {
                         let mut current = target.lock().unwrap();
                         if generation_for_events.load(Ordering::Acquire) != epoch {
                             return true;
@@ -221,10 +225,10 @@ impl TextAccess {
                         );
                         // Block all old capabilities immediately. Keep only the
                         // field identity while we establish who sent the signal.
-                        current.as_mut().map(|entry| {
+                        current.as_mut().and_then(|entry| {
                             entry.alive.store(false, Ordering::Release);
                             entry.checking_focus = true;
-                            entry.pid
+                            entry.x11_window
                         })
                     };
                     let bus = metadata_for_events.with_proxy(
@@ -245,7 +249,7 @@ impl TextAccess {
                         return true;
                     };
                     let background = background_access_update(
-                        pid, gui_pid, previous_pid, crate::active_window::x11_keyboard_owner,
+                        pid, gui_pid, previous_window, x11_keyboard_owner,
                     );
                     {
                         let mut current = target.lock().unwrap();
@@ -281,7 +285,7 @@ impl TextAccess {
                     let mut candidate = NativeTarget {
                         connection: metadata_for_events.clone(),
                         owner,
-                        pid,
+                        x11_window: None,
                         checking_focus: false,
                         path,
                         captured: Instant::now(),
@@ -299,6 +303,9 @@ impl TextAccess {
                     // FOCUSED. Inspect editability here. Capture and every commit
                     // still require live, independently verified focus.
                     candidate.editable = candidate.validate_mode(false).is_ok();
+                    if candidate.editable {
+                        candidate.x11_window = x11_keyboard_owner().filter(|top| top.pid == pid);
+                    }
                     let mut current = target.lock().unwrap();
                     if candidate.ensure_live().is_ok() {
                         log::debug!("[text-target] focus candidate editable={}", candidate.editable);
@@ -377,6 +384,7 @@ impl TextAccess {
         Ok(KeyboardTarget{target,before})
     }
     pub(crate) fn capture_insertion(&self) -> Result<InsertionTarget, BackendError> {
+        let window_generation = self.window_generation.load(Ordering::Acquire);
         let initial = self.target.lock().unwrap().clone().ok_or_else(unavailable)?;
         log::debug!(
             "[text-target] capture editable={} live={} grab={} blurred={}",
@@ -402,7 +410,7 @@ impl TextAccess {
         } else {
             self.insertion_position(&initial.field)?
         };
-        Ok(InsertionTarget { access: self.clone(), target, position })
+        Ok(InsertionTarget { access: self.clone(), target, position, window_generation })
     }
 
     /// Read-only validation can be repeated across one grab. Once the editor
@@ -457,11 +465,11 @@ fn revoke(slot: &mut Option<NativeTarget>) {
 fn background_access_update(
     sender: u32,
     gui_pid: Option<u32>,
-    editor: Option<u32>,
-    keyboard_owner: impl FnOnce() -> Option<u32>,
+    editor: Option<X11Window>,
+    keyboard_owner: impl FnOnce() -> Option<X11Window>,
 ) -> bool {
     (sender == std::process::id() || Some(sender) == gui_pid)
-        && editor.is_some_and(|pid| pid != sender && keyboard_owner() == Some(pid))
+        && editor.is_some_and(|window| window.pid != sender && keyboard_owner() == Some(window))
 }
 
 fn owned_process(mut pid: u32, gui_pid: Option<u32>) -> bool {
@@ -1104,6 +1112,7 @@ pub(crate) struct InsertionTarget {
     access: TextAccess,
     target: NativeTarget,
     position: Position,
+    window_generation: u64,
 }
 impl openless_core::ports::HostContextAdapter for InsertionTarget {
     fn input_app(&self) -> Option<openless_core::app_style_routing::InputApp> {
@@ -1135,6 +1144,7 @@ impl openless_core::ports::HostContextAdapter for InsertionTarget {
                 if current.grab_active() && current.validate_focus().is_err() {
                     return Ok(None);
                 }
+                target.check_window()?;
                 let snapshot = current.snapshot()?;
                 if snapshot.position != target.position {
                     return Err(changed());
@@ -1160,6 +1170,17 @@ impl openless_core::ports::HostContextAdapter for InsertionTarget {
 }
 
 impl InsertionTarget {
+    fn check_window(&self) -> Result<(), BackendError> {
+        if let Some(expected) = self.target.x11_window {
+            if x11_keyboard_owner() != Some(expected)
+                || self.window_generation != self.access.window_generation.load(Ordering::Acquire)
+            {
+                return Err(changed());
+            }
+        }
+        Ok(())
+    }
+
     pub(crate) fn program(&self) -> &str {
         &self.target.program
     }
@@ -1184,6 +1205,7 @@ impl InsertionTarget {
         if text.contains('\0') || next_count > MAX_CHARS {
             return Err(unavailable());
         }
+        self.check_window()?;
         target.validate_focus()?;
         if cancelled.load(Ordering::Acquire) {
             return Err(BackendError::new(
@@ -1194,6 +1216,7 @@ impl InsertionTarget {
         if !EditableTarget::insert(&target, self.position.caret, text, bytes)? {
             return Err(unavailable());
         }
+        self.check_window().map_err(|_| write_unknown())?;
         let proxy = target.proxy();
         let (inserted,): (String,) = proxy
             .method_call(TEXT, "GetText", (self.position.caret, end))
@@ -1211,6 +1234,7 @@ impl InsertionTarget {
         if position.caret != self.position.caret || cancelled.load(Ordering::Acquire) {
             return Err(write_unknown());
         }
+        self.check_window().map_err(|_| write_unknown())?;
         let (moved,): (bool,) = proxy
             .method_call(TEXT, "SetCaretOffset", (end,))
             .map_err(|_| write_unknown())?;
@@ -1227,14 +1251,15 @@ mod tests {
     #[test]
     fn only_our_own_background_signal_can_preserve_a_verified_keyboard_target() {
         let app = std::process::id();
-        let editor = app + 1;
+        let editor = X11Window { pid: app + 1, xid: 100 };
         let other = app + 2;
         let check = |sender, top| background_access_update(sender, None, Some(editor), || top);
         assert!(check(app, Some(editor)));
-        assert!(!check(app, Some(app)));
-        assert!(!check(app, Some(other)));
+        assert!(!check(app, Some(X11Window { pid: app, xid: 100 })));
+        assert!(!check(app, Some(X11Window { pid: other, xid: 100 })));
+        assert!(!check(app, Some(X11Window { xid: 101, ..editor })));
         assert!(!check(app, None));
-        assert!(!check(editor, Some(editor)));
+        assert!(!check(editor.pid, Some(editor)));
         assert!(!check(other, Some(editor)));
         assert!(!background_access_update(app, None, None, || None));
         assert!(background_access_update(other, Some(other), Some(editor), || Some(editor)));

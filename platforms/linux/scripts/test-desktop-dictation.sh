@@ -184,7 +184,7 @@ check_text_access enabled
 
 # A real GTK widget receives edits. Only the transcription endpoint is simulated.
 python3 -u - >editor.log 2>&1 <<'EDITOR' &
-import array, io, json, threading, wave
+import array, io, json, threading, time, wave
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from email.parser import BytesParser
 from email.policy import default
@@ -229,6 +229,14 @@ class Asr(BaseHTTPRequestHandler):
         index = self.server.calls
         self.server.calls += 1
         Path("requests").write_text(str(self.server.calls))
+        if self.server.calls == 8:
+            Path("transcribing").touch()
+            for _ in range(250):
+                if Path("deliver").exists():
+                    break
+                time.sleep(0.04)
+            else:
+                raise AssertionError("release the delayed transcription after switching windows")
         reply = json.dumps({"text": answers[index]}, ensure_ascii=False).encode()
         self.send_response(200)
         self.send_header("Content-Type", "application/json")
@@ -454,9 +462,21 @@ archive_fixture refuse
 focus_editor "archive fault"
 xdotool keydown F9
 wait_phase Recording
-timeout 5 xdotool windowactivate --sync "$second"
 sleep .55
 xdotool keyup F9
+# Switch between two windows of one GTK process after the passive grab
+# has expired, then return before the ASR server releases its response.
+for i in {1..100}; do
+  if test -f transcribing; then break; fi
+  sleep .05
+done
+test -f transcribing
+sleep .2
+timeout 5 xdotool windowactivate --sync "$second"
+test "$(xdotool getactivewindow)" = "$second"
+sleep .2
+focus_editor "return during transcription"
+touch deliver
 wait_phase Idle
 test "$(cat requests)" = 8
 test "$(xclip -o -selection clipboard)" = "clipboard sentinel"
@@ -464,6 +484,7 @@ cmp expected5 editor
 test ! -e misdirected
 timeout 5 xdotool windowactivate --sync "$main"
 python3 "$history_surface" "$pid" recovery
+echo "PASS delayed transcription rejected after a same-process window switch, unarchived text recovered"
 if [[ -n "$evidence" ]]; then
   import -window "$main" "$evidence/native-history-recovery.png"
 fi

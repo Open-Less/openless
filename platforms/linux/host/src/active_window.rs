@@ -361,9 +361,15 @@ mod niri_tests {
         }
     }
 }
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) struct X11Window {
+    pub(crate) pid: u32,
+    pub(crate) xid: u32,
+}
+
 /// Independently verify both keyboard focus and the WM's active client. A
 /// background accessibility update must never substitute for either signal.
-pub(crate) fn x11_keyboard_owner() -> Option<u32> {
+pub(crate) fn x11_keyboard_owner() -> Option<X11Window> {
     use x11rb::connection::Connection;
     use x11rb::protocol::xproto::{AtomEnum, ConnectionExt};
     if std::env::var_os("WAYLAND_DISPLAY").is_some() {
@@ -391,7 +397,8 @@ pub(crate) fn x11_keyboard_owner() -> Option<u32> {
     for _ in 0..8 {
         if window == top {
             let pid = read(top, b"_NET_WM_PID", AtomEnum::CARDINAL)?;
-            return (pid != 0 && active()? == top && keyboard()? == focus).then_some(pid);
+            return (pid != 0 && active()? == top && keyboard()? == focus)
+                .then_some(X11Window { pid, xid: top });
         }
         if window <= 1 || window == root {
             break;
