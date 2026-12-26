@@ -5,12 +5,18 @@
 OpenLess on Linux no longer depends on a single input method or compositor protocol at runtime.
 
 ### Text Insertion (`LinuxTextInserter`)
-1. **Fcitx5 focused ticket** (`CaptureFocusedDictationTarget` -> `CommitDictationTarget`) — zero clipboard interference, full Unicode, password-field safe.
-2. **AT-SPI2 `EditableText`** (auto-enabled in graphical desktop sessions; optional in headless) — verified editable text controls with stale-content rejection and full-field voice edit support.
+1. **Fcitx5 focused ticket** binds an edit to the original input context and operation. Losing focus or entering a sensitive field invalidates the ticket.
+2. **AT-SPI2 `EditableText`** requires an explicit grant. Enable **Accessibility text targets** in the permissions section of Settings. OpenLess restores the saved choice when the desktop session becomes active again. Disabling access also takes effect after restart.
 3. **IBus dynamic engine** (when Fcitx5 is not ready and `enable_linux_ibus` is enabled) — verified non-password surrounding-text commit.
 4. **RemoteDesktop Portal v2 keyboard** (when authorized and backed by live AT-SPI text/caret proof) — printable Unicode keysyms with postimage verification.
 5. **Session Clipboard Fallback** (`wl-copy` on Wayland -> `xclip` / `xsel` on X11/XWayland -> running Fcitx5) — returns `CopiedFallback` instead of dropping dictated text in terminals or non-AT-SPI apps.
 6. **Terminal Direct Output** (`openless ctl dictate`) — prints recognized text straight to `stdout` for Zsh/Bash/Fish/tmux/Neovim cursor insertion.
+
+### Keeping indentation in Geany
+
+Geany can add indentation at every newline in an input method commit. With Fcitx5, OpenLess waits for the final transcript. A single line still uses the input method. For multiple lines, enable text access **before** recording and keep the same editor focused. OpenLess uses one verified AT-SPI edit, checks the resulting text and caret, and skips automatic Return. File references appear as paths in the text.
+
+If the editor or its original range cannot be verified, OpenLess stops the multiline edit. It also stops if the Fcitx5 addon cannot identify the program. Check the editor and History before retrying. OpenLess will not paste into a different window or replay an edit with an uncertain outcome.
 
 ### Global Hotkeys
 1. **XDG GlobalShortcuts Portal** (Wayland/KDE/GNOME/wlroots, auto-requested on Wayland graphical sessions when Fcitx5 is absent; uses Freedesktop Shortcuts Spec XKB keysym triggers).

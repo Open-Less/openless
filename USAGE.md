@@ -36,7 +36,8 @@ Install the desktop DEB or RPM for the GPUI interface and Fcitx5 integration. Us
 
 1. Follow the [package guide](docs/development/building.md#packages) or the [Linux CLI instructions](docs/linux-cli-and-fallbacks.md).
 2. Check the shortcut status in Settings. Enable the OpenLess addon if you use Fcitx5.
-3. Update with your distribution's package tools.
+3. For multiline dictation in Geany with Fcitx5, turn on **Accessibility text targets** in the permissions section of Settings. Focus the editor before recording and leave the cursor there until insertion finishes. If OpenLess cannot verify the field, check History for the transcript.
+4. Update with your distribution's package tools.
 
 ### Android (8.0+, pending native integration)
 

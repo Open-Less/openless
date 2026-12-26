@@ -34,7 +34,8 @@ brew update && brew upgrade openless
 
 1. 按[构建指南](docs/development/building.md#packages)选择 GPUI 桌面版或命令行版的 DEB、RPM 包。两个版本共用本地数据。
 2. 在设置中检查快捷键状态。使用 Fcitx5 时，启用 OpenLess 插件。
-3. 使用系统包管理器更新。命令行用法见 [Linux CLI 指南](docs/linux-cli-and-fallbacks.md)。
+3. 使用 Fcitx5 在 Geany 中听写多行文本时，请先在设置的权限区域启用**辅助功能文本目标**。录音前将光标放在编辑区，等待落字完成后再移动光标。若 OpenLess 无法确认原输入框，可在历史记录中查看转写。
+4. 使用系统包管理器更新。命令行用法见 [Linux CLI 指南](docs/linux-cli-and-fallbacks.md)。
 
 ### Android（8.0 及以上，待原生接入）
 
