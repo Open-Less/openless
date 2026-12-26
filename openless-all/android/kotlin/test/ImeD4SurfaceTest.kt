@@ -24,7 +24,25 @@ class ImeD4SurfaceTest {
     private val header by lazy { ImeKeyboardHeader(service,palette,View(service),null,{},{},{},{}) }
     private val panel by lazy { ImeTypingPanel(service,palette,header,{},{},{false},{}) }
     private var mathReads = 0
+    private var styledPreview = false
+    private var snapshotStart = -1
+    private var snapshotEnd = -1
+    private var finalWrites = 0
     private val connection by lazy { object : BaseInputConnection(View(service),true) {
+        override fun getExtractedText(request: android.view.inputmethod.ExtractedTextRequest?, flags: Int): android.view.inputmethod.ExtractedText? {
+            if (!styledPreview) return super.getExtractedText(request, flags)
+            val body = checkNotNull(editable)
+            return android.view.inputmethod.ExtractedText().apply {
+                text = android.text.SpannedString(body)
+                partialStartOffset = snapshotStart; partialEndOffset = snapshotEnd
+                selectionStart = android.text.Selection.getSelectionStart(body)
+                selectionEnd = android.text.Selection.getSelectionEnd(body)
+            }
+        }
+        override fun commitText(text: CharSequence?, newCursorPosition: Int): Boolean {
+            finalWrites++
+            return super.commitText(text, newCursorPosition)
+        }
         override fun getTextBeforeCursor(length: Int, flags: Int): CharSequence? {
             if (length == ImeCalculation.LIMIT + 1) mathReads++
             return super.getTextBeforeCursor(length, flags)
@@ -110,7 +128,21 @@ class ImeD4SurfaceTest {
         assertNull(header.findViewWithTag<View>("ime-math-result"))
     }
 
-    @Test fun partialFramesDoNotCommitAndOnlyOwnedFinalCommitsOnce() {
+    @Test fun partialFramesDoNotCommitAndOnlyOwnedFinalCommitsOnce() = checkVoiceFrames(false)
+    @Test fun styledEditorReplacesPartialAndCommitsOnce() = checkVoiceFrames(true)
+    @Test fun fullSnapshotWithDefaultEndAllowsPreview() {
+        snapshotEnd = 0
+        checkVoiceFrames(true)
+    }
+    @Test fun partialSnapshotNeverStartsPreview() {
+        snapshotStart = 0; snapshotEnd = 0
+        styledPreview = true
+        val preview = ImeStreamingPreview(connection)
+        preview.update(connection, "今天")
+        assertEquals("", connection.editable.toString())
+    }
+    private fun checkVoiceFrames(styled: Boolean) {
+        styledPreview = styled
         attach()
         field("imeRequestId").setLong(service,7L)
         field("activeImeOwner").set(service,ImeRequestOwner(0,7))
@@ -122,11 +154,17 @@ class ImeD4SurfaceTest {
             receive.invoke(service,org.json.JSONObject().put("requestId",7).put("sessionId",session)
                 .put("kind",kind).put("text",text).put("offset",offset).toString())
         }
-        event("partial","今天"); event("partial","天气",2); event("partial","外部",session="other")
+        event("partial","今天")
+        assertEquals(if (styled) "今天" else "", connection.editable.toString())
+        event("partial","天气",2); event("partial","外部",session="other")
         assertEquals("今天天气",panel.findViewWithTag<TextView>("ime-voice-message").text)
-        assertEquals("",connection.editable.toString())
+        assertEquals(if (styled) "今天天气" else "",connection.editable.toString())
+        assertEquals(0, finalWrites)
         field("imeStopRequested").setBoolean(service,true)
+        event("partial", "迟到")
+        assertEquals(if (styled) "今天天气" else "",connection.editable.toString())
         event("completed","今天天气好吗"); event("completed","重复")
+        assertEquals(1, finalWrites)
         assertEquals("今天天气好吗？",connection.editable.toString())
         assertEquals("",(field("transcript").get(service) as ImeTranscript).caption)
     }

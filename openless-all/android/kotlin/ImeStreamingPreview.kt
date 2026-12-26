@@ -19,7 +19,9 @@ internal class ImeStreamingPreview(private val editor: InputConnection) {
         }, 0) ?: return false
         val body = frame.text as? Spanned ?: return false
         val caret = frame.selectionStart
-        if (frame.startOffset != 0 || frame.partialStartOffset >= 0 || frame.partialEndOffset >= 0 ||
+        // A full extract is marked by partialStartOffset == -1. Some editors
+        // leave the unused end at its default zero instead of setting it to -1.
+        if (frame.startOffset != 0 || frame.partialStartOffset != -1 || frame.partialEndOffset !in -1..0 ||
             caret != frame.selectionEnd || caret !in 0..body.length) return false
         val spans = body.getSpans(0, body.length, Any::class.java).filter {
             body.getSpanFlags(it) and Spanned.SPAN_COMPOSING != 0
