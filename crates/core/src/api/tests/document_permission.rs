@@ -221,62 +221,64 @@ impl crate::ports::TextStreamSink for DocPermissionSink {
     }
 }
 
+async fn read_controlled_http_request(socket: &mut tokio::net::TcpStream) -> String {
+    use tokio::io::AsyncReadExt;
+
+    let mut bytes = Vec::new();
+    let mut buffer = [0u8; 4096];
+    loop {
+        let n = tokio::time::timeout(std::time::Duration::from_secs(5), socket.read(&mut buffer))
+            .await
+            .expect("controlled server timed out reading request")
+            .unwrap();
+        assert!(
+            n > 0,
+            "controlled server hit unexpected EOF before request completed"
+        );
+        bytes.extend_from_slice(&buffer[..n]);
+        if let Some(end) = bytes.windows(4).position(|part| part == b"\r\n\r\n") {
+            let headers = String::from_utf8_lossy(&bytes[..end]);
+            let length = headers
+                .lines()
+                .find_map(|line| {
+                    let (key, value) = line.split_once(':')?;
+                    key.eq_ignore_ascii_case("content-length")
+                        .then(|| value.trim().parse::<usize>().unwrap())
+                })
+                .unwrap();
+            if bytes.len() >= end + 4 + length {
+                return String::from_utf8(bytes).unwrap();
+            }
+        }
+    }
+}
+
 #[tokio::test]
 async fn recording_snapshot_revoked_while_provider_credentials_wait_never_dispatches_old_documents()
 {
     use crate::ports::TextPolisher;
+    use tokio::io::AsyncWriteExt;
+
     for translation in [false, true] {
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let expected_requests = if translation { 2 } else { 1 };
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let endpoint = format!("http://{}/v1", listener.local_addr().unwrap());
-        let (requests, receive) = std::sync::mpsc::channel();
-        let server = std::thread::spawn(move || {
-            use std::io::{Read, Write};
-            listener.set_nonblocking(true).unwrap();
-            for _ in 0..if translation { 2 } else { 1 } {
-                let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-                let (mut socket, _) = loop {
-                    match listener.accept() {
-                        Ok(socket) => break socket,
-                        Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
-                            assert!(
-                                std::time::Instant::now() < deadline,
-                                "expected request was not dispatched"
-                            );
-                            std::thread::sleep(std::time::Duration::from_millis(5));
-                        }
-                        Err(error) => panic!("controlled server failed: {error}"),
-                    }
-                };
-                socket.set_nonblocking(false).unwrap();
-                socket
-                    .set_read_timeout(Some(std::time::Duration::from_secs(5)))
-                    .unwrap();
-                let mut bytes = Vec::new();
-                loop {
-                    let mut buffer = [0; 4096];
-                    let n = socket.read(&mut buffer).unwrap();
-                    assert!(n > 0);
-                    bytes.extend_from_slice(&buffer[..n]);
-                    if let Some(end) = bytes.windows(4).position(|part| part == b"\r\n\r\n") {
-                        let headers = String::from_utf8_lossy(&bytes[..end]);
-                        let length = headers
-                            .lines()
-                            .find_map(|line| {
-                                let (key, value) = line.split_once(':')?;
-                                key.eq_ignore_ascii_case("content-length")
-                                    .then(|| value.trim().parse::<usize>().unwrap())
-                            })
-                            .unwrap();
-                        if bytes.len() >= end + 4 + length {
-                            break;
-                        }
-                    }
-                }
-                requests.send(String::from_utf8(bytes).unwrap()).unwrap();
+        let server = async move {
+            let mut captured = Vec::with_capacity(expected_requests);
+            for _ in 0..expected_requests {
+                let mut socket = crate::net::accept_test_request(&listener).await;
+                captured.push(read_controlled_http_request(&mut socket).await);
                 let body = "data: {\"choices\":[{\"delta\":{\"content\":\"result\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n";
-                write!(socket, "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
+                let body_len = body.len();
+                let response = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {body_len}\r\nConnection: close\r\n\r\n{body}"
+                );
+                socket.write_all(response.as_bytes()).await.unwrap();
+                socket.flush().await.unwrap();
+                let _ = socket.shutdown().await;
             }
-        });
+            captured
+        };
         let data = TestDataDir::new("document-queued-dispatch");
         let credentials = Arc::new(DocPermissionCredentials::new(&endpoint));
         let (backend, style) = doc_permission_backend(data.path(), credentials.clone());
@@ -317,18 +319,16 @@ async fn recording_snapshot_revoked_while_provider_credentials_wait_never_dispat
         doc_permission_toggle(&backend, false);
         doc_permission_toggle(&backend, true);
         credentials.release.notify_one();
-        assert_eq!(
-            tokio::time::timeout(std::time::Duration::from_secs(5), pending)
-                .await
-                .unwrap()
-                .unwrap()
-                .unwrap()
-                .text,
-            "result"
-        );
-        server.join().unwrap();
-        let requests: Vec<_> = receive.try_iter().collect();
-        assert_eq!(requests.len(), if translation { 2 } else { 1 });
+        let result = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            tokio::join!(pending, server)
+        })
+        .await;
+        backend.cancel_dictation(Some(id)).await.unwrap();
+        backend.shutdown().await.unwrap();
+        let (output, requests) = result.expect("controlled polish dispatch did not finish");
+        let output = output.unwrap().unwrap();
+        assert_eq!(output.text, "result");
+        assert_eq!(requests.len(), expected_requests);
         for request in &requests {
             assert!(!request.contains("DOC-BEFORE") && !request.contains("DOC-AFTER"));
             assert!(!request.contains("DOC-SELECTION") && !request.contains("LEGACY-DOC"));
@@ -354,7 +354,5 @@ async fn recording_snapshot_revoked_while_provider_credentials_wait_never_dispat
         }
         assert_eq!(context.polish.style_pack_id, style);
         assert_eq!(context.polish.translation_target_language, "English");
-        backend.cancel_dictation(Some(id)).await.unwrap();
-        backend.shutdown().await.unwrap();
     }
 }

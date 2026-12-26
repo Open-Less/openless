@@ -87,13 +87,16 @@ impl GeminiProvider {
         let timeout = config.request_timeout_secs;
         let no_proxy =
             crate::net::should_bypass_proxy(&config.base_url, crate::net::use_system_proxy());
-        let client = crate::net::cached_client((timeout, no_proxy), || {
-            let mut builder = reqwest::Client::builder().timeout(Duration::from_secs(timeout));
-            if no_proxy {
-                builder = builder.no_proxy();
-            }
-            builder.build().unwrap_or_else(|_| reqwest::Client::new())
-        });
+        let client = crate::net::cached_client(
+            (crate::net::ClientPolicy::Gemini(timeout), no_proxy),
+            || {
+                let mut builder = reqwest::Client::builder().timeout(Duration::from_secs(timeout));
+                if no_proxy {
+                    builder = builder.no_proxy();
+                }
+                builder.build().unwrap_or_else(|_| reqwest::Client::new())
+            },
+        );
         Self { config, client }
     }
 

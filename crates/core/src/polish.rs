@@ -1456,15 +1456,7 @@ pub struct CodexOAuthLLMProvider {
 
 impl CodexOAuthLLMProvider {
     pub fn new(config: CodexOAuthConfig) -> Self {
-        let timeout = config.request_timeout_secs;
-        let no_proxy =
-            crate::net::should_bypass_proxy(&config.base_url, crate::net::use_system_proxy());
-        let base_url = config.base_url.clone();
-        let client = crate::net::cached_client((timeout, no_proxy), || {
-            http_client_builder(&base_url, timeout)
-                .build()
-                .unwrap_or_else(|_| reqwest::Client::new())
-        });
+        let client = crate::net::provider_http(&config.base_url, config.request_timeout_secs);
         Self { config, client }
     }
 
@@ -1874,13 +1866,23 @@ pub(crate) fn chat_completions_url(base_url: &str) -> String {
 }
 
 pub fn http_client_builder(base_url: &str, timeout_secs: u64) -> reqwest::ClientBuilder {
+    http_client_builder_with_proxy(
+        timeout_secs,
+        crate::net::should_bypass_proxy(base_url, crate::net::use_system_proxy()),
+    )
+}
+
+pub(crate) fn http_client_builder_with_proxy(
+    timeout_secs: u64,
+    no_proxy: bool,
+) -> reqwest::ClientBuilder {
     let builder = reqwest::Client::builder()
         .connect_timeout(Duration::from_secs(8))
         .timeout(Duration::from_secs(timeout_secs))
         .pool_idle_timeout(Duration::from_secs(90))
         .pool_max_idle_per_host(8)
         .tcp_keepalive(Duration::from_secs(30));
-    if crate::net::should_bypass_proxy(base_url, crate::net::use_system_proxy()) {
+    if no_proxy {
         builder.no_proxy()
     } else {
         builder

@@ -135,7 +135,7 @@ impl DashScopeMultimodalASR {
         let url = generation_url(&self.base_url)?;
         let request_timeout =
             self.transcribe_timeout(crate::asr::pcm::pcm_duration_ms(pcm) as f64 / 1000.0);
-        let resp = crate::net::credential_http()
+        let resp = crate::net::credential_http_for_url(&url)
             .post(&url)
             .header("Authorization", format!("Bearer {}", self.api_key.trim()))
             .header("Content-Type", "application/json")
@@ -167,7 +167,8 @@ impl DashScopeMultimodalASR {
             .query_pairs_mut()
             .append_pair("action", "getPolicy")
             .append_pair("model", self.model.trim());
-        let response = crate::net::credential_http()
+        let policy_client = crate::net::credential_http_for_url(policy_url.as_str());
+        let response = policy_client
             .get(policy_url)
             .header("Authorization", format!("Bearer {}", self.api_key.trim()))
             .header("Content-Type", "application/json")
@@ -204,7 +205,8 @@ impl DashScopeMultimodalASR {
                     .mime_str("audio/wav")?,
             );
         let upload_url = dashscope_transfer_url(&field("upload_host")?)?;
-        let upload = crate::net::anonymous_no_redirect_http()
+        let upload_client = crate::net::anonymous_no_redirect_http_for_url(upload_url.as_str());
+        let upload = upload_client
             .post(upload_url)
             .multipart(form)
             .timeout(async_upload_timeout(wav.len() as u64))
@@ -230,7 +232,8 @@ impl DashScopeMultimodalASR {
         poll_timeout: Duration,
     ) -> Result<String> {
         let submit_url = async_transcription_url(&self.base_url)?;
-        let response = crate::net::credential_http()
+        let submit_client = crate::net::credential_http_for_url(&submit_url);
+        let response = submit_client
             .post(submit_url)
             .header("Authorization", format!("Bearer {}", self.api_key.trim()))
             .header("Content-Type", "application/json")
@@ -251,8 +254,9 @@ impl DashScopeMultimodalASR {
         let task_url = api_url(&self.base_url, &format!("/api/v1/tasks/{task_id}"))?;
         let deadline = Instant::now() + poll_timeout;
         let completed = loop {
+            let poll_client = crate::net::credential_http_for_url(task_url.as_str());
             let task = get_json_with_retry(
-                crate::net::credential_http(),
+                poll_client,
                 task_url.clone(),
                 Some(self.api_key.trim()),
                 deadline,
@@ -337,8 +341,9 @@ fn async_upload_timeout(bytes: u64) -> Duration {
 async fn download_async_result(raw_url: &str) -> Result<Value> {
     let result_url = dashscope_transfer_url(raw_url)?;
     let deadline = Instant::now() + Duration::from_secs(60);
+    let client = crate::net::anonymous_no_redirect_http_for_url(result_url.as_str());
     get_json_with_retry(
-        crate::net::anonymous_no_redirect_http(),
+        client,
         result_url,
         None,
         deadline,
@@ -1020,55 +1025,52 @@ mod tests {
         server.join().unwrap();
     }
 
+    async fn read_http_request_async(stream: &mut tokio::net::TcpStream) -> Vec<u8> {
+        use tokio::io::AsyncReadExt;
+
+        let mut request = Vec::new();
+        let mut buf = [0u8; 4096];
+        let mut expected_len = None;
+        loop {
+            let read = tokio::time::timeout(Duration::from_secs(5), stream.read(&mut buf))
+                .await
+                .expect("timed out reading test HTTP request")
+                .unwrap();
+            if read == 0 {
+                break;
+            }
+            request.extend_from_slice(&buf[..read]);
+            if expected_len.is_none() {
+                expected_len = parse_expected_request_len(&request);
+            }
+            if expected_len.is_some_and(|len| request.len() >= len) {
+                break;
+            }
+        }
+        request
+    }
+
     #[tokio::test]
     async fn async_policy_request_does_not_follow_redirects_with_credentials() {
-        let redirect_listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let redirect_addr = redirect_listener.local_addr().unwrap();
-        let target_listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        target_listener.set_nonblocking(true).unwrap();
-        let target_addr = target_listener.local_addr().unwrap();
-        let followed = Arc::new(AtomicBool::new(false));
-        let target_followed = Arc::clone(&followed);
+        use tokio::io::AsyncWriteExt;
 
-        let redirect_server = thread::spawn(move || {
-            let (mut stream, _) = redirect_listener.accept().unwrap();
-            let request = read_http_request(&mut stream);
+        let redirect_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let redirect_addr = redirect_listener.local_addr().unwrap();
+        let target_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let target_addr = target_listener.local_addr().unwrap();
+        let redirect_server = async {
+            let mut stream = crate::net::accept_test_request(&redirect_listener).await;
+            let request = read_http_request_async(&mut stream).await;
             assert!(String::from_utf8_lossy(&request)
                 .to_ascii_lowercase()
                 .contains("authorization: bearer sk-test"));
             let response = format!(
                 "HTTP/1.1 302 Found\r\nlocation: http://{target_addr}/api/v1/uploads\r\ncontent-length: 0\r\nconnection: close\r\n\r\n"
             );
-            stream.write_all(response.as_bytes()).unwrap();
-            stream.flush().unwrap();
-        });
-        let target_server = thread::spawn(move || {
-            let deadline = Instant::now() + Duration::from_secs(2);
-            loop {
-                match target_listener.accept() {
-                    Ok((mut stream, _)) => {
-                        target_followed.store(true, Ordering::SeqCst);
-                        let _request = read_http_request(&mut stream);
-                        let body = r#"{"message":"redirect followed"}"#;
-                        let response = format!(
-                            "HTTP/1.1 400 Bad Request\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{}",
-                            body.len(),
-                            body
-                        );
-                        stream.write_all(response.as_bytes()).unwrap();
-                        stream.flush().unwrap();
-                        break;
-                    }
-                    Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
-                        if Instant::now() >= deadline {
-                            break;
-                        }
-                        thread::sleep(Duration::from_millis(10));
-                    }
-                    Err(err) => panic!("accept redirect target request failed: {err}"),
-                }
-            }
-        });
+            stream.write_all(response.as_bytes()).await.unwrap();
+            stream.flush().await.unwrap();
+            let _ = stream.shutdown().await;
+        };
 
         let asr = DashScopeMultimodalASR::new(
             "sk-test".to_string(),
@@ -1076,12 +1078,24 @@ mod tests {
             "fun-asr".to_string(),
         );
         asr.consume_pcm_chunk(&vec![0u8; 32_000]);
-        let error = asr.transcribe().await.unwrap_err().to_string();
-
+        let exchange = async {
+            tokio::select! {
+                _ = crate::net::accept_test_request(&target_listener) => panic!("redirect followed"),
+                response = asr.transcribe() => response.unwrap_err().to_string(),
+            }
+        };
+        let ((), error) = tokio::time::timeout(Duration::from_secs(5), async {
+            tokio::join!(redirect_server, exchange)
+        })
+        .await
+        .expect("policy exchange did not complete");
         assert!(error.contains("302 Found"), "unexpected error: {error}");
-        redirect_server.join().unwrap();
-        target_server.join().unwrap();
-        assert!(!followed.load(Ordering::SeqCst));
+        assert!(tokio::time::timeout(
+            Duration::from_millis(150),
+            crate::net::accept_test_request(&target_listener)
+        )
+        .await
+        .is_err());
     }
 
     #[tokio::test]

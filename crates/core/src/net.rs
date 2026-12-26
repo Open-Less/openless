@@ -12,9 +12,18 @@ pub use reqwest::Client as HttpClient;
 /// Global toggle controlling whether shared HTTP clients follow the system proxy.
 static USE_SYSTEM_PROXY: AtomicBool = AtomicBool::new(true);
 
-/// Shared reqwest::Client cache keyed by (discriminator, no_proxy).
-static CACHE: Lazy<Mutex<HashMap<(u64, bool), reqwest::Client>>> =
-    Lazy::new(|| Mutex::new(HashMap::new()));
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub(crate) enum ClientPolicy {
+    Default,
+    Credential,
+    Anonymous,
+    Model,
+    Provider(u64),
+    Gemini(u64),
+}
+
+type ClientCache = HashMap<(ClientPolicy, bool), reqwest::Client>;
+static CACHE: Lazy<Mutex<ClientCache>> = Lazy::new(|| Mutex::new(HashMap::new()));
 
 pub fn use_system_proxy() -> bool {
     USE_SYSTEM_PROXY.load(Ordering::Relaxed)
@@ -46,7 +55,7 @@ fn base_client_builder(no_proxy: bool) -> reqwest::ClientBuilder {
 /// Returns the process-wide shared HTTP client.
 pub fn http() -> reqwest::Client {
     let no_proxy = !use_system_proxy();
-    cached_client((0, no_proxy), || {
+    cached_client((ClientPolicy::Default, no_proxy), || {
         base_client_builder(no_proxy)
             .build()
             .unwrap_or_else(|_| reqwest::Client::new())
@@ -61,7 +70,7 @@ pub fn credential_http() -> reqwest::Client {
 /// No-redirect HTTP client respecting per-URL loopback proxy bypass.
 pub fn credential_http_for_url(base_url: &str) -> reqwest::Client {
     let no_proxy = should_bypass_proxy(base_url, use_system_proxy());
-    cached_client((1, no_proxy), || {
+    cached_client((ClientPolicy::Credential, no_proxy), || {
         base_client_builder(no_proxy)
             .redirect(reqwest::redirect::Policy::none())
             .build()
@@ -71,8 +80,13 @@ pub fn credential_http_for_url(base_url: &str) -> reqwest::Client {
 
 /// Anonymous HTTP client for public endpoints that must fail closed on redirects.
 pub fn anonymous_no_redirect_http() -> reqwest::Client {
-    let no_proxy = !use_system_proxy();
-    cached_client((2, no_proxy), || {
+    anonymous_no_redirect_http_for_url("")
+}
+
+/// Anonymous no-redirect HTTP client respecting per-URL loopback proxy bypass.
+pub fn anonymous_no_redirect_http_for_url(base_url: &str) -> reqwest::Client {
+    let no_proxy = should_bypass_proxy(base_url, use_system_proxy());
+    cached_client((ClientPolicy::Anonymous, no_proxy), || {
         base_client_builder(no_proxy)
             .redirect(reqwest::redirect::Policy::none())
             .build()
@@ -83,7 +97,7 @@ pub fn anonymous_no_redirect_http() -> reqwest::Client {
 /// Shared HTTP client for model metadata and ranged downloads.
 pub fn model_http() -> reqwest::Client {
     let no_proxy = !use_system_proxy();
-    cached_client((3, no_proxy), || {
+    cached_client((ClientPolicy::Model, no_proxy), || {
         base_client_builder(no_proxy)
             .redirect(reqwest::redirect::Policy::limited(5))
             .timeout(Duration::from_secs(120))
@@ -92,8 +106,8 @@ pub fn model_http() -> reqwest::Client {
     })
 }
 
-/// Returns a cached reqwest::Client for (timeout_secs, no_proxy), building on miss.
-pub fn cached_client<F>(key: (u64, bool), build: F) -> reqwest::Client
+/// Keep timeout values separate from the redirect policy of credential clients.
+pub(crate) fn cached_client<F>(key: (ClientPolicy, bool), build: F) -> reqwest::Client
 where
     F: FnOnce() -> reqwest::Client,
 {
@@ -103,8 +117,8 @@ where
 /// Uses the same pool for prewarming and provider requests.
 pub(crate) fn provider_http(base_url: &str, timeout_secs: u64) -> HttpClient {
     let no_proxy = should_bypass_proxy(base_url, use_system_proxy());
-    cached_client((timeout_secs, no_proxy), || {
-        crate::polish::http_client_builder(base_url, timeout_secs)
+    cached_client((ClientPolicy::Provider(timeout_secs), no_proxy), || {
+        crate::polish::http_client_builder_with_proxy(timeout_secs, no_proxy)
             .build()
             .unwrap_or_else(|_| HttpClient::new())
     })
@@ -190,9 +204,25 @@ where
     }
 }
 
+/// Ignore connect-only probes from VM port discovery without consuming the first request byte.
+#[cfg(test)]
+pub(crate) async fn accept_test_request(
+    listener: &tokio::net::TcpListener,
+) -> tokio::net::TcpStream {
+    loop {
+        let (stream, _) = listener.accept().await.unwrap();
+        match stream.peek(&mut [0]).await {
+            Ok(0) => continue,
+            Err(e) if e.kind() == std::io::ErrorKind::ConnectionReset => continue,
+            Ok(_) => return stream,
+            Err(e) => panic!("reading the first request byte failed: {e}"),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{credential_http, sanitized_url_for_logs};
+    use super::{credential_http_for_url, sanitized_url_for_logs};
     use std::time::Duration;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::TcpListener;
@@ -232,8 +262,12 @@ mod tests {
         assert!(!use_system_proxy());
         let _ = http();
         let _ = model_http();
-        assert!(CACHE.lock().contains_key(&(0, true)));
-        assert!(CACHE.lock().contains_key(&(3, true)));
+        assert!(CACHE
+            .lock()
+            .contains_key(&(super::ClientPolicy::Default, true)));
+        assert!(CACHE
+            .lock()
+            .contains_key(&(super::ClientPolicy::Model, true)));
         set_use_system_proxy(true);
         assert!(use_system_proxy());
     }
@@ -245,7 +279,7 @@ mod tests {
         let source = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let source_url = format!("http://{}", source.local_addr().unwrap());
         let source_task = tokio::spawn(async move {
-            let (mut stream, _) = source.accept().await.unwrap();
+            let mut stream = super::accept_test_request(&source).await;
             let mut request = [0u8; 2048];
             let read = stream.read(&mut request).await.unwrap();
             assert!(String::from_utf8_lossy(&request[..read])
@@ -257,7 +291,9 @@ mod tests {
             stream.write_all(response.as_bytes()).await.unwrap();
         });
 
-        let response = credential_http()
+        // A one-second provider timeout used to occupy the credential client's cache slot.
+        let _short_lived_provider = super::provider_http(&source_url, 1);
+        let response = credential_http_for_url(&source_url)
             .get(source_url)
             .bearer_auth("gho_redirect_test")
             .send()
@@ -265,11 +301,12 @@ mod tests {
             .unwrap();
 
         assert_eq!(response.status(), reqwest::StatusCode::FOUND);
-        assert!(
-            tokio::time::timeout(Duration::from_millis(150), redirect_target.accept())
-                .await
-                .is_err()
-        );
+        assert!(tokio::time::timeout(
+            Duration::from_millis(150),
+            super::accept_test_request(&redirect_target)
+        )
+        .await
+        .is_err());
         source_task.await.unwrap();
     }
 

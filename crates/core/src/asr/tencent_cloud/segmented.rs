@@ -422,10 +422,12 @@ mod tests {
     ) {
         let mut ids = std::collections::HashSet::new();
         for (audio, text) in expected.into_iter().zip(texts) {
-            let (stream, _) = tokio::time::timeout(Duration::from_secs(5), listener.accept())
-                .await
-                .unwrap()
-                .unwrap();
+            let stream = tokio::time::timeout(
+                Duration::from_secs(5),
+                crate::net::accept_test_request(&listener),
+            )
+            .await
+            .expect("expected a WebSocket handshake");
             let mut voice_id = String::new();
             #[allow(clippy::result_large_err)]
             let capture_voice_id = |request: &Request, response: Response| {
@@ -473,9 +475,12 @@ mod tests {
             ws.send(Message::text(serde_json::json!({"code":0,"result":{"index":0,"slice_type":2,"voice_text_str":text},"final":1}).to_string())).await.unwrap();
         }
         assert!(
-            tokio::time::timeout(Duration::from_millis(100), listener.accept())
-                .await
-                .is_err(),
+            tokio::time::timeout(
+                Duration::from_millis(100),
+                crate::net::accept_test_request(&listener)
+            )
+            .await
+            .is_err(),
             "do not open an empty trailing session"
         );
     }
@@ -712,6 +717,12 @@ mod tests {
     #[tokio::test]
     async fn seventy_three_seconds_rotates_at_fifty_and_keeps_the_tail() {
         let (listener, endpoint) = listener().await;
+        // A health probe can connect before the recognizer sends its handshake.
+        drop(
+            tokio::net::TcpStream::connect(listener.local_addr().unwrap())
+                .await
+                .unwrap(),
+        );
         let first = vec![100; 50 * 32_000];
         let second = vec![101; 23 * 32_000];
         let mut pcm = first.clone();
