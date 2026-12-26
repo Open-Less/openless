@@ -24,10 +24,9 @@ use std::{
 };
 
 mod capture;
-#[cfg_attr(target_os = "macos", path = "../../../platforms/macos/host/src/core_adapters.rs")]
-#[cfg_attr(windows, path = "../../../platforms/windows/host/src/core_adapters.rs")]
+#[cfg_attr(target_os = "macos", path = "core_adapters/macos.rs")]
+#[cfg_attr(windows, path = "core_adapters/windows.rs")]
 mod native;
-#[path = "selection_runtime.rs"]
 mod selection_runtime;
 mod services;
 pub(crate) use native::VocabPlacementState;

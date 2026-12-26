@@ -15,11 +15,9 @@ mod sync;
 mod worker;
 
 #[cfg(target_os = "macos")]
-#[path = "../../../../platforms/macos/host/src/persistence/credentials/macos_vault.rs"]
 mod macos_vault;
 
 #[cfg(target_os = "macos")]
-#[path = "../../../../platforms/macos/host/src/persistence/credentials/macos_keychain.rs"]
 mod macos_keychain;
 
 #[cfg(test)]

@@ -906,7 +906,7 @@ impl CoreTextInserter for NativeTextInserter {
 
             let (mut input_source_lease, streaming_ready) =
                 prepare_streaming_input_source(transactional_delivery.is_some(), || {
-                    crate::unicode_keystroke::InputSourceLease::acquire_ascii(&app_handle)
+                    crate::insertion::unicode_keystroke::InputSourceLease::acquire_ascii(&app_handle)
                 })
                 .await;
 
@@ -917,7 +917,7 @@ impl CoreTextInserter for NativeTextInserter {
                     let (lease, worker) = start_worker_restoring_on_error(
                         input_source_lease,
                         || {
-                            crate::macos_streaming_input::MacStreamingInput::spawn(
+                            crate::insertion::macos_streaming_input::MacStreamingInput::spawn(
                                 delivery,
                                 frozen_params.macos_newline_mode,
                                 Arc::clone(&cancel_requested),
@@ -968,9 +968,9 @@ struct NativeTextInsertionSession {
     frozen_params: FrozenNativeInsertionParams,
     finished: Arc<AtomicBool>,
     explicitly_cancelled: Arc<AtomicBool>,
-    input_source_lease: Arc<Mutex<Option<crate::unicode_keystroke::InputSourceLease>>>,
+    input_source_lease: Arc<Mutex<Option<crate::insertion::unicode_keystroke::InputSourceLease>>>,
     streaming_ready: bool,
-    streaming_worker: Option<crate::macos_streaming_input::MacStreamingInput>,
+    streaming_worker: Option<crate::insertion::macos_streaming_input::MacStreamingInput>,
     cancel_requested: Arc<AtomicBool>,
 
     terminal: Arc<MacInsertionTerminal>,
@@ -1203,7 +1203,7 @@ impl NativeTextInsertionSession {
                                 Some(worker) if should_abort => worker.abort().await,
                                 Some(worker) => worker.commit().await,
                                 None => Ok(
-                                    crate::macos_streaming_input::StreamingFinishSummary::default(),
+                                    crate::insertion::macos_streaming_input::StreamingFinishSummary::default(),
                                 ),
                             }
                         },
@@ -1235,7 +1235,7 @@ where
 {
     finish_mac_final_text_with_summary(
         text,
-        crate::macos_streaming_input::StreamingFinishSummary::default(),
+        crate::insertion::macos_streaming_input::StreamingFinishSummary::default(),
         insert,
     )
     .await
@@ -1243,7 +1243,7 @@ where
 
 async fn finish_mac_final_text_with_summary<F>(
     text: Option<String>,
-    summary: crate::macos_streaming_input::StreamingFinishSummary,
+    summary: crate::insertion::macos_streaming_input::StreamingFinishSummary,
     insert: impl FnOnce(String) -> F,
 ) -> Result<MacInsertionCompletion, BackendError>
 where
@@ -1341,7 +1341,7 @@ impl TextInsertionSession for NativeTextInsertionSession {
                 {
                     return Ok(false);
                 }
-                crate::insertion_native::send_return().map(|()| true).map_err(|error| {
+                crate::insertion::native::send_return().map(|()| true).map_err(|error| {
                     BackendError::new(BackendErrorCode::Platform, error)
                 })
             })
@@ -1713,7 +1713,7 @@ mod mac_insertion_lifecycle_tests {
     #[tokio::test]
     async fn interrupted_stream_reports_unconfirmed_rollback_without_replaying_text() {
         use crate::host_document::macos::{RollbackOutcome, RollbackSkipReason};
-        use crate::macos_streaming_input::StreamingFinishSummary;
+        use crate::insertion::macos_streaming_input::StreamingFinishSummary;
         for rollback in [
             RollbackOutcome::Unconfirmed,
             RollbackOutcome::Skipped(RollbackSkipReason::TargetUnavailable),
@@ -1734,7 +1734,7 @@ mod mac_insertion_lifecycle_tests {
     #[tokio::test]
     async fn unreverted_streamed_prefix_refuses_duplicate_whole_text_insertion() {
         use crate::host_document::macos::{RollbackOutcome, RollbackSkipReason};
-        use crate::macos_streaming_input::StreamingFinishSummary;
+        use crate::insertion::macos_streaming_input::StreamingFinishSummary;
 
         let unreverted = StreamingFinishSummary {
             emitted_chars: 4,

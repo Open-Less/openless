@@ -223,7 +223,7 @@ pub struct ImeSubmitTarget {
 }
 
 pub async fn submit_text(request: ImeSubmitRequest) -> WindowsImeIpcResult<ImeSubmitStatus> {
-    use crate::issue1266_debug::{Event, Facts, Operation, Outcome, Probe};
+    use crate::hang_diagnostics::{Event, Facts, Operation, Outcome, Probe};
     let operation = Operation::new(Probe::P4);
     let _scope = operation.scope();
     operation.mark(Event::Requested);
@@ -383,7 +383,7 @@ mod windows_message {
 
     pub fn submit_text_to_window(
         request: ImeSubmitRequest,
-        operation: crate::issue1266_debug::Operation,
+        operation: crate::hang_diagnostics::Operation,
     ) -> WindowsImeIpcResult<ImeSubmitStatus> {
         let target = request.target.ok_or(WindowsImeIpcError::NoReadyClient)?;
         let token = next_submit_token();
@@ -411,7 +411,7 @@ mod windows_message {
         }
 
         let window = find_ime_window_with_retry(target, request.allow_same_process_fallback)?;
-        operation.mark(crate::issue1266_debug::Event::WindowFound);
+        operation.mark(crate::hang_diagnostics::Event::WindowFound);
         log::info!(
             "[windows-ime] submit begin op={} target_pid={} target_tid={} target_hwnd=0x{:X} ime_pid={} ime_tid={} owner={} process={} payload_bytes={} same_process_fallback={}",
             request.op.label(),
@@ -462,15 +462,15 @@ mod windows_message {
         )?;
         let ack = classify_submit_ack(reply);
         operation.record(
-            crate::issue1266_debug::Event::SubmitAck,
+            crate::hang_diagnostics::Event::SubmitAck,
             match ack {
-                SubmitAck::Accepted => crate::issue1266_debug::Outcome::Accepted,
+                SubmitAck::Accepted => crate::hang_diagnostics::Outcome::Accepted,
                 SubmitAck::Busy | SubmitAck::BadRequest | SubmitAck::NotDispatched => {
-                    crate::issue1266_debug::Outcome::Rejected
+                    crate::hang_diagnostics::Outcome::Rejected
                 }
-                SubmitAck::Ambiguous(_) => crate::issue1266_debug::Outcome::Unknown,
+                SubmitAck::Ambiguous(_) => crate::hang_diagnostics::Outcome::Unknown,
             },
-            crate::issue1266_debug::Facts::default(),
+            crate::hang_diagnostics::Facts::default(),
         );
         log::info!(
             "[windows-ime] submit ack op={} raw_status=0x{:08X}",
@@ -494,13 +494,13 @@ mod windows_message {
 
         let deadline = Instant::now() + IME_SUBMIT_TIMEOUT;
         let query = encode_query_payload(token, request.composition_process_id);
-        struct QueryCount(crate::issue1266_debug::Operation, u64);
+        struct QueryCount(crate::hang_diagnostics::Operation, u64);
         impl Drop for QueryCount {
             fn drop(&mut self) {
                 self.0.record(
-                    crate::issue1266_debug::Event::QueryCount,
-                    crate::issue1266_debug::Outcome::Observed,
-                    crate::issue1266_debug::Facts {
+                    crate::hang_diagnostics::Event::QueryCount,
+                    crate::hang_diagnostics::Outcome::Observed,
+                    crate::hang_diagnostics::Facts {
                         value: self.1,
                         ..Default::default()
                     },

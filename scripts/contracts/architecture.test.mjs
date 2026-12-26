@@ -115,7 +115,7 @@ for (const layer of ['domain', 'application', 'sync-protocol']) {
   }
 }
 
-// Path escapes, frozen cross-crate budgets, OUT_DIR include!, desktop UI & symlink checks.
+// Only the Core unit-test fixture may compile another package’s source.
 const tmpRepo = mkdtempSync(join(tmpdir(), 'openless-arch-test-'));
 try {
   mkdirSync(join(tmpRepo, 'crates/desktop-ui/src'), { recursive: true });
@@ -125,6 +125,8 @@ try {
   writeFileSync(join(tmpRepo, 'Cargo.lock'), 'name = "cpal"\nname = "gpui"\nname = "alsa-sys"\n');
   writeFileSync(join(tmpRepo, 'platforms/macos/host/src/ok.rs'), '');
   const pkgRoots = [
+    { name: 'openless-core', dir: 'crates/core' },
+    { name: 'openless-host-profiles', dir: 'platforms/shared' },
     { name: 'openless-desktop-host', dir: 'crates/adapters-desktop' },
     { name: 'openless-desktop', dir: 'apps/desktop' },
     { name: 'openless-macos', dir: 'platforms/macos' },
@@ -134,13 +136,20 @@ try {
   const opts = { repoRoot: tmpRepo, packageRoots: pkgRoots };
 
   checkSourceBoundaries('crates/desktop-ui/src/locale.rs', 'include!(concat!(env!("OUT_DIR"), "/messages.rs"));', opts);
-  checkSourceBoundaries('apps/desktop/src/main.rs', '#[path = "../../../platforms/macos/host/src/ok.rs"] mod ok;', opts);
+  checkSourceBoundaries('apps/desktop/src/main.rs', '#[cfg_attr(windows, path = "selection/windows.rs")] mod selection;', opts);
+  checkSourceBoundaries('crates/core/src/lib.rs', '#[cfg(test)]\n#[path = "../../../platforms/shared/src/lib.rs"] mod host_profiles;', opts);
+  for (const target of ['macos/host/src/ok.rs', 'windows/host/src/core_adapters.rs', 'shared/src/lib.rs']) {
+    assert.throws(
+      () => checkSourceBoundaries('apps/desktop/src/main.rs', `#[cfg_attr(windows, path = "../../../platforms/${target}")] mod leaked;`, opts),
+      /Cross-crate/,
+    );
+  }
   checkSourceBoundaries('crates/desktop-ui/src/window_manager/macos.rs', 'unsafe extern "C" { fn f(); }', opts);
   checkSourceBoundaries('platforms/macos/src/permissions.rs', '// never invoke tccutil', opts);
 
   assert.throws(() => checkSourceBoundaries('apps/desktop/src/main.rs', '#[path = "../../../../outside.rs"] mod x;', opts), /escapes repository/);
   assert.throws(() => checkSourceBoundaries('apps/desktop/src/main.rs', '#[path = "../../../vendor/cpal/src/lib.rs"] mod x;', opts), /excluded tree/);
-  assert.throws(() => checkSourceBoundaries('apps/desktop/src/main.rs', '#[path = r#"../../../platforms/linux/host/src/ok.rs"#] mod x;', opts), /Disallowed cross-crate/);
+  assert.throws(() => checkSourceBoundaries('apps/desktop/src/main.rs', '#[path = r#"../../../platforms/linux/host/src/ok.rs"#] mod x;', opts), /Cross-crate/);
   assert.throws(() => checkSourceBoundaries('crates/adapters-desktop/src/lib.rs', '#[path = "../../../platforms/macos/host/src/ok.rs"] mod x;', opts), /Cross-crate/);
   assert.throws(() => checkSourceBoundaries('crates/desktop-ui/src/locale.rs', 'include!(concat!(env!("OUT_DIR"), "/../../escape.rs"));', opts), /OUT_DIR/);
   assert.throws(() => checkSourceBoundaries('crates/desktop-ui/src/shell.rs', 'use std::{fs, io};', opts), /host ports/);
@@ -153,7 +162,7 @@ try {
   );
   assert.throws(
     () => checkSourceBoundaries('apps/desktop/src/main.rs', '#[path = "../../../platforms/shared/live_settings.rs"] mod settings;', opts),
-    /Disallowed cross-crate/,
+    /Cross-crate/,
   );
   assert.throws(
     () => checkSourceBoundaries('crates/desktop-ui/src/window_manager/windows/extra.rs', 'unsafe fn f() {}', opts),

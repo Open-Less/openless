@@ -116,7 +116,7 @@ unsafe fn focused_element_passing_the_gate(mut gate: GateInputs) -> GatedElement
         return GatedElement::Unavailable("foreground application changed during AX capture");
     }
     gate.bundle_id = Some(owner);
-    gate.secure_input = crate::unicode_keystroke::is_secure_input_enabled();
+    gate.secure_input = crate::insertion::unicode_keystroke::is_secure_input_enabled();
     gate.role = copy_string_attr(focused, b"AXRole\0");
     gate.subrole = copy_string_attr(focused, b"AXSubrole\0");
     if let Some(reason) = evaluate_gate(&gate) {
@@ -248,7 +248,7 @@ pub(super) struct VoiceEditTarget {
 
 fn voice_edit_gate() -> GateInputs {
     GateInputs {
-        secure_input: crate::unicode_keystroke::is_secure_input_enabled(),
+        secure_input: crate::insertion::unicode_keystroke::is_secure_input_enabled(),
         bundle_id: crate::selection::current_front_app_parts().1,
         ..GateInputs::default()
     }
@@ -433,7 +433,7 @@ impl FrozenSelectionNative<'_, '_> {
         unsafe {
             if crate::permissions::check_accessibility()
                 != crate::permissions::PermissionStatus::Granted
-                || crate::unicode_keystroke::is_secure_input_enabled()
+                || crate::insertion::unicode_keystroke::is_secure_input_enabled()
             {
                 return Err(Failure::Unavailable);
             }
@@ -471,7 +471,7 @@ impl FrozenSelectionNative<'_, '_> {
                 .ok_or(Failure::Unavailable)?;
             let role = copy_string_attr(element, b"AXRole\0").ok_or(Failure::Unavailable)?;
             let gate = GateInputs {
-                secure_input: crate::unicode_keystroke::is_secure_input_enabled(),
+                secure_input: crate::insertion::unicode_keystroke::is_secure_input_enabled(),
                 bundle_id: Some(bundle_id),
                 role: Some(role),
                 subrole: copy_string_attr(element, b"AXSubrole\0"),

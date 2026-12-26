@@ -59,4 +59,4 @@ cargo test --locked -p openless-desktop-host --test browser_capture_authorizatio
 cargo test --locked -p openless-desktop --bin openless browser_scene::macos::tests::missing_metadata_grant_skips_native_reads
 ```
 
-> Note: The hardware-free macOS admission check `missing_metadata_grant_skips_native_reads` lives in `platforms/macos/host/src/browser_scene/macos.rs` and runs under `openless-desktop --bin openless`. Continue verifying real macOS native browser behavior manually on real browsers (Safari, Chrome, Edge, ego lite, Dia, ChatGPT embedded browser); record failures as unsupported/failed device evidence and never expose actual page text in logs.
+> Note: The hardware-free macOS admission check `missing_metadata_grant_skips_native_reads` lives in `apps/desktop/src/browser_scene/macos.rs` and runs under `openless-desktop --bin openless`. Continue verifying real macOS native browser behavior manually on real browsers (Safari, Chrome, Edge, ego lite, Dia, ChatGPT embedded browser); record failures as unsupported/failed device evidence and never expose actual page text in logs.

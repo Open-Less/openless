@@ -1,3 +1,6 @@
+#[cfg(target_os = "macos")]
+mod macos_dictation_key;
+
 use crate::{
     combo_hotkey::{ComboHotkeyEvent as Combo, ComboHotkeyMonitor},
     desktop_host::{self, runtime, AppHandle},
@@ -40,7 +43,7 @@ struct Registration {
     side: Option<SideAwareComboMonitor>,
     mouse: Option<MouseDictationMonitor>,
     #[cfg(target_os = "macos")]
-    dictation_key: Option<crate::macos_dictation_key::Monitor>,
+    dictation_key: Option<macos_dictation_key::Monitor>,
     combos: Vec<ComboHotkeyMonitor>,
     conflicts: Vec<(Shortcut, ShortcutBinding, String)>,
 }
@@ -647,9 +650,9 @@ impl Platform {
                     return Ok(());
                 }
                 #[cfg(target_os = "macos")]
-                if binding.primary == crate::macos_dictation_key::PRIMARY {
+                if binding.primary == macos_dictation_key::PRIMARY {
                     let (key, receiver) = mpsc::channel();
-                    let monitor = crate::macos_dictation_key::Monitor::start(
+                    let monitor = macos_dictation_key::Monitor::start(
                         key,
                         tx.clone(),
                         self.capturing.clone(),

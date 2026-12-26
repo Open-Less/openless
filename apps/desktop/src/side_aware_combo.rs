@@ -268,14 +268,8 @@ pub fn release_held_state() {
     }
 }
 
-#[cfg_attr(
-    target_os = "macos",
-    path = "../../../platforms/macos/host/src/side_aware_combo.rs"
-)]
-#[cfg_attr(
-    windows,
-    path = "../../../platforms/windows/host/src/side_aware_combo.rs"
-)]
+#[cfg_attr(target_os = "macos", path = "side_aware_combo/macos.rs")]
+#[cfg_attr(windows, path = "side_aware_combo/windows.rs")]
 pub mod platform;
 
 #[cfg(target_os = "macos")]

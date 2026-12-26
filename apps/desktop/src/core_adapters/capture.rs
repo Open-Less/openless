@@ -828,7 +828,7 @@ impl ActiveRecording for NativeActiveRecording {
     fn stop(mut self: Box<Self>) -> BoxFuture<'static, Result<(), BackendError>> {
         Box::pin(async move {
             let references = self.reference_lease.take().and_then(|lease| lease.stop());
-            use crate::issue1266_debug::{Event, Facts, Kind, Operation, Outcome, Probe};
+            use crate::hang_diagnostics::{Event, Facts, Kind, Operation, Outcome, Probe};
             let operation = Operation::new(Probe::P5);
             let _scope = operation.scope();
             operation.record(

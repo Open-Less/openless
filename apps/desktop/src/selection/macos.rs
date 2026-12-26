@@ -110,7 +110,7 @@ pub(crate) fn capture_selection_text(
             "selectionPolishAccessibilityRequired",
         ));
     }
-    if crate::unicode_keystroke::is_secure_input_enabled() {
+    if crate::insertion::unicode_keystroke::is_secure_input_enabled() {
         return Err(openless_core::BackendError::new(
             openless_core::BackendErrorCode::InvalidArgument,
             "selectionPolishSecureInputBlocked",
@@ -664,7 +664,7 @@ fn non_native_paste_is_current(target: &SelectionInsertionTarget) -> bool {
     if !non_native_paste_flags_allowed(
         target.cancelled.load(std::sync::atomic::Ordering::Acquire),
         target.read_only_target,
-        crate::unicode_keystroke::is_secure_input_enabled(),
+        crate::insertion::unicode_keystroke::is_secure_input_enabled(),
         false,
         false,
         captured.bundle_id.as_deref(),
@@ -942,7 +942,7 @@ mod macos_ax {
     }
 
     pub(super) fn focused_is_password_or_readonly() -> (bool, bool) {
-        if crate::unicode_keystroke::is_secure_input_enabled() {
+        if crate::insertion::unicode_keystroke::is_secure_input_enabled() {
             return (true, false);
         }
         let Some(focused) = capture_focused_element() else {
@@ -1086,7 +1086,7 @@ mod macos_ax {
     }
 
     pub fn read_selected_text() -> Option<String> {
-        if crate::unicode_keystroke::is_secure_input_enabled() {
+        if crate::insertion::unicode_keystroke::is_secure_input_enabled() {
             return None;
         }
         unsafe {
@@ -1281,7 +1281,7 @@ mod macos_ax {
     }
 
     pub fn read_explicit_text(expected_pid: Option<i32>) -> Result<Option<String>, ()> {
-        if crate::unicode_keystroke::is_secure_input_enabled() {
+        if crate::insertion::unicode_keystroke::is_secure_input_enabled() {
             return Ok(None);
         }
         unsafe {

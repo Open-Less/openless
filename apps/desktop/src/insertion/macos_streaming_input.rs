@@ -352,7 +352,7 @@ impl InputBackend for NativeInput {
     }
 
     fn post(&mut self, delivery: &mut Self::Delivery, text: &str, closed: &AtomicBool) -> usize {
-        use crate::unicode_keystroke::{
+        use crate::insertion::unicode_keystroke::{
             post_keystroke, type_unicode_chunk_with_sender_and_cancel, TypeError,
         };
         // InputState verified the first event. Each subsequent CGEvent must

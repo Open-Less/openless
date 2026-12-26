@@ -2,10 +2,8 @@ use openless_core::{dictation_references::*, SessionId};
 use parking_lot::Mutex;
 
 #[cfg(windows)]
-#[path = "../../../platforms/windows/host/src/dictation_references/windows.rs"]
 mod windows;
 #[cfg(windows)]
-#[path = "../../../platforms/windows/host/src/dictation_references/windows_formats.rs"]
 mod windows_formats;
 use std::{
     collections::{HashMap, VecDeque},

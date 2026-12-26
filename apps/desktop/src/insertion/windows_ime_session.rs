@@ -1,5 +1,5 @@
 use crate::types::InsertStatus;
-use crate::windows_ime_ipc::{submit_text, ImeSubmitRequest, WindowsImeIpcError};
+use crate::insertion::windows_ime_ipc::{submit_text, ImeSubmitRequest, WindowsImeIpcError};
 use openless_windows::ime_protocol::ImeSubmitStatus;
 
 #[derive(Debug)]

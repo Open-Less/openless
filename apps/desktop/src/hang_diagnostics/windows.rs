@@ -102,9 +102,6 @@ impl Drop for Scope {
     fn drop(&mut self) { self.0.mark(Event::ScopeLeft); }
 }
 
-#[cfg(feature = "issue-1266-diagnostics")]
-pub(crate) use main_dispatch::MainDispatch;
-
 #[cfg(any(test, feature = "issue-1266-diagnostics"))]
 mod main_dispatch {
     use super::*;

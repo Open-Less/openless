@@ -201,7 +201,7 @@ extern "C" fn callback(
         release_held(&ctx.shared);
         return event;
     }
-    if !ctx.shared.is_held() && crate::unicode_keystroke::is_secure_input_enabled() {
+    if !ctx.shared.is_held() && crate::insertion::unicode_keystroke::is_secure_input_enabled() {
         return event;
     }
     let (flags, repeat) = unsafe {

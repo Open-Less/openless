@@ -13,8 +13,7 @@ use std::{
 };
 
 #[cfg(windows)]
-#[path = "../../../platforms/windows/host/src/mouse_hook.rs"]
-mod platform;
+mod hook;
 
 struct Binding {
     button: u8,
@@ -28,7 +27,7 @@ static ACTIVE: Mutex<Option<Binding>> = Mutex::new(None);
 
 pub struct MouseDictationMonitor {
     #[cfg(windows)]
-    _hook: platform::HookThread,
+    _hook: hook::HookThread,
 }
 
 impl MouseDictationMonitor {
@@ -61,7 +60,7 @@ impl MouseDictationMonitor {
             ));
         }
         #[cfg(windows)]
-        let hook = platform::HookThread::start().map_err(Error::RegisterFailed)?;
+        let hook = hook::HookThread::start().map_err(Error::RegisterFailed)?;
         *active = Some(Binding {
             button,
             modifiers,

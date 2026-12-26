@@ -10,7 +10,7 @@ from pathlib import Path
 import subprocess
 import tempfile
 
-source = Path(__file__).resolve().parents[1] / "host/src/issue1266_debug.rs"
+source = Path(__file__).resolve().parents[3] / "apps/desktop/src/hang_diagnostics/windows.rs"
 with tempfile.TemporaryDirectory(prefix="openless-hang-tests-") as directory:
     root = Path(directory)
     (root / "src/bin").mkdir(parents=True)
@@ -25,16 +25,16 @@ parking_lot = "0.12"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 ''', encoding="utf-8")
-    module = "#[path = " + json.dumps(str(source), ensure_ascii=False) + "]\nmod issue1266_debug;\n"
+    module = "#[path = " + json.dumps(str(source), ensure_ascii=False) + "]\nmod hang_diagnostics;\n"
     (root / "src/lib.rs").write_text(module, encoding="utf-8")
     (root / "src/bin/facade.rs").write_text(module + '''fn main() {
-    if !issue1266_debug::enabled() {
-        issue1266_debug::initialize();
-        let health = serde_json::to_value(issue1266_debug::health()).unwrap();
+    if !hang_diagnostics::enabled() {
+        hang_diagnostics::initialize();
+        let health = serde_json::to_value(hang_diagnostics::health()).unwrap();
         assert_eq!(health["initialized"], false);
         assert_eq!(health["ready"], false);
-        let op = issue1266_debug::Operation::new(issue1266_debug::Probe::P1);
-        op.mark(issue1266_debug::Event::Requested);
+        let op = hang_diagnostics::Operation::new(hang_diagnostics::Probe::P1);
+        op.mark(hang_diagnostics::Event::Requested);
     }
 }
 ''', encoding="utf-8")

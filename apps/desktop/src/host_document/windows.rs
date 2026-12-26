@@ -167,11 +167,11 @@ fn focused_uia_position() -> Option<(u64, u64)> {
     .ok()
 }
 
-pub(super) fn read_qa_selection() -> Option<String> {
+pub(crate) fn read_qa_selection() -> Option<String> {
     read_selection_with_limit(16_000)
 }
 
-pub(super) fn read_selection_full() -> Option<String> {
+pub(crate) fn read_selection_full() -> Option<String> {
     read_selection_with_limit(-1)
 }
 

@@ -1880,7 +1880,7 @@ pub(crate) struct NativeTextInserter {
     backend: BackendSlot,
     insertion_target: Option<crate::selection::SelectionInsertionTarget>,
     frozen_params: Option<FrozenNativeInsertionParams>,
-    ime_target: Option<crate::windows_ime_ipc::ImeSubmitTarget>,
+    ime_target: Option<crate::insertion::windows_ime_ipc::ImeSubmitTarget>,
 }
 
 #[derive(Default)]
@@ -2368,7 +2368,7 @@ struct NativeTextInsertionSession {
     post_insert_cursor_target: Arc<Mutex<Option<crate::selection::SelectionInsertionTarget>>>,
     uncertain_outcome: Arc<Mutex<Option<BackendError>>>,
     streaming_state: Arc<Mutex<WindowsStreamingState>>,
-    ime_target: Option<crate::windows_ime_ipc::ImeSubmitTarget>,
+    ime_target: Option<crate::insertion::windows_ime_ipc::ImeSubmitTarget>,
     composition: Arc<WindowsComposition>,
 }
 
@@ -2579,10 +2579,10 @@ impl NativeTextInsertionSession {
         &self,
         op: openless_windows::ime_protocol::ImeSubmitOp,
         text: String,
-        target: Option<crate::windows_ime_ipc::ImeSubmitTarget>,
+        target: Option<crate::insertion::windows_ime_ipc::ImeSubmitTarget>,
         allow_same_process_fallback: bool,
     ) -> Result<WindowsCompositionSubmitResult, BackendError> {
-        let request = crate::windows_ime_ipc::ImeSubmitRequest {
+        let request = crate::insertion::windows_ime_ipc::ImeSubmitRequest {
             session_id: self.session_id.to_string(),
             text,
             target,
@@ -2591,7 +2591,7 @@ impl NativeTextInsertionSession {
             composition_process_id: composition_process_instance_id(),
             allow_same_process_fallback,
         };
-        match crate::windows_ime_session::submit(request).await {
+        match crate::insertion::windows_ime_session::submit(request).await {
             Ok(status) => Ok(WindowsCompositionSubmitResult::Status(status)),
             Err(error) if error.is_busy() => Err(BackendError::new(
                 BackendErrorCode::Busy,
@@ -2683,7 +2683,7 @@ impl NativeTextInsertionSession {
 
     async fn clear_composition_for_target(
         &self,
-        target: Option<crate::windows_ime_ipc::ImeSubmitTarget>,
+        target: Option<crate::insertion::windows_ime_ipc::ImeSubmitTarget>,
         allow_same_process_fallback: bool,
     ) -> Result<(), BackendError> {
         let outcome = match self
@@ -3298,7 +3298,7 @@ impl NativeTextInsertionSession {
                 } else {
                     self.ime_target.or_else(|| active_target.ime_submit_target())
                 };
-                let request = crate::windows_ime_ipc::ImeSubmitRequest::plain_commit(
+                let request = crate::insertion::windows_ime_ipc::ImeSubmitRequest::plain_commit(
                     self.session_id.to_string(),
                     text.clone(),
                     active_ime_target,
@@ -3306,7 +3306,7 @@ impl NativeTextInsertionSession {
                 );
                 let mut recovered = false;
                 let status = loop {
-                    match crate::windows_ime_session::submit(request.clone()).await {
+                    match crate::insertion::windows_ime_session::submit(request.clone()).await {
                         Ok(status) => break status,
                         Err(error) if error.is_busy() => {
                             return Err(BackendError::new(
@@ -3750,7 +3750,7 @@ impl TextInsertionSession for NativeTextInsertionSession {
                     );
                     return Ok(false);
                 }
-                match crate::insertion_native::send_return(|| {
+                match crate::insertion::native::send_return(|| {
                     !cancelled.load(Ordering::Acquire)
                         && openless_windows::target_position::post_insert_epoch_matches(
                             expected_epoch,

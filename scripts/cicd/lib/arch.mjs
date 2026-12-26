@@ -77,11 +77,7 @@ const platformTargets = new Map([
   ['openless-windows', 'windows'],
   ['openless-linux-native', 'linux'],
 ]);
-const legacyCrossCrateLimits = new Map([
-  ['openless-desktop', { max: 36, targets: ['platforms/macos/host/src/', 'platforms/windows/host/src/'] }],
-  ['openless-core', { max: 1, targets: ['platforms/shared/src/'] }],
-]);
-const MAX_LEGACY_PATHS = 54;
+const MAX_MODULE_PATHS = 36;
 const CORE_HOST_PROFILES_FIXTURE =
   /#\[\s*cfg\s*\(\s*test\s*\)\s*\]\s*#\[\s*path\s*=\s*"\.\.\/\.\.\/\.\.\/platforms\/shared\/src\/lib\.rs"\s*\]\s*mod\s+host_profiles\s*;/;
 const PATH_ATTR_RE =
@@ -257,11 +253,11 @@ export function checkSourceBoundaries(file, source, { repoRoot = REPO_ROOT, pack
     throw new Error('Disallowed include! outside OUT_DIR in ' + normalized);
   }
 
-  let legacyPaths = 0;
+  let modulePaths = 0;
   let crossCratePaths = 0;
   const owner = packageRoots.length > 0 ? findOwningPackage(normalized, packageRoots) : null;
   for (const match of code.matchAll(PATH_ATTR_RE)) {
-    legacyPaths += 1;
+    modulePaths += 1;
     const target = (match[2] ?? match[3]).replaceAll('\\', '/');
     if (isAbsolute(target) || /^[A-Za-z]:\//.test(target)) {
       throw new Error('Absolute Rust module path in ' + normalized + ': ' + target);
@@ -281,12 +277,11 @@ export function checkSourceBoundaries(file, source, { repoRoot = REPO_ROOT, pack
     if (packageRoots.length > 0) {
       const targetOwner = findOwningPackage(resolvedRel, packageRoots);
       if (!owner || !targetOwner || owner !== targetOwner) {
+        const hostFixture = normalized === 'crates/core/src/lib.rs' &&
+          owner === 'openless-core' && targetOwner === 'openless-host-profiles' &&
+          resolvedRel === 'platforms/shared/src/lib.rs' && CORE_HOST_PROFILES_FIXTURE.test(code);
+        if (!hostFixture) throw new Error('Cross-crate Rust module path in ' + normalized + ' -> ' + resolvedRel);
         crossCratePaths += 1;
-        const rule = owner ? legacyCrossCrateLimits.get(owner) : null;
-        if (!rule) throw new Error('Cross-crate Rust module path in ' + normalized + ' -> ' + resolvedRel);
-        if (!rule.targets.some(prefix => resolvedRel.startsWith(prefix))) {
-          throw new Error('Disallowed cross-crate target in ' + normalized + ' -> ' + resolvedRel);
-        }
       }
     } else if (target.includes('..') &&
         !/^(apps\/desktop|crates\/(core|adapters-desktop|desktop-ui)|platforms)\//.test(normalized)) {
@@ -311,7 +306,7 @@ export function checkSourceBoundaries(file, source, { repoRoot = REPO_ROOT, pack
     }
   }
 
-  return { legacyPaths, crossCratePaths, owner };
+  return { modulePaths, crossCratePaths, owner };
 }
 
 export function checkRepository(files, { repoRoot = REPO_ROOT, packageRoots = [] } = {}) {
@@ -330,11 +325,8 @@ export function checkRepository(files, { repoRoot = REPO_ROOT, packageRoots = []
       throw new Error('Expected one locked version of ' + name);
     }
   }
-  // Keep the pre-existing host assembly debt visible until its owners move.
-  // New crates must use ordinary Rust module or workspace boundaries.
-  let legacyPaths = 0;
+  let modulePaths = 0;
   let crossCrateTotal = 0;
-  const crossCrateByOwner = new Map();
   for (const file of files) {
     if (/^(apps|crates|platforms)\//.test(file)) checkSourceLink(repoRoot, file, packageRoots);
     if (/^apps\/ios\/(?:App|Keyboard)\/.*\.swift$/.test(file)) {
@@ -345,20 +337,11 @@ export function checkRepository(files, { repoRoot = REPO_ROOT, packageRoots = []
     }
     if (!file.endsWith('.rs') || /^(vendor|services)\//.test(file)) continue;
     const result = checkSourceBoundaries(file, readFileSync(join(repoRoot, file), 'utf8'), { repoRoot, packageRoots });
-    legacyPaths += result.legacyPaths;
+    modulePaths += result.modulePaths;
     crossCrateTotal += result.crossCratePaths;
-    if (result.crossCratePaths > 0 && result.owner) {
-      crossCrateByOwner.set(result.owner, (crossCrateByOwner.get(result.owner) ?? 0) + result.crossCratePaths);
-    }
   }
-  for (const [owner, count] of crossCrateByOwner) {
-    const limit = legacyCrossCrateLimits.get(owner)?.max ?? 0;
-    if (count > limit) {
-      throw new Error('Cross-crate Rust module references grew for ' + owner + ': ' + count + ' > ' + limit);
-    }
-  }
-  if (legacyPaths > MAX_LEGACY_PATHS) throw new Error('Legacy Rust module references grew to ' + legacyPaths);
-  process.stdout.write('[arch] Legacy path references remaining: ' + legacyPaths + ' (' + crossCrateTotal + ' cross-crate)\n');
+  if (modulePaths > MAX_MODULE_PATHS) throw new Error('Rust module path references grew to ' + modulePaths);
+  process.stdout.write(`[arch] Explicit module paths: ${modulePaths}, cross-package test fixtures: ${crossCrateTotal}\n`);
 }
 
 export function runArchitectureChecks({ dryRun = false, structuralOnly = false } = {}) {

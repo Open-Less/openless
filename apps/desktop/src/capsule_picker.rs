@@ -6,8 +6,8 @@ use openless_ui::HostMessage;
 use parking_lot::Mutex;
 use std::sync::Arc;
 
-#[cfg_attr(target_os = "macos", path = "../../../platforms/macos/host/src/picker_focus.rs")]
-#[cfg_attr(windows, path = "../../../platforms/windows/host/src/picker_focus.rs")]
+#[cfg_attr(target_os = "macos", path = "capsule_picker/macos.rs")]
+#[cfg_attr(windows, path = "capsule_picker/windows.rs")]
 mod focus;
 
 static OWNER: Mutex<Option<focus::Owner>> = Mutex::new(None);

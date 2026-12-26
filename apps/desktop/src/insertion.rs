@@ -1,3 +1,15 @@
+#[cfg(target_os = "macos")]
+pub(crate) mod macos_streaming_input;
+#[cfg(target_os = "macos")]
+pub(crate) mod unicode_keystroke;
+#[cfg(windows)]
+pub(crate) mod windows_ime_ipc;
+#[cfg(windows)]
+pub(crate) mod windows_ime_session;
+#[cfg_attr(target_os = "macos", path = "insertion/macos/mod.rs")]
+#[cfg_attr(windows, path = "insertion/windows/mod.rs")]
+pub(crate) mod native;
+
 use crate::types::{InsertStatus, PasteShortcut};
 use openless_desktop_host::insertion::lease::{
     ClipboardSnapshot, DeferredPasteLease, LeaseBackend, LeaseCoordinator, WriteIntent,
@@ -8,7 +20,7 @@ use std::sync::{Arc, OnceLock};
 pub(crate) use openless_desktop_host::insertion::clipboard_delivery;
 pub(crate) use openless_desktop_host::insertion::material_delivery;
 
-pub(crate) use crate::insertion_native::owned_clipboard;
+pub(crate) use native::owned_clipboard;
 
 struct NativeLeaseBackend;
 
@@ -260,7 +272,7 @@ impl clipboard_delivery::ClipboardDelivery for NativeClipboardDelivery {
     }
 
     fn paste(&mut self) -> Result<(), clipboard_delivery::DispatchError> {
-        crate::insertion_native::paste(self.shortcut)
+        native::paste(self.shortcut)
     }
 
     fn wait_for_consumption(&mut self) {
@@ -342,7 +354,7 @@ impl openless_desktop_host::selection::clipboard_capture::ClipboardCapture for S
     ) {
         use openless_desktop_host::selection::clipboard_capture::ClipboardPollOutcome;
 
-        if !crate::insertion_native::copy_selection() {
+        if !native::copy_selection() {
             return (false, ClipboardPollOutcome::Unchanged, before);
         }
         let deadline = std::time::Instant::now() + std::time::Duration::from_millis(220);

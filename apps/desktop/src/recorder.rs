@@ -18,7 +18,7 @@ use std::sync::{Arc, OnceLock};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
-use crate::issue1266_debug::{
+use crate::hang_diagnostics::{
     Event as DebugEvent, Facts as DebugFacts, Kind as DebugKind, Operation as DebugOperation,
     Outcome as DebugOutcome, Probe as DebugProbe,
 };
@@ -85,14 +85,8 @@ fn handle_microphone_stream_error(
     let _ = runtime_error_tx.send(classify_input_error("input stream", error));
 }
 
-#[cfg_attr(
-    target_os = "macos",
-    path = "../../../platforms/macos/host/src/playback_reference_macos.rs"
-)]
-#[cfg_attr(
-    not(target_os = "macos"),
-    path = "../../../platforms/windows/host/src/playback_reference.rs"
-)]
+#[cfg_attr(target_os = "macos", path = "recorder/macos.rs")]
+#[cfg_attr(windows, path = "recorder/windows.rs")]
 mod playback_reference;
 
 pub trait AudioConsumer: Send + Sync {
@@ -3739,5 +3733,4 @@ fn build_wav_header(data_size: u32) -> [u8; 44] {
 }
 
 #[cfg(test)]
-#[path = "recorder/tests.rs"]
 mod tests;

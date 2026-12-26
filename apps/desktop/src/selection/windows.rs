@@ -43,8 +43,8 @@ impl SelectionInsertionTarget {
         self.dictation_position
     }
 
-    pub(crate) fn ime_submit_target(&self) -> Option<crate::windows_ime_ipc::ImeSubmitTarget> {
-        use crate::windows_ime_ipc::ImeSubmitTarget;
+    pub(crate) fn ime_submit_target(&self) -> Option<crate::insertion::windows_ime_ipc::ImeSubmitTarget> {
+        use crate::insertion::windows_ime_ipc::ImeSubmitTarget;
 
         let target = self.windows?;
         [
@@ -911,7 +911,7 @@ mod tests {
 
     #[test]
     fn ime_submission_keeps_the_captured_control_after_focus_changes() {
-        use crate::windows_ime_ipc::{ImeSubmitRequest, ImeSubmitTarget};
+        use crate::insertion::windows_ime_ipc::{ImeSubmitRequest, ImeSubmitTarget};
 
         let mut foreground = SelectionInsertionTarget {
             windows: Some(windows_target(10)),

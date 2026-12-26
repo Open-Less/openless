@@ -248,8 +248,12 @@ for (const file of [
   }
 }
 
+for (const file of ['apps/desktop/src/host_document/mod.rs', 'apps/desktop/src/insertion.rs']) {
+  const both = computeImpact({ changedFiles: [file], graph: activeGraph });
+  assert.ok(both.macos && both.windows && both.arch, file);
+}
 const macosOnly = computeImpact({
-  changedFiles: ['platforms/macos/host/src/core_adapters.rs'],
+  changedFiles: ['apps/desktop/src/core_adapters/macos.rs'],
   graph: activeGraph,
 });
 assert.equal(macosOnly.macos, true);
@@ -261,7 +265,7 @@ assert.equal(macosOnly.linux, false);
 assert.equal(macosOnly.harmony, false);
 
 const windowsOnly = computeImpact({
-  changedFiles: ['platforms/windows/host/src/core_adapters.rs'],
+  changedFiles: ['apps/desktop/src/core_adapters/windows.rs'],
   graph: activeGraph,
 });
 assert.equal(windowsOnly.windows, true);

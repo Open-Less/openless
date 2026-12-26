@@ -375,7 +375,7 @@ impl KeyboardDelivery {
                 start,
                 expected,
                 || {
-                    if crate::unicode_keystroke::is_secure_input_enabled() {
+                    if crate::insertion::unicode_keystroke::is_secure_input_enabled() {
                         return None;
                     }
                     // SAFETY: Only read the originally retained AX control here.

@@ -417,6 +417,10 @@ function classifyWithLazyGraph(rawFile, getGraph) {
   if (file.startsWith('apps/desktop/linux/')) {
     return new Set(['linux', 'arch']);
   }
+  // Private host assembly is grouped by feature inside the desktop binary.
+  // Only a platform-specific leaf can skip the other native build.
+  const nativeLeaf = /^apps\/desktop\/src\/(?:[^/]+\/)+(macos|windows)(?:\.rs$|\/)/.exec(file);
+  if (nativeLeaf) return new Set([nativeLeaf[1], 'arch']);
   if (file.startsWith('apps/desktop/') || file.startsWith('crates/desktop-ui/') || file.startsWith('packaging/desktop/')) {
     const targets = new Set(['macos', 'windows', 'linux', 'arch']);
     if (file.startsWith('crates/desktop-ui/src/capsule/')) targets.add('capsule');

@@ -641,7 +641,7 @@ impl OnlineWorker {
 
     fn cancel(self) {
         #[cfg(feature = "issue-1266-diagnostics")]
-        crate::issue1266_debug::legacy("cancel", "entered");
+        crate::hang_diagnostics::legacy("cancel", "entered");
         self.cancelled.store(true, Ordering::SeqCst);
         self.cancel_notify.notify_waiters();
         self.tx.lock().take();
@@ -653,7 +653,7 @@ impl OnlineWorker {
             reap_cancelled_online_task(task, ONLINE_CANCEL_CLEANUP_LIMIT);
         }
         #[cfg(feature = "issue-1266-diagnostics")]
-        crate::issue1266_debug::legacy("cancel", "returned");
+        crate::hang_diagnostics::legacy("cancel", "returned");
     }
 }
 

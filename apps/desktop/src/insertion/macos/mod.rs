@@ -25,7 +25,7 @@ fn simulate_copy() -> Result<(), String> {
             crate::permissions::check_accessibility(),
             crate::permissions::PermissionStatus::Granted
         ),
-        crate::unicode_keystroke::is_secure_input_enabled(),
+        crate::insertion::unicode_keystroke::is_secure_input_enabled(),
         macos::post_cmd_c,
     )
 }
@@ -36,7 +36,7 @@ fn simulate_paste() -> Result<(), String> {
             crate::permissions::check_accessibility(),
             crate::permissions::PermissionStatus::Granted
         ),
-        crate::unicode_keystroke::is_secure_input_enabled(),
+        crate::insertion::unicode_keystroke::is_secure_input_enabled(),
         macos::post_cmd_v,
     )
 }
@@ -47,7 +47,7 @@ pub(crate) fn send_return() -> Result<(), String> {
             crate::permissions::check_accessibility(),
             crate::permissions::PermissionStatus::Granted
         ),
-        crate::unicode_keystroke::is_secure_input_enabled(),
+        crate::insertion::unicode_keystroke::is_secure_input_enabled(),
         macos::post_return,
     )
 }

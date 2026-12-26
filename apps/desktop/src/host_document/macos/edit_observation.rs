@@ -169,7 +169,7 @@ pub(crate) fn spawn(
 fn grab_focused_element() -> Option<(SendableElement, String, i32)> {
     let (_, bundle_id) = crate::selection::current_front_app_parts();
     let gate = GateInputs {
-        secure_input: crate::unicode_keystroke::is_secure_input_enabled(),
+        secure_input: crate::insertion::unicode_keystroke::is_secure_input_enabled(),
         bundle_id,
         role: None,
         subrole: None,

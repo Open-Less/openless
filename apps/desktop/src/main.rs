@@ -34,94 +34,30 @@ mod vocabulary_position;
 
 use openless_adapters_storage::filesystem;
 
-#[cfg_attr(
-    target_os = "macos",
-    path = "../../../platforms/macos/host/src/activity_app_icons.rs"
-)]
-#[cfg_attr(
-    target_os = "windows",
-    path = "../../../platforms/windows/host/src/activity_app_icons.rs"
-)]
+#[cfg_attr(target_os = "macos", path = "activity_app_icons/macos.rs")]
+#[cfg_attr(windows, path = "activity_app_icons/windows.rs")]
 mod activity_app_icons;
-#[cfg_attr(
-    target_os = "macos",
-    path = "../../../platforms/macos/host/src/asr/mod.rs"
-)]
-#[cfg_attr(
-    target_os = "windows",
-    path = "../../../platforms/windows/host/src/asr/mod.rs"
-)]
+#[cfg_attr(target_os = "macos", path = "asr/macos/mod.rs")]
+#[cfg_attr(windows, path = "asr/windows/mod.rs")]
 mod asr;
-#[cfg_attr(
-    target_os = "macos",
-    path = "../../../platforms/macos/host/src/host_document/mod.rs"
-)]
-#[cfg_attr(
-    target_os = "windows",
-    path = "../../../platforms/windows/host/src/host_document/mod.rs"
-)]
+#[cfg(target_os = "macos")]
+mod browser_scene;
 mod host_document;
-#[cfg_attr(
-    target_os = "macos",
-    path = "../../../platforms/macos/host/src/hotkey.rs"
-)]
-#[cfg_attr(
-    target_os = "windows",
-    path = "../../../platforms/windows/host/src/hotkey.rs"
-)]
+#[cfg_attr(target_os = "macos", path = "hotkey/macos.rs")]
+#[cfg_attr(windows, path = "hotkey/windows.rs")]
 mod hotkey;
-#[cfg_attr(
-    target_os = "macos",
-    path = "../../../platforms/macos/host/src/insertion/mod.rs"
-)]
-#[cfg_attr(
-    target_os = "windows",
-    path = "../../../platforms/windows/host/src/insertion/mod.rs"
-)]
-mod insertion_native;
 mod insertion;
-#[cfg_attr(
-    target_os = "macos",
-    path = "../../../platforms/macos/host/src/issue1266_debug.rs"
-)]
-#[cfg_attr(
-    target_os = "windows",
-    path = "../../../platforms/windows/host/src/issue1266_debug.rs"
-)]
-mod issue1266_debug;
+#[cfg_attr(target_os = "macos", path = "hang_diagnostics/macos.rs")]
+#[cfg_attr(windows, path = "hang_diagnostics/windows.rs")]
+mod hang_diagnostics;
+#[cfg_attr(target_os = "macos", path = "selection/macos.rs")]
+#[cfg_attr(windows, path = "selection/windows.rs")]
+mod selection;
+
 #[cfg(target_os = "macos")]
 use openless_macos::{ax, event_tap, microphone_mode as macos_mic_mode, permissions};
 #[cfg(windows)]
 use openless_windows::permissions;
-#[cfg_attr(
-    target_os = "macos",
-    path = "../../../platforms/macos/host/src/selection.rs"
-)]
-#[cfg_attr(
-    target_os = "windows",
-    path = "../../../platforms/windows/host/src/selection.rs"
-)]
-mod selection;
-#[cfg(target_os = "macos")]
-#[path = "../../../platforms/macos/host/src/unicode_keystroke.rs"]
-mod unicode_keystroke;
-
-#[cfg(target_os = "macos")]
-#[path = "../../../platforms/macos/host/src/browser_scene/mod.rs"]
-mod browser_scene;
-#[cfg(target_os = "macos")]
-#[path = "../../../platforms/macos/host/src/macos_dictation_key.rs"]
-mod macos_dictation_key;
-#[cfg(target_os = "macos")]
-#[path = "../../../platforms/macos/host/src/macos_streaming_input.rs"]
-mod macos_streaming_input;
-
-#[cfg(target_os = "windows")]
-#[path = "../../../platforms/windows/host/src/windows_ime_ipc.rs"]
-mod windows_ime_ipc;
-#[cfg(target_os = "windows")]
-#[path = "../../../platforms/windows/host/src/windows_ime_session.rs"]
-mod windows_ime_session;
 
 use openless_core::polish::CodexOAuthCredentials;
 use openless_core::{
