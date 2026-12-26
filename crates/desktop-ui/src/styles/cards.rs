@@ -15,13 +15,13 @@ const STYLE_CARD_MIN_H_DP: f32 = 236.;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct StyleGridLayout {
-    columns: usize,
+    columns: u16,
     reserve_origin_slot: bool,
     actions_min_h_dp: f32,
     card_min_h_dp: f32,
 }
 
-fn style_grid_columns(viewport_width_dp: f32, stacked_pref: bool) -> (bool, usize) {
+fn style_grid_columns(viewport_width_dp: f32, stacked_pref: bool) -> (bool, u16) {
     let stacked = stacked_pref || viewport_width_dp <= 680.;
     let columns = if stacked {
         1
@@ -33,8 +33,8 @@ fn style_grid_columns(viewport_width_dp: f32, stacked_pref: bool) -> (bool, usiz
     (stacked, columns)
 }
 
-fn style_card_inner_width_dp(viewport_width_dp: f32, columns: usize) -> f32 {
-    let cols_f = columns.max(1) as f32;
+fn style_card_inner_width_dp(viewport_width_dp: f32, columns: u16) -> f32 {
+    let cols_f = f32::from(columns.max(1));
     let available = (viewport_width_dp
         - STYLE_GRID_SIDEBAR_DP
         - STYLE_GRID_SHELL_PAD_X_DP

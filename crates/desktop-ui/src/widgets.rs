@@ -218,8 +218,11 @@ impl Palette {
             .font_features = Some(TABULAR.clone());
         el
     }
-    /// Single-line label that shrinks cleanly in flex rows (`min_w_0` + ellipsis) and reveals
-    /// the full text in a hover tooltip only when actually truncated.
+    /// Single-line label that shrinks cleanly in flex rows (`Display::Block` + `min_w_0` +
+    /// ellipsis) and reveals the full text in a hover tooltip only when actually truncated.
+    /// Uses `Display::Block` rather than `label()`'s `Display::Flex` because GPUI/Taffy clamps
+    /// `nowrap` text children inside flex containers to their full min-content width, causing
+    /// hard clipping instead of ellipsis truncation.
     pub fn truncated(
         self,
         text: impl Into<SharedString>,
@@ -228,10 +231,15 @@ impl Palette {
         color: Hsla,
     ) -> Div {
         let text = text.into();
-        label(text.clone(), size, color)
+        crate::access::text(div(), &text, size >= 18.)
+            .block()
             .min_w_0()
             .truncate()
+            .text_color(color)
+            .text_size(dp(size))
+            .line_height(dp(size * 1.45))
             .font_weight(weight)
+            .child(text.clone())
             .hover_if_truncated(self, size, weight, text)
     }
     /// Whole-character maximum line width for prose (never narrower than 15 characters).
@@ -1143,7 +1151,7 @@ impl RenderOnce for MorphButton {
 
 #[cfg(test)]
 mod tests {
-    use super::radius;
+    use super::{Palette, label, radius};
 
     #[test]
     fn radius_tokens_follow_4px_grid_and_concentric_inset_rule() {
@@ -1311,5 +1319,43 @@ mod tests {
         // Rule 6 (whole-character prose measure, >= 15ch).
         assert_eq!(super::Palette::prose_max_w(13., 26.8), super::dp(13. * 26.));
         assert_eq!(super::Palette::prose_max_w(13., 10.), super::dp(13. * 15.));
+    }
+
+    #[test]
+    fn truncated_uses_block_ellipsis_without_changing_label_flex_layout() {
+        use gpui::{
+            DefiniteLength, Display, FontWeight, Length, Overflow, SharedString, Styled,
+            TextOverflow, WhiteSpace, px,
+        };
+
+        let p = Palette::new(false);
+        let mut el = p.truncated("Appearance & language", 13.5, FontWeight::MEDIUM, p.ink);
+        let style = el.style();
+        assert_eq!(style.display, Some(Display::Block));
+        assert_eq!(style.overflow.x, Some(Overflow::Hidden));
+        assert_eq!(style.overflow.y, Some(Overflow::Hidden));
+        let min_w_is_zero = match style.min_size.width {
+            Some(Length::Definite(DefiniteLength::Absolute(len))) => {
+                len.to_pixels(px(16.)) == px(0.)
+            }
+            Some(Length::Definite(DefiniteLength::Fraction(f))) => f == 0.,
+            _ => false,
+        };
+        assert!(min_w_is_zero, "truncated label must allow shrinking to 0");
+        assert_eq!(
+            style.text.as_ref().and_then(|t| t.white_space),
+            Some(WhiteSpace::Nowrap)
+        );
+        assert_eq!(
+            style.text.as_ref().and_then(|t| t.text_overflow.as_ref()),
+            Some(&TextOverflow::Truncate(SharedString::from("…")))
+        );
+
+        let mut lbl = label("Keep flex", 13., p.ink);
+        assert_eq!(lbl.style().display, Some(Display::Flex));
+        assert_eq!(
+            lbl.style().text.as_ref().and_then(|t| t.white_space),
+            Some(WhiteSpace::Nowrap)
+        );
     }
 }
