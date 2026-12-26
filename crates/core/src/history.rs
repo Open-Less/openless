@@ -479,7 +479,8 @@ impl HistoryStore {
         let _guard = self.lock_store()?;
         let cutoff = self
             .now_utc()
-            .saturating_sub(jiff::SignedDuration::from_mins(i64::from(minutes)));
+            .checked_sub(jiff::SignedDuration::from_mins(i64::from(minutes)))
+            .unwrap_or(jiff::Timestamp::MIN);
         let cutoff_ms = crate::timestamps::epoch_millis(cutoff);
         // Bounded indexed read (max 32 recent turns; polish uses at most 5 turns)
         // avoids deserializing all 200 historical rows twice per dictation.
