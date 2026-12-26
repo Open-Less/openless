@@ -292,13 +292,11 @@ impl EncryptedSyncService {
         if self.0.shutdown.load(Ordering::Acquire) {
             return Err(error("cancelled"));
         }
-        if self.0.data.generation()? != proposal.generation {
-            if proposal.expected.is_some() {
-                self.0.local.remove(&id, "pending").await?;
-                return Err(error("stale_review"));
-            }
-            // A missing object is created from exactly the consented first image. Subsequent
-            // edits stay in the local store and will be reconciled against this initial baseline.
+        // Only an initial create can commit the original snapshot after another edit.
+        // That edit remains local and is merged against the created baseline afterwards.
+        if proposal.expected.is_some() && self.0.data.generation()? != proposal.generation {
+            self.0.local.remove(&id, "pending").await?;
+            return Err(error("stale_review"));
         }
         match target
             .store

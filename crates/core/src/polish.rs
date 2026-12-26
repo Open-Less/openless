@@ -1058,7 +1058,7 @@ impl OpenAICompatibleLLMProvider {
                     );
                     Err(LLMError::Timeout)
                 }
-                Ok(Ok((text, usage))) => {
+                Ok((Ok(text), usage)) => {
                     self.report_call(
                         request_id,
                         usage,
@@ -1066,7 +1066,7 @@ impl OpenAICompatibleLLMProvider {
                     );
                     Ok(clean_polish_output(&text))
                 }
-                Ok(Err((error, usage))) => {
+                Ok((Err(error), usage)) => {
                     let outcome = if matches!(&error, LLMError::Siwc(failure) if failure.code == "cancelled") {
                         crate::usage_ledger::ServiceOutcome::Cancelled
                     } else {
@@ -1257,7 +1257,7 @@ impl OpenAICompatibleLLMProvider {
                 )
                 .await
             {
-                Ok((text, usage)) => {
+                (Ok(text), usage) => {
                     self.report_call(
                         request_id,
                         usage,
@@ -1265,7 +1265,7 @@ impl OpenAICompatibleLLMProvider {
                     );
                     Ok(text)
                 }
-                Err((error, usage)) => {
+                (Err(error), usage) => {
                     let outcome = if matches!(&error, LLMError::Siwc(failure) if failure.code == "cancelled") {
                         crate::usage_ledger::ServiceOutcome::Cancelled
                     } else {

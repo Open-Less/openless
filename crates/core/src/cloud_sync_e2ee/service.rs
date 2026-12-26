@@ -188,7 +188,7 @@ struct Shared {
 pub(crate) struct EncryptedSyncService(Arc<Shared>);
 
 impl EncryptedSyncService {
-    pub(crate) fn new(
+    pub(super) fn new(
         config: SyncServiceConfig,
         objects: super::objects::OpenTarget,
         github: Arc<dyn GithubIdentity>,

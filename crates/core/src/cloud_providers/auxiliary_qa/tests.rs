@@ -186,6 +186,7 @@ async fn answer_qa_with_context_records_anthropic_cache_reads_and_writes() {
         credentials,
         Arc::new(context),
         vec![crate::QaMessage {
+            id: "qa-cache-fixture".into(),
             role: "user".into(),
             content: "缓存状态如何？".into(),
             selection_text: None,
