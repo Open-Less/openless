@@ -426,6 +426,47 @@ fn native_rank_fixture() -> crate::ime_native::NativeImeEngine {
     .unwrap()
 }
 #[test]
+fn native_text_probe_preserves_original_candidate_authority() {
+    for platform in [Platform::Android, Platform::Harmony] {
+        let mut d = Driver::new(platform);
+        d.refresh("ni");
+        d.bridge.controller.native_engine = native_rank_fixture();
+        d.bridge.controller.native_resources_ready = true;
+        let scope: Scope = d.bridge.controller.transaction.scope().into();
+        let revision = d.revision();
+        ok(&d.send(Command::QueryNativeCandidates { scope, revision }));
+        let snapshot = d.bridge.controller.transaction.snapshot().unwrap();
+        let first = &snapshot.candidates()[0];
+        assert_eq!(first.text(), "你");
+        let candidate = Id(first.id().0);
+        // Publishing the menu advances the draft revision; probing must not.
+        let revision = d.revision();
+        let response = d.send(Command::TextCandidates {
+            request: TextCandidateRequest {
+                raw: "li".into(),
+                context: String::new(),
+                scheme: crate::ime_pro::Scheme::Full,
+            },
+        });
+        ok(&response);
+        assert!(response.events.iter().any(|event| matches!(event,
+            Event::TextCandidates { reply } if reply.status.is_none()
+                && reply.generation == scope.generation && reply.revision == scope.revision
+        )));
+        assert_eq!(d.revision(), revision);
+        assert_eq!(d.bridge.executor.writes, 0);
+        ok(&d.send(Command::LockAndCommit {
+            revision,
+            candidate: Some(candidate),
+            learning: None,
+        }));
+        assert_eq!(d.bridge.executor.writes, 1);
+        assert_eq!(d.bridge.executor.documents[&Id(10)], "你");
+        d.bridge.executor.assert_zero_violations();
+    }
+}
+
+#[test]
 fn native_query_protocol_uses_ranked_engine_and_rejects_stale_revision() {
     let mut direct = native_rank_fixture();
     let mut direct_tx = tx::ImeTransaction::new(tx::SessionId(90));
