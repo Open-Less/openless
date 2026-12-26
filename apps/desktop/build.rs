@@ -62,7 +62,7 @@ fn main() {
                     concat!("OL_PATCH=", env!("CARGO_PKG_VERSION_PATCH")),
                     concat!("OL_VERSION=\"", env!("CARGO_PKG_VERSION"), "\""),
                 ];
-                embed_resource::compile_for("app.rc", &["openless"], &flags)
+                embed_resource::compile_for("app.rc", ["openless"], &flags)
                     .manifest_required()
                     .expect("Windows icon and version resources");
             }
