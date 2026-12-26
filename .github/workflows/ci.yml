@@ -209,12 +209,13 @@ jobs:
       - name: Test LocalSpeech SwiftPM package
         run: swift test --package-path apps/ios/Packages/LocalSpeech
 
-      - name: Exercise Core cancellation, credential redirects and audio segmentation on Apple hosts
+      - name: Exercise Core cancellation, credential redirects, audio segmentation and Windows restore on Apple hosts
         run: |
           cargo test --locked -p openless-core --lib -- \
             recording_snapshot_revoked_while_provider_credentials_wait_never_dispatches_old_documents \
             async_policy_request_does_not_follow_redirects_with_credentials \
-            seventy_three_seconds_rotates_at_fifty_and_keeps_the_tail
+            seventy_three_seconds_rotates_at_fifty_and_keeps_the_tail \
+            windows_to_macos_keeps_local_runtime_and_preserves_the_windows_profile
 
       - name: Run iOS host, SwiftPM, prediction and audio checks
         run: node scripts/cicd/cli.mjs check ios --skip-core-tests

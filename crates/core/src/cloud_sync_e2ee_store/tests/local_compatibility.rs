@@ -9,6 +9,89 @@ fn doc_value<'a>(set: &'a DocumentSet, kind: DocumentKind, id: &str) -> &'a Valu
 }
 
 #[tokio::test]
+async fn windows_to_macos_keeps_local_runtime_and_preserves_the_windows_profile() {
+    use crate::host_profiles::HostProfileFactories as _;
+
+    let source = Fixture::with_profile(crate::PlatformProfile::windows(), "pc", "windows");
+    let target = Fixture::with_profile(crate::PlatformProfile::macos(false), "mac", "macos");
+    source
+        .repo
+        .preferences
+        .update(|prefs| {
+            prefs.theme_mode = crate::shared_types::ThemeMode::Dark;
+            prefs.microphone_device_name = "Windows microphone".into();
+            prefs.coding_agent_exe = Some(r"C:\fixture\agent.exe".into());
+        })
+        .unwrap();
+    target
+        .repo
+        .preferences
+        .update(|prefs| prefs.microphone_device_name = "Mac microphone".into())
+        .unwrap();
+
+    let exported = source
+        .store
+        .export_scope(source.scope.clone())
+        .await
+        .unwrap();
+    let mut incoming = exported.documents.documents().clone();
+    let pc = incoming
+        .documents
+        .iter_mut()
+        .find(|doc| doc.kind == DocumentKind::DeviceProfile && doc.id == "pc")
+        .unwrap();
+    assert_eq!(
+        pc.value["preferences"]["codingAgentExe"],
+        r"C:\fixture\agent.exe"
+    );
+    pc.value["channels"] = json!([{
+        "id": "pc-asr", "namespace": "asr", "providerType": "foundry-local-whisper",
+        "name": "PC model", "enabled": true, "active": true, "order": 0
+    }]);
+    pc.value["providerCredentials"] = json!([{
+        "channelId": "pc-asr", "namespace": "asr", "accounts": {"asr.model": "pc-model"}
+    }]);
+    let pc = pc.value.clone();
+    let before = target
+        .store
+        .export_scope(target.scope.clone())
+        .await
+        .unwrap();
+    let mac = doc_value(
+        before.documents.documents(),
+        DocumentKind::DeviceProfile,
+        "mac",
+    )
+    .clone();
+    target
+        .store
+        .restore_scope(validate(incoming), target.context(&before))
+        .await
+        .unwrap();
+    let target = target.reopened();
+    let live = target.repo.preferences.get();
+    assert_eq!(live.theme_mode, crate::shared_types::ThemeMode::Dark);
+    assert_eq!(live.microphone_device_name, "Mac microphone");
+    assert!(live.coding_agent_exe.is_none());
+    {
+        let credentials = target.credentials.value.lock().unwrap();
+        assert!(credentials.channels.is_empty());
+        assert!(credentials.credentials.is_empty());
+    }
+    let fresh = target
+        .store
+        .export_scope(target.scope.clone())
+        .await
+        .unwrap();
+    let restored = fresh.documents.documents();
+    assert_eq!(doc_value(restored, DocumentKind::DeviceProfile, "pc"), &pc);
+    assert_eq!(
+        doc_value(restored, DocumentKind::DeviceProfile, "mac"),
+        &mac
+    );
+}
+
+#[tokio::test]
 async fn retained_preference_is_materialized_once_and_explicit_default_syncs() {
     for explicit in [None, std::num::NonZeroU8::new(1)] {
         let fixture = Fixture::new();
