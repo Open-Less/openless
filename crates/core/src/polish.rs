@@ -21,7 +21,9 @@ pub use crate::prompt_compose::*;
 const DEFAULT_TEMPERATURE: f32 = 0.3;
 const DEFAULT_REQUEST_TIMEOUT_SECS: u64 = 30;
 
-const BODY_PREVIEW_LIMIT: usize = 200;
+const HTTP_ERROR_LIMIT: usize = 64 * 1024;
+// A completed event may repeat the entire output. Do not cap cumulative deltas.
+const CODEX_EVENT_LIMIT: usize = 8 * 1024 * 1024;
 pub const CODEX_OAUTH_PROVIDER_ID: &str = "codex_oauth";
 pub const CODEX_DEFAULT_BASE_URL: &str = "https://chatgpt.com/backend-api";
 pub const CODEX_DEFAULT_MODEL: &str = "gpt-5.5";
@@ -1117,6 +1119,9 @@ impl OpenAICompatibleLLMProvider {
             let response = send_observed_with_retry(request, &self.call_observer).await?;
 
             let status = response.status();
+            if !status.is_success() {
+                return Err(read_http_error(response, &mut reported).await);
+            }
             let body_text = response.text().await.map_err(llm_error_from_reqwest)?;
 
             log::info!(
@@ -1132,13 +1137,6 @@ impl OpenAICompatibleLLMProvider {
                     .and_then(crate::usage_ledger::ReportedTokens::from_response)
                     .unwrap_or_default();
             }
-            if !status.is_success() {
-                return Err(LLMError::InvalidResponse {
-                    status: status.as_u16(),
-                    body: safe_str_slice(&body_text, BODY_PREVIEW_LIMIT.min(body_text.len())).to_string(),
-                });
-            }
-
             let extracted =
                 crate::llm_protocol::extract_text_raw(self.config.protocol.format, &body_text)?;
             crate::llm_protocol::ensure_non_reasoning_empty(&extracted, false)?;
@@ -1321,20 +1319,15 @@ impl OpenAICompatibleLLMProvider {
             };
             let status = response.status();
             if !status.is_success() {
-                let body_text = tokio::select! {
+                return Err(tokio::select! {
                     _ = &mut cancellation => {
                         cancelled = true;
                         return Err(LLMError::Network("cancelled".into()));
                     }
-                    result = tokio::time::timeout(timeouts.first_token.saturating_sub(started.elapsed()), response.text()) => {
-                        result.map_err(|_| LLMError::Timeout)?.map_err(llm_error_from_reqwest)?
-                    }
-                };
-                reported = reported_http_usage(&body_text);
-                return Err(LLMError::InvalidResponse {
-                    status: status.as_u16(),
-                    body: safe_str_slice(&body_text, BODY_PREVIEW_LIMIT.min(body_text.len()))
-                        .to_string(),
+                    result = tokio::time::timeout(
+                        timeouts.first_token.saturating_sub(started.elapsed()),
+                        read_http_error(response, &mut reported),
+                    ) => result.map_err(|_| LLMError::Timeout)?,
                 });
             }
             let mut events = TextEventStream::new(self.config.protocol.format)
@@ -1843,20 +1836,12 @@ impl CodexOAuthLLMProvider {
 
             let status = response.status();
             if !status.is_success() {
-                let body_text = response.text().await.map_err(llm_error_from_reqwest)?;
-                let preview_end = BODY_PREVIEW_LIMIT.min(body_text.len());
-                let preview = safe_str_slice(&body_text, preview_end);
-                reported = reported_http_usage(&body_text);
                 log::error!("[llm] codex HTTP {}", status.as_u16());
-                return Err(LLMError::InvalidResponse {
-                    status: status.as_u16(),
-                    body: preview.to_string(),
-                });
+                return Err(read_http_error(response, &mut reported).await);
             }
 
             let mut response = response;
-            let mut buffer = String::new();
-            let mut utf8_pending: Vec<u8> = Vec::new();
+            let mut frame = CodexFrame::default();
             let mut stream = CodexStream::default();
             loop {
                 if should_cancel() {
@@ -1866,29 +1851,21 @@ impl CodexOAuthLLMProvider {
                 }
                 let chunk_opt = response.chunk().await.map_err(llm_error_from_reqwest)?;
                 let Some(chunk) = chunk_opt else { break };
-                append_utf8_sse_chunk(&mut buffer, &mut utf8_pending, &chunk)?;
-
-                let mut consumed = 0;
-                while let Some(idx) = buffer[consumed..].find("\n\n") {
-                    let end = consumed + idx;
-                    stream.consume(&buffer[consumed..end], false, &mut reported, &on_delta)?;
-                    consumed = end + 2;
-                }
-                buffer.drain(..consumed);
+                frame.push(&chunk, |event| {
+                    stream.consume(event, false, &mut reported, &on_delta)
+                })?;
             }
-            if !cancelled {
-                finish_utf8_sse_chunks(&mut buffer, &mut utf8_pending)?;
-                if !buffer.trim().is_empty() {
-                    stream.consume(&buffer, true, &mut reported, &on_delta)?;
-                }
+            if !cancelled && !frame.bytes.is_empty() {
+                stream.consume(frame.text()?, true, &mut reported, &on_delta)?;
             }
             let CodexStream {
                 mut full_text,
                 final_text,
                 completed,
+                damaged,
                 saw_reasoning,
             } = stream;
-            if !completed || cancelled {
+            if damaged || !completed || cancelled {
                 return Err(LLMError::ParseError("llmResponseIncomplete".into()));
             }
             if full_text.is_empty() && !final_text.is_empty() {
@@ -2083,11 +2060,54 @@ pub(crate) fn check_document_dispatch() -> Result<(), LLMError> {
         .map_err(|_| LLMError::Network("document context permission expired".into()))
 }
 
-fn reported_http_usage(body: &str) -> crate::usage_ledger::ReportedTokens {
-    serde_json::from_str::<Value>(body)
-        .ok()
-        .and_then(|value| crate::usage_ledger::ReportedTokens::from_response(&value))
-        .unwrap_or_default()
+async fn read_http_error(
+    mut response: reqwest::Response,
+    reported: &mut crate::usage_ledger::ReportedTokens,
+) -> LLMError {
+    let status = response.status().as_u16();
+    let mut body = Vec::new();
+    loop {
+        let chunk = match response.chunk().await {
+            Ok(Some(chunk)) => chunk,
+            Err(error) => return llm_error_from_reqwest(error),
+            Ok(None) => {
+                if let Some(tokens) = serde_json::from_slice::<Value>(&body)
+                    .ok()
+                    .as_ref()
+                    .and_then(crate::usage_ledger::ReportedTokens::from_response)
+                {
+                    reported.merge_report(tokens);
+                }
+                break;
+            }
+        };
+        let remaining = HTTP_ERROR_LIMIT - body.len();
+        body.extend_from_slice(&chunk[..remaining.min(chunk.len())]);
+        if chunk.len() > remaining {
+            break;
+        }
+    }
+    // Existing callers classify InvalidResponse by marker. Never forward provider text.
+    let marker = match crate::BackendError::classify_provider_http_bytes(status, &body) {
+        "thinking_required" => "thinking is required",
+        "quota_exhausted" => "insufficient_quota",
+        "auth_failed" => "invalid_api_key",
+        "model_invalid" => "model_not_found",
+        "context_too_large" => "context_length_exceeded",
+        "rate_limited" => "rate_limit_exceeded",
+        "bad_request"
+            if body
+                .windows(b"unsupported service_tier".len())
+                .any(|part| part == b"unsupported service_tier") =>
+        {
+            "unsupported service_tier"
+        }
+        _ => "",
+    };
+    LLMError::InvalidResponse {
+        status,
+        body: marker.into(),
+    }
 }
 
 fn codex_responses_url(base_url: &str) -> String {
@@ -2183,10 +2203,40 @@ fn codex_event_has_reasoning(value: &Value) -> bool {
 }
 
 #[derive(Default)]
+struct CodexFrame {
+    bytes: Vec<u8>,
+}
+
+impl CodexFrame {
+    fn text(&self) -> Result<&str, LLMError> {
+        std::str::from_utf8(&self.bytes).map_err(|_| LLMError::Network("non-utf8 SSE chunk".into()))
+    }
+
+    fn push(
+        &mut self,
+        chunk: &[u8],
+        mut consume: impl FnMut(&str) -> Result<(), LLMError>,
+    ) -> Result<(), LLMError> {
+        for part in chunk.split_inclusive(|byte| *byte == b'\n') {
+            if part.len() > CODEX_EVENT_LIMIT - self.bytes.len() {
+                return Err(LLMError::ParseError("llmResponseIncomplete".into()));
+            }
+            self.bytes.extend_from_slice(part);
+            if self.bytes.ends_with(b"\n\n") || self.bytes.ends_with(b"\n\r\n") {
+                consume(self.text()?)?;
+                self.bytes.clear();
+            }
+        }
+        Ok(())
+    }
+}
+
+#[derive(Default)]
 struct CodexStream {
     full_text: String,
     final_text: String,
     completed: bool,
+    damaged: bool,
     saw_reasoning: bool,
 }
 
@@ -2206,11 +2256,19 @@ impl CodexStream {
                 continue;
             }
             let Ok(value) = serde_json::from_str::<Value>(payload) else {
-                log::warn!("[llm] invalid Codex SSE JSON");
+                self.damaged = true;
                 continue;
             };
             if let Some(tokens) = crate::usage_ledger::ReportedTokens::from_response(&value) {
                 reported.merge_report(tokens);
+            }
+            if !value.is_object()
+                || (matches!(
+                    value["type"].as_str(),
+                    Some("response.output_text.delta" | "response.text.delta")
+                ) && extract_codex_text_delta(&value).is_none())
+            {
+                self.damaged = true;
             }
             self.saw_reasoning |= codex_event_has_reasoning(&value);
             match value["type"].as_str().unwrap_or_default() {
@@ -2218,9 +2276,12 @@ impl CodexStream {
                     return Err(LLMError::ParseError("llmResponseIncomplete".into()));
                 }
                 "response.completed"
-                    if value["response"]["status"]
-                        .as_str()
-                        .is_none_or(|status| status == "completed") =>
+                    if value.get("response").is_none_or(|response| {
+                        response.is_object()
+                            && response
+                                .get("status")
+                                .is_none_or(|status| status == "completed")
+                    }) =>
                 {
                     self.completed = true;
                 }
@@ -2241,7 +2302,7 @@ impl CodexStream {
             }
             values.push(value);
         }
-        if tail && !self.completed {
+        if self.damaged || (tail && !self.completed) {
             return Ok(());
         }
         for value in values {
@@ -4420,6 +4481,115 @@ mod tests {
                 assert_eq!(*usage, Default::default());
             }
         }
+    }
+
+    #[test]
+    fn codex_frames_handle_split_heartbeats_and_multibyte_deltas() {
+        let wire = concat!(
+            ": heartbeat\r\n\r\nevent: ping\n\ndata: \n\n",
+            "data: {\"type\":\"response.text.delta\",\"text\":\"你🙂\"}\r\n\r\n",
+            "data: {\"type\":\"response.completed\"}\n\ndata: [DONE]\n\n"
+        );
+        for size in [1, 7, wire.len()] {
+            let mut frame = CodexFrame::default();
+            let mut stream = CodexStream::default();
+            let mut reported = Default::default();
+            for chunk in wire.as_bytes().chunks(size) {
+                frame
+                    .push(chunk, |event| {
+                        stream.consume(event, false, &mut reported, &|_| {})
+                    })
+                    .unwrap();
+            }
+            assert!(frame.bytes.is_empty());
+            assert!(stream.completed && !stream.damaged);
+            assert_eq!(stream.full_text, "你🙂");
+        }
+    }
+
+    #[test]
+    fn codex_unframed_bytes_stop_before_exceeding_limit() {
+        let mut frame = CodexFrame::default();
+        let chunk = [b'x'; 4096];
+        for _ in 0..CODEX_EVENT_LIMIT / chunk.len() {
+            frame.push(&chunk, |_| unreachable!()).unwrap();
+        }
+        assert!(frame.push(b"x", |_| unreachable!()).is_err());
+        assert_eq!(frame.bytes.len(), CODEX_EVENT_LIMIT);
+    }
+
+    #[tokio::test]
+    async fn damaged_codex_stream_fails_once_and_keeps_terminal_usage() {
+        let auth_path = write_codex_auth_fixture("acct-openless", unix_now_secs() + 3600);
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let mut provider = CodexOAuthLLMProvider::new(
+            CodexOAuthConfig::new("gpt-5.5")
+                .with_base_url(format!("http://{}", listener.local_addr().unwrap()))
+                .with_auth_path(auth_path.clone()),
+        );
+        let server = thread::spawn(move || {
+            for tail in [
+                "data: {broken\n\ndata: {\"type\":\"response.completed\",\"usage\":{\"output_tokens\":9}}\n\n",
+                "data: {\"usage\":{\"output_tokens\":9}}\n\ndata: {\"type\":\"response.comp",
+            ] {
+                let (mut socket, _) = listener.accept().unwrap();
+                let _ = read_http_request(&mut socket);
+                let first = b"data: {\"type\":\"response.text.delta\",\"text\":\"partial\"}\n\n";
+                write_chunked_sse_response(&mut socket, &[first, tail.as_bytes()]);
+            }
+        });
+        let calls = std::sync::Arc::new(StdMutex::new(Vec::new()));
+        let sink = calls.clone();
+        provider.set_call_observer(std::sync::Arc::new(move |_, usage, outcome| {
+            sink.lock().unwrap().push((usage.output, outcome));
+        }));
+        for _ in 0..2 {
+            let result = provider
+                .codex_responses(test_messages(), |_| {}, || false)
+                .await;
+            assert!(
+                matches!(result, Err(LLMError::ParseError(code)) if code == "llmResponseIncomplete")
+            );
+        }
+        server.join().unwrap();
+        let _ = crate::fs_ops::remove_file(auth_path);
+        assert_eq!(
+            *calls.lock().unwrap(),
+            vec![(Some(9), crate::usage_ledger::ServiceOutcome::Failed); 2]
+        );
+    }
+
+    #[tokio::test]
+    async fn oversized_http_error_keeps_status_and_reason_without_echoing_body() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let provider = streaming_test_provider(listener.local_addr().unwrap());
+        let server = thread::spawn(move || {
+            let (mut socket, _) = listener.accept().unwrap();
+            let _ = read_http_request(&mut socket);
+            // Deliberately close before the advertised length. A full read would fail.
+            let body = format!(
+                "insufficient_quota private {}",
+                "x".repeat(HTTP_ERROR_LIMIT)
+            );
+            write!(
+                socket,
+                "HTTP/1.1 400 Error\r\nContent-Length: {}\r\n\r\n{body}",
+                body.len() + 1
+            )
+            .unwrap();
+        });
+        let error = provider
+            .chat_completion("sys", "user", Duration::from_secs(3))
+            .await
+            .unwrap_err();
+        server.join().unwrap();
+        assert!(
+            matches!(&error, LLMError::InvalidResponse { status: 400, body } if body == "insufficient_quota")
+        );
+        assert_eq!(
+            error.into_backend().provider_reason(),
+            Some("quota_exhausted")
+        );
     }
 
     #[test]
