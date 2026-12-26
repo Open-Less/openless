@@ -133,7 +133,11 @@ pub(super) fn watch_login(host: Arc<crate::Host>) -> tokio::sync::oneshot::Recei
                 self as login, SessionEvent, SessionState,
             };
             let mut state = SessionState::pending(!host.headless);
-            let mut restore_access = !host.headless;
+            let text_grant = host
+                .backend
+                .as_ref()
+                .filter(|_| !host.headless)
+                .map(|backend| crate::input_adapter_marker(backend, "text-access"));
             let stop = Arc::new(AtomicBool::new(false));
             let sequence = Arc::new(std::sync::atomic::AtomicU64::new(0));
             let mut apply = |event| {
@@ -142,7 +146,6 @@ pub(super) fn watch_login(host: Arc<crate::Host>) -> tokio::sync::oneshot::Recei
                 let blocked = state.apply(event);
                 login::fence_capture(blocked);
                 if blocked {
-                    restore_access |= host.text_access.status()["enabled"] == true;
                     host.text_access.disable();
                     openless_linux_host::remote_desktop::suspend();
                     let wallet = openless_linux_host::sandbox_secret::begin_lock();
@@ -215,19 +218,23 @@ pub(super) fn watch_login(host: Arc<crate::Host>) -> tokio::sync::oneshot::Recei
                         });
                     }
                 } else if was_blocked && !host.shutdown.is_requested() {
-                    let access = host.text_access.clone();
-                    let probe_access = restore_access && !host.headless;
-                    restore_access = false;
                     if let Some(runtime) = &host.runtime {
-                        let current = sequence.clone();
-                        runtime.spawn_blocking(move || {
-                            if probe_access && current.load(Ordering::Acquire) == generation {
-                                let _ = access.enable();
-                                if login::capture_blocked() {
+                        // Startup and unlock share the same persisted opt-in. A
+                        // successful login probe alone never authorizes AT-SPI.
+                        if let Some(marker) = text_grant.clone() {
+                            let access = host.text_access.clone();
+                            let shutdown = host.shutdown.clone();
+                            runtime.spawn_blocking(move || {
+                                let authorized = || {
+                                    !shutdown.is_requested()
+                                        && !login::capture_blocked()
+                                        && marker.is_file()
+                                };
+                                if authorized() && access.enable().is_ok() && !authorized() {
                                     access.disable();
                                 }
-                            }
-                        });
+                            });
+                        }
                         if let Some(backend) = host.backend.as_ref() {
                             backend.event_publisher().publish(
                                 None,
@@ -235,9 +242,6 @@ pub(super) fn watch_login(host: Arc<crate::Host>) -> tokio::sync::oneshot::Recei
                             );
                         }
                     }
-                }
-                if !blocked {
-                    restore_access = false;
                 }
                 let _ = ready.try_send(());
                 if let Some(tx) = probe_tx.take() {

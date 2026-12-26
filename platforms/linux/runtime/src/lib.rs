@@ -194,23 +194,6 @@ pub fn run(renderer: Option<Renderer>) {
         host.shutdown.request();
     }
 
-    if !cli_headless && !host.shutdown.is_requested() {
-        if let Some(backend) = &host.backend {
-            let marker = input_adapter_marker(backend, "text-access");
-            if marker.is_file() {
-                let access = host.text_access.clone();
-                let shutdown = host.shutdown.clone();
-                let _ = std::thread::Builder::new().name("openless-atspi-restore".into()).spawn(move || {
-                    if !shutdown.is_requested() && marker.is_file() && access.enable().is_ok()
-                        && (shutdown.is_requested() || !marker.is_file())
-                    {
-                        access.disable();
-                    }
-                });
-            }
-        }
-    }
-
     let mut hotkey_worker = None;
     if !host.shutdown.is_requested() {
         if let (Some(backend), Some(runtime)) = (host.backend.clone(), host.runtime.clone()) {

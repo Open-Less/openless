@@ -146,6 +146,16 @@ wait_phase() {
 }
 wait_phase Idle
 python3 -c 'import json;s=json.load(open("status.json"));assert s["keyring"]=="Ready" and not s["headless"]'
+check_text_access() {
+  call get_linux_text_access_status <<<'{}' | python3 -c 'import json,sys;assert json.load(sys.stdin)["enabled"] is (sys.argv[1]=="enabled")' "$1"
+}
+check_no_restore() {
+  # The socket becomes available before the asynchronous login probe completes.
+  for i in {1..6}; do check_text_access disabled; sleep .1; done
+}
+check_no_restore
+call enable_linux_text_access <<<'{}' >access.json
+check_text_access enabled
 # Re-open the persisted database, then prove the saved Auto mode by
 # exercising both a short latch and a held press on the new instance.
 call update_setting_fields <<<'{"edits":{"/hotkey/mode":"auto","/dictationHotkey":{"primary":"F9","modifiers":[]}}}' >/dev/null
@@ -155,7 +165,11 @@ wait "$pid"
 pid=$!
 wait_phase Idle
 call get_settings <<<'{}' | python3 -c 'import sys,json;s=json.load(sys.stdin);assert s["hotkey"]["mode"]=="auto" and s["dictationHotkey"]["primary"]=="F9"'
-call enable_linux_text_access <<<'{}' >access.json
+for i in {1..50}; do
+  if check_text_access enabled 2>/dev/null; then break; fi
+  sleep .1
+done
+check_text_access enabled
 
 # A real GTK widget receives edits. Only the transcription endpoint is simulated.
 python3 -u - >editor.log 2>&1 <<'EDITOR' &
@@ -358,8 +372,17 @@ for round in 6 7; do
   test ! -e misdirected
   test "$(cat requests)" = "$round"
 done
+call disable_linux_text_access <<<'{}' >access.json
+check_text_access disabled
 timeout 6 "$app" ctl quit
 wait "$pid"
+"$app" --minimized >>app.log 2>&1 &
+pid=$!
+wait_phase Idle
+check_no_restore
+timeout 6 "$app" ctl quit
+wait "$pid"
+echo "PASS text access requires a grant and preserves both enable and disable across restart"
 cmp expected5 editor
 test ! -e misdirected
 echo "PASS Linux desktop persisted Auto (tap and hold), CLI and chord Hold: isolated microphone, wallet and local ASR, five exact GTK edits including Toggle + Enter, both focus switches rejected"
