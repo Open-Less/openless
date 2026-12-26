@@ -450,7 +450,7 @@ impl NativeImeEngine {
                     continue;
                 }
                 for pack in self.dictionary.packs().filter(|p| p.kind == Kind::Pinyin) {
-                    let key = a.bytes().chain([b' ']).chain(b.bytes());
+                    let key = a.bytes().chain(std::iter::once(b' ')).chain(b.bytes());
                     if let Some(node) = key.into_iter().try_fold(pack.root(), |n, k| n.child(k)) {
                         exact.extend(node.postings().take(64).map(|(word, _)| word));
                     }
