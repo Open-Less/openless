@@ -981,12 +981,30 @@ struct NativeTextInsertionSession {
     terminal: Arc<MacInsertionTerminal>,
 }
 
+fn delivery_target(
+    original: &crate::selection::SelectionInsertionTarget,
+    follow_cursor: bool,
+) -> crate::selection::SelectionInsertionTarget {
+    if !follow_cursor { return original.clone(); }
+    let mut current = crate::selection::capture_selection_insertion_target();
+    // The final caret can change, but cancellation still belongs to the original session.
+    current.cancelled = Arc::clone(&original.cancelled);
+    current
+}
+
 fn insert_without_clipboard(
     target: &crate::selection::SelectionInsertionTarget,
     text: &str,
 ) -> Result<InsertOutcome, BackendError> {
     use crate::selection::bound_native::Failure;
     let _lock = crate::insertion::clipboard_delivery::lock();
+    if crate::selection::selection_insertion_target_is_cancelled(target) {
+        return Err(BackendError::new(BackendErrorCode::Cancelled, "dictation cancelled"));
+    }
+    validate_mac_destination(target)?;
+    if !crate::selection::dictation_destination_is_current(target) {
+        return Err(BackendError::new(BackendErrorCode::InvalidState, "input target changed").target_unavailable());
+    }
     match crate::host_document::macos::insert_at_caret(target, text) {
         Ok(()) => Ok(InsertOutcome::Inserted),
         Err(Failure::WriteUnconfirmed) => Err(BackendError::new(
@@ -1075,11 +1093,7 @@ impl NativeTextInsertionSession {
                             "dictation was cancelled before material delivery",
                         ));
                     }
-                    let bound = if insert_at_current_cursor {
-                        crate::selection::capture_selection_insertion_target()
-                    } else {
-                        target.clone()
-                    };
+                    let bound = delivery_target(&target, insert_at_current_cursor);
                     validate_mac_destination(&bound)?;
                     if !crate::selection::dictation_destination_is_current(&bound) {
                         return Err(BackendError::new(
@@ -1135,11 +1149,7 @@ impl NativeTextInsertionSession {
             let follow_cursor = self.frozen_params.insert_at_current_cursor;
             let auto_enter = self.frozen_params.auto_enter_after_insert;
             let (outcome, post_insert_snapshot) = runtime::spawn_blocking(move || {
-                let bound = if follow_cursor {
-                    crate::selection::capture_selection_insertion_target()
-                } else {
-                    target.clone()
-                };
+                let bound = delivery_target(&target, follow_cursor);
                 validate_mac_destination(&bound)?;
                 let current = || {
                     !crate::selection::selection_insertion_target_is_cancelled(&target)

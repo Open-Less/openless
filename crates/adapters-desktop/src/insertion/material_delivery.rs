@@ -131,14 +131,18 @@ fn recover(
     parts: &[DeliveryPart],
     from: usize,
     receipt: Option<u64>,
+    previous: Option<&ClipboardSnapshot>,
 ) -> bool {
+    if receipt.is_none() || !clipboard.owns_write(receipt) { return false; }
     let pending = parts[from..].iter().map(part_text).collect::<String>();
-    !pending.is_empty()
-        && receipt.is_some()
-        && clipboard.owns_write(receipt)
-        && clipboard
-            .write_text_with_intent(&pending, receipt, WriteIntent::Explicit)
-            .unwrap_or(false)
+    if pending.is_empty() { return false; }
+    match clipboard.write_text_with_intent(&pending, receipt, WriteIntent::Explicit) {
+        Ok(copied) => copied,
+        Err(_) => {
+            clipboard_delivery::undo_failed_clear(clipboard, previous);
+            false
+        }
+    }
 }
 
 pub fn deliver(
@@ -187,7 +191,7 @@ pub fn deliver(
 
     for (index, part) in parts.iter().enumerate() {
         if !target.before() || last_receipt.is_some() && !clipboard.owns_write(last_receipt) {
-            let copied = recover(clipboard, parts, index, last_receipt);
+            let copied = recover(clipboard, parts, index, last_receipt, previous.as_ref());
             return if dispatched {
                 InsertStatus::PasteSent
             } else if copied {
@@ -217,10 +221,11 @@ pub fn deliver(
                         }
                         Err(error) => {
                             log::warn!("[references] clipboard material write: {error}");
+                            clipboard_delivery::undo_failed_clear(clipboard, previous.as_ref());
                             if clipboard.sequence() == before {
                                 Some(fallback.as_str())
                             } else {
-                                let copied = recover(clipboard, parts, index, last_receipt);
+                                let copied = recover(clipboard, parts, index, last_receipt, previous.as_ref());
                                 return if dispatched {
                                     InsertStatus::PasteSent
                                 } else if copied {
@@ -237,7 +242,7 @@ pub fn deliver(
                                 || !target.before()
                                 || !clipboard.owns_write(receipt)
                             {
-                                let copied = recover(clipboard, parts, index, receipt);
+                                let copied = recover(clipboard, parts, index, receipt, previous.as_ref());
                                 return if dispatched {
                                     InsertStatus::PasteSent
                                 } else if copied {
@@ -265,7 +270,7 @@ pub fn deliver(
                                     }
                                     clipboard.wait_for_consumption();
                                     if !clipboard.owns_write(receipt) || !target.after(part) {
-                                        recover(clipboard, parts, index + 1, receipt);
+                                        recover(clipboard, parts, index + 1, receipt, previous.as_ref());
                                         return InsertStatus::PasteSent;
                                     }
                                     None
@@ -285,7 +290,7 @@ pub fn deliver(
                                         }
                                     }
                                     clipboard.wait_for_consumption();
-                                    recover(clipboard, parts, index + 1, receipt);
+                                    recover(clipboard, parts, index + 1, receipt, previous.as_ref());
                                     return InsertStatus::PasteSent;
                                 }
                                 Err(DispatchError::NotSent) => Some(fallback.as_str()),
@@ -303,7 +308,7 @@ pub fn deliver(
             continue;
         }
         if !target.before() || last_receipt.is_some() && !clipboard.owns_write(last_receipt) {
-            let copied = recover(clipboard, parts, index, last_receipt);
+            let copied = recover(clipboard, parts, index, last_receipt, previous.as_ref());
             return if dispatched {
                 InsertStatus::PasteSent
             } else if copied {
@@ -332,7 +337,8 @@ pub fn deliver(
             }
             Err(error) => {
                 log::warn!("[references] clipboard material write: {error}");
-                let copied = recover(clipboard, parts, index, last_receipt);
+                clipboard_delivery::undo_failed_clear(clipboard, previous.as_ref());
+                let copied = recover(clipboard, parts, index, last_receipt, previous.as_ref());
                 return if dispatched {
                     InsertStatus::PasteSent
                 } else if copied {
@@ -345,7 +351,7 @@ pub fn deliver(
 
         let receipt = clipboard.owned_sequence();
         if receipt.is_none() || !target.before() || !clipboard.owns_write(receipt) {
-            let copied = recover(clipboard, parts, index, receipt);
+            let copied = recover(clipboard, parts, index, receipt, previous.as_ref());
             return if dispatched {
                 InsertStatus::PasteSent
             } else if copied {
@@ -371,11 +377,11 @@ pub fn deliver(
                     }
                 }
                 clipboard.wait_for_consumption();
-                recover(clipboard, parts, index + 1, receipt);
+                recover(clipboard, parts, index + 1, receipt, previous.as_ref());
                 return InsertStatus::PasteSent;
             }
             Err(DispatchError::NotSent) => {
-                let copied = recover(clipboard, parts, index, receipt);
+                let copied = recover(clipboard, parts, index, receipt, previous.as_ref());
                 return if dispatched {
                     InsertStatus::PasteSent
                 } else if copied {
@@ -400,7 +406,7 @@ pub fn deliver(
         clipboard.wait_for_consumption();
         let text_part = DeliveryPart::Text(text.to_owned());
         if !clipboard.owns_write(receipt) || !target.after(&text_part) {
-            recover(clipboard, parts, index + 1, receipt);
+            recover(clipboard, parts, index + 1, receipt, previous.as_ref());
             return InsertStatus::PasteSent;
         }
     }

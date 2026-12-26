@@ -1096,3 +1096,49 @@ fn insert_with_certainty_distinguishes_confirmed_paste_from_uncertain_or_fallbac
     assert_eq!(late_stale.status, InsertStatus::CopiedFallback);
     assert!(!late_stale.dispatch_confirmed);
 }
+
+#[test]
+fn failed_native_write_after_clear_restores_only_an_uncontested_backup() {
+    struct Interrupted {
+        revision: u64,
+        contents: Option<String>,
+        failed_clear: Option<u64>,
+        intervening_copy: bool,
+        restored: bool,
+    }
+    impl ClipboardDelivery for Interrupted {
+        fn text(&mut self) -> Result<Option<String>, String> { Ok(self.contents.clone()) }
+        fn sequence(&self) -> Option<u64> { Some(self.revision) }
+        fn take_owned_failed_clear(&mut self) -> Option<u64> { self.failed_clear.take() }
+        fn paste(&mut self) -> Result<(), DispatchError> { panic!("failed write must not dispatch") }
+        fn wait_for_consumption(&mut self) { panic!("nothing was dispatched") }
+        fn set_text(&mut self, text: &str) -> Result<(), String> {
+            self.revision += 1;
+            if text == "original" {
+                self.contents = Some(text.into());
+                self.restored = true;
+                return Ok(());
+            }
+            self.contents = None;
+            self.failed_clear = Some(self.revision);
+            if self.intervening_copy {
+                self.revision += 1;
+                self.contents = Some("newer copy".into());
+            }
+            Err("native write rejected".into())
+        }
+    }
+    for intervening_copy in [false, true] {
+        let mut board = Interrupted {
+            revision: 10, contents: Some("original".into()), failed_clear: None,
+            intervening_copy, restored: false,
+        };
+        assert_eq!(
+            clipboard_delivery::insert_with(&mut board, "new", true, Some(10), || true),
+            InsertStatus::Failed,
+        );
+        assert_eq!(board.restored, !intervening_copy);
+        assert!(board.failed_clear.is_none());
+        assert_eq!(board.contents.as_deref(), Some(if intervening_copy { "newer copy" } else { "original" }));
+    }
+}

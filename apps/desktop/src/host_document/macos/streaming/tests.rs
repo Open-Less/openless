@@ -548,7 +548,8 @@ fn wait_for_caret_delivery(
 fn caret_can_precede_text_but_cannot_confirm_missing_text() {
     for (delay, outcome) in [
         (100, KeyboardDeliveryOutcome::Delivered),
-        (500, KeyboardDeliveryOutcome::NoProgress),
+        (500, KeyboardDeliveryOutcome::Delivered),
+        (1_200, KeyboardDeliveryOutcome::TimedOut),
     ] {
         let clock = Cell::new(Duration::ZERO);
         assert_eq!(
@@ -562,7 +563,7 @@ fn caret_can_precede_text_but_cannot_confirm_missing_text() {
             ),
             outcome
         );
-        assert_eq!(clock.get(), Duration::from_millis(delay.min(250)));
+        assert_eq!(clock.get(), Duration::from_millis(delay).min(DELIVERY_TOTAL_BUDGET));
     }
 }
 

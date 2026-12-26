@@ -52,6 +52,10 @@ pub trait ClipboardDelivery {
         Ok((snapshot, rev))
     }
 
+    /// A write can fail after the OS accepted a destructive clear. Only an exact
+    /// native ownership receipt authorizes replacing that failed write.
+    fn take_owned_failed_clear(&mut self) -> Option<u64> { None }
+
     /// Only backends that implement this operation may return an Items backup.
     fn restore_items(
         &mut self,
@@ -279,6 +283,17 @@ pub(crate) fn restore_snapshot(
     }
 }
 
+pub(crate) fn undo_failed_clear(
+    clipboard: &mut impl ClipboardDelivery,
+    previous: Option<&ClipboardSnapshot>,
+) {
+    let Some(revision) = clipboard.take_owned_failed_clear() else { return };
+    if clipboard.sequence() != Some(revision) { return; }
+    if let Some(snapshot @ (ClipboardSnapshot::Text(_) | ClipboardSnapshot::Items(_))) = previous {
+        restore_snapshot(clipboard, snapshot, revision);
+    }
+}
+
 fn restore(clipboard: &mut impl ClipboardDelivery, plan: &ClipboardRestorePlan) {
     if owns(clipboard, plan) {
         if let Some(previous) = &plan.previous {
@@ -419,6 +434,7 @@ pub fn insert_with_confirmation_result(
         Ok(false) => return unconfirmed(InsertStatus::NotRequested),
         Err(error) => {
             log::warn!("[insertion] clipboard write failed: {error}");
+            undo_failed_clear(clipboard, previous.as_ref());
             return unconfirmed(InsertStatus::Failed);
         }
     }

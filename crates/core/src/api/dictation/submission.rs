@@ -258,12 +258,10 @@ impl OpenLessBackend {
 
         let insert_outcome = if context.insertion.enabled {
             log::info!(
-                "[insert-diagnostics] session_id={} phase=finalizing raw_chars={} raw_hash={} final_chars={} final_hash={} polish_failed={}",
+                "[insert-diagnostics] session_id={} phase=finalizing raw_bytes={} final_bytes={} polish_failed={}",
                 session_id,
-                engine_result.raw_text.chars().count(),
-                crate::output_cleaning::privacy_text_hash(&engine_result.raw_text),
-                engine_result.polished_text.chars().count(),
-                crate::output_cleaning::privacy_text_hash(&engine_result.polished_text),
+                engine_result.raw_text.len(),
+                engine_result.polished_text.len(),
                 engine_result.polish_failed,
             );
             let allow_auto_enter = context.output_target == DictationOutputTarget::ForegroundApp

@@ -6,11 +6,18 @@ fn backend_slot() -> &'static Mutex<std::sync::Weak<openless_core::OpenLessBacke
     BACKEND.get_or_init(Default::default)
 }
 pub(crate) fn bind_backend(backend: &Arc<openless_core::OpenLessBackend>) { *backend_slot().lock().unwrap() = Arc::downgrade(backend); }
-pub fn initialize(_data: &Path) {
+fn reference_root(home: Option<PathBuf>, data: &Path) -> Option<PathBuf> {
+    let base = home.filter(|p| p.is_absolute())
+        .or_else(|| data.is_absolute().then(|| data.to_path_buf()))?;
+    Some(base.join(".openless").join("copy"))
+}
+pub fn initialize(data: &Path) {
     STORE.get_or_init(|| {
-        let home = PathBuf::from(std::env::var_os("HOME")?);
-        if !home.is_absolute() { return None; }
-        ReferenceStore::for_process(home.join(".openless").join("copy"))
+        let Some(root) = reference_root(std::env::var_os("HOME").map(PathBuf::from), data) else {
+            log::warn!("[references] absolute user directory unavailable");
+            return None;
+        };
+        ReferenceStore::for_process(root)
             .map_err(|e| log::warn!("[references] startup: {e}")).ok()
     });
 }
@@ -116,4 +123,18 @@ pub fn feedback(id: SessionId) -> Feedback {
     let mut clock = session.notice_clock.lock().unwrap();
     let notice = clock.project(feedback.1.as_deref());
     Feedback { count: feedback.0, notice_id: notice.as_ref().and_then(|_| clock.id().map(str::to_owned)), expires_at_ms: notice.as_ref().and_then(|_| clock.expires_at_ms()), notice }
+}
+
+#[cfg(test)]
+mod reference_root_tests {
+    use super::*;
+
+    #[test]
+    fn service_without_home_uses_only_an_absolute_private_data_root() {
+        let data = Path::new("/srv/openless");
+        assert_eq!(reference_root(None, data).unwrap(), data.join(".openless/copy"));
+        assert_eq!(reference_root(Some(".".into()), data), reference_root(None, data));
+        assert_eq!(reference_root(Some("/home/user".into()), data).unwrap(), Path::new("/home/user/.openless/copy"));
+        assert!(reference_root(None, Path::new(".")).is_none());
+    }
 }
