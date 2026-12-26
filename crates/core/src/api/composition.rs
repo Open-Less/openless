@@ -603,7 +603,7 @@ impl OpenLessBackend {
             voice_activation_link: Mutex::new(
                 crate::voice_activation_hotkey::VoiceActivationLink::default(),
             ),
-            backend_lifecycle_gate: tokio::sync::Mutex::new(()),
+            backend_lifecycle_gate: tokio::sync::Mutex::new(None),
             backend_shutdown_requested: AtomicBool::new(false),
             voice_activation_session: Arc::new(Mutex::new(None)),
         })

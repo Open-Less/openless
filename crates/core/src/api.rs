@@ -442,7 +442,7 @@ pub struct OpenLessBackend {
     voice_activation_handoff_generation: AtomicU64,
     voice_activation_configure_gate: tokio::sync::Mutex<()>,
     voice_activation_link: Mutex<crate::voice_activation_hotkey::VoiceActivationLink>,
-    backend_lifecycle_gate: tokio::sync::Mutex<()>,
+    backend_lifecycle_gate: tokio::sync::Mutex<Option<crate::app_catalog::StartupRefresh>>,
     backend_shutdown_requested: AtomicBool,
     voice_activation_session: Arc<Mutex<Option<crate::voice_activation::VoiceActivationSession>>>,
 }
@@ -558,7 +558,7 @@ impl OpenLessBackend {
     }
 
     pub async fn start(&self) -> Result<StartupSnapshot, BackendError> {
-        let _lifecycle_gate = self.backend_lifecycle_gate.lock().await;
+        let mut startup_refresh = self.backend_lifecycle_gate.lock().await;
         self.backend_shutdown_requested
             .store(false, Ordering::Release);
         if let Some(error) = &self.startup_error {
@@ -573,12 +573,6 @@ impl OpenLessBackend {
             .expect("backend state lock poisoned")
             .running
         {
-            let catalog = Arc::clone(&self.app_styles.catalog);
-            self.deps.task_spawner.spawn(Box::pin(async move {
-                if let Err(error) = catalog.refresh().await {
-                    log::debug!("application catalog refresh unavailable: {error}");
-                }
-            }));
             self.recover_cloud_notes()?;
         }
         let before = self.get_preferences();
@@ -650,6 +644,10 @@ impl OpenLessBackend {
             }
             snapshot
         };
+        *startup_refresh = self
+            .app_styles
+            .catalog
+            .refresh_on_start(self.deps.task_spawner.as_ref());
         if let Err(error) = self.configure_voice_activation().await {
             log::warn!("[voice-activation] startup configuration failed: {error}");
         }
@@ -657,9 +655,13 @@ impl OpenLessBackend {
     }
 
     pub async fn shutdown(&self) -> Result<(), BackendError> {
-        let _lifecycle_gate = self.backend_lifecycle_gate.lock().await;
+        let mut startup_refresh = self.backend_lifecycle_gate.lock().await;
         self.backend_shutdown_requested
             .store(true, Ordering::Release);
+        if let Some(refresh) = startup_refresh.as_ref() {
+            refresh.stop().await;
+            *startup_refresh = None;
+        }
         self.flush_pending_persistence().await;
         let _ = self
             .stop_voice_activation(crate::voice_activation::VoiceActivationStopReason::Disabled)

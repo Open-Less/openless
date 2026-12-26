@@ -109,6 +109,17 @@ pub(crate) struct AppCatalogStore {
     refresh_gate: tokio::sync::Mutex<Option<std::time::Instant>>,
 }
 
+pub(crate) struct StartupRefresh {
+    stop: Arc<tokio::sync::watch::Sender<bool>>,
+}
+
+impl StartupRefresh {
+    pub(crate) async fn stop(&self) {
+        self.stop.send_replace(true);
+        self.stop.closed().await;
+    }
+}
+
 impl AppCatalogStore {
     #[cfg(test)]
     pub(crate) fn open(data_dir: &Path, base_url: Option<reqwest::Url>) -> Self {
@@ -166,6 +177,41 @@ impl AppCatalogStore {
             *current = bundled;
         }
         Ok(())
+    }
+
+    pub(crate) fn refresh_on_start(
+        self: &Arc<Self>,
+        tasks: &dyn crate::config::TaskSpawner,
+    ) -> Option<StartupRefresh> {
+        self.base_url.as_ref()?;
+        let stop = Arc::new(tokio::sync::watch::Sender::new(false));
+        let signal = Arc::downgrade(&stop);
+        let catalog = Arc::downgrade(self);
+        tasks.spawn(Box::pin(async move {
+            // Queued work owns no database handles. Subscribe before acquiring
+            // the store so shutdown only waits for workers that can use it.
+            let Some(mut stopped) = signal.upgrade().map(|sender| sender.subscribe()) else {
+                return;
+            };
+            if *stopped.borrow() {
+                return;
+            }
+            let Some(store) = catalog.upgrade() else {
+                return;
+            };
+            tokio::select! {
+                biased;
+                _ = stopped.changed() => {}
+                result = store.refresh() => {
+                    if let Err(error) = result {
+                        log::debug!("application catalog refresh unavailable: {error}");
+                    }
+                }
+            }
+            // The receiver closing acknowledges that the store is released.
+            drop(store);
+        }));
+        Some(StartupRefresh { stop })
     }
 
     pub(crate) async fn refresh(&self) -> Result<AppCatalog, BackendError> {
@@ -293,6 +339,7 @@ mod tests {
             "office"
         );
         assert!(store.refresh().await.is_err());
+        drop(store);
         let reopened = AppCatalogStore::open(&directory, None);
         let supplemented = AppCatalogStore::open_with_enricher(&directory, None, Some(Arc::new(TestEnricher)));
         assert_eq!(supplemented.snapshot().reviewed_at, format!("{}-host", reopened.snapshot().reviewed_at));
@@ -306,6 +353,7 @@ mod tests {
                 &InputApp::macos("org.example.unknown", Some("Visual Studio Code")).unwrap()
             )
             .is_none());
+        drop((reopened, supplemented));
         crate::fs_ops::remove_dir_all(directory).unwrap();
     }
 }

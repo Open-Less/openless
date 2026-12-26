@@ -7,6 +7,74 @@ fn backend_is_safe_to_share_between_host_and_ui_tasks() {
 }
 
 #[tokio::test]
+async fn startup_catalog_does_not_pin_the_store_in_a_parked_executor() {
+    #[derive(Default)]
+    struct Parked(Mutex<Vec<BoxFuture<'static, ()>>>);
+    impl TaskSpawner for Parked {
+        fn spawn(&self, task: BoxFuture<'static, ()>) {
+            self.0.lock().unwrap().push(task);
+        }
+    }
+
+    let (mut backend, _) = backend();
+    let tasks = Arc::new(Parked::default());
+    backend.backend.deps.task_spawner = tasks.clone();
+    backend.start().await.unwrap();
+    backend.shutdown().await.unwrap();
+    assert!(tasks.0.lock().unwrap().is_empty(), "no catalog endpoint");
+
+    let base = reqwest::Url::parse("http://127.0.0.1:1/").unwrap();
+    backend.backend.app_styles = AppStyleStore::open(backend._data_dir.path(), Some(base));
+    let catalog = Arc::downgrade(&backend.app_styles.catalog);
+    backend.start().await.unwrap();
+    backend.start().await.unwrap();
+    assert_eq!(tasks.0.lock().unwrap().len(), 1);
+    tokio::time::timeout(std::time::Duration::from_secs(2), backend.shutdown())
+        .await
+        .expect("shutdown must not depend on a queued task starting")
+        .unwrap();
+    drop(backend);
+    assert!(catalog.upgrade().is_none());
+    let queued = tasks.0.lock().unwrap().pop().unwrap();
+    queued.await;
+}
+
+#[tokio::test]
+async fn startup_catalog_cancels_a_stalled_download_and_can_restart() {
+    use tokio::io::AsyncReadExt;
+    use tokio::time::{timeout, Duration};
+
+    let (mut backend, _) = backend();
+    let server = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = reqwest::Url::parse(&format!("http://{}/", server.local_addr().unwrap())).unwrap();
+    backend.backend.app_styles = AppStyleStore::open(backend._data_dir.path(), Some(base));
+    let catalog = Arc::downgrade(&backend.app_styles.catalog);
+    for _ in 0..2 {
+        backend.start().await.unwrap();
+        let _connection = timeout(Duration::from_secs(5), async {
+            loop {
+                let (mut connection, _) = server.accept().await.unwrap();
+                let mut prefix = [0; 20];
+                if connection.read_exact(&mut prefix).await.is_ok()
+                    && &prefix == b"GET /v1/app-catalog "
+                {
+                    break connection;
+                }
+            }
+        })
+        .await
+        .expect("startup catalog request");
+        timeout(Duration::from_secs(2), backend.shutdown())
+            .await
+            .expect("shutdown should interrupt the HTTP wait")
+            .unwrap();
+        assert_eq!(catalog.strong_count(), 1);
+    }
+    drop(backend);
+    assert!(catalog.upgrade().is_none());
+}
+
+#[tokio::test]
 async fn references_refresh_without_more_speech_and_keep_raw_asr_coordinates() {
     struct Materials(Arc<Mutex<Vec<crate::dictation_references::Reference>>>);
     impl TextInserter for Materials {
