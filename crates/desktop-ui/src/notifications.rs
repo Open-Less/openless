@@ -81,6 +81,81 @@ impl NotifAction {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ActionCopyStatus {
+    Copied,
+    Failed,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct ActionFeedback {
+    seq: u64,
+    slots: [Option<(ActionCopyStatus, u64)>; 2],
+    latest: Option<usize>,
+}
+
+impl ActionFeedback {
+    fn record(&mut self, action_idx: usize, ok: bool) -> Option<u64> {
+        if action_idx >= self.slots.len() {
+            return None;
+        }
+        self.seq = self.seq.wrapping_add(1).max(1);
+        let seq = self.seq;
+        let status = if ok {
+            ActionCopyStatus::Copied
+        } else {
+            ActionCopyStatus::Failed
+        };
+        self.slots[action_idx] = Some((status, seq));
+        self.latest = Some(action_idx);
+        Some(seq)
+    }
+
+    fn clear(&mut self, action_idx: usize, seq: u64) -> bool {
+        if action_idx >= self.slots.len() {
+            return false;
+        }
+        if !self.slots[action_idx].is_some_and(|(_, owner)| owner == seq) {
+            return false;
+        }
+        self.slots[action_idx] = None;
+        if self.latest == Some(action_idx) {
+            self.latest = self
+                .slots
+                .iter()
+                .enumerate()
+                .filter_map(|(idx, slot)| {
+                    slot.and_then(|(status, slot_seq)| {
+                        (status == ActionCopyStatus::Failed).then_some((slot_seq, idx))
+                    })
+                })
+                .max_by_key(|(slot_seq, _)| *slot_seq)
+                .map(|(_, idx)| idx);
+        }
+        true
+    }
+
+    fn status(&self, action_idx: usize) -> Option<ActionCopyStatus> {
+        self.slots.get(action_idx).copied().flatten().map(|(s, _)| s)
+    }
+
+    fn active(&self) -> Option<(usize, ActionCopyStatus)> {
+        let idx = self.latest?;
+        self.status(idx).map(|s| (idx, s))
+    }
+
+    fn has_failure(&self) -> bool {
+        self.slots
+            .iter()
+            .any(|slot| matches!(slot, Some((ActionCopyStatus::Failed, _))))
+    }
+
+    fn reset(&mut self) {
+        self.slots = [None; 2];
+        self.latest = None;
+    }
+}
+
 #[derive(Clone)]
 pub(crate) struct NotificationSpec {
     pub(crate) dedup_key: Option<SharedString>,
@@ -96,6 +171,10 @@ pub(crate) struct NotificationSpec {
     /// Regular notices, optional actions, ordinary errors, updates, login prompts,
     /// and first-time consent invitations stay in the top-left inbox.
     pub(crate) urgent_popup: bool,
+    /// Opt-in strictly for temporary recovery notifications so repeated copy
+    /// actions keep the inbox open and leave the entry available until it is
+    /// explicitly closed, cleared, or pruned by Core.
+    pub(crate) keep_on_action: bool,
 }
 
 impl NotificationSpec {
@@ -113,6 +192,7 @@ impl NotificationSpec {
             actions: Vec::new(),
             needs_decision: false,
             urgent_popup: false,
+            keep_on_action: false,
         }
     }
 
@@ -132,8 +212,16 @@ impl NotificationSpec {
         self
     }
 
+    pub(crate) fn keep_on_action(mut self) -> Self {
+        self.keep_on_action = true;
+        self.needs_decision = false;
+        self.urgent_popup = false;
+        self
+    }
+
     pub(crate) fn allows_screen_popup(&self) -> bool {
-        self.urgent_popup
+        !self.keep_on_action
+            && self.urgent_popup
             && self.needs_decision
             && matches!(self.kind, NotifKind::Error | NotifKind::Security)
     }
@@ -146,7 +234,7 @@ impl NotificationSpec {
     }
 
     pub(crate) fn is_sticky_decision(&self) -> bool {
-        self.needs_decision && !self.actions.is_empty()
+        self.needs_decision && !self.keep_on_action && !self.actions.is_empty()
     }
 }
 
@@ -158,7 +246,13 @@ fn evict_index(items: &[NotificationItem]) -> Option<usize> {
     }
     items
         .iter()
-        .rposition(|i| !i.spec.is_sticky_decision() && !i.on_screen)
+        .rposition(|i| !i.spec.is_sticky_decision() && !i.spec.keep_on_action && !i.on_screen)
+        .or_else(|| {
+            items
+                .iter()
+                .rposition(|i| !i.spec.is_sticky_decision() && i.read && !i.on_screen)
+        })
+        .or_else(|| items.iter().rposition(|i| !i.spec.is_sticky_decision() && !i.on_screen))
         .or_else(|| items.iter().rposition(|i| !i.spec.is_sticky_decision()))
         .or_else(|| items.iter().rposition(|i| !i.on_screen))
         .or(Some(items.len() - 1))
@@ -201,6 +295,8 @@ struct NotificationItem {
     on_screen: bool,
     exiting_screen: Option<Instant>,
     in_inbox: bool,
+    read: bool,
+    action_feedback: ActionFeedback,
     height_dp: Rc<Cell<f32>>,
     offset_y: Scalar,
     scale: Scalar,
@@ -218,6 +314,8 @@ impl NotificationItem {
             on_screen,
             exiting_screen: None,
             in_inbox: true,
+            read: false,
+            action_feedback: ActionFeedback::default(),
             height_dp: Rc::new(Cell::new(0.)),
             offset_y: Scalar::at(0.),
             scale: Scalar::at(1.),
@@ -297,7 +395,7 @@ impl NotificationOverlay {
     }
 
     pub(crate) fn unread_count(&self) -> usize {
-        self.items.iter().filter(|i| i.in_inbox).count()
+        self.items.iter().filter(|i| i.in_inbox && !i.read).count()
     }
 
     pub(crate) fn on_screen_count(&self) -> usize {
@@ -326,12 +424,29 @@ impl NotificationOverlay {
             .map(|i| i.spec.title.clone())
     }
 
-    #[cfg(not(target_os = "linux"))]
     pub(crate) fn id_for_key(&self, key: &str) -> Option<u64> {
         self.items
             .iter()
             .find(|i| i.spec.dedup_key.as_ref().map(|k| k.as_ref()) == Some(key))
             .map(|i| i.id)
+    }
+
+    pub(crate) fn is_read_by_key(&self, key: &str) -> Option<bool> {
+        self.items
+            .iter()
+            .find(|i| i.in_inbox && i.spec.dedup_key.as_ref().map(|k| k.as_ref()) == Some(key))
+            .map(|i| i.read)
+    }
+
+    pub(crate) fn action_copy_status_by_key(
+        &self,
+        key: &str,
+        action_idx: usize,
+    ) -> Option<ActionCopyStatus> {
+        self.items
+            .iter()
+            .find(|i| i.in_inbox && i.spec.dedup_key.as_ref().map(|k| k.as_ref()) == Some(key))
+            .and_then(|i| i.action_feedback.status(action_idx))
     }
 
     pub(crate) fn inbox_open(&self) -> bool {
@@ -421,6 +536,8 @@ impl NotificationOverlay {
                 existing.entered = now;
             }
             existing.in_inbox = true;
+            existing.read = false;
+            existing.action_feedback.reset();
             let id = existing.id;
             self.items.insert(0, existing);
             self.live_text = announcement;
@@ -497,7 +614,73 @@ impl NotificationOverlay {
         cx.notify();
     }
 
-    fn dismiss_from_inbox(&mut self, id: u64, force_remove: bool, cx: &mut Context<Self>) {
+    pub(crate) fn prune_retained(
+        &mut self,
+        mut keep: impl FnMut(&str) -> bool,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let before = self.items.len();
+        self.items.retain(|i| {
+            if !i.spec.keep_on_action {
+                return true;
+            }
+            match i.spec.dedup_key.as_ref() {
+                Some(key) => keep(key.as_ref()),
+                None => true,
+            }
+        });
+        let removed = self.items.len() != before;
+        if removed {
+            self.clear_stale_hover();
+            self.clear_live_if_empty();
+            cx.notify();
+        }
+        removed
+    }
+
+    pub(crate) fn set_action_copy_result(
+        &mut self,
+        key: &str,
+        action_idx: usize,
+        ok: bool,
+        cx: &mut Context<Self>,
+    ) -> Option<u64> {
+        let seq = {
+            let item = self.items.iter_mut().find(|i| {
+                i.in_inbox
+                    && i.spec.keep_on_action
+                    && i.spec.dedup_key.as_ref().map(|k| k.as_ref()) == Some(key)
+            })?;
+            if ok {
+                item.read = true;
+            }
+            item.action_feedback.record(action_idx, ok)?
+        };
+        self.clear_live_if_empty();
+        cx.notify();
+        Some(seq)
+    }
+
+    pub(crate) fn clear_action_copy_feedback(
+        &mut self,
+        key: &str,
+        action_idx: usize,
+        seq: u64,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(item) = self.items.iter_mut().find(|i| {
+            i.in_inbox
+                && i.spec.keep_on_action
+                && i.spec.dedup_key.as_ref().map(|k| k.as_ref()) == Some(key)
+        }) else {
+            return;
+        };
+        if item.action_feedback.clear(action_idx, seq) {
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn dismiss_from_inbox(&mut self, id: u64, force_remove: bool, cx: &mut Context<Self>) {
         let now = Instant::now();
         if let Some(item) = self.items.iter_mut().find(|i| i.id == id) {
             if item.on_screen && item.exiting_screen.is_none() {
@@ -531,7 +714,7 @@ impl NotificationOverlay {
         cx.notify();
     }
 
-    fn clear_all_inbox(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn clear_all_inbox(&mut self, cx: &mut Context<Self>) {
         let now = Instant::now();
         for item in &mut self.items {
             if item.on_screen && item.exiting_screen.is_none() {
@@ -554,16 +737,22 @@ impl NotificationOverlay {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let callback = self
+        let found = self
             .items
             .iter()
             .find(|i| i.id == item_id && (i.in_inbox || i.exiting_screen.is_none()))
-            .and_then(|i| i.spec.actions.get(action_index))
-            .map(|a| a.callback.clone());
-        if let Some(cb) = callback {
-            self.inbox_open = false;
-            self.focus_inbox_pending = false;
-            self.dismiss_from_screen(item_id, true, cx);
+            .and_then(|i| {
+                i.spec
+                    .actions
+                    .get(action_index)
+                    .map(|a| (a.callback.clone(), i.spec.keep_on_action))
+            });
+        if let Some((cb, keep_on_action)) = found {
+            if !keep_on_action {
+                self.inbox_open = false;
+                self.focus_inbox_pending = false;
+                self.dismiss_from_screen(item_id, true, cx);
+            }
             // Defer workspace callback until after NotificationOverlay's entity lease ends,
             // so callbacks that push/resolve notifications cannot re-entrantly lease this view.
             let ws = self.workspace.clone();
@@ -592,7 +781,22 @@ impl NotificationOverlay {
         }
     }
 
-    fn badge_tile(p: Palette, kind: NotifKind, custom_icon: Option<&'static str>) -> Div {
+    fn badge_tile(
+        p: Palette,
+        kind: NotifKind,
+        custom_icon: Option<&'static str>,
+        read: bool,
+        has_failure: bool,
+    ) -> Div {
+        if read && !has_failure {
+            return row()
+                .size(dp(32.))
+                .flex_shrink_0()
+                .justify_center()
+                .rounded(radius::inner(radius::CARD_SM, 12.))
+                .bg(p.surface)
+                .child(icon("check", 16., p.muted));
+        }
         let amber = Hsla::from(rgb(if p.dark { 0xfbbf24 } else { 0xd97706 }));
         let (bg, fg) = match kind {
             NotifKind::Success => (p.green.opacity(if p.dark { 0.18 } else { 0.12 }), p.green),
@@ -622,6 +826,11 @@ impl NotificationOverlay {
         let id = item.id;
         let time = Self::relative_time(lang, item.created_at);
         let interactive = in_inbox || item.exiting_screen.is_none();
+        let is_read = in_inbox && item.read;
+        let is_recovery = item.spec.keep_on_action;
+        let has_failure = is_recovery && item.action_feedback.has_failure();
+        let title_color = if is_read { p.secondary } else { p.ink };
+        let body_color = if is_read { p.muted } else { p.secondary };
         // Order buttons so the primary action is ALWAYS last (bottom-right), per 4B.
         let mut ordered: Vec<(usize, &NotifAction)> = item.spec.actions.iter().enumerate().collect();
         ordered.sort_by_key(|(_, a)| a.primary);
@@ -636,7 +845,7 @@ impl NotificationOverlay {
                     .gap(dp(8.))
                     .child({
                         use crate::hover::HoverExt as _;
-                        label(item.spec.title.clone(), 14., p.ink)
+                        label(item.spec.title.clone(), 14., title_color)
                             .line_height(dp(20.))
                             .font_weight(FontWeight::SEMIBOLD)
                             .flex_1()
@@ -651,7 +860,7 @@ impl NotificationOverlay {
             )
             .when(!item.spec.body.is_empty(), |d| {
                 d.child(
-                    paragraph(item.spec.body.clone(), 13., p.secondary)
+                    paragraph(item.spec.body.clone(), 13., body_color)
                         .line_height(dp(20.))
                         .line_clamp(3)
                         .text_ellipsis(),
@@ -670,6 +879,9 @@ impl NotificationOverlay {
                             } else {
                                 ("notif-act", id * 4 + act_idx as u64).into()
                             };
+                            let status = is_recovery
+                                .then(|| item.action_feedback.status(act_idx))
+                                .flatten();
                             let btn = if act.danger {
                                 p.solid(btn_id, p.red)
                                     .named(act.label.clone())
@@ -683,10 +895,30 @@ impl NotificationOverlay {
                                     .px(dp(12.))
                                     .rounded(radius::inner(radius::CARD_SM, 12.))
                             } else {
-                                p.button(btn_id, act.label.clone())
+                                let base = p
+                                    .button(btn_id, act.label.clone())
                                     .h(dp(32.))
                                     .px(dp(12.))
-                                    .rounded(radius::inner(radius::CARD_SM, 12.))
+                                    .rounded(radius::inner(radius::CARD_SM, 12.));
+                                match status {
+                                    Some(ActionCopyStatus::Copied) => {
+                                        base.bg(p.green.opacity(if p.dark { 0.14 } else { 0.08 }))
+                                    }
+                                    Some(ActionCopyStatus::Failed) => {
+                                        base.bg(p.red.opacity(if p.dark { 0.14 } else { 0.08 }))
+                                    }
+                                    None => base,
+                                }
+                            };
+                            let btn = if is_recovery {
+                                let border = match status {
+                                    Some(ActionCopyStatus::Copied) => p.green,
+                                    Some(ActionCopyStatus::Failed) => p.red,
+                                    None => transparent_black(),
+                                };
+                                btn.border_1().border_color(border)
+                            } else {
+                                btn
                             };
                             if interactive {
                                 btn.on_press(cx.listener(move |s, _, w, cx| {
@@ -698,6 +930,31 @@ impl NotificationOverlay {
                             }
                         })),
                 )
+            })
+            .when(is_recovery, |d| {
+                let feedback = item
+                    .action_feedback
+                    .active()
+                    .and_then(|(idx, status)| item.spec.actions.get(idx).map(|act| (act, status)));
+                d.child(
+                    row()
+                        .h(dp(18.))
+                        .w_full()
+                        .min_w_0()
+                        .gap(dp(4.))
+                        .justify_end()
+                        .when_some(feedback, |r, (act, status)| {
+                            let (glyph, color, key) = match status {
+                                ActionCopyStatus::Copied => ("check", p.green, "common.copied"),
+                                ActionCopyStatus::Failed => {
+                                    ("x", p.red, "insertFallbackCard.copyFailed")
+                                }
+                            };
+                            let text = SharedString::from(format!("{} · {}", act.label, lang.t(key)));
+                            r.child(icon(glyph, 12., color))
+                                .child(p.truncated(text, 11.5, FontWeight::NORMAL, color))
+                        }),
+                )
             });
 
         row()
@@ -705,7 +962,13 @@ impl NotificationOverlay {
             .items_start()
             .gap(dp(12.))
             .opacity(if show_content { 1. } else { 0. })
-            .child(Self::badge_tile(p, item.spec.kind, item.spec.icon))
+            .child(Self::badge_tile(
+                p,
+                item.spec.kind,
+                item.spec.icon,
+                is_read,
+                has_failure,
+            ))
             .child(content)
     }
 
@@ -795,14 +1058,20 @@ impl NotificationOverlay {
                     let id = item.id;
                     let can_close = !item.spec.is_sticky_decision();
                     let close_label = self.lang.t("common.close");
+                    let card_bg = if item.read { p.bg } else { p.card };
+                    let card_border = if item.read {
+                        p.line.opacity(if p.dark { 0.72 } else { 0.65 })
+                    } else {
+                        border_col
+                    };
                     div()
                         .relative()
                         .w_full()
                         .p(dp(12.))
                         .rounded(radius::inner(radius::CARD_SM, 8.))
-                        .bg(p.card)
+                        .bg(card_bg)
                         .border_1()
-                        .border_color(border_col)
+                        .border_color(card_border)
                         .child(Self::render_card_body(p, self.lang, item, true, true, cx))
                         .when(can_close, |d| {
                             d.child(
@@ -1335,8 +1604,8 @@ impl Render for NotificationOverlay {
 #[cfg(test)]
 mod tests {
     use super::{
-        NotifAction, NotifCallback, NotifKind, NotificationItem, NotificationSpec, evict_index,
-        inbox_placement,
+        ActionCopyStatus, ActionFeedback, NotifAction, NotifCallback, NotifKind, NotificationItem,
+        NotificationSpec, evict_index, inbox_placement,
     };
     use std::{rc::Rc, time::Instant};
 
@@ -1474,5 +1743,100 @@ mod tests {
             now,
         );
         assert_eq!(evict_index(&[sticky, regular, urgent]), Some(1));
+    }
+
+    #[test]
+    fn keep_on_action_spec_is_inbox_only_and_clearable() {
+        let cb: NotifCallback = Rc::new(|_, _, _| {});
+        let spec = NotificationSpec::new("Archive", "Copy", NotifKind::Error)
+            .key("dictation-test")
+            .urgent()
+            .decision()
+            .keep_on_action()
+            .action(NotifAction::primary("Result", cb.clone()))
+            .action(NotifAction::secondary("Original", cb));
+
+        assert!(spec.keep_on_action);
+        assert!(!spec.needs_decision);
+        assert!(!spec.urgent_popup);
+        assert!(!spec.allows_screen_popup());
+        assert!(!spec.is_sticky_decision());
+    }
+
+    #[test]
+    fn evict_index_prefers_regular_then_read_recovery_then_unread_recovery_then_sticky() {
+        let now = Instant::now();
+        let cb: NotifCallback = Rc::new(|_, _, _| {});
+        let sticky = NotificationItem::new(
+            1,
+            NotificationSpec::new("Keep", "Sticky", NotifKind::Update)
+                .decision()
+                .action(NotifAction::primary("Open", cb.clone())),
+            now,
+        );
+        let unread_recovery = NotificationItem::new(
+            2,
+            NotificationSpec::new("Rec", "Unread", NotifKind::Error)
+                .keep_on_action()
+                .action(NotifAction::primary("Copy", cb.clone())),
+            now,
+        );
+        let mut read_recovery = NotificationItem::new(
+            3,
+            NotificationSpec::new("Rec", "Read", NotifKind::Error)
+                .keep_on_action()
+                .action(NotifAction::primary("Copy", cb)),
+            now,
+        );
+        read_recovery.read = true;
+        let regular = NotificationItem::new(
+            4,
+            NotificationSpec::new("Drop", "Regular", NotifKind::Info),
+            now,
+        );
+
+        let mut items = vec![sticky, unread_recovery, read_recovery, regular];
+        assert_eq!(evict_index(&items), Some(3));
+        items.remove(3);
+        assert_eq!(evict_index(&items), Some(2));
+        items.remove(2);
+        assert_eq!(evict_index(&items), Some(1));
+    }
+
+    #[test]
+    fn action_feedback_tracks_both_buttons_and_blocks_stale_clears() {
+        let mut fb = ActionFeedback::default();
+        assert_eq!(fb.active(), None);
+        assert!(!fb.has_failure());
+
+        let fail0 = fb.record(0, false).expect("slot 0 failure");
+        assert_eq!(fb.status(0), Some(ActionCopyStatus::Failed));
+        assert_eq!(fb.active(), Some((0, ActionCopyStatus::Failed)));
+        assert!(fb.has_failure());
+
+        // Copying the other button keeps slot 0's failure intact and falls back to it after clear.
+        let ok1 = fb.record(1, true).expect("slot 1 success");
+        assert_eq!(fb.status(1), Some(ActionCopyStatus::Copied));
+        assert_eq!(fb.active(), Some((1, ActionCopyStatus::Copied)));
+        assert!(fb.has_failure());
+        assert!(!fb.clear(1, fail0));
+        assert!(fb.clear(1, ok1));
+        assert_eq!(fb.status(1), None);
+        assert_eq!(fb.active(), Some((0, ActionCopyStatus::Failed)));
+
+        // Retrying slot 0 succeeds and a stale clear from the earlier attempt is ignored.
+        let ok0 = fb.record(0, true).expect("slot 0 retry success");
+        assert_eq!(fb.status(0), Some(ActionCopyStatus::Copied));
+        assert!(!fb.has_failure());
+        assert!(!fb.clear(0, fail0));
+        assert_eq!(fb.status(0), Some(ActionCopyStatus::Copied));
+
+        // Reset keeps `seq` monotonic so pre-reset timers cannot clear post-reset feedback.
+        fb.reset();
+        assert_eq!(fb.active(), None);
+        let after_reset = fb.record(0, true).expect("post-reset seq");
+        assert!(after_reset > ok0);
+        assert!(!fb.clear(0, ok0));
+        assert_eq!(fb.status(0), Some(ActionCopyStatus::Copied));
     }
 }

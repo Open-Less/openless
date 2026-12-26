@@ -8,13 +8,58 @@ use crate::{
 use gpui::{prelude::*, *};
 use openless_core::{
     BackendEvent, BackendEventKind as Event, CapsuleDisplayMode, DictationPhase, PendingCorrection,
+    SessionId,
 };
 use std::{
+    collections::HashMap,
     sync::Arc,
     time::{Duration, Instant},
 };
 
 const VOCAB_WIDTH: f32 = 320.;
+// Match Core's 10-minute unsaved recovery TTL with 1s grace so one-shot expiry
+// runs right after `has_unsaved_dictation` flips to false, without polling.
+const UNSAVED_RECOVERY_TTL: Duration = Duration::from_secs(10 * 60 + 1);
+const UNSAVED_KEY_PREFIX: &str = "dictation-";
+
+pub(crate) fn unsaved_dictation_key(id: SessionId) -> String {
+    format!("{UNSAVED_KEY_PREFIX}{id}")
+}
+
+pub(crate) fn unsaved_session_id(key: &str) -> Option<SessionId> {
+    let raw = key.strip_prefix(UNSAVED_KEY_PREFIX)?;
+    uuid::Uuid::parse_str(raw).ok().map(SessionId::from_uuid)
+}
+
+pub(crate) fn unsaved_dictation_notification_spec(
+    lang: Language,
+    id: SessionId,
+) -> crate::notifications::NotificationSpec {
+    use crate::notifications::{NotifAction, NotifKind, NotificationSpec};
+    let copy = |original: bool, action_idx: usize| {
+        std::rc::Rc::new(
+            move |workspace: &mut Workspace, _: &mut Window, cx: &mut Context<Workspace>| {
+                workspace.copy_unsaved_dictation(id, original, action_idx, cx);
+            },
+        )
+    };
+    NotificationSpec::new(
+        lang.t("desktop.archiveWarning"),
+        lang.t("desktop.temporaryCopy"),
+        NotifKind::Error,
+    )
+    .key(unsaved_dictation_key(id))
+    .keep_on_action()
+    .action(NotifAction::primary(
+        lang.t("desktop.copyOutput"),
+        copy(false, 0),
+    ))
+    .action(NotifAction::secondary(
+        lang.t("desktop.copyOriginal"),
+        copy(true, 1),
+    ))
+}
+
 fn vocab_height(rows: usize) -> f32 {
     72. + 36. * rows as f32
 }
@@ -23,6 +68,7 @@ fn vocab_height(rows: usize) -> f32 {
 pub(super) struct Cards {
     epoch: u64,
     expiry: Option<Task<()>>,
+    recovery_timers: HashMap<SessionId, Task<()>>,
     fallback: Option<String>,
     visible: Option<ManagedOverlay<Card>>,
     showing_copy: bool,
@@ -78,45 +124,13 @@ impl Workspace {
             Event::InsertFallback(payload)
                 if payload.reason == openless_core::history::UNSAVED_DICTATION =>
             {
-                use crate::notifications::{NotifAction, NotifKind, NotificationSpec};
                 let Some(id) = event.session_id else { return };
-                let copy = |original| {
-                    std::rc::Rc::new(
-                        move |workspace: &mut Workspace,
-                              _: &mut Window,
-                              cx: &mut Context<Workspace>| {
-                            if let Some(text) =
-                                workspace.desktop.core.unsaved_dictation_text(id, original)
-                            {
-                                workspace.copy(text, cx);
-                            } else {
-                                workspace.toast(
-                                    workspace.t("insertFallbackCard.copyFailed"),
-                                    true,
-                                    cx,
-                                );
-                            }
-                        },
-                    )
-                };
-                self.notify(
-                    NotificationSpec::new(
-                        self.t("desktop.archiveWarning"),
-                        self.t("desktop.temporaryCopy"),
-                        NotifKind::Error,
-                    )
-                    .key(format!("dictation-{id}"))
-                    .decision()
-                    .action(NotifAction::primary(
-                        self.t("desktop.copyOutput"),
-                        copy(false),
-                    ))
-                    .action(NotifAction::secondary(
-                        self.t("desktop.copyOriginal"),
-                        copy(true),
-                    )),
-                    cx,
-                );
+                self.prune_unsaved_dictations(cx);
+                if !self.desktop.core.has_unsaved_dictation(id) {
+                    return;
+                }
+                self.notify(unsaved_dictation_notification_spec(self.lang, id), cx);
+                self.schedule_unsaved_expiry(id, cx);
             }
             Event::InsertFallback(payload) => {
                 if core
@@ -165,8 +179,102 @@ impl Workspace {
                     self.show_feedback(cx)
                 }
             }
-            Event::BackendStopping => self.overlay.cards.close(cx),
+            Event::BackendStopping => {
+                self.overlay.cards.close(cx);
+                self.overlay.cards.recovery_timers.clear();
+                self.prune_unsaved_dictations(cx);
+            }
             _ => {}
+        }
+    }
+
+    fn schedule_unsaved_expiry(&mut self, id: SessionId, cx: &mut Context<Self>) {
+        let task = cx.spawn(async move |view, cx| {
+            Timer::after(UNSAVED_RECOVERY_TTL).await;
+            let _ = view.update(cx, |s, cx| {
+                s.overlay.cards.recovery_timers.remove(&id);
+                s.prune_unsaved_dictations(cx);
+            });
+        });
+        self.overlay.cards.recovery_timers.insert(id, task);
+    }
+
+    pub(crate) fn prune_unsaved_dictations(&mut self, cx: &mut Context<Self>) {
+        let core = &self.desktop.core;
+        let (removed, remaining_ids, count) = self.notifications_view.update(cx, |overlay, cx| {
+            let mut remaining = Vec::new();
+            let removed = overlay.prune_retained(
+                |key| match unsaved_session_id(key) {
+                    Some(id) if core.has_unsaved_dictation(id) => {
+                        remaining.push(id);
+                        true
+                    }
+                    Some(_) => false,
+                    None => true,
+                },
+                cx,
+            );
+            (removed, remaining, overlay.unread_count())
+        });
+        self.overlay
+            .cards
+            .recovery_timers
+            .retain(|id, _| remaining_ids.contains(id));
+        if removed && self.unread_notifications != count {
+            self.unread_notifications = count;
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn copy_unsaved_dictation(
+        &mut self,
+        id: SessionId,
+        original: bool,
+        action_idx: usize,
+        cx: &mut Context<Self>,
+    ) {
+        let notif_key = unsaved_dictation_key(id);
+        let Some(text) = self.desktop.core.unsaved_dictation_text(id, original) else {
+            if !self.desktop.core.has_unsaved_dictation(id) {
+                self.prune_unsaved_dictations(cx);
+            } else {
+                self.finish_unsaved_copy_feedback(&notif_key, action_idx, false, cx);
+            }
+            self.toast(self.t("insertFallbackCard.copyFailed"), true, cx);
+            return;
+        };
+        let copy_key = format!("{notif_key}:{action_idx}");
+        self.copy_for_key_result(copy_key, text, cx, move |ws, ok, _seq, cx| {
+            ws.finish_unsaved_copy_feedback(&notif_key, action_idx, ok, cx);
+        });
+    }
+
+    pub(crate) fn finish_unsaved_copy_feedback(
+        &mut self,
+        notif_key: &str,
+        action_idx: usize,
+        ok: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let (seq, count) = self.notifications_view.update(cx, |overlay, cx| {
+            let seq = overlay.set_action_copy_result(notif_key, action_idx, ok, cx);
+            (seq, overlay.unread_count())
+        });
+        if self.unread_notifications != count {
+            self.unread_notifications = count;
+            cx.notify();
+        }
+        if ok && let Some(seq) = seq {
+            let notif_key = notif_key.to_owned();
+            cx.spawn(async move |view, cx| {
+                Timer::after(Duration::from_millis(1500)).await;
+                let _ = view.update(cx, |s, cx| {
+                    s.notifications_view.update(cx, |overlay, cx| {
+                        overlay.clear_action_copy_feedback(&notif_key, action_idx, seq, cx);
+                    });
+                });
+            })
+            .detach();
         }
     }
     fn expire_feedback(&mut self, delay: Duration, cx: &mut Context<Self>) {
@@ -696,5 +804,21 @@ impl Render for Card {
             ))
             .children(hover_layer);
         crate::hover::attach_root(root)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{unsaved_dictation_key, unsaved_session_id};
+    use openless_core::SessionId;
+
+    #[test]
+    fn unsaved_session_id_parses_only_dictation_uuid_keys() {
+        let id = SessionId::new();
+        let key = unsaved_dictation_key(id);
+        assert_eq!(unsaved_session_id(&key), Some(id));
+        assert_eq!(unsaved_session_id("dictation-not-a-uuid"), None);
+        assert_eq!(unsaved_session_id(&format!("other-{id}")), None);
+        assert_eq!(unsaved_session_id("app-update"), None);
     }
 }

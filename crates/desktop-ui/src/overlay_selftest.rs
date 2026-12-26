@@ -1032,6 +1032,328 @@ pub fn run() {
                 assert!(!ws.has_selection_preview(sel_id));
             });
 
+            // Temporary recovery notifications stay in the inbox across repeated copy/retry
+            // actions, remain clearly distinguishable once read, allow explicit close/clear,
+            // and prune on Core disappearance without touching ordinary dictation failures.
+            {
+                use crate::notifications::ActionCopyStatus;
+                notif_view.update(cx, |overlay, cx| overlay.clear_all_inbox(cx));
+                let base_unread = view.read(cx).unread_notifications;
+
+                // Stale UNSAVED_DICTATION event with no live Core recovery entry is ignored.
+                let stale_id = openless_core::SessionId::new();
+                let stale_key = crate::capsule::cards::unsaved_dictation_key(stale_id);
+                view.update(cx, |ws, cx| {
+                    ws.feedback_event(
+                        &openless_core::BackendEvent {
+                            sequence: 90,
+                            session_id: Some(stale_id),
+                            kind: BackendEventKind::InsertFallback(
+                                openless_core::types::InsertFallbackPayload {
+                                    reason: openless_core::history::UNSAVED_DICTATION.into(),
+                                    copied_text: None,
+                                },
+                            ),
+                        },
+                        cx,
+                    );
+                });
+                assert!(notif_view.read(cx).id_for_key(&stale_key).is_none());
+
+                // Production archive warning upgrades into the temporary recovery notification.
+                let rec_id = openless_core::SessionId::new();
+                let rec_key = crate::capsule::cards::unsaved_dictation_key(rec_id);
+                let out_runs = Arc::new(AtomicUsize::new(0));
+                let orig_runs = Arc::new(AtomicUsize::new(0));
+                let out_runs_cb = out_runs.clone();
+                let orig_runs_cb = orig_runs.clone();
+                let rec_notif_id = view.update(cx, |ws, cx| {
+                    ws.event(
+                        openless_core::BackendEvent {
+                            sequence: 91,
+                            session_id: Some(rec_id),
+                            kind: BackendEventKind::Notification(
+                                openless_core::types::NotificationPayload {
+                                    level: openless_core::NotificationLevel::Warning,
+                                    message: openless_core::history::HISTORY_WRITE_WARNING.into(),
+                                },
+                            ),
+                        },
+                        cx,
+                    );
+                    let spec = NotificationSpec::new(
+                        ws.t("desktop.archiveWarning"),
+                        ws.t("desktop.temporaryCopy"),
+                        NotifKind::Error,
+                    )
+                    .key(rec_key.clone())
+                    .keep_on_action()
+                    .action(NotifAction::primary(
+                        ws.t("desktop.copyOutput"),
+                        Rc::new(move |_, _, _| {
+                            out_runs_cb.fetch_add(1, Ordering::SeqCst);
+                        }),
+                    ))
+                    .action(NotifAction::secondary(
+                        ws.t("desktop.copyOriginal"),
+                        Rc::new(move |_, _, _| {
+                            orig_runs_cb.fetch_add(1, Ordering::SeqCst);
+                        }),
+                    ));
+                    ws.notify(spec, cx)
+                });
+                assert_eq!(notif_view.read(cx).on_screen_count(), 0);
+                assert_eq!(view.read(cx).unread_notifications, base_unread + 1);
+                assert_eq!(notif_view.read(cx).is_read_by_key(&rec_key), Some(false));
+
+                view.update(cx, |ws, cx| ws.toggle_notifications(cx));
+                assert!(view.read(cx).notification_inbox_open);
+                window
+                    .update(cx, |_, w, cx| w.draw(cx).clear())
+                    .expect("draw unread temporary recovery notification");
+
+                // Output copy fails: inbox stays open, card stays unread, failure stays retryable.
+                window
+                    .update(cx, |_, w, cx| {
+                        notif_view.update(cx, |overlay, cx| {
+                            overlay.invoke_action(rec_notif_id, 0, w, cx);
+                        });
+                    })
+                    .expect("invoke recovery output action");
+                assert_eq!(out_runs.load(Ordering::SeqCst), 1);
+                assert!(view.read(cx).notification_inbox_open);
+                assert!(notif_view.read(cx).id_for_key(&rec_key).is_some());
+                view.update(cx, |ws, cx| {
+                    ws.finish_unsaved_copy_feedback(&rec_key, 0, false, cx);
+                });
+                assert_eq!(notif_view.read(cx).is_read_by_key(&rec_key), Some(false));
+                assert_eq!(view.read(cx).unread_notifications, base_unread + 1);
+                assert_eq!(
+                    notif_view
+                        .read(cx)
+                        .action_copy_status_by_key(&rec_key, 0),
+                    Some(ActionCopyStatus::Failed)
+                );
+                window
+                    .update(cx, |_, w, cx| w.draw(cx).clear())
+                    .expect("draw failed temporary recovery notification");
+
+                // Retry output copy succeeds: card stays in inbox as read, bell badge drops.
+                window
+                    .update(cx, |_, w, cx| {
+                        notif_view.update(cx, |overlay, cx| {
+                            overlay.invoke_action(rec_notif_id, 0, w, cx);
+                        });
+                    })
+                    .expect("retry recovery output action");
+                assert_eq!(out_runs.load(Ordering::SeqCst), 2);
+                view.update(cx, |ws, cx| {
+                    ws.finish_unsaved_copy_feedback(&rec_key, 0, true, cx);
+                });
+                assert!(view.read(cx).notification_inbox_open);
+                assert!(notif_view.read(cx).id_for_key(&rec_key).is_some());
+                assert_eq!(notif_view.read(cx).is_read_by_key(&rec_key), Some(true));
+                assert_eq!(view.read(cx).unread_notifications, base_unread);
+                assert_eq!(
+                    notif_view
+                        .read(cx)
+                        .action_copy_status_by_key(&rec_key, 0),
+                    Some(ActionCopyStatus::Copied)
+                );
+                window
+                    .update(cx, |_, w, cx| w.draw(cx).clear())
+                    .expect("draw read copied temporary recovery notification");
+
+                // Copy original can fail then retry to success without removing or un-reading.
+                window
+                    .update(cx, |_, w, cx| {
+                        notif_view.update(cx, |overlay, cx| {
+                            overlay.invoke_action(rec_notif_id, 1, w, cx);
+                        });
+                    })
+                    .expect("invoke recovery original action");
+                assert_eq!(orig_runs.load(Ordering::SeqCst), 1);
+                view.update(cx, |ws, cx| {
+                    ws.finish_unsaved_copy_feedback(&rec_key, 1, false, cx);
+                });
+                assert_eq!(notif_view.read(cx).is_read_by_key(&rec_key), Some(true));
+                assert_eq!(
+                    notif_view
+                        .read(cx)
+                        .action_copy_status_by_key(&rec_key, 1),
+                    Some(ActionCopyStatus::Failed)
+                );
+                window
+                    .update(cx, |_, w, cx| w.draw(cx).clear())
+                    .expect("draw original copy failed feedback");
+
+                window
+                    .update(cx, |_, w, cx| {
+                        notif_view.update(cx, |overlay, cx| {
+                            overlay.invoke_action(rec_notif_id, 1, w, cx);
+                        });
+                    })
+                    .expect("retry recovery original action");
+                assert_eq!(orig_runs.load(Ordering::SeqCst), 2);
+                view.update(cx, |ws, cx| {
+                    ws.finish_unsaved_copy_feedback(&rec_key, 1, true, cx);
+                });
+                assert_eq!(
+                    notif_view
+                        .read(cx)
+                        .action_copy_status_by_key(&rec_key, 1),
+                    Some(ActionCopyStatus::Copied)
+                );
+                // Clearing with a stale feedback sequence must not wipe the current status.
+                notif_view.update(cx, |overlay, cx| {
+                    overlay.clear_action_copy_feedback(&rec_key, 1, 0, cx);
+                });
+                assert_eq!(
+                    notif_view
+                        .read(cx)
+                        .action_copy_status_by_key(&rec_key, 1),
+                    Some(ActionCopyStatus::Copied)
+                );
+                assert!(notif_view.read(cx).id_for_key(&rec_key).is_some());
+
+                // Explicit close removes the recovery notification immediately.
+                notif_view.update(cx, |overlay, cx| {
+                    overlay.dismiss_from_inbox(rec_notif_id, true, cx);
+                });
+                assert!(notif_view.read(cx).id_for_key(&rec_key).is_none());
+
+                // Clear all removes recovery notifications while preserving sticky decisions,
+                // and pruning on HistoryChanged / inbox open removes only stale recovery entries.
+                view.update(cx, |ws, cx| {
+                    ws.notify(
+                        crate::capsule::cards::unsaved_dictation_notification_spec(ws.lang, rec_id),
+                        cx,
+                    );
+                });
+                assert!(notif_view.read(cx).id_for_key(&rec_key).is_some());
+                notif_view.update(cx, |overlay, cx| overlay.clear_all_inbox(cx));
+                assert!(notif_view.read(cx).id_for_key(&rec_key).is_none());
+
+                let ordinary_fail_id = openless_core::SessionId::new();
+                let ordinary_fail_key =
+                    crate::capsule::cards::unsaved_dictation_key(ordinary_fail_id);
+                let sticky_id = view.update(cx, |ws, cx| {
+                    let sticky = ws.notify(
+                        NotificationSpec::new("Keep sticky", "Decision", NotifKind::Update)
+                            .key("sticky-check")
+                            .decision()
+                            .action(NotifAction::primary("Open", Rc::new(|_, _, _| {}))),
+                        cx,
+                    );
+                    ws.notify(
+                        NotificationSpec::new("Ordinary fail", "Saved", NotifKind::Error)
+                            .key(ordinary_fail_key.clone())
+                            .action(NotifAction::primary("View", Rc::new(|_, _, _| {}))),
+                        cx,
+                    );
+                    ws.notify(
+                        crate::capsule::cards::unsaved_dictation_notification_spec(ws.lang, rec_id),
+                        cx,
+                    );
+                    ws.event(
+                        openless_core::BackendEvent {
+                            sequence: 92,
+                            session_id: None,
+                            kind: BackendEventKind::HistoryChanged(
+                                openless_core::types::HistoryChange { revision: 99 },
+                            ),
+                        },
+                        cx,
+                    );
+                    sticky
+                });
+                assert!(notif_view.read(cx).id_for_key(&rec_key).is_none());
+                assert!(
+                    notif_view
+                        .read(cx)
+                        .id_for_key(&ordinary_fail_key)
+                        .is_some()
+                );
+                assert!(notif_view.read(cx).id_for_key("sticky-check").is_some());
+
+                // Opening the inbox also prunes stale recovery notifications.
+                view.update(cx, |ws, cx| {
+                    if ws.notification_inbox_open {
+                        ws.toggle_notifications(cx);
+                    }
+                    ws.notify(
+                        crate::capsule::cards::unsaved_dictation_notification_spec(ws.lang, rec_id),
+                        cx,
+                    );
+                    ws.toggle_notifications(cx);
+                });
+                assert!(view.read(cx).notification_inbox_open);
+                assert!(notif_view.read(cx).id_for_key(&rec_key).is_none());
+                assert!(
+                    notif_view
+                        .read(cx)
+                        .id_for_key(&ordinary_fail_key)
+                        .is_some()
+                );
+
+                // Clear all removes recovery entries while preserving sticky decisions.
+                view.update(cx, |ws, cx| {
+                    ws.notify(
+                        crate::capsule::cards::unsaved_dictation_notification_spec(ws.lang, rec_id),
+                        cx,
+                    );
+                });
+                notif_view.update(cx, |overlay, cx| overlay.clear_all_inbox(cx));
+                assert!(notif_view.read(cx).id_for_key(&rec_key).is_none());
+                assert!(notif_view.read(cx).id_for_key("sticky-check").is_some());
+
+                // Ordinary sticky decision action still closes inbox and removes the entry.
+                view.update(cx, |ws, cx| {
+                    if !ws.notification_inbox_open {
+                        ws.toggle_notifications(cx);
+                    }
+                });
+                window
+                    .update(cx, |_, w, cx| {
+                        notif_view.update(cx, |overlay, cx| {
+                            overlay.invoke_action(sticky_id, 0, w, cx);
+                        });
+                    })
+                    .expect("invoke sticky decision action");
+                assert!(!view.read(cx).notification_inbox_open);
+                assert!(notif_view.read(cx).id_for_key("sticky-check").is_none());
+
+                // Danger action keeps original close-and-remove semantics.
+                let danger_runs = Arc::new(AtomicUsize::new(0));
+                let danger_runs_cb = danger_runs.clone();
+                let danger_id = view.update(cx, |ws, cx| {
+                    let id = ws.notify(
+                        NotificationSpec::new("Danger", "Confirm", NotifKind::Security)
+                            .key("danger-check")
+                            .urgent()
+                            .action(NotifAction::danger(
+                                "Delete",
+                                Rc::new(move |_, _, _| {
+                                    danger_runs_cb.fetch_add(1, Ordering::SeqCst);
+                                }),
+                            )),
+                        cx,
+                    );
+                    ws.toggle_notifications(cx);
+                    id
+                });
+                window
+                    .update(cx, |_, w, cx| {
+                        notif_view.update(cx, |overlay, cx| {
+                            overlay.invoke_action(danger_id, 0, w, cx);
+                        });
+                    })
+                    .expect("invoke danger action");
+                assert_eq!(danger_runs.load(Ordering::SeqCst), 1);
+                assert!(!view.read(cx).notification_inbox_open);
+                assert!(notif_view.read(cx).id_for_key("danger-check").is_none());
+            }
+
             let _ = window.update(cx, |_, w, _| {
                 w.remove_window();
             });

@@ -621,6 +621,7 @@ impl Workspace {
         self.sync_event(&event.kind, cx);
         match event.kind {
             Event::HistoryChanged(change) => {
+                self.prune_unsaved_dictations(cx);
                 if self.history.loaded_revision.is_none_or(|seen| seen < change.revision) {
                     self.refresh(Refresh::History, cx);
                 }
@@ -1071,6 +1072,9 @@ impl Workspace {
     }
 
     pub(crate) fn toggle_notifications(&mut self, cx: &mut Context<Self>) {
+        if !self.notification_inbox_open {
+            self.prune_unsaved_dictations(cx);
+        }
         let open = self.notifications_view.update(cx, |overlay, cx| {
             overlay.toggle_inbox(cx);
             overlay.inbox_open()
@@ -1348,7 +1352,21 @@ impl Workspace {
         cx: &mut Context<Self>,
         on_success: impl FnOnce(&mut Self, u64, &mut Context<Self>) + 'static,
     ) {
-        self.enqueue_copy(text, Some(key.into()), cx, on_success);
+        self.enqueue_copy(text, Some(key.into()), cx, move |s, ok, seq, cx| {
+            if ok {
+                on_success(s, seq, cx);
+            }
+        });
+    }
+
+    pub(crate) fn copy_for_key_result(
+        &mut self,
+        key: impl Into<String>,
+        text: String,
+        cx: &mut Context<Self>,
+        on_complete: impl FnOnce(&mut Self, bool, u64, &mut Context<Self>) + 'static,
+    ) {
+        self.enqueue_copy(text, Some(key.into()), cx, on_complete);
     }
 
     pub(crate) fn copy_with_success(
@@ -1357,7 +1375,11 @@ impl Workspace {
         cx: &mut Context<Self>,
         on_success: impl FnOnce(&mut Self, u64, &mut Context<Self>) + 'static,
     ) {
-        self.enqueue_copy(text, None, cx, on_success);
+        self.enqueue_copy(text, None, cx, move |s, ok, seq, cx| {
+            if ok {
+                on_success(s, seq, cx);
+            }
+        });
     }
 
     fn enqueue_copy(
@@ -1365,12 +1387,12 @@ impl Workspace {
         text: String,
         feedback_key: Option<String>,
         cx: &mut Context<Self>,
-        on_success: impl FnOnce(&mut Self, u64, &mut Context<Self>) + 'static,
+        on_complete: impl FnOnce(&mut Self, bool, u64, &mut Context<Self>) + 'static,
     ) {
         let req = CopyRequest {
             text,
             feedback_key,
-            on_success: Box::new(on_success),
+            on_complete: Box::new(on_complete),
         };
         let next = self.copy_state.submit(req);
         self.ui.copy_seq = self.copy_state.latest_seq();
@@ -1387,7 +1409,7 @@ impl Workspace {
         let CopyRequest {
             text,
             feedback_key,
-            on_success,
+            on_complete,
         } = req;
         self.work(
             cx,
@@ -1409,11 +1431,11 @@ impl Workspace {
                                 Some((key, CopyStatus::Copied, completion.seq));
                             s.schedule_copy_clear(completion.seq, 1500, cx);
                         }
-                        on_success(s, completion.seq, cx);
                     } else if let Some(key) = feedback_key {
                         s.copy_feedback = Some((key, CopyStatus::Failed, completion.seq));
                         s.schedule_copy_clear(completion.seq, 2500, cx);
                     }
+                    on_complete(s, completion.succeeded, completion.seq, cx);
                 }
                 if let Some((next_seq, next_req)) = finish.next {
                     s.start_copy(next_seq, next_req, cx);
@@ -2005,12 +2027,12 @@ pub(crate) enum CopyStatus {
     Failed,
 }
 
-type CopyCallback = Box<dyn FnOnce(&mut Workspace, u64, &mut Context<Workspace>) + 'static>;
+type CopyCallback = Box<dyn FnOnce(&mut Workspace, bool, u64, &mut Context<Workspace>) + 'static>;
 
 struct CopyRequest {
     text: String,
     feedback_key: Option<String>,
-    on_success: CopyCallback,
+    on_complete: CopyCallback,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

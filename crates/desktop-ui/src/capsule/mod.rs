@@ -1,5 +1,5 @@
 mod auxiliary;
-mod cards;
+pub(crate) mod cards;
 mod control;
 mod draw;
 pub(crate) mod panel;
