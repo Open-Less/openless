@@ -793,6 +793,11 @@ for (const recovery of [{ kind: 'failed', hasAudioRecording: true }, { kind: 'un
   assert.match(css, /@media\s*\(prefers-color-scheme:\s*dark\)/);
   assert.match(css, /:focus-visible/);
   assert.match(css, /@media\s*\(prefers-reduced-motion:\s*reduce\)/);
+  const reducedIntro = css.match(/@keyframes\s+ol-opacity-in\s*\{((?:[^{}]|\{[^{}]*\})*)\}/)?.[1];
+  assert.ok(reducedIntro, 'reduced-motion entrance must name an existing animation');
+  assert.match(reducedIntro, /opacity:\s*1\b/);
+  assert.doesNotMatch(reducedIntro, /transform:|translate:|scale:/);
+  assert.match(css, /@media\s*\(prefers-reduced-motion:\s*reduce\)[\s\S]*animation:\s*ol-opacity-in\b/);
   assert.match(css, /@media\s*\(max-width:\s*360px\)/);
   assert.match(css, /scrollbar-gutter:\s*stable/);
   assert.match(css, /#pin-error\[hidden\]\s*\{[^}]*display:\s*block\s*!important/s);

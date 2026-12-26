@@ -17,6 +17,28 @@ window.addEventListener('load', async () => {
   const node = id => document.getElementById(id);
   const bounds = id => node(id).getBoundingClientRect();
   const overflow = () => document.documentElement.scrollWidth > innerWidth;
+  const mode = parent.location.hash;
+  // Keep natural transitions in the screenshots. Only settle the finite
+  // entrance of each container before comparing its children's screen rects.
+  function settleIntro(id) {
+    if (mode !== '#measure') return;
+    for (const effect of node(id).getAnimations()) {
+      if (effect.animationName === 'fadeIn') effect.finish();
+    }
+  }
+  function layoutBox(element) {
+    let x = 0, y = 0;
+    for (let parent = element; parent; parent = parent.offsetParent) {
+      x += parent.offsetLeft;
+      y += parent.offsetTop;
+    }
+    return {x, y, width: element.offsetWidth, height: element.offsetHeight};
+  }
+  const changes = (initial, ...samples) => samples.flatMap(rect =>
+    ['x', 'y', 'width', 'height'].map(key => Math.abs(initial[key] - rect[key])));
+  const motion = () => ['screen-rec', 'result-wrap', 'result-copy']
+    .map(id => getComputedStyle(node(id)).transform).join('/');
+  settleIntro('screen-pin');
   const submit = node('btn-connect');
   const first = bounds('btn-connect');
   submit.click();
@@ -29,6 +51,7 @@ window.addEventListener('load', async () => {
   // Render a long result without any server, microphone access or stored credentials.
   node('screen-pin').classList.remove('active');
   node('screen-rec').classList.add('active');
+  settleIntro('screen-rec');
   const idle = bounds('btn-record');
   node('result-text').textContent = 'src/notes/task_026.rs ' + 'word_'.repeat(100);
   node('result-wrap').hidden = false;
@@ -41,7 +64,7 @@ window.addEventListener('load', async () => {
     frameElement.dataset.metrics = 'incorrect-ready-' + locale;
     return;
   }
-  if (parent.location.hash !== '#measure') return;
+  if (!['#measure', '#denied', '#copied'].includes(mode)) return;
 
   // Simulate denied clipboard access, then success. The click goes through
   // the shipping event handler. Never touch the host clipboard or microphone.
@@ -55,16 +78,24 @@ window.addEventListener('load', async () => {
   }});
   document.execCommand = () => false;
   const button = node('result-copy');
+  const beforeIntro = layoutBox(button);
+  settleIntro('result-wrap');
   const original = button.getBoundingClientRect();
+  const originalMotion = motion();
+  const originalLayout = layoutBox(button);
   const delay = () => new Promise(resolve => setTimeout(resolve, 32));
   button.click();
   await delay();
   const denied = button.getBoundingClientRect();
+  const deniedMotion = motion();
+  const deniedLayout = layoutBox(button);
+  const deniedOverflow = overflow();
   if (!button.classList.contains('copy-failed') || button.classList.contains('copied') ||
       copied !== undefined || document.querySelector('textarea')) {
     frameElement.dataset.metrics = 'incorrect-failure-' + locale;
     return;
   }
+  if (mode === '#denied') return;
   allow = true;
   button.click();
   await delay();
@@ -74,10 +105,14 @@ window.addEventListener('load', async () => {
     frameElement.dataset.metrics = 'incorrect-retry-' + locale;
     return;
   }
-  const changes = [denied, confirmed].flatMap(rect =>
-    ['x','y','width','height'].map(key => Math.abs(original[key] - rect[key])));
-  frameElement.dataset.metrics = [locale, innerWidth, shift, delta, Math.max(...changes),
-    Number(pinOverflow || overflow())].join(',');
+  const visualShift = Math.max(...changes(original, denied, confirmed));
+  const layoutShift = Math.max(...changes(beforeIntro, originalLayout, deniedLayout, layoutBox(button)));
+  frameElement.dataset.geometry = [locale,
+    'denied=' + changes(original, denied).join('/'),
+    'confirmed=' + changes(original, confirmed).join('/'),
+    'transform=' + [originalMotion, deniedMotion, motion()].join(';')].join(' ');
+  frameElement.dataset.metrics = [locale, innerWidth, shift, delta, visualShift, layoutShift,
+    Number(pinOverflow || deniedOverflow || overflow())].join(',');
 });
 </script>
 """
@@ -114,25 +149,33 @@ def main():
         page = root / "fixture.html"
         page.write_text(sheet())
         args = [chrome, "--headless", "--disable-background-networking", "--no-first-run",
-                "--hide-scrollbars", "--window-size=1094,844", "--virtual-time-budget=1800",
+                "--hide-scrollbars", "--window-size=1094,844",
                 f"--user-data-dir={root / 'profile'}"]
-        for key, fragment in [("pair", "#pin"), ("record", "")]:
+        for key, fragment in [("pair", "#pin"), ("record", ""), ("denied", "#denied"), ("copied", "#copied")]:
             target = evidence / f"native-web-{key}.png"
-            subprocess.run([*args, f"--screenshot={target}", page.as_uri() + fragment],
+            subprocess.run([*args, "--virtual-time-budget=900", f"--screenshot={target}", page.as_uri() + fragment],
                            check=True, timeout=20, capture_output=True)
             assert target.stat().st_size > 1024
-        result = subprocess.run([*args, "--dump-dom", page.as_uri() + "#measure"],
+        result = subprocess.run([*args, "--virtual-time-budget=1800", "--dump-dom", page.as_uri() + "#measure"],
                                 capture_output=True, text=True, timeout=20, check=True)
         values = re.findall(r'data-metrics="([^"]+)"', result.stdout)
+        details = re.findall(r'data-geometry="([^"]+)"', result.stdout)
+        for detail in details:
+            print("Copy delta x/y/w/h", detail)
         assert len(values) == len(CASES), f"Unmeasured mobile views: {values}"
+        failures = []
         for (lang, width, _), value in zip(CASES, values, strict=True):
-            assert value.count(",") == 5, value
-            locale, actual, connect, record, copy, overflow = value.split(",")
+            if value.count(",") != 6:
+                failures.append(value)
+                continue
+            locale, actual, connect, record, copy, layout, overflow = value.split(",")
             print(f"Mobile layout {locale} {actual}px: validation shift {connect}px, "
                   f"result shift {record}px, copy denial and retry shift {copy}px, "
-                  f"horizontal overflow {overflow}")
-            assert lang == locale and width == int(actual)
-            assert max(float(connect), float(record), float(copy)) <= 0.5 and int(overflow) == 0
+                  f"offset shift {layout}px, horizontal overflow {overflow}")
+            if not (lang == locale and width == int(actual) and int(overflow) == 0 and
+                    all(0 <= float(shift) <= 0.5 for shift in (connect, record, copy, layout))):
+                failures.append(value)
+        assert not failures, f"Mobile layout failures: {failures}"
 
 
 if __name__ == "__main__":

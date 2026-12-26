@@ -290,6 +290,15 @@ body {
   }
 }
 
+@keyframes ol-opacity-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
 /* ===== Pairing Screen ===== */
 .brand {
   text-align: center;
