@@ -453,6 +453,7 @@ mod tests {
         port: u16,
         tls: TlsConnector,
         ca: Vec<u8>,
+        released: tokio::sync::mpsc::UnboundedReceiver<()>,
     }
 
     impl Browser {
@@ -471,6 +472,7 @@ mod tests {
             .unwrap()
             .with_root_certificates(roots)
             .with_no_client_auth();
+            let (release, released) = tokio::sync::mpsc::unbounded_channel();
             let handle = start(
                 RemoteServerConfig {
                     port: 0,
@@ -478,10 +480,15 @@ mod tests {
                     backend: fixture_backend(),
                     runtime: tokio::runtime::Handle::current(),
                 },
-                |mut session| async move {
-                    tokio::select! {
-                        _ = session.socket.recv() => {},
-                        _ = session.shutdown.changed() => {},
+                move |mut session| {
+                    let release = release.clone();
+                    async move {
+                        tokio::select! {
+                            _ = session.socket.recv() => return,
+                            _ = session.shutdown.changed() => {}
+                        }
+                        drop(session);
+                        let _ = release.send(());
                     }
                 },
             )
@@ -492,6 +499,7 @@ mod tests {
                 port: handle.binding.port,
                 tls: TlsConnector::from(Arc::new(config)),
                 ca,
+                released,
             };
             (client, handle)
         }
@@ -609,7 +617,7 @@ mod tests {
 
     #[tokio::test]
     async fn browser_assets_and_websockets_share_a_peer_without_starvation() {
-        let (browser, handle) = Browser::start().await;
+        let (mut browser, handle) = Browser::start().await;
         let paths = [
             "/",
             "/style.css",
@@ -644,7 +652,15 @@ mod tests {
         }
         let (response, _, _) = browser.request("/ws", Some(&origin)).await;
         assert!(response.starts_with("http/1.1 429 "), "{response}");
-        handle.shutdown().await;
+        // Keep every client open. Only server shutdown should release the upgrades.
+        tokio::time::timeout(Duration::from_secs(2), async {
+            handle.shutdown().await;
+            for _ in &sessions {
+                browser.released.recv().await.expect("session shutdown");
+            }
+        })
+        .await
+        .expect("all upgraded sockets must observe shutdown");
         drop((assets, sessions));
     }
 
