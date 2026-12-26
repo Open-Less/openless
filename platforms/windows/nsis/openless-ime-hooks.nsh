@@ -31,8 +31,10 @@
 !macro OPENLESS_IME_REGISTER_X64
   ${If} ${RunningX64}
     DetailPrint "Registering OpenLess x64 TSF IME"
-    ExecWait '"$WINDIR\Sysnative\regsvr32.exe" /s "$INSTDIR\windows-ime\x64\${OPENLESS_IME_FILENAME}"' $0
-    ${If} $0 != 0
+    StrCpy $0 -1
+    ${If} ${FileExists} "$WINDIR\Sysnative\regsvr32.exe"
+      ExecWait '"$WINDIR\Sysnative\regsvr32.exe" /s "$INSTDIR\windows-ime\x64\${OPENLESS_IME_FILENAME}"' $0
+    ${Else}
       ${DisableX64FSRedirection}
       ExecWait '"$WINDIR\System32\regsvr32.exe" /s "$INSTDIR\windows-ime\x64\${OPENLESS_IME_FILENAME}"' $0
       ${EnableX64FSRedirection}
@@ -42,43 +44,38 @@
   ${EndIf}
 !macroend
 
+; Only run the DLL embedded by this installer. The DLL checks the current
+; COM owner before removing its registration and the shared speech profile.
 !macro OPENLESS_IME_UNREGISTER_X64
   ${If} ${RunningX64}
-    DetailPrint "Unregistering OpenLess x64 TSF IME"
-    SetRegView 64
-    StrCpy $R0 ""
-    ReadRegStr $R0 HKLM "Software\Classes\CLSID\{6B9F3F4F-5EE7-42D6-9C61-9F80B03A5D7D}\InprocServer32" ""
-    ${If} $R0 == ""
-      StrCpy $R0 "$INSTDIR\windows-ime\x64\${OPENLESS_IME_FILENAME}"
-    ${EndIf}
-    ExecWait '"$WINDIR\Sysnative\regsvr32.exe" /s /u "$R0"' $0
-    ${If} $0 != 0
+  ${AndIf} ${FileExists} "$INSTDIR\windows-ime\x64\${OPENLESS_IME_FILENAME}"
+    StrCpy $0 -1
+    ${If} ${FileExists} "$WINDIR\Sysnative\regsvr32.exe"
+      ExecWait '"$WINDIR\Sysnative\regsvr32.exe" /s /u "$INSTDIR\windows-ime\x64\${OPENLESS_IME_FILENAME}"' $0
+    ${Else}
       ${DisableX64FSRedirection}
-      ExecWait '"$WINDIR\System32\regsvr32.exe" /s /u "$R0"' $0
+      ExecWait '"$WINDIR\System32\regsvr32.exe" /s /u "$INSTDIR\windows-ime\x64\${OPENLESS_IME_FILENAME}"' $0
       ${EnableX64FSRedirection}
     ${EndIf}
-    DetailPrint "OpenLess x64 TSF IME unregister exit code $0"
+    !insertmacro OPENLESS_IME_ABORT_IF_FAILED $0 "x64 unregistration"
   ${EndIf}
 !macroend
 
 !macro OPENLESS_IME_UNREGISTER_X86
-  DetailPrint "Unregistering OpenLess x86 TSF IME"
-  SetRegView 32
-  StrCpy $R1 ""
-  ReadRegStr $R1 HKLM "Software\Classes\CLSID\{6B9F3F4F-5EE7-42D6-9C61-9F80B03A5D7D}\InprocServer32" ""
-  ${If} $R1 == ""
-    StrCpy $R1 "$INSTDIR\windows-ime\x86\${OPENLESS_IME_FILENAME}"
+  ${If} ${FileExists} "$INSTDIR\windows-ime\x86\${OPENLESS_IME_FILENAME}"
+    StrCpy $0 -1
+    ${If} ${RunningX64}
+      ExecWait '"$WINDIR\SysWOW64\regsvr32.exe" /s /u "$INSTDIR\windows-ime\x86\${OPENLESS_IME_FILENAME}"' $0
+    ${Else}
+      ExecWait '"$WINDIR\System32\regsvr32.exe" /s /u "$INSTDIR\windows-ime\x86\${OPENLESS_IME_FILENAME}"' $0
+    ${EndIf}
+    !insertmacro OPENLESS_IME_ABORT_IF_FAILED $0 "x86 unregistration"
   ${EndIf}
-  ${If} ${RunningX64}
-    ExecWait '"$WINDIR\SysWOW64\regsvr32.exe" /s /u "$R1"' $0
-  ${Else}
-    ExecWait '"$WINDIR\System32\regsvr32.exe" /s /u "$R1"' $0
-  ${EndIf}
-  DetailPrint "OpenLess x86 TSF IME unregister exit code $0"
 !macroend
 
 !macro OPENLESS_IME_REGISTER_X86
   DetailPrint "Registering OpenLess x86 TSF IME"
+  StrCpy $0 -1
   ${If} ${RunningX64}
     ExecWait '"$WINDIR\SysWOW64\regsvr32.exe" /s "$INSTDIR\windows-ime\x86\${OPENLESS_IME_FILENAME}"' $0
   ${Else}
@@ -116,21 +113,8 @@
 !macroend
 
 !macro NSIS_HOOK_PREINSTALL
-  ; Upgrade path: release the COM/TSF registration so new client processes won't
-  ; bind to the old DLL while we replace it. Fresh install: regsvr32 /u against
-  ; a missing DLL is harmless — the existing UNREGISTER macros log the exit code
-  ; and continue without aborting.
+  ; RegisterComServer replaces each old path only after both new DLLs are staged.
   !insertmacro OPENLESS_IME_DIAGNOSTIC_EVENT preinstall_begin
-  !insertmacro OPENLESS_IME_UNREGISTER_X86
-  !insertmacro OPENLESS_IME_UNREGISTER_X64
-  !insertmacro OPENLESS_IME_DIAGNOSTIC_EVENT preinstall_unregistration_complete
-
-  ; Do not leave the legacy basename available for a new TSF client to load.
-  ; A running TSF client can keep the file mapped, so NSIS schedules deletion
-  ; at reboot and continues with the versioned registration.
-  !insertmacro OPENLESS_IME_DELETE_LEGACY "x64"
-  !insertmacro OPENLESS_IME_DELETE_LEGACY "x86"
-
   !insertmacro OPENLESS_IME_DIAGNOSTIC_EVENT stage_x64_begin
   !insertmacro OPENLESS_IME_STAGE_AND_REPLACE "x64" "OPENLESS_IME_DLL_X64"
   !insertmacro OPENLESS_IME_DIAGNOSTIC_EVENT stage_x64_complete
@@ -145,6 +129,8 @@
   !insertmacro OPENLESS_IME_DIAGNOSTIC_EVENT postinstall_begin
   !insertmacro OPENLESS_IME_REGISTER_X64
   !insertmacro OPENLESS_IME_REGISTER_X86
+  !insertmacro OPENLESS_IME_DELETE_LEGACY "x64"
+  !insertmacro OPENLESS_IME_DELETE_LEGACY "x86"
 !macroend
 
 !macro NSIS_HOOK_PREUNINSTALL
@@ -153,11 +139,11 @@
 !macroend
 
 !macro NSIS_HOOK_POSTUNINSTALL
-  Delete "$INSTDIR\windows-ime\x64\OpenLessIme-*.dll"
-  Delete "$INSTDIR\windows-ime\x64\OpenLessIme.dll"
-  Delete "$INSTDIR\windows-ime\x86\OpenLessIme-*.dll"
-  Delete "$INSTDIR\windows-ime\x86\OpenLessIme.dll"
-  RMDir "$INSTDIR\windows-ime\x64"
-  RMDir "$INSTDIR\windows-ime\x86"
-  RMDir "$INSTDIR\windows-ime"
+  ; Running TSF clients may still keep an OpenLessIme DLL mapped during uninstall.
+  ; /REBOOTOK removes unlocked files immediately and defers locked ones until reboot.
+  Delete /REBOOTOK "$INSTDIR\windows-ime\x64\${OPENLESS_IME_FILENAME}"
+  Delete /REBOOTOK "$INSTDIR\windows-ime\x86\${OPENLESS_IME_FILENAME}"
+  RMDir /REBOOTOK "$INSTDIR\windows-ime\x64"
+  RMDir /REBOOTOK "$INSTDIR\windows-ime\x86"
+  RMDir /REBOOTOK "$INSTDIR\windows-ime"
 !macroend

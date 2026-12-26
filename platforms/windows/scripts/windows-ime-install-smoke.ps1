@@ -33,6 +33,9 @@ function Join-ProcessArguments {
   $quoted = foreach ($argument in $ArgumentList) {
     if ($argument.Length -eq 0) {
       '""'
+    } elseif ($argument.StartsWith('_?=')) {
+      # NSIS requires _?= to remain unquoted as the final argument, even with spaces.
+      $argument
     } elseif ($argument -notmatch '[\s"]') {
       $argument
     } elseif ($argument -notmatch '"') {
@@ -200,6 +203,16 @@ function Assert-OpenLessImeInstalled {
   return $installRoot
 }
 
+function Assert-OpenLessImeUninstalled {
+  $clsidKey = "Software\Classes\CLSID\$TextServiceClsid"
+  $tipKey = "Software\Microsoft\CTF\TIP\$TextServiceClsid"
+  foreach ($view in @([Microsoft.Win32.RegistryView]::Registry64, [Microsoft.Win32.RegistryView]::Registry32)) {
+    Assert-RegistryKeyAbsent -Hive LocalMachine -View $view -SubKey $clsidKey -Label "uninstalled COM CLSID"
+  }
+  Assert-RegistryKeyAbsent -Hive LocalMachine -View Registry64 -SubKey $tipKey -Label "uninstalled TSF TIP"
+  Write-Host "[ok] Windows IME machine registrations removed"
+}
+
 function Uninstall-OpenLess {
   param(
     [Parameter(Mandatory = $true)]
@@ -211,7 +224,12 @@ function Uninstall-OpenLess {
     if (-not (Test-Path -LiteralPath $uninstaller -PathType Leaf)) {
       throw "NSIS uninstaller not found: $uninstaller"
     }
-    Invoke-CheckedProcess -FilePath $uninstaller -ArgumentList @("/S") -Label "NSIS uninstall"
+    # Passing unquoted trailing _?= prevents NSIS from self-copying to %TEMP% and exiting early.
+    Invoke-CheckedProcess -FilePath $uninstaller -ArgumentList @("/S", "_?=$InstallRoot") -Label "NSIS uninstall"
+    if (-not (Test-Path -LiteralPath (Join-Path $InstallRoot "openless.exe") -PathType Leaf) -and
+        (Test-Path -LiteralPath $uninstaller -PathType Leaf)) {
+      Remove-Item -LiteralPath $uninstaller -Force -ErrorAction SilentlyContinue
+    }
   } else {
     Invoke-CheckedProcess -FilePath "msiexec.exe" -ArgumentList @("/x", $InstallerPath, "/qn", "/norestart") -Label "MSI uninstall" -SuccessExitCodes @(0, 3010)
   }
@@ -282,4 +300,5 @@ if ($InstallerKind -eq "nsis") {
 $installRoot = Assert-OpenLessImeInstalled
 if (-not $SkipUninstall) {
   Uninstall-OpenLess -InstallRoot $installRoot
+  Assert-OpenLessImeUninstalled
 }

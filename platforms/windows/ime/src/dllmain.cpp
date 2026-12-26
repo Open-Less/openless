@@ -47,4 +47,4 @@ _Check_return_ STDAPI DllGetClassObject(_In_ REFCLSID clsid, _In_ REFIID iid,
 
 STDAPI DllRegisterServer() { return RegisterOpenLessTextService(g_module); }
 
-STDAPI DllUnregisterServer() { return UnregisterOpenLessTextService(); }
+STDAPI DllUnregisterServer() { return UnregisterOpenLessTextService(g_module); }

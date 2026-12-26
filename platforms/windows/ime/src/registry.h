@@ -3,4 +3,4 @@
 #include <windows.h>
 
 HRESULT RegisterOpenLessTextService(HINSTANCE module);
-HRESULT UnregisterOpenLessTextService();
+HRESULT UnregisterOpenLessTextService(HINSTANCE module);

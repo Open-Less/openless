@@ -40,7 +40,8 @@ foreach ($name in @(
     'Assert-RegistryKey',
     'Assert-RegistryKeyAbsent',
     'Get-DefaultRegistryValue',
-    'Assert-OpenLessImeInstalled'
+    'Assert-OpenLessImeInstalled',
+    'Assert-OpenLessImeUninstalled'
   )) {
   $function = $ast.Find({
     param($node)
@@ -91,6 +92,10 @@ try {
 }
 if ($script:CapturedArgumentLine -ne '/S /AllUsers /LOG="C:\runner temp\openless.log"') {
   throw "NSIS log argument was not preserved as a native quoted switch: $script:CapturedArgumentLine"
+}
+$nsisUninstallArgs = Join-ProcessArguments @('/S', '_?=C:\Program Files\OpenLess')
+if ($nsisUninstallArgs -ne '/S _?=C:\Program Files\OpenLess') {
+  throw "NSIS _?= argument must stay unquoted with spaces: $nsisUninstallArgs"
 }
 
 function New-MockRegistryKey {
@@ -198,67 +203,103 @@ try {
         $reg["CurrentUser|Registry64|$legacyProfileKey"] = ''
       }
       ExpectedError = $null
-      ExpectQueries = @()
+      ExpectQueries = @(
+        "LocalMachine|Registry64|$comKey",
+        "LocalMachine|Registry32|$comKey",
+        "LocalMachine|Registry64|$speechProfileKey",
+        "LocalMachine|Registry64|$speechCategoryKey",
+        "LocalMachine|Registry64|$immersiveCategoryKey",
+        "LocalMachine|Registry64|$systrayCategoryKey",
+        "LocalMachine|Registry64|$legacyProfileKey",
+        "LocalMachine|Registry64|$legacyCategoryKey",
+        "CurrentUser|Registry64|$clsidKey",
+        "CurrentUser|Registry32|$clsidKey"
+      )
     },
     @{
       Name = 'missing x64 COM key'
       Mutate = { param($reg) $reg.Remove("LocalMachine|Registry64|$comKey") }
       ExpectedError = 'Missing x64 COM registry key \(Registry64\)'
-      ExpectQueries = @()
+      ExpectQueries = @("LocalMachine|Registry64|$comKey")
     },
     @{
       Name = 'missing x86 COM key'
       Mutate = { param($reg) $reg.Remove("LocalMachine|Registry32|$comKey") }
       ExpectedError = 'Missing x86 COM registry key \(Registry32\)'
-      ExpectQueries = @()
+      ExpectQueries = @(
+        "LocalMachine|Registry64|$comKey",
+        "LocalMachine|Registry32|$comKey"
+      )
     },
     @{
       Name = 'empty x64 COM default value'
       Mutate = { param($reg) $reg["LocalMachine|Registry64|$comKey"] = '   ' }
       ExpectedError = 'x64 COM default registry value is empty \(Registry64\)'
-      ExpectQueries = @()
+      ExpectQueries = @("LocalMachine|Registry64|$comKey")
     },
     @{
       Name = 'non-versioned x86 DLL path rejected'
       Mutate = { param($reg) $reg["LocalMachine|Registry32|$comKey"] = $legacyX86Dll }
       ExpectedError = 'x86 COM DLL path is not a versioned installed IME DLL'
-      ExpectQueries = @()
+      ExpectQueries = @(
+        "LocalMachine|Registry64|$comKey",
+        "LocalMachine|Registry32|$comKey"
+      )
     },
     @{
       Name = 'missing 0xFFFF speech language profile'
       Mutate = { param($reg) $reg.Remove("LocalMachine|Registry64|$speechProfileKey") }
       ExpectedError = 'Missing TSF language profile registry key \(Registry64\)'
-      ExpectQueries = @()
+      ExpectQueries = @(
+        "LocalMachine|Registry64|$comKey",
+        "LocalMachine|Registry32|$comKey",
+        "LocalMachine|Registry64|$speechProfileKey"
+      )
     },
     @{
       Name = 'missing speech category'
       Mutate = { param($reg) $reg.Remove("LocalMachine|Registry64|$speechCategoryKey") }
       ExpectedError = 'Missing TSF speech category registry key \(Registry64\)'
-      ExpectQueries = @()
+      ExpectQueries = @(
+        "LocalMachine|Registry64|$speechProfileKey",
+        "LocalMachine|Registry64|$speechCategoryKey"
+      )
     },
     @{
       Name = 'missing immersive category'
       Mutate = { param($reg) $reg.Remove("LocalMachine|Registry64|$immersiveCategoryKey") }
       ExpectedError = 'Missing TSF immersive category registry key \(Registry64\)'
-      ExpectQueries = @()
+      ExpectQueries = @(
+        "LocalMachine|Registry64|$speechCategoryKey",
+        "LocalMachine|Registry64|$immersiveCategoryKey"
+      )
     },
     @{
       Name = 'missing systray category'
       Mutate = { param($reg) $reg.Remove("LocalMachine|Registry64|$systrayCategoryKey") }
       ExpectedError = 'Missing TSF systray category registry key \(Registry64\)'
-      ExpectQueries = @()
+      ExpectQueries = @(
+        "LocalMachine|Registry64|$immersiveCategoryKey",
+        "LocalMachine|Registry64|$systrayCategoryKey"
+      )
     },
     @{
       Name = 'legacy 0x0804 HKLM language profile still present'
       Mutate = { param($reg) $reg["LocalMachine|Registry64|$legacyProfileKey"] = '' }
       ExpectedError = 'Unexpected legacy 0x0804 TSF language profile registry key present \(Registry64\): HKLM\\.*0x00000804'
-      ExpectQueries = @()
+      ExpectQueries = @(
+        "LocalMachine|Registry64|$systrayCategoryKey",
+        "LocalMachine|Registry64|$legacyProfileKey"
+      )
     },
     @{
       Name = 'legacy GUID_TFCAT_TIP_KEYBOARD HKLM category still present'
       Mutate = { param($reg) $reg["LocalMachine|Registry64|$legacyCategoryKey"] = '' }
       ExpectedError = 'Unexpected legacy GUID_TFCAT_TIP_KEYBOARD category registry key present \(Registry64\): HKLM\\.*34745C63-B2F0-4784-8B67-5E12C8701A31'
-      ExpectQueries = @()
+      ExpectQueries = @(
+        "LocalMachine|Registry64|$legacyProfileKey",
+        "LocalMachine|Registry64|$legacyCategoryKey"
+      )
     },
     @{
       Name = 'HKCU Registry64 CLSID shadows HKLM without modifying user state'
@@ -268,7 +309,10 @@ try {
         $reg["CurrentUser|Registry64|$comKey"] = $x64Dll
       }
       ExpectedError = 'Unexpected user-specific CLSID shadowing HKLM registry key present \(Registry64\): HKCU\\Software\\Classes\\CLSID\\'
-      ExpectQueries = @()
+      ExpectQueries = @(
+        "LocalMachine|Registry64|$legacyCategoryKey",
+        "CurrentUser|Registry64|$clsidKey"
+      )
     },
     @{
       Name = 'HKCU Registry32 CLSID shadows HKLM without modifying user state'
@@ -277,7 +321,10 @@ try {
         $reg["CurrentUser|Registry32|$clsidKey"] = ''
       }
       ExpectedError = 'Unexpected user-specific CLSID shadowing HKLM registry key present \(Registry32\): HKCU\\Software\\Classes\\CLSID\\'
-      ExpectQueries = @()
+      ExpectQueries = @(
+        "CurrentUser|Registry64|$clsidKey",
+        "CurrentUser|Registry32|$clsidKey"
+      )
     }
   )
 
@@ -330,8 +377,166 @@ try {
       }
     }
   }
+  $uninstallCases = @(
+    @{
+      Name = 'clean uninstall removes HKLM COM and CTF keys while ignoring unrelated and HKCU keys'
+      Registry = @{
+        "LocalMachine|Registry64|Software\Classes\CLSID\$otherClsid" = ''
+        "CurrentUser|Registry64|$legacyProfileKey" = ''
+      }
+      ExpectedError = $null
+      ExpectQueries = @(
+        "LocalMachine|Registry64|$clsidKey",
+        "LocalMachine|Registry32|$clsidKey",
+        "LocalMachine|Registry64|$tipKey"
+      )
+    },
+    @{
+      Name = 'orphaned HKLM x64 COM key after uninstall fails'
+      Registry = @{
+        "LocalMachine|Registry64|$clsidKey" = 'OpenLess Voice Input'
+      }
+      ExpectedError = 'Unexpected uninstalled COM CLSID registry key present \(Registry64\)'
+      ExpectQueries = @("LocalMachine|Registry64|$clsidKey")
+    },
+    @{
+      Name = 'orphaned HKLM x86 COM key after uninstall fails'
+      Registry = @{
+        "LocalMachine|Registry32|$clsidKey" = 'OpenLess Voice Input'
+      }
+      ExpectedError = 'Unexpected uninstalled COM CLSID registry key present \(Registry32\)'
+      ExpectQueries = @(
+        "LocalMachine|Registry64|$clsidKey",
+        "LocalMachine|Registry32|$clsidKey"
+      )
+    },
+    @{
+      Name = 'orphaned HKLM CTF TIP key after uninstall fails'
+      Registry = @{
+        "LocalMachine|Registry64|$tipKey" = ''
+      }
+      ExpectedError = 'Unexpected uninstalled TSF TIP registry key present \(Registry64\)'
+      ExpectQueries = @(
+        "LocalMachine|Registry64|$clsidKey",
+        "LocalMachine|Registry32|$clsidKey",
+        "LocalMachine|Registry64|$tipKey"
+      )
+    }
+  )
+
+  foreach ($case in $uninstallCases) {
+    $script:MockRegistry = $case.Registry.Clone()
+    $snapshotBefore = $case.Registry.Clone()
+    $script:RegistryQueries = [System.Collections.Generic.List[string]]::new()
+    $script:OpenedMockKeys = [System.Collections.Generic.List[object]]::new()
+
+    $actualError = $null
+    try {
+      Assert-OpenLessImeUninstalled
+    } catch {
+      $actualError = $_.Exception.Message
+    }
+
+    if ($null -eq $case.ExpectedError) {
+      if ($null -ne $actualError) {
+        throw "Uninstall case '$($case.Name)' unexpectedly failed: $actualError"
+      }
+    } elseif ($null -eq $actualError -or $actualError -notmatch $case.ExpectedError) {
+      throw "Uninstall case '$($case.Name)' expected error matching /$($case.ExpectedError)/, got: $actualError"
+    }
+
+    foreach ($expectedQuery in $case.ExpectQueries) {
+      if (-not $script:RegistryQueries.Contains($expectedQuery)) {
+        throw "Uninstall case '$($case.Name)' did not query expected key: $expectedQuery"
+      }
+    }
+    $unclosed = @($script:OpenedMockKeys | Where-Object { -not $_.Closed })
+    if ($unclosed.Count -ne 0) {
+      throw "Uninstall case '$($case.Name)' leaked $($unclosed.Count) open mock registry key(s)"
+    }
+    if ($script:MockRegistry.Count -ne $snapshotBefore.Count) {
+      throw "Uninstall case '$($case.Name)' unexpectedly changed registry entry count"
+    }
+    foreach ($entry in $snapshotBefore.GetEnumerator()) {
+      if (-not $script:MockRegistry.ContainsKey($entry.Key) -or $script:MockRegistry[$entry.Key] -ne $entry.Value) {
+        throw "Uninstall case '$($case.Name)' unexpectedly modified registry key: $($entry.Key)"
+      }
+    }
+  }
 } finally {
   Remove-Item -LiteralPath $tempRoot -Recurse -Force -ErrorAction SilentlyContinue
 }
 
-Write-Host "windows-ime-install-smoke.test.ps1 passed: six exit-code cases, $($assertCases.Count) registry/upgrade cases, no installation or real registry access"
+# Simulate a failed x86 registration, including a newer owner winning mid-retry.
+. (Join-Path $PSScriptRoot 'windows-ime-registration.ps1')
+$Configuration = 'Release'
+$repoRoot = Join-Path ([IO.Path]::GetTempPath()) ('OpenLess IME test ' + [guid]::NewGuid().ToString('N'))
+$registrationRoot = Join-Path $repoRoot 'staging'
+try {
+  $dll = Join-Path $registrationRoot '20261225100546-42/x64/Release/OpenLessIme.dll'
+  New-Item -ItemType Directory -Path (Split-Path $dll -Parent) -Force | Out-Null
+  New-Item -ItemType File -Path $dll | Out-Null
+  if (-not (Test-DevImePath 'x64' $dll)) { throw 'Staged build rejected' }
+  if ((Test-DevImePath 'Win32' $dll) -or (Test-DevImePath 'x64' "$dll.bak")) { throw 'Wrong name or architecture accepted' }
+  function Get-Regsvr32ForPlatform { 'mock.exe' }
+  $script:TestExitCode = 0
+  Invoke-DevIme 'x64' $dll -Unregister
+  if ($script:CapturedArgumentLine -ne "/u /s `"$dll`"") { throw 'Unquoted IME DLL path' }
+} finally {
+  Remove-Item -LiteralPath $repoRoot -Recurse -Force
+}
+function Get-ImeOwner($Platform) { $script:Owners[$Platform] }
+function Get-DevImeOwners { return $script:Owners.Clone() }
+function Invoke-DevIme($Platform, $Dll, [switch]$Unregister) {
+  if ($Platform -eq 'Win32' -and $Dll -eq 'new32') {
+    if ($script:ReplaceOwner) { $script:Owners.x64 = 'other64' }
+    throw 'x86 registration failed'
+  }
+  if ($Unregister) { $script:Owners.Remove($Platform) } else { $script:Owners[$Platform] = $Dll }
+}
+foreach ($previous in @($null, 'old64', 'other64')) {
+  $script:Owners = @{}
+  $script:ReplaceOwner = $previous -eq 'other64'
+  if ($previous -eq 'old64') { $script:Owners.x64 = $previous }
+  try {
+    Set-DevImeRegistration @{ x64 = 'new64'; Win32 = 'new32' }
+    throw 'Registration failure should propagate'
+  } catch {
+    if ($_.Exception.Message -ne 'x86 registration failed') { throw }
+  }
+  if ($script:Owners.x64 -ne $previous) { throw "Lost previous owner $previous" }
+}
+$wxsPath = Join-Path (Split-Path $PSScriptRoot -Parent) 'wix\openless-ime.wxs'
+[xml]$wxs = Get-Content -LiteralPath $wxsPath -Raw
+$wixActions = @{}
+foreach ($node in $wxs.Wix.Fragment.InstallExecuteSequence.Custom) {
+  $wixActions[$node.Action] = $node
+}
+if ($wixActions['UnregisterOpenLessImeX86'].Before -ne 'RemoveFiles') {
+  throw "UnregisterOpenLessImeX86 must run Before=RemoveFiles, got: $($wixActions['UnregisterOpenLessImeX86'].Before)"
+}
+if ($wixActions['UnregisterOpenLessImeX64'].Before -ne 'UnregisterOpenLessImeX86') {
+  throw "UnregisterOpenLessImeX64 must run Before=UnregisterOpenLessImeX86"
+}
+if ($wixActions['UnregisterOpenLessImeX64'].InnerText.Trim() -ne 'Installed' -or
+    $wixActions['UnregisterOpenLessImeX86'].InnerText.Trim() -ne 'Installed') {
+  throw 'WiX unregister custom actions must remain conditioned on Installed'
+}
+if ($wixActions['RegisterOpenLessImeX64'].After -ne 'InstallFiles' -or
+    $wixActions['RegisterOpenLessImeX86'].After -ne 'RegisterOpenLessImeX64') {
+  throw 'WiX register custom actions must run after InstallFiles in x64 -> x86 order'
+}
+if ($wixActions['RegisterOpenLessImeX64'].InnerText.Trim() -ne 'NOT REMOVE' -or
+    $wixActions['RegisterOpenLessImeX86'].InnerText.Trim() -ne 'NOT REMOVE') {
+  throw 'WiX register custom actions must remain conditioned on NOT REMOVE'
+}
+
+$nshPath = Join-Path (Split-Path $PSScriptRoot -Parent) 'nsis\openless-ime-hooks.nsh'
+$nshContent = Get-Content -LiteralPath $nshPath -Raw
+if ($nshContent -match 'ReadRegStr|DeleteRegKey|OpenLessIme-\*') {
+  throw 'NSIS must unregister and delete only its own versioned IME DLLs'
+}
+if ($nshContent -notmatch 'Delete /REBOOTOK' -or $nshContent -notmatch 'RMDir /REBOOTOK') {
+  throw 'NSIS must defer cleanup of locked files during uninstall'
+}
+Write-Host "windows-ime-install-smoke.test.ps1 passed: exit codes, registration, uninstall, rollback and installer ordering"

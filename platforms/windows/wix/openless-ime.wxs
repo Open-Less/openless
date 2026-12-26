@@ -53,9 +53,10 @@
       <!-- Keep each release's DLL at a distinct path. TSF client processes can keep
            an older DLL mapped for their whole lifetime, so an in-place upgrade can
            otherwise leave the registry pointing at the old protocol. -->
-      <!-- Unregister on both upgrades and complete uninstall. REMOVE=ALL must not skip /u,
-           otherwise the DLL disappears while COM/TSF registration still points at it. -->
-      <Custom Action="UnregisterOpenLessImeX86" Before="InstallFiles"><![CDATA[Installed]]></Custom>
+      <!-- Unregister on both upgrades and complete uninstall before RemoveFiles (seq 3500).
+           Scheduling before InstallFiles (seq 4000) runs regsvr32 /u after the DLL is deleted,
+           leaving orphaned HKLM COM/TSF registrations when Return="ignore" swallows the failure. -->
+      <Custom Action="UnregisterOpenLessImeX86" Before="RemoveFiles"><![CDATA[Installed]]></Custom>
       <Custom Action="UnregisterOpenLessImeX64" Before="UnregisterOpenLessImeX86"><![CDATA[Installed]]></Custom>
       <Custom Action="RegisterOpenLessImeX64" After="InstallFiles"><![CDATA[NOT REMOVE]]></Custom>
       <Custom Action="RegisterOpenLessImeX86" After="RegisterOpenLessImeX64"><![CDATA[NOT REMOVE]]></Custom>

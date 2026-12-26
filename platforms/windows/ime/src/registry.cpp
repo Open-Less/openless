@@ -22,19 +22,64 @@ HRESULT SetStringValue(HKEY key, const wchar_t *name, const wchar_t *value) {
       RegSetValueExW(key, name, 0, REG_SZ, reinterpret_cast<const BYTE *>(value), byte_count));
 }
 
-HRESULT RegisterComServer(HINSTANCE module) {
-  wchar_t module_path[MAX_PATH] = {};
-  const DWORD path_len = GetModuleFileNameW(module, module_path, ARRAYSIZE(module_path));
-  if (path_len == 0) {
+using ModulePath = wchar_t[MAX_PATH];
+
+HRESULT GetModulePath(HINSTANCE module, ModulePath &path) {
+  const DWORD length = GetModuleFileNameW(module, path, ARRAYSIZE(path));
+  if (!length) {
     return HRESULT_FROM_WIN32(GetLastError());
   }
-  if (path_len == ARRAYSIZE(module_path)) {
-    return HRESULT_FROM_WIN32(ERROR_INSUFFICIENT_BUFFER);
-  }
+  return length == ARRAYSIZE(path) ? HRESULT_FROM_WIN32(ERROR_INSUFFICIENT_BUFFER) : S_OK;
+}
 
-  const LSTATUS user_status = RegDeleteTreeW(HKEY_CURRENT_USER, kClsidKey);
-  if (user_status != ERROR_SUCCESS && user_status != ERROR_FILE_NOT_FOUND) {
-    return HResultFromWin32Error(user_status);
+// The two COM views point at different DLLs. They share one TSF profile.
+// An older installer can be removed after a new one has already registered.
+HRESULT OwnsRegistration(HINSTANCE module) {
+  ModulePath path{};
+  const HRESULT hr = GetModulePath(module, path);
+  if (FAILED(hr)) {
+    return hr;
+  }
+  ModulePath current{};
+  DWORD bytes = sizeof(current);
+  const LSTATUS status = RegGetValueW(HKEY_LOCAL_MACHINE, kInprocServer32Key, nullptr,
+                                      RRF_RT_REG_SZ | RRF_NOEXPAND, nullptr, current, &bytes);
+  if (status == ERROR_FILE_NOT_FOUND || status == ERROR_PATH_NOT_FOUND) {
+    return S_FALSE;
+  }
+  if (status != ERROR_SUCCESS) {
+    return HResultFromWin32Error(status);
+  }
+  return CompareStringOrdinal(path, -1, current, -1, TRUE) == CSTR_EQUAL ? S_OK : S_FALSE;
+}
+
+HRESULT OtherViewRegistered() {
+#ifdef _WIN64
+  constexpr DWORD other_view = RRF_SUBKEY_WOW6432KEY;
+#else
+  BOOL wow64 = FALSE;
+  if (!IsWow64Process(GetCurrentProcess(), &wow64)) {
+    return HRESULT_FROM_WIN32(GetLastError());
+  }
+  if (!wow64) {
+    return S_FALSE;
+  }
+  constexpr DWORD other_view = RRF_SUBKEY_WOW6464KEY;
+#endif
+  DWORD bytes = 0;
+  const LSTATUS status = RegGetValueW(HKEY_LOCAL_MACHINE, kInprocServer32Key, nullptr,
+                                      RRF_RT_ANY | other_view, nullptr, nullptr, &bytes);
+  if (status == ERROR_FILE_NOT_FOUND || status == ERROR_PATH_NOT_FOUND) {
+    return S_FALSE;
+  }
+  return HResultFromWin32Error(status);
+}
+
+HRESULT RegisterComServer(HINSTANCE module) {
+  ModulePath module_path{};
+  const HRESULT path_hr = GetModulePath(module, module_path);
+  if (FAILED(path_hr)) {
+    return path_hr;
   }
 
   HKEY clsid_key = nullptr;
@@ -69,12 +114,11 @@ HRESULT RegisterComServer(HINSTANCE module) {
   return hr;
 }
 
-HRESULT DeleteComServerRegistration() {
-  const LSTATUS user_status = RegDeleteTreeW(HKEY_CURRENT_USER, kClsidKey);
-  if (user_status != ERROR_SUCCESS && user_status != ERROR_FILE_NOT_FOUND) {
-    return HResultFromWin32Error(user_status);
+HRESULT DeleteOwnedComServer(HINSTANCE module) {
+  const HRESULT owner = OwnsRegistration(module);
+  if (owner != S_OK) {
+    return owner;
   }
-
   const LSTATUS machine_status = RegDeleteTreeW(HKEY_LOCAL_MACHINE, kClsidKey);
   if (machine_status == ERROR_FILE_NOT_FOUND) {
     return S_OK;
@@ -254,7 +298,7 @@ HRESULT RegisterOpenLessTextService(HINSTANCE module) {
 
   hr = RegisterLanguageProfile();
   if (FAILED(hr)) {
-    DeleteComServerRegistration();
+    DeleteOwnedComServer(module);
     return hr;
   }
 
@@ -263,19 +307,42 @@ HRESULT RegisterOpenLessTextService(HINSTANCE module) {
     hr = VerifyRetiredKeyboardRemoved();
   }
   if (FAILED(hr)) {
-    ConfigureSpeechCategories(false);
-    UnregisterLanguageProfile();
-    DeleteComServerRegistration();
+    UnregisterOpenLessTextService(module);
   }
   return hr;
 }
 
-HRESULT UnregisterOpenLessTextService() {
-  const HRESULT category_hr = ConfigureSpeechCategories(false);
-  const HRESULT profile_hr = UnregisterLanguageProfile();
-  const HRESULT registry_hr = DeleteComServerRegistration();
-  if (FAILED(category_hr)) {
-    return category_hr;
+HRESULT UnregisterOpenLessTextService(HINSTANCE module) {
+  if (!module) {
+    return E_INVALIDARG;
   }
-  return FAILED(profile_hr) ? profile_hr : registry_hr;
+  const HRESULT owner = OwnsRegistration(module);
+  if (owner != S_OK) {
+    return FAILED(owner) ? owner : S_OK;
+  }
+  const HRESULT other = OtherViewRegistered();
+  if (FAILED(other)) {
+    return other;
+  }
+  if (other == S_FALSE) {
+    const HRESULT categories = ConfigureSpeechCategories(false);
+    const HRESULT profile = UnregisterLanguageProfile();
+    if (FAILED(profile)) {
+      // Keep the registration available for a retry.
+      return profile;
+    }
+    if (FAILED(categories)) {
+      // Unregister may already have removed those categories with the profile.
+      HKEY tip = nullptr;
+      const LSTATUS status = RegOpenKeyExW(HKEY_LOCAL_MACHINE,
+          L"Software\\Microsoft\\CTF\\TIP\\{6B9F3F4F-5EE7-42D6-9C61-9F80B03A5D7D}", 0, KEY_READ, &tip);
+      if (status == ERROR_SUCCESS) {
+        RegCloseKey(tip);
+      }
+      if (status != ERROR_FILE_NOT_FOUND && status != ERROR_PATH_NOT_FOUND) {
+        return categories;
+      }
+    }
+  }
+  return DeleteOwnedComServer(module);
 }
