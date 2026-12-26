@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { accessSync, constants, existsSync, readFileSync } from 'node:fs';
+import { accessSync, constants, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import {
   DESKTOP_ROOT,
@@ -8,6 +9,12 @@ import {
   PACKAGING_ROOT,
   REPO_ROOT,
 } from '../cicd/lib/context.mjs';
+import {
+  existingPlatformOutputs,
+  listArtifactFiles,
+  platformOutputPaths,
+  stageExistingPlatformOutputs,
+} from '../cicd/lib/artifacts.mjs';
 import { buildMacos, checkMacos } from '../cicd/lib/platforms/macos.mjs';
 
 const normalize = (value) => String(value).replaceAll('\\', '/');
@@ -140,6 +147,124 @@ assert.ok(
   customTargetDryRun.includes(`${resolvedCustomTarget}/debug/bundle/macos/OpenLess.app/Contents/MacOS/openless -verify_arch x86_64`),
   customTargetDryRun,
 );
+assert.doesNotMatch(customTargetDryRun, /\[artifacts\] macOS outputs:/);
+
+const ciStageDryRun = captureStdout(() =>
+  buildMacos({
+    arch: 'x86_64',
+    mode: 'release',
+    smoke: true,
+    dryRun: true,
+    env: {
+      ...cleanEnv,
+      CARGO_TARGET_DIR: 'custom-mac-target',
+      OPENLESS_APP_DIR_NAME: 'OpenLess Custom',
+      OPENLESS_STAGE_ARTIFACTS: '1',
+      CI: 'true',
+    },
+  }),
+);
+assert.ok(
+  ciStageDryRun.includes(`"${resolvedCustomTarget}/release/bundle/macos/OpenLess Custom.app/Contents/MacOS/openless" -verify_arch x86_64`),
+  ciStageDryRun,
+);
+assert.match(ciStageDryRun, /\[artifacts\] macOS outputs: .*artifacts\/macos/);
+
+// Real filesystem fixtures for custom CARGO_TARGET_DIR staging (absolute,
+// relative, empty/CI fallback, stale-target isolation, and Windows/Linux paths).
+const sandbox = mkdtempSync(join(tmpdir(), 'openless-macos-artifacts-'));
+const savedCwd = process.cwd();
+try {
+  const customAbs = join(sandbox, 'abs-target');
+  const dmgDir = join(customAbs, 'release', 'bundle', 'dmg');
+  const macBundleDir = join(customAbs, 'release', 'bundle', 'macos');
+  const appBinDir = join(macBundleDir, 'OpenLess.app', 'Contents', 'MacOS');
+  mkdirSync(dmgDir, { recursive: true });
+  mkdirSync(appBinDir, { recursive: true });
+  writeFileSync(join(dmgDir, 'OpenLess_2.0.5_aarch64.dmg'), 'fresh-dmg');
+  writeFileSync(join(macBundleDir, 'OpenLess_aarch64.app.tar.gz'), 'fresh-tar');
+  writeFileSync(join(appBinDir, 'openless'), 'fresh-bin');
+
+  const artifactsRoot = join(sandbox, 'artifacts');
+  const stagedAbs = stageExistingPlatformOutputs('macos', {
+    mode: 'release',
+    root: artifactsRoot,
+    clean: true,
+    env: { CARGO_TARGET_DIR: customAbs },
+  });
+  assert.equal(stagedAbs, join(artifactsRoot, 'macos'));
+  assert.deepEqual(listArtifactFiles(artifactsRoot), [
+    'macos/OpenLess.app/Contents/MacOS/openless',
+    'macos/OpenLess_2.0.5_aarch64.dmg',
+    'macos/OpenLess_aarch64.app.tar.gz',
+  ]);
+  assert.equal(readFileSync(join(artifactsRoot, 'macos', 'OpenLess_2.0.5_aarch64.dmg'), 'utf8'), 'fresh-dmg');
+
+  // Relative CARGO_TARGET_DIR resolves consistently against cwd.
+  const relCwd = join(sandbox, 'rel-cwd');
+  const relDmgDir = join(relCwd, 'rel-target', 'release', 'bundle', 'dmg');
+  mkdirSync(relDmgDir, { recursive: true });
+  writeFileSync(join(relDmgDir, 'OpenLess_2.0.5_aarch64.dmg'), 'rel-dmg');
+  process.chdir(relCwd);
+  const stagedRel = stageExistingPlatformOutputs('macos', {
+    mode: 'release',
+    root: join(sandbox, 'artifacts-rel'),
+    clean: true,
+    env: { CARGO_TARGET_DIR: 'rel-target' },
+  });
+  assert.ok(stagedRel);
+  assert.equal(
+    readFileSync(join(sandbox, 'artifacts-rel', 'macos', 'OpenLess_2.0.5_aarch64.dmg'), 'utf8'),
+    'rel-dmg',
+  );
+
+  // Empty custom target never falls back to default apps/desktop/target outputs.
+  const emptyTarget = join(sandbox, 'empty-target');
+  mkdirSync(emptyTarget, { recursive: true });
+  const customPaths = platformOutputPaths('macos', {
+    mode: 'release',
+    env: { CARGO_TARGET_DIR: emptyTarget },
+  }).map(normalize);
+  assert.ok(customPaths.every((p) => p.startsWith(`${normalize(emptyTarget)}/`)));
+  assert.equal(
+    stageExistingPlatformOutputs('macos', {
+      mode: 'release',
+      root: artifactsRoot,
+      clean: true,
+      env: { CARGO_TARGET_DIR: emptyTarget },
+    }),
+    null,
+  );
+  assert.deepEqual(listArtifactFiles(artifactsRoot), []);
+
+  // Blank CARGO_TARGET_DIR preserves the default target path.
+  const defaultPaths = platformOutputPaths('macos', {
+    mode: 'release',
+    env: { CARGO_TARGET_DIR: '   ' },
+  }).map(normalize);
+  assert.ok(defaultPaths.every((p) => p.startsWith(`${normalize(join(DESKTOP_ROOT, 'target', 'release'))}/`)));
+
+  // Custom product name aligns with buildMacos smoke checks.
+  const customAppBin = join(customAbs, 'release', 'bundle', 'macos', 'OpenLess Custom.app', 'Contents', 'MacOS');
+  mkdirSync(customAppBin, { recursive: true });
+  writeFileSync(join(customAppBin, 'openless'), 'custom-bin');
+  const customNamed = existingPlatformOutputs('macos', {
+    mode: 'release',
+    env: { CARGO_TARGET_DIR: customAbs, OPENLESS_APP_DIR_NAME: 'OpenLess Custom' },
+  });
+  assert.ok(customNamed.some((item) => item.target === 'OpenLess Custom.app'));
+  assert.ok(!customNamed.some((item) => item.target === 'OpenLess.app' && item.source.includes('OpenLess Custom')));
+
+  // Unsafe product names cannot escape bundle or artifact directories.
+  for (const bad of ['../evil', 'a/b', 'a\\b', '..', '.', 'bad:name', 'bad*name']) {
+    assert.throws(() => platformOutputPaths('macos', { mode: 'release', env: { OPENLESS_APP_DIR_NAME: bad } }), /Invalid macOS product name/);
+    assert.throws(() => buildMacos({ dryRun: true, env: { ...cleanEnv, OPENLESS_APP_DIR_NAME: bad, CI: 'true' } }), /Invalid macOS product name/);
+  }
+
+} finally {
+  process.chdir(savedCwd);
+  rmSync(sandbox, { recursive: true, force: true });
+}
 
 const checkDryRun = captureStdout(() =>
   checkMacos({

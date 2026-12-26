@@ -3,6 +3,10 @@ import { join, resolve } from 'node:path';
 import { DESKTOP_ROOT, REPO_ROOT, detectHostPlatform, runCommand } from '../context.mjs';
 import { buildCargoEnv } from '../toolchain.mjs';
 
+function trimmedPath(value) {
+  return typeof value === 'string' && value.trim() ? resolve(value.trim()) : '';
+}
+
 export function desktopLayout(platform, env = process.env) {
   if (!['linux', 'windows', 'macos'].includes(platform)) {
     throw new Error('Unsupported local build platform "' + platform + '". Expected macos, windows, linux, or ios.');
@@ -11,9 +15,27 @@ export function desktopLayout(platform, env = process.env) {
   return {
     workspace,
     manifest: join(workspace, 'Cargo.toml'),
-    targetDir: resolve(env.CARGO_TARGET_DIR || join(workspace, 'target')),
+    targetDir: trimmedPath(env.CARGO_TARGET_DIR) || join(workspace, 'target'),
     binaryName: platform === 'windows' ? 'openless.exe' : 'openless',
   };
+}
+
+// The native package scripts build from the repository root. Cargo-only
+// desktop builds retain their workspace target when no override is supplied.
+export function linuxPackageLayout(env = process.env) {
+  const targetDir = trimmedPath(env.CARGO_TARGET_DIR) || join(REPO_ROOT, 'target');
+  return {
+    targetDir,
+    outputDir: trimmedPath(env.OPENLESS_PACKAGE_OUTPUT) || join(targetDir, 'linux-host-packages'),
+  };
+}
+
+export function resolveMacosProductName(env = process.env) {
+  const name = env.OPENLESS_APP_DIR_NAME?.trim() || 'OpenLess';
+  if (name === '.' || name === '..' || /[\\/\0:*]/.test(name)) {
+    throw new Error(`Invalid macOS product name "${name}": must be a single path-safe filename.`);
+  }
+  return name;
 }
 
 export function desktopCheckEnv(platform, env) {

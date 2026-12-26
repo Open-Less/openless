@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { LINUX_ROOT, REPO_ROOT, isCi, runCommand } from '../context.mjs';
 import { buildCargoEnv } from '../toolchain.mjs';
-import { checkRuntime, desktopLayout } from './desktop.mjs';
+import { checkRuntime, desktopLayout, linuxPackageLayout } from './desktop.mjs';
 import { readPackageRevision, readVersionState } from '../version.mjs';
 import { stageExistingPlatformOutputs } from '../artifacts.mjs';
 
@@ -24,6 +24,11 @@ export function buildLinux({
   if (!['all', 'deb', 'rpm'].includes(format)) throw new Error(`Unknown Linux package format: ${format}`);
 
   const cargoEnv = buildCargoEnv({ baseEnv: env, platform: 'linux', mode });
+  const packaging = packageArtifacts && mode !== 'debug';
+  const layout = desktopLayout('linux', env);
+  const packages = linuxPackageLayout(env);
+  cargoEnv.CARGO_TARGET_DIR = packaging ? packages.targetDir : layout.targetDir;
+  if (packaging) cargoEnv.OPENLESS_PACKAGE_OUTPUT = packages.outputDir;
   const ciFast = env.OPENLESS_LINUX_CI === '1';
   if (ciFast) {
     // CI packaging validates installers, ELF linkage and payload contents, not
@@ -33,9 +38,8 @@ export function buildLinux({
   }
 
   checkRuntime('linux', cargoEnv, dryRun);
-  if (!packageArtifacts || mode === 'debug') {
-    const { manifest, targetDir } = desktopLayout('linux', env);
-    cargoEnv.CARGO_TARGET_DIR = targetDir;
+  if (!packaging) {
+    const { manifest } = layout;
     runCommand(
       'cargo',
       ['build', '--locked', '--manifest-path', manifest, '--bin', 'openless',
@@ -45,10 +49,10 @@ export function buildLinux({
   }
 
   // The RPM always builds its own plugin inside Fedora.
-  if (format !== 'rpm' || mode === 'debug' || !packageArtifacts) {
+  if (format !== 'rpm' || !packaging) {
     const pluginDir = join(LINUX_ROOT, 'fcitx5-plugin');
     const pluginBuildDir = join(pluginDir, 'build');
-    const config = packageArtifacts && mode !== 'debug' ? ['-DCMAKE_BUILD_TYPE=Release'] : [];
+    const config = packaging ? ['-DCMAKE_BUILD_TYPE=Release'] : [];
     runCommand('cmake', ['-S', pluginDir, '-B', pluginBuildDir, ...config], {
       cwd: REPO_ROOT,
       env: cargoEnv,
@@ -69,7 +73,7 @@ export function buildLinux({
     });
   }
 
-  if (packageArtifacts && mode !== 'debug') {
+  if (packaging) {
     const linuxVersion = readLinuxPackageVersion();
     const pkgEnv = {
       ...cargoEnv,
@@ -88,10 +92,9 @@ export function buildLinux({
   if (shouldStage) {
     const staged = dryRun
       ? join(REPO_ROOT, 'artifacts', 'linux')
-      : stageExistingPlatformOutputs('linux', { mode, clean: true });
-    if (dryRun || staged) {
-      process.stdout.write(`[artifacts] Linux outputs: ${staged || join(REPO_ROOT, 'artifacts', 'linux')}\n`);
-    }
+      : stageExistingPlatformOutputs('linux', { mode, clean: true, env: cargoEnv, format: packaging ? format : 'none' });
+    if (!staged) throw new Error('No Linux outputs found for the selected build');
+    process.stdout.write(`[artifacts] Linux outputs: ${staged}\n`);
   }
 }
 

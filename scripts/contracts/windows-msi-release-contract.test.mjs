@@ -4,6 +4,7 @@ import { copyFileSync, existsSync, mkdtempSync, readdirSync, readFileSync, rmSyn
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { DESKTOP_ROOT, PACKAGING_ROOT, REPO_ROOT, WINDOWS_ROOT } from '../cicd/lib/context.mjs';
+import { platformOutputPaths } from '../cicd/lib/artifacts.mjs';
 import { buildWindows, checkWindows, prepareWixOverlay, windowsImeRevision } from '../cicd/lib/platforms/windows.mjs';
 
 // Exercise both ends of the native protocol. A release cannot report a stale
@@ -103,6 +104,21 @@ try {
     assert.ok(renderedWxs.includes('Source="C:\\Build &amp; Test\\x64\\OpenLessIme.dll"'));
     assert.ok(renderedWxs.includes('Source="C:\\Build &amp; Test\\x86\\OpenLessIme.dll"'));
     assert.doesNotMatch(renderedWxs, /\$\(env\.OPENLESS_IME_DLL_|\{\{version\}\}/);
+
+    // Custom targetDir keeps overlay, rendered WiX fragment, and license paths inside targetDir.
+    const customTarget = join(msiSandbox, 'custom-target');
+    const custom = prepareWixOverlay({
+      bundleRoot: msiSandbox,
+      targetDir: customTarget,
+      imeDllX64: dllX64,
+      imeDllX86: dllX86,
+      version: '2.0.5',
+    });
+    assert.equal(custom.overlayPath, join(customTarget, 'tauri.native.json'));
+    const customOverlay = JSON.parse(readFileSync(custom.overlayPath, 'utf8'));
+    assert.equal(customOverlay.bundle.resources[join(customTarget, 'native-licenses', 'LICENSE')], 'licenses/LICENSE');
+    assert.deepEqual(customOverlay.bundle.windows.wix.fragmentPaths, [join(customTarget, 'openless-ime.wxs')]);
+    assert.ok(existsSync(join(customTarget, 'openless-ime.wxs')));
   } finally {
     rmSync(msiSandbox, { recursive: true, force: true });
   }
@@ -137,7 +153,8 @@ assert.match(checkPlan, /platforms[\\/]windows[\\/]scripts[\\/]windows-ime-insta
 assert.match(checkPlan, /platforms[\\/]windows[\\/]scripts[\\/]windows-ime-build\.ps1/);
 assert.doesNotMatch(checkPlan, /openless-desktop-host\/Cargo\.toml|\.\.\/\.\.\/vendor\/cpal|openless-all/);
 
-const gnuBuildPlan = captureDryRun(() => buildWindows({ toolchain: 'gnu', mode: 'release', dryRun: true }));
+const { CARGO_TARGET_DIR: _ignoredTarget, ...cleanEnv } = process.env;
+const gnuBuildPlan = captureDryRun(() => buildWindows({ toolchain: 'gnu', mode: 'release', dryRun: true, env: cleanEnv }));
 assert.match(
   gnuBuildPlan,
   /(cwd=.*packaging[\\/]desktop\) npm(\.cmd)? ci|\[installer\] dependencies up to date)/,
@@ -147,6 +164,28 @@ assert.match(gnuBuildPlan, /packaging[\\/]desktop[\\/]node_modules[\\/].*tauri/)
 assert.match(gnuBuildPlan, /apps[\\/]desktop[\\/]target[\\/]windows-ime-msvc[\\/]x64[\\/]Release/);
 assert.match(gnuBuildPlan, /apps[\\/]desktop[\\/]target[\\/]windows-ime-msvc[\\/]x86[\\/]Release/);
 assert.doesNotMatch(gnuBuildPlan, /openless-all/);
+
+// Custom CARGO_TARGET_DIR propagates through notices, IME DLLs, Tauri overlay, and GNU artifact staging.
+const customWinTarget = resolve('custom-win-target');
+const customWinPlan = captureDryRun(() => buildWindows({
+  toolchain: 'gnu',
+  mode: 'release',
+  dryRun: true,
+  env: { ...cleanEnv, CARGO_TARGET_DIR: 'custom-win-target', CI: 'true' },
+})).replaceAll('\\', '/');
+const normWinTarget = customWinTarget.replaceAll('\\', '/');
+assert.ok(customWinPlan.includes(`${normWinTarget}/native-licenses`));
+assert.ok(customWinPlan.includes(`${normWinTarget}/windows-ime-msvc/x64/Release`));
+assert.ok(customWinPlan.includes(`${normWinTarget}/tauri.native.json`));
+assert.ok(!customWinPlan.includes('apps/desktop/target/'));
+const customWinPaths = platformOutputPaths('windows', {
+  mode: 'release',
+  env: { CARGO_TARGET_DIR: customWinTarget },
+  targetTriple: 'x86_64-pc-windows-gnu',
+}).map((p) => p.replaceAll('\\', '/'));
+assert.ok(customWinPaths.includes(`${normWinTarget}/x86_64-pc-windows-gnu/release/openless.exe`));
+assert.ok(customWinPaths.includes(`${normWinTarget}/windows-ime-msvc/x64/Release/OpenLessIme.dll`));
+assert.ok(customWinPaths.every((p) => p.startsWith(`${normWinTarget}/`)));
 
 // Verify Windows PowerShell scripts do not retain pre-migration relative paths.
 const windowsScriptsDir = join(WINDOWS_ROOT, 'scripts');

@@ -8,7 +8,8 @@ import {
   statSync,
 } from 'node:fs';
 import { basename, join, relative, resolve } from 'node:path';
-import { DESKTOP_ROOT, IOS_ROOT, REPO_ROOT } from './context.mjs';
+import { IOS_ROOT, REPO_ROOT } from './context.mjs';
+import { desktopLayout, linuxPackageLayout, resolveMacosProductName } from './platforms/desktop.mjs';
 
 export const DEFAULT_ARTIFACTS_DIR = join(REPO_ROOT, 'artifacts');
 
@@ -244,21 +245,26 @@ function outputEntry(pattern, target = '') {
  * `target` is the path relative to `artifacts/<platform>`; empty means the
  * basename. Directory entries are copied recursively to that target.
  */
-export function platformOutputEntries(platform, { mode = 'debug' } = {}) {
+export function platformOutputEntries(
+  platform,
+  { mode = 'debug', env = process.env, targetTriple = '', format = 'all' } = {},
+) {
   const profile = mode === 'debug' ? 'debug' : 'release';
   const normalized = normalizePlatform(platform);
   if (normalized === 'macos') {
-    const base = join(DESKTOP_ROOT, 'target', profile);
+    const base = join(desktopLayout('macos', env).targetDir, profile);
+    const appName = resolveMacosProductName(env);
     return [
       outputEntry(join(base, 'bundle', 'dmg', '*.dmg')),
       outputEntry(join(base, 'bundle', 'dmg', '*.dmg.sig')),
       outputEntry(join(base, 'bundle', 'macos', '*.app.tar.gz')),
       outputEntry(join(base, 'bundle', 'macos', '*.app.tar.gz.sig')),
-      outputEntry(join(base, 'bundle', 'macos', 'OpenLess.app'), 'OpenLess.app'),
+      outputEntry(join(base, 'bundle', 'macos', `${appName}.app`), `${appName}.app`),
     ];
   }
   if (normalized === 'windows') {
-    const base = join(DESKTOP_ROOT, 'target', profile);
+    const resolvedTarget = desktopLayout('windows', env).targetDir;
+    const base = join(resolvedTarget, ...(targetTriple ? [targetTriple] : []), profile);
     return [
       outputEntry(join(base, 'bundle', 'nsis', '*.exe')),
       outputEntry(join(base, 'bundle', 'nsis', '*.exe.sig')),
@@ -268,24 +274,26 @@ export function platformOutputEntries(platform, { mode = 'debug' } = {}) {
       outputEntry(join(base, 'openless.pdb')),
       outputEntry(join(base, 'openless.exe')),
       outputEntry(
-        join(DESKTOP_ROOT, 'target', 'windows-ime-msvc', 'x64', 'Release', 'OpenLessIme.dll'),
+        join(resolvedTarget, 'windows-ime-msvc', 'x64', 'Release', 'OpenLessIme.dll'),
         'ime/x64/OpenLessIme.dll',
       ),
       outputEntry(
-        join(DESKTOP_ROOT, 'target', 'windows-ime-msvc', 'x86', 'Release', 'OpenLessIme.dll'),
+        join(resolvedTarget, 'windows-ime-msvc', 'x86', 'Release', 'OpenLessIme.dll'),
         'ime/x86/OpenLessIme.dll',
       ),
     ];
   }
   if (normalized === 'linux') {
-    const base = join(DESKTOP_ROOT, 'linux', 'target', profile);
+    const { outputDir } = linuxPackageLayout(env);
+    const binary = outputEntry(join(desktopLayout('linux', env).targetDir, profile, 'openless'), 'bin/openless');
+    if (format === 'none') return [binary];
+    const formats = format === 'all' ? ['deb', 'rpm'] : [format];
     return [
-      outputEntry(join(REPO_ROOT, 'target', 'linux-host-packages', '*.deb')),
-      outputEntry(join(REPO_ROOT, 'target', 'linux-host-packages', '*.rpm')),
-      outputEntry(join(REPO_ROOT, 'target', 'linux-host-packages', 'SHA256SUMS')),
-      outputEntry(join(REPO_ROOT, 'target', 'linux-host-packages', 'SHA256SUMS-linux')),
-      outputEntry(join(REPO_ROOT, 'target', 'linux-host-packages', 'direct-download', '*'), 'direct-download/'),
-      outputEntry(join(base, 'openless'), 'bin/openless'),
+      ...formats.map((ext) => outputEntry(join(outputDir, `*.${ext}`))),
+      outputEntry(join(outputDir, 'SHA256SUMS')),
+      outputEntry(join(outputDir, 'SHA256SUMS-linux')),
+      outputEntry(join(outputDir, 'direct-download', '*'), 'direct-download/'),
+      ...(format === 'rpm' ? [] : [binary]),
     ];
   }
   if (normalized === 'ios') {
@@ -301,8 +309,8 @@ export function platformOutputPaths(platform, options = {}) {
   return platformOutputEntries(platform, options).map((entry) => entry.pattern);
 }
 
-export function existingPlatformOutputs(platform, { mode = 'debug', sourceDir = '' } = {}) {
-  const entries = platformOutputEntries(platform, { mode });
+export function existingPlatformOutputs(platform, { mode = 'debug', sourceDir = '', ...options } = {}) {
+  const entries = platformOutputEntries(platform, { mode, ...options });
   const resolved = [];
   const seen = new Set();
   for (const entry of entries) {
@@ -323,11 +331,11 @@ export function existingPlatformOutputs(platform, { mode = 'debug', sourceDir = 
 
 export function stageExistingPlatformOutputs(
   platform,
-  { mode = 'debug', root = DEFAULT_ARTIFACTS_DIR, clean = false, sourceDir = '' } = {},
+  { mode = 'debug', root = DEFAULT_ARTIFACTS_DIR, clean = false, sourceDir = '', ...options } = {},
 ) {
   const normalized = normalizePlatform(platform);
   if (clean) clearArtifactDir(normalized, root);
-  const sources = existingPlatformOutputs(normalized, { mode, sourceDir });
+  const sources = existingPlatformOutputs(normalized, { mode, sourceDir, ...options });
   if (sources.length === 0) return null;
   return copyIntoArtifactDir(normalized, sources, root);
 }

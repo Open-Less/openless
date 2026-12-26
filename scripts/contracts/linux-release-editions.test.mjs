@@ -14,6 +14,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { spawnSync } from 'node:child_process';
+import { platformOutputPaths } from '../cicd/lib/artifacts.mjs';
+import { DESKTOP_ROOT, REPO_ROOT } from '../cicd/lib/context.mjs';
 
 const root = fileURLToPath(new URL('../../', import.meta.url));
 const scripts = join(root, 'platforms/linux/scripts');
@@ -30,6 +32,19 @@ const archContracts = {
   aarch64: { deb: 'arm64', machine: 183, other: 'x86_64' },
 };
 try {
+  // Linux custom target / package override and default paths share one resolver.
+  const linuxTarget = join(temp, 'linux-target');
+  const linuxPkgOut = join(temp, 'linux-pkgs');
+  assert.ok(platformOutputPaths('linux', { mode: 'release', env: { CARGO_TARGET_DIR: linuxTarget } })
+    .includes(join(linuxTarget, 'linux-host-packages', '*.deb')));
+  assert.ok(platformOutputPaths('linux', { mode: 'release', env: { CARGO_TARGET_DIR: linuxTarget, OPENLESS_PACKAGE_OUTPUT: linuxPkgOut } })
+    .includes(join(linuxPkgOut, '*.deb')));
+  const linuxDefault = platformOutputPaths('linux', { mode: 'release', env: {} });
+  assert.ok(linuxDefault.includes(join(DESKTOP_ROOT, 'linux', 'target', 'release', 'openless')));
+  assert.ok(linuxDefault.includes(join(REPO_ROOT, 'target', 'linux-host-packages', '*.deb')));
+  assert.ok(platformOutputPaths('linux', { format: 'none' }).every((file) => file.endsWith('openless')));
+  assert.ok(platformOutputPaths('linux', { format: 'rpm' }).every((file) => !file.endsWith('openless') && !file.endsWith('.deb')));
+
   for (const script of [
     'openless',
     'linux-package-arch.sh',

@@ -1,5 +1,5 @@
 import { existsSync, rmSync, writeFileSync } from 'node:fs';
-import { join, resolve } from 'node:path';
+import { join } from 'node:path';
 import {
   MACOS_ROOT,
   DESKTOP_ROOT,
@@ -14,7 +14,7 @@ import { buildCargoEnv, sanitizeSigningEnv } from '../toolchain.mjs';
 import { readVersionState } from '../version.mjs';
 import { stageExistingPlatformOutputs } from '../artifacts.mjs';
 import { ensureNodeModules } from '../installer.mjs';
-import { checkNativeExecutable, checkRuntime, desktopCheckEnv } from './desktop.mjs';
+import { checkNativeExecutable, checkRuntime, desktopCheckEnv, desktopLayout, resolveMacosProductName } from './desktop.mjs';
 
 export function setupAppleSigningKeychain(env, dryRun) {
   const sanitized = sanitizeSigningEnv(env);
@@ -170,10 +170,12 @@ export function buildMacos({
   const signing = setupAppleSigningKeychain(cargoEnv, dryRun);
 
   try {
-    const targetDir = resolve(signing.env.CARGO_TARGET_DIR || join(DESKTOP_ROOT, 'target'));
+    const targetDir = desktopLayout('macos', signing.env).targetDir;
+    const product = resolveMacosProductName(signing.env);
     const buildEnv = {
       ...signing.env,
       CARGO_TARGET_DIR: targetDir,
+      OPENLESS_APP_DIR_NAME: product,
       INSTALL: install && !isCi(env) ? '1' : '0',
       OPENLESS_BUILD_MODE: mode,
       OPENLESS_TARGET_ARCH: arch === 'x86_64' || arch === 'x64' ? 'x86_64' : 'aarch64',
@@ -186,10 +188,9 @@ export function buildMacos({
       title: `Build & package macOS (${arch}, mode=${mode})`,
     });
 
+    const profile = mode === 'debug' ? 'debug' : 'release';
     if (smoke) {
       const updaterArch = buildEnv.OPENLESS_TARGET_ARCH;
-      const profile = mode === 'debug' ? 'debug' : 'release';
-      const product = buildEnv.OPENLESS_APP_DIR_NAME || 'OpenLess';
       const appPath = join(targetDir, profile, 'bundle', 'macos', `${product}.app`);
       runMacosBundleSmoke({
         appPath,
@@ -203,10 +204,11 @@ export function buildMacos({
     if (shouldStage) {
       const staged = dryRun
         ? join(REPO_ROOT, 'artifacts', 'macos')
-        : stageExistingPlatformOutputs('macos', { mode, clean: true });
-      if (dryRun || staged) {
-        process.stdout.write(`[artifacts] macOS outputs: ${staged || join(REPO_ROOT, 'artifacts', 'macos')}\n`);
+        : stageExistingPlatformOutputs('macos', { mode, clean: true, env: buildEnv });
+      if (!dryRun && !staged) {
+        throw new Error(`No macOS build outputs found under ${join(targetDir, profile)}`);
       }
+      process.stdout.write(`[artifacts] macOS outputs: ${staged}\n`);
     }
   } finally {
     signing.cleanup();
