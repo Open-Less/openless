@@ -1,3 +1,11 @@
+# Phase 4 已完成收口（2026-12-26）
+
+- Linux opt3 DEB 已在 Ubuntu VM 完成安装、X11/Geany/Terminal 长提示词、权限持久化、拒写、截图、SQLite 和卸载后合成数据验收。
+- Windows NSIS 已完成 Server 2022 安装、TSF 双位宽、取消、单实例、前台退出、两种 stderr 管道、SQLite/WAL 和卸载验收。
+- macOS arm64 DMG 已完成只读挂载、布局、签名结构、启动、取消、单实例、SQLite、菜单退出和应用截图验收。
+- iOS 未签名 device IPA 已完成 ZIP、arm64、部署版本和 validate-product 结构检查。历史播放失败重试、代理复用、音频租约和释放回归已通过，真实签名设备仍待后续。
+- 最终本地源码和平台工件位于 Downloads/OpenLess-Phase4-2026-12-26，SHA256SUMS 已核验。
+
 # 待完成任务
 
 [进度与证据](PROGRESS.md)记录已完成工作。Phase 4 只保留下列未完成验收。
@@ -14,7 +22,7 @@
 
 ## Phase 4
 
-- 在真实 IDE、终端和 AI 客户端复核三端长提示词、自动回车前的选区与焦点。补纯 Wayland 与旧 Fcitx5 的验证（#1616 #1321 #1214）。Linux X11 和合成 GTK 路径的结果已列入[云端记录](PROGRESS.md#grok-build-云端验证)。
+- 继续补真实 IDE、终端和 AI 客户端的物理宿主验证，重点是纯 Wayland、GNOME/KDE Portal 和旧 Fcitx5（#1616 #1321 #1214）。Linux X11、合成 GTK 和 Ubuntu VM 结果已列入[云端记录](PROGRESS.md#grok-build-云端验证)。
 - 完成签名设备构建，使用相同设备、系统语言、键盘高度和输入法对照 Beta `2179aa270`，逐项核验候选、长按、连删、空格滑动和按键反馈。iPhone Duo 侧栏与键盘让位、连续输入、慢盘写入中强制退出后的恢复、键盘内存峰值、PiP 与后台音乐真机验收（#1667 #1680 #1705）。
 - iOS 钥匙串签名权限、首次解锁后后台访问、旧账户升级与真机重装验证。
 - Windows 实机复测主窗切换不打开胶囊、多屏缩放、悬浮窗点击区域及流光样式（#1703 #1696 #1657）。
