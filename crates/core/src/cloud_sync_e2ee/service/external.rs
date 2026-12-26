@@ -37,6 +37,7 @@ pub(super) struct Target {
     retry_at: Option<Instant>,
     failures: u32,
     observed_generation: Option<Revision>,
+    unsent_create: bool,
     poll_from: Instant,
 }
 
@@ -46,6 +47,14 @@ struct Review {
     version: String,
     digest: String,
     conflicts: Vec<ExternalConflict>,
+}
+
+struct StopRequest<'a>(&'a AtomicU64);
+
+impl Drop for StopRequest<'_> {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::AcqRel);
+    }
 }
 
 enum Command {
@@ -86,6 +95,7 @@ impl Target {
             review: None,
             failures: 0,
             observed_generation: None,
+            unsent_create: false,
             poll_from: Instant::now(),
             retry_at: None,
         }
@@ -141,6 +151,26 @@ impl EncryptedSyncService {
             .unwrap();
     }
 
+    #[cfg(test)]
+    pub(crate) async fn hold_external_for_test(&self, backoff: bool) -> impl Drop + '_ {
+        let mut runtime = self.0.runtime.lock().await;
+        let target = runtime.external.as_mut().unwrap();
+        target.binding.last_success = None;
+        target.retry_at = backoff.then(|| Instant::now() + Duration::from_secs(60));
+        runtime
+    }
+
+    #[cfg(test)]
+    pub(crate) async fn consume_foreground_for_test(&self) {
+        self.0.external_foreground.notified().await;
+        self.handle_external_foreground().await;
+    }
+
+    #[cfg(test)]
+    pub(crate) fn external_running_for_test(&self) -> bool {
+        self.check_external_running().is_ok()
+    }
+
     fn external_timing(&self) -> (Duration, Duration) {
         #[cfg(test)]
         if let Some(timing) = self.0.external_timing.get() {
@@ -150,9 +180,11 @@ impl EncryptedSyncService {
     }
 
     pub(crate) fn external_foreground(&self) {
-        let Ok(runtime) = self.0.runtime.try_lock() else {
-            return;
-        };
+        self.0.external_foreground.notify_one();
+    }
+
+    pub(super) async fn handle_external_foreground(&self) {
+        let mut runtime = self.0.runtime.lock().await;
         let Some(target) = runtime.external.as_ref() else {
             return;
         };
@@ -169,7 +201,7 @@ impl EncryptedSyncService {
                     now_ms().saturating_sub(crate::timestamps::epoch_millis(last)) >= 15_000
                 })
         {
-            self.0.wake.notify_one();
+            self.auto_external(&mut runtime).await;
         }
     }
 
@@ -350,7 +382,15 @@ impl EncryptedSyncService {
     }
 
     async fn external_command(&self, command: Command) -> SyncResult<ExternalSyncStatus> {
-        let mut runtime = self.0.runtime.try_lock().map_err(|_| error("busy"))?;
+        let stop = matches!(command, Command::Enable(false) | Command::Disconnect).then(|| {
+            self.0.external_stops.fetch_add(1, Ordering::AcqRel);
+            StopRequest(&self.0.external_stops)
+        });
+        let mut runtime = if stop.is_some() {
+            self.0.runtime.lock().await
+        } else {
+            self.0.runtime.try_lock().map_err(|_| error("busy"))?
+        };
         if self.0.shutdown.load(Ordering::Acquire) {
             return Err(error("cancelled"));
         }
@@ -394,6 +434,16 @@ impl EncryptedSyncService {
         if matches!(command, Command::Disconnect) {
             // Persist suspension before revoking the credential. A crash cannot restart a transfer.
             self.pause_target(target).await?;
+            if !target.unsent_create
+                && self
+                    .0
+                    .local
+                    .read::<transfer::Proposal>(&target.owner(), "pending")
+                    .await?
+                    .is_some()
+            {
+                return Err(error("outcome_unknown"));
+            }
             self.0
                 .local
                 .forget(&target.owner(), &target.binding.vault, &target.binding.key)
@@ -452,11 +502,18 @@ impl EncryptedSyncService {
         Ok(())
     }
 
-    pub(super) async fn auto_external(&self, runtime: &mut Runtime) {
-        if self.0.shutdown.load(Ordering::Acquire)
+    fn check_external_running(&self) -> SyncResult<()> {
+        if self.0.external_stops.load(Ordering::Acquire) != 0
+            || self.0.shutdown.load(Ordering::Acquire)
             || self.0.quarantined.load(Ordering::Acquire)
-            || runtime.settings.enabled
         {
+            return Err(error("cancelled"));
+        }
+        Ok(())
+    }
+
+    pub(super) async fn auto_external(&self, runtime: &mut Runtime) {
+        if self.check_external_running().is_err() || runtime.settings.enabled {
             return;
         }
         let Some(target) = runtime.external.as_mut() else {

@@ -157,3 +157,134 @@ async fn paused_observation_is_once_per_generation_and_preserves_unknown_put() {
     assert_eq!(dav.object.lock().unwrap().reads, reads);
     client.service.shutdown().await;
 }
+
+#[tokio::test]
+async fn foreground_survives_contention_and_rechecks_freshness_and_backoff() {
+    let server = Server::start().await;
+    let dav = Dav::start().await;
+    let client = Fixture::new(&server).await;
+    dav.join(&client).await;
+    let service = &client.service;
+    let reads = dav.object.lock().unwrap().reads;
+    let held = service.hold_external_for_test(false).await;
+    for _ in 0..10 {
+        service.external_foreground();
+    }
+    drop(held);
+    tokio::time::timeout(
+        Duration::from_secs(2),
+        service.consume_foreground_for_test(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(dav.object.lock().unwrap().reads, reads + 1);
+    tokio::select! {
+        biased;
+        _ = service.consume_foreground_for_test() => panic!("duplicate wake"),
+        _ = std::future::ready(()) => {}
+    }
+    service.external_foreground();
+    service.consume_foreground_for_test().await;
+    drop(service.hold_external_for_test(true).await);
+    service.external_foreground();
+    service.consume_foreground_for_test().await;
+    assert_eq!(dav.object.lock().unwrap().reads, reads + 1);
+}
+
+#[tokio::test]
+async fn queued_pause_and_disconnect_fence_writes_and_release_cancelled_waiters() {
+    let server = Server::start().await;
+    let dav = Dav::start().await;
+    let client = Fixture::new(&server).await;
+    dav.join(&client).await;
+    let service = &client.service;
+    let held = service.hold_external_for_test(false).await;
+    tokio::select! {
+        biased;
+        result = service.external_disconnect() => panic!("unexpected result {result:?}"),
+        _ = std::future::ready(()) => {}
+    }
+    assert!(service.external_running_for_test());
+    let pause = service.external_set_enabled(false);
+    let disconnect = service.external_disconnect();
+    tokio::pin!(pause, disconnect);
+    tokio::select! {
+        biased;
+        _ = &mut pause => panic!("pause did not queue"),
+        _ = &mut disconnect => panic!("disconnect did not queue"),
+        _ = std::future::ready(()) => {}
+    }
+    assert!(!service.external_running_for_test());
+    assert!(service.external_status().enabled);
+    client.data.edit("during-control-contention");
+    drop(held);
+    let paused = pause.await.unwrap();
+    assert!(!paused.enabled && paused.locked);
+    assert!(!service.external_running_for_test());
+    assert!(disconnect.await.unwrap().provider.is_none());
+    assert!(service.external_running_for_test());
+    assert_eq!(dav.writes(), (1, 1));
+}
+
+#[tokio::test]
+async fn disconnect_preserves_unconfirmed_receipt_until_exact_recovery() {
+    let server = Server::start().await;
+    let dav = Dav::start().await;
+    let client = Fixture::new(&server).await;
+    dav.join(&client).await;
+    client.data.edit("pending-receipt");
+    {
+        let mut object = dav.object.lock().unwrap();
+        object.lose_response = true;
+        object.fail_receipt = true;
+    }
+    let service = &client.service;
+    assert_eq!(
+        service.external_sync_now().await.unwrap_err().message,
+        "outcome_unknown"
+    );
+    assert_eq!(
+        service.external_disconnect().await.unwrap_err().message,
+        "outcome_unknown"
+    );
+    let status = service.external_status();
+    assert!(status.provider.is_some() && !status.enabled && status.locked);
+    service.external_set_enabled(true).await.unwrap();
+    let recovered = service
+        .external_unlock(PASSWORD.into(), false)
+        .await
+        .unwrap();
+    assert_eq!(recovered.revision.as_deref(), Some("2"));
+    assert!(service
+        .external_disconnect()
+        .await
+        .unwrap()
+        .provider
+        .is_none());
+    assert_eq!(dav.writes(), (2, 2));
+}
+
+#[tokio::test]
+async fn pause_queued_during_background_capture_prevents_the_put() {
+    let server = Server::start().await;
+    let dav = Dav::start().await;
+    let client = Fixture::new(&server).await;
+    dav.join(&client).await;
+    client.data.edit("not-yet-sent");
+    let service = &client.service;
+    let sync = service.run_auto_sync_for_test();
+    let pause = service.external_set_enabled(false);
+    tokio::pin!(sync, pause);
+    // Poll in order on this task so the loopback server cannot answer between polls.
+    tokio::select! {
+        biased;
+        _ = &mut sync => panic!("sync did not wait for I/O"),
+        _ = &mut pause => panic!("pause did not wait for sync"),
+        _ = std::future::ready(()) => {}
+    }
+    assert!(!service.external_running_for_test());
+    sync.await;
+    let status = pause.await.unwrap();
+    assert!(!status.enabled && status.locked);
+    assert_eq!(dav.writes(), (1, 1));
+}

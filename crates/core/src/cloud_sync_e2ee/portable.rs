@@ -32,7 +32,7 @@ pub(crate) struct Image {
 }
 
 // Zero explicitly means unknown. Never substitute the time of a sync request.
-#[derive(Clone, Default, Serialize, Deserialize)]
+#[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct Stamps(Vec<(DocumentKey, i64)>);
 
 impl Drop for Stamps {

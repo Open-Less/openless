@@ -215,6 +215,7 @@ impl EncryptedSyncService {
         // Pins and encrypted conflict backups survive a disconnect, writable journals do not.
         self.0.local.remove(&id, "observed").await?;
         if let Some(proposal) = initial {
+            target.unsent_create = true;
             self.0.local.write(&id, "pending", proposal).await?;
         } else {
             self.0.local.remove(&id, "pending").await?;
@@ -265,6 +266,7 @@ impl EncryptedSyncService {
     ) -> SyncResult<Option<Head>> {
         let id = target.owner();
         let bytes = proposal.bytes()?;
+        let recovering = current.is_some();
         if let Some(current) = current {
             match current {
                 Read::Found {
@@ -288,15 +290,22 @@ impl EncryptedSyncService {
                 _ => {}
             }
         }
-        if self.0.shutdown.load(Ordering::Acquire) {
-            return Err(error("cancelled"));
-        }
         // Only an initial create can commit the original snapshot after another edit.
         // That edit remains local and is merged against the created baseline afterwards.
         if proposal.expected.is_some() && self.0.data.generation()? != proposal.generation {
             self.0.local.remove(&id, "pending").await?;
             return Err(error("stale_review"));
         }
+        // Once dispatched, always finish the exact read-back before releasing the runtime.
+        if let Err(cancelled) = self.check_external_running() {
+            // A fresh update has never left this process. Keep initial creates and
+            // previously dispatched journals available for exact recovery.
+            if !recovering {
+                self.0.local.remove(&id, "pending").await?;
+            }
+            return Err(cancelled);
+        }
+        target.unsent_create = false;
         match target
             .store
             .write(proposal.expected.as_deref(), &bytes)

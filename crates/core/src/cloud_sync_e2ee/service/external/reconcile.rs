@@ -215,6 +215,9 @@ impl EncryptedSyncService {
         } else {
             None
         };
+        if pending.is_none() {
+            self.check_external_running()?;
+        }
         let current = target.store.read(known).await.map_err(transport_error)?;
         let mut head = if let Some(proposal) = pending {
             if approval.is_some() {
@@ -246,6 +249,7 @@ impl EncryptedSyncService {
         let mut approval = approval;
         // A contention retry must re-authenticate and recompute the merge. Never reuse a choice.
         for _ in 0..3 {
+            self.check_external_running()?;
             let local = match captured.take() {
                 Some(local) => local,
                 None => self.capture_external(target, baseline.as_ref()).await?,
@@ -315,14 +319,18 @@ impl EncryptedSyncService {
             let remote = head.image.checked()?;
             let scoped = self.reconcile_upload_style_references(&merged, &remote)?;
             let upload = self.prepare_upload(&scoped, remote.documents())?;
-            if same_documents(upload.documents(), remote.documents()) {
+            // Identical content may have been edited independently at different
+            // times. Preserve the newer stamp for the next offline peer.
+            let stamps = stamps.for_upload(upload.documents(), &head.image);
+            if same_documents(upload.documents(), remote.documents()) && stamps == head.image.stamps
+            {
                 return self.install_head(target, &head, generation).await;
             }
+            self.check_external_running()?;
             let identity = target.store.identity().to_owned();
             let key = target.key()?;
             let expected = head.version;
             let bytes = tokio::task::spawn_blocking(move || {
-                let stamps = stamps.for_upload(upload.documents(), &head.image);
                 let next = portable::next(&head.image, upload.documents().clone(), stamps)?;
                 portable::seal(&identity, &next, &key)
             })

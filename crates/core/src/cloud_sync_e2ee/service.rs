@@ -185,6 +185,8 @@ struct Shared {
     external_timing: std::sync::OnceLock<(Duration, Duration)>,
     sequence: AtomicU64,
     wake: tokio::sync::Notify,
+    external_foreground: tokio::sync::Notify,
+    external_stops: AtomicU64,
     external_schedule: tokio::sync::Notify,
     #[cfg(test)]
     runtime_release_count: AtomicU64,
@@ -230,6 +232,8 @@ impl EncryptedSyncService {
             external_timing: std::sync::OnceLock::new(),
             sequence: AtomicU64::new(0),
             wake: tokio::sync::Notify::new(),
+            external_foreground: tokio::sync::Notify::new(),
+            external_stops: AtomicU64::new(0),
             external_schedule: tokio::sync::Notify::new(),
             #[cfg(test)]
             runtime_release_count: AtomicU64::new(0),

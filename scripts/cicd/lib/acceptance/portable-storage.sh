@@ -21,7 +21,9 @@ azure_key=$(openssl rand -base64 48)
 export AZURITE_ACCOUNTS="olsync:$azure_key"
 export AZURE_CONFIG_DIR="$root/azure-cli" AZURE_CORE_COLLECT_TELEMETRY=false
 export AWS_EC2_METADATA_DISABLED=true AWS_MAX_ATTEMPTS=2
-s3_image=quay.io/minio/minio:RELEASE.2025-09-07T16-13-09Z
+# The upstream Quay repository no longer permits anonymous pulls. Pin the
+# published community build by manifest digest on this disposable runner.
+s3_image=docker.io/pgsty/minio:RELEASE.2026-08-04T00-00-00Z@sha256:b6bfe7239bfc83fb90d31612d9704d86039dd714f7904b3f1ad68f211e602372
 blob_image=mcr.microsoft.com/azure-storage/azurite:3.35.0
 docker run --rm -d --name "$s3_name" -p 127.0.0.1::9000 -e MINIO_ROOT_USER -e MINIO_ROOT_PASSWORD \
   "$s3_image" server /data >"$root/s3.id" &

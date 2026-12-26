@@ -178,6 +178,10 @@ impl EncryptedSyncService {
                 let mut forced = tokio::select! {
                     changed = changes.changed() => { if changed.is_err() { break; } false },
                     _ = service.0.wake.notified() => true,
+                    _ = service.0.external_foreground.notified() => {
+                        service.handle_external_foreground().await;
+                        continue;
+                    },
                     _ = service.0.external_schedule.notified() => {
                         if service.0.shutdown.load(Ordering::Acquire) { break; }
                         continue;

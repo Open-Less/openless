@@ -132,6 +132,7 @@ impl CredentialStore for Vault {
 
 struct Data {
     identity: Option<SourceDevice>,
+    commit_time: Mutex<Option<(Revision, i64)>>,
     documents: Mutex<DocumentSet>,
     baseline: Mutex<Option<ValidatedSyncDocuments>>,
     generation: AtomicU64,
@@ -184,6 +185,7 @@ impl Data {
         });
         Arc::new(Self {
             identity: None,
+            commit_time: Mutex::new(None),
             documents: Mutex::new(set),
             baseline: Mutex::new(None),
             generation: AtomicU64::new(1),
@@ -218,6 +220,14 @@ impl Data {
     }
 }
 impl SyncServiceData for Data {
+    fn user_commit_ms(&self, generation: Revision) -> Option<i64> {
+        self.commit_time
+            .lock()
+            .unwrap()
+            .filter(|(observed, _)| *observed == generation)
+            .map(|(_, time)| time)
+    }
+
     fn export(&self, _scope: SyncScope) -> BoxFuture<'_, SyncResult<ExportedDocuments>> {
         Box::pin(async move {
             self.export_attempts.fetch_add(1, Ordering::AcqRel);

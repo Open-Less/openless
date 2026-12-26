@@ -347,6 +347,49 @@ async fn separate_edits_converge_and_lost_put_response_does_not_duplicate_a_writ
 }
 
 #[tokio::test]
+async fn later_identical_edit_keeps_its_time_for_a_third_offline_peer() {
+    let server = Server::start().await;
+    let dav = Dav::start().await;
+    let early = Fixture::new(&server).await;
+    let late = Fixture::with_device(&server, false, Some(PEER)).await;
+    let offline =
+        Fixture::with_device(&server, false, Some("33333333-3333-4333-8333-333333333333")).await;
+    dav.join(&early).await;
+    for peer in [&late, &offline] {
+        let ticket = dav.join(peer).await.review.unwrap();
+        peer.service
+            .external_resolve(ticket, ExternalChoice::Remote)
+            .await
+            .unwrap();
+    }
+    assert_eq!(dav.writes(), (1, 1));
+    for (peer, text, ms) in [
+        (&early, "same-layout", 10_000),
+        (&offline, "older-offline-layout", 20_000),
+        (&late, "same-layout", 30_000),
+    ] {
+        peer.data.edit(text);
+        let generation = peer.data.generation().unwrap();
+        *peer.data.commit_time.lock().unwrap() = Some((generation, ms));
+    }
+    early.service.external_sync_now().await.unwrap();
+    assert_eq!(dav.writes(), (2, 2));
+    late.service.external_sync_now().await.unwrap();
+    assert_eq!(
+        dav.writes(),
+        (3, 3),
+        "the newer stamp alone must advance the head"
+    );
+    let status = offline.service.external_sync_now().await.unwrap();
+    assert!(status.review.is_none() && status.error.is_none());
+    assert_eq!(preference(&offline, "futureLayout"), json!("same-layout"));
+    for peer in [&early, &offline, &late] {
+        peer.service.external_sync_now().await.unwrap();
+    }
+    assert_eq!(dav.writes(), (3, 3), "matching clocks must not ping-pong");
+}
+
+#[tokio::test]
 async fn paused_target_survives_restart_and_disconnect_preserves_remote_bytes() {
     let server = Server::start().await;
     let dav = Dav::start().await;
