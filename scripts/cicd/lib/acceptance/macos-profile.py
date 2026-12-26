@@ -1,0 +1,118 @@
+"""Verify the installed DMG on fresh and synthetic Beta.2 profiles on a disposable Mac."""
+from contextlib import closing
+from datetime import datetime, timezone
+import json
+import os
+from pathlib import Path
+import sqlite3
+import subprocess
+import sys
+import time
+import wave
+
+
+ENDPOINT = Path("/tmp/com_openless_app_si.sock")
+SESSION = "bae4f876-c76e-4ce3-9aed-fb105f81ca05"
+MIGRATIONS = Path(__file__).resolve().parents[4] / "crates/core/src/store/migrations"
+
+
+def seed(database):
+    # Compare against the migration files in the released Beta.2 source at 2179aa270.
+    scripts = [
+        ("0001_init.sql", "965c3a065c5098a912d2f877d6b7770d2c20202a"),
+        ("0002_source.sql", "8ef7166147ee1d915fa4877a93748f5161b44861"),
+    ]
+    now = datetime.now(timezone.utc)
+    stamp = int(now.timestamp() * 1000)
+    prefs = {"audioCueOnRecord": False, "futureFlag": {"nested": [1, 2, 3]}}
+    entry = dict(id=SESSION, createdAt=now.isoformat(), source="voice",
+                 rawTranscript="升级校验", finalText="升级校验 🎙️", mode="light",
+                 insertStatus="inserted", hasAudioRecording=True, durationMs=1000)
+    word = dict(id="beta-word", phrase="OpenLess", enabled=True, hits=7,
+                note="保留词典", createdAt=now.isoformat())
+    recording = database.parent / "recordings" / f"{SESSION}.wav"
+    recording.parent.mkdir(parents=True)
+    with wave.open(str(recording), "wb") as audio:
+        audio.setparams((1, 2, 16000, 0, "NONE", "not compressed"))
+        audio.writeframes(bytes(32000))
+    with closing(sqlite3.connect(database)) as db, db:
+        for version, (file, blob) in enumerate(scripts, 1):
+            path = MIGRATIONS / file
+            assert subprocess.check_output(["git", "hash-object", path], text=True).strip() == blob
+            db.executescript(path.read_text())
+            db.execute("INSERT INTO schema_migration VALUES(?, ?, ?)", (version, stamp, "2.0.5-Beta.2"))
+        db.execute("PRAGMA user_version = 2")
+        db.execute("INSERT INTO store_document VALUES('preferences.json', ?, 1, ?)",
+                   (json.dumps(prefs), stamp))
+        db.execute("INSERT INTO history_session VALUES(?, 0, ?, ?, 'voice', NULL, 1, 1000, ?)",
+                   (SESSION, entry["createdAt"], stamp, json.dumps(entry)))
+        db.execute("INSERT INTO dictionary_entry VALUES(?, 0, ?, ?, 1, 7, ?, ?, ?)",
+                   (word["id"], word["phrase"], word["phrase"].lower(), word["note"],
+                    word["createdAt"], json.dumps(word)))
+    return prefs, entry, word, recording, recording.read_bytes()
+
+
+def verify_preserved(db, fixture):
+    prefs, entry, word, recording, original = fixture
+    for expected, query in [
+        (prefs, "SELECT payload FROM store_document WHERE name='preferences.json'"),
+        (entry, "SELECT payload FROM history_session WHERE id=?"),
+        (word, "SELECT payload FROM dictionary_entry WHERE id=?"),
+    ]:
+        stored = json.loads(db.execute(query, (expected["id"],) if "id" in expected else ()).fetchone()[0])
+        for key, value in expected.items():
+            assert stored[key] == value, f"upgrade changed {key}"
+    assert recording.read_bytes() == original, "recording changed during upgrade"
+
+
+def launch(executable, home, database):
+    env = dict(os.environ, HOME=str(home))
+    assert not ENDPOINT.exists(), "unexpected existing single-instance endpoint"
+    process = subprocess.Popen([executable], env=env, stdout=subprocess.DEVNULL)
+    try:
+        deadline = time.monotonic() + 35
+        while True:
+            if process.poll() is not None or time.monotonic() > deadline:
+                raise RuntimeError("installed application did not open the expected database and socket")
+            if database.is_file() and ENDPOINT.is_socket() and subprocess.run(
+                ["lsof", "-nP", "-a", "-p", str(process.pid), str(database)],
+                stdout=subprocess.DEVNULL, timeout=5,
+            ).returncode == 0:
+                break
+            time.sleep(0.2)
+        owner = ENDPOINT.stat().st_ino
+        time.sleep(2)
+        for _ in range(5):
+            subprocess.run([executable, "--cancel-dictation"], env=env, check=True, timeout=10)
+            assert process.poll() is None, "the owning process exited during intent transfer"
+            assert ENDPOINT.stat().st_ino == owner, "intent replaced the owning instance"
+    finally:
+        if process.poll() is None:
+            process.terminate()
+            process.wait(timeout=10)
+    if ENDPOINT.exists():
+        assert ENDPOINT.is_socket() and ENDPOINT.stat().st_ino == owner
+        ENDPOINT.unlink()
+
+
+def main(executable, root):
+    assert __debug__, "acceptance requires Python assertions"
+    for profile in ("fresh", "beta2"):
+        home = root / profile
+        home.mkdir(mode=0o700)
+        database = home / "Library/Application Support/OpenLess/openless.sqlite3"
+        fixture = seed(database) if profile == "beta2" else None
+        for turn in range(2):
+            launch(executable, home, database)
+            with closing(sqlite3.connect(database.as_uri() + "?mode=ro", uri=True)) as db:
+                assert db.execute("PRAGMA integrity_check").fetchone() == ("ok",)
+                assert not db.execute("PRAGMA foreign_key_check").fetchall()
+                if fixture:
+                    verify_preserved(db, fixture)
+            print(f"PASS: installed DMG {profile} launch {turn + 1}, five single-instance cancellations, intact SQLite")
+        if fixture:
+            print("PASS: synthetic Beta.2 history, preferences, dictionary and recording preserved")
+
+
+if __name__ == "__main__":
+    main(sys.argv[1], Path(sys.argv[2]))
