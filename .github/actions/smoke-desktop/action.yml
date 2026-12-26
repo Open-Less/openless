@@ -73,6 +73,7 @@ runs:
         export OPENLESS_DATA_DIR=$(mktemp -d)
         export APP="$RUNNER_TEMP/installed/usr/bin/openless"
         dbus-run-session -- xvfb-run -a bash -euo pipefail <<'SH'
+        source "$GITHUB_WORKSPACE/platforms/linux/scripts/x11-fixture-windows.sh"
         gdbus call --session --dest org.a11y.Bus --object-path /org/a11y/bus \
           --method org.freedesktop.DBus.Properties.Set org.a11y.Status IsEnabled '<true>'
         openbox >/dev/null 2>&1 &
@@ -87,7 +88,7 @@ runs:
           sleep 0.4
         done
         python3 -c 'import json; s=json.load(open("status.json")); assert s["ok"] and not s["headless"]'
-        window=$(timeout 30 xdotool search --sync --onlyvisible --name '^OpenLess$' | head -1)
+        window=$(mapped_client 'OpenLess' 30)
         capture() {
           import -window "$window" -resize '1200x900>' "$RUNNER_TEMP/native-$1.png"
         }
@@ -164,10 +165,10 @@ runs:
         xdotool key alt+F4
         sleep 1
         kill -0 "$app"
-        if xdotool search --onlyvisible --name '^OpenLess$'; then echo 'Window still visible after close'; exit 1; fi
+        assert_main_hidden
         "$APP" ctl status --json
         timeout 10 "$APP" --frontend=auto
-        window=$(timeout 15 xdotool search --sync --onlyvisible --name '^OpenLess$' | head -1)
+        window=$(mapped_client 'OpenLess' 15)
         sleep 0.5
         capture reopened
         kill -0 "$app"
@@ -181,7 +182,7 @@ runs:
         LANGUAGE=zh_CN "$APP" >/tmp/openless-native-zh.log 2>&1 &
         app=$!
         trap 'cat /tmp/openless-native-zh.log' EXIT
-        window=$(timeout 30 xdotool search --sync --onlyvisible --name '^OpenLess$' | head -1)
+        window=$(mapped_client 'OpenLess' 30)
         xdotool windowactivate --sync "$window"
         xdotool windowsize "$window" 990 760
         sleep 1

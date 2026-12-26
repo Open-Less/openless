@@ -7,9 +7,10 @@ if (( $# != 1 )); then
   exit 2
 fi
 app=$(realpath "$1")
+window_helpers=$(realpath "$(dirname "$0")/x11-fixture-windows.sh")
 history_surface=$(realpath "$(dirname "$0")/check-history-surface.py")
 test -x "$app"
-for tool in dbus-daemon dbus-run-session xvfb-run openbox xdotool xprop xclip xmessage gnome-keyring-daemon \
+for tool in dbus-daemon dbus-run-session xvfb-run openbox xdotool xprop xwininfo xclip xmessage gnome-keyring-daemon \
     pulseaudio pactl pacat gdbus python3; do
   command -v "$tool" >/dev/null || { echo "Missing $tool" >&2; exit 2; }
 done
@@ -21,11 +22,13 @@ env -i HOME="$sandbox" XDG_RUNTIME_DIR="$sandbox" PATH="$PATH" LANG=C.UTF-8 \
   ALSA_CONFIG_PATH=/dev/null NO_PROXY=127.0.0.1 HTTPS_PROXY=http://127.0.0.1:1 \
   HTTP_PROXY=http://127.0.0.1:1 \
   timeout 100 dbus-run-session -- xvfb-run -a -s '-screen 0 1440x990x24' \
-  bash -euo pipefail -s -- "$app" "$history_surface" "${OPENLESS_HISTORY_EVIDENCE:-}" <<'SESSION'
+  bash -euo pipefail -s -- "$app" "$history_surface" "${OPENLESS_HISTORY_EVIDENCE:-}" "$window_helpers" <<'SESSION'
 cd "$HOME"
 app=$1
 history_surface=$2
 evidence=$3
+source "$4"
+trap 'printf "Dictation fixture failed at session line %d (exit %d)\n" "$LINENO" "$?" >&2' ERR
 cleanup() {
   if (( $? )); then
     if [[ -n "$evidence" && -n "${main:-}" ]]; then
@@ -310,7 +313,9 @@ for i, entry in enumerate(reversed(entries), 1):
 CHECK
 }
 
-editor=$(timeout 5 xdotool search --sync --onlyvisible --name '^OpenLess input fixture$' | head -1)
+editor=$(mapped_client 'OpenLess input fixture' 5)
+second=$(mapped_client 'OpenLess secondary fixture' 5)
+test "$second" != "$editor"
 focus_editor() {
   timeout 5 xdotool windowactivate --sync "$editor"
   for i in {1..50}; do
@@ -332,7 +337,7 @@ focus_editor "initial map"
 # Leave History open behind the editor for the entire run. Neither a new
 # navigation nor a foreground transition should be needed to see a commit.
 timeout 6 "$app" --frontend=auto
-main=$(timeout 15 xdotool search --sync --onlyvisible --name '^OpenLess$' | head -1)
+main=$(mapped_client 'OpenLess' 15)
 timeout 5 xdotool windowactivate --sync "$main"
 xdotool windowmove "$main" 16 40 windowsize "$main" 1240 850
 xdotool windowmove "$editor" 802 270 windowsize "$editor" 610 480
@@ -402,8 +407,7 @@ done
 # When a passive grab masks focus events, even an X client without
 # accessibility support must invalidate the original field.
 xmessage -title "OpenLess X11 fixture" "Window without AT-SPI" >/dev/null 2>&1 &
-other=$(timeout 5 xdotool search --sync --onlyvisible --name '^OpenLess X11 fixture$' | head -1)
-second=$(timeout 5 xdotool search --sync --onlyvisible --name '^OpenLess secondary fixture$' | head -1)
+other=$(mapped_client 'OpenLess X11 fixture' 5)
 call update_setting_fields <<<'{"edits":{"/hotkey/mode":"hold","/dictationHotkey":{"primary":"F9","modifiers":[]}}}' >/dev/null
 timeout 5 xdotool windowactivate --sync "$editor"
 for round in 6 7; do
