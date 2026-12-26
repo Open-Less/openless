@@ -206,6 +206,7 @@ answers = [
     + "\n保留上面的缩进和标识符，最后一行到此结束 🚀。",
     "切回原窗口也不能沿用旧目标。",
     "不得送到刚切换的窗口。",
+    "输入 foo_bar/src.ts",
 ]
 for i, answer in enumerate(answers, 1):
     Path(f"answer{i}").write_text(answer)
@@ -426,6 +427,48 @@ for round in 6 7; do
   test ! -e misdirected
   test "$(cat requests)" = "$round"
 done
+# Refuse only history writes in this private fixture. The eighth recording loses
+# its destination as well. Its two copies must still reach the real clipboard.
+archive_fixture() {
+  python3 - "$1" <<'ARCHIVE'
+from contextlib import closing
+from pathlib import Path
+import sqlite3, sys
+
+database = Path.home() / "data" / "openless.sqlite3"
+assert database.is_file() and database.resolve() == database
+with closing(sqlite3.connect(database.as_uri() + "?mode=rw", uri=True)) as db, db:
+    assert db.execute("SELECT count(*) FROM history_session").fetchone() == (7,)
+    for operation in ("INSERT", "UPDATE"):
+        name = f"fixture_reject_{operation}"
+        if sys.argv[1] == "refuse":
+            db.execute(f"""CREATE TRIGGER {name} BEFORE {operation} ON history_session
+                           BEGIN SELECT RAISE(ABORT, 'fixture archive unavailable'); END""")
+        else:
+            assert sys.argv[1] == "restore"
+            db.execute(f"DROP TRIGGER {name}")
+ARCHIVE
+}
+call update_setting_fields <<<'{"edits":{"/chineseScriptPreference":"traditional"}}' >/dev/null
+archive_fixture refuse
+focus_editor "archive fault"
+xdotool keydown F9
+wait_phase Recording
+timeout 5 xdotool windowactivate --sync "$second"
+sleep .55
+xdotool keyup F9
+wait_phase Idle
+test "$(cat requests)" = 8
+test "$(xclip -o -selection clipboard)" = "clipboard sentinel"
+cmp expected5 editor
+test ! -e misdirected
+timeout 5 xdotool windowactivate --sync "$main"
+python3 "$history_surface" "$pid" recovery
+if [[ -n "$evidence" ]]; then
+  import -window "$main" "$evidence/native-history-recovery.png"
+fi
+archive_fixture restore
+check_history 7
 call disable_linux_text_access <<<'{}' >access.json
 check_text_access disabled
 timeout 6 "$app" ctl quit

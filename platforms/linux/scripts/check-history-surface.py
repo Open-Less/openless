@@ -1,4 +1,5 @@
-"""Read just the visible OpenLess frame on the dictation fixture's private bus."""
+"""Drive just the visible OpenLess frame on the dictation fixture's private bus."""
+import subprocess
 import sys
 import time
 from pathlib import Path
@@ -51,6 +52,41 @@ def has_record(items, summary):
         except NotImplementedError:
             continue
     return False
+
+
+def wait_for(label, accepts):
+    limit = time.monotonic() + 6
+    while time.monotonic() < limit:
+        try:
+            for name, item in visible_items():
+                if accepts(name):
+                    return item
+        except (GLib.Error, RuntimeError, IndexError):
+            pass
+        time.sleep(0.05)
+    raise AssertionError(f"Missing visible recovery control or feedback: {label}")
+
+
+def check_recovery():
+    bell = wait_for("unread inbox", lambda name: name.startswith("Notifications ("))
+    assert bell.queryAction().doAction(0)
+    for label, value in [
+        ("Copy result", "輸入 foo_bar/src.ts"),
+        ("Copy original", Path("answer8").read_text()),
+        ("Copy result", "輸入 foo_bar/src.ts"),
+    ]:
+        button = wait_for(label, lambda name: name == label)
+        assert button.queryAction().doAction(0)
+        feedback = f"{label} · Copied"
+        wait_for(feedback, lambda name: name == feedback)
+        pasted = subprocess.check_output(["xclip", "-o", "-selection", "clipboard"], timeout=3)
+        assert pasted == value.encode(), f"Incorrect clipboard after {label}"
+        print(f"PASS actual inbox action: {label}, visible confirmation and exact X11 clipboard")
+
+
+if mode == "recovery":
+    check_recovery()
+    sys.exit(0)
 
 
 skipped = False
