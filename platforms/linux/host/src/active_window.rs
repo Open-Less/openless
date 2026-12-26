@@ -380,7 +380,8 @@ pub(crate) fn x11_keyboard_owner() -> Option<u32> {
         if reply.bytes_after != 0 || reply.value_len != 1 {
             return None;
         }
-        reply.value32()?.next()
+        let mut values = reply.value32()?;
+        values.next()
     };
     let active = || read(root, b"_NET_ACTIVE_WINDOW", AtomEnum::WINDOW);
     let keyboard = || Some(conn.get_input_focus().ok()?.reply().ok()?.focus);
