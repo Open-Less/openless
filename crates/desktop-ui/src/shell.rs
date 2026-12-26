@@ -318,6 +318,7 @@ impl Workspace {
             return;
         }
         self.check_date(cx);
+        self.desktop.core.cloud_sync_external_foreground();
         if matches!(self.page, Page::Overview | Page::History | Page::QuickNote) {
             self.reconcile_history(cx);
         }

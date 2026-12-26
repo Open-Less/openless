@@ -1880,4 +1880,103 @@ nonisolated final class ApplicationUseCasesTests: XCTestCase {
     XCTAssertFalse(disconnected.isConfigured)
     XCTAssertNil(cache.cached)
   }
+
+  func testExternalSyncPerItemConflictResolutionPayloadAndStaleGuards() async throws {
+    let core = MockCoreControlPort()
+    let cache = MockAccountIdentityCachePort()
+    let useCase = AccountSyncUseCase(core: core, cache: cache)
+
+    let conflictsPayload: [[String: Any]] = [
+      [
+        "id": "opaque-item-1",
+        "kind": "dictionary",
+        "reason": "both_modified",
+        "sensitive": false,
+        "localMs": 1_709_164_800_000,
+        "remoteMs": 1_709_251_200_000,
+      ],
+      [
+        "id": "opaque-item-2",
+        "kind": "provider_credentials",
+        "reason": "delete_modify",
+        "sensitive": true,
+        "localMs": NSNull(),
+        "remoteMs": NSNull(),
+      ],
+    ]
+    var statusPayload: [String: Any] = [
+      "provider": "s3",
+      "enabled": true,
+      "busy": false,
+      "locked": false,
+      "remembered": false,
+      "lastSuccess": NSNull(),
+      "error": NSNull(),
+      "review": "review-items-token",
+      "revision": "etag-9",
+      "conflicts": conflictsPayload,
+    ]
+    var capturedResolvePayload: [String: Any]?
+    var resolveCount = 0
+
+    core.handlers["cloudSyncExternalStatus"] = { _ in
+      try JSONSerialization.data(withJSONObject: statusPayload)
+    }
+    core.handlers["cloudSyncExternalResolve"] = { payload in
+      resolveCount += 1
+      capturedResolvePayload = payload
+      statusPayload["review"] = NSNull()
+      statusPayload["conflicts"] = []
+      statusPayload["lastSuccess"] = "2026-12-27T01:00:00Z"
+      return try JSONSerialization.data(withJSONObject: statusPayload)
+    }
+
+    await useCase.loadExternalStatus()
+    XCTAssertEqual(useCase.externalStatus?.conflicts.count, 2)
+
+    // Legacy single-choice API is rejected when per-item conflicts exist.
+    do {
+      _ = try await useCase.resolveExternalConflict(review: "review-items-token", choice: .local)
+      XCTFail("Expected stale_review when calling single-choice resolve with item conflicts")
+    } catch let error as CoreBridgeError {
+      XCTAssertEqual(error.code, "stale_review")
+    }
+
+    // Incomplete selection is rejected before sending over the bridge.
+    do {
+      _ = try await useCase.resolveExternalConflictItems(
+        review: "review-items-token",
+        choices: ["opaque-item-1": .local]
+      )
+      XCTFail("Expected sync_conflict_choice_required")
+    } catch let error as CoreBridgeError {
+      XCTAssertEqual(error.code, "sync_conflict_choice_required")
+    }
+
+    // Stale review token is rejected before sending over the bridge.
+    do {
+      _ = try await useCase.resolveExternalConflictItems(
+        review: "review-stale-token",
+        choices: ["opaque-item-1": .local, "opaque-item-2": .remote]
+      )
+      XCTFail("Expected stale_review")
+    } catch let error as CoreBridgeError {
+      XCTAssertEqual(error.code, "stale_review")
+    }
+    XCTAssertEqual(resolveCount, 0)
+
+    // Mixed per-item resolution sends { review, choices } with NO `choice` key.
+    let resolved = try await useCase.resolveExternalConflictItems(
+      review: "review-items-token",
+      choices: ["opaque-item-1": .local, "opaque-item-2": .remote]
+    )
+    XCTAssertFalse(resolved.needsReview)
+    XCTAssertEqual(resolved.conflicts, [])
+    XCTAssertEqual(resolveCount, 1)
+    let payload = try XCTUnwrap(capturedResolvePayload)
+    XCTAssertEqual(payload["review"] as? String, "review-items-token")
+    XCTAssertNil(payload["choice"])
+    let choices = try XCTUnwrap(payload["choices"] as? [String: String])
+    XCTAssertEqual(choices, ["opaque-item-1": "local", "opaque-item-2": "remote"])
+  }
 }
