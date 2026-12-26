@@ -223,6 +223,27 @@ class ImeLiveSessionTest {
             stale.model.input("x");stale.await{it.first=="x"};stale.model.chooseSuggestion(row);stale.model.input("y");stale.await{it.first=="xy"};assertEquals(0,stale.editor.writes)
         }finally{stale.model.close()}
     }
+    @Test fun toolWubiCanChooseBeyondFirstPageWithoutWritingHost() {
+        for ((scheme, code) in listOf("wubi86" to "trnt", "wubi98" to "trny")) {
+            val decoder = ImeLiveRimeDecoder(RuntimeEnvironment.getApplication(), scheme = scheme,
+                toolEditor = true, initialize = { error("unexpected legacy init") },
+                executor = java.util.concurrent.Executor { it.run() })
+            val h = Harness(pro = """{"scheme":"$scheme","tool_editor":true}""", toolDecoder = decoder)
+            try {
+                h.model.input(code)
+                val first = h.await { it.first == code && it.second.any { r -> r.text == "我" } }
+                h.model.choose(first.second.first { it.text == "我" })
+                h.await { it.first == "我" }
+                h.model.input("w")
+                val next = h.await { it.first == "我w" && it.second.count { r -> r.id.startsWith("segment:") } > 12 }
+                val row = next.second.filter { it.id.startsWith("segment:") }[12]
+                h.model.choose(row)
+                h.await { it.first == "我" + row.text }
+                assertEquals(0, h.editor.writes)
+            } finally { h.model.close().get(5, TimeUnit.SECONDS) }
+        }
+    }
+
     @Test fun twentyWubiBothSchemesPreviewCommitAckPredictionDismissAndUnknown() {
         for (scheme in listOf("wubi86", "wubi98")) {
             val h=Harness(pro="{\"scheme\":\"$scheme\",\"fuzzy\":1023,\"t9\":true}")
@@ -834,7 +855,7 @@ class ImeLiveSessionTest {
         hostScene: String? = null, pinyinRecall: ((String) -> List<String>)? = null, nativePack: ByteArray? = null,
         afterNativeQuery: (String) -> Unit = {}, contextRank: (List<String>) -> List<String> = { it },
         published: CompletableFuture<List<String>>? = null, allowContext: Boolean = false, idiomLexiconMode: Boolean = false,
-        pageFixture: ((Int) -> CompletableFuture<ImeDecodedPage>)? = null) {
+        toolDecoder: ImeLiveDecoder? = null, pageFixture: ((Int) -> CompletableFuture<ImeDecodedPage>)? = null) {
         val scenes = java.util.Collections.synchronizedList(mutableListOf<String>())
         val studioViews=LinkedBlockingQueue<ImeStudioState>()
         fun awaitStudio(predicate:(ImeStudioState)->Boolean):ImeStudioState{var last:ImeStudioState?=null;val until=System.nanoTime()+TimeUnit.SECONDS.toNanos(5);while(System.nanoTime()<until){val state=studioViews.poll(100,TimeUnit.MILLISECONDS)?:continue;last=state;if(predicate(state))return state};error("studio timeout; last=$last")}
@@ -890,7 +911,7 @@ class ImeLiveSessionTest {
                 if (op == "dispatch" && payload.contains("query_native_candidates")) afterNativeQuery(reply)
                 if (op == "dispatch" && payload.contains("calibrate_touch") && reply.contains("touch_calibrated")) acceptedCalibration.incrementAndGet()
             }
-        },editor,object:ImeLiveDecoder{
+        },editor,toolDecoder ?: object:ImeLiveDecoder{
             override val predictionsEnabled = predictions
             override fun recordPair(previous: String, word: String) { pairs.add(previous to word) }
             override val fullPinyinRecall = pinyinRecall != null || nativePack != null || idiomLexiconMode

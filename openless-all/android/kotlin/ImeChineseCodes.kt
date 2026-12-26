@@ -61,8 +61,10 @@ internal class ImeChineseIndex(private val mode: String, open: (String) -> Input
                 if (fields.size >= 2 && !line.startsWith('#')) accept(fields[0], fields[1], fields.getOrNull(2)?.toLongOrNull() ?: 0L)
             } }
         }
-        if (mode == "wubi") {
-            read("wubi86.dict.yaml") { text, code, weight -> if (code.length in 1..4) add(code, text, weight) }
+        if (isWubi()) {
+            read(if (mode == "wubi98") "wubi98.dict.yaml" else "wubi86.dict.yaml") { text, code, weight ->
+                if (code.length in 1..4) add(code, text, weight)
+            }
         } else {
             val sounds = mutableMapOf<Char, MutableList<String>>()
             read("ice_8105.dict.yaml") { text, py, weight ->
@@ -107,12 +109,13 @@ internal class ImeChineseIndex(private val mode: String, open: (String) -> Input
     }
 
     internal companion object { const val LIMIT = 96 }
+    private fun isWubi() = mode == "wubi" || mode == "wubi86" || mode == "wubi98"
     private fun rankedWords(raw: String): List<Word> {
         val parts = raw.split('\'', ' ').filter(String::isNotEmpty)
         val code = parts.joinToString("")
         if (code.isEmpty()) return emptyList()
         fun best(words: List<Word>) = words.sortedByDescending { it.weight }.distinctBy { it.text }.take(LIMIT)
-        if (mode == "wubi" && 'z' in code) {
+        if (isWubi() && 'z' in code) {
             val prefix = code.substringBefore('z')
             val matches = entries.tailMap(prefix).asSequence().takeWhile { it.key.startsWith(prefix) }
                 .filter { (key, _) -> key.length == code.length && code.indices.all { code[it] == 'z' || code[it] == key[it] } }

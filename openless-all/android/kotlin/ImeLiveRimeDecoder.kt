@@ -17,6 +17,7 @@ class ImeLiveRimeDecoder(context: Context, private val pinyin: Boolean = true, p
     override val fullPinyinRecall: Boolean = pinyin && scheme == "full",
     private val executor: Executor = RimeTaskQueue.executor,
     private val allowSavedPhrases: Boolean = false,
+    private val toolEditor: Boolean = false,
 ) : ImeLiveDecoder {
     private val app = context.applicationContext
     private val fuzzyPrefs by lazy { app.getSharedPreferences("openless_ime_ui", Context.MODE_PRIVATE) }
@@ -105,6 +106,7 @@ class ImeLiveRimeDecoder(context: Context, private val pinyin: Boolean = true, p
     private var sessionGeneration = -1L
     private var supportsSetSpelling = true
     private val isWubi = scheme == "wubi86" || scheme == "wubi98"
+    private val wubiIndex by lazy { ImeChineseIndex(scheme) { app.assets.open(it) } }
     private val contextRefreshPending = AtomicBoolean(false)
     @Volatile private var contextRefreshAfter = 0L
     @Volatile private var contextWords = emptyMap<String,List<String>>()
@@ -208,6 +210,28 @@ class ImeLiveRimeDecoder(context: Context, private val pinyin: Boolean = true, p
                     try {
                         fun superseded() = job.epoch != spellingEpoch.get() || closed.get() || pending.get() != null
                         if (superseded()) continue
+                        // Tool editors use the packaged Wubi table directly. The
+                        // pinyin bridge has no Wubi session or candidate handles.
+                        if (isWubi) {
+                            val words = wubiIndex.decode(job.raw).words
+                            if (superseded()) continue
+                            val offset = job.offset.coerceIn(0, words.size)
+                            // Tool drafts publish one bounded segment list and have no page loader.
+                            val count = when {
+                                job.onPage != null -> PAGE_CANDIDATES
+                                toolEditor -> ImeChineseIndex.LIMIT
+                                else -> FIRST_SCREEN_CANDIDATES
+                            }
+                            val page = words.drop(offset).take(count)
+                            val next = (offset + page.size).takeIf { it < words.size }
+                            if (job.onPage == null && !job.prefixOnly && !job.correction && !job.glide) {
+                                menu = Menu(job.raw, job.raw, emptyMap(), words.toSet(), next)
+                                hints = words.associate { "${job.raw}\u0000$it" to "〔${job.raw}〕" }
+                            }
+                            job.onPage?.invoke(ImeDecodedPage(page, emptyMap(), next))
+                            job.future.complete(page)
+                            continue
+                        }
                         // Maintenance invalidates native sessions by bumping generation.
                         // Avoid re-entering synchronized init/preferences on every probe.
                         if (sessionGeneration != generation()) session = ""
@@ -217,8 +241,8 @@ class ImeLiveRimeDecoder(context: Context, private val pinyin: Boolean = true, p
                         if (session.isEmpty()) {
                             // The actor expands double-pinyin and T9 to canonical full pinyin.
                             // Never send those expanded queries to a double-pinyin schema again.
-                            val schemaArg = when { isWubi -> scheme; fullPinyinRecall -> "android_full"; else -> "" }
-                            session = request(if (isWubi) "create_wubi" else "create_exact", "", schemaArg).getString("session")
+                            val schemaArg = if (fullPinyinRecall) "android_full" else ""
+                            session = request("create_exact", "", schemaArg).getString("session")
                             sessionGeneration = currentGeneration
                             supportsSetSpelling = true
                             check(session.isNotEmpty() && generation() == currentGeneration)
@@ -256,7 +280,6 @@ class ImeLiveRimeDecoder(context: Context, private val pinyin: Boolean = true, p
                         val valid = mutableListOf<String>()
                         val partial = linkedMapOf<String, String>()
                         val whole = mutableSetOf<String>()
-                        val codes = mutableMapOf<String, String>()
                         // Each selection reconstructs the entire spelling, so every verified
                         // row costs a set_spelling + select_absolute JNI pair. The first
                         // screen only verifies the visible strip; the remaining native menu
@@ -336,7 +359,6 @@ class ImeLiveRimeDecoder(context: Context, private val pinyin: Boolean = true, p
                                     partial.remove(committed + suffix)
                                 }
                                 if (job.glide && valid.count { it.any(::isPinyinHan) } == 3) break
-                                if (isWubi) codes["${job.raw}\u0000$label"] = state?.optJSONArray("comments")?.optString(index).orEmpty().ifEmpty { "〔${job.raw}〕" }
                             }
                         }
                         if (superseded()) continue
@@ -400,7 +422,6 @@ class ImeLiveRimeDecoder(context: Context, private val pinyin: Boolean = true, p
                                 fallback
                             }
                         } else result
-                        hints = codes
                         job.future.complete(finalResult)
                     } catch (error: Exception) {
                         android.util.Log.e("OpenLessIme", "Private Rime decode failed (${error.javaClass.simpleName})")

@@ -350,6 +350,7 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
         val pinyin = computer || latinInputMode == LatinInputMode.PINYIN
         val decoder = ImeLiveRimeDecoder(this, pinyin, scheme,
             fullPinyinRecall = pinyin && scheme == "full" && !proConfig.optBoolean("t9"),
+            toolEditor = proConfig.optBoolean("tool_editor"),
             allowSavedPhrases = personalizedLearningAllowed())
         lateinit var model: ImeLiveSession
         model = ImeLiveSession(OpenLessNative::nativeImeActorLiveCall, sessionPort, decoder,
