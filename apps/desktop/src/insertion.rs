@@ -288,6 +288,10 @@ impl clipboard_delivery::ClipboardDelivery for NativeClipboardDelivery {
         }
     }
 
+    fn requires_rollback_snapshot(&self) -> bool {
+        cfg!(target_os = "macos")
+    }
+
     fn take_owned_failed_clear(&mut self) -> Option<u64> {
         self.failed_clear.take().filter(owned_clipboard::owns).map(|r| r.revision)
     }

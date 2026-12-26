@@ -156,7 +156,7 @@ pub fn deliver(
         return InsertStatus::NotRequested;
     }
 
-    let (previous, expected_first_rev) = if restore_after_paste {
+    let (previous, expected_first_rev) = if restore_after_paste || clipboard.requires_rollback_snapshot() {
         if let Some((snapshot, lease_rev)) = clipboard.inspect_inherited_backup() {
             if matches!(snapshot, ClipboardSnapshot::NonText) {
                 log::warn!("[references] refusing temporary overwrite of non-text clipboard");
@@ -167,8 +167,8 @@ pub fn deliver(
             clipboard.settle_expired_lease_unless(None);
             let (snapshot, backup_rev) = match clipboard.backup_snapshot() {
                 Ok(pair) => pair,
-                Err(error) => {
-                    log::warn!("[references] clipboard backup failed: {error}");
+                Err(_) => {
+                    log::warn!("[references] clipboard backup failed");
                     return InsertStatus::Failed;
                 }
             };
@@ -186,6 +186,7 @@ pub fn deliver(
         (None, None)
     };
 
+    let lease_restore = || previous.as_ref().filter(|_| restore_after_paste).cloned();
     let mut dispatched = false;
     let mut last_receipt: Option<u64> = None;
 
@@ -219,8 +220,8 @@ pub fn deliver(
                                 InsertStatus::NotRequested
                             };
                         }
-                        Err(error) => {
-                            log::warn!("[references] clipboard material write: {error}");
+                        Err(_) => {
+                            log::warn!("[references] clipboard material write failed");
                             clipboard_delivery::undo_failed_clear(clipboard, previous.as_ref());
                             if clipboard.sequence() == before {
                                 Some(fallback.as_str())
@@ -260,7 +261,7 @@ pub fn deliver(
                                             if clipboard.handoff_deferred_lease(
                                                 DeferredPasteLease {
                                                     receipt_revision: receipt_rev,
-                                                    restore: previous.clone(),
+                                                    restore: lease_restore(),
                                                     window: DEFAULT_CONSUMPTION_WINDOW,
                                                 },
                                             ) {
@@ -281,7 +282,7 @@ pub fn deliver(
                                             if clipboard.handoff_deferred_lease(
                                                 DeferredPasteLease {
                                                     receipt_revision: receipt_rev,
-                                                    restore: previous.clone(),
+                                                    restore: lease_restore(),
                                                     window: DEFAULT_CONSUMPTION_WINDOW,
                                                 },
                                             ) {
@@ -335,8 +336,8 @@ pub fn deliver(
                     InsertStatus::NotRequested
                 };
             }
-            Err(error) => {
-                log::warn!("[references] clipboard material write: {error}");
+            Err(_) => {
+                log::warn!("[references] clipboard material write failed");
                 clipboard_delivery::undo_failed_clear(clipboard, previous.as_ref());
                 let copied = recover(clipboard, parts, index, last_receipt, previous.as_ref());
                 return if dispatched {
@@ -369,7 +370,7 @@ pub fn deliver(
                     if let Some(receipt_rev) = receipt {
                         if clipboard.handoff_deferred_lease(DeferredPasteLease {
                             receipt_revision: receipt_rev,
-                            restore: previous.clone(),
+                            restore: lease_restore(),
                             window: DEFAULT_CONSUMPTION_WINDOW,
                         }) {
                             return InsertStatus::PasteSent;
@@ -396,7 +397,7 @@ pub fn deliver(
             if let Some(receipt_rev) = receipt {
                 if clipboard.handoff_deferred_lease(DeferredPasteLease {
                     receipt_revision: receipt_rev,
-                    restore: previous.clone(),
+                    restore: lease_restore(),
                     window: DEFAULT_CONSUMPTION_WINDOW,
                 }) {
                     return InsertStatus::PasteSent;
