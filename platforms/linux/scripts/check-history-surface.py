@@ -1,0 +1,66 @@
+"""Read just the visible OpenLess frame on the dictation fixture's private bus."""
+import sys
+import time
+from pathlib import Path
+
+import gi
+import pyatspi
+
+gi.require_version("Atspi", "2.0")
+from gi.repository import GLib
+
+pid = int(sys.argv[1])
+mode = sys.argv[2]
+desktop = pyatspi.Registry.getDesktop(0)
+deadline = time.monotonic() + 9
+expected = None
+if mode.isdecimal():
+    expected = Path(f"answer{mode}").read_text().splitlines()[0]
+
+
+def visible_items():
+    # Neither the GTK receiver nor the test server is evidence that the
+    # history view refreshed. AccessKit publishes only on-screen text.
+    for app in desktop:
+        if app.get_process_id() != pid:
+            continue
+        for frame in app:
+            if frame.name != "OpenLess":
+                continue
+            for item in frame:
+                if item.name:
+                    yield item.name, item
+                else:
+                    try:
+                        yield item.queryText().getText(0, -1), item
+                    except NotImplementedError:
+                        continue
+
+
+skipped = False
+nodes = {}
+while time.monotonic() < deadline:
+    try:
+        nodes = dict(visible_items())
+        if mode == "ready":
+            if "Explore first" in nodes and not skipped:
+                assert nodes["Explore first"].queryAction().doAction(0)
+                skipped = True
+            elif "History" in nodes and "Explore first" not in nodes:
+                break
+        elif "Locally stored transcripts." in nodes:
+            if mode == "empty" and "No dictations yet" in nodes:
+                break
+            if expected and expected in nodes and "No dictations yet" not in nodes:
+                break
+    except (GLib.Error, RuntimeError, IndexError):
+        # An AccessKit update can replace a node while AT-SPI reads it.
+        pass
+    time.sleep(0.1)
+else:
+    raise AssertionError(
+        f"History UI did not reach {mode}: {len(nodes)} labels, "
+        f"history={'Locally stored transcripts.' in nodes}, "
+        f"empty={'No dictations yet' in nodes}, latest={expected in nodes}"
+    )
+print(f"PASS OpenLess history UI: {mode}")

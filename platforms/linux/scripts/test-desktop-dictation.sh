@@ -7,6 +7,7 @@ if (( $# != 1 )); then
   exit 2
 fi
 app=$(realpath "$1")
+history_surface=$(realpath "$(dirname "$0")/check-history-surface.py")
 test -x "$app"
 for tool in dbus-daemon dbus-run-session xvfb-run openbox xdotool xprop xclip xmessage gnome-keyring-daemon \
     pulseaudio pactl pacat gdbus python3; do
@@ -19,9 +20,10 @@ env -i HOME="$sandbox" XDG_RUNTIME_DIR="$sandbox" PATH="$PATH" LANG=C.UTF-8 \
   ALSA_CONFIG_PATH=/dev/null NO_PROXY=127.0.0.1 HTTPS_PROXY=http://127.0.0.1:1 \
   HTTP_PROXY=http://127.0.0.1:1 \
   timeout 100 dbus-run-session -- xvfb-run -a -s '-screen 0 1440x990x24' \
-  bash -euo pipefail -s -- "$app" <<'SESSION'
+  bash -euo pipefail -s -- "$app" "$history_surface" <<'SESSION'
 cd "$HOME"
 app=$1
+history_surface=$2
 cleanup() {
   if (( $? )); then
     grep -E "WARN|invalid|\[hotkey\]" app.log 2>/dev/null | tail -18 || true
@@ -161,6 +163,8 @@ check_text_access enabled
 call update_setting_fields <<<'{"edits":{"/hotkey/mode":"auto","/dictationHotkey":{"primary":"F9","modifiers":[]}}}' >/dev/null
 timeout 6 "$app" ctl quit
 wait "$pid"
+gdbus call --session --dest org.a11y.Bus --object-path /org/a11y/bus \
+  --method org.freedesktop.DBus.Properties.Set org.a11y.Status IsEnabled '<true>'
 "$app" --minimized >>app.log 2>&1 &
 pid=$!
 wait_phase Idle
@@ -170,6 +174,15 @@ for i in {1..50}; do
   sleep .1
 done
 check_text_access enabled
+
+# Leave History open behind the editor for the entire run. Neither a new
+# navigation nor a foreground transition should be needed to see a commit.
+timeout 6 "$app" --frontend=auto
+main=$(timeout 15 xdotool search --sync --onlyvisible --name '^OpenLess$' | head -1)
+timeout 5 xdotool windowactivate --sync "$main"
+python3 "$history_surface" "$pid" ready
+xdotool key --clearmodifiers --delay 85 ctrl+2
+python3 "$history_surface" "$pid" empty
 
 # A real GTK widget receives edits. Only the transcription endpoint is simulated.
 python3 -u - >editor.log 2>&1 <<'EDITOR' &
@@ -336,6 +349,7 @@ for round in 1 2 3 4 5; do
     sleep .1
   done
   check_history "$round"
+  python3 "$history_surface" "$pid" "$round"
   cmp "expected$round" editor
   test "$(cat requests)" = "$round"
   test "$(xdotool getactivewindow)" = "$editor"
@@ -374,6 +388,7 @@ for round in 6 7; do
   xdotool keyup F9
   wait_phase Idle
   check_history "$round"
+  python3 "$history_surface" "$pid" "$round"
   test "$(xdotool getactivewindow)" = "$expected_window"
   test "$(xclip -o -selection clipboard)" = "clipboard sentinel"
   cmp expected5 editor
