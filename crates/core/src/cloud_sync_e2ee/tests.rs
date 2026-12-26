@@ -651,6 +651,9 @@ async fn damaged_remote_cache_can_be_isolated_without_clearing_device_data_or_re
         "baseline",
         "pending",
         "missing-key",
+        "missing-owner",
+        "missing-auth-mode",
+        "missing-origin",
     ] {
         let server = Server::start().await;
         let fixture = Fixture::new(&server).await;
@@ -666,6 +669,16 @@ async fn damaged_remote_cache_can_be_isolated_without_clearing_device_data_or_re
             "missing-key" => fixture.vault.secrets.lock().unwrap().clear(),
             "client" => crate::fs_ops::write(cache.join(client_cache_filename()), b"damaged cache")
                 .unwrap(),
+            "missing-owner" | "missing-auth-mode" | "missing-origin" => {
+                let local = fixture.local(&server);
+                let mut settings = local.read_client().await.unwrap();
+                match record {
+                    "missing-owner" => settings.owner_id = None,
+                    "missing-auth-mode" => settings.auth_mode = None,
+                    _ => settings.service_origin = None,
+                }
+                local.write("device", "client", settings).await.unwrap();
+            }
             _ => fixture
                 .local(&server)
                 .write(&account, record, "invalid document")
@@ -683,12 +696,18 @@ async fn damaged_remote_cache_can_be_isolated_without_clearing_device_data_or_re
         let before = cache_snapshot(&cache);
         fixture.data.fail_restore.store(true, Ordering::Release);
         assert!(restarted.reset_local_state().await.is_err());
-        assert!(cache.exists());
+        assert!(
+            cache_snapshot(&cache) == before,
+            "mutated cache for {record}"
+        );
         fixture.data.fail_restore.store(false, Ordering::Release);
         fixture.vault.deny.store(true, Ordering::Release);
         let locked = fixture.reopen(&server);
         assert!(locked.reset_local_state().await.is_err());
-        assert!(cache.exists());
+        assert!(
+            cache_snapshot(&cache) == before,
+            "mutated cache for {record}"
+        );
         fixture.vault.deny.store(false, Ordering::Release);
         let status = fixture.reopen(&server).reset_local_state().await.unwrap();
         assert!(!status.enabled && !status.key_remembered);

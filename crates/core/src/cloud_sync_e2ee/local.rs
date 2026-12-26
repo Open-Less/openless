@@ -141,6 +141,28 @@ impl LocalStorage {
             .map_err(|_| error("local_storage_unavailable"))
     }
 
+    pub(super) async fn read_client(&self) -> SyncResult<ClientSettings> {
+        let settings = self
+            .read::<ClientSettings>("device", "client")
+            .await?
+            .ok_or_else(|| error("recovery_required"))?;
+        // Account records are addressed by all three fields. A partial
+        // binding cannot be used to locate or discard a previous account.
+        let complete = match (
+            settings.owner_id.as_deref(),
+            settings.auth_mode,
+            settings.service_origin.as_deref(),
+        ) {
+            (None, None, None) => true,
+            (Some(owner), Some(_), Some(origin)) => !owner.is_empty() && !origin.is_empty(),
+            _ => false,
+        };
+        if settings.version != PROTOCOL_VERSION || !complete {
+            return Err(error("recovery_required"));
+        }
+        Ok(settings)
+    }
+
     pub(crate) async fn read_ui(&self) -> SyncResult<Option<UiEnvelope>> {
         let value: Option<UiEnvelope> = self
             .read("device", "sync-ui-preferences")

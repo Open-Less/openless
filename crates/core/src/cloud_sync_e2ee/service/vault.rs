@@ -526,16 +526,8 @@ impl EncryptedSyncService {
             self.0.data.recover().await?;
             self.recover_configuration().await?;
             let mut damaged = false;
-            match self
-                .0
-                .local
-                .read::<ClientSettings>("device", "client")
-                .await
-            {
-                Ok(Some(settings)) if settings.version == PROTOCOL_VERSION => {
-                    runtime.settings = settings;
-                }
-                Ok(_) => damaged = true,
+            match self.0.local.read_client().await {
+                Ok(settings) => runtime.settings = settings,
                 Err(failure) if failure.message == "recovery_required" => damaged = true,
                 Err(failure) => return Err(failure),
             }

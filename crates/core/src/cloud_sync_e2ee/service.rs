@@ -418,15 +418,7 @@ impl EncryptedSyncService {
             return Ok(());
         }
         if self.0.local.initialized()? {
-            runtime.settings = self
-                .0
-                .local
-                .read("device", "client")
-                .await?
-                .ok_or_else(|| error("recovery_required"))?;
-            if runtime.settings.version != PROTOCOL_VERSION {
-                return Err(error("recovery_required"));
-            }
+            runtime.settings = self.0.local.read_client().await?;
         }
         if self.0.local.locked_out().await? {
             runtime.settings.remember_key = false;
