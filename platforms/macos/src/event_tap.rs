@@ -81,7 +81,6 @@ extern "C" {
     pub fn CGEventTapEnable(tap: CfMachPortRef, enable: bool);
     pub fn CGEventGetIntegerValueField(event: CgEventRef, field: CgEventField) -> i64;
     pub fn CGEventGetFlags(event: CgEventRef) -> CgEventFlags;
-    #[cfg(test)]
     pub fn CGEventSetIntegerValueField(event: CgEventRef, field: CgEventField, value: i64);
     pub fn CGEventCreateKeyboardEvent(
         source: CgEventSourceRef,
