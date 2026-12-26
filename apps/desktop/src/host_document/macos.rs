@@ -90,6 +90,10 @@ unsafe fn focused_element_passing_the_gate(mut gate: GateInputs) -> GatedElement
     let Some(front_pid) = crate::selection::current_front_app_pid() else {
         return GatedElement::Unavailable("no foreground application");
     };
+    let front_bundle = crate::selection::bundle_id_for_pid(front_pid);
+    if !crate::permissions::accessibility_allows(front_bundle.as_deref()) {
+        return GatedElement::Unavailable("application access is not granted");
+    }
     let application = AXUIElementCreateApplication(front_pid);
     if application.is_null() {
         return GatedElement::Unavailable("application AX element unavailable");
@@ -104,10 +108,11 @@ unsafe fn focused_element_passing_the_gate(mut gate: GateInputs) -> GatedElement
     AXUIElementSetMessagingTimeout(focused, AX_MESSAGING_TIMEOUT_SECS);
 
     let mut pid: i32 = 0;
-    let owner = (AXUIElementGetPid(focused, &mut pid) == AX_ERROR_SUCCESS && pid > 0)
-        .then(|| crate::selection::bundle_id_for_pid(pid))
-        .flatten();
-    let Some(owner) = owner else {
+    if AXUIElementGetPid(focused, &mut pid) != AX_ERROR_SUCCESS || pid != front_pid {
+        CFRelease(focused as CFTypeRef);
+        return GatedElement::Unavailable("focused element is not owned by the foreground app");
+    }
+    let Some(owner) = front_bundle else {
         CFRelease(focused as CFTypeRef);
         return GatedElement::Unavailable("could not confirm which app owns the focused element");
     };
