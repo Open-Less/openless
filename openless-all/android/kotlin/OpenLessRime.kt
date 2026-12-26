@@ -86,7 +86,8 @@ internal object OpenLessRime {
                 if (!ready) {
                     if (selected != shared.absolutePath &&
                         (!selected.startsWith(shared.absolutePath + "/public-updates-v1/") ||
-                            (assetMarker in files && !File(selected, assetMarker).isFile))) {
+                            (assetMarker in files && !File(selected, assetMarker).isFile) ||
+                            !File(selected, "predict.db").isFile)) {
                         selected = shared.absolutePath
                     }
                     if (selected == shared.absolutePath) {
