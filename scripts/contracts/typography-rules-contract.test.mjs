@@ -5,8 +5,8 @@ import { REPO_ROOT } from '../cicd/lib/context.mjs';
 
 const remoteCss = fs.readFileSync(path.join(REPO_ROOT, 'shared/assets/remote-input/style.css'), 'utf8');
 const remoteJs = fs.readFileSync(path.join(REPO_ROOT, 'shared/assets/remote-input/app.js'), 'utf8');
-const linuxRemoteRs = fs.readFileSync(
-  path.join(REPO_ROOT, 'platforms/linux/host/src/remote_input.rs'),
+const sharedRemoteRs = fs.readFileSync(
+  path.join(REPO_ROOT, 'crates/adapters-desktop/src/remote_server/transport.rs'),
   'utf8',
 );
 
@@ -28,8 +28,8 @@ assert.match(remoteCss, /\.ol-heading-words:lang\(zh\)\s*\{\s*word-break:\s*keep
 assert.match(remoteJs, /ZH_HEADING_CHUNKS/);
 assert.match(remoteJs, /createElement\('wbr'\)/);
 
-// Linux host remote input CSS bundles shared motion.css just like desktop.
-assert.match(linuxRemoteRs, /include_str!\("(?:\.\.\/){4}shared\/motion\.css"\)/);
+// Shared remote input CSS bundles shared motion.css for all desktop hosts.
+assert.match(sharedRemoteRs, /include_str!\("(?:\.\.\/){4}shared\/motion\.css"\)/);
 
 // Rule 10: zero line-break: anywhere or word-break: break-all in shipped Remote Input & shared CSS.
 function collectCssFiles(dir, out = []) {

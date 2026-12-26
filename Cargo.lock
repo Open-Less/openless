@@ -802,45 +802,11 @@ dependencies = [
 
 [[package]]
 name = "axum"
-version = "0.7.9"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "edca88bc138befd0323b20752846e6587272d3b03b0343c8ea28a6f819e6e71f"
-dependencies = [
- "async-trait",
- "axum-core 0.4.5",
- "base64 0.22.1",
- "bytes",
- "futures-util",
- "http",
- "http-body",
- "http-body-util",
- "hyper",
- "hyper-util",
- "itoa",
- "matchit 0.7.3",
- "memchr",
- "mime",
- "percent-encoding",
- "pin-project-lite",
- "rustversion",
- "serde",
- "serde_urlencoded",
- "sha1 0.10.7",
- "sync_wrapper",
- "tokio",
- "tokio-tungstenite 0.24.0",
- "tower",
- "tower-layer",
- "tower-service",
-]
-
-[[package]]
-name = "axum"
 version = "0.8.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "31b698c5f9a010f6573133b09e0de5408834d0c82f8d7475a89fc1867a71cd90"
 dependencies = [
- "axum-core 0.5.6",
+ "axum-core",
  "base64 0.22.1",
  "bytes",
  "futures-util",
@@ -850,7 +816,7 @@ dependencies = [
  "hyper",
  "hyper-util",
  "itoa",
- "matchit 0.8.4",
+ "matchit",
  "memchr",
  "mime",
  "percent-encoding",
@@ -861,26 +827,6 @@ dependencies = [
  "tokio",
  "tokio-tungstenite 0.29.0",
  "tower",
- "tower-layer",
- "tower-service",
-]
-
-[[package]]
-name = "axum-core"
-version = "0.4.5"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "09f2bd6146b97ae3359fa0cc6d6b376d9539582c7b4220f041a33ec24c226199"
-dependencies = [
- "async-trait",
- "bytes",
- "futures-util",
- "http",
- "http-body",
- "http-body-util",
- "mime",
- "pin-project-lite",
- "rustversion",
- "sync_wrapper",
  "tower-layer",
  "tower-service",
 ]
@@ -5238,12 +5184,6 @@ dependencies = [
 
 [[package]]
 name = "matchit"
-version = "0.7.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0e7465ac9959cc2b1404e8e2367b43684a6d13790fe23056cc8c6c5a6b7bcb94"
-
-[[package]]
-name = "matchit"
 version = "0.8.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "47e1ffaa40ddd1f3ed91f717a33c8c0ee23fff369e3aa8772b9605cc1d22f4c3"
@@ -6528,7 +6468,6 @@ dependencies = [
  "anyhow",
  "async-channel 2.5.0",
  "auto-launch",
- "axum 0.7.9",
  "base64 0.23.1",
  "block2 0.5.1",
  "cc",
@@ -6543,11 +6482,9 @@ dependencies = [
  "flate2",
  "foundry-local-sdk",
  "futures-util",
- "hyper-util",
  "image",
  "keyring",
  "libc",
- "local-ip-address",
  "log",
  "minisign-verify",
  "objc2 0.5.3",
@@ -6575,7 +6512,6 @@ dependencies = [
  "tempfile",
  "thiserror 2.0.21",
  "tokio",
- "tokio-rustls",
  "url",
  "uuid",
  "windows 0.58.0",
@@ -6616,23 +6552,28 @@ name = "openless-desktop-host"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "axum",
  "base64 0.23.1",
  "futures-util",
  "getrandom 0.4.4",
  "hex",
  "http",
+ "hyper-util",
  "jiff",
+ "local-ip-address",
  "log",
  "openless-adapters-storage",
  "openless-ask-host",
  "openless-capsule",
  "openless-core",
+ "openless-remote-tls",
  "parking_lot",
  "reqwest",
  "serde",
  "serde_json",
  "tempfile",
  "tokio",
+ "tokio-rustls",
  "url",
  "uuid",
 ]
@@ -6712,15 +6653,12 @@ name = "openless-linux-host"
 version = "0.1.0"
 dependencies = [
  "anyhow",
- "axum 0.8.9",
  "cpal",
  "dbus 0.9.12",
  "fs2",
  "futures-util",
- "hyper-util",
  "image",
  "libc",
- "local-ip-address",
  "log",
  "oo7",
  "openless-adapters-storage",
@@ -6731,7 +6669,6 @@ dependencies = [
  "openless-desktop-host",
  "openless-host-profiles",
  "openless-linux-native",
- "openless-remote-tls",
  "openless-sherpa-engine",
  "parking_lot",
  "reqwest",
@@ -6743,7 +6680,6 @@ dependencies = [
  "tempfile",
  "time",
  "tokio",
- "tokio-rustls",
  "uuid",
  "wayland-client",
  "wayland-protocols 0.32.13",
@@ -9868,18 +9804,6 @@ dependencies = [
 
 [[package]]
 name = "tokio-tungstenite"
-version = "0.24.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "edc5f74e248dc973e0dbb7b74c7e0d6fcc301c694ff50049504004ef4d0cdcd9"
-dependencies = [
- "futures-util",
- "log",
- "tokio",
- "tungstenite 0.24.0",
-]
-
-[[package]]
-name = "tokio-tungstenite"
 version = "0.29.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "8f72a05e828585856dacd553fba484c242c46e391fb0e58917c942ee9202915c"
@@ -10204,24 +10128,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d2df906b07856748fa3f6e0ad0cbaa047052d4a7dd609e231c4f72cee8c36f31"
 dependencies = [
  "core_maths",
-]
-
-[[package]]
-name = "tungstenite"
-version = "0.24.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "18e5b8366ee7a95b16d32197d0b2604b43a0be89dc5fac9f8e96ccafbaedda8a"
-dependencies = [
- "byteorder",
- "bytes",
- "data-encoding",
- "http",
- "httparse",
- "log",
- "rand 0.8.8",
- "sha1 0.10.7",
- "thiserror 1.0.69",
- "utf-8",
 ]
 
 [[package]]

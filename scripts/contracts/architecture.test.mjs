@@ -122,7 +122,10 @@ try {
   mkdirSync(join(tmpRepo, 'crates/adapters-desktop/src'), { recursive: true });
   mkdirSync(join(tmpRepo, 'apps/desktop/src'), { recursive: true });
   mkdirSync(join(tmpRepo, 'platforms/macos/host/src'), { recursive: true });
-  writeFileSync(join(tmpRepo, 'Cargo.lock'), 'name = "cpal"\nname = "gpui"\nname = "alsa-sys"\n');
+  const lock = 'name = "cpal"\nname = "gpui"\nname = "alsa-sys"\nname = "axum"\n';
+  writeFileSync(join(tmpRepo, 'Cargo.lock'), lock + 'name = "axum"\n');
+  assert.throws(() => checkRepository(['Cargo.lock'], { repoRoot: tmpRepo }), /one locked version of axum/);
+  writeFileSync(join(tmpRepo, 'Cargo.lock'), lock);
   writeFileSync(join(tmpRepo, 'platforms/macos/host/src/ok.rs'), '');
   const pkgRoots = [
     { name: 'openless-core', dir: 'crates/core' },

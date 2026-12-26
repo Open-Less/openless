@@ -58,6 +58,10 @@ exclude = [
 [workspace.dependencies]
 jiff = "1.1.1"
 cpal = { version = "=0.18.2", path = "vendor/cpal", default-features = false }
+axum = { version = "0.8.9", default-features = false, features = ["ws", "http1", "tokio"] }
+hyper-util = { version = "0.1", features = ["tokio", "server-auto", "server", "http1"] }
+local-ip-address = "0.6"
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12", "logging"] }
 
 [workspace.lints.rust]
 unsafe_op_in_unsafe_fn = "warn"

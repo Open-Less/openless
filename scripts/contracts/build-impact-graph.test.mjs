@@ -57,6 +57,7 @@ const syntheticMetadata = {
     ]),
     pkg('openless-desktop-host', 'crates/adapters-desktop', [
       ['openless-core', 'crates/core'],
+      ['openless-remote-tls', 'crates/remote-tls'],
       ['openless-capsule', 'crates/capsule-core'],
       ['cpal', 'vendor/cpal'],
       ['openless-ask-host', 'crates/ask-host', null, 'dev'],
@@ -90,7 +91,6 @@ const syntheticMetadata = {
       ['openless-desktop-host', 'crates/adapters-desktop'],
       ['openless-core', 'crates/core'],
       ['cpal', 'vendor/cpal', 'cfg(target_os = "linux")'],
-      ['openless-remote-tls', 'crates/remote-tls', 'cfg(target_os = "linux")'],
       ['openless-sherpa-engine', 'crates/sherpa-engine', 'cfg(target_os = "linux")'],
     ]),
     pkg('openless-linux-runtime', 'platforms/linux/runtime', [
@@ -301,6 +301,14 @@ assert.equal(sharedHostChange.arch, true);
 assert.equal(sharedHostChange.android, false);
 assert.equal(sharedHostChange.ios, false);
 assert.equal(sharedHostChange.linux, true);
+
+const remoteTransport = computeImpact({
+  changedFiles: ['crates/adapters-desktop/src/remote_server/transport.rs'],
+  graph: activeGraph,
+});
+for (const area of ['contracts', 'macos', 'windows', 'linux', 'arch']) {
+  assert.equal(remoteTransport[area], true, area);
+}
 
 const remoteTlsChange = computeImpact({
   changedFiles: ['crates/remote-tls/src/lib.rs'],

@@ -1,41 +1,15 @@
-use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use crate::desktop_host::{self, AppHandle};
-use axum::{
-    extract::ws::{Message, WebSocket, WebSocketUpgrade},
-    extract::State,
-    response::{Html, IntoResponse},
-    routing::get,
-    Router,
-};
-use hyper_util::rt::{TokioExecutor, TokioIo};
 use openless_desktop_host::remote_server::browser;
+use openless_desktop_host::remote_server::transport::{
+    self, Message, RemoteServerError, WebSocket, WsSession, AUDIO_IDLE_TIMEOUT_SECS,
+    IDLE_TIMEOUT_SECS, KEEPALIVE_PING_SECS, WS_AUTH_TIMEOUT,
+};
 use serde::Serialize;
-use tokio::net::TcpListener;
-use tokio_rustls::TlsAcceptor;
 
-mod assets {
-    pub const INDEX_HTML: &str = include_str!("../../../../shared/assets/remote-input/index.html");
-    pub const APP_JS: &str = include_str!("../../../../shared/assets/remote-input/app.js");
-    pub const STYLE_CSS: &str = concat!(
-        include_str!("../../../../shared/motion.css"),
-        "\n",
-        include_str!("../../../../shared/assets/remote-input/style.css"),
-    );
-    pub const ICON_PNG: &[u8] = include_bytes!("../../../../shared/assets/remote-input/icon.png");
-    pub const MIC_PNG: &[u8] = include_bytes!("../../../../shared/assets/remote-input/mic.png");
-    pub const DONE_PNG: &[u8] = include_bytes!("../../../../shared/assets/remote-input/done.png");
-}
-
-const HEADER_HTML: &str = "text/html; charset=utf-8";
-const HEADER_JS: &str = "application/javascript; charset=utf-8";
-const HEADER_CSS: &str = "text/css; charset=utf-8";
-
-const KEEPALIVE_PING_SECS: u64 = 30;
-const IDLE_TIMEOUT_SECS: u64 = 90;
-const AUDIO_IDLE_TIMEOUT_SECS: u64 = 15;
+pub use openless_desktop_host::remote_server::transport::{local_lan_ipv4s, RemoteServerHandle};
 
 pub struct RemoteServerConfig {
     pub port: u16,
@@ -43,274 +17,34 @@ pub struct RemoteServerConfig {
     pub app: AppHandle,
 }
 
-pub struct RemoteServerHandle {
-    shutdown_tx: Option<tokio::sync::oneshot::Sender<()>>,
-    conn_shutdown_tx: tokio::sync::watch::Sender<bool>,
-    join: crate::desktop_host::runtime::JoinHandle<()>,
-    pub bound_port: u16,
-    pub ca_fingerprint_sha256: String,
-}
-
-impl RemoteServerHandle {
-    pub async fn shutdown(mut self) {
-        if let Some(tx) = self.shutdown_tx.take() {
-            let _ = tx.send(());
-        }
-        let _ = self.conn_shutdown_tx.send(true);
-        let _ = self.join.await;
-    }
-}
-
-fn is_private_lan(ip: &Ipv4Addr) -> bool {
-    let o = ip.octets();
-    !ip.is_loopback()
-        && !ip.is_link_local()
-        && ((o[0] == 192 && o[1] == 168)
-            || o[0] == 10
-            || (o[0] == 172 && (16..=31).contains(&o[1])))
-}
-
-pub fn local_lan_ipv4s() -> Vec<Ipv4Addr> {
-    let mut out: Vec<Ipv4Addr> = Vec::new();
-    if let Ok(ifaces) = local_ip_address::list_afinet_netifas() {
-        for (_name, ip) in ifaces {
-            if let IpAddr::V4(v4) = ip {
-                if is_private_lan(&v4) {
-                    out.push(v4);
-                }
-            }
-        }
-    }
-    out.sort();
-    out.dedup();
-    out
-}
-
-pub fn access_urls(port: u16) -> Vec<String> {
-    local_lan_ipv4s()
-        .iter()
-        .map(|ip| format!("https://{ip}:{port}"))
-        .collect()
-}
-
-struct WsState {
-    backend: Arc<openless_core::OpenLessBackend>,
-    cert_der: Vec<u8>,
-    conn_shutdown_rx: tokio::sync::watch::Receiver<bool>,
-}
-
-#[derive(Clone, Copy)]
-struct PeerIp(IpAddr);
-
-fn build_router(state: Arc<WsState>) -> Router {
-    Router::new()
-        .route("/", get(index_handler))
-        .route(
-            "/app.js",
-            get(|| async {
-                (
-                    [(axum::http::header::CONTENT_TYPE, HEADER_JS)],
-                    assets::APP_JS,
-                )
-            }),
-        )
-        .route(
-            "/style.css",
-            get(|| async {
-                (
-                    [(axum::http::header::CONTENT_TYPE, HEADER_CSS)],
-                    assets::STYLE_CSS,
-                )
-            }),
-        )
-        .route(
-            "/icon.png",
-            get(|| async {
-                (
-                    [(axum::http::header::CONTENT_TYPE, "image/png")],
-                    assets::ICON_PNG,
-                )
-            }),
-        )
-        .route(
-            "/mic.png",
-            get(|| async {
-                (
-                    [(axum::http::header::CONTENT_TYPE, "image/png")],
-                    assets::MIC_PNG,
-                )
-            }),
-        )
-        .route(
-            "/done.png",
-            get(|| async {
-                (
-                    [(axum::http::header::CONTENT_TYPE, "image/png")],
-                    assets::DONE_PNG,
-                )
-            }),
-        )
-        .route(
-            "/cert.cer",
-            get(|State(state): State<Arc<WsState>>| async move {
-                (
-                    [
-                        (
-                            axum::http::header::CONTENT_TYPE,
-                            "application/x-x509-ca-cert",
-                        ),
-                        (axum::http::header::CACHE_CONTROL, "no-store"),
-                    ],
-                    state.cert_der.clone(),
-                )
-            }),
-        )
-        .route("/cert.mobileconfig", get(mobileconfig_handler))
-        .route("/ws", get(ws_upgrade))
-        .with_state(state)
-}
-
-async fn index_handler(
-    headers: axum::http::HeaderMap,
-    State(state): State<Arc<WsState>>,
-) -> impl IntoResponse {
-    let lang = state
-        .backend
-        .services()
-        .remote_input
-        .status()
-        .map(|status| status.locale)
-        .unwrap_or_else(|_| "zh-CN".to_string());
-    let default_mode = if state.backend.get_preferences().remote_input_default_mode == "hold" {
-        "hold"
-    } else {
-        "toggle"
-    };
-    let response_headers = browser::page_headers(&headers);
-    (
-        response_headers,
-        Html(
-            assets::INDEX_HTML
-                .replace("%%OL_LANG%%", &lang)
-                .replace("%%OL_DEFAULT_MODE%%", default_mode),
-        ),
-    )
-}
-
-async fn mobileconfig_handler(State(state): State<Arc<WsState>>) -> impl IntoResponse {
-    (
-        [
-            (
-                axum::http::header::CONTENT_TYPE,
-                "application/x-apple-aspen-config",
-            ),
-            (axum::http::header::CACHE_CONTROL, "no-store"),
-        ],
-        openless_remote_tls::mobileconfig(&state.cert_der),
-    )
-}
-
 pub async fn start(cfg: RemoteServerConfig) -> Result<RemoteServerHandle, String> {
-    let _ = HEADER_HTML;
-    let mut sans = vec!["localhost".to_string(), "127.0.0.1".to_string()];
-    for ip in local_lan_ipv4s() {
-        sans.push(ip.to_string());
-    }
     let cert_dir = desktop_host::config_dir(&cfg.app)
         .map_err(|error| format!("remote TLS config directory: {error}"))?;
-    let identity = openless_remote_tls::load_or_create(&cert_dir, &sans)?;
-    let ca_fingerprint_sha256 = identity.ca_fingerprint_sha256;
-    let cert_der = identity.trust_cert;
-    let acceptor = TlsAcceptor::from(identity.server_config);
-
-    let addr = SocketAddr::from(([0, 0, 0, 0], cfg.port));
-    let listener = TcpListener::bind(addr).await.map_err(|e| {
-        if e.kind() == std::io::ErrorKind::AddrInUse {
+    transport::start(
+        transport::RemoteServerConfig {
+            port: cfg.port,
+            cert_dir,
+            backend: cfg.backend,
+            runtime: desktop_host::runtime::handle().clone(),
+        },
+        handle_ws,
+    )
+    .await
+    .map_err(|error| match error {
+        RemoteServerError::Tls(message) => message,
+        RemoteServerError::Bind(e) if e.kind() == std::io::ErrorKind::AddrInUse => {
             "port-in-use".to_string()
-        } else {
-            format!("bind: {e}")
         }
-    })?;
-    let bound_port = listener.local_addr().map(|a| a.port()).unwrap_or(cfg.port);
-
-    let (conn_shutdown_tx, conn_shutdown_rx) = tokio::sync::watch::channel(false);
-    let state = Arc::new(WsState {
-        backend: cfg.backend,
-        cert_der,
-        conn_shutdown_rx,
-    });
-    let router = build_router(state);
-
-    let (shutdown_tx, mut shutdown_rx) = tokio::sync::oneshot::channel::<()>();
-    let join = crate::desktop_host::runtime::spawn(async move {
-        loop {
-            tokio::select! {
-                _ = &mut shutdown_rx => {
-                    log::info!("[remote-input] accept loop shutting down");
-                    break;
-                }
-                accepted = listener.accept() => {
-                    let (tcp, peer) = match accepted {
-                        Ok(x) => x,
-                        Err(e) => {
-                            log::warn!("[remote-input] accept error: {e}");
-                            continue;
-                        }
-                    };
-                    log::info!("[remote-input] 收到 TCP 连接，来自 {peer}");
-                    let acceptor = acceptor.clone();
-                    let router = router.clone().layer(axum::Extension(PeerIp(peer.ip())));
-                    tokio::spawn(async move {
-                        let tls = match acceptor.accept(tcp).await {
-                            Ok(t) => t,
-                            Err(e) => {
-                                log::warn!("[remote-input] 来自 {peer} 的 TLS 握手失败（证书没被接受）：{e}");
-                                return;
-                            }
-                        };
-                        let io = TokioIo::new(tls);
-                        let svc = hyper_util::service::TowerToHyperService::new(router);
-                        let _ = hyper_util::server::conn::auto::Builder::new(TokioExecutor::new())
-                            .serve_connection_with_upgrades(io, svc)
-                            .await;
-                    });
-                }
-            }
-        }
-    });
-
-    Ok(RemoteServerHandle {
-        shutdown_tx: Some(shutdown_tx),
-        conn_shutdown_tx,
-        join,
-        bound_port,
-        ca_fingerprint_sha256,
+        RemoteServerError::Bind(e) => format!("bind: {e}"),
     })
 }
 
-async fn ws_upgrade(
-    headers: axum::http::HeaderMap,
-    State(state): State<Arc<WsState>>,
-    axum::Extension(PeerIp(peer_ip)): axum::Extension<PeerIp>,
-    ws: WebSocketUpgrade,
-) -> impl IntoResponse {
-    log::info!("[remote-input] WS 已升级：手机已通过 wss 接入（TLS/证书 OK）");
-    let (browser_cookie, set_cookie) = match browser::websocket_cookie(&headers) {
-        Ok(pair) => pair,
-        Err(status) => return status.into_response(),
-    };
-    let mut response =
-        ws.on_upgrade(move |socket| handle_ws(socket, state, peer_ip, browser_cookie));
-    if let Some(cookie) = set_cookie {
-        response
-            .headers_mut()
-            .append(axum::http::header::SET_COOKIE, cookie);
-    }
-    response
-}
-
 fn send_json<T: Serialize>(value: &T) -> Message {
-    Message::Text(serde_json::to_string(value).unwrap_or_else(|_| "{}".into()))
+    Message::Text(
+        serde_json::to_string(value)
+            .unwrap_or_else(|_| "{}".into())
+            .into(),
+    )
 }
 
 fn backend_event_to_phone(
@@ -371,19 +105,22 @@ fn backend_event_to_phone(
 type PendingRemoteStop =
     futures_util::future::BoxFuture<'static, Result<(), openless_core::BackendError>>;
 
-async fn handle_ws(
-    mut socket: WebSocket,
-    state: Arc<WsState>,
-    peer_ip: IpAddr,
-    browser_cookie: Option<openless_core::SecretValue>,
-) {
+async fn handle_ws(session: WsSession) {
+    let WsSession {
+        mut socket,
+        peer_ip,
+        browser_cookie,
+        backend,
+        mut shutdown,
+    } = session;
+    log::info!("[remote-input] WS 已升级：手机已通过 wss 接入（TLS/证书 OK）");
     let connection_id = openless_core::SessionId::new();
     let (authed, wants_partials) =
-        match tokio::time::timeout(Duration::from_secs(15), socket.recv()).await {
-            Ok(Some(Ok(Message::Text(txt)))) => {
+        match transport::bounded_handshake(socket.recv(), &mut shutdown, WS_AUTH_TIMEOUT).await {
+            Some(Some(Ok(Message::Text(txt)))) => {
                 match browser::authenticate_ws_hello(
                     &txt,
-                    state.backend.services().remote_input.as_ref(),
+                    backend.services().remote_input.as_ref(),
                     connection_id,
                     peer_ip,
                     browser_cookie,
@@ -406,8 +143,7 @@ async fn handle_ws(
                 .await
                 .is_err()
             {
-                let _ = state
-                    .backend
+                let _ = backend
                     .services()
                     .remote_input
                     .disconnect(connection_id)
@@ -437,10 +173,9 @@ async fn handle_ws(
         }
     }
 
-    let mut events = state.backend.subscribe();
+    let mut events = backend.subscribe();
     let mut last_event_sequence = 0;
 
-    let mut conn_shutdown_rx = state.conn_shutdown_rx.clone();
     let mut keepalive = tokio::time::interval(Duration::from_secs(KEEPALIVE_PING_SECS));
     keepalive.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     let mut last_rx = Instant::now();
@@ -460,8 +195,7 @@ async fn handle_ws(
                         if !receiving_audio { continue; }
                         match parse_audio_frame(&pcm) {
                             Ok((session_id, sequence, pcm)) => {
-                                if let Err(error) = state
-                                    .backend
+                                if let Err(error) = backend
                                     .services()
                                     .remote_input
                                     .feed_pcm(connection_id, session_id, sequence, pcm)
@@ -481,7 +215,7 @@ async fn handle_ws(
                         let previous_session = remote_session_id;
                         if !handle_control(
                             &txt,
-                            &state,
+                            &backend,
                             connection_id,
                             &mut socket,
                             &mut remote_session_id,
@@ -510,7 +244,7 @@ async fn handle_ws(
                 let received = match received {
                     Ok(event) => vec![event],
                     Err(openless_core::EventRecvError::Lagged(_)) => {
-                        state.backend.replay_events_after(last_event_sequence).events
+                        backend.replay_events_after(last_event_sequence).events
                     }
                     Err(openless_core::EventRecvError::Closed) => { preserve_audio = false; break; },
                     Err(openless_core::EventRecvError::Empty) => continue,
@@ -523,7 +257,7 @@ async fn handle_ws(
                     let messages =
                         backend_event_to_phone(&event, &mut remote_session_id, wants_partials);
                     for msg in messages {
-                        if socket.send(Message::Text(msg)).await.is_err() {
+                        if socket.send(Message::Text(msg.into())).await.is_err() {
                             break 'connection;
                         }
                     }
@@ -540,19 +274,19 @@ async fn handle_ws(
                     log::info!("[remote-input] 连接 {}s 无上行（含 Pong），按半开死链断开", IDLE_TIMEOUT_SECS);
                     break;
                 }
-                if socket.send(Message::Ping(Vec::new())).await.is_err() {
+                if socket.send(Message::Ping(Vec::new().into())).await.is_err() {
                     break;
                 }
             }
             _ = audio_watchdog.tick(), if receiving_audio && pending_stop.is_none() && remote_session_id.is_some() => {
                 if last_audio.elapsed() >= Duration::from_secs(AUDIO_IDLE_TIMEOUT_SECS) {
                     receiving_audio = false;
-                    pending_stop = Some(state.backend.services().remote_input
+                    pending_stop = Some(backend.services().remote_input
                         .stop_stream(connection_id, remote_session_id.unwrap()));
                 }
             }
-            changed = conn_shutdown_rx.changed() => {
-                if changed.is_err() || *conn_shutdown_rx.borrow() {
+            changed = shutdown.changed() => {
+                if changed.is_err() || *shutdown.borrow() {
                     preserve_audio = false;
                     log::info!("[remote-input] 服务关停，断开存量手机连接");
                     break;
@@ -563,9 +297,9 @@ async fn handle_ws(
 
     log::info!("[remote-input] WS 连接已关闭");
     drop(socket);
-    if preserve_audio && !*conn_shutdown_rx.borrow() {
+    if preserve_audio && !*shutdown.borrow() {
         let finishing = openless_core::finish_remote_input_connection(
-            state.backend.services().remote_input.as_ref(),
+            backend.services().remote_input.as_ref(),
             connection_id,
             remote_session_id,
             pending_stop.take(),
@@ -575,14 +309,13 @@ async fn handle_ws(
             result = &mut finishing => {
                 if let Err(error) = result { log::warn!("[remote-input] 断线录音收尾：{error}"); }
             }
-            _ = conn_shutdown_rx.changed() => {
-                let _ = state.backend.services().remote_input.disconnect(connection_id).await;
+            _ = shutdown.changed() => {
+                let _ = backend.services().remote_input.disconnect(connection_id).await;
             }
         }
         return;
     }
-    let _ = state
-        .backend
+    let _ = backend
         .services()
         .remote_input
         .disconnect(connection_id)
@@ -592,7 +325,7 @@ async fn handle_ws(
 
 async fn handle_control(
     txt: &str,
-    state: &Arc<WsState>,
+    backend: &Arc<openless_core::OpenLessBackend>,
     connection_id: openless_core::SessionId,
     socket: &mut WebSocket,
     remote_session_id: &mut Option<openless_core::SessionId>,
@@ -600,7 +333,7 @@ async fn handle_control(
 ) -> bool {
     if let Some(reply) = apply_remote_control(
         txt,
-        state.backend.services().remote_input.as_ref(),
+        backend.services().remote_input.as_ref(),
         connection_id,
         remote_session_id,
         pending_stop,

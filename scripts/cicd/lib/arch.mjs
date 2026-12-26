@@ -29,7 +29,7 @@ const inward = new Map([
   ['openless-capsule', ['openless-core']],
   ['openless-ask-host', ['openless-core']],
   ['openless-desktop-audio', ['cpal', 'openless-domain', 'openless-application', 'openless-linux-native']],
-  ['openless-desktop-host', ['openless-capsule', 'openless-core']],
+  ['openless-desktop-host', ['openless-capsule', 'openless-core', 'openless-remote-tls']],
   ['openless-sherpa-engine', ['openless-asr-supervisor', 'openless-core', 'openless-domain', 'openless-application']],
   // UI layer
   ['openless-ui', ['openless-core', 'openless-capsule', 'openless-domain', 'openless-application']],
@@ -39,7 +39,7 @@ const inward = new Map([
   ['openless-linux-host', [
     'cpal', 'openless-adapters-storage', 'openless-build-support', 'openless-core',
     'openless-desktop-audio', 'openless-desktop-host', 'openless-host-profiles',
-    'openless-linux-native', 'openless-remote-tls', 'openless-sherpa-engine',
+    'openless-linux-native', 'openless-sherpa-engine',
   ]],
   ['openless-linux-runtime', [
     'openless-application', 'openless-ask-host', 'openless-asr-supervisor',
@@ -320,7 +320,7 @@ export function checkRepository(files, { repoRoot = REPO_ROOT, packageRoots = []
   checkSourceLink(repoRoot, 'Cargo.lock', packageRoots);
   const lock = readFileSync(join(repoRoot, 'Cargo.lock'), 'utf8');
   const names = [...lock.matchAll(/^name = "([^"]+)"\r?$/gm)].map(match => match[1]);
-  for (const name of ['cpal', 'gpui', 'alsa-sys']) {
+  for (const name of ['cpal', 'gpui', 'alsa-sys', 'axum']) {
     if (names.filter(item => item === name).length !== 1) {
       throw new Error('Expected one locked version of ' + name);
     }

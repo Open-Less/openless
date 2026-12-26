@@ -8,9 +8,16 @@ use openless_core::{
 };
 
 use crate::qa::LinuxBackendSlot;
+use openless_desktop_host::remote_server::transport::RemoteServerHandle;
 
 #[cfg(target_os = "linux")]
-use openless_desktop_host::remote_server::browser;
+use openless_desktop_host::remote_server::{
+    browser,
+    transport::{
+        self, Message, RemoteServerError, WsSession, AUDIO_IDLE_TIMEOUT_SECS, IDLE_TIMEOUT_SECS,
+        KEEPALIVE_PING_SECS, WS_AUTH_TIMEOUT,
+    },
+};
 
 pub(crate) fn remote_input_locale(locale: &str) -> &'static str {
     let locale = locale
@@ -35,7 +42,7 @@ pub(crate) fn remote_input_locale(locale: &str) -> &'static str {
 pub(crate) struct LinuxRemoteInputRuntime {
     backend: LinuxBackendSlot,
     data_dir: PathBuf,
-    server: Arc<tokio::sync::Mutex<Option<LinuxRemoteServerHandle>>>,
+    server: Arc<tokio::sync::Mutex<Option<RemoteServerHandle>>>,
 }
 
 impl LinuxRemoteInputRuntime {
@@ -90,12 +97,7 @@ impl RemoteInputRuntimeAdapter for LinuxRemoteInputRuntime {
         let server = Arc::clone(&self.server);
         Box::pin(async move {
             let handle = start_server(config.port, data_dir, backend?).await?;
-            let binding = RemoteInputServerBinding {
-                port: handle.bound_port,
-                urls: access_urls(handle.bound_port),
-                urls_stale: false,
-                ca_fingerprint_sha256: Some(handle.ca_fingerprint_sha256.clone()),
-            };
+            let binding = handle.binding.clone();
             *server.lock().await = Some(handle);
             Ok(binding)
         })
@@ -170,102 +172,10 @@ impl RemoteInputRuntimeAdapter for LinuxRemoteInputRuntime {
 }
 
 #[cfg(target_os = "linux")]
-use axum::{
-    extract::ws::{Message, WebSocket, WebSocketUpgrade},
-    extract::State,
-    response::{Html, IntoResponse},
-    routing::get,
-    Router,
-};
-#[cfg(target_os = "linux")]
-use hyper_util::rt::{TokioExecutor, TokioIo};
-#[cfg(target_os = "linux")]
-use std::net::{IpAddr, Ipv4Addr, SocketAddr};
-#[cfg(target_os = "linux")]
 use std::time::{Duration, Instant};
 
 #[cfg(target_os = "linux")]
-use tokio::net::TcpListener;
-#[cfg(target_os = "linux")]
-use tokio_rustls::TlsAcceptor;
-
-#[cfg(target_os = "linux")]
-mod assets {
-    pub const INDEX_HTML: &str = include_str!("../../../../shared/assets/remote-input/index.html");
-    pub const APP_JS: &str = include_str!("../../../../shared/assets/remote-input/app.js");
-    pub const STYLE_CSS: &str = concat!(
-        include_str!("../../../../shared/motion.css"),
-        "\n",
-        include_str!("../../../../shared/assets/remote-input/style.css"),
-    );
-    pub const ICON_PNG: &[u8] = include_bytes!("../../../../shared/assets/remote-input/icon.png");
-    pub const MIC_PNG: &[u8] = include_bytes!("../../../../shared/assets/remote-input/mic.png");
-    pub const DONE_PNG: &[u8] = include_bytes!("../../../../shared/assets/remote-input/done.png");
-}
-
-#[cfg(target_os = "linux")]
-const KEEPALIVE_PING_SECS: u64 = 30;
-#[cfg(target_os = "linux")]
-const IDLE_TIMEOUT_SECS: u64 = 90;
-#[cfg(target_os = "linux")]
-const AUDIO_IDLE_TIMEOUT_SECS: u64 = 15;
-
-#[cfg(target_os = "linux")]
-struct LinuxRemoteServerHandle {
-    shutdown: Option<tokio::sync::oneshot::Sender<()>>,
-    connections_shutdown: tokio::sync::watch::Sender<bool>,
-    join: tokio::task::JoinHandle<()>,
-    bound_port: u16,
-    ca_fingerprint_sha256: String,
-}
-
-#[cfg(target_os = "linux")]
-impl LinuxRemoteServerHandle {
-    async fn shutdown(mut self) {
-        if let Some(shutdown) = self.shutdown.take() {
-            let _ = shutdown.send(());
-        }
-        let _ = self.connections_shutdown.send(true);
-        let _ = self.join.await;
-    }
-}
-
-#[cfg(not(target_os = "linux"))]
-struct LinuxRemoteServerHandle {
-    bound_port: u16,
-    ca_fingerprint_sha256: String,
-}
-
-#[cfg(not(target_os = "linux"))]
-impl LinuxRemoteServerHandle {
-    async fn shutdown(self) {}
-}
-
-#[cfg(target_os = "linux")]
-struct WebState {
-    backend: Arc<openless_core::OpenLessBackend>,
-    cert_der: Vec<u8>,
-    connections_shutdown: tokio::sync::watch::Receiver<bool>,
-}
-
-#[cfg(target_os = "linux")]
-#[derive(Clone, Copy)]
-struct PeerIp(IpAddr);
-
-#[cfg(target_os = "linux")]
-fn local_lan_ipv4s() -> Vec<String> {
-    let mut addresses = local_ip_address::list_afinet_netifas()
-        .unwrap_or_default()
-        .into_iter()
-        .filter_map(|(_, address)| match address {
-            IpAddr::V4(address) if is_private_lan(address) => Some(address.to_string()),
-            _ => None,
-        })
-        .collect::<Vec<_>>();
-    addresses.sort();
-    addresses.dedup();
-    addresses
-}
+use transport::local_lan_ipv4s;
 
 #[cfg(not(target_os = "linux"))]
 fn local_lan_ipv4s() -> Vec<String> {
@@ -273,245 +183,26 @@ fn local_lan_ipv4s() -> Vec<String> {
 }
 
 #[cfg(target_os = "linux")]
-fn is_private_lan(address: Ipv4Addr) -> bool {
-    let octets = address.octets();
-    !address.is_loopback()
-        && !address.is_link_local()
-        && ((octets[0] == 10)
-            || (octets[0] == 172 && (16..=31).contains(&octets[1]))
-            || (octets[0] == 192 && octets[1] == 168))
-}
-
-fn access_urls(port: u16) -> Vec<String> {
-    local_lan_ipv4s()
-        .into_iter()
-        .map(|address| format!("https://{address}:{port}"))
-        .collect()
-}
-
-#[cfg(target_os = "linux")]
-fn router(state: Arc<WebState>) -> Router {
-    Router::new()
-        .route("/", get(index))
-        .route(
-            "/app.js",
-            get(|| async {
-                (
-                    [(
-                        axum::http::header::CONTENT_TYPE,
-                        "application/javascript; charset=utf-8",
-                    )],
-                    assets::APP_JS,
-                )
-            }),
-        )
-        .route(
-            "/style.css",
-            get(|| async {
-                (
-                    [(axum::http::header::CONTENT_TYPE, "text/css; charset=utf-8")],
-                    assets::STYLE_CSS,
-                )
-            }),
-        )
-        .route("/icon.png", get(|| async { image(assets::ICON_PNG) }))
-        .route("/mic.png", get(|| async { image(assets::MIC_PNG) }))
-        .route("/done.png", get(|| async { image(assets::DONE_PNG) }))
-        .route(
-            "/cert.cer",
-            get(|State(state): State<Arc<WebState>>| async move {
-                (
-                    [
-                        (
-                            axum::http::header::CONTENT_TYPE,
-                            "application/x-x509-ca-cert",
-                        ),
-                        (axum::http::header::CACHE_CONTROL, "no-store"),
-                    ],
-                    state.cert_der.clone(),
-                )
-            }),
-        )
-        .route(
-            "/cert.mobileconfig",
-            get(|State(state): State<Arc<WebState>>| async move {
-                (
-                    [
-                        (
-                            axum::http::header::CONTENT_TYPE,
-                            "application/x-apple-aspen-config",
-                        ),
-                        (axum::http::header::CACHE_CONTROL, "no-store"),
-                    ],
-                    openless_remote_tls::mobileconfig(&state.cert_der),
-                )
-            }),
-        )
-        .route("/ws", get(websocket_upgrade))
-        .with_state(state)
-}
-
-#[cfg(target_os = "linux")]
-fn image(bytes: &'static [u8]) -> ([(axum::http::HeaderName, &'static str); 1], &'static [u8]) {
-    ([(axum::http::header::CONTENT_TYPE, "image/png")], bytes)
-}
-
-#[cfg(target_os = "linux")]
-async fn index(
-    headers: axum::http::HeaderMap,
-    State(state): State<Arc<WebState>>,
-) -> impl IntoResponse {
-    let locale = state
-        .backend
-        .services()
-        .remote_input
-        .status()
-        .map(|status| status.locale)
-        .unwrap_or_else(|_| "zh-CN".to_string());
-    let default_mode = if state.backend.get_preferences().remote_input_default_mode == "hold" {
-        "hold"
-    } else {
-        "toggle"
-    };
-    let response_headers = browser::page_headers(&headers);
-    (
-        response_headers,
-        Html(
-            assets::INDEX_HTML
-                .replace("%%OL_LANG%%", &locale)
-                .replace("%%OL_DEFAULT_MODE%%", default_mode),
-        ),
-    )
-}
-
-#[cfg(target_os = "linux")]
-async fn websocket_upgrade(
-    headers: axum::http::HeaderMap,
-    State(state): State<Arc<WebState>>,
-    axum::Extension(PeerIp(peer)): axum::Extension<PeerIp>,
-    axum::Extension(lease): axum::Extension<Arc<ConnectionLease>>,
-    websocket: WebSocketUpgrade,
-) -> impl IntoResponse {
-    let (browser_cookie, set_cookie) = match browser::websocket_cookie(&headers) {
-        Ok(pair) => pair,
-        Err(status) => return status.into_response(),
-    };
-    let mut response =
-        websocket
-            .max_message_size(1024 * 1024)
-            .on_upgrade(move |socket| async move {
-                let _lease = lease;
-                websocket_session(socket, state, peer, browser_cookie).await
-            });
-    if let Some(cookie) = set_cookie {
-        response
-            .headers_mut()
-            .append(axum::http::header::SET_COOKIE, cookie);
-    }
-    response
-}
-
-#[cfg(target_os = "linux")]
-struct ConnectionLease {
-    _total: tokio::sync::OwnedSemaphorePermit,
-    _peer: tokio::sync::OwnedSemaphorePermit,
-}
-#[cfg(target_os = "linux")]
-#[derive(Default)]
-struct ConnectionLimits {
-    peers: std::sync::Mutex<
-        std::collections::HashMap<IpAddr, std::sync::Weak<tokio::sync::Semaphore>>,
-    >,
-}
-#[cfg(target_os = "linux")]
-impl ConnectionLimits {
-    fn peer(&self, ip: IpAddr) -> Arc<tokio::sync::Semaphore> {
-        let mut peers = self.peers.lock().unwrap();
-        peers.retain(|_, peer| peer.strong_count() != 0);
-        if let Some(peer) = peers.get(&ip).and_then(std::sync::Weak::upgrade) {
-            return peer;
-        }
-        let peer = Arc::new(tokio::sync::Semaphore::new(4));
-        peers.insert(ip, Arc::downgrade(&peer));
-        peer
-    }
-}
-#[cfg(target_os = "linux")]
-async fn bounded_handshake<T>(
-    work: impl std::future::Future<Output = T>,
-    shutdown: &mut tokio::sync::watch::Receiver<bool>,
-    deadline: Duration,
-) -> Option<T> {
-    if *shutdown.borrow() {
-        return None;
-    }
-    tokio::select! {biased;_=shutdown.changed()=>None,result=tokio::time::timeout(deadline,work)=>result.ok()}
-}
-#[cfg(target_os = "linux")]
 async fn start_server(
     port: u16,
     data_dir: PathBuf,
     backend: Arc<openless_core::OpenLessBackend>,
-) -> Result<LinuxRemoteServerHandle, BackendError> {
-    let mut sans = vec!["localhost".to_string(), "127.0.0.1".to_string()];
-    sans.extend(local_lan_ipv4s());
-    let remote_dir = data_dir.join("remote-input");
-    let identity =
-        openless_remote_tls::load_or_create(&remote_dir, &sans).map_err(remote_platform_error)?;
-    let ca_fingerprint_sha256 = identity.ca_fingerprint_sha256;
-    let cert_der = identity.trust_cert;
-    let acceptor = TlsAcceptor::from(identity.server_config);
-    let listener = TcpListener::bind(SocketAddr::from(([0, 0, 0, 0], port)))
-        .await
-        .map_err(|error| remote_platform_error(format!("remote input bind failed: {error}")))?;
-    let bound_port = listener
-        .local_addr()
-        .map(|address| address.port())
-        .unwrap_or(port);
-    let (connections_shutdown, receiver) = tokio::sync::watch::channel(false);
-    let state = Arc::new(WebState {
-        backend,
-        cert_der,
-        connections_shutdown: receiver.clone(),
-    });
-    let app = router(state);
-    let (shutdown, mut shutdown_rx) = tokio::sync::oneshot::channel();
-    let join = tokio::spawn(async move {
-        let total = Arc::new(tokio::sync::Semaphore::new(64));
-        let limits = ConnectionLimits::default();
-        let mut connections = tokio::task::JoinSet::new();
-        loop {
-            tokio::select! {
-                _ = &mut shutdown_rx => break,
-                _ = connections.join_next(), if !connections.is_empty() => {},
-                accepted = listener.accept() => {
-                    let Ok((tcp, peer)) = accepted else { continue };
-                    let Ok(total_permit)=total.clone().try_acquire_owned() else {continue;};
-                    let Ok(peer_permit)=limits.peer(peer.ip()).try_acquire_owned() else {continue;};
-                    let acceptor = acceptor.clone();let mut closing=receiver.clone();
-                    let lease=Arc::new(ConnectionLease{_total:total_permit,_peer:peer_permit});
-                    let service = app.clone().layer(axum::Extension(PeerIp(peer.ip()))).layer(axum::Extension(lease.clone()));
-                    connections.spawn(async move {
-                        let _lease=lease;
-                        let Some(Ok(tls)) = bounded_handshake(acceptor.accept(tcp),&mut closing,Duration::from_secs(5)).await else { return };
-                        let io = TokioIo::new(tls);
-                        let service = hyper_util::service::TowerToHyperService::new(service);
-                        let builder=hyper_util::server::conn::auto::Builder::new(TokioExecutor::new());
-                        tokio::select!{biased;_=closing.changed()=>{},_=builder.serve_connection_with_upgrades(io,service)=>{}}
-
-                    });
-                }
-            }
+) -> Result<RemoteServerHandle, BackendError> {
+    transport::start(
+        transport::RemoteServerConfig {
+            port,
+            cert_dir: data_dir.join("remote-input"),
+            backend,
+            runtime: tokio::runtime::Handle::current(),
+        },
+        websocket_session,
+    )
+    .await
+    .map_err(|error| match error {
+        RemoteServerError::Tls(message) => remote_platform_error(message),
+        RemoteServerError::Bind(error) => {
+            remote_platform_error(format!("remote input bind failed: {error}"))
         }
-        connections.abort_all();
-        while connections.join_next().await.is_some() {}
-    });
-    Ok(LinuxRemoteServerHandle {
-        shutdown: Some(shutdown),
-        connections_shutdown,
-        join,
-        bound_port,
-        ca_fingerprint_sha256,
     })
 }
 
@@ -520,7 +211,7 @@ async fn start_server(
     _port: u16,
     _data_dir: PathBuf,
     _backend: Arc<openless_core::OpenLessBackend>,
-) -> Result<LinuxRemoteServerHandle, BackendError> {
+) -> Result<RemoteServerHandle, BackendError> {
     Err(BackendError::new(
         BackendErrorCode::Unsupported,
         "Linux remote input transport is only available on Linux",
@@ -528,33 +219,29 @@ async fn start_server(
 }
 
 #[cfg(target_os = "linux")]
-async fn websocket_session(
-    mut socket: WebSocket,
-    state: Arc<WebState>,
-    peer: IpAddr,
-    browser_cookie: Option<openless_core::SecretValue>,
-) {
+async fn websocket_session(session: WsSession) {
+    let WsSession {
+        mut socket,
+        peer_ip: peer,
+        browser_cookie,
+        backend,
+        mut shutdown,
+    } = session;
     let connection_id = SessionId::new();
-    let mut initial_shutdown = state.connections_shutdown.clone();
-    let auth = match bounded_handshake(
-        socket.recv(),
-        &mut initial_shutdown,
-        Duration::from_secs(15),
-    )
-    .await
-    {
-        Some(Some(Ok(Message::Text(text)))) => {
-            browser::authenticate_ws_hello(
-                &text,
-                state.backend.services().remote_input.as_ref(),
-                connection_id,
-                peer,
-                browser_cookie,
-            )
-            .await
-        }
-        _ => return,
-    };
+    let auth =
+        match transport::bounded_handshake(socket.recv(), &mut shutdown, WS_AUTH_TIMEOUT).await {
+            Some(Some(Ok(Message::Text(text)))) => {
+                browser::authenticate_ws_hello(
+                    &text,
+                    backend.services().remote_input.as_ref(),
+                    connection_id,
+                    peer,
+                    browser_cookie,
+                )
+                .await
+            }
+            _ => return,
+        };
     let Ok((auth, _)) = auth else {
         return;
     };
@@ -573,8 +260,7 @@ async fn websocket_session(
         .is_err()
     {
         if ok {
-            let _ = state
-                .backend
+            let _ = backend
                 .services()
                 .remote_input
                 .disconnect(connection_id)
@@ -586,10 +272,9 @@ async fn websocket_session(
         let _ = socket.send(Message::Close(None)).await;
         return;
     }
-    let mut events = state.backend.subscribe();
+    let mut events = backend.subscribe();
     let mut remote_session = None;
     let mut pending_stop: Option<(SessionId, BoxFuture<'static, Result<(), BackendError>>)> = None;
-    let mut shutdown = state.connections_shutdown.clone();
     let mut keepalive = tokio::time::interval(Duration::from_secs(KEEPALIVE_PING_SECS));
     keepalive.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     let mut last_received = Instant::now();
@@ -606,7 +291,7 @@ async fn websocket_session(
                     Some(Ok(Message::Binary(frame))) => {
                         if !receiving_audio { continue; }
                         if let Ok((session_id, sequence, pcm)) = openless_core::RemoteFrameCodec::decode(&frame) {
-                            if state.backend.services().remote_input
+                            if backend.services().remote_input
                                 .feed_pcm(connection_id, session_id, sequence, pcm).await.is_ok() {
                                 last_audio = Instant::now();
                             }
@@ -616,7 +301,7 @@ async fn websocket_session(
                         let previous_session = remote_session;
                         if let Some(reply) = apply_control(
                             &text,
-                            state.backend.services().remote_input.as_ref(),
+                            backend.services().remote_input.as_ref(),
                             connection_id,
                             &mut remote_session,
                             &mut pending_stop,
@@ -673,7 +358,7 @@ async fn websocket_session(
                 if last_audio.elapsed() >= Duration::from_secs(AUDIO_IDLE_TIMEOUT_SECS) {
                     receiving_audio = false;
                     let session_id = remote_session.unwrap();
-                    pending_stop = Some((session_id, state.backend.services().remote_input.stop_stream(connection_id, session_id)));
+                    pending_stop = Some((session_id, backend.services().remote_input.stop_stream(connection_id, session_id)));
                 }
             }
             changed = shutdown.changed() => {
@@ -684,7 +369,7 @@ async fn websocket_session(
     drop(socket);
     if preserve_audio && !*shutdown.borrow() {
         let finishing = openless_core::finish_remote_input_connection(
-            state.backend.services().remote_input.as_ref(),
+            backend.services().remote_input.as_ref(),
             connection_id,
             remote_session,
             pending_stop.take().map(|(_, future)| future),
@@ -695,13 +380,12 @@ async fn websocket_session(
                 if let Err(error) = result { log::warn!("[remote-input] 断线录音收尾：{error}"); }
             }
             _ = shutdown.changed() => {
-                let _ = state.backend.services().remote_input.disconnect(connection_id).await;
+                let _ = backend.services().remote_input.disconnect(connection_id).await;
             }
         }
         return;
     }
-    let _ = state
-        .backend
+    let _ = backend
         .services()
         .remote_input
         .disconnect(connection_id)
@@ -834,44 +518,7 @@ fn remote_platform_error(message: String) -> BackendError {
 
 #[cfg(test)]
 mod tests {
-    #[test]
-    fn preauth_connections_are_bounded_and_handshake_shutdown_is_prompt() {
-        let limits = super::ConnectionLimits::default();
-        let ip = "127.0.0.1".parse().unwrap();
-        let peer = limits.peer(ip);
-        let permits: Vec<_> = (0..4)
-            .map(|_| peer.clone().try_acquire_owned().unwrap())
-            .collect();
-        assert!(limits.peer(ip).try_acquire_owned().is_err());
-        drop(permits);
-        assert!(peer.try_acquire_owned().is_ok());
-        tokio::runtime::Runtime::new().unwrap().block_on(async {
-            let (send, mut receive) = tokio::sync::watch::channel(false);
-            assert!(super::bounded_handshake(
-                std::future::pending::<()>(),
-                &mut receive,
-                std::time::Duration::from_millis(20)
-            )
-            .await
-            .is_none());
-            send.send(true).unwrap();
-            assert!(super::bounded_handshake(
-                std::future::pending::<()>(),
-                &mut receive,
-                std::time::Duration::from_secs(5)
-            )
-            .await
-            .is_none());
-        });
-    }
     use super::*;
-
-    #[test]
-    fn access_urls_include_only_private_lan_addresses() {
-        assert!(access_urls(8443)
-            .iter()
-            .all(|url| url.starts_with("https://") && url.ends_with(":8443")));
-    }
 
     #[test]
     fn system_locales_map_to_shipped_remote_input_bundles() {

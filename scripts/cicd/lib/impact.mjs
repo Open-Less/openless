@@ -349,7 +349,7 @@ function isContractCheckedCrateFile(file) {
     file === 'crates/core/src/style_packs.rs' ||
     file.startsWith('crates/core/src/builtin_styles/') ||
     file === 'crates/core/tests/fixtures/intent-reconstruction-evaluation.json' ||
-    file === 'platforms/linux/host/src/remote_input.rs'
+    file === 'crates/adapters-desktop/src/remote_server/transport.rs'
   );
 }
 

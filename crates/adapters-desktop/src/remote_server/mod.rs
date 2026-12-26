@@ -1,4 +1,5 @@
 pub mod browser;
+pub mod transport;
 
 use openless_core::{domains::RemoteInputApi, BackendError, BackendErrorCode, RemoteInputConfig};
 

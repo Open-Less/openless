@@ -78,12 +78,7 @@ impl openless_core::RemoteInputRuntimeAdapter for NativeRemoteInputRuntimeAdapte
             })
             .await
             .map_err(|message| BackendError::new(BackendErrorCode::Platform, message))?;
-            let binding = openless_core::RemoteInputServerBinding {
-                port: handle.bound_port,
-                urls: crate::remote_server::access_urls(handle.bound_port),
-                urls_stale: false,
-                ca_fingerprint_sha256: Some(handle.ca_fingerprint_sha256.clone()),
-            };
+            let binding = handle.binding.clone();
             *server.lock().await = Some(handle);
             Ok(binding)
         })
@@ -100,12 +95,7 @@ impl openless_core::RemoteInputRuntimeAdapter for NativeRemoteInputRuntimeAdapte
     }
 
     fn list_local_ips(&self) -> BoxFuture<'static, Result<Vec<String>, BackendError>> {
-        Box::pin(async {
-            Ok(crate::remote_server::local_lan_ipv4s()
-                .iter()
-                .map(ToString::to_string)
-                .collect())
-        })
+        Box::pin(async { Ok(crate::remote_server::local_lan_ipv4s()) })
     }
 
     fn start_audio_session(
