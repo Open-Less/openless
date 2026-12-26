@@ -357,6 +357,9 @@ impl SelectionServiceInner {
         context.polish.cursor_context = None;
         context.polish.context_window_minutes = 0;
         context.polish.prior_turns.clear();
+        if let Some(recorder) = &self.resources.usage_recorder {
+            context.attach_usage_recorder(Arc::clone(recorder));
+        }
         Ok((context, preferences.selection_polish_output_mode, uses_llm))
     }
 
@@ -402,6 +405,9 @@ impl SelectionServiceInner {
         context.polish.cursor_context = None;
         context.polish.context_window_minutes = 0;
         context.polish.prior_turns.clear();
+        if let Some(recorder) = &self.resources.usage_recorder {
+            context.attach_usage_recorder(Arc::clone(recorder));
+        }
         Ok(context)
     }
 

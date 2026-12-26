@@ -3122,7 +3122,17 @@
     "clear": "清除已記錄 Token",
     "clearScope": "永久清除本機用量帳本中的記錄？聽寫歷史與累計活動資料會保留。",
     "clearFailed": "無法確認本機用量帳本已清除。",
-    "cleared": "已清除本機帳本"
+    "cleared": "已清除本機帳本",
+    "filterAll": "全部",
+    "cacheStatusNoEligible": "暫無適用呼叫",
+    "cacheStatusUnreported": "未回報",
+    "cacheStatusWriteOnly": "僅快取寫入",
+    "cacheStatusUncomparable": "分母未標明",
+    "cacheStatusZeroHits": "命中為零",
+    "cacheStatusPartial": "部分覆蓋",
+    "cacheStatusWithWrites": "含快取寫入",
+    "cacheCoverage": "已覆蓋 {{covered}}/{{eligible}} 次",
+    "cacheDenominatorNote": "命中率 = 快取讀取 Token ÷ 完整輸入 Token，僅統計明確回報快取口徑的 LLM/多模態呼叫（含快取口徑取總輸入，分離口徑取未命中 + 讀取 + 寫入之和）。"
   },
   "modelDownloads": {
     "downloading": "正在下載 {{name}}",

@@ -135,6 +135,40 @@ fn realtime_history_is_bounded_and_the_existing_context_switch_removes_it() {
 }
 
 #[test]
+fn realtime_static_prefix_stays_identical_before_volatile_cursor_and_history() {
+    let mut base = crate::dictation_context::DictationContext::default();
+    base.omni.provider_type = crate::provider_rules::OPENAI_REALTIME_OMNI_PROVIDER_ID.into();
+    base.polish.hotwords = vec!["OpenLess".into(), "TypeScript".into()];
+    base.polish.context_window_minutes = 15;
+    let mut turn_a = base.clone();
+    turn_a.polish.cursor_context = Some(crate::prompts::cursor_context_input("before A", "after A"));
+    turn_a.polish.prior_turns = vec![crate::dictation_context::PolishHistoryTurn {
+        raw_text: String::new(),
+        polished_text: "first turn history".into(),
+    }];
+    let mut turn_b = base.clone();
+    turn_b.polish.cursor_context = Some(crate::prompts::cursor_context_input("before B", "after B"));
+    turn_b.polish.prior_turns = vec![crate::dictation_context::PolishHistoryTurn {
+        raw_text: String::new(),
+        polished_text: "second turn history".into(),
+    }];
+
+    let plain_prompt = build_omni_prompts(&base).0;
+    let prompt_a = build_omni_prompts(&turn_a).0;
+    let prompt_b = build_omni_prompts(&turn_b).0;
+    assert!(prompt_a.starts_with(&plain_prompt));
+    assert!(prompt_b.starts_with(&plain_prompt));
+    assert!(
+        prompt_a.find("# Long recording grouping").unwrap()
+            < prompt_a.find("<cursor_context>").unwrap()
+    );
+    assert!(
+        prompt_a.find("<cursor_context>").unwrap()
+            < prompt_a.find("<previous_context>").unwrap()
+    );
+}
+
+#[test]
 fn omni_prompts_describe_audio_instead_of_a_transcript_envelope() {
     use crate::prompt_compose::{POLISH_TRANSLATE_SRC_MARKER, POLISH_TRANSLATE_TGT_MARKER};
     let mut context = DictationContext::default();

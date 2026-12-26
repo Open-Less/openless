@@ -3122,7 +3122,17 @@
     "clear": "Clear recorded tokens",
     "clearScope": "Permanently clear this device’s usage ledger? Dictation history and cumulative activity are kept.",
     "clearFailed": "Could not confirm that the local usage ledger was cleared.",
-    "cleared": "Local usage ledger cleared"
+    "cleared": "Local usage ledger cleared",
+    "filterAll": "すべて",
+    "cacheStatusNoEligible": "対象呼び出しなし",
+    "cacheStatusUnreported": "未報告",
+    "cacheStatusWriteOnly": "書込のみ",
+    "cacheStatusUncomparable": "分母不明",
+    "cacheStatusZeroHits": "ヒット 0",
+    "cacheStatusPartial": "一部のみ",
+    "cacheStatusWithWrites": "書込あり",
+    "cacheCoverage": "{{covered}}/{{eligible}} 件集計",
+    "cacheDenominatorNote": "ヒット率 = キャッシュ読取トークン ÷ 完全な入力トークン。キャッシュ計上方式が明確な LLM・マルチモーダル呼び出しのみ集計します（内包型は総入力、加算型は未キャッシュ＋読取＋書込）。"
   },
   "modelDownloads": {
     "downloading": "{{name}} をダウンロード中",

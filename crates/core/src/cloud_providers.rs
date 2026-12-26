@@ -23,8 +23,9 @@ pub use openless_domain::channel::{
 pub use auxiliary_qa::{answer_qa_with_context, SharedAuxiliaryTextPolisher};
 pub use omni::{validate_shared_omni_provider, SharedOmniDictationEngine};
 pub(crate) use omni::{
-    build_omni_provider_with_task_spawner, complete_omni_instruction_from_wav,
-    is_omni_provider_configured, polish_with_omni_text, retranscribe_omni_dictation_from_wav,
+    attach_omni_usage_for_context, build_omni_provider_with_task_spawner,
+    complete_omni_instruction_from_wav, is_omni_provider_configured, polish_with_omni_text,
+    retranscribe_omni_dictation_from_wav,
 };
 #[cfg(test)]
 pub(crate) use omni::omni_prompts_for_context;

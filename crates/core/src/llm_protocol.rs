@@ -791,11 +791,6 @@ impl TextEventStream {
         if let Some(reported) = crate::usage_ledger::ReportedTokens::from_response(&value) {
             self.reported_tokens.merge_report(reported);
         }
-        if self.ask_gemini {
-            if let Some(thoughts) = value["usageMetadata"]["thoughtsTokenCount"].as_u64() {
-                self.reported_tokens.reasoning = Some(thoughts);
-            }
-        }
         let kind = value["type"]
             .as_str()
             .or_else(|| {

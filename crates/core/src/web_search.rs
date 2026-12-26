@@ -116,7 +116,7 @@ pub fn backend_prompt(config: &WebSearchConfig, suite: bool) -> String {
         if suite { "当前模式为 DeepSeek 大统一。" } else { "当前为普通问答管线，搜索由独立 Web Search 服务提供，不使用 DeepSeek 大统一的搜索或朗读。" })
 }
 pub fn planner_prompt() -> String {
-    format!("Today is {}. Decide whether the user's latest question requires current or external factual information (weather, news, prices, verification, explicit web search). Return ONLY JSON {{\"query\":\"short public search query\"}} or {{\"query\":null}} when search is unnecessary, or a required location is missing. Never include private selected text, credentials or personal data in a query. Resolve follow-up references from the conversation. Do not answer the question.", jiff::ZonedDateTime::now().date())
+    format!("Decide whether the user's latest question requires current or external factual information (weather, news, prices, verification, explicit web search). Return ONLY JSON {{\"query\":\"short public search query\"}} or {{\"query\":null}} when search is unnecessary, or a required location is missing. Never include private selected text, credentials or personal data in a query. Resolve follow-up references from the conversation. Do not answer the question.\n\nCurrent local date: {}", jiff::ZonedDateTime::now().date())
 }
 pub fn context(results: Result<Vec<SearchResult>, String>) -> String {
     match results {

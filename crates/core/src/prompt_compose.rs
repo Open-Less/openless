@@ -338,15 +338,16 @@ fn strip_style_boilerplate(style_prompt: &str, materials_marker: &str) -> String
 }
 
 fn static_sorted_glossary(all_hotwords: &[String]) -> Vec<String> {
-    let mut seen = HashSet::new();
-    let mut cleaned: Vec<String> = all_hotwords
+    let mut keyed: Vec<(String, &str)> = all_hotwords
         .iter()
-        .map(|h| h.trim().to_string())
-        .filter(|h| !h.is_empty() && seen.insert(h.to_lowercase()))
+        .map(|h| h.trim())
+        .filter(|h| !h.is_empty())
+        .map(|h| (h.to_lowercase(), h))
         .collect();
-    cleaned.sort_by(|a, b| a.to_lowercase().cmp(&b.to_lowercase()).then_with(|| a.cmp(b)));
-    cleaned.truncate(MAX_GLOSSARY_ENTRIES);
-    cleaned
+    keyed.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(b.1)));
+    keyed.dedup_by(|a, b| a.0 == b.0);
+    keyed.truncate(MAX_GLOSSARY_ENTRIES);
+    keyed.into_iter().map(|(_, raw)| raw.to_owned()).collect()
 }
 
 fn select_matched_overflow_hotwords(
@@ -356,19 +357,18 @@ fn select_matched_overflow_hotwords(
     cursor_before: &str,
     cursor_after: &str,
 ) -> Vec<String> {
-    let mut seen = HashSet::new();
-    let candidates: Vec<String> = all_hotwords
+    let mut keyed: Vec<(String, &str)> = all_hotwords
         .iter()
-        .map(|h| h.trim().to_string())
-        .filter(|h| {
-            !h.is_empty()
-                && !static_set.contains(&h.to_lowercase())
-                && seen.insert(h.to_lowercase())
-        })
+        .map(|h| h.trim())
+        .filter(|h| !h.is_empty())
+        .map(|h| (h.to_lowercase(), h))
+        .filter(|(lower, _)| !static_set.contains(lower))
         .collect();
-    if candidates.is_empty() {
+    if keyed.is_empty() {
         return Vec::new();
     }
+    keyed.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(b.1)));
+    keyed.dedup_by(|a, b| a.0 == b.0);
     let before_tail: String = cursor_before
         .chars()
         .rev()
@@ -381,10 +381,11 @@ fn select_matched_overflow_hotwords(
     let match_window = format!("{input_text} {before_tail} {after_head}");
     let lower_window = match_window.to_lowercase();
     let ascii_tokens = extract_ascii_tokens(&match_window);
-    candidates
+    keyed
         .into_iter()
-        .filter(|hw| hotword_matches_window(hw, &match_window, &lower_window, &ascii_tokens))
+        .filter(|(_, hw)| hotword_matches_window(hw, &match_window, &lower_window, &ascii_tokens))
         .take(MAX_GLOSSARY_ENTRIES)
+        .map(|(_, hw)| hw.to_owned())
         .collect()
 }
 
@@ -637,21 +638,75 @@ pub fn build_polish_translate_system_prompt(
 ) -> String {
     let translation_rules = prompts::translate_system_prompt_rules(target_language);
     format!(
-        "# 任务（先按风格整理，再翻译）\n\
-         先按下方风格把输入整理为同语言源文，再将整理后的源文译为「{lang}」（保持列表、编号、段落结构与原意）。\n\n\
+        "# 任务（先整理，再翻译）\n\
+         先按下方风格整理为同语言源文，再译为「{lang}」（保持结构、技术标识、代码与原意）。\n\n\
          {style}\n\n\
          {translation_rules}\n\n\
          # 输出格式（最高优先级，仅输出以下两段及标记，标记各占一行）\n\
          {src}\n\
-         （整理后的同语言源文）\n\
+         （同语言源文）\n\
          {tgt}\n\
-         （保留相同结构的「{lang}」译文）",
+         （「{lang}」译文）",
         style = style_system_prompt.trim(),
         translation_rules = translation_rules,
         src = POLISH_TRANSLATE_SRC_MARKER,
         tgt = POLISH_TRANSLATE_TGT_MARKER,
         lang = target_language,
     )
+}
+
+/// Transparent character/script-based prompt size estimate.
+///
+/// This is a **heuristic range**, not an exact provider BPE token count: actual
+/// token billing and cache hits must always come from provider-reported usage
+/// fields (`crate::usage_ledger::ReportedTokens`).
+///
+/// Bounds:
+/// - CJK / non-ASCII chars: `0.65..=1.15` tokens/char
+/// - ASCII non-whitespace chars: `0.22..=0.33` tokens/char
+/// - Whitespace chars: `0.10..=0.25` tokens/char
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PromptTokenEstimate {
+    pub chars: usize,
+    pub utf8_bytes: usize,
+    pub cjk_or_non_ascii_chars: usize,
+    pub ascii_non_ws_chars: usize,
+    pub whitespace_chars: usize,
+    pub estimated_tokens_low: usize,
+    pub estimated_tokens_high: usize,
+}
+
+pub fn estimate_prompt_tokens(text: &str) -> PromptTokenEstimate {
+    let mut cjk_or_non_ascii_chars = 0usize;
+    let mut ascii_non_ws_chars = 0usize;
+    let mut whitespace_chars = 0usize;
+    for ch in text.chars() {
+        if ch.is_whitespace() {
+            whitespace_chars += 1;
+        } else if ch.is_ascii() {
+            ascii_non_ws_chars += 1;
+        } else {
+            cjk_or_non_ascii_chars += 1;
+        }
+    }
+    let chars = cjk_or_non_ascii_chars + ascii_non_ws_chars + whitespace_chars;
+    let low = (cjk_or_non_ascii_chars as f64 * 0.65
+        + ascii_non_ws_chars as f64 * 0.22
+        + whitespace_chars as f64 * 0.10)
+        .floor() as usize;
+    let high = (cjk_or_non_ascii_chars as f64 * 1.15
+        + ascii_non_ws_chars as f64 * 0.33
+        + whitespace_chars as f64 * 0.25)
+        .ceil() as usize;
+    PromptTokenEstimate {
+        chars,
+        utf8_bytes: text.len(),
+        cjk_or_non_ascii_chars,
+        ascii_non_ws_chars,
+        whitespace_chars,
+        estimated_tokens_low: low,
+        estimated_tokens_high: high.max(low),
+    }
 }
 
 pub fn split_polish_translate_output(raw: &str) -> Option<(Option<String>, String)> {
@@ -1284,5 +1339,35 @@ mod clean_slate_architecture_tests {
             assert!(user_a.contains("<scene>应用：Notes</scene>"));
             assert!(user_b.contains("<scene>应用：Mail</scene>"));
         }
+    }
+
+    #[test]
+    fn static_glossary_deduplicates_case_insensitively_with_deterministic_casing() {
+        let a = static_sorted_glossary(&["openless".into(), "OpenLess".into(), " prompt ".into()]);
+        let b = static_sorted_glossary(&["Prompt".into(), "OpenLess".into(), "openless".into()]);
+        assert_eq!(a[0], "OpenLess");
+        assert_eq!(b[0], "OpenLess");
+        assert_eq!(a.len(), 2);
+        assert_eq!(b.len(), 2);
+    }
+
+    #[test]
+    fn prompt_token_estimator_reports_transparent_heuristic_bounds() {
+        let empty = estimate_prompt_tokens("");
+        assert_eq!(empty.chars, 0);
+        assert_eq!(empty.estimated_tokens_low, 0);
+        assert_eq!(empty.estimated_tokens_high, 0);
+
+        let mixed = estimate_prompt_tokens(
+            "请把 crates/core/src/usage_ledger.rs 中的 `CacheCoverageStatus` 改好，保留 GPT-5.6 与 true/false。",
+        );
+        assert_eq!(
+            mixed.chars,
+            mixed.cjk_or_non_ascii_chars + mixed.ascii_non_ws_chars + mixed.whitespace_chars
+        );
+        assert!(mixed.cjk_or_non_ascii_chars > 0);
+        assert!(mixed.ascii_non_ws_chars > 0);
+        assert!(mixed.estimated_tokens_low > 0);
+        assert!(mixed.estimated_tokens_low <= mixed.estimated_tokens_high);
     }
 }

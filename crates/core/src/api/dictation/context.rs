@@ -275,6 +275,9 @@ impl OpenLessBackend {
             .into_iter()
             .filter(|rule| rule.enabled)
             .collect();
+        if let Some(recorder) = &self.deps.services.usage_recorder {
+            context.attach_usage_recorder(Arc::clone(recorder));
+        }
         // Freeze the session only after all readiness and host capture awaits.
         // Retain the invalid token so a later grant cannot revive old data.
         context.discard_invalid_document_context();

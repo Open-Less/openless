@@ -242,6 +242,7 @@ impl OpenLessBackend {
             correction_rules: Arc::clone(&repositories.correction_rules),
             credential_store: Arc::clone(&deps.credential_store),
             style_packs: Arc::clone(&repositories.style_packs),
+            usage_recorder: deps.services.usage_recorder.clone(),
         });
         deps.services.selection_voice = Arc::new(crate::selection::SelectionVoiceService::new(
             Arc::clone(&selection),
@@ -445,7 +446,7 @@ impl OpenLessBackend {
             .selection_voice
             .bind_qa(Arc::downgrade(&deps.services.qa));
         if let Some((polisher, transcription)) = deps.services.take_auxiliary_runtime() {
-            deps.services.auxiliary = Arc::new(crate::auxiliary::AuxiliaryService::new(
+            let mut auxiliary = crate::auxiliary::AuxiliaryService::new(
                 Arc::clone(&config),
                 Arc::clone(&repositories.preferences),
                 Arc::clone(&repositories.style_packs),
@@ -454,7 +455,11 @@ impl OpenLessBackend {
                 polisher,
                 transcription,
                 Arc::clone(&deps.task_spawner),
-            ));
+            );
+            if let Some(recorder) = deps.services.usage_recorder.clone() {
+                auxiliary = auxiliary.with_usage_recorder(recorder);
+            }
+            deps.services.auxiliary = Arc::new(auxiliary);
         }
         deps.services
             .qa

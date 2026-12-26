@@ -3122,7 +3122,17 @@
     "clear": "Clear recorded tokens",
     "clearScope": "Permanently clear this device’s usage ledger? Dictation history and cumulative activity are kept.",
     "clearFailed": "Could not confirm that the local usage ledger was cleared.",
-    "cleared": "Local usage ledger cleared"
+    "cleared": "Local usage ledger cleared",
+    "filterAll": "All",
+    "cacheStatusNoEligible": "No eligible calls",
+    "cacheStatusUnreported": "Not reported",
+    "cacheStatusWriteOnly": "Cache writes only",
+    "cacheStatusUncomparable": "Denominator unknown",
+    "cacheStatusZeroHits": "Zero hits",
+    "cacheStatusPartial": "Partial coverage",
+    "cacheStatusWithWrites": "Includes writes",
+    "cacheCoverage": "{{covered}}/{{eligible}} covered",
+    "cacheDenominatorNote": "Hit rate = cached read tokens ÷ full prompt input tokens across eligible LLM/multimodal calls with known cache accounting (inclusive providers use prompt input; additive providers sum uncached + reads + writes)."
   },
   "modelDownloads": {
     "downloading": "Downloading {{name}}",

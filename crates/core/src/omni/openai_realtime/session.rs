@@ -63,29 +63,87 @@ pub(super) async fn connect(
     Ok(socket)
 }
 
-pub(super) async fn run(
+pub(super) async fn run_with_observer(
     socket: &mut transport::Socket,
     profile: Profile,
     commands: mpsc::Receiver<Command>,
     cancelled: watch::Receiver<Option<&'static str>>,
     partials: Arc<dyn TextStreamSink>,
+    call_observer: Option<crate::polish::LlmCallObserver>,
 ) -> Result<RawTranscript, LLMError> {
-    run_with_finish_timeout(socket, profile, commands, cancelled, partials, FINISH_TIMEOUT).await
+    run_with_finish_timeout_and_observer(
+        socket,
+        profile,
+        commands,
+        cancelled,
+        partials,
+        FINISH_TIMEOUT,
+        call_observer,
+    )
+    .await
 }
 
+#[cfg(test)]
 pub(super) async fn run_with_finish_timeout(
+    socket: &mut transport::Socket,
+    profile: Profile,
+    commands: mpsc::Receiver<Command>,
+    cancelled: watch::Receiver<Option<&'static str>>,
+    partials: Arc<dyn TextStreamSink>,
+    finish_timeout: Duration,
+) -> Result<RawTranscript, LLMError> {
+    run_with_finish_timeout_and_observer(
+        socket,
+        profile,
+        commands,
+        cancelled,
+        partials,
+        finish_timeout,
+        None,
+    )
+    .await
+}
+
+async fn run_with_finish_timeout_and_observer(
     socket: &mut transport::Socket,
     profile: Profile,
     commands: mpsc::Receiver<Command>,
     mut cancelled: watch::Receiver<Option<&'static str>>,
     partials: Arc<dyn TextStreamSink>,
     finish_timeout: Duration,
+    call_observer: Option<crate::polish::LlmCallObserver>,
 ) -> Result<RawTranscript, LLMError> {
-    tokio::select! {
+    let request_id = uuid::Uuid::new_v4();
+    let mut reported = crate::usage_ledger::ReportedTokens::default();
+    let mut response_requested = false;
+    let mut was_cancelled = false;
+    let result = tokio::select! {
         biased;
-        reason = cancellation(&mut cancelled) => Err(LLMError::Network(reason.into())),
-        result = compose(socket, profile, commands, partials, finish_timeout) => result,
+        reason = cancellation(&mut cancelled) => {
+            was_cancelled = true;
+            Err(LLMError::Network(reason.into()))
+        }
+        result = compose(
+            socket,
+            profile,
+            commands,
+            partials,
+            finish_timeout,
+            &mut response_requested,
+            &mut reported,
+        ) => result,
+    };
+    if response_requested || reported != crate::usage_ledger::ReportedTokens::default() {
+        let outcome = if was_cancelled {
+            crate::usage_ledger::ServiceOutcome::Cancelled
+        } else if result.is_ok() {
+            crate::usage_ledger::ServiceOutcome::Succeeded
+        } else {
+            crate::usage_ledger::ServiceOutcome::Failed
+        };
+        crate::polish::invoke_call_observer(&call_observer, request_id, reported, outcome);
     }
+    result
 }
 
 pub(super) async fn cancellation(
@@ -107,6 +165,8 @@ async fn compose(
     mut commands: mpsc::Receiver<Command>,
     partials: Arc<dyn TextStreamSink>,
     finish_timeout: Duration,
+    response_requested: &mut bool,
+    reported: &mut crate::usage_ledger::ReportedTokens,
 ) -> Result<RawTranscript, LLMError> {
     let mut pcm = profile.needs_24k().then(Resampler::default);
     let mut text = String::new();
@@ -134,6 +194,7 @@ async fn compose(
                         send(socket, profile.instructions(&instructions)).await?;
                         if has_audio { send(socket, protocol::commit()).await?; }
                         send(socket, profile.response()).await?;
+                        *response_requested = true;
                         finishing = Some(duration_ms);
                         deadline = Instant::now() + finish_timeout;
                     }
@@ -170,6 +231,9 @@ async fn compose(
                         }
                     }
                     Some("response.done") => {
+                        if let Some(tokens) = crate::usage_ledger::ReportedTokens::from_response(&value) {
+                            reported.merge_report(tokens);
+                        }
                         let duration_ms = finishing.ok_or_else(|| LLMError::ParseError("Unexpected Realtime response before stop".into()))?;
                         if let Some(snapshot) = &final_snapshot {
                             if !text.is_empty() && text.trim() != snapshot.trim() {

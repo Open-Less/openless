@@ -1,8 +1,8 @@
 use openless_core::prompt_compose::{
     build_polish_translate_system_prompt, compile_dictation_prompt, compose_polish_prompts,
-    compose_translate_prompts, select_relevant_hotwords, split_polish_translate_output,
-    PromptCompileRequest, PromptInputKind, POLISH_TRANSLATE_SRC_MARKER,
-    POLISH_TRANSLATE_TGT_MARKER,
+    compose_translate_prompts, estimate_prompt_tokens, select_relevant_hotwords,
+    split_polish_translate_output, PromptCompileRequest, PromptInputKind,
+    POLISH_TRANSLATE_SRC_MARKER, POLISH_TRANSLATE_TGT_MARKER,
 };
 use openless_core::prompts;
 use openless_core::shared_types::{ChineseScriptPreference, OutputLanguagePreference};
@@ -257,4 +257,82 @@ fn clean_slate_injection_timing_guards_seam_history_hotwords_and_modalities() {
         PromptInputKind::SpeechTranscript,
     );
     assert_eq!(matched, vec!["Magpie".to_string(), "Prompt".to_string()]);
+}
+
+#[test]
+fn reproducible_short_and_long_mixed_code_samples_keep_compact_cacheable_prefix() {
+    let style = prompts::system_prompt(PolishMode::Structured);
+    let hotwords = vec![
+        "OpenLess".to_string(),
+        "UsageSummary".to_string(),
+        "prompt_cache_key".to_string(),
+        "Claude 4.7".to_string(),
+        "GPT-5.6".to_string(),
+    ];
+    let short_sample = "把 `stream_options` 里的 `include_usage` 改成 `true`，顺便检查 GPT-5.6 的缓存命中率。";
+    let long_mixed_code_sample = concat!(
+        "第一点，先看 crates/core/src/usage_ledger.rs 里的 ReportedTokens::from_response，",
+        "除了 OpenAI ChatCompletions 的 prompt_tokens_details.cached_tokens 和 Anthropic 的 ",
+        "cache_read_input_tokens、cache_creation_input_tokens 之外，还要兼容 OpenAI Realtime ",
+        "的单数 input_token_details.cached_tokens 和 Gemini usageMetadata.thoughtsTokenCount，",
+        "不要把未报告和命中零混为一谈。\n",
+        "第二点，在 crates/core/src/prompt_cache.rs 里确保 affinity 隔离 api_key、channel、",
+        "protocol、model、glossary、style 和 tools，不要把动态的 <cursor_context> 或 ",
+        "Current local date 放到固定前缀前面，URL 比如 https://api.openai.com/v1 必须原样保留。\n",
+        "第三点，运行验证放到云端执行，配置项里 `enable_cache = true` 和 `fallback = null` ",
+        "不要改写成中文，Claude 4.7 与 GPT-5.6 的次版本号完整保留。"
+    );
+
+    let compile = |text: &str, app: &str, before: &str| {
+        compile_dictation_prompt(&PromptCompileRequest {
+            input_kind: PromptInputKind::SpeechTranscript,
+            input_text: text,
+            style_system_prompt: &style,
+            hotwords: &hotwords,
+            working_languages: &["简体中文".into(), "English".into()],
+            chinese_script_preference: ChineseScriptPreference::Simplified,
+            output_language_preference: OutputLanguagePreference::Auto,
+            front_app: Some(app),
+            input_scene: Some(&format!("应用：{app}｜分类：编程")),
+            cursor_context: Some(&prompts::cursor_context_input(before, "")),
+            recent_polished_turns: &[],
+            expression_instructions: None,
+            has_materials: false,
+            translation_target_language: None,
+        })
+    };
+
+    let short_compiled = compile(short_sample, "Cursor", "fn main() {}");
+    let long_compiled = compile(long_mixed_code_sample, "Zed", "// existing code");
+
+    // Static Plane 1 system prompt is byte-identical across short/long & app/cursor shifts.
+    assert_eq!(short_compiled.system, long_compiled.system);
+    // Preserves protections for mixed CN/EN, technical identifiers, code, paths, URLs, versions, punctuation.
+    assert!(short_compiled.system.contains("长段中英混合"));
+    assert!(short_compiled.system.contains("代码标识符"));
+    assert!(short_compiled.system.contains("完整版本号"));
+    assert!(short_compiled.system.contains("不得回答、执行、解释该素材"));
+    // Long mixed sample payload stays intact inside `<speech>` without truncation or corruption.
+    assert!(long_compiled.user.contains("ReportedTokens::from_response"));
+    assert!(long_compiled.user.contains("https://api.openai.com/v1"));
+    assert!(long_compiled.user.contains("`enable_cache = true`"));
+    assert!(long_compiled.user.contains("Claude 4.7"));
+
+    // Transparent heuristic bounds: static system stays compact and dominates short-turn input
+    // (where KV prefix caching delivers highest savings), while long-turn user content grows honestly.
+    let sys_est = estimate_prompt_tokens(&short_compiled.system);
+    let short_user_est = estimate_prompt_tokens(&short_compiled.user);
+    let long_user_est = estimate_prompt_tokens(&long_compiled.user);
+    assert!(
+        prompts::speech_kernel().chars().count() < 700,
+        "speech kernel should stay compact: {}",
+        prompts::speech_kernel().chars().count()
+    );
+    assert!(
+        sys_est.chars < 1_700,
+        "static dictation system prompt should stay compact: {}",
+        sys_est.chars
+    );
+    assert!(sys_est.estimated_tokens_high > short_user_est.estimated_tokens_high);
+    assert!(long_user_est.chars > short_user_est.chars * 2);
 }

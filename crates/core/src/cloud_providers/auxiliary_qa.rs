@@ -12,14 +12,20 @@ use crate::errors::{BackendError, BackendErrorCode};
 use crate::ports::{PolishOutput, TextPolisher, TextStreamSink};
 use crate::types::SessionId;
 
-use super::omni::{build_omni_provider, cancelled_omni_error, guarded_omni_text};
-use super::polish::{build_cloud_polisher_provider, CloudPolisherProvider};
+use super::omni::{
+    attach_omni_usage_for_context, build_omni_provider, cancelled_omni_error, guarded_omni_text,
+    omni_usage_purpose,
+};
+use super::polish::{
+    attach_polisher_usage_observer, build_cloud_polisher_provider, CloudPolisherProvider,
+};
 use super::{PolishRegistration, ProviderCancellation};
 
 pub struct SharedAuxiliaryTextPolisher {
     credentials: Arc<dyn CredentialStore>,
     traditional: Arc<dyn TextPolisher>,
     omni_active: Arc<Mutex<HashMap<SessionId, Arc<ProviderCancellation>>>>,
+    usage_recorder: Option<Arc<crate::usage_ledger::UsageRecorder>>,
 }
 
 impl SharedAuxiliaryTextPolisher {
@@ -28,7 +34,16 @@ impl SharedAuxiliaryTextPolisher {
             credentials,
             traditional,
             omni_active: Arc::new(Mutex::new(HashMap::new())),
+            usage_recorder: None,
         }
+    }
+
+    pub fn with_usage_recorder(
+        mut self,
+        recorder: Arc<crate::usage_ledger::UsageRecorder>,
+    ) -> Self {
+        self.usage_recorder = Some(recorder);
+        self
     }
 }
 
@@ -72,6 +87,10 @@ impl TextPolisher for SharedAuxiliaryTextPolisher {
             active: Arc::clone(&self.omni_active),
         };
         let credentials = Arc::clone(&self.credentials);
+        let usage_recorder = self
+            .usage_recorder
+            .clone()
+            .or_else(|| context.usage_recorder());
         Box::pin(async move {
             let _registration = registration;
             if raw_text.trim().is_empty() {
@@ -80,7 +99,15 @@ impl TextPolisher for SharedAuxiliaryTextPolisher {
                     "polish input must not be empty",
                 ));
             }
-            let provider = build_omni_provider(credentials.as_ref(), &context).await?;
+            let mut provider = build_omni_provider(credentials.as_ref(), &context).await?;
+            if let Some(recorder) = usage_recorder {
+                attach_omni_usage_for_context(
+                    &mut provider,
+                    recorder,
+                    &context,
+                    omni_usage_purpose(&context),
+                );
+            }
             let result = tokio::select! {
                 _ = cancellation.cancelled() => Err(cancelled_omni_error()),
                 result = guarded_omni_text(&provider, &context, &raw_text) => result,
@@ -175,7 +202,15 @@ pub async fn answer_qa_with_context(
         || (context.pipeline_mode == crate::shared_types::PipelineMode::Multimodal
             && !use_text_provider)
     {
-        let provider = build_omni_provider(credentials.as_ref(), &context).await?;
+        let mut provider = build_omni_provider(credentials.as_ref(), &context).await?;
+        if let Some(recorder) = context.usage_recorder() {
+            attach_omni_usage_for_context(
+                &mut provider,
+                recorder,
+                &context,
+                crate::usage_ledger::ServicePurpose::Question,
+            );
+        }
         let mut system_prompt = crate::compose_qa_system_prompt(
             &context.polish.working_languages,
             context.polish.chinese_script_preference,
@@ -216,6 +251,14 @@ pub async fn answer_qa_with_context(
             .map_err(crate::polish::LLMError::into_backend)
     } else {
         let mut provider = build_cloud_polisher_provider(credentials.as_ref(), &context).await?;
+        if let Some(recorder) = context.usage_recorder() {
+            attach_polisher_usage_observer(
+                &mut provider,
+                recorder,
+                &context,
+                crate::usage_ledger::ServicePurpose::Question,
+            );
+        }
         let native = configure_qa_search(&mut provider, context.pipeline_mode);
         if suite_mode && !native {
             return Err(BackendError::new(

@@ -62,12 +62,28 @@ pub struct OmniCallLabel {
 pub struct OpenAICompatibleOmni {
     config: OmniConfig,
     client: reqwest::Client,
+    call_observer: Option<crate::polish::LlmCallObserver>,
 }
 
 impl OpenAICompatibleOmni {
     pub fn new(config: OmniConfig) -> Self {
         let client = crate::net::provider_http(&config.base_url, OMNI_DEFAULT_REQUEST_TIMEOUT_SECS);
-        Self { config, client }
+        Self {
+            config,
+            client,
+            call_observer: None,
+        }
+    }
+
+    pub(crate) fn set_call_observer(&mut self, observer: crate::polish::LlmCallObserver) {
+        self.call_observer = Some(observer);
+    }
+
+    pub(crate) fn usage_metadata(&self) -> (String, String) {
+        (
+            crate::prompt_cache::service_id(&self.config.base_url).into(),
+            "chat_completions".into(),
+        )
     }
 
     fn omni_body(&self, stream: bool, messages: Vec<Value>) -> Value {
@@ -76,6 +92,12 @@ impl OpenAICompatibleOmni {
             "stream": stream,
             "messages": messages,
         });
+        if stream
+            && self.call_observer.is_some()
+            && crate::prompt_cache::supports_omni_usage(&self.config)
+        {
+            body["stream_options"] = json!({"include_usage": true});
+        }
         if let Some(temperature) = self.config.temperature {
             if !(self.config.provider_id.trim() == "openai"
                 && openai_model_omits_custom_temperature(&self.config.model))
@@ -104,7 +126,32 @@ impl OpenAICompatibleOmni {
             self.config.thinking_enabled,
             self.config.reasoning_effort.as_deref(),
         );
+        crate::prompt_cache::apply_omni(&self.config, &mut body);
         body
+    }
+
+    fn apply_headers(
+        &self,
+        mut request: reqwest::RequestBuilder,
+        body: &Value,
+    ) -> reqwest::RequestBuilder {
+        if !self.config.api_key.trim().is_empty() {
+            request = request.header("Authorization", format!("Bearer {}", self.config.api_key));
+        }
+        for (key, value) in &self.config.extra_headers {
+            request = request.header(key.as_str(), value.as_str());
+        }
+        if let Some((name, value)) = crate::prompt_cache::routing_header_omni(&self.config, body) {
+            if !self
+                .config
+                .extra_headers
+                .keys()
+                .any(|configured| configured.eq_ignore_ascii_case(name))
+            {
+                request = request.header(name, value);
+            }
+        }
+        request
     }
 
     fn build_messages(
@@ -139,33 +186,50 @@ impl OpenAICompatibleOmni {
     }
 
     async fn send_unary(&self, url: &str, body: &Value) -> Result<String, LLMError> {
-        let mut request = self
-            .client
-            .post(url)
-            .header("Content-Type", "application/json");
-        if !self.config.api_key.trim().is_empty() {
-            request = request.header("Authorization", format!("Bearer {}", self.config.api_key));
+        let request_id = uuid::Uuid::new_v4();
+        let request = self
+            .apply_headers(
+                self.client
+                    .post(url)
+                    .header("Content-Type", "application/json"),
+                body,
+            )
+            .json(body);
+        let mut reported = crate::usage_ledger::ReportedTokens::default();
+        let result: Result<String, LLMError> = async {
+            let response = send_with_transient_retry(request).await?;
+            let status = response.status();
+            let body_text = response
+                .text()
+                .await
+                .map_err(crate::polish::llm_error_from_reqwest)?;
+            let preview_end = BODY_PREVIEW_LIMIT.min(body_text.len());
+            let preview = safe_str_slice(&body_text, preview_end);
+            log::info!("[omni] HTTP {} body={}", status.as_u16(), preview);
+            if !status.is_success() {
+                return Err(LLMError::InvalidResponse {
+                    status: status.as_u16(),
+                    body: preview.to_string(),
+                });
+            }
+            if self.call_observer.is_some() {
+                if let Ok(value) = serde_json::from_str::<Value>(&body_text) {
+                    if let Some(tokens) = crate::usage_ledger::ReportedTokens::from_response(&value)
+                    {
+                        reported = tokens;
+                    }
+                }
+            }
+            extract_assistant_content(&body_text)
         }
-        for (key, value) in &self.config.extra_headers {
-            request = request.header(key.as_str(), value.as_str());
-        }
-        let request = request.json(body);
-        let response = send_with_transient_retry(request).await?;
-        let status = response.status();
-        let body_text = response
-            .text()
-            .await
-            .map_err(crate::polish::llm_error_from_reqwest)?;
-        let preview_end = BODY_PREVIEW_LIMIT.min(body_text.len());
-        let preview = safe_str_slice(&body_text, preview_end);
-        log::info!("[omni] HTTP {} body={}", status.as_u16(), preview);
-        if !status.is_success() {
-            return Err(LLMError::InvalidResponse {
-                status: status.as_u16(),
-                body: preview.to_string(),
-            });
-        }
-        extract_assistant_content(&body_text)
+        .await;
+        let outcome = if result.is_ok() {
+            crate::usage_ledger::ServiceOutcome::Succeeded
+        } else {
+            crate::usage_ledger::ServiceOutcome::Failed
+        };
+        crate::polish::invoke_call_observer(&self.call_observer, request_id, reported, outcome);
+        result
     }
 
     async fn send_streaming<F, C>(
@@ -209,138 +273,151 @@ impl OpenAICompatibleOmni {
         F: Fn(&str) + Send + Sync,
         C: Fn() -> bool + Send + Sync,
     {
-        let mut request = self
-            .client
-            .post(url)
-            .header("Content-Type", "application/json")
-            .header("Accept", "text/event-stream");
-        if !self.config.api_key.trim().is_empty() {
-            request = request.header("Authorization", format!("Bearer {}", self.config.api_key));
-        }
-        for (key, value) in &self.config.extra_headers {
-            request = request.header(key.as_str(), value.as_str());
-        }
-        let request = request.json(body);
-        let response = send_with_transient_retry(request).await?;
-        let status = response.status();
-        if !status.is_success() {
-            let body_text = response
-                .text()
-                .await
-                .map_err(crate::polish::llm_error_from_reqwest)?;
-            let preview_end = BODY_PREVIEW_LIMIT.min(body_text.len());
-            let preview = safe_str_slice(&body_text, preview_end);
-            log::error!("[omni] streaming HTTP {} body={}", status.as_u16(), preview);
-            return Err(LLMError::InvalidResponse {
-                status: status.as_u16(),
-                body: preview.to_string(),
-            });
-        }
-
-        let mut response = response;
-        let mut events = TextEventStream::new(LlmRequestFormat::ChatCompletions);
-        let mut full_text = String::new();
+        let request_id = uuid::Uuid::new_v4();
+        let request = self
+            .apply_headers(
+                self.client
+                    .post(url)
+                    .header("Content-Type", "application/json")
+                    .header("Accept", "text/event-stream"),
+                body,
+            )
+            .json(body);
+        let mut reported = crate::usage_ledger::ReportedTokens::default();
         let mut cancelled = false;
-        // Only the wait for the *first* frame is bounded: once the model has started
-        // emitting, a long recording legitimately takes longer, and the request timeout is
-        // the backstop.
-        let mut awaiting_first_frame = true;
-        let first_frame_deadline = tokio::time::Instant::now() + first_token_window;
-        let mut refusal_chars = 0usize;
-        let mut event_count = 0usize;
-        'stream: while !events.done {
-            if should_cancel() {
-                log::info!("[omni] stream cancelled by caller; breaking SSE loop");
-                cancelled = true;
-                break;
+        let result: Result<String, LLMError> = async {
+            let response = send_with_transient_retry(request).await?;
+            let status = response.status();
+            if !status.is_success() {
+                let body_text = response
+                    .text()
+                    .await
+                    .map_err(crate::polish::llm_error_from_reqwest)?;
+                let preview_end = BODY_PREVIEW_LIMIT.min(body_text.len());
+                let preview = safe_str_slice(&body_text, preview_end);
+                log::error!("[omni] streaming HTTP {} body={}", status.as_u16(), preview);
+                return Err(LLMError::InvalidResponse {
+                    status: status.as_u16(),
+                    body: preview.to_string(),
+                });
             }
-            let read = response.chunk();
-            tokio::pin!(read);
-            let chunk_opt = loop {
-                tokio::select! {
-                    result = &mut read => break result.map_err(crate::polish::llm_error_from_reqwest)?,
-                    _ = tokio::time::sleep(std::time::Duration::from_millis(50)) => {
-                        if should_cancel() {
-                            cancelled = true;
-                            break 'stream;
-                        }
-                        if awaiting_first_frame && tokio::time::Instant::now() >= first_frame_deadline {
-                            log::warn!(
-                                "[omni] upstream accepted the request but sent no frame within {}s",
-                                first_token_window.as_secs()
-                            );
-                            return Err(LLMError::Network(format!(
-                                "upstream stream stalled: no data within {}s of accepting the request",
-                                first_token_window.as_secs()
-                            )));
-                        }
-                    }
-                }
-            };
-            let reached_eof = match chunk_opt {
-                Some(chunk) => {
-                    // Any bytes prove the upstream is alive; from here on only the request timeout
-                    // applies, so a long recording is not cut short.
-                    awaiting_first_frame = false;
-                    events.push(&chunk)?;
-                    false
-                }
-                None => {
-                    events.finish_input()?;
-                    true
-                }
-            };
-            while !events.done {
+
+            let mut response = response;
+            let mut events = TextEventStream::new(LlmRequestFormat::ChatCompletions);
+            let mut full_text = String::new();
+            // Only the wait for the *first* frame is bounded: once the model has started
+            // emitting, a long recording legitimately takes longer, and the request timeout is
+            // the backstop.
+            let mut awaiting_first_frame = true;
+            let first_frame_deadline = tokio::time::Instant::now() + first_token_window;
+            let mut refusal_chars = 0usize;
+            let mut event_count = 0usize;
+            'stream: while !events.done {
                 if should_cancel() {
+                    log::info!("[omni] stream cancelled by caller; breaking SSE loop");
                     cancelled = true;
-                    break 'stream;
-                }
-                let Some(event) = events.next_with_observer(|value, _| {
-                    event_count += 1;
-                    if let Some(text) = value["choices"][0]["delta"]["refusal"].as_str() {
-                        refusal_chars += text.chars().count();
-                    }
-                    Ok(false)
-                })?
-                else {
                     break;
-                };
-                match event {
-                    StreamEvent::Text(delta) => {
-                        full_text.push_str(&delta);
-                        if !events.has_abnormal_finish() {
-                            on_delta(&delta);
+                }
+                let read = response.chunk();
+                tokio::pin!(read);
+                let chunk_opt = loop {
+                    tokio::select! {
+                        result = &mut read => break result.map_err(crate::polish::llm_error_from_reqwest)?,
+                        _ = tokio::time::sleep(std::time::Duration::from_millis(50)) => {
+                            if should_cancel() {
+                                cancelled = true;
+                                break 'stream;
+                            }
+                            if awaiting_first_frame && tokio::time::Instant::now() >= first_frame_deadline {
+                                log::warn!(
+                                    "[omni] upstream accepted the request but sent no frame within {}s",
+                                    first_token_window.as_secs()
+                                );
+                                return Err(LLMError::Network(format!(
+                                    "upstream stream stalled: no data within {}s of accepting the request",
+                                    first_token_window.as_secs()
+                                )));
+                            }
                         }
                     }
-                    StreamEvent::Done => break 'stream,
-                    StreamEvent::Thinking | StreamEvent::Ignore => {}
+                };
+                let reached_eof = match chunk_opt {
+                    Some(chunk) => {
+                        // Any bytes prove the upstream is alive; from here on only the request timeout
+                        // applies, so a long recording is not cut short.
+                        awaiting_first_frame = false;
+                        events.push(&chunk)?;
+                        false
+                    }
+                    None => {
+                        events.finish_input()?;
+                        true
+                    }
+                };
+                while !events.done {
+                    if should_cancel() {
+                        cancelled = true;
+                        break 'stream;
+                    }
+                    let next_event = events.next_with_observer(|value, _| {
+                        event_count += 1;
+                        if let Some(text) = value["choices"][0]["delta"]["refusal"].as_str() {
+                            refusal_chars += text.chars().count();
+                        }
+                        Ok(false)
+                    });
+                    reported = events.reported_tokens();
+                    let Some(event) = next_event? else {
+                        break;
+                    };
+                    match event {
+                        StreamEvent::Text(delta) => {
+                            full_text.push_str(&delta);
+                            if !events.has_abnormal_finish() {
+                                on_delta(&delta);
+                            }
+                        }
+                        StreamEvent::Done => break 'stream,
+                        StreamEvent::Thinking | StreamEvent::Ignore => {}
+                    }
+                }
+                if reached_eof {
+                    break;
                 }
             }
-            if reached_eof {
-                break;
+            reported = events.reported_tokens();
+            if !cancelled {
+                events.finish_with_text(&full_text)?;
             }
-        }
-        if !cancelled {
-            events.finish_with_text(&full_text)?;
-        }
-        log::info!(
-            "[omni] stream done; total chars={}",
-            full_text.chars().count()
-        );
-        if full_text.is_empty() {
-            log::warn!(
-                "[omni] empty stream: events={} finish_reason={:?} refusal_chars={} saw_reasoning={}",
-                event_count,
-                events.chat_finish_reason_label(),
-                refusal_chars,
-                events.saw_reasoning()
+            log::info!(
+                "[omni] stream done; total chars={}",
+                full_text.chars().count()
             );
-            return Err(LLMError::InvalidResponse {
-                status: 200,
-                body: "empty omni stream".to_string(),
-            });
+            if full_text.is_empty() {
+                log::warn!(
+                    "[omni] empty stream: events={} finish_reason={:?} refusal_chars={} saw_reasoning={}",
+                    event_count,
+                    events.chat_finish_reason_label(),
+                    refusal_chars,
+                    events.saw_reasoning()
+                );
+                return Err(LLMError::InvalidResponse {
+                    status: 200,
+                    body: "empty omni stream".to_string(),
+                });
+            }
+            Ok(full_text)
         }
-        Ok(full_text)
+        .await;
+        let outcome = if cancelled {
+            crate::usage_ledger::ServiceOutcome::Cancelled
+        } else if result.is_ok() {
+            crate::usage_ledger::ServiceOutcome::Succeeded
+        } else {
+            crate::usage_ledger::ServiceOutcome::Failed
+        };
+        crate::polish::invoke_call_observer(&self.call_observer, request_id, reported, outcome);
+        result
     }
 
     pub(crate) async fn complete(
@@ -567,6 +644,24 @@ impl OmniProvider {
         }
     }
 
+    pub(crate) fn set_call_observer(&mut self, observer: crate::polish::LlmCallObserver) {
+        match self {
+            Self::OpenAI(provider) => provider.set_call_observer(observer),
+            Self::Gemini { provider, .. } => provider.set_call_observer(observer),
+            Self::OpenAIRealtime(provider) => provider.set_call_observer(observer),
+            Self::GeminiTranscribe { .. } => {}
+        }
+    }
+
+    pub(crate) fn usage_metadata(&self) -> (String, String) {
+        match self {
+            Self::OpenAI(provider) => provider.usage_metadata(),
+            Self::Gemini { provider, .. } => provider.usage_metadata(),
+            Self::OpenAIRealtime(provider) => provider.usage_metadata(),
+            Self::GeminiTranscribe { .. } => ("gemini".into(), "gemini_live".into()),
+        }
+    }
+
     /// Runs one-shot multimodal completion from system prompt, user text, and optional audio.
     pub async fn complete(
         &self,
@@ -708,6 +803,7 @@ mod tests {
         let provider = OpenAICompatibleOmni {
             config: cfg,
             client: reqwest::Client::builder().no_proxy().build().unwrap(),
+            call_observer: None,
         };
         (provider, release, server)
     }
@@ -758,6 +854,7 @@ mod tests {
         let provider = OpenAICompatibleOmni {
             config: cfg,
             client: reqwest::Client::builder().no_proxy().build().unwrap(),
+            call_observer: None,
         };
         (provider, server)
     }
@@ -994,6 +1091,7 @@ mod tests {
         let provider = OpenAICompatibleOmni {
             config: cfg,
             client: reqwest::Client::builder().no_proxy().build().unwrap(),
+            call_observer: None,
         };
 
         let messages = provider.build_messages("system", "", Some(&[0u8; 8]));
@@ -1090,6 +1188,7 @@ mod tests {
         let provider = OpenAICompatibleOmni {
             config: cfg,
             client: reqwest::Client::builder().no_proxy().build().unwrap(),
+            call_observer: None,
         };
 
         let result = tokio::time::timeout(std::time::Duration::from_secs(10), async {
@@ -1367,5 +1466,54 @@ mod tests {
         let mut via_url = config();
         via_url.base_url = "https://generativelanguage.googleapis.com/v1beta".into();
         assert!(via_url.is_gemini());
+    }
+
+    #[tokio::test]
+    async fn omni_streaming_reports_cached_usage_and_sets_cache_options() {
+        use parking_lot::Mutex;
+        use crate::usage_ledger::{CacheInputAccounting, ReportedTokens, ServiceOutcome};
+
+        let mut body_provider = OpenAICompatibleOmni::new(config());
+        let messages = body_provider.build_messages("static omni rules", "user", None);
+        let without_observer = body_provider.omni_body(true, messages.clone());
+        assert!(without_observer.get("stream_options").is_none());
+        assert!(without_observer.get("prompt_cache_key").is_some());
+
+        body_provider.set_call_observer(Arc::new(|_, _, _| {}));
+        let with_observer = body_provider.omni_body(true, messages);
+        assert_eq!(with_observer["stream_options"]["include_usage"], true);
+
+        let payload = concat!(
+            "data: {\"choices\":[{\"delta\":{\"content\":\"你好\"}}]}\r\n\r\n",
+            "data: {\"choices\":[],\"usage\":{\"prompt_tokens\":120,\"completion_tokens\":18,\"prompt_tokens_details\":{\"cached_tokens\":80}}}\r\n\r\n",
+            "data: [DONE]\r\n\r\n"
+        );
+        let (mut provider, server) = close_sse(payload).await;
+        let observed: Arc<Mutex<Vec<(ReportedTokens, ServiceOutcome)>>> =
+            Arc::new(Mutex::new(Vec::new()));
+        let sink = Arc::clone(&observed);
+        provider.set_call_observer(Arc::new(move |_, tokens, outcome| {
+            sink.lock().push((tokens, outcome));
+        }));
+        let text = provider
+            .complete_streaming("system", "hello", None, |_| {}, || false)
+            .await
+            .unwrap();
+        assert_eq!(text, "你好");
+        server.await.unwrap();
+        let records = observed.lock();
+        assert_eq!(records.len(), 1);
+        assert_eq!(records[0].1, ServiceOutcome::Succeeded);
+        assert_eq!(
+            records[0].0,
+            ReportedTokens {
+                input_accounting: Some(CacheInputAccounting::Inclusive),
+                input: Some(120),
+                output: Some(18),
+                cached_input: Some(80),
+                cache_write_input: None,
+                reasoning: None,
+            }
+        );
     }
 }

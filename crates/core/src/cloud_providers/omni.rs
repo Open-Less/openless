@@ -207,6 +207,79 @@ pub(crate) async fn build_omni_provider_with_task_spawner(
     Ok(provider)
 }
 
+pub(super) fn omni_usage_purpose(
+    context: &DictationContext,
+) -> crate::usage_ledger::ServicePurpose {
+    use crate::dictation_context::DictationOutputTarget;
+    use crate::usage_ledger::ServicePurpose;
+    if context.polish.selection_input {
+        ServicePurpose::Selection
+    } else if context.polish.translation_active {
+        ServicePurpose::Translation
+    } else {
+        match context.output_target {
+            DictationOutputTarget::Qa => ServicePurpose::Question,
+            DictationOutputTarget::QuickNote => ServicePurpose::QuickNote,
+            DictationOutputTarget::VoiceEdit => ServicePurpose::VoiceEdit,
+            DictationOutputTarget::CloudNote => ServicePurpose::CloudNote,
+            _ => ServicePurpose::Dictation,
+        }
+    }
+}
+
+pub(super) fn attach_omni_usage_observer(
+    provider: &mut crate::omni::OmniProvider,
+    recorder: Arc<crate::usage_ledger::UsageRecorder>,
+    channel_id: &str,
+    purpose: Arc<dyn Fn() -> crate::usage_ledger::ServicePurpose + Send + Sync>,
+) {
+    let generation = recorder.generation();
+    let label = provider.call_label();
+    let (service, protocol) = provider.usage_metadata();
+    let provider_id = crate::usage_ledger::sanitized_identifier(&label.provider);
+    let service_id = crate::usage_ledger::sanitized_identifier(&service);
+    let protocol_id = crate::usage_ledger::sanitized_identifier(&protocol);
+    let channel = crate::usage_ledger::sanitized_identifier(channel_id);
+    let model = crate::usage_ledger::sanitized_identifier(&label.model);
+    provider.set_call_observer(Arc::new(move |id, usage, outcome| {
+        let record = crate::usage_ledger::UsageRecord {
+            id,
+            occurred_at_ms: jiff::Timestamp::now().as_millisecond(),
+            kind: crate::usage_ledger::ServiceKind::Multimodal,
+            purpose: purpose(),
+            outcome,
+            provider: provider_id.clone(),
+            service: service_id.clone(),
+            protocol: protocol_id.clone(),
+            input_accounting: usage.input_accounting,
+            channel: channel.clone(),
+            model: model.clone(),
+            audio_ms: None,
+            input_tokens: usage.input,
+            output_tokens: usage.output,
+            cached_input_tokens: usage.cached_input,
+            cache_write_input_tokens: usage.cache_write_input,
+            reasoning_tokens: usage.reasoning,
+            synthesized_characters: None,
+        };
+        let _ = recorder.submit(generation, record);
+    }));
+}
+
+pub(crate) fn attach_omni_usage_for_context(
+    provider: &mut crate::omni::OmniProvider,
+    recorder: Arc<crate::usage_ledger::UsageRecorder>,
+    context: &DictationContext,
+    purpose: crate::usage_ledger::ServicePurpose,
+) {
+    attach_omni_usage_observer(
+        provider,
+        recorder,
+        &context.omni.provider_id,
+        Arc::new(move || purpose),
+    );
+}
+
 pub(super) fn validate_omni_context(
     provider: &crate::omni::OmniProvider,
     context: &DictationContext,
@@ -264,7 +337,15 @@ pub(crate) async fn polish_with_omni_text(
             "polish input must not be empty",
         ));
     }
-    let provider = build_omni_provider(credentials, context).await?;
+    let mut provider = build_omni_provider(credentials, context).await?;
+    if let Some(recorder) = context.usage_recorder() {
+        attach_omni_usage_for_context(
+            &mut provider,
+            recorder,
+            context,
+            omni_usage_purpose(context),
+        );
+    }
     let polished = guarded_omni_text(&provider, context, raw_text).await?;
     let cleaned = crate::output_cleaning::clean_polish_output(&polished);
     let text = if context.polish.translation_active {
@@ -378,8 +459,16 @@ pub(crate) async fn complete_omni_instruction_from_wav(
     system_prompt: &str,
     task_spawner: Arc<dyn TaskSpawner>,
 ) -> Result<String, BackendError> {
-    let provider =
+    let mut provider =
         build_omni_provider_with_task_spawner(credentials, context, task_spawner).await?;
+    if let Some(recorder) = context.usage_recorder() {
+        attach_omni_usage_for_context(
+            &mut provider,
+            recorder,
+            context,
+            omni_usage_purpose(context),
+        );
+    }
     let result = provider
         .complete(system_prompt, "", Some(wav_bytes))
         .await

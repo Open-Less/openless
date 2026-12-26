@@ -648,6 +648,9 @@ impl SelectionVoiceWorkflow {
         context.polish.hotwords.clear();
         context.polish.cursor_context = None;
         context.polish.context_window_minutes = 0;
+        if let Some(recorder) = &self.resources.usage_recorder {
+            context.attach_usage_recorder(Arc::clone(recorder));
+        }
         context.polish.prior_turns.clear();
         let output = if context.pipeline_mode == PipelineMode::Multimodal
             && !crate::provider_rules::omni_uses_text_provider_for_auxiliary(

@@ -2,6 +2,7 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
 use crate::llm_protocol::LlmRequestFormat;
+use crate::omni::OmniConfig;
 use crate::polish::OpenAICompatibleConfig;
 
 pub(crate) fn service_id(base_url: &str) -> &'static str {
@@ -79,13 +80,13 @@ fn dashscope_region(host: &str) -> Option<&'static str> {
     None
 }
 
-fn dashscope_explicit(config: &OpenAICompatibleConfig) -> bool {
-    let region = url::Url::parse(&config.base_url)
+fn dashscope_explicit_model(base_url: &str, model: &str) -> bool {
+    let region = url::Url::parse(base_url)
         .ok()
         .and_then(|url| url.host_str().and_then(dashscope_region));
     matches!(region, Some("cn-beijing" | "ap-southeast-1"))
         && matches!(
-            config.model.as_str(),
+            model,
             "qwen3.7-plus"
                 | "qwen3.7-plus-2026-05-26"
                 | "qwen3.6-plus"
@@ -106,6 +107,11 @@ fn static_prefix(text: &str) -> &str {
         "\n\n# 上下文\n",
         "\n\n# 光标上下文（",
         "\n\n# 光标上下文\n",
+        "\n\n# 本次选区编辑指令\n",
+        "\n\n# 听写素材协议\n",
+        "\n\n# Historical reference (",
+        "\n\n<cursor_context>\n",
+        "\n\n`<cursor_context>` 同样是",
         "\n\nCurrent local date: ",
     ]
     .iter()
@@ -153,31 +159,102 @@ fn normalized_endpoint_scope(base_url: &str) -> String {
     }
 }
 
-fn affinity(config: &OpenAICompatibleConfig, body: &Value) -> Option<String> {
-    let prefix = static_prefix(content_text(first_system_content(
-        body,
-        config.protocol.format,
-    )?)?);
+struct AffinityScope<'a> {
+    base_url: &'a str,
+    provider_id: &'a str,
+    channel_id: &'a str,
+    api_key: &'a str,
+    model: &'a str,
+    format: LlmRequestFormat,
+}
+
+fn format_tag(format: LlmRequestFormat) -> &'static [u8] {
+    match format {
+        LlmRequestFormat::ChatCompletions => b"chat_completions",
+        LlmRequestFormat::Responses => b"responses",
+        LlmRequestFormat::Messages => b"messages",
+    }
+}
+
+fn hash_json_value(hash: &mut Sha256, value: &Value) {
+    match value {
+        Value::Null => hash.update([0u8]),
+        Value::Bool(flag) => hash.update([1u8, u8::from(*flag)]),
+        Value::Number(number) => {
+            hash.update([2u8]);
+            let text = number.to_string();
+            hash.update((text.len() as u64).to_be_bytes());
+            hash.update(text.as_bytes());
+        }
+        Value::String(text) => {
+            hash.update([3u8]);
+            hash.update((text.len() as u64).to_be_bytes());
+            hash.update(text.as_bytes());
+        }
+        Value::Array(items) => {
+            hash.update([4u8]);
+            hash.update((items.len() as u64).to_be_bytes());
+            for item in items {
+                hash_json_value(hash, item);
+            }
+        }
+        Value::Object(map) => {
+            hash.update([5u8]);
+            hash.update((map.len() as u64).to_be_bytes());
+            let mut keys: Vec<&str> = map.keys().map(String::as_str).collect();
+            keys.sort_unstable();
+            for key in keys {
+                hash.update((key.len() as u64).to_be_bytes());
+                hash.update(key.as_bytes());
+                hash_json_value(hash, &map[key]);
+            }
+        }
+    }
+}
+
+fn affinity_for_scope(scope: AffinityScope<'_>, body: &Value) -> Option<String> {
+    let prefix = static_prefix(content_text(first_system_content(body, scope.format)?)?);
     if prefix.trim().is_empty() {
         return None;
     }
-    let endpoint_scope = normalized_endpoint_scope(&config.base_url);
-    let api_key_digest = Sha256::digest(config.api_key.trim().as_bytes());
+    let endpoint_scope = normalized_endpoint_scope(scope.base_url);
+    let api_key_digest = Sha256::digest(scope.api_key.trim().as_bytes());
     let mut hash = Sha256::new();
     for part in [
-        "openless-cache-affinity-v2".as_bytes(),
-        service_id(&config.base_url).as_bytes(),
+        "openless-cache-affinity-v3".as_bytes(),
+        service_id(scope.base_url).as_bytes(),
         endpoint_scope.as_bytes(),
-        config.provider_id.trim().as_bytes(),
-        config.channel_id.trim().as_bytes(),
+        format_tag(scope.format),
+        scope.provider_id.trim().as_bytes(),
+        scope.channel_id.trim().as_bytes(),
         api_key_digest.as_slice(),
-        config.model.as_bytes(),
+        scope.model.as_bytes(),
         prefix.as_bytes(),
     ] {
         hash.update((part.len() as u64).to_be_bytes());
         hash.update(part);
     }
+    if let Some(tools) = body.get("tools") {
+        hash.update([1u8]);
+        hash_json_value(&mut hash, tools);
+    } else {
+        hash.update([0u8]);
+    }
     Some(format!("ol-{}", &hex::encode(hash.finalize())[..48]))
+}
+
+fn affinity(config: &OpenAICompatibleConfig, body: &Value) -> Option<String> {
+    affinity_for_scope(
+        AffinityScope {
+            base_url: &config.base_url,
+            provider_id: &config.provider_id,
+            channel_id: &config.channel_id,
+            api_key: &config.api_key,
+            model: &config.model,
+            format: config.protocol.format,
+        },
+        body,
+    )
 }
 
 fn openai_model(model: &str) -> bool {
@@ -215,19 +292,34 @@ fn split_content(content: &mut Value, explicit_openai: bool) -> bool {
     if prefix.trim().is_empty() {
         return false;
     }
-    let mut first =
-        json!({"type": if explicit_openai { "input_text" } else { "text" }, "text": prefix});
+    let prefix_len = prefix.len();
+    let total_len = text.len();
+    let block_type = if explicit_openai {
+        "input_text"
+    } else {
+        "text"
+    };
+    let (prefix_text, suffix_text) = if prefix_len == total_len {
+        let Value::String(owned) = std::mem::replace(content, Value::Null) else {
+            unreachable!();
+        };
+        (owned, None)
+    } else {
+        (
+            text[..prefix_len].to_owned(),
+            Some(text[prefix_len..].to_owned()),
+        )
+    };
+    let mut first = json!({"type": block_type, "text": prefix_text});
     if explicit_openai {
         first["prompt_cache_breakpoint"] = json!({"mode": "explicit"});
     } else {
         first["cache_control"] = json!({"type": "ephemeral"});
     }
-    let mut blocks = vec![first];
-    let suffix = &text[prefix.len()..];
-    if !suffix.is_empty() {
-        blocks.push(
-            json!({"type": if explicit_openai { "input_text" } else { "text" }, "text": suffix}),
-        );
+    let mut blocks = Vec::with_capacity(if suffix_text.is_some() { 2 } else { 1 });
+    blocks.push(first);
+    if let Some(suffix) = suffix_text {
+        blocks.push(json!({"type": block_type, "text": suffix}));
     }
     *content = Value::Array(blocks);
     true
@@ -285,6 +377,17 @@ fn has_cache_control(value: &Value) -> bool {
     }
 }
 
+fn mark_last_tool(body: &mut Value, format: LlmRequestFormat) {
+    if format != LlmRequestFormat::Messages {
+        return;
+    }
+    if let Some(tools) = body.get_mut("tools").and_then(Value::as_array_mut) {
+        if let Some(last_tool) = tools.iter_mut().rev().find(|tool| tool.is_object()) {
+            last_tool["cache_control"] = json!({"type": "ephemeral"});
+        }
+    }
+}
+
 fn mark_previous_assistant(body: &mut Value) {
     let Some(messages) = body["messages"].as_array_mut() else {
         return;
@@ -302,20 +405,35 @@ fn mark_previous_assistant(body: &mut Value) {
     else {
         return;
     };
-    let Some(text) = assistant["content"].as_str() else {
-        return;
-    };
-    if text.trim().is_empty() {
+    if let Some(text) = assistant["content"].as_str() {
+        if text.trim().is_empty() {
+            return;
+        }
+        let Value::String(owned) = std::mem::replace(&mut assistant["content"], Value::Null) else {
+            unreachable!();
+        };
+        assistant["content"] =
+            json!([{"type":"text", "text":owned, "cache_control":{"type":"ephemeral"}}]);
         return;
     }
-    assistant["content"] =
-        json!([{"type":"text", "text":text, "cache_control":{"type":"ephemeral"}}]);
+    if let Some(blocks) = assistant["content"].as_array_mut() {
+        if let Some(last_block) = blocks.iter_mut().rev().find(|block| {
+            block.is_object()
+                && !matches!(
+                    block.get("type").and_then(Value::as_str),
+                    Some("thinking" | "redacted_thinking")
+                )
+        }) {
+            last_block["cache_control"] = json!({"type": "ephemeral"});
+        }
+    }
 }
 
 fn apply_anthropic_prefixes(body: &mut Value, format: LlmRequestFormat) {
     if has_cache_control(body) {
         return;
     }
+    mark_last_tool(body, format);
     split_first_message(body, format, false);
     mark_previous_assistant(body);
 }
@@ -372,9 +490,52 @@ pub(crate) fn apply(config: &OpenAICompatibleConfig, body: &mut Value) {
             }
         }
         "dashscope"
-            if format == LlmRequestFormat::ChatCompletions && dashscope_explicit(config) =>
+            if format == LlmRequestFormat::ChatCompletions
+                && dashscope_explicit_model(&config.base_url, &config.model) =>
         {
             split_first_message(body, format, false);
+        }
+        _ => {}
+    }
+}
+
+pub(crate) fn apply_omni(config: &OmniConfig, body: &mut Value) {
+    let service = service_id(&config.base_url);
+    let model = config.model.to_ascii_lowercase();
+    let scope = AffinityScope {
+        base_url: &config.base_url,
+        provider_id: &config.provider_id,
+        channel_id: &config.provider_id,
+        api_key: &config.api_key,
+        model: &config.model,
+        format: LlmRequestFormat::ChatCompletions,
+    };
+    match service {
+        "openai" if openai_model(&model) => {
+            if let Some(key) = affinity_for_scope(scope, body) {
+                if body.get("prompt_cache_key").is_none() {
+                    body["prompt_cache_key"] = json!(key);
+                }
+            }
+        }
+        "openrouter" => {
+            if !config
+                .extra_headers
+                .keys()
+                .any(|name| name.eq_ignore_ascii_case("x-session-id"))
+            {
+                if let Some(key) = affinity_for_scope(scope, body) {
+                    if body.get("session_id").is_none() {
+                        body["session_id"] = json!(key);
+                    }
+                }
+            }
+            if model.starts_with("anthropic/claude-") {
+                apply_anthropic_prefixes(body, LlmRequestFormat::ChatCompletions);
+            }
+        }
+        "dashscope" if dashscope_explicit_model(&config.base_url, &config.model) => {
+            split_first_message(body, LlmRequestFormat::ChatCompletions, false);
         }
         _ => {}
     }
@@ -401,22 +562,65 @@ pub(crate) fn routing_header(
     affinity(config, body).map(|key| (name, key))
 }
 
-pub(crate) fn supports_usage(config: &OpenAICompatibleConfig) -> bool {
-    if config.protocol.format != LlmRequestFormat::ChatCompletions {
+pub(crate) fn routing_header_omni(
+    config: &OmniConfig,
+    body: &Value,
+) -> Option<(&'static str, String)> {
+    let name = "X-Prompt-Cache-Id";
+    if service_id(&config.base_url) != "ark"
+        || !ark_seed_two(&config.model.to_ascii_lowercase())
+        || config
+            .extra_headers
+            .keys()
+            .any(|key| key.eq_ignore_ascii_case(name))
+    {
+        return None;
+    }
+    affinity_for_scope(
+        AffinityScope {
+            base_url: &config.base_url,
+            provider_id: &config.provider_id,
+            channel_id: &config.provider_id,
+            api_key: &config.api_key,
+            model: &config.model,
+            format: LlmRequestFormat::ChatCompletions,
+        },
+        body,
+    )
+    .map(|key| (name, key))
+}
+
+fn supports_usage_for(base_url: &str, model: &str, format: LlmRequestFormat) -> bool {
+    if format != LlmRequestFormat::ChatCompletions {
         return false;
     }
-    match service_id(&config.base_url) {
-        "openai" => openai_model(&config.model.to_ascii_lowercase()),
-        "deepseek" => config.model.starts_with("deepseek-"),
+    let model_lower = model.to_ascii_lowercase();
+    match service_id(base_url) {
+        "openai" => openai_model(&model_lower),
+        "deepseek" => model_lower.starts_with("deepseek-"),
         "dashscope" => ["qwen-", "qwen2", "qwen3"]
             .iter()
-            .any(|prefix| config.model.starts_with(prefix)),
+            .any(|prefix| model_lower.starts_with(prefix)),
         "ark" => !matches!(
-            config.model.as_str(),
+            model_lower.as_str(),
             "deepseek-v4-1-flash-261017" | "deepseek-v4-1-flash-economy-261017"
         ),
+        "openrouter" | "groq" => true,
+        "gemini" => normalized_endpoint_scope(base_url).ends_with("/v1beta/openai"),
         _ => false,
     }
+}
+
+pub(crate) fn supports_usage(config: &OpenAICompatibleConfig) -> bool {
+    supports_usage_for(&config.base_url, &config.model, config.protocol.format)
+}
+
+pub(crate) fn supports_omni_usage(config: &OmniConfig) -> bool {
+    supports_usage_for(
+        &config.base_url,
+        &config.model,
+        LlmRequestFormat::ChatCompletions,
+    )
 }
 
 #[cfg(test)]
@@ -988,5 +1192,137 @@ mod tests {
         let before = body.clone();
         apply(&c, &mut body);
         assert_eq!(body, before);
+    }
+
+    #[test]
+    fn static_prefix_isolates_selection_material_realtime_and_date_suffixes() {
+        let rules = "Stable kernel + style + glossary.";
+        for suffix in [
+            "\n\n# 本次选区编辑指令\n翻译成英文",
+            "\n\n# 听写素材协议\n只放置已提供的素材",
+            "\n\n# Historical reference (not the current recording)\n<previous_context>old</previous_context>",
+            "\n\n<cursor_context>\nbefore|after\n</cursor_context>",
+            &format!("\n\n{}\n<cursor_context>ctx</cursor_context>", crate::prompts::cursor_context_injection_defense()),
+            "\n\nCurrent local date: 2026-12-27",
+        ] {
+            assert_eq!(static_prefix(&format!("{rules}{suffix}")), rules, "{suffix}");
+        }
+    }
+
+    #[test]
+    fn affinity_isolates_protocol_tools_dictionary_and_style() {
+        let chat_cfg = config(
+            "https://api.openai.com/v1",
+            "gpt-5.4",
+            LlmRequestFormat::ChatCompletions,
+        );
+        let resp_cfg = config(
+            "https://api.openai.com/v1",
+            "gpt-5.4",
+            LlmRequestFormat::Responses,
+        );
+        let mut a = chat("style-A\n\n# 词表\nOpenLess");
+        let mut b = json!({"input":[{"role":"system","content":"style-A\n\n# 词表\nOpenLess"},{"role":"user","content":"x"}]});
+        apply(&chat_cfg, &mut a);
+        apply(&resp_cfg, &mut b);
+        assert_ne!(a["prompt_cache_key"], b["prompt_cache_key"]);
+
+        let mut with_tools = chat("style-A\n\n# 词表\nOpenLess");
+        with_tools["tools"] = json!([{"type":"function","function":{"name":"search_web"}}]);
+        apply(&chat_cfg, &mut with_tools);
+        assert_ne!(a["prompt_cache_key"], with_tools["prompt_cache_key"]);
+
+        let mut other_dict = chat("style-A\n\n# 词表\nOtherTerm");
+        apply(&chat_cfg, &mut other_dict);
+        assert_ne!(a["prompt_cache_key"], other_dict["prompt_cache_key"]);
+
+        let mut other_style = chat("style-B\n\n# 词表\nOpenLess");
+        apply(&chat_cfg, &mut other_style);
+        assert_ne!(a["prompt_cache_key"], other_style["prompt_cache_key"]);
+    }
+
+    #[test]
+    fn anthropic_marks_last_tool_and_array_assistant_skipping_thinking_blocks() {
+        let c = config(
+            "https://api.anthropic.com/v1",
+            "claude-sonnet-4-6",
+            LlmRequestFormat::Messages,
+        );
+        let mut body = json!({
+            "system": "stable rules",
+            "tools": [
+                {"name": "tool_a", "input_schema": {"type": "object"}},
+                {"name": "tool_b", "input_schema": {"type": "object"}}
+            ],
+            "messages": [
+                {"role": "user", "content": "first"},
+                {"role": "assistant", "content": [
+                    {"type": "text", "text": "calling tool"},
+                    {"type": "tool_use", "id": "t1", "name": "tool_a", "input": {}},
+                    {"type": "thinking", "thinking": "internal"}
+                ]},
+                {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "t1", "content": "ok"}]}
+            ]
+        });
+        apply(&c, &mut body);
+        assert!(body["tools"][0].get("cache_control").is_none());
+        assert_eq!(
+            body["tools"][1]["cache_control"],
+            json!({"type": "ephemeral"})
+        );
+        assert_eq!(
+            body["system"][0]["cache_control"],
+            json!({"type": "ephemeral"})
+        );
+        assert_eq!(
+            body["messages"][1]["content"][1]["cache_control"],
+            json!({"type": "ephemeral"})
+        );
+        assert!(body["messages"][1]["content"][2]
+            .get("cache_control")
+            .is_none());
+        let once = body.clone();
+        apply(&c, &mut body);
+        assert_eq!(body, once);
+    }
+
+    #[test]
+    fn usage_option_covers_openrouter_groq_gemini_openai_and_omni() {
+        for (url, model) in [
+            ("https://openrouter.ai/api/v1", "openai/gpt-5.4"),
+            ("https://api.groq.com/openai/v1", "llama-3.3-70b-versatile"),
+            (
+                "https://generativelanguage.googleapis.com/v1beta/openai",
+                "gemini-2.5-flash",
+            ),
+            ("https://api.deepseek.com/v1", "DeepSeek-Chat"),
+        ] {
+            assert!(
+                supports_usage(&config(url, model, LlmRequestFormat::ChatCompletions)),
+                "{url} {model}"
+            );
+        }
+        assert!(!supports_usage(&config(
+            "https://generativelanguage.googleapis.com/v1beta",
+            "gemini-2.5-flash",
+            LlmRequestFormat::ChatCompletions
+        )));
+
+        let omni_cfg = OmniConfig {
+            provider_id: "openai".into(),
+            base_url: "https://api.openai.com/v1".into(),
+            api_key: "sk-omni-test".into(),
+            model: "gpt-4o-audio-preview".into(),
+            extra_headers: Default::default(),
+            temperature: None,
+            thinking_enabled: false,
+            max_tokens_override: None,
+            reasoning_effort: None,
+            realtime_options: Default::default(),
+        };
+        assert!(supports_omni_usage(&omni_cfg));
+        let mut body = chat("stable omni rules");
+        apply_omni(&omni_cfg, &mut body);
+        assert!(body["prompt_cache_key"].as_str().is_some());
     }
 }

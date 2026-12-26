@@ -18,6 +18,7 @@ pub(crate) fn request_body(model: &str, messages: Vec<Value>) -> Value {
     json!({"model": model, "input": input, "stream": true, "store": false})
 }
 impl SiwcAccess {
+    #[cfg(test)]
     pub(crate) async fn infer<F, C>(
         &self,
         body: &Value,
@@ -29,6 +30,24 @@ impl SiwcAccess {
         F: Fn(&str) + Send + Sync,
         C: Fn() -> bool + Send + Sync,
     {
+        self.infer_with_usage(body, timeouts, on_delta, should_cancel)
+            .await
+            .map(|(text, _)| text)
+            .map_err(|(error, _)| error)
+    }
+
+    pub(crate) async fn infer_with_usage<F, C>(
+        &self,
+        body: &Value,
+        timeouts: StreamingTimeouts,
+        on_delta: F,
+        should_cancel: C,
+    ) -> Result<(String, crate::usage_ledger::ReportedTokens), (LLMError, crate::usage_ledger::ReportedTokens)>
+    where
+        F: Fn(&str) + Send + Sync,
+        C: Fn() -> bool + Send + Sync,
+    {
+        let reported = parking_lot::Mutex::new(crate::usage_ledger::ReportedTokens::default());
         let call = async {
             let token = self.token().await.map_err(LLMError::Siwc)?;
             let url = self.endpoint();
@@ -69,6 +88,7 @@ impl SiwcAccess {
             let mut events =
                 TextEventStream::new(LlmRequestFormat::Responses).for_siwc(request_id.clone());
             let mut text = String::new();
+            let mut last_reported = crate::usage_ledger::ReportedTokens::default();
             while !events.done {
                 let budget = if text.is_empty() {
                     timeouts.first_token.saturating_sub(started.elapsed())
@@ -94,6 +114,11 @@ impl SiwcAccess {
                         }
                         other => other?,
                     };
+                    let current = events.reported_tokens();
+                    if current != last_reported {
+                        last_reported = current;
+                        *reported.lock() = current;
+                    }
                     let Some(event) = event else {
                         break;
                     };
@@ -111,6 +136,10 @@ impl SiwcAccess {
                     error("response_incomplete").with_http_context(status, request_id.as_deref()),
                 )
             })?;
+            let current = events.reported_tokens();
+            if current != last_reported {
+                *reported.lock() = current;
+            }
             self.check().await.map_err(LLMError::Siwc)?;
             if text.trim().is_empty() {
                 return Err(LLMError::Siwc(error("empty_response")));
@@ -122,11 +151,16 @@ impl SiwcAccess {
                 tokio::time::sleep(Duration::from_millis(25)).await;
             }
         };
-        tokio::select! {
+        let result = tokio::select! {
             biased;
             _ = cancelled => Err(LLMError::Siwc(error("cancelled"))),
             failure = self.cancelled() => Err(LLMError::Siwc(failure)),
             result = call => result,
+        };
+        let usage = *reported.lock();
+        match result {
+            Ok(text) => Ok((text, usage)),
+            Err(error) => Err((error, usage)),
         }
     }
 }

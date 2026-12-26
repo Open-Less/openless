@@ -160,6 +160,7 @@ pub(crate) struct AuxiliaryService {
     polisher: Arc<dyn TextPolisher>,
     transcription: Arc<dyn TranscriptionEngine>,
     task_spawner: Arc<dyn TaskSpawner>,
+    usage_recorder: Option<Arc<crate::usage_ledger::UsageRecorder>>,
     #[cfg(test)]
     replay_pacing: bool,
 }
@@ -185,9 +186,18 @@ impl AuxiliaryService {
             polisher,
             transcription,
             task_spawner,
+            usage_recorder: None,
             #[cfg(test)]
             replay_pacing: true,
         }
+    }
+
+    pub(crate) fn with_usage_recorder(
+        mut self,
+        recorder: Arc<crate::usage_ledger::UsageRecorder>,
+    ) -> Self {
+        self.usage_recorder = Some(recorder);
+        self
     }
 
     #[cfg(test)]
@@ -421,6 +431,9 @@ impl AuxiliaryService {
             preferences.multimodal_pipeline_enabled,
             preferences.pipeline_mode,
         );
+        if let Some(recorder) = &self.usage_recorder {
+            context.attach_usage_recorder(Arc::clone(recorder));
+        }
         Ok(Arc::new(context))
     }
 
@@ -434,6 +447,7 @@ impl AuxiliaryService {
             polisher: Arc::clone(&self.polisher),
             transcription: Arc::clone(&self.transcription),
             task_spawner: Arc::clone(&self.task_spawner),
+            usage_recorder: self.usage_recorder.clone(),
             #[cfg(test)]
             replay_pacing: self.replay_pacing,
         }
@@ -617,7 +631,7 @@ impl AuxiliaryService {
             .map_err(RetranscriptionFailure::without_asr)?;
         // Freeze credentials and routing once so a settings change cannot split a
         // recording across providers. Each long-recording segment gets its own WAV.
-        let provider = crate::cloud_providers::build_omni_provider_with_task_spawner(
+        let mut provider = crate::cloud_providers::build_omni_provider_with_task_spawner(
             self.credential_store.as_ref(),
             &context,
             Arc::clone(&self.task_spawner),
@@ -629,6 +643,19 @@ impl AuxiliaryService {
                 AsrCallLabel::new(context.omni.provider_id.clone(), context.omni.model.clone()),
             )
         })?;
+        if let Some(recorder) = context.usage_recorder() {
+            let purpose = if context.polish.translation_active {
+                crate::usage_ledger::ServicePurpose::Translation
+            } else {
+                crate::usage_ledger::ServicePurpose::Dictation
+            };
+            crate::cloud_providers::attach_omni_usage_for_context(
+                &mut provider,
+                recorder,
+                &context,
+                purpose,
+            );
+        }
         let label = provider.call_label();
         let provider_label = AsrCallLabel::new(label.provider, Some(label.model));
         let mut texts = Vec::new();

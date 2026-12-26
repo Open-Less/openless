@@ -38,6 +38,17 @@ pub(super) fn build_realtime_omni_prompt(context: &DictationContext) -> String {
             crate::shared_types::OutputLanguagePreference::Auto;
     }
     let mut prompt = snapshot.effective_polish_system_prompt();
+    prompt.push_str("\n\n");
+    prompt.push_str(crate::omni::openai_realtime::dictation_audio_instruction());
+    prompt.push_str(&crate::omni::openai_realtime::dictation_audio_guard(
+        context.polish.translation_active,
+    ));
+    if context.polish.translation_active {
+        prompt.push_str(&format!(
+            "\n\n# 翻译\n把识别和整理后的最终正文翻译成「{}」。只输出译文，不要输出源文、标记或解释。",
+            context.polish.translation_target_language
+        ));
+    }
     if let Some(raw_cursor) = snapshot.request_cursor_context() {
         if let Some(parsed) = crate::prompts::parse_cursor_context(&raw_cursor) {
             if !parsed.is_empty() {
@@ -84,17 +95,6 @@ pub(super) fn build_realtime_omni_prompt(context: &DictationContext) -> String {
                 crate::prompts::polish_context_instruction(),
             ));
         }
-    }
-    prompt.push_str("\n\n");
-    prompt.push_str(crate::omni::openai_realtime::dictation_audio_instruction());
-    prompt.push_str(&crate::omni::openai_realtime::dictation_audio_guard(
-        context.polish.translation_active,
-    ));
-    if context.polish.translation_active {
-        prompt.push_str(&format!(
-            "\n\n# 翻译\n把识别和整理后的最终正文翻译成「{}」。只输出译文，不要输出源文、标记或解释。",
-            context.polish.translation_target_language
-        ));
     }
     prompt
 }

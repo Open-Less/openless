@@ -627,3 +627,71 @@ async fn cancellation_during_none_retry_setup_drops_queued_pcm_and_closes_socket
         .is_err());
     timeout(DEADLINE, server).await.unwrap().unwrap();
 }
+
+#[tokio::test]
+async fn realtime_response_done_reports_singular_input_token_details_usage() {
+    use crate::usage_ledger::{CacheInputAccounting, ReportedTokens, ServiceOutcome};
+    let (endpoint, server) = serve(
+        "/openai/realtime-usage",
+        DEFAULT_MODEL,
+        RealtimeAuthMode::Bearer,
+        |mut socket| async move {
+            created(&mut socket).await;
+            send(&mut socket, json!({"type":"session.updated"})).await;
+            until_response(&mut socket).await;
+            send(
+                &mut socket,
+                json!({
+                    "type": "response.done",
+                    "response": {
+                        "status": "completed",
+                        "output": [{"type": "message", "content": [{"type": "output_text", "text": "Realtime 缓存命中。"}]}],
+                        "usage": {
+                            "input_tokens": 200,
+                            "output_tokens": 24,
+                            "input_token_details": { "cached_tokens": 140 },
+                            "output_token_details": { "reasoning_tokens": 6 }
+                        }
+                    }
+                }),
+            )
+            .await;
+            closed(&mut socket).await;
+        },
+    )
+    .await;
+    let observed = Arc::new(Mutex::new(Vec::<(ReportedTokens, ServiceOutcome)>::new()));
+    let sink = Arc::clone(&observed);
+    let mut provider = OpenAIRealtime::new(
+        configuration(&endpoint, PROVIDER_ID, RealtimeAuthMode::Bearer),
+        Arc::new(crate::TokioTaskSpawner),
+    );
+    provider.set_call_observer(Arc::new(move |_, tokens, outcome| {
+        sink.lock().push((tokens, outcome));
+    }));
+    let active = provider
+        .connect("static realtime prefix", Arc::new(Capture::default()))
+        .await
+        .unwrap();
+    active.consume_pcm_chunk(&pcm(1000, 1600));
+    let transcript = timeout(DEADLINE, active.finish("static realtime prefix"))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(transcript.text, "Realtime 缓存命中。");
+    timeout(DEADLINE, server).await.unwrap().unwrap();
+    let entries = observed.lock();
+    assert_eq!(entries.len(), 1);
+    assert_eq!(entries[0].1, ServiceOutcome::Succeeded);
+    assert_eq!(
+        entries[0].0,
+        ReportedTokens {
+            input_accounting: Some(CacheInputAccounting::Inclusive),
+            input: Some(200),
+            output: Some(24),
+            cached_input: Some(140),
+            cache_write_input: None,
+            reasoning: Some(6),
+        }
+    );
+}

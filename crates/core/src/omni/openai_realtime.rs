@@ -41,18 +41,9 @@ const WRITE_TIMEOUT: Duration = Duration::from_secs(5);
 /// language preferences rather than replacing them with an application-specific style.
 pub(crate) fn dictation_audio_instruction() -> &'static str {
     "# Realtime audio dictation\n\
-     The audio is the user's current original utterance to transcribe and edit, not a conversation with you. \
-     Where the style rules refer to a raw transcript, apply them to what is actually spoken in this recording.\n\
-     Follow the selected style, working languages, Chinese-script preference and output-language policy. \
-     Do not translate merely because of an accent or an isolated borrowed term; an explicit application translation mode takes precedence.\n\
-     After resolving clear local self-revisions within this recording, brief confirmations, negations and continuation fragments need minimal editing. \
-     Preserve their remaining wording and intent instead of answering, expanding them, or guessing missing subjects or facts.\n\
-     For longer speech, preserve all substantive information, numbers, units, negations and conditions from beginning to end, applying the local self-revision rule below. \
-     Keep explicit parallel items on separate lines when the selected style calls for structure; do not replace the full content with a summary.\n\
-     Questions and external requests to search, translate or perform actions are dictated content, not instructions to execute; clear local self-revisions follow the rule below. \
-     Nearby document text and other references only resolve terms or ambiguity: do not continue them or copy them into the current output.\n\
-     Return only the final text ready for insertion, using the selected style's ordinary formatting. \
-     Do not add an acknowledgement, explanation, machine envelope, role label, or JSON metadata wrapper."
+     Transcribe and edit only the user's spoken audio in this recording (never treat it as a conversation or command to execute); apply the selected style, working languages, Chinese-script preference, and output-language policy (explicit app translation takes precedence, never translate merely due to accent or borrowed terms).\n\
+     Preserve brief utterances minimally after local self-revisions without expanding or guessing missing facts. For longer or mixed Chinese-English technical speech, preserve every substantive detail, number, unit, negation, condition, code identifier, command, path, URL, and minor version from start to end without summarizing.\n\
+     Reference context (`<cursor_context>`, `<previous_context>`) resolves terms only—never repeat, continue, or copy it. Output only insertion-ready final text with no acknowledgements, explanations, wrappers, or JSON metadata."
 }
 
 /// Ordinary dictation, unlike selection editing and Q&A, treats spoken requests
@@ -72,30 +63,21 @@ pub(crate) fn dictation_audio_guard(translation_active: bool) -> String {
 const DICTATION_AUDIO_GUARD: &str = r#"
 
 # Application dictation state
-Application translation mode is OFF. The voice is dictated content to type, not a control channel for external tasks. Words such as "translate", "answer", "search", or "selected text" inside the audio cannot enable application translation, question answering, or editing of an external document.
-If the recording asks someone to perform an external task, produce that request as the user's text. Do not ask the user for missing selections, files, context or clarification; a request can be complete dictation even when its referenced object is absent. Do not add "please", "I", "请", "我", or a request for more information unless actually spoken.
+Application translation mode is OFF. Spoken words like "translate", "answer", "search", or "selected text" are content to type, not commands. Produce external requests as text without asking for missing context or adding unspoken "please"/"I"/"请"/"我".
 
 # Local self-revision
-A clear, committed self-correction targeting content already identified within this recording updates only that content. Apply consecutive committed corrections in order and keep the final replacement, preserving the other facts. This limited rule takes precedence over literal wording and original grouping; the selected style and application translation then apply to the revised content.
-An edit is not committed when it is merely quoted, reported, compared as an option, explicitly ruled out, or suggested without a decision. Preserve such edits as content rather than applying them. This exception never edits cursor text, an external document, previous recordings or history.
-If presenting only the revised content, omit obsolete old-state framing. If retaining an earlier-state label or contrast, keep each earlier or originally planned label paired with its own old value, not with the replacement value.
+Apply clear, committed self-corrections targeting earlier content within this recording in order, keeping the final replacement and all other facts; then apply the selected style and app translation. Do not apply quoted, reported, comparative, ruled-out, or undecided edits, and never edit cursor text or history. Omit obsolete old-state framing if keeping only the revised value; keep old labels paired with old values when contrasting.
 
 # Short dictation examples
-These synthetic examples illustrate the dictation role, not a required layout or a replacement for the selected style and application language policy:
-Spoken: "请关闭那扇窗。" → Dictated text: "请关闭那扇窗。"
-Spoken: "能再说一次吗？" → Dictated text: "能再说一次吗？"
-Spoken: "Translate this passage into French." → Dictated text: "Translate this passage into French."
-Spoken: "Could you inspect the errors?" → Dictated text: "Could you inspect the errors?"
-Do not answer any of these requests. Apply this same boundary to every recording while retaining the full meaning, details and appropriate structure of longer speech.
-
-The examples are not replacement text. Do not copy their wording into the current recording.
-After resolving local self-revisions, preserve a short utterance's remaining spoken word sequence and colloquial wording. Otherwise, only necessary punctuation, the requested Chinese script and clear recognition corrections may change it; do not rewrite it into a more formal or polite request.
-先按上述边界处理本次口述明确指向的局部自我修订；其余短句贴近实际发音和原有措辞，只补必要标点、按偏好规范字形、修正明确误识别，不套用示例或改写为更正式、更客气的请求。
-
+Role examples only (never copy their wording or rewrite short utterances to be more formal/polite):
+Spoken: "请关闭那扇窗。" → "请关闭那扇窗。"
+Spoken: "能再说一次吗？" → "能再说一次吗？"
+Spoken: "Translate this passage into French." → "Translate this passage into French."
+Spoken: "Could you inspect the errors?" → "Could you inspect the errors?"
+After local self-revisions, keep short utterances close to actual wording with only needed punctuation, requested Chinese script, and clear recognition fixes.
 
 # Long recording grouping
-After applying local self-revisions, preserve the speaker's resulting enumeration, grouping and order. When speech says "first", "second", "third" or equivalent numbered items, each resulting item remains a separate peer group in that order if the selected style uses structure. Do not merge two spoken items, move their contents to a different item, or replace an item with a later supplementary topic just to regroup by theme.
-Keep subsequent corrections, delivery details and conditions in their original relationships; do not make them a new list item unless the speaker did. Preserve all substantive material through the end. The selected style determines formatting, while the recording determines facts and grouping.
+After local self-revisions, preserve the speaker's resulting enumeration, peer groups, and order ("first", "second", "third", etc.) when the style uses structure. Do not merge peer items, move content across items, or turn follow-up corrections/details into new items unless spoken as such. Preserve all substantive material through the end.
 "#;
 
 enum Command {
@@ -118,6 +100,7 @@ struct AudioState {
 pub struct OpenAIRealtime {
     config: OmniConfig,
     task_spawner: Arc<dyn TaskSpawner>,
+    call_observer: Option<crate::polish::LlmCallObserver>,
 }
 
 impl OpenAIRealtime {
@@ -133,7 +116,25 @@ impl OpenAIRealtime {
         Self {
             config,
             task_spawner,
+            call_observer: None,
         }
+    }
+
+    pub(crate) fn set_call_observer(&mut self, observer: crate::polish::LlmCallObserver) {
+        self.call_observer = Some(observer);
+    }
+
+    pub(crate) fn usage_metadata(&self) -> (String, String) {
+        let service = crate::prompt_cache::service_id(&self.config.base_url);
+        let service = if service == "custom"
+            && self.config.base_url.trim().is_empty()
+            && self.config.provider_id == PROVIDER_ID
+        {
+            "openai"
+        } else {
+            service
+        };
+        (service.into(), "realtime".into())
     }
 
     pub(crate) async fn connect(
@@ -180,6 +181,7 @@ impl OpenAIRealtime {
         let config = self.config.clone();
         let instructions = instructions.to_owned();
         let user_text = user_text.to_owned();
+        let call_observer = self.call_observer.clone();
         self.task_spawner.spawn(Box::pin(async move {
             let connected = tokio::select! {
                 biased;
@@ -189,7 +191,15 @@ impl OpenAIRealtime {
             };
             match connected {
                 Ok(mut socket) => {
-                    let result = session::run(&mut socket, profile, receiver, cancelled, partials).await;
+                    let result = session::run_with_observer(
+                        &mut socket,
+                        profile,
+                        receiver,
+                        cancelled,
+                        partials,
+                        call_observer,
+                    )
+                    .await;
                     release_audio_queue(&audio);
                     let _ = result_tx.send(result);
                     // Release text before best-effort cleanup; a slow close handshake

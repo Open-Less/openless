@@ -3,13 +3,17 @@ use gpui::{prelude::*, *};
 use jiff::{Span, ZonedDateTime, civil::Date};
 use openless_core::{
     HistorySource,
-    usage_ledger::{CacheInputAccounting, ServiceKind, ServicePurpose, UsageRecord},
+    usage_ledger::{
+        CacheCoverageStatus, ServicePurpose, UsageFilter, UsageMetrics, UsageRecord, UsageSummary,
+        aggregate_usage,
+    },
 };
 use std::collections::BTreeMap;
 
 pub struct Usage {
     tab: usize,
     days: usize,
+    purpose_filter: Option<ServicePurpose>,
     loading: bool,
     again: bool,
     data: Report,
@@ -20,6 +24,7 @@ impl Default for Usage {
         Self {
             tab: 0,
             days: 30,
+            purpose_filter: None,
             loading: false,
             again: false,
             data: Report::default(),
@@ -28,90 +33,110 @@ impl Default for Usage {
     }
 }
 
-#[derive(Default)]
-struct Totals {
-    calls: usize,
-    counts: [usize; 5],
-    sum: [u128; 5],
-    cached: u128,
-    comparable: u128,
-    samples: usize,
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CacheTagTone {
+    Accent,
+    Neutral,
+    Muted,
 }
-impl Totals {
-    fn add(&mut self, r: &UsageRecord) {
-        self.calls += 1;
-        for (i, n) in [
-            r.input_tokens,
-            r.output_tokens,
-            r.cached_input_tokens,
-            r.cache_write_input_tokens,
-            r.synthesized_characters,
-        ]
-        .into_iter()
-        .enumerate()
-        {
-            if let Some(n) = n {
-                self.counts[i] += 1;
-                self.sum[i] += n as u128;
-            }
-        }
-        if matches!(r.kind, ServiceKind::Llm | ServiceKind::Multimodal)
-            && let (Some(input), Some(cached)) = (r.input_tokens, r.cached_input_tokens)
-        {
-            let full = match r.input_accounting {
-                Some(CacheInputAccounting::Inclusive) => input as u128,
-                Some(CacheInputAccounting::ExcludesCache)
-                    if r.cache_write_input_tokens.is_some() =>
-                {
-                    input as u128
-                        + cached as u128
-                        + r.cache_write_input_tokens.unwrap_or_default() as u128
-                }
-                _ => return,
-            };
-            if full > 0 && cached as u128 <= full {
-                self.cached += cached as u128;
-                self.comparable += full;
-                self.samples += 1;
-            }
-        }
-    }
-    fn metric(&self, i: usize) -> String {
-        if self.counts[i] == 0 {
-            return "—".into();
-        }
-        let n = self.sum[i];
-        if n >= 1000 {
-            let (factor, unit) = if n >= 999_950_000 {
-                (1e9, "B")
-            } else if n >= 999_950 {
-                (1e6, "M")
-            } else {
-                (1e3, "K")
-            };
-            let val = format!("{:.1}", n as f64 / factor);
-            return format!("{}{unit}", val.strip_suffix(".0").unwrap_or(&val));
-        }
-        n.to_string()
-    }
-    fn percent(&self) -> String {
-        if self.comparable == 0 {
-            "—".into()
+
+fn format_compact_count(n: u128) -> String {
+    if n >= 1000 {
+        let (factor, unit) = if n >= 999_950_000 {
+            (1e9, "B")
+        } else if n >= 999_950 {
+            (1e6, "M")
         } else {
-            format!("{:.1}%", self.cached as f64 * 100. / self.comparable as f64)
+            (1e3, "K")
+        };
+        let val = format!("{:.1}", n as f64 / factor);
+        return format!("{}{unit}", val.strip_suffix(".0").unwrap_or(&val));
+    }
+    n.to_string()
+}
+
+fn format_reported_metric(sum: u128, reported_calls: usize) -> String {
+    if reported_calls == 0 {
+        return "—".into();
+    }
+    format_compact_count(sum)
+}
+
+fn format_hit_rate(metrics: &UsageMetrics) -> String {
+    metrics
+        .hit_rate_percent()
+        .map_or_else(|| "—".into(), |rate| format!("{rate:.1}%"))
+}
+
+fn format_covered_tokens(metrics: &UsageMetrics) -> Option<String> {
+    (metrics.comparable_input_tokens > 0).then(|| {
+        format!(
+            "{} / {}",
+            format_compact_count(metrics.comparable_cached_tokens),
+            format_compact_count(metrics.comparable_input_tokens)
+        )
+    })
+}
+
+fn cache_status_tags(status: CacheCoverageStatus) -> Vec<(&'static str, CacheTagTone)> {
+    match status {
+        CacheCoverageStatus::NoEligibleCalls => {
+            vec![("usage.cacheStatusNoEligible", CacheTagTone::Muted)]
+        }
+        CacheCoverageStatus::Unreported => {
+            vec![("usage.cacheStatusUnreported", CacheTagTone::Muted)]
+        }
+        CacheCoverageStatus::WriteOnly => {
+            vec![("usage.cacheStatusWriteOnly", CacheTagTone::Accent)]
+        }
+        CacheCoverageStatus::Uncomparable => {
+            vec![("usage.cacheStatusUncomparable", CacheTagTone::Neutral)]
+        }
+        CacheCoverageStatus::ZeroHits {
+            partial,
+            has_writes,
+        } => {
+            let mut tags = vec![("usage.cacheStatusZeroHits", CacheTagTone::Neutral)];
+            if has_writes {
+                tags.push(("usage.cacheStatusWithWrites", CacheTagTone::Accent));
+            }
+            if partial {
+                tags.push(("usage.cacheStatusPartial", CacheTagTone::Muted));
+            }
+            tags
+        }
+        CacheCoverageStatus::Hits {
+            partial,
+            has_writes,
+        } => {
+            let mut tags = Vec::new();
+            if has_writes {
+                tags.push(("usage.cacheStatusWithWrites", CacheTagTone::Accent));
+            }
+            if partial {
+                tags.push(("usage.cacheStatusPartial", CacheTagTone::Muted));
+            }
+            tags
         }
     }
 }
+
+fn cache_tag_colors(p: Palette, tone: CacheTagTone) -> (Hsla, Hsla) {
+    match tone {
+        CacheTagTone::Accent => (p.subtle, p.blue),
+        CacheTagTone::Neutral => (p.surface, p.secondary),
+        CacheTagTone::Muted => (p.surface, p.muted),
+    }
+}
+
 #[derive(Default)]
 struct Report {
     loaded_days: usize,
     stages: [usize; 3],
     duration: Option<u64>,
-    totals: Totals,
+    records: Vec<UsageRecord>,
     missed: u64,
     days: Vec<(Date, usize)>,
-    models: BTreeMap<String, Totals>,
-    purpose: BTreeMap<(&'static str, String), Totals>,
     calls: BTreeMap<(&'static str, String), usize>,
 }
 fn purpose(value: ServicePurpose) -> &'static str {
@@ -207,28 +232,10 @@ impl Report {
         if let Some(recorder) = core.services().usage_recorder.as_ref() {
             let (records, dropped) = recorder.snapshot()?;
             data.missed = dropped;
-            for r in records
-                .iter()
-                .filter(|r| (from..=to).contains(&r.occurred_at_ms))
-            {
-                data.totals.add(r);
-                let key = [
-                    r.service.as_deref().or(r.provider.as_deref()),
-                    r.channel.as_deref(),
-                    r.model.as_deref(),
-                    r.protocol.as_deref(),
-                ]
+            data.records = records
                 .into_iter()
-                .flatten()
-                .filter(|v| !v.is_empty())
-                .collect::<Vec<_>>()
-                .join(" · ");
-                data.models.entry(key.clone()).or_default().add(r);
-                data.purpose
-                    .entry((purpose(r.purpose), key))
-                    .or_default()
-                    .add(r);
-            }
+                .filter(|r| (from..=to).contains(&r.occurred_at_ms))
+                .collect();
         }
         Ok(data)
     }
@@ -345,6 +352,48 @@ impl Workspace {
                         })),
                 )
             });
+        let summary = aggregate_usage(
+            &d.records,
+            &UsageFilter {
+                purpose: u.purpose_filter,
+                ..UsageFilter::default()
+            },
+        );
+        let mut filter_purposes = summary.available_purposes.clone();
+        if let Some(active_purpose) = u.purpose_filter
+            && !filter_purposes.contains(&active_purpose)
+        {
+            filter_purposes.push(active_purpose);
+        }
+        let purpose_filters = (!filter_purposes.is_empty()).then(|| {
+            let mut options = vec![None];
+            options.extend(filter_purposes.into_iter().map(Some));
+            row()
+                .flex_none()
+                .flex_wrap()
+                .gap(dp(6.))
+                .mb(dp(12.))
+                .children(options.into_iter().enumerate().map(|(idx, target)| {
+                    let selected = u.purpose_filter == target;
+                    let text = match target {
+                        None => self.t("usage.filterAll"),
+                        Some(kind) => self.t(purpose(kind)),
+                    };
+                    p.control(("usage-purpose-filter", idx))
+                        .named(text.clone())
+                        .h(dp(28.))
+                        .px(dp(10.))
+                        .rounded(radius::sm())
+                        .text_size(dp(12.))
+                        .bg(if selected { p.subtle } else { p.surface })
+                        .text_color(if selected { p.blue } else { p.secondary })
+                        .child(text)
+                        .on_press(self.click(cx, move |s, _, cx| {
+                            s.usage.purpose_filter = target;
+                            cx.notify();
+                        }))
+                }))
+        });
         let page = col()
             .size_full()
             .child(
@@ -357,6 +406,7 @@ impl Workspace {
                 .mb(dp(24.)),
             )
             .child(div().mb(dp(14.)).child(header))
+            .children(purpose_filters)
             .child(crate::motion::Disclosure {
                 id: "usage-missed".into(),
                 body: (d.missed != 0).then(|| {
@@ -377,7 +427,7 @@ impl Workspace {
                 self.click(cx, |s, _, cx| s.read_usage(cx)),
             ));
         }
-        if u.loading && d.days.is_empty() && d.purpose.is_empty() {
+        if u.loading && d.days.is_empty() && d.records.is_empty() {
             let skel_body = if u.tab == 0 {
                 let cols = if compact { 2 } else { 4 };
                 col()
@@ -451,7 +501,7 @@ impl Workspace {
             return page.child(skel_body);
         }
         if u.tab == 2 {
-            return page.child(self.service_report());
+            return page.child(self.service_report(&summary));
         }
         let mut content = col()
             .id(("usage", u.tab))
@@ -459,7 +509,7 @@ impl Workspace {
             .overflow_y_scroll()
             .flex_1();
         if u.tab == 1 {
-            if d.purpose.is_empty() {
+            if summary.by_purpose.is_empty() {
                 content = content.child(
                     self.empty_state(
                         "usage-purpose-empty",
@@ -471,19 +521,43 @@ impl Workspace {
                     .icon("chart-bar"),
                 );
             }
-            for ((purpose, model), data) in &d.purpose {
+            for ((purpose_kind, model), data) in &summary.by_purpose {
+                let status_tags = cache_status_tags(data.cache_status());
+                let coverage = self.cache_coverage_label(data);
+                let rate_subtitle = match format_covered_tokens(data) {
+                    Some(tokens) => format!("{tokens} · {coverage}"),
+                    None => coverage,
+                };
                 content = content.child(
                     p.card()
                         .gap(dp(13.))
                         .flex_shrink_0()
                         .child(
                             row()
-                                .gap(dp(10.))
-                                .child(p.badge(self.t(purpose)).bg(p.subtle).text_color(p.blue))
+                                .flex_wrap()
+                                .gap(dp(8.))
                                 .child(
-                                    p.truncated(model.clone(), 13., FontWeight::NORMAL, p.ink)
-                                        .flex_1(),
-                                ),
+                                    p.badge(self.t(purpose(*purpose_kind)))
+                                        .bg(p.subtle)
+                                        .text_color(p.blue),
+                                )
+                                .child(
+                                    p.truncated(
+                                        if model.is_empty() {
+                                            self.t("ledger.unknown")
+                                        } else {
+                                            model.clone().into()
+                                        },
+                                        13.,
+                                        FontWeight::NORMAL,
+                                        p.ink,
+                                    )
+                                    .flex_1(),
+                                )
+                                .children(status_tags.into_iter().map(|(key, tone)| {
+                                    let (bg, fg) = cache_tag_colors(p, tone);
+                                    p.badge(self.t(key)).bg(bg).text_color(fg)
+                                })),
                         )
                         .child(
                             div()
@@ -493,20 +567,53 @@ impl Workspace {
                                 .gap(dp(8.))
                                 .children(
                                     [
-                                        "ledger.input",
-                                        "ledger.output",
-                                        "ledger.reads",
-                                        "ledger.writes",
-                                        "ledger.rate",
+                                        (
+                                            "ledger.input",
+                                            format_reported_metric(
+                                                data.input_tokens,
+                                                data.input_reported_calls,
+                                            ),
+                                            format!("{}/{}", data.input_reported_calls, data.calls),
+                                        ),
+                                        (
+                                            "ledger.output",
+                                            format_reported_metric(
+                                                data.output_tokens,
+                                                data.output_reported_calls,
+                                            ),
+                                            format!(
+                                                "{}/{}",
+                                                data.output_reported_calls, data.calls
+                                            ),
+                                        ),
+                                        (
+                                            "ledger.reads",
+                                            format_reported_metric(
+                                                data.cached_input_tokens,
+                                                data.cache_read_reported_calls,
+                                            ),
+                                            format!(
+                                                "{}/{}",
+                                                data.cache_read_reported_calls,
+                                                data.eligible_calls
+                                            ),
+                                        ),
+                                        (
+                                            "ledger.writes",
+                                            format_reported_metric(
+                                                data.cache_write_input_tokens,
+                                                data.cache_write_reported_calls,
+                                            ),
+                                            format!(
+                                                "{}/{}",
+                                                data.cache_write_reported_calls,
+                                                data.eligible_calls
+                                            ),
+                                        ),
+                                        ("ledger.rate", format_hit_rate(data), rate_subtitle),
                                     ]
                                     .into_iter()
-                                    .enumerate()
-                                    .map(|(i, key)| {
-                                        let (value, count) = if i == 4 {
-                                            (data.percent(), data.samples)
-                                        } else {
-                                            (data.metric(i), data.counts[i])
-                                        };
+                                    .map(|(key, value, subtitle)| {
                                         col()
                                             .flex_1()
                                             .child(paragraph(self.t(key), 12., p.muted))
@@ -514,26 +621,42 @@ impl Workspace {
                                                 p.numeric(value, 17., p.ink)
                                                     .font_weight(FontWeight::SEMIBOLD),
                                             )
-                                            .child(p.numeric(
-                                                format!("{count}/{}", data.calls),
-                                                11.,
-                                                p.muted,
-                                            ))
+                                            .child(p.numeric(subtitle, 11., p.muted))
                                     }),
                                 ),
                         ),
                 );
             }
+            if !summary.by_purpose.is_empty() {
+                content = content.child(
+                    div()
+                        .px(dp(4.))
+                        .child(paragraph(self.t("usage.cacheDenominatorNote"), 11.5, p.muted)),
+                );
+            }
             return page.child(content);
         }
+        let totals = &summary.totals;
         let metrics = [
             ("asr", "mic", d.stages[0].to_string()),
             ("llm", "sparkle", d.stages[1].to_string()),
             ("omni", "layout", d.stages[2].to_string()),
-            ("tts", "play", d.totals.metric(4)),
-            ("input", "download", d.totals.metric(0)),
-            ("output", "upload", d.totals.metric(1)),
-            ("rate", "bolt", d.totals.percent()),
+            (
+                "tts",
+                "play",
+                format_reported_metric(totals.synthesized_characters, totals.tts_reported_calls),
+            ),
+            (
+                "input",
+                "download",
+                format_reported_metric(totals.input_tokens, totals.input_reported_calls),
+            ),
+            (
+                "output",
+                "upload",
+                format_reported_metric(totals.output_tokens, totals.output_reported_calls),
+            ),
+            ("rate", "bolt", format_hit_rate(totals)),
             (
                 "duration",
                 "clock",
@@ -579,16 +702,106 @@ impl Workspace {
                                         .font_weight(FontWeight::SEMIBOLD),
                                 )
                                 .when(*key == "rate", |d1| {
-                                    d1.child(
-                                        p.numeric_badge(
-                                            format!("{}/{}", d.totals.samples, d.totals.calls),
-                                            38.,
+                                    d1.child(p.numeric_badge(
+                                        format!(
+                                            "{}/{}",
+                                            totals.comparable_calls, totals.eligible_calls
                                         ),
-                                    )
+                                        38.,
+                                    ))
                                 }),
                         )
                 })),
         );
+        let cache_tags = cache_status_tags(totals.cache_status());
+        let cache_coverage = self.cache_coverage_label(totals);
+        let cache_rate_detail = match format_covered_tokens(totals) {
+            Some(tokens) => format!("{tokens} · {cache_coverage}"),
+            None => cache_coverage,
+        };
+        let cache_rate_color = if matches!(totals.cache_status(), CacheCoverageStatus::Hits { .. })
+        {
+            p.green
+        } else {
+            p.ink
+        };
+        let cache_card = p
+            .card()
+            .flex_shrink_0()
+            .gap(dp(12.))
+            .child(
+                row()
+                    .flex_wrap()
+                    .justify_between()
+                    .gap(dp(8.))
+                    .child(
+                        label(self.t("ledger.cache"), 15., p.ink)
+                            .font_weight(FontWeight::SEMIBOLD),
+                    )
+                    .when(!cache_tags.is_empty(), |header_row| {
+                        header_row.child(row().flex_wrap().gap(dp(6.)).children(
+                            cache_tags.into_iter().map(|(key, tone)| {
+                                let (bg, fg) = cache_tag_colors(p, tone);
+                                p.badge(self.t(key)).bg(bg).text_color(fg)
+                            }),
+                        ))
+                    }),
+            )
+            .child(
+                div()
+                    .grid()
+                    .grid_cols(if compact { 1 } else { 3 })
+                    .w_full()
+                    .gap(dp(12.))
+                    .children([
+                        (
+                            "ledger.rate",
+                            format_hit_rate(totals),
+                            cache_rate_color,
+                            cache_rate_detail,
+                        ),
+                        (
+                            "ledger.reads",
+                            format_reported_metric(
+                                totals.cached_input_tokens,
+                                totals.cache_read_reported_calls,
+                            ),
+                            p.ink,
+                            format!(
+                                "{}/{}",
+                                totals.cache_read_reported_calls, totals.eligible_calls
+                            ),
+                        ),
+                        (
+                            "ledger.writes",
+                            format_reported_metric(
+                                totals.cache_write_input_tokens,
+                                totals.cache_write_reported_calls,
+                            ),
+                            p.ink,
+                            format!(
+                                "{}/{}",
+                                totals.cache_write_reported_calls, totals.eligible_calls
+                            ),
+                        ),
+                    ]
+                    .into_iter()
+                    .map(|(key, value, value_color, detail)| {
+                        col()
+                            .gap(dp(3.))
+                            .p(dp(12.))
+                            .rounded(radius::inner(radius::CARD, 16.))
+                            .bg(p.bg)
+                            .child(paragraph(self.t(key), 12., p.secondary))
+                            .child(
+                                p.numeric(value, 20., value_color)
+                                    .font_weight(FontWeight::SEMIBOLD),
+                            )
+                            .child(p.numeric(detail, 11.5, p.muted))
+                    })),
+            )
+            .child(paragraph(self.t("usage.cacheDenominatorNote"), 11.5, p.muted));
+        content = content.child(cache_card);
         let peak = d.days.iter().map(|(_, n)| *n).max().unwrap_or_default();
         let total = d.days.iter().map(|(_, n)| n).sum::<usize>();
         let loaded_days = if d.loaded_days == 0 {
@@ -693,11 +906,25 @@ impl Workspace {
             );
         page.child(content.child(chart))
     }
-    fn service_report(&self) -> Div {
+    fn cache_coverage_label(&self, metrics: &UsageMetrics) -> String {
+        self.lang
+            .fmt(
+                "usage.cacheCoverage",
+                &[
+                    ("covered", metrics.comparable_calls.to_string()),
+                    ("eligible", metrics.eligible_calls.to_string()),
+                ],
+            )
+            .to_string()
+    }
+
+    fn service_report(&self, summary: &UsageSummary) -> Div {
         let d = &self.usage.data;
         let p = self.p;
-        let mut models = d.models.iter().collect::<Vec<_>>();
-        models.sort_by_key(|(_, t)| std::cmp::Reverse((t.samples, t.calls)));
+        let mut models = summary.by_model.iter().collect::<Vec<_>>();
+        models.sort_by_key(|(_, t)| {
+            std::cmp::Reverse((t.comparable_calls, t.eligible_calls, t.calls))
+        });
         let mut calls = d.calls.iter().collect::<Vec<_>>();
         calls.sort_by_key(|(_, n)| std::cmp::Reverse(**n));
         let total = d.calls.values().sum::<usize>();
@@ -707,50 +934,111 @@ impl Workspace {
                 .gap(dp(14.))
                 .child(label(self.t(key), 15., p.ink).font_weight(FontWeight::SEMIBOLD))
         };
-        let left = panel("ledger.cache").child(
-            col()
-                .id("models")
-                .overflow_y_scroll()
-                .gap(dp(10.))
-                .when(models.is_empty(), |d| {
-                    d.child(
-                        self.empty_state(
-                            "usage-cache-empty",
-                            EmptySize::Card,
-                            EmptyKind::FirstUse,
-                            self.t("emptyStates.firstUse.usageCacheTitle"),
+        let has_models = !models.is_empty();
+        let left = panel("ledger.cache")
+            .child(
+                col()
+                    .id("models")
+                    .flex_1()
+                    .overflow_y_scroll()
+                    .gap(dp(10.))
+                    .when(!has_models, |d| {
+                        d.child(
+                            self.empty_state(
+                                "usage-cache-empty",
+                                EmptySize::Card,
+                                EmptyKind::FirstUse,
+                                self.t("emptyStates.firstUse.usageCacheTitle"),
+                            )
+                            .icon("chart-bar"),
                         )
-                        .icon("chart-bar"),
-                    )
-                })
-                .children(models.into_iter().map(|(key, t)| {
-                    col()
-                        .gap(dp(4.))
-                        .p(dp(12.))
-                        .rounded(radius::inner(radius::CARD, 16.))
-                        .bg(p.bg)
-                        .flex_shrink_0()
-                        .child(paragraph(
-                            if key.is_empty() {
-                                self.t("ledger.unknown")
+                    })
+                    .children(models.into_iter().map(|(key, t)| {
+                        let tags = cache_status_tags(t.cache_status());
+                        let coverage = self.cache_coverage_label(t);
+                        let rate_color =
+                            if matches!(t.cache_status(), CacheCoverageStatus::Hits { .. }) {
+                                p.green
                             } else {
-                                key.clone().into()
-                            },
-                            13.,
-                            p.text,
-                        ))
-                        .child(
-                            row()
-                                .justify_between()
-                                .child(p.numeric(t.percent(), 17., p.ink))
-                                .child(p.numeric(
-                                    format!("{}/{}", t.samples, t.calls),
-                                    12.,
-                                    p.muted,
-                                )),
-                        )
-                })),
-        );
+                                p.ink
+                            };
+                        let reads =
+                            format_reported_metric(t.cached_input_tokens, t.cache_read_reported_calls);
+                        let writes = format_reported_metric(
+                            t.cache_write_input_tokens,
+                            t.cache_write_reported_calls,
+                        );
+                        col()
+                            .gap(dp(6.))
+                            .p(dp(12.))
+                            .rounded(radius::inner(radius::CARD, 16.))
+                            .bg(p.bg)
+                            .flex_shrink_0()
+                            .child(
+                                row()
+                                    .flex_wrap()
+                                    .justify_between()
+                                    .gap(dp(6.))
+                                    .child(
+                                        paragraph(
+                                            if key.is_empty() {
+                                                self.t("ledger.unknown")
+                                            } else {
+                                                key.clone().into()
+                                            },
+                                            13.,
+                                            p.text,
+                                        )
+                                        .flex_1(),
+                                    )
+                                    .children(tags.into_iter().map(|(tag_key, tone)| {
+                                        let (bg, fg) = cache_tag_colors(p, tone);
+                                        p.badge(self.t(tag_key)).bg(bg).text_color(fg)
+                                    })),
+                            )
+                            .child(
+                                row()
+                                    .justify_between()
+                                    .gap(dp(8.))
+                                    .child(
+                                        p.numeric(format_hit_rate(t), 17., rate_color)
+                                            .font_weight(FontWeight::SEMIBOLD),
+                                    )
+                                    .child(p.numeric(
+                                        match format_covered_tokens(t) {
+                                            Some(tokens) => format!("{tokens} · {coverage}"),
+                                            None => coverage,
+                                        },
+                                        12.,
+                                        p.muted,
+                                    )),
+                            )
+                            .when(t.eligible_calls > 0, |card| {
+                                card.child(
+                                    row()
+                                        .flex_wrap()
+                                        .gap(dp(12.))
+                                        .child(p.numeric(
+                                            format!("{}: {reads}", self.t("ledger.reads")),
+                                            11.5,
+                                            p.muted,
+                                        ))
+                                        .child(p.numeric(
+                                            format!("{}: {writes}", self.t("ledger.writes")),
+                                            11.5,
+                                            p.muted,
+                                        )),
+                                )
+                            })
+                    })),
+            )
+            .when(has_models, |panel| {
+                panel.child(paragraph(
+                    self.t("usage.cacheDenominatorNote"),
+                    11.5,
+                    p.muted,
+                ))
+            });
         let right = panel("ledger.calls").child(
             col()
                 .id("calls")
@@ -804,7 +1092,38 @@ impl Workspace {
 
 #[cfg(test)]
 mod tests {
-    use super::{Date, build_usage_days, usage_day_index};
+    use super::{
+        CacheTagTone, Date, build_usage_days, cache_status_tags, format_covered_tokens,
+        format_hit_rate, format_reported_metric, usage_day_index,
+    };
+    use crate::locale::{LANGUAGES, Language};
+    use openless_core::usage_ledger::{
+        CacheCoverageStatus, CacheInputAccounting, ServiceKind, ServiceOutcome, ServicePurpose,
+        UsageFilter, UsageRecord, aggregate_usage,
+    };
+
+    fn sample_record(purpose: ServicePurpose, kind: ServiceKind) -> UsageRecord {
+        UsageRecord {
+            id: uuid::Uuid::new_v4(),
+            occurred_at_ms: 1_800_000_000_000,
+            kind,
+            purpose,
+            outcome: ServiceOutcome::Succeeded,
+            provider: Some("openai".into()),
+            service: Some("openai".into()),
+            protocol: Some("chat_completions".into()),
+            input_accounting: Some(CacheInputAccounting::Inclusive),
+            channel: Some("main".into()),
+            model: Some("gpt-5.4".into()),
+            audio_ms: None,
+            input_tokens: Some(1_000),
+            output_tokens: Some(100),
+            cached_input_tokens: Some(800),
+            cache_write_input_tokens: None,
+            reasoning_tokens: None,
+            synthesized_characters: None,
+        }
+    }
 
     #[test]
     fn usage_days_cross_leap_day_and_index_safely_across_boundaries() {
@@ -840,5 +1159,104 @@ mod tests {
         let dst_next = Date::new(2024, 3, 11).unwrap();
         let dst_day = Date::new(2024, 3, 10).unwrap();
         assert_eq!(usage_day_index(dst_next, dst_day, 7), Some(5));
+    }
+
+    #[test]
+    fn all_eight_locales_provide_prompt_cache_status_and_filter_strings() {
+        let keys = [
+            "usage.filterAll",
+            "usage.cacheStatusNoEligible",
+            "usage.cacheStatusUnreported",
+            "usage.cacheStatusWriteOnly",
+            "usage.cacheStatusUncomparable",
+            "usage.cacheStatusZeroHits",
+            "usage.cacheStatusPartial",
+            "usage.cacheStatusWithWrites",
+            "usage.cacheCoverage",
+            "usage.cacheDenominatorNote",
+        ];
+        for (code, _) in LANGUAGES {
+            let lang = Language::new(code);
+            for key in keys {
+                let text = lang
+                    .find(key)
+                    .unwrap_or_else(|| panic!("missing locale key {key} for {code}"));
+                assert!(
+                    !text.trim().is_empty(),
+                    "empty locale key {key} for {code}"
+                );
+            }
+            let rendered = lang.fmt(
+                "usage.cacheCoverage",
+                &[("covered", "3".into()), ("eligible", "5".into())],
+            );
+            assert!(rendered.contains('3') && rendered.contains('5'), "{code}: {rendered}");
+        }
+    }
+
+    #[test]
+    fn cache_status_formatting_distinguishes_states_and_legacy_records() {
+        assert_eq!(
+            cache_status_tags(CacheCoverageStatus::NoEligibleCalls),
+            vec![("usage.cacheStatusNoEligible", CacheTagTone::Muted)]
+        );
+        assert_eq!(
+            cache_status_tags(CacheCoverageStatus::Unreported),
+            vec![("usage.cacheStatusUnreported", CacheTagTone::Muted)]
+        );
+        assert_eq!(
+            cache_status_tags(CacheCoverageStatus::WriteOnly),
+            vec![("usage.cacheStatusWriteOnly", CacheTagTone::Accent)]
+        );
+        assert_eq!(
+            cache_status_tags(CacheCoverageStatus::Uncomparable),
+            vec![("usage.cacheStatusUncomparable", CacheTagTone::Neutral)]
+        );
+        assert_eq!(
+            cache_status_tags(CacheCoverageStatus::ZeroHits {
+                partial: true,
+                has_writes: true,
+            }),
+            vec![
+                ("usage.cacheStatusZeroHits", CacheTagTone::Neutral),
+                ("usage.cacheStatusWithWrites", CacheTagTone::Accent),
+                ("usage.cacheStatusPartial", CacheTagTone::Muted),
+            ]
+        );
+        assert!(
+            cache_status_tags(CacheCoverageStatus::Hits {
+                partial: false,
+                has_writes: false,
+            })
+            .is_empty()
+        );
+
+        let mut legacy = sample_record(ServicePurpose::DictationPostprocess, ServiceKind::Llm);
+        legacy.input_accounting = None;
+        let legacy_summary = aggregate_usage(&[legacy], &UsageFilter::default());
+        assert_eq!(format_hit_rate(&legacy_summary.totals), "—");
+        assert_eq!(format_covered_tokens(&legacy_summary.totals), None);
+        assert_eq!(
+            legacy_summary.totals.cache_status(),
+            CacheCoverageStatus::Uncomparable
+        );
+
+        let hit = sample_record(ServicePurpose::DictationPostprocess, ServiceKind::Llm);
+        let mut zero = sample_record(ServicePurpose::Question, ServiceKind::Llm);
+        zero.cached_input_tokens = Some(0);
+        let summary = aggregate_usage(
+            &[hit, zero],
+            &UsageFilter {
+                purpose: Some(ServicePurpose::Question),
+                ..UsageFilter::default()
+            },
+        );
+        assert_eq!(format_hit_rate(&summary.totals), "0.0%");
+        assert_eq!(
+            format_covered_tokens(&summary.totals).as_deref(),
+            Some("0 / 1K")
+        );
+        assert_eq!(format_reported_metric(0, 0), "—");
+        assert_eq!(format_reported_metric(0, 1), "0");
     }
 }

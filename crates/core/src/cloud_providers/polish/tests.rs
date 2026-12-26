@@ -865,3 +865,154 @@ async fn duplicate_polish_session_keeps_the_original_cancellation_route() {
     let active = polisher.active.lock();
     assert!(Arc::ptr_eq(active.get(&session_id).unwrap(), &original));
 }
+
+#[tokio::test]
+async fn cloud_polisher_records_hit_zero_unreported_and_gemini_with_real_outcomes() {
+    use std::io::{Read, Write};
+    use crate::usage_ledger::{
+        aggregate_usage, CacheCoverageStatus, CacheInputAccounting, ServiceOutcome, UsageFilter,
+        UsageLedger, UsageRecorder,
+    };
+
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    let responses: Vec<(&'static str, &'static str)> = vec![
+        (
+            "text/event-stream",
+            "data: {\"choices\":[{\"delta\":{\"content\":\"hit\"}}]}\n\ndata: {\"choices\":[],\"usage\":{\"prompt_tokens\":200,\"completion_tokens\":10,\"prompt_tokens_details\":{\"cached_tokens\":160}}}\n\ndata: [DONE]\n\n",
+        ),
+        (
+            "text/event-stream",
+            "data: {\"choices\":[{\"delta\":{\"content\":\"zero\"}}]}\n\ndata: {\"choices\":[],\"usage\":{\"prompt_tokens\":150,\"completion_tokens\":8,\"prompt_tokens_details\":{\"cached_tokens\":0}}}\n\ndata: [DONE]\n\n",
+        ),
+        (
+            "text/event-stream",
+            "data: {\"choices\":[{\"delta\":{\"content\":\"unreported\"}}]}\n\ndata: [DONE]\n\n",
+        ),
+        (
+            "application/json",
+            "{\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"gemini-hit\"}]},\"finishReason\":\"STOP\"}],\"usageMetadata\":{\"promptTokenCount\":250,\"candidatesTokenCount\":25,\"cachedContentTokenCount\":150,\"thoughtsTokenCount\":10}}",
+        ),
+    ];
+    let server = std::thread::spawn(move || {
+        for (content_type, body) in responses {
+            let (mut socket, _) = listener.accept().unwrap();
+            let mut bytes = Vec::new();
+            let mut chunk = [0u8; 4096];
+            loop {
+                let count = socket.read(&mut chunk).unwrap();
+                assert!(count > 0);
+                bytes.extend_from_slice(&chunk[..count]);
+                if let Some(header_end) = bytes.windows(4).position(|window| window == b"\r\n\r\n")
+                {
+                    let header_end = header_end + 4;
+                    let headers = String::from_utf8_lossy(&bytes[..header_end]);
+                    let length = headers
+                        .lines()
+                        .find_map(|line| {
+                            line.to_ascii_lowercase()
+                                .strip_prefix("content-length:")
+                                .and_then(|value| value.trim().parse::<usize>().ok())
+                        })
+                        .unwrap_or(0);
+                    if bytes.len() >= header_end + length {
+                        break;
+                    }
+                }
+            }
+            write!(
+                socket,
+                "HTTP/1.1 200 OK\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            )
+            .unwrap();
+        }
+    });
+
+    let directory = std::env::temp_dir().join(format!(
+        "openless-polish-usage-matrix-{}",
+        uuid::Uuid::new_v4()
+    ));
+    let ledger = Arc::new(UsageLedger::open(directory.join("usage.json")).unwrap());
+    let recorder = Arc::new(UsageRecorder::start(ledger).unwrap());
+    let credentials = Arc::new(InMemoryCredentialStore::default());
+    for (channel, endpoint) in [
+        ("openai-ch", format!("http://{address}/v1")),
+        ("gemini-ch", format!("http://{address}/v1beta")),
+    ] {
+        write_channel_secret(
+            &credentials,
+            CredentialNamespace::Llm,
+            channel,
+            LLM_API_KEY_ACCOUNT,
+            "fixture-key",
+        )
+        .await;
+        write_channel_secret(
+            &credentials,
+            CredentialNamespace::Llm,
+            channel,
+            LLM_ENDPOINT_ACCOUNT,
+            &endpoint,
+        )
+        .await;
+    }
+
+    let polisher = SharedCloudTextPolisher::new(credentials).with_usage_recorder(recorder.clone());
+    for (channel, provider_type, model, expected) in [
+        ("openai-ch", "openai", "gpt-5.4", "hit"),
+        ("openai-ch", "openai", "gpt-5.4", "zero"),
+        ("openai-ch", "openai", "gpt-5.4", "unreported"),
+        ("gemini-ch", "gemini", "gemini-2.5-flash", "gemini-hit"),
+    ] {
+        let mut llm = ProviderInvocation::new(channel, provider_type);
+        llm.model = Some(model.into());
+        let context = Arc::new(DictationContext {
+            llm,
+            ..DictationContext::default()
+        });
+        let output = polisher
+            .polish(
+                SessionId::new(),
+                context,
+                "input".into(),
+                Arc::new(IgnoreTextStreamSink),
+            )
+            .await
+            .unwrap();
+        assert_eq!(output.text, expected);
+    }
+
+    let (records, failures) = recorder.snapshot().unwrap();
+    assert_eq!(failures, 0);
+    assert_eq!(records.len(), 4);
+    assert!(records.iter().all(|r| r.outcome == ServiceOutcome::Succeeded));
+    assert!(records
+        .iter()
+        .any(|r| r.protocol.as_deref() == Some("gemini_generate_content")
+            && r.cached_input_tokens == Some(150)
+            && r.reasoning_tokens == Some(10)
+            && r.input_accounting == Some(CacheInputAccounting::Inclusive)));
+
+    let summary = aggregate_usage(&records, &UsageFilter::default());
+    assert_eq!(summary.totals.calls, 4);
+    assert_eq!(summary.totals.eligible_calls, 4);
+    assert_eq!(summary.totals.comparable_calls, 3);
+    assert_eq!(summary.totals.hit_calls, 2);
+    assert_eq!(summary.totals.zero_hit_calls, 1);
+    assert_eq!(summary.totals.unreported_cache_calls, 1);
+    assert_eq!(summary.totals.comparable_cached_tokens, 310);
+    assert_eq!(summary.totals.comparable_input_tokens, 600);
+    assert_eq!(
+        summary.totals.cache_status(),
+        CacheCoverageStatus::Hits {
+            partial: true,
+            has_writes: false
+        }
+    );
+
+    server.join().unwrap();
+    drop(polisher);
+    drop(recorder);
+    crate::fs_ops::remove_dir_all(directory).unwrap();
+}

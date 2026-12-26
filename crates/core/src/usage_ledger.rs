@@ -4,6 +4,7 @@ use crate::errors::BackendError;
 use crate::persistence::persistence_error;
 use crate::store::{DocHandle, Scope};
 use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use std::sync::{
     atomic::{AtomicU64, Ordering},
@@ -14,7 +15,7 @@ use uuid::Uuid;
 mod retention;
 use retention::{retention_key, EMPTY_DOCUMENT, MAX_RECORDS};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum ServiceKind {
     Asr,
@@ -23,7 +24,7 @@ pub enum ServiceKind {
     Multimodal,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum ServicePurpose {
     Dictation,
@@ -63,6 +64,18 @@ pub struct ReportedTokens {
     pub reasoning: Option<u64>,
 }
 
+fn cache_creation_bucket_tokens(object: &serde_json::Value) -> Option<u64> {
+    let mut found = false;
+    let mut total = 0u64;
+    for key in ["ephemeral_5m_input_tokens", "ephemeral_1h_input_tokens"] {
+        if let Some(value) = object.get(key).and_then(|v| v.as_u64()) {
+            found = true;
+            total = total.saturating_add(value);
+        }
+    }
+    found.then_some(total)
+}
+
 impl ReportedTokens {
     pub fn from_response(value: &serde_json::Value) -> Option<Self> {
         let usage = value
@@ -79,18 +92,37 @@ impl ReportedTokens {
                     .filter(|usage| usage.is_object())
             })
             .or_else(|| value.get("usageMetadata").filter(|usage| usage.is_object()))?;
+        let top_level_cache_creation = usage
+            .get("cache_creation")
+            .and_then(cache_creation_bucket_tokens);
+        let nested_prompt_cache_creation = usage
+            .pointer("/prompt_tokens_details/cache_creation")
+            .and_then(cache_creation_bucket_tokens);
+        let nested_input_cache_creation = usage
+            .pointer("/input_tokens_details/cache_creation")
+            .and_then(cache_creation_bucket_tokens);
         let additive = usage.get("cache_read_input_tokens").is_some()
-            || usage.get("cache_creation_input_tokens").is_some();
+            || usage.get("cache_creation_input_tokens").is_some()
+            || top_level_cache_creation.is_some();
         let inclusive = usage.get("prompt_tokens").is_some()
             || usage.get("promptTokenCount").is_some()
             || usage
                 .pointer("/input_tokens_details/cached_tokens")
                 .is_some()
             || usage
+                .pointer("/input_token_details/cached_tokens")
+                .is_some()
+            || usage
                 .pointer("/input_tokens_details/cache_write_tokens")
                 .is_some()
             || usage
+                .pointer("/input_token_details/cache_write_tokens")
+                .is_some()
+            || usage
                 .pointer("/input_tokens_details/cache_creation_input_tokens")
+                .is_some()
+            || usage
+                .pointer("/input_token_details/cache_creation_input_tokens")
                 .is_some()
             || usage
                 .pointer("/prompt_tokens_details/cache_creation_input_tokens")
@@ -101,6 +133,8 @@ impl ReportedTokens {
             || usage
                 .pointer("/prompt_tokens_details/cached_tokens")
                 .is_some()
+            || nested_prompt_cache_creation.is_some()
+            || nested_input_cache_creation.is_some()
             || usage.get("prompt_cache_hit_tokens").is_some()
             || usage.get("cachedContentTokenCount").is_some();
         let input_fields = ["input_tokens", "prompt_tokens", "promptTokenCount"]
@@ -126,6 +160,7 @@ impl ReportedTokens {
                 .and_then(|value| value.as_u64()),
             cached_input: usage
                 .pointer("/input_tokens_details/cached_tokens")
+                .or_else(|| usage.pointer("/input_token_details/cached_tokens"))
                 .or_else(|| usage.pointer("/prompt_tokens_details/cached_tokens"))
                 .or_else(|| usage.get("prompt_cache_hit_tokens"))
                 .or_else(|| usage.get("cache_read_input_tokens"))
@@ -133,14 +168,45 @@ impl ReportedTokens {
                 .and_then(|value| value.as_u64()),
             cache_write_input: usage
                 .get("cache_creation_input_tokens")
-                .or_else(|| usage.pointer("/input_tokens_details/cache_write_tokens"))
-                .or_else(|| usage.pointer("/input_tokens_details/cache_creation_input_tokens"))
-                .or_else(|| usage.pointer("/prompt_tokens_details/cache_creation_input_tokens"))
-                .or_else(|| usage.pointer("/prompt_tokens_details/cache_write_tokens"))
-                .and_then(|value| value.as_u64()),
+                .and_then(|value| value.as_u64())
+                .or(top_level_cache_creation)
+                .or_else(|| {
+                    usage
+                        .pointer("/input_tokens_details/cache_write_tokens")
+                        .and_then(|value| value.as_u64())
+                })
+                .or_else(|| {
+                    usage
+                        .pointer("/input_token_details/cache_write_tokens")
+                        .and_then(|value| value.as_u64())
+                })
+                .or_else(|| {
+                    usage
+                        .pointer("/input_tokens_details/cache_creation_input_tokens")
+                        .and_then(|value| value.as_u64())
+                })
+                .or_else(|| {
+                    usage
+                        .pointer("/input_token_details/cache_creation_input_tokens")
+                        .and_then(|value| value.as_u64())
+                })
+                .or_else(|| {
+                    usage
+                        .pointer("/prompt_tokens_details/cache_creation_input_tokens")
+                        .and_then(|value| value.as_u64())
+                })
+                .or_else(|| {
+                    usage
+                        .pointer("/prompt_tokens_details/cache_write_tokens")
+                        .and_then(|value| value.as_u64())
+                })
+                .or(nested_input_cache_creation)
+                .or(nested_prompt_cache_creation),
             reasoning: usage
                 .pointer("/output_tokens_details/reasoning_tokens")
+                .or_else(|| usage.pointer("/output_token_details/reasoning_tokens"))
                 .or_else(|| usage.pointer("/completion_tokens_details/reasoning_tokens"))
+                .or_else(|| usage.get("thoughtsTokenCount"))
                 .and_then(|value| value.as_u64()),
         };
         (tokens.input.is_some()
@@ -229,6 +295,256 @@ impl UsageRecord {
             && self.channel.as_deref().is_none_or(identifier_valid)
             && self.model.as_deref().is_none_or(identifier_valid)
     }
+
+    pub fn is_cache_eligible(&self) -> bool {
+        matches!(self.kind, ServiceKind::Llm | ServiceKind::Multimodal)
+    }
+
+    /// Full prompt input token denominator for cache hit-rate accounting when
+    /// the provider's input accounting convention is unambiguous.
+    pub fn effective_input_tokens(&self) -> Option<u128> {
+        match self.input_accounting {
+            Some(CacheInputAccounting::Inclusive) => self.input_tokens.map(u128::from),
+            Some(CacheInputAccounting::ExcludesCache) => {
+                let input = self.input_tokens?;
+                let cached = self.cached_input_tokens?;
+                let write = self.cache_write_input_tokens?;
+                Some(u128::from(input) + u128::from(cached) + u128::from(write))
+            }
+            None => None,
+        }
+    }
+}
+
+/// Authoritative prompt-cache telemetry state for an aggregated slice of usage records.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CacheCoverageStatus {
+    /// No LLM or multimodal calls exist in the selected slice (e.g. empty or ASR/TTS only).
+    NoEligibleCalls,
+    /// Eligible calls exist, but none reported cache read or cache write fields.
+    Unreported,
+    /// Cache writes were reported, without comparable cache read/denominator samples.
+    WriteOnly,
+    /// Cache fields were reported, but denominator accounting was absent, zero, or inconsistent
+    /// (for example historical records without `inputAccounting`).
+    Uncomparable,
+    /// Comparable cache samples exist and reported zero cached read tokens (`0.0%`).
+    ZeroHits { partial: bool, has_writes: bool },
+    /// Comparable cache samples exist with positive cached read tokens.
+    Hits { partial: bool, has_writes: bool },
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct UsageFilter {
+    pub from_ms: Option<i64>,
+    pub to_ms: Option<i64>,
+    pub purpose: Option<ServicePurpose>,
+    pub kind: Option<ServiceKind>,
+}
+
+impl UsageFilter {
+    pub fn matches_window(&self, record: &UsageRecord) -> bool {
+        if self
+            .from_ms
+            .is_some_and(|from_ms| record.occurred_at_ms < from_ms)
+        {
+            return false;
+        }
+        if self
+            .to_ms
+            .is_some_and(|to_ms| record.occurred_at_ms > to_ms)
+        {
+            return false;
+        }
+        self.kind.is_none_or(|kind| record.kind == kind)
+    }
+
+    pub fn matches(&self, record: &UsageRecord) -> bool {
+        self.matches_window(record) && self.purpose.is_none_or(|purpose| record.purpose == purpose)
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct UsageMetrics {
+    pub calls: usize,
+    pub eligible_calls: usize,
+    pub input_tokens: u128,
+    pub input_reported_calls: usize,
+    pub output_tokens: u128,
+    pub output_reported_calls: usize,
+    pub cached_input_tokens: u128,
+    pub cache_read_reported_calls: usize,
+    pub cache_write_input_tokens: u128,
+    pub cache_write_reported_calls: usize,
+    pub reasoning_tokens: u128,
+    pub reasoning_reported_calls: usize,
+    pub synthesized_characters: u128,
+    pub tts_reported_calls: usize,
+    pub comparable_calls: usize,
+    pub comparable_cached_tokens: u128,
+    pub comparable_input_tokens: u128,
+    pub hit_calls: usize,
+    pub zero_hit_calls: usize,
+    pub write_only_calls: usize,
+    pub uncomparable_cache_calls: usize,
+    pub unreported_cache_calls: usize,
+}
+
+impl UsageMetrics {
+    pub fn add(&mut self, record: &UsageRecord) {
+        self.calls += 1;
+        if let Some(n) = record.input_tokens {
+            self.input_reported_calls += 1;
+            self.input_tokens += u128::from(n);
+        }
+        if let Some(n) = record.output_tokens {
+            self.output_reported_calls += 1;
+            self.output_tokens += u128::from(n);
+        }
+        if let Some(n) = record.cached_input_tokens {
+            self.cache_read_reported_calls += 1;
+            self.cached_input_tokens += u128::from(n);
+        }
+        if let Some(n) = record.cache_write_input_tokens {
+            self.cache_write_reported_calls += 1;
+            self.cache_write_input_tokens += u128::from(n);
+        }
+        if let Some(n) = record.reasoning_tokens {
+            self.reasoning_reported_calls += 1;
+            self.reasoning_tokens += u128::from(n);
+        }
+        if let Some(n) = record.synthesized_characters {
+            self.tts_reported_calls += 1;
+            self.synthesized_characters += u128::from(n);
+        }
+
+        if !record.is_cache_eligible() {
+            return;
+        }
+        self.eligible_calls += 1;
+
+        if let Some(cached) = record.cached_input_tokens {
+            let cached_u128 = u128::from(cached);
+            if let Some(full) = record
+                .effective_input_tokens()
+                .filter(|&full| full > 0 && cached_u128 <= full)
+            {
+                self.comparable_calls += 1;
+                self.comparable_cached_tokens += cached_u128;
+                self.comparable_input_tokens += full;
+                if cached > 0 {
+                    self.hit_calls += 1;
+                } else {
+                    self.zero_hit_calls += 1;
+                }
+                return;
+            }
+            self.uncomparable_cache_calls += 1;
+        } else if let Some(write) = record.cache_write_input_tokens {
+            if write > 0 {
+                self.write_only_calls += 1;
+            } else {
+                self.uncomparable_cache_calls += 1;
+            }
+        } else {
+            self.unreported_cache_calls += 1;
+        }
+    }
+
+    pub fn is_partial_coverage(&self) -> bool {
+        self.comparable_calls > 0 && self.comparable_calls < self.eligible_calls
+    }
+
+    pub fn hit_rate_percent(&self) -> Option<f64> {
+        (self.comparable_input_tokens > 0).then(|| {
+            self.comparable_cached_tokens as f64 * 100.0 / self.comparable_input_tokens as f64
+        })
+    }
+
+    pub fn cache_status(&self) -> CacheCoverageStatus {
+        if self.eligible_calls == 0 {
+            return CacheCoverageStatus::NoEligibleCalls;
+        }
+        let partial = self.is_partial_coverage();
+        let has_writes = self.cache_write_input_tokens > 0;
+        if self.comparable_calls > 0 {
+            if self.comparable_cached_tokens > 0 {
+                CacheCoverageStatus::Hits {
+                    partial,
+                    has_writes,
+                }
+            } else {
+                CacheCoverageStatus::ZeroHits {
+                    partial,
+                    has_writes,
+                }
+            }
+        } else if has_writes {
+            CacheCoverageStatus::WriteOnly
+        } else if self.uncomparable_cache_calls > 0 {
+            CacheCoverageStatus::Uncomparable
+        } else {
+            CacheCoverageStatus::Unreported
+        }
+    }
+}
+
+pub fn usage_model_key(record: &UsageRecord) -> String {
+    let mut key = String::new();
+    for part in [
+        record.service.as_deref().or(record.provider.as_deref()),
+        record.channel.as_deref(),
+        record.model.as_deref(),
+        record.protocol.as_deref(),
+    ]
+    .into_iter()
+    .flatten()
+    .filter(|value| !value.is_empty())
+    {
+        if !key.is_empty() {
+            key.push_str(" · ");
+        }
+        key.push_str(part);
+    }
+    key
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct UsageSummary {
+    pub totals: UsageMetrics,
+    pub by_model: BTreeMap<String, UsageMetrics>,
+    pub by_purpose: BTreeMap<(ServicePurpose, String), UsageMetrics>,
+    pub available_purposes: Vec<ServicePurpose>,
+}
+
+pub fn aggregate_usage(records: &[UsageRecord], filter: &UsageFilter) -> UsageSummary {
+    let mut summary = UsageSummary::default();
+    let mut purposes = BTreeSet::new();
+    for record in records {
+        if !filter.matches_window(record) {
+            continue;
+        }
+        purposes.insert(record.purpose);
+        if !filter.matches(record) {
+            continue;
+        }
+        summary.totals.add(record);
+        let key = usage_model_key(record);
+        if let Some(metrics) = summary.by_model.get_mut(&key) {
+            metrics.add(record);
+        } else {
+            let mut metrics = UsageMetrics::default();
+            metrics.add(record);
+            summary.by_model.insert(key.clone(), metrics);
+        }
+        summary
+            .by_purpose
+            .entry((record.purpose, key))
+            .or_default()
+            .add(record);
+    }
+    summary.available_purposes = purposes.into_iter().collect();
+    summary
 }
 
 pub struct UsageLedger {
@@ -961,6 +1277,8 @@ mod tests {
             json!({"usage":{"prompt_tokens":100,"prompt_tokens_details":{"cached_tokens":30,"cache_creation_input_tokens":20}}}),
             json!({"usage":{"prompt_tokens":100,"prompt_tokens_details":{"cached_tokens":30,"cache_write_tokens":20}}}),
             json!({"usage":{"input_tokens":100,"input_tokens_details":{"cached_tokens":30,"cache_creation_input_tokens":20}}}),
+            json!({"usage":{"prompt_tokens":100,"prompt_tokens_details":{"cached_tokens":30,"cache_creation":{"ephemeral_5m_input_tokens":20}}}}),
+            json!({"usage":{"input_tokens":100,"input_tokens_details":{"cached_tokens":30,"cache_creation":{"ephemeral_5m_input_tokens":12,"ephemeral_1h_input_tokens":8}}}}),
         ] {
             let tokens = ReportedTokens::from_response(&value).unwrap();
             assert_eq!(tokens.input, Some(100));
@@ -971,5 +1289,254 @@ mod tests {
                 Some(CacheInputAccounting::Inclusive)
             );
         }
+    }
+
+    #[test]
+    fn parses_realtime_singular_token_details_and_gemini_thoughts() {
+        use serde_json::json;
+        let realtime = ReportedTokens::from_response(&json!({
+            "type": "response.done",
+            "response": {
+                "usage": {
+                    "total_tokens": 180,
+                    "input_tokens": 150,
+                    "output_tokens": 30,
+                    "input_token_details": {
+                        "cached_tokens": 90,
+                        "text_tokens": 110,
+                        "audio_tokens": 40
+                    },
+                    "output_token_details": {
+                        "text_tokens": 25,
+                        "reasoning_tokens": 5
+                    }
+                }
+            }
+        }))
+        .unwrap();
+        assert_eq!(
+            realtime,
+            ReportedTokens {
+                input_accounting: Some(CacheInputAccounting::Inclusive),
+                input: Some(150),
+                output: Some(30),
+                cached_input: Some(90),
+                cache_write_input: None,
+                reasoning: Some(5),
+            }
+        );
+
+        let gemini = ReportedTokens::from_response(&json!({
+            "usageMetadata": {
+                "promptTokenCount": 240,
+                "candidatesTokenCount": 42,
+                "cachedContentTokenCount": 180,
+                "thoughtsTokenCount": 19
+            }
+        }))
+        .unwrap();
+        assert_eq!(
+            gemini,
+            ReportedTokens {
+                input_accounting: Some(CacheInputAccounting::Inclusive),
+                input: Some(240),
+                output: Some(42),
+                cached_input: Some(180),
+                cache_write_input: None,
+                reasoning: Some(19),
+            }
+        );
+    }
+
+    #[test]
+    fn aggregation_distinguishes_cache_states_denominators_and_filter_consistency() {
+        let mut asr_only = record();
+        asr_only.kind = ServiceKind::Asr;
+        asr_only.purpose = ServicePurpose::Dictation;
+        asr_only.input_tokens = None;
+        asr_only.output_tokens = None;
+        asr_only.input_accounting = None;
+
+        let mut unreported = record();
+        unreported.occurred_at_ms = 1_800_000_001_000;
+        unreported.cached_input_tokens = None;
+        unreported.cache_write_input_tokens = None;
+        unreported.input_accounting = None;
+
+        let mut write_only = record();
+        write_only.occurred_at_ms = 1_800_000_002_000;
+        write_only.purpose = ServicePurpose::Translation;
+        write_only.cached_input_tokens = None;
+        write_only.cache_write_input_tokens = Some(120);
+        write_only.input_tokens = Some(120);
+        write_only.input_accounting = Some(CacheInputAccounting::Inclusive);
+
+        let mut legacy_uncomparable = record();
+        legacy_uncomparable.occurred_at_ms = 1_800_000_003_000;
+        legacy_uncomparable.purpose = ServicePurpose::Selection;
+        legacy_uncomparable.input_accounting = None;
+        legacy_uncomparable.input_tokens = Some(100);
+        legacy_uncomparable.cached_input_tokens = Some(60);
+
+        let mut corrupt_uncomparable = record();
+        corrupt_uncomparable.occurred_at_ms = 1_800_000_003_500;
+        corrupt_uncomparable.purpose = ServicePurpose::Selection;
+        corrupt_uncomparable.input_accounting = Some(CacheInputAccounting::Inclusive);
+        corrupt_uncomparable.input_tokens = Some(50);
+        corrupt_uncomparable.cached_input_tokens = Some(60);
+
+        let mut zero_hit_with_write = record();
+        zero_hit_with_write.occurred_at_ms = 1_800_000_004_000;
+        zero_hit_with_write.purpose = ServicePurpose::Question;
+        zero_hit_with_write.input_accounting = Some(CacheInputAccounting::ExcludesCache);
+        zero_hit_with_write.input_tokens = Some(20);
+        zero_hit_with_write.cached_input_tokens = Some(0);
+        zero_hit_with_write.cache_write_input_tokens = Some(180);
+
+        let mut anthropic_hit = record();
+        anthropic_hit.occurred_at_ms = 1_800_000_005_000;
+        anthropic_hit.purpose = ServicePurpose::DictationPostprocess;
+        anthropic_hit.service = Some("anthropic".into());
+        anthropic_hit.model = Some("claude-sonnet-4-6".into());
+        anthropic_hit.input_accounting = Some(CacheInputAccounting::ExcludesCache);
+        anthropic_hit.input_tokens = Some(20);
+        anthropic_hit.cached_input_tokens = Some(160);
+        anthropic_hit.cache_write_input_tokens = Some(20);
+
+        let mut openai_hit = record();
+        openai_hit.occurred_at_ms = 1_800_000_006_000;
+        openai_hit.purpose = ServicePurpose::DictationPostprocess;
+        openai_hit.service = Some("openai".into());
+        openai_hit.model = Some("gpt-5.4".into());
+        openai_hit.input_accounting = Some(CacheInputAccounting::Inclusive);
+        openai_hit.input_tokens = Some(300);
+        openai_hit.cached_input_tokens = Some(240);
+
+        // Single-state checks.
+        assert_eq!(
+            aggregate_usage(&[asr_only.clone()], &UsageFilter::default())
+                .totals
+                .cache_status(),
+            CacheCoverageStatus::NoEligibleCalls
+        );
+        assert_eq!(
+            aggregate_usage(&[unreported.clone()], &UsageFilter::default())
+                .totals
+                .cache_status(),
+            CacheCoverageStatus::Unreported
+        );
+        assert_eq!(
+            aggregate_usage(&[write_only.clone()], &UsageFilter::default())
+                .totals
+                .cache_status(),
+            CacheCoverageStatus::WriteOnly
+        );
+        assert_eq!(
+            aggregate_usage(
+                &[legacy_uncomparable.clone(), corrupt_uncomparable.clone()],
+                &UsageFilter::default()
+            )
+            .totals
+            .cache_status(),
+            CacheCoverageStatus::Uncomparable
+        );
+        let zero_summary = aggregate_usage(&[zero_hit_with_write.clone()], &UsageFilter::default());
+        assert_eq!(
+            zero_summary.totals.cache_status(),
+            CacheCoverageStatus::ZeroHits {
+                partial: false,
+                has_writes: true
+            }
+        );
+        assert_eq!(zero_summary.totals.hit_rate_percent(), Some(0.0));
+        assert_eq!(zero_summary.totals.comparable_input_tokens, 200);
+
+        // Combined denominator across Inclusive (300) + ExcludesCache (20+160+20 = 200) + zero_hit (200) = 700,
+        // cached = 240 + 160 + 0 = 400. Partial coverage because unreported, write_only, legacy, and corrupt are ineligible for denominator.
+        // ASR call is excluded from eligible_calls.
+        let all = vec![
+            asr_only,
+            unreported,
+            write_only,
+            legacy_uncomparable,
+            corrupt_uncomparable,
+            zero_hit_with_write,
+            anthropic_hit,
+            openai_hit,
+        ];
+        let summary = aggregate_usage(&all, &UsageFilter::default());
+        assert_eq!(summary.totals.calls, 8);
+        assert_eq!(summary.totals.eligible_calls, 7);
+        assert_eq!(summary.totals.comparable_calls, 3);
+        assert_eq!(summary.totals.hit_calls, 2);
+        assert_eq!(summary.totals.zero_hit_calls, 1);
+        assert_eq!(summary.totals.write_only_calls, 1);
+        assert_eq!(summary.totals.uncomparable_cache_calls, 2);
+        assert_eq!(summary.totals.unreported_cache_calls, 1);
+        assert_eq!(
+            summary.totals.eligible_calls,
+            summary.totals.comparable_calls
+                + summary.totals.write_only_calls
+                + summary.totals.uncomparable_cache_calls
+                + summary.totals.unreported_cache_calls
+        );
+        assert_eq!(summary.totals.comparable_cached_tokens, 400);
+        assert_eq!(summary.totals.comparable_input_tokens, 700);
+        assert_eq!(
+            summary.totals.cache_status(),
+            CacheCoverageStatus::Hits {
+                partial: true,
+                has_writes: true
+            }
+        );
+
+        // Consistency: totals == sum(by_model) == sum(by_purpose)
+        assert_eq!(
+            summary.by_model.values().map(|m| m.calls).sum::<usize>(),
+            summary.totals.calls
+        );
+        assert_eq!(
+            summary
+                .by_model
+                .values()
+                .map(|m| m.comparable_cached_tokens)
+                .sum::<u128>(),
+            summary.totals.comparable_cached_tokens
+        );
+        assert_eq!(
+            summary
+                .by_purpose
+                .values()
+                .map(|m| m.comparable_input_tokens)
+                .sum::<u128>(),
+            summary.totals.comparable_input_tokens
+        );
+
+        // Purpose filter keeps available_purposes from the full window while filtering totals & breakdowns.
+        let filtered = aggregate_usage(
+            &all,
+            &UsageFilter {
+                purpose: Some(ServicePurpose::DictationPostprocess),
+                ..UsageFilter::default()
+            },
+        );
+        assert!(filtered.available_purposes.len() >= 5);
+        assert_eq!(filtered.totals.calls, 3);
+        assert_eq!(filtered.totals.eligible_calls, 3);
+        assert_eq!(filtered.totals.comparable_calls, 2);
+        assert_eq!(filtered.totals.comparable_cached_tokens, 400);
+        assert_eq!(filtered.totals.comparable_input_tokens, 500);
+        assert_eq!(
+            filtered.totals.hit_rate_percent().map(|p| p.round() as u64),
+            Some(80)
+        );
+        assert_eq!(
+            filtered.by_model.values().map(|m| m.calls).sum::<usize>(),
+            filtered.totals.calls
+        );
+        assert_eq!(
+            filtered.by_purpose.values().map(|m| m.calls).sum::<usize>(),
+            filtered.totals.calls
+        );
     }
 }

@@ -3122,7 +3122,17 @@
     "clear": "清除已记录 Token",
     "clearScope": "永久清除本机用量账本中的记录？听写历史和累计活动数据会保留。",
     "clearFailed": "无法确认本机用量账本已清除。",
-    "cleared": "已清除本地账本"
+    "cleared": "已清除本地账本",
+    "filterAll": "全部",
+    "cacheStatusNoEligible": "暂无适用调用",
+    "cacheStatusUnreported": "未报告",
+    "cacheStatusWriteOnly": "仅缓存写入",
+    "cacheStatusUncomparable": "分母未标明",
+    "cacheStatusZeroHits": "命中为零",
+    "cacheStatusPartial": "部分覆盖",
+    "cacheStatusWithWrites": "含缓存写入",
+    "cacheCoverage": "已覆盖 {{covered}}/{{eligible}} 次",
+    "cacheDenominatorNote": "命中率 = 缓存读取 Token ÷ 完整输入 Token，仅统计明确上报缓存口径的 LLM/多模态调用（含缓存口径取总输入，分离口径取未命中 + 读取 + 写入之和）。"
   },
   "modelDownloads": {
     "downloading": "正在下载 {{name}}",

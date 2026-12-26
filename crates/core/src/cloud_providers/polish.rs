@@ -49,7 +49,7 @@ pub(crate) enum CloudPolisherProvider {
     Gemini(crate::llm_gemini::GeminiProvider),
 }
 
-fn usage_purpose(context: &DictationContext) -> crate::usage_ledger::ServicePurpose {
+pub(super) fn usage_purpose(context: &DictationContext) -> crate::usage_ledger::ServicePurpose {
     use crate::dictation_context::DictationOutputTarget;
     use crate::usage_ledger::ServicePurpose;
     if context.polish.selection_input {
@@ -63,6 +63,73 @@ fn usage_purpose(context: &DictationContext) -> crate::usage_ledger::ServicePurp
             DictationOutputTarget::VoiceEdit => ServicePurpose::VoiceEdit,
             DictationOutputTarget::CloudNote => ServicePurpose::CloudNote,
             _ => ServicePurpose::DictationPostprocess,
+        }
+    }
+}
+
+pub(super) fn attach_polisher_usage_observer(
+    provider: &mut CloudPolisherProvider,
+    recorder: Arc<crate::usage_ledger::UsageRecorder>,
+    context: &DictationContext,
+    purpose: crate::usage_ledger::ServicePurpose,
+) {
+    let generation = recorder.generation();
+    let channel = crate::usage_ledger::sanitized_identifier(&context.llm.provider_id);
+    let (label_provider, label_model, service, protocol) = match provider {
+        CloudPolisherProvider::OpenAi(active) => {
+            let label = active.call_label();
+            let (service, protocol) = match active {
+                crate::polish::ActiveLLMProvider::OpenAI(inner) => inner.usage_metadata(),
+                crate::polish::ActiveLLMProvider::Codex(inner) => inner.usage_metadata(),
+            };
+            (label.provider, label.model, service, protocol)
+        }
+        CloudPolisherProvider::Gemini(inner) => {
+            let (service, protocol) = inner.usage_metadata();
+            (
+                "gemini".to_string(),
+                inner.ask_config().model.clone(),
+                service,
+                protocol,
+            )
+        }
+    };
+    let provider_id = crate::usage_ledger::sanitized_identifier(&label_provider);
+    let service_id = crate::usage_ledger::sanitized_identifier(&service);
+    let protocol_id = crate::usage_ledger::sanitized_identifier(&protocol);
+    let model_id = crate::usage_ledger::sanitized_identifier(&label_model);
+    let observer: crate::polish::LlmCallObserver = Arc::new(move |id, usage, outcome| {
+        let record = crate::usage_ledger::UsageRecord {
+            id,
+            occurred_at_ms: jiff::Timestamp::now().as_millisecond(),
+            kind: crate::usage_ledger::ServiceKind::Llm,
+            purpose,
+            outcome,
+            provider: provider_id.clone(),
+            service: service_id.clone(),
+            protocol: protocol_id.clone(),
+            input_accounting: usage.input_accounting,
+            channel: channel.clone(),
+            model: model_id.clone(),
+            audio_ms: None,
+            input_tokens: usage.input,
+            output_tokens: usage.output,
+            cached_input_tokens: usage.cached_input,
+            cache_write_input_tokens: usage.cache_write_input,
+            reasoning_tokens: usage.reasoning,
+            synthesized_characters: None,
+        };
+        let _ = recorder.submit(generation, record);
+    });
+    match provider {
+        CloudPolisherProvider::OpenAi(crate::polish::ActiveLLMProvider::OpenAI(inner)) => {
+            inner.set_call_observer(observer);
+        }
+        CloudPolisherProvider::OpenAi(crate::polish::ActiveLLMProvider::Codex(inner)) => {
+            inner.set_call_observer(observer);
+        }
+        CloudPolisherProvider::Gemini(inner) => {
+            inner.set_call_observer(observer);
         }
     }
 }
@@ -98,10 +165,10 @@ impl TextPolisher for SharedCloudTextPolisher {
             active: Arc::clone(&self.active),
         };
         let credentials = Arc::clone(&self.credentials);
-        let usage_recorder = self.usage_recorder.clone();
-        let usage_generation = usage_recorder
-            .as_ref()
-            .map(|recorder| recorder.generation());
+        let usage_recorder = self
+            .usage_recorder
+            .clone()
+            .or_else(|| context.usage_recorder());
         Box::pin(async move {
             let _registration = registration;
             if raw_text.trim().is_empty() {
@@ -127,46 +194,19 @@ impl TextPolisher for SharedCloudTextPolisher {
                     return Err(cancelled_provider_error());
                 }
             }
-            let usage_label = match &provider {
-                CloudPolisherProvider::OpenAi(provider) => Some(provider.call_label()),
-                CloudPolisherProvider::Gemini(_) => None,
-            };
             if let CloudPolisherProvider::OpenAi(crate::polish::ActiveLLMProvider::OpenAI(
                 provider,
             )) = &mut provider
             {
                 provider.set_dictation_session(session_id);
-                if let (Some(recorder), Some(generation), Some(label)) =
-                    (usage_recorder, usage_generation, usage_label)
-                {
-                    let purpose = usage_purpose(&context);
-                    let (service, protocol) = provider.usage_metadata();
-                    let channel =
-                        crate::usage_ledger::sanitized_identifier(&context.llm.provider_id);
-                    provider.set_usage_observer(Arc::new(move |id, usage| {
-                        let record = crate::usage_ledger::UsageRecord {
-                            id,
-                            occurred_at_ms: jiff::Timestamp::now().as_millisecond(),
-                            kind: crate::usage_ledger::ServiceKind::Llm,
-                            purpose,
-                            outcome: crate::usage_ledger::ServiceOutcome::Unknown,
-                            provider: crate::usage_ledger::sanitized_identifier(&label.provider),
-                            service: crate::usage_ledger::sanitized_identifier(&service),
-                            protocol: crate::usage_ledger::sanitized_identifier(&protocol),
-                            input_accounting: usage.input_accounting,
-                            channel: channel.clone(),
-                            model: crate::usage_ledger::sanitized_identifier(&label.model),
-                            audio_ms: None,
-                            input_tokens: usage.input,
-                            output_tokens: usage.output,
-                            cached_input_tokens: usage.cached_input,
-                            cache_write_input_tokens: usage.cache_write_input,
-                            reasoning_tokens: usage.reasoning,
-                            synthesized_characters: None,
-                        };
-                        let _ = recorder.submit(generation, record);
-                    }));
-                }
+            }
+            if let Some(recorder) = usage_recorder {
+                attach_polisher_usage_observer(
+                    &mut provider,
+                    recorder,
+                    &context,
+                    usage_purpose(&context),
+                );
             }
             tokio::select! {
                 _ = cancellation.cancelled() => Err(cancelled_provider_error()),

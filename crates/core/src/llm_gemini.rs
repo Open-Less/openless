@@ -80,6 +80,7 @@ impl GeminiConfig {
 pub struct GeminiProvider {
     config: GeminiConfig,
     client: reqwest::Client,
+    call_observer: Option<crate::polish::LlmCallObserver>,
 }
 
 impl GeminiProvider {
@@ -97,7 +98,22 @@ impl GeminiProvider {
                 builder.build().unwrap_or_else(|_| reqwest::Client::new())
             },
         );
-        Self { config, client }
+        Self {
+            config,
+            client,
+            call_observer: None,
+        }
+    }
+
+    pub(crate) fn set_call_observer(&mut self, observer: crate::polish::LlmCallObserver) {
+        self.call_observer = Some(observer);
+    }
+
+    pub(crate) fn usage_metadata(&self) -> (String, String) {
+        (
+            crate::prompt_cache::service_id(&self.config.base_url).into(),
+            "gemini_generate_content".into(),
+        )
     }
 
     pub async fn polish(
@@ -147,9 +163,33 @@ impl GeminiProvider {
             self.config.model,
         );
 
-        let body_text = self.send_unary(&url, &body).await?;
-        let raw = extract_assistant_content(&body_text)?;
-        Ok(clean_polish_output(&raw))
+        self.complete_unary(&url, &body).await
+    }
+
+    async fn complete_unary(&self, url: &str, body: &Value) -> Result<String, LLMError> {
+        let request_id = uuid::Uuid::new_v4();
+        let mut reported = crate::usage_ledger::ReportedTokens::default();
+        let result: Result<String, LLMError> = async {
+            let body_text = self.send_unary(url, body).await?;
+            if self.call_observer.is_some() {
+                if let Ok(value) = serde_json::from_str::<Value>(&body_text) {
+                    if let Some(tokens) = crate::usage_ledger::ReportedTokens::from_response(&value)
+                    {
+                        reported = tokens;
+                    }
+                }
+            }
+            let raw = extract_assistant_content(&body_text)?;
+            Ok(clean_polish_output(&raw))
+        }
+        .await;
+        let outcome = if result.is_ok() {
+            crate::usage_ledger::ServiceOutcome::Succeeded
+        } else {
+            crate::usage_ledger::ServiceOutcome::Failed
+        };
+        crate::polish::invoke_call_observer(&self.call_observer, request_id, reported, outcome);
+        result
     }
 
     pub async fn translate_to(
@@ -179,9 +219,7 @@ impl GeminiProvider {
             self.config.model
         );
 
-        let body_text = self.send_unary(&url, &body).await?;
-        let raw = extract_assistant_content(&body_text)?;
-        Ok(clean_polish_output(&raw))
+        self.complete_unary(&url, &body).await
     }
 
     pub(crate) async fn selection_streaming<F, C>(
@@ -287,9 +325,7 @@ impl GeminiProvider {
             wav_bytes.is_some()
         );
 
-        let body_text = self.send_unary(&url, &body).await?;
-        let raw = extract_assistant_content(&body_text)?;
-        Ok(clean_polish_output(&raw))
+        self.complete_unary(&url, &body).await
     }
 
     /// Stream SSE answers for selection voice QA via `:streamGenerateContent?alt=sse`.
@@ -453,112 +489,137 @@ impl GeminiProvider {
         F: Fn(&str) + Send + Sync,
         C: Fn() -> bool + Send + Sync,
     {
-        let mut response = self.post(url, body, true).await?;
-        let status = response.status();
-        if !status.is_success() {
-            let body_text = response.text().await.map_err(llm_error_from_reqwest)?;
-            let error = http_failure(status, &body_text);
-            if should_cancel() {
-                return Err(LLMError::Network("cancelled".into()));
-            }
-            let cancellation = async {
-                while !should_cancel() {
-                    tokio::time::sleep(Duration::from_millis(25)).await;
+        let request_id = uuid::Uuid::new_v4();
+        let mut reported = crate::usage_ledger::ReportedTokens::default();
+        let mut cancelled = false;
+        let result: Result<String, LLMError> = async {
+            let mut response = self.post(url, body, true).await?;
+            let status = response.status();
+            if !status.is_success() {
+                let body_text = response.text().await.map_err(llm_error_from_reqwest)?;
+                let error = http_failure(status, &body_text);
+                if should_cancel() {
+                    cancelled = true;
+                    return Err(LLMError::Network("cancelled".into()));
                 }
-            };
-            let thinking_required = tokio::select! {
-                biased;
-                _ = cancellation => return Err(LLMError::Network("cancelled".into())),
-                rejected = self.rejects_thinking_off(url, status, body, true) => rejected,
-            };
-            if thinking_required {
-                return Err(thinking_required_error());
-            }
-            return Err(error);
-        }
-
-        let mut byte_buffer: Vec<u8> = Vec::new();
-        let mut full_text = String::new();
-        let mut completed = false;
-        let mut saw_thought = false;
-        loop {
-            if should_cancel() {
-                log::info!("[llm] gemini stream cancelled by caller; breaking SSE loop");
-                break;
-            }
-            let chunk_opt = response.chunk().await.map_err(llm_error_from_reqwest)?;
-            let Some(chunk) = chunk_opt else { break };
-            byte_buffer.extend_from_slice(&chunk);
-
-            for event in drain_complete_sse_events(&mut byte_buffer) {
-                for line in event.lines() {
-                    let Some(payload) = line
-                        .strip_prefix("data: ")
-                        .or_else(|| line.strip_prefix("data:"))
-                    else {
-                        continue;
-                    };
-                    let payload = payload.trim();
-                    if payload.is_empty() {
-                        continue;
+                let cancellation = async {
+                    while !should_cancel() {
+                        tokio::time::sleep(Duration::from_millis(25)).await;
                     }
-                    let v: Value = match serde_json::from_str(payload) {
-                        Ok(v) => v,
-                        Err(e) => {
-                            log::warn!(
-                                "[llm] gemini SSE parse skip: {e}; payload preview: {}",
-                                safe_str_slice(payload, 80)
-                            );
+                };
+                let thinking_required = tokio::select! {
+                    biased;
+                    _ = cancellation => {
+                        cancelled = true;
+                        return Err(LLMError::Network("cancelled".into()));
+                    }
+                    rejected = self.rejects_thinking_off(url, status, body, true) => rejected,
+                };
+                if thinking_required {
+                    return Err(thinking_required_error());
+                }
+                return Err(error);
+            }
+
+            let mut byte_buffer: Vec<u8> = Vec::new();
+            let mut full_text = String::new();
+            let mut completed = false;
+            let mut saw_thought = false;
+            loop {
+                if should_cancel() {
+                    log::info!("[llm] gemini stream cancelled by caller; breaking SSE loop");
+                    cancelled = true;
+                    break;
+                }
+                let chunk_opt = response.chunk().await.map_err(llm_error_from_reqwest)?;
+                let Some(chunk) = chunk_opt else { break };
+                byte_buffer.extend_from_slice(&chunk);
+
+                for event in drain_complete_sse_events(&mut byte_buffer) {
+                    for line in event.lines() {
+                        let Some(payload) = line
+                            .strip_prefix("data: ")
+                            .or_else(|| line.strip_prefix("data:"))
+                        else {
+                            continue;
+                        };
+                        let payload = payload.trim();
+                        if payload.is_empty() {
                             continue;
                         }
-                    };
-                    saw_thought |= gemini_thoughts_tokens(&v);
-                    if let Some(parts) = v["candidates"][0]["content"]["parts"].as_array() {
-                        for part in parts {
-                            if is_thought_part(part) {
-                                saw_thought = true;
+                        let v: Value = match serde_json::from_str(payload) {
+                            Ok(v) => v,
+                            Err(e) => {
+                                log::warn!(
+                                    "[llm] gemini SSE parse skip: {e}; payload preview: {}",
+                                    safe_str_slice(payload, 80)
+                                );
                                 continue;
                             }
-                            if let Some(delta) = part["text"].as_str() {
-                                if !delta.is_empty() {
-                                    full_text.push_str(delta);
-                                    on_delta(delta);
+                        };
+                        if let Some(tokens) =
+                            crate::usage_ledger::ReportedTokens::from_response(&v)
+                        {
+                            reported.merge_report(tokens);
+                        }
+                        saw_thought |= gemini_thoughts_tokens(&v);
+                        if let Some(parts) = v["candidates"][0]["content"]["parts"].as_array() {
+                            for part in parts {
+                                if is_thought_part(part) {
+                                    saw_thought = true;
+                                    continue;
+                                }
+                                if let Some(delta) = part["text"].as_str() {
+                                    if !delta.is_empty() {
+                                        full_text.push_str(delta);
+                                        on_delta(delta);
+                                    }
                                 }
                             }
                         }
-                    }
-                    if let Some(reason) = v["candidates"][0]["finishReason"].as_str() {
-                        if reason != "STOP" {
-                            if reason == "MAX_TOKENS"
-                                && saw_thought
-                                && clean_polish_output(&full_text).trim().is_empty()
-                            {
-                                return Err(crate::llm_protocol::reasoning_no_text_error());
+                        if let Some(reason) = v["candidates"][0]["finishReason"].as_str() {
+                            if reason != "STOP" {
+                                if reason == "MAX_TOKENS"
+                                    && saw_thought
+                                    && clean_polish_output(&full_text).trim().is_empty()
+                                {
+                                    return Err(crate::llm_protocol::reasoning_no_text_error());
+                                }
+                                return Err(LLMError::ParseError("llmResponseIncomplete".into()));
                             }
-                            return Err(LLMError::ParseError("llmResponseIncomplete".into()));
+                            completed = true;
                         }
-                        completed = true;
                     }
                 }
             }
-        }
 
-        if !completed {
-            return Err(LLMError::ParseError("llmResponseIncomplete".into()));
-        }
-        log::info!(
-            "[llm] HTTP 200 gemini stream done; total chars={}",
-            full_text.chars().count()
-        );
+            if !completed {
+                return Err(LLMError::ParseError("llmResponseIncomplete".into()));
+            }
+            log::info!(
+                "[llm] HTTP 200 gemini stream done; total chars={}",
+                full_text.chars().count()
+            );
 
-        crate::llm_protocol::ensure_non_reasoning_empty(&full_text, saw_thought)?;
-        if full_text.is_empty() {
-            return Err(LLMError::InvalidResponse {
-                status: 200,
-                body: "empty stream".to_string(),
-            });
+            crate::llm_protocol::ensure_non_reasoning_empty(&full_text, saw_thought)?;
+            if full_text.is_empty() {
+                return Err(LLMError::InvalidResponse {
+                    status: 200,
+                    body: "empty stream".to_string(),
+                });
+            }
+            Ok(full_text)
         }
-        Ok(full_text)
+        .await;
+        let outcome = if cancelled {
+            crate::usage_ledger::ServiceOutcome::Cancelled
+        } else if result.is_ok() {
+            crate::usage_ledger::ServiceOutcome::Succeeded
+        } else {
+            crate::usage_ledger::ServiceOutcome::Failed
+        };
+        crate::polish::invoke_call_observer(&self.call_observer, request_id, reported, outcome);
+        result
     }
 }
 
@@ -917,6 +978,7 @@ mod tests {
             config: GeminiConfig::new("k", "gemini-3.5-flash-lite", base_url)
                 .with_thinking_enabled(thinking_enabled),
             client: reqwest::Client::builder().no_proxy().build().unwrap(),
+            call_observer: None,
         }
     }
 
@@ -1325,5 +1387,99 @@ mod tests {
         assert_eq!(parts.len(), 2);
         assert_eq!(parts[0]["text"], "处理本条音频");
         assert!(parts[1].get("inlineData").is_some());
+    }
+
+    #[tokio::test]
+    async fn gemini_unary_and_streaming_report_usage_metadata_and_failures() {
+        use std::sync::{Arc, Mutex};
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use crate::usage_ledger::{CacheInputAccounting, ReportedTokens, ServiceOutcome};
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let responses: Vec<(&'static str, &'static str, &'static str)> = vec![
+            (
+                "200 OK",
+                "application/json",
+                "{\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"unary ok\"}]},\"finishReason\":\"STOP\"}],\"usageMetadata\":{\"promptTokenCount\":180,\"candidatesTokenCount\":12,\"cachedContentTokenCount\":120,\"thoughtsTokenCount\":4}}",
+            ),
+            (
+                "200 OK",
+                "text/event-stream",
+                "data: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"stream ok\"}]}}]}\n\ndata: {\"candidates\":[{\"finishReason\":\"STOP\"}],\"usageMetadata\":{\"promptTokenCount\":220,\"candidatesTokenCount\":15,\"cachedContentTokenCount\":0,\"thoughtsTokenCount\":9}}\n\n",
+            ),
+            ("500 Internal Server Error", "application/json", "{\"error\":\"boom\"}"),
+        ];
+        let server = tokio::spawn(async move {
+            for (status, content_type, body) in responses {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let mut buf = [0u8; 4096];
+                let _ = socket.read(&mut buf).await.unwrap();
+                let wire = format!(
+                    "HTTP/1.1 {status}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                socket.write_all(wire.as_bytes()).await.unwrap();
+            }
+        });
+
+        let observed = Arc::new(Mutex::new(Vec::<(ReportedTokens, ServiceOutcome)>::new()));
+        let sink = Arc::clone(&observed);
+        let mut provider = provider_for(&format!("http://{address}/v1beta"), true);
+        provider.set_call_observer(Arc::new(move |_, tokens, outcome| {
+            sink.lock().unwrap().push((tokens, outcome));
+        }));
+
+        assert_eq!(
+            provider
+                .complete_compiled("sys".into(), "user".into())
+                .await
+                .unwrap(),
+            "unary ok"
+        );
+        assert_eq!(
+            provider
+                .selection_streaming("sys".into(), "user".into(), |_| {}, || false)
+                .await
+                .unwrap(),
+            "stream ok"
+        );
+        assert!(provider
+            .complete_compiled("sys".into(), "user".into())
+            .await
+            .is_err());
+
+        server.await.unwrap();
+        let records = observed.lock().unwrap();
+        assert_eq!(records.len(), 3);
+        assert_eq!(
+            records[0],
+            (
+                ReportedTokens {
+                    input_accounting: Some(CacheInputAccounting::Inclusive),
+                    input: Some(180),
+                    output: Some(12),
+                    cached_input: Some(120),
+                    cache_write_input: None,
+                    reasoning: Some(4),
+                },
+                ServiceOutcome::Succeeded
+            )
+        );
+        assert_eq!(
+            records[1],
+            (
+                ReportedTokens {
+                    input_accounting: Some(CacheInputAccounting::Inclusive),
+                    input: Some(220),
+                    output: Some(15),
+                    cached_input: Some(0),
+                    cache_write_input: None,
+                    reasoning: Some(9),
+                },
+                ServiceOutcome::Succeeded
+            )
+        );
+        assert_eq!(records[2], (ReportedTokens::default(), ServiceOutcome::Failed));
     }
 }

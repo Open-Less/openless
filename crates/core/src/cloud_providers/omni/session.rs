@@ -21,13 +21,17 @@ use crate::types::SessionId;
 use super::output::{
     build_realtime_omni_prompt, finalize_omni_output, OmniDictationStream, PromptEcho,
 };
-use super::{build_omni_provider_with_task_spawner, cancelled_omni_error, validate_omni_context};
+use super::{
+    attach_omni_usage_observer, build_omni_provider_with_task_spawner, cancelled_omni_error,
+    omni_usage_purpose, validate_omni_context,
+};
 use crate::cloud_providers::{map_asr_error, ProviderCancellation};
 
 pub struct SharedOmniDictationEngine {
     credentials: Arc<dyn CredentialStore>,
     recorder: Arc<dyn AudioRecorder>,
     task_spawner: Arc<dyn TaskSpawner>,
+    usage_recorder: Option<Arc<crate::usage_ledger::UsageRecorder>>,
     pub(in crate::cloud_providers) sessions: Arc<Mutex<HashMap<SessionId, Arc<OmniSession>>>>,
 }
 
@@ -45,8 +49,17 @@ impl SharedOmniDictationEngine {
             credentials,
             recorder,
             task_spawner,
+            usage_recorder: None,
             sessions: Arc::new(Mutex::new(HashMap::new())),
         }
+    }
+
+    pub fn with_usage_recorder(
+        mut self,
+        recorder: Arc<crate::usage_ledger::UsageRecorder>,
+    ) -> Self {
+        self.usage_recorder = Some(recorder);
+        self
     }
 
     fn start_session(
@@ -97,6 +110,10 @@ impl SharedOmniDictationEngine {
         let credentials = Arc::clone(&self.credentials);
         let recorder = Arc::clone(&self.recorder);
         let task_spawner = Arc::clone(&self.task_spawner);
+        let usage_recorder = self
+            .usage_recorder
+            .clone()
+            .or_else(|| context.usage_recorder());
         let cleanup = OmniSessionGuard::new(&self.sessions, &task_spawner, session_id, &session);
         Box::pin(async move {
             let mut cleanup = cleanup;
@@ -108,7 +125,22 @@ impl SharedOmniDictationEngine {
                 ) => result,
             };
             let started = match ready {
-                Ok(provider) if !session.cancellation.is_cancelled() => {
+                Ok(mut provider) if !session.cancellation.is_cancelled() => {
+                    if let Some(usage_recorder) = usage_recorder {
+                        let weak_session = Arc::downgrade(&session);
+                        let fallback_purpose = omni_usage_purpose(&context);
+                        attach_omni_usage_observer(
+                            &mut provider,
+                            usage_recorder,
+                            &context.omni.provider_id,
+                            Arc::new(move || {
+                                weak_session
+                                    .upgrade()
+                                    .map(|live| omni_usage_purpose(&live.context.read()))
+                                    .unwrap_or(fallback_purpose)
+                            }),
+                        );
+                    }
                     let provider = session.provider.get_or_init(|| Arc::new(provider));
                     session.start_live(session_id, provider).await
                 }

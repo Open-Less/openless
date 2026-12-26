@@ -614,6 +614,32 @@ impl ActiveLLMProvider {
 pub type LlmUsageObserver =
     std::sync::Arc<dyn Fn(uuid::Uuid, crate::usage_ledger::ReportedTokens) + Send + Sync>;
 
+pub(crate) type LlmCallObserver = std::sync::Arc<
+    dyn Fn(
+            uuid::Uuid,
+            crate::usage_ledger::ReportedTokens,
+            crate::usage_ledger::ServiceOutcome,
+        ) + Send
+        + Sync,
+>;
+
+pub(crate) fn invoke_call_observer(
+    observer: &Option<LlmCallObserver>,
+    request_id: uuid::Uuid,
+    usage: crate::usage_ledger::ReportedTokens,
+    outcome: crate::usage_ledger::ServiceOutcome,
+) {
+    if let Some(observer) = observer {
+        if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            observer(request_id, usage, outcome)
+        }))
+        .is_err()
+        {
+            log::warn!("call observer panicked");
+        }
+    }
+}
+
 pub struct OpenAICompatibleLLMProvider {
     qa_web_search: bool,
     config: OpenAICompatibleConfig,
@@ -621,6 +647,7 @@ pub struct OpenAICompatibleLLMProvider {
     dictation_session_id: Option<crate::types::SessionId>,
     polish_client: reqwest::Client,
     usage_observer: Option<LlmUsageObserver>,
+    call_observer: Option<LlmCallObserver>,
 }
 
 impl OpenAICompatibleLLMProvider {
@@ -634,6 +661,7 @@ impl OpenAICompatibleLLMProvider {
             siwc_access: None,
             polish_client,
             usage_observer: None,
+            call_observer: None,
         }
     }
 
@@ -649,11 +677,18 @@ impl OpenAICompatibleLLMProvider {
         self
     }
 
-    pub(crate) fn set_usage_observer(&mut self, observer: LlmUsageObserver) {
-        self.usage_observer = Some(observer);
+    pub(crate) fn set_call_observer(&mut self, observer: LlmCallObserver) {
+        self.call_observer = Some(observer);
+    }
+
+    fn has_usage_observer(&self) -> bool {
+        self.usage_observer.is_some() || self.call_observer.is_some()
     }
 
     pub(crate) fn usage_metadata(&self) -> (String, String) {
+        if self.siwc_access.is_some() {
+            return ("openai".into(), "responses".into());
+        }
         let protocol = match self.config.protocol.format {
             LlmRequestFormat::ChatCompletions => "chat_completions",
             LlmRequestFormat::Responses => "responses",
@@ -676,6 +711,18 @@ impl OpenAICompatibleLLMProvider {
                     log::warn!("usage observer panicked");
                 }
             }
+        }
+    }
+
+    fn report_call(
+        &self,
+        request_id: uuid::Uuid,
+        usage: crate::usage_ledger::ReportedTokens,
+        outcome: crate::usage_ledger::ServiceOutcome,
+    ) {
+        invoke_call_observer(&self.call_observer, request_id, usage, outcome);
+        if outcome != crate::usage_ledger::ServiceOutcome::Failed {
+            self.report_usage(request_id, usage);
         }
     }
 
@@ -889,10 +936,14 @@ impl OpenAICompatibleLLMProvider {
     }
 
     fn chat_body(&self, stream: bool, messages: Vec<Value>) -> Value {
+        let mut body = self.chat_body_without_cache(stream, messages);
+        crate::prompt_cache::apply(&self.config, &mut body);
+        body
+    }
+
+    fn chat_body_without_cache(&self, stream: bool, messages: Vec<Value>) -> Value {
         if self.config.protocol.format != LlmRequestFormat::ChatCompletions {
-            let mut body = crate::llm_protocol::request_body(&self.config, stream, messages);
-            crate::prompt_cache::apply(&self.config, &mut body);
-            return body;
+            return crate::llm_protocol::request_body(&self.config, stream, messages);
         }
         let mut body = json!({
             "model": self.config.model,
@@ -904,7 +955,7 @@ impl OpenAICompatibleLLMProvider {
             body["safety_check"] = json!({"level":"high"});
         }
         if stream
-            && self.usage_observer.is_some()
+            && self.has_usage_observer()
             && crate::prompt_cache::supports_usage(&self.config)
         {
             body["stream_options"] = json!({"include_usage": true});
@@ -937,7 +988,6 @@ impl OpenAICompatibleLLMProvider {
         self.config
             .protocol
             .apply_service_tier(&self.config.provider_id, &mut body);
-        crate::prompt_cache::apply(&self.config, &mut body);
         body
     }
 
@@ -968,8 +1018,9 @@ impl OpenAICompatibleLLMProvider {
             .and_then(|_| self.config.protocol.validate_headers(&self.config.extra_headers))
             .map_err(|error| LLMError::ParseError(error.message))?;
         let url = self.config.protocol.format.url(&self.config.base_url)?;
-        let mut body = self.chat_body(true, messages);
+        let mut body = self.chat_body_without_cache(true, messages);
         configure(&mut body);
+        crate::prompt_cache::apply(&self.config, &mut body);
         Ok(self
             .authorize(crate::net::credential_http_for_url(&url).post(url), &body)
             .header("Accept", "text/event-stream")
@@ -983,10 +1034,11 @@ impl OpenAICompatibleLLMProvider {
         body: &serde_json::Value,
         budget: Duration,
     ) -> Result<String, LLMError> {
+        let request_id = uuid::Uuid::new_v4();
         if let Some(access) = &self.siwc_access {
-            return tokio::time::timeout(
+            return match tokio::time::timeout(
                 budget,
-                access.infer(
+                access.infer_with_usage(
                     body,
                     StreamingTimeouts {
                         first_token: budget,
@@ -997,10 +1049,34 @@ impl OpenAICompatibleLLMProvider {
                 ),
             )
             .await
-            .map_err(|_| LLMError::Timeout)?
-            .map(|text| clean_polish_output(&text));
+            {
+                Err(_) => {
+                    self.report_call(
+                        request_id,
+                        crate::usage_ledger::ReportedTokens::default(),
+                        crate::usage_ledger::ServiceOutcome::Failed,
+                    );
+                    Err(LLMError::Timeout)
+                }
+                Ok(Ok((text, usage))) => {
+                    self.report_call(
+                        request_id,
+                        usage,
+                        crate::usage_ledger::ServiceOutcome::Succeeded,
+                    );
+                    Ok(clean_polish_output(&text))
+                }
+                Ok(Err((error, usage))) => {
+                    let outcome = if matches!(&error, LLMError::Siwc(failure) if failure.code == "cancelled") {
+                        crate::usage_ledger::ServiceOutcome::Cancelled
+                    } else {
+                        crate::usage_ledger::ServiceOutcome::Failed
+                    };
+                    self.report_call(request_id, usage, outcome);
+                    Err(error)
+                }
+            };
         }
-        let request_id = uuid::Uuid::new_v4();
         log::info!(
             "[llm] request_id={} session_id={} stream=false",
             request_id,
@@ -1013,6 +1089,11 @@ impl OpenAICompatibleLLMProvider {
             Ok(result) => result,
             Err(_) => {
                 log::error!("[llm] request_id={} timed out after {budget:?}", request_id);
+                self.report_call(
+                    request_id,
+                    crate::usage_ledger::ReportedTokens::default(),
+                    crate::usage_ledger::ServiceOutcome::Failed,
+                );
                 Err(LLMError::Timeout)
             }
         }
@@ -1038,61 +1119,73 @@ impl OpenAICompatibleLLMProvider {
             .header("Content-Type", "application/json")
             .json(body);
 
-        let response = send_with_transient_retry(request).await?;
+        let mut reported = crate::usage_ledger::ReportedTokens::default();
+        let result: Result<String, LLMError> = async {
+            let response = send_with_transient_retry(request).await?;
 
-        let status = response.status();
-        let body_text = response.text().await.map_err(llm_error_from_reqwest)?;
+            let status = response.status();
+            let body_text = response.text().await.map_err(llm_error_from_reqwest)?;
 
-        let preview_end = BODY_PREVIEW_LIMIT.min(body_text.len());
-        let preview = safe_str_slice(&body_text, preview_end);
-        log::info!(
-            "[llm] request_id={} HTTP {} response_bytes={}",
-            request_id,
-            status.as_u16(),
-            body_text.len()
-        );
+            let preview_end = BODY_PREVIEW_LIMIT.min(body_text.len());
+            let preview = safe_str_slice(&body_text, preview_end);
+            log::info!(
+                "[llm] request_id={} HTTP {} response_bytes={}",
+                request_id,
+                status.as_u16(),
+                body_text.len()
+            );
 
-        if !status.is_success() {
-            return Err(LLMError::InvalidResponse {
-                status: status.as_u16(),
-                body: preview.to_string(),
-            });
-        }
+            if !status.is_success() {
+                return Err(LLMError::InvalidResponse {
+                    status: status.as_u16(),
+                    body: preview.to_string(),
+                });
+            }
 
-        if self.usage_observer.is_some() {
-            if let Ok(value) = serde_json::from_str::<serde_json::Value>(&body_text) {
-                if let Some(usage) = crate::usage_ledger::ReportedTokens::from_response(&value) {
-                    self.report_usage(request_id, usage);
+            if self.has_usage_observer() {
+                if let Ok(value) = serde_json::from_str::<serde_json::Value>(&body_text) {
+                    if let Some(usage) = crate::usage_ledger::ReportedTokens::from_response(&value)
+                    {
+                        reported = usage;
+                    }
                 }
             }
-        }
 
-        let extracted =
-            crate::llm_protocol::extract_text_raw(self.config.protocol.format, &body_text)?;
-        crate::llm_protocol::ensure_non_reasoning_empty(&extracted, false)?;
-        let cleaned = clean_polish_output(&extracted);
-        let response_tier = serde_json::from_str::<Value>(&body_text)
-            .ok()
-            .and_then(|value| {
-                crate::llm_protocol::observed_response_service_tier(&value).map(str::to_string)
-            })
-            .unwrap_or_else(|| "absent".to_string());
-        log::info!(
-            "[llm] request_id={} response provider={} model={} protocol={:?} extracted_chars={} extracted_hash={} cleaned_chars={} cleaned_hash={} extracted_near_duplicates={} cleaned_near_duplicates={} requested_service_tier={} response_service_tier={}",
-            request_id,
-            self.config.provider_id,
-            self.config.model,
-            self.config.protocol.format,
-            extracted.chars().count(),
-            privacy_text_hash(&extracted),
-            cleaned.chars().count(),
-            privacy_text_hash(&cleaned),
-            find_adjacent_near_duplicates(&extracted).len(),
-            find_adjacent_near_duplicates(&cleaned).len(),
-            Self::requested_service_tier_label(body),
-            response_tier,
-        );
-        Ok(cleaned)
+            let extracted =
+                crate::llm_protocol::extract_text_raw(self.config.protocol.format, &body_text)?;
+            crate::llm_protocol::ensure_non_reasoning_empty(&extracted, false)?;
+            let cleaned = clean_polish_output(&extracted);
+            let response_tier = serde_json::from_str::<Value>(&body_text)
+                .ok()
+                .and_then(|value| {
+                    crate::llm_protocol::observed_response_service_tier(&value).map(str::to_string)
+                })
+                .unwrap_or_else(|| "absent".to_string());
+            log::info!(
+                "[llm] request_id={} response provider={} model={} protocol={:?} extracted_chars={} extracted_hash={} cleaned_chars={} cleaned_hash={} extracted_near_duplicates={} cleaned_near_duplicates={} requested_service_tier={} response_service_tier={}",
+                request_id,
+                self.config.provider_id,
+                self.config.model,
+                self.config.protocol.format,
+                extracted.chars().count(),
+                privacy_text_hash(&extracted),
+                cleaned.chars().count(),
+                privacy_text_hash(&cleaned),
+                find_adjacent_near_duplicates(&extracted).len(),
+                find_adjacent_near_duplicates(&cleaned).len(),
+                Self::requested_service_tier_label(body),
+                response_tier,
+            );
+            Ok(cleaned)
+        }
+        .await;
+        let outcome = if result.is_ok() {
+            crate::usage_ledger::ServiceOutcome::Succeeded
+        } else {
+            crate::usage_ledger::ServiceOutcome::Failed
+        };
+        self.report_call(request_id, reported, outcome);
+        result
     }
 
     async fn chat_completion_history_streaming<F, C>(
@@ -1154,14 +1247,34 @@ impl OpenAICompatibleLLMProvider {
         C: Fn() -> bool + Send + Sync,
     {
         if let Some(access) = &self.siwc_access {
-            return access
-                .infer(
+            let request_id = uuid::Uuid::new_v4();
+            return match access
+                .infer_with_usage(
                     &self.chat_body(true, messages),
                     timeouts,
                     on_delta,
                     should_cancel,
                 )
-                .await;
+                .await
+            {
+                Ok((text, usage)) => {
+                    self.report_call(
+                        request_id,
+                        usage,
+                        crate::usage_ledger::ServiceOutcome::Succeeded,
+                    );
+                    Ok(text)
+                }
+                Err((error, usage)) => {
+                    let outcome = if matches!(&error, LLMError::Siwc(failure) if failure.code == "cancelled") {
+                        crate::usage_ledger::ServiceOutcome::Cancelled
+                    } else {
+                        crate::usage_ledger::ServiceOutcome::Failed
+                    };
+                    self.report_call(request_id, usage, outcome);
+                    Err(error)
+                }
+            };
         }
         if should_cancel() {
             return Err(LLMError::Network("cancelled".into()));
@@ -1199,115 +1312,136 @@ impl OpenAICompatibleLLMProvider {
             }
         };
         tokio::pin!(cancellation);
-        let mut response = tokio::select! {
-            _ = &mut cancellation => return Err(LLMError::Network("cancelled".into())),
-            result = tokio::time::timeout(timeouts.first_token, send_with_transient_retry(request)) => {
-                result.map_err(|_| LLMError::Timeout)??
-            }
-        };
-        let status = response.status();
-        if !status.is_success() {
-            let body_text = tokio::select! {
-                _ = &mut cancellation => return Err(LLMError::Network("cancelled".into())),
-                result = tokio::time::timeout(timeouts.first_token.saturating_sub(started.elapsed()), response.text()) => {
-                    result.map_err(|_| LLMError::Timeout)?.map_err(llm_error_from_reqwest)?
-                }
-            };
-            return Err(LLMError::InvalidResponse {
-                status: status.as_u16(),
-                body: safe_str_slice(&body_text, BODY_PREVIEW_LIMIT.min(body_text.len()))
-                    .to_string(),
-            });
-        }
-        let mut events =
-            TextEventStream::new(self.config.protocol.format).require_complete(require_complete);
-        let mut full_text = String::new();
-        let mut delta_count = 0usize;
+        let mut reported = crate::usage_ledger::ReportedTokens::default();
         let mut cancelled = false;
-        while !events.done {
-            if should_cancel() {
-                cancelled = true;
-                break;
+        let result: Result<String, LLMError> = async {
+            let mut response = tokio::select! {
+                _ = &mut cancellation => {
+                    cancelled = true;
+                    return Err(LLMError::Network("cancelled".into()));
+                }
+                result = tokio::time::timeout(timeouts.first_token, send_with_transient_retry(request)) => {
+                    result.map_err(|_| LLMError::Timeout)??
+                }
+            };
+            let status = response.status();
+            if !status.is_success() {
+                let body_text = tokio::select! {
+                    _ = &mut cancellation => {
+                        cancelled = true;
+                        return Err(LLMError::Network("cancelled".into()));
+                    }
+                    result = tokio::time::timeout(timeouts.first_token.saturating_sub(started.elapsed()), response.text()) => {
+                        result.map_err(|_| LLMError::Timeout)?.map_err(llm_error_from_reqwest)?
+                    }
+                };
+                return Err(LLMError::InvalidResponse {
+                    status: status.as_u16(),
+                    body: safe_str_slice(&body_text, BODY_PREVIEW_LIMIT.min(body_text.len()))
+                        .to_string(),
+                });
             }
-            let budget = if full_text.is_empty() {
-                timeouts.first_token.saturating_sub(started.elapsed())
-            } else {
-                timeouts.idle
-            };
-            let chunk = tokio::select! {
-                _ = &mut cancellation => { cancelled = true; break; }
-                result = tokio::time::timeout(budget, response.chunk()) => {
-                    result.map_err(|_| LLMError::Timeout)?.map_err(llm_error_from_reqwest)?
-                }
-            };
-            let reached_eof = match chunk {
-                Some(chunk) => {
-                    events.push(&chunk)?;
-                    false
-                }
-                None => {
-                    events.finish_input()?;
-                    true
-                }
-            };
-            loop {
+            let mut events = TextEventStream::new(self.config.protocol.format)
+                .require_complete(require_complete);
+            let mut full_text = String::new();
+            let mut delta_count = 0usize;
+            while !events.done {
                 if should_cancel() {
                     cancelled = true;
                     break;
                 }
-                let Some(event) = events.next()? else {
-                    break;
+                let budget = if full_text.is_empty() {
+                    timeouts.first_token.saturating_sub(started.elapsed())
+                } else {
+                    timeouts.idle
                 };
-                if let StreamEvent::Text(delta) = event {
-                    if full_text.is_empty() {
-                        log::info!(
-                            "[llm] request_id={} first content delta after {:.2}s",
-                            request_id,
-                            started.elapsed().as_secs_f64()
-                        );
+                let chunk = tokio::select! {
+                    _ = &mut cancellation => { cancelled = true; break; }
+                    result = tokio::time::timeout(budget, response.chunk()) => {
+                        result.map_err(|_| LLMError::Timeout)?.map_err(llm_error_from_reqwest)?
                     }
-                    delta_count += 1;
-                    full_text.push_str(&delta);
-                    if !events.has_abnormal_finish() {
-                        on_delta(&delta);
+                };
+                let reached_eof = match chunk {
+                    Some(chunk) => {
+                        events.push(&chunk)?;
+                        false
+                    }
+                    None => {
+                        events.finish_input()?;
+                        true
+                    }
+                };
+                loop {
+                    if should_cancel() {
+                        cancelled = true;
+                        break;
+                    }
+                    let next_event = events.next();
+                    reported = events.reported_tokens();
+                    let Some(event) = next_event? else {
+                        break;
+                    };
+                    if let StreamEvent::Text(delta) = event {
+                        if full_text.is_empty() {
+                            log::info!(
+                                "[llm] request_id={} first content delta after {:.2}s",
+                                request_id,
+                                started.elapsed().as_secs_f64()
+                            );
+                        }
+                        delta_count += 1;
+                        full_text.push_str(&delta);
+                        if !events.has_abnormal_finish() {
+                            on_delta(&delta);
+                        }
                     }
                 }
+                if cancelled || reached_eof {
+                    break;
+                }
             }
-            if cancelled || reached_eof {
-                break;
+            reported = events.reported_tokens();
+            if !cancelled {
+                events.finish_with_text(&full_text)?;
             }
+            let cleaned = clean_polish_output(&full_text);
+            let response_tier = events
+                .response_service_tier
+                .as_deref()
+                .filter(|tier| !tier.is_empty())
+                .unwrap_or("absent");
+            log::info!(
+                "[llm] stream done request_id={} cancelled={} delta_count={} extracted_chars={} extracted_hash={} cleaned_chars={} cleaned_hash={} extracted_near_duplicates={} cleaned_near_duplicates={} requested_service_tier={} response_service_tier={}",
+                request_id,
+                cancelled,
+                delta_count,
+                full_text.chars().count(),
+                privacy_text_hash(&full_text),
+                cleaned.chars().count(),
+                privacy_text_hash(&cleaned),
+                find_adjacent_near_duplicates(&full_text).len(),
+                find_adjacent_near_duplicates(&cleaned).len(),
+                Self::requested_service_tier_label(&body),
+                response_tier,
+            );
+            if full_text.is_empty() {
+                return Err(LLMError::InvalidResponse {
+                    status: 200,
+                    body: "empty polish stream".into(),
+                });
+            }
+            Ok(full_text)
         }
-        if !cancelled {
-            events.finish_with_text(&full_text)?;
-        }
-        self.report_usage(request_id, events.reported_tokens());
-        let cleaned = clean_polish_output(&full_text);
-        let response_tier = events
-            .response_service_tier
-            .as_deref()
-            .filter(|tier| !tier.is_empty())
-            .unwrap_or("absent");
-        log::info!(
-            "[llm] stream done request_id={} cancelled={} delta_count={} extracted_chars={} extracted_hash={} cleaned_chars={} cleaned_hash={} extracted_near_duplicates={} cleaned_near_duplicates={} requested_service_tier={} response_service_tier={}",
-            request_id,
-            cancelled,
-            delta_count,
-            full_text.chars().count(),
-            privacy_text_hash(&full_text),
-            cleaned.chars().count(),
-            privacy_text_hash(&cleaned),
-            find_adjacent_near_duplicates(&full_text).len(),
-            find_adjacent_near_duplicates(&cleaned).len(),
-            Self::requested_service_tier_label(&body),
-            response_tier,
-        );
-        if full_text.is_empty() {
-            return Err(LLMError::InvalidResponse {
-                status: 200,
-                body: "empty polish stream".into(),
-            });
-        }
-        Ok(full_text)
+        .await;
+        let outcome = if cancelled {
+            crate::usage_ledger::ServiceOutcome::Cancelled
+        } else if result.is_ok() {
+            crate::usage_ledger::ServiceOutcome::Succeeded
+        } else {
+            crate::usage_ledger::ServiceOutcome::Failed
+        };
+        self.report_call(request_id, reported, outcome);
+        result
     }
 
     fn authorize(
@@ -1452,12 +1586,30 @@ impl CodexOAuthCredentials {
 pub struct CodexOAuthLLMProvider {
     config: CodexOAuthConfig,
     client: reqwest::Client,
+    call_observer: Option<LlmCallObserver>,
 }
 
 impl CodexOAuthLLMProvider {
     pub fn new(config: CodexOAuthConfig) -> Self {
         let client = crate::net::provider_http(&config.base_url, config.request_timeout_secs);
-        Self { config, client }
+        Self {
+            config,
+            client,
+            call_observer: None,
+        }
+    }
+
+    pub(crate) fn set_call_observer(&mut self, observer: LlmCallObserver) {
+        self.call_observer = Some(observer);
+    }
+
+    pub(crate) fn usage_metadata(&self) -> (String, String) {
+        let service = if self.config.base_url.trim().starts_with("https://chatgpt.com/") {
+            "codex"
+        } else {
+            crate::prompt_cache::service_id(&self.config.base_url)
+        };
+        (service.into(), "responses".into())
     }
 
     pub async fn polish(
@@ -1674,82 +1826,64 @@ impl CodexOAuthLLMProvider {
             .header("originator", "codex_cli_rs")
             .json(&body);
         check_document_dispatch()?;
-        let response = match request.send().await {
-            Ok(r) => r,
-            Err(e) => {
-                if e.is_timeout() {
-                    return Err(LLMError::Timeout);
-                }
-                return Err(llm_error_from_reqwest(e));
-            }
-        };
-
-        let status = response.status();
-        if !status.is_success() {
-            let body_text = response.text().await.map_err(llm_error_from_reqwest)?;
-            let preview_end = BODY_PREVIEW_LIMIT.min(body_text.len());
-            let preview = safe_str_slice(&body_text, preview_end);
-            log::error!("[llm] codex HTTP {} body={}", status.as_u16(), preview);
-            return Err(LLMError::InvalidResponse {
-                status: status.as_u16(),
-                body: preview.to_string(),
-            });
-        }
-
-        let mut response = response;
-        let mut buffer = String::new();
-        let mut utf8_pending: Vec<u8> = Vec::new();
-        let mut full_text = String::new();
-        let mut final_text = String::new();
-        let mut completed = false;
+        let request_id = uuid::Uuid::new_v4();
+        let mut reported = crate::usage_ledger::ReportedTokens::default();
         let mut cancelled = false;
-        let mut saw_reasoning = false;
-        loop {
-            if should_cancel() {
-                log::info!("[llm] codex stream cancelled by caller; breaking SSE loop");
-                cancelled = true;
-                break;
-            }
-            let chunk_opt = response.chunk().await.map_err(llm_error_from_reqwest)?;
-            let Some(chunk) = chunk_opt else { break };
-            append_utf8_sse_chunk(&mut buffer, &mut utf8_pending, &chunk)?;
+        let result: Result<String, LLMError> = async {
+            let response = match request.send().await {
+                Ok(r) => r,
+                Err(e) => {
+                    if e.is_timeout() {
+                        return Err(LLMError::Timeout);
+                    }
+                    return Err(llm_error_from_reqwest(e));
+                }
+            };
 
-            while let Some(idx) = buffer.find("\n\n") {
-                let event = buffer[..idx].to_string();
-                buffer.drain(..idx + 2);
-                saw_reasoning |= crate::llm_protocol::inline_thinking_only(&full_text);
-                let has_prior_text = !clean_polish_output(&full_text).trim().is_empty()
-                    || !final_text.trim().is_empty();
-                validate_codex_completion(
-                    &event,
-                    &mut completed,
-                    &mut saw_reasoning,
-                    has_prior_text,
-                )?;
-                handle_codex_sse_event(
-                    &event,
-                    &mut full_text,
-                    &mut final_text,
-                    &mut saw_reasoning,
-                    &on_delta,
-                );
+            let status = response.status();
+            if !status.is_success() {
+                let body_text = response.text().await.map_err(llm_error_from_reqwest)?;
+                let preview_end = BODY_PREVIEW_LIMIT.min(body_text.len());
+                let preview = safe_str_slice(&body_text, preview_end);
+                log::error!("[llm] codex HTTP {} body={}", status.as_u16(), preview);
+                return Err(LLMError::InvalidResponse {
+                    status: status.as_u16(),
+                    body: preview.to_string(),
+                });
             }
-        }
-        if !cancelled {
-            finish_utf8_sse_chunks(&mut buffer, &mut utf8_pending)?;
-            if !buffer.trim().is_empty() {
-                saw_reasoning |= crate::llm_protocol::inline_thinking_only(&full_text);
-                let has_prior_text = !clean_polish_output(&full_text).trim().is_empty()
-                    || !final_text.trim().is_empty();
-                validate_codex_completion(
-                    &buffer,
-                    &mut completed,
-                    &mut saw_reasoning,
-                    has_prior_text,
-                )?;
-                if completed {
+
+            let mut response = response;
+            let mut buffer = String::new();
+            let mut utf8_pending: Vec<u8> = Vec::new();
+            let mut full_text = String::new();
+            let mut final_text = String::new();
+            let mut completed = false;
+            let mut saw_reasoning = false;
+            loop {
+                if should_cancel() {
+                    log::info!("[llm] codex stream cancelled by caller; breaking SSE loop");
+                    cancelled = true;
+                    break;
+                }
+                let chunk_opt = response.chunk().await.map_err(llm_error_from_reqwest)?;
+                let Some(chunk) = chunk_opt else { break };
+                append_utf8_sse_chunk(&mut buffer, &mut utf8_pending, &chunk)?;
+
+                while let Some(idx) = buffer.find("\n\n") {
+                    let event = buffer[..idx].to_string();
+                    buffer.drain(..idx + 2);
+                    observe_codex_sse_usage(&event, &mut reported);
+                    saw_reasoning |= crate::llm_protocol::inline_thinking_only(&full_text);
+                    let has_prior_text = !clean_polish_output(&full_text).trim().is_empty()
+                        || !final_text.trim().is_empty();
+                    validate_codex_completion(
+                        &event,
+                        &mut completed,
+                        &mut saw_reasoning,
+                        has_prior_text,
+                    )?;
                     handle_codex_sse_event(
-                        &buffer,
+                        &event,
                         &mut full_text,
                         &mut final_text,
                         &mut saw_reasoning,
@@ -1757,26 +1891,60 @@ impl CodexOAuthLLMProvider {
                     );
                 }
             }
-        }
+            if !cancelled {
+                finish_utf8_sse_chunks(&mut buffer, &mut utf8_pending)?;
+                if !buffer.trim().is_empty() {
+                    observe_codex_sse_usage(&buffer, &mut reported);
+                    saw_reasoning |= crate::llm_protocol::inline_thinking_only(&full_text);
+                    let has_prior_text = !clean_polish_output(&full_text).trim().is_empty()
+                        || !final_text.trim().is_empty();
+                    validate_codex_completion(
+                        &buffer,
+                        &mut completed,
+                        &mut saw_reasoning,
+                        has_prior_text,
+                    )?;
+                    if completed {
+                        handle_codex_sse_event(
+                            &buffer,
+                            &mut full_text,
+                            &mut final_text,
+                            &mut saw_reasoning,
+                            &on_delta,
+                        );
+                    }
+                }
+            }
 
-        if !completed || cancelled {
-            return Err(LLMError::ParseError("llmResponseIncomplete".into()));
+            if !completed || cancelled {
+                return Err(LLMError::ParseError("llmResponseIncomplete".into()));
+            }
+            if full_text.is_empty() && !final_text.is_empty() {
+                full_text = final_text;
+            }
+            log::info!(
+                "[llm] codex HTTP 200 stream done; total chars={}",
+                full_text.chars().count()
+            );
+            crate::llm_protocol::ensure_non_reasoning_empty(&full_text, saw_reasoning)?;
+            if full_text.is_empty() {
+                return Err(LLMError::InvalidResponse {
+                    status: 200,
+                    body: "empty stream".to_string(),
+                });
+            }
+            Ok(clean_polish_output(&full_text))
         }
-        if full_text.is_empty() && !final_text.is_empty() {
-            full_text = final_text;
-        }
-        log::info!(
-            "[llm] codex HTTP 200 stream done; total chars={}",
-            full_text.chars().count()
-        );
-        crate::llm_protocol::ensure_non_reasoning_empty(&full_text, saw_reasoning)?;
-        if full_text.is_empty() {
-            return Err(LLMError::InvalidResponse {
-                status: 200,
-                body: "empty stream".to_string(),
-            });
-        }
-        Ok(clean_polish_output(&full_text))
+        .await;
+        let outcome = if cancelled {
+            crate::usage_ledger::ServiceOutcome::Cancelled
+        } else if result.is_ok() {
+            crate::usage_ledger::ServiceOutcome::Succeeded
+        } else {
+            crate::usage_ledger::ServiceOutcome::Failed
+        };
+        invoke_call_observer(&self.call_observer, request_id, reported, outcome);
+        result
     }
 }
 
@@ -2062,6 +2230,26 @@ fn validate_codex_completion(
         }
     }
     Ok(())
+}
+
+fn observe_codex_sse_usage(event: &str, reported: &mut crate::usage_ledger::ReportedTokens) {
+    for line in event.lines() {
+        let Some(payload) = line
+            .strip_prefix("data: ")
+            .or_else(|| line.strip_prefix("data:"))
+        else {
+            continue;
+        };
+        let payload = payload.trim();
+        if payload.is_empty() || payload == "[DONE]" {
+            continue;
+        }
+        if let Ok(value) = serde_json::from_str::<Value>(payload) {
+            if let Some(tokens) = crate::usage_ledger::ReportedTokens::from_response(&value) {
+                reported.merge_report(tokens);
+            }
+        }
+    }
 }
 
 fn handle_codex_sse_event<F>(

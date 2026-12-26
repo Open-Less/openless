@@ -3,6 +3,8 @@
 //! Hosts and provider adapters receive this snapshot instead of re-reading
 //! mutable preferences while recording, transcribing, polishing or inserting.
 
+use std::sync::Arc;
+
 use crate::audio::AudioProcessingConfig;
 use crate::shared_types::{
     ChineseScriptPreference, OutputLanguagePreference, PipelineMode, UserPreferences,
@@ -210,6 +212,33 @@ pub struct RecordingPlan {
     pub audio_processing: AudioProcessingConfig,
 }
 
+#[derive(Clone)]
+pub(crate) struct UsageRecorderHandle(Arc<crate::usage_ledger::UsageRecorder>);
+
+impl UsageRecorderHandle {
+    pub(crate) fn new(recorder: Arc<crate::usage_ledger::UsageRecorder>) -> Self {
+        Self(recorder)
+    }
+
+    pub(crate) fn recorder(&self) -> &Arc<crate::usage_ledger::UsageRecorder> {
+        &self.0
+    }
+}
+
+impl std::fmt::Debug for UsageRecorderHandle {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("UsageRecorderHandle([local])")
+    }
+}
+
+impl PartialEq for UsageRecorderHandle {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+impl Eq for UsageRecorderHandle {}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DictationContext {
     /// Frozen opt-in consumed only by desktop clipboard adapters.
@@ -218,6 +247,7 @@ pub struct DictationContext {
     /// cannot change either side of the toggle or a submitted parallel segment.
     pub(crate) style_choices: DictationStyleChoices,
     pub(crate) document_permission: Option<crate::host_document::permission::DocumentPermit>,
+    pub(crate) usage_recorder: Option<UsageRecorderHandle>,
     pub(crate) input_app: Option<crate::app_style_routing::InputApp>,
     pub(crate) front_app: crate::shared_types::FrontApp,
     /// Annotated built-in Raw prompt, captured before any later prompt changes.
@@ -293,6 +323,19 @@ impl Default for DictationContext {
 }
 
 impl DictationContext {
+    pub(crate) fn attach_usage_recorder(
+        &mut self,
+        recorder: Arc<crate::usage_ledger::UsageRecorder>,
+    ) {
+        self.usage_recorder = Some(UsageRecorderHandle::new(recorder));
+    }
+
+    pub(crate) fn usage_recorder(&self) -> Option<Arc<crate::usage_ledger::UsageRecorder>> {
+        self.usage_recorder
+            .as_ref()
+            .map(|handle| Arc::clone(handle.recorder()))
+    }
+
     pub(crate) fn captured_front_app(&self) -> crate::shared_types::FrontApp {
         if let Some(app) = &self.input_app {
             return crate::shared_types::FrontApp {
@@ -452,6 +495,7 @@ impl DictationContext {
             raw_passthrough_prompt: None,
             expression_instructions: None,
             document_permission: None,
+            usage_recorder: None,
             omni,
             polish: DictationPolishContext {
                 document_context: None,

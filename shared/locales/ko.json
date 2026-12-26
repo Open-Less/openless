@@ -3122,7 +3122,17 @@
     "clear": "Clear recorded tokens",
     "clearScope": "Permanently clear this device’s usage ledger? Dictation history and cumulative activity are kept.",
     "clearFailed": "Could not confirm that the local usage ledger was cleared.",
-    "cleared": "Local usage ledger cleared"
+    "cleared": "Local usage ledger cleared",
+    "filterAll": "전체",
+    "cacheStatusNoEligible": "대상 호출 없음",
+    "cacheStatusUnreported": "미보고",
+    "cacheStatusWriteOnly": "쓰기만 보고됨",
+    "cacheStatusUncomparable": "분모 미표시",
+    "cacheStatusZeroHits": "적중 0",
+    "cacheStatusPartial": "부분 집계",
+    "cacheStatusWithWrites": "쓰기 포함",
+    "cacheCoverage": "{{covered}}/{{eligible}}건 집계",
+    "cacheDenominatorNote": "적중률 = 캐시 읽기 토큰 ÷ 전체 입력 토큰이며, 캐시 산정 방식이 명확한 LLM/멀티모달 호출만 집계합니다(포함형은 총 입력, 분리형은 미적중+읽기+쓰기 합계)."
   },
   "modelDownloads": {
     "downloading": "{{name}} 다운로드 중",
