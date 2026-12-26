@@ -662,8 +662,9 @@ impl FcitxTargetLease {
 
     // Scintilla in Geany replays an IM commit one character at a time,
     // inserting the previous indentation again at every line break.
-    fn needs_range_edit(&self) -> bool {
-        self.program == "geany"
+    fn buffers_transcript(&self) -> bool {
+        // A failed program lookup cannot establish that a streaming commit is safe.
+        self.program.trim().is_empty() || self.program == "geany"
     }
 
     #[cfg(target_os = "linux")]
@@ -675,7 +676,7 @@ impl FcitxTargetLease {
         ).unwrap_or(false);
         if self.captured {
             self.program = self.target_program().unwrap_or_default();
-            if self.needs_range_edit() {
+            if self.buffers_transcript() && !self.program.trim().is_empty() {
                 self.editor = access
                     .and_then(|access| access.capture_insertion().ok())
                     .filter(|field| field.program() == self.program);
@@ -695,6 +696,12 @@ impl FcitxTargetLease {
         text: &str,
         cancelled: &std::sync::atomic::AtomicBool,
     ) -> Result<InsertOutcome, BackendError> {
+        if self.program.trim().is_empty() {
+            return Err(BackendError::new(
+                BackendErrorCode::Unsupported,
+                "Cannot verify the original application for multiline input",
+            ));
+        }
         let editor = self.editor.as_ref().ok_or_else(|| BackendError::new(
             BackendErrorCode::Unsupported,
             "Enable Linux text access and focus the editor to preserve multiline indentation",
@@ -835,7 +842,7 @@ impl Fcitx5InsertionSession {
         if let Some(error) = uncertainty.as_ref() { return Err(error.clone()); }
         if self.closed.load(std::sync::atomic::Ordering::Acquire) || self.target.released.load(std::sync::atomic::Ordering::Acquire) { return Err(BackendError::new(BackendErrorCode::Cancelled, "Fcitx insertion session is closed")); }
         if !self.target.captured { return Err(BackendError::new(BackendErrorCode::Unsupported, "original Fcitx target was not captured")); }
-        if self.target.needs_range_edit() {
+        if self.target.buffers_transcript() {
             return Ok(InsertWriteResult { written_chars: 0 });
         }
         #[cfg(target_os = "linux")]
@@ -880,11 +887,12 @@ impl Fcitx5InsertionSession {
         Box::pin(async move {
             #[cfg(target_os = "linux")]
             {
-                if self.target.needs_range_edit() && text.contains(['\n', '\r']) {
+                if self.target.buffers_transcript() && text.contains(['\n', '\r']) {
                     let target = self.target.clone();
                     let cancelled = self.cancelled.clone();
-                    // A range edit has its own postimage. Never follow it with an
-                    // IM commit, a clipboard replay or an unverified Return.
+                    // The final text already includes the paths of attached files.
+                    // A plain-text editor receives them in the same verified edit,
+                    // without a second image paste or an unverified Return.
                     return tokio::task::spawn_blocking(move || target.insert_block(&text, &cancelled))
                         .await
                         .unwrap_or_else(|error| Err(unknown_write(error)));
@@ -951,7 +959,7 @@ impl TextInsertionSession for Fcitx5InsertionSession {
     fn supports_streaming(&self) -> bool {
         !self.references_enabled
             && self.target.captured
-            && !self.target.needs_range_edit()
+            && !self.target.buffers_transcript()
             && !self.target.released.load(std::sync::atomic::Ordering::Acquire)
     }
     fn write(&self, text: String) -> BoxFuture<'static, Result<InsertWriteResult, BackendError>> {
@@ -2073,11 +2081,14 @@ mod tests {
                 delivery: Default::default(),
             }
         };
-        let editor = session_for("geany");
-        assert!(!editor.supports_streaming());
-        assert_eq!(editor.write("part".into()).await.unwrap().written_chars, 0);
-        let error = editor.finish("ident\n    next_line".into()).await.unwrap_err();
-        assert_eq!(error.code, BackendErrorCode::Unsupported);
+        for program in ["geany", "", " "] {
+            let editor = session_for(program);
+            assert!(!editor.supports_streaming());
+            assert_eq!(editor.write("part".into()).await.unwrap().written_chars, 0);
+            let error = editor.finish("ident\n    next_line".into()).await.unwrap_err();
+            assert_eq!(error.code, BackendErrorCode::Unsupported);
+            assert!(!editor.send_return_after_insert().await.unwrap());
+        }
         assert_eq!(commits.load(Ordering::SeqCst), 0);
         assert_eq!(copies.load(Ordering::SeqCst), 0);
         for streaming in [false, true] {
