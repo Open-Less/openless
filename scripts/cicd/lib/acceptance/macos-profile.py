@@ -4,6 +4,7 @@ from datetime import datetime, timezone
 import json
 import os
 from pathlib import Path
+import re
 import secrets
 import sqlite3
 import subprocess
@@ -66,6 +67,17 @@ def verify_preserved(db, fixture):
     assert recording.read_bytes() == original, "recording changed during upgrade"
 
 
+def fixture_partitions(executable):
+    # The DMG check has already validated the signature. Grant this one
+    # synthetic item to the exact ad-hoc release and Apple's security tool.
+    details = subprocess.run(["/usr/bin/codesign", "-dvvv", executable],
+                             check=True, capture_output=True, text=True, timeout=15).stderr
+    assert "Signature=adhoc" in details.splitlines()
+    assert "Identifier=com.openless.app" in details.splitlines()
+    digest, = re.findall(r"^CDHash=([0-9a-f]{40})$", details, re.MULTILINE)
+    return f"apple-tool:,cdhash:{digest}"
+
+
 @contextmanager
 def test_keychain(executable, home, upgrade):
     folder = home / "Library/Keychains"
@@ -76,24 +88,31 @@ def test_keychain(executable, home, upgrade):
     account = ["-a", "credentials.v2", "-s", "com.openless.app"]
     tool = "/usr/bin/security"
 
-    def security(*args, optional=False):
-        result = subprocess.run([tool, *args], capture_output=True, text=True, timeout=15)
+    def security(*args):
+        try:
+            result = subprocess.run([tool, *args], capture_output=True, text=True, timeout=15)
+        except subprocess.TimeoutExpired:
+            # The command arguments can include the disposable password or fixture.
+            raise RuntimeError(f"temporary keychain {args[0]} timed out") from None
         if result.returncode:
-            if optional:
+            if args == ("default-keychain", "-d", "user") and (
+                "A default keychain could not be found" in result.stderr
+            ):
                 return ""
-            detail = result.stderr.strip() if args[0] == "default-keychain" else ""
-            raise RuntimeError(f"temporary keychain {args[0]} failed ({result.returncode}) {detail}")
+            raise RuntimeError(f"temporary keychain {args[0]} failed ({result.returncode})")
         return result.stdout.strip().strip('"')
 
-    def verify():
+    def verify(expected=""):
         if upgrade:
             raw = security("find-generic-password", *account, "-w", keychain)
             saved = json.loads(raw)
             assert saved["web_search"] == marker, "unrelated synthetic credential changed"
-            return saved["active"]["asr"] == ""
+            return saved["active"]["asr"] == expected
         return True
 
-    previous = security("default-keychain", "-d", "user", optional=True)
+    previous = security("default-keychain", "-d", "user")
+    assert not previous or Path(previous).is_file()
+    assert not os.path.lexists(keychain)
     security("create-keychain", "-p", password, keychain)
     try:
         security("unlock-keychain", "-p", password, keychain)
@@ -103,14 +122,28 @@ def test_keychain(executable, home, upgrade):
             data = {"version": 2, "active": {"asr": "local-whisper"}, "web_search": marker}
             security("add-generic-password", *account, "-w", json.dumps(data),
                      "-T", executable, "-T", tool, keychain)
-            assert not verify(), "test credential was not staged"
+            # Trusted applications and the signing partition list are distinct
+            # checks. Never change permissions on the runner's login keychain.
+            security("set-generic-password-partition-list", *account,
+                     "-S", fixture_partitions(executable), "-k", password, keychain)
+            assert verify("local-whisper"), "test credential was not staged"
+            print("PASS: staged one synthetic item for the verified installed executable")
         yield verify
     finally:
         try:
-            if previous and Path(previous).exists():
+            if previous:
                 security("default-keychain", "-d", "user", "-s", previous)
+            else:
+                security("default-keychain", "-d", "user", "-s")
         finally:
             security("delete-keychain", keychain)
+        assert not os.path.lexists(keychain)
+        restored = security("default-keychain", "-d", "user")
+        if previous:
+            assert restored and Path(restored).samefile(previous)
+        else:
+            assert not restored
+        print("PASS: removed test keychain and verified original user default")
 
 
 def startup_state(log):
@@ -123,6 +156,9 @@ def startup_state(log):
         "single_item": b"credential source: credentials.v2" in data,
         "empty_vault": b"credential source: empty" in data,
         "write_rejected": b"macOS primary write rejected" in data,
+        "read_timeout": b"timed out before changing saved credentials" in data,
+        "commit_timeout": b"stopped responding during commit" in data,
+        "decode_error": b"credential payload could not be decoded" in data,
         "credential_error": b"credential migration will retry" in data,
         "startup_error": b"Core startup:" in data,
     }
@@ -186,7 +222,10 @@ def main(executable, root):
         fixture = seed(database) if profile == "beta2" else None
         with test_keychain(executable, home, bool(fixture)) as verify_credentials:
             for turn in range(2):
-                launch(executable, root / f"{profile}-{turn}.log", database, verify_credentials)
+                log = root / f"{profile}-{turn}.log"
+                launch(executable, log, database, verify_credentials)
+                if fixture:
+                    assert startup_state(log)["single_item"], "application did not load the synthetic item"
                 assert verify_credentials(), "retired credential selection returned after exit"
                 with closing(sqlite3.connect(database.as_uri() + "?mode=ro", uri=True)) as db:
                     assert db.execute("PRAGMA integrity_check").fetchone() == ("ok",)
