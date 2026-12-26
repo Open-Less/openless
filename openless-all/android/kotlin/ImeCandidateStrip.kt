@@ -212,7 +212,12 @@ internal class ImeCandidateStrip(
         }
         loadMore = loader
         pageRequest = null
+        // A new continuation can arrive with an otherwise identical empty frame.
+        if (items.isEmpty()) applyInteractiveStates()
     }
+
+    private val canContinueEmpty get() = items.isEmpty() && expandedPageOnly &&
+        loadMore != null && !preedit.isNullOrEmpty() && dismissPrediction == null
 
     private fun loadNearEnd(force: Boolean = false) {
         // A new composition may already be in the mailbox while geometry still
@@ -224,7 +229,12 @@ internal class ImeCandidateStrip(
         } else {
             rowOffsets.size > items.size && scroll.width > 0 && row.width - scroll.scrollX - scroll.width <= dp(120)
         }
-        if (force || nearEnd) loadMore?.let { load ->
+        if (force || nearEnd) requestPage()
+    }
+
+    private fun requestPage() {
+        if (pageRequest != null) return
+        loadMore?.let { load ->
             val request = Any()
             pageRequest = request
             load { post { if (pageRequest === request) pageRequest = null } }
@@ -286,7 +296,10 @@ internal class ImeCandidateStrip(
             setOnClickListener {
                 if (!isBlocked && !interactionDisabled) {
                     val dismiss = dismissPrediction
-                    if (dismiss != null) dismiss() else setExpanded(!isExpanded)
+                    if (dismiss != null) dismiss()
+                    else if (canContinueEmpty) {
+                        if (!renderPending && !displayLease.active && isShown) requestPage()
+                    } else setExpanded(!isExpanded)
                 }
             }
         }
@@ -1134,7 +1147,8 @@ internal class ImeCandidateStrip(
 
     private fun applyInteractiveStates() {
         val enabled = !isBlocked && !interactionDisabled
-        val expandEnabled = items.isNotEmpty() && enabled
+        val expandEnabled = (items.isNotEmpty() || canContinueEmpty) && enabled
+        if (dismissPrediction == null) expand.contentDescription = expandDescription(isExpanded)
         if (expand.isEnabled != expandEnabled) expand.isEnabled = expandEnabled
         val expandAlpha = if (expandEnabled) 1f else 0.35f
         if (expand.alpha != expandAlpha) expand.alpha = expandAlpha
@@ -1277,6 +1291,7 @@ internal class ImeCandidateStrip(
     private fun defaultHint(): String = ""
 
     private fun expandDescription(expanded: Boolean): String = when {
+        canContinueEmpty -> if (englishUi) "Load more candidates" else "继续加载候选"
         englishUi && expanded -> "Collapse candidates"
         englishUi -> "Expand candidates"
         expanded -> "收起候选"

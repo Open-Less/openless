@@ -282,6 +282,31 @@ class ImeCandidateRaceTest {
             View.MeasureSpec.makeMeasureSpec(100, View.MeasureSpec.EXACTLY))
         view.layout(0, 0, 1080, 100)
     }
+    @Test fun emptyLockedMenuContinuesOnlyOnExplicitTap() {
+        val owner = Robolectric.buildActivity(android.app.Activity::class.java).setup()
+        val strip = ImeCandidateStrip(owner.get(), ImePalette.resolve(false), false)
+        owner.get().setContentView(strip)
+        strip.composing = true
+        strip.submit(emptyList(), "nihao", displayFrame = true)
+        layout(strip); drain()
+        val more = strip.findViewWithTag<View>("ime-cand-expand")
+        assertFalse(more.isEnabled)
+        var requests = 0
+        strip.setRetryablePagination({ requests++ }, "nihao", expandedOnly = true)
+        strip.submit(emptyList(), "nihao", displayFrame = true)
+        layout(strip); drain()
+        assertEquals(0, requests)
+        assertTrue(more.isEnabled)
+        assertEquals("继续加载候选", more.contentDescription)
+        more.performClick(); more.performClick(); drain()
+        assertEquals(1, requests)
+        strip.setRetryablePagination(null, "nihao")
+        assertFalse(more.isEnabled)
+        more.performClick()
+        assertEquals(1, requests)
+        owner.close()
+    }
+
     @Test fun finitePageUsesRealChildrenAcrossRepeatedHorizontalAndExpansionLayouts() {
         val strip = ImeCandidateStrip(context, ImePalette.resolve(false), false)
         val items = List(12) { index -> ImeCandidateStrip.Item("shijian候选$index", {}) }

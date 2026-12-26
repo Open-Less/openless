@@ -392,6 +392,42 @@ class ImeLiveSessionTest {
             h.model.choose(row);h.await{h.editor.writes==1};assertEquals("候选7",h.editor.text)
         }finally{h.model.close()}
     }
+    @Test fun lockedPagesYieldAndRetryOnlyTheFailedOffset() {
+        val offsets = java.util.concurrent.CopyOnWriteArrayList<Int>()
+        val retries = LinkedBlockingQueue<Int>()
+        val h = Harness(predictions = false, pinyinRecall = { listOf("你好") }, pageFixture = { offset ->
+            offsets.add(offset)
+            when {
+                offset == 35 && offsets.size == 36 -> throw IllegalStateException("temporary")
+                offset == 35 && offsets.size == 37 -> CompletableFuture<ImeDecodedPage>().apply {
+                    completeExceptionally(IllegalStateException("temporary"))
+                }
+                else -> CompletableFuture.completedFuture(ImeDecodedPage(
+                    if (offset == 40) listOf("泥") else emptyList(), emptyMap(),
+                    if (offset < 40) offset + 1 else null))
+            }
+        })
+        try {
+            h.model.input("nihao")
+            h.settledView { it.first == "nihao" && it.second.isNotEmpty() }
+            h.model.filterBoundary("nihao", "ni")
+            h.await { it.first == "nihao" && it.second.isEmpty() }
+            h.await { it.first == "nihao" && it.second.isEmpty() }
+            assertEquals((0..31).toList(), offsets.toList())
+            checkNotNull(h.model.retryablePageLoader()).invoke { retries.offer(offsets.size) }
+            assertEquals(36, retries.poll(5, TimeUnit.SECONDS))
+            h.await { it.first == "nihao" && it.second.isEmpty() }
+            val retry = checkNotNull(h.model.retryablePageLoader())
+            retry { retries.offer(offsets.size) }
+            assertEquals(37, retries.poll(5, TimeUnit.SECONDS))
+            retry { retries.offer(-1) }
+            val page = h.await { it.first == "nihao" }
+            assertEquals(listOf("泥"), page.second.map { it.text })
+            assertEquals((0..35).toList() + 35 + (35..40).toList(), offsets.toList())
+            assertEquals(0, h.editor.writes)
+        } finally { h.model.close() }
+    }
+
     @Test fun duplicateOnlyActorPageAdvancesWithoutAnotherScroll() {
         val h = Harness(fault = "duplicatePage")
         try {
@@ -797,7 +833,8 @@ class ImeLiveSessionTest {
         partial: (String) -> Map<String, String> = { emptyMap() },
         hostScene: String? = null, pinyinRecall: ((String) -> List<String>)? = null, nativePack: ByteArray? = null,
         afterNativeQuery: (String) -> Unit = {}, contextRank: (List<String>) -> List<String> = { it },
-        published: CompletableFuture<List<String>>? = null, allowContext: Boolean = false, idiomLexiconMode: Boolean = false) {
+        published: CompletableFuture<List<String>>? = null, allowContext: Boolean = false, idiomLexiconMode: Boolean = false,
+        pageFixture: ((Int) -> CompletableFuture<ImeDecodedPage>)? = null) {
         val scenes = java.util.Collections.synchronizedList(mutableListOf<String>())
         val studioViews=LinkedBlockingQueue<ImeStudioState>()
         fun awaitStudio(predicate:(ImeStudioState)->Boolean):ImeStudioState{var last:ImeStudioState?=null;val until=System.nanoTime()+TimeUnit.SECONDS.toNanos(5);while(System.nanoTime()<until){val state=studioViews.poll(100,TimeUnit.MILLISECONDS)?:continue;last=state;if(predicate(state))return state};error("studio timeout; last=$last")}
@@ -857,6 +894,8 @@ class ImeLiveSessionTest {
             override val predictionsEnabled = predictions
             override fun recordPair(previous: String, word: String) { pairs.add(previous to word) }
             override val fullPinyinRecall = pinyinRecall != null || nativePack != null || idiomLexiconMode
+            override fun decodePage(raw: String, offset: Int, single: Boolean) =
+                pageFixture?.invoke(offset) ?: super.decodePage(raw, offset, single)
             override fun rankContext(context: String, rows: List<String>) = contextRank(rows)
             override fun partialChoices(raw: String) = partial(raw)
             // Deterministic native predictor fixture, NOT a production dictionary.

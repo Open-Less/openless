@@ -853,7 +853,7 @@ class ImeLiveSession(
         lockedMenuEpoch = event
         candidatePage = CandidatePage(revision, event, focus.get(), 0,
             listOf(DecodeRange(prefix, 0, tail, single = '\'' !in prefix,
-                lockedUnits = 1 + prefix.count { it == '\'' })))
+                lockedUnits = 1 + prefix.count { it == '\'' })), needsRetryBinding = true)
         nextPageLoader()?.invoke()
     }
 
@@ -1174,22 +1174,38 @@ class ImeLiveSession(
 
     private class CandidatePage(val revision: String, val epoch: Long, val focus: Long, val next: Int,
                                 val ranges: List<DecodeRange> = emptyList(),
-                                val nativeRows: List<ImeLiveRow>? = null, val skippedPages: Int = 0) {
+                                val nativeRows: List<ImeLiveRow>? = null, val skippedPages: Int = 0,
+                                var needsRetryBinding: Boolean = skippedPages > 0) {
         val requested = java.util.concurrent.atomic.AtomicBoolean(false)
     }
     @Volatile private var candidatePage: CandidatePage? = null
     internal val expandedPageOnly get() = candidatePage?.next == 0
 
-    private fun extendMenu(ticket: CandidatePage, current: () -> Boolean, retry: () -> Unit) {
+    private fun extendMenu(ticket: CandidatePage, current: () -> Boolean, retry: () -> Unit,
+                           releaseRequest: () -> Unit) {
         val range = ticket.ranges.first()
         val source = raw
         val future = synchronized(decodeAdmission) {
             if (!current()) return retry()
             range.cached?.let { CompletableFuture.completedFuture(ImeDecodedPage(it, emptyMap(), null)) }
-                ?: decoder.decodePage(range.spelling, range.offset, range.single)
+                ?: try {
+                    decoder.decodePage(range.spelling, range.offset, range.single)
+                } catch (error: Exception) {
+                    CompletableFuture<ImeDecodedPage>().apply { completeExceptionally(error) }
+                }
         }
         future.whenComplete { page, error -> enqueue(skipped = retry) {
-            if (!current() || source != raw || error != null) { retry(); return@enqueue }
+            if (!current() || source != raw) { retry(); return@enqueue }
+            if (error != null) {
+                retry()
+                // Publish a previously unseen cursor once. Repainting every failure
+                // can retrigger near-end loading in the expanded strip.
+                if (ticket.needsRetryBinding && current()) {
+                    ticket.needsRetryBinding = false
+                    render(raw, lastRows, "", ticket.epoch)
+                }
+                return@enqueue
+            }
             val known = lastRows.mapTo(hashSetOf()) { it.text }
             val entries = segments.filter { (row, segment) ->
                 row.revision == ticket.revision && segment.source == source
@@ -1223,9 +1239,12 @@ class ImeLiveSession(
                 if (!tail.isNullOrEmpty()) ranges = listOf(DecodeRange(first, 0, tail, single = true,
                     lockedUnits = 1, remainingLock = range.spelling.substringAfter('\'')))
             }
-            candidatePage = if (ranges.isEmpty()) null else CandidatePage(revision, ticket.epoch, ticket.focus, 0, ranges)
-            // Empty/duplicate-only native pages must not strand the viewport.
-            if (append.isEmpty() && ranges.isNotEmpty()) nextPageLoader()?.invoke()
+            // Advancing offsets can still produce only duplicates or filtered rows.
+            // Yield after a bounded burst, keeping the next offset for another load.
+            val advance = append.isEmpty() && ranges.isNotEmpty() && ticket.skippedPages + 1 < 32
+            candidatePage = if (ranges.isEmpty()) null else CandidatePage(revision, ticket.epoch, ticket.focus, 0,
+                ranges, skippedPages = if (advance) ticket.skippedPages + 1 else 0)
+            if (advance) retryablePageLoader(ticket.revision)?.invoke(releaseRequest) ?: releaseRequest()
             else render(raw, lastRows, "", ticket.epoch)
         } }
     }
@@ -1259,7 +1278,7 @@ class ImeLiveSession(
                         epoch.get() == ticket.epoch && focus.get() == ticket.focus && !blocked && !closed.get()
                     if (!current()) return@enqueue
                     if (ticket.next == 0) {
-                        extendMenu(ticket, ::current, ::retryPage)
+                        extendMenu(ticket, ::current, ::retryPage, retry)
                         delegated = true
                         return@enqueue
                     }
