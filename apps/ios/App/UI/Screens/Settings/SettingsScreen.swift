@@ -197,7 +197,7 @@ struct SettingsScreen: View {
         }
       }
     }
-    .duoPageActionToolbar(isVisible: adaptiveWindow.usesSideRail && !isSinglePaneDividedDetail) {
+    .duoPageActionToolbar(isVisible: adaptiveWindow.showsSideRailPageActions && !isSinglePaneDividedDetail) {
       railSettingsSearchButton
     }
     .ignoresSafeArea(.container, edges: adaptiveWindow.usesSideRail ? .top : [])
@@ -638,7 +638,7 @@ struct SettingsScreen: View {
       collapsed: search.titleCollapsed || adaptiveWindow.usesCompactHeight,
       availableWidth: availableWidth,
       searchControlInRail: adaptiveWindow.usesSideRail,
-      showInlineCloseButton: !adaptiveWindow.usesSideRail || adaptiveWindow.isDockedKeyboardVisible
+      showInlineCloseButton: adaptiveWindow.showsInlineSearchCloseButton
     )
     .padding(.leading, occlusion.leading)
     .padding(.trailing, occlusion.trailing)

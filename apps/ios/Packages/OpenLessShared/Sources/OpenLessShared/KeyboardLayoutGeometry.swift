@@ -121,3 +121,18 @@ public struct KeyPlaneGeometry: Equatable, Sendable {
     }
   }
 }
+
+/// The hit area extends beyond the visible capsule. Measure the recording row
+/// with the same insets, spacing and tap target that its SwiftUI view uses.
+public enum DictusCapsuleMetrics {
+  public static let width: CGFloat = 56
+  public static let height: CGFloat = 36
+  public static let cornerRadius: CGFloat = 18
+  public static let touchWidth: CGFloat = 64
+  public static let rowInset: CGFloat = 8
+  public static let itemSpacing: CGFloat = 10
+
+  public static func waveformWidth(beforeDivisionAt x: CGFloat) -> CGFloat {
+    max(1, x - rowInset - touchWidth - 2 * itemSpacing)
+  }
+}

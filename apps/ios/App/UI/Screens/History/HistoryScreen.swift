@@ -227,7 +227,7 @@ struct HistoryScreen: View {
     .navigationBarTitleDisplayMode(adaptiveWindow.usesSideRail ? .inline : .large)
     .toolbarBackground(adaptiveWindow.usesSideRail ? .hidden : .automatic, for: .navigationBar)
     .ignoresSafeArea(.container, edges: adaptiveWindow.usesSideRail ? .top : [])
-    .duoPageActionToolbar(isVisible: true) {
+    .duoPageActionToolbar(isVisible: !adaptiveWindow.usesSideRail || adaptiveWindow.showsSideRailPageActions) {
       historyToolbarControl
     }
     .sheet(isPresented: $dateFilterSheetPresented) {

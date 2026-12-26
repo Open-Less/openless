@@ -2,14 +2,6 @@ import OpenLessShared
 import SwiftUI
 import UIKit
 
-// MARK: - Dictus 56×36pt Capsule Metrics
-
-enum DictusCapsuleMetrics {
-  static let width: CGFloat = 56
-  static let height: CGFloat = 36
-  static let cornerRadius: CGFloat = 18
-}
-
 // MARK: - SwiftUI Dictus Voice & Action Capsules (Toolbar + Settings 1:1 Preview)
 
 /// Dictus 56×36pt voice microphone capsule used in the 52pt keyboard toolbar and Settings preview.
@@ -58,7 +50,7 @@ struct DictusVoiceCapsuleButton: View {
         preparingDelayTask = nil
         showDelayedPreparingSpinner = false
       }
-      .frame(minWidth: 64, minHeight: 48)
+      .frame(minWidth: DictusCapsuleMetrics.touchWidth, minHeight: 48)
       .contentShape(Rectangle())
       .gesture(
         DragGesture(minimumDistance: 0)
@@ -268,7 +260,7 @@ struct DictusRecordingActionCapsule: View {
         }
       }
       .animation(reduceMotion ? nil : .easeOut(duration: 0.16), value: isHoldCancelArmed)
-      .frame(minWidth: 64, minHeight: 48)
+      .frame(minWidth: DictusCapsuleMetrics.touchWidth, minHeight: 48)
       .contentShape(Rectangle())
     }
     .buttonStyle(.plain)

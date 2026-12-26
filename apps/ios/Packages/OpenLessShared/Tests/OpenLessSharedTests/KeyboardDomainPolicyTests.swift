@@ -35,6 +35,65 @@ struct KeyboardDomainPolicyTests {
       let spaces = rows[3].filter { if case .spacebar = $0.type { return true }; return false }
       #expect(spaces.count == 2)
     }
+
+    // Preserve Beta iPhone portrait geometry metrics (SE/mini 375, Standard 393, Pro Max 430)
+    // and ensure horizontal Tabletop folds do not split key columns.
+    let small = KeyPlaneGeometry(width: 375)
+    #expect((small.keyHeight, small.rowPitch, small.bottomInset, small.baseKeyPlaneHeight) == (42, 54, 4, 216))
+    let standard = KeyPlaneGeometry(width: 393)
+    #expect((standard.keyHeight, standard.rowPitch, standard.bottomInset, standard.baseKeyPlaneHeight) == (43, 54, 3, 216))
+    let large = KeyPlaneGeometry(width: 430)
+    #expect((large.keyHeight, large.rowPitch, large.bottomInset, large.baseKeyPlaneHeight) == (45, 56, 5.5, 224))
+    let tabletop = KeyPlaneGeometry(width: 669, division: CGRect(x: 0, y: 455, width: 669, height: 40))
+    #expect(tabletop.division == nil)
+    #expect(tabletop.leadingInset == 8 && tabletop.trailingInset == 8)
+
+    let waveform = DictusCapsuleMetrics.waveformWidth(beforeDivisionAt: hinge.minX)
+    #expect(DictusCapsuleMetrics.touchWidth == 64)
+    #expect(8 + 64 + 10 + waveform + 10 == hinge.minX)
+  }
+
+  @Test("AdaptiveSideRailLayout keeps inline header stable while yielding rail chrome on docked keyboard")
+  func sideRailDockingPreservesHeader() {
+    // Duo cover (466pt, trailing rail) & split-screen (468pt, leading rail)
+    for (edge, width) in [(AdaptiveSideRailEdge.trailing, CGFloat(466)), (.leading, CGFloat(468))] {
+      let browsing = AdaptiveSideRailLayout(
+        sideRailEdge: edge, usableWidth: width, isDockedKeyboardVisible: false
+      )
+      #expect(browsing.usesSideRail)
+      #expect(browsing.activeSideRailEdge == edge)
+      #expect(browsing.showsSideRailPageActions)
+      #expect(browsing.prefersInlineTitleHeader)
+      #expect(!browsing.showsInlineSearchCloseButton)
+
+      let docked = AdaptiveSideRailLayout(
+        sideRailEdge: edge, usableWidth: width, isDockedKeyboardVisible: true
+      )
+      // Header hierarchy stays inline so Settings/Vocabulary/History search fields never tear down,
+      // while floating rail chrome and Page Action Slot toolbar items yield cleanly.
+      #expect(docked.usesSideRail)
+      #expect(docked.prefersInlineTitleHeader)
+      #expect(docked.activeSideRailEdge == nil)
+      #expect(!docked.showsSideRailPageActions)
+      #expect(docked.showsInlineSearchCloseButton)
+    }
+
+    // Duo inner portrait (669pt, no side rail) uses inline header + inline close button regardless of keyboard.
+    let innerPortrait = AdaptiveSideRailLayout(
+      sideRailEdge: nil, usableWidth: 669, isDockedKeyboardVisible: false
+    )
+    #expect(!innerPortrait.usesSideRail)
+    #expect(!innerPortrait.showsSideRailPageActions)
+    #expect(innerPortrait.prefersInlineTitleHeader)
+    #expect(innerPortrait.showsInlineSearchCloseButton)
+
+    // Standard iPhone portrait (393pt, no side rail) uses native large-title nav bar.
+    let standardPhone = AdaptiveSideRailLayout(
+      sideRailEdge: nil, usableWidth: 393, isDockedKeyboardVisible: false
+    )
+    #expect(!standardPhone.usesSideRail)
+    #expect(!standardPhone.prefersInlineTitleHeader)
+    #expect(standardPhone.showsInlineSearchCloseButton)
   }
 
   @Test("VoicePhase round-trips all cases including failed(String) and legacy strings")

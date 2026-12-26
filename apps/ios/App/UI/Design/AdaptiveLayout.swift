@@ -1,3 +1,4 @@
+import OpenLessShared
 import SwiftUI
 import UIKit
 import os
@@ -6,31 +7,7 @@ let adaptiveLogger = Logger(subsystem: "app.openless.ios", category: "adaptive")
 
 // MARK: - L0 Adaptive Window Geometry (iPhone Duo / iPad / iPhone)
 
-/// The system-preferred edge for a vertical bar. Mirrors `UIVerticalBarEdge` / SwiftUI
-/// `toolbarVerticalEdge` without leaking iOS 27.1-only types into iOS 16 deployment surfaces.
-enum AdaptiveSideRailEdge: Equatable, Sendable {
-  case leading
-  case trailing
-}
-
-enum AdaptiveWidthTier: Equatable, Sendable {
-  /// `< 640`: ordinary iPhone, Duo cover, narrow split.
-  case compact
-  /// `640...799`: Duo portrait inner display / medium split.
-  case medium
-  /// `>= 800`: unfolded Duo landscape, wide iPad.
-  case wide
-
-  init(width: CGFloat) {
-    if width >= 800 {
-      self = .wide
-    } else if width >= 640 {
-      self = .medium
-    } else {
-      self = .compact
-    }
-  }
-
+extension AdaptiveWidthTier {
   var pageMargin: CGFloat {
     self == .compact ? 16 : 24
   }
@@ -70,13 +47,20 @@ struct AdaptiveWindowGeometry: Equatable {
     keyboardHeight > 20
   }
 
-  /// True when the system places navigation/tab chrome vertically along a side edge.
-  var usesSideRail: Bool { activeSideRailEdge != nil }
-
-  /// Active side rail edge after accounting for docked keyboard yield.
-  var activeSideRailEdge: AdaptiveSideRailEdge? {
-    isDockedKeyboardVisible ? nil : sideRailEdge
+  /// Keep the header and its focused search field mounted while the keyboard covers the rail.
+  private var railLayout: AdaptiveSideRailLayout {
+    AdaptiveSideRailLayout(
+      sideRailEdge: sideRailEdge,
+      usableWidth: usableWidth,
+      isPadIdiom: UIDevice.current.userInterfaceIdiom == .pad,
+      isDockedKeyboardVisible: isDockedKeyboardVisible
+    )
   }
+
+  var usesSideRail: Bool { railLayout.usesSideRail }
+  var activeSideRailEdge: AdaptiveSideRailEdge? { railLayout.activeSideRailEdge }
+  var showsSideRailPageActions: Bool { railLayout.showsSideRailPageActions }
+  var showsInlineSearchCloseButton: Bool { railLayout.showsInlineSearchCloseButton }
 
   /// Measured side-rail band width from window safe area insets.
   var sideRailInsetWidth: CGFloat {
@@ -264,7 +248,7 @@ struct AdaptiveWindowGeometry: Equatable {
   /// Whether root screens use the shared inline title row instead of the ordinary
   /// iPhone large-title navigation bar.
   var prefersInlineTitleHeader: Bool {
-    usesSideRail || AdaptiveWidthTier(width: usableWidth) != .compact || UIDevice.current.userInterfaceIdiom == .pad
+    railLayout.prefersInlineTitleHeader
   }
 
   /// Settings two-column groups: either width tier >= 640, or both sides of a vertical

@@ -268,7 +268,7 @@ struct VocabularyScreen: View {
     .navigationBarTitleDisplayMode(inlineHeader ? .inline : .large)
     .toolbarBackground(adaptiveWindow.usesSideRail ? .hidden : .automatic, for: .navigationBar)
     .toolbar((inlineHeader && !adaptiveWindow.usesSideRail) ? .hidden : .visible, for: .navigationBar)
-    .duoPageActionToolbar(isVisible: adaptiveWindow.usesSideRail || !inlineHeader) {
+    .duoPageActionToolbar(isVisible: adaptiveWindow.showsSideRailPageActions || !inlineHeader) {
       trailingControl
     }
     .ignoresSafeArea(.container, edges: adaptiveWindow.usesSideRail ? .top : [])

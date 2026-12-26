@@ -239,7 +239,7 @@ struct DictusRecordingOverlayView: View {
 
   var body: some View {
     DictusGlassGroup(spacing: 10) {
-      HStack(spacing: 10) {
+      HStack(spacing: DictusCapsuleMetrics.itemSpacing) {
         DictusRecordingActionCapsule(role: .cancel, action: onCancel)
           .opacity(detailsVisible || reduceMotion ? 1 : 0)
           .offset(x: detailsVisible || reduceMotion ? 0 : 12)
@@ -302,7 +302,9 @@ struct DictusRecordingOverlayView: View {
           interactive: false
         )
 
-        .frame(width: division.map { max(1, $0.minX - DictusCapsuleMetrics.width - 28) })
+        .frame(width: division.map {
+          DictusCapsuleMetrics.waveformWidth(beforeDivisionAt: $0.minX)
+        })
 
         if let seam = division {
           Color.clear.frame(width: seam.width).allowsHitTesting(false)
@@ -322,7 +324,7 @@ struct DictusRecordingOverlayView: View {
         .disabled(phase != .recording)
       }
     }
-    .padding(.horizontal, 8)
+    .padding(.horizontal, DictusCapsuleMetrics.rowInset)
     .frame(height: KeyPlaneGeometry.toolbarHeight)
     .allowsHitTesting(phase.isBusy)
     .onAppear {
