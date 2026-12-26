@@ -481,14 +481,16 @@ fn pause_while_busy_and_credential_update_guards() {
     assert!(!a.can_disconnect);
 
     // State machine: stale op and stale poll after pause commit are flagged and rejected.
-    let mut ext = External::default();
-    ext.status = Some(ExternalSyncStatus {
-        provider: Some(ExternalSyncProvider::WebDav),
-        enabled: true,
-        busy: false,
-        locked: true,
-        ..ExternalSyncStatus::default()
-    });
+    let mut ext = External {
+        status: Some(ExternalSyncStatus {
+            provider: Some(ExternalSyncProvider::WebDav),
+            enabled: true,
+            busy: false,
+            locked: true,
+            ..ExternalSyncStatus::default()
+        }),
+        ..External::default()
+    };
     assert!(ext.can_request_pause());
     let (op_seq, pause_commit_at_start) = ext.begin_op(ExternalActiveOp::Unlock);
     assert!(ext.can_request_pause());

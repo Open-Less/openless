@@ -51,6 +51,76 @@ async fn refused_first_export_can_disconnect_after_restart_without_creating_an_o
 }
 
 #[tokio::test]
+async fn throttled_first_export_does_not_strand_a_binding_after_restart() {
+    let server = Server::start().await;
+    for code in [403, 429] {
+        let dav = Dav::start().await;
+        let client = Fixture::new(&server).await;
+        {
+            let mut object = dav.object.lock().unwrap();
+            object.retry_after = true;
+            object.reject_put = Some(code);
+        }
+        let failed = client
+            .service
+            .external_configure(dav.config.clone(), PASSWORD.into(), false, true)
+            .await
+            .unwrap_err();
+        assert_eq!(failed.message, "transport_failed");
+        client.service.shutdown().await;
+        let reopened = client.reopen(&server);
+        assert!(reopened
+            .external_disconnect()
+            .await
+            .unwrap()
+            .provider
+            .is_none());
+        assert_eq!(dav.writes(), (1, 0));
+    }
+}
+
+#[tokio::test]
+async fn a_redirect_after_commit_requires_readback_without_following_the_location() {
+    let server = Server::start().await;
+    let dav = Dav::start().await;
+    let client = Fixture::new(&server).await;
+    {
+        let mut state = dav.object.lock().unwrap();
+        state.redirect_after_commit = true;
+        state.fail_receipt = true;
+    }
+    let service = &client.service;
+    assert_eq!(
+        service
+            .external_configure(dav.config.clone(), PASSWORD.into(), false, true)
+            .await
+            .unwrap_err()
+            .message,
+        "outcome_unknown"
+    );
+    assert_eq!(dav.writes(), (1, 1));
+    assert_eq!(
+        service.external_disconnect().await.unwrap_err().message,
+        "outcome_unknown"
+    );
+    service.shutdown().await;
+    let reopened = client.reopen(&server);
+    reopened.external_set_enabled(true).await.unwrap();
+    let recovered = reopened
+        .external_unlock(PASSWORD.into(), false)
+        .await
+        .unwrap();
+    assert_eq!(recovered.revision.as_deref(), Some("1"));
+    assert!(reopened
+        .external_disconnect()
+        .await
+        .unwrap()
+        .provider
+        .is_none());
+    assert_eq!(dav.writes(), (1, 1));
+}
+
+#[tokio::test]
 async fn rejected_update_allows_disconnect_but_never_erases_a_prior_ambiguous_dispatch() {
     let server = Server::start().await;
     for ambiguous in [false, true] {

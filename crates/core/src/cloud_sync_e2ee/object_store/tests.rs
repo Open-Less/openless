@@ -229,6 +229,27 @@ async fn dav_persistently_weak_etag_never_authorizes_a_write() {
 }
 
 #[tokio::test]
+async fn a_put_redirect_is_not_a_refusal_or_permission_to_follow_a_location() {
+    let (store, requests) = server(
+        Provider::WebDav,
+        vec![
+            reply(303, "Location: /receipt\r\n", ""),
+            reply(307, "Location: /other\r\n", ""),
+            reply(408, "", ""),
+        ],
+    )
+    .await;
+    for _ in 0..3 {
+        assert_eq!(store.write(None, b"cipher").await, Err(OutcomeUnknown));
+    }
+    let wire = requests.await.unwrap();
+    assert_eq!(wire.len(), 3);
+    assert!(wire
+        .iter()
+        .all(|request| request.starts_with("PUT /container/sync.bin ")));
+}
+
+#[tokio::test]
 async fn reject_ambiguous_missing_redirect_weak_tag_and_lost_ack() {
     let (store, requests) = server(
         Provider::Azure,

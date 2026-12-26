@@ -16,6 +16,8 @@ struct Object {
     failed_at: Option<std::time::Instant>,
     retry_delay: Option<std::time::Duration>,
     reject_put: Option<u16>,
+    retry_after: bool,
+    redirect_after_commit: bool,
     authorization: Option<String>,
 }
 
@@ -78,7 +80,11 @@ impl Object {
                 if std::mem::take(&mut self.lose_response) {
                     return None;
                 }
-                201
+                if self.redirect_after_commit {
+                    303
+                } else {
+                    201
+                }
             } else {
                 412
             }
@@ -90,8 +96,13 @@ impl Object {
         } else {
             &[]
         };
+        let extra = match code {
+            303 => "Location: /not-the-object\r\n",
+            403 | 429 if self.retry_after => "Retry-After: 60\r\n",
+            _ => "",
+        };
         let mut reply = format!(
-            "HTTP/1.1 {code} Test\r\nConnection: close\r\nETag: {}\r\nContent-Length: {}\r\n\r\n",
+            "HTTP/1.1 {code} Test\r\n{extra}Connection: close\r\nETag: {}\r\nContent-Length: {}\r\n\r\n",
             self.tag(),
             payload.len()
         )

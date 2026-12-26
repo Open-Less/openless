@@ -414,9 +414,14 @@ fn status(res: &Response, write: bool) -> StoreError {
         403 => Unauthorized,
         409 | 412 => Conflict,
         413 => TooLarge,
+        // A redirect can be the receipt for a completed PUT (e.g. 303).
+        // Never follow it. Re-read only the original object.
+        300..=399 if write => OutcomeUnknown,
         300..=399 => Unsafe,
         400 | 405 | 422 => Invalid,
-        408 | 500..=599 | 200..=299 if write => OutcomeUnknown,
+        408 if write => OutcomeUnknown,
+        400..=499 => Unavailable,
+        _ if write => OutcomeUnknown,
         _ => Unavailable,
     }
 }

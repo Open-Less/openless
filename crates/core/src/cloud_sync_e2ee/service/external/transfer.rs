@@ -373,21 +373,19 @@ impl EncryptedSyncService {
             .write(proposal.expected.as_deref(), &bytes)
             .await
         {
-            Ok(()) | Err(StoreError::OutcomeUnknown) | Err(StoreError::Conflict) => {}
-            Err(
-                failure @ (StoreError::Unauthorized
-                | StoreError::Invalid
-                | StoreError::TooLarge
-                | StoreError::Unsafe),
-            ) if !recovering || proposal.uncommitted => {
+            Ok(()) | Err(StoreError::OutcomeUnknown) => {}
+            Err(failure) => {
                 // A proven refusal of this dispatch says nothing about an
                 // earlier uncertain attempt. Never clear such a receipt.
-                let mut rejected = proposal.clone();
-                rejected.uncommitted = true;
-                self.0.local.write(&id, "pending", rejected).await?;
-                return Err(transport_error(failure));
+                if !recovering || proposal.uncommitted {
+                    let mut rejected = proposal.clone();
+                    rejected.uncommitted = true;
+                    self.0.local.write(&id, "pending", rejected).await?;
+                }
+                if failure != StoreError::Conflict {
+                    return Err(transport_error(failure));
+                }
             }
-            Err(failure) => return Err(transport_error(failure)),
         }
         let Read::Found {
             version,

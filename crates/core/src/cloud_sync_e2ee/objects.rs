@@ -25,6 +25,8 @@ pub(super) enum Read {
 pub(super) trait Objects: Send + Sync {
     fn identity(&self) -> &str;
     fn read<'a>(&'a self, known: Option<&'a str>) -> BoxFuture<'a, Result<Read, StoreError>>;
+    /// Report OutcomeUnknown whenever a request could have committed. All other
+    /// errors guarantee this dispatch was refused or never left the client.
     fn write<'a>(
         &'a self,
         expected: Option<&'a str>,
