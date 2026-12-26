@@ -57,6 +57,11 @@ const conf = JSON.parse(readFileSync(join(DESKTOP_ROOT, 'tauri.conf.json'), 'utf
 const nsisHooks = resolve(DESKTOP_ROOT, conf.bundle.windows.nsis.installerHooks);
 assert.equal(nsisHooks, join(WINDOWS_ROOT, 'nsis', 'openless-ime-hooks.nsh'));
 assert.ok(existsSync(nsisHooks), `Missing NSIS installer hooks: ${nsisHooks}`);
+const hooks = readFileSync(nsisHooks, 'utf8');
+const preinstall = hooks.match(/!macro NSIS_HOOK_PREINSTALL\b([\s\S]*?)!macroend/)?.[1] ?? '';
+assert.match(preinstall, /OPENLESS_IME_APPLY preflight[\s\S]*OPENLESS_IME_STAGE_AND_REPLACE/);
+assert.match(hooks, /GetTempFileName \$R8 "\$COMMONFILES64"/);
+assert.doesNotMatch(hooks, /ExecWait[^\r\n]*?'"\$INSTDIR/);
 
 const wixFragments = (conf.bundle.windows.wix.fragmentPaths ?? []).map((entry) =>
   resolve(DESKTOP_ROOT, entry),
@@ -158,6 +163,7 @@ function captureDryRun(fn) {
 }
 
 const checkPlan = captureDryRun(() => checkWindows({ dryRun: true }));
+assert.match(checkPlan, /OpenLessImeSetup\.exe"? preflight /);
 assert.match(checkPlan, /test --locked --package openless-windows --lib/);
 assert.match(checkPlan, /test --locked --package openless-desktop --bin openless -- --test-threads=1/);
 assert.match(checkPlan, /--manifest-path crates\/adapters-desktop\/Cargo\.toml/);

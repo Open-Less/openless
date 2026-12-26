@@ -301,6 +301,7 @@ for (const file of [
   'platforms/windows/ime/src/ime_registration_core.h',
   'platforms/windows/ime/tests/ime_registration_core_test.cpp',
   'platforms/windows/ime/src/setup_main.cpp',
+  'platforms/windows/nsis/openless-ime-hooks.nsh',
 ]) {
   const impact = computeImpact({ changedFiles: [file], graph: activeGraph });
   assert.equal(impact.contracts, true, file);

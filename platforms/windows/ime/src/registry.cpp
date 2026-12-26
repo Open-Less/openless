@@ -1,5 +1,6 @@
 #include "registry.h"
 
+#include <aclapi.h>
 #include <msctf.h>
 #include <strsafe.h>
 #include <winver.h>
@@ -594,6 +595,87 @@ HRESULT UnregisterOpenLessTextService(HINSTANCE module) {
 #ifdef OPENLESS_IME_SETUP
 namespace {
 
+// A machine COM registration stays active after the installer exits. A valid
+// DLL in a user-replaceable directory is therefore not a safe installation.
+class MachinePrincipals {
+public:
+  MachinePrincipals() {
+    DWORD size = sizeof(trusted_installer_);
+    wchar_t domain[128]{};
+    DWORD count = ARRAYSIZE(domain);
+    SID_NAME_USE use{};
+    resolved_ = LookupAccountNameW(nullptr, L"NT SERVICE\\TrustedInstaller",
+                                    trusted_installer_, &size, domain, &count, &use) != FALSE;
+  }
+
+  bool trusted(PSID sid) const {
+    return sid && IsValidSid(sid) &&
+           (IsWellKnownSid(sid, WinBuiltinAdministratorsSid) ||
+            IsWellKnownSid(sid, WinLocalSystemSid) ||
+            (resolved_ && EqualSid(sid, const_cast<BYTE *>(trusted_installer_))));
+  }
+
+private:
+  alignas(DWORD) BYTE trusted_installer_[SECURITY_MAX_SID_SIZE]{};
+  bool resolved_ = false;
+};
+
+bool HasMachineControl(HANDLE handle, DWORD changes, const MachinePrincipals &principals) {
+  PSECURITY_DESCRIPTOR descriptor = nullptr;
+  PSID owner = nullptr;
+  PACL dacl = nullptr;
+  const DWORD status = GetSecurityInfo(handle, SE_FILE_OBJECT,
+      OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION, &owner, nullptr, &dacl, nullptr,
+      &descriptor);
+  if (status != ERROR_SUCCESS) return false;
+  bool secure = principals.trusted(owner) && dacl && IsValidAcl(dacl);
+  for (DWORD i = 0; secure && i < dacl->AceCount; ++i) {
+    void *raw = nullptr;
+    if (!GetAce(dacl, i, &raw)) { secure = false; break; }
+    const auto *header = static_cast<ACE_HEADER *>(raw);
+    if ((header->AceFlags & INHERIT_ONLY_ACE) || header->AceType == ACCESS_DENIED_ACE_TYPE) continue;
+    // Unknown allow forms cannot establish machine-only ownership.
+    if (header->AceType != ACCESS_ALLOWED_ACE_TYPE) { secure = false; break; }
+    auto *ace = static_cast<ACCESS_ALLOWED_ACE *>(raw);
+    if (ace->Mask & changes) secure = principals.trusted(&ace->SidStart);
+  }
+  LocalFree(descriptor);
+  return secure;
+}
+
+HRESULT CheckMachinePath(const std::wstring &dll, bool preflight,
+                         const MachinePrincipals &principals) {
+  const std::wstring drive = dll.substr(0, 3);
+  if (GetDriveTypeW(drive.c_str()) != DRIVE_FIXED) return E_ACCESSDENIED;
+  // Check from the drive down so an existing junction is never traversed.
+  for (size_t end = 3;; end = dll.find(L'\\', end + 1)) {
+    const bool leaf = end == std::wstring::npos;
+    const std::wstring part = dll.substr(0, end);
+    ScopedFile file(CreateFileW(part.c_str(), READ_CONTROL | FILE_READ_ATTRIBUTES,
+        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING,
+        FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, nullptr));
+    if (!file.valid()) {
+      const DWORD error = GetLastError();
+      if (preflight && IsNotFound(error)) return S_OK;
+      return HRESULT_FROM_WIN32(error);
+    }
+    BY_HANDLE_FILE_INFORMATION info{};
+    if (!GetFileInformationByHandle(file.get(), &info)) return HRESULT_FROM_WIN32(GetLastError());
+    const bool directory = (info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0;
+    if (directory == leaf || (info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT)) {
+      return E_ACCESSDENIED;
+    }
+    DWORD changes = GENERIC_WRITE | GENERIC_ALL | WRITE_DAC | WRITE_OWNER | DELETE |
+                    FILE_WRITE_ATTRIBUTES | FILE_WRITE_EA;
+    // Shared volume roots normally permit users to create their own folders.
+    // Within a package tree only machine principals may add files or children.
+    if (directory) changes |= FILE_DELETE_CHILD;
+    if (part != drive) changes |= FILE_WRITE_DATA | FILE_APPEND_DATA;
+    if (!HasMachineControl(file.get(), changes, principals)) return E_ACCESSDENIED;
+    if (leaf) return S_OK;
+  }
+}
+
 // Only Windows Installer needs to carry an undo record across processes.
 // Keep it in the machine view, scoped to this ProductCode and this boot.
 // AppSearch properties and the install directory are not trusted storage.
@@ -682,6 +764,18 @@ HRESULT ApplyOpenLessSetup(const wchar_t *action, const wchar_t *root, const wch
   Win32RegistrationPorts ports;
   const bool install = command == L"install";
   const bool uninstall = command == L"uninstall";
+  const bool preflight = command == L"preflight";
+  if (install || preflight) {
+    std::wstring norm_root, norm_x64, norm_x86;
+    if (!openless::ime_reg::ValidateInstallPaths(root, x64, x86, ports, norm_root, norm_x64,
+                                                 norm_x86)) {
+      return E_INVALIDARG;
+    }
+    const MachinePrincipals principals;
+    HRESULT hr = CheckMachinePath(norm_x64, preflight, principals);
+    if (SUCCEEDED(hr)) hr = CheckMachinePath(norm_x86, preflight, principals);
+    if (FAILED(hr) || preflight) return hr;
+  }
   if (msi_product) {
     std::wstring path;
     HRESULT hr = JournalPath(msi_product, path);

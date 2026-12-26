@@ -531,5 +531,13 @@ export function checkWindows({
     { cwd: REPO_ROOT, env: cargoEnv, dryRun, title: 'Run Windows audio COM lifecycle tests' },
   );
 
-  buildWindowsImeDlls({ dryRun, env: cargoEnv });
+  const { OPENLESS_IME_SETUP_EXE: setup } = buildWindowsImeDlls({ dryRun, env: cargoEnv });
+  const root = join(env.ProgramW6432 || env.ProgramFiles || 'C:\\Program Files', 'OpenLess');
+  runCommand(setup, [
+    'preflight', root,
+    join(root, 'windows-ime', 'x64', 'OpenLessIme-check.dll'),
+    join(root, 'windows-ime', 'x86', 'OpenLessIme-check.dll'),
+  ], {
+    cwd: REPO_ROOT, env: cargoEnv, dryRun, title: 'Check the machine IME path without registering a service',
+  });
 }

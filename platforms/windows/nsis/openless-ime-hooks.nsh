@@ -16,16 +16,6 @@
   ${EndIf}
 !macroend
 
-!macro NSIS_HOOK_PREINSTALL
-  ${IfNot} ${RunningX64}
-    DetailPrint "OpenLess requires 64-bit Windows"
-    Abort
-  ${EndIf}
-  !insertmacro OPENLESS_IME_STAGE_AND_REPLACE "x64" "OPENLESS_IME_DLL_X64"
-  !insertmacro OPENLESS_IME_STAGE_AND_REPLACE "x86" "OPENLESS_IME_DLL_X86"
-  SetOutPath "$INSTDIR"
-!macroend
-
 ; Both installer and uninstaller carry their own helper. Never execute a
 ; previous install, a registry path or a file supplied by the installing user.
 !macro OPENLESS_IME_APPLY ACTION
@@ -45,12 +35,26 @@
   ${EndIf}
   ${If} $R9 != 0
     DetailPrint "OpenLess TSF ${ACTION} failed with exit code $R9"
+    ${If} $R9 == 5
+      DetailPrint "Choose a local folder managed by administrators, such as Program Files."
+    ${EndIf}
     Pop $R9
     Pop $R8
     Abort
   ${EndIf}
   Pop $R9
   Pop $R8
+!macroend
+
+!macro NSIS_HOOK_PREINSTALL
+  ${IfNot} ${RunningX64}
+    DetailPrint "OpenLess requires 64-bit Windows"
+    Abort
+  ${EndIf}
+  !insertmacro OPENLESS_IME_APPLY preflight
+  !insertmacro OPENLESS_IME_STAGE_AND_REPLACE "x64" "OPENLESS_IME_DLL_X64"
+  !insertmacro OPENLESS_IME_STAGE_AND_REPLACE "x86" "OPENLESS_IME_DLL_X86"
+  SetOutPath "$INSTDIR"
 !macroend
 
 !macro NSIS_HOOK_POSTINSTALL
