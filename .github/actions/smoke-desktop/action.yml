@@ -118,10 +118,10 @@ runs:
         else:
             raise AssertionError(f'Expected bottom-centered capsule {expected} on {width}x{height}, saw {seen}')
         PY
-        capture guide
+        capture initial
         import -window root -resize '1200x900>' "$RUNNER_TEMP/native-capsule.png"
-        /usr/bin/python3 - <<'PY'
-        import pyatspi, time
+        /usr/bin/python3 - "$window" "$RUNNER_TEMP/native-guide.png" <<'PY'
+        import pyatspi, subprocess, sys, time
         desktop = pyatspi.Registry.getDesktop(0)
         def find(root):
             for child in root:
@@ -134,6 +134,7 @@ runs:
             action = find(desktop)
             if action is not None:
                 print('AT-SPI', action.getRoleName(), action.name)
+                subprocess.run(['import', '-window', sys.argv[1], '-resize', '1200x900>', sys.argv[2]], check=True)
                 assert action.queryAction().doAction(0)
                 break
             time.sleep(0.25)
@@ -148,13 +149,13 @@ runs:
         control get_capsule_snapshot '{}'
         control sherpa_engine_status '{}'
         xdotool windowactivate --sync "$window"
-        for step in history:ctrl+2 dialog:ctrl+3,ctrl+n styles:Escape,ctrl+4 automatic-styles:ctrl+6 translation:ctrl+8 usage:ctrl+u settings:ctrl+comma; do
+        for step in history:ctrl+2 dictionary:ctrl+3 dialog:ctrl+n styles:Escape,ctrl+4 marketplace:ctrl+5 automatic-styles:ctrl+6 corrections:ctrl+7 translation:ctrl+8 quick-notes:ctrl+9 usage:ctrl+u settings:ctrl+comma; do
           IFS=, read -ra keys <<<"${step#*:}"
           xdotool key --delay 90 "${keys[@]}"
           sleep 0.5
           capture "${step%%:*}"
         done
-        for page in "shortcuts:shortcuts" "models:models"; do
+        for page in "shortcuts:shortcuts" "models:models" "cloud:cloud services"; do
           xdotool key --delay 80 ctrl+k
           xdotool type --delay 25 "${page#*:}"
           xdotool key Return
@@ -184,7 +185,7 @@ runs:
         xdotool windowactivate --sync "$window"
         xdotool windowsize "$window" 990 760
         sleep 1
-        for step in automatic-styles:ctrl+6 usage:ctrl+u history:ctrl+2 settings:ctrl+comma; do
+        for step in overview:ctrl+1 automatic-styles:ctrl+6 usage:ctrl+u history:ctrl+2 dictionary:ctrl+3 styles:ctrl+4 marketplace:ctrl+5 corrections:ctrl+7 translation:ctrl+8 quick-notes:ctrl+9 settings:ctrl+comma; do
           xdotool key --delay 80 "${step#*:}"
           sleep 0.65
           capture "zh-${step%%:*}"

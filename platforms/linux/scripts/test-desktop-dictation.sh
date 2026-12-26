@@ -31,7 +31,7 @@ cleanup() {
     if [[ -n "$evidence" && -n "${main:-}" ]]; then
       import -window "$main" "$evidence/native-history-failure.png" || true
     fi
-    grep -E '\[text-target\]|\[insert-diagnostics\]' app.log 2>/dev/null | tail -24 || true
+    grep -E '\[text-target\]|\[insert-diagnostics\]' app.log 2>/dev/null | tail -48 || true
     if [[ -f focus.log ]]; then tail -10 focus.log; fi
     grep -E "WARN|invalid|\[hotkey\]" app.log 2>/dev/null | tail -18 || true
     for f in editor app.log editor.log status.json history.json access.json keyring.log sysbus.log login1.log; do

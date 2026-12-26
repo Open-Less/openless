@@ -67,6 +67,7 @@ struct NativeTarget {
 impl TextAccess {
     pub(crate) fn note_x11_grab(&self, press_id: u64) {
         let mut current = self.target.lock().unwrap();
+        log::debug!("[text-target] grab start field={}", current.is_some());
         if let Some(target) = current.as_mut() {
             if target.blurred.is_none_or(|at| at.elapsed() <= GRAB_RETURN_LIMIT) {
                 target.grab = Some(KeyboardGrab::Held(press_id));
@@ -79,6 +80,7 @@ impl TextAccess {
         // The WM sees switches even if the other client has no AT-SPI
         // support. A return to the same editor needs a fresh capture.
         if current.as_ref().is_some_and(NativeTarget::grab_active) {
+            log::debug!("[text-target] active window changed during grab");
             revoke(&mut current);
             self.focus_changed.notify_all();
         }
@@ -88,6 +90,7 @@ impl TextAccess {
         let mut current = self.target.lock().unwrap();
         if let Some(target) = current.as_mut() {
             if matches!(target.grab, Some(KeyboardGrab::Held(id)) if id == press_id) {
+                log::debug!("[text-target] grab released blurred={}", target.blurred.is_some());
                 target.grab = Some(KeyboardGrab::Released(Instant::now()));
                 self.focus_changed.notify_all();
             }
@@ -166,6 +169,7 @@ impl TextAccess {
                     if detail == "defunct" && focused == 1 {
                         let mut current = target.lock().unwrap();
                         if current.as_ref().is_some_and(same) {
+                            log::debug!("[text-target] field defunct");
                             revoke(&mut current);
                             focus_changed.notify_all();
                         }
@@ -178,6 +182,7 @@ impl TextAccess {
                         let mut current = target.lock().unwrap();
                         if let Some(entry) = current.as_mut().filter(|item| same(item)) {
                             if focused == 0 {
+                                log::debug!("[text-target] field blurred grab={}", entry.grab_active());
                                 // Revoke every outstanding capability immediately.
                                 // Only the insertion path can revalidate the same
                                 // field after our own keyboard grab.
@@ -190,6 +195,7 @@ impl TextAccess {
                                 return true;
                             }
                             if entry.grab_return_pending() {
+                                log::debug!("[text-target] revalidated same field after grab");
                                 entry.alive = Arc::new(AtomicBool::new(true));
                                 entry.blurred = None;
                                 if matches!(entry.grab, Some(KeyboardGrab::Released(_))) {
@@ -202,6 +208,12 @@ impl TextAccess {
                         if focused != 1 {
                             return true;
                         }
+                        log::debug!(
+                            "[text-target] new focus previous={} same={} grab={}",
+                            current.is_some(),
+                            current.as_ref().is_some_and(same),
+                            current.as_ref().is_some_and(NativeTarget::grab_active)
+                        );
                         revoke(&mut current);
                         focus_changed.notify_all();
                     }
@@ -218,6 +230,7 @@ impl TextAccess {
                         return true;
                     };
                     if owned_process(pid, gui_pid) {
+                        log::debug!("[text-target] focus belonged to the application");
                         return true;
                     }
                     let program = std::fs::read_link(format!("/proc/{pid}/exe"))
@@ -248,6 +261,7 @@ impl TextAccess {
                     candidate.editable = candidate.validate_mode(false).is_ok();
                     let mut current = target.lock().unwrap();
                     if candidate.ensure_live().is_ok() {
+                        log::debug!("[text-target] focus candidate editable={}", candidate.editable);
                         *current = Some(candidate);
                         focus_changed.notify_all();
                     }
@@ -366,7 +380,15 @@ impl TextAccess {
                     }),
                 ).unwrap();
                 current.as_ref().filter(|t| Arc::ptr_eq(&t.field, field)
-                    && t.alive.load(Ordering::Acquire)).cloned().ok_or_else(changed)?
+                    && t.alive.load(Ordering::Acquire)).cloned().ok_or_else(|| {
+                        log::debug!(
+                            "[text-target] frozen field unavailable current={} same={} pending={}",
+                            current.is_some(),
+                            current.as_ref().is_some_and(|live| Arc::ptr_eq(&live.field, field)),
+                            current.as_ref().is_some_and(NativeTarget::grab_return_pending)
+                        );
+                        changed()
+                    })?
             };
             let read = target.validate().and_then(|_| target.position()).and_then(|position| {
                 if position.selection.is_some() { return Err(unavailable()); }
