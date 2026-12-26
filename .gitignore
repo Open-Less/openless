@@ -47,6 +47,9 @@ blob-report/
 
 # Android 真机调试产物（日志 / 截图 / adb 导出 / 数据备份 / 临时还原目录）
 diagnostics/
+!/apps/desktop/src/diagnostics/
+/apps/desktop/src/diagnostics/*
+!/apps/desktop/src/diagnostics/*.rs
 android-logs/
 test-captures/
 extracted/

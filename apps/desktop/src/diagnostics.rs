@@ -1,6 +1,10 @@
 use log::{Level, LevelFilter, Log, Metadata, Record};
 use parking_lot::Mutex;
 use std::{collections::VecDeque, io::Write, path::Path, sync::OnceLock};
+
+#[cfg(any(windows, test))]
+mod pipe;
+
 const LIMIT: usize = 320;
 struct Diagnostics {
     terminal: env_logger::Logger,
@@ -33,7 +37,12 @@ impl Log for Diagnostics {
 }
 pub fn init() -> anyhow::Result<()> {
     let logger = LOGGER.get_or_init(|| Diagnostics {
-        terminal: env_logger::Builder::from_default_env().build(),
+        terminal: {
+            let mut builder = env_logger::Builder::from_default_env();
+            #[cfg(windows)]
+            pipe::configure(&mut builder);
+            builder.build()
+        },
         recent: Default::default(),
     });
     log::set_logger(logger).map_err(|e| anyhow::anyhow!("{e}"))?;
@@ -53,6 +62,10 @@ pub fn export(path: &Path) -> anyhow::Result<()> {
         std::env::consts::ARCH
     )?;
     writeln!(file, "Startup (µs) {:?}", openless_ui::startup::times())?;
+    #[cfg(windows)]
+    if let Some(skipped) = pipe::dropped() {
+        writeln!(file, "Stderr pipe skipped {skipped} log records")?;
+    }
     if let Some(logger) = LOGGER.get() {
         let snapshot = logger.recent.lock().clone();
         for entry in snapshot {
