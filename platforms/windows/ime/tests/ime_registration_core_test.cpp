@@ -26,7 +26,7 @@ struct FakeFile {
 };
 
 enum class WriteFault { None, BeforeOwner, AfterOwnerBeforeMetadata, AfterMetadata };
-enum class DeleteFault { None, BeforeDelete, AfterDelete };
+enum class DeleteFault { None, BeforeDelete, AfterMetadata, AfterDelete };
 
 struct FakePorts final : Ports {
   std::map<View, ComState> com;
@@ -112,6 +112,10 @@ struct FakePorts final : Ports {
     const DeleteFault fault = delete_fault.count(view) ? delete_fault[view] : DeleteFault::None;
     delete_fault[view] = DeleteFault::None;
     if (fault == DeleteFault::BeforeDelete) return delete_fault_hr;
+    if (fault == DeleteFault::AfterMetadata) {
+      com.at(view).threading_model.clear();
+      return delete_fault_hr;
+    }
     com.erase(view);
     if (on_after_delete) on_after_delete(view);
     return fault == DeleteFault::AfterDelete ? delete_fault_hr : kOk;
@@ -727,6 +731,18 @@ void TestRepairFailuresAndUninstallRollback() {
     assert(p.paths_equal(p.com[View::X86].server_path, kNewX86));
     assert(p.paths_equal(p.com[View::X64].server_path, kNewX64));
     assert(p.tip_profile_present && p.tip_register_calls == 1);
+  }
+
+  // A failed subtree removal can leave the owner path but lose ThreadingModel.
+  {
+    FakePorts p;
+    p.AddFile(kNewX64, 1, View::X64);
+    p.com[View::X64] = MakeComState(kNewX64);
+    p.com[View::X64].threading_model = L"Both";
+    p.delete_fault[View::X64] = DeleteFault::AfterMetadata;
+    const auto r = UninstallPair(kRoot, kNewX64, kNewX86, p);
+    assert(r.primary_hr == kErrGenFailure && !r.rollback_failed());
+    assert(p.com.at(View::X64).threading_model == L"Both");
   }
 
   // 2c) UninstallPair: concurrent foreign winner on x86 after delete is preserved while x64 + TIP recover.

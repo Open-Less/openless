@@ -309,17 +309,13 @@ inline ValidDllStatus CheckViewValidOwner(View view, const Ports &ports) {
 }
 
 inline int32_t RestoreViewForRepair(View view, std::wstring_view expected_path,
-                                    const ComState &previous, bool installer, bool is_uninstall,
-                                    Ports &ports) {
+                                    const ComState &previous, bool installer, Ports &ports) {
   const OwnerCheck owner = ports.check_owner(view, expected_path, installer);
   if (owner == OwnerCheck::Uncertain) return kErrAccessDenied;
   if (owner == OwnerCheck::NotOwned) return kOk; // Preserve concurrent foreign winner.
-  if (owner == OwnerCheck::Owned) {
-    if (is_uninstall) return kOk;
-    return previous.exists ? ports.write_com(view, previous) : ports.delete_com(view);
-  }
-  // OwnerCheck::Absent: restore previous owner if one existed before this operation.
-  return previous.exists ? ports.write_com(view, previous) : kOk;
+  // A surviving path does not prove that the rest of the key survived.
+  if (previous.exists) return ports.write_com(view, previous);
+  return owner == OwnerCheck::Owned ? ports.delete_com(view) : kOk;
 }
 
 // Retires only the exact superseded owner under this install directory after commit.
@@ -354,8 +350,7 @@ inline int32_t RepairViews(const std::vector<InstallTarget> &targets,
     if (hr != kOk && rollback_hr == kOk) rollback_hr = hr;
   };
   for (size_t i = attempted_count; i-- > 0;) {
-    record(RestoreViewForRepair(targets[i].view, targets[i].norm_dll, previous[i], installer,
-                                is_uninstall, ports));
+    record(RestoreViewForRepair(targets[i].view, targets[i].norm_dll, previous[i], installer, ports));
   }
   if (!attempted_tip) return rollback_hr;
 
