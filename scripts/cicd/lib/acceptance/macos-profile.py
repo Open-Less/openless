@@ -68,23 +68,21 @@ def verify_preserved(db, fixture):
 
 @contextmanager
 def test_keychain(executable, home, upgrade):
-    if os.environ.get("RUNNER_ENVIRONMENT") != "github-hosted" or not __debug__:
-        raise RuntimeError("this check requires a disposable hosted Mac and Python assertions")
     folder = home / "Library/Keychains"
     folder.mkdir(parents=True, exist_ok=True)
-    keychain = folder / "openless-qa.keychain-db"
+    keychain = folder / f"openless-qa-{secrets.token_hex(8)}.keychain-db"
     password = secrets.token_hex(32)
     marker = secrets.token_hex(24)
     account = ["-a", "credentials.v2", "-s", "com.openless.app"]
     tool = "/usr/bin/security"
 
     def security(*args, optional=False):
-        result = subprocess.run([tool, *args], env=dict(os.environ, HOME=str(home)),
-                                capture_output=True, text=True, timeout=15)
+        result = subprocess.run([tool, *args], capture_output=True, text=True, timeout=15)
         if result.returncode:
             if optional:
                 return ""
-            raise RuntimeError(f"temporary keychain {args[0]} failed ({result.returncode})")
+            detail = result.stderr.strip() if args[0] == "default-keychain" else ""
+            raise RuntimeError(f"temporary keychain {args[0]} failed ({result.returncode}) {detail}")
         return result.stdout.strip().strip('"')
 
     def verify():
@@ -111,12 +109,10 @@ def test_keychain(executable, home, upgrade):
         security("delete-keychain", keychain)
 
 
-def launch(executable, home, database):
-    env = dict(os.environ, HOME=str(home))
+def launch(executable, log, database):
     assert not ENDPOINT.exists(), "unexpected existing single-instance endpoint"
-    log = home / "launch.log"
     with log.open("wb") as stderr:
-        process = subprocess.Popen([executable], env=env, stdout=subprocess.DEVNULL, stderr=stderr)
+        process = subprocess.Popen([executable], stdout=subprocess.DEVNULL, stderr=stderr)
     try:
         deadline = time.monotonic() + 35
         while True:
@@ -131,7 +127,7 @@ def launch(executable, home, database):
         owner = ENDPOINT.stat().st_ino
         time.sleep(2)
         for _ in range(5):
-            subprocess.run([executable, "--cancel-dictation"], env=env, check=True, timeout=10)
+            subprocess.run([executable, "--cancel-dictation"], check=True, timeout=10)
             assert process.poll() is None, "the owning process exited during intent transfer"
             assert ENDPOINT.stat().st_ino == owner, "intent replaced the owning instance"
     finally:
@@ -145,15 +141,20 @@ def launch(executable, home, database):
 
 
 def main(executable, root):
-    assert __debug__, "acceptance requires Python assertions"
+    if os.environ.get("RUNNER_ENVIRONMENT") != "github-hosted" or not __debug__:
+        raise RuntimeError("this check requires a disposable hosted Mac and Python assertions")
+    # Security.framework uses the login session's home for its user domain.
+    # Keep that home intact and start each case without any OpenLess profile.
+    home = Path.home()
+    data = home / "Library/Application Support/OpenLess"
+    assert not (home / ".openless").exists(), "this login already contains legacy OpenLess files"
     for profile in ("fresh", "beta2"):
-        home = root / profile
-        home.mkdir(mode=0o700)
-        database = home / "Library/Application Support/OpenLess/openless.sqlite3"
+        assert not os.path.lexists(data), "this login already contains OpenLess data"
+        database = data / "openless.sqlite3"
         fixture = seed(database) if profile == "beta2" else None
         with test_keychain(executable, home, bool(fixture)) as verify_credentials:
             for turn in range(2):
-                launch(executable, home, database)
+                launch(executable, root / f"{profile}-{turn}.log", database)
                 verify_credentials()
                 with closing(sqlite3.connect(database.as_uri() + "?mode=ro", uri=True)) as db:
                     assert db.execute("PRAGMA integrity_check").fetchone() == ("ok",)
@@ -164,6 +165,7 @@ def main(executable, root):
         if fixture:
             print("PASS: synthetic Beta.2 history, preferences, dictionary and recording preserved")
             print("PASS: isolated macOS Keychain migration removed the retired ASR selection and retained the synthetic credential")
+        data.rename(root / profile)
 
 
 if __name__ == "__main__":
