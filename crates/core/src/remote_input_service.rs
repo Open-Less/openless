@@ -471,7 +471,7 @@ impl RemoteInputService {
             .load_paired_browsers()
             .await
             .map_err(|e| public_remote_error(&e))?;
-        let now = chrono::Utc::now().timestamp();
+        let now = jiff::Timestamp::now().as_second();
         paired.retain(|entry| {
             entry.expires_at > now && entry.expires_at <= now + BROWSER_PAIRING_LIFETIME_SECS
         });
@@ -614,7 +614,7 @@ impl RemoteInputService {
             .map(SecretValue::expose_secret)
             .filter(|value| value.len() == 64 && value.bytes().all(|b| b.is_ascii_hexdigit()))
             .map(|token| sha256_bytes(token.as_bytes()));
-        let now_unix = chrono::Utc::now().timestamp();
+        let now_unix = jiff::Timestamp::now().as_second();
         {
             let mut state = self.lock_state();
             if !state.running {

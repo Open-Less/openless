@@ -166,7 +166,7 @@ async fn assistant_http_loop_round_trips_time_and_calculation_before_final_answe
         ) -> BoxFuture<'_, Result<AssistantContextResult, BackendError>> {
             Box::pin(async move {
                 assert!(matches!(query, AssistantContextQuery::CurrentTime));
-                let now = chrono::Local::now().to_rfc3339();
+                let now = crate::timestamps::now_local_text();
                 Ok(AssistantContextResult::Available {
                     data: json!({"iso":now}),
                     source: "test-live-system-clock".into(),
@@ -222,9 +222,9 @@ async fn assistant_http_loop_round_trips_time_and_calculation_before_final_answe
                     let time: Value =
                         serde_json::from_str(results[0]["content"].as_str().unwrap()).unwrap();
                     let parsed =
-                        chrono::DateTime::parse_from_rfc3339(time["data"]["iso"].as_str().unwrap())
+                        crate::timestamps::parse_timestamp(time["data"]["iso"].as_str().unwrap())
                             .unwrap();
-                    assert!((chrono::Utc::now().timestamp() - parsed.timestamp()).abs() <= 5);
+                    assert!((jiff::Timestamp::now().as_second() - parsed.as_second()).abs() <= 5);
                     json!({"choices":[{"delta":{"tool_calls":[{"index":0,"id":"calc-1","function":{"name":"calculator","arguments":"{\"expression\":\"0.1+0.2\"}"}}]},"finish_reason":"tool_calls"}]})
                 }
                 _ => {

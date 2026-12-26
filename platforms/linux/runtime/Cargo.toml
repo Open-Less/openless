@@ -16,7 +16,6 @@ openless-sherpa-engine = { path = "../../../crates/sherpa-engine", optional = tr
 openless-ask-host = { path = "../../../crates/ask-host", features = ["attachments"] }
 serde_json = "1"
 base64 = "0.23.1"
-chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 parking_lot = "0.12"
 tempfile = "3"
 anyhow = "1"

@@ -146,7 +146,7 @@ impl TextPolisher for SharedCloudTextPolisher {
                     provider.set_usage_observer(Arc::new(move |id, usage| {
                         let record = crate::usage_ledger::UsageRecord {
                             id,
-                            occurred_at_ms: chrono::Utc::now().timestamp_millis(),
+                            occurred_at_ms: jiff::Timestamp::now().as_millisecond(),
                             kind: crate::usage_ledger::ServiceKind::Llm,
                             purpose,
                             outcome: crate::usage_ledger::ServiceOutcome::Unknown,

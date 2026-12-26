@@ -139,7 +139,7 @@ impl Save {
                 data["dismissed"] = (!finished).into();
                 if self.mark {
                     let id = MANIFEST["id"].as_str().unwrap_or("desktop-guide");
-                    data["tutorials"][id] = json!({"revision":MANIFEST["revision"],"appVersion":env!("CARGO_PKG_VERSION"),"skipped":!finished,"completedAt":chrono::Utc::now().to_rfc3339()});
+                    data["tutorials"][id] = json!({"revision":MANIFEST["revision"],"appVersion":env!("CARGO_PKG_VERSION"),"skipped":!finished,"completedAt":openless_core::timestamps::now_utc_text()});
                 }
             }
             data["guideProgress"] = progress;

@@ -43,16 +43,16 @@ impl GithubIdentity for MarketplaceService {
             if flow.verification_uri != "https://github.com/login/device" {
                 return Err(error("invalid_response"));
             }
-            let expires = chrono::Utc::now()
-                .checked_add_signed(chrono::Duration::seconds(
+            let expires = jiff::Timestamp::now()
+                .checked_add(jiff::SignedDuration::from_secs(
                     i64::try_from(flow.expires_in_secs).map_err(|_| error("invalid_response"))?,
                 ))
-                .ok_or_else(|| error("invalid_response"))?;
+                .map_err(|_| error("invalid_response"))?;
             Ok(EncryptedSyncSignIn {
                 authorization_session_id: flow.flow_id,
                 user_code: flow.user_code,
                 verification_uri: flow.verification_uri,
-                expires_at: expires.to_rfc3339(),
+                expires_at: crate::timestamps::utc_text(expires),
                 interval_seconds: flow.interval_secs,
             })
         })

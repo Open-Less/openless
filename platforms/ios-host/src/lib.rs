@@ -2980,7 +2980,7 @@ mod tests {
                 json!({ "phrase": format!("词条测试Term{i}") }),
             ));
         }
-        let now_rfc3339 = chrono::Utc::now().to_rfc3339();
+        let now_rfc3339 = openless_core::timestamps::now_utc_text();
         for i in 0..150 {
             let entry = openless_core::types::DictationSession {
                 id: uuid::Uuid::new_v4().to_string(),

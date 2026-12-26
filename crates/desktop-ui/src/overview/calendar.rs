@@ -45,11 +45,22 @@ fn month_captions(code: &str) -> [SharedString; 12] {
     .map(SharedString::new_static)
 }
 
+fn format_heatmap_date(date: Date, lang_code: &str) -> String {
+    date.strftime(match lang_code {
+        "zh-CN" | "zh-TW" | "ja" => "%Y年%-m月%-d日",
+        "ko" => "%Y년 %-m월 %-d일",
+        "fr" | "es" => "%d/%m/%Y",
+        "de" => "%d.%m.%Y",
+        _ => "%b %-d, %Y",
+    })
+    .to_string()
+}
+
 /// Isolated GPUI entity for the 53x7 annual activity heatmap canvas.
 /// Hovering cells notifies only this entity (and `HoverOverlay`) without rebuilding
 /// the cached `SidebarView` or `OverviewUpperView`.
 pub(crate) struct CalendarHeatmap {
-    heat: Arc<Vec<(NaiveDate, u32)>>,
+    heat: Arc<Vec<(Date, u32)>>,
     peak: u32,
     lang: Language,
     p: Palette,
@@ -64,7 +75,7 @@ pub(crate) struct CalendarHeatmap {
 
 impl CalendarHeatmap {
     pub(crate) fn new(
-        heat: Arc<Vec<(NaiveDate, u32)>>,
+        heat: Arc<Vec<(Date, u32)>>,
         peak: u32,
         lang: Language,
         p: Palette,
@@ -88,7 +99,7 @@ impl CalendarHeatmap {
 
     pub(crate) fn sync(
         &mut self,
-        heat: &Arc<Vec<(NaiveDate, u32)>>,
+        heat: &Arc<Vec<(Date, u32)>>,
         peak: u32,
         lang: Language,
         p: Palette,
@@ -127,13 +138,7 @@ impl CalendarHeatmap {
             return Some((id.clone(), text.clone()));
         }
         let (date, count) = self.heat.get(index)?;
-        let time = date.format(match self.lang.code {
-            "zh-CN" | "zh-TW" | "ja" => "%Y年%-m月%-d日",
-            "ko" => "%Y년 %-m월 %-d일",
-            "fr" | "es" => "%d/%m/%Y",
-            "de" => "%d.%m.%Y",
-            _ => "%b %-d, %Y",
-        });
+        let time = format_heatmap_date(*date, self.lang.code);
         let id: SharedString = format!("heat-{index}").into();
         let text: SharedString = format!(
             "{} · {}",
@@ -238,7 +243,7 @@ impl Render for CalendarHeatmap {
                     return;
                 }
                 let current = s.focused.or(s.hovered).unwrap_or_else(|| {
-                    let today = Local::now().date_naive();
+                    let today = ZonedDateTime::now().date();
                     s.heat
                         .iter()
                         .position(|(day, _)| *day == today)
@@ -391,5 +396,23 @@ impl Workspace {
         style.size.width = Some(relative(1.).into());
         style.min_size.height = Some(px(0.).into());
         AnyView::from(view).cached(style).into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn heatmap_date_preserves_multilingual_formats() {
+        let date = Date::new(2026, 1, 5).unwrap();
+        assert_eq!(format_heatmap_date(date, "zh-CN"), "2026年1月5日");
+        assert_eq!(format_heatmap_date(date, "zh-TW"), "2026年1月5日");
+        assert_eq!(format_heatmap_date(date, "ja"), "2026年1月5日");
+        assert_eq!(format_heatmap_date(date, "ko"), "2026년 1월 5일");
+        assert_eq!(format_heatmap_date(date, "fr"), "05/01/2026");
+        assert_eq!(format_heatmap_date(date, "es"), "05/01/2026");
+        assert_eq!(format_heatmap_date(date, "de"), "05.01.2026");
+        assert_eq!(format_heatmap_date(date, "en"), "Jan 5, 2026");
     }
 }

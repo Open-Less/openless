@@ -816,7 +816,7 @@ fn backend_with_config_and_engine(
 fn history_session(id: &str) -> DictationSession {
     DictationSession {
         id: id.to_string(),
-        created_at: chrono::Utc::now().to_rfc3339(),
+        created_at: crate::timestamps::now_utc_text(),
         source: crate::types::HistorySource::Voice,
         raw_transcript: "raw".to_string(),
         asr_transcript: None,
@@ -1306,7 +1306,7 @@ fn history_learning_fixture(backend: &OpenLessBackend, text: &str) -> DictationS
     backend.set_preferences(prefs).unwrap();
     let entry: DictationSession = serde_json::from_value(serde_json::json!({
         "id": uuid::Uuid::new_v4().to_string(),
-        "createdAt": backend.clock.now_utc().to_rfc3339(),
+        "createdAt": crate::timestamps::utc_text(backend.clock.now_utc()),
         "source": "voice", "rawTranscript": text, "finalText": text,
         "mode": "light", "insertStatus": "copiedFallback"
     }))

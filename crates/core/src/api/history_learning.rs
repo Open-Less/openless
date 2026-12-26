@@ -1,6 +1,5 @@
 //! Explicit user feedback, separate from external control observation.
 use super::*;
-use chrono::Datelike;
 use serde::Serialize;
 
 #[derive(Clone, Serialize)]
@@ -71,7 +70,7 @@ impl OpenLessBackend {
             return Err(failure("learningPermissionOff"));
         }
         let mut state = self.history_learning.lock().map_err(storage)?;
-        let now = self.clock.now_utc().timestamp_millis();
+        let now = crate::timestamps::epoch_millis(self.clock.now_utc());
         state
             .tokens
             .retain(|_, feedback| feedback.source.expires_at_ms > now);
@@ -165,7 +164,7 @@ impl OpenLessBackend {
                             .clone().ok_or_else(|| failure("learningStoreFailed"))?;
                         result.expression_recorded = profile.record(
                             uuid::Uuid::parse_str(&entry.id).map_err(|_| invalid())?,
-                            self.clock.today_local().num_days_from_ce(), signal).map_err(storage)?;
+                            crate::timestamps::learning_day(self.clock.today_local()), signal).map_err(storage)?;
                     }
                 }
             }
@@ -179,7 +178,7 @@ impl OpenLessBackend {
         feedback: &Feedback,
         entry: &DictationSession,
     ) -> Result<(), BackendError> {
-        if feedback.source.expires_at_ms <= self.clock.now_utc().timestamp_millis()
+        if feedback.source.expires_at_ms <= crate::timestamps::epoch_millis(self.clock.now_utc())
             || feedback.generation != self.edit_observation_generation.load(Ordering::Acquire)
             || !eligible(entry)
             || entry.final_text != feedback.source.original_text

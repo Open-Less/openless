@@ -1135,35 +1135,10 @@ impl Workspace {
         true
     }
     pub(crate) fn history_stamp(&self, r: &DictationSession) -> String {
-        use chrono::{Datelike, Local};
         let Some(time) = local_time(r) else {
             return r.created_at.clone();
         };
-        let today = Local::now().date_naive();
-        let clock = time
-            .format(if self.lang.code == "en" {
-                "%I:%M %p"
-            } else {
-                "%H:%M"
-            })
-            .to_string();
-        if time.date_naive() == today {
-            return clock;
-        }
-        let year = time.year() != today.year();
-        let pattern = match (self.lang.code, year) {
-            ("en", true) => "%-m/%-d/%Y,",
-            ("en", false) => "%-m/%-d,",
-            ("de", true) => "%-d.%-m.%Y,",
-            ("de", false) => "%-d.%-m.,",
-            ("fr" | "es", true) => "%d/%m/%Y",
-            ("fr" | "es", false) => "%d/%m",
-            ("ko", true) => "%Y. %-m. %-d.",
-            ("ko", false) => "%-m. %-d.",
-            (_, true) => "%Y/%-m/%-d",
-            (_, false) => "%-m/%-d",
-        };
-        format!("{} {clock}", time.format(pattern))
+        format_history_stamp(&time, jiff::ZonedDateTime::now().date(), self.lang.code)
     }
     pub(crate) fn history_style(&self, r: &DictationSession) -> SharedString {
         let pack = r
@@ -1181,5 +1156,100 @@ impl Workspace {
             HistorySource::VoiceEdit => self.t("history.voiceEdit"),
             _ => style,
         }
+    }
+}
+
+fn format_history_stamp(
+    time: &jiff::ZonedDateTime,
+    today: jiff::civil::Date,
+    lang: &str,
+) -> String {
+    let clock = time
+        .strftime(if lang == "en" { "%I:%M %p" } else { "%H:%M" })
+        .to_string();
+    if time.date() == today {
+        return clock;
+    }
+    let different_year = time.year() != today.year();
+    let pattern = match (lang, different_year) {
+        ("en", true) => "%-m/%-d/%Y,",
+        ("en", false) => "%-m/%-d,",
+        ("de", true) => "%-d.%-m.%Y,",
+        ("de", false) => "%-d.%-m.,",
+        ("fr" | "es", true) => "%d/%m/%Y",
+        ("fr" | "es", false) => "%d/%m",
+        ("ko", true) => "%Y. %-m. %-d.",
+        ("ko", false) => "%-m. %-d.",
+        (_, true) => "%Y/%-m/%-d",
+        (_, false) => "%-m/%-d",
+    };
+    format!("{} {clock}", time.strftime(pattern))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use jiff::{civil::Date, tz::TimeZone};
+
+    #[test]
+    fn history_stamp_preserves_multilingual_same_day_year_and_cross_year_formats() {
+        let midnight = Date::new(2026, 3, 1)
+            .unwrap()
+            .at(0, 5, 0, 0)
+            .to_zoned_datetime(TimeZone::UTC)
+            .unwrap();
+        let today = Date::new(2026, 3, 1).unwrap();
+        assert_eq!(format_history_stamp(&midnight, today, "en"), "12:05 AM");
+        assert_eq!(format_history_stamp(&midnight, today, "zh-CN"), "00:05");
+
+        let same_year = Date::new(2026, 1, 5)
+            .unwrap()
+            .at(14, 9, 0, 0)
+            .to_zoned_datetime(TimeZone::UTC)
+            .unwrap();
+        assert_eq!(
+            format_history_stamp(&same_year, today, "en"),
+            "1/5, 02:09 PM"
+        );
+        assert_eq!(format_history_stamp(&same_year, today, "de"), "5.1., 14:09");
+        assert_eq!(format_history_stamp(&same_year, today, "fr"), "05/01 14:09");
+        assert_eq!(format_history_stamp(&same_year, today, "es"), "05/01 14:09");
+        assert_eq!(format_history_stamp(&same_year, today, "ko"), "1. 5. 14:09");
+        assert_eq!(
+            format_history_stamp(&same_year, today, "zh-CN"),
+            "1/5 14:09"
+        );
+        assert_eq!(format_history_stamp(&same_year, today, "ja"), "1/5 14:09");
+
+        let prior_year = Date::new(2025, 12, 31)
+            .unwrap()
+            .at(23, 59, 0, 0)
+            .to_zoned_datetime(TimeZone::UTC)
+            .unwrap();
+        let new_year = Date::new(2026, 1, 1).unwrap();
+        assert_eq!(
+            format_history_stamp(&prior_year, new_year, "en"),
+            "12/31/2025, 11:59 PM"
+        );
+        assert_eq!(
+            format_history_stamp(&prior_year, new_year, "de"),
+            "31.12.2025, 23:59"
+        );
+        assert_eq!(
+            format_history_stamp(&prior_year, new_year, "fr"),
+            "31/12/2025 23:59"
+        );
+        assert_eq!(
+            format_history_stamp(&prior_year, new_year, "es"),
+            "31/12/2025 23:59"
+        );
+        assert_eq!(
+            format_history_stamp(&prior_year, new_year, "ko"),
+            "2025. 12. 31. 23:59"
+        );
+        assert_eq!(
+            format_history_stamp(&prior_year, new_year, "zh-CN"),
+            "2025/12/31 23:59"
+        );
     }
 }

@@ -69,7 +69,7 @@ fn legacy_selection_history_keeps_the_full_original_separate_from_the_result() {
         "字".repeat(9000),
         "尾".repeat(9000)
     );
-    let mut row = session("legacy-selection", chrono::Utc::now().to_rfc3339());
+    let mut row = session("legacy-selection", crate::timestamps::now_utc_text());
     row.source = HistorySource::SelectionPolish;
     row.raw_transcript = original.clone();
     row.final_text = "existing result".into();
@@ -98,7 +98,7 @@ fn legacy_selection_history_keeps_the_full_original_separate_from_the_result() {
 fn legacy_quick_note_history_survives_read_and_append() {
     let temp = Temp::new("legacy-history");
     let mut legacy =
-        serde_json::to_value(session("legacy", chrono::Utc::now().to_rfc3339())).unwrap();
+        serde_json::to_value(session("legacy", crate::timestamps::now_utc_text())).unwrap();
     legacy["source"] = "quick_note".into();
     temp.write("history.json", &serde_json::to_vec(&vec![legacy]).unwrap());
     let store = temp.store();
@@ -108,7 +108,7 @@ fn legacy_quick_note_history_survives_read_and_append() {
         "reading must not delete the legacy evidence"
     );
     store
-        .append_with_retention(session("new", chrono::Utc::now().to_rfc3339()), 0, None)
+        .append_with_retention(session("new", crate::timestamps::now_utc_text()), 0, None)
         .unwrap();
     let entries = store.list().unwrap();
     assert_eq!(entries.len(), 2);
@@ -122,14 +122,16 @@ fn legacy_quick_note_history_survives_read_and_append() {
 fn append_orders_caps_and_filters_retention() {
     let temp = Temp::new("cap");
     let store = temp.store();
-    let old = (chrono::Utc::now() - chrono::Duration::days(30)).to_rfc3339();
+    let old = crate::timestamps::utc_text(
+        jiff::Timestamp::now() - jiff::SignedDuration::from_hours(30 * 24),
+    );
     store
         .append_with_retention(session("old", old), 0, None)
         .unwrap();
     for index in 0..7 {
         store
             .append_with_retention(
-                session(&format!("new-{index}"), chrono::Utc::now().to_rfc3339()),
+                session(&format!("new-{index}"), crate::timestamps::now_utc_text()),
                 7,
                 Some(5),
             )
@@ -145,16 +147,18 @@ fn append_orders_caps_and_filters_retention() {
 fn retention_follows_the_injected_clock_instead_of_the_wall_clock() {
     let temp = Temp::new("clock");
     let store = temp.store();
-    let fixed = chrono::DateTime::parse_from_rfc3339("2026-08-28T12:34:56+00:00")
-        .unwrap()
-        .with_timezone(&chrono::Utc);
+    let fixed = crate::timestamps::parse_timestamp("2026-08-28T12:34:56+00:00").unwrap();
     store.attach_clock(Arc::new(crate::testing::FixedClock::new(
         fixed,
-        fixed.date_naive(),
+        jiff::tz::Offset::UTC.to_datetime(fixed).date(),
     )));
 
     store
-        .append_with_retention(session("kept", fixed.to_rfc3339()), 30, Some(20))
+        .append_with_retention(
+            session("kept", crate::timestamps::utc_text(fixed)),
+            30,
+            Some(20),
+        )
         .unwrap();
     assert_eq!(
         store.list().unwrap().len(),
@@ -167,7 +171,7 @@ fn retention_follows_the_injected_clock_instead_of_the_wall_clock() {
         "the polish context window reads the same clock"
     );
 
-    let stale = (fixed - chrono::Duration::days(31)).to_rfc3339();
+    let stale = crate::timestamps::utc_text(fixed - jiff::SignedDuration::from_hours(31 * 24));
     store
         .append_with_retention(session("stale", stale), 30, None)
         .unwrap();
@@ -184,7 +188,7 @@ fn retention_follows_the_injected_clock_instead_of_the_wall_clock() {
 fn update_delete_clear_and_recent_queries_are_stable() {
     let temp = Temp::new("update");
     let store = temp.store();
-    let mut entry = session("one", chrono::Utc::now().to_rfc3339());
+    let mut entry = session("one", crate::timestamps::now_utc_text());
     store.append_with_retention(entry.clone(), 0, None).unwrap();
     assert_eq!(store.recent_within_minutes(5).unwrap(), vec![entry.clone()]);
     entry.final_text = "updated".into();
@@ -201,7 +205,7 @@ fn update_delete_clear_and_recent_queries_are_stable() {
 fn quick_notes_survive_ordinary_history_cap() {
     let temp = Temp::new("quick-note-cap");
     let store = temp.store();
-    let mut note = session("quick", chrono::Utc::now().to_rfc3339());
+    let mut note = session("quick", crate::timestamps::now_utc_text());
     note.source = HistorySource::QuickNote;
     store.append_with_retention(note, 1, Some(5)).unwrap();
     for index in 0..8 {
@@ -209,7 +213,7 @@ fn quick_notes_survive_ordinary_history_cap() {
             .append_with_retention(
                 session(
                     &format!("ordinary-{index}"),
-                    chrono::Utc::now().to_rfc3339(),
+                    crate::timestamps::now_utc_text(),
                 ),
                 1,
                 Some(5),
@@ -233,12 +237,12 @@ fn clearing_ordinary_history_preserves_quick_notes() {
     let store = temp.store();
     store
         .append_with_retention(
-            session("ordinary", chrono::Utc::now().to_rfc3339()),
+            session("ordinary", crate::timestamps::now_utc_text()),
             0,
             None,
         )
         .unwrap();
-    let mut note = session("quick", chrono::Utc::now().to_rfc3339());
+    let mut note = session("quick", crate::timestamps::now_utc_text());
     note.source = HistorySource::QuickNote;
     store.append_with_retention(note, 0, None).unwrap();
     store.clear().unwrap();
@@ -251,10 +255,10 @@ fn clearing_ordinary_history_preserves_quick_notes() {
 fn upsert_preserves_an_existing_archived_audio_flag_when_update_omits_it() {
     let temp = Temp::new("audio-flag");
     let store = temp.store();
-    let mut original = session("audio", chrono::Utc::now().to_rfc3339());
+    let mut original = session("audio", crate::timestamps::now_utc_text());
     original.has_audio_recording = Some(true);
     store.append_with_retention(original, 0, None).unwrap();
-    let mut replacement = session("audio", chrono::Utc::now().to_rfc3339());
+    let mut replacement = session("audio", crate::timestamps::now_utc_text());
     replacement.has_audio_recording = None;
     store.upsert_with_retention(replacement, 0, None).unwrap();
     assert_eq!(store.list().unwrap()[0].has_audio_recording, Some(true));
@@ -324,7 +328,7 @@ fn archive_history_references_stores_live_images_keeps_deleted_placeholders_and_
     assert!(stored_path.is_file());
 
     let store = HistoryStore::at_data_dir(&data_dir);
-    let mut entry = session(&session_id, chrono::Utc::now().to_rfc3339());
+    let mut entry = session(&session_id, crate::timestamps::now_utc_text());
     entry.references = archived;
     store.append_with_retention(entry, 0, None).unwrap();
 

@@ -702,7 +702,7 @@ mod tests {
     fn history_entry(id: &str, source: HistorySource) -> DictationSession {
         DictationSession {
             id: id.to_string(),
-            created_at: chrono::Utc::now().to_rfc3339(),
+            created_at: crate::timestamps::now_utc_text(),
             source,
             raw_transcript: "raw".into(),
             asr_transcript: None,

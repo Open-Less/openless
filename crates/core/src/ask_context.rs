@@ -1,6 +1,6 @@
 //! Model-only context for the standalone Ask window. Not used by dictation or legacy Q&A.
 
-use chrono::{DateTime, FixedOffset, SecondsFormat, Utc};
+use jiff::{Timestamp, ZonedDateTime};
 use serde::Serialize;
 use uuid::Uuid;
 
@@ -96,7 +96,7 @@ impl DesktopApps {
 #[derive(Clone)]
 pub struct InvocationContext {
     pub invocation_id: Uuid,
-    pub captured_at: DateTime<Utc>,
+    pub captured_at: Timestamp,
     pub foreground_app: Option<AppMetadata>,
     pub desktop_apps: Option<DesktopApps>,
 }
@@ -187,11 +187,16 @@ pub trait ContextProvider: Send + Sync {
 
 impl TurnContext {
     pub fn build(
-        local_now: DateTime<FixedOffset>,
+        local_now: &ZonedDateTime,
         authorization: ContextAuthorization,
         invocation: Option<&InvocationContext>,
     ) -> Self {
-        let now = local_now.to_rfc3339_opts(SecondsFormat::Millis, false);
+        let now = format!(
+            "{:.3}",
+            local_now
+                .timestamp()
+                .display_with_offset(local_now.offset())
+        );
         let mut facts = vec![ContextFact {
             source: FactSource::DeviceClock,
             as_of: now.clone(),
@@ -232,9 +237,7 @@ impl TurnContext {
                         source: FactSource::ExternalInvocation {
                             invocation_id: invocation.invocation_id,
                         },
-                        as_of: invocation
-                            .captured_at
-                            .to_rfc3339_opts(SecondsFormat::Millis, true),
+                        as_of: format!("{:.3}", invocation.captured_at),
                         value,
                     }),
                     None => unavailable.push(UnavailableFact {
@@ -267,19 +270,22 @@ mod tests {
 
     #[test]
     fn context_checks_grants_and_preserves_distinct_capture_and_clock_times() {
-        let local_now = DateTime::parse_from_rfc3339("2026-11-20T09:00:00-07:00").unwrap();
+        let local_now = "2026-11-20T09:00:00-07:00[-07:00]"
+            .parse::<ZonedDateTime>()
+            .unwrap();
         let capture = InvocationContext {
             invocation_id: Uuid::new_v4(),
-            captured_at: Utc::now(),
+            captured_at: Timestamp::now(),
             foreground_app: AppMetadata::new("Editor", Some("example.editor")),
             desktop_apps: None,
         };
-        let denied = TurnContext::build(local_now, ContextAuthorization::default(), Some(&capture));
+        let denied =
+            TurnContext::build(&local_now, ContextAuthorization::default(), Some(&capture));
         assert!(!serde_json::to_string(&denied.dynamic)
             .unwrap()
             .contains("Editor"));
         let allowed = TurnContext::build(
-            local_now,
+            &local_now,
             ContextAuthorization {
                 app_metadata: true,
                 usage: true,
@@ -294,9 +300,7 @@ mod tests {
         );
         assert_eq!(
             dynamic["facts"][1]["asOf"],
-            capture
-                .captured_at
-                .to_rfc3339_opts(SecondsFormat::Millis, true)
+            format!("{:.3}", capture.captured_at)
         );
         assert_eq!(dynamic["unavailable"][1]["reason"], "no_amount_data");
         assert_eq!(dynamic["unavailable"][2]["reason"], "unknown");

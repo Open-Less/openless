@@ -575,7 +575,7 @@ fn persist_history(
     let preferences = backend.get_preferences();
     let session = DictationSession {
         id: id.to_string(),
-        created_at: chrono::Utc::now().to_rfc3339(),
+        created_at: openless_core::timestamps::now_utc_text(),
         source: HistorySource::VoiceEdit,
         raw_transcript: original.to_string(),
         asr_transcript: None,

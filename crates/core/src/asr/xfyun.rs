@@ -681,7 +681,7 @@ impl AudioConsumer for XfyunStreamingASR {
 }
 
 fn connect_url_at(endpoint: &str, credentials: &XfyunCredentials) -> String {
-    let ts = chrono::Utc::now().timestamp().to_string();
+    let ts = jiff::Timestamp::now().as_second().to_string();
     let signa = compute_signa(&credentials.app_id, &credentials.api_key, &ts);
     let mut url = url::Url::parse(endpoint).expect("endpoint parses");
     url.query_pairs_mut()

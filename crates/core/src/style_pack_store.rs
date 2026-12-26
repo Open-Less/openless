@@ -385,7 +385,7 @@ impl StylePackStore {
                 pack.kind = StylePackKind::Imported;
                 pack.active = false;
                 pack.enabled = true;
-                let now = chrono::Utc::now().to_rfc3339();
+                let now = crate::timestamps::now_utc_text();
                 pack.created_at = Some(now.clone());
                 pack.updated_at = Some(now);
                 pack.version = normalized_version(&pack.version);
@@ -447,7 +447,7 @@ impl StylePackStore {
                 slot.tags = normalized_tags(&incoming.tags);
                 slot.recommended_model = normalized_optional(incoming.recommended_model);
                 slot.compatible_app_version = normalized_optional(incoming.compatible_app_version);
-                slot.updated_at = Some(chrono::Utc::now().to_rfc3339());
+                slot.updated_at = Some(crate::timestamps::now_utc_text());
                 let updated = slot.clone();
                 self.persist_locked(&live, &packs)?;
                 *live = packs;
@@ -512,7 +512,7 @@ impl StylePackStore {
                 next[index].icon_path = new_path
                     .as_ref()
                     .map(|path| path.to_string_lossy().into_owned());
-                next[index].updated_at = Some(chrono::Utc::now().to_rfc3339());
+                next[index].updated_at = Some(crate::timestamps::now_utc_text());
                 if let Err(error) = self.persist_locked(&packs, &next) {
                     if error.code != BackendErrorCode::OutcomeUnknown {
                         if let Some(path) = new_path {
@@ -609,7 +609,7 @@ impl StylePackStore {
                     .ok_or_else(|| not_found(id))?;
                 slot.origin_pack_id = normalized_optional(origin_pack_id);
                 slot.origin_author_login = normalized_optional(origin_author_login);
-                slot.updated_at = Some(chrono::Utc::now().to_rfc3339());
+                slot.updated_at = Some(crate::timestamps::now_utc_text());
                 let updated = slot.clone();
                 self.persist_locked(&live, &packs)?;
                 *live = packs;
@@ -630,7 +630,7 @@ impl StylePackStore {
                     .position(|pack| pack.id == id)
                     .ok_or_else(|| not_found(id))?;
                 packs[index].enabled = enabled;
-                packs[index].updated_at = Some(chrono::Utc::now().to_rfc3339());
+                packs[index].updated_at = Some(crate::timestamps::now_utc_text());
                 ensure_at_least_one_enabled(&mut packs);
                 let updated = packs[index].clone();
                 self.persist_locked(&live, &packs)?;
@@ -669,7 +669,7 @@ impl StylePackStore {
                 reset.active = existing.active;
                 reset.enabled = existing.enabled;
                 reset.created_at = existing.created_at.clone();
-                reset.updated_at = Some(chrono::Utc::now().to_rfc3339());
+                reset.updated_at = Some(crate::timestamps::now_utc_text());
                 packs[index] = reset.clone();
                 self.persist_locked(&live, &packs)?;
                 *live = packs;
@@ -767,7 +767,7 @@ impl StylePackStore {
             }
             (None, _) => None,
         };
-        let now = chrono::Utc::now().to_rfc3339();
+        let now = crate::timestamps::now_utc_text();
         let pack = StylePack {
             id: pack_id,
             name: required_text(&manifest.name, "style pack name")?,
@@ -971,7 +971,7 @@ pub fn migrate_style_packs_from_preferences(
                 changed = true;
             }
             if pack.created_at.is_none() {
-                pack.created_at = Some(chrono::Utc::now().to_rfc3339());
+                pack.created_at = Some(crate::timestamps::now_utc_text());
                 changed = true;
             }
             if pack.base_mode != builtin.base_mode {
@@ -985,7 +985,7 @@ pub fn migrate_style_packs_from_preferences(
                 pack.version = version.into();
             }
             pack.enabled = preferences.enabled_modes.contains(&pack.base_mode);
-            let now = chrono::Utc::now().to_rfc3339();
+            let now = crate::timestamps::now_utc_text();
             pack.created_at = Some(now.clone());
             pack.updated_at = Some(now);
             packs.push(pack);
@@ -1034,7 +1034,7 @@ fn reconcile_builtin_packs(packs: &mut Vec<StylePack>) -> bool {
                     } else {
                         upgrade_shipped_builtin_metadata(local, &builtin);
                     }
-                    local.updated_at = Some(chrono::Utc::now().to_rfc3339());
+                    local.updated_at = Some(crate::timestamps::now_utc_text());
                     changed = true;
                 }
             }
@@ -1056,7 +1056,7 @@ fn ensure_at_least_one_enabled(packs: &mut [StylePack]) -> bool {
         .or_else(|| (!packs.is_empty()).then_some(0));
     if let Some(pack) = index.and_then(|index| packs.get_mut(index)) {
         pack.enabled = true;
-        pack.updated_at = Some(chrono::Utc::now().to_rfc3339());
+        pack.updated_at = Some(crate::timestamps::now_utc_text());
         return true;
     }
     false

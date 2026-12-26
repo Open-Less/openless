@@ -109,7 +109,7 @@ impl EncryptedSyncService {
                 .await?;
             runtime.baseline = Some(baseline);
             runtime.settings.last_generation = Some(captured.generation.as_str().into());
-            runtime.settings.last_success = Some(chrono::Utc::now().to_rfc3339());
+            runtime.settings.last_success = Some(crate::timestamps::now_utc_text());
             self.save_settings(runtime).await?;
             return Ok(());
         }

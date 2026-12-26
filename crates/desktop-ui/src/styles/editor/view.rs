@@ -580,12 +580,8 @@ impl Workspace {
         let updated = pack
             .updated_at
             .as_deref()
-            .and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok())
-            .map(|date| {
-                date.with_timezone(&chrono::Local)
-                    .format("%Y-%m-%d %H:%M")
-                    .to_string()
-            })
+            .and_then(openless_core::timestamps::local_timestamp)
+            .map(|date| date.strftime("%Y-%m-%d %H:%M").to_string())
             .unwrap_or_else(|| pack.updated_at.clone().unwrap_or_else(|| "—".into()));
         col()
             .gap(dp(10.))

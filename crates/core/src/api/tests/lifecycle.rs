@@ -260,7 +260,7 @@ fn asr_usage_counts_local_and_cloud_dictations_and_the_latest_kind() {
     let backend = backend_with_dictation_engine(data_dir.clone(), Arc::new(FakeEngine));
     assert_eq!(backend.asr_usage().unwrap(), AsrUsage::default());
 
-    let start = backend.clock.now_utc() - chrono::Duration::days(1);
+    let start = backend.clock.now_utc() - jiff::SignedDuration::from_hours(24);
     let entries = [
         ("a", 0, Some("volcengine")),
         ("b", 1, Some("sherpa-onnx-local")),
@@ -270,7 +270,8 @@ fn asr_usage_counts_local_and_cloud_dictations_and_the_latest_kind() {
     ];
     for (id, offset_minutes, provider) in entries {
         let mut entry = history_session(id);
-        entry.created_at = (start + chrono::Duration::minutes(offset_minutes)).to_rfc3339();
+        entry.created_at =
+            crate::timestamps::utc_text(start + jiff::SignedDuration::from_mins(offset_minutes));
         entry.asr_provider = provider.map(Into::into);
         // Fixed timestamps determine ordering. Age-based retention is tested separately.
         backend.append_history(entry, 0, None).unwrap();
@@ -295,7 +296,7 @@ fn asr_usage_ignores_entries_without_a_successful_recognition() {
     ));
     let backend = backend_with_dictation_engine(data_dir.clone(), Arc::new(FakeEngine));
 
-    let start = backend.clock.now_utc() - chrono::Duration::days(1);
+    let start = backend.clock.now_utc() - jiff::SignedDuration::from_hours(24);
     let entries = [
         ("completed-local", 0, "sherpa-onnx-local", None),
         ("recording-draft", 1, "volcengine", Some("recording")),
@@ -323,7 +324,8 @@ fn asr_usage_ignores_entries_without_a_successful_recognition() {
     ];
     for (id, offset_minutes, provider, error_code) in entries {
         let mut entry = history_session(id);
-        entry.created_at = (start + chrono::Duration::minutes(offset_minutes)).to_rfc3339();
+        entry.created_at =
+            crate::timestamps::utc_text(start + jiff::SignedDuration::from_mins(offset_minutes));
         entry.asr_provider = Some(provider.into());
         entry.error_code = error_code.map(Into::into);
         backend.append_history(entry, 0, None).unwrap();

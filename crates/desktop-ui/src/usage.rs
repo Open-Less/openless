@@ -1,6 +1,6 @@
 use crate::{overview::local_time, shell::Workspace, widgets::*};
-use chrono::{Days, Local, NaiveDate};
 use gpui::{prelude::*, *};
+use jiff::{Span, ZonedDateTime, civil::Date};
 use openless_core::{
     HistorySource,
     usage_ledger::{CacheInputAccounting, ServiceKind, ServicePurpose, UsageRecord},
@@ -109,7 +109,7 @@ struct Report {
     duration: Option<u64>,
     totals: Totals,
     missed: u64,
-    days: Vec<(NaiveDate, usize)>,
+    days: Vec<(Date, usize)>,
     models: BTreeMap<String, Totals>,
     purpose: BTreeMap<(&'static str, String), Totals>,
     calls: BTreeMap<(&'static str, String), usize>,
@@ -127,18 +127,32 @@ fn purpose(value: ServicePurpose) -> &'static str {
         ServicePurpose::Other => "ledger.other",
     }
 }
+fn build_usage_days(today: Date, period: usize) -> Vec<(Date, usize)> {
+    (0..period)
+        .rev()
+        .filter_map(|i| {
+            today
+                .checked_sub(Span::new().days(i64::try_from(i).ok()?))
+                .ok()
+        })
+        .map(|day| (day, 0))
+        .collect()
+}
+
+fn usage_day_index(today: Date, entry_day: Date, period: usize) -> Option<usize> {
+    let days_ago = usize::try_from(today.since(entry_day).ok()?.get_days()).ok()?;
+    (days_ago < period).then_some(period - 1 - days_ago)
+}
+
 impl Report {
     fn load(core: &openless_core::OpenLessBackend, period: usize) -> anyhow::Result<Self> {
-        let now = Local::now();
-        let to = now.timestamp_millis();
-        let from = to - (period as i64) * 86400000;
+        let now = ZonedDateTime::now();
+        let to = now.timestamp().as_millisecond();
+        let from = to - (period as i64) * 86_400_000;
         let mut data = Report {
             loaded_days: period,
             duration: Some(0),
-            days: (0..period)
-                .rev()
-                .map(|i| (now.date_naive() - Days::new(i as u64), 0))
-                .collect(),
+            days: build_usage_days(now.date(), period),
             ..Default::default()
         };
         for entry in core
@@ -146,17 +160,15 @@ impl Report {
             .into_iter()
             .filter(|item| item.source == HistorySource::Voice)
         {
-            let Some(date) =
-                local_time(&entry).filter(|t| (from..=to).contains(&t.timestamp_millis()))
+            let Some(date) = local_time(&entry)
+                .filter(|t| (from..=to).contains(&t.timestamp().as_millisecond()))
             else {
                 continue;
             };
-            let i = now
-                .date_naive()
-                .signed_duration_since(date.date_naive())
-                .num_days() as usize;
-            if i < period {
-                data.days[period - 1 - i].1 += 1;
+            if let Some(slot) = usage_day_index(now.date(), date.date(), period)
+                && let Some((_, count)) = data.days.get_mut(slot)
+            {
+                *count += 1;
             }
             data.duration = data
                 .duration
@@ -675,7 +687,7 @@ impl Workspace {
                             (loaded_days == 7 && d.days.len() <= 7) || matches!(i, 0 | 14 | 29)
                         })
                         .map(|(_, (day, _))| {
-                            p.numeric(day.format("%m/%d").to_string(), 11., p.muted)
+                            p.numeric(day.strftime("%m/%d").to_string(), 11., p.muted)
                         }),
                 ),
             );
@@ -787,5 +799,45 @@ impl Workspace {
             .flex_1()
             .child(left)
             .child(right)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn usage_days_cross_leap_day_and_index_safely_across_boundaries() {
+        let today = Date::new(2024, 3, 3).unwrap();
+        let days = build_usage_days(today, 7);
+        assert_eq!(days.len(), 7);
+        assert_eq!(days.first().unwrap().0, Date::new(2024, 2, 26).unwrap());
+        assert_eq!(days.last().unwrap().0, today);
+        assert!(
+            days.iter()
+                .any(|(d, _)| *d == Date::new(2024, 2, 29).unwrap())
+        );
+
+        assert_eq!(usage_day_index(today, today, 7), Some(6));
+        assert_eq!(
+            usage_day_index(today, Date::new(2024, 2, 29).unwrap(), 7),
+            Some(3)
+        );
+        assert_eq!(
+            usage_day_index(today, Date::new(2024, 2, 26).unwrap(), 7),
+            Some(0)
+        );
+        assert_eq!(
+            usage_day_index(today, Date::new(2024, 2, 25).unwrap(), 7),
+            None
+        );
+        assert_eq!(
+            usage_day_index(today, Date::new(2024, 3, 4).unwrap(), 7),
+            None
+        );
+
+        let dst_next = Date::new(2024, 3, 11).unwrap();
+        let dst_day = Date::new(2024, 3, 10).unwrap();
+        assert_eq!(usage_day_index(dst_next, dst_day, 7), Some(5));
     }
 }

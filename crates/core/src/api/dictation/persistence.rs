@@ -164,7 +164,8 @@ impl OpenLessBackend {
                 DictationOutputTarget::CloudNote | DictationOutputTarget::AskComposer
             ) && !crate::fs_ops::is_file(&marker)
             {
-                let row = recording_history_entry(&context, session_id, now.to_rfc3339());
+                let row =
+                    recording_history_entry(&context, session_id, crate::timestamps::utc_text(now));
                 match inputs.entries.upsert_with_retention(
                     row,
                     prefs.history_retention_days,
@@ -287,7 +288,7 @@ impl OpenLessBackend {
             .ok()
             .flatten()
             .map(|entry| entry.created_at)
-            .unwrap_or_else(|| self.clock.now_utc().to_rfc3339())
+            .unwrap_or_else(|| crate::timestamps::utc_text(self.clock.now_utc()))
     }
 
     pub(in crate::api) fn persist_completed_dictation(

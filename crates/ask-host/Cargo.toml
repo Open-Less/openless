@@ -12,7 +12,7 @@ attachments = ["openless-core/ask-attachments", "dep:libc", "dep:windows", "toki
 [dependencies]
 openless-core = { path = "../core" }
 anyhow = "1"
-chrono = { version = "0.4", features = ["serde"] }
+jiff.workspace = true
 futures-util = "0.3"
 parking_lot = "0.12"
 serde = { version = "1", features = ["derive"] }

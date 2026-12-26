@@ -242,7 +242,7 @@ impl EncryptedSyncService {
                         .await?;
                     runtime.baseline = Some(baseline);
                     runtime.settings.last_generation = Some(generation.as_str().into());
-                    runtime.settings.last_success = Some(chrono::Utc::now().to_rfc3339());
+                    runtime.settings.last_success = Some(crate::timestamps::now_utc_text());
                     self.save_settings(&runtime).await?;
                     return Ok(());
                 }
@@ -391,7 +391,7 @@ fn build_keep_local_upload(
             set.documents.push(doc.clone());
         }
     }
-    let deleted_at = chrono::Utc::now().to_rfc3339();
+    let deleted_at = crate::timestamps::now_utc_text();
     documents::record_missing_tombstones(set, remote_sync, &deleted_at).map_err(document_error)
 }
 
@@ -399,11 +399,10 @@ fn recommended_restore_mode(
     local_updated_at: Option<&str>,
     remote_updated_at: Option<&str>,
 ) -> RestoreMode {
-    let parse = |raw: Option<&str>| {
-        raw.and_then(|value| chrono::DateTime::parse_from_rfc3339(value).ok())
-            .map(|dt| dt.with_timezone(&chrono::Utc))
-    };
-    match (parse(local_updated_at), parse(remote_updated_at)) {
+    match (
+        local_updated_at.and_then(crate::timestamps::parse_timestamp),
+        remote_updated_at.and_then(crate::timestamps::parse_timestamp),
+    ) {
         (Some(local), Some(remote)) if local > remote => RestoreMode::KeepLocal,
         _ => RestoreMode::Replace,
     }

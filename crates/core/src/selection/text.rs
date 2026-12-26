@@ -223,7 +223,7 @@ impl SelectionServiceInner {
             capture,
             style_pack.base_mode,
             HistorySource::SelectionPolish,
-            self.resources.inputs.clock.now_utc().to_rfc3339(),
+            crate::timestamps::utc_text(self.resources.inputs.clock.now_utc()),
         );
         record.style_pack_id = Some(style_pack.id.clone());
         self.resources.inputs.entries.upsert_with_retention(
@@ -853,7 +853,7 @@ impl SelectionServiceInner {
         };
         let session = DictationSession {
             id: session_id.to_string(),
-            created_at: self.resources.inputs.clock.now_utc().to_rfc3339(),
+            created_at: crate::timestamps::utc_text(self.resources.inputs.clock.now_utc()),
             source: HistorySource::SelectionPolish,
             raw_transcript: source_text,
             asr_transcript: None,

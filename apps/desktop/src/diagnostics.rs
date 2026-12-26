@@ -19,7 +19,7 @@ impl Log for Diagnostics {
             }
             queue.push_back(format!(
                 "{} {} {} {}",
-                chrono::Utc::now().to_rfc3339(),
+                openless_core::timestamps::now_utc_text(),
                 r.level(),
                 r.module_path().unwrap_or("native"),
                 r.line().unwrap_or_default()

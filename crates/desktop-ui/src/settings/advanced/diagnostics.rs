@@ -115,7 +115,7 @@ impl Workspace {
         cx.notify()
     }
     pub(crate) fn export_diagnostics(&self, cx: &mut Context<Self>) {
-        let when = chrono::Utc::now().format("%Y%m%d-%H%M%S");
+        let when = jiff::Timestamp::now().strftime("%Y%m%d-%H%M%S");
         let platform = self.desktop.platform.clone();
         self.save_to(format!("openless-{when}.log"), cx, move |path| {
             platform.export_log(&path)

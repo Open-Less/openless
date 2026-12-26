@@ -117,7 +117,7 @@ pub(super) async fn run(
         cancellation: cancellation.clone(),
         record: UsageRecord {
             id: Uuid::new_v4(),
-            occurred_at_ms: usage.map_or(0, |u| u.clock.now_utc().timestamp_millis()),
+            occurred_at_ms: usage.map_or(0, |u| crate::timestamps::epoch_millis(u.clock.now_utc())),
             kind: ServiceKind::Llm,
             purpose: if compact {
                 ServicePurpose::Other

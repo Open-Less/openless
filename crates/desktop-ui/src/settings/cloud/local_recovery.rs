@@ -23,11 +23,8 @@ fn recovery_error_key(error: &anyhow::Error) -> String {
 }
 
 fn format_timestamp(raw: &str) -> Option<String> {
-    chrono::DateTime::parse_from_rfc3339(raw).ok().map(|dt| {
-        dt.with_timezone(&chrono::Local)
-            .format("%Y-%m-%d %H:%M")
-            .to_string()
-    })
+    openless_core::timestamps::local_timestamp(raw)
+        .map(|dt| dt.strftime("%Y-%m-%d %H:%M").to_string())
 }
 
 impl Workspace {

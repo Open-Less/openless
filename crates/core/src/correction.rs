@@ -3,7 +3,6 @@
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
-use chrono::Utc;
 use openless_domain::correction::{
     CorrectionRule, CorrectionRuleError, CorrectionRuleErrorContext, RuleSource,
 };
@@ -222,7 +221,7 @@ impl CorrectionRuleStore {
                         pattern,
                         replacement,
                         enabled: enabled.unwrap_or(true),
-                        created_at: Utc::now().to_rfc3339(),
+                        created_at: crate::timestamps::now_utc_text(),
                         source,
                         is_regex: is_regex.unwrap_or(false),
                     };

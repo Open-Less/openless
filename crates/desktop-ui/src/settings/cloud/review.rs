@@ -156,25 +156,21 @@ impl Workspace {
             (
                 RestoreMode::KeepLocal,
                 "cloudSyncE2ee.keepLocal",
-                view.local_updated_at.as_ref(),
+                view.local_updated_at.as_deref(),
                 view.local_device_os.as_ref(),
             ),
             (
                 RestoreMode::Replace,
                 "cloudSyncE2ee.replace",
-                view.remote_updated_at.as_ref(),
+                view.remote_updated_at.as_deref(),
                 view.remote_device_os.as_ref(),
             ),
             (RestoreMode::Merge, "cloudSyncE2ee.merge", None, None),
         ] {
             let selected = review.mode == mode;
             let detail = time
-                .and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok())
-                .map(|time| {
-                    time.with_timezone(&chrono::Local)
-                        .format("%Y-%m-%d %H:%M")
-                        .to_string()
-                });
+                .and_then(openless_core::timestamps::local_timestamp)
+                .map(|time| time.strftime("%Y-%m-%d %H:%M").to_string());
             contents = contents.child(
                 row()
                     .id(key)

@@ -27,7 +27,7 @@ pub async fn read_public_page(
     super::check_cancelled(&cancellation)?;
     let source = source(url.to_owned(), url.to_owned());
     Ok(PublicEvidence {
-        evidence: json!({"status":"available","source":source,"retrievedAt":chrono::Utc::now().to_rfc3339(),"excerpt":page}),
+        evidence: json!({"status":"available","source":source,"retrievedAt":crate::timestamps::now_utc_text(),"excerpt":page}),
         source,
     })
 }
@@ -144,7 +144,7 @@ fn release_evidence(value: Value, api_url: &str) -> Result<PublicEvidence, Backe
     Ok(PublicEvidence {
         evidence: json!({
             "status":"available","source":source,"apiUrl":api_url,
-            "retrievedAt":chrono::Utc::now().to_rfc3339(),"tag":tag,"prerelease":value["prerelease"],
+            "retrievedAt":crate::timestamps::now_utc_text(),"tag":tag,"prerelease":value["prerelease"],
             "publishedAt":value["published_at"],"body":value["body"].as_str().unwrap_or_default().chars().take(6000).collect::<String>(),
             "assets":projected,"assetsTruncated":projected.len() != assets.len(),
         }),

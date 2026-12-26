@@ -1862,7 +1862,7 @@ impl StandaloneQaService {
         let mut archive = self.0.deps.usage.as_ref().map(|usage| CallArchive {
             usage,
             generation: usage.recorder.generation(),
-            occurred_at_ms: usage.clock.now_utc().timestamp_millis(),
+            occurred_at_ms: crate::timestamps::epoch_millis(usage.clock.now_utc()),
             call_id,
             model: label.clone(),
             purpose,

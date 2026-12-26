@@ -46,7 +46,6 @@ impl EditObservationSink for CombinedEditObservationSink {
     }
 
     fn publish(&self, edit: crate::host_document::EditPair) -> bool {
-        use chrono::Datelike;
         if self.generation.load(Ordering::Acquire) != self.expected_generation {
             return false;
         }
@@ -61,7 +60,7 @@ impl EditObservationSink for CombinedEditObservationSink {
                 if self.generation.load(Ordering::Acquire) == self.expected_generation {
                     match profile.record_if_generation(
                         self.session_id.as_uuid(),
-                        self.clock.today_local().num_days_from_ce(),
+                        crate::timestamps::learning_day(self.clock.today_local()),
                         signal,
                         profile_generation,
                     ) {
@@ -169,7 +168,7 @@ pub(in crate::api) fn queue_pending_correction_state(
         {
             return Ok(None);
         }
-        let now = chrono::Utc::now().timestamp_millis();
+        let now = jiff::Timestamp::now().as_millisecond();
         pending.retain(|item| item.expires_at_ms > now);
         if pending
             .iter()
@@ -205,7 +204,7 @@ impl OpenLessBackend {
             .pending_corrections
             .lock()
             .expect("pending correction lock poisoned");
-        pending.retain(|item| item.expires_at_ms > chrono::Utc::now().timestamp_millis());
+        pending.retain(|item| item.expires_at_ms > jiff::Timestamp::now().as_millisecond());
         pending.clone()
     }
 
@@ -404,7 +403,7 @@ impl OpenLessBackend {
                     "learningSourceExpired",
                 ));
             }
-            if suggestion.expires_at_ms <= chrono::Utc::now().timestamp_millis() {
+            if suggestion.expires_at_ms <= jiff::Timestamp::now().as_millisecond() {
                 pending.remove(index);
                 self.events.publish(
                     None,

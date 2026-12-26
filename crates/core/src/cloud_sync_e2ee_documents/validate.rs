@@ -187,9 +187,7 @@ pub(crate) fn identifier(value: &str) -> DocumentResult<()> {
 }
 
 pub(crate) fn timestamp(value: &str) -> DocumentResult<()> {
-    let time =
-        chrono::DateTime::parse_from_rfc3339(value).map_err(|_| DocumentError::InvalidDocument)?;
-    if time.offset().local_minus_utc() != 0 {
+    if !crate::timestamps::valid_utc_timestamp(value) {
         return Err(DocumentError::InvalidDocument);
     }
     Ok(())
@@ -389,9 +387,7 @@ fn validate_document(doc: &LogicalDocument) -> DocumentResult<()> {
         DocumentKind::Activity => {
             let day: ActivityRecord = deserialize(&doc.value)?;
             identifier(&day.source_device_id)?;
-            let parsed = chrono::NaiveDate::parse_from_str(&day.date, "%Y-%m-%d")
-                .map_err(|_| DocumentError::InvalidDocument)?;
-            if parsed.format("%Y-%m-%d").to_string() != day.date || day.document_id() != doc.id {
+            if crate::timestamps::parse_day(&day.date).is_none() || day.document_id() != doc.id {
                 return Err(DocumentError::InvalidDocument);
             }
         }
@@ -875,8 +871,8 @@ fn collection_rank(kind: DocumentKind, value: &Value) -> (bool, bool, i64) {
     let created = value
         .get("createdAt")
         .and_then(Value::as_str)
-        .and_then(|text| chrono::DateTime::parse_from_rfc3339(text).ok())
-        .map(|time| time.timestamp_micros());
+        .and_then(crate::timestamps::parse_timestamp)
+        .map(crate::timestamps::epoch_micros);
     match created {
         Some(micros) if learned => (learned, false, micros),
         Some(micros) => (learned, false, micros.saturating_neg()),

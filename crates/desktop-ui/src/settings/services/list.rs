@@ -236,7 +236,7 @@ impl Workspace {
         cx.notify()
     }
     fn channel_time(&self, at: i64) -> SharedString {
-        let age = (chrono::Utc::now().timestamp() - at).max(0);
+        let age = jiff::Timestamp::now().as_second().saturating_sub(at).max(0);
         match age {
             0..60 => self.t("settings.channels.justNow"),
             60..3600 => self.lang.count("settings.channels.minutesAgo", age / 60),
@@ -498,7 +498,7 @@ impl Workspace {
                     .map(|n| format!(" · {n}\u{00A0}ms"))
                     .unwrap_or_default();
                 let when = self.channel_time(info.at);
-                let stale = chrono::Utc::now().timestamp().saturating_sub(info.at) > 86400;
+                let stale = jiff::Timestamp::now().as_second().saturating_sub(info.at) > 86400;
                 div().pt(dp(4.)).child(
                     div()
                         .id(SharedString::from(format!("channel-last-test-{id}")))

@@ -2,7 +2,6 @@
 
 use crate::web_search::{self, PageReadError, RequestPolicy, SearchProvider, WebSearchConfig};
 use crate::{CancellationToken, CredentialStore};
-use chrono::{SecondsFormat, Utc};
 use futures_util::future::{join_all, BoxFuture};
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
@@ -436,7 +435,7 @@ impl SearchRun<'_> {
 }
 
 fn timestamp() -> String {
-    Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true)
+    format!("{:.3}", jiff::Timestamp::now())
 }
 
 impl crate::ask::SearchTool for WebSearchTool {

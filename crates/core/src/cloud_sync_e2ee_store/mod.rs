@@ -184,7 +184,8 @@ impl CoreSyncStore {
                 .filter_map(|name| crate::fs_ops::metadata(self.inner.data_dir.join(name)).ok())
                 .filter_map(|meta| meta.modified().ok())
                 .max()
-                .map(|time| chrono::DateTime::<chrono::Utc>::from(time).to_rfc3339())
+                .and_then(|time| jiff::Timestamp::try_from(time).ok())
+                .map(crate::timestamps::utc_text)
         })
     }
     pub fn custom_server_origin(&self) -> Option<String> {

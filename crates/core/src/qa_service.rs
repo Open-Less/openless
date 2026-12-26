@@ -1108,7 +1108,7 @@ impl QaService {
         );
         let session = DictationSession {
             id: SessionId::new().to_string(),
-            created_at: persistence.clock.now_utc().to_rfc3339(),
+            created_at: crate::timestamps::utc_text(persistence.clock.now_utc()),
             source,
             raw_transcript: completion.raw_transcript_override.unwrap_or(question),
             asr_transcript: None,

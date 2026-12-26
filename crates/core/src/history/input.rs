@@ -64,7 +64,7 @@ impl InputHistory {
     }
 
     pub(crate) fn complete(&self, mut session: DictationSession, preferences: &UserPreferences) {
-        let date = self.clock.today_local().format("%Y-%m-%d").to_string();
+        let date = self.clock.today_local().to_string();
         let app = session.app_name.clone();
         let duration = session.duration_ms.unwrap_or_default();
         let chars = session.final_text.chars().count() as u64;

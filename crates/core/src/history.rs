@@ -284,7 +284,7 @@ impl HistoryStore {
         *self.clock.lock().expect("history clock lock") = clock;
     }
 
-    fn now_utc(&self) -> chrono::DateTime<chrono::Utc> {
+    fn now_utc(&self) -> jiff::Timestamp {
         self.clock.lock().expect("history clock lock").now_utc()
     }
 
@@ -477,8 +477,10 @@ impl HistoryStore {
             return Ok(Vec::new());
         }
         let _guard = self.lock_store()?;
-        let cutoff = self.now_utc() - chrono::Duration::minutes(i64::from(minutes));
-        let cutoff_ms = cutoff.timestamp_millis();
+        let cutoff = self
+            .now_utc()
+            .saturating_sub(jiff::SignedDuration::from_mins(i64::from(minutes)));
+        let cutoff_ms = crate::timestamps::epoch_millis(cutoff);
         // Bounded indexed read (max 32 recent turns; polish uses at most 5 turns)
         // avoids deserializing all 200 historical rows twice per dictation.
         let sessions = self.doc.load_rows(&[], |conn| {
@@ -494,8 +496,8 @@ impl HistoryStore {
         Ok(sessions
             .into_iter()
             .take_while(|session| {
-                chrono::DateTime::parse_from_rfc3339(&session.created_at)
-                    .map(|time| time.with_timezone(&chrono::Utc) >= cutoff)
+                crate::timestamps::parse_timestamp(&session.created_at)
+                    .map(|time| time >= cutoff)
                     .unwrap_or(true)
             })
             .collect())
@@ -688,7 +690,7 @@ fn write_with_retention(
     previous: Option<&DictationSession>,
     days: u32,
     max_entries: Option<u32>,
-    now: chrono::DateTime<chrono::Utc>,
+    now: jiff::Timestamp,
 ) -> Result<Vec<String>, BackendError> {
     use crate::store::history_rows;
     use openless_domain::history::Retention;
@@ -716,14 +718,14 @@ fn write_with_retention(
     let cutoff = if days == 0 {
         None
     } else {
-        now.checked_sub_days(chrono::Days::new(u64::from(days)))
+        now.checked_sub(jiff::SignedDuration::from_hours(i64::from(days) * 24))
+            .ok()
     };
     let mut removed = Vec::new();
     let mut keep_target = false;
     for row in rows {
         let expired = cutoff.is_some_and(|limit| {
-            chrono::DateTime::parse_from_rfc3339(&row.created_at)
-                .is_ok_and(|time| time.with_timezone(&chrono::Utc) < limit)
+            crate::timestamps::parse_timestamp(&row.created_at).is_some_and(|time| time < limit)
         });
         let keep = policy.keep_next(row.source, row.error_code.as_deref(), expired);
         if row.id == session.id {

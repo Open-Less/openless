@@ -48,7 +48,7 @@ async fn submitted_dictation_restore_fence_covers_final_history() {
         release: (Mutex<bool>, Condvar),
     }
     impl Clock for TerminalClock {
-        fn now_utc(&self) -> chrono::DateTime<chrono::Utc> {
+        fn now_utc(&self) -> jiff::Timestamp {
             if self.block_next.swap(false, Ordering::AcqRel) {
                 self.entered.notify_one();
                 let (lock, wake) = &self.release;
@@ -61,10 +61,12 @@ async fn submitted_dictation_restore_fence_covers_final_history() {
                     "terminal history test barrier timed out"
                 );
             }
-            chrono::Utc::now()
+            jiff::Timestamp::now()
         }
-        fn today_local(&self) -> chrono::NaiveDate {
-            chrono::Utc::now().date_naive()
+        fn today_local(&self) -> jiff::civil::Date {
+            jiff::tz::Offset::UTC
+                .to_datetime(jiff::Timestamp::now())
+                .date()
         }
     }
 

@@ -36,7 +36,7 @@ pub fn consume<T>(
                 "reference": data,
             }),
             source: "originalInputAccessibility".into(),
-            as_of: chrono::Local::now().to_rfc3339(),
+            as_of: openless_core::timestamps::now_local_text(),
         },
         None => AssistantContextResult::Unavailable {
             reason: "browserReferenceExpired".into(),

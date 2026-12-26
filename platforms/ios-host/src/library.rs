@@ -42,22 +42,16 @@ fn date_prefix(iso: &str) -> &str {
 
 #[derive(Clone, Copy)]
 enum HistoryDateBound<'a> {
-    Timestamp(chrono::DateTime<chrono::Utc>),
+    Timestamp(jiff::Timestamp),
     DayPrefix(&'a str),
 }
 
 fn parse_date_bound(raw: &str) -> HistoryDateBound<'_> {
-    if let Ok(dt) = chrono::DateTime::parse_from_rfc3339(raw) {
-        HistoryDateBound::Timestamp(dt.with_timezone(&chrono::Utc))
+    if let Some(dt) = openless_core::timestamps::parse_timestamp(raw) {
+        HistoryDateBound::Timestamp(dt)
     } else {
         HistoryDateBound::DayPrefix(date_prefix(raw))
     }
-}
-
-fn parse_entry_timestamp(raw: &str) -> Option<chrono::DateTime<chrono::Utc>> {
-    chrono::DateTime::parse_from_rfc3339(raw)
-        .ok()
-        .map(|dt| dt.with_timezone(&chrono::Utc))
 }
 
 fn validate_date_bounds(
@@ -138,7 +132,7 @@ pub fn list_history(backend: &OpenLessBackend, args: Value) -> Result<Value, Bac
             }
         }
         let day = date_prefix(&entry.created_at);
-        let entry_ts = parse_entry_timestamp(&entry.created_at);
+        let entry_ts = openless_core::timestamps::parse_timestamp(&entry.created_at);
         if let Some(from) = from_date {
             let passes = match from {
                 HistoryDateBound::Timestamp(from_ts) => entry_ts.is_some_and(|ts| ts >= from_ts),
@@ -510,7 +504,7 @@ pub fn export_keyboard_vocabulary_snapshot(
     Ok(json!({
         "phrases": phrases,
         "count": phrases.len(),
-        "updatedAt": chrono::Utc::now().to_rfc3339(),
+        "updatedAt": openless_core::timestamps::now_utc_text(),
     }))
 }
 
@@ -853,8 +847,8 @@ pub fn save_style_pack(backend: &OpenLessBackend, args: Value) -> Result<Value, 
             })
             .unwrap_or_default(),
         icon_path: None,
-        created_at: Some(chrono::Utc::now().to_rfc3339()),
-        updated_at: Some(chrono::Utc::now().to_rfc3339()),
+        created_at: Some(openless_core::timestamps::now_utc_text()),
+        updated_at: Some(openless_core::timestamps::now_utc_text()),
         enabled: args["enabled"].as_bool().unwrap_or(true),
         active: false,
         recommended_model: args["recommendedModel"]

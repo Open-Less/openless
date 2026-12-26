@@ -346,7 +346,7 @@ async fn context_reads_use_the_external_invocation_and_respect_revocation() {
     provider.record_external_app(
         key.conversation_id,
         Uuid::new_v4(),
-        chrono::Utc::now(),
+        jiff::Timestamp::now(),
         Some("Editor A"),
         None,
     );

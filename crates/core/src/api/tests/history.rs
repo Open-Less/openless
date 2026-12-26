@@ -445,14 +445,11 @@ async fn completed_dictation_persists_history_and_activity_from_the_session_snap
         Some("polished source".to_string()),
         1250,
     );
-    // FixedClock stamps history/activity; retain_with_policy still uses wall-clock
-    // Utc::now(). Keep the stamp within the last day so a 30-day retention window
-    // never prunes the just-written entry as the calendar advances.
-    use chrono::Timelike;
-    let stamp = (chrono::Utc::now() - chrono::Duration::days(1))
-        .with_nanosecond(0)
-        .expect("truncate sub-second");
-    let fixed_clock = Arc::new(crate::testing::FixedClock::new(stamp, stamp.date_naive()));
+    let stamp = crate::timestamps::parse_timestamp("2026-08-28T12:34:56Z").unwrap();
+    let fixed_clock = Arc::new(crate::testing::FixedClock::new(
+        stamp,
+        jiff::tz::Offset::UTC.to_datetime(stamp).date(),
+    ));
     let backend = OpenLessBackend::new_with_clock(
         BackendConfig {
             data_dir: data_dir.clone(),
@@ -510,7 +507,7 @@ async fn completed_dictation_persists_history_and_activity_from_the_session_snap
     assert_eq!(history.len(), 1);
     let entry = &history[0];
     assert_eq!(entry.id, session_id.to_string());
-    assert_eq!(entry.created_at, stamp.to_rfc3339());
+    assert_eq!(entry.created_at, crate::timestamps::utc_text(stamp));
     assert_eq!(entry.raw_transcript, "raw voice");
     assert_eq!(entry.final_text, "translated output");
     assert_eq!(entry.polish_source.as_deref(), Some("polished source"));
@@ -522,7 +519,10 @@ async fn completed_dictation_persists_history_and_activity_from_the_session_snap
     );
     let activity = backend.list_activity().unwrap();
     assert_eq!(activity.len(), 1);
-    assert_eq!(activity[0].date, stamp.date_naive().to_string());
+    assert_eq!(
+        activity[0].date,
+        jiff::tz::Offset::UTC.to_datetime(stamp).date().to_string()
+    );
     assert_eq!(
         activity[0].chars,
         "translated output".chars().count() as u64

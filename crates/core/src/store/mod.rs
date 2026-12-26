@@ -1065,7 +1065,9 @@ pub(crate) fn debug_write_document(
 pub fn documents_modified_at(data_dir: &Path, names: &[&str]) -> Option<String> {
     let db = Db::shared(&Scope::data_dir(data_dir)).ok()?;
     let millis = db.documents_modified_at(names)?;
-    chrono::DateTime::<chrono::Utc>::from_timestamp_millis(millis).map(|time| time.to_rfc3339())
+    jiff::Timestamp::from_millisecond(millis)
+        .ok()
+        .map(crate::timestamps::utc_text)
 }
 
 /// Reads a document payload without opening the owning store, for diagnostics

@@ -1,4 +1,4 @@
-use chrono::{Local, Utc};
+use jiff::{Timestamp, ZonedDateTime};
 use openless_core::ask::{AskCancellation, AskTurnKey};
 use openless_core::ask_context::{
     AppMetadata, ContextAuthorization, ContextProvider, DesktopApps, InvocationContext, TurnContext,
@@ -260,7 +260,7 @@ impl DesktopContext {
         &self,
         conversation_id: Uuid,
         invocation_id: Uuid,
-        captured_at: chrono::DateTime<Utc>,
+        captured_at: Timestamp,
         name: Option<&str>,
         app_id: Option<&str>,
     ) {
@@ -327,7 +327,7 @@ impl DesktopContext {
             state.next_capture += 1;
             (state.app_grant_epoch, state.next_capture)
         };
-        let captured_at = Utc::now();
+        let captured_at = Timestamp::now();
         let (foreground_app, desktop_apps) = read()?;
         Some(CapturedInvocation {
             grant_epoch,
@@ -399,7 +399,7 @@ impl ContextProvider for DesktopContext {
             .get(&conversation_id)
             .and_then(Option::as_ref)
             .map(|capture| &capture.context);
-        TurnContext::build(Local::now().fixed_offset(), state.authorization, invocation)
+        TurnContext::build(&ZonedDateTime::now(), state.authorization, invocation)
     }
 }
 
@@ -437,7 +437,8 @@ impl AssistantContextProvider for DesktopContext {
                         if let Some(text) = state.manual_references.remove(&key.conversation_id) {
                             return Ok(AssistantContextResult::Available {
                                 data: serde_json::json!({"referenceType":"untrustedUserProvidedReference", "handling":openless_core::browser_scene::BROWSER_REFERENCE_RULE, "text":text}),
-                                source: "userProvided".into(), as_of: Local::now().to_rfc3339(),
+                                source: "userProvided".into(),
+                                as_of: openless_core::timestamps::now_local_text(),
                             });
                         }
                     }
@@ -524,14 +525,14 @@ impl AssistantContextProvider for DesktopContext {
                 return Ok(AssistantContextResult::Available {
                     data: serde_json::json!({"entries":rows}),
                     source: "voiceTranscriptionHistory".into(),
-                    as_of: Local::now().to_rfc3339(),
+                    as_of: openless_core::timestamps::now_local_text(),
                 });
             }
             let state = self.state.lock();
             let Some(invocation) = state.conversations.get(&key.conversation_id) else {
                 return Ok(unavailable("askConversationUnavailable"));
             };
-            let now = Local::now().fixed_offset().to_rfc3339();
+            let now = openless_core::timestamps::now_local_text();
             Ok(match query {
                 AssistantContextQuery::CurrentTime => AssistantContextResult::Available {
                     data: serde_json::json!({ "iso8601": now }),
@@ -559,7 +560,9 @@ impl AssistantContextProvider for DesktopContext {
                             Some(app) => AssistantContextResult::Available {
                                 data: serde_json::json!({ "app": app }),
                                 source: "externalInvocation".into(),
-                                as_of: capture.context.captured_at.to_rfc3339(),
+                                as_of: openless_core::timestamps::utc_text(
+                                    capture.context.captured_at,
+                                ),
                             },
                             None => unavailable("foregroundAppUnavailable"),
                         }

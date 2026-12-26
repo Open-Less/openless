@@ -415,7 +415,7 @@ impl CoreSyncStore {
             };
 
             let quarantine_id = uuid::Uuid::new_v4().to_string();
-            let created_at = chrono::Utc::now().to_rfc3339();
+            let created_at = crate::timestamps::now_utc_text();
             let data_dir = store.inner.data_dir.clone();
             let pending_scope = pending_info.as_ref().map(|info| info.scope.clone());
             let pending_operation_id = pending_info.as_ref().map(|info| info.operation_id.clone());

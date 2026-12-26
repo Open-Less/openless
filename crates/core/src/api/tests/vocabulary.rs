@@ -878,10 +878,9 @@ fn history_expression_opt_in_is_abstract_and_once_per_session_on_feedback_day() 
     assert!(!stored.contains("今天"));
     let document: serde_json::Value = serde_json::from_str(&stored).unwrap();
     assert_eq!(document["evidence"].as_array().unwrap().len(), 1);
-    use chrono::Datelike;
     assert_eq!(
         document["evidence"][0]["day"].as_i64().unwrap(),
-        i64::from(backend.clock.today_local().num_days_from_ce())
+        i64::from(crate::timestamps::learning_day(backend.clock.today_local()))
     );
     assert!(backend.expression_profile_directions().unwrap().is_empty());
 }

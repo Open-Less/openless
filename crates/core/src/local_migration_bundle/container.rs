@@ -320,7 +320,7 @@ fn assemble_bundle(
         format_version: BUNDLE_FORMAT_VERSION,
         document_schema_version: BUNDLE_DOCUMENT_SCHEMA_VERSION,
         bundle_id,
-        created_at: chrono::Utc::now().to_rfc3339(),
+        created_at: crate::timestamps::now_utc_text(),
         producer: Producer {
             app_version: options.app_version.clone(),
         },

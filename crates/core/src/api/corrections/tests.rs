@@ -163,9 +163,9 @@ fn vocabulary_learning_config_change_invalidates_pending_and_stale_sink() {
         before: "请使用 cod".into(),
         after: " 完成任务".into(),
     };
-    let before = chrono::Utc::now().timestamp_millis();
+    let before = jiff::Timestamp::now().as_millisecond();
     assert!(sink.publish(edit.clone()));
-    let after = chrono::Utc::now().timestamp_millis();
+    let after = jiff::Timestamp::now().as_millisecond();
     let suggestion = backend.pending_corrections().pop().unwrap();
     assert!((before + 30_000..=after + 30_000).contains(&suggestion.expires_at_ms));
     let mut prefs = backend.get_preferences();

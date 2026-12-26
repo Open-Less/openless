@@ -101,8 +101,8 @@ fn rfc3339_millis(value: &Value, key: &str) -> i64 {
     value
         .get(key)
         .and_then(Value::as_str)
-        .and_then(|stamp| chrono::DateTime::parse_from_rfc3339(stamp).ok())
-        .map(|time| time.timestamp_millis())
+        .and_then(crate::timestamps::parse_timestamp)
+        .map(crate::timestamps::epoch_millis)
         .unwrap_or_default()
 }
 

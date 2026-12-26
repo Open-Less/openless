@@ -494,12 +494,8 @@ impl Workspace {
                 "cloudSyncE2ee.keyLocked"
             };
             let last_sync_line = status.last_successful_sync_at.clone().map(|stamp| {
-                let time = chrono::DateTime::parse_from_rfc3339(&stamp)
-                    .map(|dt| {
-                        dt.with_timezone(&chrono::Local)
-                            .format("%Y-%m-%d %H:%M")
-                            .to_string()
-                    })
+                let time = openless_core::timestamps::local_timestamp(&stamp)
+                    .map(|dt| dt.strftime("%Y-%m-%d %H:%M").to_string())
                     .unwrap_or(stamp);
                 p.tabular(paragraph(
                     self.lang.fmt("cloudSyncE2ee.lastSync", &[("time", time)]),

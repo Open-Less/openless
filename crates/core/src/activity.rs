@@ -3,6 +3,7 @@
 use crate::errors::{BackendError, BackendErrorCode};
 use crate::persistence::persistence_error;
 use crate::store::{DocHandle, Scope};
+use crate::timestamps::parse_day;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::{Component, Path, PathBuf};
@@ -142,7 +143,7 @@ impl ActivityStore {
         let Some(name) = name.map(str::trim).filter(|name| !name.is_empty()) else {
             return Ok(());
         };
-        if !valid_date(date) {
+        if parse_day(date).is_none() {
             return Err(persistence_error("invalid application activity date"));
         }
         let mut state = self
@@ -221,7 +222,7 @@ impl ActivityStore {
             gate_path.as_deref(),
             crate::cloud_sync_e2ee_store::gate::ChangeOrigin::User,
             || {
-                if !valid_date(date) {
+                if parse_day(date).is_none() {
                     return Err(BackendError::new(
                         BackendErrorCode::InvalidArgument,
                         "activity date must use YYYY-MM-DD",
@@ -357,7 +358,7 @@ impl ActivityStore {
         crate::cloud_sync_e2ee_store::gate::require_exclusive(path, permit)?;
         let mut days: BTreeMap<String, DayBucket> = BTreeMap::new();
         for record in records {
-            if !valid_date(&record.date) || record.source_device_id.is_empty() {
+            if parse_day(&record.date).is_none() || record.source_device_id.is_empty() {
                 return Err(persistence_error("invalid activity contribution"));
             }
             let stats = DayStats {
@@ -413,11 +414,6 @@ fn validate_apps_file(apps_file: &str) -> Result<(), BackendError> {
         ));
     }
     Ok(())
-}
-
-fn valid_date(date: &str) -> bool {
-    chrono::NaiveDate::parse_from_str(date, "%Y-%m-%d")
-        .is_ok_and(|value| value.format("%Y-%m-%d").to_string() == date)
 }
 
 #[cfg(test)]

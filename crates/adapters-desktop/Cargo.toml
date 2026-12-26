@@ -8,6 +8,7 @@ description = "Desktop host support for OpenLess"
 publish = false
 
 [dev-dependencies]
+jiff.workspace = true
 openless-adapters-storage = { path = "../adapters-storage" }
 openless-ask-host = { path = "../ask-host" }
 
@@ -16,7 +17,6 @@ openless-capsule = { path = "../capsule-core", features = ["picker"] }
 openless-core = { path = "../core" }
 anyhow = "1"
 base64 = "0.23"
-chrono = { version = "0.4", features = ["serde"] }
 futures-util = "0.3"
 getrandom = "0.4.3"
 hex = "0.4.3"

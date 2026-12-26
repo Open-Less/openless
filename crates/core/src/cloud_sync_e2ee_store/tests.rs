@@ -1093,9 +1093,9 @@ async fn activity_restore_beyond_rolling_retention_keeps_every_source_record() {
         .await
         .unwrap();
     let mut desired = before.documents.documents().clone();
-    let first = chrono::NaiveDate::from_ymd_opt(2020, 1, 1).unwrap();
+    let first = jiff::civil::date(2020, 1, 1);
     for index in 0..733 {
-        let date = (first + chrono::Days::new(index)).to_string();
+        let date = (first + jiff::Span::new().days(index)).to_string();
         set_doc(
             &mut desired,
             DocumentKind::Activity,

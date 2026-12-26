@@ -472,12 +472,12 @@ impl SelectionRuntimeAdapter for FixtureSelectionRuntime {
 
 #[derive(Debug, Clone)]
 pub struct FixedClock {
-    now_utc: chrono::DateTime<chrono::Utc>,
-    today_local: chrono::NaiveDate,
+    now_utc: jiff::Timestamp,
+    today_local: jiff::civil::Date,
 }
 
 impl FixedClock {
-    pub fn new(now_utc: chrono::DateTime<chrono::Utc>, today_local: chrono::NaiveDate) -> Self {
+    pub fn new(now_utc: jiff::Timestamp, today_local: jiff::civil::Date) -> Self {
         Self {
             now_utc,
             today_local,
@@ -486,11 +486,11 @@ impl FixedClock {
 }
 
 impl crate::config::Clock for FixedClock {
-    fn now_utc(&self) -> chrono::DateTime<chrono::Utc> {
+    fn now_utc(&self) -> jiff::Timestamp {
         self.now_utc
     }
 
-    fn today_local(&self) -> chrono::NaiveDate {
+    fn today_local(&self) -> jiff::civil::Date {
         self.today_local
     }
 }

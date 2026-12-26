@@ -11,20 +11,20 @@ use crate::ports::{DictationEngine, HostActions, TextInserter, TextPolisher};
 use crate::shared_types::PlatformCapabilities;
 
 pub trait Clock: Send + Sync {
-    fn now_utc(&self) -> chrono::DateTime<chrono::Utc>;
-    fn today_local(&self) -> chrono::NaiveDate;
+    fn now_utc(&self) -> jiff::Timestamp;
+    fn today_local(&self) -> jiff::civil::Date;
 }
 
 #[derive(Debug, Default)]
 pub struct SystemClock;
 
 impl Clock for SystemClock {
-    fn now_utc(&self) -> chrono::DateTime<chrono::Utc> {
-        chrono::Utc::now()
+    fn now_utc(&self) -> jiff::Timestamp {
+        jiff::Timestamp::now()
     }
 
-    fn today_local(&self) -> chrono::NaiveDate {
-        chrono::Local::now().date_naive()
+    fn today_local(&self) -> jiff::civil::Date {
+        jiff::ZonedDateTime::now().date()
     }
 }
 

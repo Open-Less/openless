@@ -19,7 +19,7 @@ fn app_retention_counts_distinct_dates_not_application_rows() {
     let dir = Directory::new();
     let db = Db::shared(&Scope::data_dir(&dir.0)).unwrap();
     let day = |n| {
-        (chrono::NaiveDate::from_ymd_opt(2023, 1, 1).unwrap() + chrono::Duration::days(n))
+        (jiff::civil::date(2023, 1, 1) + jiff::Span::new().days(n))
             .to_string()
     };
     db.write(|tx| {

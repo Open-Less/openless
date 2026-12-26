@@ -258,7 +258,7 @@ impl EngineProgressSink for BackendEngineProgress {
                     let mut entry = recording_history_entry(
                         &context,
                         session_id,
-                        self.clock.now_utc().to_rfc3339(),
+                        crate::timestamps::utc_text(self.clock.now_utc()),
                     );
                     entry.raw_transcript = transcript;
                     entry.duration_ms = Some(elapsed_ms);

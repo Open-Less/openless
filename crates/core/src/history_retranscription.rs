@@ -603,7 +603,7 @@ mod archive_tests {
         let session_id = "omni-translation-session".to_string();
         let entry = DictationSession {
             id: session_id.clone(),
-            created_at: chrono::Utc::now().to_rfc3339(),
+            created_at: crate::timestamps::now_utc_text(),
             source: crate::types::HistorySource::Voice,
             raw_transcript: String::new(),
             asr_transcript: None,
@@ -689,7 +689,7 @@ mod archive_tests {
         let quick_id = uuid::Uuid::new_v4().to_string();
         let entry = DictationSession {
             id: quick_id.clone(),
-            created_at: chrono::Utc::now().to_rfc3339(),
+            created_at: crate::timestamps::now_utc_text(),
             source: crate::types::HistorySource::QuickNote,
             raw_transcript: String::new(),
             asr_transcript: None,
@@ -739,7 +739,7 @@ mod archive_tests {
             let link_id = uuid::Uuid::new_v4().to_string();
             let linked_entry = DictationSession {
                 id: link_id.clone(),
-                created_at: chrono::Utc::now().to_rfc3339(),
+                created_at: crate::timestamps::now_utc_text(),
                 source: crate::types::HistorySource::Voice,
                 raw_transcript: String::new(),
                 asr_transcript: None,

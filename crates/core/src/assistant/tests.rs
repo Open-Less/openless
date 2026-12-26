@@ -139,7 +139,7 @@ impl AssistantContextProvider for Context {
             }
             let data = match query {
                 AssistantContextQuery::CurrentTime => {
-                    json!({"iso":chrono::Local::now().to_rfc3339()})
+                    json!({"iso":crate::timestamps::now_local_text()})
                 }
                 AssistantContextQuery::System => {
                     json!({"os":"macos","arch":"aarch64","version":"fixture"})
@@ -158,7 +158,7 @@ impl AssistantContextProvider for Context {
             Ok(AssistantContextResult::Available {
                 data,
                 source: "fixture-live-clock".into(),
-                as_of: chrono::Utc::now().to_rfc3339(),
+                as_of: crate::timestamps::now_utc_text(),
             })
         })
     }
@@ -302,9 +302,8 @@ async fn consecutive_tools_use_live_time_and_preserve_search_sources() {
     assert_eq!(requests.len(), 5);
     let time: serde_json::Value =
         serde_json::from_str(&requests[1].tools.results[0].output).unwrap();
-    let actual =
-        chrono::DateTime::parse_from_rfc3339(time["data"]["iso"].as_str().unwrap()).unwrap();
-    assert!((chrono::Utc::now().timestamp() - actual.timestamp()).abs() <= 2);
+    let actual = crate::timestamps::parse_timestamp(time["data"]["iso"].as_str().unwrap()).unwrap();
+    assert!((jiff::Timestamp::now().as_second() - actual.as_second()).abs() <= 2);
     assert!(requests[4].tools.results[2]
         .output
         .contains("https://example.com/release"));

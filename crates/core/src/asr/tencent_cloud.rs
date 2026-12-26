@@ -158,7 +158,7 @@ impl TencentCloudSession {
         connect_url_at(
             &self.endpoint,
             &self.credentials,
-            chrono::Utc::now().timestamp(),
+            jiff::Timestamp::now().as_second(),
             random_nonce(),
             Uuid::new_v4().to_string(),
         )

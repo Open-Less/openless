@@ -273,7 +273,8 @@ impl Workspace {
             .min()
             .map(|time| {
                 Duration::from_millis(
-                    (time - chrono::Utc::now().timestamp_millis()).clamp(1, 3600000) as u64,
+                    time.saturating_sub(jiff::Timestamp::now().as_millisecond())
+                        .clamp(1, 3600000) as u64,
                 )
             })
             .unwrap_or(Duration::from_secs(20));

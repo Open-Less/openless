@@ -4,7 +4,6 @@ use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
-use chrono::Utc;
 
 use crate::errors::{BackendError, BackendErrorCode};
 use crate::persistence::persistence_error;
@@ -364,7 +363,7 @@ fn new_entry(phrase: String, note: Option<String>) -> DictionaryEntry {
         note,
         enabled: true,
         hits: 0,
-        created_at: Utc::now().to_rfc3339(),
+        created_at: crate::timestamps::now_utc_text(),
     }
 }
 

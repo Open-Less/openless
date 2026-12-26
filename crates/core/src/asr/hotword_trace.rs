@@ -164,7 +164,7 @@ impl Reporter {
         };
         let mut active = self.inspector.lock();
         if let Some(capture) = current(&mut active).filter(|c| c.id == self.capture_id) {
-            row.sent_at = chrono::Utc::now().timestamp_millis();
+            row.sent_at = jiff::Timestamp::now().as_millisecond();
             capture.rows.push_front(row);
             capture.rows.truncate(MAX_REQUESTS);
         }

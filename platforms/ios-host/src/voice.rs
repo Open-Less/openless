@@ -1898,7 +1898,7 @@ impl VoiceController {
             let id = Uuid::new_v4().to_string();
             let entry = DictationSession {
                 id: id.clone(),
-                created_at: chrono::Utc::now().to_rfc3339(),
+                created_at: openless_core::timestamps::now_utc_text(),
                 source: HistorySource::default(),
                 raw_transcript: raw_trimmed.clone(),
                 asr_transcript: Some(raw_trimmed.clone()),
@@ -1945,7 +1945,7 @@ impl VoiceController {
                 prefs.history_retention_days,
                 prefs.history_max_entries,
             );
-            let today = chrono::Utc::now().format("%Y-%m-%d").to_string();
+            let today = jiff::Timestamp::now().strftime("%Y-%m-%d").to_string();
             let _ = self.backend.record_activity(
                 &today,
                 final_text.chars().count() as u64,

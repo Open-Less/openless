@@ -94,7 +94,7 @@ impl CoreSyncStore {
                     current.tombstones.push(Tombstone {
                         id: old.id.clone(),
                         kind: old.kind,
-                        deleted_at: chrono::Utc::now().to_rfc3339(),
+                        deleted_at: crate::timestamps::now_utc_text(),
                         base_revision: state.baseline_revision,
                     });
                 }
@@ -231,7 +231,7 @@ impl CoreSyncStore {
             .collect();
         Ok(ExportSnapshot {
             source_device: self.device(),
-            exported_at: chrono::Utc::now().to_rfc3339(),
+            exported_at: crate::timestamps::now_utc_text(),
             generation,
             base_revision: state.observed_revision,
             preferences,

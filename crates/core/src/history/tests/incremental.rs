@@ -68,7 +68,7 @@ fn seed_material(data_dir: &Path, session_id: &str) -> PathBuf {
 fn read_entry_and_contains_touch_only_the_target_row() {
     let temp = Temp::new("single-read");
     let store = temp.store();
-    let now = chrono::Utc::now().to_rfc3339();
+    let now = crate::timestamps::now_utc_text();
     let mut target = session("target", now.clone());
     target.has_audio_recording = Some(true);
     store
@@ -104,12 +104,10 @@ fn read_entry_and_contains_touch_only_the_target_row() {
 fn upsert_writes_only_deltas_preserves_order_and_prunes_evicted_materials() {
     let temp = Temp::new("upsert-delta");
     let store = temp.store();
-    let fixed = chrono::DateTime::parse_from_rfc3339("2026-08-28T12:00:00+00:00")
-        .unwrap()
-        .with_timezone(&chrono::Utc);
+    let fixed = crate::timestamps::parse_timestamp("2026-08-28T12:00:00+00:00").unwrap();
     store.attach_clock(Arc::new(crate::testing::FixedClock::new(
         fixed,
-        fixed.date_naive(),
+        jiff::tz::Offset::UTC.to_datetime(fixed).date(),
     )));
 
     let reference = HistoryReference {
@@ -124,7 +122,7 @@ fn upsert_writes_only_deltas_preserves_order_and_prunes_evicted_materials() {
         size_bytes: Some(3),
     };
     for index in 0..7 {
-        let mut row = session(&format!("s{index}"), fixed.to_rfc3339());
+        let mut row = session(&format!("s{index}"), crate::timestamps::utc_text(fixed));
         if index == 3 {
             row.has_audio_recording = Some(true);
             row.references = vec![reference.clone()];
@@ -133,14 +131,14 @@ fn upsert_writes_only_deltas_preserves_order_and_prunes_evicted_materials() {
     }
     let mut stale_recording = session(
         "stale-rec",
-        (fixed - chrono::Duration::days(10)).to_rfc3339(),
+        crate::timestamps::utc_text(fixed - jiff::SignedDuration::from_hours(10 * 24)),
     );
     stale_recording.error_code = Some("recording".into());
     store
         .append_with_retention(stale_recording, 0, None)
         .unwrap();
 
-    let mut poison = session("poison", fixed.to_rfc3339());
+    let mut poison = session("poison", crate::timestamps::utc_text(fixed));
     poison.source = HistorySource::QuickNote;
     store.append_with_retention(poison, 0, None).unwrap();
     crate::store::debug_set_row_payload(
@@ -159,7 +157,7 @@ fn upsert_writes_only_deltas_preserves_order_and_prunes_evicted_materials() {
     let order_before = read_row_order(&audit);
 
     // Updating s3 writes only s3, preserves seq/audio/references.
-    let mut replacement = session("s3", fixed.to_rfc3339());
+    let mut replacement = session("s3", crate::timestamps::utc_text(fixed));
     replacement.final_text = "updated-s3".into();
     replacement.has_audio_recording = None;
     replacement.references = Vec::new();
@@ -180,7 +178,7 @@ fn upsert_writes_only_deltas_preserves_order_and_prunes_evicted_materials() {
         .upsert_with_retention(
             session(
                 "stale-new",
-                (fixed - chrono::Duration::days(31)).to_rfc3339(),
+                crate::timestamps::utc_text(fixed - jiff::SignedDuration::from_hours(31 * 24)),
             ),
             30,
             None,
@@ -192,7 +190,7 @@ fn upsert_writes_only_deltas_preserves_order_and_prunes_evicted_materials() {
     // Settling an aged recording row removes it and its material without updating it.
     let settled_rec = session(
         "stale-rec",
-        (fixed - chrono::Duration::days(10)).to_rfc3339(),
+        crate::timestamps::utc_text(fixed - jiff::SignedDuration::from_hours(10 * 24)),
     );
     store.upsert_with_retention(settled_rec, 7, None).unwrap();
     assert_eq!(
@@ -203,7 +201,11 @@ fn upsert_writes_only_deltas_preserves_order_and_prunes_evicted_materials() {
 
     // Inserting s7 with cap 5 deletes only s2/s1/s0 and inserts s7 at the front.
     store
-        .upsert_with_retention(session("s7", fixed.to_rfc3339()), 7, Some(5))
+        .upsert_with_retention(
+            session("s7", crate::timestamps::utc_text(fixed)),
+            7,
+            Some(5),
+        )
         .unwrap();
     let mut writes = take_write_log(&audit);
     writes.sort();
@@ -229,26 +231,28 @@ fn upsert_writes_only_deltas_preserves_order_and_prunes_evicted_materials() {
 fn save_recording_checkpoint_updates_only_recording_and_prunes_on_insert() {
     let temp = Temp::new("checkpoint-delta");
     let store = temp.store();
-    let fixed = chrono::DateTime::parse_from_rfc3339("2026-08-28T12:00:00+00:00")
-        .unwrap()
-        .with_timezone(&chrono::Utc);
+    let fixed = crate::timestamps::parse_timestamp("2026-08-28T12:00:00+00:00").unwrap();
     store.attach_clock(Arc::new(crate::testing::FixedClock::new(
         fixed,
-        fixed.date_naive(),
+        jiff::tz::Offset::UTC.to_datetime(fixed).date(),
     )));
 
     for index in 0..5 {
         store
-            .append_with_retention(session(&format!("o{index}"), fixed.to_rfc3339()), 0, None)
+            .append_with_retention(
+                session(&format!("o{index}"), crate::timestamps::utc_text(fixed)),
+                0,
+                None,
+            )
             .unwrap();
     }
-    let mut rec = session("rec", fixed.to_rfc3339());
+    let mut rec = session("rec", crate::timestamps::utc_text(fixed));
     rec.error_code = Some("recording".into());
     rec.final_text = "keep-final".into();
     rec.has_audio_recording = Some(true);
     store.append_with_retention(rec, 0, None).unwrap();
 
-    let mut poison = session("poison", fixed.to_rfc3339());
+    let mut poison = session("poison", crate::timestamps::utc_text(fixed));
     poison.source = HistorySource::QuickNote;
     store.append_with_retention(poison, 0, None).unwrap();
     crate::store::debug_set_row_payload(
@@ -262,7 +266,7 @@ fn save_recording_checkpoint_updates_only_recording_and_prunes_on_insert() {
     let audit = install_write_audit(&temp.0);
 
     // Updating an active recording row touches only that row and preserves other fields.
-    let mut cp = session("rec", fixed.to_rfc3339());
+    let mut cp = session("rec", crate::timestamps::utc_text(fixed));
     cp.raw_transcript = "partial-1".into();
     cp.duration_ms = Some(2500);
     cp.final_text = "ignored-final".into();
@@ -285,7 +289,7 @@ fn save_recording_checkpoint_updates_only_recording_and_prunes_on_insert() {
     assert!(take_write_log(&audit).is_empty());
 
     // Terminal rows are never overwritten.
-    let mut terminal = session("o4", fixed.to_rfc3339());
+    let mut terminal = session("o4", crate::timestamps::utc_text(fixed));
     terminal.raw_transcript = "should-not-stick".into();
     assert!(!store
         .save_recording_checkpoint(terminal, 7, Some(5))
@@ -297,7 +301,7 @@ fn save_recording_checkpoint_updates_only_recording_and_prunes_on_insert() {
     );
 
     // Inserting a new recording row is exempt from the ordinary cap.
-    let mut rec2 = session("rec2", fixed.to_rfc3339());
+    let mut rec2 = session("rec2", crate::timestamps::utc_text(fixed));
     rec2.error_code = Some("recording".into());
     assert!(store.save_recording_checkpoint(rec2, 7, Some(5)).unwrap());
     assert_eq!(
@@ -307,7 +311,11 @@ fn save_recording_checkpoint_updates_only_recording_and_prunes_on_insert() {
 
     // Inserting an ordinary row at cap prunes only the oldest ordinary row.
     assert!(store
-        .save_recording_checkpoint(session("o5", fixed.to_rfc3339()), 7, Some(5))
+        .save_recording_checkpoint(
+            session("o5", crate::timestamps::utc_text(fixed)),
+            7,
+            Some(5)
+        )
         .unwrap());
     let mut writes = take_write_log(&audit);
     writes.sort();
@@ -332,10 +340,11 @@ fn save_recording_checkpoint_updates_only_recording_and_prunes_on_insert() {
 #[test]
 fn qa_quick_note_and_source_document_survive_incremental_updates() {
     let temp = Temp::new("source-and-retention");
-    let fixed = chrono::DateTime::parse_from_rfc3339("2026-08-28T12:00:00+00:00")
-        .unwrap()
-        .with_timezone(&chrono::Utc);
-    let mut qn = session("qn", (fixed - chrono::Duration::days(30)).to_rfc3339());
+    let fixed = crate::timestamps::parse_timestamp("2026-08-28T12:00:00+00:00").unwrap();
+    let mut qn = session(
+        "qn",
+        crate::timestamps::utc_text(fixed - jiff::SignedDuration::from_hours(30 * 24)),
+    );
     qn.source = HistorySource::QuickNote;
     let mut qn_json = serde_json::to_string(&qn).unwrap();
     assert!(qn_json.ends_with('}'));
@@ -343,14 +352,14 @@ fn qa_quick_note_and_source_document_survive_incremental_updates() {
     qn_json.push_str(
         r#","future":{"precise":12345678901234567890.12345678901234567890,"escaped":"\u0061"}}"#,
     );
-    let v0 = session("v0", fixed.to_rfc3339());
+    let v0 = session("v0", crate::timestamps::utc_text(fixed));
     let v0_json = serde_json::to_string(&v0).unwrap();
     temp.write("history.json", format!("[{qn_json},{v0_json}]").as_bytes());
 
     let store = temp.store();
     store.attach_clock(Arc::new(crate::testing::FixedClock::new(
         fixed,
-        fixed.date_naive(),
+        jiff::tz::Offset::UTC.to_datetime(fixed).date(),
     )));
 
     let mut v0_updated = v0;
@@ -358,14 +367,14 @@ fn qa_quick_note_and_source_document_survive_incremental_updates() {
     store.upsert_with_retention(v0_updated, 7, Some(5)).unwrap();
 
     for index in 0..6 {
-        let mut qa = session(&format!("qa-{index}"), fixed.to_rfc3339());
+        let mut qa = session(&format!("qa-{index}"), crate::timestamps::utc_text(fixed));
         qa.source = HistorySource::Qa;
         store.append_with_retention(qa, 7, Some(5)).unwrap();
     }
     for index in 1..7 {
         store
             .append_with_retention(
-                session(&format!("v{index}"), fixed.to_rfc3339()),
+                session(&format!("v{index}"), crate::timestamps::utc_text(fixed)),
                 7,
                 Some(5),
             )
@@ -455,7 +464,7 @@ fn retention_never_prunes_unknown_or_inconsistent_rows_or_their_materials() {
     .unwrap();
     take_write_log(&conn);
 
-    let fresh = session("new", chrono::Utc::now().to_rfc3339());
+    let fresh = session("new", crate::timestamps::now_utc_text());
     store.upsert_with_retention(fresh.clone(), 7, None).unwrap();
     assert_eq!(
         take_write_log(&conn),

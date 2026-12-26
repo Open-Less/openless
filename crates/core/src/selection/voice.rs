@@ -310,7 +310,7 @@ impl SelectionVoiceService {
                 &capture,
                 PolishMode::Light,
                 HistorySource::SelectionVoiceEdit,
-                self.workflow.resources.inputs.clock.now_utc().to_rfc3339(),
+                crate::timestamps::utc_text(self.workflow.resources.inputs.clock.now_utc()),
             );
             self.workflow
                 .resources
@@ -921,7 +921,7 @@ impl SelectionResources {
         };
         let session = DictationSession {
             id: ticket.session_id.to_string(),
-            created_at: self.inputs.clock.now_utc().to_rfc3339(),
+            created_at: crate::timestamps::utc_text(self.inputs.clock.now_utc()),
             source: HistorySource::SelectionVoiceEdit,
             raw_transcript: ticket.source_text,
             asr_transcript: None,

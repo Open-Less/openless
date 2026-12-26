@@ -4,15 +4,37 @@ use crate::{
     shell::{Page, Workspace},
     widgets::*,
 };
-use chrono::{DateTime, Datelike, Days, Local, NaiveDate};
 use gpui::{prelude::*, *};
+use jiff::{Span, ZonedDateTime, civil::Date};
 use openless_core::{DictationSession, OpenLessBackend, shared_types::PipelineMode};
 use std::{collections::HashMap, sync::Arc, time::Instant};
 
-pub fn local_time(record: &DictationSession) -> Option<DateTime<Local>> {
-    DateTime::parse_from_rfc3339(&record.created_at)
-        .ok()
-        .map(|date| date.with_timezone(&Local))
+pub fn local_time(record: &DictationSession) -> Option<ZonedDateTime> {
+    openless_core::timestamps::local_timestamp(&record.created_at)
+}
+
+fn build_recent_buckets(today: Date, activity: &HashMap<Date, [u64; 3]>) -> Vec<(Date, [u64; 3])> {
+    (0..30i64)
+        .rev()
+        .filter_map(|offset| today.checked_sub(Span::new().days(offset)).ok())
+        .map(|date| (date, activity.get(&date).copied().unwrap_or_default()))
+        .collect()
+}
+
+fn seconds_until_next_local_day(now: &ZonedDateTime) -> u64 {
+    let midnight = now
+        .date()
+        .tomorrow()
+        .and_then(|day| day.to_zoned_datetime(now.time_zone().clone()));
+    match midnight {
+        Ok(then) => u64::try_from(now.duration_until(&then).as_secs()).unwrap_or(0),
+        Err(_) => {
+            let elapsed = now.start_of_day().map_or(0, |start| {
+                u64::try_from(start.duration_until(now).as_secs()).unwrap_or(0)
+            });
+            86_400u64.saturating_sub(elapsed)
+        }
+    }
 }
 
 #[derive(Default)]
@@ -20,13 +42,13 @@ pub struct Overview {
     chars: u64,
     segments: u64,
     duration: u64,
-    buckets: Vec<(NaiveDate, [u64; 3])>,
-    year: i32,
+    buckets: Vec<(Date, [u64; 3])>,
+    year: i16,
     active: usize,
     peak: u32,
     total: u64,
     days: u64,
-    heat: Arc<Vec<(NaiveDate, u32)>>,
+    heat: Arc<Vec<(Date, u32)>>,
     apps: Vec<(String, u32)>,
     failed: bool,
     ranking_failed: bool,
@@ -58,7 +80,7 @@ impl Render for OverviewUpperView {
 }
 impl Overview {
     pub fn load(core: &OpenLessBackend, records: &[DictationSession]) -> Self {
-        let today = Local::now().date_naive();
+        let today = ZonedDateTime::now().date();
         let year = today.year();
         let mut data = Self {
             year,
@@ -66,7 +88,7 @@ impl Overview {
         };
         for record in records
             .iter()
-            .filter(|r| local_time(r).is_some_and(|t| t.date_naive() == today))
+            .filter(|r| local_time(r).is_some_and(|t| t.date() == today))
         {
             data.chars += record.final_text.chars().count() as u64;
             data.segments += 1;
@@ -78,36 +100,12 @@ impl Overview {
             .unwrap_or_default()
             .into_iter()
             .filter_map(|a| {
-                NaiveDate::parse_from_str(&a.date, "%Y-%m-%d")
-                    .ok()
+                openless_core::timestamps::parse_day(&a.date)
                     .map(|date| (date, [a.count as u64, a.chars, a.duration_ms]))
             })
             .collect();
-        for offset in (0..30).rev() {
-            let date = today - Days::new(offset);
-            data.buckets
-                .push((date, activity.get(&date).copied().unwrap_or_default()));
-        }
-        let first = NaiveDate::from_ymd_opt(year, 1, 1).unwrap();
-        let last = NaiveDate::from_ymd_opt(year, 12, 31).unwrap();
-        data.days = last.ordinal() as u64;
-        let mut day = first - Days::new(first.weekday().num_days_from_sunday() as u64);
-        let mut heat = Vec::with_capacity(378);
-        while day <= last || heat.len() % 7 != 0 {
-            let count = if day.year() == year {
-                activity.get(&day).map_or(0, |a| a[0] as u32)
-            } else {
-                0
-            };
-            data.active += usize::from(count > 0);
-            data.peak = data.peak.max(count);
-            data.total += count as u64;
-            heat.push((day, count));
-            day = day + Days::new(1);
-        }
-        if !data.failed {
-            data.heat = Arc::new(heat);
-        }
+        data.buckets = build_recent_buckets(today, &activity);
+        data.populate_year_heatmap(year, &activity);
         let ranking = core.list_activity_apps(year as u32);
         data.ranking_failed = ranking.is_err();
         data.apps = ranking.unwrap_or_default();
@@ -115,6 +113,39 @@ impl Overview {
             .sort_by_key(|(_, count)| std::cmp::Reverse(*count));
         data.apps.truncate(5);
         data
+    }
+    fn populate_year_heatmap(&mut self, year: i16, activity: &HashMap<Date, [u64; 3]>) {
+        self.days = 0;
+        self.active = 0;
+        self.peak = 0;
+        self.total = 0;
+        let (Ok(first), Ok(last)) = (Date::new(year, 1, 1), Date::new(year, 12, 31)) else {
+            return;
+        };
+        self.days = u64::try_from(first.days_in_year()).unwrap_or(0);
+        let lead = i64::from(first.weekday().to_sunday_zero_offset());
+        let Ok(mut day) = first.checked_sub(Span::new().days(lead)) else {
+            return;
+        };
+        let mut heat = Vec::with_capacity(378);
+        while day <= last || !heat.len().is_multiple_of(7) {
+            let count = if day.year() == year {
+                activity.get(&day).map_or(0, |a| a[0] as u32)
+            } else {
+                0
+            };
+            self.active += usize::from(count > 0);
+            self.peak = self.peak.max(count);
+            self.total += u64::from(count);
+            heat.push((day, count));
+            let Ok(next) = day.tomorrow() else {
+                break;
+            };
+            day = next;
+        }
+        if !self.failed {
+            self.heat = Arc::new(heat);
+        }
     }
     pub fn update(&mut self, mut new: Self) {
         new.icon_key = std::mem::take(&mut self.icon_key);
@@ -143,7 +174,7 @@ impl Overview {
         }
         *self = new;
     }
-    fn points(&self) -> &[(NaiveDate, [u64; 3])] {
+    fn points(&self) -> &[(Date, [u64; 3])] {
         let n = if self.month { 30 } else { 7 };
         &self.buckets[self.buckets.len().saturating_sub(n)..]
     }
@@ -216,26 +247,16 @@ impl Workspace {
                 .overview
                 .buckets
                 .last()
-                .is_some_and(|(day, _)| *day != Local::now().date_naive())
+                .is_some_and(|(day, _)| *day != ZonedDateTime::now().date())
         {
             self.refresh(crate::shell::Refresh::History, cx);
         }
     }
     pub(crate) fn watch_date(&self, cx: &mut Context<Self>) {
-        use chrono::{TimeZone, Timelike};
         cx.spawn(async move |view, cx| {
             loop {
-                let now = Local::now();
-                let midnight = now
-                    .date_naive()
-                    .succ_opt()
-                    .and_then(|day| day.and_hms_opt(0, 0, 0))
-                    .and_then(|time| Local.from_local_datetime(&time).earliest());
-                let seconds = midnight.map_or_else(
-                    || 86400 - u64::from(now.num_seconds_from_midnight()),
-                    |then| (then - now).num_seconds().max(0) as u64,
-                );
-                Timer::after(std::time::Duration::from_secs(seconds + 1)).await;
+                let seconds = seconds_until_next_local_day(&ZonedDateTime::now());
+                Timer::after(std::time::Duration::from_secs(seconds.saturating_add(1))).await;
                 if view.update(cx, |s, cx| s.check_date(cx)).is_err() {
                     break;
                 }
@@ -617,7 +638,7 @@ impl Workspace {
                     return None;
                 }
                 let s = if dense {
-                    date.format("%m/%d").to_string().into()
+                    date.strftime("%m/%d").to_string().into()
                 } else {
                     const WEEK_KEYS: [&str; 7] = [
                         "overview.weekDays.0",
@@ -628,7 +649,7 @@ impl Workspace {
                         "overview.weekDays.5",
                         "overview.weekDays.6",
                     ];
-                    l.t(WEEK_KEYS[date.weekday().num_days_from_sunday() as usize])
+                    l.t(WEEK_KEYS[date.weekday().to_sunday_zero_offset() as usize])
                 };
                 Some(p.numeric(s, 10., p.muted))
             }));
@@ -1021,7 +1042,7 @@ impl Workspace {
         let preview_alpha = (1. - progress * 2.2).clamp(0., 1.);
         let list_alpha = ((progress - 0.12) / 0.88).clamp(0., 1.);
         let year = if o.year == 0 {
-            Local::now().year()
+            ZonedDateTime::now().year()
         } else {
             o.year
         };
@@ -1326,5 +1347,119 @@ impl Workspace {
             )
             .children(side)
             .child(app_list)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use jiff::{Timestamp, tz::TimeZone};
+
+    #[test]
+    fn recent_buckets_cross_year_and_leap_day() {
+        let mut activity = HashMap::new();
+        let leap = Date::new(2024, 2, 29).unwrap();
+        let end = Date::new(2024, 3, 10).unwrap();
+        activity.insert(leap, [4, 40, 4000]);
+        activity.insert(end, [2, 20, 2000]);
+        let buckets = build_recent_buckets(end, &activity);
+        assert_eq!(buckets.len(), 30);
+        assert_eq!(buckets.first().unwrap().0, Date::new(2024, 2, 10).unwrap());
+        assert_eq!(buckets.last().unwrap(), &(end, [2, 20, 2000]));
+        assert!(buckets.contains(&(leap, [4, 40, 4000])));
+
+        let new_year = Date::new(2026, 1, 10).unwrap();
+        let crossed = build_recent_buckets(new_year, &HashMap::new());
+        assert_eq!(crossed.first().unwrap().0, Date::new(2025, 12, 12).unwrap());
+        assert_eq!(crossed.last().unwrap().0, new_year);
+    }
+
+    #[test]
+    fn year_heatmap_aligns_sunday_to_saturday_and_excludes_padding() {
+        let mut activity = HashMap::new();
+        activity.insert(Date::new(2023, 12, 31).unwrap(), [99, 0, 0]);
+        activity.insert(Date::new(2024, 2, 29).unwrap(), [5, 0, 0]);
+        activity.insert(Date::new(2024, 12, 31).unwrap(), [3, 0, 0]);
+        activity.insert(Date::new(2025, 1, 1).unwrap(), [88, 0, 0]);
+        let mut overview = Overview::default();
+        overview.populate_year_heatmap(2024, &activity);
+        assert_eq!(overview.days, 366);
+        assert_eq!(overview.active, 2);
+        assert_eq!(overview.peak, 5);
+        assert_eq!(overview.total, 8);
+        assert_eq!(overview.heat.len(), 371);
+        assert_eq!(
+            overview.heat.first().unwrap(),
+            &(Date::new(2023, 12, 31).unwrap(), 0)
+        );
+        assert_eq!(
+            overview.heat.last().unwrap(),
+            &(Date::new(2025, 1, 4).unwrap(), 0)
+        );
+        for (i, (day, _)) in overview.heat.iter().enumerate() {
+            assert_eq!(day.weekday().to_sunday_zero_offset() as usize, i % 7);
+        }
+
+        let mut leap_2028 = Overview::default();
+        leap_2028.populate_year_heatmap(2028, &HashMap::new());
+        assert_eq!(leap_2028.days, 366);
+        assert_eq!(leap_2028.heat.len(), 378);
+        assert_eq!(
+            leap_2028.heat.first().unwrap().0,
+            Date::new(2027, 12, 26).unwrap()
+        );
+        assert_eq!(
+            leap_2028.heat.last().unwrap().0,
+            Date::new(2029, 1, 6).unwrap()
+        );
+
+        let mut failed = Overview {
+            failed: true,
+            ..Default::default()
+        };
+        failed.populate_year_heatmap(2024, &activity);
+        assert_eq!(failed.days, 366);
+        assert!(failed.heat.is_empty());
+    }
+
+    #[test]
+    fn seconds_until_next_local_day_tracks_actual_midnight_across_dst() {
+        let ny = TimeZone::get("America/New_York").expect("ny tz");
+        let spring = "2024-03-10T05:30:00Z"
+            .parse::<Timestamp>()
+            .unwrap()
+            .to_zoned_datetime(ny.clone());
+        assert_eq!(seconds_until_next_local_day(&spring), 22 * 3600 + 1800);
+
+        let fall_first = "2024-11-03T04:30:00Z"
+            .parse::<Timestamp>()
+            .unwrap()
+            .to_zoned_datetime(ny.clone());
+        assert_eq!(seconds_until_next_local_day(&fall_first), 24 * 3600 + 1800);
+
+        let fall_second = "2024-11-03T06:30:00Z"
+            .parse::<Timestamp>()
+            .unwrap()
+            .to_zoned_datetime(ny);
+        assert_eq!(seconds_until_next_local_day(&fall_second), 22 * 3600 + 1800);
+
+        let havana = TimeZone::get("America/Havana").expect("havana tz");
+        let midnight_gap = "2024-03-10T04:30:00Z"
+            .parse::<Timestamp>()
+            .unwrap()
+            .to_zoned_datetime(havana.clone());
+        assert_eq!(seconds_until_next_local_day(&midnight_gap), 1800);
+
+        let midnight_fold = "2024-11-03T03:30:00Z"
+            .parse::<Timestamp>()
+            .unwrap()
+            .to_zoned_datetime(havana);
+        assert_eq!(seconds_until_next_local_day(&midnight_fold), 1800);
+
+        let near_midnight = "2026-06-15T23:59:59.9Z"
+            .parse::<Timestamp>()
+            .unwrap()
+            .to_zoned_datetime(TimeZone::UTC);
+        assert_eq!(seconds_until_next_local_day(&near_midnight), 0);
     }
 }
