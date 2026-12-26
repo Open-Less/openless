@@ -1,5 +1,15 @@
-请接手 OpenLess Phase 4 的后续验收。主仓和两个服务均有未推送提交。用 git worktree list 定位 refactor/openless-clean-architecture。保留原隔离工作树、分支、两个子模块和暂缓草稿 PR #1712，不重置或覆盖已有修改。
+你是 OpenLess 最终交付负责人。不要重新规划，不要重新创建工作树，不要重置或丢弃修改。先在 `/Users/lvbaiqing/.t3/worktrees/openless/refactor-openless-clean-bb024d460fee4ead` 执行 `git worktree list`、`git status`、`git log`、`git submodule status`，再依次阅读 `docs/refactor/GOAL.md`、`docs/refactor/PROGRESS.md`、`docs/refactor/TASK_POOL.md` 和 `docs/refactor/HANDOFF.md`。
 
-在原工作树核对 git status、git log、git submodule status 与 PR 最新检查的提交。依次阅读 docs/refactor/GOAL.md、PROGRESS.md 和 TASK_POOL.md，按需查架构地图及 ADR。优先沿实际调用方定位，不从旧交接提交重新开始，不重复全仓审计。
+当前目标是完成最终验收和交付。沿真实调用方修复当前 CI 和测试失败，优先处理三个 iOS/Core 失败用例：
 
-按 HANDOFF.md 区分四端构建输入 9eb10686c3、后续本地测试与交接提交、远端旧草稿。先核对已返回的云任务、实际安装包和校验值，再按 TASK_POOL.md 中具备条件的条目继续。使用 PHASE4.md 的角色分工，区分实机、虚拟机、编译与未验证项。保护本地配置、历史、凭据、录音和键盘交互，保留 Android 与鸿蒙。未经明确授权，不推送、不合并、不开启自动合并、不发布。开发期间禁止操作生产数据。
+- `document_permission::recording_snapshot_revoked_while_provider_credentials_wait_never_dispatches_old_documents`
+- `asr::dashscope_multimodal::async_policy_request_does_not_follow_redirects_with_credentials`
+- `asr::tencent_cloud::segmented::seventy_three_seconds_rotates_at_fifty_and_keeps_the_tail`
+
+修复后运行 `./build check contracts`、`./build check arch`、相关 Core/iOS 测试和四端云端 VM 验收。使用 Grok Build 云端构建 Linux、Windows、macOS 和 iOS。最终 macOS arm64 DMG 必须放在 `/Users/lvbaiqing/Downloads/` 根目录，并提供 SHA-256、构建提交和验收证据。无签名设备时只报告未签名 IPA 和真实缺口。
+
+将最终代码推送到现有 `refactor/openless-clean-architecture` 远端并更新 Draft PR #1712，使 PR 受测 SHA 与最终代码一致。保持 PR 不合并、不自动合并、不发布版本。
+
+按 `GOAL.md` 的最终目标审计并执行生产 V2 新端口迁移。V1 端口继续运行，严禁清理、迁移、双写或删除 V1 生产数据。先备份配置并记录现状，再部署 V2 新端口，验证 TLS、认证、健康检查、V2 客户端同步、断线恢复和回滚路径，最后再切换路由。SSH 密码和令牌只能通过安全凭据工具读取，绝不写入命令、日志、文件或回复。完成独立安全审计，检查端口暴露、认证、密钥轮换、降级、重放、日志泄露和权限范围。
+
+每批有效改动独立提交。不要把编译通过写成运行验收，也不要把模拟器或未签名 IPA 写成真机验收。最终报告必须列出提交、PR、产物路径、哈希、云端测试、生产变更、回滚点和仍未验证的缺口。

@@ -34,3 +34,18 @@
 ## Phase 4 交付状态
 
 当前本地 HEAD 为 7f3d6cce1bbe8c3f4adde55c20ad7e6af82cc9bc。未推送、未合并、未发布。最终源码归档为 Source/OpenLess-7f3d6cce1b.tar.gz，其 SOURCE-7f3d6cce1b.json 和两个服务 bundle 位于同一交付目录。Linux DEB、Windows NSIS、macOS DMG 均有独立 VM 证据。iOS 播放器修复已有本机严格测试和跨模型复审。新的未签名 IPA 已回传并核验，构建中的 3 个 Core 环境测试失败和签名/设备缺口已记录在 Verification/Final。Windows WINFULL10 的预灌满管道补测已通过，证据在 Verification/Final/Windows-WINFULL10.txt。
+
+## 新会话最终交接要求
+
+用户已把目标推进到最终交付阶段。接手者必须先核对当前实际 HEAD，不得假定本文件中旧的 `7f3d6cce1` 仍是最新提交。当前工作树路径是 `/Users/lvbaiqing/.t3/worktrees/openless/refactor-openless-clean-bb024d460fee4ead`，目标分支是 `refactor/openless-clean-architecture`，原始 Beta 是 `2179aa270`。
+
+按 `GOAL.md` 的“最终验收目标”执行。优先顺序如下：
+
+1. 核对工作树、子模块、PR #1712 和现有交付目录。
+2. 复现并修复三个 iOS/Core 失败用例，运行契约门禁、架构门禁和必要平台测试。
+3. 通过 Grok Build 云端重建并验收四端产物，把最终 macOS DMG 复制到 `/Users/lvbaiqing/Downloads/OpenLess-Phase4-final.dmg` 或同等明确文件名，并保留哈希。
+4. 推送最终分支并更新 Draft PR #1712。保持 PR 不合并、不自动合并、不发布。
+5. 审计并迁移生产 V2 到独立新端口。先备份配置和记录现状，保持 V1 端口继续运行，验证 V2 客户端和健康检查，再逐步切换路由。禁止清理 V1 数据。任何 SSH 密码或令牌只能通过安全凭据工具读取，不能写入命令、日志、文件或回复。
+6. 完成独立安全审计和最终交付报告。
+
+已知缺口包括未签名 IPA、真实 iOS 设备、真实 OAuth、真实麦克风、物理键盘、Wayland/GNOME/KDE Portal，以及生产 V2 迁移尚未形成证据。不得把这些缺口写成已完成。
