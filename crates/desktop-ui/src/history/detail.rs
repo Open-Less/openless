@@ -162,7 +162,7 @@ impl Render for HistoryDocumentView {
                     .error_code
                     .as_deref()
                     .map(|code| match code {
-                        "insertOutcomeUnknown" | "insertTargetChanged" => "insertFailed",
+                        "insertOutcomeUnknown" | "insertTargetChanged" | "insertAccessRequired" | "insertClipboardProtected" => "insertFailed",
                         other => other,
                     })
                     .and_then(|code| lang.find(&format!("history.failedStatus.{code}")));
@@ -191,6 +191,13 @@ impl Render for HistoryDocumentView {
             } else {
                 None
             };
+        let copy_key = format!("history-doc:{}:{}", r.id, tab as usize);
+        let doc_copied = s.is_copied(&copy_key);
+        let copy_label = if doc_copied {
+            s.t("common.copied")
+        } else {
+            copy_hint
+        };
         let document_surface = s.history.document.clone();
         let mut body = col()
             .id("detail-content")
@@ -250,14 +257,14 @@ impl Render for HistoryDocumentView {
                     .border_t_1()
                     .border_color(p.line)
                     .child(
-                        p.tool("copy-result", "copy", copy_hint)
+                        p.copy_icon("copy-result", "copy", doc_copied, copy_label)
                             .rounded(radius::sm())
                             .when_else(
                                 text.trim().is_empty(),
                                 |d| d.opacity(0.35).cursor_default(),
                                 |d| {
                                     d.on_press(Workspace::ws_click(&ws, move |s, _, cx| {
-                                        s.copy(text.to_string(), cx)
+                                        s.copy_for(copy_key.clone(), text.to_string(), cx)
                                     }))
                                 },
                             ),
@@ -724,6 +731,11 @@ impl Workspace {
                 .gap(dp(16.))
                 .p(dp(16.))
                 .child(self.polish_panel(&r, w, cx));
+            let copy_key = format!(
+                "history-polish:{id}:{}",
+                self.history.polish.as_ref().map_or(0, |p| p.results.len())
+            );
+            let polish_copied = self.is_copied(&copy_key);
             col()
                 .flex_1()
                 .rounded(radius::inner(radius::CARD, 16.))
@@ -757,17 +769,26 @@ impl Workspace {
                         .border_t_1()
                         .border_color(p.line)
                         .child(
-                            p.tool("copy-result", "copy", self.t("common.copy"))
-                                .rounded(radius::sm())
-                                .when_else(
-                                    text.trim().is_empty(),
-                                    |d| d.opacity(0.35).cursor_default(),
-                                    |d| {
-                                        d.on_press(self.click(cx, move |s, _, cx| {
-                                            s.copy(text.to_string(), cx)
-                                        }))
-                                    },
-                                ),
+                            p.copy_icon(
+                                "copy-result",
+                                "copy",
+                                polish_copied,
+                                self.t(if polish_copied {
+                                    "common.copied"
+                                } else {
+                                    "common.copy"
+                                }),
+                            )
+                            .rounded(radius::sm())
+                            .when_else(
+                                text.trim().is_empty(),
+                                |d| d.opacity(0.35).cursor_default(),
+                                |d| {
+                                    d.on_press(self.click(cx, move |s, _, cx| {
+                                        s.copy_for(copy_key.clone(), text.to_string(), cx)
+                                    }))
+                                },
+                            ),
                         ),
                 )
                 .into_any_element()
@@ -823,19 +844,21 @@ impl Workspace {
                 id: "history-audio-slot".into(),
                 body: audio_player.map(|player| div().pt(dp(12.)).child(player)),
             })
-            .when_some(fallback_notice, |d, el| {
-                d.child(div().pt(dp(10.)).child(el))
+            .child(crate::motion::Disclosure {
+                id: "history-fallback-slot".into(),
+                body: fallback_notice.map(|el| div().pt(dp(10.)).child(el)),
             })
-            .when(asr.is_some() || polish.is_some(), |d| {
-                d.child(
+            .child(crate::motion::Disclosure {
+                id: "history-pipeline-slot".into(),
+                body: (asr.is_some() || polish.is_some()).then(|| {
                     row()
                         .hover_group("history-pipeline")
                         .pt(dp(12.))
                         .flex_shrink_0()
                         .gap(dp(8.))
                         .children(asr)
-                        .children(polish),
-                )
+                        .children(polish)
+                }),
             })
             .child(div().flex().flex_col().flex_1().min_h_0().pt(dp(12.)).child(content))
             .child(crate::motion::Disclosure {
@@ -1042,12 +1065,23 @@ impl Workspace {
                             .gap(dp(8.))
                             .child(p.truncated(title, 13., FontWeight::NORMAL, p.secondary).flex_1())
                             .when(!copy.is_empty(), |d| {
+                                let copy_key = format!("history-version:{}:{key}", r.id);
+                                let version_copied = self.is_copied(&copy_key);
                                 d.child(
-                                    p.tool(("copy-version", key), "copy", self.t("common.copy"))
-                                        .rounded(radius::sm())
-                                        .on_press(self.click(cx, move |s, _, cx| {
-                                            s.copy(copy.to_string(), cx)
-                                        })),
+                                    p.copy_icon(
+                                        ("copy-version", key),
+                                        "copy",
+                                        version_copied,
+                                        self.t(if version_copied {
+                                            "common.copied"
+                                        } else {
+                                            "common.copy"
+                                        }),
+                                    )
+                                    .rounded(radius::sm())
+                                    .on_press(self.click(cx, move |s, _, cx| {
+                                        s.copy_for(copy_key.clone(), copy.to_string(), cx)
+                                    })),
                                 )
                             })
                             .when(

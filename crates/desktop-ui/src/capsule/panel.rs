@@ -1,11 +1,14 @@
 mod picker;
+use super::transition::{POPOVER_EXIT_MS, POPOVER_OPEN_MS};
 use super::{draw, siri};
-use crate::motion::{self, Effect, Surface};
+use crate::motion;
 use crate::window_manager::{self, CapsuleMetrics};
 use crate::{Desktop, locale::Language, widgets::*};
 use gpui::{prelude::*, *};
-use openless_capsule::{Action, Frame, ThemeMode};
-use openless_core::{CapsuleStyle, DictationStyleSelection, SessionId, ports::CapsuleMenu as Picker};
+use openless_capsule::{Action, Frame, ThemeMode, motion::Presence};
+use openless_core::{
+    CapsuleStyle, DictationStyleSelection, SessionId, ports::CapsuleMenu as Picker,
+};
 use std::{
     cell::Cell,
     rc::Rc,
@@ -14,12 +17,150 @@ use std::{
 };
 use unicode_segmentation::UnicodeSegmentation;
 
-#[derive(Default)]
+/// Fully opaque flat surface colors for the floating capsule across Light and Dark themes.
+/// Avoids translucent theme tokens (`Palette::subtle` is 0.16 alpha in dark mode) so no pill,
+/// badge, hover, press, or picker surface ever turns transparent over the desktop wallpaper.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct CapsuleColors {
+    pub dark: bool,
+    pub accent_text: Hsla,
+    pub text: Hsla,
+    pub secondary: Hsla,
+    pub red: Hsla,
+    pub pill_bg: Hsla,
+    pub pill_hover: Hsla,
+    pub pill_active: Hsla,
+    pub pill_border: Hsla,
+    pub siri_glass_hover: Hsla,
+    pub siri_glass_active: Hsla,
+    pub badge_bg: Hsla,
+    pub badge_open: Hsla,
+    pub badge_hover: Hsla,
+    pub badge_active: Hsla,
+    pub badge_border: Hsla,
+    pub badge_open_border: Hsla,
+    pub badge_error_bg: Hsla,
+    pub badge_error_border: Hsla,
+    pub picker_bg: Hsla,
+    pub picker_border: Hsla,
+    pub picker_row_bg: Hsla,
+    pub picker_row_highlighted: Hsla,
+    pub picker_row_hover: Hsla,
+    pub picker_row_active: Hsla,
+    pub rear_bg: Hsla,
+    pub rear_hover: Hsla,
+    pub rear_active: Hsla,
+    pub rear_border: Hsla,
+    pub notice_bg: Hsla,
+    pub notice_border: Hsla,
+    pub notice_error_border: Hsla,
+    pub control_cancel_bg: Hsla,
+    pub control_cancel_hover: Hsla,
+    pub control_cancel_active: Hsla,
+    pub control_confirm_bg: Hsla,
+    pub control_confirm_hover: Hsla,
+    pub control_confirm_active: Hsla,
+}
+
+impl CapsuleColors {
+    pub(super) fn for_theme(dark: bool) -> Self {
+        let pair = |light, night| Hsla::from(rgb(if dark { night } else { light }));
+        Self {
+            dark,
+            accent_text: pair(0x2563eb, 0x74b7ff),
+            text: pair(0x3f3f46, 0xd4d4d8),
+            secondary: pair(0x52525b, 0xa1a1aa),
+            red: pair(0xdc353e, 0xfd8187),
+            pill_bg: pair(0xffffff, 0x1c1c1f),
+            pill_hover: pair(0xf4f4f5, 0x26262a),
+            pill_active: pair(0xe4e4e7, 0x323238),
+            pill_border: pair(0xd4d4d8, 0x3f3f46),
+            siri_glass_hover: pair(0xedf2ff, 0x1a2338),
+            siri_glass_active: pair(0xe0e8ff, 0x25324e),
+            badge_bg: pair(0xffffff, 0x1c1c1f),
+            badge_open: pair(0xe5eeff, 0x253040),
+            badge_hover: pair(0xeff4ff, 0x283344),
+            badge_active: pair(0xdbeafe, 0x32455e),
+            badge_border: pair(0xd4d4d8, 0x3f3f46),
+            badge_open_border: pair(0x93c5fd, 0x4b7bb5),
+            badge_error_bg: pair(0xfef2f2, 0x332023),
+            badge_error_border: pair(0xfca5a5, 0x7f3a3e),
+            picker_bg: pair(0xffffff, 0x1c1c1f),
+            picker_border: pair(0xd4d4d8, 0x3f3f46),
+            picker_row_bg: pair(0xffffff, 0x1c1c1f),
+            picker_row_highlighted: pair(0xeff4ff, 0x263141),
+            picker_row_hover: pair(0xe4edff, 0x2d3b4e),
+            picker_row_active: pair(0xd4e4ff, 0x374c66),
+            rear_bg: pair(0xf4f4f5, 0x2a2a2e),
+            rear_hover: pair(0xe4e4e7, 0x36363c),
+            rear_active: pair(0xd4d4d8, 0x424249),
+            rear_border: pair(0xd4d4d8, 0x3f3f46),
+            notice_bg: pair(0xfafafa, 0x1b222c),
+            notice_border: pair(0xd4d4d8, 0x3b4656),
+            notice_error_border: pair(0xfca5a5, 0x7f3a3e),
+            control_cancel_bg: pair(0xebedf0, 0x343438),
+            control_cancel_hover: pair(0xd8dde5, 0x45454a),
+            control_cancel_active: pair(0xc5ccd6, 0x55555c),
+            control_confirm_bg: pair(0x2563eb, 0x3b82f6),
+            control_confirm_hover: pair(0x1d4ed8, 0x2563eb),
+            control_confirm_active: pair(0x1e40af, 0x1d4ed8),
+        }
+    }
+}
+
+fn translation_badge_title(lang: Language, raw_target: Option<&str>) -> SharedString {
+    let prefix = lang.t("capsule.translateTo");
+    let target = raw_target
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| {
+            openless_core::language_catalog::native_language_name(s).unwrap_or_else(|| s.to_owned())
+        });
+    match target {
+        Some(name) => SharedString::from(format!("{prefix} {name}")),
+        None => prefix,
+    }
+}
+
+fn clamp_badge_widths(
+    viewport_w: f32,
+    metrics: CapsuleMetrics,
+    visible_count: usize,
+) -> (f32, f32) {
+    let gap = (6. * metrics.scale).round().max(4.);
+    let row_max_w = (viewport_w - 16.)
+        .max(120.)
+        .min(metrics.badge_row_max_width);
+    let item_max_w = if visible_count > 1 {
+        let count = visible_count as f32;
+        ((row_max_w - gap * (count - 1.)) / count)
+            .max(72.)
+            .min(metrics.badge_max_width)
+    } else {
+        row_max_w.min(metrics.badge_max_width)
+    };
+    (row_max_w, item_max_w)
+}
+
+#[derive(Clone, Default)]
 struct BadgeCache {
     style_title: Option<SharedString>,
     translation_title: Option<SharedString>,
     ref_title: Option<SharedString>,
     rear_title: Option<SharedString>,
+}
+
+#[derive(Clone, Default)]
+struct BadgeSnapshot {
+    style_title: Option<SharedString>,
+    translation_title: Option<SharedString>,
+    ref_title: Option<SharedString>,
+    notice: Option<SharedString>,
+}
+
+struct BadgeRenderState {
+    container_leaving: bool,
+    items: [(f32, f32, bool); 4],
 }
 
 impl BadgeCache {
@@ -32,31 +173,28 @@ impl BadgeCache {
                 .map(|s| SharedString::from(s.to_owned()))
                 .unwrap_or_else(|| lang.t("capsule.styleStatus"))
         });
-        let translation_title = state.translation_active.then(|| {
-            SharedString::from(format!(
-                "{} {}",
-                lang.t("capsule.translateTo"),
-                state.translation_target.as_deref().unwrap_or_default()
-            ))
-        });
-        let ref_title = (state.reference_count > 0 || state.reference_notice.is_some()).then(|| {
-            let materials = lang.t("capsule.references");
-            match state.reference_notice.as_deref() {
-                None => materials,
-                Some(notice) => {
-                    let message = lang.t(if notice == "tooLarge" {
-                        "capsule.referenceNotice.tooLarge"
-                    } else {
-                        "capsule.referenceNotice.captureFailed"
-                    });
-                    if state.reference_count > 0 {
-                        format!("{materials} · {message}").into()
-                    } else {
-                        message
+        let translation_title = state
+            .translation_active
+            .then(|| translation_badge_title(lang, state.translation_target.as_deref()));
+        let ref_title =
+            (state.reference_count > 0 || state.reference_notice.is_some()).then(|| {
+                let materials = lang.t("capsule.references");
+                match state.reference_notice.as_deref() {
+                    None => materials,
+                    Some(notice) => {
+                        let message = lang.t(if notice == "tooLarge" {
+                            "capsule.referenceNotice.tooLarge"
+                        } else {
+                            "capsule.referenceNotice.captureFailed"
+                        });
+                        if state.reference_count > 0 {
+                            format!("{materials} · {message}").into()
+                        } else {
+                            message
+                        }
                     }
                 }
-            }
-        });
+            });
         let rear_title = (frame.processing_count > 0).then(|| {
             let text = if frame.processing_translation {
                 lang.t("capsule.translating")
@@ -95,13 +233,17 @@ pub(crate) struct Panel {
     reduced: bool,
     regions: super::regions::Regions,
     picker: Option<picker::Options>,
+    closing_picker: Option<picker::PickerSnapshot>,
     picker_notice: Option<SharedString>,
     picker_notice_task: Option<Task<()>>,
-    picker_surface: Surface,
+    picker_presence: Presence,
     style_picker_enabled: bool,
-    satellite: Surface,
-    badges: Surface,
-    rail_surface: Surface,
+    satellite_presence: Presence,
+    last_rear_title: Option<SharedString>,
+    badge_presence: Presence,
+    badge_item_presences: [Presence; 4],
+    last_badges: BadgeSnapshot,
+    rail_presence: Presence,
     badge_cache: BadgeCache,
     palette_cache: Option<(bool, Palette)>,
     lens: Vec<(SharedString, f32)>,
@@ -186,6 +328,19 @@ impl Panel {
             submitted
         });
         let badge_cache = BadgeCache::build(&frame, lang);
+        let badge_item_presences = [
+            Presence::settled(badge_cache.style_title.is_some()),
+            Presence::settled(badge_cache.translation_title.is_some()),
+            Presence::settled(badge_cache.ref_title.is_some()),
+            Presence::settled(false),
+        ];
+        let last_badges = BadgeSnapshot {
+            style_title: badge_cache.style_title.clone(),
+            translation_title: badge_cache.translation_title.clone(),
+            ref_title: badge_cache.ref_title.clone(),
+            notice: None,
+        };
+        let last_rear_title = badge_cache.rear_title.clone();
         Self {
             style_picker_enabled: desktop
                 .core
@@ -207,12 +362,16 @@ impl Panel {
             reduced,
             regions: Default::default(),
             picker: None,
+            closing_picker: None,
             picker_notice: None,
             picker_notice_task: None,
-            picker_surface: Default::default(),
-            satellite: Default::default(),
-            badges: Default::default(),
-            rail_surface: Default::default(),
+            picker_presence: Presence::settled(false),
+            satellite_presence: Presence::default(),
+            last_rear_title,
+            badge_presence: Presence::default(),
+            badge_item_presences,
+            last_badges,
+            rail_presence: Presence::default(),
             badge_cache,
             palette_cache: None,
             lens: Vec::new(),
@@ -246,8 +405,7 @@ impl Panel {
         if self.frame.session_id != frame.session_id
             || self.frame.state.selection_polish != frame.state.selection_polish
         {
-            let both_selection =
-                self.frame.state.selection_polish && frame.state.selection_polish;
+            let both_selection = self.frame.state.selection_polish && frame.state.selection_polish;
             let both_dictation =
                 !self.frame.state.selection_polish && !frame.state.selection_polish;
             let mut next = Self::new(self.desktop.clone(), frame, lang, self.meter.clone());
@@ -257,6 +415,37 @@ impl Panel {
             if both_dictation {
                 next.motion.handoff(&self.motion, now);
                 next.siri.handoff(&self.siri);
+                next.satellite_presence
+                    .handoff(&self.satellite_presence, now);
+                next.badge_presence.handoff(&self.badge_presence, now);
+                for (dst, src) in next
+                    .badge_item_presences
+                    .iter_mut()
+                    .zip(&self.badge_item_presences)
+                {
+                    dst.handoff(src, now);
+                }
+                next.rail_presence.handoff(&self.rail_presence, now);
+                if next.last_badges.style_title.is_none() {
+                    next.last_badges.style_title = self.last_badges.style_title.clone();
+                }
+                if next.last_badges.translation_title.is_none() {
+                    next.last_badges.translation_title = self.last_badges.translation_title.clone();
+                }
+                if next.last_badges.ref_title.is_none() {
+                    next.last_badges.ref_title = self.last_badges.ref_title.clone();
+                }
+                if next.last_rear_title.is_none() {
+                    next.last_rear_title = self.last_rear_title.clone();
+                }
+                if !self.reduced {
+                    next.closing_picker = self
+                        .picker
+                        .as_ref()
+                        .map(picker::Options::snapshot)
+                        .or_else(|| self.closing_picker.clone());
+                    next.picker_presence.handoff(&self.picker_presence, now);
+                }
             } else if both_selection {
                 next.motion.handoff_presence(&self.motion, now);
             }
@@ -267,7 +456,7 @@ impl Panel {
         let now = Instant::now();
         if frame.state.phase != self.frame.state.phase {
             self.phase_at = now;
-            self.picker = None;
+            self.stash_closing_picker();
             if processing(&frame.state.phase) && self.started.is_none() {
                 self.started = Some(now);
             }
@@ -280,7 +469,7 @@ impl Panel {
         }
         if frame.leaving || !frame.interactive || frame.state.warming || !self.valid_picker(&frame)
         {
-            self.picker = None;
+            self.stash_closing_picker();
         }
         if self.frame.state != frame.state || self.lang.code != lang.code {
             self.label = None;
@@ -373,11 +562,26 @@ impl Panel {
         }
         .to_string()
     }
-    fn control(&self, action: Action, p: Palette, alpha: f32, cx: &Context<Self>) -> Stateful<Div> {
-        let (face, hover) = if self.style == CapsuleStyle::Siri {
-            siri::control_face(action == Action::Confirm, p.dark, self.metrics)
+    fn control(
+        &self,
+        action: Action,
+        p: Palette,
+        colors: CapsuleColors,
+        alpha: f32,
+        cx: &Context<Self>,
+    ) -> Stateful<Div> {
+        let confirm = action == Action::Confirm;
+        let (face, hover, pressed) = if self.style == CapsuleStyle::Siri {
+            let (face, hover) = siri::control_face(confirm, p.dark, self.metrics);
+            (face, hover, siri::control_active_bg(confirm, p.dark))
         } else {
-            control_face(action, p, self.metrics)
+            let (face, hover) = control_face(action, p, self.metrics);
+            let pressed = if confirm {
+                colors.control_confirm_active
+            } else {
+                colors.control_cancel_active
+            };
+            (face, hover, pressed)
         };
         let active = self.frame.interactive
             && self.frame.state.phase == "recording"
@@ -389,7 +593,7 @@ impl Panel {
                 .mark(d)
                 .cursor_pointer()
                 .hover(move |d| d.bg(hover))
-                .active(|d| d.opacity(0.74))
+                .active(move |d| d.bg(pressed))
                 .on_click(self.activate(action, false, cx))
         })
     }
@@ -413,8 +617,15 @@ impl Panel {
         }
     }
 
-    fn selection_notice(&self, now: f64, dark: bool, width: f32) -> Stateful<Div> {
+    fn selection_notice(
+        &self,
+        now: f64,
+        colors: CapsuleColors,
+        width: f32,
+        viewport_w: f32,
+    ) -> Stateful<Div> {
         let state = &self.frame.state;
+        let dark = colors.dark;
         let phase = state.phase.as_str();
         let running = processing(phase);
         let failed = phase == "error";
@@ -430,19 +641,14 @@ impl Panel {
         } else {
             rgb(if dark { 0x8fc0ff } else { 0x2563eb }).into()
         };
-        let bg: Hsla = if dark {
-            rgba(0x1b222cee).into()
+        let bg = colors.notice_bg;
+        let border = if failed {
+            colors.notice_error_border
         } else {
-            rgba(0xfafafaee).into()
-        };
-        let border: Hsla = if failed {
-            rgba(if dark { 0xff70666b } else { 0xdc262655 }).into()
-        } else if dark {
-            rgba(0xffffff24).into()
-        } else {
-            rgba(0x4f5b7338).into()
+            colors.notice_border
         };
         let m = self.metrics;
+        let max_w = m.selection_max_width.min((viewport_w - 16.).max(120.));
         let indicator = row()
             .size(px(m.selection_icon))
             .justify_center()
@@ -469,7 +675,7 @@ impl Panel {
             .id("selection-notice")
             .w(px(width))
             .h(px(m.selection_height))
-            .max_w(px(m.selection_max_width))
+            .max_w(px(max_w))
             .px(px(m.selection_pad_x))
             .gap(px(m.selection_gap))
             .rounded_full()
@@ -494,6 +700,7 @@ impl Panel {
     fn pill(
         &self,
         p: Palette,
+        colors: CapsuleColors,
         now: f64,
         heights: [f32; 11],
         siri_sample: Option<siri::SiriSample>,
@@ -501,6 +708,7 @@ impl Panel {
     ) -> Stateful<Div> {
         let state = &self.frame.state;
         let running = processing(&state.phase);
+        let cancel_interactive = running && self.frame.interactive && !self.frame.leaving;
         let is_siri = siri_sample.is_some();
         let mood = siri::SiriMood::from_phase(&state.phase);
         let ink = if is_siri {
@@ -523,7 +731,17 @@ impl Panel {
         let sweep_sample = self.motion.sweep.sample(now);
 
         let inner_content = if let Some(sample) = siri_sample {
-            let mut inner = div().relative().size_full().flex().items_center().justify_center();
+            let mut inner = div()
+                .id("siri-inner")
+                .relative()
+                .size_full()
+                .flex()
+                .items_center()
+                .justify_center()
+                .when(cancel_interactive, |d| {
+                    d.hover(move |d| d.bg(colors.siri_glass_hover))
+                        .active(move |d| d.bg(colors.siri_glass_active))
+                });
             if let Some((progress, alpha)) = sweep_sample {
                 inner = inner.child(siri::progress_ribbon(
                     progress,
@@ -533,7 +751,11 @@ impl Panel {
                 ));
             }
             if layer > 0. {
-                inner = inner.child(div().opacity(layer).child(siri::waveform(sample, p.dark, m)));
+                inner = inner.child(
+                    div()
+                        .opacity(layer)
+                        .child(siri::waveform(sample, p.dark, m)),
+                );
             }
             if controls > 0. {
                 let left_inset = m.siri_control_inset(shift);
@@ -545,7 +767,7 @@ impl Panel {
                             .top_0()
                             .bottom_0()
                             .left(px(left_inset))
-                            .child(self.control(Action::Cancel, p, controls, cx)),
+                            .child(self.control(Action::Cancel, p, colors, controls, cx)),
                     )
                     .child(
                         row()
@@ -553,7 +775,7 @@ impl Panel {
                             .top_0()
                             .bottom_0()
                             .right(px(right_inset))
-                            .child(self.control(Action::Confirm, p, controls, cx)),
+                            .child(self.control(Action::Confirm, p, colors, controls, cx)),
                     );
             }
             if status > 0. && running {
@@ -578,10 +800,7 @@ impl Panel {
                         m.siri_status_inset_with_orb,
                     )
                 } else {
-                    (
-                        (m.status_pad_x - chrome_inset).max(4.),
-                        m.siri_status_inset,
-                    )
+                    ((m.status_pad_x - chrome_inset).max(4.), m.siri_status_inset)
                 };
                 let area = (width - inset_total).max(1.);
                 let mut message = row()
@@ -678,7 +897,7 @@ impl Panel {
                             .top_0()
                             .bottom_0()
                             .left(px(left_inset))
-                            .child(self.control(Action::Cancel, p, controls, cx)),
+                            .child(self.control(Action::Cancel, p, colors, controls, cx)),
                     )
                     .child(
                         row()
@@ -686,7 +905,7 @@ impl Panel {
                             .top_0()
                             .bottom_0()
                             .right(px(right_inset))
-                            .child(self.control(Action::Confirm, p, controls, cx)),
+                            .child(self.control(Action::Confirm, p, colors, controls, cx)),
                     );
             }
             if status > 0.
@@ -762,96 +981,174 @@ impl Panel {
                 pill = pill.child(message);
             }
         }
-        if running && self.frame.interactive && !self.frame.leaving {
+        if cancel_interactive {
             pill = self
                 .regions
                 .mark(pill)
                 .cursor_pointer()
+                .when(!is_siri, |d| {
+                    d.hover(move |d| d.bg(colors.pill_hover))
+                        .active(move |d| d.bg(colors.pill_active))
+                })
                 .on_click(self.activate(Action::Cancel, false, cx));
         }
         pill
     }
 
-    fn badges(&self, p: Palette, offset: f32, cx: &Context<Self>) -> Div {
-        let state = &self.frame.state;
+    fn badges(
+        &self,
+        colors: CapsuleColors,
+        offset: f32,
+        viewport_w: f32,
+        state: BadgeRenderState,
+        cx: &Context<Self>,
+    ) -> Div {
+        let frame_state = &self.frame.state;
+        let snapshot = &self.last_badges;
+        let container_leaving = state.container_leaving;
+        let item_states = state.items;
         let m = self.metrics;
+        let visible_count = usize::from(snapshot.style_title.is_some() && item_states[0].0 > 0.001)
+            + usize::from(snapshot.translation_title.is_some() && item_states[1].0 > 0.001)
+            + usize::from(snapshot.ref_title.is_some() && item_states[2].0 > 0.001)
+            + usize::from(snapshot.notice.is_some() && item_states[3].0 > 0.001);
+        let (row_max_w, item_max_w) = clamp_badge_widths(viewport_w, m, visible_count.max(1));
         let mut row = row()
             .absolute()
             .bottom(px(offset))
             .gap(px((6. * m.scale).round().max(4.)))
             .justify_center()
-            .max_w(px(m.badge_row_max_width));
-        let badge = |id: &'static str| {
+            .max_w(px(row_max_w));
+        let badge = |id: &'static str, bg: Hsla, border: Hsla| {
             crate::widgets::row()
                 .id(id)
                 .gap(px(m.badge_gap))
                 .px(px(m.badge_pad_x))
                 .h(px(m.badge_height))
                 .rounded_full()
-                .bg(p.bg.opacity(0.96))
+                .bg(bg)
                 .border_1()
-                .border_color(p.line.opacity(0.85))
-                .shadow(vec![shadow(p.dark)])
+                .border_color(border)
+                .shadow(vec![shadow(colors.dark)])
         };
-        for (picker, id, title) in [
-            (Picker::Style, "style", self.badge_cache.style_title.clone()),
+        let project_item = |el: Stateful<Div>, op: f32, progress: f32| {
+            let hidden = 1. - progress;
+            motion::project(
+                el,
+                0.94 + 0.06 * progress,
+                point(px(0.), px(2. * hidden)),
+                op,
+                true,
+            )
+        };
+        for (idx, picker, id, title) in [
+            (0usize, Picker::Style, "style", snapshot.style_title.clone()),
             (
+                1usize,
                 Picker::Language,
                 "translation",
-                self.badge_cache.translation_title.clone(),
+                snapshot.translation_title.clone(),
             ),
         ] {
-            if let Some(title) = title {
+            let (item_op, item_progress, item_leaving) = item_states[idx];
+            if let Some(title) = title
+                && item_op > 0.001
+            {
                 let supports_picker = self.frame.interactive
-                    && state.phase == "recording"
+                    && !self.frame.leaving
+                    && frame_state.phase == "recording"
                     && (picker != Picker::Style || self.style_picker_enabled);
-                let enabled = supports_picker && !state.warming;
-                row = row.child(
-                    badge(id)
-                        .max_w(px(m.badge_max_width))
-                        .overflow_hidden()
-                        .child(line(title, m.status_font, p.blue))
-                        .when(supports_picker, |d| {
-                            d.child(
-                                crate::widgets::row()
-                                    .size(px(m.badge_chev))
-                                    .justify_center()
-                                    .flex_shrink_0()
-                                    .child(capsule_icon(
-                                        "chevDown",
-                                        m.badge_chev,
-                                        p.blue.opacity(if enabled { 1. } else { 0. }),
-                                    )),
-                            )
-                        })
-                        .when(enabled, |d| {
-                            self.regions
-                                .mark(d)
-                                .cursor_pointer()
-                                .hover(move |d| d.bg(p.subtle))
-                                .on_click(
-                                    cx.listener(move |s, _, _, cx| s.toggle_picker(picker, cx)),
-                                )
-                        }),
-                );
+                let is_open =
+                    self.active_picker() == Some(picker) && !container_leaving && !item_leaving;
+                let enabled = supports_picker
+                    && !frame_state.warming
+                    && !container_leaving
+                    && !item_leaving
+                    && item_op > 0.05;
+                let bg = if is_open {
+                    colors.badge_open
+                } else {
+                    colors.badge_bg
+                };
+                let border = if is_open {
+                    colors.badge_open_border
+                } else {
+                    colors.badge_border
+                };
+                let el = badge(id, bg, border)
+                    .max_w(px(item_max_w))
+                    .overflow_hidden()
+                    .child(
+                        line(title, m.status_font, colors.accent_text)
+                            .flex_shrink()
+                            .min_w_0()
+                            .truncate(),
+                    )
+                    .when(supports_picker, |d| {
+                        let chev = capsule_icon(
+                            "chevDown",
+                            m.badge_chev,
+                            colors.accent_text.opacity(if enabled { 1. } else { 0. }),
+                        );
+                        let chev = if is_open {
+                            chev.with_transformation(Transformation::rotate(percentage(0.5)))
+                        } else {
+                            chev
+                        };
+                        d.child(
+                            crate::widgets::row()
+                                .size(px(m.badge_chev))
+                                .justify_center()
+                                .flex_shrink_0()
+                                .child(chev),
+                        )
+                    })
+                    .when(enabled, |d| {
+                        self.regions
+                            .mark(d)
+                            .cursor_pointer()
+                            .hover(move |d| d.bg(colors.badge_hover))
+                            .active(move |d| d.bg(colors.badge_active))
+                            .on_click(cx.listener(move |s, _, _, cx| s.toggle_picker(picker, cx)))
+                    });
+                row = row.child(project_item(el, item_op, item_progress));
             }
         }
-        if let Some(title) = self.badge_cache.ref_title.clone() {
-            row = row.child(
-                badge("refs")
-                    .child(capsule_icon("paperclip", m.badge_icon, p.text))
-                    .child(line(title, m.status_font, p.text)),
-            );
+        let (ref_op, ref_progress, _) = item_states[2];
+        if let Some(title) = snapshot.ref_title.clone()
+            && ref_op > 0.001
+        {
+            let el = badge("refs", colors.badge_bg, colors.badge_border)
+                .max_w(px(item_max_w))
+                .overflow_hidden()
+                .child(capsule_icon("paperclip", m.badge_icon, colors.text))
+                .child(
+                    line(title, m.status_font, colors.text)
+                        .flex_shrink()
+                        .min_w_0()
+                        .truncate(),
+                );
+            row = row.child(project_item(el, ref_op, ref_progress));
         }
-        if let Some(err) = self.picker_notice.clone() {
-            row = row.child(
-                badge("picker-error")
-                    .max_w(px(m.badge_error_max_width))
-                    .overflow_hidden()
-                    .border_color(p.red.opacity(0.45))
-                    .child(capsule_icon("alert", m.badge_icon, p.red))
-                    .child(line(err, m.status_font, p.red)),
+        let (err_op, err_progress, _) = item_states[3];
+        if let Some(err) = snapshot.notice.clone()
+            && err_op > 0.001
+        {
+            let el = badge(
+                "picker-error",
+                colors.badge_error_bg,
+                colors.badge_error_border,
+            )
+            .max_w(px(row_max_w.min(m.badge_error_max_width)))
+            .overflow_hidden()
+            .child(capsule_icon("alert", m.badge_icon, colors.red))
+            .child(
+                line(err, m.status_font, colors.red)
+                    .flex_shrink()
+                    .min_w_0()
+                    .truncate(),
             );
+            row = row.child(project_item(el, err_op, err_progress));
         }
         row
     }
@@ -860,21 +1157,32 @@ impl Panel {
 impl Render for Panel {
     fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let m = self.metrics;
+        let viewport = w.viewport_size();
+        let viewport_w = f32::from(viewport.width);
         w.set_rem_size(px(m.rem_size));
         self.reduced = window_manager::reduced_motion();
         let instant = Instant::now();
         let now = instant.duration_since(self.created).as_secs_f64();
         let dt = instant.duration_since(self.last).as_secs_f32();
         self.last = instant;
-        let state = &self.frame.state;
-        let recording = state.phase == "recording";
-        let running = processing(&state.phase);
-        if state.selection_polish {
+        let cfg = motion::config();
+        let open_secs = f64::from(cfg.scale_ms(POPOVER_OPEN_MS)) * 0.001;
+        let exit_secs = f64::from(cfg.scale_ms(POPOVER_EXIT_MS)) * 0.001;
+        let recording = self.frame.state.phase == "recording";
+        let running = processing(&self.frame.state.phase);
+        let warming = self.frame.state.warming;
+        let leaving = self.frame.leaving;
+        let interactive = self.frame.interactive;
+        let selection_polish = self.frame.state.selection_polish;
+        if selection_polish {
             let dark = self.dark(w);
+            let colors = CapsuleColors::for_theme(dark);
             let notice_text = self.selection_notice_text();
             let text_w = measure(w, notice_text.as_ref(), m.selection_font);
             let target_w = m.selection_notice_width(text_w);
-            let motion = self.motion.update(&self.frame, now, target_w, None, self.reduced);
+            let motion = self
+                .motion
+                .update(&self.frame, now, target_w, None, self.reduced);
             self.rail.reset();
             self.scheduled = motion || (running && !self.reduced);
             if self.scheduled {
@@ -892,7 +1200,7 @@ impl Render for Panel {
                 .justify_end()
                 .pb(px(m.stage_bottom_pad))
                 .child(motion::project(
-                    self.selection_notice(now, dark, notice_w),
+                    self.selection_notice(now, colors, notice_w, viewport_w),
                     scale,
                     offset,
                     opacity,
@@ -914,6 +1222,7 @@ impl Render for Panel {
             }));
         }
         let dark = self.dark(w);
+        let colors = CapsuleColors::for_theme(dark);
         let p = match self.palette_cache {
             Some((d, pal)) if d == dark => pal,
             _ => {
@@ -956,27 +1265,31 @@ impl Render for Panel {
             }
             self.label = Some((slow, title.into(), advance));
         }
-        let target = if self.frame.leaving {
+        let target = if leaving {
             if is_siri {
                 m.siri_leaving_width
             } else {
                 m.classic_leaving_width
             }
-        } else if state.warming {
+        } else if warming {
             if is_siri {
                 m.siri_warming_width
             } else {
                 m.classic_warming_width
             }
         } else if let Some((_, _, advance)) = &self.label
-            && state.phase == "error"
+            && self.frame.state.phase == "error"
         {
-            m.error_pill_width(is_siri, *advance, self.frame.state.text == "empty_transcript")
+            m.error_pill_width(
+                is_siri,
+                *advance,
+                self.frame.state.text == "empty_transcript",
+            )
         } else {
             base_width
         };
         let t = if self.reduced { 0. } else { now as f32 };
-        let level = if state.warming {
+        let level = if warming {
             0.022 + 0.018 * (t * 4.).sin()
         } else if self.frame.sequence == 0 {
             0.15 + 0.09 * (t * 6.).sin()
@@ -992,12 +1305,15 @@ impl Render for Panel {
             let present = super::rail::aurora_band_present(
                 self.frame.show_transcript,
                 self.frame.transcript_hidden,
-                state.selection_polish,
-                self.frame.leaving,
-                &state.phase,
-                state.warming,
+                selection_polish,
+                leaving,
+                &self.frame.state.phase,
+                warming,
             );
-            let settled = matches!(state.phase.as_str(), "transcribing" | "polishing");
+            let settled = matches!(
+                self.frame.state.phase.as_str(),
+                "transcribing" | "polishing"
+            );
             self.rail.update_aurora(
                 w,
                 present,
@@ -1017,14 +1333,17 @@ impl Render for Panel {
                 dt,
                 self.reduced,
             )
-        } else {
+        } else if !self.rail_presence.is_visible(now) {
             self.rail.reset();
             false
+        } else {
+            false
         };
-        let has_badge = state.translation_active
-            || state.skip_auto_style
-            || state.reference_count > 0
-            || state.reference_notice.is_some();
+        let has_badge = self.frame.state.translation_active
+            || self.frame.state.skip_auto_style
+            || self.frame.state.reference_count > 0
+            || self.frame.state.reference_notice.is_some()
+            || self.picker_notice.is_some();
         let badge_y = if aurora {
             if self.rail.aurora_visible(now) {
                 m.badge_y_aurora
@@ -1043,25 +1362,101 @@ impl Render for Panel {
             has_badge.then_some(badge_y),
             self.reduced,
         );
+        if leaving && self.picker.is_some() {
+            self.stash_closing_picker();
+        }
+        let want_rear = self.badge_cache.rear_title.is_some() && (recording || running) && !leaving;
+        if want_rear {
+            self.last_rear_title = self.badge_cache.rear_title.clone();
+        }
+        let satellite_anim =
+            self.satellite_presence
+                .update(now, want_rear, open_secs, exit_secs, 0., self.reduced);
+        if !self.satellite_presence.is_visible(now) {
+            self.last_rear_title = None;
+        }
+        let want_rail = !aurora && has_text && !leaving;
+        let rail_anim =
+            self.rail_presence
+                .update(now, want_rail, open_secs, exit_secs, 0., self.reduced);
+        if !aurora && !self.rail_presence.is_visible(now) {
+            self.rail.reset();
+        }
+        let want_badges = has_badge && !leaving;
+        let was_container_hidden = !self.badge_presence.is_visible(now);
+        let badge_anim =
+            self.badge_presence
+                .update(now, want_badges, open_secs, exit_secs, 0., self.reduced);
+        let item_wants = [
+            self.badge_cache.style_title.is_some(),
+            self.badge_cache.translation_title.is_some(),
+            self.badge_cache.ref_title.is_some(),
+            self.picker_notice.is_some(),
+        ];
+        let mut items_anim = false;
+        if want_badges {
+            if item_wants[0] {
+                self.last_badges.style_title = self.badge_cache.style_title.clone();
+            }
+            if item_wants[1] {
+                self.last_badges.translation_title = self.badge_cache.translation_title.clone();
+            }
+            if item_wants[2] {
+                self.last_badges.ref_title = self.badge_cache.ref_title.clone();
+            }
+            if item_wants[3] {
+                self.last_badges.notice = self.picker_notice.clone();
+            }
+            if was_container_hidden {
+                for (slot, want) in self.badge_item_presences.iter_mut().zip(item_wants) {
+                    slot.jump(want);
+                }
+            } else {
+                for (slot, want) in self.badge_item_presences.iter_mut().zip(item_wants) {
+                    items_anim |= slot.update(now, want, open_secs, exit_secs, 0., self.reduced);
+                }
+            }
+            if !self.badge_item_presences[0].is_visible(now) {
+                self.last_badges.style_title = None;
+            }
+            if !self.badge_item_presences[1].is_visible(now) {
+                self.last_badges.translation_title = None;
+            }
+            if !self.badge_item_presences[2].is_visible(now) {
+                self.last_badges.ref_title = None;
+            }
+            if !self.badge_item_presences[3].is_visible(now) {
+                self.last_badges.notice = None;
+            }
+        } else if !self.badge_presence.is_visible(now) {
+            self.last_badges = BadgeSnapshot::default();
+            for (slot, want) in self.badge_item_presences.iter_mut().zip(item_wants) {
+                slot.jump(want);
+            }
+        }
+        let want_picker = self.picker.is_some() && interactive && recording && !leaving && !warming;
+        let picker_anim =
+            self.picker_presence
+                .update(now, want_picker, open_secs, exit_secs, 0., self.reduced);
+        if want_picker || !self.picker_presence.is_visible(now) {
+            self.closing_picker = None;
+        }
         let siri_sample = is_siri.then(|| {
             self.siri.step(
                 now,
                 level,
-                recording && !self.frame.leaving,
-                state.warming,
-                running && !self.frame.leaving,
+                recording && !leaving,
+                warming,
+                running && !leaving,
                 self.reduced,
             )
         });
         let heights = if is_siri {
             [0.; 11]
         } else {
-            self.motion.waveform.heights(
-                now,
-                level,
-                recording && !self.frame.leaving,
-                self.reduced,
-            )
+            self.motion
+                .waveform
+                .heights(now, level, recording && !leaving, self.reduced)
         };
         let marquee = self
             .label
@@ -1069,11 +1464,16 @@ impl Render for Panel {
             .is_some_and(|(slow, _, advance)| *slow || *advance > target - status_inset);
         self.scheduled = motion
             || caption
+            || satellite_anim
+            || rail_anim
+            || badge_anim
+            || items_anim
+            || picker_anim
             || siri_sample.is_some_and(|s| s.animating)
             || (!self.reduced
                 && (marquee
                     || recording
-                        && (state.warming
+                        && (warming
                             || (!is_siri && self.motion.waveform.settling())
                             || self.frame.sequence == 0)));
         if self.scheduled {
@@ -1089,92 +1489,131 @@ impl Render for Panel {
             .items_center()
             .justify_end()
             .pb(px(m.stage_bottom_pad));
-        if let Some(text) = self.badge_cache.rear_title.clone()
-            && (recording || running)
-            && !self.frame.leaving
+        if self.satellite_presence.is_visible(now)
+            && let Some(text) = self.last_rear_title.clone()
         {
+            let rear_op = self.satellite_presence.opacity(now);
+            let rear_prog = self.satellite_presence.progress(now);
+            let rear_interactive = interactive
+                && !leaving
+                && self.satellite_presence.accepts_input(now)
+                && self.frame.processing_session_id.is_some();
             let rear = row()
                 .id("rear")
                 .absolute()
                 .bottom(px(m.rear_bottom))
                 .min_w(px(m.rear_min_width))
-                .max_w(px(m.rear_max_width))
+                .max_w(px(m.rear_max_width.min((viewport_w - 16.).max(60.))))
                 .overflow_hidden()
                 .justify_center()
                 .px(px(m.badge_pad_x))
                 .h(px(m.rear_height))
                 .pb(px((3. * m.scale).round().max(2.)))
                 .rounded_full()
-                .bg(p.surface)
+                .bg(colors.rear_bg)
                 .border_1()
-                .border_color(p.line)
+                .border_color(colors.rear_border)
                 .child(
-                    line(text, m.rear_font, p.secondary)
+                    line(text, m.rear_font, colors.secondary)
                         .flex_shrink()
                         .min_w_0()
                         .truncate(),
                 )
-                .when(
-                    self.frame.interactive && self.frame.processing_session_id.is_some(),
-                    |d| {
-                        self.regions
-                            .mark(d)
-                            .cursor_pointer()
-                            .on_click(self.activate(Action::Cancel, true, cx))
-                    },
-                );
-            stage = stage.child(self.satellite.show((), Effect::Satellite, rear, w));
-        } else {
-            stage = stage.children(self.satellite.hide(w));
+                .when(rear_interactive, |d| {
+                    self.regions
+                        .mark(d)
+                        .cursor_pointer()
+                        .hover(move |d| d.bg(colors.rear_hover))
+                        .active(move |d| d.bg(colors.rear_active))
+                        .on_click(self.activate(Action::Cancel, true, cx))
+                });
+            stage = stage.child(motion::project(
+                rear,
+                0.96 + 0.04 * rear_prog,
+                point(px(0.), px(8. * (1. - rear_prog))),
+                rear_op,
+                true,
+            ));
         }
         if aurora {
             stage = stage.children(self.rail.render_aurora(w, p, now, self.reduced, m));
         }
         stage = stage.child(motion::project(
-            self.pill(p, now, heights, siri_sample, cx),
+            self.pill(p, colors, now, heights, siri_sample, cx),
             scale,
             offset,
             opacity,
             true,
         ));
-        if !aurora && has_text {
-            stage = stage.child(self.rail_surface.show(
-                (),
-                Effect::Badge,
+        if !aurora && self.rail_presence.is_visible(now) {
+            let rl_op = self.rail_presence.opacity(now);
+            let rl_prog = self.rail_presence.progress(now);
+            stage = stage.child(motion::project(
                 self.rail.render(w, p, now, self.reduced, m),
-                w,
+                0.96 + 0.04 * rl_prog,
+                point(px(0.), px(-3. * (1. - rl_prog))),
+                rl_op,
+                true,
             ));
-        } else {
-            stage = stage.children(self.rail_surface.hide(w));
         }
-        if has_badge && !self.frame.leaving {
-            let badges = self.badges(p, self.motion.badge_bottom.value(now), cx);
-            stage = stage.child(self.badges.show((), Effect::Badge, badges, w));
-        } else {
-            stage = stage.children(self.badges.hide(w));
+        if self.badge_presence.is_visible(now) {
+            let b_op = self.badge_presence.opacity(now);
+            let b_prog = self.badge_presence.progress(now);
+            let item_states = std::array::from_fn(|i| {
+                let s = &self.badge_item_presences[i];
+                (s.opacity(now), s.progress(now), s.is_leaving())
+            });
+            let badges = self.badges(
+                colors,
+                self.motion.badge_bottom.value(now),
+                viewport_w,
+                BadgeRenderState {
+                    container_leaving: self.badge_presence.is_leaving() || leaving,
+                    items: item_states,
+                },
+                cx,
+            );
+            stage = stage.child(motion::project(
+                badges,
+                0.96 + 0.04 * b_prog,
+                point(px(0.), px(-3. * (1. - b_prog))),
+                b_op,
+                true,
+            ));
         }
-        if self.picker.is_some() && self.frame.interactive && recording {
-            if let Some(menu) = self.picker_view(p, cx) {
-                stage = stage.child(self.picker_surface.show(
-                    (),
-                    Effect::Menu(motion::MenuOrigin::BottomCenter),
+        if self.picker_presence.is_visible(now) {
+            let pk_op = self.picker_presence.opacity(now);
+            let pk_prog = self.picker_presence.progress(now);
+            let pk_interactive = want_picker && self.picker_presence.accepts_input(now);
+            let snapshot = if want_picker {
+                self.picker.as_ref().map(picker::Options::snapshot)
+            } else {
+                self.closing_picker.clone()
+            };
+            if let Some(snapshot) = snapshot {
+                let menu = self.render_picker_snapshot(
+                    &snapshot,
+                    self.session(),
+                    colors,
+                    pk_interactive,
+                    viewport,
+                    cx,
+                );
+                stage = stage.child(motion::project(
                     menu,
-                    w,
+                    0.96 + 0.04 * pk_prog,
+                    point(px(0.), px(6. * (1. - pk_prog))),
+                    pk_op,
+                    true,
                 ));
             }
-        } else {
-            stage = stage.children(self.picker_surface.hide(w));
         }
         self.regions.apply(stage)
     }
 }
 
 pub(super) fn wave_ink(p: Palette) -> Hsla {
-    if p.dark {
-        p.blue
-    } else {
-        rgb(0x1d4ed8).into()
-    }
+    if p.dark { p.blue } else { rgb(0x1d4ed8).into() }
 }
 
 pub(super) fn control_face(
@@ -1183,22 +1622,13 @@ pub(super) fn control_face(
     metrics: CapsuleMetrics,
 ) -> (Stateful<Div>, Hsla) {
     let confirm = action == Action::Confirm;
-    let (bg, hover): (Hsla, Hsla) = if confirm {
-        if p.dark {
-            (p.accent(), rgb(0x2563eb).into())
-        } else {
-            (rgba(0x2563ebff).into(), rgba(0x1d4ed8ff).into())
-        }
-    } else if p.dark {
-        (white().opacity(0.11), white().opacity(0.20))
+    let colors = CapsuleColors::for_theme(p.dark);
+    let (bg, hover) = if confirm {
+        (colors.control_confirm_bg, colors.control_confirm_hover)
     } else {
-        (rgba(0x66748b1a).into(), rgba(0x66748b2e).into())
+        (colors.control_cancel_bg, colors.control_cancel_hover)
     };
-    let close_ink: Hsla = if p.dark {
-        p.text
-    } else {
-        rgb(0x525d6e).into()
-    };
+    let close_ink: Hsla = if p.dark { p.text } else { rgb(0x525d6e).into() };
     let face = row()
         .id(if confirm { "confirm" } else { "cancel" })
         .size(px(metrics.button_size))
@@ -1215,11 +1645,7 @@ pub(super) fn control_face(
 }
 
 pub(super) fn pill_surface(width: f32, p: Palette, metrics: CapsuleMetrics) -> Stateful<Div> {
-    let (bg, border): (Hsla, Hsla) = if p.dark {
-        (p.bg.opacity(0.95), white().opacity(0.14))
-    } else {
-        (rgba(0xffffffeb).into(), rgba(0x4f5b733d).into())
-    };
+    let colors = CapsuleColors::for_theme(p.dark);
     row()
         .id("capsule")
         .relative()
@@ -1228,9 +1654,101 @@ pub(super) fn pill_surface(width: f32, p: Palette, metrics: CapsuleMetrics) -> S
         .w(px(width))
         .h(px(metrics.classic_pill_height))
         .border_1()
-        .border_color(border)
-        .bg(bg)
+        .border_color(colors.pill_border)
+        .bg(colors.pill_bg)
         .rounded_full()
         .shadow(vec![shadow(p.dark)])
         .overflow_hidden()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        CapsuleColors, CapsuleMetrics, Language, clamp_badge_widths, translation_badge_title,
+    };
+
+    #[test]
+    fn capsule_colors_stay_fully_opaque_with_distinct_interactive_states() {
+        for dark in [false, true] {
+            let c = CapsuleColors::for_theme(dark);
+            for (name, color) in [
+                ("pill_bg", c.pill_bg),
+                ("pill_hover", c.pill_hover),
+                ("pill_active", c.pill_active),
+                ("pill_border", c.pill_border),
+                ("siri_glass_hover", c.siri_glass_hover),
+                ("siri_glass_active", c.siri_glass_active),
+                ("badge_bg", c.badge_bg),
+                ("badge_open", c.badge_open),
+                ("badge_hover", c.badge_hover),
+                ("badge_active", c.badge_active),
+                ("badge_border", c.badge_border),
+                ("badge_open_border", c.badge_open_border),
+                ("badge_error_bg", c.badge_error_bg),
+                ("badge_error_border", c.badge_error_border),
+                ("picker_bg", c.picker_bg),
+                ("picker_border", c.picker_border),
+                ("picker_row_bg", c.picker_row_bg),
+                ("picker_row_highlighted", c.picker_row_highlighted),
+                ("picker_row_hover", c.picker_row_hover),
+                ("picker_row_active", c.picker_row_active),
+                ("rear_bg", c.rear_bg),
+                ("rear_hover", c.rear_hover),
+                ("rear_active", c.rear_active),
+                ("rear_border", c.rear_border),
+                ("notice_bg", c.notice_bg),
+                ("notice_border", c.notice_border),
+                ("notice_error_border", c.notice_error_border),
+                ("control_cancel_bg", c.control_cancel_bg),
+                ("control_cancel_hover", c.control_cancel_hover),
+                ("control_cancel_active", c.control_cancel_active),
+                ("control_confirm_bg", c.control_confirm_bg),
+                ("control_confirm_hover", c.control_confirm_hover),
+                ("control_confirm_active", c.control_confirm_active),
+            ] {
+                assert_eq!(color.a, 1.0, "dark={dark}: {name} must stay opaque");
+            }
+            assert_ne!(c.badge_hover, c.badge_bg);
+            assert_ne!(c.badge_active, c.badge_hover);
+            assert_ne!(c.badge_open, c.badge_bg);
+            assert_ne!(c.picker_row_hover, c.picker_row_bg);
+            assert_ne!(c.picker_row_hover, c.picker_row_highlighted);
+            assert_ne!(c.picker_row_active, c.picker_row_hover);
+            assert_ne!(c.rear_hover, c.rear_bg);
+            assert_ne!(c.rear_active, c.rear_hover);
+            assert_ne!(c.control_cancel_hover, c.control_cancel_bg);
+            assert_ne!(c.control_cancel_active, c.control_cancel_hover);
+            assert_ne!(c.control_confirm_hover, c.control_confirm_bg);
+            assert_ne!(c.control_confirm_active, c.control_confirm_hover);
+            assert_ne!(c.pill_hover, c.pill_bg);
+            assert_ne!(c.pill_active, c.pill_hover);
+        }
+    }
+
+    #[test]
+    fn translation_badge_title_canonicalizes_codes_and_avoids_trailing_space() {
+        let zh = Language::new("zh-CN");
+        assert_eq!(
+            translation_badge_title(zh, Some("en")).as_ref(),
+            "翻译为 English"
+        );
+        assert_eq!(translation_badge_title(zh, Some("  ")).as_ref(), "翻译为");
+        assert_eq!(translation_badge_title(zh, None).as_ref(), "翻译为");
+        let en = Language::new("en");
+        assert_eq!(
+            translation_badge_title(en, Some("ja")).as_ref(),
+            "Translate to 日本語"
+        );
+    }
+
+    #[test]
+    fn badge_widths_stay_within_narrow_viewports() {
+        let m = CapsuleMetrics::for_scale(1.0);
+        let (row_w, item_w) = clamp_badge_widths(320., m, 2);
+        assert_eq!(row_w, 304.);
+        assert!(item_w * 2. + 6. <= row_w);
+        let (row_single, item_single) = clamp_badge_widths(460., m, 1);
+        assert_eq!(row_single, m.badge_row_max_width);
+        assert_eq!(item_single, m.badge_max_width);
+    }
 }

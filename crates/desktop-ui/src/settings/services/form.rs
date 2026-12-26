@@ -939,14 +939,22 @@ impl Workspace {
                     .font_weight(FontWeight::MEDIUM),
             )
             .child(controls)
-            .child(paragraph(
-                self.t("settings.providers.contextWindowHint"),
-                12.,
-                p.muted,
-            ))
-            .when_some(effective_note, |d, note| {
-                d.child(paragraph(note, 12., p.muted))
-            })
+            .child(
+                col()
+                    .w_full()
+                    .flex_shrink_0()
+                    .child(paragraph(
+                        self.t("settings.providers.contextWindowHint"),
+                        12.,
+                        p.muted,
+                    ))
+                    .child(crate::motion::Disclosure {
+                        id: "context-window-effective-note".into(),
+                        body: effective_note.map(|note| {
+                            div().pt(dp(5.)).child(paragraph(note, 12., p.muted))
+                        }),
+                    }),
+            )
     }
     fn channel_fieldset(&self, editor: &Editor, cx: &Context<Self>) -> Div {
         if editor.scope == Scope::Suite {

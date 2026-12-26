@@ -1,10 +1,19 @@
 use super::*;
 use openless_capsule::{picker, style_menu as menu};
 
+#[derive(Clone)]
 struct OptionRow {
     id: String,
     title: SharedString,
     selected: bool,
+}
+
+#[derive(Clone)]
+pub(super) struct PickerSnapshot {
+    pub kind: Picker,
+    rows: Vec<OptionRow>,
+    cursor: usize,
+    scroll: ScrollHandle,
 }
 
 pub(super) struct Options {
@@ -17,6 +26,17 @@ pub(super) struct Options {
     scroll: ScrollHandle,
 }
 
+impl Options {
+    pub(super) fn snapshot(&self) -> PickerSnapshot {
+        PickerSnapshot {
+            kind: self.kind,
+            rows: self.rows.clone(),
+            cursor: self.cursor,
+            scroll: self.scroll.clone(),
+        }
+    }
+}
+
 impl Drop for Options {
     fn drop(&mut self) {
         if let Some(owner) = self.owner.take() {
@@ -25,7 +45,25 @@ impl Drop for Options {
     }
 }
 
+fn format_language_option(lang: Language, native_name: &str) -> SharedString {
+    format!("{} {native_name}", lang.t("capsule.translateTo")).into()
+}
+
+fn clamp_picker_bounds(viewport_w: f32, viewport_h: f32, metrics: CapsuleMetrics) -> (f32, f32) {
+    let width = metrics.picker_width.min((viewport_w - 16.).max(120.));
+    let available_h = (viewport_h - metrics.picker_bottom - 4.).max(0.);
+    let min_h = metrics.picker_row_height.min(viewport_h.max(0.));
+    let max_h = metrics.picker_max_height.min(available_h.max(min_h));
+    (width, max_h)
+}
+
 impl Panel {
+    pub(super) fn stash_closing_picker(&mut self) {
+        if let Some(active) = self.picker.take() {
+            self.closing_picker = (!self.reduced).then(|| active.snapshot());
+        }
+    }
+
     pub(super) fn valid_picker(&self, frame: &Frame) -> bool {
         let Some(active) = &self.picker else {
             return true;
@@ -61,7 +99,7 @@ impl Panel {
                 return false;
             }
         } else {
-            self.picker = None;
+            self.stash_closing_picker();
         }
         cx.notify();
         true
@@ -89,15 +127,24 @@ impl Panel {
                 let target = core
                     .dictation_translation_target()
                     .filter(|t| t.session_id == session && t.mutable)?;
-                target
-                    .working_languages
+                let (configured_targets, _) = core.list_translation_targets();
+                let catalog_names: Vec<String> = openless_core::language_catalog::catalog_entries()
                     .into_iter()
-                    .map(|name| OptionRow {
-                        selected: name == target.target_language,
-                        title: name.clone().into(),
-                        id: name,
-                    })
-                    .collect()
+                    .map(|(_, native_name)| native_name)
+                    .collect();
+                picker::translation_options(
+                    &target.target_language,
+                    &configured_targets,
+                    &target.working_languages,
+                    &catalog_names,
+                )
+                .into_iter()
+                .map(|option| OptionRow {
+                    selected: option.selected,
+                    title: format_language_option(self.lang, &option.id),
+                    id: option.id,
+                })
+                .collect()
             }
             Picker::Style => {
                 let (target, revision, enabled) = core.dictation_style_target_with_epoch()?;
@@ -154,6 +201,7 @@ impl Panel {
             Ok(Some(owner))
         })
         .ok()?;
+        self.closing_picker = None;
         self.picker = Some(Options {
             kind,
             session,
@@ -186,7 +234,7 @@ impl Panel {
             .as_ref()
             .is_some_and(|picker| picker.session == session)
         {
-            self.picker = None;
+            self.stash_closing_picker();
             cx.notify();
             return true;
         }
@@ -202,10 +250,13 @@ impl Panel {
             menu::Event::Closed(e)
                 if e.session_id == owner.session_id && e.menu_id == owner.menu_id =>
             {
-                self.picker = None;
+                self.stash_closing_picker();
             }
             menu::Event::Key(e) if e.menu_id == owner.menu_id && menu::is_owner(&e) => {
                 let n = active.rows.len();
+                if n == 0 {
+                    return;
+                }
                 match e.key {
                     menu::Key::ArrowUp => active.cursor = (active.cursor + n - 1) % n,
                     menu::Key::ArrowDown => active.cursor = (active.cursor + 1) % n,
@@ -214,7 +265,7 @@ impl Panel {
                         return self.choose(cursor, cx);
                     }
                     menu::Key::Escape if !e.repeat => {
-                        self.picker = None;
+                        self.stash_closing_picker();
                         cx.notify();
                         return;
                     }
@@ -231,6 +282,9 @@ impl Panel {
         let Some(active) = self.picker.take() else {
             return;
         };
+        if !self.reduced {
+            self.closing_picker = Some(active.snapshot());
+        }
         cx.notify();
         if self.session() != Some(active.session)
             || !self.frame.interactive
@@ -275,13 +329,26 @@ impl Panel {
         }
     }
 
-    pub(super) fn picker_view(&self, p: Palette, cx: &Context<Self>) -> Option<Stateful<Div>> {
-        let active = self.picker.as_ref()?;
-        let session = active.session;
-        let kind = active.kind;
+    pub(super) fn render_picker_snapshot(
+        &self,
+        snapshot: &PickerSnapshot,
+        session: Option<SessionId>,
+        colors: CapsuleColors,
+        interactive: bool,
+        viewport: Size<Pixels>,
+        cx: &Context<Self>,
+    ) -> Stateful<Div> {
+        let kind = snapshot.kind;
         let m = self.metrics;
-        let rows = active.rows.iter().enumerate().map(|(i, option)| {
-            let highlighted = active.cursor == i;
+        let (picker_w, picker_max_h) =
+            clamp_picker_bounds(f32::from(viewport.width), f32::from(viewport.height), m);
+        let rows = snapshot.rows.iter().enumerate().map(|(i, option)| {
+            let highlighted = snapshot.cursor == i;
+            let row_bg = if highlighted {
+                colors.picker_row_highlighted
+            } else {
+                colors.picker_row_bg
+            };
             row()
                 .id(("option", i))
                 .h(px(m.picker_row_height))
@@ -289,9 +356,24 @@ impl Panel {
                 .px(px((8. * m.scale).round().max(6.)))
                 .flex_shrink_0()
                 .rounded(px((8. * m.scale).round().max(6.)))
-                .cursor_pointer()
-                .when(highlighted, |s| s.bg(p.blue.opacity(0.12)))
-                .hover(move |s| s.bg(p.blue.opacity(0.1)))
+                .bg(row_bg)
+                .when(interactive, |s| {
+                    s.cursor_pointer()
+                        .hover(move |s| s.bg(colors.picker_row_hover))
+                        .active(move |s| s.bg(colors.picker_row_active))
+                        .on_click(cx.listener(move |s, _, _, cx| {
+                            cx.stop_propagation();
+                            if let Some(target_session) = session
+                                && s.frame.interactive
+                                && !s.frame.leaving
+                                && s.picker
+                                    .as_ref()
+                                    .is_some_and(|m| m.session == target_session && m.kind == kind)
+                            {
+                                s.choose(i, cx);
+                            }
+                        }))
+                })
                 .child(
                     div()
                         .min_w_0()
@@ -299,47 +381,74 @@ impl Panel {
                         .whitespace_nowrap()
                         .text_size(px(m.status_font))
                         .line_height(px(m.status_line_height))
-                        .text_color(if highlighted { p.blue } else { p.text })
+                        .text_color(if highlighted {
+                            colors.accent_text
+                        } else {
+                            colors.text
+                        })
                         .text_ellipsis()
                         .overflow_hidden()
                         .child(option.title.clone()),
                 )
                 .when(option.selected, |s| {
-                    s.child(super::capsule_icon("check", m.picker_icon, p.blue))
+                    s.child(super::capsule_icon(
+                        "check",
+                        m.picker_icon,
+                        colors.accent_text,
+                    ))
                 })
-                .on_click(cx.listener(move |s, _, _, cx| {
-                    cx.stop_propagation();
-                    if s.picker
-                        .as_ref()
-                        .is_some_and(|m| m.session == session && m.kind == kind)
-                    {
-                        s.choose(i, cx);
-                    }
-                }))
         });
-        Some(
-            col()
-                .id("picker")
-                .map(|d| self.regions.mark(d))
-                .absolute()
-                .bottom(px(m.picker_bottom))
-                .w(px(m.picker_width))
-                .max_h(px(m.picker_max_height))
-                .rounded(px((15. * m.scale).round().max(11.)))
-                .bg(p.bg)
-                .border_1()
-                .border_color(p.line)
-                .shadow(vec![shadow(p.dark)])
-                .occlude()
-                .p(px((6. * m.scale).round().max(4.)))
-                .child(
-                    col()
-                        .id("picker-options")
-                        .min_h_0()
-                        .overflow_y_scroll()
-                        .track_scroll(&active.scroll)
-                        .children(rows),
-                ),
-        )
+        col()
+            .id("picker")
+            .when(interactive, |d| self.regions.mark(d))
+            .absolute()
+            .bottom(px(m.picker_bottom))
+            .w(px(picker_w))
+            .max_h(px(picker_max_h))
+            .rounded(px((15. * m.scale).round().max(11.)))
+            .bg(colors.picker_bg)
+            .border_1()
+            .border_color(colors.picker_border)
+            .shadow(vec![shadow(colors.dark)])
+            .occlude()
+            .p(px((6. * m.scale).round().max(4.)))
+            .child(
+                col()
+                    .id("picker-options")
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .track_scroll(&snapshot.scroll)
+                    .children(rows),
+            )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{CapsuleMetrics, Language, clamp_picker_bounds, format_language_option};
+
+    #[test]
+    fn format_language_option_matches_locale_prefix() {
+        assert_eq!(
+            format_language_option(Language::new("zh-CN"), "English").as_ref(),
+            "翻译为 English"
+        );
+        assert_eq!(
+            format_language_option(Language::new("en"), "English").as_ref(),
+            "Translate to English"
+        );
+    }
+
+    #[test]
+    fn clamp_picker_bounds_keeps_menu_inside_narrow_and_short_stages() {
+        let m = CapsuleMetrics::for_scale(1.0);
+        assert_eq!(
+            clamp_picker_bounds(460., 172., m),
+            (m.picker_width, m.picker_max_height)
+        );
+        let (narrow_w, short_h) = clamp_picker_bounds(200., 120., m);
+        assert_eq!(narrow_w, 184.);
+        assert!(short_h <= 120. - m.picker_bottom - 4.);
+        assert!(narrow_w <= 200.);
     }
 }

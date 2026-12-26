@@ -932,6 +932,11 @@ impl openless_ui::Platform for Platform {
     }
 
     #[cfg(target_os = "macos")]
+    fn scoped_app_access(&self) -> bool {
+        crate::permissions::has_scoped_access_settings()
+    }
+
+    #[cfg(target_os = "macos")]
     fn permission_guide(&self) {
         extern "C" {
             fn openless_show_accessibility_guide();

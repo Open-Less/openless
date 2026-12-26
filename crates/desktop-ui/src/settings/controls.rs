@@ -26,6 +26,7 @@ impl RenderOnce for HelpTrigger {
             .cursor_pointer()
             .flex_shrink_0()
             .hover(move |s| s.bg(p.hover))
+            .active(move |s| s.bg(p.pressed_bg()))
             .when(focused, |d| d.bg(p.hover).border_1().border_color(p.blue))
             .child(icon("help", 13., if focused { p.ink } else { p.muted }))
             .hover_help("settings-help", self.desc, focus)

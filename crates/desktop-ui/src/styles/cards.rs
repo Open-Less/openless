@@ -203,10 +203,14 @@ impl Workspace {
                             ),
                     )
                     .when_some(raw.filter(|_| !selection), |d, pack| {
-                        let mut title = self.style_label(pack);
-                        if pack.active {
-                            title = format!("{title} ·{}", self.t("style.pack.active")).into();
-                        }
+                        let raw_base = self.style_label(pack);
+                        let raw_active: SharedString =
+                            format!("{raw_base} ·{}", self.t("style.pack.active")).into();
+                        let title = if pack.active {
+                            raw_active.clone()
+                        } else {
+                            raw_base.clone()
+                        };
                         let raw_shell = p
                             .control("raw")
                             .named(title.clone())
@@ -227,7 +231,8 @@ impl Workspace {
                             p.morph("raw-style-morph", raw_shell, title, p.ink)
                                 .height(27.)
                                 .pad_x(12.)
-                                .border_inset(2.),
+                                .border_inset(2.)
+                                .lock_labels([raw_base, raw_active]),
                         )
                     }),
             )
@@ -276,7 +281,7 @@ impl Workspace {
                     .border_color(p.line_strong())
                     .bg(p.surface)
                     .hover(move |d| d.bg(p.hover))
-                    .active(move |d| d.bg(p.active))
+                    .active(move |d| d.bg(p.pressed_bg()))
                     .child(
                         row()
                             .size(dp(44.))

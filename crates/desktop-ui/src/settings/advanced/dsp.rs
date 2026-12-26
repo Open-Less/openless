@@ -112,6 +112,7 @@ impl Workspace {
                         .bg(p.card)
                         .cursor_pointer()
                         .hover(move |d| d.bg(p.surface))
+                        .active(move |d| d.bg(p.pressed_bg()))
                         .child(icon("settings", 20., p.text))
                         .child(
                             col()
@@ -348,7 +349,7 @@ impl Workspace {
                 row()
                     .h(dp(40.))
                     .gap(dp(9.))
-                    .child(p.badge((i + 1).to_string()))
+                    .child(p.numeric_badge((i + 1).to_string(), 26.))
                     .child(label(t(name), 14., p.text).flex_1())
                     .child(
                         row()

@@ -788,8 +788,17 @@ for (const recovery of [{ kind: 'failed', hasAudioRecording: true }, { kind: 'un
   assert.match(css, /:focus-visible/);
   assert.match(css, /@media\s*\(prefers-reduced-motion:\s*reduce\)/);
   assert.match(css, /@media\s*\(max-width:\s*360px\)/);
+  assert.match(css, /scrollbar-gutter:\s*stable/);
+  assert.match(css, /#pin-error\[hidden\]\s*\{[^}]*display:\s*block\s*!important/s);
+  assert.match(css, /@supports\s+selector\(::details-content\)/);
+  assert.match(html, /class="status-indicator"/);
+  assert.match(css, /\.btn-primary:active:not\(:disabled\)\s*\{[^}]*--accent-solid-bg-active/s);
+  assert.match(css, /\.result-copy:active\s*\{[^}]*--blue-soft-active/s);
+  assert.match(css, /\.mode-btn:active:not\(\.active\)/);
+  assert.match(css, /\.help-link:active\s*\{[^}]*--accent-solid-bg-active/s);
 
   const a11yPage = await openRemotePage({ lang: 'en', defaultMode: 'hold' });
+  assert.equal(a11yPage.element('pin-error').attrs['aria-hidden'], 'true');
   assert.equal(a11yPage.element('mode-switch').attrs['aria-label'], 'Tap / Hold');
   assert.equal(a11yPage.element('btn-record').attrs['aria-pressed'], 'false');
   assert.equal(a11yPage.element('btn-record').attrs['aria-label'], 'Hold to talk');

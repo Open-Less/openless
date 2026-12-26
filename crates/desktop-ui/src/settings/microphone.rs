@@ -86,33 +86,44 @@ impl Workspace {
             let names: Vec<String> = std::iter::once(String::new())
                 .chain(mic.devices.iter().cloned())
                 .collect();
-            self.picker_select(
-                "microphone-device".into(),
-                format!(
-                    "{} · {selected_label}",
-                    self.t("settings.recording.microphoneLabel")
-                )
-                .into(),
-                selected_label,
-                false,
-                Some(p.bg),
-                entries,
-                cx,
-                move |s, index, _, cx| {
-                    if let Some(name) = names.get(index)
-                        && s.prefs.microphone_device_name != *name
-                    {
-                        s.edit("/microphoneDeviceName", name.clone(), cx);
-                    }
-                },
-            )
+            div()
+                .w(dp(220.))
+                .max_w_full()
+                .flex_shrink_0()
+                .child(self.picker_select(
+                    "microphone-device".into(),
+                    format!(
+                        "{} · {selected_label}",
+                        self.t("settings.recording.microphoneLabel")
+                    )
+                    .into(),
+                    selected_label,
+                    true,
+                    Some(p.bg),
+                    entries,
+                    cx,
+                    move |s, index, _, cx| {
+                        if let Some(name) = names.get(index)
+                            && s.prefs.microphone_device_name != *name
+                        {
+                            s.edit("/microphoneDeviceName", name.clone(), cx);
+                        }
+                    },
+                ))
+                .into_any_element()
         } else if pending {
             let checking = self.t("settings.permissions.checking");
             div()
+                .w(dp(220.))
+                .max_w_full()
+                .flex_shrink_0()
                 .opacity(0.6)
-                .child(self.picker(
-                    "microphone-device",
+                .child(self.picker_select(
+                    "microphone-device".into(),
                     checking.clone(),
+                    checking.clone(),
+                    true,
+                    Some(p.bg),
                     vec![(checking, true)],
                     cx,
                     |_, _, _, _| {},

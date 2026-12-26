@@ -11,6 +11,7 @@ use crate::{
 };
 use gpui::{prelude::*, *};
 use std::{
+    collections::VecDeque,
     f32::consts::{PI, TAU},
     rc::Rc,
     time::{Duration, Instant},
@@ -193,6 +194,21 @@ impl ActiveToast {
     }
 }
 
+fn push_queue_item(queue: &mut VecDeque<ToastRequest>, req: ToastRequest) {
+    const MAX_QUEUE: usize = 3;
+    if queue.len() >= MAX_QUEUE {
+        if let Some(pos) = queue
+            .iter()
+            .position(|r| matches!(r.kind, ToastKind::Status(ToastTone::Done)))
+        {
+            queue.remove(pos);
+        } else {
+            queue.pop_front();
+        }
+    }
+    queue.push_back(req);
+}
+
 /// Isolated top-center single-slot toast overlay with Status, Action/Undo, and Progress
 /// states, hover/focus pause, in-place morph transitions, completion sheen, and a
 /// persistent AccessKit `Role::Status` live region.
@@ -203,7 +219,8 @@ pub(crate) struct ToastOverlay {
     close_label: SharedString,
     seq: u64,
     active: Option<ActiveToast>,
-    queued: Option<ToastRequest>,
+    queue: VecDeque<ToastRequest>,
+    suspended_progress: Option<ToastRequest>,
     hovered: bool,
     focused: bool,
     live_text: SharedString,
@@ -223,7 +240,8 @@ impl ToastOverlay {
             close_label,
             seq: 0,
             active: None,
-            queued: None,
+            queue: VecDeque::new(),
+            suspended_progress: None,
             hovered: false,
             focused: false,
             live_text: SharedString::default(),
@@ -247,8 +265,27 @@ impl ToastOverlay {
             .is_some_and(|toast| toast.exiting.is_none())
     }
 
+    pub(crate) fn active_message(&self) -> Option<&str> {
+        self.active
+            .as_ref()
+            .filter(|toast| toast.exiting.is_none())
+            .map(|toast| toast.req.message.as_ref())
+    }
+
+    pub(crate) fn has_suspended_progress(&self) -> bool {
+        self.suspended_progress.is_some()
+    }
+
+    pub(crate) fn queued_count(&self) -> usize {
+        self.queue.len()
+    }
+
     pub(crate) fn is_focused(&self, w: &Window) -> bool {
         self.focus.is_focused(w)
+    }
+
+    fn enqueue(&mut self, req: ToastRequest) {
+        push_queue_item(&mut self.queue, req);
     }
 
     pub(crate) fn push(&mut self, mut req: ToastRequest, cx: &mut Context<Self>) -> u64 {
@@ -256,27 +293,38 @@ impl ToastOverlay {
         let id = self.seq;
         req.id = id;
 
-        // If a progress toast is currently running and a non-progress toast arrives,
-        // keep the running progress visible and queue the newcomer behind it.
-        if let Some(active) = self.active.as_ref()
-            && active.exiting.is_none()
-            && active.req.kind == ToastKind::Progress
-            && req.kind != ToastKind::Progress
-        {
-            self.queued = Some(req);
+        let active_kind = self
+            .active
+            .as_ref()
+            .filter(|a| a.exiting.is_none())
+            .map(|a| a.req.kind);
+        if let Some(kind) = active_kind {
+            // Never let a long-running progress toast swallow immediate user feedback
+            // (e.g. copy succeeded/failed): suspend progress and show feedback right away.
+            if kind == ToastKind::Progress && req.kind != ToastKind::Progress {
+                if let Some(prev) = self.active.as_ref() {
+                    self.suspended_progress = Some(prev.req.clone());
+                }
+                self.morph_active(req, true, cx);
+                return id;
+            }
+            // Keep an active short feedback/action toast readable when background progress starts.
+            if req.kind == ToastKind::Progress && kind != ToastKind::Progress {
+                self.suspended_progress = Some(req);
+                return id;
+            }
+            // Preserve an active Undo/Action toast when a routine Done status arrives.
+            if matches!(kind, ToastKind::Action { .. })
+                && matches!(req.kind, ToastKind::Status(ToastTone::Done))
+            {
+                self.enqueue(req);
+                return id;
+            }
+            self.morph_active(req, true, cx);
             return id;
         }
 
-        // Single-slot policy: if an active non-exiting toast is visible, morph in-place
-        // cleanly into the new toast instead of stacking multiple toasts.
-        if let Some(active) = self.active.as_mut()
-            && active.exiting.is_none()
-        {
-            self.morph_active(req, cx);
-            return id;
-        }
-
-        self.mount_fresh(req, cx);
+        self.mount_fresh(req, true, cx);
         id
     }
 
@@ -309,7 +357,16 @@ impl ToastOverlay {
             && active.exiting.is_none()
             && active.req.id == progress_id
         {
-            self.morph_active(req, cx);
+            self.morph_active(req, true, cx);
+            return true;
+        }
+        if self
+            .suspended_progress
+            .as_ref()
+            .is_some_and(|p| p.id == progress_id)
+        {
+            self.suspended_progress = None;
+            self.enqueue(req);
             return true;
         }
         false
@@ -335,9 +392,13 @@ impl ToastOverlay {
         }
     }
 
-    fn mount_fresh(&mut self, req: ToastRequest, cx: &mut Context<Self>) {
+    fn mount_fresh(&mut self, req: ToastRequest, announce: bool, cx: &mut Context<Self>) {
         let now = Instant::now();
-        self.live_text = req.message.clone();
+        self.live_text = if announce {
+            req.message.clone()
+        } else {
+            SharedString::default()
+        };
         self.hovered = false;
         self.focused = false;
         let active = ActiveToast::from_request(req, now);
@@ -346,9 +407,11 @@ impl ToastOverlay {
         cx.notify();
     }
 
-    fn morph_active(&mut self, req: ToastRequest, cx: &mut Context<Self>) {
+    fn morph_active(&mut self, req: ToastRequest, announce: bool, cx: &mut Context<Self>) {
         let now = Instant::now();
-        self.live_text = req.message.clone();
+        if announce {
+            self.live_text = req.message.clone();
+        }
         if let Some(active) = self.active.as_mut() {
             active.pause_timer(now);
             active.morph = Some(MorphSnapshot {
@@ -466,7 +529,7 @@ impl ToastOverlay {
                 duration_ms: Some(1500.),
                 sheen: true,
             };
-            self.morph_active(req, cx);
+            self.morph_active(req, true, cx);
         } else {
             self.dismiss(cx);
         }
@@ -718,8 +781,10 @@ impl Render for ToastOverlay {
         }
         if finished_exit {
             self.active = None;
-            if let Some(next) = self.queued.take() {
-                self.mount_fresh(next, cx);
+            if let Some(next) = self.queue.pop_front() {
+                self.mount_fresh(next, true, cx);
+            } else if let Some(prog) = self.suspended_progress.take() {
+                self.mount_fresh(prog, false, cx);
             }
         }
 
@@ -835,19 +900,9 @@ impl Render for ToastOverlay {
             w.request_animation_frame();
         }
 
-        // Surface gradient matched to OpenLess dialog palette.
-        let top_bg = Hsla::from(rgb(if p.dark { 0x242428 } else { 0xffffff }));
-        let bottom_bg = Hsla::from(rgb(if p.dark { 0x1c1c1f } else { 0xf8f8fa }));
-        let surface_bg = linear_gradient(
-            180.,
-            linear_color_stop(top_bg, 0.),
-            linear_color_stop(bottom_bg, 1.),
-        );
-        let border_col = if p.dark {
-            p.ink.opacity(0.10)
-        } else {
-            p.line_strong().opacity(0.85)
-        };
+        let is_exiting = active.exiting.is_some();
+        let surface_bg = p.bg;
+        let border_col = if p.dark { p.line_strong() } else { p.line };
 
         // Build current line + optional outgoing morph line.
         let new_line_alpha = morph_ms
@@ -979,10 +1034,16 @@ impl Render for ToastOverlay {
                                     .text_color(p.accent())
                                     .hover(move |s| s.bg(p.subtle))
                                     .active(move |s| s.bg(p.subtle).opacity(0.8))
-                                    .on_press(cx.listener(|s, _, w, cx| {
-                                        cx.stop_propagation();
-                                        s.trigger_action(w, cx);
-                                    }))
+                                    .when_else(
+                                        !is_exiting,
+                                        |d| {
+                                            d.on_press(cx.listener(|s, _, w, cx| {
+                                                cx.stop_propagation();
+                                                s.trigger_action(w, cx);
+                                            }))
+                                        },
+                                        |d| d.cursor_default(),
+                                    )
                                     .child(text),
                             )
                         })
@@ -997,10 +1058,16 @@ impl Render for ToastOverlay {
                                     .cursor_pointer()
                                     .hover(move |s| s.bg(p.hover))
                                     .active(move |s| s.bg(p.active))
-                                    .on_press(cx.listener(|s, _, _, cx| {
-                                        cx.stop_propagation();
-                                        s.dismiss(cx);
-                                    }))
+                                    .when_else(
+                                        !is_exiting,
+                                        |d| {
+                                            d.on_press(cx.listener(|s, _, _, cx| {
+                                                cx.stop_propagation();
+                                                s.dismiss(cx);
+                                            }))
+                                        },
+                                        |d| d.cursor_default(),
+                                    )
                                     .child(icon("x", 13., p.muted)),
                             )
                         }),
@@ -1094,7 +1161,6 @@ impl Render for ToastOverlay {
         let card = row()
             .id(("toast-card", active.req.id))
             .track_focus(&self.focus)
-            .occlude()
             .relative()
             .overflow_hidden()
             .h(dp(40.))
@@ -1108,15 +1174,18 @@ impl Render for ToastOverlay {
             .border_1()
             .border_color(border_col)
             .shadow(toast_shadows(p.dark))
-            .on_hover(cx.listener(|s, hovered, _, cx| s.set_hovered(*hovered, cx)))
-            .on_key_down(cx.listener(|s, event: &KeyDownEvent, _, cx| {
-                if event.keystroke.key.as_str() == "escape" {
-                    cx.stop_propagation();
-                    s.dismiss(cx);
-                }
-            }))
-            .on_mouse_down(MouseButton::Left, |_, _, cx| {
-                cx.stop_propagation();
+            .when(!is_exiting, |d| {
+                d.occlude()
+                    .on_hover(cx.listener(|s, hovered, _, cx| s.set_hovered(*hovered, cx)))
+                    .on_key_down(cx.listener(|s, event: &KeyDownEvent, _, cx| {
+                        if event.keystroke.key.as_str() == "escape" {
+                            cx.stop_propagation();
+                            s.dismiss(cx);
+                        }
+                    }))
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                        cx.stop_propagation();
+                    })
             })
             .child(icon_slot)
             .child(line_slot)
@@ -1150,8 +1219,9 @@ impl Render for ToastOverlay {
 
 #[cfg(test)]
 mod tests {
-    use super::{ActiveToast, ToastRequest, ToastTone, adaptive_status_ms};
+    use super::{ActiveToast, ToastRequest, ToastTone, adaptive_status_ms, push_queue_item};
     use std::{
+        collections::VecDeque,
         rc::Rc,
         time::{Duration, Instant},
     };
@@ -1192,5 +1262,26 @@ mod tests {
         active.pause_timer(later);
         let much_later = later + Duration::from_secs(10);
         assert_eq!(active.current_remaining_ms(much_later, true), active.remaining_ms);
+    }
+
+    #[test]
+    fn queue_caps_at_three_and_prefers_evicting_done_status() {
+        let mut q = VecDeque::new();
+        push_queue_item(&mut q, ToastRequest::status("d1", ToastTone::Done));
+        push_queue_item(
+            &mut q,
+            ToastRequest::action("a1", "Retry", Rc::new(|_, _, _| {})),
+        );
+        push_queue_item(&mut q, ToastRequest::status("d2", ToastTone::Done));
+        push_queue_item(&mut q, ToastRequest::status("e1", ToastTone::Error));
+
+        assert_eq!(q.len(), 3);
+        let msgs: Vec<&str> = q.iter().map(|r| r.message.as_ref()).collect();
+        assert_eq!(msgs, vec!["a1", "d2", "e1"]);
+
+        push_queue_item(&mut q, ToastRequest::status("d3", ToastTone::Done));
+        assert_eq!(q.len(), 3);
+        let msgs: Vec<&str> = q.iter().map(|r| r.message.as_ref()).collect();
+        assert_eq!(msgs, vec!["a1", "e1", "d3"]);
     }
 }

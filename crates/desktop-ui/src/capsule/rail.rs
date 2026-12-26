@@ -517,16 +517,16 @@ impl Caption {
 pub(super) fn aurora_colors(dark: bool) -> (Hsla, Hsla, Hsla, f32) {
     if dark {
         (
-            Hsla::from(rgb(0x3b82f6)).opacity(0.86),
-            Hsla::from(rgb(0x7c3aed)).opacity(0.86),
-            Hsla::from(rgb(0xdb2777)).opacity(0.84),
+            Hsla::from(rgb(0x3b82f6)),
+            Hsla::from(rgb(0x7c3aed)),
+            Hsla::from(rgb(0xdb2777)),
             0.24,
         )
     } else {
         (
-            Hsla::from(rgb(0x2563eb)).opacity(0.90),
-            Hsla::from(rgb(0x6d28d9)).opacity(0.90),
-            Hsla::from(rgb(0xbe185d)).opacity(0.88),
+            Hsla::from(rgb(0x2563eb)),
+            Hsla::from(rgb(0x6d28d9)),
+            Hsla::from(rgb(0xbe185d)),
             0.38,
         )
     }
@@ -699,9 +699,9 @@ impl Rail {
             .h(px(metrics.rail_height))
             .rounded_full()
             .border_1()
-            .border_color(p.line.opacity(0.8))
+            .border_color(p.line_strong())
             .shadow(vec![shadow(p.dark)])
-            .bg(p.bg.opacity(0.95))
+            .bg(p.bg)
             .justify_center()
             .child(
                 div()

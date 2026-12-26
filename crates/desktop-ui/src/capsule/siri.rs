@@ -231,6 +231,14 @@ pub(super) fn text_ink(mood: SiriMood, dark: bool) -> Hsla {
     }
 }
 
+pub(super) fn control_active_bg(confirm: bool, dark: bool) -> Hsla {
+    if confirm {
+        rgb(if dark { 0x1d4ed8 } else { 0x1e40af }).into()
+    } else {
+        rgb(if dark { 0x4b556b } else { 0xc5cddb }).into()
+    }
+}
+
 pub(super) fn control_face(
     confirm: bool,
     dark: bool,
@@ -259,12 +267,12 @@ pub(super) fn control_face(
         };
         (grad, hover)
     } else if dark {
-        (white().opacity(0.14).into(), white().opacity(0.24))
+        (rgb(0x2d3342).into(), rgb(0x3d4558).into())
     } else {
-        (rgba(0x4755691a).into(), rgba(0x4755692e).into())
+        (rgb(0xe7ebf2).into(), rgb(0xd7dde8).into())
     };
     let close_ink: Hsla = if dark {
-        white().opacity(0.92)
+        rgb(0xf1f5f9).into()
     } else {
         rgb(0x334155).into()
     };
@@ -432,9 +440,9 @@ pub(super) fn pill_surface(
     children_layer: impl IntoElement,
 ) -> Stateful<Div> {
     let glass_bg: Hsla = if dark {
-        rgba(0x0d1220ea).into()
+        rgb(0x0d1220).into()
     } else {
-        rgba(0xf7f9ffed).into()
+        rgb(0xf7f9ff).into()
     };
     let inner_border = if dark {
         white().opacity(0.08)

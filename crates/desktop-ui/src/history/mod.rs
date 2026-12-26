@@ -301,11 +301,21 @@ pub(super) fn history_error_badge(
             amber,
             Some(lang.t("history.failedHint.insertTargetChanged")),
         )),
+        "insertAccessRequired" | "insertClipboardProtected" => Some((
+            lang.t("history.failedStatus.insertFailed"),
+            amber.opacity(bg_alpha),
+            amber,
+            Some(lang.t(if r.error_code.as_deref() == Some("insertAccessRequired") {
+                "desktop.insertBlocked"
+            } else {
+                "desktop.clipboardProtected"
+            })),
+        )),
         "insertFailed" => Some((
             lang.t("history.failedStatus.insertFailed"),
             p.red.opacity(bg_alpha),
             p.red,
-            None,
+            Some(lang.t("desktop.insertRecovery")),
         )),
         "cancelled" => Some((lang.t("quickNote.cancelledTitle"), p.surface, p.muted, None)),
         _ => None,
@@ -933,6 +943,7 @@ impl Workspace {
                 |d| d.bg(p.surface).border_color(p.line),
                 |d| d.hover(move |s| s.bg(p.hover.opacity(0.7))),
             )
+            .active(move |s| s.bg(p.pressed_bg()))
             .child(crate::motion::RevealX {
                 id: ("original-slot", i).into(),
                 open: show_check,
@@ -946,12 +957,17 @@ impl Workspace {
                     .child(
                         row()
                             .justify_between()
-                            .child(p.numeric(stamp, 11., p.secondary))
-                            .child(p.numeric(
-                                self.lang.duration(r.duration_ms.unwrap_or_default()),
-                                10.,
-                                p.muted,
-                            )),
+                            .child(p.numeric(stamp, 11., p.secondary).min_w(dp(52.)).flex_shrink_0())
+                            .child(
+                                p.numeric(
+                                    self.lang.duration(r.duration_ms.unwrap_or_default()),
+                                    10.,
+                                    p.muted,
+                                )
+                                .min_w(dp(44.))
+                                .justify_end()
+                                .flex_shrink_0(),
+                            ),
                     )
                     .child(
                         p.body(summary, 12., p.text)

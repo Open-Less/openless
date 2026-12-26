@@ -259,6 +259,39 @@ impl Palette {
         col().rounded(radius::card()).bg(self.card).p(dp(16.))
     }
 
+    /// Crisp flat pressed background distinct from `hover` and selected `active` states.
+    pub fn pressed_bg(self) -> Hsla {
+        self.ink.opacity(if self.dark { 0.18 } else { 0.14 })
+    }
+
+    /// Renders tabular numbers locked to the exact width of `widest` (without duplicating
+    /// accessible text nodes) so countdowns and live counters never shift adjacent controls.
+    pub fn locked_numeric(
+        self,
+        text: impl Into<SharedString>,
+        widest: impl Into<SharedString>,
+        size: f32,
+        color: Hsla,
+    ) -> Div {
+        let sizer = self
+            .tabular(
+                div()
+                    .flex()
+                    .whitespace_nowrap()
+                    .font_family(self.fonts.numbers)
+                    .text_size(dp(size))
+                    .line_height(dp(size * 1.45))
+                    .text_color(transparent_black())
+                    .child(widest.into()),
+            );
+        div()
+            .relative()
+            .flex()
+            .flex_shrink_0()
+            .child(sizer)
+            .child(self.numeric(text, size, color).justify_end().absolute().inset_0())
+    }
+
     pub fn control(self, id: impl Into<ElementId>) -> Stateful<Div> {
         row()
             .id(id)
@@ -272,7 +305,7 @@ impl Palette {
             .text_color(self.text)
             .font_weight(FontWeight::MEDIUM)
             .hover(move |s| s.bg(self.hover).text_color(self.ink))
-            .active(move |s| s.bg(self.active))
+            .active(move |s| s.bg(self.pressed_bg()))
     }
 
     pub fn button(self, id: impl Into<ElementId>, label: impl Into<SharedString>) -> Stateful<Div> {
@@ -299,7 +332,7 @@ impl Palette {
             .bg(color)
             .text_color(if color == self.ink { self.bg } else { white() })
             .hover(|s| s.opacity(0.86))
-            .active(|s| s.opacity(0.7))
+            .active(|s| s.opacity(0.66))
     }
     pub fn primary(
         self,
@@ -326,6 +359,52 @@ impl Palette {
             .size(dp(30.))
             .child(icon(glyph, 15., self.text))
             .hover_label(hint)
+    }
+
+    pub fn copy_icon(
+        self,
+        id: impl Into<ElementId>,
+        glyph: &str,
+        copied: bool,
+        hint: impl Into<SharedString>,
+    ) -> Stateful<Div> {
+        let hint = hint.into();
+        self.control(id)
+            .named(hint.clone())
+            .size(dp(30.))
+            .child(icon(
+                if copied { "check" } else { glyph },
+                15.,
+                if copied { self.green } else { self.text },
+            ))
+            .hover_label(hint)
+    }
+
+    pub fn copy_button(
+        self,
+        id: impl Into<ElementId>,
+        label: impl Into<SharedString>,
+        copied: bool,
+    ) -> Stateful<Div> {
+        let label = label.into();
+        self.control(id)
+            .named(label.clone())
+            .px(dp(12.))
+            .h(dp(33.))
+            .gap(dp(6.))
+            .bg(self.surface)
+            .child(
+                row()
+                    .size(dp(14.))
+                    .justify_center()
+                    .flex_shrink_0()
+                    .child(icon(
+                        if copied { "check" } else { "copy" },
+                        13.,
+                        if copied { self.green } else { self.muted },
+                    )),
+            )
+            .child(label)
     }
 
     pub fn tool_in(
@@ -736,18 +815,19 @@ impl Segments {
                 selected,
                 |d| {
                     let target = self.selected.clone();
-                    d.child(
-                        canvas(
-                            move |bounds, _, _| target.set(Some((id, bounds))),
-                            |_, _, _, _| {},
+                    d.active(move |s| s.bg(p.pressed_bg()).opacity(0.86))
+                        .child(
+                            canvas(
+                                move |bounds, _, _| target.set(Some((id, bounds))),
+                                |_, _, _, _| {},
+                            )
+                            .absolute()
+                            .inset_0(),
                         )
-                        .absolute()
-                        .inset_0(),
-                    )
                 },
                 |d| {
                     d.hover(move |s| s.bg(p.hover).text_color(p.ink))
-                        .active(move |s| s.bg(p.active))
+                        .active(move |s| s.bg(p.pressed_bg()))
                 },
             )
     }
@@ -782,6 +862,7 @@ pub struct MorphButton {
     border_inset: f32,
     leading: Option<(&'static str, f32, Hsla)>,
     trailing: Option<(&'static str, f32, Hsla)>,
+    lock_labels: Vec<SharedString>,
     compact: bool,
 }
 
@@ -808,6 +889,7 @@ impl Palette {
             border_inset: 0.,
             leading: None,
             trailing: None,
+            lock_labels: Vec::new(),
             compact: false,
         }
     }
@@ -859,6 +941,13 @@ impl MorphButton {
         self
     }
 
+    /// Reserves width for the widest candidate label across idle/active/countdown states
+    /// so neighboring controls never shift when the button text changes.
+    pub fn lock_labels(mut self, labels: impl IntoIterator<Item = SharedString>) -> Self {
+        self.lock_labels = labels.into_iter().collect();
+        self
+    }
+
     #[cfg(not(target_os = "linux"))]
     pub fn compact(mut self, compact: bool) -> Self {
         self.compact = compact;
@@ -887,6 +976,7 @@ impl RenderOnce for MorphButton {
             border_inset,
             leading,
             trailing,
+            lock_labels,
             compact,
         } = self;
 
@@ -910,9 +1000,21 @@ impl RenderOnce for MorphButton {
                             .max(min_w)
                     }
                 };
+                let measure_locked = |w: &mut Window,
+                                      text: &SharedString,
+                                      lead: Option<(&'static str, f32, Hsla)>,
+                                      trail: Option<(&'static str, f32, Hsla)>| {
+                    let mut width = measure(text, lead, trail);
+                    if !compact {
+                        for alt in &lock_labels {
+                            width = width.max(measure(alt, lead, trail));
+                        }
+                    }
+                    width
+                };
 
                 let mut state = prior.unwrap_or_else(|| {
-                    let initial = measure(&next_label, leading, trailing);
+                    let initial = measure_locked(w, &next_label, leading, trailing);
                     MorphState {
                         label: next_label.clone(),
                         leading,
@@ -935,7 +1037,7 @@ impl RenderOnce for MorphButton {
                     state.was_busy = true;
                     state.settled_width.max(height).max(min_w)
                 } else {
-                    let measured = measure(&next_label, leading, trailing);
+                    let measured = measure_locked(w, &next_label, leading, trailing);
                     if state.label != next_label
                         || state.leading != leading
                         || state.trailing != trailing

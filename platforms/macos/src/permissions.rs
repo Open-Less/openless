@@ -90,7 +90,7 @@ fn map_speech_authorization(raw: i64) -> PermissionStatus {
 
 mod platform {
     use super::{PermissionStatus, Prompt};
-    use crate::{ax::AXIsProcessTrusted, event_tap::CFRelease};
+    use crate::event_tap::CFRelease;
     use block2::RcBlock;
     use core_foundation::{base::TCFType, string::CFString};
     use dispatch2::DispatchQueue;
@@ -103,6 +103,9 @@ mod platform {
     #[link(name = "ApplicationServices", kind = "framework")]
     extern "C" {
         fn openless_accessibility_allows(bundle: *const c_void) -> bool;
+        fn openless_observe_app_access() -> bool;
+        fn openless_prepare_access_request();
+        fn openless_app_access_scopes_available() -> bool;
         fn AXIsProcessTrustedWithOptions(options: *const c_void) -> bool;
         static kAXTrustedCheckOptionPrompt: *const c_void;
     }
@@ -132,12 +135,16 @@ mod platform {
 
     pub fn check_accessibility() -> PermissionStatus {
         unsafe {
-            if AXIsProcessTrusted() {
+            if openless_observe_app_access() {
                 PermissionStatus::Granted
             } else {
                 PermissionStatus::Denied
             }
         }
+    }
+
+    pub fn has_scoped_access_settings() -> bool {
+        unsafe { openless_app_access_scopes_available() }
     }
 
     /// A scoped grant can make AXIsProcessTrusted true without allowing this
@@ -156,6 +163,10 @@ mod platform {
 
     pub fn request_accessibility() -> PermissionStatus {
         unsafe {
+            if openless_observe_app_access() {
+                return PermissionStatus::Granted;
+            }
+            openless_prepare_access_request();
             let key = kAXTrustedCheckOptionPrompt;
             let value = kCFBooleanTrue;
             let keys: [*const c_void; 1] = [key];

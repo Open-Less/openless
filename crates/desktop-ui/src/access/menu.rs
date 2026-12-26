@@ -555,6 +555,7 @@ impl Menu {
                 } else {
                     p.ink.opacity(if p.dark { 0.12 } else { 0.09 })
                 };
+                let active_bg = p.pressed_bg();
                 hrow()
                     .id(keyed("trigger"))
                     .h(dp(32.))
@@ -579,6 +580,7 @@ impl Menu {
                     })
                     .cursor_pointer()
                     .hover(move |d| d.bg(hover_bg))
+                    .active(move |d| d.bg(active_bg))
                     .child({
                         use crate::hover::HoverExt as _;
                         p.tabular(
@@ -809,6 +811,11 @@ impl Menu {
                         p.text
                     };
                     let item_hover = if danger { danger_hover } else { hover_bg };
+                    let item_active = if danger {
+                        p.red.opacity(if p.dark { 0.24 } else { 0.16 })
+                    } else {
+                        p.pressed_bg()
+                    };
 
                     let mut item = hrow()
                         .id(ElementId::NamedChild(
@@ -832,6 +839,7 @@ impl Menu {
                             |d| {
                                 d.cursor_pointer()
                                     .hover(move |s| s.bg(item_hover))
+                                    .active(move |s| s.bg(item_active))
                                     .on_hover(move |entered, _, cx| {
                                         if *entered && hover_state.read(cx).highlighted != Some(i) {
                                             hover_state.update(cx, |s, cx| {

@@ -588,6 +588,7 @@ impl Workspace {
             .cursor_pointer()
             .flex_shrink_0()
             .hover(|d| d.opacity(0.82))
+            .active(|d| d.opacity(0.62))
             .when_else(
                 parts.is_empty(),
                 |d| d.child(self.keycap(self.t("uiRefinement.unassigned"), true)),

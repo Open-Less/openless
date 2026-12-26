@@ -946,9 +946,11 @@ impl Workspace {
             .border_b_1()
             .border_color(p.line.opacity(0.35))
             .hover(move |s| s.bg(p.hover.opacity(0.65)))
+            .active(move |s| s.bg(p.pressed_bg()))
             .cursor_pointer()
             .child(
                 col()
+                    .min_w(dp(86.))
                     .flex_shrink_0()
                     .gap(dp(6.))
                     .items_start()
@@ -980,6 +982,7 @@ impl Workspace {
             )
             .child(
                 col()
+                    .min_w(dp(56.))
                     .flex_shrink_0()
                     .items_end()
                     .child(p.numeric(
@@ -988,9 +991,10 @@ impl Workspace {
                         p.muted,
                     ))
                     .child(
-                        p.tool(
+                        p.copy_icon(
                             ("copy", i),
-                            if copied { "check" } else { "copy" },
+                            "copy",
+                            copied,
                             self.t(if copied {
                                 "common.copied"
                             } else {
@@ -1183,6 +1187,7 @@ impl Workspace {
                     .gap(dp(12.))
                     .flex_shrink_0()
                     .hover(move |d| d.bg(p.surface.opacity(0.65)))
+                    .active(move |d| d.bg(p.pressed_bg()))
                     .child(
                         label(l.t("overview.activityAppsLabel"), 14., p.ink)
                             .flex_1()

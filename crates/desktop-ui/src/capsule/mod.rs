@@ -227,8 +227,12 @@ impl Overlay {
                     cx,
                     |_, cx| {
                         cx.new(|_| {
-                            let mut panel =
-                                Panel::new(desktop.clone(), frame.clone(), lang, self.meter.clone());
+                            let mut panel = Panel::new(
+                                desktop.clone(),
+                                frame.clone(),
+                                lang,
+                                self.meter.clone(),
+                            );
                             panel.set_style(style);
                             panel.set_scale(metrics.scale);
                             panel
@@ -318,6 +322,27 @@ fn payload_with_style(state: &State, style: CapsuleStyle) -> CapsulePayload {
     }
 }
 
+fn insertion_message(code: &str) -> Option<&'static str> {
+    Some(match code {
+        "insertFailed" => "desktop.insertRecovery",
+        "insertAccessRequired" => "desktop.insertBlocked",
+        "insertClipboardProtected" => "desktop.clipboardProtected",
+        "insertTargetChanged" | "input_target_changed" => "desktop.inputMoved",
+        "insertOutcomeUnknown" => "desktop.insertUnconfirmed",
+        _ => return None,
+    })
+}
+
+fn failure_message(lang: Language, code: Option<&str>) -> SharedString {
+    let code = code.unwrap_or_default();
+    let key = match code {
+        "empty_transcript" => "capsule.emptyTranscript",
+        "PermissionDenied" => "desktop.openPermissions",
+        _ => insertion_message(code).unwrap_or("desktop.dictationFailedTitle"),
+    };
+    lang.t(key)
+}
+
 fn make_frame(payload: CapsulePayload, seq: u64, prefs: &UserPreferences) -> Frame {
     let phase = match payload.state {
         Phase::Idle => "idle",
@@ -340,7 +365,9 @@ fn make_frame(payload: CapsulePayload, seq: u64, prefs: &UserPreferences) -> Fra
         inserted_chars: payload.inserted_chars,
         selection_polish: payload.selection_polish,
         qa: payload.qa,
-        style_pack_id: (!payload.selection_polish).then_some(payload.style_pack_id).flatten(),
+        style_pack_id: (!payload.selection_polish)
+            .then_some(payload.style_pack_id)
+            .flatten(),
         style_pack_name: (!payload.selection_polish)
             .then_some(payload.style_pack_name)
             .flatten(),
@@ -482,26 +509,82 @@ impl Workspace {
         }
     }
 
+    fn report_dictation_failure(&mut self, state: &State, cx: &mut Context<Self>) {
+        use crate::notifications::{NotifAction, NotifKind, NotificationSpec};
+        let code = state.message.as_deref().unwrap_or_default();
+        let id = state.session_id.map(|s| s.to_string());
+        let mut spec = NotificationSpec::new(
+            self.t("desktop.dictationFailedTitle"),
+            failure_message(self.lang, Some(code)),
+            NotifKind::Error,
+        );
+        if let Some(id) = id.as_ref() {
+            spec = spec.key(format!("dictation-{id}"));
+        }
+        let recovery = id.clone();
+        spec = spec.action(NotifAction::primary(
+            self.t("desktop.viewHistory"),
+            Rc::new(move |s, _, cx| {
+                if let Some(id) = recovery.as_deref() {
+                    s.reset_input("search");
+                    s.open_record_by_id(id, cx);
+                } else {
+                    s.go(crate::shell::Page::History, cx);
+                }
+            }),
+        ));
+        if code == "insertAccessRequired" && cfg!(target_os = "macos") {
+            spec = spec.action(NotifAction::secondary(
+                self.t("desktop.openPermissions"),
+                Rc::new(|s, _, cx| s.open_permission("accessibility", cx)),
+            ));
+        } else if let Some(id) = id
+            && insertion_message(code).is_some()
+        {
+            spec = spec.action(NotifAction::secondary(
+                self.t("common.copy"),
+                Rc::new(move |s, _, cx| {
+                    let id = id.clone();
+                    let core = s.desktop.core.clone();
+                    s.work(
+                        cx,
+                        async move {
+                            Ok(
+                                tokio::task::spawn_blocking(move || core.read_history_entry(&id))
+                                    .await??,
+                            )
+                        },
+                        |s, result, cx| {
+                            let text = result.ok().flatten().map(|row| {
+                                if row.final_text.trim().is_empty() {
+                                    row.raw_transcript
+                                } else {
+                                    row.final_text
+                                }
+                            });
+                            if let Some(text) = text.filter(|text| !text.is_empty()) {
+                                s.copy(text, cx);
+                            } else {
+                                s.toast(s.t("insertFallbackCard.copyFailed"), true, cx);
+                            }
+                        },
+                    );
+                }),
+            ));
+        }
+        self.notify(spec, cx);
+    }
+
     fn present_capsule(&mut self, mut payload: CapsulePayload, seq: u64, cx: &mut Context<Self>) {
+        if payload.state == Phase::Error
+            && !payload.selection_polish
+            && !payload.qa
+            && payload.message.as_deref() != Some("empty_transcript")
+        {
+            payload.message =
+                Some(failure_message(self.lang, payload.message.as_deref()).to_string());
+        }
         if !self.prefs.show_capsule && !self.overlay.preview && !payload.selection_polish {
-            if payload.state == Phase::Error {
-                let body = payload
-                    .message
-                    .clone()
-                    .filter(|m| !m.trim().is_empty())
-                    .map(SharedString::from)
-                    .unwrap_or_else(|| self.t("capsule.error"));
-                let spec = crate::notifications::NotificationSpec::new(
-                    self.t("desktop.dictationFailedTitle"),
-                    body,
-                    crate::notifications::NotifKind::Error,
-                )
-                .action(crate::notifications::NotifAction::primary(
-                    self.t("desktop.viewHistory"),
-                    std::rc::Rc::new(|s, _, cx| s.go(crate::shell::Page::History, cx)),
-                ));
-                self.notify(spec, cx);
-            }
             self.overlay.close(cx);
             return;
         }
@@ -755,6 +838,10 @@ impl Workspace {
         }
         match &event.kind {
             Event::DictationStateChanged(state) => {
+                // A later recording owns the capsule but must not swallow an earlier failure.
+                if state.phase == D::Failed {
+                    self.report_dictation_failure(state, cx);
+                }
                 let capture = matches!(state.phase, D::Starting | D::Recording);
                 if capture {
                     self.overlay.preview = false;
@@ -768,9 +855,7 @@ impl Workspace {
                     }
                     if state.session_id != self.overlay.audio {
                         self.overlay.audio = state.session_id;
-                        self.desktop
-                            .platform
-                            .set_recording_escape(true);
+                        self.desktop.platform.set_recording_escape(true);
                     }
                 } else {
                     if self.overlay.audio.is_some()
@@ -805,22 +890,6 @@ impl Workspace {
                         .collect();
                     if let Some(job) = self.overlay.jobs.first() {
                         let next = payload(job);
-                        if state.phase == D::Failed
-                            && let Some(message) = state.message.as_ref()
-                        {
-                            let spec = crate::notifications::NotificationSpec::new(
-                                self.t("desktop.dictationFailedTitle"),
-                                message.clone(),
-                                crate::notifications::NotifKind::Error,
-                            )
-                            .action(crate::notifications::NotifAction::primary(
-                                self.t("desktop.viewHistory"),
-                                std::rc::Rc::new(|s, _, cx| {
-                                    s.go(crate::shell::Page::History, cx)
-                                }),
-                            ));
-                            self.notify(spec, cx);
-                        }
                         self.present_capsule(next, event.sequence, cx);
                         return;
                     }
@@ -1054,9 +1123,8 @@ impl Workspace {
                                     pending.selection_polish = true;
                                     pending.session_id = Some(id.to_string());
                                     pending.state = Phase::Polishing;
-                                    pending.message = Some(
-                                        s.t("capsule.selectionPolish.polishing").to_string(),
-                                    );
+                                    pending.message =
+                                        Some(s.t("capsule.selectionPolish.polishing").to_string());
                                     s.present_capsule(pending, seq, cx);
                                 });
                             })
@@ -1423,6 +1491,30 @@ mod tests {
     };
 
     #[test]
+    fn dictation_failures_show_recovery_copy_instead_of_backend_identifiers() {
+        for &(code, _) in crate::locale::LANGUAGES {
+            let lang = crate::locale::Language::new(code);
+            for reason in [
+                "Platform",
+                "insertFailed",
+                "insertAccessRequired",
+                "insertTargetChanged",
+                "insertClipboardProtected",
+                "insertOutcomeUnknown",
+            ] {
+                let label = super::failure_message(lang, Some(reason));
+                assert!(
+                    !label.is_empty() && !label.contains(reason) && !label.starts_with("desktop.")
+                );
+            }
+            assert_ne!(
+                super::failure_message(lang, Some("insertFailed")),
+                super::failure_message(lang, Some("insertOutcomeUnknown"))
+            );
+        }
+    }
+
+    #[test]
     fn capsule_style_reads_prefs_and_normalizes_legacy_typeless() {
         let mut prefs = UserPreferences::default();
         assert_eq!(capsule_style(&prefs), CapsuleStyle::Classic);
@@ -1438,7 +1530,10 @@ mod tests {
             CapsuleStyle::Siri
         );
 
-        assert_eq!(normalize_style(CapsuleStyle::Typeless), CapsuleStyle::Classic);
+        assert_eq!(
+            normalize_style(CapsuleStyle::Typeless),
+            CapsuleStyle::Classic
+        );
     }
 
     #[test]

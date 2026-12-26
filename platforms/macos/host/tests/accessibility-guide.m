@@ -24,6 +24,19 @@ int main(int argc, const char **argv) {
         assert((OLGuideStyle & (NSWindowStyleMaskClosable | NSWindowStyleMaskTitled)) == 0);
         assert((OLGuideCollectionBehavior & NSWindowCollectionBehaviorCanJoinAllSpaces) == 0);
         assert((OLGuideCollectionBehavior & NSWindowCollectionBehaviorFullScreenAuxiliary) == 0);
+        assert(OLGuideSteps(YES).count == 3 && OLGuideSteps(NO).count == 3);
+        for (NSArray *steps in @[OLGuideSteps(YES), OLGuideSteps(NO)]) {
+            for (NSString *step in steps) {
+                assert(![step.lowercaseString containsString:@"drag"] && ![step containsString:@"拖"]);
+            }
+        }
+        assert(!OLCanRemoveGrant(nil, @"old", NO, NO, YES));
+        assert(!OLCanRemoveGrant(@"new", @"old", YES, NO, YES));
+        assert(!OLCanRemoveGrant(@"new", @"old", NO, YES, YES));
+        assert(!OLCanRemoveGrant(@"new", nil, NO, NO, NO));
+        assert(!OLCanRemoveGrant(@"same", @"same", NO, NO, NO));
+        assert(OLCanRemoveGrant(@"new", @"old", NO, NO, NO));
+        assert(OLCanRemoveGrant(@"new", nil, NO, NO, YES));
         if (argc > 1) {
             [NSApplication sharedApplication];
             NSApp.activationPolicy = NSApplicationActivationPolicyAccessory;
@@ -33,26 +46,12 @@ int main(int argc, const char **argv) {
                 closed = controller.window;
                 assert((controller.window.styleMask & NSWindowStyleMaskNonactivatingPanel) != 0);
                 assert(![controller.window canBecomeKeyWindow] && ![controller.window canBecomeMainWindow]);
-                assert([controller.window.contentView isKindOfClass:NSVisualEffectView.class]);
-                NSVisualEffectView *material = (NSVisualEffectView *)controller.window.contentView;
-                assert(material.maskImage != nil);
-                assert(material.maskImage.capInsets.left == 14 && material.maskImage.capInsets.bottom == 14);
-                NSBitmapImageRep *maskBitmap = [[NSBitmapImageRep alloc] initWithData:material.maskImage.TIFFRepresentation];
-                assert([maskBitmap colorAtX:0 y:0].alphaComponent < .1);
-                assert([maskBitmap colorAtX:14 y:14].alphaComponent > .9);
-                assert(controller.window.frame.size.width == 420 && controller.window.frame.size.height == 136);
+                assert([controller.window.contentView isKindOfClass:OLGuideBackground.class]);
+                assert(controller.window.frame.size.width == 462 && controller.window.frame.size.height == 205);
                 assert([controller.window standardWindowButton:NSWindowCloseButton] == nil);
-                assert(controller.window.contentView.subviews.count == 2);
-                OLGuideApplicationView *applicationView = controller.applicationView;
-                assert([applicationView acceptsFirstMouse:nil]);
-                assert(![applicationView mouseDownCanMoveWindow]);
-                id session = [NSObject new];
-                assert([applicationView draggingSession:session sourceOperationMaskForDraggingContext:NSDraggingContextOutsideApplication] == NSDragOperationCopy);
-                NSPasteboard *pasteboard = [NSPasteboard pasteboardWithUniqueName];
-                assert([pasteboard writeObjects:@[[applicationView applicationDraggingItem].item]]);
-                NSArray<NSURL *> *urls = [pasteboard readObjectsForClasses:@[NSURL.class] options:@{NSPasteboardURLReadingFileURLsOnlyKey:@YES}];
-                assert(urls.count == 1 && [urls.firstObject isEqual:controller.applicationURL]);
-                [pasteboard releaseGlobally];
+                assert(controller.window.contentView.subviews.count == 10);
+                assert(controller.repair.action == @selector(repairAccess:));
+                assert(!controller.armed && !controller.closing);
                 for (NSAppearanceName name in @[NSAppearanceNameAqua, NSAppearanceNameDarkAqua]) {
                     NSApp.appearance = [NSAppearance appearanceNamed:name];
                     [controller applyApplicationAppearance];
@@ -66,6 +65,7 @@ int main(int argc, const char **argv) {
                         NSView *view = controller.window.contentView;
                         NSBitmapImageRep *bitmap = [view bitmapImageRepForCachingDisplayInRect:view.bounds];
                         [view cacheDisplayInRect:view.bounds toBitmapImageRep:bitmap];
+                        assert([bitmap colorAtX:100 y:100].alphaComponent > .98);
                         NSData *png = [bitmap representationUsingType:NSBitmapImageFileTypePNG properties:@{}];
                         NSString *file = [[NSString stringWithUTF8String:argv[1]] stringByAppendingPathComponent:[name stringByAppendingString:@".png"]];
                         assert([png writeToFile:file atomically:YES]);
@@ -76,16 +76,14 @@ int main(int argc, const char **argv) {
                 assert(controller.window.appearance == nil);
                 NSTimer *timer = [NSTimer scheduledTimerWithTimeInterval:1 repeats:YES block:^(NSTimer *value) { (void)value; }];
                 controller.timer = timer;
-                applicationView.dragging = YES;
                 [controller close];
-                assert(controller.window != nil && controller.closeAfterDrag && timer.valid);
-                [applicationView draggingSession:session endedAtPoint:NSZeroPoint operation:NSDragOperationNone];
-                [NSRunLoop.currentRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.02]];
+                [controller close];
+                assert(controller.closing);
                 assert(!timer.valid && controller.window == nil && controller.timer == nil);
             }
             assert(closed == nil);
         }
-        puts(argc > 1 ? "Accessibility guide: geometry, app appearance, file URL dragging and window/timer cleanup passed" : "Accessibility guide: anchoring, display bounds and window flags passed");
+        puts(argc > 1 ? "Accessibility guide: geometry, app appearance, scoped instructions, safe repair policy and window/timer cleanup passed" : "Accessibility guide: anchoring, display bounds and window flags passed");
     }
     return 0;
 }

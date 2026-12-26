@@ -588,6 +588,7 @@ impl Card {
 impl Render for Card {
     fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         w.set_rem_size(px(16. * self.scale));
+        self.reduced = window_manager::reduced_motion();
         let cfg = crate::motion::config();
         let elapsed_ms = self.created.elapsed().as_secs_f32() * 1000.;
         let (scale, dy, alpha) = if crate::capsule::transitions_disabled() {

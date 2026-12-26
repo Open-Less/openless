@@ -79,10 +79,13 @@ impl RenderOnce for Toggle {
                 disabled,
                 |d| d.opacity(0.45).cursor_not_allowed(),
                 |d| {
-                    d.cursor_pointer().on_click(move |_, w, cx| {
-                        cx.stop_propagation();
-                        click(&!checked, w, cx);
-                    })
+                    d.cursor_pointer()
+                        .hover(|d| d.opacity(0.9))
+                        .active(|d| d.opacity(0.72))
+                        .on_click(move |_, w, cx| {
+                            cx.stop_propagation();
+                            click(&!checked, w, cx);
+                        })
                 },
             );
         if !active() {

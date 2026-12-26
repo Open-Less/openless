@@ -1,6 +1,24 @@
 #import <ApplicationServices/ApplicationServices.h>
 #import <Foundation/Foundation.h>
 #include <dlfcn.h>
+#import "accessibility_grants.h"
+
+bool openless_observe_app_access(void) {
+    @autoreleasepool {
+        if (!AXIsProcessTrusted()) return false;
+        OLNoteTrustedBuild();
+        return true;
+    }
+}
+
+void openless_prepare_access_request(void) {
+    @autoreleasepool { OLRemovePreviousGrant(NO); }
+}
+
+bool openless_app_access_scopes_available(void) {
+    if (@available(macOS 27.3, *)) return true;
+    return false;
+}
 
 // Resolve the public constants at runtime so a build made with an earlier
 // SDK also understands per-app grants when it runs on macOS 27.3 or later.

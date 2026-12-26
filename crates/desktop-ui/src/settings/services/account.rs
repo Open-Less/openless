@@ -146,7 +146,7 @@ impl Workspace {
             return false;
         }
         if key == "escape" {
-            self.dismiss_siwc_cancel(cx);
+            // Only an explicit choice inside the warning banner can dismiss it.
             return true;
         }
         if matches!(key, "tab" | "left" | "right") && !cmd {

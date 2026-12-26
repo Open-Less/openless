@@ -170,10 +170,13 @@ impl Workspace {
                     ),
             )
         }
+        let timings_copied = self.is_copied("diag-timings");
         card.child(
             row().justify_end().child(
-                p.button("copy-timings", self.t("common.copy"))
-                    .on_press(self.click(cx, move |s, _, cx| s.copy(text.clone(), cx))),
+                p.copy_button("copy-timings", self.t("common.copy"), timings_copied)
+                    .on_press(self.click(cx, move |s, _, cx| {
+                        s.copy_for("diag-timings", text.clone(), cx)
+                    })),
             ),
         )
     }
@@ -391,7 +394,11 @@ impl Workspace {
                         })),
                     countdown,
                     p.text,
-                ),
+                )
+                .lock_labels([
+                    self.t("settings.debug.cursorProbeBtn"),
+                    self.lang.fmt("settings.debug.cursorProbeCountdown", &[("n", "88".into())]),
+                ]),
             ))
             .child(crate::motion::Disclosure {
                 id: "debug-probe-report".into(),

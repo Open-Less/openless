@@ -700,7 +700,19 @@ impl Workspace {
                         }))
                     },
                 );
-            p.morph((label, i), shell, settled, fg).busy(busy)
+            let mut morph = p.morph((label, i), shell, settled, fg).busy(busy);
+            if matches!(
+                action,
+                Operation::Fetch | Operation::Cancel | Operation::Prepare
+            ) {
+                morph = morph.lock_labels([
+                    self.t("localAsr.cancelDownload"),
+                    self.t("localAsr.download"),
+                    self.t("localAsr.resume"),
+                    self.t("localAsr.foundryPrepare"),
+                ]);
+            }
+            morph
         };
         let mut actions = row().pt(dp(9.)).gap(dp(6.)).flex_wrap().justify_end();
         if downloading.is_some() {

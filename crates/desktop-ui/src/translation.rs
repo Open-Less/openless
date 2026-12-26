@@ -146,7 +146,7 @@ impl Workspace {
             .bg(if checked {
                 p.surface
             } else {
-                p.ink.opacity(0.045)
+                Hsla::from(rgb(if p.dark { 0x2e2e30 } else { 0xededed }))
             })
             .hover(move |d| d.bg(p.surface).border_color(p.line_strong()))
             .active(move |d| d.bg(p.active))
@@ -283,9 +283,9 @@ impl Workspace {
                         .font_weight(FontWeight::SEMIBOLD)
                         .rounded_full()
                         .bg(if enabled {
-                            p.subtle
+                            Hsla::from(rgb(if p.dark { 0x283344 } else { 0xeff4ff }))
                         } else {
-                            p.ink.opacity(0.05)
+                            Hsla::from(rgb(if p.dark { 0x2f2f33 } else { 0xf0f0f1 }))
                         })
                         .text_color(if enabled {
                             p.blue
@@ -316,7 +316,7 @@ impl Workspace {
                             .id("translation-pack")
                             .max_w(relative(0.47))
                             .rounded_full()
-                            .bg(p.subtle)
+                            .bg(rgb(if p.dark { 0x283344 } else { 0xeff4ff }))
                             .px(dp(8.))
                             .py(dp(4.))
                             .child(
@@ -561,7 +561,7 @@ impl Workspace {
                                     .mt(dp(1.))
                                     .flex_shrink_0()
                                     .rounded_full()
-                                    .bg(p.subtle)
+                                    .bg(rgb(if p.dark { 0x283344 } else { 0xeff4ff }))
                                     .child(
                                         p.numeric((i + 1).to_string(), 11., p.blue)
                                             .font_weight(FontWeight::SEMIBOLD),

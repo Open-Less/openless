@@ -81,7 +81,7 @@ fn remaining_seconds(expires_at: Instant, now: Instant) -> u64 {
         return 0;
     }
     let rem = expires_at.saturating_duration_since(now);
-    ((rem.as_millis() + 999) / 1000) as u64
+    rem.as_millis().div_ceil(1000) as u64
 }
 
 fn format_countdown(secs: u64) -> String {
@@ -945,13 +945,12 @@ impl Workspace {
         &mut self,
         epoch: u64,
         serial: u64,
-        flow_id: String,
-        mut interval_secs: u64,
-        expires_at: Instant,
         attempt: Arc<OAuthAttempt>,
-        service: Arc<dyn openless_core::MarketplaceApi>,
         cx: &mut Context<Self>,
     ) {
+        let OAuthPhase::Waiting { flow, expires_at, interval_secs } = &self.packs.market.oauth.phase else { return };
+        let (flow_id, expires_at, mut interval_secs) = (flow.flow_id.clone(), *expires_at, *interval_secs);
+        let service = self.desktop.core.services().marketplace.clone();
         let countdown_service = service.clone();
         let countdown_attempt = attempt.clone();
         let countdown_task = cx.spawn(async move |view, cx| {
@@ -1233,7 +1232,7 @@ impl Workspace {
             active: std::rc::Rc::new(|s| s.packs.market.oauth.is_active()),
             on_stop: std::rc::Rc::new(move |s, _, cx| s.cancel_oauth_sign_in(epoch, serial, cx)),
         });
-        self.dialog_content(|s, cx| {
+        self.dialog_content(move |s, cx| {
             let p = s.p;
             let inner = match &s.packs.market.oauth.phase {
                 OAuthPhase::Error { kind, message } => col()
@@ -1265,6 +1264,12 @@ impl Workspace {
                         "marketplace.oauth.expiresIn",
                         &[("time", format_countdown(rem))],
                     );
+                    let widest_countdown = s.lang.fmt(
+                        "marketplace.oauth.expiresIn",
+                        &[("time", "8:88:88".into())],
+                    );
+                    let copy_key = format!("oauth-code:{serial}");
+                    let code_copied = s.is_copied(&copy_key);
                     col()
                         .gap(dp(12.))
                         .child(paragraph(
@@ -1290,11 +1295,20 @@ impl Workspace {
                                         .font_family(p.fonts.code),
                                 )
                                 .child(
-                                    p.tool("copy-code", "copy", s.t("common.copy"))
-                                        .flex_shrink_0()
-                                        .on_press(
-                                            s.click(cx, move |s, _, cx| s.copy(code.clone(), cx)),
-                                        ),
+                                    p.copy_icon(
+                                        "copy-code",
+                                        "copy",
+                                        code_copied,
+                                        s.t(if code_copied {
+                                            "common.copied"
+                                        } else {
+                                            "common.copy"
+                                        }),
+                                    )
+                                    .flex_shrink_0()
+                                    .on_press(s.click(cx, move |s, _, cx| {
+                                        s.copy_for(copy_key.clone(), code.clone(), cx)
+                                    })),
                                 ),
                         )
                         .child(
@@ -1313,8 +1327,14 @@ impl Workspace {
                                     row()
                                         .gap(dp(4.))
                                         .flex_shrink_0()
+                                        .justify_end()
                                         .child(icon("clock", 12., countdown_color))
-                                        .child(p.numeric(countdown, 12., countdown_color)),
+                                        .child(p.locked_numeric(
+                                            countdown,
+                                            widest_countdown,
+                                            12.,
+                                            countdown_color,
+                                        )),
                                 ),
                         )
                 }
@@ -1331,7 +1351,7 @@ impl Workspace {
                     )
                     .child(crate::skeleton::document_lines("oauth-wait-skel", p, 1)),
             };
-            col().min_h(dp(156.)).justify_between().child(inner)
+            col().w_full().min_h(dp(196.)).justify_between().child(inner)
         });
         let stop = service.clone();
         let attempt_for_drop = attempt.clone();
@@ -1386,9 +1406,6 @@ impl Workspace {
                 }
             };
             let now = Instant::now();
-            let flow_id = flow.flow_id.clone();
-            let interval_secs = flow.interval_secs.clamp(1, 60);
-            let expires_at = now + Duration::from_secs(flow.expires_in_secs.min(3600));
             let Ok(active) = view.update(cx, |s, cx| {
                 let stale = attempt.is_cancelled() || s.packs.market.oauth.generation != epoch;
                 let closed = s.modal_id() != serial || !s.ui.dialog_visible();
@@ -1404,18 +1421,8 @@ impl Workspace {
                     cx.notify();
                     return false;
                 }
-                let service = s.desktop.core.services().marketplace.clone();
                 s.dialog_options(440., false, true);
-                s.spawn_oauth_tasks(
-                    epoch,
-                    serial,
-                    flow_id.clone(),
-                    interval_secs,
-                    expires_at,
-                    attempt.clone(),
-                    service,
-                    cx,
-                );
+                s.spawn_oauth_tasks(epoch, serial, attempt.clone(), cx);
                 cx.notify();
                 true
             }) else {
@@ -1522,6 +1529,7 @@ impl Workspace {
                             .rounded(radius::inner(radius::DIALOG, 20.))
                             .cursor_pointer()
                             .hover(move |d| d.bg(p.surface))
+                            .active(move |d| d.bg(p.pressed_bg()))
                             .child(p.check(s.packs.market.upload.as_ref() == Some(&id)))
                             .child(label(label_text.clone(), 13., p.text))
                             .on_press(s.click(cx, move |s, _, cx| {
@@ -1625,7 +1633,7 @@ impl Workspace {
                         )
                         .child(
                             p.numeric(item.like_count.to_string(), 13., p.text)
-                                .min_w(dp(32.))
+                                .min_w(dp(38.))
                                 .justify_end()
                                 .flex_shrink_0(),
                         )
@@ -1839,8 +1847,7 @@ impl Workspace {
             };
             p.control("login")
                 .h(dp(33.))
-                .min_w(dp(108.))
-                .max_w(dp(168.))
+                .w(dp(156.))
                 .px(dp(10.))
                 .gap(dp(7.))
                 .bg(p.surface)
@@ -1848,17 +1855,12 @@ impl Workspace {
                 .border_color(p.line)
                 .overflow_hidden()
                 .when(!login.is_empty(), |d| d.child(self.github_avatar(&login, 20.)))
-                .child(
-                    label(text, 13., p.ink)
-                        .font_weight(FontWeight::MEDIUM)
-                        .min_w_0()
-                        .truncate(),
-                )
+                .child(p.truncated(text, 13., FontWeight::MEDIUM, p.ink).flex_1())
                 .on_press(self.click(cx, |s, w, cx| s.sign_in(w, cx)))
         } else {
             p.button("login", self.t("marketplace.oauth.loginBtn"))
-                .min_w(dp(108.))
-                .max_w(dp(168.))
+                .w(dp(156.))
+                .overflow_hidden()
                 .border_1()
                 .border_color(transparent_black())
                 .on_press(self.click(cx, |s, w, cx| s.sign_in(w, cx)))
@@ -2200,6 +2202,7 @@ impl Workspace {
                                         .overflow_hidden()
                                         .cursor_pointer()
                                         .hover(move |d| d.bg(p.surface))
+                                        .active(move |d| d.bg(p.pressed_bg()))
                                         .child(top)
                                         .child(
                                             row()
@@ -2212,7 +2215,7 @@ impl Workspace {
                                                         12.,
                                                         p.muted,
                                                     )
-                                                    .min_w(dp(34.))
+                                                    .min_w(dp(56.))
                                                     .flex_shrink_0(),
                                                 )
                                                 .child(s.item_actions("card", item, cx)),
@@ -2423,9 +2426,14 @@ mod tests {
                 assert!(!text.trim().is_empty(), "empty {key} for {code}");
             }
             let expires = lang.fmt("marketplace.oauth.expiresIn", &[("time", "14:59".into())]);
+            let widest = lang.fmt("marketplace.oauth.expiresIn", &[("time", "8:88:88".into())]);
             assert!(
                 expires.contains("14:59"),
                 "missing time placeholder replacement for {code}: {expires}"
+            );
+            assert!(
+                widest.contains("8:88:88") && widest.len() >= expires.len(),
+                "widest countdown template must cover normal countdown for {code}: {widest} vs {expires}"
             );
             let denied = oauth_error_text(
                 lang,

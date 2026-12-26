@@ -147,6 +147,15 @@ impl Workspace {
                 )
                 .on_press(self.click(cx, move |_, _, cx| cx.open_url(repo))),
             );
+        let action_locks = [
+            SharedString::from(format!(
+                "{} · {}",
+                self.t("localAsr.startDownload"),
+                bytes(status.total_bytes)
+            )),
+            self.t("common.cancel"),
+            self.t("common.retry"),
+        ];
         let controls = match phase {
             Phase::Ready => controls.child(
                 p.tool_in(
@@ -169,42 +178,44 @@ impl Workspace {
                     self.t("common.cancel"),
                     p.text,
                 )
+                .lock_labels(action_locks)
                 .busy(true),
             ),
             Phase::Checking | Phase::Downloading | Phase::Verifying | Phase::Extracting => {
                 let cancel = self.t("common.cancel");
-                controls.child(p.morph(
-                    "sherpa-action-morph",
-                    p.control("sherpa-action")
-                        .bg(p.surface)
-                        .named(cancel.clone())
-                        .on_press(self.click(cx, move |_, _, _| api.cancel())),
-                    cancel,
-                    p.text,
-                ))
+                controls.child(
+                    p.morph(
+                        "sherpa-action-morph",
+                        p.control("sherpa-action")
+                            .bg(p.surface)
+                            .named(cancel.clone())
+                            .on_press(self.click(cx, move |_, _, _| api.cancel())),
+                        cancel,
+                        p.text,
+                    )
+                    .lock_labels(action_locks),
+                )
             }
             _ => {
                 let caption: SharedString = if matches!(phase, Phase::Error | Phase::Cancelled) {
                     self.t("common.retry")
                 } else {
-                    format!(
-                        "{} · {}",
-                        self.t("localAsr.startDownload"),
-                        bytes(status.total_bytes)
-                    )
-                    .into()
+                    action_locks[0].clone()
                 };
-                controls.child(p.morph(
-                    "sherpa-action-morph",
-                    p.control("sherpa-action")
-                        .bg(p.surface)
-                        .named(caption.clone())
-                        .on_press(
-                            self.click(cx, move |s, _, cx| s.prepare_library(api.clone(), cx)),
-                        ),
-                    caption,
-                    p.text,
-                ))
+                controls.child(
+                    p.morph(
+                        "sherpa-action-morph",
+                        p.control("sherpa-action")
+                            .bg(p.surface)
+                            .named(caption.clone())
+                            .on_press(
+                                self.click(cx, move |s, _, cx| s.prepare_library(api.clone(), cx)),
+                            ),
+                        caption,
+                        p.text,
+                    )
+                    .lock_labels(action_locks),
+                )
             }
         };
         self.group_card("")

@@ -2,9 +2,9 @@ use crate::{
     access::{self, Accessible},
     locale::Language,
     motion::{
-        self, EASE_IN, EASE_IOS_SHEET, EASE_OUT, NOTIF_CLOSE_GAP_MS, NOTIF_DISMISS_MS,
-        NOTIF_DISMISS_OFFSET_X, NOTIF_ENTER_MS, NOTIF_ENTER_OFFSET, NOTIF_EXPAND_MS, REDUCED,
-        Scalar,
+        self, EASE_IN, EASE_IOS_SHEET, EASE_OUT, Effect, MenuOrigin, NOTIF_CLOSE_GAP_MS,
+        NOTIF_DISMISS_MS, NOTIF_DISMISS_OFFSET_X, NOTIF_ENTER_MS, NOTIF_ENTER_OFFSET,
+        NOTIF_EXPAND_MS, REDUCED, Scalar, Surface,
     },
     shell::Workspace,
     widgets::*,
@@ -92,6 +92,10 @@ pub(crate) struct NotificationSpec {
     /// Decision notifications (updates, sync conflicts, security/permissions) remain
     /// in the bell inbox even after being dismissed from the floating screen stack.
     pub(crate) needs_decision: bool,
+    /// Explicit opt-in for truly high-risk, immediate top-right popups.
+    /// Regular notices, optional actions, ordinary errors, updates, login prompts,
+    /// and first-time consent invitations stay in the top-left inbox.
+    pub(crate) urgent_popup: bool,
 }
 
 impl NotificationSpec {
@@ -108,6 +112,7 @@ impl NotificationSpec {
             icon: None,
             actions: Vec::new(),
             needs_decision: false,
+            urgent_popup: false,
         }
     }
 
@@ -121,6 +126,18 @@ impl NotificationSpec {
         self
     }
 
+    pub(crate) fn urgent(mut self) -> Self {
+        self.needs_decision = true;
+        self.urgent_popup = true;
+        self
+    }
+
+    pub(crate) fn allows_screen_popup(&self) -> bool {
+        self.urgent_popup
+            && self.needs_decision
+            && matches!(self.kind, NotifKind::Error | NotifKind::Security)
+    }
+
     pub(crate) fn action(mut self, action: NotifAction) -> Self {
         if self.actions.len() < 2 {
             self.actions.push(action);
@@ -131,6 +148,49 @@ impl NotificationSpec {
     pub(crate) fn is_sticky_decision(&self) -> bool {
         self.needs_decision && !self.actions.is_empty()
     }
+}
+
+const MAX_INBOX_ITEMS: usize = 40;
+
+fn evict_index(items: &[NotificationItem]) -> Option<usize> {
+    if items.is_empty() {
+        return None;
+    }
+    items
+        .iter()
+        .rposition(|i| !i.spec.is_sticky_decision() && !i.on_screen)
+        .or_else(|| items.iter().rposition(|i| !i.spec.is_sticky_decision()))
+        .or_else(|| items.iter().rposition(|i| !i.on_screen))
+        .or(Some(items.len() - 1))
+}
+
+pub(crate) fn inbox_placement(
+    vw_dp: f32,
+    vh_dp: f32,
+    in_settings: bool,
+    is_macos: bool,
+    has_decision: bool,
+) -> (f32, f32, f32, f32) {
+    let margin = 12.0_f32;
+    let top_base = if is_macos { 44.0 } else { 16.0 };
+    let sidebar_w = if in_settings {
+        (vw_dp * 0.19).clamp(226.0, 248.0)
+    } else {
+        226.0
+    };
+    let beside_left = sidebar_w + 8.0;
+    let available_beside = vw_dp - beside_left - margin;
+    let (left_dp, top_dp, panel_w) = if available_beside >= 280.0 {
+        (beside_left, top_base, available_beside.min(360.0))
+    } else {
+        // Narrow viewport: anchor below the 28dp top-left bell button.
+        let below_top = top_base + 28.0 + 8.0;
+        let width = (vw_dp - margin * 2.0).clamp(240.0, 360.0);
+        (margin, below_top, width)
+    };
+    let chrome_h = 24.0 + 36.0 + if has_decision { 28.0 } else { 0.0 };
+    let list_max_h = (vh_dp - top_dp - margin - chrome_h).clamp(120.0, 410.0);
+    (left_dp, top_dp, panel_w, list_max_h)
 }
 
 struct NotificationItem {
@@ -149,12 +209,13 @@ struct NotificationItem {
 
 impl NotificationItem {
     fn new(id: u64, spec: NotificationSpec, now: Instant) -> Self {
+        let on_screen = spec.allows_screen_popup();
         Self {
             id,
             spec,
             created_at: SystemTime::now(),
             entered: now,
-            on_screen: true,
+            on_screen,
             exiting_screen: None,
             in_inbox: true,
             height_dp: Rc::new(Cell::new(0.)),
@@ -170,12 +231,16 @@ impl NotificationItem {
     }
 }
 
-/// Isolated top-right 344dp stacked notification overlay + sidebar bell inbox popover.
+/// Isolated top-right 344dp stacked urgent notification overlay + top-left bell inbox popover.
 pub(crate) struct NotificationOverlay {
     palette: Palette,
     lang: Language,
     workspace: WeakEntity<Workspace>,
     focus: FocusHandle,
+    inbox_focus: FocusHandle,
+    inbox_surface: Surface,
+    focus_inbox_pending: bool,
+    in_settings: bool,
     seq: u64,
     items: Vec<NotificationItem>,
     stack_hovered: bool,
@@ -183,6 +248,7 @@ pub(crate) struct NotificationOverlay {
     hovered_card: Option<u64>,
     inbox_open: bool,
     live_text: SharedString,
+    live_alert: bool,
     last_title_count: Option<usize>,
 }
 
@@ -198,6 +264,10 @@ impl NotificationOverlay {
             lang,
             workspace,
             focus: cx.focus_handle(),
+            inbox_focus: cx.focus_handle(),
+            inbox_surface: Surface::default(),
+            focus_inbox_pending: false,
+            in_settings: false,
             seq: 0,
             items: Vec::new(),
             stack_hovered: false,
@@ -205,8 +275,13 @@ impl NotificationOverlay {
             hovered_card: None,
             inbox_open: false,
             live_text: SharedString::default(),
+            live_alert: false,
             last_title_count: None,
         }
+    }
+
+    pub(crate) fn set_in_settings(&mut self, in_settings: bool) {
+        self.in_settings = in_settings;
     }
 
     pub(crate) fn set_palette(&mut self, palette: Palette, cx: &mut Context<Self>) {
@@ -227,6 +302,32 @@ impl NotificationOverlay {
         self.items.iter().filter(|i| i.in_inbox).count()
     }
 
+    pub(crate) fn on_screen_count(&self) -> usize {
+        self.items
+            .iter()
+            .filter(|i| i.on_screen && i.exiting_screen.is_none())
+            .count()
+    }
+
+    pub(crate) fn total_count(&self) -> usize {
+        self.items.len()
+    }
+
+    pub(crate) fn is_on_screen_by_key(&self, key: &str) -> bool {
+        self.items.iter().any(|i| {
+            i.spec.dedup_key.as_ref().map(|k| k.as_ref()) == Some(key)
+                && i.on_screen
+                && i.exiting_screen.is_none()
+        })
+    }
+
+    pub(crate) fn title_for_key(&self, key: &str) -> Option<SharedString> {
+        self.items
+            .iter()
+            .find(|i| i.in_inbox && i.spec.dedup_key.as_ref().map(|k| k.as_ref()) == Some(key))
+            .map(|i| i.spec.title.clone())
+    }
+
     #[cfg(not(target_os = "linux"))]
     pub(crate) fn id_for_key(&self, key: &str) -> Option<u64> {
         self.items
@@ -243,6 +344,9 @@ impl NotificationOverlay {
         self.inbox_open = !self.inbox_open;
         if self.inbox_open {
             self.stack_tapped_open = false;
+            self.focus_inbox_pending = true;
+        } else {
+            self.focus_inbox_pending = false;
         }
         cx.notify();
     }
@@ -250,6 +354,7 @@ impl NotificationOverlay {
     pub(crate) fn close_inbox(&mut self, cx: &mut Context<Self>) -> bool {
         if self.inbox_open {
             self.inbox_open = false;
+            self.focus_inbox_pending = false;
             cx.notify();
             true
         } else {
@@ -260,6 +365,7 @@ impl NotificationOverlay {
     pub(crate) fn handle_escape(&mut self, w: &Window, cx: &mut Context<Self>) -> bool {
         if self.inbox_open {
             self.inbox_open = false;
+            self.focus_inbox_pending = false;
             cx.notify();
             return true;
         }
@@ -276,10 +382,26 @@ impl NotificationOverlay {
         false
     }
 
+    fn clear_stale_hover(&mut self) {
+        if self
+            .hovered_card
+            .is_some_and(|hid| !self.items.iter().any(|i| i.id == hid))
+        {
+            self.hovered_card = None;
+        }
+    }
+
+    fn clear_live_if_empty(&mut self) {
+        if self.unread_count() == 0 && self.on_screen_count() == 0 {
+            self.live_text = SharedString::default();
+            self.live_alert = false;
+        }
+    }
+
     pub(crate) fn push(&mut self, spec: NotificationSpec, cx: &mut Context<Self>) -> u64 {
         let now = Instant::now();
         // Deduplicate by key so repeated system signals update the card in place
-        // and bring it to the front instead of spamming duplicates.
+        // and bring it to the front without re-enabling dismissed screen popups.
         if let Some(key) = spec.dedup_key.as_ref()
             && let Some(pos) = self
                 .items
@@ -288,15 +410,23 @@ impl NotificationOverlay {
         {
             let mut existing = self.items.remove(pos);
             let announcement = Self::announcement_for(&spec);
+            let keep_visible = existing.on_screen
+                && existing.exiting_screen.is_none()
+                && spec.allows_screen_popup();
+            if existing.on_screen && existing.exiting_screen.is_none() && !spec.allows_screen_popup()
+            {
+                existing.exiting_screen = Some(now);
+            }
             existing.spec = spec;
             existing.created_at = SystemTime::now();
-            existing.entered = now;
-            existing.on_screen = true;
-            existing.exiting_screen = None;
+            if keep_visible {
+                existing.entered = now;
+            }
             existing.in_inbox = true;
             let id = existing.id;
             self.items.insert(0, existing);
             self.live_text = announcement;
+            self.live_alert = keep_visible;
             cx.notify();
             return id;
         }
@@ -304,21 +434,20 @@ impl NotificationOverlay {
         self.seq = self.seq.wrapping_add(1).max(1);
         let id = self.seq;
         let announcement = Self::announcement_for(&spec);
+        let alert = spec.allows_screen_popup();
         let item = NotificationItem::new(id, spec, now);
         self.items.insert(0, item);
-        // Cap inbox history at 40 items (preserving sticky decision items first).
-        if self.items.len() > 40 {
-            if let Some(pos) = self
-                .items
-                .iter()
-                .rposition(|i| !i.spec.is_sticky_decision() && !i.on_screen)
-            {
-                self.items.remove(pos);
-            } else {
-                self.items.pop();
-            }
+        self.items.retain(|i| i.in_inbox || i.on_screen);
+        // Cap inbox history at 40 items (preserving sticky decision & on-screen items first).
+        while self.items.len() > MAX_INBOX_ITEMS {
+            let Some(pos) = evict_index(&self.items) else {
+                break;
+            };
+            self.items.remove(pos);
         }
+        self.clear_stale_hover();
         self.live_text = announcement;
+        self.live_alert = alert;
         cx.notify();
         id
     }
@@ -340,6 +469,8 @@ impl NotificationOverlay {
         }
         self.items.retain(|i| i.in_inbox || i.on_screen);
         if changed || self.items.len() != before {
+            self.clear_stale_hover();
+            self.clear_live_if_empty();
             cx.notify();
         }
     }
@@ -363,9 +494,8 @@ impl NotificationOverlay {
             }
         }
         self.items.retain(|i| i.in_inbox || i.on_screen);
-        if self.hovered_card == Some(id) {
-            self.hovered_card = None;
-        }
+        self.clear_stale_hover();
+        self.clear_live_if_empty();
         cx.notify();
     }
 
@@ -380,6 +510,8 @@ impl NotificationOverlay {
             }
         }
         self.items.retain(|i| i.in_inbox || i.on_screen);
+        self.clear_stale_hover();
+        self.clear_live_if_empty();
         cx.notify();
     }
 
@@ -393,9 +525,11 @@ impl NotificationOverlay {
                 item.in_inbox = false;
             }
         }
+        self.items.retain(|i| i.in_inbox || i.on_screen);
         self.stack_hovered = false;
         self.stack_tapped_open = false;
         self.hovered_card = None;
+        self.clear_live_if_empty();
         cx.notify();
     }
 
@@ -410,6 +544,8 @@ impl NotificationOverlay {
             }
         }
         self.items.retain(|i| i.in_inbox || i.on_screen);
+        self.clear_stale_hover();
+        self.clear_live_if_empty();
         cx.notify();
     }
 
@@ -423,11 +559,12 @@ impl NotificationOverlay {
         let callback = self
             .items
             .iter()
-            .find(|i| i.id == item_id)
+            .find(|i| i.id == item_id && (i.in_inbox || i.exiting_screen.is_none()))
             .and_then(|i| i.spec.actions.get(action_index))
             .map(|a| a.callback.clone());
         if let Some(cb) = callback {
             self.inbox_open = false;
+            self.focus_inbox_pending = false;
             self.dismiss_from_screen(item_id, true, cx);
             // Defer workspace callback until after NotificationOverlay's entity lease ends,
             // so callbacks that push/resolve notifications cannot re-entrantly lease this view.
@@ -486,6 +623,7 @@ impl NotificationOverlay {
     ) -> Div {
         let id = item.id;
         let time = Self::relative_time(lang, item.created_at);
+        let interactive = in_inbox || item.exiting_screen.is_none();
         // Order buttons so the primary action is ALWAYS last (bottom-right), per 4B.
         let mut ordered: Vec<(usize, &NotifAction)> = item.spec.actions.iter().enumerate().collect();
         ordered.sort_by_key(|(_, a)| a.primary);
@@ -552,10 +690,14 @@ impl NotificationOverlay {
                                     .px(dp(12.))
                                     .rounded(radius::inner(radius::CARD_SM, 12.))
                             };
-                            btn.on_press(cx.listener(move |s, _, w, cx| {
-                                cx.stop_propagation();
-                                s.invoke_action(id, act_idx, w, cx);
-                            }))
+                            if interactive {
+                                btn.on_press(cx.listener(move |s, _, w, cx| {
+                                    cx.stop_propagation();
+                                    s.invoke_action(id, act_idx, w, cx);
+                                }))
+                            } else {
+                                btn.cursor_default()
+                            }
                         })),
                 )
             });
@@ -569,13 +711,24 @@ impl NotificationOverlay {
             .child(content)
     }
 
-    fn render_inbox_popover(&self, cx: &Context<Self>) -> Stateful<Div> {
+    fn render_inbox_popover(&self, w: &Window, cx: &Context<Self>) -> Stateful<Div> {
         let p = self.palette;
+        let rem = f32::from(w.rem_size()).max(1.);
+        let viewport = w.viewport_size();
+        let vw_dp = f32::from(viewport.width) * 16. / rem;
+        let vh_dp = f32::from(viewport.height) * 16. / rem;
         let inbox_items: Vec<&NotificationItem> =
             self.items.iter().filter(|i| i.in_inbox).collect();
         let has_decision = inbox_items.iter().any(|i| i.spec.is_sticky_decision());
         let has_clearable = inbox_items.iter().any(|i| !i.spec.is_sticky_decision());
-        let top_dp = if cfg!(target_os = "macos") { 44. } else { 16. };
+        let (left_dp, top_dp, panel_w, list_max_h) = inbox_placement(
+            vw_dp,
+            vh_dp,
+            self.in_settings,
+            cfg!(target_os = "macos"),
+            has_decision,
+        );
+        let border_col = if p.dark { p.line_strong() } else { p.line };
 
         let header = row()
             .w_full()
@@ -608,6 +761,7 @@ impl NotificationOverlay {
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(p.accent())
                         .hover(move |s| s.bg(p.subtle))
+                        .active(move |s| s.bg(p.active).text_color(p.ink))
                         .on_press(cx.listener(|s, _, _, cx| {
                             cx.stop_propagation();
                             s.clear_all_inbox(cx);
@@ -636,7 +790,7 @@ impl NotificationOverlay {
             col()
                 .id("inbox-list")
                 .w_full()
-                .max_h(dp(410.))
+                .max_h(dp(list_max_h))
                 .overflow_y_scroll()
                 .gap(dp(8.))
                 .children(inbox_items.into_iter().map(|item| {
@@ -650,7 +804,7 @@ impl NotificationOverlay {
                         .rounded(radius::inner(radius::CARD_SM, 8.))
                         .bg(p.card)
                         .border_1()
-                        .border_color(p.line)
+                        .border_color(border_col)
                         .child(Self::render_card_body(p, self.lang, item, true, true, cx))
                         .when(can_close, |d| {
                             d.child(
@@ -665,6 +819,7 @@ impl NotificationOverlay {
                                     .rounded(dp(8.))
                                     .cursor_pointer()
                                     .hover(move |s| s.bg(p.hover))
+                                    .active(move |s| s.bg(p.active))
                                     .on_press(cx.listener(move |s, _, _, cx| {
                                         cx.stop_propagation();
                                         s.dismiss_from_inbox(id, true, cx);
@@ -679,17 +834,23 @@ impl NotificationOverlay {
         let panel = col()
             .id("notification-inbox-popover")
             .occlude()
+            .track_focus(&self.inbox_focus)
             .absolute()
             .top(dp(top_dp))
-            .left(dp(234.))
-            .w(dp(360.))
+            .left(dp(left_dp))
+            .w(dp(panel_w))
             .p(dp(12.))
             .gap(dp(4.))
             .rounded(radius::card_sm())
             .bg(p.bg)
             .border_1()
-            .border_color(if p.dark { p.ink.opacity(0.10) } else { p.line })
+            .border_color(border_col)
             .shadow(notif_front_shadows(p.dark))
+            .on_key_down(cx.listener(|s, event: &KeyDownEvent, w, cx| {
+                if event.keystroke.key.as_str() == "escape" && s.handle_escape(w, cx) {
+                    cx.stop_propagation();
+                }
+            }))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .child(header)
             .child(list)
@@ -702,6 +863,10 @@ impl NotificationOverlay {
                 )
             });
 
+        let animated_panel =
+            self.inbox_surface
+                .show((), Effect::Menu(MenuOrigin::TopLeft), panel, w);
+
         div()
             .id("inbox-scrim")
             .absolute()
@@ -710,10 +875,11 @@ impl NotificationOverlay {
                 MouseButton::Left,
                 cx.listener(|s, _, _, cx| {
                     s.inbox_open = false;
+                    s.focus_inbox_pending = false;
                     cx.notify();
                 }),
             )
-            .child(panel)
+            .child(animated_panel)
     }
 }
 
@@ -807,14 +973,24 @@ impl Render for NotificationOverlay {
         }
         if any_dropped {
             self.items.retain(|i| i.in_inbox || i.on_screen);
+            self.clear_stale_hover();
             if !self.items.iter().any(|i| i.on_screen) {
                 self.stack_hovered = false;
                 self.stack_tapped_open = false;
                 self.hovered_card = None;
             }
+            self.clear_live_if_empty();
         }
 
-        let live_node = access::live_region("notification-live-region", self.live_text.clone(), true);
+        if self.inbox_open && std::mem::take(&mut self.focus_inbox_pending) {
+            w.focus(&self.inbox_focus);
+        }
+
+        let live_node = access::live_region(
+            "notification-live-region",
+            self.live_text.clone(),
+            self.live_alert,
+        );
 
         let visible_indices: Vec<usize> = self
             .items
@@ -824,7 +1000,11 @@ impl Render for NotificationOverlay {
             .map(|(idx, _)| idx)
             .collect();
 
-        let inbox_layer = self.inbox_open.then(|| self.render_inbox_popover(cx));
+        let inbox_layer: Option<AnyElement> = if self.inbox_open {
+            Some(self.render_inbox_popover(w, cx).into_any_element())
+        } else {
+            self.inbox_surface.hide(w)
+        };
 
         if visible_indices.is_empty() {
             return div()
@@ -836,6 +1016,9 @@ impl Render for NotificationOverlay {
 
         let p = self.palette;
         let rem = f32::from(w.rem_size()).max(1.);
+        let vw_dp = f32::from(w.viewport_size().width) * 16. / rem;
+        let stack_w = 352.0_f32.min((vw_dp - 32.0).max(240.0));
+        let card_w = (stack_w - 8.0).max(232.0);
         let expanded = (self.stack_hovered || self.stack_tapped_open) && !self.inbox_open;
 
         // Determine active (non-exiting) slots so exiting cards slide out cleanly
@@ -874,7 +1057,7 @@ impl Render for NotificationOverlay {
         let mut active_rank = 0usize;
         let mut rendered_cards: Vec<(usize, AnyElement)> = Vec::new();
         let mut max_stack_bottom = 0.0_f32;
-        let border_col = if p.dark { p.ink.opacity(0.10) } else { p.line };
+        let border_col = if p.dark { p.line_strong() } else { p.line };
         let close_label = self.lang.t("common.close");
 
         for &idx in &visible_indices {
@@ -973,7 +1156,7 @@ impl Render for NotificationOverlay {
             let body = Self::render_card_body(p, self.lang, item, show_content, false, cx);
 
             let card_inner = div()
-                .w(dp(344.))
+                .w(dp(card_w))
                 .p(dp(12.))
                 .on_children_prepainted(move |bounds, w, _| {
                     if let Some(child) = bounds.first() {
@@ -989,29 +1172,31 @@ impl Render for NotificationOverlay {
 
             let card_surface = div()
                 .id(("notif-card", id))
-                .occlude()
+                .when(!is_exiting, |d| d.occlude())
                 .relative()
-                .w(dp(344.))
+                .w(dp(card_w))
                 .when(!expanded, |d| d.h(dp(current_clip)).overflow_hidden())
                 .rounded(radius::card_sm())
                 .bg(p.bg)
                 .border_1()
                 .border_color(border_col)
                 .shadow(shadows)
-                .on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(move |s, _, _, cx| {
-                        cx.stop_propagation();
-                        // Touch / tap fallback to spread stack when not hovered
-                        if !s.stack_hovered
-                            && !s.stack_tapped_open
-                            && s.items.iter().filter(|i| i.on_screen).count() > 1
-                        {
-                            s.stack_tapped_open = true;
-                            cx.notify();
-                        }
-                    }),
-                )
+                .when(!is_exiting, |d| {
+                    d.on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |s, _, _, cx| {
+                            cx.stop_propagation();
+                            // Touch / tap fallback to spread stack when not hovered
+                            if !s.stack_hovered
+                                && !s.stack_tapped_open
+                                && s.on_screen_count() > 1
+                            {
+                                s.stack_tapped_open = true;
+                                cx.notify();
+                            }
+                        }),
+                    )
+                })
                 .child(card_inner);
 
             // macOS-style 24dp close button pinned to top-left corner on card hover
@@ -1046,17 +1231,19 @@ impl Render for NotificationOverlay {
                 .right_0()
                 .pt(dp(6.))
                 .pl(dp(6.))
-                .on_hover(cx.listener(move |s, hovered, _, cx| {
-                    if *hovered {
-                        if s.hovered_card != Some(id) {
-                            s.hovered_card = Some(id);
+                .when(!is_exiting, |d| {
+                    d.on_hover(cx.listener(move |s, hovered, _, cx| {
+                        if *hovered {
+                            if s.hovered_card != Some(id) {
+                                s.hovered_card = Some(id);
+                                cx.notify();
+                            }
+                        } else if s.hovered_card == Some(id) {
+                            s.hovered_card = None;
                             cx.notify();
                         }
-                    } else if s.hovered_card == Some(id) {
-                        s.hovered_card = None;
-                        cx.notify();
-                    }
-                }))
+                    }))
+                })
                 .child(card_surface)
                 .children(close_btn);
 
@@ -1094,7 +1281,7 @@ impl Render for NotificationOverlay {
             .absolute()
             .top(dp(top_dp))
             .right(dp(16.))
-            .w(dp(352.))
+            .w(dp(stack_w))
             .h(dp(container_h.max(40.)))
             .pl(dp(8.))
             .on_hover(cx.listener(|s, hovered, _, cx| {
@@ -1139,6 +1326,7 @@ impl Render for NotificationOverlay {
                                 .font_weight(FontWeight::MEDIUM)
                                 .text_color(p.secondary)
                                 .hover(move |s| s.bg(p.hover).text_color(p.ink))
+                                .active(move |s| s.bg(p.active).text_color(p.ink))
                                 .on_press(cx.listener(|s, _, _, cx| {
                                     cx.stop_propagation();
                                     s.clear_all_screen(cx);
@@ -1159,8 +1347,11 @@ impl Render for NotificationOverlay {
 
 #[cfg(test)]
 mod tests {
-    use super::{NotifAction, NotifCallback, NotifKind, NotificationSpec};
-    use std::rc::Rc;
+    use super::{
+        NotifAction, NotifCallback, NotifKind, NotificationItem, NotificationSpec, evict_index,
+        inbox_placement,
+    };
+    use std::{rc::Rc, time::Instant};
 
     #[test]
     fn decision_notification_spec_limits_actions_to_two_and_sets_flags() {
@@ -1177,14 +1368,124 @@ mod tests {
             Some("cloud-sync-conflict")
         );
         assert!(spec.needs_decision);
+        assert!(!spec.urgent_popup);
+        assert!(!spec.allows_screen_popup());
         assert!(spec.is_sticky_decision());
         assert_eq!(spec.actions.len(), 2);
         assert_eq!(NotifKind::Security.default_icon(), "shield");
 
-        // Actionless decision notices (e.g. standalone security/system warnings) remain dismissible.
+        // Actionless decision notices remain dismissible and stay in inbox only.
         let actionless = NotificationSpec::new("Notice", "Transient warning", NotifKind::Warning)
             .decision();
         assert!(actionless.needs_decision);
+        assert!(!actionless.allows_screen_popup());
         assert!(!actionless.is_sticky_decision());
+    }
+
+    #[test]
+    fn popup_eligibility_requires_explicit_urgent_high_risk_kind() {
+        for kind in [
+            NotifKind::Info,
+            NotifKind::Success,
+            NotifKind::Warning,
+            NotifKind::Error,
+            NotifKind::Update,
+            NotifKind::Security,
+            NotifKind::Sync,
+        ] {
+            assert!(!NotificationSpec::new("t", "b", kind).allows_screen_popup());
+            assert!(
+                !NotificationSpec::new("t", "b", kind)
+                    .decision()
+                    .allows_screen_popup()
+            );
+        }
+
+        // Ordinary / optional / update / sync notices never pop even if `.urgent()` is misused.
+        for kind in [
+            NotifKind::Info,
+            NotifKind::Success,
+            NotifKind::Warning,
+            NotifKind::Update,
+            NotifKind::Sync,
+        ] {
+            assert!(
+                !NotificationSpec::new("t", "b", kind)
+                    .urgent()
+                    .allows_screen_popup()
+            );
+        }
+
+        // Only explicit `.urgent()` high-risk Error or Security notices may pop top-right.
+        assert!(
+            NotificationSpec::new("Fatal", "Core stopped", NotifKind::Error)
+                .urgent()
+                .allows_screen_popup()
+        );
+        assert!(
+            NotificationSpec::new("Critical", "Key revoked", NotifKind::Security)
+                .urgent()
+                .allows_screen_popup()
+        );
+    }
+
+    #[test]
+    fn inbox_placement_avoids_settings_sidebar_traffic_lights_and_narrow_viewports() {
+        let (left_main, top_main, w_main, h_main) =
+            inbox_placement(1440., 900., false, true, false);
+        assert_eq!(left_main, 234.);
+        assert_eq!(top_main, 44.);
+        assert_eq!(w_main, 360.);
+        assert_eq!(h_main, 410.);
+
+        // Settings sidebar grows up to 248dp on wide windows; inbox must clear it by 8dp.
+        let (left_set, top_set, w_set, _) = inbox_placement(1440., 900., true, true, true);
+        assert_eq!(left_set, 256.);
+        assert_eq!(top_set, 44.);
+        assert_eq!(w_set, 360.);
+
+        // Non-macOS has no traffic lights, stays below top margin.
+        let (left_win, top_win, _, _) = inbox_placement(1200., 800., true, false, false);
+        assert!(left_win >= (1200.0_f32 * 0.19).clamp(226., 248.) + 8.);
+        assert_eq!(top_win, 16.);
+
+        // Narrow window drops below the 28dp bell button and fits within viewport margins.
+        let (left_narrow, top_narrow, w_narrow, h_narrow) =
+            inbox_placement(480., 520., false, true, false);
+        assert_eq!(left_narrow, 12.);
+        assert_eq!(top_narrow, 80.);
+        assert_eq!(w_narrow, 360.);
+        assert!(h_narrow <= 520. - top_narrow - 12.);
+
+        let (left_tiny, top_tiny, w_tiny, _) = inbox_placement(360., 520., true, false, true);
+        assert_eq!(left_tiny, 12.);
+        assert_eq!(top_tiny, 52.);
+        assert_eq!(w_tiny, 336.);
+    }
+
+    #[test]
+    fn evict_index_preserves_sticky_and_on_screen_items() {
+        let now = Instant::now();
+        let cb: NotifCallback = Rc::new(|_, _, _| {});
+        let sticky = NotificationItem::new(
+            1,
+            NotificationSpec::new("Keep", "Sticky", NotifKind::Update)
+                .decision()
+                .action(NotifAction::primary("Open", cb.clone())),
+            now,
+        );
+        let regular = NotificationItem::new(
+            2,
+            NotificationSpec::new("Drop", "Regular", NotifKind::Info),
+            now,
+        );
+        let urgent = NotificationItem::new(
+            3,
+            NotificationSpec::new("Urgent", "Visible", NotifKind::Error)
+                .urgent()
+                .action(NotifAction::primary("Fix", cb)),
+            now,
+        );
+        assert_eq!(evict_index(&[sticky, regular, urgent]), Some(1));
     }
 }

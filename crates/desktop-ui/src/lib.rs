@@ -74,6 +74,7 @@ pub trait Platform: SettingsRuntime {
     #[cfg(target_os = "macos")]
     fn microphone_modes(&self) -> Result<()>;
     fn permission_guide(&self) {}
+    fn scoped_app_access(&self) -> bool { false }
     #[cfg(not(target_os = "linux"))]
     fn check_release(
         &self,
@@ -378,7 +379,6 @@ fn awake(
     windows.initialize_main(&view, main, silent, cx)?;
     let send = desktop.messages.clone();
     let core = desktop.core.clone();
-    let platform = desktop.platform.clone();
     let listener = desktop.forward_events();
     let start = tokio::spawn(async move {
         let result = async {
@@ -464,27 +464,11 @@ fn awake(
                             }
                             result => result,
                         };
-                        if result.is_ok()
-                            && let Err(error) = platform.start(&s.desktop.core)
-                        {
-                            let body = error.to_string();
-                            let spec = crate::notifications::NotificationSpec::new(
-                                s.t("desktop.hotkeyFailedTitle"),
-                                body,
-                                crate::notifications::NotifKind::Error,
-                            )
-                            .key("platform-start-failed")
-                            .decision()
-                            .action(
-                                crate::notifications::NotifAction::primary(
-                                    s.t("desktop.openPermissions"),
-                                    std::rc::Rc::new(|s, _, cx| {
-                                        s.go(Page::Settings, cx);
-                                        s.route_settings("privacy", "", cx);
-                                    }),
-                                ),
-                            );
-                            s.notify(spec, cx);
+                        if result.is_ok() {
+                            s.defer_platform_start = cfg!(target_os = "macos") && !silent;
+                            if !s.defer_platform_start {
+                                s.start_platform(cx);
+                            }
                         }
                         s.started(result, cx);
                     }

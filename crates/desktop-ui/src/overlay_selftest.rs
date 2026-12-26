@@ -156,6 +156,7 @@ pub fn run() {
             );
         });
         assert_eq!(view.read(cx).unread_notifications, 1);
+        assert_eq!(view.read(cx).notifications_view.read(cx).on_screen_count(), 0);
 
         // 2. Second notification from Workspace::settings_event (RemoteInputFailed).
         view.update(cx, |ws, cx| {
@@ -210,12 +211,27 @@ pub fn run() {
         });
         assert_eq!(view.read(cx).unread_notifications, 0);
         assert!(!view.read(cx).notification_inbox_open);
+        assert_eq!(view.read(cx).notifications_view.read(cx).total_count(), 0);
 
-        // 5. Toast operations while Workspace is leased.
+        // 5. Toast operations while Workspace is leased, including user feedback preempting
+        //    an active progress toast and resolving the suspended progress into the queue.
+        let toasts_pre = view.read(cx).toasts_view.clone();
         let pid = view.update(cx, |ws, cx| ws.start_progress_toast("Working...", cx));
+        assert_eq!(toasts_pre.read(cx).active_message(), Some("Working..."));
+        view.update(cx, |ws, cx| {
+            ws.toast_status("Copied", ToastTone::Done, cx);
+        });
+        assert_eq!(toasts_pre.read(cx).active_message(), Some("Copied"));
+        assert!(toasts_pre.read(cx).has_suspended_progress());
         view.update(cx, |ws, cx| {
             assert!(ws.finish_progress_toast(pid, "Done", ToastTone::Done, None, cx));
         });
+        assert!(!toasts_pre.read(cx).has_suspended_progress());
+        assert_eq!(toasts_pre.read(cx).queued_count(), 1);
+        view.update(cx, |ws, cx| {
+            ws.toast_status("Copy failed", ToastTone::Error, cx);
+        });
+        assert_eq!(toasts_pre.read(cx).active_message(), Some("Copy failed"));
 
         // 6. Windowed deferred action callbacks (re-entering notifications & toasts from
         //    within overlay action callbacks). Runs on macOS/Windows and any Linux display.
@@ -672,10 +688,142 @@ pub fn run() {
                 );
             });
             assert_eq!(view.read(cx).unread_notifications, before_sys_warn + 1);
+            assert_eq!(notif_view.read(cx).on_screen_count(), 0);
             notif_view.update(cx, |overlay, cx| {
                 overlay.clear_all_screen(cx);
             });
             assert_eq!(view.read(cx).unread_notifications, before_sys_warn);
+            assert_eq!(notif_view.read(cx).total_count(), before_sys_warn);
+
+            // Regular errors, decisions, updates, and misused `.urgent()` on non-high-risk kinds
+            // stay in the top-left inbox only; only explicit `.urgent()` Error/Security pop.
+            let urgent_id = view.update(cx, |ws, cx| {
+                ws.notify(
+                    NotificationSpec::new("Info", "Inbox only", NotifKind::Info).urgent(),
+                    cx,
+                );
+                ws.notify(
+                    NotificationSpec::new("Warn", "Inbox only", NotifKind::Warning).urgent(),
+                    cx,
+                );
+                ws.notify(
+                    NotificationSpec::new("Update", "Inbox only", NotifKind::Update).urgent(),
+                    cx,
+                );
+                ws.notify(
+                    NotificationSpec::new("Err", "Ordinary error", NotifKind::Error).decision(),
+                    cx,
+                );
+                assert_eq!(ws.notifications_view.read(cx).on_screen_count(), 0);
+                ws.notify(
+                    NotificationSpec::new("Critical", "Immediate action", NotifKind::Error)
+                        .key("dup-urgent")
+                        .urgent()
+                        .action(NotifAction::primary("Fix", Rc::new(|_, _, _| {}))),
+                    cx,
+                )
+            });
+            assert_eq!(notif_view.read(cx).on_screen_count(), 1);
+            assert!(notif_view.read(cx).is_on_screen_by_key("dup-urgent"));
+
+            // Draw open urgent popup + inbox open/close Surface exit frames.
+            window
+                .update(cx, |_, w, cx| w.draw(cx).clear())
+                .expect("draw urgent popup");
+            view.update(cx, |ws, cx| ws.toggle_notifications(cx));
+            window
+                .update(cx, |_, w, cx| w.draw(cx).clear())
+                .expect("draw inbox open over urgent popup");
+            view.update(cx, |ws, cx| ws.close_notification_inbox(cx));
+            window
+                .update(cx, |_, w, cx| w.draw(cx).clear())
+                .expect("draw inbox exit animation frame");
+
+            // Dismissing urgent sticky notification leaves it in inbox; re-pushing the same key
+            // updates it in place without ever flipping `on_screen` back to true.
+            notif_view.update(cx, |overlay, cx| {
+                overlay.dismiss_from_screen(urgent_id, false, cx);
+            });
+            assert!(!notif_view.read(cx).is_on_screen_by_key("dup-urgent"));
+            view.update(cx, |ws, cx| {
+                ws.notify(
+                    NotificationSpec::new("Critical v2", "Updated in inbox", NotifKind::Error)
+                        .key("dup-urgent")
+                        .urgent()
+                        .action(NotifAction::primary("Fix", Rc::new(|_, _, _| {}))),
+                    cx,
+                );
+            });
+            assert!(!notif_view.read(cx).is_on_screen_by_key("dup-urgent"));
+            assert_eq!(
+                notif_view
+                    .read(cx)
+                    .title_for_key("dup-urgent")
+                    .as_deref(),
+                Some("Critical v2")
+            );
+
+            // Cap inbox at 40 items while preserving sticky decisions; resolve removes cleanly.
+            view.update(cx, |ws, cx| {
+                for i in 0..45 {
+                    ws.notify(
+                        NotificationSpec::new(format!("Item {i}"), "Body", NotifKind::Info),
+                        cx,
+                    );
+                }
+            });
+            assert_eq!(notif_view.read(cx).total_count(), 40);
+            assert!(
+                notif_view
+                    .read(cx)
+                    .title_for_key("dup-urgent")
+                    .is_some()
+            );
+            view.update(cx, |ws, cx| {
+                ws.resolve_notification("dup-urgent", cx);
+            });
+            assert!(
+                notif_view
+                    .read(cx)
+                    .title_for_key("dup-urgent")
+                    .is_none()
+            );
+            assert!(!notif_view.read(cx).is_on_screen_by_key("dup-urgent"));
+            // Restoring a resolved notification with the same key re-enters inbox cleanly.
+            view.update(cx, |ws, cx| {
+                ws.notify(
+                    NotificationSpec::new("Critical restored", "After resolve", NotifKind::Error)
+                        .key("dup-urgent"),
+                    cx,
+                );
+            });
+            assert_eq!(
+                notif_view
+                    .read(cx)
+                    .title_for_key("dup-urgent")
+                    .as_deref(),
+                Some("Critical restored")
+            );
+            assert!(!notif_view.read(cx).is_on_screen_by_key("dup-urgent"));
+            notif_view.update(cx, |overlay, cx| overlay.clear_all_screen(cx));
+            assert_eq!(view.read(cx).unread_notifications, 0);
+
+            // Warning toast routes to inbox with dedup and never pops as a toast.
+            let warn_before = view.read(cx).unread_notifications;
+            view.update(cx, |ws, cx| {
+                ws.toast_status("Routine warning", ToastTone::Warning, cx);
+                ws.toast_status("Routine warning", ToastTone::Warning, cx);
+            });
+            assert_eq!(view.read(cx).unread_notifications, warn_before + 1);
+            assert_eq!(notif_view.read(cx).on_screen_count(), 0);
+            assert_ne!(
+                toasts_view.read(cx).active_message(),
+                Some("Routine warning")
+            );
+            notif_view.update(cx, |overlay, cx| overlay.clear_all_screen(cx));
+            window
+                .update(cx, |_, w, cx| w.draw(cx).clear())
+                .expect("draw after warning-to-inbox check");
 
             // Style editor undo toast from Pack A must NOT overwrite Pack B after closing Pack A.
             let pack_a = openless_core::StylePack {

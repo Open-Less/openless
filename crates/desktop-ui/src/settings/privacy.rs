@@ -267,7 +267,7 @@ impl Workspace {
             Some(issue) => {
                 let on_hotkey_page = self.page == Page::Settings
                     && matches!(self.settings.section, "shortcuts" | "privacy");
-                if !on_hotkey_page {
+                if !on_hotkey_page && !self.guide_open() && !self.defer_platform_start {
                     let (title, lines, partial) = self.hotkey_issue_copy(&issue);
                     let body = lines
                         .iter()
@@ -368,7 +368,9 @@ impl Workspace {
                             s.resolve_notification("hotkey-failed", cx);
                             s.resolve_notification("platform-start-failed", cx);
                         }
-                        if retry {
+                        if s.defer_platform_start {
+                            s.start_after_setup(cx);
+                        } else if retry && !s.guide_waits_for_access() {
                             s.retry_shortcuts(cx)
                         }
                     }
@@ -434,6 +436,7 @@ impl Workspace {
             return;
         }
         if cfg!(windows)
+            || (!mic && prior == Some(Permission::Granted) && self.desktop.platform.scoped_app_access())
             || (cfg!(target_os = "macos")
                 && mic
                 && matches!(prior, Some(Permission::Denied | Permission::Restricted)))
@@ -489,6 +492,9 @@ impl Workspace {
         cx.notify()
     }
     pub(super) fn retry_shortcuts(&mut self, cx: &mut Context<Self>) {
+        if self.defer_platform_start || self.guide_waits_for_access() {
+            return;
+        }
         match self.desktop.platform.start(&self.desktop.core) {
             Ok(()) => {
                 self.settings.privacy.error = None;
@@ -609,6 +615,9 @@ impl Workspace {
             state.accessibility
         };
         let (text, button) = match perm {
+            Some(Permission::Granted) if !mic && self.desktop.platform.scoped_app_access() => {
+                ("granted", Some("settings.permissions.openSystem"))
+            }
             Some(Permission::Granted) => ("granted", None),
             Some(Permission::Unsupported) => ("notApplicable", None),
             Some(Permission::NoDevice) => ("micNoDevice", None),
@@ -625,7 +634,7 @@ impl Workspace {
             None => ("indeterminate", Some("common.retry")),
         };
         let p = self.p;
-        let show_restart = cfg!(target_os = "macos")
+        let show_restart = !self.guide_open() && cfg!(target_os = "macos")
             && !mic
             && matches!(perm, Some(Permission::Denied | Permission::Restricted))
             && self.can_restart();
@@ -715,9 +724,10 @@ impl Workspace {
             .when(
                 profile.hotkeys.capability.requires_accessibility_permission,
                 |d| {
+                    let scoped = self.desktop.platform.scoped_app_access();
                     d.child(self.setting(
-                        "settings.permissions.accLabel",
-                        "settings.permissions.accDesc",
+                        if scoped { "desktop.appAccessLabel" } else { "settings.permissions.accLabel" },
+                        if scoped { "desktop.appAccessHint" } else { "settings.permissions.accDesc" },
                         self.permission_controls(false, cx),
                     ))
                 },

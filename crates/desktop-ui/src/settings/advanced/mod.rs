@@ -451,10 +451,12 @@ impl Workspace {
                                     },
                                 );
                                 s.dialog_content(|s, cx| {
+                                    let copied = s.is_copied("advanced-strategy");
                                     col().items_start().child(
-                                        s.p.button(
+                                        s.p.copy_button(
                                             "copy-strategy",
                                             s.t("settings.recording.polishStrategySkillCopy"),
+                                            copied,
                                         )
                                         .on_press(s.click(
                                             cx,
@@ -478,7 +480,7 @@ impl Workspace {
                                                             "__OPENLESS_EDITOR_DRAFT__",
                                                             draft,
                                                         );
-                                                s.copy(skill, cx)
+                                                s.copy_for("advanced-strategy", skill, cx)
                                             },
                                         )),
                                     )

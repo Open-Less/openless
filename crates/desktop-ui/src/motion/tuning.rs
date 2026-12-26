@@ -777,19 +777,26 @@ impl Workspace {
                         row()
                             .hover_group("motion-header")
                             .gap(dp(6.))
-                            .child(
-                                p.tool_in(
-                                    "motion-copy",
-                                    "copy",
-                                    self.t("common.copy"),
-                                    "motion-header",
-                                    Placement::Bottom,
-                                )
-                                .size(dp(28.))
-                                .on_press(self.click(cx, |s, _, cx| {
-                                    s.copy(config().format_tokens(), cx);
-                                })),
-                            )
+                            .child({
+                                let copied = self.is_copied("motion-tokens");
+                                let hint = self.t(if copied {
+                                    "common.copied"
+                                } else {
+                                    "common.copy"
+                                });
+                                p.control("motion-copy")
+                                    .named(hint.clone())
+                                    .size(dp(28.))
+                                    .child(icon(
+                                        if copied { "check" } else { "copy" },
+                                        15.,
+                                        if copied { p.green } else { p.text },
+                                    ))
+                                    .hover_label_in("motion-header", Placement::Bottom, hint)
+                                    .on_press(self.click(cx, |s, _, cx| {
+                                        s.copy_for("motion-tokens", config().format_tokens(), cx);
+                                    }))
+                            })
                             .child(
                                 p.tool_in(
                                     "motion-close",

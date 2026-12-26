@@ -1468,9 +1468,15 @@
     if (!text) {
       pinError.hidden = true;
       pinError.textContent = '';
+      if (typeof pinError.setAttribute === 'function') {
+        pinError.setAttribute('aria-hidden', 'true');
+      }
     } else {
       pinError.hidden = false;
       pinError.textContent = text;
+      if (typeof pinError.setAttribute === 'function') {
+        pinError.setAttribute('aria-hidden', 'false');
+      }
     }
   }
   function resetConnectBtn() {

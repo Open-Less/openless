@@ -244,21 +244,25 @@ impl Workspace {
                             .map(|b| String::from_utf8_lossy(b).to_uppercase())
                             .collect::<Vec<_>>()
                             .join(" ");
+                        let sha_copied = self.is_copied("remote-sha");
                         inner = inner
                             .child(
                                 self.setting(
                                     "settings.remoteInput.certFingerprintLabel",
                                     "settings.remoteInput.certHint",
-                                    p.tool(
+                                    p.copy_icon(
                                         "copy-sha",
                                         "copy",
-                                        self.t("settings.remoteInput.certFingerprintCopy"),
-                                    )
-                                    .on_press(
-                                        self.click(cx, move |s, _, cx| {
-                                            s.copy(hash.to_uppercase(), cx)
+                                        sha_copied,
+                                        self.t(if sha_copied {
+                                            "common.copied"
+                                        } else {
+                                            "settings.remoteInput.certFingerprintCopy"
                                         }),
-                                    ),
+                                    )
+                                    .on_press(self.click(cx, move |s, _, cx| {
+                                        s.copy_for("remote-sha", hash.to_uppercase(), cx)
+                                    })),
                                 ),
                             )
                             .child(
@@ -308,29 +312,36 @@ impl Workspace {
                     });
                     for (i, url) in status.urls.into_iter().enumerate() {
                         let link = format!("{}/cert.mobileconfig", url.trim_end_matches('/'));
+                        let url_key = format!("remote-url:{i}");
+                        let cert_key = format!("remote-cert:{i}");
+                        let url_copied = self.is_copied(&url_key);
+                        let cert_copied = self.is_copied(&cert_key);
                         inner = inner.child(
                             self.setting(
                                 "settings.remoteInput.urlLabel",
                                 "",
                                 row()
                                     .gap(dp(7.))
-                                    .child(p.button(("url", i), url.clone()).on_press(self.click(
-                                        cx,
-                                        move |s, _, cx| {
-                                            s.copy(url.clone(), cx);
-                                        },
-                                    )))
                                     .child(
-                                        p.tool(
+                                        p.copy_button(("url", i), url.clone(), url_copied)
+                                            .on_press(self.click(cx, move |s, _, cx| {
+                                                s.copy_for(url_key.clone(), url.clone(), cx);
+                                            })),
+                                    )
+                                    .child(
+                                        p.copy_icon(
                                             ("cert", i),
                                             "link",
-                                            self.t("settings.remoteInput.certSetupLink"),
-                                        )
-                                        .on_press(
-                                            self.click(cx, move |s, _, cx| {
-                                                s.copy(link.clone(), cx)
+                                            cert_copied,
+                                            self.t(if cert_copied {
+                                                "common.copied"
+                                            } else {
+                                                "settings.remoteInput.certSetupLink"
                                             }),
-                                        ),
+                                        )
+                                        .on_press(self.click(cx, move |s, _, cx| {
+                                            s.copy_for(cert_key.clone(), link.clone(), cx)
+                                        })),
                                     ),
                             ),
                         );

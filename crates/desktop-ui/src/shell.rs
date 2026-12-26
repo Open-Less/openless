@@ -248,6 +248,7 @@ struct Snapshot {
 pub struct Workspace {
     pub(crate) hidden: bool,
     pub(crate) tray_active: bool,
+    pub(crate) defer_platform_start: bool,
     pub(crate) saved_bounds: Option<WindowBounds>,
     last_app_appearance: Option<Appearance>,
     #[cfg(not(target_os = "linux"))]
@@ -368,6 +369,7 @@ impl Workspace {
             updates: Default::default(),
             history: Default::default(),
             tray_active: false,
+            defer_platform_start: false,
             hidden: false,
             saved_bounds: None,
             last_app_appearance: None,
@@ -428,6 +430,34 @@ impl Workspace {
         self.lang.t(key)
     }
 
+    pub(crate) fn start_platform(&mut self, cx: &mut Context<Self>) {
+        self.defer_platform_start = false;
+        match self.desktop.platform.start(&self.desktop.core) {
+            Ok(()) => self.resolve_notification("platform-start-failed", cx),
+            Err(error) if self.guide_open() => {
+                log::warn!("Setup is waiting for platform permissions: {error}");
+            }
+            Err(error) => {
+                let spec = NotificationSpec::new(
+                    self.t("desktop.hotkeyFailedTitle"),
+                    error.to_string(),
+                    NotifKind::Error,
+                )
+                .key("platform-start-failed")
+                .decision()
+                .action(NotifAction::primary(
+                    self.t("desktop.openPermissions"),
+                    Rc::new(|s, _, cx| s.open_settings("privacy", "", cx)),
+                ));
+                self.notify(spec, cx);
+            }
+        }
+    }
+    pub(crate) fn start_after_setup(&mut self, cx: &mut Context<Self>) {
+        if self.defer_platform_start && !self.guide_waits_for_access() {
+            self.start_platform(cx)
+        }
+    }
     pub fn started(&mut self, result: anyhow::Result<()>, cx: &mut Context<Self>) {
         if let Err(error) = result {
             log::error!("Core startup: {error:#}");
@@ -438,6 +468,7 @@ impl Workspace {
             )
             .key("core-start-failed")
             .decision()
+            .urgent()
             .action(NotifAction::primary(
                 self.t("modal.about.exportErrorLogBtn"),
                 Rc::new(|s, _, cx| s.export_diagnostics(cx)),
@@ -875,11 +906,15 @@ impl Workspace {
                         }
                         if let Some(startup) = snapshot.guide {
                             s.guide_start(startup, cx);
+                            s.start_after_setup(cx);
                             s.schedule_cloud_prompt(cx)
                         }
                         cx.notify();
                     }
-                    Err(e) => s.toast(e.to_string(), true, cx),
+                    Err(e) => {
+                        s.start_after_setup(cx);
+                        s.toast(e.to_string(), true, cx);
+                    }
                 }
                 if let Some(next) = s.reload_after.take() {
                     s.refresh(next, cx);
@@ -907,6 +942,18 @@ impl Workspace {
         tone: ToastTone,
         cx: &mut Context<Self>,
     ) {
+        let message: SharedString = message.into();
+        if tone == ToastTone::Warning {
+            let dedup_key = format!("toast-warn:{message}");
+            let spec = NotificationSpec::new(
+                self.t("desktop.systemNoticeTitle"),
+                message,
+                NotifKind::Warning,
+            )
+            .key(dedup_key);
+            self.notify(spec, cx);
+            return;
+        }
         let req = ToastRequest::status(message, tone);
         self.toasts_view
             .update(cx, |overlay, cx| {
@@ -1012,6 +1059,9 @@ impl Workspace {
             overlay.inbox_open()
         });
         self.notification_inbox_open = open;
+        if !open {
+            self.ui.refocus = true;
+        }
         cx.notify();
     }
 
@@ -1025,6 +1075,7 @@ impl Workspace {
             .update(cx, |overlay, cx| overlay.close_inbox(cx));
         if closed {
             self.notification_inbox_open = false;
+            self.ui.refocus = true;
             cx.notify();
         }
         closed
@@ -1038,6 +1089,9 @@ impl Workspace {
         if handled {
             self.unread_notifications = count;
             self.notification_inbox_open = open;
+            if !open {
+                self.ui.refocus = true;
+            }
             cx.notify();
             return true;
         }
@@ -1056,20 +1110,44 @@ impl Workspace {
         let count = self.unread_notifications;
         let open = self.notification_inbox_open(cx);
         let ws_bell = ws.clone();
+        let base_label = self.t("desktop.notifications");
+        let a11y_label = if count > 0 {
+            SharedString::from(format!("{base_label} ({count})"))
+        } else {
+            base_label.clone()
+        };
+        let blue_base = Hsla::from(rgb(0x2563eb));
+        let blue_hover = Hsla::from(rgb(if p.dark { 0x3b82f6 } else { 0x1d4ed8 }));
+        let blue_active = Hsla::from(rgb(if p.dark { 0x1d4ed8 } else { 0x1e40af }));
+        let ring_col = Hsla::from(rgb(if p.dark { 0x93c5fd } else { 0xbfdbfe }));
+        let badge_bg = Hsla::from(rgb(0xdc2626));
         row()
             .id(id)
-            .named(self.t("desktop.notifications"))
+            .disclosure(a11y_label, open)
+            .hover_label(base_label)
             .relative()
-            .h(dp(28.))
-            .min_w(dp(28.))
-            .px(dp(if count > 0 { 7. } else { 0. }))
-            .gap(dp(5.))
+            .size(dp(28.))
+            .flex_shrink_0()
             .justify_center()
-            .rounded(radius::sm())
+            .rounded_full()
             .cursor_pointer()
-            .when(open, |d| d.bg(p.active))
-            .when(!open, |d| d.hover(move |s| s.bg(p.hover)))
-            .child(icon("bell", 14.5, if count > 0 || open { p.ink } else { p.secondary }))
+            .bg(if open { blue_active } else { blue_base })
+            .hover(move |s| s.bg(blue_hover))
+            .active(move |s| s.bg(blue_active))
+            .when(open, |d| {
+                d.child(
+                    div()
+                        .absolute()
+                        .top(dp(-3.))
+                        .left(dp(-3.))
+                        .right(dp(-3.))
+                        .bottom(dp(-3.))
+                        .rounded_full()
+                        .border_2()
+                        .border_color(ring_col),
+                )
+            })
+            .child(icon("bell", 14.5, white()))
             .when(count > 0, |d| {
                 let badge_text = if count > 99 {
                     SharedString::from("99+")
@@ -1077,14 +1155,23 @@ impl Workspace {
                     SharedString::from(count.to_string())
                 };
                 d.child(
-                    p.numeric(badge_text, 10.5, white())
-                        .font_weight(FontWeight::SEMIBOLD)
+                    row()
+                        .absolute()
+                        .top(dp(-5.))
+                        .right(dp(-6.))
                         .min_w(dp(16.))
                         .h(dp(16.))
-                        .px(dp(4.))
+                        .px(dp(3.5))
                         .justify_center()
                         .rounded_full()
-                        .bg(p.accent()),
+                        .bg(badge_bg)
+                        .border_1()
+                        .border_color(p.side)
+                        .child(
+                            p.numeric(badge_text, 10., white())
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .line_height(dp(12.)),
+                        ),
                 )
             })
             .on_press(move |event: &ClickEvent, _, cx| {
@@ -1230,6 +1317,7 @@ impl Workspace {
             .when(!active, |d| {
                 d.hover(move |s| s.bg(p.hover).text_color(p.ink))
             })
+            .active(move |s| s.bg(p.active).text_color(p.ink))
             .when_some(glyph, |d, g| d.child(icon(g, 16., color)))
             .when(glyph.is_none(), |d| d.pl(dp(30.)))
             .when_some(hint, |d, h| d.hover_label_in("sidebar-nav", Placement::Right, h))
@@ -1292,6 +1380,7 @@ impl Workspace {
             .font_weight(FontWeight::MEDIUM)
             .when(active, |d| d.bg(p.active))
             .hover(move |s| s.bg(p.hover).text_color(p.ink))
+            .active(move |s| s.bg(p.active).text_color(p.ink))
             .child(icon(glyph, 16., color))
             .child(
                 div()
@@ -1356,15 +1445,22 @@ impl Workspace {
             .child(
                 row()
                     .w_full()
-                    .pl(dp(12.))
+                    .pl(dp(8.))
                     .pr(dp(4.))
                     .pb(dp(12.))
-                    .justify_between()
+                    .justify_start()
+                    .gap(dp(12.))
+                    .child(self.bell_button(&ws, "sidebar-bell", _cx))
                     .child(
                         row()
                             .id("brand")
+                            .named("OpenLess")
+                            .flex_1()
+                            .min_w_0()
                             .gap(dp(8.))
                             .cursor_pointer()
+                            .hover(|s| s.opacity(0.84))
+                            .active(|s| s.opacity(0.68))
                             .child(
                                 label("OpenLess", 15., p.ink)
                                     .line_height(dp(18.))
@@ -1385,8 +1481,7 @@ impl Workspace {
                                     s.go(Page::Overview, cx);
                                 });
                             }),
-                    )
-                    .child(self.bell_button(&ws, "sidebar-bell", _cx)),
+                    ),
             )
             .child(
                 col()
@@ -1664,6 +1759,7 @@ impl Render for Workspace {
             overlay.set_palette(p, cx);
         });
         self.notifications_view.update(cx, |overlay, cx| {
+            overlay.set_in_settings(settings);
             overlay.set_lang(lang, cx);
             overlay.set_palette(p, cx);
         });

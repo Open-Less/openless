@@ -170,6 +170,12 @@ impl Workspace {
     pub(crate) fn stop_guide_video(&mut self) {
         self.guide.video = None;
     }
+    pub(crate) fn guide_waits_for_access(&self) -> bool {
+        self.guide_open()
+            && (matches!(self.guide.progress.step.as_str(), "welcome" | "microphone" | "accessibility")
+                || self.settings.privacy.accessibility != Some(Permission::Granted))
+    }
+
     pub fn guide_open(&self) -> bool {
         self.page == Page::Guide || self.setup_open()
     }
@@ -233,6 +239,8 @@ impl Workspace {
             return;
         }
         self.guide.reopened = reopen;
+        self.resolve_notification("hotkey-failed", cx);
+        self.resolve_notification("platform-start-failed", cx);
         self.guide.return_to_privacy =
             self.page == Page::Settings && self.settings.section == "privacy";
         self.guide.previous = if self.page == Page::Settings {
@@ -323,6 +331,7 @@ impl Workspace {
         }
         let next = index.saturating_add_signed(direction).min(steps.len() - 1);
         self.guide.progress.step = steps[next].into();
+        self.start_after_setup(cx);
         self.guide.video = None;
         self.guide.video_origin = None;
         self.guide.error = None;
@@ -348,6 +357,7 @@ impl Workspace {
         } else {
             self.go(self.guide.previous, cx);
         }
+        self.start_after_setup(cx);
         self.ui.refocus = true;
         cx.notify()
     }

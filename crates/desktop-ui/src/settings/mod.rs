@@ -388,6 +388,7 @@ impl Workspace {
                     .cursor_pointer()
                     .when(active, |d| d.bg(p.active))
                     .when(!active, |d| d.hover(move |s| s.bg(p.hover)))
+                    .active(move |s| s.bg(p.pressed_bg()))
                     .child(icon(item.icon, 16., color))
                     .child(
                         p.truncated(self.t(item.title_key), 14., FontWeight::MEDIUM, color)
@@ -429,7 +430,7 @@ impl Workspace {
         col()
             .h_full()
             .flex_shrink_0()
-            .w(dp((self.size.width * 0.19).clamp(226., 248.)))
+            .w(dp(226.))
             .bg(p.side)
             .border_r_1()
             .border_color(p.line)
@@ -508,7 +509,7 @@ impl Workspace {
                     .flex_shrink_0()
                     .cursor_pointer()
                     .hover(move |d| d.bg(p.surface))
-                    .active(move |d| d.bg(p.hover))
+                    .active(move |d| d.bg(p.pressed_bg()))
                     .child(
                         row()
                             .size(dp(35.))

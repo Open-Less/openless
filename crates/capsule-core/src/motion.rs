@@ -83,7 +83,7 @@ impl Tween {
     }
 
     pub fn set(&mut self, now: f64, to: f32, duration: f64, delay: f64, ease: Ease) {
-        if to == self.to {
+        if to == self.to && !(self.active(now) && delay < self.delay) {
             return;
         }
         *self = Self {
@@ -98,6 +98,145 @@ impl Tween {
 
     pub fn jump(&mut self, value: f32) {
         *self = Self::at(value);
+    }
+}
+
+/// Pure enter/exit presence state machine with continuous mid-flight reversal.
+/// Tracks opacity and motion progress independently of GPU paint recordings so
+/// exiting overlays stop accepting input immediately while fading out cleanly.
+#[derive(Clone, Copy, Debug)]
+pub struct Presence {
+    target_visible: bool,
+    opacity: Tween,
+    progress: Tween,
+    initialized: bool,
+}
+
+impl Default for Presence {
+    fn default() -> Self {
+        Self::new(false)
+    }
+}
+
+impl Presence {
+    pub fn new(visible: bool) -> Self {
+        let value = if visible { 1.0 } else { 0.0 };
+        Self {
+            target_visible: visible,
+            opacity: Tween::at(value),
+            progress: Tween::at(value),
+            initialized: false,
+        }
+    }
+
+    /// Starts settled at `visible` so already-present items do not flash from 0 on first render.
+    pub fn settled(visible: bool) -> Self {
+        let mut state = Self::new(visible);
+        state.initialized = true;
+        state
+    }
+
+    /// Updates the desired visibility. Returns `true` while another animation frame is needed.
+    /// Mid-flight reversals restart with zero delay from the current sampled values and scale
+    /// duration proportionally to remaining distance so short reversals feel continuous.
+    pub fn update(
+        &mut self,
+        now: f64,
+        visible: bool,
+        enter_duration: f64,
+        exit_duration: f64,
+        enter_delay: f64,
+        reduced: bool,
+    ) -> bool {
+        let target = if visible { 1.0 } else { 0.0 };
+        if reduced {
+            self.initialized = true;
+            self.target_visible = visible;
+            self.opacity.jump(target);
+            self.progress.jump(target);
+            return false;
+        }
+        let changed = !self.initialized || self.target_visible != visible;
+        if changed {
+            let current_opacity = self.opacity.value(now);
+            let current_progress = self.progress.value(now);
+            let entering_from_rest =
+                !self.initialized && visible && current_opacity <= 0.001 && current_progress <= 0.001;
+            self.initialized = true;
+            self.target_visible = visible;
+            if visible {
+                let dist = (1.0 - current_opacity).clamp(0.0, 1.0);
+                let dur = if dist <= 0.001 {
+                    0.0
+                } else {
+                    enter_duration * f64::from(dist.clamp(0.35, 1.0))
+                };
+                let delay = if entering_from_rest { enter_delay } else { 0.0 };
+                if dur == 0.0 && (1.0 - current_progress).abs() <= 0.001 {
+                    self.opacity.jump(1.0);
+                    self.progress.jump(1.0);
+                } else {
+                    self.opacity.set(now, 1.0, dur, delay, EASE_OUT);
+                    self.progress.set(now, 1.0, dur, delay, EASE_OUT_STRONG);
+                }
+            } else {
+                let dist = current_opacity.clamp(0.0, 1.0);
+                let dur = if dist <= 0.001 {
+                    0.0
+                } else {
+                    exit_duration * f64::from(dist.clamp(0.35, 1.0))
+                };
+                if dur == 0.0 && current_progress <= 0.001 {
+                    self.opacity.jump(0.0);
+                    self.progress.jump(0.0);
+                } else {
+                    self.opacity.set(now, 0.0, dur, 0.0, EASE_IN);
+                    self.progress.set(now, 0.0, dur, 0.0, EASE_IN);
+                }
+            }
+        }
+        self.active(now)
+    }
+
+    pub fn opacity(&self, now: f64) -> f32 {
+        self.opacity.value(now).clamp(0.0, 1.0)
+    }
+
+    pub fn progress(&self, now: f64) -> f32 {
+        self.progress.value(now).clamp(0.0, 1.0)
+    }
+
+    pub fn is_visible(&self, now: f64) -> bool {
+        self.target_visible || self.opacity(now) > 0.001
+    }
+
+    pub fn is_leaving(&self) -> bool {
+        !self.target_visible
+    }
+
+    pub fn accepts_input(&self, now: f64) -> bool {
+        self.target_visible && self.opacity(now) > 0.05
+    }
+
+    pub fn active(&self, now: f64) -> bool {
+        self.opacity.active(now) || self.progress.active(now)
+    }
+
+    pub fn jump(&mut self, visible: bool) {
+        let value = if visible { 1.0 } else { 0.0 };
+        self.initialized = true;
+        self.target_visible = visible;
+        self.opacity.jump(value);
+        self.progress.jump(value);
+    }
+
+    pub fn handoff(&mut self, old: &Self, now: f64) {
+        let op = old.opacity(now);
+        let pr = old.progress(now);
+        self.initialized = true;
+        self.target_visible = old.target_visible;
+        self.opacity.jump(op);
+        self.progress.jump(pr);
     }
 }
 
@@ -370,5 +509,92 @@ mod tests {
         }
         assert_eq!(spring.value, 200.0);
         assert!(!spring.active());
+    }
+
+    #[test]
+    fn tween_set_expedites_when_delay_shrinks_without_restarting_steady_calls() {
+        let mut value = Tween::at(0.0);
+        value.set(0.0, 1.0, 0.12, 0.08, LINEAR);
+        assert_eq!(value.value(0.03), 0.0);
+        // Same target and same delay must keep the running tween intact.
+        value.set(0.03, 1.0, 0.12, 0.08, LINEAR);
+        assert_eq!(value.value(0.05), 0.0);
+        // Shorter delay starts immediately from the current sampled value.
+        value.set(0.05, 1.0, 0.12, 0.0, LINEAR);
+        assert!(value.value(0.08) > 0.0);
+        assert_eq!(value.value(0.20), 1.0);
+    }
+
+    #[test]
+    fn presence_reverses_mid_flight_continuously_and_blocks_input_when_leaving() {
+        let mut p = Presence::default();
+        assert!(!p.is_visible(0.0));
+        assert!(!p.accepts_input(0.0));
+
+        assert!(p.update(0.0, true, 0.12, 0.10, 0.0, false));
+        let mid_enter = p.opacity(0.05);
+        assert!(mid_enter > 0.05 && mid_enter < 0.95);
+        assert!(p.accepts_input(0.05));
+        assert!(!p.is_leaving());
+
+        // Reverse to exit mid-enter: value must be continuous and input blocked immediately.
+        assert!(p.update(0.05, false, 0.12, 0.10, 0.0, false));
+        assert_eq!(p.opacity(0.05), mid_enter);
+        assert!(p.is_leaving());
+        assert!(!p.accepts_input(0.05));
+        assert!(p.is_visible(0.05));
+
+        let mid_exit = p.opacity(0.08);
+        assert!(mid_exit < mid_enter && mid_exit > 0.0);
+        assert!(!p.accepts_input(0.08));
+
+        // Reverse back to visible mid-exit: no jump and no lag stall.
+        assert!(p.update(0.08, true, 0.12, 0.10, 0.04, false));
+        assert_eq!(p.opacity(0.08), mid_exit);
+        assert!(p.opacity(0.095) > mid_exit);
+        assert!(!p.is_leaving());
+        assert!(!p.update(0.30, true, 0.12, 0.10, 0.04, false));
+        assert_eq!(p.opacity(0.30), 1.0);
+
+        // Exit completes cleanly to invisible and idle.
+        assert!(p.update(0.30, false, 0.12, 0.10, 0.0, false));
+        assert!(!p.accepts_input(0.31));
+        assert!(!p.update(0.50, false, 0.12, 0.10, 0.0, false));
+        assert!(!p.is_visible(0.50));
+        assert_eq!(p.opacity(0.50), 0.0);
+    }
+
+    #[test]
+    fn presence_handles_short_delay_cancel_handoff_and_reduced_motion() {
+        let mut delayed = Presence::default();
+        assert!(delayed.update(0.0, true, 0.12, 0.10, 0.04, false));
+        assert_eq!(delayed.opacity(0.02), 0.0);
+        assert!(!delayed.accepts_input(0.02));
+        // Cancel while still inside the short delay: settles cleanly without flashing.
+        assert!(!delayed.update(0.02, false, 0.12, 0.10, 0.0, false));
+        assert!(!delayed.is_visible(0.02));
+        assert_eq!(delayed.opacity(0.02), 0.0);
+
+        // Settled initial presence stays solid immediately.
+        let mut shown = Presence::settled(true);
+        assert!(!shown.update(0.0, true, 0.12, 0.10, 0.0, false));
+        assert_eq!(shown.opacity(0.0), 1.0);
+        assert!(shown.accepts_input(0.0));
+
+        // Handoff preserves mid-flight opacity and progress across panel recreation.
+        let _ = shown.update(1.0, false, 0.12, 0.10, 0.0, false);
+        let snap = shown.opacity(1.04);
+        let mut next = Presence::default();
+        next.handoff(&shown, 1.04);
+        assert_eq!(next.opacity(1.04), snap);
+        assert!(next.is_leaving());
+
+        // Reduced motion lands instantaneously with zero active animation.
+        assert!(!next.update(1.04, true, 0.12, 0.10, 0.04, true));
+        assert_eq!(next.opacity(1.04), 1.0);
+        assert!(next.accepts_input(1.04));
+        assert!(!next.update(1.05, false, 0.12, 0.10, 0.0, true));
+        assert_eq!(next.opacity(1.05), 0.0);
+        assert!(!next.is_visible(1.05));
     }
 }

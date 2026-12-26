@@ -280,6 +280,19 @@ jobs:
           PYTHONPATH: ${{ runner.temp }}/macos-dmg-python
         run: python3 platforms/macos/scripts/macos-dmg-layout.test.py
 
+      - name: Check the nonactivating AppKit access guide in both appearances
+        run: |
+          mkdir -p "$RUNNER_TEMP/guide"
+          OPENLESS_GUIDE_OUTPUT="$RUNNER_TEMP/guide" node scripts/contracts/macos-accessibility-guide.test.mjs
+
+      - uses: actions/upload-artifact@v6
+        if: always()
+        with:
+          name: macos-access-guide
+          path: ${{ runner.temp }}/guide/*.png
+          if-no-files-found: error
+          retention-days: 5
+
       - uses: ./.github/actions/setup-rust
         id: rust
         with:

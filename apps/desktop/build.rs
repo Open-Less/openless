@@ -10,6 +10,7 @@ fn main() {
     println!("cargo::rustc-check-cfg=cfg(local_asr_sherpa)");
     match std::env::var("CARGO_CFG_TARGET_OS").unwrap().as_str() {
         "macos" => {
+            println!("cargo:rerun-if-changed=../../platforms/macos/src/accessibility_grants.h");
             let compiler = cc::Build::new().get_compiler();
             speech_build::link_macos_compiler_runtime(compiler.path());
             if std::env::var("PROFILE").as_deref() == Ok("release")

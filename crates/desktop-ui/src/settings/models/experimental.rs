@@ -149,29 +149,41 @@ impl Workspace {
                             )
                         })
                         .child(div().flex_1())
-                        .child(self.status_badge(("exp-status", i), stage, phase == Phase::Ready))
-                        .when(phase == Phase::Failed, |d| {
-                            d.child(
-                                p.button(("retry", i), self.t("experimentalAsr.retry"))
-                                    .on_press(self.click(cx, move |s, _, cx| {
-                                        s.experimental_enabled(model, enabled, cx)
-                                    })),
-                            )
-                        })
-                        .when(show_remove, |d| {
-                            d.child(
-                                p.tool(("remove", i), "trash", self.t("localAsr.delete"))
-                                    .when_else(
-                                        busy,
-                                        |d| d.opacity(0.35).cursor_default(),
-                                        |d| {
-                                            d.on_press(self.click(cx, move |s, w, cx| {
-                                                s.experimental_delete(model, w, cx)
-                                            }))
-                                        },
-                                    ),
-                            )
-                        })
+                        .child(
+                            row()
+                                .flex_shrink_0()
+                                .child(self.status_badge(
+                                    ("exp-status", i),
+                                    stage,
+                                    phase == Phase::Ready,
+                                ))
+                                .child(crate::motion::RevealX {
+                                    id: ("exp-remove-slot", i).into(),
+                                    open: show_remove,
+                                    width_dp: 38.,
+                                    body: show_remove.then(|| {
+                                        div()
+                                            .pl(dp(8.))
+                                            .child(
+                                                p.tool(
+                                                    ("remove", i),
+                                                    "trash",
+                                                    self.t("localAsr.delete"),
+                                                )
+                                                .when_else(
+                                                    busy,
+                                                    |d| d.opacity(0.35).cursor_default(),
+                                                    |d| {
+                                                        d.on_press(self.click(cx, move |s, w, cx| {
+                                                            s.experimental_delete(model, w, cx)
+                                                        }))
+                                                    },
+                                                ),
+                                            )
+                                            .into_any_element()
+                                    }),
+                                }),
+                        )
                         .child(
                             self.switch_control(
                                 ("model", i),
@@ -189,16 +201,45 @@ impl Workspace {
                     p.secondary,
                 )))
                 .child(div().pt(dp(9.)).child(p.numeric(bytes(total), 12., p.muted)));
-            if !available {
-                let reason = status
+            let unavail_reason = (!available).then(|| {
+                status
                     .and_then(|v| v.unavailable_reason.as_ref())
                     .and_then(|r| self.lang.find(&format!("experimentalAsr.{r}")))
-                    .unwrap_or_else(|| self.t("experimentalAsr.desktopRuntimeRequired"));
-                card = card.child(div().pt(dp(9.)).child(paragraph(reason, 12., p.muted)))
-            }
+                    .unwrap_or_else(|| self.t("experimentalAsr.desktopRuntimeRequired"))
+            });
             let show_progress = matches!(phase, Phase::Downloading | Phase::Preparing)
                 || downloaded > 0 && downloaded < total;
+            let error_text = status.and_then(|v| v.error.clone());
+            let error_or_retry = (phase == Phase::Failed || error_text.is_some()).then(|| {
+                row()
+                    .w_full()
+                    .pt(dp(9.))
+                    .gap(dp(10.))
+                    .items_center()
+                    .when_else(
+                        error_text.is_some(),
+                        |d| {
+                            d.child(
+                                paragraph(error_text.unwrap_or_default(), 12., p.red).flex_1(),
+                            )
+                        },
+                        |d| d.child(div().flex_1()),
+                    )
+                    .when(phase == Phase::Failed, |d| {
+                        d.child(
+                            p.button(("retry", i), self.t("experimentalAsr.retry"))
+                                .on_press(self.click(cx, move |s, _, cx| {
+                                    s.experimental_enabled(model, enabled, cx)
+                                })),
+                        )
+                    })
+            });
             card = card
+                .child(crate::motion::Disclosure {
+                    id: ("exp-unavail", i).into(),
+                    body: unavail_reason
+                        .map(|reason| div().pt(dp(9.)).child(paragraph(reason, 12., p.muted))),
+                })
                 .child(crate::motion::Disclosure {
                     id: ("exp-progress", i).into(),
                     body: show_progress
@@ -206,9 +247,7 @@ impl Workspace {
                 })
                 .child(crate::motion::Disclosure {
                     id: ("exp-error", i).into(),
-                    body: status
-                        .and_then(|v| v.error.as_ref())
-                        .map(|error| div().pt(dp(9.)).child(paragraph(error.clone(), 12., p.red))),
+                    body: error_or_retry,
                 });
             body = body.child(div().pb(dp(14.)).child(card))
         }

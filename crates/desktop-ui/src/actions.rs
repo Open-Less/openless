@@ -113,13 +113,15 @@ impl CancelConfirm {
     }
 }
 
+type StopAction = Rc<dyn Fn(&mut Workspace, &mut Window, &mut Context<Workspace>)>;
+
 pub(crate) struct CloseGuardSpec {
     pub title: SharedString,
     pub message: SharedString,
     pub keep_label: SharedString,
     pub stop_label: SharedString,
     pub active: Rc<dyn Fn(&Workspace) -> bool>,
-    pub on_stop: Rc<dyn Fn(&mut Workspace, &mut Window, &mut Context<Workspace>)>,
+    pub on_stop: StopAction,
 }
 
 struct CloseGuard {
@@ -178,6 +180,10 @@ pub(crate) fn warning_banner(
         .border_color(stop_border)
         .hover(move |s| {
             s.bg(p.red.opacity(if p.dark { 0.24 } else { 0.16 }))
+                .text_color(p.red)
+        })
+        .active(move |s| {
+            s.bg(p.red.opacity(if p.dark { 0.34 } else { 0.24 }))
                 .text_color(p.red)
         })
         .child(stop_label)
@@ -256,7 +262,6 @@ struct Dialog {
     return_focus: Option<FocusHandle>,
     busy: bool,
     problem: Option<SharedString>,
-    skip_entrance: bool,
 }
 impl Drop for Dialog {
     fn drop(&mut self) {
@@ -274,13 +279,12 @@ pub struct Interaction {
     pub refocus: bool,
     pub restore_focus: Option<FocusHandle>,
     quit_requested: bool,
-    last_trigger: Option<std::time::Instant>,
+    pub(crate) copy_seq: u64,
     pub(crate) last_click_pos: Option<Point<Pixels>>,
 }
 
 impl Interaction {
     pub(crate) fn record_trigger(&mut self, pos: Point<Pixels>) {
-        self.last_trigger = Some(std::time::Instant::now());
         self.last_click_pos = Some(pos);
     }
 }
@@ -528,9 +532,6 @@ impl Workspace {
         self.ui.restore_focus = None;
         self.ui.quit_requested = false;
         self.ui.serial += 1;
-        let skip_entrance = self.ui.last_trigger.is_some_and(|at| {
-            at.elapsed().as_secs_f32() * 1000. > crate::motion::PANEL_SKIP_DELAY_MS
-        });
         self.ui.dialog = Some(Dialog {
             title,
             message,
@@ -550,7 +551,6 @@ impl Workspace {
             busy: false,
             cancel: None,
             problem: None,
-            skip_entrance,
         });
         if protect {
             self.protect_draft(self.t("desktop.discardHint"), cx);
@@ -1028,6 +1028,34 @@ impl Workspace {
                 .close_guard
                 .as_ref()
                 .is_some_and(|g| g.state.prompting && (g.spec.active)(self));
+        let base_width = dialog
+            .width
+            .unwrap_or(if dialog.fields.iter().any(|(_, _, n, _)| *n > 1) {
+                580.
+            } else {
+                440.
+            });
+        let close_guard_slot = crate::motion::Disclosure {
+            id: ("dialog-close-guard", self.modal_id()).into(),
+            body: show_close_guard
+                .then(|| dialog.close_guard.as_ref())
+                .flatten()
+                .map(|guard| {
+                    div().w_full().pt(dp(12.)).child(warning_banner(
+                        p,
+                        ("dialog-close-guard-banner", self.modal_id()),
+                        guard.spec.title.clone(),
+                        guard.spec.message.clone(),
+                        "dialog-guard-keep",
+                        guard.spec.keep_label.clone(),
+                        "dialog-guard-stop",
+                        guard.spec.stop_label.clone(),
+                        guard.state.choice,
+                        self.click(cx, |s, w, cx| s.dismiss_close_guard(w, cx)),
+                        self.click(cx, |s, w, cx| s.confirm_close_guard(w, cx)),
+                    ))
+                }),
+        };
         let panel = col()
             .id("dialog-panel")
             .occlude()
@@ -1035,58 +1063,41 @@ impl Workspace {
             .shadow_lg()
             .p(dp(20.))
             .bg(p.bg)
-            .w(dp(if discarding {
-                440.
-            } else {
-                dialog
-                    .width
-                    .unwrap_or(if dialog.fields.iter().any(|(_, _, n, _)| *n > 1) {
-                        580.
-                    } else {
-                        440.
-                    })
-            }))
+            .w(dp(base_width))
             .max_w(relative(0.94))
             .max_h(relative(0.91))
             .gap(dp(16.))
             .on_click(|_, _, cx| cx.stop_propagation())
             .child(
-                row()
-                    .justify_between()
-                    .gap(dp(12.))
+                col()
+                    .w_full()
+                    .flex_shrink_0()
                     .child(
-                        paragraph(title, 19., p.ink)
-                            .w_auto()
-                            .flex_1()
-                            .min_w_0()
-                            .text_wrap_balance()
-                            .font_weight(FontWeight::SEMIBOLD),
+                        row()
+                            .justify_between()
+                            .gap(dp(12.))
+                            .child(
+                                paragraph(title, 19., p.ink)
+                                    .w_auto()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .text_wrap_balance()
+                                    .font_weight(FontWeight::SEMIBOLD),
+                            )
+                            .child(
+                                p.tool("dismiss", "x", self.t("common.close")).when_else(
+                                    dialog.busy || show_close_guard,
+                                    |d| d.opacity(0.42).cursor_default(),
+                                    |d| {
+                                        d.on_press(
+                                            self.click(cx, |s, w, cx| s.cancel_dialog(w, cx)),
+                                        )
+                                    },
+                                ),
+                            ),
                     )
-                    .child(
-                        p.tool("dismiss", "x", self.t("common.close"))
-                            .when(!dialog.busy, |d| {
-                                d.on_press(self.click(cx, |s, w, cx| s.cancel_dialog(w, cx)))
-                            }),
-                    ),
+                    .child(close_guard_slot),
             )
-            .when(show_close_guard, |d| {
-                let Some(guard) = dialog.close_guard.as_ref() else {
-                    return d;
-                };
-                d.child(warning_banner(
-                    p,
-                    ("dialog-close-guard", self.modal_id()),
-                    guard.spec.title.clone(),
-                    guard.spec.message.clone(),
-                    "dialog-guard-keep",
-                    guard.spec.keep_label.clone(),
-                    "dialog-guard-stop",
-                    guard.spec.stop_label.clone(),
-                    guard.state.choice,
-                    self.click(cx, |s, w, cx| s.dismiss_close_guard(w, cx)),
-                    self.click(cx, |s, w, cx| s.confirm_close_guard(w, cx)),
-                ))
-            })
             .child(body)
             .child(
                 col()
@@ -1109,7 +1120,7 @@ impl Workspace {
                                         .unwrap_or_else(|| self.t("common.cancel")),
                                 )
                                 .when_else(
-                                    dialog.busy,
+                                    dialog.busy || show_close_guard,
                                     |d| d.opacity(0.45).cursor_default(),
                                     |d| d.on_press(self.click(cx, |s, w, cx| s.cancel_dialog(w, cx))),
                                 ),
@@ -1120,7 +1131,9 @@ impl Workspace {
                                     p.solid("accept", accept_bg)
                                         .named(action_name)
                                         .when_else(
-                                            dialog.busy || (!discarding && !dialog.can_submit),
+                                            dialog.busy
+                                                || show_close_guard
+                                                || (!discarding && !dialog.can_submit),
                                             |d| d.opacity(0.48).cursor_default(),
                                             |d| {
                                                 d.on_press(
@@ -1149,11 +1162,7 @@ impl Workspace {
                 .child(layer.scrim(black().opacity(if p.dark { 0.46 } else { 0.25 }), w))
                 .child(layer.panel.show(
                     (self.modal_id(), discarding),
-                    if dialog.skip_entrance && !discarding {
-                        crate::motion::Effect::Direct
-                    } else {
-                        crate::motion::Effect::Dialog
-                    },
+                    crate::motion::Effect::Dialog,
                     panel,
                     w,
                 ))
@@ -1192,7 +1201,6 @@ impl Workspace {
             e.keystroke.modifiers.control
         };
         let key = e.keystroke.key.as_str();
-        self.ui.last_trigger = Some(std::time::Instant::now());
         if cmd
             && e.keystroke.modifiers.shift
             && !e.keystroke.modifiers.alt
@@ -1377,6 +1385,37 @@ impl Workspace {
     pub fn copy(&mut self, text: String, cx: &mut Context<Self>) {
         self.copy_with_success(text, cx, |_, _, _| {});
     }
+
+    pub(crate) fn is_copied(&self, key: &str) -> bool {
+        self.copied.as_deref() == Some(key)
+    }
+
+    pub(crate) fn copy_for(
+        &mut self,
+        key: impl Into<String>,
+        text: String,
+        cx: &mut Context<Self>,
+    ) {
+        let key = key.into();
+        self.copy_with_success(text, cx, move |s, seq, cx| {
+            s.ui.copy_seq = seq;
+            s.copied = Some(key.clone());
+            cx.spawn(async move |this, cx| {
+                Timer::after(std::time::Duration::from_millis(1500)).await;
+                let _ = this.update(cx, |s, cx| {
+                    if should_clear_copied(s.ui.copy_seq, seq, s.copied.as_deref(), &key) {
+                        s.copied = None;
+                        cx.notify();
+                    }
+                });
+            })
+            .detach();
+        });
+    }
+}
+
+fn should_clear_copied(current_seq: u64, timer_seq: u64, current_key: Option<&str>, key: &str) -> bool {
+    current_seq == timer_seq && current_key == Some(key)
 }
 impl Interaction {
     pub fn change_surface(&mut self) {
@@ -1628,7 +1667,15 @@ impl Workspace {
 
 #[cfg(test)]
 mod tests {
-    use super::{CancelChoice, CancelConfirm};
+    use super::{CancelChoice, CancelConfirm, should_clear_copied};
+
+    #[test]
+    fn copy_clear_guard_prevents_stale_timer_from_clearing_newer_or_other_key() {
+        assert!(should_clear_copied(3, 3, Some("oauth-code:7"), "oauth-code:7"));
+        assert!(!should_clear_copied(4, 3, Some("oauth-code:7"), "oauth-code:7"));
+        assert!(!should_clear_copied(3, 3, Some("other-record"), "oauth-code:7"));
+        assert!(!should_clear_copied(3, 3, None, "oauth-code:7"));
+    }
 
     #[test]
     fn cancel_confirm_defaults_to_keep_and_ignores_repeated_accidental_requests() {
@@ -1646,6 +1693,15 @@ mod tests {
         // Repeated click while warning is open must not flip choice or cancel.
         assert!(!guard.request(false));
         assert!(guard.prompting);
+        assert_eq!(guard.choice, CancelChoice::Keep);
+
+        // Even after moving focus to Stop, repeated outside/close request must not dismiss or flip.
+        guard.toggle();
+        assert_eq!(guard.choice, CancelChoice::Stop);
+        assert!(!guard.request(false));
+        assert!(guard.prompting);
+        assert_eq!(guard.choice, CancelChoice::Stop);
+        guard.toggle();
         assert_eq!(guard.choice, CancelChoice::Keep);
 
         // Quit request while already prompting preserves quit flag without cancelling.

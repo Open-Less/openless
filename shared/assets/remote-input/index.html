@@ -143,11 +143,12 @@
           </div>
 
           <div class="status-bar" id="status-bar" role="status" aria-live="polite" aria-atomic="true">
-            <img class="status-icon" id="status-icon" alt="" width="16" height="16" hidden />
-            <span class="dots" id="status-dots" aria-hidden="true" hidden
-              ><i></i><i></i><i></i
-            ></span>
+            <span class="status-indicator" aria-hidden="true">
+              <img class="status-icon" id="status-icon" alt="" width="16" height="16" hidden />
+              <span class="dots" id="status-dots" hidden><i></i><i></i><i></i></span>
+            </span>
             <span class="status-text" id="status-text">准备就绪</span>
+            <span class="status-indicator-spacer" aria-hidden="true"></span>
           </div>
 
           <p class="rec-tip" id="rec-tip">点击大按钮开始录音，再次点击结束并识别。</p>

@@ -406,12 +406,10 @@ impl Workspace {
 
     fn assignment_picker(
         &self,
-        slot: &'static str,
-        index: usize,
+        id: ElementId,
         accessible_name: SharedString,
-        key: String,
         current: Option<&String>,
-        category: bool,
+        assignment: impl Fn(Option<String>) -> Assignment + 'static,
         inherit: SharedString,
         cx: &Context<Self>,
     ) -> AnyElement {
@@ -430,7 +428,7 @@ impl Workspace {
             .find(|(_, yes)| *yes)
             .map_or_else(|| self.t("appStyles.missingPack"), |(name, _)| name.clone());
         self.picker_select(
-            (slot, index).into(),
+            id,
             accessible_name,
             label,
             true,
@@ -439,17 +437,7 @@ impl Workspace {
             cx,
             move |s, i, _, cx| {
                 let style_pack_id = ids[i].clone();
-                let assignment = if category {
-                    Assignment::Category {
-                        category: key.clone(),
-                        style_pack_id,
-                    }
-                } else {
-                    Assignment::App {
-                        app_id: key.clone(),
-                        style_pack_id,
-                    }
-                };
+                let assignment = assignment(style_pack_id);
                 s.assign(Some(assignment), cx);
             },
         )
@@ -633,13 +621,12 @@ impl Workspace {
         let a11y_name = self
             .lang
             .fmt("appStyles.selectFor", &[("name", app.name.clone())]);
+        let key = app.id.clone();
         let picker = self.assignment_picker(
-            slot,
-            entry_idx,
+            (slot, entry_idx).into(),
             a11y_name,
-            app.id.clone(),
             entry.style_pack_id.as_ref(),
-            false,
+            move |style_pack_id| Assignment::App { app_id: key.clone(), style_pack_id },
             inherited,
             cx,
         );
@@ -737,13 +724,12 @@ impl Workspace {
         let a11y_name = self
             .lang
             .fmt("appStyles.selectFor", &[("name", title_str)]);
+        let key = category.id.clone();
         let picker = self.assignment_picker(
-            picker_slot,
-            cat_idx,
+            (picker_slot, cat_idx).into(),
             a11y_name,
-            category.id.clone(),
             assigned,
-            true,
+            move |style_pack_id| Assignment::Category { category: key.clone(), style_pack_id },
             use_current.clone(),
             cx,
         );
@@ -792,6 +778,8 @@ impl Workspace {
                     )
                     .child(
                         p.numeric(self.lang.count("appStyles.selectedApps", count), 12., p.secondary)
+                            .min_w(dp(56.))
+                            .justify_end()
                             .flex_shrink_0(),
                     ),
             )
@@ -852,7 +840,7 @@ impl Workspace {
                             let app_name = member.name.clone();
                             let target_name = target_label.to_string();
                             let other_category = (!checked)
-                                .then(|| member.category.as_deref())
+                                .then_some(member.category.as_deref())
                                 .flatten()
                                 .map(|v| s.packs.route_cache.category_label(v));
                             Some(
@@ -867,6 +855,7 @@ impl Workspace {
                                         .px(dp(12.))
                                         .gap(dp(10.))
                                         .hover(move |d| d.bg(p.surface))
+                                        .active(move |d| d.bg(p.pressed_bg()))
                                         .child(p.check(checked))
                                         .child(
                                             p.truncated(
@@ -1176,6 +1165,9 @@ impl Workspace {
             )
             .child(
                 p.numeric(total_mapped.to_string(), 12., p.secondary)
+                    .min_w(dp(30.))
+                    .justify_center()
+                    .flex_shrink_0()
                     .rounded_full()
                     .bg(p.bg)
                     .border_1()
@@ -1407,7 +1399,7 @@ impl Workspace {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{AppStyleRouting, BTreeMap, CANDIDATE_PREVIEW_LIMIT, ClientIdentifiers, RouteCache, RouteScope, StylePack, candidate_slice, is_narrow_layout, resolve_default_pack, visible_mapped_counts};
     use openless_core::app_catalog::{AppCatalog, CatalogCategory, CatalogClient};
     use openless_core::app_style_routing::{AppStyleEntry, InputApp};
 

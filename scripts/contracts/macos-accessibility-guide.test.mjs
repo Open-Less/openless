@@ -27,7 +27,9 @@ if (process.platform !== 'darwin' || process.env.OPENLESS_SKIP_NATIVE_COMPILATIO
       ],
       { stdio: 'inherit' },
     );
-    execFileSync(output, [], { stdio: 'inherit' });
+    // Hosted Mac builds also exercise a nonactivating panel in both appearances.
+    const screenshots = process.env.OPENLESS_GUIDE_OUTPUT;
+    execFileSync(output, screenshots ? [screenshots] : [], { stdio: 'inherit' });
   } finally {
     rmSync(scratch, { recursive: true, force: true });
   }

@@ -304,6 +304,8 @@ impl Workspace {
                 let mic = step == "microphone";
                 let title = self.t(if mic {
                     "settings.permissions.micLabel"
+                } else if self.desktop.platform.scoped_app_access() {
+                    "desktop.appAccessLabel"
                 } else {
                     "settings.permissions.accLabel"
                 });
@@ -314,6 +316,8 @@ impl Workspace {
                     "desktopGuide.windowsMicrophoneHint"
                 } else if mic {
                     "desktopGuide.microphoneHint"
+                } else if self.desktop.platform.scoped_app_access() {
+                    "desktop.appAccessHint"
                 } else {
                     "desktopGuide.accessibilityHint"
                 };
