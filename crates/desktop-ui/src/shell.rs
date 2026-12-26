@@ -284,6 +284,7 @@ pub struct Workspace {
     pub overview: Overview,
     pub(crate) recent_scroll: UniformListScrollHandle,
     pub copied: Option<String>,
+    pub(crate) copy_feedback: Option<(String, CopyStatus, u64)>,
     pub selected: Option<String>,
     pub loading: bool,
     pub ready: bool,
@@ -303,7 +304,7 @@ pub struct Workspace {
     page_body_key: u64,
     self_rev: u64,
     last_theme_state: Option<(bool, &'static str, &'static str, u32)>,
-    copy_state: CopyTracker,
+    copy_state: CopyTracker<CopyRequest>,
     pub size: Size<f32>,
 }
 
@@ -406,6 +407,7 @@ impl Workspace {
             recent_scroll: UniformListScrollHandle::new(),
             selected: None,
             copied: None,
+            copy_feedback: None,
             changed: Instant::now(),
             notifications_view,
             unread_notifications: 0,
@@ -661,11 +663,13 @@ impl Workspace {
                     NotificationLevel::Warning => NotifKind::Warning,
                     NotificationLevel::Error => NotifKind::Error,
                 };
-                let spec = NotificationSpec::new(
-                    self.t("desktop.systemNoticeTitle"),
-                    n.message,
-                    kind,
-                );
+                let archive_warning = n.message == openless_core::history::HISTORY_WRITE_WARNING;
+                let message = if archive_warning { self.t("desktop.archiveWarning") } else { n.message.into() };
+                let mut spec = NotificationSpec::new(self.t("desktop.systemNoticeTitle"), message, kind);
+                if archive_warning && let Some(id) = event.session_id {
+                    // Upgrade the same entry to recovery actions if text delivery failed too.
+                    spec = spec.key(format!("dictation-{id}"));
+                }
                 self.notify(spec, cx);
             }
             _ => {}
@@ -774,6 +778,8 @@ impl Workspace {
                     Ok(snapshot) => {
                         crate::startup::mark(crate::startup::Step::Data);
                         if let Some((revision, records, overview)) = snapshot.history {
+                            let prev_first = s.records.first().map(|r| r.id.clone());
+                            let new_first = records.first().map(|r| r.id.clone());
                             let (recent_offset, recent_item_h) = {
                                 let st = s.recent_scroll.0.borrow();
                                 (
@@ -795,22 +801,26 @@ impl Workspace {
                             } else {
                                 None
                             };
-                            if s.page == Page::History
-                                && s.history.follows_latest(s.selected.as_deref(), s.records.first().map(|r| r.id.as_str()))
-                                && s.records.first().map(|r| &r.id) != records.first().map(|r| &r.id)
-                            {
-                                s.selected = None;
-                                s.history.show_latest();
-                            }
                             s.history.invalidate();
                             s.history.loaded_revision = Some(revision);
                             s.history_unavailable = false;
                             s.resolve_notification("history-load-failed", cx);
                             s.records = records;
                             s.overview.update(overview);
-                            if s.desktop.core.history_revision() != revision {
+                            let core_rev = s.desktop.core.history_revision();
+                            if core_rev != revision {
                                 s.reload_after = Some(Refresh::History.merge(s.reload_after));
                             }
+                            let has_more_history =
+                                s.reload_after.is_some_and(|scope| scope != Refresh::Styles);
+                            s.apply_pending_open(
+                                revision,
+                                core_rev,
+                                has_more_history,
+                                prev_first.as_deref(),
+                                new_first.as_deref(),
+                                cx,
+                            );
                             if let Some((old_ix, anchor_id)) = recent_anchor
                                 && let Some(new_ix) =
                                     s.records.iter().position(|r| r.id == anchor_id)
@@ -831,6 +841,9 @@ impl Workspace {
                             }
                         } else if scope != Refresh::Styles {
                             s.history_unavailable = true;
+                            if !s.reload_after.is_some_and(|next| next != Refresh::Styles) {
+                                s.history.clear_pending_open();
+                            }
                             if !s.records.is_empty() {
                                 let spec = NotificationSpec::new(
                                     s.t("emptyStates.failed.historyTitle"),
@@ -912,6 +925,9 @@ impl Workspace {
                         cx.notify();
                     }
                     Err(e) => {
+                        if !s.reload_after.is_some_and(|next| next != Refresh::Styles) {
+                            s.history.clear_pending_open();
+                        }
                         s.start_after_setup(cx);
                         s.toast(e.to_string(), true, cx);
                     }
@@ -1210,16 +1226,168 @@ impl Workspace {
         self.motion.preview.fade_out(w)
     }
 
+    pub(crate) fn switch_history_page_for_open(
+        &mut self,
+        target: Page,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if self.has_dialog() {
+            return false;
+        }
+        if self.page == target {
+            if let Some(index) = target.group()
+                && !self.groups[index].open
+            {
+                self.groups[index].set(true);
+            }
+            if !self.input_value("search", cx).is_empty() || self.history.has_query() {
+                self.reset_input("search");
+                self.history.mark_dirty();
+            }
+            return true;
+        }
+        if self.page == Page::Settings {
+            if self.before_channel_change(crate::settings::ChannelDestination::Page(target), cx) {
+                return false;
+            }
+            self.leave_settings();
+            self.setup_closed();
+            self.ui.refocus = true;
+        }
+        if let Some(index) = target.group() {
+            self.groups[index].set(true);
+        }
+        self.history.leave(&self.desktop.core);
+        self.packs.market.close_detail();
+        self.reset_input("search");
+        self.history.mark_dirty();
+        self.page_dir = if target.order() >= self.page.order() {
+            1
+        } else {
+            -1
+        };
+        self.page = target;
+        self.changed = Instant::now();
+        true
+    }
+
+    fn apply_pending_open(
+        &mut self,
+        revision: u64,
+        core_rev: u64,
+        has_more_history: bool,
+        prev_first: Option<&str>,
+        new_first: Option<&str>,
+        cx: &mut Context<Self>,
+    ) {
+        match self
+            .history
+            .resolve_pending_open(&self.records, revision, core_rev, has_more_history)
+        {
+            crate::history::PendingOpenOutcome::None => {
+                if self.page == Page::History
+                    && self.history.follows_latest(self.selected.as_deref(), prev_first)
+                    && prev_first != new_first
+                {
+                    self.selected = None;
+                    self.history.show_latest();
+                }
+            }
+            crate::history::PendingOpenOutcome::Waiting => {
+                if !has_more_history {
+                    self.reload_after = Some(Refresh::History.merge(self.reload_after));
+                }
+            }
+            crate::history::PendingOpenOutcome::Found { index, source } => {
+                let target = if source == openless_core::HistorySource::QuickNote {
+                    Page::QuickNote
+                } else {
+                    Page::History
+                };
+                if self.switch_history_page_for_open(target, cx) {
+                    self.select_record(index, true, cx);
+                }
+            }
+            crate::history::PendingOpenOutcome::Missing { id } => {
+                self.selected = None;
+                self.history.missing_open = Some(id);
+                self.history.set_detail(false);
+                self.toast(self.t("desktop.entryUnavailable"), true, cx);
+            }
+        }
+    }
+
+    pub(crate) fn copy_status(&self, key: &str) -> CopyStatus {
+        match &self.copy_feedback {
+            Some((k, status, _)) if k == key => *status,
+            _ if self.copied.as_deref() == Some(key) => CopyStatus::Copied,
+            _ => CopyStatus::Idle,
+        }
+    }
+
+    pub(crate) fn copy_feedback_fingerprint(&self) -> Option<(&str, CopyStatus, u64)> {
+        self.copy_feedback
+            .as_ref()
+            .map(|(k, status, seq)| (k.as_str(), *status, *seq))
+    }
+
+    pub(crate) fn copy_for_key(
+        &mut self,
+        key: impl Into<String>,
+        text: String,
+        cx: &mut Context<Self>,
+    ) {
+        self.copy_for_key_then(key, text, cx, |_, _, _| {});
+    }
+
+    pub(crate) fn copy_for_key_then(
+        &mut self,
+        key: impl Into<String>,
+        text: String,
+        cx: &mut Context<Self>,
+        on_success: impl FnOnce(&mut Self, u64, &mut Context<Self>) + 'static,
+    ) {
+        self.enqueue_copy(text, Some(key.into()), cx, on_success);
+    }
+
     pub(crate) fn copy_with_success(
         &mut self,
         text: String,
         cx: &mut Context<Self>,
         on_success: impl FnOnce(&mut Self, u64, &mut Context<Self>) + 'static,
     ) {
-        let Some(seq) = self.copy_state.begin() else {
-            return;
+        self.enqueue_copy(text, None, cx, on_success);
+    }
+
+    fn enqueue_copy(
+        &mut self,
+        text: String,
+        feedback_key: Option<String>,
+        cx: &mut Context<Self>,
+        on_success: impl FnOnce(&mut Self, u64, &mut Context<Self>) + 'static,
+    ) {
+        let req = CopyRequest {
+            text,
+            feedback_key,
+            on_success: Box::new(on_success),
         };
+        let next = self.copy_state.submit(req);
+        self.ui.copy_seq = self.copy_state.latest_seq();
+        self.copied = None;
+        self.copy_feedback = None;
+        if let Some((seq, req)) = next {
+            self.start_copy(seq, req, cx);
+        }
+        cx.notify();
+    }
+
+    fn start_copy(&mut self, seq: u64, req: CopyRequest, cx: &mut Context<Self>) {
         let platform = self.desktop.platform.clone();
+        let CopyRequest {
+            text,
+            feedback_key,
+            on_success,
+        } = req;
         self.work(
             cx,
             run_copy_blocking(text, move |text| platform.copy_fallback(text)),
@@ -1227,16 +1395,56 @@ impl Workspace {
                 if let Err(error) = &result {
                     log::warn!("[openless:copy] clipboard write failed: {error}");
                 }
-                let Some(completion) = s.copy_state.finish(seq, result.is_ok()) else {
-                    return;
-                };
-                s.copied = None;
-                s.toast_status(s.t(completion.toast_key), completion.tone, cx);
-                if completion.succeeded {
-                    on_success(s, completion.seq, cx);
+                let finish = s.copy_state.finish(seq, result.is_ok());
+                if let Some(completion) = finish.completion {
+                    s.ui.copy_seq = completion.seq;
+                    s.copied = None;
+                    s.copy_feedback = None;
+                    s.toast_status(s.t(completion.toast_key), completion.tone, cx);
+                    if completion.succeeded {
+                        if let Some(key) = feedback_key {
+                            s.copied = Some(key.clone());
+                            s.copy_feedback =
+                                Some((key, CopyStatus::Copied, completion.seq));
+                            s.schedule_copy_clear(completion.seq, 1500, cx);
+                        }
+                        on_success(s, completion.seq, cx);
+                    } else if let Some(key) = feedback_key {
+                        s.copy_feedback = Some((key, CopyStatus::Failed, completion.seq));
+                        s.schedule_copy_clear(completion.seq, 2500, cx);
+                    }
+                }
+                if let Some((next_seq, next_req)) = finish.next {
+                    s.start_copy(next_seq, next_req, cx);
                 }
             },
         );
+    }
+
+    fn schedule_copy_clear(&self, seq: u64, delay_ms: u64, cx: &mut Context<Self>) {
+        cx.spawn(async move |this, cx| {
+            Timer::after(Duration::from_millis(delay_ms)).await;
+            let _ = this.update(cx, |s, cx| {
+                if s.copy_state.should_clear_copied(seq) {
+                    let mut changed = false;
+                    if s.copied.is_some() {
+                        s.copied = None;
+                        changed = true;
+                    }
+                    if s.copy_feedback
+                        .as_ref()
+                        .is_some_and(|(_, _, owner)| *owner == seq)
+                    {
+                        s.copy_feedback = None;
+                        changed = true;
+                    }
+                    if changed {
+                        cx.notify();
+                    }
+                }
+            });
+        })
+        .detach();
     }
 
     pub fn copy_record(&mut self, id: &str, cx: &mut Context<Self>) {
@@ -1249,19 +1457,7 @@ impl Workspace {
             return;
         };
         let id = id.to_owned();
-        self.copy_with_success(text, cx, move |s, seq, cx| {
-            s.copied = Some(id);
-            cx.spawn(async move |this, cx| {
-                Timer::after(Duration::from_millis(1500)).await;
-                let _ = this.update(cx, |s, cx| {
-                    if s.copy_state.should_clear_copied(seq) {
-                        s.copied = None;
-                        cx.notify();
-                    }
-                });
-            })
-            .detach();
-        });
+        self.copy_for_key(id, text, cx);
     }
 
     pub fn click(
@@ -1800,6 +1996,22 @@ impl Render for Workspace {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub(crate) enum CopyStatus {
+    #[default]
+    Idle,
+    Copied,
+    Failed,
+}
+
+type CopyCallback = Box<dyn FnOnce(&mut Workspace, u64, &mut Context<Workspace>) + 'static>;
+
+struct CopyRequest {
+    text: String,
+    feedback_key: Option<String>,
+    on_success: CopyCallback,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct CopyCompletion {
     seq: u64,
@@ -1808,46 +2020,83 @@ struct CopyCompletion {
     tone: ToastTone,
 }
 
-#[derive(Default)]
-struct CopyTracker {
-    in_flight: bool,
-    seq: u64,
-}
-
-impl CopyTracker {
-    fn begin(&mut self) -> Option<u64> {
-        if self.in_flight {
-            return None;
-        }
-        self.in_flight = true;
-        self.seq = self.seq.wrapping_add(1);
-        Some(self.seq)
-    }
-
-    fn finish(&mut self, seq: u64, ok: bool) -> Option<CopyCompletion> {
-        if self.seq != seq {
-            return None;
-        }
-        self.in_flight = false;
-        Some(if ok {
-            CopyCompletion {
+impl CopyCompletion {
+    fn from_result(seq: u64, ok: bool) -> Self {
+        if ok {
+            Self {
                 seq,
                 succeeded: true,
                 toast_key: "common.copied",
                 tone: ToastTone::Done,
             }
         } else {
-            CopyCompletion {
+            Self {
                 seq,
                 succeeded: false,
                 toast_key: "insertFallbackCard.copyFailed",
                 tone: ToastTone::Error,
             }
-        })
+        }
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct CopyFinish<T> {
+    completion: Option<CopyCompletion>,
+    next: Option<(u64, T)>,
+}
+
+struct CopyTracker<T> {
+    in_flight: Option<u64>,
+    latest_seq: u64,
+    pending: Option<(u64, T)>,
+}
+
+impl<T> Default for CopyTracker<T> {
+    fn default() -> Self {
+        Self {
+            in_flight: None,
+            latest_seq: 0,
+            pending: None,
+        }
+    }
+}
+
+impl<T> CopyTracker<T> {
+    fn submit(&mut self, payload: T) -> Option<(u64, T)> {
+        self.latest_seq = self.latest_seq.wrapping_add(1).max(1);
+        let seq = self.latest_seq;
+        if self.in_flight.is_none() {
+            self.in_flight = Some(seq);
+            Some((seq, payload))
+        } else {
+            self.pending = Some((seq, payload));
+            None
+        }
+    }
+
+    fn finish(&mut self, seq: u64, ok: bool) -> CopyFinish<T> {
+        if self.in_flight != Some(seq) {
+            return CopyFinish {
+                completion: None,
+                next: None,
+            };
+        }
+        self.in_flight = None;
+        let completion = (seq == self.latest_seq).then(|| CopyCompletion::from_result(seq, ok));
+        let next = self.pending.take().map(|(next_seq, payload)| {
+            self.in_flight = Some(next_seq);
+            (next_seq, payload)
+        });
+        CopyFinish { completion, next }
+    }
+
+    fn latest_seq(&self) -> u64 {
+        self.latest_seq
     }
 
     fn should_clear_copied(&self, seq: u64) -> bool {
-        self.seq == seq
+        self.latest_seq == seq
     }
 }
 
@@ -1862,7 +2111,7 @@ async fn run_copy_blocking(
 
 #[cfg(test)]
 mod tests {
-    use super::{CopyCompletion, CopyTracker, ToastTone, run_copy_blocking};
+    use super::{CopyCompletion, CopyFinish, CopyTracker, ToastTone, run_copy_blocking};
     use crate::locale::{LANGUAGES, Language};
 
     #[test]
@@ -1876,34 +2125,87 @@ mod tests {
     }
 
     #[test]
-    fn copy_tracker_serializes_attempts_and_guards_stale_timers() {
-        let mut tracker = CopyTracker::default();
-        assert_eq!(tracker.begin(), Some(1));
-        assert_eq!(tracker.begin(), None);
-        assert_eq!(tracker.finish(99, true), None);
-        assert_eq!(tracker.begin(), None);
+    fn copy_tracker_serializes_retains_latest_and_blocks_stale_callbacks() {
+        let mut tracker = CopyTracker::<&'static str>::default();
+        assert_eq!(tracker.submit("A"), Some((1, "A")));
+        assert_eq!(tracker.submit("B"), None);
+        assert_eq!(tracker.submit("C"), None);
+        assert_eq!(tracker.latest_seq(), 3);
+        assert!(!tracker.should_clear_copied(1));
+        assert!(!tracker.should_clear_copied(2));
+        assert!(tracker.should_clear_copied(3));
 
+        // Bogus/out-of-order completion is ignored without releasing in_flight.
+        assert_eq!(
+            tracker.finish(99, true),
+            CopyFinish {
+                completion: None,
+                next: None,
+            }
+        );
+        // Stale A failure cannot emit feedback or clobber latest C; it dispatches C immediately.
         assert_eq!(
             tracker.finish(1, false),
-            Some(CopyCompletion {
-                seq: 1,
-                succeeded: false,
-                toast_key: "insertFallbackCard.copyFailed",
-                tone: ToastTone::Error,
-            })
+            CopyFinish {
+                completion: None,
+                next: Some((3, "C")),
+            }
         );
-        assert_eq!(tracker.begin(), Some(2));
+        // Latest C failure IS emitted and unlocks the queue for recovery.
         assert_eq!(
-            tracker.finish(2, true),
-            Some(CopyCompletion {
-                seq: 2,
-                succeeded: true,
-                toast_key: "common.copied",
-                tone: ToastTone::Done,
-            })
+            tracker.finish(3, false),
+            CopyFinish {
+                completion: Some(CopyCompletion {
+                    seq: 3,
+                    succeeded: false,
+                    toast_key: "insertFallbackCard.copyFailed",
+                    tone: ToastTone::Error,
+                }),
+                next: None,
+            }
         );
-        assert!(!tracker.should_clear_copied(1));
-        assert!(tracker.should_clear_copied(2));
+        // Subsequent copy succeeds cleanly.
+        assert_eq!(tracker.submit("D"), Some((4, "D")));
+        assert!(!tracker.should_clear_copied(3));
+        assert!(tracker.should_clear_copied(4));
+        assert_eq!(
+            tracker.finish(4, true),
+            CopyFinish {
+                completion: Some(CopyCompletion {
+                    seq: 4,
+                    succeeded: true,
+                    toast_key: "common.copied",
+                    tone: ToastTone::Done,
+                }),
+                next: None,
+            }
+        );
+    }
+
+    #[test]
+    fn copy_tracker_stale_success_does_not_override_newer_failure() {
+        let mut tracker = CopyTracker::<&'static str>::default();
+        assert_eq!(tracker.submit("first"), Some((1, "first")));
+        assert_eq!(tracker.submit("latest"), None);
+        assert_eq!(
+            tracker.finish(1, true),
+            CopyFinish {
+                completion: None,
+                next: Some((2, "latest")),
+            }
+        );
+        assert_eq!(
+            tracker.finish(2, false),
+            CopyFinish {
+                completion: Some(CopyCompletion {
+                    seq: 2,
+                    succeeded: false,
+                    toast_key: "insertFallbackCard.copyFailed",
+                    tone: ToastTone::Error,
+                }),
+                next: None,
+            }
+        );
     }
 
     #[test]
@@ -1936,24 +2238,26 @@ mod tests {
             .build()
             .expect("current-thread runtime");
         let caller_thread = std::thread::current().id();
-        let mut tracker = CopyTracker::default();
+        let mut tracker = CopyTracker::<&'static str>::default();
         let lang = Language::new("en");
 
-        let ok_seq = tracker.begin().expect("begin ok");
-        let ok_res = rt.block_on(run_copy_blocking("hello".to_owned(), move |text| {
+        let (ok_seq, ok_text) = tracker.submit("hello").expect("begin ok");
+        let ok_res = rt.block_on(run_copy_blocking(ok_text.to_owned(), move |text| {
             assert_eq!(text, "hello");
             assert_ne!(std::thread::current().id(), caller_thread);
             Ok(())
         }));
         let ok_done = tracker
             .finish(ok_seq, ok_res.is_ok())
+            .completion
             .expect("ok completion");
         assert!(ok_done.succeeded);
         assert_eq!(ok_done.tone, ToastTone::Done);
         assert_eq!(ok_done.toast_key, "common.copied");
 
-        let err_seq = tracker.begin().expect("begin err");
-        let secret = "private-dictation-secret";
+        let (err_seq, secret) = tracker
+            .submit("private-dictation-secret")
+            .expect("begin err");
         let err_res = rt.block_on(run_copy_blocking(secret.to_owned(), move |text| {
             assert_eq!(text, secret);
             assert_ne!(std::thread::current().id(), caller_thread);
@@ -1961,6 +2265,7 @@ mod tests {
         }));
         let err_done = tracker
             .finish(err_seq, err_res.is_ok())
+            .completion
             .expect("err completion");
         assert!(!err_done.succeeded);
         assert_eq!(err_done.tone, ToastTone::Error);
@@ -1968,14 +2273,15 @@ mod tests {
         assert!(!toast.contains(secret));
         assert!(!toast.contains("wl-copy"));
 
-        let panic_seq = tracker.begin().expect("begin panic");
-        let panic_res = rt.block_on(run_copy_blocking("boom".to_owned(), |_| {
+        let (panic_seq, panic_text) = tracker.submit("boom").expect("begin panic");
+        let panic_res = rt.block_on(run_copy_blocking(panic_text.to_owned(), |_| {
             panic!("simulated clipboard backend panic");
         }));
         let panic_done = tracker
             .finish(panic_seq, panic_res.is_ok())
+            .completion
             .expect("panic completion");
         assert!(!panic_done.succeeded);
-        assert_eq!(tracker.begin(), Some(panic_seq + 1));
+        assert_eq!(tracker.submit("recovered").map(|(seq, _)| seq), Some(panic_seq + 1));
     }
 }

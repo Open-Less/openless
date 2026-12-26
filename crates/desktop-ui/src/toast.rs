@@ -1,10 +1,8 @@
 use crate::{
     access::{self, Accessible},
     motion::{
-        self, EASE_IN, EASE_IOS_SHEET, EASE_OUT, EASE_TOAST_ENTER, REDUCED, Scalar,
-        TOAST_DURATION_MS, TOAST_EXIT_MS, TOAST_EXIT_OFFSET, TOAST_ICON_SWAP_MS,
-        TOAST_LINE_IN_DELAY_MS, TOAST_LINE_IN_END_MS, TOAST_LINE_OUT_MS, TOAST_MORPH_WIDTH_MS,
-        TOAST_OFFSET, TOAST_OPACITY_MS, TOAST_SHEEN_MS, TOAST_START_SCALE,
+        self, EASE_IN, EASE_OUT, REDUCED, TOAST_DURATION_MS, TOAST_EXIT_MS, TOAST_ICON_SWAP_MS,
+        TOAST_LINE_IN_DELAY_MS, TOAST_LINE_IN_END_MS, TOAST_LINE_OUT_MS, TOAST_OPACITY_MS,
     },
     shell::Workspace,
     widgets::*,
@@ -138,10 +136,7 @@ struct ActiveToast {
     req: ToastRequest,
     entered: Instant,
     exiting: Option<Instant>,
-    sheen_started: Option<Instant>,
     morph: Option<MorphSnapshot>,
-    width: Scalar,
-    width_initialized: bool,
     total_ms: f32,
     remaining_ms: f32,
     timer_resumed: Option<Instant>,
@@ -152,13 +147,10 @@ impl ActiveToast {
     fn from_request(req: ToastRequest, now: Instant) -> Self {
         let total = req.duration_ms.unwrap_or(0.);
         Self {
-            sheen_started: req.sheen.then_some(now),
             req,
             entered: now,
             exiting: None,
             morph: None,
-            width: Scalar::default(),
-            width_initialized: false,
             total_ms: total,
             remaining_ms: total,
             timer_resumed: None,
@@ -194,12 +186,82 @@ impl ActiveToast {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PushDecision {
+    Mount,
+    Morph {
+        suspend_progress: bool,
+        suspend_undo: bool,
+    },
+    SuspendProgress,
+    Enqueue,
+}
+
+fn plan_push(active_kind: Option<ToastKind>, incoming_kind: ToastKind) -> PushDecision {
+    let Some(kind) = active_kind else {
+        return PushDecision::Mount;
+    };
+    // Never let a long-running progress toast swallow immediate user feedback
+    // (e.g. copy succeeded/failed): suspend progress and show feedback right away.
+    if kind == ToastKind::Progress && incoming_kind != ToastKind::Progress {
+        return PushDecision::Morph {
+            suspend_progress: true,
+            suspend_undo: false,
+        };
+    }
+    // Keep an active short feedback/action toast readable when background progress starts.
+    if incoming_kind == ToastKind::Progress && kind != ToastKind::Progress {
+        return PushDecision::SuspendProgress;
+    }
+    // Preserve an active Undo/Action toast when a routine Done status arrives.
+    if matches!(kind, ToastKind::Action { .. })
+        && matches!(incoming_kind, ToastKind::Status(ToastTone::Done))
+    {
+        return PushDecision::Enqueue;
+    }
+    // Surface Error/Warning immediately while preserving an active Undo toast for restoration.
+    if matches!(kind, ToastKind::Action { undo: true })
+        && matches!(
+            incoming_kind,
+            ToastKind::Status(ToastTone::Error | ToastTone::Warning)
+        )
+    {
+        return PushDecision::Morph {
+            suspend_progress: false,
+            suspend_undo: true,
+        };
+    }
+    PushDecision::Morph {
+        suspend_progress: false,
+        suspend_undo: false,
+    }
+}
+
+fn next_toast_after_exit(
+    suspended_undo: &mut Option<ToastRequest>,
+    queue: &mut VecDeque<ToastRequest>,
+    suspended_progress: &mut Option<ToastRequest>,
+) -> Option<(ToastRequest, bool)> {
+    if let Some(undo) = suspended_undo.take() {
+        return Some((undo, true));
+    }
+    if let Some(next) = queue.pop_front() {
+        return Some((next, true));
+    }
+    suspended_progress.take().map(|prog| (prog, false))
+}
+
 fn push_queue_item(queue: &mut VecDeque<ToastRequest>, req: ToastRequest) {
     const MAX_QUEUE: usize = 3;
     if queue.len() >= MAX_QUEUE {
         if let Some(pos) = queue
             .iter()
             .position(|r| matches!(r.kind, ToastKind::Status(ToastTone::Done)))
+        {
+            queue.remove(pos);
+        } else if let Some(pos) = queue
+            .iter()
+            .position(|r| !matches!(r.kind, ToastKind::Action { undo: true }))
         {
             queue.remove(pos);
         } else {
@@ -209,9 +271,9 @@ fn push_queue_item(queue: &mut VecDeque<ToastRequest>, req: ToastRequest) {
     queue.push_back(req);
 }
 
-/// Isolated top-center single-slot toast overlay with Status, Action/Undo, and Progress
-/// states, hover/focus pause, in-place morph transitions, completion sheen, and a
-/// persistent AccessKit `Role::Status` live region.
+/// Isolated top-center single-slot flat toast overlay with Status, Action/Undo, and Progress
+/// states, hover/focus pause, opacity crossfades (no scale/offset/physics), and a persistent
+/// AccessKit `Role::Status` live region.
 pub(crate) struct ToastOverlay {
     palette: Palette,
     workspace: WeakEntity<Workspace>,
@@ -220,6 +282,7 @@ pub(crate) struct ToastOverlay {
     seq: u64,
     active: Option<ActiveToast>,
     queue: VecDeque<ToastRequest>,
+    suspended_undo: Option<ToastRequest>,
     suspended_progress: Option<ToastRequest>,
     hovered: bool,
     focused: bool,
@@ -241,6 +304,7 @@ impl ToastOverlay {
             seq: 0,
             active: None,
             queue: VecDeque::new(),
+            suspended_undo: None,
             suspended_progress: None,
             hovered: false,
             focused: false,
@@ -298,33 +362,33 @@ impl ToastOverlay {
             .as_ref()
             .filter(|a| a.exiting.is_none())
             .map(|a| a.req.kind);
-        if let Some(kind) = active_kind {
-            // Never let a long-running progress toast swallow immediate user feedback
-            // (e.g. copy succeeded/failed): suspend progress and show feedback right away.
-            if kind == ToastKind::Progress && req.kind != ToastKind::Progress {
-                if let Some(prev) = self.active.as_ref() {
+        match plan_push(active_kind, req.kind) {
+            PushDecision::Mount => self.mount_fresh(req, true, cx),
+            PushDecision::SuspendProgress => self.suspended_progress = Some(req),
+            PushDecision::Enqueue => self.enqueue(req),
+            PushDecision::Morph {
+                suspend_progress,
+                suspend_undo,
+            } => {
+                if suspend_progress
+                    && let Some(prev) = self.active.as_ref()
+                {
                     self.suspended_progress = Some(prev.req.clone());
                 }
+                if suspend_undo
+                    && let Some(prev) = self.active.as_ref()
+                {
+                    let paused = self.hovered || self.focused;
+                    let mut saved = prev.req.clone();
+                    saved.duration_ms = Some(
+                        prev.current_remaining_ms(Instant::now(), paused)
+                            .max(2500.),
+                    );
+                    self.suspended_undo = Some(saved);
+                }
                 self.morph_active(req, true, cx);
-                return id;
             }
-            // Keep an active short feedback/action toast readable when background progress starts.
-            if req.kind == ToastKind::Progress && kind != ToastKind::Progress {
-                self.suspended_progress = Some(req);
-                return id;
-            }
-            // Preserve an active Undo/Action toast when a routine Done status arrives.
-            if matches!(kind, ToastKind::Action { .. })
-                && matches!(req.kind, ToastKind::Status(ToastTone::Done))
-            {
-                self.enqueue(req);
-                return id;
-            }
-            self.morph_active(req, true, cx);
-            return id;
         }
-
-        self.mount_fresh(req, true, cx);
         id
     }
 
@@ -421,7 +485,6 @@ impl ToastOverlay {
                 started: now,
             });
             let total = req.duration_ms.unwrap_or(0.);
-            active.sheen_started = req.sheen.then_some(now);
             active.req = req;
             active.exiting = None;
             active.total_ms = total;
@@ -781,10 +844,12 @@ impl Render for ToastOverlay {
         }
         if finished_exit {
             self.active = None;
-            if let Some(next) = self.queue.pop_front() {
-                self.mount_fresh(next, true, cx);
-            } else if let Some(prog) = self.suspended_progress.take() {
-                self.mount_fresh(prog, false, cx);
+            if let Some((next, announce)) = next_toast_after_exit(
+                &mut self.suspended_undo,
+                &mut self.queue,
+                &mut self.suspended_progress,
+            ) {
+                self.mount_fresh(next, announce, cx);
             }
         }
 
@@ -799,35 +864,24 @@ impl Render for ToastOverlay {
         let total_ms = active.total_ms;
         let mut need_frame = false;
 
-        // Compute outer enter/exit transform & opacity.
-        let (outer_y, outer_scale, outer_alpha) = if disabled {
-            (0., 1., 1.)
+        // Pure flat opacity fade: zero scale, zero displacement, zero spring physics.
+        let outer_alpha = if disabled {
+            1.
         } else if let Some(exiting) = active.exiting {
             let dur = cfg.scale_ms(if reduced { REDUCED } else { TOAST_EXIT_MS });
             let t = (now.duration_since(exiting).as_secs_f32() * 1000. / dur.max(1.)).clamp(0., 1.);
             if t < 1. {
                 need_frame = true;
             }
-            let eased = EASE_IN.at(t);
-            let y = if reduced { 0. } else { -TOAST_EXIT_OFFSET * eased };
-            (y, 1., (1. - eased).clamp(0., 1.))
+            (1. - EASE_IN.at(t)).clamp(0., 1.)
         } else {
-            let dur = cfg.scale_ms(if reduced { REDUCED } else { TOAST_DURATION_MS });
+            let dur = cfg.scale_ms(if reduced { REDUCED } else { TOAST_OPACITY_MS.min(TOAST_DURATION_MS) });
             let elapsed_ms = now.duration_since(active.entered).as_secs_f32() * 1000.;
             let t = (elapsed_ms / dur.max(1.)).clamp(0., 1.);
             if t < 1. {
                 need_frame = true;
             }
-            if reduced {
-                (0., 1., EASE_OUT.at(t))
-            } else {
-                let m = EASE_TOAST_ENTER.at(t);
-                let op_dur = cfg.scale_ms(TOAST_OPACITY_MS);
-                let alpha = EASE_OUT.at((elapsed_ms / op_dur.max(1.)).clamp(0., 1.));
-                let y = -TOAST_OFFSET * (1. - m);
-                let scale = TOAST_START_SCALE + (1. - TOAST_START_SCALE) * m;
-                (y, scale, alpha)
-            }
+            EASE_OUT.at(t)
         };
 
         // Keep continuous animation frames while spinner or active Undo countdown runs.
@@ -838,25 +892,7 @@ impl Render for ToastOverlay {
             need_frame = true;
         }
 
-        // Compute sheen progress (900ms EASE_OUT, completion only, disabled in reduced motion).
-        let sheen_t = if reduced || disabled {
-            active.sheen_started = None;
-            None
-        } else if let Some(started) = active.sheen_started {
-            let dur = cfg.scale_ms(TOAST_SHEEN_MS);
-            let t = now.duration_since(started).as_secs_f32() * 1000. / dur.max(1.);
-            if t >= 1. {
-                active.sheen_started = None;
-                None
-            } else {
-                need_frame = true;
-                Some(EASE_OUT.at(t))
-            }
-        } else {
-            None
-        };
-
-        // Compute in-place morph state (old line out 180ms, new line in 100..400ms, icon spin-in).
+        // Compute in-place flat opacity crossfade state (no offset, no scale, no sheen).
         let morph_ms = if reduced || disabled {
             active.morph = None;
             None
@@ -879,22 +915,13 @@ impl Render for ToastOverlay {
                 ToastKind::Status(ToastTone::Error | ToastTone::Warning)
             );
         let action_label = active.req.action.as_ref().map(|a| a.label.clone());
-        let target_w = Self::measure_toast_width(
+        let width_dp = Self::measure_toast_width(
             p,
             w,
             &active.req.message,
             action_label.as_ref(),
             has_close,
         );
-        let width_dp = if !active.width_initialized {
-            active.width_initialized = true;
-            active.width = Scalar::at(target_w);
-            target_w
-        } else {
-            active
-                .width
-                .value(target_w, TOAST_MORPH_WIDTH_MS, EASE_IOS_SHEET, w)
-        };
 
         if need_frame {
             w.request_animation_frame();
@@ -904,7 +931,7 @@ impl Render for ToastOverlay {
         let surface_bg = p.bg;
         let border_col = if p.dark { p.line_strong() } else { p.line };
 
-        // Build current line + optional outgoing morph line.
+        // Build current line + optional outgoing crossfade line (opacity only, zero displacement).
         let new_line_alpha = morph_ms
             .map(|ms| {
                 let t = ((ms - TOAST_LINE_IN_DELAY_MS)
@@ -913,21 +940,13 @@ impl Render for ToastOverlay {
                 EASE_OUT.at(t)
             })
             .unwrap_or(1.);
-        let new_line_dy = morph_ms
-            .map(|ms| {
-                let t = ((ms - TOAST_LINE_IN_DELAY_MS)
-                    / (TOAST_LINE_IN_END_MS - TOAST_LINE_IN_DELAY_MS))
-                    .clamp(0., 1.);
-                5. * (1. - EASE_OUT.at(t))
-            })
-            .unwrap_or(0.);
 
         let new_icon_t = morph_ms
             .map(|ms| EASE_OUT.at((ms / TOAST_ICON_SWAP_MS).clamp(0., 1.)))
             .unwrap_or(1.);
 
         let current_icon_el = {
-            let mut tile = Self::icon_tile(
+            let tile = Self::icon_tile(
                 p,
                 active.req.kind,
                 remaining_ms,
@@ -937,22 +956,7 @@ impl Render for ToastOverlay {
                 reduced,
             );
             if new_icon_t < 1. {
-                let scale = 0.5 + 0.5 * new_icon_t;
-                let rot_rad = -40.0_f32.to_radians() * (1. - new_icon_t);
-                // Rotate inner icon subtly during swap while scaling tile in from 0.5x.
-                if let ToastKind::Status(ToastTone::Done) = active.req.kind {
-                    tile = row()
-                        .size(dp(24.))
-                        .flex_shrink_0()
-                        .justify_center()
-                        .rounded(radius::sm())
-                        .bg(p.subtle)
-                        .child(
-                            icon("check", 14., p.accent())
-                                .with_transformation(Transformation::rotate(radians(rot_rad))),
-                        );
-                }
-                motion::project(tile, scale, Point::default(), new_icon_t, false)
+                motion::project(tile, 1., Point::default(), new_icon_t, false)
             } else {
                 tile.into_any_element()
             }
@@ -980,7 +984,7 @@ impl Render for ToastOverlay {
                     .inset_0()
                     .child(motion::project(
                         tile,
-                        1. - 0.5 * eased,
+                        1.,
                         Point::default(),
                         (1. - eased).clamp(0., 1.),
                         false,
@@ -1081,7 +1085,6 @@ impl Render for ToastOverlay {
                 return None;
             }
             let eased = EASE_IN.at(t);
-            let dy = dp(-5. * eased).to_pixels(w.rem_size());
             let row_el = row()
                 .size_full()
                 .gap(dp(8.))
@@ -1107,7 +1110,7 @@ impl Render for ToastOverlay {
                     .child(motion::project(
                         row_el,
                         1.,
-                        point(px(0.), dy),
+                        Point::default(),
                         (1. - eased).clamp(0., 1.),
                         false,
                     )),
@@ -1123,35 +1126,10 @@ impl Render for ToastOverlay {
             .child(motion::project(
                 current_line,
                 1.,
-                point(px(0.), dp(new_line_dy).to_pixels(w.rem_size())),
+                Point::default(),
                 new_line_alpha,
                 false,
             ));
-
-        let sheen_el = sheen_t.map(|t| {
-            let peak = if p.dark { 0.11 } else { 0.36 };
-            let band_w = 120.0_f32;
-            let travel = width_dp + band_w * 2.;
-            let left_dp = -band_w + travel * t;
-            let lead = linear_gradient(
-                90.,
-                linear_color_stop(white().opacity(0.), 0.),
-                linear_color_stop(white().opacity(peak), 1.),
-            );
-            let trail = linear_gradient(
-                90.,
-                linear_color_stop(white().opacity(peak), 0.),
-                linear_color_stop(white().opacity(0.), 1.),
-            );
-            row()
-                .absolute()
-                .top_0()
-                .bottom_0()
-                .left(dp(left_dp))
-                .w(dp(band_w))
-                .child(div().w(dp(band_w * 0.5)).h_full().bg(lead))
-                .child(div().w(dp(band_w * 0.5)).h_full().bg(trail))
-        });
 
         let right_pad = if action_label.is_some() || has_close {
             6.
@@ -1188,16 +1166,9 @@ impl Render for ToastOverlay {
                     })
             })
             .child(icon_slot)
-            .child(line_slot)
-            .children(sheen_el);
+            .child(line_slot);
 
-        let projected = motion::project(
-            card,
-            outer_scale,
-            point(px(0.), dp(outer_y).to_pixels(w.rem_size())),
-            outer_alpha,
-            false,
-        );
+        let projected = motion::project(card, 1., Point::default(), outer_alpha, false);
 
         let top_dp = if cfg!(target_os = "macos") { 39. } else { 12. };
         div()
@@ -1219,7 +1190,10 @@ impl Render for ToastOverlay {
 
 #[cfg(test)]
 mod tests {
-    use super::{ActiveToast, ToastRequest, ToastTone, adaptive_status_ms, push_queue_item};
+    use super::{
+        ActiveToast, PushDecision, ToastKind, ToastRequest, ToastTone, adaptive_status_ms,
+        next_toast_after_exit, plan_push, push_queue_item,
+    };
     use std::{
         collections::VecDeque,
         rc::Rc,
@@ -1265,7 +1239,58 @@ mod tests {
     }
 
     #[test]
-    fn queue_caps_at_three_and_prefers_evicting_done_status() {
+    fn push_plan_surfaces_copy_feedback_and_preserves_undo_and_progress() {
+        let done = ToastKind::Status(ToastTone::Done);
+        let err = ToastKind::Status(ToastTone::Error);
+        let warn = ToastKind::Status(ToastTone::Warning);
+        let undo = ToastKind::Action { undo: true };
+        let action = ToastKind::Action { undo: false };
+        let progress = ToastKind::Progress;
+
+        assert_eq!(plan_push(None, done), PushDecision::Mount);
+        assert_eq!(
+            plan_push(Some(progress), done),
+            PushDecision::Morph {
+                suspend_progress: true,
+                suspend_undo: false,
+            }
+        );
+        assert_eq!(
+            plan_push(Some(progress), err),
+            PushDecision::Morph {
+                suspend_progress: true,
+                suspend_undo: false,
+            }
+        );
+        assert_eq!(plan_push(Some(done), progress), PushDecision::SuspendProgress);
+        assert_eq!(plan_push(Some(undo), progress), PushDecision::SuspendProgress);
+        assert_eq!(plan_push(Some(undo), done), PushDecision::Enqueue);
+        assert_eq!(plan_push(Some(action), done), PushDecision::Enqueue);
+        assert_eq!(
+            plan_push(Some(undo), err),
+            PushDecision::Morph {
+                suspend_progress: false,
+                suspend_undo: true,
+            }
+        );
+        assert_eq!(
+            plan_push(Some(undo), warn),
+            PushDecision::Morph {
+                suspend_progress: false,
+                suspend_undo: true,
+            }
+        );
+        assert_eq!(
+            plan_push(Some(done), err),
+            PushDecision::Morph {
+                suspend_progress: false,
+                suspend_undo: false,
+            }
+        );
+    }
+
+    #[test]
+    fn queue_and_exit_restore_preserve_undo_over_routine_status() {
         let mut q = VecDeque::new();
         push_queue_item(&mut q, ToastRequest::status("d1", ToastTone::Done));
         push_queue_item(
@@ -1283,5 +1308,47 @@ mod tests {
         assert_eq!(q.len(), 3);
         let msgs: Vec<&str> = q.iter().map(|r| r.message.as_ref()).collect();
         assert_eq!(msgs, vec!["a1", "e1", "d3"]);
+
+        // Overflowing with no Done items still protects Undo over non-undo Action/Error.
+        let mut undo_q = VecDeque::new();
+        push_queue_item(
+            &mut undo_q,
+            ToastRequest::undo("u1", "Undo", "Restored", Rc::new(|_, _, _| {})),
+        );
+        push_queue_item(
+            &mut undo_q,
+            ToastRequest::action("a2", "Open", Rc::new(|_, _, _| {})),
+        );
+        push_queue_item(&mut undo_q, ToastRequest::status("e2", ToastTone::Error));
+        push_queue_item(&mut undo_q, ToastRequest::status("e3", ToastTone::Error));
+        let undo_msgs: Vec<&str> = undo_q.iter().map(|r| r.message.as_ref()).collect();
+        assert_eq!(undo_msgs, vec!["u1", "e2", "e3"]);
+
+        let mut suspended_undo = Some(ToastRequest::undo(
+            "u-saved",
+            "Undo",
+            "Restored",
+            Rc::new(|_, _, _| {}),
+        ));
+        let mut suspended_progress = Some(ToastRequest::progress("working"));
+        let (first, ann_first) =
+            next_toast_after_exit(&mut suspended_undo, &mut undo_q, &mut suspended_progress)
+                .expect("undo restored first");
+        assert_eq!(first.message.as_ref(), "u-saved");
+        assert!(ann_first);
+
+        let (second, ann_second) =
+            next_toast_after_exit(&mut suspended_undo, &mut undo_q, &mut suspended_progress)
+                .expect("queued next");
+        assert_eq!(second.message.as_ref(), "u1");
+        assert!(ann_second);
+
+        let _ = next_toast_after_exit(&mut suspended_undo, &mut undo_q, &mut suspended_progress);
+        let _ = next_toast_after_exit(&mut suspended_undo, &mut undo_q, &mut suspended_progress);
+        let (last, ann_last) =
+            next_toast_after_exit(&mut suspended_undo, &mut undo_q, &mut suspended_progress)
+                .expect("progress restored last");
+        assert_eq!(last.message.as_ref(), "working");
+        assert!(!ann_last);
     }
 }

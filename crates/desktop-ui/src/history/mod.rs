@@ -5,7 +5,7 @@ use crate::{
     locale::Language,
     overview::local_time,
     playback::Clip,
-    shell::{Page, Workspace},
+    shell::{CopyStatus, Page, Workspace},
     widgets::*,
 };
 use gpui::{prelude::*, *};
@@ -44,6 +44,25 @@ enum Pending {
     Recognition,
     Apply,
 }
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct PendingOpen {
+    id: String,
+    seq: u64,
+    min_revision: u64,
+    already_visible: bool,
+}
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum PendingOpenOutcome {
+    None,
+    Waiting,
+    Found {
+        index: usize,
+        source: HistorySource,
+    },
+    Missing {
+        id: String,
+    },
+}
 #[derive(Default)]
 pub struct History {
     tab: Tab,
@@ -57,6 +76,9 @@ pub struct History {
     dirty: bool,
     pub(crate) snapshot_generation: u64,
     pub(crate) loaded_revision: Option<u64>,
+    pending_open: Option<PendingOpen>,
+    pub(crate) missing_open: Option<String>,
+    open_seq: u64,
     detail: bool,
     list: Option<ListState>,
     reveal: bool,
@@ -85,7 +107,7 @@ pub struct History {
     materials_inspected: bool,
     verified_materials: HashSet<(String, u32)>,
     materials_revision: u64,
-    escaped_html: RefCell<Option<(String, SharedString)>>,
+    escaped_html: RefCell<Option<(String, u64, SharedString)>>,
 }
 
 struct HistoryListView {
@@ -123,14 +145,76 @@ impl History {
         self.materials_revision = self.materials_revision.wrapping_add(1);
         *self.escaped_html.borrow_mut() = None;
     }
+    pub(crate) fn has_query(&self) -> bool {
+        !self.query.is_empty()
+    }
+    pub(crate) fn mark_dirty(&mut self) {
+        self.dirty = true;
+    }
+    pub(crate) fn set_detail(&mut self, open: bool) {
+        self.detail = open;
+    }
+    pub(crate) fn begin_open(&mut self, id: &str, min_revision: u64, already_visible: bool) -> u64 {
+        self.open_seq = self.open_seq.wrapping_add(1).max(1);
+        let seq = self.open_seq;
+        self.missing_open = None;
+        self.pending_open = Some(PendingOpen {
+            id: id.to_owned(),
+            seq,
+            min_revision,
+            already_visible,
+        });
+        seq
+    }
+    pub(crate) fn clear_pending_open(&mut self) {
+        self.open_seq = self.open_seq.wrapping_add(1).max(1);
+        self.pending_open = None;
+    }
+    pub(crate) fn resolve_pending_open(
+        &mut self,
+        records: &[DictationSession],
+        loaded_revision: u64,
+        current_revision: u64,
+        has_more_refresh: bool,
+    ) -> PendingOpenOutcome {
+        let Some(pending) = self.pending_open.clone() else {
+            return PendingOpenOutcome::None;
+        };
+        if pending.seq != self.open_seq {
+            self.pending_open = None;
+            return PendingOpenOutcome::None;
+        }
+        if let Some((index, record)) = records
+            .iter()
+            .enumerate()
+            .find(|(_, r)| r.id == pending.id)
+        {
+            self.pending_open = None;
+            self.missing_open = None;
+            return PendingOpenOutcome::Found {
+                index,
+                source: record.source,
+            };
+        }
+        if has_more_refresh || loaded_revision < pending.min_revision || current_revision != loaded_revision {
+            return PendingOpenOutcome::Waiting;
+        }
+        self.pending_open = None;
+        PendingOpenOutcome::Missing { id: pending.id }
+    }
     pub(crate) fn follows_latest(&self, selected: Option<&str>, first: Option<&str>) -> bool {
         !self.detail
+            && self.pending_open.is_none()
+            && self.missing_open.is_none()
             && self.query.is_empty()
             && self.playing.is_none()
             && self.pending.is_none()
             && self.learning.is_none()
             && self.originals.is_none()
-            && self.list.as_ref().is_none_or(|list| list.logical_scroll_top().item_ix == 0)
+            && self.list.as_ref().is_none_or(|list| {
+                let top = list.logical_scroll_top();
+                top.item_ix == 0 && top.offset_in_item == px(0.)
+            })
             && (selected.is_none() || selected == first)
     }
 
@@ -146,6 +230,8 @@ impl History {
         self.originals = None;
         self.detail = false;
         self.reveal = true;
+        self.clear_pending_open();
+        self.missing_open = None;
         self.reset_record(core);
     }
     fn reset_record(&mut self, core: &OpenLessBackend) {
@@ -176,7 +262,7 @@ impl History {
                 .list
                 .get_or_insert_with(|| ListState::new(0, ListAlignment::Top, px(180.)));
             let old = list.logical_scroll_top();
-            let anchor_id = (!reset && old.item_ix > 0)
+            let anchor_id = (!reset && (old.item_ix > 0 || old.offset_in_item != px(0.)))
                 .then(|| self.visible_ids.get(old.item_ix).cloned())
                 .flatten();
             self.dirty = false;
@@ -190,6 +276,9 @@ impl History {
                     (!notes || r.source == HistorySource::QuickNote)
                         && (query.is_empty()
                             || r.raw_transcript.to_lowercase().contains(&query)
+                            || r.asr_transcript
+                                .as_deref()
+                                .is_some_and(|s| s.to_lowercase().contains(&query))
                             || r.final_text.to_lowercase().contains(&query)
                             || r.references
                                 .iter()
@@ -232,11 +321,26 @@ impl History {
         }
     }
 }
+pub(super) fn original_transcript(record: &DictationSession) -> &str {
+    if !record.raw_transcript.trim().is_empty() {
+        record.raw_transcript.as_str()
+    } else if let Some(asr) = record.asr_transcript.as_deref()
+        && !asr.trim().is_empty()
+    {
+        asr
+    } else {
+        ""
+    }
+}
+
 fn source_available(record: &DictationSession) -> bool {
     matches!(
         record.source,
-        HistorySource::SelectionPolish | HistorySource::SelectionVoiceEdit
-    ) && !record.raw_transcript.is_empty()
+        HistorySource::Voice
+            | HistorySource::VoiceEdit
+            | HistorySource::SelectionPolish
+            | HistorySource::SelectionVoiceEdit
+    ) && !original_transcript(record).is_empty()
 }
 
 pub(super) fn history_error_badge(
@@ -396,6 +500,14 @@ impl Workspace {
         self.history.visible.len().hash(&mut h);
         self.history.query.hash(&mut h);
         self.selected.hash(&mut h);
+        self.copied.hash(&mut h);
+        self.copy_feedback_fingerprint().hash(&mut h);
+        self.history
+            .pending_open
+            .as_ref()
+            .map(|p| (p.id.as_str(), p.seq, p.already_visible))
+            .hash(&mut h);
+        self.history.missing_open.hash(&mut h);
         self.history.snapshot_generation.hash(&mut h);
         if let Some(orig) = &self.history.originals {
             true.hash(&mut h);
@@ -433,22 +545,36 @@ impl Workspace {
             )],
         );
         let search_state = self.watch_input("search", search_hint.clone(), window, cx);
-        self.history.filter(
-            &self.records,
-            self.input_value("search", cx).trim().to_lowercase(),
-            notes,
-        );
-        let selected = self
-            .selected
-            .as_ref()
-            .and_then(|id| {
-                self.history
-                    .visible
-                    .iter()
-                    .copied()
-                    .find(|&i| self.records[i].id == *id)
-            })
-            .or_else(|| self.history.visible.first().copied());
+        let query = self.input_value("search", cx).trim().to_lowercase();
+        if query != self.history.query {
+            self.history.missing_open = None;
+        }
+        self.history.filter(&self.records, query, notes);
+        let selected = if let Some(pending) = &self.history.pending_open {
+            pending
+                .already_visible
+                .then(|| {
+                    self.history
+                        .visible
+                        .iter()
+                        .copied()
+                        .find(|&i| self.records[i].id == pending.id)
+                })
+                .flatten()
+        } else if self.history.missing_open.is_some() {
+            None
+        } else {
+            self.selected
+                .as_ref()
+                .and_then(|id| {
+                    self.history
+                        .visible
+                        .iter()
+                        .copied()
+                        .find(|&i| self.records[i].id == *id)
+                })
+                .or_else(|| self.history.visible.first().copied())
+        };
         let visible = selected.map(|i| self.records[i].id.clone());
         if visible != self.selected {
             self.history.reset_record(&self.desktop.core);
@@ -566,7 +692,21 @@ impl Workspace {
         if !narrow || detail {
             panels = if let Some(i) = selected {
                 panels.child(self.history_detail(i, narrow, window, cx))
-            } else if !self.ready && !self.history_unavailable {
+            } else if self.history.missing_open.is_some() {
+                panels.child(
+                    p.card().flex_1().child(
+                        self.empty_state(
+                            "history-entry-unavailable",
+                            EmptySize::Page,
+                            EmptyKind::FirstUse,
+                            self.t("desktop.entryUnavailable"),
+                        )
+                        .wireframe(Wireframe::HistoryDetail),
+                    ),
+                )
+            } else if (!self.ready || self.history.pending_open.is_some())
+                && !self.history_unavailable
+            {
                 panels.child(
                     p.card()
                         .rounded(radius::card())
@@ -750,6 +890,7 @@ impl Workspace {
                     self.t("emptyStates.clearSearch"),
                     Self::ws_click(ws, |s, w, cx| {
                         s.reset_input("search");
+                        s.history.missing_open = None;
                         s.history.dirty = true;
                         s.focus_input("search", w, cx);
                         cx.notify();
@@ -797,6 +938,37 @@ impl Workspace {
     fn original_buttons_for(&self, ws: &Entity<Workspace>) -> Div {
         let p = self.p;
         let selecting = self.history.originals.is_some();
+        let copy_status = self.copy_status("history-originals");
+        let selected_count = self.history.originals.as_ref().map_or(0, |ids| {
+            self.history
+                .visible
+                .iter()
+                .map(|&i| &self.records[i])
+                .filter(|r| ids.contains(&r.id) && !original_transcript(r).is_empty())
+                .count()
+        });
+        let status_dot = {
+            let (glyph, color, alpha, hint) = match copy_status {
+                CopyStatus::Idle => ("check", p.green, 0., SharedString::default()),
+                CopyStatus::Copied => ("check", p.green, 1., self.t("common.copied")),
+                CopyStatus::Failed => ("x", p.red, 1., self.t("insertFallbackCard.copyFailed")),
+            };
+            row()
+                .id("originals-copy-status")
+                .size(dp(20.))
+                .flex_shrink_0()
+                .justify_center()
+                .opacity(alpha)
+                .when(!hint.is_empty(), |d| d.hover_label(hint))
+                .child(icon(glyph, 14., color))
+        };
+        let ok_on_ink = Hsla::from(rgb(if p.dark { 0x15803d } else { 0x4ade80 }));
+        let err_on_ink = Hsla::from(rgb(if p.dark { 0xb91c1c } else { 0xf87171 }));
+        let copy_originals_icon = match copy_status {
+            CopyStatus::Idle => ("copy", p.bg, SharedString::default()),
+            CopyStatus::Copied => ("check", ok_on_ink, self.t("common.copied")),
+            CopyStatus::Failed => ("x", err_on_ink, self.t("insertFallbackCard.copyFailed")),
+        };
         let toggle_label = self.t(if selecting {
             "common.cancel"
         } else {
@@ -805,20 +977,23 @@ impl Workspace {
         col()
             .w_full()
             .child(
-                row().gap(dp(6.)).child(
-                    p.morph(
-                        "toggle-originals-morph",
-                        p.control("toggle-originals")
-                            .bg(p.surface)
-                            .named(toggle_label.clone())
-                            .on_press(Self::ws_click(ws, move |s, _, cx| {
-                                s.history.originals = (!selecting).then(HashSet::new);
-                                cx.notify();
-                            })),
-                        toggle_label,
-                        p.text,
-                    ),
-                ),
+                row()
+                    .gap(dp(6.))
+                    .child(
+                        p.morph(
+                            "toggle-originals-morph",
+                            p.control("toggle-originals")
+                                .bg(p.surface)
+                                .named(toggle_label.clone())
+                                .on_press(Self::ws_click(ws, move |s, _, cx| {
+                                    s.history.originals = (!selecting).then(HashSet::new);
+                                    cx.notify();
+                                })),
+                            toggle_label,
+                            p.text,
+                        ),
+                    )
+                    .child(status_dot),
             )
             .child(crate::motion::Disclosure {
                 id: "history-originals-actions".into(),
@@ -844,30 +1019,56 @@ impl Workspace {
                         )
                         .child(
                             p.primary("copy-originals", self.t("history.copyOriginals"))
-                                .on_press(Self::ws_click(ws, |s, _, cx| {
-                                    let text = s
-                                        .history
-                                        .visible
-                                        .iter()
-                                        .map(|&i| &s.records[i])
-                                        .filter(|r| {
-                                            s.history
-                                                .originals
-                                                .as_ref()
-                                                .is_some_and(|ids| ids.contains(&r.id))
-                                        })
-                                        .map(|r| r.raw_transcript.as_str())
-                                        .collect::<Vec<_>>()
-                                        .join("\n\n");
-                                    if !text.is_empty() {
-                                        let selected = s.history.originals.clone();
-                                        s.copy_with_success(text, cx, move |s, _, _| {
-                                            if s.history.originals == selected {
-                                                s.history.originals = None;
+                                .child(
+                                    row()
+                                        .size(dp(14.))
+                                        .flex_shrink_0()
+                                        .justify_center()
+                                        .child(icon(
+                                            copy_originals_icon.0,
+                                            13.,
+                                            copy_originals_icon.1,
+                                        )),
+                                )
+                                .when(!copy_originals_icon.2.is_empty(), |d| {
+                                    d.hover_label(copy_originals_icon.2)
+                                })
+                                .when_else(
+                                    selected_count == 0,
+                                    |d| d.opacity(0.42).cursor_default(),
+                                    |d| {
+                                        d.on_press(Self::ws_click(ws, |s, _, cx| {
+                                            let text = s
+                                                .history
+                                                .visible
+                                                .iter()
+                                                .map(|&i| &s.records[i])
+                                                .filter(|r| {
+                                                    s.history
+                                                        .originals
+                                                        .as_ref()
+                                                        .is_some_and(|ids| ids.contains(&r.id))
+                                                })
+                                                .map(original_transcript)
+                                                .filter(|t| !t.is_empty())
+                                                .collect::<Vec<_>>()
+                                                .join("\n\n");
+                                            if !text.is_empty() {
+                                                let selected = s.history.originals.clone();
+                                                s.copy_for_key_then(
+                                                    "history-originals",
+                                                    text,
+                                                    cx,
+                                                    move |s, _, _| {
+                                                        if s.history.originals == selected {
+                                                            s.history.originals = None;
+                                                        }
+                                                    },
+                                                );
                                             }
-                                        });
-                                    }
-                                })),
+                                        }))
+                                    },
+                                ),
                         )
                 }),
             })
@@ -889,7 +1090,7 @@ impl Workspace {
             std::borrow::Cow::Owned(display_text(r, self.lang))
         };
         let summary = if raw.trim().is_empty() {
-            r.raw_transcript.as_str()
+            original_transcript(r)
         } else {
             &raw
         };
@@ -1030,10 +1231,12 @@ impl Workspace {
         self.history.reveal = true;
     }
 
-    fn select_record(&mut self, index: usize, reveal: bool, cx: &mut Context<Self>) {
+    pub(crate) fn select_record(&mut self, index: usize, reveal: bool, cx: &mut Context<Self>) {
         let Some(r) = self.records.get(index) else {
             return;
         };
+        self.history.clear_pending_open();
+        self.history.missing_open = None;
         if self.selected.as_ref() != Some(&r.id) {
             self.history.reset_record(&self.desktop.core);
             self.selected = Some(r.id.clone());
@@ -1056,25 +1259,46 @@ impl Workspace {
         cx.notify()
     }
     pub(super) fn open_record_by_id(&mut self, id: &str, cx: &mut Context<Self>) {
-        let Some((idx, source)) = self
+        let current_rev = self.desktop.core.history_revision();
+        let found = self
             .records
             .iter()
             .enumerate()
             .find(|(_, r)| r.id == id)
-            .map(|(i, r)| (i, r.source))
-        else {
-            self.go(Page::History, cx);
-            return;
-        };
-        self.go(
-            if source == HistorySource::QuickNote {
+            .map(|(i, r)| (i, r.source));
+        if let Some((idx, source)) = found {
+            let target = if source == HistorySource::QuickNote {
                 Page::QuickNote
             } else {
                 Page::History
-            },
-            cx,
-        );
-        self.select_record(idx, true, cx);
+            };
+            if !self.switch_history_page_for_open(target, cx) {
+                return;
+            }
+            self.select_record(idx, true, cx);
+            if self.loading
+                || self.history_unavailable
+                || self.history.loaded_revision != Some(current_rev)
+            {
+                self.history.begin_open(id, current_rev, true);
+                self.refresh(crate::shell::Refresh::History, cx);
+            }
+            cx.notify();
+            return;
+        }
+        let target = if self.page == Page::QuickNote {
+            Page::QuickNote
+        } else {
+            Page::History
+        };
+        if !self.switch_history_page_for_open(target, cx) {
+            return;
+        }
+        self.selected = None;
+        self.history.detail = false;
+        self.history.begin_open(id, current_rev, false);
+        self.refresh(crate::shell::Refresh::History, cx);
+        cx.notify();
     }
     pub(crate) fn history_key(
         &mut self,
@@ -1224,8 +1448,122 @@ fn format_history_stamp(
 
 #[cfg(test)]
 mod tests {
-    use super::format_history_stamp;
+    use super::{
+        PendingOpenOutcome, format_history_stamp, original_transcript, source_available,
+    };
     use jiff::{civil::Date, tz::TimeZone};
+    use openless_core::{DictationSession, HistoryInsertStatus, HistorySource, PolishMode};
+
+    pub(super) fn test_session(
+        id: &str,
+        source: HistorySource,
+        raw: &str,
+        asr: Option<&str>,
+        final_text: &str,
+    ) -> DictationSession {
+        DictationSession {
+            id: id.to_owned(),
+            created_at: "2026-03-01T00:05:00Z".to_owned(),
+            source,
+            raw_transcript: raw.to_owned(),
+            asr_transcript: asr.map(str::to_owned),
+            final_text: final_text.to_owned(),
+            mode: PolishMode::Light,
+            style_pack_id: None,
+            translation_active: false,
+            polish_source: None,
+            app_bundle_id: None,
+            app_name: None,
+            insert_status: HistoryInsertStatus::Inserted,
+            error_code: None,
+            provider_failure: None,
+            duration_ms: Some(1500),
+            dictionary_entry_count: None,
+            has_audio_recording: Some(true),
+            asr_provider: None,
+            asr_model: None,
+            llm_provider: None,
+            llm_model: None,
+            pipeline_mode: None,
+            asr_ms: None,
+            polish_ms: None,
+            references: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn pending_open_waits_for_committed_snapshot_and_tracks_only_latest_id() {
+        let mut history = super::History::default();
+        let rec_a = test_session("A", HistorySource::Voice, "raw a", None, "final a");
+        let rec_b = test_session("B", HistorySource::QuickNote, "raw b", None, "final b");
+
+        let seq_a = history.begin_open("A", 5, false);
+        assert!(seq_a > 0);
+        assert!(!history.follows_latest(None, Some("old")));
+        // Stale snapshot below min_revision must wait rather than falsely reporting Missing.
+        assert_eq!(
+            history.resolve_pending_open(&[], 4, 5, false),
+            PendingOpenOutcome::Waiting
+        );
+        // Same revision with a queued follow-up refresh must still wait.
+        assert_eq!(
+            history.resolve_pending_open(&[], 5, 5, true),
+            PendingOpenOutcome::Waiting
+        );
+
+        // Consecutive open A -> B keeps only B; a snapshot containing only A must NOT open A.
+        let seq_b = history.begin_open("B", 6, false);
+        assert_ne!(seq_a, seq_b);
+        assert_eq!(
+            history.resolve_pending_open(&[rec_a.clone()], 6, 6, true),
+            PendingOpenOutcome::Waiting
+        );
+        assert_eq!(
+            history.resolve_pending_open(&[rec_a.clone(), rec_b], 6, 6, false),
+            PendingOpenOutcome::Found {
+                index: 1,
+                source: HistorySource::QuickNote,
+            }
+        );
+
+        // Deleted or nonexistent record resolves to Missing only after a settled snapshot.
+        history.begin_open("deleted", 7, false);
+        assert_eq!(
+            history.resolve_pending_open(&[rec_a.clone()], 6, 7, false),
+            PendingOpenOutcome::Waiting
+        );
+        assert_eq!(
+            history.resolve_pending_open(&[rec_a], 7, 7, false),
+            PendingOpenOutcome::Missing {
+                id: "deleted".to_owned(),
+            }
+        );
+
+        history.missing_open = Some("deleted".to_owned());
+        assert!(!history.follows_latest(None, None));
+        history.clear_pending_open();
+        history.missing_open = None;
+        assert!(history.follows_latest(None, None));
+    }
+
+    #[test]
+    fn ordinary_voice_with_raw_or_asr_transcript_exposes_readable_original() {
+        let voice_raw = test_session("v1", HistorySource::Voice, "um hello", None, "Hello.");
+        assert_eq!(original_transcript(&voice_raw), "um hello");
+        assert!(source_available(&voice_raw));
+
+        let voice_asr = test_session("v2", HistorySource::Voice, "   ", Some("raw asr"), "");
+        assert_eq!(original_transcript(&voice_asr), "raw asr");
+        assert!(source_available(&voice_asr));
+
+        let voice_empty = test_session("v3", HistorySource::Voice, "", None, "");
+        assert_eq!(original_transcript(&voice_empty), "");
+        assert!(!source_available(&voice_empty));
+
+        let qa = test_session("q1", HistorySource::Qa, "question", None, "answer");
+        assert_eq!(original_transcript(&qa), "question");
+        assert!(!source_available(&qa));
+    }
 
     #[test]
     fn history_revisions_cover_in_place_updates_and_follow_only_the_live_head() {

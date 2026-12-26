@@ -46,7 +46,7 @@ impl Render for HistoryDocumentView {
         let mut tabs = Vec::with_capacity(4);
         let latest = s.history.polish.as_ref().and_then(|v| v.results.first());
         tabs.push((Tab::Result, summary));
-        if !r.raw_transcript.is_empty() {
+        if !original_transcript(&r).is_empty() {
             tabs.push((Tab::Original, s.t("history.rawLabel")))
         }
         if s.history.polish.is_some() {
@@ -82,10 +82,10 @@ impl Render for HistoryDocumentView {
                     }))
             }));
         let text: SharedString = match tab {
-            Tab::Original => r.raw_transcript.clone().into(),
+            Tab::Original => original_transcript(&r).to_owned().into(),
             Tab::Result => {
-                if r.final_text.is_empty() {
-                    r.raw_transcript.clone().into()
+                if r.final_text.trim().is_empty() {
+                    original_transcript(&r).to_owned().into()
                 } else {
                     display_text(&r, lang).into()
                 }
@@ -99,15 +99,22 @@ impl Render for HistoryDocumentView {
         };
         let materials_el = (!r.references.is_empty() && matches!(tab, Tab::Original | Tab::Result))
             .then(|| s.materials_for(&ws, &r));
-        let copy_hint = s.t(if tab == Tab::Original && source_available(&r) {
+        let copy_hint = s.t(if tab == Tab::Original && !original_transcript(&r).is_empty() {
             "history.copyOriginal"
         } else {
             "common.copy"
         });
         let cached_html = if tab == Tab::Original && !text.trim().is_empty() {
+            let text_hash = {
+                use std::hash::{DefaultHasher, Hash, Hasher};
+                let mut h = DefaultHasher::new();
+                text.hash(&mut h);
+                h.finish()
+            };
             let mut slot = s.history.escaped_html.borrow_mut();
-            if let Some((ref id, ref html)) = *slot
+            if let Some((ref id, hash, ref html)) = *slot
                 && id == &r.id
+                && hash == text_hash
             {
                 Some(html.clone())
             } else {
@@ -117,7 +124,7 @@ impl Render for HistoryDocumentView {
                     .replace('>', "&gt;")
                     .replace('\n', "<br>")
                     .into();
-                *slot = Some((r.id.clone(), escaped.clone()));
+                *slot = Some((r.id.clone(), text_hash, escaped.clone()));
                 Some(escaped)
             }
         } else {
@@ -192,12 +199,9 @@ impl Render for HistoryDocumentView {
                 None
             };
         let copy_key = format!("history-doc:{}:{}", r.id, tab as usize);
-        let doc_copied = s.is_copied(&copy_key);
-        let copy_label = if doc_copied {
-            s.t("common.copied")
-        } else {
-            copy_hint
-        };
+        let copy_status = s.copy_status(&copy_key);
+        let copied_hint = s.t("common.copied");
+        let failed_hint = s.t("insertFallbackCard.copyFailed");
         let document_surface = s.history.document.clone();
         let mut body = col()
             .id("detail-content")
@@ -257,17 +261,24 @@ impl Render for HistoryDocumentView {
                     .border_t_1()
                     .border_color(p.line)
                     .child(
-                        p.copy_icon("copy-result", "copy", doc_copied, copy_label)
-                            .rounded(radius::sm())
-                            .when_else(
-                                text.trim().is_empty(),
-                                |d| d.opacity(0.35).cursor_default(),
-                                |d| {
-                                    d.on_press(Workspace::ws_click(&ws, move |s, _, cx| {
-                                        s.copy_for(copy_key.clone(), text.to_string(), cx)
-                                    }))
-                                },
-                            ),
+                        copy_icon_feedback(
+                            p,
+                            "copy-result",
+                            copy_status,
+                            copy_hint,
+                            copied_hint,
+                            failed_hint,
+                        )
+                        .rounded(radius::sm())
+                        .when_else(
+                            text.trim().is_empty(),
+                            |d| d.opacity(0.35).cursor_default(),
+                            |d| {
+                                d.on_press(Workspace::ws_click(&ws, move |s, _, cx| {
+                                    s.copy_for_key(copy_key.clone(), text.to_string(), cx)
+                                }))
+                            },
+                        ),
                     ),
             )
     }
@@ -315,7 +326,7 @@ impl Workspace {
         if r.error_code.as_deref() != Some("qaSession") {
             menu.push(
                 MenuEntry::new(Action::Polish, "sparkle", self.t("history.repolish.title"))
-                    .disabled(busy || (r.raw_transcript.trim().is_empty() && !notes)),
+                    .disabled(busy || (original_transcript(r).is_empty() && !notes)),
             );
         }
         if !notes
@@ -468,9 +479,7 @@ impl Workspace {
         let mut h = DefaultHasher::new();
         self.history.snapshot_generation.hash(&mut h);
         r.id.hash(&mut h);
-        r.final_text.len().hash(&mut h);
-        r.raw_transcript.len().hash(&mut h);
-        r.references.len().hash(&mut h);
+        record_content_hash(r).hash(&mut h);
         r.error_code.hash(&mut h);
         r.provider_failure
             .map(|failure| failure.as_str())
@@ -478,17 +487,20 @@ impl Workspace {
         r.style_pack_id.hash(&mut h);
         tab.hash(&mut h);
         has_audio.hash(&mut h);
+        self.copied.hash(&mut h);
+        self.copy_feedback_fingerprint().hash(&mut h);
         self.history.polish.is_some().hash(&mut h);
-        self.history
-            .polish
-            .as_ref()
-            .map(|p| p.results.len())
-            .hash(&mut h);
-        self.history
-            .recognition
-            .as_ref()
-            .map(|r| r.as_ref().map(|s| s.len()).map_err(|e| e.len()))
-            .hash(&mut h);
+        if let Some(polish) = &self.history.polish {
+            polish.pack.hash(&mut h);
+            polish.error.hash(&mut h);
+            polish.results.len().hash(&mut h);
+            for res in &polish.results {
+                res.pack.hash(&mut h);
+                res.title.hash(&mut h);
+                res.text.hash(&mut h);
+            }
+        }
+        self.history.recognition.hash(&mut h);
         self.history.pending.map(|p| p as u8).hash(&mut h);
         self.history.materials_revision.hash(&mut h);
         self.lang.code.hash(&mut h);
@@ -551,7 +563,7 @@ impl Workspace {
                             ),
                     )
                 }
-                "polishFailed" if !r.raw_transcript.trim().is_empty() => {
+                "polishFailed" if !original_transcript(&r).is_empty() => {
                     let amber = Hsla::from(rgb(if p.dark { 0xfbbf24 } else { 0xd97706 }));
                     let repolish_id = r.id.clone();
                     Some(
@@ -660,7 +672,7 @@ impl Workspace {
         let polish = self.pipeline_step(false, &r.llm_provider, &r.llm_model, r.polish_ms);
         let tab = match self.history.tab {
             Tab::Polish if self.history.polish.is_some() => Tab::Polish,
-            Tab::Original if !r.raw_transcript.is_empty() => Tab::Original,
+            Tab::Original if !original_transcript(&r).is_empty() => Tab::Original,
             Tab::Recognition
                 if self.history.recognition.is_some()
                     || self.history.pending == Some(Pending::Recognition) =>
@@ -683,7 +695,7 @@ impl Workspace {
             let mut tabs = Vec::with_capacity(4);
             let latest = self.history.polish.as_ref().and_then(|v| v.results.first());
             tabs.push((Tab::Result, summary));
-            if !r.raw_transcript.is_empty() {
+            if !original_transcript(&r).is_empty() {
                 tabs.push((Tab::Original, self.t("history.rawLabel")))
             }
             if self.history.polish.is_some() {
@@ -735,7 +747,7 @@ impl Workspace {
                 "history-polish:{id}:{}",
                 self.history.polish.as_ref().map_or(0, |p| p.results.len())
             );
-            let polish_copied = self.is_copied(&copy_key);
+            let copy_status = self.copy_status(&copy_key);
             col()
                 .flex_1()
                 .rounded(radius::inner(radius::CARD, 16.))
@@ -769,15 +781,13 @@ impl Workspace {
                         .border_t_1()
                         .border_color(p.line)
                         .child(
-                            p.copy_icon(
+                            copy_icon_feedback(
+                                p,
                                 "copy-result",
-                                "copy",
-                                polish_copied,
-                                self.t(if polish_copied {
-                                    "common.copied"
-                                } else {
-                                    "common.copy"
-                                }),
+                                copy_status,
+                                self.t("common.copy"),
+                                self.t("common.copied"),
+                                self.t("insertFallbackCard.copyFailed"),
                             )
                             .rounded(radius::sm())
                             .when_else(
@@ -785,7 +795,7 @@ impl Workspace {
                                 |d| d.opacity(0.35).cursor_default(),
                                 |d| {
                                     d.on_press(self.click(cx, move |s, _, cx| {
-                                        s.copy_for(copy_key.clone(), text.to_string(), cx)
+                                        s.copy_for_key(copy_key.clone(), text.to_string(), cx)
                                     }))
                                 },
                             ),
@@ -874,7 +884,7 @@ impl Workspace {
         let Some(state) = &self.history.polish else {
             return col();
         };
-        if r.raw_transcript.trim().is_empty() {
+        if original_transcript(r).is_empty() {
             return col().flex_1().child(
                 self.empty_state(
                     "repolish-no-transcript",
@@ -1066,21 +1076,19 @@ impl Workspace {
                             .child(p.truncated(title, 13., FontWeight::NORMAL, p.secondary).flex_1())
                             .when(!copy.is_empty(), |d| {
                                 let copy_key = format!("history-version:{}:{key}", r.id);
-                                let version_copied = self.is_copied(&copy_key);
+                                let version_status = self.copy_status(&copy_key);
                                 d.child(
-                                    p.copy_icon(
+                                    copy_icon_feedback(
+                                        p,
                                         ("copy-version", key),
-                                        "copy",
-                                        version_copied,
-                                        self.t(if version_copied {
-                                            "common.copied"
-                                        } else {
-                                            "common.copy"
-                                        }),
+                                        version_status,
+                                        self.t("common.copy"),
+                                        self.t("common.copied"),
+                                        self.t("insertFallbackCard.copyFailed"),
                                     )
                                     .rounded(radius::sm())
                                     .on_press(self.click(cx, move |s, _, cx| {
-                                        s.copy_for(copy_key.clone(), copy.to_string(), cx)
+                                        s.copy_for_key(copy_key.clone(), copy.to_string(), cx)
                                     })),
                                 )
                             })
@@ -1117,5 +1125,91 @@ impl Workspace {
             );
         }
         content
+    }
+}
+
+fn copy_icon_feedback(
+    p: Palette,
+    id: impl Into<ElementId>,
+    status: CopyStatus,
+    idle_hint: SharedString,
+    copied_hint: SharedString,
+    failed_hint: SharedString,
+) -> Stateful<Div> {
+    let (glyph, color, hint) = match status {
+        CopyStatus::Idle => ("copy", p.text, idle_hint),
+        CopyStatus::Copied => ("check", p.green, copied_hint),
+        CopyStatus::Failed => ("x", p.red, failed_hint),
+    };
+    p.control(id)
+        .named(hint.clone())
+        .size(dp(30.))
+        .child(icon(glyph, 15., color))
+        .hover_label(hint)
+}
+
+fn record_content_hash(r: &DictationSession) -> u64 {
+    use std::hash::{DefaultHasher, Hash, Hasher};
+    let mut h = DefaultHasher::new();
+    (r.source as u8).hash(&mut h);
+    r.final_text.hash(&mut h);
+    r.raw_transcript.hash(&mut h);
+    r.asr_transcript.hash(&mut h);
+    r.references.len().hash(&mut h);
+    for reference in &r.references {
+        reference.sequence.hash(&mut h);
+        (reference.kind as u8).hash(&mut h);
+        reference.image_index.hash(&mut h);
+        reference.name.hash(&mut h);
+        reference.text.hash(&mut h);
+        reference.url.hash(&mut h);
+        reference.stored_file.hash(&mut h);
+        reference.rendered_token.hash(&mut h);
+        reference.size_bytes.hash(&mut h);
+    }
+    h.finish()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::record_content_hash;
+    use openless_core::{HistoryReference, HistoryReferenceKind, HistorySource};
+
+    #[test]
+    fn record_content_hash_detects_same_length_edits_and_reference_changes() {
+        let base = super::super::tests::test_session("id-1", HistorySource::Voice, "abcd", Some("wxyz"), "1234");
+        let base_hash = record_content_hash(&base);
+
+        let mut same_len_final = base.clone();
+        same_len_final.final_text = "1235".to_owned();
+        assert_ne!(base_hash, record_content_hash(&same_len_final));
+
+        let mut same_len_raw = base.clone();
+        same_len_raw.raw_transcript = "abce".to_owned();
+        assert_ne!(base_hash, record_content_hash(&same_len_raw));
+
+        let mut same_len_asr = base.clone();
+        same_len_asr.asr_transcript = Some("wxy0".to_owned());
+        assert_ne!(base_hash, record_content_hash(&same_len_asr));
+
+        let mut changed_source = base.clone();
+        changed_source.source = HistorySource::QuickNote;
+        assert_ne!(base_hash, record_content_hash(&changed_source));
+
+        let mut ref_a = base.clone();
+        ref_a.references.push(HistoryReference {
+            sequence: 1,
+            kind: HistoryReferenceKind::Text,
+            image_index: None,
+            name: None,
+            text: Some("aaa".to_owned()),
+            url: None,
+            stored_file: None,
+            rendered_token: None,
+            size_bytes: None,
+        });
+        let mut ref_b = ref_a.clone();
+        ref_b.references[0].text = Some("aab".to_owned());
+        assert_ne!(record_content_hash(&ref_a), record_content_hash(&ref_b));
     }
 }

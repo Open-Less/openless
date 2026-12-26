@@ -63,7 +63,7 @@ impl Workspace {
         let Some(record) = self
             .records
             .iter()
-            .find(|r| r.id == id && !r.raw_transcript.trim().is_empty())
+            .find(|r| r.id == id && !original_transcript(r).is_empty())
         else {
             return;
         };
@@ -77,7 +77,7 @@ impl Workspace {
         }
         state.error = None;
         let request = openless_core::RepolishRequest {
-            raw_text: record.raw_transcript.clone(),
+            raw_text: original_transcript(record).to_owned(),
             style_pack_id: (!pack.is_empty()).then_some(pack.clone()),
             front_app: record.app_name.clone(),
         };

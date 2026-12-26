@@ -94,7 +94,7 @@ impl Render for AudioPlayerView {
             )
             .child(
                 p.numeric(stamp(ms), 12., p.muted)
-                    .min_w(dp(38.))
+                    .min_w(dp(48.))
                     .justify_end()
                     .flex_shrink_0(),
             )
@@ -138,7 +138,7 @@ impl Render for AudioPlayerView {
             )
             .child(
                 p.numeric(stamp(total), 12., p.muted)
-                    .min_w(dp(38.))
+                    .min_w(dp(48.))
                     .flex_shrink_0(),
             )
             .child(if clip.is_some() {

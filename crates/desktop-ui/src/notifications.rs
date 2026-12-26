@@ -249,7 +249,6 @@ pub(crate) struct NotificationOverlay {
     inbox_open: bool,
     live_text: SharedString,
     live_alert: bool,
-    last_title_count: Option<usize>,
 }
 
 impl NotificationOverlay {
@@ -276,7 +275,6 @@ impl NotificationOverlay {
             inbox_open: false,
             live_text: SharedString::default(),
             live_alert: false,
-            last_title_count: None,
         }
     }
 
@@ -941,17 +939,6 @@ impl Render for NotificationOverlay {
         let cfg = motion::config();
         let reduced = crate::capsule::reduced_motion();
         let disabled = crate::capsule::transitions_disabled();
-
-        // Sync unread count into window title so background tabs/windows show waiting count.
-        let unread = self.unread_count();
-        if self.last_title_count != Some(unread) {
-            self.last_title_count = Some(unread);
-            if unread > 0 {
-                w.set_window_title(&format!("({unread}) OpenLess"));
-            } else {
-                w.set_window_title("OpenLess");
-            }
-        }
 
         // Complete finished screen dismissals.
         let dismiss_dur = if disabled {
