@@ -119,7 +119,7 @@ Phase 3 早期的 Linux x86_64、Rust 1.99.0 云任务只运行了远端基线�
 本轮最终本地提交为 7f3d6cce1bbe8c3f4adde55c20ad7e6af82cc9bc。工作树分支仍未推送，PR #1712 仍保持暂缓。两个服务子模块仍为 a673e3520 和 4826187a0。本节只记录已回传且按 SHA-256 核验的证据，旧草稿 CI 不代表本地 HEAD。
 
 - **Linux opt3 DEB。** 源码 44ca3c0843，DEB b45f9634…f7971453e0e4，版本 2.0.5-Beta.2-244 amd64。构建机的 release opt3、Fcitx5 ctest 2/2、生命周期测试 4/4、严格 Clippy、焦点和桌面听写均通过。独立 Ubuntu VM 从原始 DEB 安装后，两个官方脚本和 post-apps.sh 的 Geany、Geany-stream、Geany-refocus、Geany-no-grant、Terminal 五种路径均退出 0。Geany 两轮 11,693 字节缓冲和保存后的单个换行摘要与期望一致，未授权或切焦均保留历史而不写入。安装后截图在 2、6、12 秒非黑，合成偏好重启后保持，SQLite 完整性通过，卸载后合成数据摘要不变。
-- **Windows NSIS。** 源码 f394702c82，安装包 09914118…35cefd4f3，NSIS 内置 CRC、源清单 2,764/2,764、x64/x86 TSF、安装与卸载通过。独立 Server 2022 VM 用原始安装包验证两种 stderr 模式、空闲及实时取消、五次二次启动、单实例、WM_NULL、前台 Ctrl+Q 50ms、SQLite 完整性和卸载清理。补充 WINPRESS9 在高日志量管道中收到 3,940 字节，退出前无 RefCell/panic，数据库/WAL 摘要在卸载前后保持。WINFULL10 预灌满管道补测尚未回传。
+- **Windows NSIS。** 源码 f394702c82，安装包 09914118…35cefd4f3，NSIS 内置 CRC、源清单 2,764/2,764、x64/x86 TSF、安装与卸载通过。独立 Server 2022 VM 用原始安装包验证两种 stderr 模式、空闲及实时取消、五次二次启动、单实例、WM_NULL、前台 Ctrl+Q 50ms、SQLite 完整性和卸载清理。补充 WINPRESS9 在高日志量管道中收到 3,940 字节，退出前无 RefCell/panic，数据库/WAL 摘要在卸载前后保持。WINFULL10 预灌满管道补测已完成，预灌控制证明退出、SQLite、WAL 摘要和卸载均通过。
 - **macOS DMG。** 构建和独立验包均使用源码 f394702c82，DMG da2b8661…24467b01。hdiutil、布局、arm64、临时签名、许可、应用窗口、单实例转交、五次启动、空闲/实时取消、SQLite 和两次菜单退出均通过。独立验包的应用截图已保留。无法替代真实账号、麦克风或签名设备。
 - **iOS 音频与 IPA。** 本地 7f3d6cce 将历史播放器的回调、租约和播放器实例绑定到同一 Playback 对象，避免旧回调在对象地址复用时误停新播放。旧脚本在 5 秒闸门下稳定失败，修复后的严格 Swift 6.4.4 测试连续 25 次通过，覆盖立即重试、激活中取消、迟到错误、代理复用、deinit 释放和 check-audio-ownership.py。Cloud iOS 重建和新的未签名 IPA 尚在运行，完成前不宣称 IPA 已交付。未运行模拟器或真机。
 - **工程门禁与边界。** 之前的 36 项契约、架构门禁、严格 Clippy 与 29 包/6 固定源码检查仍有效。仅在最终证据收齐后清理项目自己的 rust/、cargo-home、临时回传目录，不触碰全局缓存、用户数据或生产数据。
