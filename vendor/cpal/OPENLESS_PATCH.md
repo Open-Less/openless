@@ -13,6 +13,11 @@ format selection. It returns a concrete device or a typed failure, without
 enumerating every endpoint or falling back to a live virtual default. A
 borrowed MTA is checked again on each call and never uninitialized by CPAL.
 
+Windows startup tests check the mapping of `ERROR_NOT_FOUND` independently
+of the native endpoint lookup. Endpoint IDs are opaque. The worker must
+return the same error as a direct lookup on this machine, even when the
+audio service is unavailable, without invoking either stream callback.
+
 PulseAudio recording streams in `src/host/pulseaudio/mod.rs` set
 `no_move` on the selected input. If it disappears, the server terminates the
 stream so the application can report the fault and release the recording.

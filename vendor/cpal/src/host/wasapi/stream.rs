@@ -1069,13 +1069,38 @@ mod lifecycle_tests {
     }
 
     #[test]
-    fn missing_endpoint_is_reported_synchronously() {
+    fn missing_endpoint_hresult_reaches_the_builder_as_device_not_available() {
+        let result = Stream::spawn(
+            "cpal_missing_endpoint_test",
+            || {
+                Err(Error::from(windows::core::Error::from_hresult(
+                    Foundation::ERROR_NOT_FOUND.to_hresult(),
+                )))
+            },
+            |_| panic!("a missing endpoint cannot start a stream"),
+        );
+        assert!(matches!(
+            result,
+            Err(err) if err.kind() == ErrorKind::DeviceNotAvailable
+        ));
+    }
+
+    #[test]
+    fn unresolved_endpoint_propagates_native_failure_without_callbacks() {
+        // Only Windows can issue an endpoint ID. A synthetic ID can fail
+        // earlier than E_NOTFOUND, especially on a server without audio.
         let id: Vec<u16> = "openless-invalid-endpoint-id"
             .encode_utf16()
             .chain(Some(0))
             .collect();
-        let error_callback: ErrorCallbackArc = Arc::new(Mutex::new(|_| {
-            panic!("startup errors must be returned to the builder");
+        let failure = Device::from_id(&id)
+            .err()
+            .expect("the synthetic endpoint must not exist");
+        let expected = Error::from(failure);
+        let (tx, rx) = channel();
+        let error_tx = tx.clone();
+        let error_callback: ErrorCallbackArc = Arc::new(Mutex::new(move |_| {
+            error_tx.send("error").unwrap();
         }));
         let result = Stream::new_input(
             StreamTarget::Specific(id),
@@ -1085,13 +1110,11 @@ mod lifecycle_tests {
                 buffer_size: crate::BufferSize::Default,
             },
             SampleFormat::F32,
-            |_, _| panic!("an invalid endpoint must never invoke a data callback"),
+            move |_, _| tx.send("data").unwrap(),
             error_callback,
         );
-        assert!(matches!(
-            result,
-            Err(err) if err.kind() == ErrorKind::DeviceNotAvailable
-        ));
+        assert_eq!(result.err(), Some(expected));
+        assert_eq!(rx.try_iter().next(), None);
     }
 
     #[test]
