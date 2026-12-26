@@ -47,11 +47,12 @@ impl Recovery {
         true
     }
 
-    pub(crate) fn contains(&self, id: SessionId) -> bool {
+    pub(crate) fn remaining(&self, id: SessionId) -> Option<Duration> {
         let mut items = self.0.lock().unwrap_or_else(|e| e.into_inner());
         let now = Instant::now();
         items.retain(|item| item.expires > now);
-        items.iter().any(|item| item.id == id)
+        let entry = items.iter().find(|item| item.id == id)?;
+        Some(entry.expires.saturating_duration_since(now))
     }
 
     pub(crate) fn read(&self, id: SessionId, original: bool) -> Option<String> {
@@ -86,20 +87,21 @@ mod tests {
         for (index, id) in ids.iter().enumerate() {
             assert!(recent.keep(*id, format!("raw {index}"), format!("output {index}")));
         }
-        assert!(!recent.contains(ids[0]));
+        assert_eq!(recent.remaining(ids[0]), None);
         assert!(recent.read(ids[0], false).is_none());
-        assert!(recent.contains(ids[1]));
+        let remaining = recent.remaining(ids[1]).unwrap();
+        assert!(!remaining.is_zero() && remaining <= LIFETIME);
         assert_eq!(recent.read(ids[1], true).as_deref(), Some("raw 1"));
         assert_eq!(recent.read(ids[1], false).as_deref(), Some("output 1"));
         recent.0.lock().unwrap().front_mut().unwrap().expires = Instant::now();
-        assert!(!recent.contains(ids[1]));
+        assert_eq!(recent.remaining(ids[1]), None);
         assert!(recent.read(ids[1], true).is_none());
         recent.discard(Some(ids[2]));
-        assert!(!recent.contains(ids[2]));
+        assert_eq!(recent.remaining(ids[2]), None);
         assert!(recent.read(ids[2], false).is_none());
         assert!(recent.read(ids[3], false).is_some());
         recent.discard(None);
-        assert!(!recent.contains(ids[3]));
+        assert_eq!(recent.remaining(ids[3]), None);
         assert!(recent.read(ids[3], false).is_none());
         assert!(!recent.keep(ids[1], String::new(), " ".into()));
         assert!(!recent.keep(ids[1], "x".repeat(MAX_ENTRY_BYTES + 1), String::new()));

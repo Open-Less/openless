@@ -19,7 +19,11 @@ impl OpenLessBackend {
 
     /// Check a recovery action without copying either transcript into the UI.
     pub fn has_unsaved_dictation(&self, session: SessionId) -> bool {
-        self.input_history.recovery.contains(session)
+        self.unsaved_dictation_remaining(session).is_some()
+    }
+
+    pub fn unsaved_dictation_remaining(&self, session: SessionId) -> Option<std::time::Duration> {
+        self.input_history.recovery.remaining(session)
     }
 
     /// Explicit user recovery only. Never add a temporary result to the ordinary history read path.

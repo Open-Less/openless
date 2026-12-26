@@ -17,9 +17,6 @@ use std::{
 };
 
 const VOCAB_WIDTH: f32 = 320.;
-// Match Core's 10-minute unsaved recovery TTL with 1s grace so one-shot expiry
-// runs right after `has_unsaved_dictation` flips to false, without polling.
-const UNSAVED_RECOVERY_TTL: Duration = Duration::from_secs(10 * 60 + 1);
 const UNSAVED_KEY_PREFIX: &str = "dictation-";
 
 pub(crate) fn unsaved_dictation_key(id: SessionId) -> String {
@@ -126,11 +123,9 @@ impl Workspace {
             {
                 let Some(id) = event.session_id else { return };
                 self.prune_unsaved_dictations(cx);
-                if !self.desktop.core.has_unsaved_dictation(id) {
-                    return;
-                }
+                let Some(remaining) = self.desktop.core.unsaved_dictation_remaining(id) else { return };
                 self.notify(unsaved_dictation_notification_spec(self.lang, id), cx);
-                self.schedule_unsaved_expiry(id, cx);
+                self.schedule_unsaved_expiry(id, remaining, cx);
             }
             Event::InsertFallback(payload) => {
                 if core
@@ -188,9 +183,10 @@ impl Workspace {
         }
     }
 
-    fn schedule_unsaved_expiry(&mut self, id: SessionId, cx: &mut Context<Self>) {
+    fn schedule_unsaved_expiry(&mut self, id: SessionId, remaining: Duration, cx: &mut Context<Self>) {
+        // A replayed notification must not restart the original expiry period.
         let task = cx.spawn(async move |view, cx| {
-            Timer::after(UNSAVED_RECOVERY_TTL).await;
+            Timer::after(remaining + Duration::from_millis(50)).await;
             let _ = view.update(cx, |s, cx| {
                 s.overlay.cards.recovery_timers.remove(&id);
                 s.prune_unsaved_dictations(cx);
