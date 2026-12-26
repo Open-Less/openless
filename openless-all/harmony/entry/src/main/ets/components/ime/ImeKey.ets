@@ -112,6 +112,9 @@ function modeFloatOverlay(args: ModeFloatOverlayArgs) {
   .hitTestBehavior(HitTestMode.Default)
 }
 
+// Split caps receive separate Down events even though the touch list is shared.
+const activeHoldCancels = new Set<() => void>()
+
 @Component
 export struct ImeKey {
   @Prop label: string = ''
@@ -297,7 +300,15 @@ export struct ImeKey {
   private choiceStartY: number = 0
 
   private measure(area: Area): void {
-    this.keyWidth = Number(area.width)
+    const h: number = Number(area.height)
+    const width: number = Number(area.width)
+    if (!this.arbiter && this.pressed && (this.hold === 'voice' || this.label === '⌫') &&
+      (this.keyWidth !== width || this.holdHeight !== h)) {
+      this.finish(true)
+    }
+    // The overlay's fallback height is not a measured touch target.
+    this.holdHeight = Number.isFinite(h) && h > 0 ? h : 0
+    this.keyWidth = width
     // HM-V3: Area widths and globalPosition are already vp (same coordinate
     // system ImeTouchArbiter uses for hit testing). Dividing by density made
     // the anchor 3x too small on real devices, shifting the float/backdrop
@@ -307,7 +318,6 @@ export struct ImeKey {
     if (Number.isFinite(top)) this.anchorTop = top
     if (Number.isFinite(left)) this.anchorLeft = left
     this.anchorWidth = Number(area.width)
-    const h: number = Number(area.height)
     if (Number.isFinite(h) && h > 0) this.anchorHeight = h
     this.arbiter?.register(this.code, area, (active: boolean, secondary: boolean) => {
       this.pressed = active
@@ -674,6 +684,9 @@ export struct ImeKey {
   }
   private holdEpoch: number = 0
   private deleteToken: number = -1
+  private voiceToken: number = -1
+  private cancelPeerHold: () => void = () => { this.finish(true) }
+  private holdHeight: number = 0
   private disarmHold(): void {
     this.holdEpoch++
     clearTimeout(this.timer)
@@ -685,6 +698,10 @@ export struct ImeKey {
     this.timer = setTimeout(() => {
       if (epoch !== this.holdEpoch || !this.pressed) return
       this.timer = -1
+      if (!Number.isFinite(this.keyWidth) || this.keyWidth <= 0 || this.holdHeight <= 0) {
+        this.finish(true)
+        return
+      }
       action()
     }, delay)
   }
@@ -692,6 +709,7 @@ export struct ImeKey {
   private start: number = 0
 
   private finish(cancel: boolean): void {
+    activeHoldCancels.delete(this.cancelPeerHold)
     this.disarmHold()
     if (!this.pressed) return
     this.pointer = -1
@@ -713,6 +731,7 @@ export struct ImeKey {
     }
     if (this.dragging || this.owner !== session.bindingVersion()) return
     if (this.consumed && this.hold === 'voice') {
+      if (!session.ownsVoiceHold(this.voiceToken)) return
       if (cancel) session.cancelVoiceHold()
       else session.releaseVoiceHold()
     } else if (!cancel && !this.consumed) { this.tapKey() }
@@ -726,6 +745,18 @@ export struct ImeKey {
     if (this.arbiter) this.arbiter.unregister(this.regId())
     else if (!this.pressed) this.disarmHold()
     else this.finish(true)
+  }
+
+  private accessibleTap(action: AccessibilityAction): AccessibilityActionInterceptResult {
+    if (action !== AccessibilityAction.ACCESSIBILITY_CLICK || (this.hold !== 'voice' && this.label !== '⌫')) {
+      return AccessibilityActionInterceptResult.ACTION_CONTINUE
+    }
+    if (!this.pressed && imeStorage.get<boolean>('connected') === true &&
+      imeStorage.get<string>('voicePhase') === 'idle' && !imeStorage.get<boolean>('pendingCommit') &&
+      !imeStorage.get<boolean>('writeInFlight') && !imeStorage.get<boolean>('commitNeedsConfirmation')) {
+      this.tapKey()
+    }
+    return AccessibilityActionInterceptResult.ACTION_INTERCEPT
   }
 
   private touch(e: TouchEvent): void {
@@ -745,9 +776,23 @@ export struct ImeKey {
       return
     }
     e.stopPropagation()
-    if (e.type === TouchType.Cancel || (this.hold === 'voice' && e.touches.length > 1)) { this.finish(true); return }
+    if (e.type === TouchType.Cancel) { this.finish(true); return }
+    if (e.touches.length > 1 && (this.hold === 'voice' || this.label === '⌫')) {
+      activeHoldCancels.forEach((cancel: () => void) => cancel())
+      return
+    }
     const point = e.changedTouches.find((p: TouchObject) => e.type === TouchType.Down || p.id === this.pointer)
     if (!point) return
+    // A vertical escape before hold recognition cancels the tap as well as
+    // the timer. Up may be the first event carrying the final displacement.
+    if ((e.type === TouchType.Move || e.type === TouchType.Up) && this.pressed &&
+      !this.consumed && this.deleteSteps < 0 && (this.hold === 'voice' || this.label === '⌫')) {
+      const vertical = Math.abs(point.windowY - this.start)
+      if (vertical > 18 && vertical >= Math.abs(point.windowX - this.startX)) {
+        this.finish(true)
+        return
+      }
+    }
     if (e.type === TouchType.Down) {
       if (this.pressed) return
       this.pointer = point.id
@@ -758,14 +803,16 @@ export struct ImeKey {
       this.alternate = ''
       this.pressed = true
       this.consumed = false
+      if (this.label === '⌫' || this.hold === 'voice') activeHoldCancels.add(this.cancelPeerHold)
       if (this.label === '⌫') {
         this.deleteToken = session.beginDeletePress()
         this.armHold(this.delay, () => this.repeatDelete())
       } else if (this.hold === 'voice') {
+        this.voiceToken = -1
         this.armHold(this.delay, () => {
           if (this.owner !== session.bindingVersion()) { this.finish(true); return }
           this.consumed = true
-          session.startVoice(true)
+          this.voiceToken = session.beginVoiceHold()
         })
       }
     } else if (e.type === TouchType.Move && this.pressed) {
@@ -778,7 +825,7 @@ export struct ImeKey {
         this.deleteSteps = dy > 48 || dx > -20 ? 0 : Math.min(128, Math.floor(-dx / 20))
         return
       }
-      if (this.hold === 'voice' && this.consumed && !this.dragging) session.moveVoiceHold(dy)
+      if (this.hold === 'voice' && this.consumed && !this.dragging && session.ownsVoiceHold(this.voiceToken)) session.moveVoiceHold(dy)
       // A live overlay stroke owns the surface: the space row keeps its drag disabled.
       if (this.hold === 'voice' && !this.consumed && !this.inkStroke && Math.abs(dx) > 18 &&
         Math.abs(dx) > Math.abs(dy) * 1.2) {
@@ -798,7 +845,7 @@ export struct ImeKey {
       } else if (Math.abs(dx) > 8 || Math.abs(dy) > 8) this.disarmHold()
     } else if (e.type === TouchType.Up) {
       if (this.owner !== session.bindingVersion()) { this.finish(true); return }
-      if (this.hold === 'voice' && this.consumed && !this.dragging) session.moveVoiceHold(point.windowY - this.start)
+      if (this.hold === 'voice' && this.consumed && !this.dragging && session.ownsVoiceHold(this.voiceToken)) session.moveVoiceHold(point.windowY - this.start)
       this.finish(false)
     }
   }
@@ -1007,6 +1054,10 @@ export struct ImeKey {
     .accessibilityText(this.enterGlyph ? this.actionLabel : this.label === '⌫' ? '退格' : this.modeTap ? '键盘模式，点击切换键盘模式' : this.language ?
       `${this.label}，切换语言` : this.label)
     .onAreaChange((previous: Area, current: Area) => this.measure(current))
+    // ArkUI only intercepts accessible clicks on clickable components. Touch
+    // already dispatches on Up, so the generic click must never dispatch again.
+    .onClick(this.hold === 'voice' || this.label === '⌫' ? () => {} : undefined)
+    .onAccessibilityActionIntercept((action: AccessibilityAction) => this.accessibleTap(action))
     .onTouch((e: TouchEvent) => this.touch(e))
   }
 }

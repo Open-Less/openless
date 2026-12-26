@@ -4118,6 +4118,18 @@ class InputSession {
     imeStorage.setOrCreate('voicePhase', 'error');
   }
 
+  beginVoiceHold(): number {
+    // Admission increments the generation before the first await. A rejected
+    // press must never inherit an already active recording's generation.
+    const expected = this.voiceGeneration + 1;
+    this.startVoice(true);
+    return this.ownsVoiceHold(expected) ? expected : -1;
+  }
+
+  ownsVoiceHold(token: number): boolean {
+    return token >= 0 && token === this.voiceGeneration && imeStorage.get<boolean>('voiceHolding') === true;
+  }
+
   async startVoice(holdToTalk: boolean = false): Promise<void> {
     const context = this.context;
     const client = this.client;
