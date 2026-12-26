@@ -927,15 +927,16 @@ class ImeLiveSession(
 
     private fun authorizeTail(row: ImeLiveRow, event: Long, focused: Long): ImeLiveRow? {
         val source = raw
-        fun current() = !closed.get() && !blocked && event == epoch.get() && focused == focus.get() && source == raw
-        if (!current() || row !in lastRows || row.revision != revision) return null
-        // Gap 2: a rendered tail:pack row must still hit at click time. A pack
-        // disabled (or the saved-phrase gate closed) after rendering makes
-        // localTerm return null/different text, so refuse before any host
-        // command is issued. Only the tail:pack pack row is re-checked here;
-        // ordinary tail:<n> rows keep their existing authorization path.
-        if (row.id == "tail:pack" && runCatching { decoder.localTerm(source) }.getOrNull() != row.text) return null
-        if (row.id.startsWith("tail:fuzzy:") && row.id.removePrefix("tail:fuzzy:") !in decoder.nativeFuzzyVariants(source)) return null
+        // Settings can change independently of the draft during either actor call.
+        fun current(): Boolean {
+            val allowed = when {
+                row.id == "tail:pack" -> runCatching { decoder.localTerm(source) }.getOrNull() == row.text
+                row.id.startsWith("tail:fuzzy:") -> row.id.removePrefix("tail:fuzzy:") in decoder.nativeFuzzyVariants(source)
+                else -> true
+            }
+            return allowed && !closed.get() && !blocked && event == epoch.get() && focused == focus.get() && source == raw
+        }
+        if (row !in lastRows || row.revision != revision || !current()) return null
         val plan = command(JSONObject().put("command", "plan_host_candidates").put("scope", scope)
             .put("input", source).put("english", false), paint = false, tolerate = true)
         val ticket = events(plan).firstOrNull { it.optString("event") == "pro_planned" } ?: return null

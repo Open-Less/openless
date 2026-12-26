@@ -15,7 +15,10 @@ class NativeFuzzySessionTest {
 
     @Test fun deniedPackDoesNotReappearOrWrite() = exercise(false, deny = true, pack = true)
 
-    private fun exercise(disable: Boolean, deny: Boolean = false, pack: Boolean = false) {
+    @Test fun disableDuringPublicationPreventsCommit() = exercise(false, revoke = true)
+    @Test fun packRemovedDuringPublicationPreventsCommit() = exercise(false, pack = true, revoke = true)
+
+    private fun exercise(disable: Boolean, deny: Boolean = false, pack: Boolean = false, revoke: Boolean = false) {
         val menus = LinkedBlockingQueue<List<ImeLiveRow>>()
         val done = LinkedBlockingQueue<String>()
         val calls = mutableListOf<String>()
@@ -90,14 +93,15 @@ class NativeFuzzySessionTest {
         val decoder = object : ImeLiveDecoder {
             @Volatile var enabled = true
             override val fullPinyinRecall = true
-            override fun localTerm(raw: String) = if (pack && raw == "zang") "张" else null
-            override fun nativeFuzzyVariants(raw: String) = if (!pack && enabled && raw == "zang") listOf("zhang") else emptyList()
+            fun available() = enabled && !(revoke && "publish_pro" in calls)
+            override fun localTerm(raw: String) = if (pack && available() && raw == "zang") "张" else null
+            override fun nativeFuzzyVariants(raw: String) = if (!pack && available() && raw == "zang") listOf("zhang") else emptyList()
             override fun decode(raw: String): CompletableFuture<List<String>> = error("legacy decode")
             override fun predict(before: String) = CompletableFuture.completedFuture(emptyList<String>())
         }
         val session = ImeLiveSession(::native, port, decoder, render = { _, rows, _ ->
             if (rows.any { it.id == (if (pack) "tail:pack" else "tail:fuzzy:zhang") }) menus.offer(rows)
-            if ((!decoder.enabled || (deny && "plan_host_candidates" in calls)) && rows.any { it.text == "脏" }) done.offer("refreshed")
+            if ((!decoder.available() || (deny && "plan_host_candidates" in calls)) && rows.any { it.text == "脏" }) done.offer("refreshed")
         }, exited = {}, learning = false)
         try {
             session.start("{\"dataset\":\"11\"}")
@@ -106,7 +110,7 @@ class NativeFuzzySessionTest {
             assertEquals("脏", rows.first().text)
             decoder.enabled = !disable
             session.choose(rows.single { it.text == "张" })
-            assertEquals(if (disable || deny) "refreshed" else "applied", done.poll(5, TimeUnit.SECONDS))
+            assertEquals(if (disable || deny || revoke) "refreshed" else "applied", done.poll(5, TimeUnit.SECONDS))
             if (deny) {
                 // The fake editor returns the same spelling for a new edit.
                 // Only its newly published menu (revision 7) may offer the row again.
@@ -116,10 +120,11 @@ class NativeFuzzySessionTest {
             }
         } finally { session.close().get(5, TimeUnit.SECONDS) }
         assertTrue(menus.isEmpty())
-        assertEquals(if (disable || deny) emptyList() else listOf("张"), writes)
+        assertEquals(if (disable || deny || revoke) emptyList() else listOf("张"), writes)
         assertEquals(if (pack) 0 else if (deny) 2 else 1, calls.count { it == "text_candidates" })
         assertEquals(if (disable) 0 else 1, calls.count { it == "plan_host_candidates" })
-        for (op in listOf("publish_pro", "lock_and_commit", "claim", "ack_host_write"))
-            assertEquals(op, if (disable || deny) 0 else 1, calls.count { it == op })
+        assertEquals(if (disable || deny) 0 else 1, calls.count { it == "publish_pro" })
+        for (op in listOf("lock_and_commit", "claim", "ack_host_write"))
+            assertEquals(op, if (disable || deny || revoke) 0 else 1, calls.count { it == op })
     }
 }
