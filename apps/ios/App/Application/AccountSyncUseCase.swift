@@ -968,11 +968,75 @@ final class AccountSyncUseCase: ObservableObject {
       externalError = message
       throw CoreBridgeError(code: "invalid_argument", message: message)
     }
+    if let live = externalStatus {
+      if live.locked {
+        let message = AccountSyncErrorCatalog.message(for: "unlock_required")
+        externalError = message
+        throw CoreBridgeError(code: "unlock_required", message: message)
+      }
+      if live.review != review || !live.conflicts.isEmpty {
+        let message = AccountSyncErrorCatalog.message(for: "stale_review")
+        externalError = message
+        throw CoreBridgeError(code: "stale_review", message: message)
+      }
+    }
     return try await mutateExternalSync(
       action: "cloudSyncExternalResolve",
       payload: [
         "review": review,
         "choice": choice.rawValue,
+      ]
+    ) { next in
+      if !next.locked && !next.needsReview && !next.hasError {
+        await self.onSyncDataChanged?()
+      }
+    }
+  }
+
+  /// Resolves per-item external conflicts over the existing `cloudSyncExternalResolve` action.
+  /// Payload sends `{ review, choices: { opaqueId: "local" | "remote" } }` without `choice`.
+  @discardableResult
+  func resolveExternalConflictItems(
+    review: String,
+    choices: [String: ExternalSyncChoice]
+  ) async throws -> ExternalSyncStatus {
+    guard !review.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+      let message = AccountSyncErrorCatalog.message(for: "invalid_argument")
+      externalError = message
+      throw CoreBridgeError(code: "invalid_argument", message: message)
+    }
+    guard !choices.isEmpty, choices.keys.allSatisfy({ !$0.isEmpty }) else {
+      let code = choices.isEmpty ? "sync_conflict_choice_required" : "invalid_argument"
+      let message = AccountSyncErrorCatalog.message(for: code)
+      externalError = message
+      throw CoreBridgeError(code: code, message: message)
+    }
+    if let live = externalStatus {
+      if live.locked {
+        let message = AccountSyncErrorCatalog.message(for: "unlock_required")
+        externalError = message
+        throw CoreBridgeError(code: "unlock_required", message: message)
+      }
+      if live.review != review {
+        let message = AccountSyncErrorCatalog.message(for: "stale_review")
+        externalError = message
+        throw CoreBridgeError(code: "stale_review", message: message)
+      }
+      if let errorCode = ExternalSyncConflictLabels.validateChoices(
+        conflicts: live.conflicts,
+        choices: choices
+      ) {
+        let message = AccountSyncErrorCatalog.message(for: errorCode)
+        externalError = message
+        throw CoreBridgeError(code: errorCode, message: message)
+      }
+    }
+    let rawChoices = choices.mapValues(\.rawValue)
+    return try await mutateExternalSync(
+      action: "cloudSyncExternalResolve",
+      payload: [
+        "review": review,
+        "choices": rawChoices,
       ]
     ) { next in
       if !next.locked && !next.needsReview && !next.hasError {

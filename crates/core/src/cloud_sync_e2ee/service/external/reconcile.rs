@@ -181,7 +181,7 @@ impl EncryptedSyncService {
     pub(super) async fn replicate(
         &self,
         target: &mut Target,
-        approval: Option<(String, ExternalChoice)>,
+        approval: Option<(String, portable::Decision)>,
     ) -> SyncResult<()> {
         let id = target.owner();
         if target.key.is_none() && target.binding.remember {
@@ -261,51 +261,51 @@ impl EncryptedSyncService {
                     {
                         return Err(error("stale_review"));
                     }
-                    Some(match side {
-                        ExternalChoice::Local => ConflictSide::Local,
-                        ExternalChoice::Remote => ConflictSide::Remote,
-                    })
+                    if let portable::Decision::Items(items) = &side {
+                        if items.len() != review.conflicts.len()
+                            || !review.conflicts.iter().all(|c| items.contains_key(&c.id))
+                        {
+                            target.review = Some(review);
+                            return Err(error("stale_review"));
+                        }
+                    }
+                    Some(side)
                 }
             };
-            let request_review = |target: &mut Target| {
-                target.review = Some(Review {
-                    token: uuid::Uuid::new_v4().to_string(),
-                    generation: local.generation,
-                    version: head.version.clone(),
-                    digest: head.digest.clone(),
-                });
-            };
-            if baseline.is_none() && choice.is_none() {
-                request_review(target);
-                return Ok(());
-            }
+            let reviewed = choice.is_some();
             let remote = self.scoped_image(&head.image)?;
             let base = baseline.clone();
             let generation = local.generation;
             let original = local.documents.documents().clone();
             let merged = tokio::task::spawn_blocking(move || {
-                portable::merge(
+                portable::plan(
                     base.as_ref(),
                     &local.documents,
                     &local.edits,
                     &remote,
                     now_ms(),
-                    choice,
+                    choice.as_ref(),
                 )
             })
             .await
             .map_err(|_| error("crypto_worker_failed"))?;
-            let (merged, stamps, resolved) = match merged {
-                Err(failure) if failure.message == "conflict" && choice.is_none() => {
-                    request_review(target);
+            let (merged, stamps, resolved) = match merged? {
+                portable::Plan::Review(conflicts) => {
+                    target.review = Some(Review {
+                        token: uuid::Uuid::new_v4().to_string(),
+                        generation,
+                        version: head.version.clone(),
+                        digest: head.digest.clone(),
+                        conflicts,
+                    });
                     return Ok(());
                 }
-                result => result?,
+                portable::Plan::Ready(result) => *result,
             };
             if self.0.data.generation()? != generation {
                 return Err(error("stale_review"));
             }
-            if resolved || choice.is_some() {
+            if resolved || reviewed {
                 self.0.local.write(&id, "backup-local", original).await?;
                 self.0
                     .local
@@ -333,7 +333,7 @@ impl EncryptedSyncService {
             let Some(newer) = self.submit(target, &proposal, None).await? else {
                 return Ok(());
             };
-            if choice.is_some() {
+            if reviewed {
                 target.review = None;
                 return Err(error("stale_review"));
             }

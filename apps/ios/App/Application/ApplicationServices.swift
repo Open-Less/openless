@@ -371,6 +371,13 @@ final class ApplicationServices {
         },
         voice: voice,
         core: bridge,
+        onExternalRestore: { [weak self] in
+          guard let self, !self.isClosed, self.account.externalStatus?.busy != true else { return }
+          Task { @MainActor [weak self] in
+            guard let self, !self.isClosed else { return }
+            await self.account.onSyncDataChanged?()
+          }
+        },
         onSyncStateChanged: { [weak self] in
           self?.account.handleCoreSyncStateChanged()
         }
@@ -694,6 +701,9 @@ final class ApplicationServices {
     account.resume()
     Task { @MainActor [weak self] in
       guard let self, !self.isClosed, !self.isInBackground else { return }
+      if self.account.externalStatus?.enabled == true {
+        _ = try? await self.coreBridge?.send(action: "cloudSyncExternalForeground")
+      }
       if self.providers.error != nil { await self.providers.refresh() }
       await self.content.retryFailedMarketRequest()
     }
