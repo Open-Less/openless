@@ -113,13 +113,7 @@ pub(crate) fn register_main_window(window: &Window, cx: &App) {
     native::register_main_window(window, cx);
 }
 
-pub(crate) fn present_main_window(window: &Window, initial_bounds: Option<WindowBounds>) {
-    native::present_main_window(window, initial_bounds);
-}
-
-pub(crate) fn set_main_visible(window: &Window, show: bool) {
-    native::set_main_visible(window, show);
-}
+pub(crate) use native::{hide_main_window, present_main_window};
 
 pub(crate) fn set_app_appearance(mode: ThemeMode) {
     native::set_app_appearance(mode);
@@ -276,14 +270,14 @@ impl WindowOverlayManager {
                             return;
                         }
                         #[cfg(not(target_os = "macos"))]
-                        set_main_visible(w, false);
+                        hide_main_window(w, cx);
                     }
                     attach_main_workspace(view, w, cx);
                     let shell = MainShell::new(view.clone(), w, cx);
                     w.replace_root(cx, |w, cx| Root::new(shell, w, cx));
                     if !silent {
                         // Startup window was already positioned and presented when opened.
-                        present_main_window(w, None);
+                        present_main_window(w, None, cx);
                     }
                 })
                 .is_ok();
@@ -322,11 +316,11 @@ impl WindowOverlayManager {
             cx.new(|cx| Root::new(shell, window, cx))
         })?;
         if silent {
-            window.update(cx, |_, w, _| set_main_visible(w, false))?;
+            window.update(cx, |_, w, cx| hide_main_window(w, cx))?;
             self.pending_initial_bounds = initial_bounds;
         } else {
             #[cfg(any(target_os = "macos", windows))]
-            window.update(cx, |_, w, _| present_main_window(w, initial_bounds))?;
+            window.update(cx, |_, w, cx| present_main_window(w, initial_bounds, cx))?;
             self.pending_initial_bounds = None;
             cx.activate(true);
         }
@@ -346,11 +340,8 @@ impl WindowOverlayManager {
                             s.hidden = false;
                             cx.notify();
                         });
-                        if initial_bounds.is_none() {
-                            set_main_visible(win, true);
-                        }
                     }
-                    present_main_window(win, initial_bounds);
+                    present_main_window(win, initial_bounds, cx);
                 })
                 .is_ok()
         });
@@ -433,8 +424,8 @@ impl<T: Render> ToolWindow<T> {
             });
             cx.new(|cx| Root::new(view, w, cx))
         })?;
-        handle.update(cx, |_, w, _| {
-            native::present_tool_window(w, display_id, initial_bounds)
+        handle.update(cx, |_, w, cx| {
+            native::present_tool_window(w, display_id, initial_bounds, cx)
         })?;
         Ok(Self {
             handle,

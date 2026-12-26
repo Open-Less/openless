@@ -183,8 +183,8 @@ pub(super) fn window(
         cx.new(|cx| Root::new(message, w, cx))
     })?;
     #[cfg(any(target_os = "macos", windows))]
-    let _ = window.update(cx, |_, w, _| {
-        crate::window_manager::present_main_window(w, initial_bounds)
+    let _ = window.update(cx, |_, w, cx| {
+        crate::window_manager::present_main_window(w, initial_bounds, cx)
     });
     cx.activate(true);
     Ok(window)

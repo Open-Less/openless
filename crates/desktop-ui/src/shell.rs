@@ -494,7 +494,7 @@ impl Workspace {
         if self.tray_active && !cfg!(target_os = "macos") {
             self.saved_bounds = Some(w.window_bounds());
             self.hidden = true;
-            crate::window_manager::set_main_visible(w, false);
+            crate::window_manager::hide_main_window(w, cx);
             cx.notify();
             return false;
         }

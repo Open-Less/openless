@@ -38,7 +38,11 @@ pub(super) fn register_main_window(w: &Window, _cx: &App) {
     }
 }
 
-pub(super) fn present_main_window(w: &Window, _initial_bounds: Option<gpui::WindowBounds>) {
+pub(crate) fn present_main_window(
+    w: &Window,
+    _initial_bounds: Option<gpui::WindowBounds>,
+    _cx: &mut App,
+) {
     if let Some(view) = ns_view(w) {
         unsafe {
             ol_present_main_window(view);
@@ -50,10 +54,11 @@ pub(super) fn present_tool_window(
     _w: &Window,
     _display_id: Option<DisplayId>,
     _initial_bounds: Bounds<Pixels>,
+    _cx: &mut App,
 ) {
 }
 
-pub(super) fn set_main_visible(_w: &Window, _show: bool) {}
+pub(crate) fn hide_main_window(_w: &Window, _cx: &mut App) {}
 
 pub(super) fn set_app_appearance(mode: ThemeMode) {
     let code = match mode {

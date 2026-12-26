@@ -4,10 +4,12 @@ use super::geometry::{
     OverlayAnchor, PhysicalRect, fit_bounds_in_work_area, fit_outer_window_physical,
     place_popup_physical, scale_input_rects,
 };
-use gpui::{App, Bounds, DisplayId, Pixels, PlatformDisplay, Size, Window, WindowBounds};
+use gpui::{
+    AnyWindowHandle, App, Bounds, DisplayId, Pixels, PlatformDisplay, Size, Window, WindowBounds,
+};
 use openless_core::shared_types::ThemeMode;
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
-use std::time::Instant;
+use std::{collections::HashMap, time::Instant};
 use windows::Win32::{
     Foundation::{BOOL, HWND, LPARAM, POINT, RECT},
     Graphics::Dwm::{
@@ -143,30 +145,108 @@ pub(super) fn fit_main_bounds(bounds: Bounds<Pixels>, _cx: &App) -> Bounds<Pixel
     fit_bounds_in_work_area(bounds, work_logical, 32.0, 62.0, 400.0, 320.0)
 }
 
-/// Applies desired bounds for a freshly created `show: false` Win32 window and brings it
-/// to the foreground without calling GPUI's `WindowsWindow::activate()`, which injects
-/// synthetic `VK_MENU` keystrokes via `SendInput`.
-pub(super) fn present_main_window(w: &Window, initial_bounds: Option<WindowBounds>) {
-    let Some(raw) = hwnd(w) else {
-        return;
-    };
-    let maximized = matches!(initial_bounds, Some(WindowBounds::Maximized(_)));
-    if let Some(bounds) = initial_bounds.map(|wb| wb.get_bounds()) {
-        apply_framed_window_bounds(raw, None, bounds);
+#[derive(Default)]
+struct PendingPresentations(HashMap<AnyWindowHandle, Presentation>);
+impl gpui::Global for PendingPresentations {}
+
+struct Presentation {
+    visible: bool,
+    placement: Option<(Option<DisplayId>, WindowBounds)>,
+}
+
+impl Presentation {
+    fn merge(&mut self, next: Self) {
+        // Adopting a startup window can request focus again before the first
+        // presentation runs. Keep its restore bounds through that transition.
+        self.visible = next.visible;
+        if next.placement.is_some() {
+            self.placement = next.placement;
+        }
     }
-    present_hwnd_without_synthetic_input(raw, maximized);
+
+    fn apply(self, raw: HWND) {
+        if unsafe { !IsWindow(raw).as_bool() } {
+            return;
+        }
+        if let Some((display, bounds)) = self.placement {
+            apply_framed_window_bounds(raw, display, bounds.get_bounds());
+            if unsafe { !IsWindow(raw).as_bool() } {
+                return;
+            }
+        }
+        if self.visible {
+            let maximized = matches!(self.placement, Some((_, WindowBounds::Maximized(_))));
+            present_hwnd_without_synthetic_input(raw, maximized);
+        } else {
+            unsafe {
+                let _ = ShowWindow(raw, SW_HIDE);
+            }
+        }
+    }
+}
+
+fn schedule_presentation(w: &Window, cx: &mut App, next: Presentation) {
+    let handle = w.window_handle();
+    let pending = &mut cx.default_global::<PendingPresentations>().0;
+    if let Some(previous) = pending.get_mut(&handle) {
+        previous.merge(next);
+        return;
+    }
+    pending.insert(handle, next);
+    // ShowWindow and SetWindowPos can synchronously enter GPUI again. Release
+    // all App/Window borrows before calling Win32, and resolve the live handle
+    // only when the queued operation runs.
+    cx.spawn(async move |cx| {
+        let Ok(Some(request)) =
+            cx.update(|cx| cx.global_mut::<PendingPresentations>().0.remove(&handle))
+        else {
+            return;
+        };
+        if let Ok(Some(raw)) = handle.update(cx, |_, w, _| hwnd(w)) {
+            request.apply(raw);
+        }
+    })
+    .detach();
+}
+
+pub(crate) fn present_main_window(w: &Window, bounds: Option<WindowBounds>, cx: &mut App) {
+    let placement = bounds.map(|bounds| (None, bounds));
+    schedule_presentation(
+        w,
+        cx,
+        Presentation {
+            visible: true,
+            placement,
+        },
+    );
+}
+
+pub(crate) fn hide_main_window(w: &Window, cx: &mut App) {
+    schedule_presentation(
+        w,
+        cx,
+        Presentation {
+            visible: false,
+            placement: None,
+        },
+    );
 }
 
 pub(super) fn present_tool_window(
     w: &Window,
     display_id: Option<DisplayId>,
     initial_bounds: Bounds<Pixels>,
+    cx: &mut App,
 ) {
-    let Some(raw) = hwnd(w) else {
-        return;
-    };
-    apply_framed_window_bounds(raw, display_id, initial_bounds);
-    present_hwnd_without_synthetic_input(raw, false);
+    let placement = Some((display_id, WindowBounds::Windowed(initial_bounds)));
+    schedule_presentation(
+        w,
+        cx,
+        Presentation {
+            visible: true,
+            placement,
+        },
+    );
 }
 
 fn apply_framed_window_bounds(
@@ -249,22 +329,6 @@ fn present_hwnd_without_synthetic_input(hwnd: HWND, maximized: bool) {
         }
         let _ = SetActiveWindow(hwnd);
         let _ = SetFocus(hwnd);
-    }
-}
-
-pub(super) fn set_main_visible(w: &Window, show: bool) {
-    let Some(raw) = hwnd(w) else {
-        return;
-    };
-    unsafe {
-        let mode = if !show {
-            SW_HIDE
-        } else if IsIconic(raw).as_bool() {
-            SW_RESTORE
-        } else {
-            SW_SHOW
-        };
-        let _ = ShowWindow(raw, mode);
     }
 }
 
@@ -509,5 +573,37 @@ pub(super) fn set_overlay_regions(w: &Window, areas: &[[f32; 4]]) {
         if new != old {
             SetWindowLongW(hwnd, GWL_EXSTYLE, new);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Presentation, WindowBounds};
+
+    #[test]
+    fn adopting_or_hiding_a_pending_window_preserves_its_initial_placement() {
+        let bounds = WindowBounds::Maximized(Default::default());
+        let mut pending = Presentation {
+            visible: true,
+            placement: Some((None, bounds)),
+        };
+        pending.merge(Presentation {
+            visible: false,
+            placement: None,
+        });
+        assert!(!pending.visible);
+        pending.merge(Presentation {
+            visible: true,
+            placement: None,
+        });
+        assert!(pending.visible);
+        assert_eq!(pending.placement, Some((None, bounds)));
+
+        let replacement = WindowBounds::Windowed(Default::default());
+        pending.merge(Presentation {
+            visible: true,
+            placement: Some((None, replacement)),
+        });
+        assert_eq!(pending.placement, Some((None, replacement)));
     }
 }

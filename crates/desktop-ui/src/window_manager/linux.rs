@@ -60,7 +60,11 @@ fn install_x11_icon(w: &Window, cx: &App) {
     });
 }
 
-pub(super) fn present_main_window(w: &Window, _initial_bounds: Option<WindowBounds>) {
+pub(crate) fn present_main_window(
+    w: &Window,
+    _initial_bounds: Option<WindowBounds>,
+    _cx: &mut App,
+) {
     w.activate_window();
 }
 
@@ -68,13 +72,12 @@ pub(super) fn present_tool_window(
     _w: &Window,
     _display_id: Option<DisplayId>,
     _initial_bounds: Bounds<Pixels>,
+    _cx: &mut App,
 ) {
 }
 
-pub(super) fn set_main_visible(w: &Window, show: bool) {
-    if !show {
-        w.minimize_window();
-    }
+pub(crate) fn hide_main_window(w: &Window, _cx: &mut App) {
+    w.minimize_window();
 }
 
 pub(super) fn set_app_appearance(_mode: ThemeMode) {}
