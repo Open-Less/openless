@@ -86,8 +86,8 @@ export OL_DAV_HOST="https://127.0.0.1:$dav_port/voice.bin"
 unset AZURE_STORAGE_CONNECTION_STRING AZURITE_ACCOUNTS azure_key signature
 kill -0 "$dav_pid"
 cargo test --locked -p openless-core -p openless-ask-host --lib \
-  cloud_sync_e2ee::tests::external::independent_storage_interoperability -- --exact --ignored --nocapture \
+  cloud_sync_e2ee::tests::external::independent_storage_interoperability:: -- --ignored --test-threads=3 --nocapture \
   | tee "$root/results"
 for backend in WebDav S3 Azure; do
-  grep -q "^PASS portable $backend:" "$root/results"
+  grep -q "PASS portable $backend:" "$root/results"
 done

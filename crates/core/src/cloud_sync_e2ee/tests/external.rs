@@ -640,32 +640,54 @@ async fn remembered_key_recovers_after_restart_and_rejects_an_older_authenticate
     reopened.shutdown().await;
 }
 
-/// Exercised on ephemeral GitHub Linux workers by portable-storage.sh.
-#[tokio::test]
-#[ignore = "needs the isolated DAV, S3 and Azure Blob fixtures"]
-async fn independent_storage_interoperability() {
-    let var = |name| std::env::var(name).expect("cloud test environment required");
-    let server = Server::start().await;
-    for (provider, endpoint, username, secret) in [
-        (
+/// Run each isolated service independently so a failure cannot mask the others.
+mod independent_storage_interoperability {
+    use super::*;
+
+    #[tokio::test]
+    #[ignore = "needs an isolated Apache DAV server"]
+    async fn webdav() {
+        run(
             ExternalSyncProvider::WebDav,
-            var("OL_DAV_HOST"),
-            "tester".to_owned(),
-            var("OL_DAV_PASSWORD"),
-        ),
-        (
+            "OL_DAV_HOST",
+            "tester".into(),
+            "OL_DAV_PASSWORD",
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    #[ignore = "needs an isolated S3 server"]
+    async fn s3() {
+        run(
             ExternalSyncProvider::S3,
-            var("OL_S3_HOST"),
+            "OL_S3_HOST",
             var("MINIO_ROOT_USER"),
-            var("MINIO_ROOT_PASSWORD"),
-        ),
-        (
+            "MINIO_ROOT_PASSWORD",
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    #[ignore = "needs an isolated Azure Blob server"]
+    async fn azure() {
+        run(
             ExternalSyncProvider::Azure,
-            var("OL_AZURE_HOST"),
+            "OL_AZURE_HOST",
             String::new(),
-            var("OL_AZURE_SIGNATURE"),
-        ),
-    ] {
+            "OL_AZURE_SIGNATURE",
+        )
+        .await;
+    }
+
+    fn var(name: &str) -> String {
+        std::env::var(name).expect("cloud test environment required")
+    }
+
+    async fn run(provider: ExternalSyncProvider, url: &str, username: String, credential: &str) {
+        let endpoint = var(url);
+        let secret = var(credential);
+        let server = Server::start().await;
         let config = ExternalSyncConfig {
             provider,
             endpoint,

@@ -252,7 +252,33 @@ impl Store {
         if self.config.provider == Provider::GitHub {
             return self.github_read(known_version).await;
         }
-        let response = get(self.request(None, known_version)?).await?;
+        let mut response = get(self.request(None, known_version)?).await?;
+        // Apache can publish a weak validator during the first second after
+        // a write. A weak comparison cannot authorize a replacement. Discard
+        // the entire response and take one independent, unconditional snapshot.
+        let weak_dav = self.config.provider == Provider::WebDav
+            && matches!(response.status().as_u16(), 200 | 304)
+            && response
+                .headers()
+                .get(header::ETAG)
+                .is_some_and(|v| v.as_bytes().starts_with(b"W/"));
+        if weak_dav {
+            drop(response);
+            tokio::time::sleep(Duration::from_millis(1_100)).await;
+            response = get(self.request(None, None)?).await?;
+            if matches!(response.status().as_u16(), 304 | 404) {
+                return Err(Unsafe);
+            }
+        }
+        #[cfg(test)]
+        if std::env::var_os("OL_DAV_HOST").is_some() {
+            eprintln!(
+                "portable {:?} read status={} refreshed_weak={weak_dav} has_etag={}",
+                self.config.provider,
+                response.status().as_u16(),
+                response.headers().contains_key(header::ETAG)
+            );
+        }
         match response.status().as_u16() {
             304 if known_version.is_some() => Ok(Read::Unchanged),
             404 => self.missing(response).await,
@@ -362,6 +388,10 @@ async fn put(req: RequestBuilder, github: bool) -> Result<(), StoreError> {
             OutcomeUnknown
         }
     })?;
+    #[cfg(test)]
+    if std::env::var_os("OL_DAV_HOST").is_some() {
+        eprintln!("portable write status={}", res.status().as_u16());
+    }
     match res.status().as_u16() {
         200 | 201 => Ok(()),
         204 if !github => Ok(()),

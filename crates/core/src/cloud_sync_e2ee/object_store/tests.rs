@@ -190,6 +190,45 @@ async fn github_private_only_and_blob_cas() {
 }
 
 #[tokio::test]
+async fn dav_weak_etag_refreshes_both_body_and_validator_before_conditional_write() {
+    let (store, requests) = server(
+        Provider::WebDav,
+        vec![
+            reply(200, "ETag: W/\"old\"\r\n", "first"),
+            reply(200, "ETag: \"new\"\r\n", "second"),
+            reply(204, "", ""),
+        ],
+    )
+    .await;
+    let Read::Found { version, bytes } = store.read(Some("\"previous\"")).await.unwrap() else {
+        panic!("expected a strong read-back")
+    };
+    assert_eq!(version, "\"new\"");
+    assert_eq!(bytes, b"second");
+    store.write(Some(&version), b"next").await.unwrap();
+    let wire = requests.await.unwrap();
+    assert!(wire[0].contains("if-none-match: \"previous\""));
+    assert!(!wire[1].to_ascii_lowercase().contains("if-none-match"));
+    assert!(wire[2].contains("if-match: \"new\""));
+}
+
+#[tokio::test]
+async fn dav_persistently_weak_etag_never_authorizes_a_write() {
+    let (store, requests) = server(
+        Provider::WebDav,
+        vec![
+            reply(304, "ETag: W/\"old\"\r\n", ""),
+            reply(200, "ETag: W/\"old\"\r\n", "unverified"),
+        ],
+    )
+    .await;
+    assert!(matches!(store.read(Some("\"old\"")).await, Err(Unsafe)));
+    let wire = requests.await.unwrap();
+    assert_eq!(wire.len(), 2);
+    assert!(wire.iter().all(|req| req.starts_with("GET ")));
+}
+
+#[tokio::test]
 async fn reject_ambiguous_missing_redirect_weak_tag_and_lost_ack() {
     let (store, requests) = server(
         Provider::Azure,
