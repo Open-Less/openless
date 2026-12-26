@@ -28,13 +28,15 @@ def visible_items():
             if frame.name != "OpenLess":
                 continue
             for item in frame:
-                if item.name:
-                    yield item.name, item
-                else:
-                    try:
-                        yield item.queryText().getText(0, -1), item
-                    except NotImplementedError:
-                        continue
+                name = item.name
+                if name:
+                    yield name, item
+                try:
+                    text = item.queryText().getText(0, -1)
+                    if text and text != name:
+                        yield text, item
+                except NotImplementedError:
+                    continue
 
 
 skipped = False
@@ -58,6 +60,10 @@ while time.monotonic() < deadline:
         pass
     time.sleep(0.1)
 else:
+    from collections import Counter
+    print("Visible OpenLess roles:", Counter(item.getRoleName() for item in nodes.values()))
+    if expected:
+        print("First-line match lengths:", [len(label) for label in nodes if expected in label])
     raise AssertionError(
         f"History UI did not reach {mode}: {len(nodes)} labels, "
         f"history={'Locally stored transcripts.' in nodes}, "

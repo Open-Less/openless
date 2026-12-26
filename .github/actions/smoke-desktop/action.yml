@@ -49,7 +49,7 @@ runs:
         bash platforms/linux/scripts/test-fcitx5-hotkeys.sh "$addon"
         bash platforms/linux/scripts/test-hotkey-ownership.sh "$app" "$addon"
         timeout 90 bash platforms/linux/scripts/test-launch-focus.sh "$app"
-        bash platforms/linux/scripts/test-desktop-dictation.sh "$app"
+        OPENLESS_HISTORY_EVIDENCE="$RUNNER_TEMP" bash platforms/linux/scripts/test-desktop-dictation.sh "$app"
     - name: Package the Linux binary and verify installed files
       if: runner.os == 'Linux'
       shell: bash

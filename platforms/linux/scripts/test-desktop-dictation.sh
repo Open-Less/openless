@@ -20,10 +20,11 @@ env -i HOME="$sandbox" XDG_RUNTIME_DIR="$sandbox" PATH="$PATH" LANG=C.UTF-8 \
   ALSA_CONFIG_PATH=/dev/null NO_PROXY=127.0.0.1 HTTPS_PROXY=http://127.0.0.1:1 \
   HTTP_PROXY=http://127.0.0.1:1 \
   timeout 100 dbus-run-session -- xvfb-run -a -s '-screen 0 1440x990x24' \
-  bash -euo pipefail -s -- "$app" "$history_surface" <<'SESSION'
+  bash -euo pipefail -s -- "$app" "$history_surface" "${OPENLESS_HISTORY_EVIDENCE:-}" <<'SESSION'
 cd "$HOME"
 app=$1
 history_surface=$2
+evidence=$3
 cleanup() {
   if (( $? )); then
     grep -E "WARN|invalid|\[hotkey\]" app.log 2>/dev/null | tail -18 || true
@@ -318,9 +319,20 @@ focus_editor "initial map"
 timeout 6 "$app" --frontend=auto
 main=$(timeout 15 xdotool search --sync --onlyvisible --name '^OpenLess$' | head -1)
 timeout 5 xdotool windowactivate --sync "$main"
+xdotool windowmove "$main" 16 40 windowsize "$main" 1240 850
+xdotool windowmove "$editor" 802 270 windowsize "$editor" 610 480
 python3 "$history_surface" "$pid" ready
 xdotool key --clearmodifiers --delay 85 ctrl+2
 python3 "$history_surface" "$pid" empty
+
+check_visible_history() {
+  local rc=0
+  python3 "$history_surface" "$pid" "$1" || rc=$?
+  if [[ -n "$evidence" && ( "$1" == 1 || "$1" == 5 || "$1" == 7 || "$rc" != 0 ) ]]; then
+    import -window "$main" "$evidence/native-history-live-$1.png"
+  fi
+  return "$rc"
+}
 
 focus_editor "opening History"
 printf 'clipboard sentinel' | xclip -i -selection clipboard 2>clipboard.log
@@ -362,7 +374,7 @@ for round in 1 2 3 4 5; do
     sleep .1
   done
   check_history "$round"
-  python3 "$history_surface" "$pid" "$round"
+  check_visible_history "$round"
   cmp "expected$round" editor
   test "$(cat requests)" = "$round"
   test "$(xdotool getactivewindow)" = "$editor"
@@ -401,7 +413,7 @@ for round in 6 7; do
   xdotool keyup F9
   wait_phase Idle
   check_history "$round"
-  python3 "$history_surface" "$pid" "$round"
+  check_visible_history "$round"
   test "$(xdotool getactivewindow)" = "$expected_window"
   test "$(xclip -o -selection clipboard)" = "clipboard sentinel"
   cmp expected5 editor
