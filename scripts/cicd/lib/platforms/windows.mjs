@@ -76,6 +76,7 @@ export function prepareWixOverlay({
   targetDir = '',
   imeDllX64,
   imeDllX86,
+  imeSetupExe,
   version,
 } = {}) {
   const confPath = join(bundleRoot, 'tauri.conf.json');
@@ -112,10 +113,11 @@ export function prepareWixOverlay({
       ? configuredFragment
       : join(windowsRoot, 'wix', 'openless-ime.wxs');
 
-  if (parsed.msiSupported && existsSync(fragmentSource) && imeDllX64 && imeDllX86) {
+  if (parsed.msiSupported && existsSync(fragmentSource) && imeDllX64 && imeDllX86 && imeSetupExe) {
     let xml = readFileSync(fragmentSource, 'utf8');
     xml = xml.split('$(env.OPENLESS_IME_DLL_X64)').join(escapeXml(imeDllX64));
     xml = xml.split('$(env.OPENLESS_IME_DLL_X86)').join(escapeXml(imeDllX86));
+    xml = xml.split('$(env.OPENLESS_IME_SETUP_EXE)').join(escapeXml(imeSetupExe));
     xml = xml.split('{{version}}').join(escapeXml(parsed.version));
 
     const resolvedRel = isDefaultTarget
@@ -161,8 +163,18 @@ export function buildWindowsImeDlls({
     const outDir = join(imeRoot, t.folder, 'Release');
     const objDir = join(imeRoot, 'obj', t.folder, 'Release');
     const dllPath = join(outDir, 'OpenLessIme.dll');
+    const setupExePath = t.platform === 'x64' ? join(outDir, 'OpenLessImeSetup.exe') : '';
     outputs[t.key] = dllPath;
-    if (env.OPENLESS_PREBUILT_WINDOWS_IME === '1' && existsSync(dllPath)) continue;
+    if (setupExePath) {
+      outputs.OPENLESS_IME_SETUP_EXE = setupExePath;
+    }
+    if (
+      env.OPENLESS_PREBUILT_WINDOWS_IME === '1' &&
+      existsSync(dllPath) &&
+      (!setupExePath || existsSync(setupExePath))
+    ) {
+      continue;
+    }
     runCommand(
       'pwsh',
       [
@@ -189,6 +201,9 @@ export function buildWindowsImeDlls({
     );
     if (!dryRun && !existsSync(dllPath)) {
       throw new Error(`Expected OpenLessIme.dll at ${dllPath}`);
+    }
+    if (!dryRun && setupExePath && !existsSync(setupExePath)) {
+      throw new Error(`Expected OpenLessImeSetup.exe at ${setupExePath}`);
     }
   }
   return outputs;
@@ -393,6 +408,7 @@ export function buildWindows({
         targetDir,
         imeDllX64: imeEnv.OPENLESS_IME_DLL_X64,
         imeDllX86: imeEnv.OPENLESS_IME_DLL_X86,
+        imeSetupExe: imeEnv.OPENLESS_IME_SETUP_EXE,
       });
   const wantNsis = bundles === 'all' || bundles.includes('nsis');
   const wantMsi = (bundles === 'all' || bundles.includes('msi')) && parsed.msiSupported && parsed.channel !== 'beta';

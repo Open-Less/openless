@@ -282,6 +282,9 @@ for (const file of [
   'platforms/windows/ime/src/tsf_session_state.h',
   'platforms/windows/ime/src/text_service.cpp',
   'platforms/windows/ime/tests/tsf_session_state_test.cpp',
+  'platforms/windows/ime/src/ime_registration_core.h',
+  'platforms/windows/ime/tests/ime_registration_core_test.cpp',
+  'platforms/windows/ime/src/setup_main.cpp',
 ]) {
   const impact = computeImpact({ changedFiles: [file], graph: activeGraph });
   assert.equal(impact.contracts, true, file);

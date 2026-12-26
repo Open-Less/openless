@@ -91,12 +91,14 @@ jobs:
           cache: npm
           cache-dependency-path: scripts/package-lock.json
 
-      - name: Exercise TSF reentrancy, cancellation, deadlines and receipts
+      - name: Exercise TSF lifecycle, receipts and installer transactions
         run: |
-          g++ -std=c++17 -Wall -Wextra -Wpedantic -Wconversion -Wsign-conversion -Werror \
-            -DNDEBUG -fsanitize=address,undefined -fno-sanitize-recover=all \
-            platforms/windows/ime/tests/tsf_session_state_test.cpp -o "$RUNNER_TEMP/tsf-session-test"
-          "$RUNNER_TEMP/tsf-session-test"
+          for source in tsf_session_state_test ime_registration_core_test; do
+            g++ -std=c++17 -Wall -Wextra -Wpedantic -Wconversion -Wsign-conversion -Werror \
+              -DNDEBUG -fsanitize=address,undefined -fno-sanitize-recover=all \
+              "platforms/windows/ime/tests/$source.cpp" -o "$RUNNER_TEMP/$source"
+            "$RUNNER_TEMP/$source"
+          done
 
       - name: Initialize the pinned toolchain before parallel contract checks
         run: cargo --version

@@ -507,36 +507,51 @@ foreach ($previous in @($null, 'old64', 'other64')) {
   if ($script:Owners.x64 -ne $previous) { throw "Lost previous owner $previous" }
 }
 $wxsPath = Join-Path (Split-Path $PSScriptRoot -Parent) 'wix\openless-ime.wxs'
-[xml]$wxs = Get-Content -LiteralPath $wxsPath -Raw
-$wixActions = @{}
-foreach ($node in $wxs.Wix.Fragment.InstallExecuteSequence.Custom) {
-  $wixActions[$node.Action] = $node
+$wxsRaw = Get-Content -LiteralPath $wxsPath -Raw
+[xml]$wxs = $wxsRaw
+if ($wxsRaw -match 'regsvr32|FileKey=|OPENLESS_IME_PREV_|--prev-' -or
+    $wxs.Wix.Fragment.Binary.Id -ne 'OpenLessImeSetup' -or
+    $wxs.Wix.Fragment.Binary.SourceFile -ne '$(env.OPENLESS_IME_SETUP_EXE)') {
+  throw 'MSI must embed its setup helper and keep previous owners off the command line'
 }
-if ($wixActions['UnregisterOpenLessImeX86'].Before -ne 'RemoveFiles') {
-  throw "UnregisterOpenLessImeX86 must run Before=RemoveFiles, got: $($wixActions['UnregisterOpenLessImeX86'].Before)"
+$modes = @{
+  RegisterOpenLessIme = 'deferred'
+  UnregisterOpenLessIme = 'deferred'
+  RollbackOpenLessIme = 'rollback'
+  CommitOpenLessIme = 'commit'
 }
-if ($wixActions['UnregisterOpenLessImeX64'].Before -ne 'UnregisterOpenLessImeX86') {
-  throw "UnregisterOpenLessImeX64 must run Before=UnregisterOpenLessImeX86"
+foreach ($id in $modes.Keys) {
+  $def = $wxs.Wix.Fragment.CustomAction | Where-Object { $_.Id -eq $id }
+  if ($def.BinaryKey -ne 'OpenLessImeSetup' -or $def.Execute -ne $modes[$id] -or
+      $def.Impersonate -ne 'no' -or $def.Return -ne 'check' -or
+      $def.ExeCommand -notmatch '"\[INSTALLDIR\]\." "\[#OpenLessImeDllX64\]" "\[#OpenLessImeDllX86\]" "\[ProductCode\]"$') {
+    throw "Invalid Windows Installer transaction action $id"
+  }
 }
-if ($wixActions['UnregisterOpenLessImeX64'].InnerText.Trim() -ne 'Installed' -or
-    $wixActions['UnregisterOpenLessImeX86'].InnerText.Trim() -ne 'Installed') {
-  throw 'WiX unregister custom actions must remain conditioned on Installed'
+$steps = @{}
+foreach ($step in $wxs.Wix.Fragment.InstallExecuteSequence.Custom) {
+  $steps[$step.Action] = $step
 }
-if ($wixActions['RegisterOpenLessImeX64'].After -ne 'InstallFiles' -or
-    $wixActions['RegisterOpenLessImeX86'].After -ne 'RegisterOpenLessImeX64') {
-  throw 'WiX register custom actions must run after InstallFiles in x64 -> x86 order'
-}
-if ($wixActions['RegisterOpenLessImeX64'].InnerText.Trim() -ne 'NOT REMOVE' -or
-    $wixActions['RegisterOpenLessImeX86'].InnerText.Trim() -ne 'NOT REMOVE') {
-  throw 'WiX register custom actions must remain conditioned on NOT REMOVE'
+if ($steps.RollbackOpenLessIme.Before -ne 'UnregisterOpenLessIme' -or
+    $steps.UnregisterOpenLessIme.Before -ne 'RemoveFiles' -or
+    $steps.UnregisterOpenLessIme.InnerText -ne 'Installed AND REMOVE~="ALL"' -or
+    $steps.RegisterOpenLessIme.After -ne 'InstallFiles' -or
+    $steps.RegisterOpenLessIme.InnerText -ne 'NOT REMOVE' -or
+    $steps.CommitOpenLessIme.After -ne 'RegisterOpenLessIme') {
+  throw 'MSI must cover installation, repair and full removal in one transaction'
 }
 
 $nshPath = Join-Path (Split-Path $PSScriptRoot -Parent) 'nsis\openless-ime-hooks.nsh'
-$nshContent = Get-Content -LiteralPath $nshPath -Raw
-if ($nshContent -match 'ReadRegStr|DeleteRegKey|OpenLessIme-\*') {
-  throw 'NSIS must unregister and delete only its own versioned IME DLLs'
+$nsh = ((Get-Content -LiteralPath $nshPath) | Where-Object { $_ -notmatch '^\s*;' }) -join "`n"
+if ($nsh -match 'ReadRegStr|DeleteRegKey|OpenLessIme-\*|regsvr32|\$TEMP|\$PLUGINSDIR|ExecWait .+"\$INSTDIR.*\.exe"' -or
+    !$nsh.Contains('GetTempFileName $R8 "$COMMONFILES64"') -or
+    !$nsh.Contains('File /oname=$R8 "$%OPENLESS_IME_SETUP_EXE%"') -or
+    !$nsh.Contains('ExecWait ''"$R8" ${ACTION}') -or !$nsh.Contains('Delete "$R8"')) {
+  throw 'NSIS must extract a fresh trusted helper for both setup and removal'
 }
-if ($nshContent -notmatch 'Delete /REBOOTOK' -or $nshContent -notmatch 'RMDir /REBOOTOK') {
-  throw 'NSIS must defer cleanup of locked files during uninstall'
+if ($nsh -notmatch 'RunningX64' -or $nsh -notmatch 'Delete /REBOOTOK' -or
+    $nsh -notmatch 'RMDir /REBOOTOK' -or !$nsh.Contains('!insertmacro OPENLESS_IME_APPLY install') -or
+    !$nsh.Contains('!insertmacro OPENLESS_IME_APPLY uninstall')) {
+  throw 'NSIS requires both transactions and delayed removal of locked DLLs'
 }
 Write-Host "windows-ime-install-smoke.test.ps1 passed: exit codes, registration, uninstall, rollback and installer ordering"

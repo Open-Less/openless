@@ -37,15 +37,6 @@ function Find-MSBuild {
   throw "MSBuild.exe not found. Install Visual Studio Build Tools or run from Developer PowerShell."
 }
 
-$windowsRoot = (Resolve-Path (Join-Path $PSScriptRoot "..")).Path
-$solution = Join-Path $windowsRoot "ime\OpenLessIme.sln"
-$defaultPlatformFolder = if ($Platform -eq "Win32") { "Win32" } else { $Platform }
-$defaultOutputDirectory = Join-Path $windowsRoot "ime\$defaultPlatformFolder\$Configuration"
-$defaultIntermediateDirectory = Join-Path $windowsRoot "ime\obj\$defaultPlatformFolder\$Configuration"
-$dll = Join-Path $defaultOutputDirectory "OpenLessIme.dll"
-$msbuild = Find-MSBuild
-$msbuildArgs = @($solution, "/p:Configuration=$Configuration", "/p:Platform=$Platform")
-
 function Get-FullPathWithTrailingSlash($Path) {
   $fullPath = [System.IO.Path]::GetFullPath($Path)
   if (-not $fullPath.EndsWith("\")) {
@@ -54,29 +45,52 @@ function Get-FullPathWithTrailingSlash($Path) {
   return $fullPath
 }
 
-if (-not (Test-Path $solution)) {
-  throw "Solution not found: $solution"
+$windowsRoot = (Resolve-Path (Join-Path $PSScriptRoot "..")).Path
+$imeProject = Join-Path $windowsRoot "ime\OpenLessIme.vcxproj"
+$setupProject = Join-Path $windowsRoot "ime\OpenLessImeSetup.vcxproj"
+$defaultPlatformFolder = if ($Platform -eq "Win32") { "Win32" } else { $Platform }
+$defaultOutputDirectory = Join-Path $windowsRoot "ime\$defaultPlatformFolder\$Configuration"
+$defaultIntermediateDirectory = Join-Path $windowsRoot "ime\obj\$defaultPlatformFolder\$Configuration"
+$msbuild = Find-MSBuild
+
+if (-not (Test-Path $imeProject)) {
+  throw "Project not found: $imeProject"
 }
 
 Write-Host "[build] $Configuration $Platform"
 $outputDirectory = if ([string]::IsNullOrWhiteSpace($OutputDirectory)) { $defaultOutputDirectory } else { $OutputDirectory }
 $outputDirectoryPath = Get-FullPathWithTrailingSlash $outputDirectory
 New-Item -ItemType Directory -Force -Path $outputDirectoryPath | Out-Null
-$msbuildArgs += "/p:OutDir=$outputDirectoryPath"
-$dll = Join-Path $outputDirectoryPath "OpenLessIme.dll"
 
 $intermediateDirectory = if ([string]::IsNullOrWhiteSpace($IntermediateDirectory)) { $defaultIntermediateDirectory } else { $IntermediateDirectory }
 $intermediateDirectoryPath = Get-FullPathWithTrailingSlash $intermediateDirectory
 New-Item -ItemType Directory -Force -Path $intermediateDirectoryPath | Out-Null
-$msbuildArgs += "/p:IntDir=$intermediateDirectoryPath"
 
-& $msbuild @msbuildArgs
+& $msbuild $imeProject "/p:Configuration=$Configuration" "/p:Platform=$Platform" "/p:OutDir=$outputDirectoryPath" "/p:IntDir=$intermediateDirectoryPath"
 if ($LASTEXITCODE -ne 0) {
   throw "OpenLessIme build failed with exit code $LASTEXITCODE"
 }
 
+$dll = Join-Path $outputDirectoryPath "OpenLessIme.dll"
 if (-not (Test-Path $dll)) {
   throw "OpenLessIme.dll was not produced: $dll"
 }
-
 Write-Host "[ok] $dll"
+
+if ($Platform -eq "x64") {
+  if (-not (Test-Path $setupProject)) {
+    throw "Project not found: $setupProject"
+  }
+  # Isolate IntDir so registry.obj/tlog/pdb never collide with the DLL project.
+  $setupIntermediatePath = Get-FullPathWithTrailingSlash (Join-Path $intermediateDirectoryPath "OpenLessImeSetup")
+  New-Item -ItemType Directory -Force -Path $setupIntermediatePath | Out-Null
+  & $msbuild $setupProject "/p:Configuration=$Configuration" "/p:Platform=x64" "/p:OutDir=$outputDirectoryPath" "/p:IntDir=$setupIntermediatePath"
+  if ($LASTEXITCODE -ne 0) {
+    throw "OpenLessImeSetup build failed with exit code $LASTEXITCODE"
+  }
+  $setupExe = Join-Path $outputDirectoryPath "OpenLessImeSetup.exe"
+  if (-not (Test-Path $setupExe)) {
+    throw "OpenLessImeSetup.exe was not produced: $setupExe"
+  }
+  Write-Host "[ok] $setupExe"
+}

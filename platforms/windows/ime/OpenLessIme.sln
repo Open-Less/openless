@@ -4,6 +4,8 @@ VisualStudioVersion = 17.0.31903.59
 MinimumVisualStudioVersion = 10.0.40219.1
 Project("{BC8A1FFA-BEE3-4634-8014-F334798102B3}") = "OpenLessIme", "OpenLessIme.vcxproj", "{F45287CB-1F31-4D7C-9B62-5748C2F8C9B0}"
 EndProject
+Project("{BC8A1FFA-BEE3-4634-8014-F334798102B3}") = "OpenLessImeSetup", "OpenLessImeSetup.vcxproj", "{8A4D2F90-7E19-4C53-B1D6-3C09E82A4F11}"
+EndProject
 Global
 	GlobalSection(SolutionConfigurationPlatforms) = preSolution
 		Debug|Win32 = Debug|Win32
@@ -20,6 +22,12 @@ Global
 		{F45287CB-1F31-4D7C-9B62-5748C2F8C9B0}.Release|Win32.Build.0 = Release|Win32
 		{F45287CB-1F31-4D7C-9B62-5748C2F8C9B0}.Release|x64.ActiveCfg = Release|x64
 		{F45287CB-1F31-4D7C-9B62-5748C2F8C9B0}.Release|x64.Build.0 = Release|x64
+		{8A4D2F90-7E19-4C53-B1D6-3C09E82A4F11}.Debug|Win32.ActiveCfg = Debug|x64
+		{8A4D2F90-7E19-4C53-B1D6-3C09E82A4F11}.Debug|x64.ActiveCfg = Debug|x64
+		{8A4D2F90-7E19-4C53-B1D6-3C09E82A4F11}.Debug|x64.Build.0 = Debug|x64
+		{8A4D2F90-7E19-4C53-B1D6-3C09E82A4F11}.Release|Win32.ActiveCfg = Release|x64
+		{8A4D2F90-7E19-4C53-B1D6-3C09E82A4F11}.Release|x64.ActiveCfg = Release|x64
+		{8A4D2F90-7E19-4C53-B1D6-3C09E82A4F11}.Release|x64.Build.0 = Release|x64
 	EndGlobalSection
 	GlobalSection(SolutionProperties) = preSolution
 		HideSolutionNode = FALSE

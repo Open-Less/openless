@@ -1,11 +1,11 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { copyFileSync, existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { DESKTOP_ROOT, PACKAGING_ROOT, REPO_ROOT, WINDOWS_ROOT } from '../cicd/lib/context.mjs';
 import { platformOutputPaths } from '../cicd/lib/artifacts.mjs';
-import { buildWindows, checkWindows, prepareWixOverlay, windowsImeRevision } from '../cicd/lib/platforms/windows.mjs';
+import { buildWindows, buildWindowsImeDlls, checkWindows, prepareWixOverlay, windowsImeRevision } from '../cicd/lib/platforms/windows.mjs';
 
 // Exercise both ends of the native protocol. A release cannot report a stale
 // revision or succeed if the sender and the installed service drift apart.
@@ -90,10 +90,12 @@ try {
     copyFileSync(join(DESKTOP_ROOT, 'tauri.conf.json'), join(msiSandbox, 'tauri.conf.json'));
     const dllX64 = 'C:\\Build & Test\\x64\\OpenLessIme.dll';
     const dllX86 = 'C:\\Build & Test\\x86\\OpenLessIme.dll';
+    const setupExe = 'C:\\Build & Test\\x64\\OpenLessImeSetup.exe';
     const stable = prepareWixOverlay({
       bundleRoot: msiSandbox,
       imeDllX64: dllX64,
       imeDllX86: dllX86,
+      imeSetupExe: setupExe,
       version: '2.0.5',
     });
     const stableOverlay = JSON.parse(readFileSync(stable.overlayPath, 'utf8'));
@@ -103,7 +105,19 @@ try {
     assert.match(renderedWxs, /Name="OpenLessIme-2\.0\.5\.dll"/);
     assert.ok(renderedWxs.includes('Source="C:\\Build &amp; Test\\x64\\OpenLessIme.dll"'));
     assert.ok(renderedWxs.includes('Source="C:\\Build &amp; Test\\x86\\OpenLessIme.dll"'));
-    assert.doesNotMatch(renderedWxs, /\$\(env\.OPENLESS_IME_DLL_|\{\{version\}\}/);
+    assert.ok(renderedWxs.includes('SourceFile="C:\\Build &amp; Test\\x64\\OpenLessImeSetup.exe"'));
+    assert.doesNotMatch(renderedWxs, /\$\(env\.OPENLESS_IME_|\{\{version\}\}/);
+
+    // Omitting imeSetupExe must not emit a partially substituted WiX fragment.
+    const incompleteTarget = join(msiSandbox, 'incomplete-target');
+    prepareWixOverlay({
+      bundleRoot: msiSandbox,
+      targetDir: incompleteTarget,
+      imeDllX64: dllX64,
+      imeDllX86: dllX86,
+      version: '2.0.5',
+    });
+    assert.equal(existsSync(join(incompleteTarget, 'openless-ime.wxs')), false);
 
     // Custom targetDir keeps overlay, rendered WiX fragment, and license paths inside targetDir.
     const customTarget = join(msiSandbox, 'custom-target');
@@ -112,6 +126,7 @@ try {
       targetDir: customTarget,
       imeDllX64: dllX64,
       imeDllX86: dllX86,
+      imeSetupExe: setupExe,
       version: '2.0.5',
     });
     assert.equal(custom.overlayPath, join(customTarget, 'tauri.native.json'));
@@ -204,6 +219,46 @@ for (const entry of readdirSync(windowsScriptsDir).filter((name) => name.endsWit
       `platforms/windows/scripts/${entry} still references a pre-migration path (${pattern})`,
     );
   }
+}
+
+// Verify build-windows-ime action caches and PE-verifies both DLLs and OpenLessImeSetup.exe.
+const imeAction = readFileSync(join(REPO_ROOT, '.github', 'actions', 'build-windows-ime', 'action.yml'), 'utf8');
+assert.match(imeAction, /windows-ime-v2-/);
+assert.equal((imeAction.match(/OpenLessImeSetup\.exe/g) ?? []).length >= 3, true);
+assert.match(imeAction, /OpenLessImeSetup\.exe'; Machine = 0x8664/);
+
+// Verify prebuilt IME cache reuse requires OpenLessImeSetup.exe on x64 and skips rebuild only when all 3 files exist.
+const prebuiltSandbox = mkdtempSync(join(tmpdir(), 'openless-prebuilt-ime-'));
+try {
+  const x64Dir = join(prebuiltSandbox, 'windows-ime-msvc', 'x64', 'Release');
+  const x86Dir = join(prebuiltSandbox, 'windows-ime-msvc', 'x86', 'Release');
+  mkdirSync(x64Dir, { recursive: true });
+  mkdirSync(x86Dir, { recursive: true });
+  writeFileSync(join(x64Dir, 'OpenLessIme.dll'), 'x64-dll');
+  writeFileSync(join(x86Dir, 'OpenLessIme.dll'), 'x86-dll');
+  const prebuiltMissingPlan = captureDryRun(() =>
+    buildWindowsImeDlls({
+      dryRun: true,
+      targetDir: prebuiltSandbox,
+      env: { ...cleanEnv, OPENLESS_PREBUILT_WINDOWS_IME: '1' },
+    }),
+  );
+  assert.match(prebuiltMissingPlan, /-Platform x64/);
+  assert.doesNotMatch(prebuiltMissingPlan, /-Platform Win32/);
+
+  writeFileSync(join(x64Dir, 'OpenLessImeSetup.exe'), 'x64-setup');
+  let completeOutputs;
+  const prebuiltCompletePlan = captureDryRun(() => {
+    completeOutputs = buildWindowsImeDlls({
+      dryRun: true,
+      targetDir: prebuiltSandbox,
+      env: { ...cleanEnv, OPENLESS_PREBUILT_WINDOWS_IME: '1' },
+    });
+  });
+  assert.equal(prebuiltCompletePlan.trim(), '');
+  assert.equal(completeOutputs.OPENLESS_IME_SETUP_EXE, join(x64Dir, 'OpenLessImeSetup.exe'));
+} finally {
+  rmSync(prebuiltSandbox, { recursive: true, force: true });
 }
 
 assert.ok(existsSync(join(REPO_ROOT, 'crates', 'adapters-desktop', 'Cargo.toml')));
