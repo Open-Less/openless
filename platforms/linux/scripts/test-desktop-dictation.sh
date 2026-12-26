@@ -175,15 +175,6 @@ for i in {1..50}; do
 done
 check_text_access enabled
 
-# Leave History open behind the editor for the entire run. Neither a new
-# navigation nor a foreground transition should be needed to see a commit.
-timeout 6 "$app" --frontend=auto
-main=$(timeout 15 xdotool search --sync --onlyvisible --name '^OpenLess$' | head -1)
-timeout 5 xdotool windowactivate --sync "$main"
-python3 "$history_surface" "$pid" ready
-xdotool key --clearmodifiers --delay 85 ctrl+2
-python3 "$history_surface" "$pid" empty
-
 # A real GTK widget receives edits. Only the transcription endpoint is simulated.
 python3 -u - >editor.log 2>&1 <<'EDITOR' &
 import array, io, json, threading, wave
@@ -304,12 +295,34 @@ CHECK
 }
 
 editor=$(timeout 5 xdotool search --sync --onlyvisible --name '^OpenLess input fixture$' | head -1)
-timeout 5 xdotool windowactivate --sync "$editor"
-for i in {1..50}; do
-  if call get_linux_text_access_status <<<'{}' >access.json && grep -Eq '"targetAvailable": *true' access.json; then break; fi
-  sleep .1
-done
-grep -Eq '"targetAvailable": *true' access.json
+focus_editor() {
+  timeout 5 xdotool windowactivate --sync "$editor"
+  for i in {1..50}; do
+    if test "$(xdotool getwindowfocus)" = "$editor" &&
+       call get_linux_text_access_status <<<'{}' >access.json &&
+       grep -Eq '"targetAvailable": *true' access.json; then
+      echo "PASS GTK editor acquired focus and text access ($1)"
+      return
+    fi
+    sleep .1
+  done
+  echo "No editable GTK focus after $1: editor=$editor active=$(xdotool getactivewindow) keyboard=$(xdotool getwindowfocus)" >&2
+  return 1
+}
+
+# Wait for the GTK bridge to expose a separately verified field before
+# showing the main window. A just-mapped widget can predate its AT-SPI tree.
+focus_editor "initial map"
+# Leave History open behind the editor for the entire run. Neither a new
+# navigation nor a foreground transition should be needed to see a commit.
+timeout 6 "$app" --frontend=auto
+main=$(timeout 15 xdotool search --sync --onlyvisible --name '^OpenLess$' | head -1)
+timeout 5 xdotool windowactivate --sync "$main"
+python3 "$history_surface" "$pid" ready
+xdotool key --clearmodifiers --delay 85 ctrl+2
+python3 "$history_surface" "$pid" empty
+
+focus_editor "opening History"
 printf 'clipboard sentinel' | xclip -i -selection clipboard 2>clipboard.log
 stdbuf -oL xprop -spy -root _NET_ACTIVE_WINDOW >focus.log &
 for round in 1 2 3 4 5; do
