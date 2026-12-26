@@ -9,6 +9,7 @@ use crate::cloud_sync_e2ee::{
     ExternalSyncConfig,
 };
 use base64::{engine::general_purpose::STANDARD, Engine};
+use documents::ConflictSide;
 use sha2::{Digest, Sha256};
 
 const BINDING: &str = "external-v1";
@@ -43,14 +44,13 @@ struct Review {
     generation: Revision,
     version: String,
     digest: String,
-    conflicts: Vec<ExternalConflict>,
 }
 
 enum Command {
     Configure(Box<ExternalSyncConfig>, SecretInput, bool, bool),
     Unlock(SecretInput, bool),
     Sync,
-    Resolve(String, portable::Decision),
+    Resolve(String, ExternalChoice),
     Enable(bool),
     Disconnect,
 }
@@ -114,62 +114,12 @@ impl Target {
             last_success: self.binding.last_success.clone(),
             revision: self.binding.revision.map(|v| v.as_str().to_owned()),
             review: self.review.as_ref().map(|v| v.token.clone()),
-            conflicts: self
-                .review
-                .as_ref()
-                .map(|v| v.conflicts.clone())
-                .unwrap_or_default(),
             ..Default::default()
         }
     }
 }
 
 impl EncryptedSyncService {
-    pub(crate) fn external_foreground(&self) {
-        let Ok(runtime) = self.0.runtime.try_lock() else {
-            return;
-        };
-        let Some(target) = runtime.external.as_ref() else {
-            return;
-        };
-        if target.binding.enabled
-            && target.review.is_none()
-            && target.key.is_some()
-            && target.retry_at.is_none_or(|at| at <= Instant::now())
-            && target
-                .binding
-                .last_success
-                .as_deref()
-                .and_then(crate::timestamps::parse_timestamp)
-                .is_none_or(|last| {
-                    now_ms().saturating_sub(crate::timestamps::epoch_millis(last)) >= 15_000
-                })
-        {
-            self.0.wake.notify_one();
-        }
-    }
-
-    pub(super) async fn external_poll(&self) {
-        let delay = {
-            let runtime = self.0.runtime.lock().await;
-            runtime.external.as_ref().and_then(|target| {
-                if !target.binding.enabled
-                    || target.review.is_some()
-                    || (target.key.is_none() && !target.binding.remember)
-                {
-                    return None;
-                }
-                Some(target.retry_at.map_or(Duration::from_secs(180), |at| {
-                    at.saturating_duration_since(Instant::now())
-                }))
-            })
-        };
-        match delay {
-            Some(delay) => tokio::time::sleep(delay).await,
-            None => std::future::pending::<()>().await,
-        }
-    }
-
     pub(crate) fn external_status(&self) -> ExternalSyncStatus {
         self.0
             .external_status
@@ -293,18 +243,9 @@ impl EncryptedSyncService {
         review: String,
         choice: ExternalChoice,
     ) -> SyncResult<ExternalSyncStatus> {
-        self.external_command(Command::Resolve(review, portable::Decision::All(choice)))
+        self.external_command(Command::Resolve(review, choice))
             .await
     }
-    pub(crate) async fn external_resolve_items(
-        &self,
-        review: String,
-        choices: BTreeMap<String, ExternalChoice>,
-    ) -> SyncResult<ExternalSyncStatus> {
-        self.external_command(Command::Resolve(review, portable::Decision::Items(choices)))
-            .await
-    }
-
     pub(crate) async fn external_set_enabled(
         &self,
         enabled: bool,

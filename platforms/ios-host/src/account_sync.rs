@@ -1407,24 +1407,6 @@ impl AccountSyncController {
             .ok_or_else(|| {
                 BackendError::new(BackendErrorCode::InvalidArgument, "review token is required")
             })?;
-        if let Some(items) = args.get("choices") {
-            let invalid = || BackendError::new(BackendErrorCode::InvalidArgument, "invalid external conflict choices");
-            let rows = items.as_object().ok_or_else(invalid)?;
-            if args.get("choice").is_some() || rows.len() > 100_000 {
-                return Err(invalid());
-            }
-            let choices = rows.iter().map(|(id, choice)| {
-                if id.len() != 64 || !id.bytes().all(|b| b.is_ascii_hexdigit()) { return Err(invalid()); }
-                let side = match choice.as_str() {
-                    Some("local") => ExternalChoice::Local,
-                    Some("remote") => ExternalChoice::Remote,
-                    _ => return Err(invalid()),
-                };
-                Ok((id.clone(), side))
-            }).collect::<Result<_, BackendError>>()?;
-            let status = self.backend.cloud_sync_external_resolve_items(review, choices).await?;
-            return Self::encode_external_status(status);
-        }
         let choice_value = args.get("choice").cloned().ok_or_else(|| {
             BackendError::new(BackendErrorCode::InvalidArgument, "choice is required")
         })?;

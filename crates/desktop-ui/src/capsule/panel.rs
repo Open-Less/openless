@@ -250,41 +250,6 @@ pub(crate) struct Panel {
     style: CapsuleStyle,
     metrics: CapsuleMetrics,
     siri: siri::SiriState,
-    parked: bool,
-    lifecycle_gen: u64,
-    #[cfg(target_os = "macos")]
-    reveal_gen: Option<u64>,
-}
-
-fn should_query_style_picker(frame: &Frame) -> bool {
-    !frame.state.selection_polish
-        && !frame.leaving
-        && frame.state.phase == "recording"
-        && !frame.state.warming
-        && frame.state.skip_auto_style
-}
-
-#[cfg(target_os = "macos")]
-fn blank_parked_frame() -> Frame {
-    Frame {
-        session_id: String::new(),
-        sequence: 0,
-        state: openless_capsule::CapsulePopupState {
-            phase: "idle".into(),
-            ..Default::default()
-        },
-        transcript: String::new(),
-        show_transcript: false,
-        transcript_hidden: true,
-        transcript_font_size: 14.,
-        transcript_style: openless_capsule::TranscriptStyle::Default,
-        processing_count: 0,
-        processing_translation: false,
-        processing_session_id: None,
-        theme: ThemeMode::System,
-        leaving: true,
-        interactive: false,
-    }
 }
 
 pub(super) fn capsule_icon(name: &str, size_px: f32, color: Hsla) -> Svg {
@@ -377,11 +342,10 @@ impl Panel {
         };
         let last_rear_title = badge_cache.rear_title.clone();
         Self {
-            style_picker_enabled: should_query_style_picker(&frame)
-                && desktop
-                    .core
-                    .dictation_picker_state()
-                    .is_some_and(|s| s.enabled),
+            style_picker_enabled: desktop
+                .core
+                .dictation_picker_state()
+                .is_some_and(|s| s.enabled),
             desktop,
             meter,
             scheduled: false,
@@ -414,71 +378,7 @@ impl Panel {
             style: CapsuleStyle::Classic,
             metrics: CapsuleMetrics::default(),
             siri: siri::SiriState::default(),
-            parked: false,
-            lifecycle_gen: 0,
-            #[cfg(target_os = "macos")]
-            reveal_gen: None,
         }
-    }
-    #[cfg(target_os = "macos")]
-    pub(super) fn arm_reveal(&mut self) {
-        self.reveal_gen = Some(self.lifecycle_gen);
-    }
-    #[cfg(target_os = "macos")]
-    pub(super) fn park(&mut self, w: &mut Window) {
-        self.lifecycle_gen = self.lifecycle_gen.wrapping_add(1);
-        self.reveal_gen = None;
-        self.parked = true;
-        self.scheduled = false;
-        self.frame = Rc::new(blank_parked_frame());
-        self.meter = Rc::new(Cell::new(0.));
-        self.started = None;
-        self.slow_timer = None;
-        self.picker_notice_task = None;
-        self.picker = None;
-        self.closing_picker = None;
-        self.picker_notice = None;
-        self.picker_presence = Presence::settled(false);
-        self.style_picker_enabled = false;
-        self.satellite_presence = Presence::default();
-        self.last_rear_title = None;
-        self.badge_presence = Presence::default();
-        self.badge_item_presences = [Presence::settled(false); 4];
-        self.last_badges = BadgeSnapshot::default();
-        self.badge_cache = BadgeCache::default();
-        self.rail_presence = Presence::default();
-        self.palette_cache = None;
-        self.label = None;
-        self.lens.clear();
-        self.motion = super::transition::Transition::default();
-        self.rail.reset();
-        self.siri.reset();
-        self.regions = super::regions::Regions::default();
-        window_manager::set_overlay_regions(w, &[]);
-    }
-    #[cfg(all(target_os = "macos", feature = "perf-bench"))]
-    pub(crate) fn measure_reset(&mut self, window: &mut Window, frame: Rc<Frame>, meter: Rc<Cell<f32>>) {
-        self.park(window);
-        assert!(self.parked && self.frame.transcript.is_empty() && self.frame.state.text.is_empty());
-        assert!(self.picker.is_none() && self.closing_picker.is_none() && self.last_rear_title.is_none());
-        self.reset_for_reuse(self.desktop.clone(), frame, self.lang, meter);
-        // The measurement window is hidden for its full lifetime.
-        self.reveal_gen = None;
-    }
-
-    #[cfg(target_os = "macos")]
-    pub(super) fn reset_for_reuse(
-        &mut self,
-        desktop: Arc<Desktop>,
-        frame: Rc<Frame>,
-        lang: Language,
-        meter: Rc<Cell<f32>>,
-    ) {
-        let next_gen = self.lifecycle_gen.wrapping_add(1);
-        let mut next = Self::new(desktop, frame, lang, meter);
-        next.lifecycle_gen = next_gen;
-        next.reveal_gen = Some(next_gen);
-        *self = next;
     }
     pub(crate) fn set_style(&mut self, style: CapsuleStyle) {
         let style = super::normalize_style(style);
@@ -496,28 +396,12 @@ impl Panel {
         }
     }
     pub(super) fn request_level(&mut self, cx: &mut Context<Self>) {
-        if self.parked {
-            return;
-        }
         if !self.scheduled {
             self.scheduled = true;
             cx.notify()
         }
     }
     pub fn present(&mut self, frame: Rc<Frame>, lang: Language) {
-        if self.parked {
-            let next_gen = self.lifecycle_gen.wrapping_add(1);
-            let mut next = Self::new(self.desktop.clone(), frame, lang, self.meter.clone());
-            next.style = self.style;
-            next.metrics = self.metrics;
-            next.lifecycle_gen = next_gen;
-            #[cfg(target_os = "macos")]
-            {
-                next.reveal_gen = Some(next_gen);
-            }
-            *self = next;
-            return;
-        }
         if self.frame.session_id != frame.session_id
             || self.frame.state.selection_polish != frame.state.selection_polish
         {
@@ -590,7 +474,7 @@ impl Panel {
         if self.frame.state != frame.state || self.lang.code != lang.code {
             self.label = None;
         }
-        self.style_picker_enabled = should_query_style_picker(&frame)
+        self.style_picker_enabled = frame.state.skip_auto_style
             && self
                 .desktop
                 .core
@@ -1272,21 +1156,6 @@ impl Panel {
 
 impl Render for Panel {
     fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        if self.parked {
-            self.scheduled = false;
-            return div();
-        }
-        #[cfg(target_os = "macos")]
-        if let Some(reveal_generation) = self.reveal_gen.take() {
-            let weak = cx.weak_entity();
-            w.on_next_frame(move |window, cx| {
-                let _ = weak.update(cx, |panel, _| {
-                    if !panel.parked && panel.lifecycle_gen == reveal_generation {
-                        window_manager::reveal_overlay(window);
-                    }
-                });
-            });
-        }
         let m = self.metrics;
         let viewport = w.viewport_size();
         let viewport_w = f32::from(viewport.width);
@@ -1881,41 +1750,5 @@ mod tests {
         let (row_single, item_single) = clamp_badge_widths(460., m, 1);
         assert_eq!(row_single, m.badge_row_max_width);
         assert_eq!(item_single, m.badge_max_width);
-    }
-
-    #[test]
-    fn style_picker_query_is_deferred_while_starting_and_inactive() {
-        let base = |phase: &str, warming: bool, skip_auto_style: bool| openless_capsule::Frame {
-            session_id: "s1".into(),
-            sequence: 1,
-            state: openless_capsule::CapsulePopupState {
-                phase: phase.into(),
-                warming,
-                skip_auto_style,
-                ..Default::default()
-            },
-            transcript: String::new(),
-            show_transcript: false,
-            transcript_hidden: false,
-            transcript_font_size: 14.,
-            transcript_style: openless_capsule::TranscriptStyle::Default,
-            processing_count: 0,
-            processing_translation: false,
-            processing_session_id: None,
-            theme: openless_capsule::ThemeMode::Light,
-            leaving: false,
-            interactive: true,
-        };
-        assert!(!super::should_query_style_picker(&base("recording", true, true)));
-        assert!(!super::should_query_style_picker(&base("recording", false, false)));
-        assert!(!super::should_query_style_picker(&base("transcribing", false, true)));
-        assert!(!super::should_query_style_picker(&base("completed", false, true)));
-        let mut selection = base("recording", false, true);
-        selection.state.selection_polish = true;
-        assert!(!super::should_query_style_picker(&selection));
-        let mut leaving = base("recording", false, true);
-        leaving.leaving = true;
-        assert!(!super::should_query_style_picker(&leaving));
-        assert!(super::should_query_style_picker(&base("recording", false, true)));
     }
 }

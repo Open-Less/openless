@@ -11,17 +11,6 @@ unsafe extern "C" {
     fn ol_present_main_window(view: *mut std::ffi::c_void);
     fn ol_set_app_appearance(mode: i8);
     fn ol_panel_prepare(view: *mut std::ffi::c_void);
-    fn ol_panel_prepare_deferred(
-        view: *mut std::ffi::c_void,
-        display: u32,
-        x: f64,
-        y: f64,
-        w: f64,
-        h: f64,
-    ) -> bool;
-    fn ol_panel_reveal(view: *mut std::ffi::c_void);
-    fn ol_panel_park(view: *mut std::ffi::c_void);
-    fn ol_panel_display_scale(display: u32) -> f64;
     fn ol_panel_work_area(display: u32, out: *mut f64) -> bool;
     fn ol_panel_regions(view: *mut std::ffi::c_void, regions: *const [f32; 4], count: usize);
     fn ol_panel_display(foreground: bool) -> u32;
@@ -110,11 +99,6 @@ pub(super) fn system_text_scale() -> f32 {
     1.0
 }
 
-pub(super) fn display_scale(display: DisplayId) -> Option<f32> {
-    let scale = unsafe { ol_panel_display_scale(display.into()) };
-    (scale.is_finite() && scale > 0.0).then_some(scale as f32)
-}
-
 pub(super) fn prepare_overlay(
     w: &Window,
     _display: DisplayId,
@@ -125,42 +109,6 @@ pub(super) fn prepare_overlay(
     if let Some(view) = ns_view(w) {
         unsafe {
             ol_panel_prepare(view);
-        }
-    }
-}
-
-pub(super) fn prepare_deferred_overlay(
-    w: &Window,
-    display: DisplayId,
-    placed: Bounds<Pixels>,
-) -> bool {
-    let Some(view) = ns_view(w) else {
-        return false;
-    };
-    unsafe {
-        ol_panel_prepare_deferred(
-            view,
-            display.into(),
-            f32::from(placed.origin.x) as f64,
-            f32::from(placed.origin.y) as f64,
-            f32::from(placed.size.width) as f64,
-            f32::from(placed.size.height) as f64,
-        )
-    }
-}
-
-pub(super) fn reveal_overlay(w: &Window) {
-    if let Some(view) = ns_view(w) {
-        unsafe {
-            ol_panel_reveal(view);
-        }
-    }
-}
-
-pub(super) fn park_overlay(w: &Window) {
-    if let Some(view) = ns_view(w) {
-        unsafe {
-            ol_panel_park(view);
         }
     }
 }

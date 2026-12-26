@@ -1,5 +1,4 @@
 use super::*;
-const PEER: &str = "22222222-2222-4222-8222-222222222222";
 
 #[derive(Default)]
 struct Object {
@@ -195,7 +194,7 @@ async fn joining_requires_consent_password_and_review_of_the_current_object() {
     let server = Server::start().await;
     let dav = Dav::start().await;
     let a = Fixture::new(&server).await;
-    let b = Fixture::with_device(&server, false, Some(PEER)).await;
+    let b = Fixture::new(&server).await;
     assert!(a
         .service
         .external_configure(dav.config.clone(), PASSWORD.into(), false, false)
@@ -287,7 +286,7 @@ async fn separate_edits_converge_and_lost_put_response_does_not_duplicate_a_writ
     let server = Server::start().await;
     let dav = Dav::start().await;
     let a = Fixture::new(&server).await;
-    let b = Fixture::with_device(&server, false, Some(PEER)).await;
+    let b = Fixture::new(&server).await;
     dav.join(&a).await;
     b.data.edit("local-before-join");
     let review = dav.join(&b).await.review.unwrap();
@@ -409,172 +408,4 @@ async fn enabled_official_sync_blocks_external_configuration_before_network_acce
     assert_eq!(dav.object.lock().unwrap().reads, 0);
     assert_eq!(dav.writes(), (0, 0));
     assert!(client.service.external_status().provider.is_none());
-}
-
-#[tokio::test]
-async fn first_join_requires_every_choice_and_can_keep_different_sides() {
-    let server = Server::start().await;
-    let dav = Dav::start().await;
-    let a = Fixture::new(&server).await;
-    let b = Fixture::with_device(&server, false, Some(PEER)).await;
-    assert_ne!(a.data.device().id, b.data.device().id);
-    add_preference(&a);
-    add_preference(&b);
-    a.data.edit("a-layout");
-    b.data.edit("b-layout");
-    b.data
-        .documents
-        .lock()
-        .unwrap()
-        .documents
-        .last_mut()
-        .unwrap()
-        .value = json!("b-sidebar");
-    dav.join(&a).await;
-    let review = dav.join(&b).await;
-    let token = review.review.unwrap();
-    assert_eq!(review.conflicts.len(), 2);
-    let public = serde_json::to_string(&review.conflicts).unwrap();
-    for private in [
-        "futureLayout",
-        "futureSidebar",
-        "b-layout",
-        "private-sidebar",
-    ] {
-        assert!(!public.contains(private));
-    }
-    let mut choices = std::collections::BTreeMap::new();
-    for (index, conflict) in review.conflicts.iter().enumerate() {
-        choices.insert(
-            conflict.id.clone(),
-            if index == 0 {
-                ExternalChoice::Local
-            } else {
-                ExternalChoice::Remote
-            },
-        );
-    }
-    let mut partial = choices.clone();
-    partial.pop_first();
-    assert!(b
-        .service
-        .external_resolve_items(token.clone(), partial)
-        .await
-        .is_err());
-    assert_eq!(dav.writes(), (1, 1));
-    b.service
-        .external_resolve_items(token, choices)
-        .await
-        .unwrap();
-    a.service.external_sync_now().await.unwrap();
-    for client in [&a, &b] {
-        let layout = preference(client, "futureLayout");
-        let sidebar = preference(client, "futureSidebar");
-        assert!(
-            (layout == json!("b-layout") && sidebar == json!("private-sidebar"))
-                || (layout == json!("a-layout") && sidebar == json!("b-sidebar"))
-        );
-    }
-    assert_eq!(
-        preference(&a, "futureLayout"),
-        preference(&b, "futureLayout")
-    );
-    assert_eq!(
-        preference(&a, "futureSidebar"),
-        preference(&b, "futureSidebar")
-    );
-}
-
-#[tokio::test]
-async fn mobile_sync_keeps_desktop_settings_and_applies_shared_channels_in_both_directions() {
-    let server = Server::start().await;
-    let dav = Dav::start().await;
-    let desktop = Fixture::new(&server).await;
-    let phone = Fixture::with_device(&server, true, Some(PEER)).await;
-    desktop.data.edit("desktop-only");
-    phone.data.edit("phone-only");
-    dav.join(&desktop).await;
-    let ticket = dav.join(&phone).await.review.unwrap();
-    phone
-        .service
-        .external_resolve(ticket, ExternalChoice::Remote)
-        .await
-        .unwrap();
-    let set_channel = |client: &Fixture, name: &str| {
-        client
-            .data
-            .documents
-            .lock()
-            .unwrap()
-            .documents
-            .iter_mut()
-            .find(|doc| doc.kind == DocumentKind::Channels)
-            .unwrap()
-            .value["name"] = json!(name);
-        client.data.generation.fetch_add(1, Ordering::AcqRel);
-    };
-    let channel = |client: &Fixture| {
-        client
-            .data
-            .documents
-            .lock()
-            .unwrap()
-            .documents
-            .iter()
-            .find(|doc| doc.kind == DocumentKind::Channels)
-            .unwrap()
-            .value["name"]
-            .clone()
-    };
-    set_channel(&phone, "Edited on phone");
-    phone.service.external_sync_now().await.unwrap();
-    desktop.service.external_sync_now().await.unwrap();
-    assert_eq!(channel(&desktop), json!("Edited on phone"));
-    set_channel(&desktop, "Edited on desktop");
-    desktop.service.external_sync_now().await.unwrap();
-    phone.service.external_sync_now().await.unwrap();
-    assert_eq!(channel(&phone), json!("Edited on desktop"));
-    assert_eq!(preference(&desktop, "futureLayout"), json!("desktop-only"));
-    assert_eq!(preference(&phone, "futureLayout"), json!("phone-only"));
-}
-
-#[tokio::test]
-async fn remembered_key_recovers_after_restart_and_rejects_an_older_authenticated_head() {
-    let server = Server::start().await;
-    let dav = Dav::start().await;
-    let a = Fixture::new(&server).await;
-    a.service
-        .external_configure(dav.config.clone(), PASSWORD.into(), true, true)
-        .await
-        .unwrap();
-    let old = dav.object.lock().unwrap().bytes.clone();
-    a.service.shutdown().await;
-    let b = Fixture::with_device(&server, false, Some(PEER)).await;
-    let ticket = dav.join(&b).await.review.unwrap();
-    b.service
-        .external_resolve(ticket, ExternalChoice::Remote)
-        .await
-        .unwrap();
-    b.data.edit("peer-after-restart");
-    b.service.external_sync_now().await.unwrap();
-    let reopened = a.reopen(&server);
-    reopened
-        .start(Arc::new(crate::TokioTaskSpawner))
-        .await
-        .unwrap();
-    wait_for_auto_sync(|| reopened.external_status().revision == Some("2".into())).await;
-    assert_eq!(preference(&a, "futureLayout"), json!("peer-after-restart"));
-    {
-        let mut object = dav.object.lock().unwrap();
-        object.bytes = old;
-        object.commits += 1;
-    }
-    let writes = dav.writes();
-    assert_eq!(
-        reopened.external_sync_now().await.unwrap_err().message,
-        "revision_conflict"
-    );
-    assert_eq!(dav.writes(), writes);
-    assert_eq!(preference(&a, "futureLayout"), json!("peer-after-restart"));
-    reopened.shutdown().await;
 }

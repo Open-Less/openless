@@ -13,18 +13,6 @@ pub enum ExternalChoice {
     Remote,
 }
 
-/// An opaque per-record decision. Content and provider identifiers never cross IPC.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ExternalConflict {
-    pub id: String,
-    pub kind: String,
-    pub reason: String,
-    pub sensitive: bool,
-    pub local_ms: Option<i64>,
-    pub remote_ms: Option<i64>,
-}
-
 /// Read-only projection. Endpoints, object names and credentials stay in the service.
 #[derive(Clone, Default, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -37,8 +25,6 @@ pub struct ExternalSyncStatus {
     pub last_success: Option<String>,
     pub error: Option<String>,
     pub review: Option<String>,
-    #[serde(default)]
-    pub conflicts: Vec<ExternalConflict>,
     pub revision: Option<String>,
 }
 

@@ -592,8 +592,6 @@ nonisolated enum AccountSyncErrorCatalog {
     case "payload_too_large": "加密备份超出服务器大小限制。"
     case "consent_required": "请先阅读并同意最新版端到端加密同步告知。"
     case "sync_conflict_choice_required": "请为每项冲突选择保留本机或使用云端。"
-    case "stale_review", "review_required":
-      NSLocalizedString("审阅期间远端状态已变化，已清空选择，请重新打开冲突审阅。", comment: "")
     case "invalid_response", "revision_rollback", "sync_documents_invalid",
          "sync_documents_invalid_reference", "sync_documents_duplicate_id",
          "sync_documents_excluded_field", "sync_documents_missing_tombstone":
@@ -850,197 +848,6 @@ nonisolated enum ExternalSyncChoice: String, CaseIterable, Codable, Equatable, S
   case remote = "remote"
 }
 
-/// Redacted conflict descriptor matching Core's `ExternalConflict` camelCase JSON.
-/// Never exposes values, labels, endpoints, or credentials.
-nonisolated struct ExternalSyncConflict: Codable, Identifiable, Equatable, Sendable,
-  CustomStringConvertible, CustomDebugStringConvertible
-{
-  let id: String
-  let kind: String
-  let reason: String
-  let sensitive: Bool
-  let localMs: Int64?
-  let remoteMs: Int64?
-
-  private enum CodingKeys: String, CodingKey {
-    case id
-    case kind
-    case reason
-    case sensitive
-    case localMs
-    case remoteMs
-  }
-
-  init(
-    id: String,
-    kind: String,
-    reason: String,
-    sensitive: Bool = false,
-    localMs: Int64? = nil,
-    remoteMs: Int64? = nil
-  ) {
-    self.id = id
-    self.kind = kind
-    self.reason = reason
-    self.sensitive = sensitive
-    self.localMs = localMs
-    self.remoteMs = remoteMs
-  }
-
-  init(from decoder: Decoder) throws {
-    let c = try decoder.container(keyedBy: CodingKeys.self)
-    id = try c.decode(String.self, forKey: .id)
-    kind = try c.decodeIfPresent(String.self, forKey: .kind) ?? "other"
-    reason = try c.decodeIfPresent(String.self, forKey: .reason) ?? "other"
-    sensitive = try c.decodeIfPresent(Bool.self, forKey: .sensitive) ?? false
-    localMs = try c.decodeIfPresent(Int64.self, forKey: .localMs)
-    remoteMs = try c.decodeIfPresent(Int64.self, forKey: .remoteMs)
-  }
-
-  var description: String {
-    "ExternalSyncConflict(kind: \(kind), reason: \(reason), sensitive: \(sensitive), id: [redacted])"
-  }
-
-  var debugDescription: String { description }
-}
-
-/// Allowlisted presentation, redaction, timestamp, and validation helpers for external conflicts.
-nonisolated enum ExternalSyncConflictLabels {
-  private static let maxEpochMillis: Int64 = 253_402_300_799_999
-
-  /// Never echoes unknown raw `kind` strings.
-  static func categoryTitle(for kind: String) -> String {
-    switch kind {
-    case "preferences", "Preferences":
-      NSLocalizedString("应用偏好", comment: "")
-    case "ui_preferences", "uiPreferences", "UiPreferences":
-      NSLocalizedString("界面设置", comment: "")
-    case "channels", "Channels":
-      NSLocalizedString("服务商渠道", comment: "")
-    case "provider_credentials", "providerCredentials", "ProviderCredentials":
-      NSLocalizedString("API 密钥凭据", comment: "")
-    case "dictionary", "Dictionary":
-      NSLocalizedString("词典", comment: "")
-    case "vocabulary_presets", "vocabularyPresets", "VocabularyPresets":
-      NSLocalizedString("预设词库", comment: "")
-    case "corrections", "Corrections":
-      NSLocalizedString("自动纠错", comment: "")
-    case "style_packs", "stylePacks", "StylePacks":
-      NSLocalizedString("风格包", comment: "")
-    case "history", "History":
-      NSLocalizedString("文本历史记录", comment: "")
-    case "activity", "Activity":
-      NSLocalizedString("统计指标", comment: "")
-    case "device_profile", "deviceProfile", "DeviceProfile":
-      NSLocalizedString("设备配置档案", comment: "")
-    default:
-      NSLocalizedString("其他同步资料", comment: "")
-    }
-  }
-
-  /// Never echoes unknown raw `reason` strings.
-  static func reasonTitle(for reason: String) -> String {
-    switch reason {
-    case "both_modified":
-      NSLocalizedString("本机和云端都修改了这项资料。", comment: "")
-    case "delete_modify":
-      NSLocalizedString("一端删除了这项资料，另一端进行了修改。", comment: "")
-    case "no_common_baseline":
-      NSLocalizedString("没有共同的同步基线，请选择要保留的一端。", comment: "")
-    default:
-      NSLocalizedString("请选择本机或云端版本，具体值不会展示。", comment: "")
-    }
-  }
-
-  static func formattedTimestamp(_ ms: Int64?, timeZone: TimeZone = .current) -> String? {
-    guard let ms, ms > 0, ms <= maxEpochMillis else { return nil }
-    let date = Date(timeIntervalSince1970: Double(ms) / 1000.0)
-    let formatter = DateFormatter()
-    formatter.calendar = Calendar(identifier: .gregorian)
-    formatter.locale = Locale(identifier: "en_US_POSIX")
-    formatter.timeZone = timeZone
-    formatter.dateFormat = "yyyy-MM-dd HH:mm"
-    return formatter.string(from: date)
-  }
-
-  /// Sensitive items always omit timestamps even if `localMs`/`remoteMs` were populated.
-  static func displayTimeText(
-    for conflict: ExternalSyncConflict,
-    side: ExternalSyncChoice,
-    timeZone: TimeZone = .current
-  ) -> String {
-    if conflict.sensitive {
-      return NSLocalizedString("日期/时间未知", comment: "")
-    }
-    let raw = side == .local ? conflict.localMs : conflict.remoteMs
-    guard let formatted = formattedTimestamp(raw, timeZone: timeZone) else {
-      return NSLocalizedString("日期/时间未知", comment: "")
-    }
-    let format = side == .local
-      ? NSLocalizedString("本机时间：%@", comment: "")
-      : NSLocalizedString("云端时间：%@", comment: "")
-    return String(format: format, formatted)
-  }
-
-  static func conflictsAreValid(_ conflicts: [ExternalSyncConflict]) -> Bool {
-    var seen = Set<String>()
-    for item in conflicts {
-      if item.id.isEmpty || !seen.insert(item.id).inserted {
-        return false
-      }
-    }
-    return true
-  }
-
-  /// Returns `nil` when `choices` covers every conflict ID exactly; otherwise returns an error code.
-  static func validateChoices(
-    conflicts: [ExternalSyncConflict],
-    choices: [String: ExternalSyncChoice]
-  ) -> String? {
-    guard !conflicts.isEmpty, conflictsAreValid(conflicts) else {
-      return "stale_review"
-    }
-    let expected = Set(conflicts.map(\.id))
-    if choices.keys.contains(where: { !expected.contains($0) }) {
-      return "stale_review"
-    }
-    if expected.contains(where: { choices[$0] == nil }) {
-      return "sync_conflict_choice_required"
-    }
-    return nil
-  }
-
-  static func choiceCounts(
-    conflicts: [ExternalSyncConflict],
-    choices: [String: ExternalSyncChoice]
-  ) -> (selected: Int, local: Int, remote: Int) {
-    var local = 0
-    var remote = 0
-    for item in conflicts {
-      switch choices[item.id] {
-      case .local: local += 1
-      case .remote: remote += 1
-      case nil: break
-      }
-    }
-    return (local + remote, local, remote)
-  }
-
-  static func hasStaleReview(
-    current: ExternalSyncStatus?,
-    review: String,
-    conflicts: [ExternalSyncConflict]
-  ) -> Bool {
-    guard let current, !current.locked, current.review == review else {
-      return true
-    }
-    guard conflictsAreValid(current.conflicts) else {
-      return true
-    }
-    return current.conflicts != conflicts
-  }
-}
-
 /// Secret-free projection matching `openless_core::cloud_sync_e2ee::ExternalSyncStatus` camelCase JSON.
 nonisolated struct ExternalSyncStatus: Codable, Equatable, Sendable {
   nonisolated enum SummaryState: Equatable, Sendable {
@@ -1056,20 +863,6 @@ nonisolated struct ExternalSyncStatus: Codable, Equatable, Sendable {
   let error: String?
   let review: String?
   let revision: String?
-  let conflicts: [ExternalSyncConflict]
-
-  private enum CodingKeys: String, CodingKey {
-    case provider
-    case enabled
-    case busy
-    case locked
-    case remembered
-    case lastSuccess
-    case error
-    case review
-    case revision
-    case conflicts
-  }
 
   init(
     provider: ExternalSyncProvider? = nil,
@@ -1080,8 +873,7 @@ nonisolated struct ExternalSyncStatus: Codable, Equatable, Sendable {
     lastSuccess: String? = nil,
     error: String? = nil,
     review: String? = nil,
-    revision: String? = nil,
-    conflicts: [ExternalSyncConflict] = []
+    revision: String? = nil
   ) {
     self.provider = provider
     self.enabled = enabled
@@ -1092,21 +884,6 @@ nonisolated struct ExternalSyncStatus: Codable, Equatable, Sendable {
     self.error = error
     self.review = review
     self.revision = revision
-    self.conflicts = conflicts
-  }
-
-  init(from decoder: Decoder) throws {
-    let c = try decoder.container(keyedBy: CodingKeys.self)
-    provider = try c.decodeIfPresent(ExternalSyncProvider.self, forKey: .provider)
-    enabled = try c.decodeIfPresent(Bool.self, forKey: .enabled) ?? false
-    busy = try c.decodeIfPresent(Bool.self, forKey: .busy) ?? false
-    locked = try c.decodeIfPresent(Bool.self, forKey: .locked) ?? false
-    remembered = try c.decodeIfPresent(Bool.self, forKey: .remembered) ?? false
-    lastSuccess = try c.decodeIfPresent(String.self, forKey: .lastSuccess)
-    error = try c.decodeIfPresent(String.self, forKey: .error)
-    review = try c.decodeIfPresent(String.self, forKey: .review)
-    revision = try c.decodeIfPresent(String.self, forKey: .revision)
-    conflicts = try c.decodeIfPresent([ExternalSyncConflict].self, forKey: .conflicts) ?? []
   }
 
   var isConfigured: Bool { provider != nil }

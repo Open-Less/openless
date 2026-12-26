@@ -177,7 +177,7 @@ impl EncryptedSyncService {
                 let mut forced = tokio::select! {
                     changed = changes.changed() => { if changed.is_err() { break; } false },
                     _ = service.0.wake.notified() => true,
-                    _ = service.external_poll(), if service.external_status().enabled => true,
+                    _ = tokio::time::sleep(Duration::from_secs(180)), if service.external_status().enabled => true,
                 };
                 if service.0.shutdown.load(Ordering::Acquire) { break; }
                 let first = Instant::now();

@@ -10,11 +10,10 @@ use gpui_component::Disableable;
 use openless_core::{
     OpenLessBackend,
     cloud_sync_e2ee::{
-        ExternalChoice, ExternalConflict, ExternalSyncConfig, ExternalSyncProvider,
-        ExternalSyncStatus, SyncState,
+        ExternalChoice, ExternalSyncConfig, ExternalSyncProvider, ExternalSyncStatus, SyncState,
     },
 };
-use std::{collections::BTreeMap, rc::Rc, sync::Arc};
+use std::{rc::Rc, sync::Arc};
 
 const PROVIDERS: [ExternalSyncProvider; 4] = [
     ExternalSyncProvider::WebDav,
@@ -24,8 +23,6 @@ const PROVIDERS: [ExternalSyncProvider; 4] = [
 ];
 
 const EXTERNAL_NOTIF_KEY: &str = "cloud-sync-external-attention";
-const REVIEW_PAGE_SIZE: usize = 10;
-const REVIEW_WIDTH: f32 = 640.;
 
 #[derive(Default)]
 pub(super) struct External {
@@ -40,14 +37,8 @@ pub(super) struct External {
     consent_checked: bool,
     consent_given: bool,
     remember: bool,
-    review_token: Option<String>,
-    review_conflicts: Vec<ExternalConflict>,
-    review_choices: BTreeMap<String, ExternalChoice>,
     review_choice: Option<ExternalChoice>,
     review_checked: bool,
-    review_page: usize,
-    review_stale: bool,
-    review_modal_id: Option<u64>,
     last_notified: Option<(Option<String>, Option<String>)>,
 }
 
@@ -66,83 +57,8 @@ impl External {
         self.consent_checked = false;
         self.consent_given = false;
         self.remember = false;
-        self.review_token = None;
-        self.review_conflicts.clear();
-        self.review_choices.clear();
         self.review_choice = None;
         self.review_checked = false;
-        self.review_page = 0;
-        self.review_stale = false;
-        self.review_modal_id = None;
-    }
-
-    fn begin_review(&mut self, token: String, conflicts: Vec<ExternalConflict>) {
-        self.review_token = Some(token);
-        self.review_conflicts = conflicts;
-        self.review_choices.clear();
-        self.review_choice = None;
-        self.review_checked = false;
-        self.review_page = 0;
-        self.review_stale = !conflicts_list_valid(&self.review_conflicts);
-        self.review_modal_id = None;
-    }
-
-    fn invalidate_review(&mut self) {
-        self.review_choices.clear();
-        self.review_choice = None;
-        self.review_checked = false;
-        self.review_page = 0;
-        self.review_stale = true;
-    }
-
-    fn set_item_choice(&mut self, id: &str, side: ExternalChoice) -> bool {
-        if self.review_stale
-            || id.is_empty()
-            || !self.review_conflicts.iter().any(|c| c.id == id)
-        {
-            return false;
-        }
-        self.review_choices.insert(id.to_owned(), side);
-        self.review_checked = false;
-        true
-    }
-
-    fn fill_all_choices(&mut self, side: ExternalChoice) -> bool {
-        if self.review_stale || self.review_conflicts.is_empty() {
-            return false;
-        }
-        if !conflicts_list_valid(&self.review_conflicts) {
-            self.invalidate_review();
-            return false;
-        }
-        self.review_choices = self
-            .review_conflicts
-            .iter()
-            .map(|item| (item.id.clone(), side))
-            .collect();
-        self.review_checked = false;
-        true
-    }
-
-    fn review_complete(&self) -> bool {
-        if self.review_conflicts.is_empty() {
-            self.review_choice.is_some()
-        } else {
-            validate_resolve_choices(&self.review_conflicts, &self.review_choices).is_ok()
-        }
-    }
-
-    fn review_can_submit(&self) -> bool {
-        !self.op_busy && !self.review_stale && self.review_checked && self.review_complete()
-    }
-
-    fn clamped_review_page(&self) -> usize {
-        let pages = self.review_conflicts.len().div_ceil(REVIEW_PAGE_SIZE);
-        if pages == 0 {
-            0
-        } else {
-            self.review_page.min(pages - 1)
-        }
     }
 
     fn begin_poll(&mut self) -> u64 {
@@ -282,118 +198,6 @@ fn provider_id(provider: ExternalSyncProvider) -> &'static str {
         ExternalSyncProvider::S3 => "ext-sync-provider-s3",
         ExternalSyncProvider::GitHub => "ext-sync-provider-github",
         ExternalSyncProvider::Azure => "ext-sync-provider-azure",
-    }
-}
-
-fn conflicts_list_valid(conflicts: &[ExternalConflict]) -> bool {
-    let mut seen = std::collections::BTreeSet::new();
-    conflicts
-        .iter()
-        .all(|item| !item.id.is_empty() && seen.insert(item.id.as_str()))
-}
-
-fn review_matches(
-    status: &ExternalSyncStatus,
-    token: &str,
-    snapshot: &[ExternalConflict],
-) -> bool {
-    !status.locked
-        && status.review.as_deref() == Some(token)
-        && conflicts_list_valid(&status.conflicts)
-        && status.conflicts == snapshot
-}
-
-fn validate_resolve_choices(
-    conflicts: &[ExternalConflict],
-    choices: &BTreeMap<String, ExternalChoice>,
-) -> Result<(), &'static str> {
-    if conflicts.is_empty() || !conflicts_list_valid(conflicts) {
-        return Err("stale_review");
-    }
-    let expected: std::collections::BTreeSet<&str> =
-        conflicts.iter().map(|item| item.id.as_str()).collect();
-    if choices.keys().any(|id| !expected.contains(id.as_str())) {
-        return Err("stale_review");
-    }
-    if expected.iter().any(|id| !choices.contains_key(*id)) {
-        return Err("sync_conflict_choice_required");
-    }
-    Ok(())
-}
-
-fn conflict_counts(
-    conflicts: &[ExternalConflict],
-    choices: &BTreeMap<String, ExternalChoice>,
-) -> (usize, usize, usize) {
-    let mut local = 0usize;
-    let mut remote = 0usize;
-    for item in conflicts {
-        match choices.get(&item.id) {
-            Some(ExternalChoice::Local) => local += 1,
-            Some(ExternalChoice::Remote) => remote += 1,
-            None => {}
-        }
-    }
-    (local + remote, local, remote)
-}
-
-/// Allowlisted category mapping — never displays raw `kind` strings.
-fn conflict_category_key(kind: &str) -> &'static str {
-    match kind {
-        "preferences" => "cloudSyncE2ee.categories.preferences",
-        "ui_preferences" => "cloudSyncE2ee.categories.ui_preferences",
-        "channels" => "cloudSyncE2ee.categories.channels",
-        "provider_credentials" => "cloudSyncE2ee.categories.provider_credentials",
-        "dictionary" => "cloudSyncE2ee.categories.dictionary",
-        "vocabulary_presets" => "cloudSyncE2ee.categories.vocabulary_presets",
-        "corrections" => "cloudSyncE2ee.categories.corrections",
-        "style_packs" => "cloudSyncE2ee.categories.style_packs",
-        "history" => "cloudSyncE2ee.categories.history",
-        "activity" => "cloudSyncE2ee.categories.activity",
-        "device_profile" => "cloudSyncE2ee.categories.device_profile",
-        _ => "cloudSyncE2ee.categories.other",
-    }
-}
-
-/// Allowlisted reason mapping — never displays raw `reason` strings.
-fn conflict_reason_key(reason: &str) -> &'static str {
-    match reason {
-        "both_modified" => "cloudSyncE2ee.conflictReasons.both_modified",
-        "delete_modify" => "cloudSyncE2ee.conflictReasons.delete_modify",
-        "no_common_baseline" => "cloudSyncE2ee.conflictReasons.no_common_baseline",
-        _ => "cloudSyncE2ee.conflictReasons.other",
-    }
-}
-
-fn format_conflict_time_in_tz(ms: Option<i64>, tz: jiff::tz::TimeZone) -> Option<String> {
-    let ms = ms?;
-    if ms <= 0 {
-        return None;
-    }
-    let ts = jiff::Timestamp::from_millisecond(ms).ok()?;
-    Some(ts.to_zoned_datetime(tz).strftime("%Y-%m-%d %H:%M").to_string())
-}
-
-fn conflict_time_display(
-    lang: Language,
-    item: &ExternalConflict,
-    side: ExternalChoice,
-    tz: jiff::tz::TimeZone,
-) -> SharedString {
-    if item.sensitive {
-        return lang.t("desktop.extSyncTimeUnknown");
-    }
-    let raw = match side {
-        ExternalChoice::Local => item.local_ms,
-        ExternalChoice::Remote => item.remote_ms,
-    };
-    let key = match side {
-        ExternalChoice::Local => "desktop.extSyncTimeLocal",
-        ExternalChoice::Remote => "desktop.extSyncTimeRemote",
-    };
-    match format_conflict_time_in_tz(raw, tz) {
-        Some(time) => lang.fmt(key, &[("time", time)]),
-        None => lang.t("desktop.extSyncTimeUnknown"),
     }
 }
 
@@ -773,10 +577,6 @@ enum ExternalOp {
         review: String,
         choice: ExternalChoice,
     },
-    ResolveItems {
-        review: String,
-        choices: BTreeMap<String, ExternalChoice>,
-    },
     SetEnabled(bool),
     Disconnect,
 }
@@ -787,7 +587,7 @@ impl ExternalOp {
             Self::Configure { .. } => "desktop.extSyncConfiguredToast",
             Self::Unlock { .. } => "desktop.extSyncUnlockedToast",
             Self::SyncNow => "desktop.extSyncSynced",
-            Self::Resolve { .. } | Self::ResolveItems { .. } => "desktop.extSyncResolvedToast",
+            Self::Resolve { .. } => "desktop.extSyncResolvedToast",
             Self::SetEnabled(true) => "desktop.extSyncResumedToast",
             Self::SetEnabled(false) => "desktop.extSyncPausedToast",
             Self::Disconnect => "desktop.extSyncDisconnectedToast",
@@ -797,10 +597,7 @@ impl ExternalOp {
     fn shows_progress(&self) -> bool {
         matches!(
             self,
-            Self::Configure { .. }
-                | Self::SyncNow
-                | Self::Resolve { .. }
-                | Self::ResolveItems { .. }
+            Self::Configure { .. } | Self::SyncNow | Self::Resolve { .. }
         )
     }
 }
@@ -839,22 +636,7 @@ async fn execute_external(
                 live.review.as_deref() == Some(review.as_str()),
                 "stale_review"
             );
-            anyhow::ensure!(live.conflicts.is_empty(), "stale_review");
             Ok(core.cloud_sync_external_resolve(review, choice).await?)
-        }
-        ExternalOp::ResolveItems { review, choices } => {
-            let live = core.cloud_sync_external_status()?;
-            anyhow::ensure!(!live.locked, "unlock_required");
-            anyhow::ensure!(
-                live.review.as_deref() == Some(review.as_str()),
-                "stale_review"
-            );
-            if let Err(code) = validate_resolve_choices(&live.conflicts, &choices) {
-                anyhow::bail!(code);
-            }
-            Ok(core
-                .cloud_sync_external_resolve_items(review, choices)
-                .await?)
         }
         ExternalOp::SetEnabled(enabled) => {
             if enabled
@@ -920,24 +702,6 @@ impl Workspace {
         if status.provider.is_some() {
             self.settings.cloud.external.selected_provider = None;
         }
-        if let Some(open_token) = self.settings.cloud.external.review_token.clone()
-            && !review_matches(
-                &status,
-                &open_token,
-                &self.settings.cloud.external.review_conflicts,
-            )
-        {
-            self.settings.cloud.external.invalidate_review();
-            let review_open = self
-                .settings
-                .cloud
-                .external
-                .review_modal_id
-                .is_some_and(|id| self.has_dialog() && self.modal_id() == id);
-            if review_open {
-                self.dialog_options(REVIEW_WIDTH, false, false);
-            }
-        }
         let changed_attention = self.settings.cloud.external.last_notified != attention;
         self.settings.cloud.external.last_notified = attention.clone();
         self.settings.cloud.external.loaded = true;
@@ -945,13 +709,7 @@ impl Workspace {
         match attention {
             None => self.resolve_notification(EXTERNAL_NOTIF_KEY, cx),
             Some((Some(_), _)) if !on_cloud && changed_attention => {
-                let body = if status.conflicts.is_empty() {
-                    self.t("desktop.extSyncReviewBanner")
-                } else {
-                    self.lang
-                        .count("desktop.extSyncReviewBannerCount", status.conflicts.len())
-                };
-                self.notify_external_attention(body, cx);
+                self.notify_external_attention(self.t("desktop.extSyncReviewBanner"), cx);
             }
             Some((None, Some(code))) if !on_cloud && changed_attention => {
                 let body = external_error_message(self.lang, &code);
@@ -1015,13 +773,10 @@ impl Workspace {
                     s.settings.cloud.external.op_error = None;
                     s.apply_external_status(status.clone(), cx);
                     let (msg, tone) = if status.review.is_some() && !status.locked {
-                        let text = if status.conflicts.is_empty() {
-                            s.t("desktop.extSyncReviewBanner")
-                        } else {
-                            s.lang
-                                .count("desktop.extSyncReviewBannerCount", status.conflicts.len())
-                        };
-                        (text, crate::toast::ToastTone::Done)
+                        (
+                            s.t("desktop.extSyncReviewBanner"),
+                            crate::toast::ToastTone::Done,
+                        )
                     } else if let Some(code) = status.error.as_deref() {
                         (
                             external_error_message(s.lang, code),
@@ -1076,12 +831,6 @@ impl Workspace {
                             | "external_sync_enabled"
                             | "external_not_configured"
                     ) {
-                        if s.settings.cloud.external.review_token.is_some() {
-                            s.settings.cloud.external.invalidate_review();
-                            if owner {
-                                s.dialog_options(REVIEW_WIDTH, false, false);
-                            }
-                        }
                         s.refresh_external(cx);
                     }
                 }
@@ -1357,461 +1106,149 @@ impl Workspace {
         self.dialog_options(500., false, true);
     }
 
-    fn open_external_review(
-        &mut self,
-        review_token: String,
-        conflicts: Vec<ExternalConflict>,
-        w: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    fn open_external_review(&mut self, review_token: String, w: &mut Window, cx: &mut Context<Self>) {
         if self.settings.cloud.external.op_busy {
             return;
         }
-        let has_conflicts = !conflicts.is_empty();
-        self.settings
-            .cloud
-            .external
-            .begin_review(review_token.clone(), conflicts.clone());
+        self.settings.cloud.external.review_choice = None;
+        self.settings.cloud.external.review_checked = false;
         let submit_token = review_token.clone();
-        let submit_conflicts = conflicts.clone();
-        let desc_key = if has_conflicts {
-            "desktop.extSyncReviewItemsDesc"
-        } else {
-            "desktop.extSyncReviewNoConflictsDesc"
-        };
         self.dialog(
             crate::actions::DialogSpec::new(
                 self.t("desktop.extSyncReviewTitle"),
-                self.t(desc_key),
+                self.t("desktop.extSyncReviewDesc"),
                 self.t("desktop.extSyncReviewApply"),
             ),
             w,
             cx,
             move |s, _, _, cx| {
-                let live_ok = !s.settings.cloud.external.review_stale
-                    && s.settings
-                        .cloud
-                        .external
-                        .status
-                        .as_ref()
-                        .is_some_and(|st| {
-                            review_matches(st, &submit_token, &submit_conflicts)
-                        });
+                let live_ok = s
+                    .settings
+                    .cloud
+                    .external
+                    .status
+                    .as_ref()
+                    .is_some_and(|st| {
+                        !st.locked && st.review.as_deref() == Some(submit_token.as_str())
+                    });
                 if !live_ok {
-                    s.settings.cloud.external.invalidate_review();
-                    s.problem(s.t("desktop.extSyncErrStaleReview"), cx);
-                    s.dialog_options(REVIEW_WIDTH, false, false);
-                    return;
+                    return s.problem(s.t("desktop.extSyncErrStaleReview"), cx);
                 }
+                let Some(choice) = s.settings.cloud.external.review_choice else {
+                    return;
+                };
                 if !s.settings.cloud.external.review_checked {
                     return;
                 }
-                if submit_conflicts.is_empty() {
-                    let Some(choice) = s.settings.cloud.external.review_choice else {
-                        return;
-                    };
-                    s.run_external_op(
-                        ExternalOp::Resolve {
-                            review: submit_token.clone(),
-                            choice,
-                        },
-                        cx,
-                    );
-                } else {
-                    let choices = s.settings.cloud.external.review_choices.clone();
-                    if let Err(code) = validate_resolve_choices(&submit_conflicts, &choices) {
-                        if code == "stale_review" {
-                            s.settings.cloud.external.invalidate_review();
-                        }
-                        s.problem(external_error_message(s.lang, code), cx);
-                        s.dialog_options(REVIEW_WIDTH, false, false);
-                        return;
-                    }
-                    s.run_external_op(
-                        ExternalOp::ResolveItems {
-                            review: submit_token.clone(),
-                            choices,
-                        },
-                        cx,
-                    );
-                }
+                s.run_external_op(
+                    ExternalOp::Resolve {
+                        review: submit_token.clone(),
+                        choice,
+                    },
+                    cx,
+                );
             },
         );
-        self.settings.cloud.external.review_modal_id = Some(self.modal_id());
         self.dialog_content(move |s, cx| {
             let p = s.p;
-            let ext = &s.settings.cloud.external;
-            let checked = ext.review_checked;
-            let disabled = ext.op_busy;
-            let stale = ext.review_stale
-                || !ext
-                    .status
-                    .as_ref()
-                    .is_some_and(|st| review_matches(st, &review_token, &conflicts));
-            let interactive = !disabled && !stale;
-            let mut body = col().gap(dp(10.)).flex_shrink_0();
-
-            if conflicts.is_empty() {
-                let selected_choice = ext.review_choice;
-                let option_row = |id: &'static str,
-                                  choice: ExternalChoice,
-                                  title_key: &'static str,
-                                  desc_key: &'static str| {
-                    let active = selected_choice == Some(choice);
-                    row()
-                        .id(id)
-                        .p(dp(12.))
-                        .gap(dp(10.))
-                        .items_start()
-                        .rounded(radius::inner(radius::DIALOG, 20.))
-                        .bg(if active { p.subtle } else { p.card })
-                        .when_else(
-                            interactive,
-                            |d| {
-                                d.cursor_pointer()
-                                    .hover(move |d| d.bg(if active { p.subtle } else { p.hover }))
-                                    .active(move |d| d.bg(p.pressed_bg()))
-                                    .on_press(s.click(cx, move |s, _, cx| {
-                                        if s.settings.cloud.external.op_busy
-                                            || s.settings.cloud.external.review_stale
-                                        {
-                                            return;
-                                        }
-                                        s.settings.cloud.external.review_choice = Some(choice);
-                                        s.settings.cloud.external.review_checked = false;
-                                        let allowed = s.settings.cloud.external.review_can_submit();
-                                        s.dialog_options(REVIEW_WIDTH, false, allowed);
-                                        cx.notify();
-                                    }))
-                            },
-                            |d| d.cursor_default().opacity(0.45),
-                        )
-                        .child(div().mt(dp(2.)).flex_shrink_0().child(p.check(active)))
-                        .child(
-                            col()
-                                .flex_1()
-                                .min_w_0()
-                                .gap(dp(2.))
-                                .child(
-                                    paragraph(s.t(title_key), 13.5, p.ink)
-                                        .font_weight(FontWeight::MEDIUM),
-                                )
-                                .child(paragraph(s.t(desc_key), 12., p.secondary)),
-                        )
-                };
-                body = body
-                    .child(option_row(
-                        "ext-sync-choice-local",
-                        ExternalChoice::Local,
-                        "desktop.extSyncChoiceLocal",
-                        "desktop.extSyncChoiceLocalDesc",
-                    ))
-                    .child(option_row(
-                        "ext-sync-choice-remote",
-                        ExternalChoice::Remote,
-                        "desktop.extSyncChoiceRemote",
-                        "desktop.extSyncChoiceRemoteDesc",
-                    ));
-            } else {
-                let total = conflicts.len();
-                let (selected_count, local_count, remote_count) =
-                    conflict_counts(&conflicts, &ext.review_choices);
-                let all_selected = selected_count == total && !stale && ext.review_complete();
-                let summary = s.lang.fmt(
-                    "desktop.extSyncSelectionSummary",
-                    &[
-                        ("selected", selected_count.to_string()),
-                        ("total", total.to_string()),
-                        ("local", local_count.to_string()),
-                        ("remote", remote_count.to_string()),
-                    ],
-                );
-                let hint_text = s.t(if all_selected {
-                    "desktop.extSyncAllSelectedHint"
-                } else {
-                    "desktop.extSyncRemainingHint"
-                });
-                let bulk_button =
-                    |id: &'static str, side: ExternalChoice, label_key: &'static str| {
-                        row()
-                            .id(id)
+            let selected_choice = s.settings.cloud.external.review_choice;
+            let checked = s.settings.cloud.external.review_checked;
+            let stale = !s
+                .settings
+                .cloud
+                .external
+                .status
+                .as_ref()
+                .is_some_and(|st| !st.locked && st.review.as_deref() == Some(review_token.as_str()));
+            let option_row = |id: &'static str,
+                              choice: ExternalChoice,
+                              title_key: &'static str,
+                              desc_key: &'static str| {
+                let active = selected_choice == Some(choice);
+                row()
+                    .id(id)
+                    .p(dp(12.))
+                    .gap(dp(10.))
+                    .items_start()
+                    .rounded(radius::inner(radius::DIALOG, 20.))
+                    .cursor_pointer()
+                    .bg(if active { p.subtle } else { p.card })
+                    .hover(move |d| d.bg(if active { p.subtle } else { p.hover }))
+                    .active(move |d| d.bg(p.active))
+                    .child(div().mt(dp(2.)).flex_shrink_0().child(p.check(active)))
+                    .child(
+                        col()
                             .flex_1()
                             .min_w_0()
-                            .min_h(dp(34.))
-                            .px(dp(10.))
-                            .py(dp(6.))
-                            .justify_center()
-                            .rounded(radius::md())
-                            .bg(p.surface)
-                            .when_else(
-                                interactive,
-                                |d| {
-                                    d.cursor_pointer()
-                                        .hover(move |d| d.bg(p.hover))
-                                        .active(move |d| d.bg(p.pressed_bg()))
-                                        .on_press(s.click(cx, move |s, _, cx| {
-                                            if s.settings.cloud.external.op_busy {
-                                                return;
-                                            }
-                                            if s.settings.cloud.external.fill_all_choices(side) {
-                                                let allowed =
-                                                    s.settings.cloud.external.review_can_submit();
-                                                s.dialog_options(REVIEW_WIDTH, false, allowed);
-                                            } else {
-                                                s.dialog_options(REVIEW_WIDTH, false, false);
-                                            }
-                                            cx.notify();
-                                        }))
-                                },
-                                |d| d.cursor_default().opacity(0.45),
-                            )
-                            .child(paragraph(s.t(label_key), 12.5, p.text).text_center())
-                    };
-                body = body
-                    .child(
-                        col()
-                            .gap(dp(4.))
-                            .flex_shrink_0()
-                            .child(p.tabular(paragraph(summary, 13., p.ink).font_weight(FontWeight::MEDIUM)).min_h(dp(20.)))
-                            .child(
-                                paragraph(
-                                    hint_text,
-                                    12.,
-                                    if all_selected { p.secondary } else { p.muted },
-                                )
-                                .min_h(dp(18.)),
-                            ),
-                    )
-                    .child(
-                        row()
-                            .gap(dp(8.))
-                            .child(bulk_button(
-                                "ext-sync-fill-local",
-                                ExternalChoice::Local,
-                                "desktop.extSyncFillAllLocal",
-                            ))
-                            .child(bulk_button(
-                                "ext-sync-fill-remote",
-                                ExternalChoice::Remote,
-                                "desktop.extSyncFillAllRemote",
-                            )),
-                    );
-
-                let page = ext.clamped_review_page();
-                let tz = jiff::tz::TimeZone::system();
-                for (index, item) in conflicts
-                    .iter()
-                    .enumerate()
-                    .skip(page * REVIEW_PAGE_SIZE)
-                    .take(REVIEW_PAGE_SIZE)
-                {
-                    let category = s.t(conflict_category_key(&item.kind));
-                    let item_title = s.lang.fmt(
-                        "cloudSyncE2ee.conflictItem",
-                        &[
-                            ("index", (index + 1).to_string()),
-                            ("category", category.to_string()),
-                        ],
-                    );
-                    let reason_text = s.t(conflict_reason_key(&item.reason));
-                    let chosen = ext.review_choices.get(&item.id).copied();
-                    let local_time =
-                        conflict_time_display(s.lang, item, ExternalChoice::Local, tz.clone());
-                    let remote_time =
-                        conflict_time_display(s.lang, item, ExternalChoice::Remote, tz.clone());
-                    let side_button =
-                        |prefix: &'static str, side: ExternalChoice, label_key: &'static str| {
-                            let active = chosen == Some(side);
-                            let item_id = item.id.clone();
-                            row()
-                                .id((prefix, index))
-                                .flex_1()
-                                .min_w_0()
-                                .min_h(dp(34.))
-                                .px(dp(10.))
-                                .py(dp(6.))
-                                .gap(dp(8.))
-                                .rounded(radius::inner(radius::CARD, 20.))
-                                .bg(if active { p.subtle } else { p.bg })
-                                .border_1()
-                                .border_color(if active { p.accent() } else { p.line })
-                                .when_else(
-                                    interactive,
-                                    |d| {
-                                        d.cursor_pointer()
-                                            .hover(move |d| {
-                                                d.bg(if active { p.subtle } else { p.hover })
-                                            })
-                                            .active(move |d| d.bg(p.pressed_bg()))
-                                            .on_press(s.click(cx, move |s, _, cx| {
-                                                if s.settings.cloud.external.op_busy {
-                                                    return;
-                                                }
-                                                let _ = s
-                                                    .settings
-                                                    .cloud
-                                                    .external
-                                                    .set_item_choice(&item_id, side);
-                                                let allowed =
-                                                    s.settings.cloud.external.review_can_submit();
-                                                s.dialog_options(REVIEW_WIDTH, false, allowed);
-                                                cx.notify();
-                                            }))
-                                    },
-                                    |d| d.cursor_default().opacity(0.45),
-                                )
-                                .child(p.check(active))
-                                .child(paragraph(s.t(label_key), 12.5, p.text).flex_1())
-                        };
-
-                    let meta_block = if item.sensitive {
-                        col()
-                            .gap(dp(3.))
-                            .child(paragraph(s.t("desktop.extSyncTimeUnknown"), 12., p.muted))
-                            .child(paragraph(s.t("desktop.extSyncSensitiveRisk"), 12., p.red))
-                    } else {
-                        col()
                             .gap(dp(2.))
-                            .child(p.tabular(paragraph(local_time, 12., p.muted)))
-                            .child(p.tabular(paragraph(remote_time, 12., p.muted)))
-                    };
-
-                    body = body.child(
-                        col()
-                            .p(dp(12.))
-                            .gap(dp(8.))
-                            .rounded(radius::inner(radius::DIALOG, 20.))
-                            .bg(p.surface)
                             .child(
-                                row()
-                                    .justify_between()
-                                    .gap(dp(8.))
-                                    .items_start()
-                                    .child(
-                                        paragraph(item_title, 13., p.ink)
-                                            .font_weight(FontWeight::SEMIBOLD)
-                                            .flex_1()
-                                            .min_w_0(),
-                                    )
-                                    .when(item.sensitive, |d| {
-                                        d.child(
-                                            p.badge(s.t("desktop.extSyncSensitiveBadge"))
-                                                .bg(p.red.opacity(0.10))
-                                                .text_color(p.red),
-                                        )
-                                    }),
+                                paragraph(s.t(title_key), 13.5, p.ink)
+                                    .font_weight(FontWeight::MEDIUM),
                             )
-                            .child(paragraph(reason_text, 12., p.secondary))
-                            .child(meta_block)
-                            .child(
-                                row()
-                                    .gap(dp(8.))
-                                    .child(side_button(
-                                        "ext-sync-item-local",
-                                        ExternalChoice::Local,
-                                        "desktop.extSyncChoiceShortLocal",
-                                    ))
-                                    .child(side_button(
-                                        "ext-sync-item-remote",
-                                        ExternalChoice::Remote,
-                                        "desktop.extSyncChoiceShortRemote",
-                                    )),
-                            ),
-                    );
-                }
-
-                if total > REVIEW_PAGE_SIZE {
-                    let pages = total.div_ceil(REVIEW_PAGE_SIZE);
-                    let page_btn = |id: &'static str, target: usize, enabled: bool| {
-                        p.button(id, s.t(id)).min_w(dp(96.)).when_else(
-                            enabled && interactive,
-                            |d| {
-                                d.on_press(s.click(cx, move |s, _, cx| {
-                                    s.settings.cloud.external.review_page = target;
-                                    cx.notify();
-                                }))
-                            },
-                            |d| d.opacity(0.35).cursor_default(),
-                        )
-                    };
-                    body = body.child(
-                        row()
-                            .gap(dp(10.))
-                            .justify_center()
-                            .child(page_btn(
-                                "cloudSyncE2ee.previous",
-                                page.saturating_sub(1),
-                                page > 0,
-                            ))
-                            .child(
-                                p.numeric(format!("{} / {pages}", page + 1), 13., p.text)
-                                    .min_w(dp(56.))
-                                    .justify_center()
-                                    .flex_shrink_0(),
-                            )
-                            .child(page_btn(
-                                "cloudSyncE2ee.next",
-                                (page + 1).min(pages.saturating_sub(1)),
-                                page + 1 < pages,
-                            )),
-                    );
-                }
-            }
-
-            let check_key = if conflicts.is_empty() {
-                "desktop.extSyncReviewNoConflictsCheck"
-            } else {
-                "desktop.extSyncReviewItemsCheck"
+                            .child(paragraph(s.t(desc_key), 12., p.secondary)),
+                    )
+                    .on_press(s.click(cx, move |s, _, cx| {
+                        if s.settings.cloud.external.op_busy {
+                            return;
+                        }
+                        s.settings.cloud.external.review_choice = Some(choice);
+                        let allowed = s.settings.cloud.external.review_checked
+                            && s.settings.cloud.external.review_choice.is_some();
+                        s.dialog_options(560., false, allowed);
+                        cx.notify();
+                    }))
             };
-            body.child(crate::motion::Disclosure {
-                id: "ext-sync-review-stale".into(),
-                body: stale.then(|| {
-                    div()
-                        .w_full()
-                        .px(dp(12.))
-                        .py(dp(8.))
-                        .rounded(radius::inner(radius::DIALOG, 20.))
-                        .bg(p.red.opacity(0.08))
-                        .child(paragraph(
-                            s.t("desktop.extSyncReviewStaleHint"),
+            col()
+                .gap(dp(10.))
+                .flex_shrink_0()
+                .child(option_row(
+                    "ext-sync-choice-local",
+                    ExternalChoice::Local,
+                    "desktop.extSyncChoiceLocal",
+                    "desktop.extSyncChoiceLocalDesc",
+                ))
+                .child(option_row(
+                    "ext-sync-choice-remote",
+                    ExternalChoice::Remote,
+                    "desktop.extSyncChoiceRemote",
+                    "desktop.extSyncChoiceRemoteDesc",
+                ))
+                .child(crate::motion::Disclosure {
+                    id: "ext-sync-review-stale".into(),
+                    body: stale.then(|| {
+                        div().child(paragraph(
+                            s.t("desktop.extSyncErrStaleReview"),
                             12.5,
                             p.red,
                         ))
-                }),
-            })
-            .child(
-                row()
-                    .id("ext-sync-review-check")
-                    .p(dp(12.))
-                    .gap(dp(12.))
-                    .rounded(radius::inner(radius::DIALOG, 20.))
-                    .when_else(
-                        interactive,
-                        |d| {
-                            d.cursor_pointer()
-                                .hover(move |d| d.bg(p.card))
-                                .active(move |d| d.bg(p.pressed_bg()))
-                                .on_press(s.click(cx, |s, _, cx| {
-                                    if s.settings.cloud.external.op_busy
-                                        || s.settings.cloud.external.review_stale
-                                    {
-                                        return;
-                                    }
-                                    s.settings.cloud.external.review_checked =
-                                        !s.settings.cloud.external.review_checked;
-                                    let allowed = s.settings.cloud.external.review_can_submit();
-                                    s.dialog_options(REVIEW_WIDTH, false, allowed);
-                                    cx.notify();
-                                }))
-                        },
-                        |d| d.cursor_default().opacity(0.45),
-                    )
-                    .child(p.check(checked))
-                    .child(paragraph(s.t(check_key), 13., p.text).flex_1()),
-            )
+                    }),
+                })
+                .child(
+                    row()
+                        .id("ext-sync-review-check")
+                        .p(dp(12.))
+                        .gap(dp(12.))
+                        .rounded(radius::inner(radius::DIALOG, 20.))
+                        .cursor_pointer()
+                        .hover(move |d| d.bg(p.card))
+                        .active(move |d| d.bg(p.active))
+                        .child(p.check(checked))
+                        .child(paragraph(s.t("desktop.extSyncReviewCheck"), 13., p.text).flex_1())
+                        .on_press(s.click(cx, |s, _, cx| {
+                            if s.settings.cloud.external.op_busy {
+                                return;
+                            }
+                            s.settings.cloud.external.review_checked =
+                                !s.settings.cloud.external.review_checked;
+                            let allowed = s.settings.cloud.external.review_checked
+                                && s.settings.cloud.external.review_choice.is_some();
+                            s.dialog_options(560., false, allowed);
+                            cx.notify();
+                        })),
+                )
         });
         self.dialog_dismiss_label(self.t("common.cancel"));
-        self.dialog_options(REVIEW_WIDTH, false, false);
+        self.dialog_options(560., false, false);
     }
 
     fn open_external_pause(&mut self, w: &mut Window, cx: &mut Context<Self>) {
@@ -1969,15 +1406,11 @@ impl Workspace {
             card = card.child(status_box);
 
             let review_token = status.review.clone();
-            let review_conflicts = status.conflicts.clone();
             let review_notice = review_token.as_ref().map(|_| {
-                let message = if status.locked {
-                    self.t("desktop.extSyncReviewLockedHint")
-                } else if status.conflicts.is_empty() {
-                    self.t("desktop.extSyncReviewBanner")
+                let text = if status.locked {
+                    "desktop.extSyncReviewLockedHint"
                 } else {
-                    self.lang
-                        .count("desktop.extSyncReviewBannerCount", status.conflicts.len())
+                    "desktop.extSyncReviewBanner"
                 };
                 div()
                     .w_full()
@@ -1985,7 +1418,7 @@ impl Workspace {
                     .py(dp(10.))
                     .rounded(radius::inner(radius::CARD, 16.))
                     .bg(p.subtle)
-                    .child(paragraph(message, 12.5, p.ink))
+                    .child(paragraph(self.t(text), 12.5, p.ink))
             });
             card = card.child(crate::motion::Disclosure {
                 id: "ext-sync-review-notice".into(),
@@ -2003,7 +1436,7 @@ impl Workspace {
                     actions.can_review,
                     |d| {
                         d.on_press(self.click(cx, move |s, w, cx| {
-                            s.open_external_review(token.clone(), review_conflicts.clone(), w, cx)
+                            s.open_external_review(token.clone(), w, cx)
                         }))
                     },
                     |d| d.cursor_default().opacity(0.45),
@@ -2229,14 +1662,7 @@ impl Workspace {
 
 #[cfg(test)]
 mod tests {
-    use super::{
-        BTreeMap, External, ExternalChoice, ExternalConflict, ExternalStateKind,
-        ExternalSyncProvider, ExternalSyncStatus, Language, REVIEW_PAGE_SIZE, Status, SyncState,
-        ValidationError, build_external_config, can_configure_external, conflict_category_key,
-        conflict_counts, conflict_reason_key, conflict_time_display, external_actions,
-        external_error_key, format_conflict_time_in_tz, is_official_active, review_matches,
-        validate_passwords, validate_resolve_choices,
-    };
+    use super::{Status, External, ExternalChoice, ExternalStateKind, ExternalSyncProvider, ExternalSyncStatus, SyncState, ValidationError, build_external_config, can_configure_external, external_actions, external_error_key, is_official_active, validate_passwords};
     use openless_core::cloud_sync_e2ee::{AuthState, DEFAULT_SYNC_SERVICE_ORIGIN, KeyState};
 
     fn official_status() -> Status {
@@ -2601,7 +2027,6 @@ mod tests {
             error: None,
             review: Some("rev-token".into()),
             revision: Some("1".into()),
-            conflicts: Vec::new(),
         };
         let a = external_actions(&locked_review, false, false);
         assert_eq!(a.state, ExternalStateKind::Locked);
@@ -2630,7 +2055,6 @@ mod tests {
             error: None,
             review: None,
             revision: None,
-            conflicts: Vec::new(),
         };
         assert!(external_actions(&paused, false, false).can_resume);
         assert!(!external_actions(&paused, true, false).can_resume);
@@ -2692,256 +2116,5 @@ mod tests {
             external_error_key("stale_review"),
             Some("desktop.extSyncErrStaleReview")
         );
-    }
-
-    fn conflict(id: &str, kind: &str, reason: &str, sensitive: bool) -> ExternalConflict {
-        ExternalConflict {
-            id: id.into(),
-            kind: kind.into(),
-            reason: reason.into(),
-            sensitive,
-            local_ms: Some(1_709_164_800_000),
-            remote_ms: Some(1_709_251_200_000),
-        }
-    }
-
-    #[test]
-    fn per_item_conflict_mixed_bulk_fill_pagination_and_incomplete_guard() {
-        let items: Vec<ExternalConflict> = (0..12)
-            .map(|i| {
-                conflict(
-                    &format!("opaque-id-{i}"),
-                    if i % 2 == 0 {
-                        "dictionary"
-                    } else {
-                        "provider_credentials"
-                    },
-                    if i % 3 == 0 {
-                        "both_modified"
-                    } else if i % 3 == 1 {
-                        "delete_modify"
-                    } else {
-                        "no_common_baseline"
-                    },
-                    i % 2 == 1,
-                )
-            })
-            .collect();
-
-        let mut ext = External::default();
-        ext.begin_review("tok-1".into(), items.clone());
-        assert!(!ext.review_complete());
-        assert!(!ext.review_can_submit());
-        assert_eq!(conflict_counts(&items, &ext.review_choices), (0, 0, 0));
-
-        // Partial selection blocks submit.
-        assert!(ext.set_item_choice("opaque-id-0", ExternalChoice::Local));
-        ext.review_checked = true;
-        assert!(!ext.review_complete());
-        assert!(!ext.review_can_submit());
-        assert_eq!(
-            validate_resolve_choices(&items, &ext.review_choices),
-            Err("sync_conflict_choice_required")
-        );
-
-        // Bulk fill populates all pages and clears confirmation checkbox.
-        assert!(ext.fill_all_choices(ExternalChoice::Remote));
-        assert!(!ext.review_checked);
-        assert!(ext.review_complete());
-        assert!(!ext.review_can_submit());
-        assert_eq!(conflict_counts(&items, &ext.review_choices), (12, 0, 12));
-
-        // Single-item override across pages produces mixed choices and resets checkbox.
-        ext.review_checked = true;
-        ext.review_page = 99;
-        assert_eq!(ext.clamped_review_page(), (12usize).div_ceil(REVIEW_PAGE_SIZE) - 1);
-        assert!(ext.set_item_choice("opaque-id-11", ExternalChoice::Local));
-        assert!(!ext.review_checked);
-        assert_eq!(conflict_counts(&items, &ext.review_choices), (12, 1, 11));
-        assert_eq!(validate_resolve_choices(&items, &ext.review_choices), Ok(()));
-        ext.review_checked = true;
-        assert!(ext.review_can_submit());
-
-        // Unknown choice IDs are rejected as stale.
-        assert!(!ext.set_item_choice("unknown-id", ExternalChoice::Local));
-        let mut tampered = BTreeMap::new();
-        tampered.insert("unknown-id".into(), ExternalChoice::Local);
-        assert_eq!(
-            validate_resolve_choices(&items, &tampered),
-            Err("stale_review")
-        );
-    }
-
-    #[test]
-    fn stale_review_clears_choices_and_no_conflict_mode_stays_separate() {
-        let items = vec![
-            conflict("opaque-a", "dictionary", "both_modified", false),
-            conflict("opaque-b", "history", "delete_modify", true),
-        ];
-        let mut ext = External::default();
-        ext.begin_review("tok-live".into(), items.clone());
-        assert!(ext.fill_all_choices(ExternalChoice::Local));
-        ext.review_checked = true;
-        ext.review_page = 1;
-
-        let live = ExternalSyncStatus {
-            provider: Some(ExternalSyncProvider::S3),
-            enabled: true,
-            busy: false,
-            locked: false,
-            remembered: false,
-            last_success: None,
-            error: None,
-            review: Some("tok-live".into()),
-            revision: Some("rev-1".into()),
-            conflicts: items.clone(),
-        };
-        assert!(review_matches(&live, "tok-live", &items));
-
-        let mut locked = live.clone();
-        locked.locked = true;
-        assert!(!review_matches(&locked, "tok-live", &items));
-
-        let mut token_changed = live.clone();
-        token_changed.review = Some("tok-new".into());
-        assert!(!review_matches(&token_changed, "tok-live", &items));
-
-        let mut conflict_changed = live;
-        conflict_changed.conflicts.pop();
-        assert!(!review_matches(&conflict_changed, "tok-live", &items));
-
-        ext.invalidate_review();
-        assert!(ext.review_stale);
-        assert!(ext.review_choices.is_empty());
-        assert_eq!(ext.review_choice, None);
-        assert!(!ext.review_checked);
-        assert_eq!(ext.review_page, 0);
-        assert!(!ext.review_can_submit());
-
-        // No-conflict initial confirmation mode rejects resolve-items and requires explicit side + check.
-        assert_eq!(validate_resolve_choices(&[], &BTreeMap::new()), Err("stale_review"));
-        ext.begin_review("tok-empty".into(), Vec::new());
-        assert!(!ext.review_complete());
-        assert!(!ext.review_can_submit());
-        ext.review_choice = Some(ExternalChoice::Remote);
-        assert!(ext.review_complete());
-        assert!(!ext.review_can_submit());
-        ext.review_checked = true;
-        assert!(ext.review_can_submit());
-
-        // Duplicate or empty conflict IDs fail closed immediately.
-        ext.begin_review(
-            "tok-dup".into(),
-            vec![
-                conflict("same", "dictionary", "both_modified", false),
-                conflict("same", "dictionary", "both_modified", false),
-            ],
-        );
-        assert!(ext.review_stale);
-        assert!(!ext.review_can_submit());
-    }
-
-    #[test]
-    fn sensitive_redaction_allowlists_and_timestamp_boundaries() {
-        let lang = Language::new("en");
-        let sensitive = conflict("secret-opaque-id-999", "provider_credentials", "unknown_raw", true);
-        assert_eq!(
-            conflict_category_key("provider_credentials"),
-            "cloudSyncE2ee.categories.provider_credentials"
-        );
-        assert_eq!(
-            conflict_category_key("raw_unlisted_kind"),
-            "cloudSyncE2ee.categories.other"
-        );
-        assert_eq!(
-            conflict_reason_key("both_modified"),
-            "cloudSyncE2ee.conflictReasons.both_modified"
-        );
-        assert_eq!(
-            conflict_reason_key("delete_modify"),
-            "cloudSyncE2ee.conflictReasons.delete_modify"
-        );
-        assert_eq!(
-            conflict_reason_key("no_common_baseline"),
-            "cloudSyncE2ee.conflictReasons.no_common_baseline"
-        );
-        assert_eq!(
-            conflict_reason_key("secret_reason_detail"),
-            "cloudSyncE2ee.conflictReasons.other"
-        );
-
-        let utc = jiff::tz::TimeZone::UTC;
-        let sens_local = conflict_time_display(lang, &sensitive, ExternalChoice::Local, utc.clone());
-        let sens_remote = conflict_time_display(lang, &sensitive, ExternalChoice::Remote, utc.clone());
-        assert_eq!(sens_local, lang.t("desktop.extSyncTimeUnknown"));
-        assert_eq!(sens_remote, lang.t("desktop.extSyncTimeUnknown"));
-        assert!(!sens_local.contains("2024"));
-        assert!(!sens_local.contains("secret-opaque-id-999"));
-
-        // Leap day, cross-day in local timezone, DST transition, and invalid epochs.
-        let leap_ms = jiff::Timestamp::from_millisecond(1_709_164_800_000)
-            .unwrap()
-            .as_millisecond();
-        assert_eq!(
-            format_conflict_time_in_tz(Some(leap_ms), utc.clone()),
-            Some("2024-02-29 00:00".into())
-        );
-        let tokyo = jiff::tz::TimeZone::get("Asia/Tokyo").unwrap();
-        assert_eq!(
-            format_conflict_time_in_tz(Some(leap_ms - 60_000), tokyo),
-            Some("2024-02-29 08:59".into())
-        );
-        let ny = jiff::tz::TimeZone::get("America/New_York").unwrap();
-        // 2024-03-10T06:59:00Z -> 01:59 EST; +2 min -> 03:01 EDT.
-        let pre_dst = "2024-03-10T06:59:00Z".parse::<jiff::Timestamp>().unwrap().as_millisecond();
-        assert_eq!(
-            format_conflict_time_in_tz(Some(pre_dst), ny.clone()),
-            Some("2024-03-10 01:59".into())
-        );
-        assert_eq!(
-            format_conflict_time_in_tz(Some(pre_dst + 120_000), ny),
-            Some("2024-03-10 03:01".into())
-        );
-        for invalid in [None, Some(0), Some(-1), Some(i64::MIN), Some(i64::MAX)] {
-            assert_eq!(format_conflict_time_in_tz(invalid, utc.clone()), None);
-        }
-
-        // Verify camelCase JSON contract matches Lead's Core schema.
-        let json = r#"{"id":"opaque-1","kind":"style_packs","reason":"delete_modify","sensitive":true,"localMs":1709164800000,"remoteMs":null}"#;
-        let decoded: ExternalConflict = serde_json::from_str(json).unwrap();
-        assert_eq!(decoded.id, "opaque-1");
-        assert_eq!(decoded.kind, "style_packs");
-        assert_eq!(decoded.reason, "delete_modify");
-        assert!(decoded.sensitive);
-        assert_eq!(decoded.local_ms, Some(1_709_164_800_000));
-        assert_eq!(decoded.remote_ms, None);
-
-        // Verify all new extSync keys exist in every desktop locale.
-        for (code, _) in crate::locale::LANGUAGES {
-            let l = Language::new(code);
-            for key in [
-                "desktop.extSyncReviewBannerCount",
-                "desktop.extSyncReviewItemsDesc",
-                "desktop.extSyncReviewNoConflictsDesc",
-                "desktop.extSyncFillAllLocal",
-                "desktop.extSyncFillAllRemote",
-                "desktop.extSyncSelectionSummary",
-                "desktop.extSyncRemainingHint",
-                "desktop.extSyncAllSelectedHint",
-                "desktop.extSyncTimeLocal",
-                "desktop.extSyncTimeRemote",
-                "desktop.extSyncTimeUnknown",
-                "desktop.extSyncSensitiveBadge",
-                "desktop.extSyncSensitiveRisk",
-                "desktop.extSyncChoiceShortLocal",
-                "desktop.extSyncChoiceShortRemote",
-                "desktop.extSyncReviewItemsCheck",
-                "desktop.extSyncReviewNoConflictsCheck",
-                "desktop.extSyncErrChoicesRequired",
-                "desktop.extSyncReviewStaleHint",
-            ] {
-                assert!(l.find(key).is_some(), "missing {key} for {code}");
-            }
-        }
     }
 }

@@ -142,22 +142,6 @@ pub fn run() {
 
         let view = cx.new(|cx| Workspace::new(desktop.clone(), cx));
 
-        view.update(cx, |ws, cx| {
-            ws.page = crate::shell::Page::Guide;
-            ws.defer_platform_start = true;
-            ws.settings_event(
-                &BackendEventKind::HotkeyStatusChanged(HotkeyStatus {
-                    state: HotkeyStatusState::Failed,
-                    adapter: HotkeyAdapterKind::MacEventTap,
-                    message: Some("Accessibility permission required".into()),
-                    last_error: None,
-                }), cx,
-            );
-            assert_eq!(ws.unread_notifications, 0);
-            ws.page = crate::shell::Page::Overview;
-            ws.defer_platform_start = false;
-        });
-
         // 1. Exact startup crash path: HotkeyStatusChanged(Failed) pushes a notification
         //    from inside Workspace::settings_event while Workspace is leased.
         view.update(cx, |ws, cx| {

@@ -434,10 +434,6 @@ impl CoreHost {
                                 accumulators.remove(&session_id);
                             }
                         }
-                        openless_core::BackendEventKind::CloudSyncRestoreCompleted(receipt)
-                            if receipt.account_id.starts_with("external-v1:") => {
-                            broker_for_events.emit_event("externalSyncRestored", json!({}));
-                        }
                         openless_core::BackendEventKind::CloudSyncStateChanged(_) => {
                             broker_for_events.emit_event("cloudSyncStateChanged", json!({}));
                         }
@@ -646,10 +642,6 @@ impl CoreHost {
                 self.account_sync
                     .inspect_quarantined_sync_recovery(args)
                     .await
-            }
-            "cloudSyncExternalForeground" => {
-                self.backend.cloud_sync_external_foreground();
-                Ok(Value::Null)
             }
             "cloudSyncExternalStatus" => self.account_sync.external_sync_status(),
             "cloudSyncExternalConfigure" => self.account_sync.external_sync_configure(args).await,

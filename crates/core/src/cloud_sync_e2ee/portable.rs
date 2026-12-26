@@ -13,9 +13,7 @@ use zeroize::{Zeroize, Zeroizing};
 mod edits;
 pub(crate) use edits::LocalEdits;
 mod reconcile;
-#[cfg(test)]
-use reconcile::merge;
-pub(crate) use reconcile::{plan, Decision, Plan};
+pub(crate) use reconcile::merge;
 #[cfg(test)]
 mod tests;
 
