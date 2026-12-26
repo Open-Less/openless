@@ -41,7 +41,22 @@ for (const raw of pinyinSyllables()) {
   }
 }
 console.log('PASS syllable/group combinations:', checks);
-const { NativePinyin } = load('NativePinyin.ts');
+const { NativePinyin, selectionRows, spellingRows } = load('NativePinyin.ts');
+{
+  const raw = 'wozhuzaixian';
+  const lead = { text: '握住在线', consume_end: raw.length };
+  const split = { text: '我住在西安', consume_end: raw.length };
+  const prefix = { text: '我住', consume_end: 5 };
+  const partial = { text: '我住在西岸', consume_end: raw.length - 1 };
+  const mixed = { text: '我住在西A', consume_end: raw.length };
+  const rows = selectionRows(raw, [lead, partial, mixed, split, prefix], complete);
+  assert.deepEqual(rows, [lead, split, prefix, partial, mixed]);
+  assert.equal(rows[1], split);
+  assert.equal(rows[2], prefix);
+  assert.deepEqual(spellingRows(raw, [split, prefix], r => r.text, complete), [prefix, split]);
+  const explicit = [partial, split, prefix];
+  assert.deepEqual(selectionRows("wozhuzai'xi'an", explicit, complete), explicit);
+}
 async function exercise() {
   let groups = [];
   const calls = [];

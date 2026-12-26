@@ -134,6 +134,18 @@ export function spellingRows<T>(raw: string, rows: T[], text: (row: T) => string
   // not one slot per key in the whole input (ni+h, xian+zh).
   const pending = parts.length > 1 && /^(?:[bpmfdtnlgkhjqxrzcsyw]|zh|ch|sh)$/.test(parts[parts.length - 1]);
   const expected = syllable ? 1 : (pending || parts.every(complete)) ? parts.length : raw.length;
+  // The displayed final syllable may also represent two readings (xi + an).
+  const last = parts[parts.length - 1];
+  let splitTail = false;
+  if (consume && parts.length >= 3 && !pending && parts.every(complete)) {
+    for (let i = 1; i < last.length; i++) {
+      if (complete(last.slice(0, i)) && complete(last.slice(i))) {
+        splitTail = true;
+        break;
+      }
+    }
+  }
+  const alternate: T[] = [];
   const primary: T[] = [];
   const secondary: T[] = [];
   for (const row of rows) {
@@ -141,7 +153,11 @@ export function spellingRows<T>(raw: string, rows: T[], text: (row: T) => string
     if (single && size !== 1) continue;
     // Even a pure initials query cannot justify more Han characters than keys.
     if (size > raw.length && /^[\u3400-\u9fff]+$/.test(text(row))) continue;
-    if (size > expected) secondary.push(row);
+    if (splitTail && size === expected + 1 && consume && consume(row) === raw.length &&
+      /^[\u3400-\u9fff]+$/.test(text(row))) {
+      primary.push(row);
+      alternate.push(row);
+    } else if (size > expected) secondary.push(row);
     else primary.push(row);
   }
   const ranked = primary.concat(secondary);
@@ -190,7 +206,8 @@ export function spellingRows<T>(raw: string, rows: T[], text: (row: T) => string
   if (exact || single) return ranked;
   const counts = displayRun(raw, complete).split(' ').filter((part: string): boolean => !!(part));
   if (counts.length < 2) return ranked;
-  const spans = ranked.filter((row: T): boolean => (!consume || consume(row) === raw.length) &&
+  // Only compare readings that can be scored against the displayed split.
+  const spans = ranked.filter((row: T): boolean => !alternate.includes(row) && (!consume || consume(row) === raw.length) &&
     Array.from(text(row)).length >= 2);
   if (spans.length < 2) return ranked;
   const whole = wordPriors.get(raw);
