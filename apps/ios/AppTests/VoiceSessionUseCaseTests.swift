@@ -1935,4 +1935,208 @@ nonisolated struct VoiceSessionUseCaseTests {
     #expect(switchedContext.insertedTexts.isEmpty)
     #expect(try host.drainPendingColdVoiceRecords().map(\.finalText) == ["本地转写结果"])
   }
+
+  @Test @MainActor
+  func suspensionCancelsOnlyUnissuedPolishRetries() async throws {
+    @MainActor
+    final class SuspendingURLOpener: KeyboardVoiceURLOpening {
+      var openedURLs: [URL] = []
+      var onOpen: (@MainActor () -> Void)?
+      func openVoiceURL(_ url: URL) async -> Bool {
+        openedURLs.append(url)
+        onOpen?()
+        return true
+      }
+    }
+
+    let suite = "openless-retry-probe-\(UUID().uuidString)"
+    let dir = FileManager.default.temporaryDirectory.appendingPathComponent(suite)
+    let defaults = try #require(UserDefaults(suiteName: suite))
+    defer {
+      defaults.removePersistentDomain(forName: suite)
+      try? FileManager.default.removeItem(at: dir)
+    }
+    let host = try Mailbox(url: dir.appendingPathComponent("mailbox.sqlite3"))
+    let keyboard = try Mailbox(url: host.databaseURL)
+    let context = RecordingMockKeyboardContext(
+      documentIdentifier: "doc-probe-1",
+      hostBundleHint: "com.tencent.xin",
+      trackContext: true
+    )
+    let liveness = ToggleableMockLiveness()
+    let opener = SuspendingURLOpener()
+    let coordinator = KeyboardVoiceCoordinator(
+      mailboxProvider: { keyboard },
+      livenessProvider: { liveness },
+      appGroupIdentifierProvider: { nil },
+      defaults: defaults
+    )
+    coordinator.contextProvider = context
+    coordinator.urlOpener = opener
+    coordinator.activate()
+    defer { coordinator.deactivate() }
+
+    let target = context.currentInputTarget(includeHostBundle: true)
+    let draftIntent = KeyboardVoiceIntent(mode: .dictation, stylePackID: "coding", inputTarget: target)
+    let draft = InsertionRequest(
+      sessionID: draftIntent.sessionID,
+      text: "raw probe draft",
+      rawText: "raw probe draft",
+      target: target,
+      retryIntent: draftIntent
+    )
+    try host.storeInsertion(draft)
+    #expect(coordinator.tryDeliverPendingInsertions())
+    #expect(coordinator.phase == .polishFailed(draft))
+
+    // Start a new recording before the old retry probe returns.
+    liveness.onProbe = { [weak coordinator, weak liveness] in
+      liveness?.onProbe = nil
+      await MainActor.run {
+        #expect(coordinator?.phase == .processing)
+        coordinator?.prepareForExtensionSuspension()
+        #expect(coordinator?.phase == .idle)
+        coordinator?.activate()
+        #expect(coordinator?.phase == .polishFailed(draft))
+      }
+      await coordinator?.startVoice()
+    }
+    await coordinator.retryPolish()
+    let start = try #require(try host.consumeCommand())
+    #expect(start.action == .startPiP)
+    #expect(try host.consumeCommand() == nil)
+    #expect(coordinator.phase == .preparing)
+    #expect(coordinator.activeChannel == .pipHost)
+    await coordinator.cancelVoice()
+    #expect(try host.consumeCommand()?.action == .cancel)
+    #expect(coordinator.phase == .polishFailed(draft))
+
+    liveness.onProbe = { [weak coordinator] in await coordinator?.deactivate() }
+    await coordinator.retryPolish()
+    #expect(coordinator.phase == .idle)
+    #expect(coordinator.activeChannel == .none)
+    #expect(try host.consumeCommand() == nil)
+    liveness.onProbe = nil
+    coordinator.activate()
+    #expect(coordinator.phase == .polishFailed(draft))
+
+    await coordinator.retryPolish()
+    #expect(coordinator.phase == .processing)
+    #expect(coordinator.activeChannel == .pipHost)
+    let issuedHotCmd = try #require(try host.consumeCommand())
+    #expect(issuedHotCmd.action == .retryPolish)
+
+    coordinator.prepareForExtensionSuspension()
+    coordinator.deactivate()
+    #expect(coordinator.phase == .processing)
+    #expect(coordinator.activeChannel == .pipHost)
+
+    try host.storeInsertion(
+      InsertionRequest(
+        sessionID: issuedHotCmd.sessionID,
+        text: "Polished hot resume.",
+        rawText: draft.rawText,
+        target: draft.target
+      ),
+      replacing: draft.id
+    )
+    coordinator.activate()
+    #expect(context.insertedTexts == ["Polished hot resume."])
+    #expect(coordinator.phase == .idle)
+
+    // Cold-launch retry command remains intact when `openVoiceURL` triggers suspension/deactivation.
+    let draft2Intent = KeyboardVoiceIntent(mode: .dictation, stylePackID: "coding", inputTarget: target)
+    let draft2 = InsertionRequest(
+      sessionID: draft2Intent.sessionID,
+      text: "raw cold draft",
+      rawText: "raw cold draft",
+      target: target,
+      retryIntent: draft2Intent
+    )
+    try host.storeInsertion(draft2)
+    #expect(coordinator.tryDeliverPendingInsertions())
+    #expect(coordinator.phase == .polishFailed(draft2))
+
+    liveness.isHot = false
+    opener.onOpen = { [weak coordinator] in
+      coordinator?.prepareForExtensionSuspension()
+      coordinator?.deactivate()
+    }
+    await coordinator.retryPolish()
+    #expect(coordinator.phase == .processing)
+    #expect(coordinator.activeChannel == .coldHostLaunch)
+    let openedURL = try #require(opener.openedURLs.last)
+    let deepLink = try #require(VoiceStartDeepLink.parse(openedURL))
+    let issuedColdCmd = try #require(try host.consumeColdLaunchCommand(sessionID: deepLink.sessionID))
+    #expect(issuedColdCmd.action == .retryPolish)
+
+    try host.storeInsertion(
+      InsertionRequest(
+        sessionID: issuedColdCmd.sessionID,
+        text: "Polished cold resume.",
+        rawText: draft2.rawText,
+        target: draft2.target
+      ),
+      replacing: draft2.id
+    )
+    coordinator.activate()
+    #expect(context.insertedTexts.last == "Polished cold resume.")
+    #expect(coordinator.phase == .idle)
+  }
+
+  @Test @MainActor
+  func suspendedRetryLosesAnonymousContextProof() async throws {
+    let suite = "openless-retry-context-" + UUID().uuidString
+    let dir = FileManager.default.temporaryDirectory.appendingPathComponent(suite)
+    let defaults = try #require(UserDefaults(suiteName: suite))
+    defer {
+      defaults.removePersistentDomain(forName: suite)
+      try? FileManager.default.removeItem(at: dir)
+    }
+    let host = try Mailbox(url: dir.appendingPathComponent("mailbox.sqlite3"))
+    let keyboard = try Mailbox(url: host.databaseURL)
+    let context = RecordingMockKeyboardContext(documentIdentifier: "", hostBundleHint: nil, trackContext: true)
+    context.beforeHashOverride = InputTarget.contextHash("Context only: ")
+    context.afterHashOverride = ""
+    let liveness = ToggleableMockLiveness()
+    let coordinator = KeyboardVoiceCoordinator(
+      mailboxProvider: { keyboard },
+      livenessProvider: { liveness },
+      appGroupIdentifierProvider: { nil },
+      defaults: defaults
+    )
+    coordinator.contextProvider = context
+    coordinator.activate()
+    defer { coordinator.deactivate() }
+
+    await coordinator.startVoice()
+    let start = try #require(try host.consumeCommand())
+    let draft = InsertionRequest(
+      sessionID: start.sessionID,
+      text: "ctx draft",
+      rawText: "ctx draft",
+      target: start.intent.inputTarget,
+      retryIntent: start.intent
+    )
+    try host.storeInsertion(draft)
+    #expect(coordinator.tryDeliverPendingInsertions())
+    #expect(coordinator.phase == .polishFailed(draft))
+
+    liveness.onProbe = { [weak coordinator] in
+      await MainActor.run {
+        coordinator?.prepareForExtensionSuspension()
+        coordinator?.activate()
+      }
+    }
+    await coordinator.retryPolish()
+    #expect(try host.consumeCommand() == nil)
+    #expect(coordinator.phase == .idle)
+    try host.storeInsertion(InsertionRequest(
+      sessionID: UUID(),
+      text: "must not deliver",
+      target: draft.target
+    ))
+    #expect(!coordinator.tryDeliverPendingInsertions())
+    #expect(context.insertedTexts.isEmpty)
+  }
 }

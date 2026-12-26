@@ -232,7 +232,7 @@ final class KeyboardVoiceCoordinator: ObservableObject {
     suspendedRecoveryDraft = nil
     stopObservingDarwinNotifications()
     stopTimers()
-    if activeChannel == .none && phase == .preparing {
+    if activeChannel == .none && phase.isBusy {
       resetVoiceState(to: .idle)
     } else if activeChannel == .webView {
       abandonWebViewCapture()
@@ -240,42 +240,17 @@ final class KeyboardVoiceCoordinator: ObservableObject {
   }
 
   func deactivate() {
-    isSuspended = true
-    liveCaptureSessionID = nil
-    liveRecoverySessionID = nil
-    suspendedRecoveryDraft = nil
-    stopObservingDarwinNotifications()
-    stopTimers()
-    switch activeChannel {
-    case .webView:
-      abandonWebViewCapture()
-    case .pipHost:
-      // Keyboard disappeared while Host App was holding the microphone: immediately cancel
-      // the active recording so the mic is released and next keyboard open never jumps to Host.
-      if phase == .recording || phase == .preparing, let intent = activeIntent {
-        if let mailbox = mailboxProvider() {
-          let cancelCmd = VoiceIPCCommand(action: .cancel, intent: intent)
-          try? mailbox.writeCommand(cancelCmd)
-          postDarwin(.voiceCommand)
-        }
-        resetVoiceState(to: .idle)
-      }
-    case .coldHostLaunch:
-      // Keep `.preparing` intact while intentionally switching to Host App for cold wake;
-      // if already actively recording and keyboard is dismissed, cancel and release mic.
-      if phase == .recording, let intent = activeIntent {
-        if let mailbox = mailboxProvider() {
-          let cancelCmd = VoiceIPCCommand(action: .cancel, intent: intent)
-          try? mailbox.writeCommand(cancelCmd)
-          postDarwin(.voiceCommand)
-        }
-        resetVoiceState(to: .idle)
-      }
-    case .none:
-      if phase == .preparing {
-        resetVoiceState(to: .idle)
-      }
+    prepareForExtensionSuspension()
+    // A cold launch needs its pending command to wake the host. A disappearing
+    // keyboard must release an active host microphone, including PiP preparation.
+    guard activeChannel == .pipHost || activeChannel == .coldHostLaunch,
+          phase == .recording || (activeChannel == .pipHost && phase == .preparing),
+          let intent = activeIntent else { return }
+    if let mailbox = mailboxProvider() {
+      try? mailbox.writeCommand(VoiceIPCCommand(action: .cancel, intent: intent))
+      postDarwin(.voiceCommand)
     }
+    resetVoiceState(to: .idle)
   }
 
   func handleMemoryWarning() {
@@ -815,7 +790,8 @@ final class KeyboardVoiceCoordinator: ObservableObject {
     liveCaptureSessionID = intent.sessionID
     phase = .processing
     let state = await probeHost()
-    guard activeIntent?.sessionID == intent.sessionID, !isSuspended else { return }
+    guard activeIntent?.sessionID == intent.sessionID, !isSuspended,
+          activeChannel == .none, phase == .processing else { return }
     do {
       if case .alive = state {
         try mailbox.writeCommand(command)
