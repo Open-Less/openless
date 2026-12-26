@@ -11,6 +11,13 @@ pub(super) struct Microphone {
     pub(super) load_error: Option<SharedString>,
 }
 
+pub(super) fn permission_allows_device_list(permission: PermissionState) -> bool {
+    matches!(
+        permission,
+        PermissionState::Granted | PermissionState::Unsupported
+    ) || (cfg!(target_os = "linux") && permission == PermissionState::Unknown)
+}
+
 impl Workspace {
     pub fn load_devices(&mut self, cx: &mut Context<Self>) {
         self.settings.mic.generation += 1;
@@ -22,10 +29,7 @@ impl Workspace {
             async move {
                 let api = &core.services().platform;
                 let permission = api.microphone_permission().await?.microphone;
-                let devices = if matches!(
-                    permission,
-                    PermissionState::Granted | PermissionState::Unsupported
-                ) {
+                let devices = if permission_allows_device_list(permission) {
                     api.microphone_devices().await?
                 } else {
                     Vec::new()
@@ -59,10 +63,7 @@ impl Workspace {
     pub(super) fn microphone_row(&self, cx: &Context<Self>) -> Div {
         let p = self.p;
         let mic = &self.settings.mic;
-        let permitted = matches!(
-            mic.permission,
-            Some(PermissionState::Granted | PermissionState::Unsupported)
-        );
+        let permitted = mic.permission.is_some_and(permission_allows_device_list);
         let pending = mic.loading && mic.permission.is_none();
         let control = if permitted {
             let current = self.prefs.microphone_device_name.clone();

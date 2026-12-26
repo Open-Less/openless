@@ -36,10 +36,9 @@ impl Workspace {
         let v = &self.prefs;
         let mic = &self.settings.mic;
         let enabled = v.smart_microphone_enabled;
-        let permitted = matches!(
-            mic.permission,
-            Some(PermissionState::Granted | PermissionState::Unsupported)
-        );
+        let permitted = mic
+            .permission
+            .is_some_and(crate::settings::microphone::permission_allows_device_list);
         let preferred = (!v.microphone_device_name.trim().is_empty())
             .then_some(v.microphone_device_name.as_str());
         let participating = select_participating_devices(

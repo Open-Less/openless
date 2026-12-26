@@ -141,10 +141,6 @@
     "titleKey": "settings.advancedPages.smartMicrophoneTitle",
     "beta": true,
     "descriptionKey": "modal.advancedPages.smartMicrophone",
-    "platforms": [
-      "macos",
-      "windows"
-    ],
     "keywords": "smart microphone multi room switch auto select mic 智能麦克风 多房间 自动切换 选麦 收音"
   },
   {

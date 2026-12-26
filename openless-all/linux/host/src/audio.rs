@@ -199,6 +199,12 @@ impl AudioRecorder for LinuxCpalRecorder {
         &self,
         request: openless_core::CaptureStartRequest,
     ) -> Result<Box<dyn openless_core::PendingAudioCapture>, BackendError> {
+        if request.smart_microphone.enabled {
+            return Err(BackendError::new(
+                BackendErrorCode::Unsupported,
+                "early Linux single-mic capture is bypassed when Smart Microphone is enabled",
+            ));
+        }
         if !request.low_latency {
             return Err(BackendError::new(
                 BackendErrorCode::Unsupported,
@@ -220,6 +226,7 @@ impl AudioRecorder for LinuxCpalRecorder {
             .microphone_device_name
             .clone()
             .or_else(|| self.preferred_device_name.clone());
+        let smart_microphone = context.recording.smart_microphone.clone();
         let mute_during_recording = context.recording.mute_during_recording;
         let audio_processing = context.recording.audio_processing;
         let recordings_dir = self.recordings_dir.clone();
@@ -235,22 +242,49 @@ impl AudioRecorder for LinuxCpalRecorder {
                     let references = crate::dictation_references::Lease::start(session_id,
                         context.dictation_references_enabled && context.insertion.enabled
                             && context.output_target == openless_core::DictationOutputTarget::ForegroundApp);
-                    let recording = start_linux_recording(
-                        session_id,
-                        LinuxRecordingOptions {
-                            preferred_device_name,
-                            recordings_dir,
-                            require_archive,
-                            mute_during_recording,
-                            audio_processing,
-                            archive_processed,
-                            archive_raw,
-                            aec_reference_device_name,
-                        },
-                        consumer,
-                        progress,
-                        None,
-                    )?;
+                    let options = LinuxRecordingOptions {
+                        preferred_device_name: preferred_device_name.clone(),
+                        recordings_dir,
+                        require_archive,
+                        mute_during_recording,
+                        audio_processing,
+                        archive_processed,
+                        archive_raw,
+                        aec_reference_device_name,
+                    };
+                    let recording = if smart_microphone.enabled {
+                        match smart_mic::start_linux_smart_mic_recording(
+                            session_id,
+                            LinuxRecordingOptions {
+                                preferred_device_name: options.preferred_device_name.clone(),
+                                recordings_dir: options.recordings_dir.clone(),
+                                require_archive: options.require_archive,
+                                mute_during_recording: options.mute_during_recording,
+                                audio_processing: options.audio_processing,
+                                archive_processed: options.archive_processed,
+                                archive_raw: options.archive_raw,
+                                aec_reference_device_name: options.aec_reference_device_name.clone(),
+                            },
+                            smart_microphone,
+                            Arc::clone(&consumer),
+                            Arc::clone(&progress),
+                        )? {
+                            smart_mic::LinuxSmartMicStartOutcome::Started(recording) => recording,
+                            smart_mic::LinuxSmartMicStartOutcome::FallbackToStandard {
+                                total_count,
+                            } => {
+                                let _ = progress.publish(openless_core::RecordingEvent::SmartMic(
+                                    openless_core::SmartMicStatus::standard_fallback(
+                                        preferred_device_name,
+                                        total_count,
+                                    ),
+                                ));
+                                start_linux_recording(session_id, options, consumer, progress, None)?
+                            }
+                        }
+                    } else {
+                        start_linux_recording(session_id, options, consumer, progress, None)?
+                    };
                     Ok(Box::new(ReferenceRecording { recording: Some(recording), references }) as Box<dyn ActiveRecording>)
                 })
                 .await
@@ -263,7 +297,7 @@ impl AudioRecorder for LinuxCpalRecorder {
             }
             #[cfg(not(target_os = "linux"))]
             {
-                let _ = (session_id, preferred_device_name, consumer, progress);
+                let _ = (session_id, preferred_device_name, smart_microphone, consumer, progress);
                 Err(BackendError::new(
                     BackendErrorCode::Unsupported,
                     "Linux cpal recorder is unavailable on this target",
@@ -511,7 +545,8 @@ impl openless_core::PendingAudioCapture for LinuxPendingCapture {
                 .microphone_device_name
                 .clone()
                 .or_else(|| self.recorder.preferred_device_name.clone());
-            if self.device != preferred_device_name
+            if context.recording.smart_microphone.enabled
+                || self.device != preferred_device_name
                 || self.system_echo != context.recording.audio_processing.echo_cancellation_enabled
             {
                 let recorder = self.recorder.clone();
@@ -620,6 +655,8 @@ impl Drop for LinuxActiveRecording {
 
 #[cfg(any(target_os = "linux", test))]
 mod archive;
+#[cfg(target_os = "linux")]
+mod smart_mic;
 #[cfg(target_os = "linux")]
 use archive::LinuxRecordingArchive;
 

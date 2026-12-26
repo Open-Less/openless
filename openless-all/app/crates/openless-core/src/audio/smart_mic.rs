@@ -352,7 +352,7 @@ impl ChannelState {
 
     fn analyze_frame(&mut self, frame: &[f32; FRAME_SAMPLES]) -> FrameMetrics {
         // 1. Update 2 ms high-passed sub-frame envelopes for cross-channel echo lag.
-        for sub in frame.chunks_exact(SUB_ENV_SAMPLES) {
+        for sub in frame.as_chunks::<SUB_ENV_SAMPLES>().0 {
             let mut sum_sq = 0.0f32;
             for &x in sub {
                 let hp = x - self.hp_prev_in + 0.92 * self.hp_prev_out;
@@ -453,10 +453,13 @@ impl ChannelState {
         let mut flux = 0.0f32;
         if speech_power > 1e-10 {
             let inv_p = 1.0 / speech_power;
-            for idx in 0..104 {
-                let norm = speech_bin_powers[idx] * inv_p;
-                flux += (norm - self.prev_spectrum_norm[idx]).abs();
-                self.prev_spectrum_norm[idx] = norm;
+            for (&power, prev) in speech_bin_powers
+                .iter()
+                .zip(self.prev_spectrum_norm.iter_mut())
+            {
+                let norm = power * inv_p;
+                flux += (norm - *prev).abs();
+                *prev = norm;
             }
             flux *= 0.5;
         }
@@ -1099,11 +1102,9 @@ impl SmartMicMixer {
                     }
                 } else {
                     // Previous channel disconnected/empty: short fade-in from zero to avoid click.
-                    for i in 0..FRAME_SAMPLES {
+                    for (i, &sample) in active_samples.iter().enumerate() {
                         let fade = 0.5 * (1.0 - (PI * i as f32 / FRAME_SAMPLES as f32).cos());
-                        output
-                            .samples
-                            .push(soft_limit(active_samples[i] * active_gain * fade));
+                        output.samples.push(soft_limit(sample * active_gain * fade));
                     }
                 }
             } else {
