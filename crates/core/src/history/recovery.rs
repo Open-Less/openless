@@ -1,4 +1,4 @@
-//! Short-lived, local-only recovery for a failed insertion whose final archive also failed.
+//! Short-lived, local-only recovery for a failed or unconfirmed insertion whose archive also failed.
 //! These values never participate in snapshots, events, backups or sync.
 use std::{
     collections::VecDeque,

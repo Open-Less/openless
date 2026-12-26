@@ -315,6 +315,38 @@ impl OpenLessBackend {
             .unwrap_or_else(|| crate::timestamps::utc_text(self.clock.now_utc()))
     }
 
+    pub(super) fn offer_unsaved_foreground_text(
+        &self,
+        context: &DictationContext,
+        session_id: SessionId,
+        original: String,
+        output: String,
+    ) {
+        if context.output_target != DictationOutputTarget::ForegroundApp
+            || self.backend_shutdown_requested.load(Ordering::Acquire)
+            || !self
+                .input_history
+                .recovery
+                .keep(session_id, original, output)
+        {
+            return;
+        }
+        self.events.publish(
+            Some(session_id),
+            BackendEventKind::InsertFallback(crate::types::InsertFallbackPayload {
+                reason: crate::history::UNSAVED_DICTATION.into(),
+                copied_text: None,
+            }),
+        );
+        let inputs = Arc::downgrade(&self.input_history);
+        self.deps.task_spawner.spawn(Box::pin(async move {
+            tokio::time::sleep(crate::history::recovery::LIFETIME).await;
+            if let Some(inputs) = inputs.upgrade() {
+                inputs.recovery.discard(Some(session_id));
+            }
+        }));
+    }
+
     pub(in crate::api) fn persist_completed_dictation(
         &self,
         context: &DictationContext,
@@ -420,6 +452,16 @@ impl OpenLessBackend {
         if saved {
             ArchiveOutcome::Saved
         } else {
+            // A sent shortcut has no text receipt. A missing archive can
+            // otherwise leave the user with no copy after clipboard restore.
+            if insert_outcome == Some(InsertOutcome::PasteSent) {
+                self.offer_unsaved_foreground_text(
+                    context,
+                    result.session_id,
+                    result.raw_text.clone(),
+                    result.polished_text.clone(),
+                );
+            }
             ArchiveOutcome::Unconfirmed
         }
     }
