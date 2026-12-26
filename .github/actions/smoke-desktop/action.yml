@@ -343,6 +343,10 @@ runs:
         } finally {
           if (!$app.HasExited) { Stop-Process -Id $app.Id }
         }
+    - name: Measure remote input layout in three unpaired mobile viewports
+      if: runner.os == 'Linux' && !cancelled()
+      shell: bash
+      run: python3 scripts/cicd/lib/acceptance/remote-input-layout.py
     - uses: actions/upload-artifact@v6
       if: always() && runner.os != 'macOS'
       with:
