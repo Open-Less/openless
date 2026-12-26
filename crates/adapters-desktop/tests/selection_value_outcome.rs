@@ -345,6 +345,13 @@ async fn fixture_for(
     (backend, runtime, directory, id)
 }
 
+async fn close_fixture(backend: OpenLessBackend, directory: tempfile::TempDir) {
+    backend.shutdown().await.unwrap();
+    // The backend owns SQLite handles even after its services have stopped.
+    drop(backend);
+    directory.close().unwrap();
+}
+
 #[tokio::test]
 async fn post_submission_faults_remain_terminal_even_if_result_was_copied() {
     for fault in [
@@ -438,8 +445,7 @@ async fn post_submission_faults_remain_terminal_even_if_result_was_copied() {
                     }
                 );
             }
-            backend.shutdown().await.unwrap();
-            directory.close().unwrap();
+            close_fixture(backend, directory).await;
         }
     }
 }
@@ -482,8 +488,7 @@ async fn preflight_failure_preserves_classification_and_never_calls_the_setter()
         assert_eq!(state.control, runtime.original);
         assert_eq!(state.copies, [runtime.original.clone(), "XYZ".into()]);
     }
-    backend.shutdown().await.unwrap();
-    directory.close().unwrap();
+    close_fixture(backend, directory).await;
 }
 
 #[tokio::test]
@@ -523,8 +528,7 @@ async fn confirmed_value_write_keeps_the_original_clipboard_and_history() {
         assert_eq!(history.len(), 1);
         assert_eq!(history[0].raw_transcript, runtime.original);
         assert_eq!(history[0].final_text, "XYZ");
-        backend.shutdown().await.unwrap();
-        directory.close().unwrap();
+        close_fixture(backend, directory).await;
     }
 }
 
@@ -557,8 +561,7 @@ async fn moving_the_original_range_before_submission_blocks_the_setter() {
         assert_eq!(state.control, runtime.original);
         assert_eq!(state.identity, state.captured_identity);
     }
-    backend.shutdown().await.unwrap();
-    directory.close().unwrap();
+    close_fixture(backend, directory).await;
 }
 
 #[tokio::test]
@@ -615,8 +618,7 @@ async fn win32_success_and_preflight_failures_preserve_original_and_error_classi
         assert_eq!(history.len(), 1);
         assert_eq!(history[0].raw_transcript, runtime.original);
         assert_eq!(history[0].final_text, "XYZ");
-        backend.shutdown().await.unwrap();
-        directory.close().unwrap();
+        close_fixture(backend, directory).await;
     }
 }
 
@@ -714,8 +716,7 @@ async fn win32_post_submission_faults_are_terminal_and_respect_clipboard_revisio
                     BackendErrorCode::OutcomeUnknown
                 );
             }
-            backend.shutdown().await.unwrap();
-            directory.close().unwrap();
+            close_fixture(backend, directory).await;
         }
     }
 }
