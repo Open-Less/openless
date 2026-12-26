@@ -45,7 +45,7 @@ fn realtime_dictation_uses_the_original_style_cursor_and_language_contract() {
         assert!(prompt.contains("Selected custom style: preserve every parallel item."));
         assert!(prompt.contains("NativeTermExample"));
         assert!(prompt.contains("简体"));
-        assert!(prompt.contains("<cursor_context>"));
+        assert!(prompt.contains("\n<cursor_context>\n"));
         assert!(prompt.contains("native reference"));
         assert!(prompt.contains(crate::prompts::cursor_context_injection_defense()));
         assert!(prompt.contains("# Realtime audio dictation"));
@@ -130,7 +130,8 @@ fn realtime_history_is_bounded_and_the_existing_context_switch_removes_it() {
     assert_eq!(prompt.matches('🙂').count(), 2_000);
     context.polish.context_window_minutes = 0;
     let prompt = build_omni_prompts(&context).0;
-    assert!(!prompt.contains("<previous_context>"));
+    // The static instructions name the tags even when no data is attached.
+    assert!(!prompt.contains("\n<previous_context>\n"));
     assert!(!prompt.contains('🙂'));
 }
 
@@ -156,16 +157,18 @@ fn realtime_static_prefix_stays_identical_before_volatile_cursor_and_history() {
     let plain_prompt = build_omni_prompts(&base).0;
     let prompt_a = build_omni_prompts(&turn_a).0;
     let prompt_b = build_omni_prompts(&turn_b).0;
-    assert!(prompt_a.starts_with(&plain_prompt));
-    assert!(prompt_b.starts_with(&plain_prompt));
-    assert!(
-        prompt_a.find("# Long recording grouping").unwrap()
-            < prompt_a.find("<cursor_context>").unwrap()
-    );
-    assert!(
-        prompt_a.find("<cursor_context>").unwrap()
-            < prompt_a.find("<previous_context>").unwrap()
-    );
+    assert!(plain_prompt.contains("# Long recording grouping"));
+    for (prompt, before, history) in [
+        (prompt_a, "before A", "first turn history"),
+        (prompt_b, "before B", "second turn history"),
+    ] {
+        let suffix = prompt.strip_prefix(&plain_prompt).unwrap();
+        let (_, cursor) = suffix.split_once("\n<cursor_context>\n").unwrap();
+        let (cursor, rest) = cursor.split_once("\n</cursor_context>").unwrap();
+        assert!(cursor.contains(before));
+        let (_, previous) = rest.split_once("\n<previous_context>\n").unwrap();
+        assert_eq!(previous.split_once("\n</previous_context>").unwrap().0, history);
+    }
 }
 
 #[test]

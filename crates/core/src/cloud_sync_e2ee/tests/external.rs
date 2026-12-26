@@ -358,7 +358,11 @@ async fn paused_target_survives_restart_and_disconnect_preserves_remote_bytes() 
     wait_for_auto_sync(|| reopened.external_status().provider.is_some()).await;
     let status = reopened.external_status();
     assert!(status.locked && !status.remembered && !status.enabled);
+    // Publishing status precedes completion of the startup observation. Drain
+    // that worker before exercising the nonblocking manual command path.
+    reopened.shutdown().await;
     assert_eq!(dav.object.lock().unwrap().reads, reads);
+    let reopened = client.reopen(&server);
     let resumed = reopened.external_set_enabled(true).await.unwrap();
     assert!(resumed.enabled && resumed.locked);
     reopened.shutdown().await;

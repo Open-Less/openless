@@ -638,7 +638,7 @@ pub fn build_polish_translate_system_prompt(
 ) -> String {
     let translation_rules = prompts::translate_system_prompt_rules(target_language);
     format!(
-        "# 任务（先整理，再翻译）\n\
+        "# 任务（先按风格整理，再翻译）\n\
          先按下方风格整理为同语言源文，再译为「{lang}」（保持结构、技术标识、代码与原意）。\n\n\
          {style}\n\n\
          {translation_rules}\n\n\
