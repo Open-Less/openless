@@ -1106,7 +1106,16 @@ pub fn run() {
                 assert_eq!(view.read(cx).unread_notifications, base_unread + 1);
                 assert_eq!(notif_view.read(cx).is_read_by_key(&rec_key), Some(false));
 
-                view.update(cx, |ws, cx| ws.toggle_notifications(cx));
+                // Open the inbox directly so this synthetic UI-only entry (not backed by Core)
+                // stays visible through the copy/retry/read assertions below; pruning on
+                // `Workspace::toggle_notifications` is verified separately below.
+                view.update(cx, |ws, cx| {
+                    ws.notifications_view.update(cx, |overlay, cx| {
+                        overlay.toggle_inbox(cx);
+                    });
+                    ws.notification_inbox_open = true;
+                    cx.notify();
+                });
                 assert!(view.read(cx).notification_inbox_open);
                 window
                     .update(cx, |_, w, cx| w.draw(cx).clear())
@@ -1352,6 +1361,232 @@ pub fn run() {
                 assert_eq!(danger_runs.load(Ordering::SeqCst), 1);
                 assert!(!view.read(cx).notification_inbox_open);
                 assert!(notif_view.read(cx).id_for_key("danger-check").is_none());
+
+                // Shared recovery reconciliation handles dropped events, archive warning
+                // upgrade, late-warning suppression, replay idempotence, manual close/clear,
+                // expiry, and fifth-entry replacement without touching ordinary notices.
+                let ids: Vec<openless_core::SessionId> =
+                    (0..5).map(|_| openless_core::SessionId::new()).collect();
+                let keys: Vec<String> = ids
+                    .iter()
+                    .map(|id| crate::capsule::cards::unsaved_dictation_key(*id))
+                    .collect();
+                let ordinary_warn_id = openless_core::SessionId::new();
+                let ordinary_warn_key =
+                    crate::capsule::cards::unsaved_dictation_key(ordinary_warn_id);
+                let live_initial = [
+                    (ids[0], std::time::Duration::from_secs(30)),
+                    (ids[1], std::time::Duration::from_secs(60)),
+                ];
+                let unread_before = view.read(cx).unread_notifications;
+                let (sticky_keep_id, id1_notif) = view.update(cx, |ws, cx| {
+                    let sticky = ws.notify(
+                        NotificationSpec::new("Keep decision", "Pending", NotifKind::Update)
+                            .key("sticky-reconcile")
+                            .decision()
+                            .action(NotifAction::primary("Open", Rc::new(|_, _, _| {}))),
+                        cx,
+                    );
+                    ws.event(
+                        openless_core::BackendEvent {
+                            sequence: 93,
+                            session_id: Some(ordinary_warn_id),
+                            kind: BackendEventKind::Notification(
+                                openless_core::types::NotificationPayload {
+                                    level: openless_core::NotificationLevel::Warning,
+                                    message: openless_core::history::HISTORY_WRITE_WARNING.into(),
+                                },
+                            ),
+                        },
+                        cx,
+                    );
+                    ws.event(
+                        openless_core::BackendEvent {
+                            sequence: 94,
+                            session_id: Some(ids[1]),
+                            kind: BackendEventKind::Notification(
+                                openless_core::types::NotificationPayload {
+                                    level: openless_core::NotificationLevel::Warning,
+                                    message: openless_core::history::HISTORY_WRITE_WARNING.into(),
+                                },
+                            ),
+                        },
+                        cx,
+                    );
+                    ws.apply_unsaved_dictations(&live_initial, true, cx);
+                    let id1_notif = ws
+                        .notifications_view
+                        .read(cx)
+                        .id_for_key(&keys[1])
+                        .expect("rebuilt recovery entry for ids[1]");
+                    ws.finish_unsaved_copy_feedback(&keys[1], 0, true, cx);
+                    ws.finish_unsaved_copy_feedback(&keys[1], 1, false, cx);
+                    (sticky, id1_notif)
+                });
+                assert_eq!(notif_view.read(cx).on_screen_count(), 0);
+                assert!(notif_view.read(cx).id_for_key(&keys[0]).is_some());
+                assert!(notif_view.read(cx).id_for_key(&keys[1]).is_some());
+                assert!(notif_view.read(cx).id_for_key(&ordinary_warn_key).is_some());
+                assert_eq!(
+                    notif_view.read(cx).id_for_key("sticky-reconcile"),
+                    Some(sticky_keep_id)
+                );
+                assert_eq!(notif_view.read(cx).is_read_by_key(&keys[1]), Some(true));
+                assert_eq!(
+                    notif_view
+                        .read(cx)
+                        .action_copy_status_by_key(&keys[1], 0),
+                    Some(ActionCopyStatus::Copied)
+                );
+                assert_eq!(
+                    notif_view
+                        .read(cx)
+                        .action_copy_status_by_key(&keys[1], 1),
+                    Some(ActionCopyStatus::Failed)
+                );
+                // Unread count reflects sticky + ordinary archive warning + unread ids[0].
+                assert_eq!(view.read(cx).unread_notifications, unread_before + 3);
+
+                // Replaying reconciliation and a late archive warning preserve read/copy state.
+                view.update(cx, |ws, cx| {
+                    ws.event(
+                        openless_core::BackendEvent {
+                            sequence: 95,
+                            session_id: Some(ids[1]),
+                            kind: BackendEventKind::Notification(
+                                openless_core::types::NotificationPayload {
+                                    level: openless_core::NotificationLevel::Warning,
+                                    message: openless_core::history::HISTORY_WRITE_WARNING.into(),
+                                },
+                            ),
+                        },
+                        cx,
+                    );
+                    ws.apply_unsaved_dictations(
+                        &[
+                            (ids[0], std::time::Duration::from_secs(20)),
+                            (ids[1], std::time::Duration::from_secs(50)),
+                        ],
+                        true,
+                        cx,
+                    );
+                });
+                assert_eq!(notif_view.read(cx).id_for_key(&keys[1]), Some(id1_notif));
+                assert_eq!(notif_view.read(cx).is_read_by_key(&keys[1]), Some(true));
+                assert_eq!(
+                    notif_view
+                        .read(cx)
+                        .action_copy_status_by_key(&keys[1], 0),
+                    Some(ActionCopyStatus::Copied)
+                );
+                assert_eq!(
+                    notif_view
+                        .read(cx)
+                        .action_copy_status_by_key(&keys[1], 1),
+                    Some(ActionCopyStatus::Failed)
+                );
+                assert_eq!(view.read(cx).unread_notifications, unread_before + 3);
+
+                // Manual close suppresses resurrection while the session remains live.
+                let id0_notif = notif_view
+                    .read(cx)
+                    .id_for_key(&keys[0])
+                    .expect("ids[0] present");
+                notif_view.update(cx, |overlay, cx| {
+                    overlay.dismiss_from_inbox(id0_notif, true, cx);
+                });
+                view.update(cx, |ws, cx| {
+                    ws.event(
+                        openless_core::BackendEvent {
+                            sequence: 96,
+                            session_id: Some(ids[0]),
+                            kind: BackendEventKind::Notification(
+                                openless_core::types::NotificationPayload {
+                                    level: openless_core::NotificationLevel::Warning,
+                                    message: openless_core::history::HISTORY_WRITE_WARNING.into(),
+                                },
+                            ),
+                        },
+                        cx,
+                    );
+                    ws.apply_unsaved_dictations(&live_initial, true, cx);
+                });
+                assert!(notif_view.read(cx).id_for_key(&keys[0]).is_none());
+                assert!(view.read(cx).has_presented_unsaved_dictation(ids[0]));
+                assert!(notif_view.read(cx).id_for_key(&keys[1]).is_some());
+
+                // Clear all suppresses live entries from rebuilding while preserving sticky decisions.
+                notif_view.update(cx, |overlay, cx| overlay.clear_all_inbox(cx));
+                view.update(cx, |ws, cx| {
+                    ws.apply_unsaved_dictations(&live_initial, true, cx);
+                });
+                assert!(notif_view.read(cx).id_for_key(&keys[0]).is_none());
+                assert!(notif_view.read(cx).id_for_key(&keys[1]).is_none());
+                assert!(notif_view.read(cx).id_for_key("sticky-reconcile").is_some());
+
+                // Expiry cleans tracked IDs without touching sticky decisions or ordinary warnings.
+                let ordinary_after_clear_id = openless_core::SessionId::new();
+                let ordinary_after_clear_key =
+                    crate::capsule::cards::unsaved_dictation_key(ordinary_after_clear_id);
+                view.update(cx, |ws, cx| {
+                    ws.notify(
+                        NotificationSpec::new("Ordinary fail", "Saved", NotifKind::Error)
+                            .key(ordinary_after_clear_key.clone())
+                            .action(NotifAction::primary("View", Rc::new(|_, _, _| {}))),
+                        cx,
+                    );
+                    ws.apply_unsaved_dictations(&[], false, cx);
+                });
+                assert!(!view.read(cx).has_presented_unsaved_dictation(ids[0]));
+                assert!(!view.read(cx).has_presented_unsaved_dictation(ids[1]));
+                assert!(
+                    notif_view
+                        .read(cx)
+                        .id_for_key(&ordinary_after_clear_key)
+                        .is_some()
+                );
+                assert!(notif_view.read(cx).id_for_key("sticky-reconcile").is_some());
+
+                // Fifth entry evicts oldest and rebuilds only the missing new entry.
+                let four = [
+                    (ids[0], std::time::Duration::from_secs(30)),
+                    (ids[1], std::time::Duration::from_secs(60)),
+                    (ids[2], std::time::Duration::from_secs(90)),
+                    (ids[3], std::time::Duration::from_secs(120)),
+                ];
+                let replaced = [
+                    (ids[1], std::time::Duration::from_secs(50)),
+                    (ids[2], std::time::Duration::from_secs(80)),
+                    (ids[3], std::time::Duration::from_secs(110)),
+                    (ids[4], std::time::Duration::from_secs(150)),
+                ];
+                view.update(cx, |ws, cx| {
+                    ws.apply_unsaved_dictations(&four, true, cx);
+                    ws.finish_unsaved_copy_feedback(&keys[1], 0, true, cx);
+                    ws.apply_unsaved_dictations(&replaced, true, cx);
+                });
+                assert!(notif_view.read(cx).id_for_key(&keys[0]).is_none());
+                assert!(!view.read(cx).has_presented_unsaved_dictation(ids[0]));
+                assert!(notif_view.read(cx).id_for_key(&keys[1]).is_some());
+                assert_eq!(notif_view.read(cx).is_read_by_key(&keys[1]), Some(true));
+                assert_eq!(
+                    notif_view
+                        .read(cx)
+                        .action_copy_status_by_key(&keys[1], 0),
+                    Some(ActionCopyStatus::Copied)
+                );
+                assert!(notif_view.read(cx).id_for_key(&keys[4]).is_some());
+                assert!(view.read(cx).has_presented_unsaved_dictation(ids[4]));
+
+                // Final expiry clears all recovery notifications and tracked IDs.
+                view.update(cx, |ws, cx| {
+                    ws.apply_unsaved_dictations(&[], false, cx);
+                });
+                for (id, key) in ids.iter().zip(keys.iter()) {
+                    assert!(notif_view.read(cx).id_for_key(key).is_none());
+                    assert!(!view.read(cx).has_presented_unsaved_dictation(*id));
+                }
+                assert!(notif_view.read(cx).id_for_key("sticky-reconcile").is_some());
             }
 
             let _ = window.update(cx, |_, w, _| {

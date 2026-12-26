@@ -621,9 +621,10 @@ impl Workspace {
         self.sync_event(&event.kind, cx);
         match event.kind {
             Event::HistoryChanged(change) => {
-                self.prune_unsaved_dictations(cx);
                 if self.history.loaded_revision.is_none_or(|seen| seen < change.revision) {
                     self.refresh(Refresh::History, cx);
+                } else {
+                    self.sync_unsaved_dictations(cx);
                 }
             }
             Event::StylePacksChanged(_) => self.refresh(Refresh::Styles, cx),
@@ -666,13 +667,24 @@ impl Workspace {
                     NotificationLevel::Error => NotifKind::Error,
                 };
                 let archive_warning = n.message == openless_core::history::HISTORY_WRITE_WARNING;
-                let message = if archive_warning { self.t("desktop.archiveWarning") } else { n.message.into() };
-                let mut spec = NotificationSpec::new(self.t("desktop.systemNoticeTitle"), message, kind);
-                if archive_warning && let Some(id) = event.session_id {
-                    // Upgrade the same entry to recovery actions if text delivery failed too.
-                    spec = spec.key(format!("dictation-{id}"));
+                if !(archive_warning
+                    && event
+                        .session_id
+                        .is_some_and(|id| self.has_presented_unsaved_dictation(id)))
+                {
+                    let message = if archive_warning {
+                        self.t("desktop.archiveWarning")
+                    } else {
+                        n.message.into()
+                    };
+                    let mut spec =
+                        NotificationSpec::new(self.t("desktop.systemNoticeTitle"), message, kind);
+                    if archive_warning && let Some(id) = event.session_id {
+                        // Upgrade the same entry to recovery actions if text delivery failed too.
+                        spec = spec.key(format!("dictation-{id}"));
+                    }
+                    self.notify(spec, cx);
                 }
-                self.notify(spec, cx);
             }
             _ => {}
         }
@@ -705,6 +717,9 @@ impl Workspace {
     }
 
     pub(crate) fn refresh(&mut self, scope: Refresh, cx: &mut Context<Self>) {
+        if scope != Refresh::Styles {
+            self.sync_unsaved_dictations(cx);
+        }
         if self.loading {
             self.reload_after = Some(scope.merge(self.reload_after));
             return;
@@ -1073,7 +1088,7 @@ impl Workspace {
 
     pub(crate) fn toggle_notifications(&mut self, cx: &mut Context<Self>) {
         if !self.notification_inbox_open {
-            self.prune_unsaved_dictations(cx);
+            self.sync_unsaved_dictations(cx);
         }
         let open = self.notifications_view.update(cx, |overlay, cx| {
             overlay.toggle_inbox(cx);
