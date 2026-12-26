@@ -363,15 +363,22 @@ impl Server {
         let arrived = upload_arrived.clone();
         let allow = allow_upload.clone();
         let task = tokio::spawn(async move {
-            loop {
+            'connections: loop {
                 let (mut socket, _) = listener.accept().await.unwrap();
                 let mut bytes = Vec::new();
                 let mut buffer = [0_u8; 8192];
                 let header_end = loop {
-                    let size = socket.read(&mut buffer).await.unwrap();
-                    if size == 0 {
-                        return;
-                    }
+                    let size = match socket.read(&mut buffer).await {
+                        Ok(0) if bytes.is_empty() => continue 'connections,
+                        Err(e)
+                            if bytes.is_empty()
+                                && e.kind() == std::io::ErrorKind::ConnectionReset =>
+                        {
+                            continue 'connections;
+                        }
+                        Ok(0) => panic!("incomplete sync fixture request"),
+                        result => result.unwrap(),
+                    };
                     bytes.extend_from_slice(&buffer[..size]);
                     if let Some(offset) = bytes.windows(4).position(|w| w == b"\r\n\r\n") {
                         break offset + 4;
@@ -381,6 +388,14 @@ impl Server {
                 let mut first = head.lines().next().unwrap().split_whitespace();
                 let method = first.next().unwrap();
                 let path = first.next().unwrap();
+                // Cloud runners discover listening ports before the test client connects.
+                // A probe must never consume a one-shot failure or increment a V2 counter.
+                if method == "HEAD" && path == "/" {
+                    let _ = socket
+                        .write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+                        .await;
+                    continue;
+                }
                 let headers: HashMap<_, _> = head
                     .lines()
                     .filter_map(|l| l.split_once(':'))
@@ -548,6 +563,28 @@ impl Server {
             task,
         }
     }
+}
+
+#[tokio::test]
+async fn listener_probes_do_not_consume_sync_requests_or_stop_the_fixture() {
+    let server = Server::start().await;
+    let address = server.origin.strip_prefix("http://").unwrap();
+    drop(tokio::net::TcpStream::connect(address).await.unwrap());
+    for (request, status) in [("HEAD /", 404), ("GET /v2/capabilities", 200)] {
+        let mut socket = tokio::net::TcpStream::connect(address).await.unwrap();
+        let head = format!("{request} HTTP/1.1\r\nHost: {address}\r\nConnection: close\r\n\r\n");
+        socket.write_all(head.as_bytes()).await.unwrap();
+        let mut reply = String::new();
+        tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            socket.read_to_string(&mut reply),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert!(reply.starts_with(&format!("HTTP/1.1 {status} ")), "{reply}");
+    }
+    assert_eq!(server.state.lock().unwrap().requests, 1);
 }
 
 struct Fixture {
