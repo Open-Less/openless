@@ -1,5 +1,10 @@
 // Mirrors the editor FIFO's state contract without running the Rime decoder.
 export interface SelectionRow { text: string; consume_end: number; lockedTail?: string; fuzzyProbe?: string; }
+
+// Count Han scalars, not UTF-16 units. Consumption offsets still refer to ASCII spelling.
+function hanCount(word: string): number {
+  return /^[\u3400-\u9fff\u{20000}-\u{2fa1f}]+$/u.test(word) ? Array.from(word).length : 0;
+}
 interface NativeRow extends SelectionRow { id: string; }
 interface Reply { status: string | null; generation: string; revision: string; candidates: NativeRow[]; }
 interface Event { event: string; reply?: Reply; }
@@ -65,7 +70,7 @@ export function loadPinyinPriors(index: string[][]): void {
   for (const group of index) {
     if (!Array.isArray(group) || !group.length || !/^(?:[a-z]{1,24}|:[bpmfdtnlgkhjqxrzcsyw]{2})$/.test(group[0])) continue;
     const words = group.slice(1, 9).filter((word: string): boolean =>
-      typeof word === 'string' && word.length >= 1 && word.length <= 8 && /^[\u3400-\u9fff]+$/.test(word));
+      typeof word === 'string' && word.length <= 16 && /^[\u3400-\u9fff\u{20000}-\u{2fa1f}]{1,8}$/u.test(word));
     if (group[0].startsWith(':')) {
       priors.set(group[0], words.filter((word: string): boolean => word.length === 2));
     } else {
@@ -105,15 +110,16 @@ export function selectionRows(raw: string, rows: SelectionRow[], complete: (part
   }
   const ordered = spellingRows(raw, unique, (row: SelectionRow): string => row.text, complete,
     (row: SelectionRow): number => row.consume_end);
-  if (!ordered.some((row: SelectionRow): boolean => /^[\u3400-\u9fff]+$/.test(row.text))) return ordered;
+  if (!ordered.some((row: SelectionRow): boolean => hanCount(row.text) > 0)) return ordered;
   const visible = ordered.filter((row: SelectionRow): boolean => {
-    if (row.consume_end !== raw.length || !/^[\u3400-\u9fff]+[a-z]{2,}$/.test(row.text)) return true;
-    return !raw.endsWith(row.text.replace(/^[\u3400-\u9fff]+/, ''));
+    if (row.consume_end !== raw.length) return true;
+    const suffix = row.text.match(/[a-z]{2,}$/);
+    return !suffix || !raw.endsWith(suffix[0]) || hanCount(row.text.slice(0, -suffix[0].length)) === 0;
   });
   // Do not synthesize a partial commit: reuse the exact native boundary.
   const first = visible[0];
   if (first && raw.endsWith('n') && !raw.endsWith("'n") && first.consume_end === raw.length &&
-    /^[\u3400-\u9fff]{2,}[嗯唔]$/.test(first.text)) {
+    /[嗯唔]$/.test(first.text) && hanCount(first.text) >= 3) {
     const prefix = first.text.slice(0, -1);
     const index = visible.findIndex((row: SelectionRow): boolean =>
       row.consume_end === raw.length - 1 && row.text === prefix);
@@ -152,9 +158,9 @@ export function spellingRows<T>(raw: string, rows: T[], text: (row: T) => string
     const size = Array.from(text(row)).length;
     if (single && size !== 1) continue;
     // Even a pure initials query cannot justify more Han characters than keys.
-    if (size > raw.length && /^[\u3400-\u9fff]+$/.test(text(row))) continue;
+    if (size > raw.length && hanCount(text(row)) > 0) continue;
     if (splitTail && size === expected + 1 && consume && consume(row) === raw.length &&
-      /^[\u3400-\u9fff]+$/.test(text(row))) {
+      hanCount(text(row)) > 0) {
       primary.push(row);
       alternate.push(row);
     } else if (size > expected) secondary.push(row);
@@ -334,7 +340,7 @@ export class NativePinyin {
         if (this.variants(raw).join(',') !== probes.join(',')) { extra.length = 0; break; }
         if (!result || result.generation !== reply.generation || result.revision !== reply.revision) continue;
         for (const row of result.candidates) {
-          if (row.consume_end !== probe.length || !/^[\u3400-\u9fff]$/.test(row.text) ||
+          if (row.consume_end !== probe.length || hanCount(row.text) !== 1 ||
             choices.some((r: SelectionRow): boolean => r.text === row.text) ||
             extra.some((r: SelectionRow): boolean => r.text === row.text)) continue;
           extra.push({ text: row.text, consume_end: raw.length, fuzzyProbe: probe });
@@ -350,7 +356,7 @@ export class NativePinyin {
       const units = raw.split("'");
       const count = units.length;
       choices = choices.filter((row: SelectionRow): boolean => row.consume_end === raw.length &&
-        row.text.length === count && /^[\u3400-\u9fff]+$/.test(row.text))
+        hanCount(row.text) === count)
         .map((row: SelectionRow): SelectionRow => ({ text: row.text, consume_end: boundary, lockedTail }));
       if (!choices.length && count > 1) {
         // Probe only the first unit. Keep the original draft untouched until ACK,

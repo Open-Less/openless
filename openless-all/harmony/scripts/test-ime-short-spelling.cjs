@@ -66,6 +66,39 @@ async function test() {
   await ime.request('key', '108');
   assert.equal((await ime.request('key', '32')).commit, '里');
 
+  const locked = new native.NativePinyin('native:3', async frame => {
+    const {request, command} = JSON.parse(frame);
+    const raw = command.request.raw;
+    return response(request, raw === "ji'hao" ? ['𠮷好', '🙂好', '𠮷', '𠮷好啊'] : ['你'], raw.length);
+  }, false, syllables.pinyinComplete);
+  let draft;
+  for (const key of 'jihaoni') draft = await locked.request('key', String(key.charCodeAt(0)));
+  const filtered = await locked.request('filter_spelling', `${draft.revision}@ji'hao`);
+  assert.deepEqual(filtered.candidates, ['𠮷好']);
+  assert.equal((await locked.request('select_absolute', `0@${filtered.revision}`)).commit, '𠮷好');
+  assert.equal((await locked.request('ack')).input, 'ni');
+  assert.deepEqual(native.spellingRows('nh', ['𠮷好啊', '𠮷好'], x => x, syllables.pinyinComplete), ['𠮷好']);
+  let fuzzyEnabled = true;
+  const fuzzy = new native.NativePinyin('native:4', async frame => {
+    const {request, command} = JSON.parse(frame);
+    const raw = command.request.raw;
+    return response(request, raw === 'li' ? ['🙂', '𠮷好', '𠮷'] : ['你'], raw.length);
+  }, false, syllables.pinyinComplete, raw => fuzzyEnabled && raw === 'ni' ? ['li'] : []);
+  await fuzzy.request('key', '110');
+  const menu = await fuzzy.request('key', '105');
+  assert.deepEqual(menu.candidates, ['你', '𠮷']);
+  fuzzyEnabled = false;
+  await assert.rejects(fuzzy.request('select_absolute', `1@${menu.revision}`), /候选已更新/);
+  fuzzyEnabled = true;
+  assert.equal((await fuzzy.request('select_absolute', `1@${menu.revision}`)).commit, '𠮷');
+  assert.equal((await fuzzy.request('ack')).input, '');
+  const mixed = native.selectionRows('jihaon', [
+    {text: '𠮷好嗯', consume_end: 6}, {text: '𠮷好', consume_end: 5},
+    {text: '𠮷haon', consume_end: 6}, {text: '𠮷xyz', consume_end: 6}
+  ], syllables.pinyinComplete);
+  assert.deepEqual(mixed[0], {text: '𠮷好', consume_end: 5});
+  assert.ok(!mixed.some(row => row.text === '𠮷haon'));
+  assert.ok(mixed.some(row => row.text === '𠮷xyz'));
   let snapshot, chosen;
   const host = async (op, handle, payload) => {
     if (op !== 'dispatch') return '{"ok":true}';
