@@ -721,16 +721,30 @@ export class ImeLiveController {
   private async predict():Promise<void>{
     this.paintStudio();
     if(this.proConfig.clipboard_auto&&this.proConfig.clipboard){await this.recommendClipboard();return;}
-    const snapshot=await this.capture();const values=snapshot.before?await this.predictor(snapshot.before):[];
+    const sequence=this.sequence, focus=this.focus, revision=this.revision;
+    const current=():boolean=>!this.closed&&!this.blocked&&!this.raw&&sequence===this.sequence&&focus===this.focus&&revision===this.revision;
+    const snapshot=await this.capture();
+    if(!current())return;
+    let values:string[]=[];
+    if(snapshot.before){
+      try{values=await this.predictor(snapshot.before);}catch(_){values=[];}
+      if(!current())return;
+    }
     const dictionary:LiveNext[]=values.slice(0,16).map((text:string,index:number)=>({left:snapshot.before,next:text,weight:1000-index}));
-    const response=await this.command({command:'predict_next',scope:this.scope,dictionary,limit:6},true);
+    const response=await this.command({command:'predict_next',scope:this.scope,dictionary,limit:6},true,false,false,current);
+    if(!current())return;
     this.rows=(response.events.find(e=>e.event==='predicted')?.candidates||[]).map(c=>({id:'prediction',text:c.text,revision:this.revision}));this.render(this.raw,this.rows,this.rows.length?'下一词建议':'事务输入就绪');
   }
-  private async command(body:object,tolerate:boolean=false,paint:boolean=true,revoked:boolean=false):Promise<WireResponse>{
+  private async command(body:object,tolerate:boolean=false,paint:boolean=true,revoked:boolean=false,acceptState?:()=>boolean):Promise<WireResponse>{
     if(this.closed&&!revoked)throw Error('closed');
     if(this.request>=Number.MAX_SAFE_INTEGER)throw Error('counter_exhausted');
     const outer=await this.call(revoked?'dispatch_revoked':'dispatch',JSON.stringify({version:1,request:String(++this.request),command:body}));
     const response:WireResponse=JSON.parse(outer.response||'{}') as WireResponse;
+    // A stale prediction cannot restore an old draft, but uncertainty still blocks writes.
+    if(acceptState&&!acceptState()){
+      if(response.events.some(e=>e.event==='state'&&e.phase==='outcome_unknown'))this.blocked=true;
+      return response;
+    }
     for(const event of response.events){if(event.event==='state'){
       if(event.scope)this.scope=event.scope;if(event.phase==='outcome_unknown')this.blocked=true;
       if(event.snapshot){const s=event.snapshot;this.revision=s.revision;this.raw=s.raw.text;if(!this.raw)this.draftCursor=-1;

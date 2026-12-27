@@ -129,6 +129,47 @@ function assertFailure(env, dispatched) {
 }
 
 async function main() {
+  for (const phase of ['idle', 'outcome_unknown']) await check('late core prediction preserves draft: ' + phase, async () => {
+    const { controller, renders } = makeEnv(() => ({}));
+    controller.capture = async () => ({ before: '' });
+    let respond;
+    controller.native = () => new Promise(resolve => { respond = resolve; });
+    const pending = controller.predict();
+    await tick();
+    controller.sequence++;
+    controller.raw = 'ni';
+    controller.revision = '9';
+    controller.scope = 'new';
+    const events = [{ event: 'state', phase, scope: 'old', snapshot: { revision: '8', raw: { text: '' } } },
+      { event: 'predicted', candidates: [{ text: '晚上' }] }];
+    respond(JSON.stringify({ ok: true, response: JSON.stringify({ events }) }));
+    await pending;
+    assert.equal(controller.raw, 'ni');
+    assert.equal(controller.revision, '9');
+    assert.equal(controller.scope, 'new');
+    assert.equal(controller.blocked, phase === 'outcome_unknown');
+    assert.deepEqual(renders, []);
+  });
+  for (const field of ['sequence', 'focus']) await check('discard delayed prediction after ' + field + ' changes', async () => {
+    const { controller, commands, renders } = makeEnv(() => ({}));
+    controller.capture = async () => ({ before: '今天' });
+    let finish;
+    controller.predictor = () => new Promise(resolve => { finish = resolve; });
+    const pending = controller.predict();
+    await tick();
+    controller[field]++;
+    finish(['晚上']);
+    await pending;
+    assert.deepEqual(commands, []);
+    assert.deepEqual(renders, []);
+  });
+  await check('optional prediction failure preserves core suggestions', async () => {
+    const { controller, renders } = makeEnv(() => ({ events: [{ event: 'predicted', candidates: [{ text: '晚上' }] }] }));
+    controller.capture = async () => ({ before: '今天' });
+    controller.predictor = async () => { throw Error('unavailable'); };
+    await controller.predict();
+    assert.equal(renders[0].rows[0].text, '晚上');
+  });
   for (const scenario of ['disabled', 'prediction', 'stale', 'replaced', 'unknown', 'valid']) {
     await check('candidate preference: ' + scenario, async () => {
       const { controller: c, commands } = makeEnv(() => ({}));
