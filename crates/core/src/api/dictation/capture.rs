@@ -486,6 +486,8 @@ impl OpenLessBackend {
         } else {
             context
         };
+        self.main_dictation_trace
+            .record(session_id, format_args!("stage=context_ready"));
         let context = {
             let mut state = self.state.write().expect("backend state lock poisoned");
             if let Err(error) = ensure_running(&state) {

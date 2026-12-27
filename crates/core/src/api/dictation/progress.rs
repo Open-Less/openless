@@ -4,6 +4,7 @@ use super::*;
 use super::persistence::recording_history_entry;
 
 struct BackendEngineProgress {
+    trace: Arc<crate::main_dictation_trace::MainDictationTrace>,
     events: Arc<EventBus>,
     state: Arc<RwLock<MutableState>>,
     phase_changed: Arc<tokio::sync::Notify>,
@@ -56,7 +57,8 @@ impl EngineProgressSink for BackendEngineProgress {
                             monitor.started_at + std::time::Duration::from_millis(elapsed_ms),
                         )
                     });
-                if !state.dictation.recording_ready
+                let first_frame = !state.dictation.recording_ready;
+                if first_frame
                     || state.dictation.elapsed_ms != elapsed_ms
                     || state.dictation.level != level
                 {
@@ -71,6 +73,10 @@ impl EngineProgressSink for BackendEngineProgress {
                     );
                 }
                 drop(state);
+                if first_frame {
+                    self.trace
+                        .record(session_id, format_args!("stage=audio_frame"));
+                }
                 if let Some(decision) = silence_decision {
                     let action = match decision {
                         crate::silence_auto_stop::SilenceDecision::Stop => {
@@ -316,6 +322,7 @@ impl EngineProgressSink for BackendEngineProgress {
 impl OpenLessBackend {
     pub(in crate::api) fn engine_progress_sink(&self) -> Arc<dyn EngineProgressSink> {
         Arc::new(BackendEngineProgress {
+            trace: Arc::clone(&self.main_dictation_trace),
             events: Arc::clone(&self.events),
             state: Arc::clone(&self.state),
             phase_changed: Arc::clone(&self.phase_changed),

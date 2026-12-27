@@ -385,6 +385,9 @@ fn awake(
     windows.initialize_main(&view, main, silent, cx)?;
     let send = desktop.messages.clone();
     let core = desktop.core.clone();
+    if std::env::var("OPENLESS_TRACE_DICTATION").as_deref() == Ok("1") {
+        core.enable_main_dictation_trace();
+    }
     let listener = desktop.forward_events();
     let start = tokio::spawn(async move {
         let result = async {

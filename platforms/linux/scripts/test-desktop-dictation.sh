@@ -17,7 +17,7 @@ done
 sandbox=$(mktemp -d)
 trap 'rm -rf -- "$sandbox"' EXIT
 env -i HOME="$sandbox" XDG_RUNTIME_DIR="$sandbox" PATH="$PATH" LANG=C.UTF-8 \
-  OPENLESS_DATA_DIR="$sandbox/data" PULSE_SERVER="unix:$sandbox/pulse/native" \
+  OPENLESS_DATA_DIR="$sandbox/data" PULSE_SERVER="unix:$sandbox/pulse/native" OPENLESS_TRACE_DICTATION=1 \
   OPENLESS_LOG='info,openless_linux_host::text_access=debug,openless_linux_host::native_insertion=debug,openless_linux_host::active_window=debug' \
   ALSA_CONFIG_PATH=/dev/null NO_PROXY=127.0.0.1 HTTPS_PROXY=http://127.0.0.1:1 \
   HTTP_PROXY=http://127.0.0.1:1 \
@@ -415,6 +415,32 @@ for round in 1 2 3 4 5; do
     ' app.log
   fi
 done
+# Timings use the real desktop, a private virtual microphone and a synthetic
+# editor. Report only durations, never document text or process details.
+python3 - <<'TIMINGS'
+from pathlib import Path
+import re
+rows = {}
+for line in Path("app.log").read_text(errors="replace").splitlines():
+    match = re.search(r"\[main-dictation-trace\] run=\w+ recording=(\d+) elapsed_ms=(\d+) stage=(\w+)", line)
+    if not match:
+        continue
+    number, elapsed, stage = match.groups()
+    row = rows.setdefault(int(number), {})
+    row.setdefault(stage, int(elapsed))
+    press = re.search(r"press_to_reservation_us=(\d+)", line)
+    if press:
+        row["press_us"] = int(press[1])
+assert len(rows) == 5, rows
+for number, row in sorted(rows.items()):
+    start = row["begin"]
+    controls = row["controls_layout"] - start
+    audio = row["audio_frame"] - start
+    context = row["context_ready"] - start
+    assert min(controls, context, audio) >= 0 and context <= audio, row
+    print(f"PASS desktop start #{number}: controls_ms={controls} context_ms={context} "
+          f"first_audio_ms={audio} press_to_reservation_us={row.get('press_us', 'n/a')}")
+TIMINGS
 # When a passive grab masks focus events, even an X client without
 # accessibility support must invalidate the original field.
 xmessage -title "OpenLess X11 fixture" "Window without AT-SPI" >/dev/null 2>&1 &

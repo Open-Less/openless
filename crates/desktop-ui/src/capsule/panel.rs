@@ -461,6 +461,15 @@ impl Panel {
             notice: None,
         };
         let last_rear_title = badge_cache.rear_title.clone();
+        let regions = super::regions::Regions::default();
+        if frame.interactive
+            && frame.state.phase == "recording"
+            && !frame.state.selection_polish
+            && desktop.core.main_dictation_trace_enabled()
+            && let Ok(id) = uuid::Uuid::parse_str(&frame.session_id)
+        {
+            regions.trace_first_controls(&desktop.core, SessionId::from_uuid(id));
+        }
         Self {
             style_picker_enabled: should_query_style_picker(&frame)
                 && desktop
@@ -481,7 +490,7 @@ impl Panel {
             motion,
             rail: Default::default(),
             reduced,
-            regions: Default::default(),
+            regions,
             picker: None,
             closing_picker: None,
             picker_notice: None,
@@ -674,7 +683,7 @@ impl Panel {
             } else if both_selection {
                 next.motion.handoff_presence(&self.motion, now);
             }
-            next.regions = self.regions.clone();
+            next.regions.reuse_masks(&self.regions);
             *self = next;
             return;
         }
@@ -820,7 +829,7 @@ impl Panel {
         let visual_alpha = if stop_pending { alpha * 0.55 } else { alpha };
         face.opacity(visual_alpha).when(active, |d| {
             self.regions
-                .mark(d)
+                .mark_control(d)
                 .cursor_pointer()
                 .hover(move |d| d.bg(hover))
                 .active(move |d| d.bg(pressed))

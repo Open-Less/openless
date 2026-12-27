@@ -44,6 +44,12 @@ impl OpenLessBackend {
         self.main_dictation_trace.enabled()
     }
 
+    /// First layout with both input regions. This is not a display or microphone timestamp.
+    pub fn trace_main_dictation_controls(&self, session: SessionId) {
+        self.main_dictation_trace
+            .record(session, format_args!("stage=controls_layout"));
+    }
+
     pub fn trace_main_dictation_app_route(&self, event: &crate::BackendEvent, emitted: bool) {
         self.main_dictation_trace.app_route(event, emitted);
     }

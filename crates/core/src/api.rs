@@ -410,7 +410,7 @@ pub struct OpenLessBackend {
     correction_rules: Arc<CorrectionRuleStore>,
     input_history: Arc<crate::history::InputHistory>,
     history: Arc<HistoryStore>,
-    main_dictation_trace: crate::main_dictation_trace::MainDictationTrace,
+    main_dictation_trace: Arc<crate::main_dictation_trace::MainDictationTrace>,
     activity: Arc<ActivityStore>,
     expression_profile: crate::expression_observation::SharedExpressionProfile,
     style_packs: Arc<StylePackStore>,

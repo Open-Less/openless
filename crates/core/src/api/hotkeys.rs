@@ -216,10 +216,20 @@ impl OpenLessBackend {
                 };
                 drop(_dispatch_guard);
                 match reservation {
-                    Some(Ok(session)) => self
-                        .start_hotkey_dictation(session, options.start)
-                        .await
-                        .map(CliDispatchOutcome::DictationStarted),
+                    Some(Ok(session)) => {
+                        if let DictationHotkeyEdge::Pressed { at, .. } = edge {
+                            self.main_dictation_trace.record(
+                                session.session_id,
+                                format_args!(
+                                    "stage=hotkey press_to_reservation_us={}",
+                                    at.elapsed().as_micros()
+                                ),
+                            );
+                        }
+                        self.start_hotkey_dictation(session, options.start)
+                            .await
+                            .map(CliDispatchOutcome::DictationStarted)
+                    }
                     failed => {
                         let _ = self
                             .discard_pending_audio_capture(PendingAudioCaptureKey::Hotkey(press_id))
@@ -294,6 +304,8 @@ impl OpenLessBackend {
             ));
         }
         self.disarm_edit_observation();
+        self.main_dictation_trace
+            .record(id, format_args!("stage=target_bound"));
         self.start_reserved_dictation(reservation, options).await
     }
 
