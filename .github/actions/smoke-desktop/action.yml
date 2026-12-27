@@ -209,7 +209,6 @@ runs:
         trap 'kill "$app" 2>/dev/null || true; tail -60 app.log' EXIT
         window=$(mapped_client OpenLess 30)
         xdotool windowactivate --sync "$window"
-        python3 "$1/check-history-surface.py" "$app" ready
         python3 "$checker" "$app" "$window" "$2"
         "$2/installed/usr/bin/openless" ctl quit
         wait "$app"

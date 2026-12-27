@@ -46,6 +46,7 @@ def bounds(item):
 
 def snapshot():
     nodes = {}
+    labels = []
     for app in pyatspi.Registry.getDesktop(0):
         if app is None:
             raise IndexError
@@ -60,34 +61,47 @@ def snapshot():
                 if item is None:
                     raise IndexError
                 name = item.name or ""
-                # Word cards expose the phrase in their hover description.
-                description = (item.description or "").partition(" · ")[0]
-                if description in WORDS or description == "orbis":
-                    name = description
+                desc = item.description or ""
+                if not name:
+                    try:
+                        name = item.queryText().getText(0, -1) or ""
+                    except NotImplementedError:
+                        pass
+                if len(labels) < 65:
+                    labels.append((item.getRoleName(), name[:55], desc[:35]))
+                word = desc.partition(" · ")[0]
+                if word in WORDS or word == "orbis":
+                    name = word
+                elif name in WORDS or name == "orbis":
+                    pass
                 elif re.fullmatch(r"Notifications(?: \([1-9][0-9]*\))?", name):
                     name = "bell"
                 elif name == "Dictionary":
-                    # The sidebar tab and page heading share the menu's name.
-                    if item.getRole() != pyatspi.ROLE_PUSH_BUTTON:
+                    # The disclosure in the page header is to the right of
+                    # the navigation item. Ignore the noninteractive heading.
+                    try:
+                        if not item.queryAction().nActions:
+                            continue
+                    except NotImplementedError:
                         continue
                     if name in nodes and bounds(nodes[name])[0] > bounds(item)[0]:
                         continue
                 elif name not in (*BAR, "Search", "OpenLess", "Select", "0 words selected",
-                                   "Delete selected (0)"):
+                                   "Delete selected (0)", "History", "Explore first"):
                     continue
                 nodes[name] = item
-            return nodes
-    raise IndexError
+    return nodes, labels
 
 
-def settled(*required, absent=()):
+def settled(*required, absent=(), allow_guide=False):
     limit = time.monotonic() + 7
     previous = None
     seen = []
     while time.monotonic() < limit:
         try:
-            nodes = snapshot()
-            seen = sorted(nodes)
+            nodes, seen = snapshot()
+            if allow_guide and "Explore first" in nodes:
+                return nodes, {}
             if all(key in nodes for key in required) and not set(absent).intersection(nodes):
                 geometry = {key: bounds(nodes[key]) for key in required}
                 if previous == geometry:
@@ -98,6 +112,7 @@ def settled(*required, absent=()):
         except (GLib.Error, RuntimeError, IndexError):
             previous = None
         time.sleep(0.25)
+    capture("unexpected")
     raise AssertionError(f"Expected {required} without {absent}, saw {seen}")
 
 
@@ -112,6 +127,14 @@ def wheel(number):
         "click", "--repeat", "48", "--delay", "45", number)
 
 
+# Keep one AT-SPI client alive across onboarding and navigation. Exiting the
+# only observer deactivates AccessKit during the transition to the workspace.
+guide, _ = settled("History", "OpenLess", "bell", allow_guide=True)
+if "Explore first" in guide:
+    press(guide["Explore first"])
+settled("History", "OpenLess", "bell", absent=("Explore first",))
+run("xdotool", "windowactivate", "--sync", window)
+assert run("xdotool", "getactivewindow") == window
 run("xdotool", "key", "--delay", "80", "ctrl+3")
 settled("Search", "orbis", WORDS[0])
 run("xdotool", "key", "--delay", "80", "ctrl+f")
