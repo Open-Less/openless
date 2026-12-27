@@ -9,7 +9,11 @@ Linux 云机把历史页留在 GTK 编辑器后面，直接读取 OpenLess 窗�
 - iOS 的共享包和宿主测试未编译配置页，曾漏掉对解锁页局部状态的引用。PR 现在先用 [iPhoneOS SDK 类型检查](../../apps/ios/scripts/check-catalyst-types.sh)覆盖主应用和键盘的全部 Swift 源码，再运行宿主测试。独立设备构建继续验证 Xcode 链接、资源、主应用和键盘扩展。
 - 外部存储使用独立 Apache WebDAV、S3 兼容服务和 Azure Blob 模拟器。GitHub 私库用受控 HTTP 应答验证条件写与核验期间暂停。明确拒写、未决回执、重启断开与同目标凭据更新分别验证。
 
-[增量审核 #1733](https://github.com/Open-Less/openless/pull/1733) 承接 [#1712](https://github.com/Open-Less/openless/pull/1712) 中单独送审的内容。核对受测提交时，同时检查基分支包含的 Beta.4 修复。各端工作流与原包散列写入交付记录。旧版结果仅用于比较。
+### 集成与验收记录
+
+后续开发与评审统一回到 [#1712](https://github.com/Open-Less/openless/pull/1712)。`21acdd85b` 曾将三项功能拆出评审。[增量审核 #1733](https://github.com/Open-Less/openless/pull/1733) 基于 `d91783919`，保留了听写约束与同步重启修复，依次恢复逐项冲突选择（`7917c9e35`）、Mac 胶囊复用（`5cd3d0b2e`）及云端测量（`733833951`）。可查看[增量差异](https://github.com/Open-Less/openless/compare/d91783919badb1a9c7ae13a6e6ebc66773f67cc6...98e10854bddf06868c9665cba1166c37c924c39e)。
+
+Beta.4 已交付包对应 [`98e10854b`](https://github.com/Open-Less/openless/commit/98e10854bddf06868c9665cba1166c37c924c39e)。该提交的[增量 CI](https://github.com/Open-Less/openless/actions/runs/52012985239) 15 项通过，[macOS](https://github.com/Open-Less/openless/actions/runs/52013769126)、[Windows](https://github.com/Open-Less/openless/actions/runs/52013752547)、[Linux](https://github.com/Open-Less/openless/actions/runs/52013760418) 及 [iOS](https://github.com/Open-Less/openless/actions/runs/52013777928) 构建通过。桌面安装包经过独立云机验收，Mac 为临时签名，iOS 仅验证未签名设备包。#1712 对 `beta` 的检查以[当前提交的运行](https://github.com/Open-Less/openless/pull/1712/checks)为准。
 
 - `cf33b9ec5` 更新版本。历史按本机提交代次刷新，深链能清理筛选并跟随最后一次请求。归档失败与主动排除分别处理，未成功归档且插入失败或只有分发回执时，提供最多四条、最长十分钟的内存恢复。普通通知和复制结果进入收件箱或原位反馈。
 - T3 编辑器使用单次受保护的投递。Mac 先取得获准应用的焦点，再核验进程、窗口、控件与原光标。支持保留多项剪贴板数据。等待编辑器回显期间禁止重发，自动回车要求文字与光标确认。引用目录使用隐藏路径，旧引用保留。

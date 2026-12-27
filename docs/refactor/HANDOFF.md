@@ -2,7 +2,7 @@
 
 ## 版本和状态
 
-- 增量分支 `refactor/openless-beta4-reliability` 对应 [#1733](https://github.com/Open-Less/openless/pull/1733)，基于 [#1712](https://github.com/Open-Less/openless/pull/1712) 的集成分支。先检查两条分支的最新状态，保留协作者提交与评审状态。客户端不发标签、不自动合并、不创建 Release。
+- 在已有工作树的 `refactor/openless-clean-architecture` 分支继续更新 [#1712](https://github.com/Open-Less/openless/pull/1712)，保持待审，目标为 `beta`。此前 [#1733](https://github.com/Open-Less/openless/pull/1733) 的增量及其验证记录已纳入本次集成。保留原分支供追溯。后续提交直接进入 #1712，推送前核对远端新增提交。客户端不合入 `beta`、不开启自动合并、不打标签、不创建 Release。
 - 通过根目录 `version.json` 同步了软件版本、Linux 修订 246 和 iOS 构建 32。核对分支、`git rev-parse HEAD`、`git submodule status` 和工作流的受测提交。具体部署结果以服务版本、安装包散列与对应的云端构建记录为准。
 - [加密同步 #21](https://github.com/Open-Less/openless-cloud-sync/pull/21) 和[风格市场 #19](https://github.com/Open-Less/openless-marketplace/pull/19) 已分别合入各仓 `main`。合并提交 `5d0736e7b` 和 `b33251db8` 的文件树分别与锁定的 `ea9744989` 和 `f32ba8961` 一致。市场是受限仓库，主仓常规检查不依赖内部市场源码。互操作测试只需 `git submodule update --init -- services/cloud-sync`。
 - [进度](PROGRESS.md)中的旧安装包、旧源码与验收结果仅适用于各节记录的提交。不要使用旧包或手工替换可执行文件生成新交付。
@@ -26,7 +26,7 @@
 在同一已推送的提交上分别触发四个构建。工作流在新机器上下载桌面原包，检查 Mac 重新启动与合成旧数据、Windows 安装和卸载、Linux 安装后的连续听写。Fedora 在独立容器内检查 RPM。交付时核对受测 SHA 与包散列，将 arm64 DMG 同时放在交付目录与下载根目录。未签名 IPA 只说明设备目标编译与结构验证。真机、权限和硬件缺口保留在[任务池](TASK_POOL.md)。
 
 ```bash
-branch=refactor/openless-beta4-reliability
+branch=refactor/openless-clean-architecture
 ./build cloud macos-aarch64 --mode release --smoke --macos-runner xcode-27 --ref "$branch"
 ./build cloud windows --mode release --smoke --ref "$branch"
 ./build cloud linux --mode release --smoke --ref "$branch"
