@@ -28,6 +28,9 @@ fn outcome_unknown(message: &'static str) -> BackendError {
 // A passive X11 key grab briefly blurs a GTK widget. No other focus
 // transition is allowed to reuse a dictation destination.
 const GRAB_RETURN_LIMIT: Duration = Duration::from_millis(100);
+// The AT-SPI connection and X11 key receiver run on separate threads. GTK can
+// report the passive-grab blur just before we receive the matching KeyPress.
+const GRAB_EVENT_SKEW: Duration = Duration::from_millis(20);
 
 #[derive(Clone, Copy)]
 enum KeyboardGrab {
@@ -36,6 +39,14 @@ enum KeyboardGrab {
 }
 
 impl KeyboardGrab {
+    fn pairs_with_press(blurred: Option<Instant>, anchored: bool, now: Instant) -> bool {
+        blurred.is_none_or(|at| anchored && now.saturating_duration_since(at) <= GRAB_EVENT_SKEW)
+    }
+
+    fn permits_blur(grab: Option<Self>, blurred: Option<Instant>, now: Instant) -> bool {
+        blurred.is_none() && grab.is_some_and(|event| event.active_at(now))
+    }
+
     fn active_at(self, now: Instant) -> bool {
         match self {
             Self::Held(_) => true,
@@ -82,22 +93,28 @@ impl TextAccess {
         log::debug!("[text-target] grab start field={}", current.is_some());
         if let Some(target) = current.as_mut() {
             target.window_probe = None;
-            if target.blurred.is_none_or(|at| at.elapsed() <= GRAB_RETURN_LIMIT) {
+            if KeyboardGrab::pairs_with_press(
+                target.blurred, target.keyboard_client.is_some(), Instant::now(),
+            ) {
                 target.grab = Some(KeyboardGrab::Held(press_id));
             }
         }
     }
 
     pub(crate) fn active_window_changed(&self) {
-        // A switch away and back invalidates even a released key's lease.
-        self.window_generation.fetch_add(1, Ordering::AcqRel);
+        let generation = self.window_generation.fetch_add(1, Ordering::AcqRel).wrapping_add(1);
         let mut current = self.target.lock().unwrap();
-        // The WM sees switches even if the other client has no AT-SPI
-        // support. A return to the same editor needs a fresh capture.
-        if current.as_ref().is_some_and(|t| t.grab_active() || t.checking_focus) {
-            log::debug!("[text-target] active window changed during grab or focus check");
+        let Some(entry) = current.as_mut() else { return };
+        // No X11 round trips on the key listener. An initial publication
+        // remains conditional on a fresh worker-side identity check.
+        let guarded = entry.grab_active() || entry.checking_focus || entry.blurred.is_some();
+        if KeyboardClient::window_changed(
+            &mut entry.keyboard_client, generation, Instant::now(), guarded,
+        ) {
             revoke(&mut current);
             self.focus_changed.notify_all();
+        } else if entry.keyboard_client.is_none() {
+            entry.window_probe = None;
         }
     }
 
@@ -221,7 +238,17 @@ impl TextAccess {
                                 // field after our own keyboard grab.
                                 entry.alive.store(false, Ordering::Release);
                                 entry.window_probe = None;
-                                entry.blurred = Some(Instant::now());
+                                let now = Instant::now();
+                                if KeyboardGrab::permits_blur(entry.grab, entry.blurred, now) {
+                                    entry.blurred = Some(now);
+                                } else if entry.blurred.is_none() && entry.keyboard_client.is_some() {
+                                    // Preserve only the revoked identity. It cannot be used
+                                    // until a matching grab and a fresh focus check.
+                                    entry.grab = None;
+                                    entry.blurred = Some(now);
+                                } else {
+                                    revoke(&mut current);
+                                }
                                 focus_changed.notify_all();
                                 return true;
                             }
@@ -275,7 +302,7 @@ impl TextAccess {
                         }
                         return true;
                     };
-                    let previous_window = previous_client.and_then(KeyboardClient::window);
+                    let previous_window = previous_client.and_then(KeyboardClient::expected_window);
                     let background = background_access_update(pid, gui_pid, previous_window, || {
                         previous_client?.confirm(
                             probe_access.window_generation.load(Ordering::Acquire),
@@ -292,6 +319,9 @@ impl TextAccess {
                             // during this probe. Never restore a blurred field
                             // until its own focus notification arrives.
                             entry.x11_window = previous_window;
+                            if let Some(client) = entry.keyboard_client.as_mut() {
+                                client.verified_pid();
+                            }
                             entry.checking_focus = false;
                             if entry.blurred.is_none() {
                                 entry.alive = Arc::new(AtomicBool::new(true));
@@ -341,21 +371,24 @@ impl TextAccess {
                     // FOCUSED. Inspect editability here. Capture and every commit
                     // still require live, independently verified focus.
                     candidate.editable = candidate.validate_mode(false).is_ok();
-                    // WM events before the first keyboard sample cannot identify
-                    // a change to that sample. Keep the stricter idle-probe epoch.
+                    // Bind to the generation immediately before the first X11
+                    // read. Earlier notifications may precede this activation.
                     let sampled = probe_access.window_generation.load(Ordering::Acquire);
                     let observed = if candidate.editable && native_x11 {
                         crate::active_window::x11_focus()
                     } else {
                         None
                     };
-                    candidate.keyboard_client = KeyboardClient::original(pid, observed, sampled);
                     candidate.x11_window = observed.and_then(|f| f.owner()).filter(|top| top.pid == pid);
                     if observed.is_some_and(|f| f.pid.is_some_and(|owner| owner != pid)) {
                         log::debug!("[text-target] initial keyboard PID differs from field");
                     }
                     let mut current = target.lock().unwrap();
                     if candidate.ensure_live().is_ok() {
+                        candidate.keyboard_client = KeyboardClient::track(pid, observed, sampled)
+                            .and_then(|client| client.at_generation(
+                                probe_access.window_generation.load(Ordering::Acquire), Instant::now(),
+                            ));
                         candidate.window_probe = WindowProbe::for_incomplete_focus(
                             pid, observed, probe_epoch, probe_access.probe_epoch(),
                         );
@@ -453,20 +486,34 @@ impl TextAccess {
                 self.window_generation.load(Ordering::Acquire),
             )
         };
-        let confirm = || {
+        let confirm = |client: Option<KeyboardClient>, generation| {
             if !initial.native_x11 {
                 return Ok(None);
             }
-            initial
-                .keyboard_client
-                .and_then(|client| client.confirm(window_generation, x11_focus))
-                .map(Some)
-                .ok_or_else(|| {
-                    log::debug!("[text-target] original keyboard client not confirmed at capture");
-                    changed()
-                })
+            let client = client.ok_or_else(changed)?;
+            let sample = x11_focus();
+            if let Some(window) = client.confirm(generation, || sample) {
+                return Ok(Some(window));
+            }
+            // A conflicting or unreadable receiver must never be revived
+            // merely because it later returns to the original XIDs.
+            if !client.still_pending(sample) {
+                let mut current = self.target.lock().unwrap();
+                if current.as_ref().is_some_and(|live| Arc::ptr_eq(&live.field, &initial.field)) {
+                    revoke(&mut current);
+                    self.focus_changed.notify_all();
+                }
+            }
+            Err(changed())
         };
-        let window = confirm()?;
+        let window = confirm(initial.keyboard_client, window_generation)?;
+        if window.is_some() {
+            let mut current = self.target.lock().unwrap();
+            let live = current.as_mut()
+                .filter(|live| Arc::ptr_eq(&live.field, &initial.field))
+                .ok_or_else(changed)?;
+            live.keyboard_client.as_mut().ok_or_else(changed)?.verified_pid();
+        }
         log::debug!(
             "[text-target] capture editable={} live={} grab={} blurred={}",
             initial.editable,
@@ -500,15 +547,17 @@ impl TextAccess {
                 })
             })
             .unwrap();
-        if wait.timed_out()
-            || !current
-                .as_ref()
-                .is_some_and(|live| Arc::ptr_eq(&live.field, &initial.field))
-        {
+        let live = current.as_ref().filter(|live| {
+            !wait.timed_out() && Arc::ptr_eq(&live.field, &initial.field)
+        }).ok_or_else(changed)?;
+        let final_generation = self.window_generation.load(Ordering::Acquire);
+        if final_generation != window_generation && !initial.native_x11 {
             return Err(changed());
         }
+        let window_generation = final_generation;
+        target.keyboard_client = live.keyboard_client;
         drop(current);
-        target.x11_window = confirm()?;
+        target.x11_window = confirm(target.keyboard_client, window_generation)?;
         let current = self.target.lock().unwrap();
         if target.x11_window != window
             || self.window_generation.load(Ordering::Acquire) != window_generation
@@ -1412,6 +1461,31 @@ mod tests {
         assert!(!check(other, Some(editor)));
         assert!(!background_access_update(app, None, None, || None));
         assert!(background_access_update(other, Some(other), Some(editor), || Some(editor)));
+    }
+
+    #[test]
+    fn gtk_blur_arriving_just_before_the_grab_still_requires_the_original_receiver() {
+        let blur = Instant::now();
+        let press = blur + Duration::from_micros(365);
+        assert!(KeyboardGrab::pairs_with_press(Some(blur), true, press));
+        assert!(!KeyboardGrab::pairs_with_press(Some(blur), false, press));
+        assert!(!KeyboardGrab::pairs_with_press(
+            Some(blur), true, blur + GRAB_EVENT_SKEW + Duration::from_millis(1),
+        ));
+        assert!(!KeyboardGrab::permits_blur(Some(KeyboardGrab::Held(9)), Some(blur), press));
+    }
+
+    #[test]
+    fn only_one_blur_during_the_original_grab_can_return() {
+        let now = Instant::now();
+        let held = Some(KeyboardGrab::Held(9));
+        assert!(!KeyboardGrab::permits_blur(None, None, now));
+        assert!(KeyboardGrab::permits_blur(held, None, now));
+        assert!(!KeyboardGrab::permits_blur(held, Some(now), now));
+        assert!(!KeyboardGrab::permits_blur(
+            Some(KeyboardGrab::Released(now)), None,
+            now + GRAB_RETURN_LIMIT + Duration::from_millis(1),
+        ));
     }
 
     #[test]

@@ -80,11 +80,71 @@ fn offset(text: &str, index: i32) -> usize {
         .unwrap()
 }
 
+// The server publishing the synthetic AT-SPI object must also own the real
+// X11 editor, so the client can compare its PID, keyboard focus and WM owner.
+fn private_x11_editor() -> impl x11rb::connection::Connection {
+    use x11rb::{
+        connection::Connection as _,
+        protocol::xproto::{
+            AtomEnum, ConnectionExt, CreateWindowAux, InputFocus, PropMode, WindowClass,
+        },
+        wrapper::ConnectionExt as _,
+    };
+    assert_eq!(std::env::var("OPENLESS_PRIVATE_XVFB").as_deref(), Ok("1"));
+    let (conn, screen) = x11rb::connect(None).unwrap();
+    let root = conn.setup().roots[screen].root;
+    let editor = conn.generate_id().unwrap();
+    conn.create_window(
+        x11rb::COPY_DEPTH_FROM_PARENT,
+        editor,
+        root,
+        0,
+        0,
+        120,
+        72,
+        0,
+        WindowClass::INPUT_OUTPUT,
+        0,
+        &CreateWindowAux::new(),
+    )
+    .unwrap()
+    .check()
+    .unwrap();
+    conn.map_window(editor).unwrap().check().unwrap();
+    conn.set_input_focus(InputFocus::POINTER_ROOT, editor, x11rb::CURRENT_TIME)
+        .unwrap()
+        .check()
+        .unwrap();
+    for (window, key, kind, value) in [
+        (
+            editor,
+            b"_NET_WM_PID".as_slice(),
+            AtomEnum::CARDINAL,
+            std::process::id(),
+        ),
+        (
+            root,
+            b"_NET_ACTIVE_WINDOW".as_slice(),
+            AtomEnum::WINDOW,
+            editor,
+        ),
+    ] {
+        let atom = conn.intern_atom(false, key).unwrap().reply().unwrap().atom;
+        conn.change_property32(PropMode::REPLACE, window, atom, kind, &[value])
+            .unwrap()
+            .check()
+            .unwrap();
+    }
+    conn
+}
+
 #[test]
 fn service_child() {
     if std::env::var_os("OPENLESS_NATIVE_SERVER").is_none() {
         return;
     }
+    let _editor =
+        (std::env::var("OPENLESS_PRIVATE_XVFB").as_deref() == Ok("1")).then(private_x11_editor);
     let connection = SyncConnection::new_session().unwrap();
     for name in [
         CONTROL,
@@ -848,7 +908,10 @@ async fn client_child() {
         .begin(id, Arc::new(openless_core::DictationContext::default()))
         .await
         .unwrap();
-    session.finish("\n    next_变量(); 🚀".into()).await.unwrap();
+    session
+        .finish("\n    next_变量(); 🚀".into())
+        .await
+        .unwrap();
     let (_, writes, text): (u32, u32, String) = proxy.method_call(CONTROL, "Stats", ()).unwrap();
     assert_eq!(writes, 2);
     assert_eq!(text, "原始 text 加入 Unicode\n    next_变量(); 🚀");
@@ -1640,11 +1703,20 @@ fn spawn_private_bus_and_server() -> (std::path::PathBuf, String, Child, Child) 
 #[test]
 fn private_bus_portal_and_accessibility_contracts() {
     let (root, address, mut daemon, mut server) = spawn_private_bus_and_server();
-    let status = Command::new(std::env::current_exe().unwrap())
+    let mut client = Command::new(std::env::current_exe().unwrap());
+    let x11 = std::env::var("OPENLESS_PRIVATE_XVFB").as_deref() == Ok("1");
+    if x11 {
+        client.env_remove("WAYLAND_DISPLAY");
+    } else {
+        // The private bus alone provides no X server. Never use a developer's
+        // :99 or another session's keyboard to stand in for the fixture.
+        client
+            .env_remove("DISPLAY")
+            .env("WAYLAND_DISPLAY", root.join("private-wayland"));
+    }
+    let status = client
         .args(["--exact", "client_child", "--nocapture"])
         .env("OPENLESS_NATIVE_CLIENT", "1")
-        .env("DISPLAY", ":99")
-        .env_remove("WAYLAND_DISPLAY")
         .env("PATH", "/nonexistent-openless-path")
         .env_remove("OPENLESS_GUI_EXECUTABLE")
         .env("DBUS_SESSION_BUS_ADDRESS", &address)
@@ -1655,6 +1727,9 @@ fn private_bus_portal_and_accessibility_contracts() {
     let _ = daemon.wait();
     let _ = std::fs::remove_dir_all(root);
     assert!(status.unwrap().success());
+    if x11 {
+        println!("PASS portal and AT-SPI writeback with the same X11 keyboard owner");
+    }
 }
 
 #[test]

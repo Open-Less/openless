@@ -52,7 +52,8 @@ impl GrabSequence {
 pub(super) struct KeyboardClient {
     expected: X11Focus,
     generation: u64,
-    awaiting_publication: bool,
+    publication_started: Option<Instant>,
+    missing_pid: bool,
 }
 
 impl KeyboardClient {
@@ -67,11 +68,77 @@ impl KeyboardClient {
                 ..focus
             },
             generation,
-            awaiting_publication: !focus.announced,
+            publication_started: (!focus.announced).then(Instant::now),
+            missing_pid: false,
         })
     }
 
-    pub(super) fn window(self) -> Option<X11Window> {
+    // A successful read of an absent PID identifies the receiver, but
+    // cannot link it to the AT-SPI process. Keep the latter as a requirement,
+    // never as evidence of ownership, even after idle retries have expired.
+    pub(super) fn track(pid: u32, focus: Option<X11Focus>, generation: u64) -> Option<Self> {
+        let focus = focus?;
+        if focus.pid.is_some() || !focus.announced {
+            return Self::original(pid, Some(focus), generation);
+        }
+        let mut client = Self::original(
+            pid,
+            Some(X11Focus {
+                pid: Some(pid),
+                ..focus
+            }),
+            generation,
+        )?;
+        client.missing_pid = true;
+        Some(client)
+    }
+
+    // PropertyNotify carries no XID for the new owner. Consume the single
+    // possible initial announcement here, but authorize nothing until a
+    // worker reads the exact announced keyboard/client/PID tuple.
+    pub(super) fn at_generation(mut self, generation: u64, now: Instant) -> Option<Self> {
+        if generation == self.generation {
+            return Some(self);
+        }
+        if generation != self.generation.wrapping_add(1)
+            || now.saturating_duration_since(self.publication_started?) >= LIMIT
+        {
+            return None;
+        }
+        self.generation = generation;
+        self.publication_started = None;
+        Some(self)
+    }
+
+    // Return whether the field itself must be revoked. Outside a grab
+    // or focus check the AT-SPI listener can still track the field, but
+    // a lost keyboard binding cannot be recreated by a later WM event.
+    pub(super) fn window_changed(
+        slot: &mut Option<Self>,
+        generation: u64,
+        now: Instant,
+        guarded: bool,
+    ) -> bool {
+        *slot = slot.and_then(|client| client.at_generation(generation, now));
+        guarded && slot.is_none()
+    }
+
+    pub(super) fn still_pending(self, sample: Option<X11Focus>) -> bool {
+        sample.is_some_and(|focus| {
+            focus.keyboard == self.expected.keyboard
+                && focus.client == self.expected.client
+                && ((self.missing_pid && focus.announced && focus.pid.is_none())
+                    || (self.publication_started.is_some()
+                        && !focus.announced
+                        && focus.pid == self.expected.pid))
+        })
+    }
+
+    pub(super) fn verified_pid(&mut self) {
+        self.missing_pid = false;
+    }
+
+    pub(super) fn expected_window(self) -> Option<X11Window> {
         self.expected.owner()
     }
 
@@ -80,11 +147,11 @@ impl KeyboardClient {
         generation: u64,
         read: impl FnOnce() -> Option<X11Focus>,
     ) -> Option<X11Window> {
-        let first = self.awaiting_publication && generation == self.generation.wrapping_add(1);
-        if (generation != self.generation && !first) || read()? != self.expected {
+        self.at_generation(generation, Instant::now())?;
+        if read()? != self.expected {
             return None;
         }
-        self.window()
+        self.expected_window()
     }
 }
 
@@ -111,7 +178,7 @@ impl WindowProbe {
         published: Option<ProbeEpoch>,
     ) -> Option<Self> {
         let anchor = observed?;
-        if anchor.owner().is_some() || anchor.keyboard <= 1 || anchor.client <= 1 {
+        if pid == 0 || anchor.owner().is_some() || anchor.keyboard <= 1 || anchor.client <= 1 {
             return None;
         }
         if !anchor.announced && anchor.pid != Some(pid) {
@@ -160,6 +227,9 @@ impl WindowProbe {
             || first.pid.is_some_and(|pid| pid != self.pid)
             || (self.anchor.announced && !first.announced)
         {
+            return Observation::Changed;
+        }
+        if self.anchor.pid.is_some() && first.pid.is_none() {
             return Observation::Changed;
         }
         let Some(window) = first.owner() else {
@@ -220,6 +290,7 @@ impl TextAccess {
         };
         let now = Instant::now();
         if field.window_probe.take().is_none()
+            || field.keyboard_client.is_none()
             || field.x11_window.is_some()
             || field.blurred.is_some()
             || field.grab.is_some()
@@ -232,15 +303,9 @@ impl TextAccess {
         match observed {
             Observation::Verified(window) => {
                 field.x11_window = Some(window);
-                field.keyboard_client = KeyboardClient::original(
-                    window.pid,
-                    Some(X11Focus {
-                        pid: Some(window.pid),
-                        announced: true,
-                        ..probe.anchor
-                    }),
-                    self.window_generation.load(Ordering::Acquire),
-                );
+                if let Some(client) = field.keyboard_client.as_mut() {
+                    client.verified_pid();
+                }
                 log::debug!("[text-target] verified late X11 metadata on the original field");
             }
             Observation::Changed => {
@@ -281,6 +346,147 @@ mod tests {
     }
 
     #[test]
+    fn expired_or_cancelled_pid_discovery_keeps_only_the_original_receiver() {
+        let access = TextAccess::default();
+        let probe = pending(&access);
+        let client = KeyboardClient::track(77, Some(ANCHOR), 0).unwrap();
+        assert!(probe
+            .delay(probe.started + LIMIT, access.probe_epoch())
+            .is_none());
+        assert!(client.confirm(0, || Some(EDITOR)).is_some());
+        access.note_x11_grab(9);
+        assert!(probe.delay(probe.started, access.probe_epoch()).is_none());
+        assert!(client.confirm(0, || Some(EDITOR)).is_some());
+        for sample in [
+            None,
+            Some(X11Focus {
+                keyboard: 22,
+                ..EDITOR
+            }),
+            Some(X11Focus {
+                client: 12,
+                ..EDITOR
+            }),
+            Some(X11Focus {
+                pid: Some(99),
+                ..EDITOR
+            }),
+            Some(X11Focus {
+                announced: false,
+                ..EDITOR
+            }),
+        ] {
+            assert!(!client.still_pending(sample));
+            assert!(client.confirm(0, || sample).is_none());
+        }
+        for generation in [1, 2] {
+            assert!(client.confirm(generation, || panic!("WM switch")).is_none());
+        }
+    }
+
+    #[test]
+    fn stable_absence_is_retryable_but_never_proves_process_ownership() {
+        let mut client = KeyboardClient::track(77, Some(ANCHOR), 7).unwrap();
+        assert!(client.still_pending(Some(ANCHOR)));
+        assert!(client.confirm(7, || Some(ANCHOR)).is_none());
+        assert!(KeyboardClient::track(0, Some(ANCHOR), 7).is_none());
+        for invalid in [
+            None,
+            Some(X11Focus {
+                announced: false,
+                ..ANCHOR
+            }),
+            Some(X11Focus {
+                keyboard: 1,
+                ..ANCHOR
+            }),
+            Some(X11Focus {
+                client: 0,
+                ..ANCHOR
+            }),
+            Some(X11Focus {
+                pid: Some(0),
+                ..ANCHOR
+            }),
+            Some(X11Focus {
+                pid: Some(88),
+                ..ANCHOR
+            }),
+        ] {
+            assert!(KeyboardClient::track(77, invalid, 7).is_none());
+            assert!(!client.still_pending(invalid));
+        }
+        client.verified_pid();
+        assert!(!client.still_pending(Some(ANCHOR)));
+    }
+
+    #[test]
+    fn publication_during_capture_is_consumed_once_and_only_within_the_deadline() {
+        let provisional = X11Focus {
+            announced: false,
+            ..EDITOR
+        };
+        let before = KeyboardClient::track(77, Some(provisional), 3).unwrap();
+        let started = before.publication_started.unwrap();
+        assert!(before.confirm(3, || Some(EDITOR)).is_some());
+        assert!(before.at_generation(4, started + LIMIT).is_none());
+        let after = before.at_generation(4, started).unwrap();
+        assert!(after.confirm(4, || Some(EDITOR)).is_some());
+        assert!(after.at_generation(5, started).is_none());
+        assert!(before.at_generation(5, started).is_none());
+        assert!(!after.still_pending(Some(provisional)));
+        for replacement in [
+            None,
+            Some(provisional),
+            Some(X11Focus {
+                keyboard: 22,
+                ..EDITOR
+            }),
+            Some(X11Focus {
+                client: 12,
+                ..EDITOR
+            }),
+            Some(X11Focus {
+                pid: Some(88),
+                ..EDITOR
+            }),
+        ] {
+            assert!(after.confirm(4, || replacement).is_none());
+        }
+        let known = KeyboardClient::track(77, Some(EDITOR), 3).unwrap();
+        assert!(known.at_generation(4, started).is_none());
+    }
+
+    #[test]
+    fn guarded_publication_preserves_only_the_first_event_and_never_rebinds() {
+        let provisional = X11Focus {
+            announced: false,
+            ..EDITOR
+        };
+        for guarded in [true, false] {
+            let mut slot = KeyboardClient::track(77, Some(provisional), 9);
+            let now = slot.unwrap().publication_started.unwrap();
+            assert!(!KeyboardClient::window_changed(&mut slot, 10, now, guarded));
+            assert!(slot.unwrap().confirm(10, || Some(EDITOR)).is_some());
+            assert_eq!(
+                KeyboardClient::window_changed(&mut slot, 11, now, guarded),
+                guarded
+            );
+            assert!(slot.is_none());
+            assert!(KeyboardClient::window_changed(&mut slot, 12, now, true));
+            assert!(slot.is_none());
+            for focus in [ANCHOR, EDITOR] {
+                let mut known = KeyboardClient::track(77, Some(focus), 9);
+                assert_eq!(
+                    KeyboardClient::window_changed(&mut known, 10, now, guarded),
+                    guarded
+                );
+                assert!(known.is_none());
+            }
+        }
+    }
+
+    #[test]
     fn first_grab_keeps_the_original_child_across_own_ui_without_an_idle_probe() {
         let access = TextAccess::default();
         let before_metadata = access.probe_epoch();
@@ -306,7 +512,7 @@ mod tests {
         let generation = access.window_generation.load(Ordering::Acquire);
         let gui = 900;
         let own_signal = |sample| {
-            super::super::background_access_update(gui, Some(gui), client.window(), || {
+            super::super::background_access_update(gui, Some(gui), client.expected_window(), || {
                 client.confirm(generation, || sample)
             })
         };
