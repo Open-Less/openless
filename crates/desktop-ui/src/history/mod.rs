@@ -348,9 +348,18 @@ pub(super) fn history_error_badge(
     lang: Language,
     p: Palette,
 ) -> Option<(SharedString, Hsla, Hsla, Option<SharedString>)> {
-    let code = r.error_code.as_deref()?;
     let amber = Hsla::from(rgb(if p.dark { 0xfbbf24 } else { 0xd97706 }));
     let bg_alpha = if p.dark { 0.18 } else { 0.12 };
+    // Old versions stored an uncertain native write as Failed plus a reason.
+    // Never reinterpret a shortcut or a stale history entry as a confirmed edit.
+    let code = match r.error_code.as_deref() {
+        Some("insertOutcomeUnknown" | "selectionPolishWriteUnconfirmed") => "insertOutcomeUnknown",
+        Some(code) => code,
+        None if r.insert_status == openless_core::HistoryInsertStatus::PasteSent => {
+            "insertOutcomeUnknown"
+        }
+        None => return None,
+    };
     match code {
         "llmNotConfigured" => Some((
             lang.t("history.failedBadge.llmNotConfigured"),
@@ -394,7 +403,7 @@ pub(super) fn history_error_badge(
             None,
         )),
         "insertOutcomeUnknown" => Some((
-            lang.t("history.failedStatus.insertFailed"),
+            lang.t("history.pasteSent"),
             amber.opacity(bg_alpha),
             amber,
             Some(lang.t("history.failedHint.insertOutcomeUnknown")),
@@ -1486,6 +1495,40 @@ mod tests {
             asr_ms: None,
             polish_ms: None,
             references: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn paste_delivery_and_unconfirmed_native_writes_never_show_as_failed_or_inserted() {
+        let mut record = test_session("sample", HistorySource::Voice, "raw", None, "final");
+        for lang in ["en", "zh-CN", "zh-TW", "ja", "ko", "fr", "de", "es"] {
+            let lang = super::Language::new(lang);
+            let palette = super::Palette::new(false);
+            for (status, code) in [
+                (HistoryInsertStatus::PasteSent, None),
+                (HistoryInsertStatus::Failed, Some("insertOutcomeUnknown")),
+                (
+                    HistoryInsertStatus::NotRequested,
+                    Some("selectionPolishWriteUnconfirmed"),
+                ),
+            ] {
+                record.insert_status = status;
+                record.error_code = code.map(str::to_owned);
+                let (label, _, _, hint) =
+                    super::history_error_badge(&record, lang, palette).unwrap();
+                assert_eq!(label, lang.t("history.pasteSent"));
+                assert_ne!(label, lang.t("history.failedStatus.insertFailed"));
+                assert_ne!(label, lang.t("history.inserted"));
+                assert!(hint.is_some());
+            }
+            record.error_code = Some("insertFailed".into());
+            record.insert_status = HistoryInsertStatus::Failed;
+            assert_eq!(
+                super::history_error_badge(&record, lang, palette)
+                    .unwrap()
+                    .0,
+                lang.t("history.failedStatus.insertFailed"),
+            );
         }
     }
 

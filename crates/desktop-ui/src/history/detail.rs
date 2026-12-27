@@ -165,14 +165,15 @@ impl Render for HistoryDocumentView {
                 }
                 Some(failed.into_any_element())
             } else if text.trim().is_empty() {
-                let error = r
-                    .error_code
-                    .as_deref()
-                    .map(|code| match code {
-                        "insertOutcomeUnknown" | "insertTargetChanged" | "insertAccessRequired" | "insertClipboardProtected" => "insertFailed",
-                        other => other,
-                    })
-                    .and_then(|code| lang.find(&format!("history.failedStatus.{code}")));
+                let error = r.error_code.as_deref().and_then(|code| match code {
+                    "insertOutcomeUnknown" | "selectionPolishWriteUnconfirmed" => {
+                        Some(lang.t("history.pasteSent"))
+                    }
+                    "insertTargetChanged" | "insertAccessRequired" | "insertClipboardProtected" => {
+                        Some(lang.t("history.failedStatus.insertFailed"))
+                    }
+                    other => lang.find(&format!("history.failedStatus.{other}")),
+                });
                 let mut empty = s
                     .empty_state(
                         "history-empty-transcript",
@@ -524,7 +525,18 @@ impl Workspace {
         let r = self.records[record_index].clone();
         let id = &r.id;
         let style = self.history_style(&r);
-        let status_badge = history_error_badge(&r, self.lang, p);
+        let status_badge = history_error_badge(&r, self.lang, p).or_else(|| {
+            use openless_core::HistoryInsertStatus;
+            if r.source != HistorySource::Voice || r.final_text.trim().is_empty() {
+                return None;
+            }
+            let label = match r.insert_status {
+                HistoryInsertStatus::Inserted => "history.inserted",
+                HistoryInsertStatus::CopiedFallback => "common.copied",
+                _ => return None,
+            };
+            Some((self.t(label), p.subtle, p.secondary, None))
+        });
         let fallback_notice = (!r.final_text.trim().is_empty())
             .then_some(r.error_code.as_deref())
             .flatten()
@@ -1152,6 +1164,7 @@ fn record_content_hash(r: &DictationSession) -> u64 {
     use std::hash::{DefaultHasher, Hash, Hasher};
     let mut h = DefaultHasher::new();
     (r.source as u8).hash(&mut h);
+    (r.insert_status as u8).hash(&mut h);
     r.final_text.hash(&mut h);
     r.raw_transcript.hash(&mut h);
     r.asr_transcript.hash(&mut h);
@@ -1179,6 +1192,10 @@ mod tests {
     fn record_content_hash_detects_same_length_edits_and_reference_changes() {
         let base = super::super::tests::test_session("id-1", HistorySource::Voice, "abcd", Some("wxyz"), "1234");
         let base_hash = record_content_hash(&base);
+
+        let mut awaiting_confirmation = base.clone();
+        awaiting_confirmation.insert_status = openless_core::HistoryInsertStatus::PasteSent;
+        assert_ne!(base_hash, record_content_hash(&awaiting_confirmation));
 
         let mut same_len_final = base.clone();
         same_len_final.final_text = "1235".to_owned();
