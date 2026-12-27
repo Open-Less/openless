@@ -19,6 +19,7 @@ const native = load('inputmethod/NativePinyin.ts');
 const {ImeLiveController} = load('imeactor/ImeLiveController.ts', {
   '../inputmethod/FrontendPolicy': load('inputmethod/FrontendPolicy.ts'), '../inputmethod/NativePinyin': native
 });
+const keys = [];
 let dictionary = [...Array(16).fill('两个'), '李'];
 const {HarmonyImeLiveDecoder} = load('imeactor/HarmonyImeLiveDecoder.ets', {
   '../inputmethod/NativePinyin': native, '../inputmethod/PinyinSyllables': syllables,
@@ -30,7 +31,11 @@ const {HarmonyImeLiveDecoder} = load('imeactor/HarmonyImeLiveDecoder.ets', {
     }
   }, './ImeLocalContacts': load('imeactor/ImeLocalContacts.ts'),
   './HarmonyContactNames': {HarmonyContactNames: {names: () => ['李明']}},
-  'libopenless_harmony.so': {default: {imeCandidateDispatchJson: async (_, frame) =>
+  'libopenless_harmony.so': {default: {imeActorLiveCall: async (op, handle, key) => {
+    keys.push([op, handle, key]);
+    if (keys.length === 1) throw Error('old core');
+    return JSON.stringify({ok:true, key:key.replace('氣','气')});
+  }, imeCandidateDispatchJson: async (_, frame) =>
     response('2', dictionary, JSON.parse(frame).command.request.raw.length)}}
 });
 function response(request, words, end = 1) {
@@ -39,6 +44,14 @@ function response(request, words, end = 1) {
   return JSON.stringify({ok: true, response: JSON.stringify({request, events: [{event: 'text_candidates', reply}]})});
 }
 async function test() {
+  const glide = new ImeLiveController(async () => '', {}, async () => ['🙂', '𰻝', 'A𠮷', '你好', '第四'], () => {}, () => {});
+  glide.command = async () => ({ events: [{ event: 'glide_decoded', result: { candidates: [{ word: 'biang' }, { word: 'biang' }] } }] });
+  const points = [{ x: 0, y: 0 }, { x: 1, y: 1 }];
+  glide.glide(points); await glide.tail;
+  assert.deepEqual(glide.rows.map(row => row.text), ['𰻝', 'A𠮷', '你好']);
+  glide.english = true;
+  glide.glide(points); await glide.tail;
+  assert.deepEqual(glide.rows.map(row => row.text), ['biang']);
   const decoder = new HarmonyImeLiveDecoder({}, true, 'full', 'assets');
   const predictor = new ImeLiveController(async () => '', {}, async () => [], () => {}, () => {});
   predictor.capture = async () => ({before: '前文𠀀一二三今天天气'});
@@ -47,6 +60,26 @@ async function test() {
   predictor.command = async body => { predictionRows = body.dictionary.map(row => row.next); return {events: []}; };
   await predictor.predict();
   assert.deepEqual(predictionRows, ['预报', ...Array.from({length: 15}, (_, i) => `变化${i}`)]);
+  assert.equal((await decoder.predict('前文𠀀一二三今天天氣'))[0], '预报');
+  assert.deepEqual(keys, [['prediction_key', '', '𠀀一二三今天天气'], ['prediction_key', '', '𠀀一二三今天天氣']]);
+  // A late lookup must not dispatch a new prediction over a newer draft.
+  let finishLookup;
+  predictor.predictor = () => new Promise(resolve => { finishLookup = resolve; });
+  let staleCommands = 0;
+  predictor.command = async () => { staleCommands++; return {events: []}; };
+  const pending = predictor.predict();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(typeof finishLookup, 'function');
+  predictor.sequence++;
+  predictor.raw = 'ni';
+  predictor.rows = [{id:'draft', text:'你'}];
+  predictor.enqueue(async () => {});
+  await Promise.race([pending, new Promise((_, reject) => setImmediate(() => reject(Error('lookup did not yield'))))]);
+  finishLookup(['預報']);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(staleCommands, 0);
+  assert.equal(predictor.raw, 'ni');
+  assert.equal(predictor.rows[0].text, '你');
   decoder.candidateHandle = 'test';
   const fallback = ['了','来','里','两','老','啦'];
   // Common initials supplement the native page without dropping the uncommon 17th row.
@@ -124,6 +157,15 @@ async function test() {
   controller.space(); await controller.tail;
   assert.equal(chosen.candidate, '77');
   assert.equal(chosen.revision, '42');
+  controller.segmentDecoder = async () => new Map();
+  const sixteen = Array.from('是时市事十使式试师视世实示识失施');
+  assert.deepEqual(await publish('shi', sixteen), sixteen);
+  assert.ok(!controller.rows.some(row => row.id.startsWith('page:')));
+  const last = controller.rows.find(row => row.text === '施');
+  controller.choose(last); await controller.tail;
+  assert.equal(chosen.candidate, '85');
+  assert.equal(chosen.revision, '42');
+  controller.segmentDecoder = undefined;
   assert.deepEqual(await publish("xi'an", ['西安','先']), ['西安','先']);
   assert.deepEqual(await publish('nh', ['你好啊','你好','你']), ['你好','你']);
   assert.deepEqual(await publish('nih', ['你好吗','你好','你']), ['你好','你','你好吗']);
@@ -133,6 +175,17 @@ async function test() {
     ['li','里','力','理','李'], ['lin','林','临','琳'], ['ling','令','灵','领'], ['shi','是','时'],
     [':nh','你好'], [':zg','这个','中国']
   ];
+  native.loadPinyinPriors([['ji', '𠮷', '吉', '𠮷好', '🙂'], [':jh', '𰻝', '𠮷好']]);
+  assert.deepEqual(native.selectionRows('ji', [], syllables.pinyinComplete).map(r => r.text), ['𠮷', '吉']);
+  const initials = ['计划', '机会', '集合', '江湖', '激活', '结婚', '𰻝', '𠮷好'];
+  assert.equal(native.spellingRows('jh', initials, x => x, syllables.pinyinComplete)[0], '𠮷好');
+  const singles = [['shang', '上', '商', '伤'], ['hai', '还', '海', '害']];
+  const phrases = ['伤害', '上海', '商海', '上还'];
+  native.loadPinyinPriors(singles);
+  assert.deepEqual(native.spellingRows('shanghai', phrases, x => x, syllables.pinyinComplete), phrases);
+  native.loadPinyinPriors([...singles, ['shanghai', '商海', '上海']]);
+  assert.deepEqual(native.spellingRows('shanghai', phrases, x => x, syllables.pinyinComplete),
+    ['伤害', '商海', '上海', '上还']);
   native.loadPinyinPriors(priors);
   for (const [key, first, ...rest] of priors) {
     if (!syllables.pinyinComplete(key) || key.length === 1) continue;

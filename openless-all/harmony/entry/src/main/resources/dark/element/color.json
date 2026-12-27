@@ -126,6 +126,10 @@
       "value": "#5AC8D8"
     },
     {
+      "name": "ime_candidate_primary",
+      "value": "#80BFFF"
+    },
+    {
       "name": "ime_voice_blue",
       "value": "#64A5FF"
     },

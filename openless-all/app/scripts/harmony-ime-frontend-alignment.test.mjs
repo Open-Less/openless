@@ -169,7 +169,7 @@ function candidateProbe(live) {
   const rows=[{id:'1',text:'你'}], offset={xOffset:0,yOffset:0};
   vm.runInNewContext(ts.transpileModule(source,{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.CommonJS}}).outputText,
     {exports,session,AccessibilityAction:{ACCESSIBILITY_CLICK:1},AccessibilityActionInterceptResult:{ACTION_CONTINUE:0,ACTION_INTERCEPT:1},
-      SourceType:{TouchScreen:2},Date:{now:()=>clock.now},imeStorage:{get:key=>key==='actorRows'?rows:key==='touchEpoch'?clock.epoch:undefined},TouchType:{Down:0,Up:1,Move:2,Cancel:3}});
+      SourceType:{TouchScreen:2},Date:{now:()=>clock.now},imeStorage:{get:key=>({actorRows:rows,touchEpoch:clock.epoch,connected:true,voicePhase:'idle'})[key]},TouchType:{Down:0,Up:1,Move:2,Cancel:3}});
   const p=Object.assign(new exports.Chips(),{live,chinese:true,rows,words:['你'],activeIds:[],downId:-1,
     chosenAt:0,suppressedClickAt:0,stripScroller:{currentOffset:()=>offset}});
   const send=(type,id=7,ids=[id])=>{

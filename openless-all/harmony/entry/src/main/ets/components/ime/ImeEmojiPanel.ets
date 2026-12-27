@@ -1,4 +1,4 @@
-import { inputSession as session } from '../../inputmethod/InputSession'
+import { inputSession as session, imeStorage } from '../../inputmethod/InputSession'
 import { ImeTheme } from '../../inputmethod/ImeTheme'
 import { BOTTOM_SAFE_INSET_VP } from '../../inputmethod/PanelLayout'
 
@@ -189,6 +189,19 @@ export struct ImeEmojiPanel {
   @Prop outerLeft: number = 5
   @Prop outerRight: number = 5
   @LocalStorageProp('kaomojiRecent') recent: string[] = []
+  private canEditNow(): boolean {
+    return imeStorage.get<boolean>('connected') === true && !imeStorage.get<boolean>('actorBlocked') &&
+      !imeStorage.get<boolean>('pendingCommit') && !imeStorage.get<boolean>('commitNeedsConfirmation') &&
+      !imeStorage.get<boolean>('writeInFlight') && !imeStorage.get<boolean>('voiceHolding') &&
+      imeStorage.get<string>('voicePhase') === 'idle' && (imeStorage.get<boolean>('actorActive') === true ||
+      imeStorage.get<boolean>('chinese') === false || imeStorage.get<boolean>('rimeReady') === true)
+  }
+
+  private editEmoji(value?: string): void {
+    if (!this.canEditNow()) return
+    if (value === undefined) session.backspace()
+    else if (value) session.insertKaomoji(value)
+  }
   @LocalStorageProp('chinese') chinese: boolean = true
   @LocalStorageProp('keyboardBottomSafeInset') safeInset: number = BOTTOM_SAFE_INSET_VP
   @State category: string = '常用'
@@ -274,7 +287,7 @@ export struct ImeEmojiPanel {
               .textAlign(TextAlign.Center).width('100%').height(38).maxLines(2)
               .textOverflow({ overflow: TextOverflow.Ellipsis })
               .accessibilityText(`输入 ${value}`)
-              .onClick(() => session.insertKaomoji(value))
+              .onClick(() => this.editEmoji(value))
           }
         }, (value: string) => `${this.gridKey()}:${value}`)
       }
@@ -301,7 +314,7 @@ export struct ImeEmojiPanel {
         Text('⌫').fontSize('20vp').fontColor(ImeTheme.label)
           .textAlign(TextAlign.Center).width(44).height(32).borderRadius(7)
           .backgroundColor(ImeTheme.key).accessibilityText('退格')
-          .onClick(() => session.backspace())
+          .onClick(() => this.editEmoji())
       }.width('100%').height(46).padding({ top: 7, bottom: 7, left: 4, right: 4 })
       .backgroundColor(ImeTheme.keyboard)
     }.width('100%').height('100%').padding({ bottom: 6 })

@@ -2352,7 +2352,7 @@ class InputSession {
 
   private perform(kind: string,
     operation: (client: inputMethodEngine.InputClient) => Promise<boolean>,
-    grant?: RestrictedEditGrant): void {
+    grant?: RestrictedEditGrant, stillAllowed?: () => boolean): void {
     if(this.live||this.liveQuarantined){imeStorage.setOrCreate('status','请先完成事务输入');return;}
     const client = this.client;
     const generation = this.generation;
@@ -2364,6 +2364,7 @@ class InputSession {
       if (this.live || this.liveQuarantined || this.client !== client || this.generation !== generation || epoch !== this.queueEpoch) return;
       // A restricted edit must not run once its authority is gone.
       if (grant && !this.grantValid(grant)) return;
+      if (stillAllowed && !stillAllowed()) return;
       try {
         const ok = await operation(client);
         console.info('[OpenLess IME] ' + kind + ' result=' + ok);
@@ -2385,16 +2386,21 @@ class InputSession {
   }
 
   private editorCommand(kind: string, operation: (client: inputMethodEngine.InputClient) => Promise<void>, requiresFull: boolean = false): void {
-    if (!this.client || !imeStorage.get<boolean>('editorVerified') || imeStorage.get<boolean>('password')) return;
+    const allowed = (): boolean => imeStorage.get<boolean>('editorVerified') === true && !imeStorage.get<boolean>('password') &&
+      !imeStorage.get<boolean>('pendingCommit') && !imeStorage.get<boolean>('commitNeedsConfirmation') &&
+      !imeStorage.get<boolean>('writeInFlight') && !imeStorage.get<boolean>('voiceHolding') && imeStorage.get<string>('voicePhase') === 'idle';
+    if (!this.client) return;
     if (imeStorage.get<boolean>('pendingCommit') || imeStorage.get<boolean>('commitNeedsConfirmation')) {
       imeStorage.setOrCreate('status', '请先确认待写入的候选词');
       return;
     }
-    if (requiresFull && !this.requireFullAccess(kind)) return;
+    if (!allowed() || (requiresFull && !this.requireFullAccess(kind))) return;
+    const grant = requiresFull ? this.restrictedGrant() : null;
+    if (requiresFull && !grant) return;
     this.perform(kind, async (client: inputMethodEngine.InputClient): Promise<boolean> => {
       await operation(client);
       return true;
-    });
+    }, grant ?? undefined, allowed);
   }
 
   moveCursor(direction: number): void {
@@ -2985,16 +2991,19 @@ class InputSession {
     const generation = this.generation;
     const epoch = this.cloudEpoch;
     const input = this.encoding;
-    if (context && this.fullAccess() && input.length >= 2 && this.candidateBase === 0 && !imeStorage.get<boolean>('pendingCommit') &&
-      imeStorage.get<boolean>('chinese') &&
-      imeStorage.get<boolean>('cloudEnabled') && imeStorage.get<boolean>('editorVerified') &&
-      !imeStorage.get<boolean>('password') && /^[a-z']{2,64}$/.test(input)) {
+    const modeEpoch = this.modeEpoch;
+    const eligible = (): boolean => this.context === context && this.encoding === input &&
+      epoch === this.cloudEpoch && generation === this.generation && modeEpoch === this.modeEpoch &&
+      this.fullAccess() && this.candidateBase === 0 && !imeStorage.get<boolean>('pendingCommit') &&
+      imeStorage.get<boolean>('chinese') === true && imeStorage.get<boolean>('cloudEnabled') === true &&
+      imeStorage.get<boolean>('editorVerified') === true && !imeStorage.get<boolean>('password');
+    if (context && /^[a-z']{2,64}$/.test(input) && eligible()) {
       this.cloudTimer = setTimeout(() => {
-        if (this.cloudInFlight || !this.fullAccess() || epoch !== this.cloudEpoch || generation !== this.generation || !imeStorage.get<boolean>('cloudEnabled')) return;
+        if (this.cloudInFlight || !eligible()) return;
         this.cloudInFlight = true;
         cloudCandidates(context.filesDir, context.cacheDir, input).then((rows: string[]) => {
           console.info('[OpenLess IME] cloud response candidates=' + rows.length);
-          if (!this.fullAccess() || epoch !== this.cloudEpoch || generation !== this.generation || !imeStorage.get<boolean>('cloudEnabled')) return;
+          if (!eligible()) return;
           this.cloudChoices = rows.filter((text: string) => !this.localCandidates.includes(text));
           this.presentCandidates(this.localCandidates.concat(this.cloudChoices));
         }).catch(() => {}).finally(() => {
@@ -3420,6 +3429,11 @@ class InputSession {
     if (!this.fullAccess()) { imeStorage.setOrCreate('clipboardStatus', '基础模式：系统剪贴板不可用'); return; }
     if (!this.client || imeStorage.get<boolean>('editorVerified') !== true || imeStorage.get<boolean>('password')) {
       imeStorage.setOrCreate('clipboardStatus', '当前输入框不允许读取剪贴板');
+      return;
+    }
+    if (imeStorage.get<boolean>('pendingCommit') || imeStorage.get<boolean>('commitNeedsConfirmation') ||
+      imeStorage.get<boolean>('writeInFlight')) {
+      imeStorage.setOrCreate('clipboardStatus', '请先完成当前输入，再点粘贴读取');
       return;
     }
     this.clipboardSessionGranted = true;
@@ -4133,10 +4147,22 @@ class InputSession {
     return token >= 0 && token === this.voiceGeneration && imeStorage.get<boolean>('voiceHolding') === true;
   }
 
+  private voiceEntryBlocked(): boolean {
+    return !this.context || !this.client || imeStorage.get<boolean>('connected') !== true ||
+      imeStorage.get<string>('voicePhase') !== 'idle' || !!imeStorage.get<boolean>('voiceHolding') ||
+      !!imeStorage.get<boolean>('commitNeedsConfirmation') || !!imeStorage.get<boolean>('writeInFlight');
+  }
+
+  canOpenFloatingVoice(): boolean {
+    return !this.voiceEntryBlocked() && this.voiceAllowed() && this.fullAccess() &&
+      !imeStorage.get<boolean>('pendingCommit') && !this.encoding && !imeStorage.get<string>('preedit') &&
+      (!this.live || this.live.canHandoff());
+  }
+
   async startVoice(holdToTalk: boolean = false): Promise<void> {
     const context = this.context;
     const client = this.client;
-    if (!context || !client || imeStorage.get<string>('voicePhase') !== 'idle') return;
+    if (!context || !client || this.voiceEntryBlocked()) return;
     if (!this.voiceAllowed()) { this.voiceError('当前输入框不支持语音，请检查输入框及安全模式'); return; }
     this.voiceWriteConsumed = false;
     this.voiceIntent = '';
@@ -4295,6 +4321,7 @@ class InputSession {
     const grant = this.voiceGrant;
     if (!grant || !this.grantValid(grant) || !this.voiceAllowed() || this.live || this.compatibilityEditor ||
       !text || text.length > 4096 || this.encoding || imeStorage.get<string>('preedit') ||
+      imeStorage.get<boolean>('connected') !== true || imeStorage.get<boolean>('commitNeedsConfirmation') ||
       imeStorage.get<boolean>('pendingCommit') || imeStorage.get<boolean>('writeInFlight')) return false;
     if (this.selectionBegin !== this.selectionEnd) return false;
     try {

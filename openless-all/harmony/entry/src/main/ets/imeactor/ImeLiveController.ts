@@ -1,7 +1,11 @@
 // Platform-independent live integration coordinator. Native grants stay between this model and
 // editor port, never in candidate UI events. All calls/decoder work are async, finite FIFO.
 import { draftBoundary, draftStep } from '../inputmethod/FrontendPolicy';
-import { spellingRows } from '../inputmethod/NativePinyin';
+import { hanCount, spellingRows } from '../inputmethod/NativePinyin';
+
+function draftHanPrefix(raw: string): string {
+  return raw.match(/^[\u3400-\u9fff\u{20000}-\u{2fa1f}\u{30000}-\u{323af}]+/u)?.[0] || '';
+}
 export interface LiveScope { session: string; generation: string; revision: string; }
 export interface LiveToken { session: string; transaction: string; attempt: string; }
 export interface LiveSpan { start: number; end: number; }
@@ -75,7 +79,7 @@ export class ImeLiveController {
         if (this.closed || this.blocked || sequence !== this.sequence || source !== this.raw || revision !== this.revision) return;
         let fallback = count > 1;
         for (const [text, rest] of choices) {
-          if (!rest && text.length === count && /^[\u3400-\u9fff]+$/.test(text)) { fallback = false; break; }
+          if (!rest && hanCount(text) === count) { fallback = false; break; }
         }
         // After choosing one character the rail resets. Keep the remaining
         // explicit boundaries in the local spelling, not in the host editor.
@@ -85,7 +89,7 @@ export class ImeLiveController {
           if (this.closed || this.blocked || sequence !== this.sequence || source !== this.raw || revision !== this.revision) return;
           const rows: LiveRow[] = [];
           for (const [text, rest] of selected) {
-            if (rest || text.length !== (fallback ? 1 : count) || !/^[\u3400-\u9fff]+$/.test(text)) continue;
+            if (rest || hanCount(text) !== (fallback ? 1 : count)) continue;
             if (fallback && pending.length > 128) continue;
             const kind = fallback ? 'first' : 'full';
             const row: LiveRow = { id: `segment:rail:${kind}:${sequence}:${rows.length}`, text, revision };
@@ -109,13 +113,14 @@ export class ImeLiveController {
   }
   // The actor merges expanded queries and reranks them. Page the same ordered
   // snapshot for touch and space; never renumber candidates after sorting.
-  private snapshotPage(s: RenderSnapshot, page: number): LiveRow[] {
-    const rows: LiveRow[] = s.candidates.slice(page * 6, page * 6 + 6)
+  private snapshotPage(s: RenderSnapshot, page: number, continuous: boolean = false): LiveRow[] {
+    const batch = continuous ? s.candidates : s.candidates.slice(page * 6, page * 6 + 6);
+    const rows: LiveRow[] = batch
       .map(c => ({ id: c.id, text: c.text, revision: s.revision }));
     if (!s.raw.text && !rows.length) return [];
     const original: LiveRow = { id: '0', text: s.raw.text, revision: s.revision };
     if (s.preferred === '0') rows.unshift(original); else rows.push(original);
-    return this.pageRows(rows, page, Math.ceil(s.candidates.length / 6));
+    return continuous ? rows : this.pageRows(rows, page, Math.ceil(s.candidates.length / 6));
   }
   private tail: Promise<void> = Promise.resolve();
   private pending: number = 0;
@@ -274,7 +279,7 @@ export class ImeLiveController {
     this.railSequence = -1;
     this.retireSegments();
     this.samples = []; this.draftCursor = -1;
-    const hanPrefix = this.raw.match(/^[\u3400-\u9fff]+/)?.[0] || '';
+    const hanPrefix = draftHanPrefix(this.raw);
     this.raw = hanPrefix + row.text + segment.tail;
     this.rows = [];
     await this.refresh(current);
@@ -320,7 +325,8 @@ export class ImeLiveController {
     }
     // For a converted prefix the raw row is an escape hatch, not the space default.
     // Use the same checked local selection as a tap, never lock mixed text like 你hao.
-    if (!this.english && !this.literalDraft && /^[\u3400-\u9fff]+[a-z']+$/.test(this.raw) && this.fullSpelling()) {
+    const prefix = draftHanPrefix(this.raw);
+    if (!this.english && !this.literalDraft && prefix && /^[a-z']+$/.test(this.raw.slice(prefix.length)) && this.fullSpelling()) {
       const segment = this.rows.find((candidate: LiveRow): boolean => candidate.id.startsWith('segment:'));
       if (segment) await this.adoptSegment(segment, before, this.focus);
       return;
@@ -405,7 +411,14 @@ export class ImeLiveController {
     const response=await this.command({command:'native_glide_decode',scope:this.scope,points,english:this.english,limit:6});
     const event=response.events.find(e=>e.event==='glide_decoded');
     const rows:LiveRow[]=[];
-    for(const c of event?.result?.candidates||[]){const decoded=this.english?[c.word]:await this.decoder(c.word);for(const text of decoded.filter((text:string)=>this.english||/[\u3400-\u9fff]/.test(text)).slice(0,3)){if(!rows.some(r=>r.text===text))rows.push({id:'glide',text,revision:this.revision});}}
+    for (const c of event?.result?.candidates || []) {
+      const decoded = this.english ? [c.word] : await this.decoder(c.word);
+      const visible = decoded.filter((text: string): boolean =>
+        this.english || /[\u3400-\u9fff\u{20000}-\u{2fa1f}\u{30000}-\u{323af}]/u.test(text));
+      for (const text of visible.slice(0, 3)) {
+        if (!rows.some(r => r.text === text)) rows.push({id:'glide', text, revision:this.revision});
+      }
+    }
     this.rows=rows.slice(0,16);this.render(this.raw,this.rows,'滑行建议（选择上屏）');
   });}
   clearPersonal(): void {this.enqueue(async()=>{
@@ -626,7 +639,7 @@ export class ImeLiveController {
     // Mixed Han + pinyin drafts (produced by an earlier segment adoption)
     // cannot enter the actor plan: decode the trailing spelling locally and
     // offer segment rows only. Candidate 0 stays the raw draft.
-    const hanPrefix = source.match(/^[\u3400-\u9fff]+/)?.[0] || '';
+    const hanPrefix = draftHanPrefix(source);
     const suffix = source.slice(hanPrefix.length);
     if (hanPrefix && this.fullSpelling() && /^[a-z'][a-z']*$/.test(suffix) && this.segmentDecoder) {
       let choices: Map<string, string> = new Map<string, string>();
@@ -636,7 +649,7 @@ export class ImeLiveController {
       const rows: LiveRow[] = [{id:'0', text:source, revision:this.revision}];
       let index = 0;
       for (const [label, tail] of choices) {
-        if (!label || !/^[\u3400-\u9fff]+$/.test(label) || !suffix.endsWith(tail) || tail.length >= suffix.length) continue;
+        if (!hanCount(label) || !suffix.endsWith(tail) || tail.length >= suffix.length) continue;
         const row: LiveRow = {id:`segment:${index++}`, text:label, revision:this.revision};
         this.segments.set(row, {source:source, tail:tail});
         rows.push(row);
@@ -675,7 +688,7 @@ export class ImeLiveController {
           const published = new Set<string>(this.rows.filter((r:LiveRow)=>!r.id.startsWith('segment:')).map((r:LiveRow)=>r.text));
           const local: LiveRow[] = []; let index = 0;
           for (const [label, tail] of choices) {
-            if (!label || !/^[\u3400-\u9fff]+$/.test(label) || !source.endsWith(tail) || tail.length >= source.length || published.has(label)) continue;
+            if (!hanCount(label) || !source.endsWith(tail) || tail.length >= source.length || published.has(label)) continue;
             const row: LiveRow = {id:`segment:${index++}`, text:label, revision:this.revision};
             this.segments.set(row, {source:source, tail:tail});
             local.push(row);
@@ -771,7 +784,12 @@ export class ImeLiveController {
             }
           }
           this.retireSegments();
-          this.rows = this.snapshotPage(this.spellingSnapshot || s, 0);
+          // Segment rows are appended to this same scrollable menu. Showing
+          // only six actor rows would duplicate later labels as local segments
+          // and switching pages would discard the segment handles.
+          const continuous = !!this.segmentDecoder && this.fullSpelling() && /^[a-z']+$/.test(this.raw) &&
+            s.candidates.length <= 16;
+          this.rows = this.snapshotPage(this.spellingSnapshot || s, 0, continuous);
           if(!this.blocked)this.render(this.raw,this.rows,'事务候选');
         }
       }

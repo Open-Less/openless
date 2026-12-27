@@ -13,6 +13,13 @@ function exists(path: string): boolean {
   try { return fs.accessSync(path); } catch (_) { return false; }
 }
 
+function hasPredictionFile(path: string): boolean {
+  try {
+    const stat = fs.statSync(path);
+    return stat.isFile() && stat.size > 0;
+  } catch (_) { return false; }
+}
+
 let initialization: Promise<void> | undefined = undefined;
 let validated: boolean = false;
 let publicRefresh: Promise<PublicDictionaryInfo | undefined> | undefined = undefined;
@@ -323,7 +330,7 @@ export function initializeRime(filesDir: string, resources: resourceManager.Reso
     for (const name of files) {
       if (name.includes('/') || name.includes('..')) throw new Error('Rime 资源名称无效');
       const path = shared + '/' + name;
-      if (exists(path)) continue;
+      if (name === 'predict.db' ? hasPredictionFile(path) : exists(path)) continue;
       const bytes = await resources.getRawFileContent('rime/' + name);
       const file = await fs.open(path + '.tmp', fs.OpenMode.CREATE | fs.OpenMode.WRITE_ONLY | fs.OpenMode.TRUNC);
       try {
@@ -340,8 +347,9 @@ export function initializeRime(filesDir: string, resources: resourceManager.Reso
     }
     const selected = await dictionaryOperation(filesDir, cacheDir, 'ime_dictionary_select').catch(() => undefined);
     let data = selected?.data_path || shared;
-    if (data !== shared && !data.startsWith(shared + '/public-updates-v1/')) data = shared;
     for (let attempt = 0; attempt < 3; attempt++) {
+      if (data !== shared && (!data.startsWith(shared + '/public-updates-v1/') || data.split('/').includes('..') ||
+        (files.includes('predict.db') && !hasPredictionFile(data + '/predict.db')))) data = shared;
       // Older public Ice snapshots predate bundled private Wubi assets. No pinyin edits.
       if(data!==shared){
         try{for(const name of files.filter((value:string)=>value.startsWith('wubi')||value.startsWith('openless_wubi')||value.startsWith('wanxiang'))){
@@ -354,7 +362,6 @@ export function initializeRime(filesDir: string, resources: resourceManager.Reso
         if (data === shared) throw new Error((error as Error).message || 'Rime 字典加载失败');
         const fallback = await dictionaryOperation(filesDir, cacheDir, 'ime_dictionary_reject').catch(() => undefined);
         data = attempt === 1 ? shared : fallback?.data_path || shared;
-        if (data !== shared && !data.startsWith(shared + '/public-updates-v1/')) data = shared;
       }
     }
     fuzzyApplied = patchState(filesDir);

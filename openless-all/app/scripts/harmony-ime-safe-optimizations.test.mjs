@@ -39,7 +39,7 @@ test('base edit FIFO accepts at most 32, reports rejection, and recovers capacit
 });
 test('repeat deletion is capacity one and queued press leases expire on release or new DOWN',async()=>{
   for(const release of [true,false]){
-    const {p,writes}=probe(['reserveEdit','beginDeletePress','endDeletePress','backspace','rimeOperation']);
+    const {p,writes}=probe(['reserveEdit','beginDeletePress','endDeletePress','ownsDeletePress','backspace','rimeOperation']);
     let unblock;p.queue=new Promise(r=>unblock=r);p.beginDeletePress();
     for(let i=0;i<100;i++)p.backspace(true);
     assert.equal(p.pendingEdits,1);
@@ -83,12 +83,20 @@ test('shared cluster policy moves and deletes CRLF, ZWJ, extended marks and Kore
     assert.equal(policy.draftStep(text,end,-1),1);
     for(let i=2;i<=end;i++)assert.equal(policy.draftBoundary(text,i),end);
   }
-  const exports={};
+  const exports={}, nativePinyin={};
+  vm.runInNewContext(ts.transpileModule(readFileSync(new URL('inputmethod/NativePinyin.ts',root),'utf8'),
+    {compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.CommonJS}}).outputText,
+    {exports:nativePinyin});
+  assert.equal(typeof nativePinyin.spellingRows,'function');
   vm.runInNewContext(ts.transpileModule(readFileSync(new URL('imeactor/ImeLiveController.ts',root),'utf8'),
     {compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.CommonJS}}).outputText,
-    {exports,Promise,console,require:id=>{assert.equal(id,'../inputmethod/FrontendPolicy');return policy;}});
+    {exports,Promise,console,require:id=>{
+      if(id==='../inputmethod/NativePinyin')return nativePinyin;
+      assert.equal(id,'../inputmethod/FrontendPolicy');return policy;
+    }});
   const c=new exports.ImeLiveController(()=>{}, {},()=>{},()=>{},()=>{});const commands=[];
   c.refresh=async()=>{};c.command=async cmd=>commands.push(cmd);
   for(const cluster of clusters){c.raw='x'+cluster;c.draftCursor=-1;await c.editDraft({},'',true);
     assert.equal(commands.at(-1).delete_before,Array.from(cluster).length);}
+  assert.equal(commands.length,clusters.length);
 });

@@ -126,6 +126,7 @@ struct InputMethodPanel {
     this.syncRaisedCard()
   }
   aboutToDisappear(): void {
+    this.finishFloatMove()
     this.unbindHostKeyboard()
     inputSession.unbindPresentationFrame()
   }
@@ -406,6 +407,11 @@ struct InputMethodPanel {
       .justifyContent(FlexAlign.SpaceAround).alignItems(HorizontalAlign.Center)
       .hitTestBehavior(HitTestMode.Transparent)
   }
+  private finishFloatMove(): void {
+    if (this.movePointer < 0) return
+    this.movePointer = -1
+    panelLayout.endMove()
+  }
   private floatMoveTouch(e: TouchEvent): void {
     // HM-Q3：大小调整态面板静止（松手才 resize），工具栏移位必须让位，避免
     // 四边手柄拖动同时触发整窗 moveTo 与原生 resize 的叠加振荡。
@@ -413,14 +419,15 @@ struct InputMethodPanel {
     // displayX/displayY 是应用屏幕坐标系（单位 vp —— SDK TouchObject
     // 文档明确标注），原生窗口随 moveTo 移动不会漂移。切勿再除以 density：
     // 那会把位移缩小 density 倍（HM 复核修复）。
-    if (this.mode !== 'floating' || this.cornerId >= 0 || this.panel === '键盘大小' || e.type === TouchType.Cancel) {
-      if (this.movePointer >= 0) panelLayout.endMove()
-      this.movePointer = -1
+    if (this.mode !== 'floating' || this.cornerId >= 0 || this.panel === '键盘大小' ||
+      e.type === TouchType.Cancel || e.touches.length > 1 || (e.type === TouchType.Up && !e.touches.length)) {
+      this.finishFloatMove()
       return
     }
-    const touch = e.changedTouches[0]
+    const touch = e.changedTouches.find((p: TouchObject) => e.type === TouchType.Down || p.id === this.movePointer)
     if (!touch) return
     if (e.type === TouchType.Down && e.touches.length === 1) {
+      if (this.movePointer >= 0 || !Number.isFinite(touch.displayX) || !Number.isFinite(touch.displayY)) return
       this.movePointer = touch.id
       this.moveDownX = touch.displayX
       this.moveDownY = touch.displayY
@@ -428,11 +435,10 @@ struct InputMethodPanel {
       return
     }
     if (this.movePointer !== touch.id) return
-    if (e.type === TouchType.Move) {
+    if (e.type === TouchType.Move && Number.isFinite(touch.displayX) && Number.isFinite(touch.displayY)) {
       panelLayout.drag(touch.displayX - this.moveDownX, touch.displayY - this.moveDownY)
     } else if (e.type === TouchType.Up) {
-      this.movePointer = -1
-      panelLayout.endMove()
+      this.finishFloatMove()
     }
   }
   private cornerId: number = -1
@@ -479,10 +485,15 @@ struct InputMethodPanel {
       .hitTestBehavior(HitTestMode.Block).accessibilityText('拖动缩放悬浮键盘')
       .onTouch((e: TouchEvent) => this.cornerTouch(edge, e))
   }
+  private openFloatingVoice(): void {
+    if (!session.canOpenFloatingVoice()) return
+    this.panel = ''
+    panelLayout.select('voice')
+  }
   @Builder floatingControls() {
     Row() {
       Text('语音').fontSize('13vp').fontColor(ImeTheme.label).height('100%').layoutWeight(1)
-        .textAlign(TextAlign.Center).onClick(() => { this.panel = ''; panelLayout.select('voice') })
+        .textAlign(TextAlign.Center).onClick(() => this.openFloatingVoice())
       Stack({ alignContent: Alignment.Center }) {
         Row().width(48).height(4).borderRadius(2).backgroundColor(ImeTheme.secondary)
       }.layoutWeight(1).height('100%').accessibilityText('拖动悬浮键盘')

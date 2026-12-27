@@ -22,6 +22,7 @@ export class ImeTheme {
   static readonly recording: Resource = $r('app.color.ime_voice_recording');
   static readonly wave: Resource = $r('app.color.ime_voice_wave');
   static readonly teal: Resource = $r('app.color.ime_voice_teal');
+  static readonly candidatePrimary: Resource = $r('app.color.ime_candidate_primary');
   static readonly blue: Resource = $r('app.color.ime_voice_blue');
   static readonly panel: Resource = $r('app.color.ime_panel_surface');
   static readonly elevated: Resource = $r('app.color.ime_panel_elevated');

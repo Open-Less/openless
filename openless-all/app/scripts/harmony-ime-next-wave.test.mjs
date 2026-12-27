@@ -206,10 +206,14 @@ test('transformed voice reviews drop word offsets and revision, ordinary review 
   }
 });
 
-test('detached toast context leaves accessible header notice visible', () => {
-  const view = regressionProbe(member(panel,'onHeaderNoticeChanged'));
-  view.status='语音提示：失败'; view.getUIContext=()=>{throw Error('detached');};
-  view.onHeaderNoticeChanged(); assert.equal(view.dismissedHeaderNotice,'');
+test('detached toast context leaves the voice failure visible in the panel', () => {
+  const voice = readFileSync(new URL('ets/components/ime/ImeVoicePanel.ets', root), 'utf8');
+  const view = regressionProbe(member(voice, 'hint'));
+  view.phase = 'error'; view.status = '语音提示：失败';
+  view.getUIContext = () => { throw Error('detached'); };
+  assert.equal(view.hint(), view.status);
+  assert.ok(voice.includes("Text(this.phase === 'error' ? this.status : this.transcript)"));
+  assert.doesNotMatch(voice, /\.showToast\(/);
 });
 
 function suggestionProbe() {
@@ -261,30 +265,52 @@ test('1/20/500/5000 candidates create bounded pages and all remain reachable', (
     assert.equal(p.viewportPage(99999,count),Math.ceil(count/24)-1);
   }
 });
-test('production viewport helpers bound both panels and long draft without constructing hidden nodes', () => {
-  const exports={};
-  vm.runInNewContext(ts.transpileModule(`export class Probe {
-    actorActive=false; candidateHandles=Array.from({length:5000},(_,i)=>i);actorRows=this.candidateHandles;
-    candidatePage=100; preedit='字'.repeat(1000);draftCursor=500;
-    ${member(panel,'filteredHandles')} ${member(panel,'filteredActorRows')} ${member(panel,'candidateCount')}
-    ${member(panel,'candidatePageIndex')} ${member(panel,'visibleHandles')} ${member(panel,'visibleActorRows')} ${member(panel,'visibleDraftRuns')}
-  }`, {compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.CommonJS}}).outputText,{exports,...p});
-  const probe=new exports.Probe();
-  assert.equal(probe.visibleHandles(true).length,24); assert.equal(probe.visibleHandles(true)[0],2400);
-  assert.equal(probe.visibleHandles(false).length,24);
-  probe.actorActive=true; assert.equal(probe.visibleActorRows(true).length,24);
-  assert.equal(probe.visibleDraftRuns().length,32);
-  assert.ok(probe.visibleDraftRuns().some(row=>row.start===500));
-  const mixed = Array.from({length: 50}, (_, i) => ({ text: i % 2 ? '𠀀' : '词组', id: i }));
-  probe.actorRows = probe.candidateHandles = mixed;
-  probe.singles = true;
-  for (const actor of [false, true]) {
-    probe.actorActive = actor;
-    const rows = actor ? probe.visibleActorRows.bind(probe) : probe.visibleHandles.bind(probe);
-    assert.equal(probe.candidateCount(), 25, 'filter by Unicode scalar, not UTF-16 length');
-    assert.equal(probe.candidatePageIndex(), 1, 'filter clamps page before slicing');
-    assert.equal(rows(true)[0], mixed[49], 'retain the original selection identity');
-    assert.equal(rows(false)[0], mixed[0], 'collapsed row stays unfiltered');
+const candidateHeader = readFileSync(new URL('ets/components/ime/ImeHeaderBar.ets', root), 'utf8');
+test('expanded single-Han and locked rails retain source indices across both candidate paths', () => {
+  const methods = ['baseLabels', 'isHanText', 'isSingleHanCandidate', 'visibleLabels'];
+  const view = regressionProbe(methods.map(n => member(candidateHeader, n)).join('\n'), {
+    session: { actorCandidateLabel: row => row.text, nativeRail: () => false }
+  });
+  const rows = Array.from({ length: 5000 }, (_, i) => ({ text: i % 2 ? '𠀀' : '词组', id: String(i + 1) }));
+  Object.assign(view, { rows, words: rows.map(row => row.text), chinese: true, singleOnly: true, lockedRows: [] });
+  for (const live of [false, true]) {
+    Object.assign(view, { live, expanded: true, lockedPrefix: '' });
+    const singles = view.visibleLabels();
+    assert.equal(singles.length, 2500);
+    assert.ok(singles.every((item, i) => item.index === 2 * i + 1 && item.text === rows[item.index].text));
+    view.expanded = false;
+    assert.equal(view.visibleLabels().length, 5000);
+    assert.equal(view.visibleLabels()[0].text, '词组');
+  }
+  Object.assign(view, { expanded: true, lockedPrefix: 'he', rows: [
+    { id: 't9:1', text: '何' }, { id: 'segment:rail:first:1', text: '𠀀' },
+    { id: 'segment:rail:first:2', text: '何时' }, { id: 'segment:rail:first:3', text: '🙂' }
+  ] });
+  assert.deepEqual(Array.from(view.visibleLabels(), item => item.index), [1]);
+  view.lockedPrefix = "he'shi"; view.singleOnly = false;
+  view.rows = [{ id: 'segment:rail:2', text: '𠀀时' }, { id: 'segment:rail:3', text: '𠀀' }];
+  assert.deepEqual(Array.from(view.visibleLabels(), item => item.index), [0]);
+});
+
+test('wide candidates wrap without clipping and the long draft caret stays in the viewport', () => {
+  const wide = candidateHeader.slice(candidateHeader.indexOf('if (this.wide(item.text))'), candidateHeader.indexOf('} else {', candidateHeader.indexOf('if (this.wide(item.text))')));
+  assert.ok(wide.includes('minHeight: 46'));
+  assert.doesNotMatch(wide, /\.maxLines\(|\.textOverflow\(/);
+  const methods = ['followCaret', 'boundaries', 'caretX', 'charAdvance', 'contentWidth'];
+  const view = regressionProbe(methods.map(n => member(candidateHeader, n)).join('\n'));
+  const draft = '字𠀀'.repeat(500);
+  Object.assign(view, { draft, displayMap: () => ({ display: draft }), charWidths: [19, 15], pillScroll: 0,
+    pinyinScroller: { scrollTo: ({ xOffset }) => { view.pillScroll = xOffset; } } });
+  assert.equal(view.boundaries().length, 1001);
+  for (const width of [64, 160, 320]) {
+    view.pillViewport = width;
+    for (const position of [500, 1000, 999, 1, 0]) {
+      view.caretAt = () => position;
+      view.followCaret();
+      const x = view.caretX() - view.pillScroll;
+      assert.ok(x >= 1 && x <= width - 1, `caret ${position} at ${width}vp`);
+      assert.ok(view.pillScroll >= 0 && view.pillScroll <= view.contentWidth() - width);
+    }
   }
 });
 test('number pad sends an ASCII decimal through both writers, never the localized punctuation key', () => {
@@ -524,10 +550,15 @@ test('settings snapshot from a previous editor cannot publish after a newer atta
   const { probe, state, attach } = settingsProbe();
   let release;
   const paused = new Promise(resolve => { release = resolve; });
-  attach({ get:async (key, fallback) => key === 'inkWidth' ? await paused : key === 'mainInputMode' ? 'voice' : fallback });
+  let waiting = false;
+  attach({ has: async () => false, get: async (key, fallback) => {
+    if (key === 'inkWidth') { waiting = true; return paused; }
+    return key === 'mainInputMode' ? 'voice' : fallback;
+  } });
   await tick();
+  assert.equal(waiting, true, 'the first editor reached the suspended read');
   assert.equal(state.get('mainInputMode'), undefined, 'do not partially publish before snapshot completion');
-  const fresh = { get:async (key, fallback) => key === 'inkWidth' ? 5 : fallback };
+  const fresh = { has: async () => false, get:async (key, fallback) => key === 'inkWidth' ? 5 : fallback };
   attach(fresh); await tick();
   assert.equal(state.get('inkWidth'), 5);
   release(8); await tick();
@@ -690,7 +721,7 @@ test('Qwerty enter cap real tap handling (ImeKey touch->finish->tapKey->tap) cal
   const code = ['touch', 'finish', 'tapKey', 'disarmHold'].map(n => member(imeKey, n)).join('');
   assert.ok(code.includes('this.tapKey()') && code.includes('this.tap()'), 'ImeKey finish->tapKey->tap chain');
   const makeProbe = () => {
-    const probe = regressionProbe(code, { session: spySession, TouchType: TouchTypeMock, console, setTimeout, clearTimeout });
+    const probe = regressionProbe(code, { session: spySession, TouchType: TouchTypeMock, activeHoldCancels: new Set(), console, setTimeout, clearTimeout });
     Object.assign(probe, {
       arbiter: undefined, modeTap: false, modeOpen: false, modeGuardUntil: 0, capPressed: false,
       pressed: false, pointer: -1, timer: -1, consumed: false, dragging: false, sliding: false,

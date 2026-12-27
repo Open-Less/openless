@@ -2,7 +2,7 @@
 export interface SelectionRow { text: string; consume_end: number; lockedTail?: string; fuzzyProbe?: string; }
 
 // Count Han scalars, not UTF-16 units. Consumption offsets still refer to ASCII spelling.
-function hanCount(word: string): number {
+export function hanCount(word: string): number {
   return /^[\u3400-\u9fff\u{20000}-\u{2fa1f}\u{30000}-\u{323af}]+$/u.test(word) ? Array.from(word).length : 0;
 }
 interface NativeRow extends SelectionRow { id: string; }
@@ -69,15 +69,17 @@ export function loadPinyinPriors(index: string[][]): void {
   wordPriors.clear();
   for (const group of index) {
     if (!Array.isArray(group) || !group.length || !/^(?:[a-z]{1,24}|:[bpmfdtnlgkhjqxrzcsyw]{2})$/.test(group[0])) continue;
-    const words = group.slice(1, 9).filter((word: string): boolean =>
-      typeof word === 'string' && word.length <= 16 && hanCount(word) > 0 && Array.from(word).length <= 8);
-    if (group[0].startsWith(':')) {
-      priors.set(group[0], words.filter((word: string): boolean => word.length === 2));
-    } else {
-      priors.set(group[0], words.filter((word: string): boolean => word.length === 1));
-      const whole = words.filter((word: string): boolean => word.length >= 2);
-      if (whole.length) wordPriors.set(group[0], whole);
+    const initials = group[0].startsWith(':');
+    const readings: string[] = [];
+    const whole: string[] = [];
+    for (const word of group.slice(1, 9)) {
+      if (typeof word !== 'string' || word.length > 16) continue;
+      const size = hanCount(word);
+      if (size === (initials ? 2 : 1)) readings.push(word);
+      else if (!initials && size >= 2 && size <= 8) whole.push(word);
     }
+    priors.set(group[0], readings);
+    if (whole.length) wordPriors.set(group[0], whole);
   }
 }
 
@@ -197,7 +199,10 @@ export function spellingRows<T>(raw: string, rows: T[], text: (row: T) => string
         if (pos >= 0) ranked.unshift(ranked.splice(pos, 1)[0]);
       } else if (pos >= 6) ranked.unshift(ranked.splice(pos, 1)[0]);
     }
-    if (lead !== undefined) return [lead].concat(ranked);
+    if (lead !== undefined) {
+      ranked.unshift(lead);
+      return ranked;
+    }
   }
   // Whole-word homophones have no single-syllable prior,
   // so the exact correction above never reorders them and the native
@@ -238,11 +243,14 @@ export function spellingRows<T>(raw: string, rows: T[], text: (row: T) => string
     }
     return total;
   };
-  const leader = spans[0];
-  const rest = spans.slice(1).map((row: T, index: number): { row: T; index: number; score: number } =>
+  // Independent character frequencies are weak evidence for a phrase:
+  // 上 and 还 being common must not push 上还 ahead of 上海 in the top three.
+  const protectedCount = whole && whole.length ? 1 : 3;
+  if (spans.length <= protectedCount + 1) return ranked;
+  const rest = spans.slice(protectedCount).map((row: T, index: number): { row: T; index: number; score: number } =>
     ({ row, index, score: score(row) }));
   rest.sort((a, b): number => a.score - b.score || a.index - b.index);
-  const ordered = [leader].concat(rest.map((entry: { row: T }): T => entry.row));
+  const ordered = spans.slice(0, protectedCount).concat(rest.map((entry: { row: T }): T => entry.row));
   let at = 0;
   return ranked.map((row: T): T => spans.includes(row) ? ordered[at++] : row);
 }

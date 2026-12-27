@@ -18,8 +18,13 @@ export struct ImeVoice {
   private pointer: number = -1
   private origin: number = 0
   private consumed: boolean = false
+  private voiceToken: number = -1
+  private pressEpoch: number = 0
 
   private active(): boolean { return this.phase === 'starting' || this.phase === 'recording' }
+  private levelPercent(): number {
+    return this.phase === 'recording' && Number.isFinite(this.level) ? Math.min(100, Math.max(0, this.level * 100)) : 0
+  }
   private busy(): boolean { return this.phase === 'processing' || this.phase === 'inserting' }
   private copyOnly(): boolean { return this.phase === 'preview_only' || this.phase === 'outcome_unknown' }
   private result(): boolean { return this.copyOnly() || this.phase === 'review' }
@@ -57,11 +62,8 @@ export struct ImeVoice {
     }
   }
   private touch(e: TouchEvent): void {
-    if (e.type === TouchType.Cancel || e.touches.length > 1) {
-      clearTimeout(this.timer)
-      if (this.pointer >= 0 && this.consumed) session.cancelVoiceHold()
-      this.pointer = -1
-      this.consumed = true
+    if (e.type === TouchType.Cancel || e.touches.length > 1 || (e.type === TouchType.Down && this.pointer >= 0)) {
+      this.cancelPress()
       return
     }
     const p = e.changedTouches.find((t: TouchObject) => e.type === TouchType.Down || t.id === this.pointer)
@@ -71,23 +73,35 @@ export struct ImeVoice {
       if (this.phase !== 'idle') return
       this.pointer = p.id
       this.origin = p.windowY
+      const epoch = ++this.pressEpoch
       this.timer = setTimeout(() => {
-        if (this.phase !== 'idle' || this.pointer < 0) return
+        if (epoch !== this.pressEpoch || this.phase !== 'idle' || this.pointer < 0) return
         this.consumed = true
-        session.startVoice(true)
+        this.voiceToken = session.beginVoiceHold()
       }, 320)
     } else if (e.type === TouchType.Up || e.type === TouchType.Move) {
-      if (this.consumed) session.moveVoiceHold(p.windowY - this.origin)
+      if (session.ownsVoiceHold(this.voiceToken)) session.moveVoiceHold(p.windowY - this.origin)
       if (e.type === TouchType.Up) {
         clearTimeout(this.timer)
         this.pointer = -1
-        if (this.consumed) session.releaseVoiceHold()
+        this.pressEpoch++
+        const token = this.voiceToken
+        this.voiceToken = -1
+        if (session.ownsVoiceHold(token)) session.releaseVoiceHold()
       }
     }
   }
-  aboutToDisappear(): void {
+  private cancelPress(): void {
     clearTimeout(this.timer)
-    if (this.pointer >= 0 && this.consumed) session.cancelVoiceHold()
+    this.pressEpoch++
+    this.pointer = -1
+    this.consumed = true
+    const token = this.voiceToken
+    this.voiceToken = -1
+    if (session.ownsVoiceHold(token)) session.cancelVoiceHold()
+  }
+  aboutToDisappear(): void {
+    this.cancelPress()
   }
   build() {
     Column({ space: 6 }) {
@@ -97,7 +111,7 @@ export struct ImeVoice {
             .fontColor(this.phase === 'error' ? ImeTheme.error : ImeTheme.label).width('100%')
         }.layoutWeight(1).width('94%').padding(6).borderRadius(12).backgroundColor(ImeTheme.key)
       }
-      if (this.phase !== 'error') {
+      if (this.phase !== 'error' && !(this.compact && this.result())) {
         Text(this.hint()).fontSize('13vp').fontWeight(FontWeight.Medium).maxLines(this.compact ? 1 : 2)
           .fontColor(this.armed && this.holding ? Color.White : ImeTheme.label)
           .backgroundColor(this.armed && this.holding ? ImeTheme.error : ImeTheme.key)
@@ -108,8 +122,9 @@ export struct ImeVoice {
           if (this.busy()) {
             LoadingProgress().width(28).height(28).color(ImeTheme.accent)
           } else if (this.active()) {
-            Progress({ value: Math.min(100, Math.max(0, this.level * 100)), total: 100, type: ProgressType.Ring })
-              .width(32).height(32).color(ImeTheme.accent).accessibilityText('麦克风音量')
+            Progress({ value: this.levelPercent(), total: 100, type: ProgressType.Ring })
+              .width(32).height(32).color(this.phase === 'recording' ? ImeTheme.error : ImeTheme.accent)
+              .hitTestBehavior(HitTestMode.None).accessibilityText('麦克风音量')
           }
         }.width(44).height(44)
         Button({ type: ButtonType.Circle }) {

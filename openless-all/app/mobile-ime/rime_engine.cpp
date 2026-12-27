@@ -7,9 +7,11 @@
 #include <fstream>
 #include <map>
 #include <limits>
+#include <memory>
 #include <mutex>
 #include <stdexcept>
 #include <string>
+#include <utility>
 #if defined(OPENLESS_PREDICT) || defined(OPENLESS_PREDICT_DB)
 #include <rime/common.h>
 #include "predict_db.h"
@@ -138,24 +140,26 @@ std::string request(const std::string& op, const std::string& handle, const std:
     if (!api) throw std::runtime_error("Rime is not initialized");
 #if defined(OPENLESS_PREDICT) || defined(OPENLESS_PREDICT_DB)
     if (op == "predict") {
-        static auto db = [] {
+        std::string response = "{\"ok\":true,\"candidates\":[";
+        if (arg.empty() || arg.size() > 32) return response + "]}";
+        // Requests are serialized. Cache only successful loads so a later
+        // request can use a dictionary staged after initialization.
+        static std::unique_ptr<rime::PredictDb> db;
+        if (!db) {
             const auto path = rime::path{shared_dir.c_str()} / "predict.db";
             auto result = std::make_unique<rime::PredictDb>(rime::path{path});
-            if (!result->Load()) result.reset();
-            return result;
-        }();
-        std::string response = "{\"ok\":true,\"candidates\":[";
-        if (db && arg.size() <= 32) {
-            for (size_t start = 0; start < arg.size(); ++start) {
-                if ((static_cast<unsigned char>(arg[start]) & 0xC0) == 0x80) continue;
-                const auto* entries = db->Lookup(arg.substr(start));
-                if (!entries) continue;
-                for (size_t i = 0; i < entries->size && i < 32; ++i) {
-                    if (i) response += ',';
-                    response += quote(db->GetEntryText(entries->begin()[i]));
-                }
-                break;
+            if (!result->Load()) return response + "]}";
+            db = std::move(result);
+        }
+        for (size_t start = 0; start < arg.size(); ++start) {
+            if ((static_cast<unsigned char>(arg[start]) & 0xC0) == 0x80) continue;
+            const auto* entries = db->Lookup(arg.substr(start));
+            if (!entries || !entries->size) continue;
+            for (size_t i = 0; i < entries->size && i < 32; ++i) {
+                if (i) response += ',';
+                response += quote(db->GetEntryText(entries->begin()[i]));
             }
+            break;
         }
         return response + "]}";
     }

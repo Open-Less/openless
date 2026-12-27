@@ -141,7 +141,7 @@ struct Candidates {
       if (this.expanded && this.lockedPrefix) {
         if (this.live && this.rows[i].id.startsWith('segment:rail:')) {
           const units = this.rows[i].id.startsWith('segment:rail:first:') ? 1 : this.lockedPrefix.split("'").length
-          if (text.length !== units) continue
+          if (Array.from(text).length !== units) continue
         } else if (this.live || session.nativeRail() || this.lockedRows.length > 0) {
           if (!this.lockedRows.includes(text)) continue
         } else {
@@ -218,14 +218,22 @@ struct Candidates {
     this.lastComposition = this.composition
   }
   private choose(i: number, text: string): void {
+    // Re-read the editor at dispatch. A background page fetch alone does not
+    // revoke visible candidates; the session still checks row/handle identity.
+    if (imeStorage.get<boolean>('connected') !== true || imeStorage.get<boolean>('actorBlocked') ||
+      imeStorage.get<boolean>('pendingCommit') || imeStorage.get<boolean>('commitNeedsConfirmation') ||
+      imeStorage.get<boolean>('writeInFlight') || imeStorage.get<boolean>('voiceHolding') ||
+      imeStorage.get<string>('voicePhase') !== 'idle') return
     // Debounce at the single entry point: every chip binds both onTouch(Up)
     // and onClick to choose(), and the touch path alone cannot guard clicks.
     const now = Date.now()
     if (now - this.chosenAt < 350) return
+    // A stale slot must not dismiss the panel or debounce the next valid tap.
+    const row = this.live ? imeStorage.get<LiveRow[]>('actorRows')?.[i] : undefined
+    if (this.live && (!row || session.actorCandidateLabel(row) !== text)) return
     this.chosenAt = now
-    if (this.live) {
-      const row = imeStorage.get<LiveRow[]>('actorRows')?.[i]
-      if (row && session.actorCandidateLabel(row) === text) session.selectActorCandidate(row)
+    if (row) {
+      session.selectActorCandidate(row)
     } else if (!this.chinese && this.english.includes(text)) {
       session.englishCandidate(i, text)
     } else session.selectCandidate(i, text)
@@ -509,17 +517,16 @@ struct Candidates {
       if (this.expanded) {
         if (this.wide(item.text)) {
           // A long sentence owns its whole row: no ellipsis, wraps onto as many lines as needed.
-          Text(item.text).fontSize(`${this.fontVp()}vp`).fontColor(item.index === 0 ? ImeTheme.blue : ImeTheme.label)
+          Text(item.text).fontSize(`${this.fontVp()}vp`).fontColor(item.index === 0 ? ImeTheme.candidatePrimary : ImeTheme.label)
             .backgroundColor(item.index === 0 ? ImeTheme.elevated : Color.Transparent).borderRadius(8)
             .textAlign(TextAlign.Center).accessibilityText(item.text)
             .onClick((e: ClickEvent) => this.chooseFromClick(item.index, item.text, e.source))
             .onAccessibilityActionIntercept((a: AccessibilityAction) => this.accessibleChoice(a, item.index, item.text))
             .onTouch((e: TouchEvent) => this.touch(e, item.index, item.text))
             .width('100%').constraintSize({ minHeight: 46 })
-            .maxLines(3).textOverflow({ overflow: TextOverflow.Clip })
             .padding({ left: 5, right: 5, top: 6, bottom: 6 })
         } else {
-          Text(item.text).fontSize(`${this.fontVp()}vp`).fontColor(item.index === 0 ? ImeTheme.blue : ImeTheme.label)
+          Text(item.text).fontSize(`${this.fontVp()}vp`).fontColor(item.index === 0 ? ImeTheme.candidatePrimary : ImeTheme.label)
             .backgroundColor(item.index === 0 ? ImeTheme.elevated : Color.Transparent).borderRadius(8)
             .textAlign(TextAlign.Center).accessibilityText(item.text)
             .onClick((e: ClickEvent) => this.chooseFromClick(item.index, item.text, e.source))
@@ -761,13 +768,19 @@ export struct ImeHeaderBar {
       Image($r('app.media.openless_icon')).width(38).height(38).borderRadius(8).objectFit(ImageFit.Contain)
     }
   }
+  private toolbarSize(): number {
+    if (!Number.isFinite(this.headerWidth) || this.headerWidth <= 0) return 38
+    return Math.max(1, Math.min(38, Math.floor((this.headerWidth - 2) / (IME_TOOLBAR_SLOTS + 2))))
+  }
   @Builder brandSlot(size: number) {
     // HM-Q4: strictly centred in both axes — the old HM-Fix-3 left pad (5)
     // shifted the mark right of centre, and this Stack's own padding also
     // inflated the slot. The slot is now 38vp (was 36) with no inner pad,
     // so the 38vp mark / 30vp chevron sit exactly centred.
-    Stack({ alignContent: Alignment.Center }) { this.brand() }
-      .width(size).height(size).borderRadius(8).backgroundColor(ImeTheme.key)
+    Stack({ alignContent: Alignment.Center }) {
+      Stack() { this.brand() }.width(38).height(38).scale({ x: size / 38, y: size / 38 })
+    }
+      .width(size).height(38).borderRadius(8).backgroundColor(ImeTheme.key)
       .accessibilityText(this.panel === '剪贴板' ? '返回键盘' : (this.panel === '工具' ? '收起面板' : 'OpenLess 工具'))
       // HM-R4: on the clipboard page the left slot is a plain back button
       // (back to the keyboard), not the tool-page toggle.
@@ -1044,7 +1057,7 @@ export struct ImeHeaderBar {
         } else {
           // Equal centres even when a pinned slot is intentionally empty.
           Row() {
-            Stack({ alignContent: Alignment.Center }) { this.brandSlot(38) }
+            Stack({ alignContent: Alignment.Center }) { this.brandSlot(this.toolbarSize()) }
               .layoutWeight(1).height(38)
             // HM-Fix-3: while the tool panel is expanded its brand slot already
             // shows the collapse chevron, so the rightmost hide-keyboard
@@ -1057,8 +1070,8 @@ export struct ImeHeaderBar {
                   Stack({ alignContent: Alignment.Center }) {
                     if (id) {
                       Stack({ alignContent: Alignment.Center }) {
-                        ImeToolIcon({ glyph: id, iconSize: ImeMetrics.TOOLBAR_ICON, accent: this.slotAccent(id) })
-                      }.width(38).height(38).accessibilityText(imeToolLabel(id))
+                        ImeToolIcon({ glyph: id, iconSize: Math.min(this.toolbarSize(), ImeMetrics.TOOLBAR_ICON), accent: this.slotAccent(id) })
+                      }.width(this.toolbarSize()).height(38).accessibilityText(imeToolLabel(id))
                         .onClick(() => this.runSlot(id))
                     }
                   }.layoutWeight(1).height(38)
@@ -1071,6 +1084,7 @@ export struct ImeHeaderBar {
                 Path().width(34).height(34)
                   .commands(scaleHeaderPathCommands('M5 11 L17 23 L29 11', this.getUIContext().vp2px(1)))
                   .stroke(ImeTheme.label).strokeWidth(3.2).strokeLineCap(LineCapStyle.Round)
+                  .scale({ x: this.toolbarSize() / 38, y: this.toolbarSize() / 38 })
                   .strokeLineJoin(LineJoinStyle.Round).fill(Color.Transparent)
               }.layoutWeight(1).height(38)
                 .accessibilityText('收起键盘').onClick(() => session.hide())

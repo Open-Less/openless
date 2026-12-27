@@ -156,7 +156,7 @@ export struct AssistantPanel {
             .onClick(() => session.settings())
         } else {
           Scroll() {
-            Text(this.displayText()).fontSize('13vp').maxLines(3).width('100%')
+            Text(this.displayText()).fontSize('13vp').width('100%')
           }.layoutWeight(1).height(44).scrollBar(BarState.Off)
             .backgroundColor(ImeTheme.key).borderRadius(8).padding({ left: 8, right: 8, top: 4, bottom: 4 })
             .accessibilityText(this.polish ? '润色预览' : '译文预览')
@@ -1053,8 +1053,19 @@ export struct ImeFunctionPanels {
   @LocalStorageProp('status') status: string = ''
   @LocalStorageProp('keyboardNotice') notice: string = ''
   @LocalStorageProp('imeTools') toolOrder: string[] = []
+  @LocalStorageProp('connected') connected: boolean = false
+  @LocalStorageProp('editorVerified') editorVerified: boolean = false
+  @LocalStorageProp('password') password: boolean = true
+  @LocalStorageProp('fullAccess') fullAccess: boolean = false
+  @LocalStorageProp('pendingCommit') pendingCommit: boolean = false
+  @LocalStorageProp('commitNeedsConfirmation') confirmPending: boolean = false
+  @LocalStorageProp('writeInFlight') writing: boolean = false
+  @LocalStorageProp('voicePhase') voicePhase: string = 'idle'
+  @LocalStorageProp('voiceHolding') voiceHolding: boolean = false
+  @LocalStorageProp('actorBlocked') actorBlocked: boolean = false
   @LocalStorageProp('keyboardLayout') layout: string = 'standard'
   @State private toolPageIndex: number = 0
+  @State private toolColumns: number = 4
   private toolSwiper: SwiperController = new SwiperController()
   private layouts: string[] = ['拼音九键', '拼音二十六键', '手写', '五笔键盘', '双拼键盘', '笔画键盘']
 
@@ -1094,11 +1105,22 @@ export struct ImeFunctionPanels {
     return session.imeToolOrder().filter((id: string) => id !== 'modes' && id !== 'system')
   }
 
-  /** ImeToolbarConfig: one ordered catalogue, eight tiles per page, never reordered in place. */
+  private sizeTools(width: number): void {
+    if (!Number.isFinite(width) || width <= 0) return
+    // Two 4vp insets, three 8vp gaps and four 44vp touch targets.
+    const columns = width < 208 ? 3 : 4
+    if (columns === this.toolColumns) return
+    const first = this.toolPageIndex * this.toolColumns * 2
+    this.toolColumns = columns
+    this.toolPageIndex = Math.min(this.pages().length - 1, Math.floor(first / (columns * 2)))
+  }
+
+  /** Two rows per page, preserving the stored order across width changes. */
   private pages(): string[][] {
     const all = this.tools()
     const pages: string[][] = []
-    for (let i = 0; i < all.length; i += 8) pages.push(all.slice(i, i + 8))
+    const count = this.toolColumns * 2
+    for (let i = 0; i < all.length; i += count) pages.push(all.slice(i, i + count))
     return pages.length ? pages : [[]]
   }
 
@@ -1174,13 +1196,45 @@ export struct ImeFunctionPanels {
     .onClick(() => this.selectTool(id))
   }
 
+  private editAllowed(clipboard: boolean): boolean {
+    return this.connected && this.editorVerified && !this.password && !this.live && !this.actorBlocked &&
+      !this.pendingCommit && !this.confirmPending && !this.writing && !this.voiceHolding &&
+      this.voicePhase === 'idle' && (!clipboard || this.fullAccess)
+  }
+
+  @Builder editKey(label: string, clipboard: boolean, action: () => void) {
+    Button(label).layoutWeight(1).height(44).fontSize('14vp').fontColor(ImeTheme.label)
+      .backgroundColor(ImeTheme.key).borderRadius(9).enabled(this.editAllowed(clipboard))
+      .onClick(() => { if (this.editAllowed(clipboard)) action() })
+  }
+
+  @Builder editorPanel() {
+    Scroll() {
+      Column({ space: 6 }) {
+        Row({ space: 4 }) {
+          this.editKey('全选', false, () => session.selectAll())
+          this.editKey('复制', true, () => session.copySelection())
+          this.editKey('剪切', true, () => session.cutSelection())
+          this.editKey('粘贴', true, () => session.pasteSelection())
+        }.width('100%')
+        Row({ space: 4 }) {
+          this.editKey('左移', false, () => session.moveCursor(3))
+          this.editKey('右移', false, () => session.moveCursor(4))
+          this.editKey('扩展←', false, () => session.selectByMovement(3))
+          this.editKey('扩展→', false, () => session.selectByMovement(4))
+        }.width('100%')
+        Button('返回工具').height(44).onClick(() => { this.panel = '工具' })
+      }.width('100%').padding(4)
+    }.width('100%').layoutWeight(1)
+  }
+
   @Builder toolPage(items: string[]) {
     Grid() {
       ForEach(items, (id: string) => {
         GridItem() { this.tile(id) }
       }, (id: string) => id)
     }
-    .columnsTemplate('1fr 1fr 1fr 1fr').rowsTemplate('1fr 1fr')
+    .columnsTemplate(this.toolColumns === 3 ? '1fr 1fr 1fr' : '1fr 1fr 1fr 1fr').rowsTemplate('1fr 1fr')
     .columnsGap(8).rowsGap(8).width('100%').layoutWeight(1)
   }
 
@@ -1211,9 +1265,12 @@ export struct ImeFunctionPanels {
                 this.toolPage(items)
               }.padding({ left: 4, right: 4, top: 4, bottom: 0 }).layoutWeight(1).width('100%')
             }, (items: string[]) => items.join(','))
-          }.loop(false).indicator(false).layoutWeight(1).width('100%')
+          }.loop(false).indicator(false).index(this.toolPageIndex).layoutWeight(1).width('100%')
+            .onAreaChange((_old: Area, area: Area) => { this.sizeTools(Number(area.width)) })
             .onChange((index: number) => { this.toolPageIndex = index })
           Row({ space: 0 }) {
+            Blank().layoutWeight(1)
+            if (this.toolColumns === 4) { Blank().width(64) }
             ForEach(this.pages(), (_items: string[], index: number) => {
               Stack() {
                 Text('').width(5).height(5).borderRadius(3)
@@ -1223,9 +1280,14 @@ export struct ImeFunctionPanels {
                 .accessibilityText(`第 ${index + 1} 页，共 ${this.pages().length} 页`)
                 .onClick(() => { this.toolPageIndex = index; this.toolSwiper.changeIndex(index) })
             }, (_items: string[], index: number) => `dot${index}`)
+            Blank().layoutWeight(1)
+            Text('文本编辑').fontSize('13vp').fontColor(ImeTheme.label).width(64).height(24)
+              .textAlign(TextAlign.Center).onClick(() => { this.panel = '文本编辑' })
           }.height(ImeMetrics.PAGE_DOT_BAR_HEIGHT).width('100%').justifyContent(FlexAlign.Center)
             .padding({ top: ImeMetrics.PAGE_DOT_TOP_CLEARANCE })
         }.height('100%').width('100%')
+      } else if (this.panel === '文本编辑') {
+        this.editorPanel()
       } else if (this.panel === '键盘') {
         Column({ space: 4 }) {
           if (this.notice) {

@@ -47,6 +47,8 @@ async function decoderTest() {
   assert.deepEqual(await decoder.decode('nihaon'), ['你好啊']);
   const choices = await decoder.decodeSegmentRows('nihaon');
   assert.deepEqual([...choices.entries()], [['你好', 'n'], ['你', 'haon'], ['你好啊', '']]);
+  nativeRows = [{ id: '11', text: '𰻝', consume_end: 5 }, { id: '12', text: '🙂', consume_end: 5 }];
+  assert.deepEqual([...await decoder.decodeSegmentRows('bianghao')], [['𰻝', 'hao']]);
   // Invalid native rows fail closed: none exposed, none published.
   nativeRows = [{ id: 'x!', text: '你', consume_end: 2 }];
   assert.deepEqual(await decoder.decode('nihaon'), []);
@@ -240,6 +242,18 @@ async function lockedRailTest() {
 }
 
 async function missingRailPhraseTest() {
+  const rare = makeController();
+  const live = rare.controller;
+  live.raw = 'dehao'; live.revision = '42'; live.knownDocumentRevision = 'd1'; live.sequence = 0;
+  live.segmentDecoder = async raw => raw === "d'e" ? new Map([['𠮷𰻝', ''], ['𠮷', '']]) : new Map([['𰻝', 'o']]);
+  assert.ok(live.filterSpelling('dehao', "d'e", syllables.pinyinRemainder));
+  await new Promise(done => setImmediate(done)); await live.tail;
+  assert.deepEqual(live.rows.map(r => r.text), ['𠮷𰻝']);
+  live.space(); await live.tail;
+  assert.equal(live.raw, '𠮷𰻝hao');
+  live.space(); await live.tail;
+  assert.equal(live.raw, '𠮷𰻝𰻝o');
+  assert.equal(rare.writes, 0);
   const h = makeController();
   const c = h.controller;
   c.raw = 'dehao'; c.revision = '42'; c.knownDocumentRevision = 'd1'; c.sequence = 0;

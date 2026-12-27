@@ -3,9 +3,10 @@ import nativeHost from 'libopenless_harmony.so';
 import { enterCandidateEditor, initializeRime, rimeRequest, rimeSessionGeneration, RimeState } from '../inputmethod/RimeClient';
 import { HarmonyContactNames } from './HarmonyContactNames';
 import { contactCompletions } from './ImeLocalContacts';
-import { initialWords, selectionRows, SelectionRow } from '../inputmethod/NativePinyin';
+import { hanCount, initialWords, selectionRows, SelectionRow } from '../inputmethod/NativePinyin';
 import { pinyinComplete } from '../inputmethod/PinyinSyllables';
 
+interface PredictionKey { ok: boolean; key?: string; }
 interface DecodeJob { raw: string; resolve: (rows: string[]) => void; }
 interface QueryBody { raw: string; context: string; scheme: string; }
 interface QueryCommand { command: string; request: QueryBody; }
@@ -66,7 +67,16 @@ export class HarmonyImeLiveDecoder {
     try {
       await initializeRime(this.context.filesDir, this.context.resourceManager, 'rime-user', this.context.cacheDir);
       if (this.closed) return [];
-      const result = await rimeRequest('predict', '', Array.from(before).slice(-8).join(''));
+      let key = Array.from(before).slice(-8).join('');
+      if (/[\u3400-\u9fff]/.test(key)) {
+        try {
+          const reply = JSON.parse(await nativeHost.imeActorLiveCall('prediction_key', '', key)) as PredictionKey;
+          if (reply.ok === true && typeof reply.key === 'string' && reply.key.length > 0 &&
+            Array.from(reply.key).length <= 8) key = reply.key;
+        } catch (_) { /* Older cores only accept the original key. */ }
+        if (this.closed) return [];
+      }
+      const result = await rimeRequest('predict', '', key);
       // Keep the native page intact until the controller validates and caps distinct rows.
       return this.closed ? [] : result.candidates.slice(0, 32);
     } catch (_) { return []; }
@@ -141,7 +151,7 @@ export class HarmonyImeLiveDecoder {
     if (!this.pinyin || this.closed || this.isWubi || !/^[a-z'][a-z']{0,127}$/.test(raw)) return choices;
     const rows = await this.decodeNativeRows(raw);
     for (const row of rows) {
-      if (!/^[\u3400-\u9fff]+$/.test(row.text) || choices.has(row.text)) continue;
+      if (!hanCount(row.text) || choices.has(row.text)) continue;
       choices.set(row.text, raw.slice(row.consume_end));
     }
     return choices;

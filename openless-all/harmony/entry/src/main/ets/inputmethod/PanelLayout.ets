@@ -530,6 +530,11 @@ class PanelLayout {
     }).catch(() => { this.boundsMoving = false; });
   }
 
+  private voiceWindowHeight(screenPx: number, density: number): number {
+    // Leave room for the result preview and controls even in landscape.
+    return Math.min(screenPx, Math.round(Math.max(100 * density, Math.min(148 * density, screenPx * 0.24))));
+  }
+
   private async apply(): Promise<void> {
     const panel = this.panel;
     if (!panel) return;
@@ -542,7 +547,7 @@ class PanelLayout {
       // floating window.
       this.geometry = '';
       const capWidth = Math.round(Math.min(screen.width * 0.86, 360 * density));
-      const capHeight = Math.round(Math.min(148 * density, screen.height * 0.24));
+      const capHeight = this.voiceWindowHeight(screen.height, density);
       this.width = capWidth;
       this.height = capHeight;
       if (this.flag !== inputMethodEngine.PanelFlag.FLG_FLOATING) {

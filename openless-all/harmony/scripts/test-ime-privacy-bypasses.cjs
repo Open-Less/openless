@@ -10,6 +10,8 @@ function fixture(inferenceError){
  class Port{constructor(client,editor,alive,normal){this.alive=alive;this.normal=normal;}readNow(){if(readbackMissing||!this.alive()||!this.normal())return undefined;reads++;return {state:{document:doc,selection:{start:cursor,end:cursor}}};}}
  const native={invoke(){network++;throw Error('Web reached native');},invokeAsync(){network++;throw Error('Web reached native');}};
  const mocks={
+  '../data/ImeIdiomThuocl.ets':{initIdiomCache(){}},
+  '../data/ImeMedicalThuocl.ets':{initMedicalCache(){},medicalFirstWordSync:()=>''},
   '@kit.BasicServicesKit':{pasteboard:{getSystemPasteboard:()=>({getData:async()=>({getTag:()=> 'sensitive',getPrimaryText:()=>{clipReads++;return 'must-not-read';}})})}},
   '@kit.IMEKit':{inputMethodEngine:{PATTERN_TEXT:1,SecurityMode:{FULL:1},getInputMethodAbility:()=>({getSecurityMode:()=>security})}},
   './VoiceClient':{VoiceClient:Empty},'./inputmethod/VoiceClient':{VoiceClient:Empty},'./KeySound':{KeySound:Empty},
@@ -26,7 +28,8 @@ function fixture(inferenceError){
  const {inputSession:s,imeStorage:store}=load('inputmethod/InputSession.ets');
  s.setSecurityMode(1);
  s.client={getEditorAttributeSync:()=>({inputPattern:1,bundleName:'editor'}),getTextIndexAtCursorSync:()=>readbackMissing?-1:cursor,insertText:()=>{writes++;doc+='voice';cursor=doc.length;if(lose)return new Promise(()=>{});return Promise.resolve(true);}};
- s.context={};s.generation=1;s.selectionBegin=4;s.selectionEnd=4;s.observedText='base';
+  s.context={};s.generation=1;s.selectionBegin=4;s.selectionEnd=4;s.observedText='base';
+  store.setOrCreate('connected',true);
  s.plainBundle='editor';s.voiceGrant=s.restrictedGrant();s.voiceCaret=4;
  store.setOrCreate('editorVerified',true);store.setOrCreate('voicePhase','review');store.setOrCreate('voiceText','voice');
  return {s,store,load,native,lose:()=>{lose=true;},missing:()=>{readbackMissing=true;},restrict:()=>{security=0;},timeout:()=>timer?.(),counts:()=>({reads,writes,network,clipReads}),doc:()=>doc};
@@ -95,7 +98,20 @@ function fixture(inferenceError){
   await flush();
   assert.equal(f.counts().writes,0);assert.equal(f.doc(),'base');assert.equal(f.store.get('voicePhase'),'preview_only');assert.equal(f.store.get('voiceText'),'voice');assert.equal(f.s.liveQuarantined,false);
  }
- // The ordinary grant does not require or synthesize transactional readback.
+  for(const queued of [false,true])for(const reason of ['commitNeedsConfirmation','connected','writeInFlight','pendingCommit','client','mode','permission']){
+   f=fixture();
+   if(queued)f.s.confirmVoice();
+   if(reason==='client')f.s.client={};
+   else if(reason==='mode')f.s.modeEpoch++;
+   else if(reason==='permission')f.restrict();
+   else f.store.setOrCreate(reason,reason!=='connected');
+   if(!queued)f.s.confirmVoice();
+   await flush();
+   assert.equal(f.counts().writes,0,`${reason} queued=${queued}`);
+   assert.equal(f.doc(),'base');
+   assert.equal(f.s.pendingEdits,0);
+  }
+  // The ordinary grant does not require or synthesize transactional readback.
  f=fixture();f.missing();f.s.voiceCaret=-1;f.s.selectionBegin=-1;f.s.selectionEnd=-1;
  f.s.confirmVoice();f.s.confirmVoice();await flush();assert.equal(f.counts().writes,1);
  assert.equal(f.doc(),'basevoice');assert.equal(f.counts().reads,0);
