@@ -129,6 +129,46 @@ function assertFailure(env, dispatched) {
 }
 
 async function main() {
+  for (const queued of [true, false]) await check('core fallback with settings queued ' + (queued ? 'before' : 'during') + ' lookup', async () => {
+    const { controller, renders, commands } = makeEnv(name => name === 'predict_next'
+      ? { events: [{ event: 'predicted', candidates: [{ text: '晚上' }] }] } : {});
+    controller.capture = async () => ({ before: '今天' });
+    let finish;
+    controller.predictor = () => new Promise(resolve => { finish = resolve; });
+    controller.enqueue(() => controller.predict());
+    if (!queued) await tick();
+    controller.configureUx(true, false, false);
+    await flush(4);
+    const completed = commands.slice();
+    if (finish) finish(['迟到']);
+    await controller.tail;
+    await tick();
+    assert.equal(Boolean(finish), !queued);
+    assert.deepEqual(completed, ['predict_next', 'configure_ux']);
+    assert.deepEqual(commands, completed);
+    assert.deepEqual(renders.map(r => r.rows.map(row => row.text)), [['晚上']]);
+  });
+  for (const action of ['input', 'close']) await check('pending predictor yields to ' + action, async () => {
+    const { controller, commands } = makeEnv(() => ({}));
+    controller.capture = async () => ({ before: '今天', state: { document_revision: '1' } });
+    let finish;
+    controller.predictor = () => new Promise(resolve => { finish = resolve; });
+    controller.editDraft = async (_, text) => { controller.raw = text; };
+    controller.query = async () => {};
+    controller.enqueue(() => controller.predict());
+    await tick();
+    assert.equal(typeof finish, 'function');
+    if (action === 'input') controller.input('n'); else controller.close();
+    let drained = false;
+    const drainedQueue = controller.tail.then(() => { drained = true; });
+    await flush(4);
+    const beforeResult = drained;
+    finish(['晚上']);
+    await drainedQueue;
+    assert.ok(beforeResult, 'queue waited for optional model');
+    if (action === 'input') assert.equal(controller.raw, 'n');
+    assert.ok(!commands.includes('predict_next'));
+  });
   for (const phase of ['idle', 'outcome_unknown']) await check('late core prediction preserves draft: ' + phase, async () => {
     const { controller, renders } = makeEnv(() => ({}));
     controller.capture = async () => ({ before: '' });

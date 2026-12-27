@@ -119,6 +119,7 @@ export class ImeLiveController {
   }
   private tail: Promise<void> = Promise.resolve();
   private pending: number = 0;
+  private releasePrediction?: () => void;
   private closed: boolean = false;
   private handle: string = '';
   private sequence: number = 0;
@@ -447,6 +448,7 @@ export class ImeLiveController {
   canHandoff(): boolean {return !this.closed&&!this.blocked&&!this.raw&&this.pending===0;}
   async handoff(): Promise<boolean> {if(!this.canHandoff())return false;this.closed=true;try{await this.destroyNative();return true;}catch(_){this.blocked=true;this.render(this.raw,[],'原生清理未确认，请重启输入法');return false;}}
   close(): void {if(this.closed)return;this.resetAi();this.closed=true;this.focus++;this.sequence++;this.raw='';this.ink=[];this.committedInk=[];this.translationPreview='';this.rows=[];this.samples=[];this.retireSegments();
+    this.releasePrediction?.();
     if(this.handle)this.native('revoke',this.handle,'').catch(()=>{});
     this.tail=this.tail.then(()=>this.destroyNative()).then(()=>{this.raw='';this.rows=[];this.samples=[];},()=>{this.blocked=true;this.raw='';this.rows=[];this.samples=[];this.render('',[],'原生清理未确认，请重新启动输入法');});
   }
@@ -726,8 +728,12 @@ export class ImeLiveController {
     const snapshot=await this.capture();
     if(!current())return;
     let values:string[]=[];
-    if(snapshot.before){
-      try{values=await this.predictor(snapshot.before);}catch(_){values=[];}
+    if(snapshot.before&&this.pending<=1){
+      // Only the optional lookup may yield; native actor commands stay serialized.
+      const interrupted=new Promise<string[]>((resolve)=>{this.releasePrediction=()=>resolve([]);});
+      try{values=await Promise.race([this.predictor(snapshot.before),interrupted]);}
+      catch(_){values=[];}
+      finally{this.releasePrediction=undefined;}
       if(!current())return;
     }
     const dictionary:LiveNext[]=values.slice(0,16).map((text:string,index:number)=>({left:snapshot.before,next:text,weight:1000-index}));
@@ -774,6 +780,7 @@ export class ImeLiveController {
     throw Error('cleanup_unconfirmed');
   }
   private enqueue(action:()=>Promise<void>):void{if(this.closed)return;if(this.pending>=32){this.render(this.raw,this.rows,'输入队列繁忙，本次事件未接收，请稍后重试');return;}this.pending++;
+    this.releasePrediction?.();
     this.tail=this.tail.then(async()=>{if(!this.closed)await action();}).catch(()=>{this.render(this.raw,[],this.blocked?'结果未知，请重新聚焦':'实验输入暂不可用，请关闭实验模式或重新聚焦');}).then(()=>{this.pending--;});
   }
 }
