@@ -431,10 +431,13 @@ mod frozen_native_insertion_tests {
             WindowsInsertionMode::SendInput,
             WindowsInsertionMode::Paste,
         ] {
-            for composition in [false, true] {
+            for (composition, follow_cursor) in
+                [(false, false), (true, false), (false, true), (true, true)]
+            {
                 let captured = crate::types::UserPreferences {
                     windows_insertion_mode: mode,
                     windows_composition_input: composition,
+                    insert_at_current_cursor: follow_cursor,
                     ..openless_core::UserPreferences::default_for_profile(
                         &crate::build_identity::platform_profile(),
                     )
@@ -450,14 +453,15 @@ mod frozen_native_insertion_tests {
                         WindowsInsertionMode::SendInput
                     },
                     windows_composition_input: !composition,
+                    insert_at_current_cursor: !follow_cursor,
                     ..captured
                 };
                 let policy = inserter.resolve_session_policy(&changed, Some("later focused app"));
-                assert!(policy.allow_streaming);
+                assert_eq!(policy.allow_streaming, !follow_cursor);
                 assert!(!policy.composition_input);
                 inserter.frozen_params = None;
                 let uncaptured = inserter.resolve_session_policy(&changed, None);
-                assert!(uncaptured.allow_streaming);
+                assert_eq!(uncaptured.allow_streaming, follow_cursor);
                 assert!(!uncaptured.composition_input);
             }
         }

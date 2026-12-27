@@ -195,13 +195,17 @@ impl material_delivery::MaterialClipboard for NativeClipboardDelivery {
     fn paste_part(
         &mut self,
         target: &mut dyn material_delivery::MaterialTarget,
+        first: bool,
     ) -> Result<(), clipboard_delivery::DispatchError> {
         let dest = self
             .destination
             .as_ref()
             .ok_or(clipboard_delivery::DispatchError::NotSent)?;
         dest.paste(
-            || target.before(),
+            // The clipboard lease may have waited behind another paste.
+            // Recheck the exact original caret/selection until the first
+            // dispatch. Subsequent segments follow the resulting caret.
+            || target.before() && (!first || dest.current()),
             || self.receipt.as_ref().is_some_and(owned_clipboard::owns),
         )
     }

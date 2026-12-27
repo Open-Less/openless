@@ -3,6 +3,7 @@ use material_delivery::{MaterialClipboard, MaterialTarget, TargetContinuity};
 use openless_core::dictation_references::DeliveryPart;
 use openless_core::shared_types::InsertStatus;
 use openless_desktop_host::insertion::clipboard_delivery;
+use openless_desktop_host::insertion::lease::{DeferredPasteLease, WriteIntent};
 use openless_desktop_host::insertion::material_delivery;
 use std::{
     path::Path,
@@ -25,6 +26,11 @@ struct Board {
     receipt: Option<(u64, String)>,
     foreign_after_write: bool,
     image_not_sent: bool,
+    move_at_dispatch: Option<(u64, u64)>,
+    waits: usize,
+    intents: Vec<WriteIntent>,
+    defer: bool,
+    lease: Option<DeferredPasteLease>,
     cursor: Arc<Mutex<(u64, u64)>>,
     reselect_after: Option<usize>,
     activity: Arc<AtomicU64>,
@@ -48,6 +54,11 @@ impl Default for Board {
             receipt: None,
             foreign_after_write: false,
             image_not_sent: false,
+            move_at_dispatch: None,
+            waits: 0,
+            intents: vec![],
+            defer: false,
+            lease: None,
             cursor: Arc::new(Mutex::new((0, 0))),
             reselect_after: None,
             activity: Arc::new(AtomicU64::new(0)),
@@ -66,6 +77,30 @@ impl ClipboardDelivery for Board {
     }
     fn text(&mut self) -> Result<Option<String>, String> {
         Ok(Some(self.value.clone()))
+    }
+    fn handoff_deferred_lease(&mut self, lease: DeferredPasteLease) -> bool {
+        if !self.defer {
+            return false;
+        }
+        self.lease = Some(lease);
+        true
+    }
+    fn write_text_with_intent(
+        &mut self,
+        text: &str,
+        expected: Option<u64>,
+        intent: WriteIntent,
+    ) -> Result<bool, String> {
+        if intent == WriteIntent::Restore {
+            assert_eq!(self.waits, self.sent.len());
+        }
+        self.intents.push(intent);
+        if expected.is_some() {
+            self.set_text_if_revision(text, expected)
+        } else {
+            self.set_text(text)?;
+            Ok(true)
+        }
     }
     fn set_text(&mut self, text: &str) -> Result<(), String> {
         self.text_writes += 1;
@@ -101,6 +136,7 @@ impl ClipboardDelivery for Board {
         }
     }
     fn wait_for_consumption(&mut self) {
+        self.waits += 1;
         let mut cursor = self.cursor.lock().unwrap();
         let delta = self
             .sent
@@ -130,6 +166,20 @@ impl ClipboardDelivery for Board {
     }
 }
 impl MaterialClipboard for Board {
+    fn paste_part(
+        &mut self,
+        target: &mut dyn MaterialTarget,
+        first: bool,
+    ) -> Result<(), DispatchError> {
+        assert_eq!(first, self.sent.is_empty());
+        if let Some(position) = self.move_at_dispatch.take() {
+            *self.cursor.lock().unwrap() = position;
+            if !target.before() {
+                return Err(DispatchError::NotSent);
+            }
+        }
+        self.paste()
+    }
     fn set_image(&mut self, path: &Path) -> Result<(), String> {
         self.image_writes += 1;
         if let Some(race) = self.interrupt_image {
@@ -174,6 +224,151 @@ impl MaterialTarget for Gate {
         self.before()
     }
 }
+#[test]
+fn replacement_requires_the_original_range_until_dispatch_and_a_caret_afterwards() {
+    let position = std::cell::Cell::new(Some((4, 3)));
+    let mut target = TargetContinuity::from_epoch(
+        position.get(),
+        || true,
+        || position.get(),
+        || Some(1),
+        Some(1),
+    );
+    assert!(target.before());
+    assert!(target.before());
+    for stale in [None, Some((4, 0)), Some((7, 0)), Some((4, 2)), Some((5, 3))] {
+        position.set(stale);
+        assert!(!target.before());
+    }
+    let text = DeliveryPart::Text("a".into());
+    for invalid in [None, Some((4, 3)), Some((3, 0))] {
+        position.set(invalid);
+        assert!(!target.after(&text));
+    }
+    position.set(Some((5, 0)));
+    assert!(target.after(&text));
+    assert!(target.before());
+    position.set(Some((4, 3)));
+    assert!(!target.before());
+}
+
+#[test]
+fn replacement_can_start_with_text_or_image_and_continue_at_the_new_caret() {
+    for start in [0, 1] {
+        let mut board = Board::default();
+        let cursor = board.cursor.clone();
+        *cursor.lock().unwrap() = (4, 30);
+        let target = TargetContinuity::from_epoch(
+            Some((4, 30)),
+            || true,
+            || Some(*cursor.lock().unwrap()),
+            || Some(1),
+            Some(1),
+        );
+        assert_eq!(
+            material_delivery::deliver(&mut board, &parts()[start..], true, target),
+            InsertStatus::PasteSent
+        );
+        let expected = ["speech before", "image:/owned/copy.png", " speech after"];
+        assert_eq!(board.sent.as_slice(), &expected[start..]);
+        assert_eq!(board.value, "original");
+    }
+}
+
+#[test]
+fn moved_selection_at_native_dispatch_restores_or_explicitly_copies_without_sending() {
+    for start in [0, 1] {
+        for restore in [true, false] {
+            let mut board = Board {
+                move_at_dispatch: Some((7, 0)),
+                ..Default::default()
+            };
+            let cursor = board.cursor.clone();
+            *cursor.lock().unwrap() = (4, 3);
+            let target = TargetContinuity::from_epoch(
+                Some((4, 3)),
+                || true,
+                || Some(*cursor.lock().unwrap()),
+                || Some(1),
+                Some(1),
+            );
+            let status = material_delivery::deliver(&mut board, &parts()[start..], restore, target);
+            assert!(board.sent.is_empty());
+            assert_eq!(board.waits, 0);
+            if restore {
+                let expected = if start == 0 {
+                    InsertStatus::Failed
+                } else {
+                    InsertStatus::NotRequested
+                };
+                assert_eq!(status, expected);
+                assert_eq!(board.value, "original");
+                assert_eq!(board.intents.last(), Some(&WriteIntent::Restore));
+                assert!(!board.intents.contains(&WriteIntent::Explicit));
+            } else {
+                assert_eq!(status, InsertStatus::CopiedFallback);
+                let prefix = if start == 0 { "speech before" } else { "" };
+                assert_eq!(
+                    board.value,
+                    format!("{prefix} /owned/copy.png speech after")
+                );
+                assert_eq!(board.intents.last(), Some(&WriteIntent::Explicit));
+            }
+        }
+    }
+}
+
+#[test]
+fn uncertain_send_does_not_restore_over_a_new_copy() {
+    let mut board = Board {
+        unknown: Some(1),
+        external: true,
+        ..Default::default()
+    };
+    let gate = Gate(board.target.clone());
+    assert_eq!(
+        material_delivery::deliver(&mut board, &parts(), true, gate),
+        InsertStatus::PasteSent
+    );
+    assert_eq!(board.sent, ["speech before"]);
+    assert_eq!(board.waits, 1);
+    assert_eq!(board.intents, [WriteIntent::Transient]);
+    assert_eq!(board.value, "new user copy");
+}
+
+#[test]
+fn uncertain_text_waits_for_consumption_or_leaves_restore_to_the_final_lease() {
+    use openless_desktop_host::insertion::lease::ClipboardSnapshot;
+
+    for end in [1, 3] {
+        let mut board = Board {
+            unknown: Some(1),
+            defer: true,
+            ..Default::default()
+        };
+        let gate = Gate(board.target.clone());
+        assert_eq!(
+            material_delivery::deliver(&mut board, &parts()[..end], true, gate),
+            InsertStatus::PasteSent
+        );
+        assert_eq!(board.sent, ["speech before"]);
+        if end == 1 {
+            let lease = board.lease.unwrap();
+            assert_eq!(lease.receipt_revision, board.revision);
+            assert_eq!(
+                lease.restore,
+                Some(ClipboardSnapshot::Text("original".into()))
+            );
+            assert_eq!(board.waits, 0);
+            assert_eq!(board.value, "speech before");
+        } else {
+            assert!(board.lease.is_none());
+            assert_eq!(board.waits, 1);
+            assert_eq!(board.value, "original");
+        }
+    }
+}
+
 #[test]
 fn captured_epoch_cannot_be_replaced_by_input_during_material_setup() {
     let mut board = Board::default();
@@ -233,6 +428,12 @@ fn unknown_dispatch_new_user_copy_or_target_change_never_replays_or_writes_remai
         InsertStatus::PasteSent
     );
     assert_eq!(unknown.sent.len(), 2);
+    assert_eq!(unknown.waits, 2);
+    assert_eq!(unknown.value, "original");
+    assert_eq!(
+        unknown.intents,
+        [WriteIntent::Transient, WriteIntent::Restore]
+    );
     let mut external = Board {
         external: true,
         ..Default::default()
@@ -248,6 +449,7 @@ fn unknown_dispatch_new_user_copy_or_target_change_never_replays_or_writes_remai
     let target = moved.target.clone();
     material_delivery::deliver(&mut moved, &parts(), true, Gate(target));
     assert_eq!(moved.sent, ["speech before"]);
+    assert_eq!(moved.value, "original");
 }
 #[test]
 #[allow(non_snake_case)]
