@@ -645,7 +645,7 @@ impl Panel {
             next.metrics = self.metrics;
             let now = self.created.elapsed().as_secs_f64();
             if both_dictation {
-                if !next.frame.state.warming {
+                if !super::transition::Transition::starts_with_controls(&next.frame) {
                     next.motion.handoff(&self.motion, now);
                     next.siri.handoff(&self.siri);
                 }

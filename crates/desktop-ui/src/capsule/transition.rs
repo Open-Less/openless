@@ -50,6 +50,11 @@ impl Default for Transition {
 }
 
 impl Transition {
+    pub(super) fn starts_with_controls(frame: &Frame) -> bool {
+        frame.state.phase == "recording"
+            && (frame.state.warming || (frame.interactive && frame.sequence != 0))
+    }
+
     pub fn handoff(&mut self, old: &Self, now: f64) {
         self.initial = false;
         self.width.jump(old.width.value(now));
@@ -78,7 +83,9 @@ impl Transition {
         let phase = &frame.state.phase;
         let recording = phase == "recording";
         let processing = super::panel::processing(phase);
-        let warming_recording = recording && frame.state.warming;
+        // Some hosts publish the first audio frame before the compositor
+        // draws Starting. Do not animate from an invisible pill in that case.
+        let show_controls = Self::starts_with_controls(frame);
         let layer = recording as u8 as f32;
         let controls = recording as u8 as f32;
         let exit = frame.leaving;
@@ -93,9 +100,9 @@ impl Transition {
                 self.badge_bottom.jump(bottom)
             }
             if was_initial && !reduced {
-                if frame.state.selection_polish || warming_recording {
+                if frame.state.selection_polish || show_controls {
                     self.width.jump(width);
-                    if warming_recording && !exit {
+                    if show_controls && !exit {
                         self.entrance.jump(1.);
                         self.opacity.jump(visible);
                         self.presence.jump(visible);
@@ -209,7 +216,8 @@ mod tests {
     #[test]
     fn handoff_preserves_mid_flight_values_without_initial_snap() {
         let mut old = Transition::default();
-        let recording = frame("recording", false, false);
+        let mut recording = frame("recording", false, false);
+        recording.sequence = 0; // The preview retains its animated entrance.
         assert!(old.update(&recording, 0.0, 148., Some(72.), false));
         let processing = frame("transcribing", false, false);
         assert!(old.update(&processing, 0.04, 148., Some(132.), false));
@@ -237,7 +245,8 @@ mod tests {
     #[test]
     fn mid_flight_exit_reversal_is_continuous_and_finishes_within_dismiss_budget() {
         let mut tr = Transition::default();
-        let open = frame("recording", false, false);
+        let mut open = frame("recording", false, false);
+        open.sequence = 0;
         assert!(tr.update(&open, 0.0, 116., None, false));
         let at_flip = tr.opacity.value(0.04);
         assert!(at_flip > 0.0 && at_flip < 1.0);
@@ -273,6 +282,19 @@ mod tests {
         assert_eq!(reduced.width.value(0.0), 148.);
         assert_eq!(reduced.opacity.value(0.0), 1.0);
         assert_eq!(reduced.presence.value(0.0), 1.0);
+    }
+
+    #[test]
+    fn audio_before_first_paint_still_opens_both_controls_at_full_width() {
+        for width in [116., 148.] {
+            let mut state = Transition::default();
+            let ready = frame("recording", false, false);
+            assert!(!state.update(&ready, 0., width, None, false));
+            assert_eq!(state.width.value(0.), width);
+            assert_eq!(state.opacity.value(0.), 1.);
+            assert_eq!(state.actions.value(0.), 1.);
+            assert_eq!(state.entrance.value(0.), 1.);
+        }
     }
 
     #[test]
