@@ -2602,21 +2602,25 @@ impl NativeTextInsertionSession {
         tsf_strict_no_fallback: bool,
         text: String,
     ) -> Result<InsertOutcome, BackendError> {
-        use openless_windows::target_position::{
-            target_rejection_disposition, FallbackDisposition,
-        };
+        use openless_windows::target_position::{target_rejection_disposition, FallbackDisposition};
 
-        let prior_output_or_unknown =
-            self.uncertain_outcome().is_some() || self.streaming_state.lock().tracker.has_dispatched();
-        match target_rejection_disposition(check, tsf_strict_no_fallback, prior_output_or_unknown) {
-            FallbackDisposition::ReturnOutcomeUnknown => Err(self
-                .uncertain_outcome()
-                .unwrap_or_else(|| {
+        let prior_output_or_unknown = self.uncertain_outcome().is_some()
+            || self.streaming_state.lock().tracker.has_dispatched();
+        match target_rejection_disposition(
+            check,
+            tsf_strict_no_fallback
+                || self.frozen_params.restore_clipboard_after_paste
+                || check == openless_windows::target_position::DictationTargetCheck::Unwritable,
+            prior_output_or_unknown,
+        ) {
+            FallbackDisposition::ReturnOutcomeUnknown => {
+                Err(self.uncertain_outcome().unwrap_or_else(|| {
                     self.record_uncertain_outcome(BackendError::new(
                         BackendErrorCode::OutcomeUnknown,
                         "partial text may already have been written; refusing duplicate fallback",
                     ))
-                })),
+                }))
+            }
             FallbackDisposition::ReturnCancelled => Err(Self::cancelled_error(
                 "dictation was cancelled before text insertion",
             )),
@@ -2698,10 +2702,9 @@ impl NativeTextInsertionSession {
                 }
             }
             Ok(status) => Ok(WindowsCompositionSubmitResult::Status(status)),
-            Err(error) if error.is_busy() => Err(BackendError::new(
-                BackendErrorCode::Busy,
-                error.to_string(),
-            )),
+            Err(error) if error.is_busy() => {
+                Err(BackendError::new(BackendErrorCode::Busy, error.to_string()))
+            }
             Err(error) if error.is_outcome_unknown() => Err(BackendError::new(
                 BackendErrorCode::OutcomeUnknown,
                 error.to_string(),
@@ -2820,7 +2823,9 @@ impl NativeTextInsertionSession {
                 self.composition.succeeded.store(false, Ordering::Release);
                 self.composition.broken.store(false, Ordering::Release);
                 self.composition.conflicted.store(false, Ordering::Release);
-                self.composition.cleanup_required.store(false, Ordering::Release);
+                self.composition
+                    .cleanup_required
+                    .store(false, Ordering::Release);
                 Ok(())
             }
             WindowsCompositionSubmitResult::NotDispatched
@@ -2904,7 +2909,9 @@ impl NativeTextInsertionSession {
                     ));
                 }
                 Ok(WindowsCompositionSubmitResult::CompositionRecoveryRequired(_)) => {
-                    self.composition.cleanup_required.store(true, Ordering::Release);
+                    self.composition
+                        .cleanup_required
+                        .store(true, Ordering::Release);
                     if recovered {
                         self.composition.broken.store(true, Ordering::Release);
                         return Err(BackendError::new(
@@ -2916,7 +2923,9 @@ impl NativeTextInsertionSession {
                     recovered = true;
                 }
                 Ok(WindowsCompositionSubmitResult::NotDispatched) => {
-                    self.composition.attempted.store(had_succeeded, Ordering::Release);
+                    self.composition
+                        .attempted
+                        .store(had_succeeded, Ordering::Release);
                     self.composition.broken.store(true, Ordering::Release);
                     return Err(BackendError::new(
                         BackendErrorCode::Platform,
@@ -2940,7 +2949,9 @@ impl NativeTextInsertionSession {
                 Err(error) if error.code == BackendErrorCode::Busy => {
                     // Preflight never created a composition. A warm-up that
                     // met a busy client must still allow a plain final commit.
-                    self.composition.attempted.store(had_succeeded, Ordering::Release);
+                    self.composition
+                        .attempted
+                        .store(had_succeeded, Ordering::Release);
                     return Err(error);
                 }
                 Err(error) => {
@@ -2955,9 +2966,7 @@ impl NativeTextInsertionSession {
     }
 
     async fn write_chunk(&self, text: String) -> Result<InsertWriteResult, BackendError> {
-        use openless_windows::text_input::{
-            GuardedSendInputResult, GuardedSendInputStopReason,
-        };
+        use openless_windows::text_input::{GuardedSendInputResult, GuardedSendInputStopReason};
         use openless_windows::target_position::{
             input_epoch_matches, DictationTargetCheck, StreamingNewlineAdvance,
         };
@@ -3325,7 +3334,9 @@ impl NativeTextInsertionSession {
                     if error.code == BackendErrorCode::Cancelled {
                         return Err(error);
                     }
-                    if self.frozen_params.allow_non_tsf_fallback {
+                    if self.frozen_params.allow_non_tsf_fallback
+                        && !self.frozen_params.restore_clipboard_after_paste
+                    {
                         return self.copy_fallback(text).await;
                     }
                     return Err(error);
@@ -3678,7 +3689,8 @@ impl TextInsertionSession for NativeTextInsertionSession {
                 );
                 return Ok(false);
             }
-            let Some((post_target, position)) = session.post_insert_cursor_target.lock().clone() else {
+            let Some((post_target, position)) = session.post_insert_cursor_target.lock().clone()
+            else {
                 return Ok(false);
             };
             let tsf = session.frozen_params.windows_insertion_mode
@@ -3697,7 +3709,8 @@ impl TextInsertionSession for NativeTextInsertionSession {
                 }
                 match crate::insertion::native::send_return(|| {
                     crate::selection::post_insert_target_is_current(&post_target, position)
-                        && (!tsf || crate::host_document::focused_edit_position() == Some((position, 0)))
+                        && (!tsf
+                            || crate::host_document::focused_edit_position() == Some((position, 0)))
                         && !cancelled.load(Ordering::Acquire)
                         && openless_windows::target_position::post_insert_epoch_matches(
                             expected_epoch,
@@ -3707,7 +3720,9 @@ impl TextInsertionSession for NativeTextInsertionSession {
                 }) {
                     Ok(()) => Ok(true),
                     Err(crate::insertion::clipboard_delivery::DispatchError::NotSent) => {
-                        log::info!("[core-adapter] Windows post-insert Return skipped before dispatch");
+                        log::info!(
+                            "[core-adapter] Windows post-insert Return skipped before dispatch"
+                        );
                         Ok(false)
                     }
                     Err(crate::insertion::clipboard_delivery::DispatchError::OutcomeUnknown) => {
@@ -3923,6 +3938,26 @@ fn verified_delivery_outcome(
     delivery.map(|outcome| (outcome, None))
 }
 
+// A refused automatic insertion must not become an unsolicited permanent
+// copy when the user asked us to leave their clipboard unchanged.
+fn windows_prewrite_rejection(
+    check: openless_windows::target_position::DictationTargetCheck,
+    restore: bool,
+    copy: impl FnOnce() -> Result<InsertOutcome, BackendError>,
+) -> Result<InsertOutcome, BackendError> {
+    use openless_windows::target_position::DictationTargetCheck;
+    if restore
+        || matches!(
+            check,
+            DictationTargetCheck::Cancelled | DictationTargetCheck::Unwritable
+        )
+    {
+        Err(NativeTextInsertionSession::target_check_error(check))
+    } else {
+        copy()
+    }
+}
+
 fn windows_whole_text_sendinput_or_paste(
     params: &FrozenNativeInsertionParams,
     active_target: &crate::selection::SelectionInsertionTarget,
@@ -3933,6 +3968,11 @@ fn windows_whole_text_sendinput_or_paste(
     use openless_windows::target_position::{input_epoch_matches, DictationTargetCheck};
     use openless_windows::text_input::GuardedSendInputStopReason;
 
+    let rejected = |check| {
+        windows_prewrite_rejection(check, params.restore_clipboard_after_paste, || {
+            map_insert_status(crate::insertion::TextInserter::new().copy_fallback(text))
+        })
+    };
     let check_prewrite = || -> Result<(), DictationTargetCheck> {
         if explicitly_cancelled.load(Ordering::Acquire)
             || crate::selection::selection_insertion_target_is_cancelled(active_target)
@@ -3961,14 +4001,7 @@ fn windows_whole_text_sendinput_or_paste(
         && (text.chars().count() >= WINDOWS_LONG_FALLBACK_PASTE_THRESHOLD || text.contains('\n'))
     {
         if let Err(check) = check_prewrite() {
-            if check == DictationTargetCheck::Cancelled {
-                return Err(BackendError::new(
-                    BackendErrorCode::Cancelled,
-                    "dictation was cancelled before paste fallback",
-                ));
-            }
-            let status = crate::insertion::TextInserter::new().copy_fallback(text);
-            return map_insert_status(status);
+            return rejected(check);
         }
         log::info!(
             "[core-adapter] Windows TSF failed on long/multiline text ({} chars); using guarded clipboard paste fallback",
@@ -3984,14 +4017,7 @@ fn windows_whole_text_sendinput_or_paste(
     }
 
     if let Err(check) = check_prewrite() {
-        if check == DictationTargetCheck::Cancelled {
-            return Err(BackendError::new(
-                BackendErrorCode::Cancelled,
-                "dictation was cancelled before SendInput delivery",
-            ));
-        }
-        let status = crate::insertion::TextInserter::new().copy_fallback(text);
-        return map_insert_status(status);
+        return rejected(check);
     }
 
     let send_result = openless_windows::text_input::type_unicode_chunk_guarded(
@@ -4036,15 +4062,12 @@ fn windows_whole_text_sendinput_or_paste(
     );
 
     interpret_sendinput_delivery(send_result, |reason| match reason {
-        GuardedSendInputStopReason::Cancelled => {
-            Err(BackendError::new(
-                BackendErrorCode::Cancelled,
-                "dictation was cancelled before SendInput delivery",
-            ))
-        }
+        GuardedSendInputStopReason::Cancelled => Err(BackendError::new(
+            BackendErrorCode::Cancelled,
+            "dictation was cancelled before SendInput delivery",
+        )),
         GuardedSendInputStopReason::TargetChanged | GuardedSendInputStopReason::InputPreempted => {
-            let status = crate::insertion::TextInserter::new().copy_fallback(text);
-            map_insert_status(status)
+            rejected(DictationTargetCheck::TargetChanged)
         }
         GuardedSendInputStopReason::SendFailed => {
             if !params.allow_non_tsf_fallback {
@@ -4054,14 +4077,7 @@ fn windows_whole_text_sendinput_or_paste(
                 ));
             }
             if let Err(check) = check_prewrite() {
-                if check == DictationTargetCheck::Cancelled {
-                    return Err(BackendError::new(
-                        BackendErrorCode::Cancelled,
-                        "dictation was cancelled before paste fallback",
-                    ));
-                }
-                let status = crate::insertion::TextInserter::new().copy_fallback(text);
-                return map_insert_status(status);
+                return rejected(check);
             }
             windows_clipboard_paste_guarded(
                 params,
@@ -4200,6 +4216,29 @@ impl openless_core::HostContextAdapter for NativeHostContextAdapter {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn refused_windows_delivery_does_not_overwrite_a_protected_clipboard() {
+        use openless_windows::target_position::DictationTargetCheck::*;
+        for check in [
+            PositionChanged,
+            TargetChanged,
+            Unavailable,
+            Unwritable,
+            Cancelled,
+        ] {
+            let result = windows_prewrite_rejection(check, true, || panic!("protected clipboard"));
+            assert!(result.is_err());
+        }
+        for check in [Cancelled, Unwritable] {
+            assert!(windows_prewrite_rejection(check, false, || panic!("not eligible")).is_err());
+        }
+        assert_eq!(
+            windows_prewrite_rejection(TargetChanged, false, || Ok(InsertOutcome::CopiedFallback))
+                .unwrap(),
+            InsertOutcome::CopiedFallback
+        );
+    }
 
     #[test]
     fn busy_composition_rechecks_cancellation_and_focus_before_resending() {
