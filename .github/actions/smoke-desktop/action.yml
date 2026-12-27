@@ -37,6 +37,20 @@ runs:
         else
           "$example"
         fi
+    - name: Package the Linux binary and verify installed files
+      id: linux_package
+      if: runner.os == 'Linux'
+      shell: bash
+      run: |
+        set -euo pipefail
+        export OPENLESS_LINUX_FAST=1
+        export OPENLESS_SKIP_FCITX5_PLUGIN=1
+        export OPENLESS_LINUX_VERSION="$(node --input-type=module -e 'import {readLinuxPackageVersion} from "./scripts/cicd/lib/platforms/linux.mjs"; console.log(readLinuxPackageVersion())')"
+        export OPENLESS_DESKTOP_BINARY="$PWD/apps/desktop/linux/target/debug/openless"
+        export OPENLESS_PACKAGE_OUTPUT="$RUNNER_TEMP/packages"
+        bash platforms/linux/scripts/package-linux.sh --formats deb
+        bash platforms/linux/scripts/verify-linux-host-packages.sh --formats deb
+        dpkg-deb -x "$OPENLESS_PACKAGE_OUTPUT"/*.deb "$RUNNER_TEMP/installed"
     - name: Verify Linux input ownership and continuous dictation in private sessions
       if: runner.os == 'Linux'
       shell: bash
@@ -50,19 +64,6 @@ runs:
         bash platforms/linux/scripts/test-hotkey-ownership.sh "$app" "$addon"
         timeout 90 bash platforms/linux/scripts/test-launch-focus.sh "$app"
         OPENLESS_HISTORY_EVIDENCE="$RUNNER_TEMP" bash platforms/linux/scripts/test-desktop-dictation.sh "$app"
-    - name: Package the Linux binary and verify installed files
-      if: runner.os == 'Linux'
-      shell: bash
-      run: |
-        set -euo pipefail
-        export OPENLESS_LINUX_FAST=1
-        export OPENLESS_SKIP_FCITX5_PLUGIN=1
-        export OPENLESS_LINUX_VERSION="$(node --input-type=module -e 'import {readLinuxPackageVersion} from "./scripts/cicd/lib/platforms/linux.mjs"; console.log(readLinuxPackageVersion())')"
-        export OPENLESS_DESKTOP_BINARY="$PWD/apps/desktop/linux/target/debug/openless"
-        export OPENLESS_PACKAGE_OUTPUT="$RUNNER_TEMP/packages"
-        bash platforms/linux/scripts/package-linux.sh --formats deb
-        bash platforms/linux/scripts/verify-linux-host-packages.sh --formats deb
-        dpkg-deb -x "$OPENLESS_PACKAGE_OUTPUT"/*.deb "$RUNNER_TEMP/installed"
     - name: Launch with a private Linux session
       if: runner.os == 'Linux'
       working-directory: apps/desktop
@@ -185,7 +186,10 @@ runs:
         if grep -Eq 'panicked at' /tmp/openless-native-zh.log; then exit 1; fi
         SH
     - name: Verify Dictionary selection and sidebar bell on an isolated Linux desktop
-      if: runner.os == 'Linux' && runner.environment == 'github-hosted'
+      # Keep independent UI evidence when an earlier input check fails.
+      if: >-
+        !cancelled() && runner.os == 'Linux' && runner.environment == 'github-hosted' &&
+        steps.linux_package.outcome == 'success'
       shell: bash
       run: |
         set -euo pipefail
