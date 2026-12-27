@@ -2,7 +2,6 @@
 use openless_desktop_host::selection::bound_native;
 use openless_desktop_host::insertion::clipboard_delivery;
 use openless_desktop_host::selection::direct_delivery;
-use bound_native::{Binding, Failure, Native, TextRange};
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 
@@ -16,10 +15,12 @@ struct Desktop {
     fields: RefCell<HashMap<u32, Field>>,
     focus: Cell<u32>,
     permission: Cell<bool>,
+    no_length: Cell<bool>,
     switch_during_gate: Cell<bool>,
     switch_after_submit: Cell<bool>,
     submit_error_after_write: Cell<bool>,
     submit_noop: Cell<bool>,
+    move_caret_only: Cell<bool>,
     reads: RefCell<Vec<u32>>,
     writes: RefCell<Vec<u32>>,
     focus_trace: RefCell<Vec<u32>>,
@@ -44,10 +45,12 @@ impl Desktop {
                 fields: RefCell::new(HashMap::from([(1, field.clone()), (2, field)])),
                 focus: Cell::new(1),
                 permission: Cell::new(true),
+                no_length: Cell::new(false),
                 switch_during_gate: Cell::new(false),
                 switch_after_submit: Cell::new(false),
                 submit_error_after_write: Cell::new(false),
                 submit_noop: Cell::new(false),
+                move_caret_only: Cell::new(false),
                 reads: RefCell::new(Vec::new()),
                 writes: RefCell::new(Vec::new()),
                 focus_trace: RefCell::new(vec![1]),
@@ -83,6 +86,12 @@ impl Native for Desktop {
         self.reads.borrow_mut().push(*control);
         Ok(self.fields.borrow()[control].range)
     }
+    fn text_length(&self, control: &u32) -> Option<u64> {
+        if self.no_length.get() {
+            return None;
+        }
+        Some(self.fields.borrow().get(control)?.text.len() as u64)
+    }
     fn text(&self, control: &u32, range: TextRange) -> Result<String, Failure> {
         self.reads.borrow_mut().push(*control);
         let fields = self.fields.borrow();
@@ -104,7 +113,9 @@ impl Native for Desktop {
         let replacement: Vec<u16> = replacement.encode_utf16().collect();
         let start = field.range.start as usize;
         let end = start + field.range.length as usize;
-        field.text.splice(start..end, replacement.iter().copied());
+        if !self.move_caret_only.get() {
+            field.text.splice(start..end, replacement.iter().copied());
+        }
         field.range = TextRange {
             start: (start + replacement.len()) as u64,
             length: 0,
@@ -124,8 +135,11 @@ fn ignored_shortcut_and_a_matching_draft_cannot_authorize_return() {
     let (desktop, mut binding, original) = Desktop::fixture();
     binding.range.length = 0;
     desktop.fields.borrow_mut().get_mut(&1).unwrap().range = binding.range;
+    let baseline =
+        PasteBaseline::capture(&desktop, &1, &10, Some(binding.range), &original).unwrap();
+    desktop.reads.borrow_mut().clear();
     let mut polls = 0;
-    assert!(!bound_native::confirm_dispatched_paste(&desktop, &binding, &original, || {
+    assert!(!baseline.confirm(&desktop, &1, &10, &original, || {
         polls += 1;
         polls < 4
     }));
@@ -142,8 +156,11 @@ fn delayed_multiline_paste_must_match_both_text_and_caret_without_replaying() {
         let caret = TextRange { start: 1 + text.encode_utf16().count() as u64, length: 0 };
         binding.range.length = 0;
         desktop.fields.borrow_mut().get_mut(&1).unwrap().range = binding.range;
+        desktop.fields.borrow_mut().get_mut(&1).unwrap().text = "前后".encode_utf16().collect();
+        let baseline =
+            PasteBaseline::capture(&desktop, &1, &10, Some(binding.range), &text).unwrap();
         let mut polls = 0;
-        let verified = bound_native::confirm_dispatched_paste(&desktop, &binding, &text, || {
+        let verified = baseline.confirm(&desktop, &1, &10, &text, || {
             polls += 1;
             match polls {
                 1 => desktop.fields.borrow_mut().get_mut(&1).unwrap().range = caret,
@@ -168,8 +185,159 @@ fn delayed_multiline_paste_must_match_both_text_and_caret_without_replaying() {
         assert!(desktop.reads.borrow().iter().all(|control| *control == 1));
         // A delayed Return must recheck even a previously confirmed receipt.
         desktop.fields.borrow_mut().get_mut(&1).unwrap().text[1] = b'y' as u16;
-        assert!(!bound_native::confirm_dispatched_paste(&desktop, &binding, &text, || false));
+        assert!(!baseline.confirm(&desktop, &1, &10, &text, || false));
     }
+}
+
+#[test]
+fn a_caret_move_over_matching_draft_text_does_not_confirm_a_paste() {
+    let (desktop, mut binding, original) = Desktop::fixture();
+    let selected = binding.range;
+    binding.range.length = 0;
+    desktop.fields.borrow_mut().get_mut(&1).unwrap().range = binding.range;
+    let before = PasteBaseline::capture(&desktop, &1, &10, Some(binding.range), &original).unwrap();
+    desktop.fields.borrow_mut().get_mut(&1).unwrap().range = TextRange {
+        start: 1 + original.encode_utf16().count() as u64,
+        length: 0,
+    };
+    assert!(!before.confirm(&desktop, &1, &10, &original, || false));
+    for (no_length, initial) in [(true, binding.range), (true, selected), (false, selected)] {
+        desktop.no_length.set(no_length);
+        desktop.fields.borrow_mut().get_mut(&1).unwrap().range = initial;
+        assert!(PasteBaseline::capture(&desktop, &1, &10, Some(initial), &original).is_none());
+    }
+    assert!(desktop.writes.borrow().is_empty());
+}
+
+#[test]
+fn utf16_delta_verifies_the_exact_replacement_and_rejects_duplicate_writes() {
+    for copies in [1, 2] {
+        let (desktop, binding, _) = Desktop::fixture();
+        let input = "Code 😀\n下一段";
+        let baseline =
+            PasteBaseline::capture(&desktop, &1, &10, Some(binding.range), input).unwrap();
+        {
+            let mut fields = desktop.fields.borrow_mut();
+            let field = fields.get_mut(&1).unwrap();
+            field.text = format!("前{}后", input.repeat(copies))
+                .encode_utf16()
+                .collect();
+            field.range = TextRange {
+                start: 1 + input.encode_utf16().count() as u64,
+                length: 0,
+            };
+        }
+        assert_eq!(
+            baseline.confirm(&desktop, &1, &10, input, || false),
+            copies == 1
+        );
+        assert!(desktop.writes.borrow().is_empty());
+    }
+}
+
+#[test]
+fn equal_length_edits_require_a_genuine_text_change_even_without_a_length_attribute() {
+    for missing in [false, true] {
+        let (desktop, _, _) = Desktop::fixture();
+        desktop.no_length.set(missing);
+        let selection = TextRange {
+            start: 1,
+            length: 3,
+        };
+        {
+            let mut fields = desktop.fields.borrow_mut();
+            let field = fields.get_mut(&1).unwrap();
+            field.text = "前abc后".encode_utf16().collect();
+            field.range = selection;
+        }
+        assert!(PasteBaseline::capture(&desktop, &1, &10, Some(selection), "abc").is_none());
+        let before = PasteBaseline::capture(&desktop, &1, &10, Some(selection), "x😀").unwrap();
+        desktop.fields.borrow_mut().get_mut(&1).unwrap().range = TextRange {
+            start: 4,
+            length: 0,
+        };
+        assert!(!before.confirm(&desktop, &1, &10, "x😀", || false));
+        desktop.fields.borrow_mut().get_mut(&1).unwrap().text = "前x😀后".encode_utf16().collect();
+        assert!(before.confirm(&desktop, &1, &10, "x😀", || false));
+        assert!(desktop.writes.borrow().is_empty());
+    }
+}
+
+#[test]
+fn a_caretless_empty_editor_must_echo_the_entire_text_once_in_the_same_field() {
+    let text = "🎙️ hello\n第二行 0.05\n".repeat(500);
+    for scenario in [
+        "accepted",
+        "wrong",
+        "focus",
+        "permission",
+        "duplicate",
+        "unchanged",
+    ] {
+        let (desktop, _, _) = Desktop::fixture();
+        assert!(PasteBaseline::capture(&desktop, &1, &10, None, &text).is_none());
+        desktop
+            .fields
+            .borrow_mut()
+            .get_mut(&1)
+            .unwrap()
+            .text
+            .clear();
+        desktop.no_length.set(true);
+        assert!(PasteBaseline::capture(&desktop, &1, &10, None, &text).is_none());
+        desktop.no_length.set(false);
+        let baseline = PasteBaseline::capture(&desktop, &1, &10, None, &text).unwrap();
+        assert!(!baseline.permits_return());
+        let mut polls = 0;
+        let ok = baseline.confirm(&desktop, &1, &10, &text, || {
+            polls += 1;
+            if polls > 1 {
+                return false;
+            }
+            let mut fields = desktop.fields.borrow_mut();
+            let field = fields.get_mut(&1).unwrap();
+            field.text = text.encode_utf16().collect();
+            match scenario {
+                "wrong" => field.text[9] = b'x' as u16,
+                "focus" => desktop.focus.set(2),
+                "permission" => desktop.permission.set(false),
+                "duplicate" => field.text.extend(text.encode_utf16()),
+                "unchanged" => field.text.clear(),
+                _ => {}
+            }
+            true
+        });
+        assert_eq!(ok, scenario == "accepted", "{scenario}");
+        assert!(desktop.writes.borrow().is_empty());
+    }
+}
+
+#[test]
+fn moving_over_matching_text_is_not_a_direct_insert_receipt() {
+    for no_length in [false, true] {
+        let (desktop, mut binding, existing) = Desktop::fixture();
+        binding.range.length = 0;
+        desktop.fields.borrow_mut().get_mut(&1).unwrap().range = binding.range;
+        desktop.no_length.set(no_length);
+        desktop.move_caret_only.set(true);
+        assert_eq!(
+            bound_native::insert_at_caret(&desktop, &binding, &existing, || true),
+            Err(Failure::WriteUnconfirmed),
+        );
+        assert_eq!(*desktop.writes.borrow(), [1]);
+    }
+}
+
+#[test]
+fn activity_after_the_final_ax_read_prevents_the_only_write() {
+    let (desktop, mut binding, _) = Desktop::fixture();
+    binding.range.length = 0;
+    desktop.fields.borrow_mut().get_mut(&1).unwrap().range = binding.range;
+    assert_eq!(
+        bound_native::insert_at_caret(&desktop, &binding, "new", || false),
+        Err(Failure::TargetChanged)
+    );
+    assert!(desktop.writes.borrow().is_empty());
 }
 
 #[test]
@@ -189,7 +357,7 @@ fn direct_dictation_checks_the_complete_multiline_utf16_receipt_without_pasting_
             6 => desktop.submit_noop.set(true),
             _ => {}
         }
-        let result = bound_native::insert_at_caret(&desktop, &binding, &text);
+        let result = bound_native::insert_at_caret(&desktop, &binding, &text, || true);
         match case {
             0 => {
                 result.unwrap();

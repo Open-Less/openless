@@ -2,17 +2,61 @@ use crate::types::PasteShortcut;
 use openless_desktop_host::insertion::clipboard_delivery::DispatchError;
 pub(crate) mod owned_clipboard;
 
+#[derive(Clone)]
+pub(super) struct DictationDestination {
+    target: crate::selection::SelectionInsertionTarget,
+    epoch: Option<u64>,
+}
+
+impl DictationDestination {
+    fn current(&self) -> bool {
+        let unchanged =
+            || openless_core::dictation_references::observed_input_epoch() == self.epoch;
+        unchanged()
+            && crate::selection::dictation_destination_is_current(&self.target)
+            && unchanged()
+    }
+
+    pub(super) fn paste(&self, owns_clipboard: impl FnOnce() -> bool) -> Result<(), DispatchError> {
+        let pid =
+            crate::selection::process_for_target(&self.target).ok_or(DispatchError::NotSent)?;
+        simulate_macos_paste_with(
+            can_post_to_front_app(),
+            crate::insertion::unicode_keystroke::is_secure_input_enabled(),
+            || {
+                macos::post_bound_paste(pid, || {
+                    self.current()
+                        && owns_clipboard()
+                        && !crate::selection::selection_insertion_target_is_cancelled(&self.target)
+                        && openless_core::dictation_references::observed_input_epoch() == self.epoch
+                })
+            },
+        )
+        .map_err(|_| DispatchError::NotSent)
+    }
+}
+
 /// None means no clipboard write or paste was attempted, so the caller may
 /// safely try the original AX caret. Never retry an uncertain dispatch.
 pub(crate) fn paste_dictation(
     text: &str,
     restore: bool,
     shortcut: PasteShortcut,
-    current: impl FnMut() -> bool,
+    target: &crate::selection::SelectionInsertionTarget,
+    epoch: Option<u64>,
 ) -> Option<super::clipboard_delivery::PasteDeliveryResult> {
     let mut clipboard = super::NativeClipboardDelivery::new(shortcut);
+    let destination = DictationDestination {
+        target: target.clone(),
+        epoch,
+    };
+    clipboard.destination = Some(destination.clone());
     let result = super::clipboard_delivery::insert_with_certainty(
-        &mut clipboard, text, restore, None, current,
+        &mut clipboard,
+        text,
+        restore,
+        None,
+        || destination.current(),
     );
     (!clipboard.backup_unavailable).then_some(result)
 }
@@ -67,18 +111,23 @@ fn simulate_paste() -> Result<(), String> {
     )
 }
 
-pub(crate) fn send_return() -> Result<(), String> {
+pub(crate) fn send_return(
+    target: &crate::selection::SelectionInsertionTarget,
+    current: impl FnOnce() -> bool,
+) -> Result<(), String> {
+    let pid = crate::selection::process_for_target(target).ok_or("missing Return target")?;
     simulate_macos_paste_with(
         can_post_to_front_app(),
         crate::insertion::unicode_keystroke::is_secure_input_enabled(),
-        macos::post_return,
+        || macos::post_return(pid, current),
     )
 }
 
 mod macos {
     use crate::event_tap::{
-        CFRelease, CGEventCreateKeyboardEvent, CGEventPost, CGEventSetFlags, CGEventSourceCreate,
-        CGEventSourceFlagsState, CgEventFlags, CgEventSourceStateId, CgEventTapLocation, CgKeyCode,
+        CFRelease, CGEventCreateKeyboardEvent, CGEventPost, CGEventPostToPid, CGEventSetFlags,
+        CGEventSourceCreate, CGEventSourceFlagsState, CgEventFlags, CgEventSourceStateId,
+        CgEventTapLocation, CgKeyCode,
     };
     use std::ffi::c_void;
 
@@ -108,7 +157,12 @@ mod macos {
         }
     }
 
-    fn post_cmd_key(key: CgKeyCode) -> Result<(), String> {
+    fn post_key(
+        key: CgKeyCode,
+        flags: CgEventFlags,
+        pid: Option<i32>,
+        current: impl FnOnce() -> bool,
+    ) -> Result<(), String> {
         unsafe {
             let source = CGEventSourceCreate(KCG_EVENT_SOURCE_STATE_PRIVATE);
             let down = CGEventCreateKeyboardEvent(source, key, true);
@@ -125,59 +179,62 @@ mod macos {
                 }
                 return Err("CGEventCreateKeyboardEvent returned null".into());
             }
-            CGEventSetFlags(down, KCG_EVENT_FLAG_MASK_COMMAND);
-            CGEventSetFlags(up, KCG_EVENT_FLAG_MASK_COMMAND);
-            CGEventPost(KCG_HID_EVENT_TAP, down);
-            CGEventPost(KCG_HID_EVENT_TAP, up);
-
+            CGEventSetFlags(down, flags);
+            CGEventSetFlags(up, flags);
+            // Validate only after both events exist. A process change can no
+            // longer redirect either half of this key pair to another app.
+            let result = match pid {
+                Some(pid)
+                    if super::ready_to_post(
+                        pid,
+                        current,
+                        crate::selection::current_front_app_pid,
+                    ) =>
+                {
+                    CGEventPostToPid(pid, down);
+                    CGEventPostToPid(pid, up);
+                    Ok(())
+                }
+                Some(_) => Err("input changed before event delivery".into()),
+                None => {
+                    CGEventPost(KCG_HID_EVENT_TAP, down);
+                    CGEventPost(KCG_HID_EVENT_TAP, up);
+                    Ok(())
+                }
+            };
             CFRelease(down as *const c_void);
             CFRelease(up as *const c_void);
             if !source.is_null() {
                 CFRelease(source as *const c_void);
             }
+            result
         }
-        Ok(())
     }
 
     pub fn post_cmd_c() -> Result<(), String> {
         wait_for_modifiers_clear(std::time::Duration::from_millis(180));
-        post_cmd_key(KEY_C)
+        post_key(KEY_C, KCG_EVENT_FLAG_MASK_COMMAND, None, || true)
     }
 
     pub fn post_cmd_v() -> Result<(), String> {
-        post_cmd_key(KEY_V)
+        post_key(KEY_V, KCG_EVENT_FLAG_MASK_COMMAND, None, || true)
     }
 
-    pub fn post_return() -> Result<(), String> {
-        unsafe {
-            let source = CGEventSourceCreate(KCG_EVENT_SOURCE_STATE_PRIVATE);
-            let down = CGEventCreateKeyboardEvent(source, KEY_RETURN, true);
-            let up = CGEventCreateKeyboardEvent(source, KEY_RETURN, false);
-            if down.is_null() || up.is_null() {
-                if !source.is_null() {
-                    CFRelease(source as *const c_void);
-                }
-                if !down.is_null() {
-                    CFRelease(down as *const c_void);
-                }
-                if !up.is_null() {
-                    CFRelease(up as *const c_void);
-                }
-                return Err("CGEventCreateKeyboardEvent returned null".into());
-            }
-            CGEventSetFlags(down, 0);
-            CGEventSetFlags(up, 0);
-            CGEventPost(KCG_HID_EVENT_TAP, down);
-            CGEventPost(KCG_HID_EVENT_TAP, up);
-
-            CFRelease(down as *const c_void);
-            CFRelease(up as *const c_void);
-            if !source.is_null() {
-                CFRelease(source as *const c_void);
-            }
-        }
-        Ok(())
+    pub fn post_bound_paste(pid: i32, current: impl FnOnce() -> bool) -> Result<(), String> {
+        post_key(KEY_V, KCG_EVENT_FLAG_MASK_COMMAND, Some(pid), current)
     }
+
+    pub fn post_return(pid: i32, current: impl FnOnce() -> bool) -> Result<(), String> {
+        post_key(KEY_RETURN, 0, Some(pid), current)
+    }
+}
+
+fn ready_to_post(
+    pid: i32,
+    current: impl FnOnce() -> bool,
+    front: impl FnOnce() -> Option<i32>,
+) -> bool {
+    pid > 0 && current() && front() == Some(pid)
 }
 
 pub(crate) fn copy_selection() -> bool {
@@ -194,6 +251,16 @@ pub(crate) fn paste(_: PasteShortcut) -> Result<(), DispatchError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_late_focus_change_or_cancel_blocks_both_paste_and_return() {
+        assert!(ready_to_post(3, || true, || Some(3)));
+        assert!(!ready_to_post(3, || false, || panic!("cancelled")));
+        assert!(!ready_to_post(3, || true, || Some(4)));
+        assert!(!ready_to_post(3, || true, || None));
+        assert!(!ready_to_post(0, || true, || Some(0)));
+    }
+
     #[test]
     fn macos_paste_preflight_rejects_missing_accessibility_before_posting() {
         let mut posted = false;

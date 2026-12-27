@@ -94,6 +94,7 @@ extern "C" {
         unicode_string: *const u16,
     );
     pub fn CGEventPost(tap: CgEventTapLocation, event: CgEventRef);
+    pub fn CGEventPostToPid(pid: i32, event: CgEventRef);
 }
 
 #[link(name = "CoreFoundation", kind = "framework")]

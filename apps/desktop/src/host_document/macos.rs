@@ -231,6 +231,29 @@ unsafe fn copy_selected_range(focused: AxUiElementRef) -> Option<CFRange> {
     range
 }
 
+/// # Safety
+/// `control` must be the retained, permission-checked AX control belonging to
+/// `bundle`. Its role and subrole must have passed the secure-field check.
+pub(crate) unsafe fn captured_input_position(
+    control: *mut c_void,
+    bundle: &str,
+) -> Option<(u64, u64)> {
+    if evaluate_gate(&GateInputs {
+        secure_input: crate::insertion::unicode_keystroke::is_secure_input_enabled(),
+        bundle_id: Some(bundle.to_owned()),
+        ..Default::default()
+    })
+    .is_some()
+    {
+        return None;
+    }
+    let range = copy_selected_range(control.cast())?;
+    Some((
+        range.location.try_into().ok()?,
+        range.length.try_into().ok()?,
+    ))
+}
+
 pub(crate) fn focused_input_position() -> Option<(u64, u64)> {
     unsafe {
         let GatedElement::Ready(element) = focused_element_passing_the_gate(voice_edit_gate())
@@ -465,12 +488,14 @@ impl FrozenSelectionNative<'_, '_> {
                     return Err(Failure::TargetChanged);
                 }
             }
-            let owner_window =
-                copy_element_attr(element, b"AXWindow\0").ok_or(Failure::Unavailable)?;
-            let same_window = CFEqual(owner_window.cast(), window.cast()) != 0;
-            CFRelease(owner_window.cast());
-            if !same_window {
-                return Err(Failure::TargetChanged);
+            // current() verifies the original AX window through the control's
+            // parent chain too. Some web views omit a direct AXWindow.
+            if let Some(owner_window) = copy_element_attr(element, b"AXWindow\0") {
+                let same_window = CFEqual(owner_window.cast(), window.cast()) != 0;
+                CFRelease(owner_window.cast());
+                if !same_window {
+                    return Err(Failure::TargetChanged);
+                }
             }
             let bundle_id = crate::selection::bundle_id_for_pid(self.lease.process_id())
                 .ok_or(Failure::Unavailable)?;
@@ -531,6 +556,15 @@ impl crate::selection::bound_native::Native for FrozenSelectionNative<'_, '_> {
         })
     }
 
+    fn text_length(&self, control: &Self::Control) -> Option<u64> {
+        unsafe {
+            let element = (*control).cast();
+            copy_index_attr(element, b"AXNumberOfCharacters\0")
+                .or_else(|| with_text_value(element, |_, len| Some(len)))
+                .map(|len| len as u64)
+        }
+    }
+
     fn text(
         &self,
         control: &Self::Control,
@@ -556,18 +590,47 @@ impl crate::selection::bound_native::Native for FrozenSelectionNative<'_, '_> {
                         .filter(|text| text.encode_utf16().count() as u64 == range.length)
                 })
                 .or_else(|| {
-                    let total = copy_index_attr(element, b"AXNumberOfCharacters\0")?;
-                    if total > FULL_TEXT_MAX_UTF16 {
-                        return None;
-                    }
-                    let value = copy_string_attr(element, b"AXValue\0")?;
-                    let utf16: Vec<_> = value.encode_utf16().collect();
-                    if utf16.len() != total {
-                        return None;
-                    }
-                    String::from_utf16(utf16.get(range.start as usize..end as usize)?).ok()
+                    let total = copy_index_attr(element, b"AXNumberOfCharacters\0");
+                    copy_value_range(element, total, range)
                 })
                 .ok_or(Failure::Unavailable)
+        }
+    }
+
+    fn matches_edit(
+        &self,
+        control: &Self::Control,
+        range: crate::selection::bound_native::TextRange,
+        text: &str,
+        expected_units: Option<u64>,
+    ) -> bool {
+        let Some(end) = range.start.checked_add(range.length) else {
+            return false;
+        };
+        if end > isize::MAX as u64 {
+            return false;
+        }
+        unsafe {
+            let element = (*control).cast();
+            let total = copy_index_attr(element, b"AXNumberOfCharacters\0");
+            if let Some(units) = total {
+                if units < end as usize || expected_units.is_some_and(|n| n != units as u64) {
+                    return false;
+                }
+            }
+            // Prefer a bounded range. In AXValue-only editors, read the size
+            // and the changed span from a single snapshot on each observation.
+            if total.is_some() || expected_units.is_none() {
+                if let Some(value) =
+                    copy_string_for_range(element, range.start as usize, range.length as usize)
+                {
+                    return value == text;
+                }
+            }
+            let expected = expected_units
+                .and_then(|n| usize::try_from(n).ok())
+                .or(total);
+            copy_value_range(element, expected, range).is_some_and(|value| value == text)
         }
     }
 
@@ -612,6 +675,7 @@ impl crate::selection::bound_native::Native for FrozenSelectionNative<'_, '_> {
 pub(crate) fn insert_at_caret(
     target: &crate::selection::SelectionInsertionTarget,
     text: &str,
+    epoch: Option<u64>,
 ) -> Result<(), crate::selection::bound_native::Failure> {
     use crate::selection::bound_native::{self, Binding, Failure, TextRange};
     if !crate::selection::has_frozen_ax_binding(target)
@@ -628,7 +692,12 @@ pub(crate) fn insert_at_caret(
             return Ok(Err(Failure::Unavailable));
         };
         let binding = Binding { control, window, range: TextRange { start, length: 0 } };
-        Ok(bound_native::insert_at_caret(&FrozenSelectionNative { lease }, &binding, text))
+        Ok(bound_native::insert_at_caret(
+            &FrozenSelectionNative { lease },
+            &binding,
+            text,
+            || openless_core::dictation_references::observed_input_epoch() == epoch,
+        ))
     })
     .unwrap_or(Err(Failure::Unavailable))
 }
@@ -679,22 +748,74 @@ pub(crate) fn selection_paste_is_safe(
     .is_ok()
 }
 
-pub(crate) fn dictation_paste_confirmed(
+pub(crate) fn bound_dictation_selection(
+    target: &crate::selection::SelectionInsertionTarget,
+) -> Option<zeroize::Zeroizing<String>> {
+    use crate::selection::bound_native::{Native, TextRange};
+    crate::selection::borrow_frozen_macos_target(target, |lease| {
+        let (control, window) = unsafe { lease.ax_objects() };
+        let Some((start, length)) = lease.range() else {
+            return Ok(None);
+        };
+        if length == 0 || length > FULL_TEXT_MAX_UTF16 as u64 {
+            return Ok(None);
+        }
+        let native = FrozenSelectionNative { lease };
+        let expected = TextRange { start, length };
+        if native.guard(&control, &window).is_err()
+            || native.selected_range(&control) != Ok(expected)
+        {
+            return Ok(None);
+        }
+        let selected = native
+            .text(&control, expected)
+            .ok()
+            .map(zeroize::Zeroizing::new);
+        Ok(selected.filter(|text| {
+            text.encode_utf16().count() as u64 == length && native.guard(&control, &window).is_ok()
+        }))
+    })
+    .ok()
+    .flatten()
+}
+
+pub(crate) fn dictation_paste_baseline(
     target: &crate::selection::SelectionInsertionTarget,
     text: &str,
-    mut next_observation: impl FnMut() -> bool,
-) -> bool {
-    use crate::selection::bound_native::{self, Binding, TextRange};
-    if !crate::selection::has_frozen_ax_binding(target) {
-        return false;
+) -> Option<crate::selection::bound_native::PasteBaseline> {
+    use crate::selection::bound_native::{PasteBaseline, TextRange};
+    if crate::selection::is_read_only_target(target) {
+        return None;
     }
     crate::selection::borrow_frozen_macos_target(target, |lease| {
         let (control, window) = unsafe { lease.ax_objects() };
-        let (start, length) = lease.range().ok_or("selectionPolishTargetUnavailable")?;
-        let binding = Binding { control, window, range: TextRange { start, length } };
-        Ok(bound_native::confirm_dispatched_paste(
+        let initial = lease
+            .range()
+            .map(|(start, length)| TextRange { start, length });
+        Ok(PasteBaseline::capture(
             &FrozenSelectionNative { lease },
-            &binding,
+            &control,
+            &window,
+            initial,
+            text,
+        ))
+    })
+    .ok()
+    .flatten()
+}
+
+pub(crate) fn dictation_paste_confirmed(
+    target: &crate::selection::SelectionInsertionTarget,
+    text: &str,
+    baseline: crate::selection::bound_native::PasteBaseline,
+    mut next_observation: impl FnMut() -> bool,
+) -> bool {
+    crate::selection::borrow_frozen_macos_target(target, |lease| {
+        let (control, window) = unsafe { lease.ax_objects() };
+        Ok(baseline.confirm(
+            &FrozenSelectionNative { lease },
+            &control,
+            &window,
             text,
             &mut next_observation,
         ))
@@ -755,6 +876,49 @@ unsafe fn copy_string_for_range(
     };
     CFRelease(out);
     text
+}
+
+unsafe fn copy_value_range(
+    element: AxUiElementRef,
+    total: Option<usize>,
+    range: crate::selection::bound_native::TextRange,
+) -> Option<String> {
+    let end = range.start.checked_add(range.length)?;
+    if end > FULL_TEXT_MAX_UTF16 as u64 || total.is_some_and(|len| len > FULL_TEXT_MAX_UTF16) {
+        return None;
+    }
+    with_text_value(element, |value, len| {
+        if total.is_some_and(|units| units != len) || end > len as u64 {
+            return None;
+        }
+        let mut units = zeroize::Zeroizing::new(vec![0u16; range.length as usize]);
+        CFStringGetCharacters(
+            value,
+            CFRange {
+                location: range.start as isize,
+                length: range.length as isize,
+            },
+            units.as_mut_ptr(),
+        );
+        String::from_utf16(&units).ok()
+    })
+}
+
+unsafe fn with_text_value<T>(
+    element: AxUiElementRef,
+    read: impl FnOnce(CFStringRef, usize) -> Option<T>,
+) -> Option<T> {
+    let value = copy_attr(element, b"AXValue\0")?;
+    let result = if CFGetTypeID(value) == CFStringGetTypeID() {
+        usize::try_from(CFStringGetLength(value))
+            .ok()
+            .filter(|&len| len <= FULL_TEXT_MAX_UTF16)
+            .and_then(|len| read(value, len))
+    } else {
+        None
+    };
+    CFRelease(value);
+    result
 }
 
 unsafe fn copy_string_attr(element: AxUiElementRef, attribute: &[u8]) -> Option<String> {

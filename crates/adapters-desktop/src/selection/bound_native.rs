@@ -34,7 +34,18 @@ pub trait Native {
     type Window;
     fn guard(&self, control: &Self::Control, window: &Self::Window) -> Result<(), Failure>;
     fn selected_range(&self, control: &Self::Control) -> Result<TextRange, Failure>;
+    fn text_length(&self, control: &Self::Control) -> Option<u64>;
     fn text(&self, control: &Self::Control, range: TextRange) -> Result<String, Failure>;
+    fn matches_edit(
+        &self,
+        control: &Self::Control,
+        range: TextRange,
+        text: &str,
+        expected_units: Option<u64>,
+    ) -> bool {
+        expected_units.is_none_or(|len| self.text_length(control) == Some(len))
+            && self.text(control, range).is_ok_and(|value| value == text)
+    }
     fn writable(&self, control: &Self::Control) -> Result<(), Failure>;
     fn submit(&self, control: &Self::Control, replacement: &str) -> Result<(), Failure>;
 }
@@ -60,6 +71,7 @@ pub fn insert_at_caret<N: Native>(
     native: &N,
     binding: &Binding<N::Control, N::Window>,
     text: &str,
+    still_current: impl Fn() -> bool,
 ) -> Result<(), Failure> {
     if binding.range.length != 0 || text.is_empty() {
         return Err(Failure::Unavailable);
@@ -70,11 +82,33 @@ pub fn insert_at_caret<N: Native>(
     if native.selected_range(&binding.control)? != binding.range {
         return Err(Failure::SelectionChanged);
     }
+    let baseline = PasteBaseline::capture(
+        native,
+        &binding.control,
+        &binding.window,
+        Some(binding.range),
+        text,
+    );
     native.guard(&binding.control, &binding.window)?;
+    if !still_current()
+        || native.selected_range(&binding.control)? != binding.range
+        || !still_current()
+    {
+        return Err(Failure::TargetChanged);
+    }
     native
         .submit(&binding.control, text)
         .map_err(|_| Failure::WriteUnconfirmed)?;
-    confirm_replacement(native, binding, text)
+    if still_current()
+        && baseline.is_some_and(|proof| {
+            proof.confirm(native, &binding.control, &binding.window, text, || false)
+        })
+        && still_current()
+    {
+        Ok(())
+    } else {
+        Err(Failure::WriteUnconfirmed)
+    }
 }
 
 pub fn replace<N: Native>(
@@ -131,41 +165,106 @@ pub fn confirm_replacement<N: Native>(
         .map_err(|_| Failure::WriteUnconfirmed)
 }
 
-/// Observe an already posted paste without issuing any more edits. Some
-/// editors announce the caret before the text becomes readable. Only inspect
-/// the expected range once the caret is in its committed position.
-pub fn confirm_dispatched_paste<N: Native>(
-    native: &N,
-    binding: &Binding<N::Control, N::Window>,
-    text: &str,
-    mut next_observation: impl FnMut() -> bool,
-) -> bool {
-    if text.is_empty() {
-        return false;
-    }
-    let Some((inserted, end)) = replacement_range(binding.range, text) else {
-        return false;
-    };
-    let caret = TextRange { start: end, length: 0 };
-    let mut advanced = false;
-    loop {
-        if native.guard(&binding.control, &binding.window).is_err() {
-            return false;
+/// Pre-dispatch evidence contains only offsets and lengths. When inserting
+/// cannot change the length, first rule out an identical existing range.
+#[derive(Debug, Clone, Copy)]
+pub struct PasteBaseline {
+    initial: Option<TextRange>,
+    inserted: TextRange,
+    expected_units: Option<u64>,
+}
+
+impl PasteBaseline {
+    pub fn capture<N: Native>(
+        native: &N,
+        control: &N::Control,
+        window: &N::Window,
+        initial: Option<TextRange>,
+        text: &str,
+    ) -> Option<Self> {
+        if text.is_empty() || native.guard(control, window).is_err() {
+            return None;
         }
-        let Ok(current) = native.selected_range(&binding.control) else {
-            return false;
+        let before = native.text_length(control);
+        let original = match initial {
+            Some(range) if native.selected_range(control) == Ok(range) => range,
+            // A caretless editor can prove an empty-to-exact transition only.
+            None if before == Some(0) => TextRange {
+                start: 0,
+                length: 0,
+            },
+            _ => return None,
         };
-        if current == caret {
-            advanced = true;
-            if native.text(&binding.control, inserted).is_ok_and(|value| value == text) {
-                return native.selected_range(&binding.control) == Ok(caret)
-                    && native.guard(&binding.control, &binding.window).is_ok();
+        let (inserted, _) = replacement_range(original, text)?;
+        let expected_units = match before {
+            Some(total) => {
+                let retained = total.checked_sub(original.length)?;
+                if original.start > retained {
+                    return None;
+                }
+                Some(retained.checked_add(inserted.length)?)
             }
-        } else if advanced || current != binding.range {
+            None => None,
+        };
+        if expected_units == before {
+            let previous = native.text(control, inserted).ok()?;
+            if previous == text {
+                return None;
+            }
+        }
+        Some(Self {
+            initial,
+            inserted,
+            expected_units,
+        })
+    }
+
+    pub fn permits_return(&self) -> bool {
+        self.initial.is_some()
+    }
+
+    /// Read only the original field. Some editors advance the caret before
+    /// the text is readable. A changed selection or lost focus ends the check.
+    pub fn confirm<N: Native>(
+        &self,
+        native: &N,
+        control: &N::Control,
+        window: &N::Window,
+        text: &str,
+        mut next_observation: impl FnMut() -> bool,
+    ) -> bool {
+        if text.encode_utf16().count() as u64 != self.inserted.length {
             return false;
         }
-        if !next_observation() {
-            return false;
+        // Checked by replacement_range at capture.
+        let caret = TextRange {
+            start: self.inserted.start + self.inserted.length,
+            length: 0,
+        };
+        let mut advanced = false;
+        loop {
+            if native.guard(control, window).is_err() {
+                return false;
+            }
+            let ready = if let Some(initial) = self.initial {
+                match native.selected_range(control) {
+                    Ok(current) if current == caret => {
+                        advanced = true;
+                        true
+                    }
+                    Ok(current) if !advanced && current == initial => false,
+                    _ => return false,
+                }
+            } else {
+                true
+            };
+            if ready && native.matches_edit(control, self.inserted, text, self.expected_units) {
+                return (self.initial.is_none() || native.selected_range(control) == Ok(caret))
+                    && native.guard(control, window).is_ok();
+            }
+            if !next_observation() {
+                return false;
+            }
         }
     }
 }

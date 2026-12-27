@@ -7,6 +7,9 @@ use std::time::Duration;
 pub(crate) struct SelectionInsertionTarget {
     pub(crate) cancelled: std::sync::Arc<std::sync::atomic::AtomicBool>,
     dictation_position: Option<(u64, u64)>,
+    // Only a strict, nonempty replacement needs proof that the original
+    // selection still has the same contents. Never keep the selected text.
+    original_selection: Option<u64>,
     pub(crate) original_clipboard: std::sync::Arc<parking_lot::Mutex<Option<u64>>>,
 
     macos: Option<MacosSelectionTarget>,
@@ -20,7 +23,7 @@ impl SelectionInsertionTarget {
             && self.dictation_position.is_some()
             && self.macos.as_ref().is_some_and(|captured| {
                 captured.front_app_pid.is_some()
-                    && captured.dictation_window.is_some()
+                    && (captured.dictation_window.is_some() || captured.bound_at_delivery)
                     && captured.dictation_element.is_some()
                     && captured.dictation_ax_window.is_some()
             })
@@ -34,6 +37,7 @@ struct MacosSelectionTarget {
     bundle_id: Option<String>,
     front_app_pid: Option<i32>,
     dictation_window: Option<u32>,
+    bound_at_delivery: bool,
     dictation_element: Option<std::sync::Arc<macos_ax::FocusedElement>>,
     dictation_ax_window: Option<std::sync::Arc<macos_ax::FocusedElement>>,
 }
@@ -58,7 +62,55 @@ impl SelectionInsertionTargetValidation {
 }
 
 pub(crate) fn capture_selection_insertion_target() -> SelectionInsertionTarget {
+    capture_insertion_target(CapturePurpose::Frozen)
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum CapturePurpose {
+    AppOnly,
+    OptionalContext,
+    Frozen,
+    Delivery,
+}
+
+pub(crate) fn capture_dictation_origin(
+    follow_cursor: bool,
+    read_context: bool,
+) -> SelectionInsertionTarget {
+    let mut target = capture_insertion_target(match (follow_cursor, read_context) {
+        (false, _) => CapturePurpose::Frozen,
+        (true, true) => CapturePurpose::OptionalContext,
+        (true, false) => CapturePurpose::AppOnly,
+    });
+    if !follow_cursor && has_non_empty_captured_selection(&target) {
+        target.original_selection = selected_fingerprint(&target);
+    }
+    target
+}
+
+fn selected_fingerprint(target: &SelectionInsertionTarget) -> Option<u64> {
+    use std::hash::BuildHasher;
+    static LOCAL: std::sync::OnceLock<std::collections::hash_map::RandomState> =
+        std::sync::OnceLock::new();
+    let selected = crate::host_document::macos::bound_dictation_selection(target)?;
+    Some(
+        LOCAL
+            .get_or_init(Default::default)
+            .hash_one(selected.as_str()),
+    )
+}
+
+pub(crate) fn capture_current_caret(
+    original: &SelectionInsertionTarget,
+) -> SelectionInsertionTarget {
+    let mut current = capture_insertion_target(CapturePurpose::Delivery);
+    current.cancelled = std::sync::Arc::clone(&original.cancelled);
+    current
+}
+
+fn capture_insertion_target(purpose: CapturePurpose) -> SelectionInsertionTarget {
     {
+        let inspect_field = purpose != CapturePurpose::AppOnly;
         let (front_app_name, bundle_id, front_app_pid) = current_front_app_snapshot();
         let front_app = match (front_app_name.as_deref(), bundle_id.as_deref()) {
             (Some(name), Some(bundle)) => Some(format!("{name} ({bundle})")),
@@ -67,15 +119,18 @@ pub(crate) fn capture_selection_insertion_target() -> SelectionInsertionTarget {
             (None, None) => None,
         };
         let mut newly_enabled_ax = false;
-        if let Some(pid) = front_app_pid {
+        if let Some(pid) = front_app_pid.filter(|_| inspect_field) {
             if pid as u32 != std::process::id()
                 && crate::permissions::accessibility_allows(bundle_id.as_deref())
             {
                 newly_enabled_ax = macos_ax::ensure_app_accessibility(pid);
             }
         }
-        let mut element = front_app_pid.and_then(macos_ax::capture_app_focus);
+        let mut element = front_app_pid
+            .filter(|_| inspect_field)
+            .and_then(macos_ax::capture_app_focus);
         if newly_enabled_ax
+            && purpose != CapturePurpose::OptionalContext
             && (element.is_none()
                 || element
                     .as_ref()
@@ -85,15 +140,31 @@ pub(crate) fn capture_selection_insertion_target() -> SelectionInsertionTarget {
             element = front_app_pid.and_then(macos_ax::capture_app_focus);
         }
         let ax_window = element.as_ref().and_then(|element| element.window());
-        let (_, read_only_target) = macos_ax::field_restrictions(element.as_deref());
+        let (secure, read_only_target) = element
+            .as_deref()
+            .map(|el| macos_ax::field_restrictions(Some(el)))
+            .unwrap_or_default();
+        // Bind the selection to this exact element. A second focus query can
+        // accidentally pair one editor's range with a different control.
+        let dictation_position = element.as_deref().and_then(|element| {
+            let bundle = bundle_id.as_ref()?;
+            if secure || current_front_app_pid() != front_app_pid {
+                return None;
+            }
+            // The owning Arc outlives this call, and capture_app_focus checked its PID.
+            unsafe { crate::host_document::macos::captured_input_position(element.raw(), bundle) }
+        });
         SelectionInsertionTarget {
-            dictation_position: crate::host_document::focused_input_position(),
+            dictation_position,
             macos: Some(MacosSelectionTarget {
                 front_app,
                 name: front_app_name,
                 bundle_id,
                 front_app_pid,
-                dictation_window: front_app_pid.and_then(macos_front_window_id),
+                dictation_window: front_app_pid
+                    .filter(|_| inspect_field)
+                    .and_then(macos_front_window_id),
+                bound_at_delivery: purpose == CapturePurpose::Delivery,
                 dictation_element: element,
                 dictation_ax_window: ax_window,
             }),
@@ -406,16 +477,29 @@ pub(crate) fn macos_front_window_id(pid: i32) -> Option<u32> {
 
 fn macos_target_is_current(target: &MacosSelectionTarget, pid: i32) -> bool {
     current_front_app_pid() == Some(pid)
-        && target.dictation_window.is_some_and(|window| {
-            macos_front_window_id(pid) == Some(window)
-                && current_front_app_pid() == Some(pid)
-                && target.dictation_element.as_ref().is_some_and(|element| {
-                    element.is_current()
-                        && target.dictation_ax_window.as_ref().is_some_and(|window| {
-                            element.belongs_to_window(window) && window.is_focused_window(pid)
-                        })
+        && window_number_matches(target.dictation_window, target.bound_at_delivery, || {
+            macos_front_window_id(pid)
+        })
+        && target.dictation_element.as_ref().is_some_and(|element| {
+            element.is_current()
+                && target.dictation_ax_window.as_ref().is_some_and(|window| {
+                    element.belongs_to_window(window) && window.is_focused_window(pid)
                 })
         })
+        && current_front_app_pid() == Some(pid)
+}
+
+// A fresh delivery may have an AX window but no Window Server number. In
+// that case the original AX window and focused control must still match.
+fn window_number_matches(
+    number: Option<u32>,
+    bound_at_delivery: bool,
+    current: impl FnOnce() -> Option<u32>,
+) -> bool {
+    match number {
+        Some(expected) => current() == Some(expected),
+        None => bound_at_delivery,
+    }
 }
 
 pub(crate) struct FrozenMacosTarget<'a> {
@@ -423,8 +507,6 @@ pub(crate) struct FrozenMacosTarget<'a> {
     control: &'a macos_ax::FocusedElement,
     window: &'a macos_ax::FocusedElement,
     pid: i32,
-    #[allow(dead_code)]
-    window_id: u32,
     range: Option<(u64, u64)>,
     _thread_bound: std::marker::PhantomData<std::rc::Rc<()>>,
 }
@@ -437,10 +519,6 @@ impl FrozenMacosTarget<'_> {
     }
     pub(crate) fn process_id(&self) -> i32 {
         self.pid
-    }
-    #[allow(dead_code)]
-    pub(crate) fn window_id(&self) -> u32 {
-        self.window_id
     }
     pub(crate) fn range(&self) -> Option<(u64, u64)> {
         self.range
@@ -476,6 +554,9 @@ pub(crate) fn borrow_frozen_macos_target<R>(
         .macos
         .as_ref()
         .ok_or("selectionPolishTargetUnavailable")?;
+    if captured.dictation_window.is_none() && !captured.bound_at_delivery {
+        return Err("selectionPolishTargetUnavailable".into());
+    }
     let lease = FrozenMacosTarget {
         owner: target,
         control: captured
@@ -488,9 +569,6 @@ pub(crate) fn borrow_frozen_macos_target<R>(
             .ok_or("selectionPolishTargetUnavailable")?,
         pid: captured
             .front_app_pid
-            .ok_or("selectionPolishTargetUnavailable")?,
-        window_id: captured
-            .dictation_window
             .ok_or("selectionPolishTargetUnavailable")?,
         range: target.dictation_position,
         _thread_bound: std::marker::PhantomData,
@@ -505,15 +583,40 @@ pub(crate) fn selection_insertion_target_is_captured(target: &SelectionInsertion
 }
 
 pub(crate) fn dictation_destination_is_current(target: &SelectionInsertionTarget) -> bool {
-    if selection_insertion_target_is_cancelled(target)
-        || !target_position::matches_if_captured(
-            target.dictation_position,
-            crate::host_document::focused_input_position,
-        )
-    {
+    let Some(app) = target.macos.as_ref() else {
+        return false;
+    };
+    if selection_insertion_target_is_cancelled(target) || app.front_app_pid.is_none() {
         return false;
     }
-    post_insert_target_is_current(target)
+    // A process and window cannot distinguish two editors in the same app.
+    // A user who pinned the recording-time field must still have that field.
+    if !app.bound_at_delivery && !target.is_native_bound() {
+        return false;
+    }
+    if !target_position::matches_if_captured(target.dictation_position, || {
+        let element = app.dictation_element.as_ref()?;
+        let bundle = app.bundle_id.as_deref()?;
+        if !crate::permissions::accessibility_allows(Some(bundle))
+            || macos_ax::field_restrictions(Some(element)).0
+        {
+            return None;
+        }
+        // Read the range from the retained object. post_insert_target_is_current
+        // then validates it using the same scoped focus resolver as capture.
+        unsafe { crate::host_document::macos::captured_input_position(element.raw(), bundle) }
+    }) {
+        return false;
+    }
+    if !post_insert_target_is_current(target) {
+        return false;
+    }
+    if has_non_empty_captured_selection(target) && !app.bound_at_delivery {
+        return target
+            .original_selection
+            .is_some_and(|expected| selected_fingerprint(target) == Some(expected));
+    }
+    true
 }
 
 /// Re-verifies that the captured foreground application, window, and (when
@@ -1119,6 +1222,7 @@ mod macos_ax {
             let focused = element_attribute(root, b"AXFocusedUIElement\0");
             CFRelease(root as CFTypeRef);
             let elem = FocusedElement(focused? as usize);
+            AXUIElementSetMessagingTimeout(elem.raw() as AxUiElementRef, 0.2);
             let mut owner = 0;
             if AXUIElementGetPid(elem.raw() as AxUiElementRef, &mut owner) != AX_ERROR_SUCCESS {
                 return None;
@@ -1454,6 +1558,10 @@ pub(crate) fn front_app_for_target(target: &SelectionInsertionTarget) -> Option<
         .and_then(|captured| captured.front_app.clone())
 }
 
+pub(crate) fn process_for_target(target: &SelectionInsertionTarget) -> Option<i32> {
+    target.macos.as_ref()?.front_app_pid.filter(|pid| *pid > 0)
+}
+
 pub(crate) fn bundle_id_for_target(target: &SelectionInsertionTarget) -> Option<String> {
     target
         .macos
@@ -1665,6 +1773,19 @@ mod tests {
     }
 
     #[test]
+    fn only_a_fresh_caret_can_use_ax_window_identity_when_cg_has_no_number() {
+        assert!(window_number_matches(None, true, || panic!(
+            "no number to compare"
+        )));
+        assert!(!window_number_matches(None, false, || Some(1)));
+        for live in [false, true] {
+            assert!(window_number_matches(Some(3), live, || Some(3)));
+            assert!(!window_number_matches(Some(3), live, || None));
+            assert!(!window_number_matches(Some(3), live, || Some(4)));
+        }
+    }
+
+    #[test]
     fn macos_tiered_target_binding_distinguishes_native_vs_clipboard_fallback() {
         let mut target = SelectionInsertionTarget {
             dictation_position: Some((0, 5)),
@@ -1674,6 +1795,7 @@ mod tests {
                 bundle_id: Some("com.google.Chrome".into()),
                 front_app_pid: Some(4242),
                 dictation_window: Some(1001),
+                bound_at_delivery: false,
                 dictation_element: None,
                 dictation_ax_window: None,
             }),

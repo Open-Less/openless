@@ -164,6 +164,8 @@ struct NativeClipboardDelivery {
     failed_clear: Option<WriteReceipt>,
     #[cfg(target_os = "macos")]
     backup_unavailable: bool,
+    #[cfg(target_os = "macos")]
+    destination: Option<native::DictationDestination>,
 }
 
 impl NativeClipboardDelivery {
@@ -182,6 +184,8 @@ impl NativeClipboardDelivery {
             failed_clear: None,
             #[cfg(target_os = "macos")]
             backup_unavailable: false,
+            #[cfg(target_os = "macos")]
+            destination: None,
         }
     }
 }
@@ -315,6 +319,10 @@ impl clipboard_delivery::ClipboardDelivery for NativeClipboardDelivery {
     }
 
     fn paste(&mut self) -> Result<(), clipboard_delivery::DispatchError> {
+        #[cfg(target_os = "macos")]
+        if let Some(destination) = self.destination.as_ref() {
+            return destination.paste(|| self.receipt.as_ref().is_some_and(owned_clipboard::owns));
+        }
         native::paste(self.shortcut)
     }
 

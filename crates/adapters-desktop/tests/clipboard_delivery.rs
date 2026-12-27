@@ -93,6 +93,153 @@ fn external_copy(board: &Arc<Mutex<Board>>, text: &str) {
 }
 
 #[test]
+fn user_input_during_backup_prevents_both_clipboard_mutation_and_paste() {
+    let board = Arc::new(Mutex::new(Board::default()));
+    external_copy(&board, "keep me");
+    let mut clipboard = Clipboard::new(&board);
+    let mut checks = 0;
+    let delivery =
+        clipboard_delivery::insert_with_certainty(&mut clipboard, "dictation", true, None, || {
+            checks += 1;
+            checks == 1
+        });
+    assert_eq!(delivery.status, InsertStatus::NotRequested);
+    assert!(!delivery.dispatch_confirmed);
+    let state = board.lock().unwrap();
+    assert_eq!(state.text.as_deref(), Some("keep me"));
+    assert_eq!(state.revision, 1);
+    assert!(state.dispatched.is_empty());
+}
+
+#[test]
+fn cancellation_after_write_restores_only_the_owned_revision() {
+    for replacement in [None, Some("private"), Some("newer")] {
+        let board = Arc::new(Mutex::new(Board::default()));
+        external_copy(&board, "original");
+        let mut clipboard = Clipboard::new(&board);
+        let result = clipboard_delivery::insert_with_certainty(
+            &mut clipboard,
+            "private",
+            true,
+            None,
+            || {
+                if board.lock().unwrap().revision == 1 {
+                    return true;
+                }
+                if let Some(text) = replacement {
+                    external_copy(&board, text);
+                }
+                false
+            },
+        );
+        assert_eq!(result.status, InsertStatus::NotRequested);
+        assert!(!result.dispatch_confirmed);
+        let state = board.lock().unwrap();
+        assert_eq!(state.revision, 3);
+        assert_eq!(
+            state.text.as_deref(),
+            Some(replacement.unwrap_or("original"))
+        );
+        assert!(state.dispatched.is_empty() && state.consumed.is_empty());
+    }
+}
+
+#[test]
+fn unsent_rich_backup_is_restored_only_for_transient_writes() {
+    use openless_desktop_host::insertion::lease::{ClipboardItem, ClipboardSnapshot};
+
+    struct RichPaste {
+        revision: u64,
+        original: Vec<ClipboardItem>,
+        fail_restore: bool,
+        attempts: usize,
+    }
+
+    impl ClipboardDelivery for RichPaste {
+        fn requires_rollback_snapshot(&self) -> bool {
+            true
+        }
+        fn verifies_write_natively(&self) -> bool {
+            true
+        }
+        fn sequence(&self) -> Option<u64> {
+            Some(self.revision)
+        }
+        fn text(&mut self) -> Result<Option<String>, String> {
+            unreachable!()
+        }
+        fn backup_snapshot(&mut self) -> Result<(ClipboardSnapshot, Option<u64>), String> {
+            Ok((
+                ClipboardSnapshot::Items(self.original.clone().into()),
+                self.sequence(),
+            ))
+        }
+        fn set_text(&mut self, text: &str) -> Result<(), String> {
+            assert_eq!(text, "private");
+            self.revision += 1;
+            Ok(())
+        }
+        fn restore_items(
+            &mut self,
+            items: &[ClipboardItem],
+            expected: u64,
+        ) -> Result<bool, String> {
+            assert_eq!(expected, self.revision);
+            assert_eq!(items, self.original.as_slice());
+            if self.fail_restore {
+                return Err("restore denied".into());
+            }
+            self.revision += 1;
+            Ok(true)
+        }
+        fn paste(&mut self) -> Result<(), DispatchError> {
+            self.attempts += 1;
+            Err(DispatchError::NotSent)
+        }
+        fn wait_for_consumption(&mut self) {
+            panic!("nothing was sent")
+        }
+    }
+
+    for (restore, fail_restore) in [(true, false), (true, true), (false, false)] {
+        for cancelled in [true, false] {
+            let mut clipboard = RichPaste {
+                revision: 1,
+                fail_restore,
+                original: vec![
+                    ClipboardItem(vec![("html".into(), vec![1, 2])]),
+                    ClipboardItem(vec![("image".into(), vec![3, 4])]),
+                ],
+                attempts: 0,
+            };
+            let mut checks = 0;
+            let result = clipboard_delivery::insert_with_certainty(
+                &mut clipboard,
+                "private",
+                restore,
+                None,
+                || {
+                    checks += 1;
+                    !cancelled || checks < 3
+                },
+            );
+            assert!(!result.dispatch_confirmed);
+            assert_eq!(clipboard.attempts, usize::from(!cancelled));
+            let restored = restore && !fail_restore;
+            assert_eq!(clipboard.revision, if restored { 3 } else { 2 });
+            assert_eq!(
+                result.status,
+                if restored {
+                    InsertStatus::NotRequested
+                } else {
+                    InsertStatus::CopiedFallback
+                }
+            );
+        }
+    }
+}
+
+#[test]
 fn original_protection_and_explicit_copy_cannot_replace_a_pending_paste() {
     for restore in [false, true] {
         let board = Arc::new(Mutex::new(Board::default()));
@@ -104,14 +251,13 @@ fn original_protection_and_explicit_copy_cannot_replace_a_pending_paste() {
         let (consume_tx, consume_rx) = mpsc::channel();
         a.at_consumption = Some(at_consumption_tx);
         a.allow_consumption = Some(consume_rx);
+        let pending = Arc::clone(&board);
         let delivery = std::thread::spawn(move || {
-            let mut prepared = false;
             clipboard_delivery::insert_with(&mut a, "result A", restore, None, || {
-                if prepared {
+                if pending.lock().unwrap().revision == 2 {
                     prepared_tx.send(()).unwrap();
                     dispatch_rx.recv_timeout(Duration::from_secs(5)).unwrap();
                 }
-                prepared = true;
                 true
             })
         });
@@ -174,10 +320,8 @@ fn external_copy_during_validation_prevents_dispatch_even_with_identical_text() 
     let board = Arc::new(Mutex::new(Board::default()));
     external_copy(&board, "original");
     let mut clipboard = Clipboard::new(&board);
-    let mut validations = 0;
     let status = clipboard_delivery::insert_with(&mut clipboard, "result A", true, None, || {
-        validations += 1;
-        if validations == 2 {
+        if board.lock().unwrap().revision == 2 {
             external_copy(&board, "result A");
         }
         true
@@ -242,7 +386,7 @@ fn newer_copy_before_selection_delivery_is_neither_borrowed_nor_replaced_by_fall
 }
 
 #[test]
-fn confirmed_no_dispatch_allows_result_fallback_but_uncertain_dispatch_never_does() {
+fn unsent_transient_write_rolls_back_immediately_and_uncertain_dispatch_waits_once() {
     for uncertain in [false, true] {
         let board = Arc::new(Mutex::new(Board::default()));
         let mut clipboard = Clipboard::new(&board);
@@ -261,10 +405,10 @@ fn confirmed_no_dispatch_allows_result_fallback_but_uncertain_dispatch_never_doe
             assert_eq!(board.consumed, ["result"]);
             assert_eq!(board.text.as_deref(), Some("original"));
         } else {
-            assert_eq!(status, InsertStatus::CopiedFallback);
+            assert_eq!(status, InsertStatus::NotRequested);
             assert!(board.dispatched.is_empty());
             assert!(board.consumed.is_empty());
-            assert_eq!(board.text.as_deref(), Some("result"));
+            assert_eq!(board.text.as_deref(), Some("original"));
         }
     }
 }

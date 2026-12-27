@@ -309,6 +309,21 @@ fn restore(clipboard: &mut impl ClipboardDelivery, plan: &ClipboardRestorePlan) 
     }
 }
 
+fn finish_unsent(
+    clipboard: &mut impl ClipboardDelivery,
+    plan: &ClipboardRestorePlan,
+) -> PasteDeliveryResult {
+    if plan.previous.is_some() {
+        restore(clipboard, plan);
+    }
+    // A failed rollback may still leave our exact write available for manual paste.
+    unconfirmed(if owns(clipboard, plan) {
+        InsertStatus::CopiedFallback
+    } else {
+        InsertStatus::NotRequested
+    })
+}
+
 pub fn insert_with(
     clipboard: &mut impl ClipboardDelivery,
     text: &str,
@@ -434,6 +449,11 @@ pub fn insert_with_confirmation_result(
         (None, expected)
     };
 
+    // A native backup can block while the user changes the selection.
+    // Leave the original clipboard intact if the target expired meanwhile.
+    if previous.is_some() && !still_current() {
+        return unconfirmed(InsertStatus::NotRequested);
+    }
     let intent = if restore_after_paste {
         WriteIntent::Transient
     } else {
@@ -461,11 +481,7 @@ pub fn insert_with_confirmation_result(
         sequence: write_rev,
     };
     if !still_current() {
-        return unconfirmed(if owns(clipboard, &plan) {
-            InsertStatus::CopiedFallback
-        } else {
-            InsertStatus::NotRequested
-        });
+        return finish_unsent(clipboard, &plan);
     }
     if !owns(clipboard, &plan) {
         return unconfirmed(InsertStatus::NotRequested);
@@ -475,11 +491,7 @@ pub fn insert_with_confirmation_result(
         Ok(()) => (InsertStatus::PasteSent, true),
         Err(DispatchError::OutcomeUnknown) => (InsertStatus::PasteSent, false),
         Err(DispatchError::NotSent) => {
-            return unconfirmed(if owns(clipboard, &plan) {
-                InsertStatus::CopiedFallback
-            } else {
-                InsertStatus::NotRequested
-            });
+            return finish_unsent(clipboard, &plan);
         }
     };
 
