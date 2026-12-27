@@ -184,7 +184,7 @@ const checkPlan = captureDryRun(() => checkWindows({ dryRun: true }));
 assert.match(checkPlan, /OpenLessImeSetup\.exe"? preflight /);
 assert.match(checkPlan, /test --locked --package openless-desktop --package openless-windows --lib/);
 assert.match(checkPlan, /test --locked --package openless-desktop --bin openless -- --test-threads=1/);
-assert.match(checkPlan, /test --locked --package openless-desktop --package openless-desktop-host --lib --tests --timings/);
+assert.match(checkPlan, /test --locked --package openless-desktop --package openless-desktop-host --package openless-desktop-audio --lib --tests --timings/);
 assert.match(checkPlan, /--manifest-path vendor\/cpal\/Cargo\.toml --lib --test windows_lifecycle/);
 assert.match(checkPlan, /platforms[\\/]windows[\\/]scripts[\\/]windows-preflight\.ps1/);
 assert.match(checkPlan, /platforms[\\/]windows[\\/]scripts[\\/]test-windows-hang-diagnostics\.py/);

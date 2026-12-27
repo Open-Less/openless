@@ -303,10 +303,10 @@ assert.doesNotMatch(checkDryRun, /--test apple_speech/);
 assert.match(
   checkDryRun,
   new RegExp(
-    `\\[dry-run\\] \\(cwd=${esc(REPO_ROOT)}\\) cargo test --locked --package openless-desktop --package openless-macos --package openless-ui --package openless-desktop-host --lib`,
+    `\\[dry-run\\] \\(cwd=${esc(REPO_ROOT)}\\) cargo test --locked --package openless-desktop --package openless-macos --package openless-ui --package openless-desktop-host --package openless-desktop-audio --lib`,
   ),
 );
 assert.doesNotMatch(checkDryRun, /crates\/openless-desktop-host/);
-assert.match(checkDryRun, /--package openless-desktop-host --lib [^\n]*--test selection_value_outcome/);
+assert.match(checkDryRun, /--package openless-desktop-host --package openless-desktop-audio --lib [^\n]*--test selection_value_outcome/);
 
 console.log('macos-packaging-contract.test.mjs passed');

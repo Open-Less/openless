@@ -477,7 +477,7 @@ assert mod.tag_version("v2.0.3-Beta.6-tauri") == "2.0.3-Beta.6"
   assert.match(voiceRunner, /bash "\$root\/scripts\/bootstrap-local-speech\.sh"[\s\S]*swift test --package-path/);
 
   const linuxPlan = captureCheckPlan(() => checkLinux({ dryRun: true, contractsOnly: true }));
-  assert.match(linuxPlan, /cargo test [^\n]*--package openless-desktop-host [^\n]*--all-targets/);
+  assert.match(linuxPlan, /cargo test [^\n]*--package openless-desktop-host --package openless-desktop-audio [^\n]*--all-targets/);
 } finally {
   rmSync(sandbox, { recursive: true, force: true });
 }
