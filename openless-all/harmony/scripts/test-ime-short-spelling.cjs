@@ -78,6 +78,7 @@ async function test() {
   assert.equal((await locked.request('select_absolute', `0@${filtered.revision}`)).commit, '𠮷好');
   assert.equal((await locked.request('ack')).input, 'ni');
   assert.deepEqual(native.spellingRows('nh', ['𠮷好啊', '𠮷好'], x => x, syllables.pinyinComplete), ['𠮷好']);
+  assert.deepEqual(native.spellingRows('bb', ['𰻝𰻝𰻝', '𰻝𰻝'], x => x, syllables.pinyinComplete), ['𰻝𰻝']);
   let fuzzyEnabled = true;
   const fuzzy = new native.NativePinyin('native:4', async frame => {
     const {request, command} = JSON.parse(frame);

@@ -3,7 +3,7 @@ export interface SelectionRow { text: string; consume_end: number; lockedTail?: 
 
 // Count Han scalars, not UTF-16 units. Consumption offsets still refer to ASCII spelling.
 function hanCount(word: string): number {
-  return /^[\u3400-\u9fff\u{20000}-\u{2fa1f}]+$/u.test(word) ? Array.from(word).length : 0;
+  return /^[\u3400-\u9fff\u{20000}-\u{2fa1f}\u{30000}-\u{323af}]+$/u.test(word) ? Array.from(word).length : 0;
 }
 interface NativeRow extends SelectionRow { id: string; }
 interface Reply { status: string | null; generation: string; revision: string; candidates: NativeRow[]; }
@@ -70,7 +70,7 @@ export function loadPinyinPriors(index: string[][]): void {
   for (const group of index) {
     if (!Array.isArray(group) || !group.length || !/^(?:[a-z]{1,24}|:[bpmfdtnlgkhjqxrzcsyw]{2})$/.test(group[0])) continue;
     const words = group.slice(1, 9).filter((word: string): boolean =>
-      typeof word === 'string' && word.length <= 16 && /^[\u3400-\u9fff\u{20000}-\u{2fa1f}]{1,8}$/u.test(word));
+      typeof word === 'string' && word.length <= 16 && hanCount(word) > 0 && Array.from(word).length <= 8);
     if (group[0].startsWith(':')) {
       priors.set(group[0], words.filter((word: string): boolean => word.length === 2));
     } else {
