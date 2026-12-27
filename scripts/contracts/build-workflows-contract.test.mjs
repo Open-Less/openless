@@ -337,6 +337,20 @@ assert.match(
 );
 
 const setupRust = readFileSync(join(actionsDir, 'setup-rust', 'action.yml'), 'utf8');
+const rustSteps = yaml.load(setupRust).runs.steps;
+const install = rustSteps.findIndex((step) => step.name?.startsWith('Install Rust toolchain'));
+const isolate = rustSteps.findIndex((step) => step.run?.includes('RUSTUP_HOME='));
+const verify = rustSteps.findIndex((step) => step.run?.includes('rustc --print sysroot'));
+assert.ok(isolate >= 0 && isolate < install && install < verify,
+  'Isolate the hosted Mac toolchain before installation and verify the active compiler afterwards');
+for (const step of [rustSteps[isolate], rustSteps[verify]]) {
+  assert.equal(step.if, "runner.os == 'macOS' && runner.environment == 'github-hosted'");
+  assert.equal(step.shell, 'bash');
+  assert.ok(step.run.includes('set -euo pipefail'));
+}
+assert.ok(rustSteps[isolate].run.includes('RUSTUP_HOME=$RUNNER_TEMP/openless-rustup" >> "$GITHUB_ENV"'));
+assert.doesNotMatch(rustSteps[isolate].run, /CARGO_HOME|\.rustup\b/);
+assert.ok(rustSteps[verify].run.includes('-ef "$RUNNER_TEMP/openless-rustup/toolchains"'));
 assert.match(setupRust, /"\$mem_gib" -le 10/, 'setup-rust must keep low-memory runners capped at 2 jobs');
 assert.match(setupRust, /inputs\.desktop-package == 'true' \|\| runner\.os == 'Windows'/);
 

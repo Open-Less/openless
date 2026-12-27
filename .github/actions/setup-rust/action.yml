@@ -70,11 +70,30 @@ outputs:
 runs:
   using: composite
   steps:
+    # A hosted Mac can have a partially installed toolchain with conflicting
+    # component files. Keep Cargo's registry and build caches independent.
+    - name: Isolate rustup on hosted Macs
+      if: runner.os == 'macOS' && runner.environment == 'github-hosted'
+      shell: bash
+      run: |
+        set -euo pipefail
+        mkdir -m 700 "$RUNNER_TEMP/openless-rustup"
+        echo "RUSTUP_HOME=$RUNNER_TEMP/openless-rustup" >> "$GITHUB_ENV"
+
     - name: Install Rust toolchain (1.99.0)
       uses: dtolnay/rust-toolchain@92e73e19cbfb3981e63ef478a16f95f415e634d3 # 1.99.0
       with:
         targets: ${{ inputs.targets }}
         components: ${{ inputs.components }}
+
+    - name: Verify the hosted Mac uses the isolated toolchain
+      if: runner.os == 'macOS' && runner.environment == 'github-hosted'
+      shell: bash
+      run: |
+        set -euo pipefail
+        sysroot="$(rustc --print sysroot)"
+        [[ "$(dirname "$sysroot")" -ef "$RUNNER_TEMP/openless-rustup/toolchains" ]]
+        echo "Verified job-local Rust toolchain: $(basename "$sysroot")"
 
     - name: Configure deterministic Cargo & platform compiler environment
       shell: bash
