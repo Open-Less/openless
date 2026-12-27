@@ -71,7 +71,8 @@ class ImeShortSpellingTest {
         assumeTrue(!dir.isNullOrBlank())
         val config = JSONObject().put("dataset", "100").put("replica", "auto")
             .put("asset_dir", dir).put("native_asset_dir", dir).toString()
-        for (word in listOf("ling", "shi", "xian", "zhong", "nihao", "nh", "xi'an", "de", "d'e", "e", "hao", "nihaon")) {
+        val packaged = mapOf("biang" to "𰻝", "biangbiang" to "𰻝𰻝")
+        for (word in listOf("ling", "shi", "xian", "zhong", "nihao", "nh", "xi'an", "de", "d'e", "e", "hao", "nihaon") + packaged.keys) {
             val editor = ImeLiveSessionTest.FakeEditor()
             val views = LinkedBlockingQueue<Pair<String,List<ImeLiveRow>>>()
             val decoder = object : ImeLiveDecoder {
@@ -99,9 +100,21 @@ class ImeShortSpellingTest {
                 word.forEachIndexed { index, key ->
                     val raw = word.take(index + 1)
                     model.input(key.toString())
-                    val labels = await(raw).map { it.text }
+                    val rows = await(raw)
+                    val labels = rows.map { it.text }
                     first = labels.first()
-                    fun single(text: String) = text.length == 1 && isPinyinHan(text[0])
+                    fun single(text: String) = text.codePointCount(0, text.length) == 1 &&
+                        Character.UnicodeScript.of(text.codePointAt(0)) == Character.UnicodeScript.HAN
+                    if (raw == word && word in packaged) {
+                        assertEquals(0, editor.writes)
+                        val expanded = if (packaged[word] in labels) rows else model.nextPageLoader()?.let { load ->
+                            load()
+                            await(raw)
+                        } ?: rows
+                        val target = expanded.firstOrNull { it.text == packaged[word] }
+                            ?: error("$word: ${expanded.map { it.text }}")
+                        model.choose(target)
+                    }
                     if (raw.length == 1) assertTrue("$raw: $labels", labels.all(::single))
                     if (ImePinyinPrior.complete(raw)) assertTrue("$raw: $labels", single(first))
                     if (raw == "nihao") assertEquals("你好", first)
@@ -116,6 +129,12 @@ class ImeShortSpellingTest {
                         assertTrue("$raw: $labels", labels.all { it.length == 2 && it.all(::isPinyinHan) })
                     }
                     if (raw == "nh") assertTrue("$raw: $labels", first.length == 2 && first.all(::isPinyinHan))
+                }
+                if (word in packaged) {
+                    await("")
+                    assertEquals(word, packaged[word], editor.text)
+                    assertEquals(1, editor.writes)
+                    continue
                 }
                 assertEquals(0, editor.writes)
                 model.space()
