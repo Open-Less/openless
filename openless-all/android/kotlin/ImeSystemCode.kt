@@ -76,18 +76,30 @@ internal class ImeCodePaste(private val handler: Handler) {
         pending = null
     }
 
-    fun start(digits: String, commit: (String) -> Boolean) {
+    fun startOffer(offer: ImeSystemCode.Offer, commit: (String) -> Boolean): Boolean {
+        if (ImeSystemCode.peek() !== offer) return false
+        if (!start(offer.digits, commit)) return false
+        ImeSystemCode.take(offer)
+        return true
+    }
+
+    // The first write is synchronous. Never replay a partially accepted code.
+    fun start(digits: String, commit: (String) -> Boolean): Boolean {
+        if (digits.isEmpty()) return false
         cancel()
         var index = 0
+        var firstAccepted = false
         val step = object : Runnable {
             override fun run() {
                 if (pending !== this) return
                 val accepted = runCatching { commit(digits[index++].toString()) }.getOrDefault(false)
+                if (index == 1) firstAccepted = accepted
                 if (pending !== this) return
                 if (accepted && index < digits.length) handler.postDelayed(this, 65L) else pending = null
             }
         }
         pending = step
         step.run()
+        return firstAccepted
     }
 }

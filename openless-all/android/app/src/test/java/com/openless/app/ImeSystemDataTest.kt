@@ -165,6 +165,35 @@ class ImeSystemDataTest {
         assertNull(ImeSystemCode.peek())
     }
 
+    @Test fun rejectedFirstDigitKeepsOfferAndRetryConsumesOnlyOnce() {
+        val main = android.os.Looper.getMainLooper()
+        val paste = ImeCodePaste(android.os.Handler(main))
+        ImeSystemCode.publish("OTP 0123")
+        val offer = ImeSystemCode.peek()!!
+        val writes = mutableListOf<String>()
+        assertFalse(paste.startOffer(offer) { false })
+        assertFalse(paste.startOffer(offer) { error("editor disconnected") })
+        assertTrue(ImeSystemCode.peek() === offer)
+        assertTrue(paste.startOffer(offer) { writes.add(it) })
+        assertNull(ImeSystemCode.peek())
+        assertFalse(paste.startOffer(offer) { writes.add(it) })
+        shadowOf(main).idleFor(Duration.ofMillis(300))
+        assertEquals("0123", writes.joinToString(""))
+    }
+
+    @Test fun staleOfferCannotReplaceOrConsumeNewerMessage() {
+        val paste = ImeCodePaste(android.os.Handler(android.os.Looper.getMainLooper()))
+        ImeSystemCode.publish("OTP 1234")
+        val old = ImeSystemCode.peek()!!
+        ImeSystemCode.publish("OTP 5678")
+        val current = ImeSystemCode.peek()!!
+        var calls = 0
+        assertFalse(paste.startOffer(old) { calls++; true })
+        assertEquals(0, calls)
+        assertTrue(paste.startOffer(current) { ImeSystemCode.publish("OTP 9012"); paste.cancel(); true })
+        assertEquals("9012", ImeSystemCode.take())
+    }
+
     @Test fun pasteCommitsOneDigitEvery65msAndStopsOnRejectionOrCancellation() {
         val main = android.os.Looper.getMainLooper()
         val paste = ImeCodePaste(android.os.Handler(main))

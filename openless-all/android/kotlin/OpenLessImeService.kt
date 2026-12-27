@@ -2936,19 +2936,22 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
             model.insertLiteral(value)
             return true
         }
-        fun pasteCode(digits: String): Boolean {
+        fun pasteCode(digits: String, offer: ImeSystemCode.Offer? = null): Boolean {
             val connection = currentInputConnection ?: return false
             fun valid() = epoch == sessionEpoch && panel === typingPanel && liveIme === model &&
                 connection === currentInputConnection && inlineAllowed(allowNumericCode = true) && (model == null || liveImePort != null)
             if (!valid()) return false
-            codePaste.start(digits) { valid() && connection.commitText(it, 1) }
-            return true
+            val commit: (String) -> Boolean = { valid() && connection.commitText(it, 1) }
+            return if (offer != null) codePaste.startOffer(offer, commit) else codePaste.start(digits, commit)
         }
         if (inlineAllowed(allowNumericCode = true)) {
             ImeSystemCode.peek()?.takeIf { model == null || liveImePort != null }?.let { offer ->
                 panel.setClipboardSuggestion("验证码：${offer.digits}（点击填入）", {
                     if (epoch == sessionEpoch && panel === typingPanel && model === liveIme && inlineAllowed(allowNumericCode = true)) {
-                        ImeSystemCode.take(offer)?.let { pasteCode(it) }
+                        // Compact headers hide the chip before invoking this callback.
+                        if (!pasteCode(offer.digits, offer) && epoch == sessionEpoch && panel === typingPanel && model === liveIme) {
+                            renderClipboardQuickChip()
+                        }
                     }
                 }, { ImeSystemCode.take(offer) }, urgent = true)
                 return
