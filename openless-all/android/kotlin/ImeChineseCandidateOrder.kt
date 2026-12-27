@@ -18,10 +18,19 @@ internal object ImeChineseCandidateOrder {
      * code point, not by UTF-16 length, so a 2-code-unit Extension-B
      * glyph counts as one character like any other Han glyph.
      */
-    fun isChineseCandidate(text: String): Boolean =
-        text.isNotEmpty() && text.codePoints().allMatch { cp ->
-            cp in 0x3400..0x9fff || cp >= 0x20000 && cp in 0x20000..0x2fa1f
+    private fun han(cp: Int) = cp in 0x3400..0x9fff || cp in 0x20000..0x2fa1f
+
+    fun prefixEnd(text: String): Int {
+        var end = 0
+        while (end < text.length) {
+            val cp = text.codePointAt(end)
+            if (!han(cp)) break
+            end += Character.charCount(cp)
         }
+        return end
+    }
+
+    fun isChineseCandidate(text: String): Boolean = text.isNotEmpty() && prefixEnd(text) == text.length
 
     /** Character (code-point) count for a Han row; 0 for non-Han rows. */
     fun hanCount(text: String): Int =

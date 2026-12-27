@@ -8,7 +8,7 @@ internal class ImePinyinDisplay private constructor(spelling: String, private va
     fun caret(rawCursor: Int): Int = offsets.indexOfFirst { it >= rawCursor }.let { index ->
         when {
             index < 0 -> text.length
-            index > 0 && offsets[index] > rawCursor -> index - 1
+            index > 0 && offsets[index] > rawCursor -> text.offsetByCodePoints(index, -1)
             else -> index
         }
     }
@@ -27,7 +27,7 @@ internal class ImePinyinDisplay private constructor(spelling: String, private va
                 }
             })
             if (preedit.isNullOrBlank()) return literal()
-            val selected = preedit.takeWhile(::isPinyinHan)
+            val selected = preedit.take(ImeChineseCandidateOrder.prefixEnd(preedit))
             val remaining = preedit.drop(selected.length).trim().replace(separators, " ").trim()
             val tail = if (' ' in remaining) remaining else ImePinyinPrior.forDisplay(remaining)
             val letters = tail.replace(" ", "")
@@ -50,9 +50,9 @@ internal class ImePinyinDisplay private constructor(spelling: String, private va
                 while (start > 0 && raw[start-1] == '\'') start--
                 if (start == 0 || !raw[--start].equals(letter, ignoreCase = true)) return literal()
             }
-            if ((start == 0) != selected.isEmpty() || start < selected.length || raw.endsWith('\'')) return literal()
+            if ((start == 0) != selected.isEmpty() || start < selected.codePointCount(0, selected.length) || raw.endsWith('\'')) return literal()
             val text = selected + tail
-            if (raw.any { it.isSurrogate() } || text.any { it.isSurrogate() }) return literal()
+            if (raw.any { it.isSurrogate() } || tail.any { it.isSurrogate() }) return literal()
             val offsets = IntArray(text.length + 1)
             // An already converted segment is atomic; do not invent syllable
             // lengths for its individual Han characters (abbreviations, fuzzy input).

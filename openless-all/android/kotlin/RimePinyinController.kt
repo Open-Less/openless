@@ -243,7 +243,7 @@ internal class RimePinyinController(
             repeat(count) { labels.add(rows!!.getString(it)) }
             more = count > 0 && page.optBoolean("candidateHasNext")
             if (!more || !short || ++pages >= 4 || labels.size >= MAX_BOUNDARY_ROWS ||
-                labels.any { it.length == 1 && isPinyinHan(it[0]) } || !current()) break
+                labels.any { ImeChineseCandidateOrder.hanCount(it) == 1 } || !current()) break
             val next = offset + labels.size
             page = request("candidates", session, "$next@$revision")
             check(page.getInt("candidateOffset") == next && page.getLong("revision") == revision)
@@ -294,7 +294,7 @@ internal class RimePinyinController(
         return try {
             val base = if (prefix != null) {
                 val matching = probe(prefix).toSet()
-                rows.filter { (it.length == 1 || '\'' in prefix) && it.all(::isPinyinHan) && it in matching }
+                rows.filter { ImeChineseCandidateOrder.isChineseCandidate(it) && ('\'' in prefix || it.codePointCount(0, it.length) == 1) && it in matching }
             } else ImePinyinRecall.improve(raw, rows, current,
                 decode = { java.util.concurrent.CompletableFuture.completedFuture(probe(it)) }).join()
             if (base.isEmpty() && rows.isEmpty() && prefix == null) aliasRows() else base

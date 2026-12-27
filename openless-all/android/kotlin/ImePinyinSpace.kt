@@ -5,10 +5,9 @@ internal object ImePinyinSpace {
     // Only for private full-pinyin menus, never reorder the actor's commit handles.
     fun rankSpelling(raw: String, rows: List<String>): List<String> {
         if (rows.isEmpty() || raw.isEmpty() || raw.any { it !in 'a'..'z' }) return rows
-        fun single(text: String) = text.length == 1 && isPinyinHan(text[0])
-        if (raw.length == 1) return rows.filter(::single)
+        if (raw.length == 1) return rows.filter { ImeChineseCandidateOrder.hanCount(it) == 1 }
         val limit = ImePinyinPrior.readingBudget(raw) ?: return rows
-        val (characters, phrases) = rows.partition { it.length <= limit || !it.all(::isPinyinHan) }
+        val (characters, phrases) = rows.partition { ImeChineseCandidateOrder.hanCount(it) <= limit }
         return characters + phrases
     }
 
@@ -19,7 +18,7 @@ internal object ImePinyinSpace {
     fun convert(source: String, probe: (String) -> String?): String? {
         if (!spelling(source) || source.length > 512) return null
         val input = source.lowercase()
-        fun whole(part: String) = probe(part)?.takeIf { it.isNotEmpty() && it.all(::isPinyinHan) }
+        fun whole(part: String) = probe(part)?.takeIf(ImeChineseCandidateOrder::isChineseCandidate)
         if (input.length <= 128) whole(input)?.let { return it }
         if (input.length in 8..128 && '\'' !in input) {
             // A Latin island can make the entire Rime query undecodable. Keep

@@ -11,7 +11,7 @@ internal object ImePinyinRecall {
 
     // Only leading boundaries are selectable: selecting one must never drop intervening input.
     fun boundaries(draft: String): List<String> {
-        val run = draft.dropWhile(::isPinyinHan).substringBefore('\'')
+        val run = draft.drop(ImeChineseCandidateOrder.prefixEnd(draft)).substringBefore('\'')
         if (run.isEmpty() || run.any { it !in 'a'..'z' }) return emptyList()
         return (minOf(6, run.length) downTo 1).map(run::take)
             .filter { it.length == 1 || ImePinyinPrior.complete(it) || it in listOf("zh", "ch", "sh") }
@@ -19,7 +19,7 @@ internal object ImePinyinRecall {
 
     /** Explicit rail choices retain ambiguous splits (xi'an versus xian). */
     fun remainder(draft: String, path: String): String? {
-        var rest = draft.dropWhile(::isPinyinHan)
+        var rest = draft.drop(ImeChineseCandidateOrder.prefixEnd(draft))
         for (part in path.split('\'')) {
             if (part !in boundaries(rest)) return null
             rest = rest.drop(part.length).removePrefix("'")
@@ -152,13 +152,13 @@ internal object ImePinyinRecall {
         val suffix = raw.substring(input.length)
         if (!isSpelling(raw) || input.length < 2 || whole.any { rows -> rows.any { text ->
                 val han = text.removeSuffix(suffix)
-                han.isNotEmpty() && han.all(::isPinyinHan)
+                ImeChineseCandidateOrder.isChineseCandidate(han)
             } }) return CompletableFuture.completedFuture(null)
         val firstRun = input.substringBefore('\'')
         fun probe(end: Int): CompletableFuture<Prefix?> {
             if (end == 0 || !current()) return CompletableFuture.completedFuture(null)
             return decode(firstRun.take(end)).handle { rows, error ->
-                if (error != null) emptyList() else rows.filter { it.length == 1 && isPinyinHan(it[0]) }.distinct().take(16)
+                if (error != null) emptyList() else rows.filter { ImeChineseCandidateOrder.hanCount(it) == 1 }.distinct().take(16)
             }.thenCompose { rows ->
                 if (rows.isEmpty()) probe(end - 1)
                 else {

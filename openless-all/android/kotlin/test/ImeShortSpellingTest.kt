@@ -22,6 +22,27 @@ class ImeShortSpellingTest {
         System.load(requireNotNull(path))
     }
 
+    @Test fun supplementaryChoiceSurvivesAnotherToolSegment() {
+        loadLibrary()
+        val h = ImeLiveSessionTest.Harness(pro = """{"tool_editor":true,"translation":true}""",
+            pinyinRecall = { when (it) {
+                "j" -> listOf("𠮷", "🙂", "吉祥")
+                "hao" -> listOf("好")
+                else -> emptyList()
+            } })
+        try {
+            h.model.input("j")
+            val first = h.settledView { it.first == "j" }.second.single { it.text == "𠮷" }
+            h.model.choose(first)
+            h.awaitStudio { it.raw == "𠮷" }
+            h.model.input("hao")
+            val next = h.settledView { it.first == "𠮷hao" }.second.first { it.text == "好" }
+            h.model.choose(next)
+            h.awaitStudio { it.raw == "𠮷好" }
+            assertEquals(0, h.editor.writes)
+        } finally { h.model.close() }
+    }
+
     @Test fun translationRanksThePendingSuffixWithoutWritingTheEditor() {
         loadLibrary()
         val h = ImeLiveSessionTest.Harness(pro = """{"tool_editor":true,"translation":true}""",
@@ -57,15 +78,19 @@ class ImeShortSpellingTest {
                 override val fullPinyinRecall = true
                 override fun decode(raw: String) = error("Unexpected host decode: $raw")
             }
+            val frames = java.util.concurrent.ConcurrentLinkedQueue<String>()
             val model = ImeLiveSession(OpenLessNative::nativeImeActorLiveCall, editor, decoder,
-                { draft, rows, _ -> views.offer(draft to rows) }, {})
+                { draft, rows, hint ->
+                    frames.offer("$draft/${rows.size}: $hint")
+                    views.offer(draft to rows)
+                }, {})
             fun await(draft: String): List<ImeLiveRow> {
                 val until = System.nanoTime() + TimeUnit.SECONDS.toNanos(10)
                 while (System.nanoTime() < until) {
                     val (text, rows) = views.poll(100, TimeUnit.MILLISECONDS) ?: continue
                     if (text == draft && (draft.isEmpty() || rows.isNotEmpty())) return rows
                 }
-                error("No native frame for $draft ($word)")
+                error("No native frame for $draft ($word): $frames")
             }
             try {
                 model.start(config)

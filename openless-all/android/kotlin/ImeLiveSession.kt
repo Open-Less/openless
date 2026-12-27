@@ -34,7 +34,7 @@ data class ImeDecodedPage(val whole: List<String>, val partial: Map<String, Stri
 /** Native full-pinyin queries bypass the Rime menu. Supply display boundaries only;
  * the actor, cursor, and candidate handles continue to use the unmodified draft. */
 internal fun nativePinyinPreedit(draft: String): String? {
-    val selected = draft.takeWhile(::isPinyinHan)
+    val selected = draft.take(ImeChineseCandidateOrder.prefixEnd(draft))
     val spelling = draft.drop(selected.length)
     if (spelling.length !in 2..129 || spelling.any { it !in 'a'..'z' && it != '\'' }) return null
     fun segment(run: String): String {
@@ -819,7 +819,7 @@ class ImeLiveSession(
     internal val supportsBoundaries get() = decoder.fullPinyinRecall && !english && !t9Enabled
 
     internal fun boundarySpelling(source: String): String =
-        if (toolEditor) toolPinyinTail(source) else source.dropWhile(::isPinyinHan)
+        if (toolEditor) toolPinyinTail(source) else source.drop(ImeChineseCandidateOrder.prefixEnd(source))
 
     internal fun filterBoundary(source: String, prefix: String?) {
         if (blocked || !supportsBoundaries || source != raw) return
@@ -861,7 +861,7 @@ class ImeLiveSession(
         val entries = linkedMapOf<ImeLiveRow, Segment>()
         fun add(label: String, tail: String) {
             val word = if (translationEnabled && source.endsWith('.') && tail.isEmpty()) label.removeSuffix(".") else label
-            if (word.isEmpty() || !word.all(::isPinyinHan) || !source.endsWith(tail) || tail.length >= source.length) return
+            if (!ImeChineseCandidateOrder.isChineseCandidate(word) || !source.endsWith(tail) || tail.length >= source.length) return
             val row = ImeLiveRow("segment:${entries.size}", label, revision)
             entries[row] = Segment(source, tail)
         }
@@ -877,7 +877,7 @@ class ImeLiveSession(
         if (segment.source != raw || row.revision != revision || row !in lastRows || event != epoch.get() ||
             focused != focus.get() || knownDocumentRevision != current.state.getString("document_revision")) return true
         segments = emptyMap(); candidatePage = null; samples.clear(); draftCursor = -1
-        raw = raw.takeWhile(::isPinyinHan) + row.text + segment.tail
+        raw = raw.take(ImeChineseCandidateOrder.prefixEnd(raw)) + row.text + segment.tail
         lastRows = emptyList()
         refresh(current, paint = false)
         if (segment.tail.isNotEmpty()) {
@@ -1214,8 +1214,9 @@ class ImeLiveSession(
             fun add(label: String, tail: String) {
                 // A decoder can ignore apostrophes or offer completions. Neither may
                 // consume a different number of syllables than the user locked.
-                if (range.lockedUnits != null && label.length != range.lockedUnits) return
-                if (label.isEmpty() || !label.all(::isPinyinHan) || (range.single && label.length != 1) ||
+                val count = ImeChineseCandidateOrder.hanCount(label)
+                if (range.lockedUnits != null && count != range.lockedUnits) return
+                if (count == 0 || (range.single && count != 1) ||
                     !source.endsWith(tail) || tail.length >= source.length || !known.add(label)) return
                 val row = ImeLiveRow("segment:${lastRows.size + append.size}", label, revision)
                 entries[row] = Segment(source, tail, range.remainingLock, locked = range.lockedUnits != null)
@@ -1225,7 +1226,7 @@ class ImeLiveSession(
                 for (label in page.whole) if (known.add(label))
                     append.add(ImeLiveRow("tail:${lastRows.size + append.size}", label, revision))
             } else page.whole.forEach { add(it, range.tail) }
-            if (range.lockedUnits == null && !range.single && range.tail.isEmpty() && range.spelling == source.dropWhile(::isPinyinHan))
+            if (range.lockedUnits == null && !range.single && range.tail.isEmpty() && range.spelling == source.drop(ImeChineseCandidateOrder.prefixEnd(source)))
                 page.partial.forEach { (label, tail) -> add(label, tail) }
             segments = entries
             lastRows = lastRows + append
@@ -2216,7 +2217,7 @@ class ImeLiveSession(
                         // Retire old commit handles immediately. Only the display snapshot
                         // survives until publish_pro supplies the new menu and spelling.
                         if (command.optString("command") == "edit_composition" && raw.isNotEmpty()) {
-                            val suffix = raw.dropWhile(::isPinyinHan)
+                            val suffix = raw.drop(ImeChineseCandidateOrder.prefixEnd(raw))
                             val continuing = !english && !literalDraft && rendered.draft.isNotEmpty() &&
                                 (ImePinyinRecall.isSpelling(suffix) || (t9Enabled && suffix.isNotEmpty() && suffix.all { it in '2'..'9' }))
                             if ((if (suffix == raw) strip else fullPinyinStrip(suffix)) || continuing) continue

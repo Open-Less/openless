@@ -81,7 +81,7 @@ class ImeLiveRimeDecoder(context: Context, private val pinyin: Boolean = true, p
     override fun partialChoices(raw: String): Map<String, String> =
         menu?.takeIf { it.raw == raw.lowercase() }?.partial.orEmpty()
     override fun formattedSpelling(draft: String): String? {
-        val prefix = draft.takeWhile(::isPinyinHan)
+        val prefix = draft.take(ImeChineseCandidateOrder.prefixEnd(draft))
         val suffix = draft.drop(prefix.length)
         return menu?.takeIf { it.raw == suffix.lowercase() }?.let { prefix + it.preedit }
     }
@@ -314,7 +314,7 @@ class ImeLiveRimeDecoder(context: Context, private val pinyin: Boolean = true, p
                             if (valid.size >= validLimit || selections >= limit || (!singleLetter && index >= limit)) break
                             if (superseded()) break
                             val label = rows.getString(index)
-                            if ((job.prefixOnly || singleLetter) && (label.length != 1 || !isPinyinHan(label[0]))) { examined++; continue }
+                            if ((job.prefixOnly || singleLetter) && ImeChineseCandidateOrder.hanCount(label) != 1) { examined++; continue }
                             selections++
                             // The exact, non-learning schema has deterministic order for identical
                             // input. No need to enumerate the whole menu again for each selection.
@@ -336,9 +336,9 @@ class ImeLiveRimeDecoder(context: Context, private val pinyin: Boolean = true, p
                             if (segmented && !job.prefixOnly) {
                                 // Preserve the native segment BEFORE private confirmation.
                                 // Never infer consumed spelling from a Han character count.
-                                if (!aliased && (job.primary || job.onPage != null) && (suffix.isEmpty() || suffix == ".") && label.isNotEmpty() && label.all(::isPinyinHan)) {
+                                if (!aliased && (job.primary || job.onPage != null) && (suffix.isEmpty() || suffix == ".") && ImeChineseCandidateOrder.isChineseCandidate(label)) {
                                     val display = ImePinyinDisplay.from(input, chosen.optString("preedit"))
-                                    if (display.text.takeWhile(::isPinyinHan) == label) {
+                                    if (display.text.take(ImeChineseCandidateOrder.prefixEnd(display.text)) == label) {
                                         val tail = input.drop(display.hit(label.length))
                                         if (tail.isNotEmpty() && label !in whole) partial.putIfAbsent(label, tail + suffix)
                                     }
@@ -350,7 +350,7 @@ class ImeLiveRimeDecoder(context: Context, private val pinyin: Boolean = true, p
                             // A confirm can echo an undecodable tail. Only all-Han
                             // confirmations are whole Chinese candidates for full pinyin.
                             if (committed.isNotEmpty() && chosen.optString("input").isEmpty() &&
-                                (!fullPinyinRecall || !segmented || committed.all(::isPinyinHan))) {
+                                (!fullPinyinRecall || !segmented || ImeChineseCandidateOrder.isChineseCandidate(committed))) {
                                 valid.add(committed + suffix)
                                 // A later page must resolve duplicate whole/partial labels just like the first page.
                                 if ((job.primary || job.onPage != null) && !segmented) {
