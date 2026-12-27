@@ -196,16 +196,19 @@ impl NativeImeEngine {
             return preferred;
         }
         let syllables = crate::ime_pro::syllables();
-        let exact = syllables.contains(&raw);
+        // A dictionary-attested exact single-character reading may be absent
+        // from the standard syllable list. Probe it literally, without adding
+        // a prefix edge that would perturb abbreviated multi-key input.
+        let exact = syllables.contains(&raw)
+            || !syllables.iter().any(|syllable| syllable.starts_with(raw));
         let mut singles = Vec::new();
         let chars = self.dictionary.models().chars.as_ref();
-        for &code in syllables.iter().filter(|s| {
-            if exact {
-                **s == raw
-            } else {
-                s.starts_with(raw)
-            }
-        }) {
+        let codes = if exact {
+            std::slice::from_ref(&raw)
+        } else {
+            syllables
+        };
+        for &code in codes.iter().filter(|s| s.starts_with(raw)) {
             for pack in self.dictionary.packs().filter(|p| p.kind == Kind::Pinyin) {
                 let Some(node) = code.bytes().try_fold(pack.root(), |node, b| node.child(b)) else {
                     continue;
@@ -1028,7 +1031,7 @@ fn prefer_complete(lex: &impl Lexicon, raw: &str, full: &Choice, leader: &Choice
         || !full
             .text
             .chars()
-            .all(|c| ('\u{3400}'..='\u{9fff}').contains(&c))
+            .all(|c| matches!(c, '\u{3400}'..='\u{9fff}' | '\u{20000}'..='\u{323af}'))
     {
         return false;
     }
@@ -1221,6 +1224,8 @@ mod tests {
             Kind::Pinyin,
             &[
                 ("le ba", "了吧", 999_999),
+                ("bian ge", "变革", 500_000),
+                ("bian geng cheng", "变更成", 500_000),
                 ("li jie", "理解", 500_000),
                 ("li an", "立案", 999_999),
                 ("ni hao", "你好", 500_000),
@@ -1233,6 +1238,7 @@ mod tests {
             Kind::Pinyin,
             &[
                 ("le", "乐", 1),
+                ("biang", "𰻝", 1),
                 ("le", "了", 1),
                 ("li", "㰀", 1),
                 ("li", "理", 1),
@@ -1246,6 +1252,9 @@ mod tests {
         engine.set_models(Models::default());
         for (raw, expected) in [
             ("l", "了"),
+            ("biang", "𰻝"),
+            ("biangc", "变更成"),
+            ("biange", "变革"),
             ("li", "理"),
             ("lian", "连"),
             ("li'an", "立案"),
@@ -1448,6 +1457,15 @@ mod tests {
         full.text = "你好".into();
         assert!(prefer_complete(&d, "nihao", &full, &prefix));
         assert!(!prefer_complete(&d, "nihoo", &full, &prefix));
+        for word in ["𠮷好", "𰻝𰻝"] {
+            full.text = word.into();
+            assert!(prefer_complete(&d, "nihao", &full, &prefix));
+            assert!(!prefer_complete(&d, "nihoo", &full, &prefix));
+            assert!(!prefer_complete(&d, "nihao", &full, &full));
+        }
+        full.text = "🙂好".into();
+        assert!(!prefer_complete(&d, "nihao", &full, &prefix));
+        full.text = "你好".into();
         full.score = -4000;
         assert!(!prefer_complete(&d, "nihao", &full, &prefix));
         assert_eq!(prefix.bytes, 0..4);

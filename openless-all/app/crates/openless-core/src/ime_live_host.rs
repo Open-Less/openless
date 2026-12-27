@@ -732,6 +732,38 @@ fn native_actors() -> &'static LiveActors {
     ACTORS.get_or_init(LiveActors::new)
 }
 pub fn native_live_call(operation: &str, handle: &str, payload: &str) -> String {
+    if operation == "prediction_traditional" {
+        if !handle.is_empty() || payload.len() > 16384 {
+            return error("prediction_rows_limit");
+        }
+        let Ok(mut rows) = serde_json::from_str::<Vec<String>>(payload) else {
+            return error("prediction_rows_invalid");
+        };
+        if rows.len() > 16 || rows.iter().any(|s| s.is_empty() || s.chars().count() > 128) {
+            return error("prediction_rows_limit");
+        }
+        for row in &mut rows {
+            if !row.is_ascii() {
+                *row = crate::ime_fourteen::script(row, true);
+            }
+        }
+        return serde_json::json!({"ok":true,"rows":rows}).to_string();
+    }
+    if operation == "prediction_key" {
+        // Only the local lookup key changes; never replace the editor context.
+        if !handle.is_empty()
+            || payload.is_empty()
+            || payload.len() > 32
+            || payload.chars().count() > 8
+        {
+            return error("prediction_key_limit");
+        }
+        let key = crate::ime_fourteen::script(payload, false);
+        if key.is_empty() || key.chars().count() > 8 {
+            return error("prediction_key_limit");
+        }
+        return serde_json::json!({"ok":true,"key":key}).to_string();
+    }
     if operation == "resource_status" {
         return crate::ime_resources::warmup::status().to_string();
     }
@@ -803,6 +835,33 @@ mod pro_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn prediction_script_is_bounded_and_handle_free() {
+        let call = |op: &str, h: &str, p: &str| {
+            serde_json::from_str::<serde_json::Value>(&native_live_call(op, h, p)).unwrap()
+        };
+        let key = "prediction_key";
+        assert_eq!(call(key, "", "𠀀一二三今天天氣")["key"], "𠀀一二三今天天气");
+        assert_eq!(call(key, "", &"𠀀".repeat(8))["ok"], true);
+        for invalid in ["", "123456789", "𠀀𠀀𠀀𠀀𠀀𠀀𠀀𠀀𠀀"] {
+            assert_eq!(call(key, "", invalid)["ok"], false);
+        }
+        assert_eq!(call(key, "1", "中國")["ok"], false);
+        let batch = "prediction_traditional";
+        let input = r#"["预报","預報","变化","OpenLess"]"#;
+        assert_eq!(
+            call(batch, "", input)["rows"],
+            serde_json::json!(["預報", "預報", "變化", "OpenLess"])
+        );
+        assert_eq!(call(batch, "1", input)["ok"], false);
+        assert_eq!(call(batch, "", "{} ")["ok"], false);
+        let extra = serde_json::json!(vec!["人"; 17]).to_string();
+        let long = serde_json::json!(["人".repeat(129)]).to_string();
+        for invalid in [extra, long] {
+            assert_eq!(call(batch, "", &invalid)["ok"], false);
+        }
+    }
+
     #[test]
     fn ime_capability_identity_gate_fails_closed_and_preserves_old_protocol() {
         let live = LiveActors::new();

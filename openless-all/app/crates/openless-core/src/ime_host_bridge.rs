@@ -2757,7 +2757,7 @@ impl Controller {
                 } else {
                     dictionary
                 };
-                let candidates = prediction::predict(
+                let mut candidates = prediction::predict(
                     policy,
                     before,
                     &dictionary,
@@ -2765,6 +2765,9 @@ impl Controller {
                     limit as usize,
                 )
                 .map_err(|_| Error::InvalidInput)?;
+                if self.pro.config.traditional {
+                    traditional_predictions(&mut candidates);
+                }
                 events.push(Event::Predicted { scope, candidates });
             }
             Command::SuggestSpacing { scope, text, mode } => {
@@ -3725,6 +3728,39 @@ fn undo_evidence(s: HostState) -> tx::UndoEvidence {
 }
 fn short_text(s: &str, limit: usize) -> bool {
     s.chars().take(limit + 1).count() <= limit
+}
+
+// Convert only the bounded, ranked output. Keep the original context and
+// learning evidence, including the first row when two spellings converge.
+fn traditional_predictions(rows: &mut Vec<prediction::Prediction>) {
+    let mut seen = std::collections::HashSet::new();
+    rows.retain_mut(|row| {
+        if !row.text.is_ascii() {
+            row.text = crate::ime_fourteen::script(&row.text, true);
+        }
+        !row.text.is_empty() && short_text(&row.text, 128) && seen.insert(row.text.clone())
+    });
+}
+
+#[cfg(test)]
+#[test]
+fn traditional_predictions_keep_first_evidence() {
+    let mut rows = ["预报", "預報", "变化", "OpenLess", "人"]
+        .into_iter()
+        .enumerate()
+        .map(|(i, text)| prediction::Prediction {
+            text: text.into(),
+            score: 90 - i as u32,
+            context_scalars: 4 - i,
+            personal_count: i,
+        })
+        .collect();
+    traditional_predictions(&mut rows);
+    let labels: Vec<_> = rows.iter().map(|row| row.text.as_str()).collect();
+    assert_eq!(labels, ["預報", "變化", "OpenLess", "人"]);
+    assert_eq!(rows[0].score, 90);
+    assert_eq!(rows[0].context_scalars, 4);
+    assert_eq!(rows[0].personal_count, 0);
 }
 
 mod calculator;
