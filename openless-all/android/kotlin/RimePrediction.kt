@@ -307,11 +307,20 @@ internal object RimePrediction {
         return out
     }
 
+    // Inspect the bounded native page before limiting distinct suggestions to display.
+    fun nativeRows(values: org.json.JSONArray?, limit: Int = 16): List<String> {
+        if (values == null) return emptyList()
+        return (0 until minOf(32, values.length())).asSequence()
+            .mapNotNull { values.opt(it) as? String }
+            .filter { it.length <= 256 && it.isNotBlank() && it.codePointCount(0, it.length) <= 128 }
+            .distinct().take(limit).toList()
+    }
+
     /** Predictions for a committed context, as a word -> native rank table. */
     fun predictionTable(context: String): Map<String, Int> {
         if (context.isEmpty()) return emptyMap()
         val values = OpenLessRime.request("predict", "", context).getJSONArray("candidates")
-        return (0 until values.length()).associate { values.getString(it) to it }
+        return nativeRows(values, 32).withIndex().associate { it.value to it.index }
     }
 
     fun rank(rows: List<String>, context: String): List<String> {

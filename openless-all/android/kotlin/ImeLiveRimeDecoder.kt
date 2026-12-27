@@ -194,8 +194,7 @@ class ImeLiveRimeDecoder(context: Context, private val pinyin: Boolean = true, p
                 if (layers.l2 || layers.l3) initialize(app)
                 result.complete(layers.predict(RimePrediction.append("", before)) { prefix ->
                     val values = request("predict", "", prefix).optJSONArray("candidates")
-                    if (values == null) emptyList() else List(minOf(values.length(), 16)) { values.getString(it) }
-                        .filter { it.isNotEmpty() }.distinct()
+                    RimePrediction.nativeRows(values)
                 })
             } catch(_:Exception){result.complete(emptyList())}
         } } catch (_: RejectedExecutionException) { result.complete(emptyList()) }

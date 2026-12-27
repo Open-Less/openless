@@ -481,7 +481,7 @@ internal class RimePinyinController(
                     val native = runCatching {
                         ImeModelLayers.read(context.imeOptions()).predict(contextForPrediction) { before ->
                             val values = request("predict", "", before).optJSONArray("candidates")
-                            if (values == null) emptyList() else List(minOf(16, values.length())) { values.getString(it) }
+                            RimePrediction.nativeRows(values)
                         }
                     }.getOrDefault(emptyList())
                     val personal = if (learning && OpenLessAndroidPreferences.strokeAssociationEnabled(context))

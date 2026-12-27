@@ -10,6 +10,14 @@ import org.robolectric.RuntimeEnvironment
 
 @RunWith(RobolectricTestRunner::class)
 class ImePredictionBridgeTest {
+    @Test fun nativePageKeepsFirstRankAndLimitsDistinctRowsAfterValidation() {
+        val edge = "𠀀".repeat(128)
+        val page = JSONArray(listOf(42, " ", edge + "字", edge, "预报", edge) + List(28) { "词$it" })
+        assertEquals(listOf(edge, "预报") + List(14) { "词$it" }, RimePrediction.nativeRows(page))
+        assertEquals(listOf(edge, "预报") + List(26) { "词$it" }, RimePrediction.nativeRows(page, 32))
+        assertTrue(RimePrediction.nativeRows(null).isEmpty())
+    }
+
     @Test fun boundedContextFeedsVisibleRowsAndDisabledLayersSkipNativeWork() {
         val app = RuntimeEnvironment.getApplication()
         val prefs = app.imeOptions()
@@ -19,7 +27,7 @@ class ImePredictionBridgeTest {
         val decoder = ImeLiveRimeDecoder(app, initialize = { starts++ }, executor = { it.run() },
             request = { op, session, prefix ->
                 calls.add(listOf(op, session, prefix))
-                JSONObject().put("candidates", JSONArray(listOf("预报", "", "预报", "变化", "情况")))
+                JSONObject().put("candidates", JSONArray(List(16) { "预报" } + listOf("", "变化", "情况")))
             })
         try {
             val before = "前文".repeat(20) + "𠀀一二三今天天气"
