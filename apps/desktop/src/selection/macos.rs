@@ -7,8 +7,8 @@ use std::time::Duration;
 pub(crate) struct SelectionInsertionTarget {
     pub(crate) cancelled: std::sync::Arc<std::sync::atomic::AtomicBool>,
     dictation_position: Option<(u64, u64)>,
-    // Only a strict, nonempty replacement needs proof that the original
-    // selection still has the same contents. Never keep the selected text.
+    // A nonempty replacement must still cover the same contents at dispatch.
+    // Store only a process-local fingerprint, never the selected text.
     original_selection: Option<u64>,
     pub(crate) original_clipboard: std::sync::Arc<parking_lot::Mutex<Option<u64>>>,
 
@@ -18,6 +18,24 @@ pub(crate) struct SelectionInsertionTarget {
 }
 
 impl SelectionInsertionTarget {
+    fn bind_replacement(&mut self, fingerprint: impl FnOnce(&Self) -> Option<u64>) {
+        self.original_selection = if has_non_empty_captured_selection(self)
+            && !self.read_only_target
+            && !selection_insertion_target_is_cancelled(self)
+        {
+            fingerprint(self)
+        } else {
+            None
+        };
+    }
+
+    fn replacement_unchanged(&self, fingerprint: impl FnOnce(&Self) -> Option<u64>) -> bool {
+        !has_non_empty_captured_selection(self)
+            || self
+                .original_selection
+                .is_some_and(|expected| fingerprint(self) == Some(expected))
+    }
+
     pub(crate) fn initial_position(&self) -> Option<(u64, u64)> {
         self.dictation_position
     }
@@ -105,8 +123,8 @@ pub(crate) fn capture_dictation_origin(
         (true, true) => CapturePurpose::OptionalContext,
         (true, false) => CapturePurpose::AppOnly,
     });
-    if !follow_cursor && has_non_empty_captured_selection(&target) {
-        target.original_selection = selected_fingerprint(&target);
+    if !follow_cursor {
+        target.bind_replacement(selected_fingerprint);
     }
     target
 }
@@ -128,6 +146,8 @@ pub(crate) fn capture_current_caret(
 ) -> SelectionInsertionTarget {
     let mut current = capture_insertion_target(CapturePurpose::Delivery);
     current.cancelled = std::sync::Arc::clone(&original.cancelled);
+    // Bind only the newly selected destination, never the recording-time field.
+    current.bind_replacement(selected_fingerprint);
     current
 }
 
@@ -623,12 +643,7 @@ pub(crate) fn dictation_destination_is_current(target: &SelectionInsertionTarget
     if !post_insert_target_is_current(target) {
         return false;
     }
-    if has_non_empty_captured_selection(target) && !app.bound_at_delivery {
-        return target
-            .original_selection
-            .is_some_and(|expected| selected_fingerprint(target) == Some(expected));
-    }
-    true
+    target.replacement_unchanged(selected_fingerprint)
 }
 
 /// Re-verifies that the captured foreground application, window, and (when
@@ -1647,6 +1662,35 @@ pub(crate) fn current_front_app_pid() -> Option<i32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn same_range_replacements_require_the_text_bound_at_delivery() {
+        let mut target = SelectionInsertionTarget {
+            dictation_position: Some((12, 5)),
+            ..Default::default()
+        };
+        target.bind_replacement(|_| Some(17));
+        assert!(target.replacement_unchanged(|_| Some(17)));
+        assert!(!target.replacement_unchanged(|_| Some(18)));
+        assert!(!target.replacement_unchanged(|_| None));
+        target.bind_replacement(|_| None);
+        assert!(!target.replacement_unchanged(|_| None));
+        target.read_only_target = true;
+        target.bind_replacement(|_| panic!("must not read a protected selection"));
+        assert!(!target.replacement_unchanged(|_| Some(17)));
+        target.read_only_target = false;
+        for position in [None, Some((12, 0))] {
+            target.dictation_position = position;
+            target.bind_replacement(|_| panic!("no selection to bind"));
+            assert!(target.replacement_unchanged(|_| panic!("no selection to check")));
+        }
+        target.dictation_position = Some((12, 5));
+        target
+            .cancelled
+            .store(true, std::sync::atomic::Ordering::Release);
+        target.bind_replacement(|_| panic!("cancelled before binding"));
+        assert!(!target.replacement_unchanged(|_| panic!("no proof to check")));
+    }
 
     #[test]
     fn per_app_focus_precedes_global_queries_and_never_crosses_processes() {

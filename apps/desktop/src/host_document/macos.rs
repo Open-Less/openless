@@ -772,7 +772,9 @@ pub(crate) fn bound_dictation_selection(
             .ok()
             .map(zeroize::Zeroizing::new);
         Ok(selected.filter(|text| {
-            text.encode_utf16().count() as u64 == length && native.guard(&control, &window).is_ok()
+            text.encode_utf16().count() as u64 == length
+                && native.selected_range(&control) == Ok(expected)
+                && native.guard(&control, &window).is_ok()
         }))
     })
     .ok()
