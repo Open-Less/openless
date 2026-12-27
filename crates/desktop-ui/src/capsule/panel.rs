@@ -239,6 +239,45 @@ impl SubmittedControls {
     }
 }
 
+fn submit_recording_control(
+    frame: &Frame,
+    key: &str,
+    seq: u64,
+    action: Action,
+    submitted: &mut SubmittedControls,
+    sender: &async_channel::Sender<crate::HostMessage>,
+) -> bool {
+    if !frame.accepts(key, seq, action) {
+        return false;
+    }
+    let Ok(id) = uuid::Uuid::parse_str(key) else {
+        return false;
+    };
+    let id = SessionId::from_uuid(id);
+    if !submitted.can_send(id, action) {
+        return false;
+    }
+    let msg = crate::HostMessage::RecordingControl(id, action == Action::Cancel);
+    match sender.try_send(msg) {
+        Ok(()) => {}
+        Err(async_channel::TrySendError::Full(msg)) => {
+            let Ok(runtime) = tokio::runtime::Handle::try_current() else {
+                log::warn!("Recording control retry skipped without a Tokio runtime");
+                return false;
+            };
+            let sender = sender.clone();
+            runtime.spawn(async move {
+                if sender.send(msg).await.is_err() {
+                    log::debug!("Recording control channel closed before delivery");
+                }
+            });
+        }
+        Err(async_channel::TrySendError::Closed(_)) => return false,
+    }
+    submitted.record(id, action);
+    true
+}
+
 fn control_interactive(
     frame: &Frame,
     session: Option<SessionId>,
@@ -747,25 +786,14 @@ impl Panel {
         let seq = self.frame.sequence;
         cx.listener(move |s, _, _, cx| {
             cx.stop_propagation();
-            if !s.frame.accepts(&key, seq, action) {
-                return;
-            }
-            let Ok(id) = uuid::Uuid::parse_str(&key) else {
-                return;
-            };
-            let id = SessionId::from_uuid(id);
-            if !s.submitted.can_send(id, action) {
-                return;
-            }
-            if s.desktop
-                .messages
-                .try_send(crate::HostMessage::RecordingControl(
-                    id,
-                    action == Action::Cancel,
-                ))
-                .is_ok()
-            {
-                s.submitted.record(id, action);
+            if submit_recording_control(
+                &s.frame,
+                &key,
+                seq,
+                action,
+                &mut s.submitted,
+                &s.desktop.messages,
+            ) {
                 cx.notify();
             }
         })
@@ -2170,6 +2198,131 @@ mod tests {
             let m = super::CapsuleMetrics::for_scale(scale);
             assert!(super::warming_spinner_size(m, false) <= m.classic_wave_height);
             assert!(super::warming_spinner_size(m, true) <= m.siri_wave_height);
+        }
+    }
+
+    fn control_frame(
+        session: openless_core::SessionId,
+        sequence: u64,
+        warming: bool,
+        rear: Option<openless_core::SessionId>,
+    ) -> openless_capsule::Frame {
+        use openless_capsule::{CapsulePopupState, Frame, ThemeMode, TranscriptStyle};
+        let state = CapsulePopupState {
+            phase: "recording".into(),
+            warming,
+            ..Default::default()
+        };
+        Frame {
+            session_id: session.to_string(),
+            sequence,
+            state,
+            transcript: String::new(),
+            show_transcript: false,
+            transcript_hidden: false,
+            transcript_font_size: 14.,
+            transcript_style: TranscriptStyle::Default,
+            processing_count: usize::from(rear.is_some()),
+            processing_translation: false,
+            processing_session_id: rear.map(|id| id.to_string()),
+            theme: ThemeMode::Light,
+            leaving: false,
+            interactive: true,
+        }
+    }
+
+    async fn recv_control(
+        rx: &async_channel::Receiver<crate::HostMessage>,
+    ) -> (openless_core::SessionId, bool) {
+        let msg = tokio::time::timeout(std::time::Duration::from_secs(1), rx.recv())
+            .await
+            .expect("control timeout")
+            .expect("channel closed");
+        match msg {
+            crate::HostMessage::RecordingControl(id, cancel) => (id, cancel),
+            _ => panic!("expected RecordingControl"),
+        }
+    }
+
+    #[test]
+    fn submit_recording_control_fast_path_closed_stale_and_duplicates() {
+        use crate::HostMessage::RecordingControl;
+        use openless_capsule::Action::{Cancel, Confirm};
+        use openless_core::SessionId;
+        use super::{SubmittedControls, submit_recording_control as submit};
+
+        for warming in [true, false] {
+            let (id, other) = (SessionId::new(), SessionId::new());
+            let (key, other_key) = (id.to_string(), other.to_string());
+            let frame = control_frame(id, 1, warming, None);
+            let ready = control_frame(id, 2, false, None);
+            let (closed_tx, closed_rx) = async_channel::bounded(1);
+            drop(closed_rx);
+            let mut submitted = SubmittedControls::default();
+            assert!(!submit(
+                &frame,
+                &key,
+                1,
+                Confirm,
+                &mut submitted,
+                &closed_tx
+            ));
+            assert_eq!(submitted, SubmittedControls::default());
+            let (tx, rx) = async_channel::bounded(2);
+            assert!(!submit(&frame, "bad-id", 1, Confirm, &mut submitted, &tx));
+            assert!(!submit(&frame, &other_key, 1, Confirm, &mut submitted, &tx));
+            assert!(!submit(&frame, &key, 2, Cancel, &mut submitted, &tx));
+            assert_eq!(submitted, SubmittedControls::default());
+            assert!(rx.try_recv().is_err());
+            assert!(submit(&frame, &key, 1, Confirm, &mut submitted, &tx));
+            assert!(matches!(rx.try_recv(), Ok(RecordingControl(s, false)) if s == id));
+            assert!(!submit(&ready, &key, 2, Confirm, &mut submitted, &tx));
+            assert!(submit(&ready, &key, 2, Cancel, &mut submitted, &tx));
+            assert!(matches!(rx.try_recv(), Ok(RecordingControl(s, true)) if s == id));
+            assert!(!submit(&ready, &key, 2, Cancel, &mut submitted, &tx));
+            assert!(!submit(&ready, &key, 2, Confirm, &mut submitted, &tx));
+            assert!(rx.try_recv().is_err());
+        }
+    }
+
+    #[tokio::test]
+    async fn submit_recording_control_full_drains_original_and_cancel_after_stop() {
+        use crate::HostMessage::UsageChanged;
+        use openless_capsule::Action::{Cancel, Confirm};
+        use openless_core::SessionId;
+        use super::{SubmittedControls, submit_recording_control as submit};
+
+        for warming in [true, false] {
+            let (id, rear, next_id) = (SessionId::new(), SessionId::new(), SessionId::new());
+            let (key, rear_key) = (id.to_string(), rear.to_string());
+            let frame = control_frame(id, 0, warming, Some(rear));
+            let ready = control_frame(id, 1, false, Some(rear));
+            let next = control_frame(next_id, 2, true, None);
+            let (tx, rx) = async_channel::bounded(1);
+            assert!(tx.try_send(UsageChanged).is_ok());
+            let mut submitted = SubmittedControls::default();
+            assert!(submit(&frame, &key, 0, Confirm, &mut submitted, &tx));
+            tokio::task::yield_now().await;
+            assert!(!submit(&ready, &key, 1, Confirm, &mut submitted, &tx));
+            assert!(!submit(&next, &key, 0, Cancel, &mut submitted, &tx));
+            assert!(submit(&frame, &key, 0, Cancel, &mut submitted, &tx));
+            tokio::task::yield_now().await;
+            assert!(!submit(&frame, &key, 0, Cancel, &mut submitted, &tx));
+            assert!(submit(&frame, &rear_key, 0, Cancel, &mut submitted, &tx));
+            tokio::task::yield_now().await;
+            assert!(!submit(&frame, &rear_key, 0, Cancel, &mut submitted, &tx));
+            assert!(matches!(rx.recv().await, Ok(UsageChanged)));
+            assert_eq!(recv_control(&rx).await, (id, false));
+            assert_eq!(recv_control(&rx).await, (id, true));
+            assert_eq!(recv_control(&rx).await, (rear, true));
+            assert!(rx.try_recv().is_err());
+            assert!(tx.try_send(UsageChanged).is_ok());
+            let mut cancel_first = SubmittedControls::default();
+            assert!(submit(&frame, &key, 0, Cancel, &mut cancel_first, &tx));
+            assert!(!submit(&ready, &key, 1, Confirm, &mut cancel_first, &tx));
+            assert!(matches!(rx.recv().await, Ok(UsageChanged)));
+            assert_eq!(recv_control(&rx).await, (id, true));
+            assert!(rx.try_recv().is_err());
         }
     }
 }

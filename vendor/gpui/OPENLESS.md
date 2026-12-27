@@ -5,6 +5,8 @@ The root workspace uses one path override for every desktop target. The manifest
 
 ## Local changes
 
+- `window.rs` exposes the result type of the public `Window::dispatch_event` method. The isolated recording-control benchmark sends mouse events through GPUI's own hit testing and listeners. Event handling is unchanged.
+
 - The launcher can call `App::stop_event_loop` on startup failure to run shutdown hooks and return its own exit status. macOS posts an application event after `stop:` to wake AppKit. Linux honors a stop during startup before entering calloop.
 
 - `window/layers.rs`, `window.rs` and `scene.rs` expose an axis-aligned paint transform and a one-frame range in the existing display list. Replay uses the original geometry and never re-registers event handlers. The range expires on the next frame, a resize, a scale change or an atlas eviction. Input regions and accessibility bounds use the same transform as painting.

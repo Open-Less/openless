@@ -1283,9 +1283,12 @@ impl Window {
     }
 }
 
+/// The outcome of dispatching an input event through a window.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub(crate) struct DispatchEventResult {
+pub struct DispatchEventResult {
+    /// Whether the input can propagate to other handlers.
     pub propagate: bool,
+    /// Whether a handler prevented the default action.
     pub default_prevented: bool,
 }
 

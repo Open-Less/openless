@@ -646,6 +646,58 @@ pub fn run(snapshot: fn() -> AllocSnapshot) {
                     println!("PASS Capsule {style:?} {step}: n={} clickable=2 shift=0 p50_us={} p95_us={}",
                         samples.len(), samples[samples.len() / 2], samples[samples.len() * 95 / 100]);
                 }
+                // Keep input dispatch out of the timing samples. Route a click
+                // through GPUI's actual hit test and the panel's listener, even
+                // when the first audio callback lands between down and up.
+                for (warming, transition) in [(true, false), (false, false), (true, true)] {
+                    for (index, cancel) in [(0, true), (1, false)] {
+                        let id = SessionId::new();
+                        let mut frame = (*starting).clone();
+                        frame.session_id = id.to_string();
+                        frame.state.warming = warming;
+                        frame.state.audio_level = (!warming).then_some(meter.get());
+                        panel_win.update(cx, |_, w, cx| {
+                            panel_entity.update(cx, |panel, cx| {
+                                panel.measure_reset(w, Rc::new(frame.clone()), meter.clone());
+                                panel.set_style(style);
+                                cx.notify();
+                            });
+                            w.draw(cx).clear();
+                            let [x, y, width, height] = panel_entity.read(cx).measured_controls(warming)[index];
+                            let position = point(px(x + width / 2.), px(y + height / 2.));
+                            w.dispatch_event(PlatformInput::MouseDown(MouseDownEvent {
+                                position,
+                                button: MouseButton::Left,
+                                modifiers: Modifiers::default(),
+                                click_count: 1,
+                                first_mouse: false,
+                            }), cx);
+                            if transition {
+                                frame.sequence += 1;
+                                frame.state.warming = false;
+                                frame.state.audio_level = Some(meter.get());
+                                panel_entity.update(cx, |panel, cx| {
+                                    panel.present(Rc::new(frame), Language::new("en"));
+                                    cx.notify();
+                                });
+                            }
+                            w.draw(cx).clear();
+                            w.dispatch_event(PlatformInput::MouseUp(MouseUpEvent {
+                                position,
+                                button: MouseButton::Left,
+                                modifiers: Modifiers::default(),
+                                click_count: 1,
+                            }), cx);
+                        }).expect("dispatch a synthetic first-frame click");
+                        let controls = std::iter::from_fn(|| desktop.inbox.try_recv().ok())
+                            .filter_map(|message| match message {
+                                HostMessage::RecordingControl(session, cancel) => Some((session, cancel)),
+                                _ => None,
+                            }).collect::<Vec<_>>();
+                        assert_eq!(controls, [(id, cancel)], "{style:?} warming={warming} transition={transition}");
+                    }
+                }
+                println!("PASS Capsule {style:?} first clicks: warming, ready and audio during press, stop and cancel, six exact session messages");
             }
             let mut times = Vec::with_capacity(30);
             let a0 = snapshot();
