@@ -1,4 +1,5 @@
 """Inspect the visible OpenLess frame on each Linux fixture's private bus."""
+import re
 import subprocess
 import sys
 import time
@@ -79,7 +80,8 @@ def wait_for(label, accepts, timeout=6):
 
 
 def check_recovery():
-    bell = wait_for("unread inbox", lambda name: name.startswith("Notifications ("))
+    bell = wait_for("unread inbox", lambda name: re.fullmatch(r"Notifications \([1-9][0-9]*\)", name))
+    print("PASS positive unread count on actual inbox button:", bell.name)
     assert bell.queryAction().doAction(0)
     for label, value in [
         ("Copy result", "輸入 foo_bar/src.ts"),

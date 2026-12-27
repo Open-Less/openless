@@ -1,5 +1,6 @@
 mod import;
 mod rules;
+mod selection_bar;
 use crate::{
     actions::{Field, MenuEntry},
     shell::Workspace,
@@ -113,10 +114,8 @@ impl Workspace {
                 match result {
                     Ok(data) => {
                         if v.data.active != data.active {
-                            v.selected.clear();
-                            v.anchor = None;
+                            v.exit_selection();
                             v.filter = 0;
-                            v.selecting = false;
                             v.scroll.scroll_to_item(0, ScrollStrategy::Top);
                             s.ui.clear_search();
                         }
@@ -449,8 +448,7 @@ impl Workspace {
                         Ok(())
                     },
                     |s, _, cx| {
-                        s.vocabulary.selected.clear();
-                        s.vocabulary.selecting = false;
+                        s.vocabulary.exit_selection();
                         s.toast(s.t("vocab.deleted"), false, cx);
                     },
                 );
@@ -617,8 +615,7 @@ impl Workspace {
             self.reset_input("search");
             w.focus(&self.focus);
         } else if self.vocabulary.selecting {
-            self.vocabulary.selecting = false;
-            self.vocabulary.selected.clear();
+            self.vocabulary.exit_selection();
         } else {
             return false;
         }
@@ -681,10 +678,7 @@ impl Workspace {
             cx,
             |s, choice, w, cx| {
                 match choice {
-                    0 => {
-                        s.vocabulary.selecting = !s.vocabulary.selecting;
-                        s.vocabulary.selected.clear();
-                    }
+                    0 => s.vocabulary.toggle_selection(),
                     1 => s.select_visible(),
                     2 => s.import_words(w, cx),
                     3 => s.group_editor(false, w, cx),
@@ -806,102 +800,52 @@ impl Workspace {
                     ),
             )
             .when_some(below, |d, filters| d.child(row().flex_none().child(filters)));
-        let delete_min_w = p.text_width(
-            w,
-            self.lang.count("vocab.deleteSelected", 999),
-            13.,
-            FontWeight::MEDIUM,
-        ) + 26.;
-        let selection_bar = v.selecting.then(|| {
-            let delete_text = self.lang.count("vocab.deleteSelected", v.selected.len());
-            div().pt(dp(12.)).child(
-                row()
-                    .justify_between()
-                    .flex_wrap()
-                    .gap(dp(8.))
-                    .px(dp(12.))
-                    .py(dp(8.))
-                    .rounded(radius::md())
-                    .bg(p.subtle)
-                    .border_1()
-                    .border_color(p.blue.opacity(0.28))
-                    .child(
-                        p.numeric(
-                            self.lang.count("vocab.selectedCount", v.selected.len()),
+        let learned_bar =
+            selection_bar::learned_bar_visible(v.filter, v.visible.len()).then(|| {
+                div().pt(dp(12.)).child(
+                    row()
+                        .justify_between()
+                        .flex_wrap()
+                        .gap(dp(8.))
+                        .px(dp(12.))
+                        .py(dp(8.))
+                        .rounded(radius::md())
+                        .bg(p.surface)
+                        .child(p.numeric(
+                            self.lang.count("vocab.learnedSection", v.visible.len()),
                             13.,
-                            p.ink,
-                        )
-                        .font_weight(FontWeight::MEDIUM),
-                    )
-                    .child(
-                        row()
-                            .gap(dp(8.))
-                            .child(
-                                p.button("select-terms", self.t("vocab.selectAllVisible"))
-                                    .on_press(self.click(cx, |s, _, cx| {
-                                        s.select_visible();
-                                        cx.notify();
-                                    })),
-                            )
-                            .child(
-                                p.control("delete-terms")
-                                    .named(delete_text.clone())
-                                    .h(dp(33.))
-                                    .px(dp(12.))
-                                    .min_w(dp(delete_min_w))
-                                    .bg(p.surface)
-                                    .child(
-                                        p.numeric(delete_text, 13., p.red)
-                                            .font_weight(FontWeight::MEDIUM),
-                                    )
-                                    .on_press(self.click(cx, |s, w, cx| {
-                                        s.remove_words(s.vocabulary.selected.clone(), w, cx)
-                                    })),
-                            )
-                            .child(
-                                p.button("finish", self.t("vocab.doneSelecting"))
-                                    .on_press(self.click(cx, |s, _, cx| {
-                                        s.vocabulary.selected.clear();
-                                        s.vocabulary.selecting = false;
-                                        cx.notify();
-                                    })),
-                            ),
-                    ),
-            )
-        });
-        let learned_bar = (!v.selecting && v.filter == 1 && !v.visible.is_empty()).then(|| {
-            div().pt(dp(12.)).child(
-                row()
-                    .justify_between()
-                    .gap(dp(8.))
-                    .px(dp(12.))
-                    .py(dp(8.))
-                    .rounded(radius::md())
-                    .bg(p.surface)
-                    .child(p.numeric(
-                        self.lang.count("vocab.learnedSection", v.visible.len()),
-                        13.,
-                        p.secondary,
-                    ))
-                    .child(
-                        p.button("remove-learned", self.t("vocab.removeAllLearned"))
-                            .text_color(p.red)
-                            .on_press(self.click(cx, |s, w, cx| {
-                                s.remove_words(
-                                    s.vocabulary
-                                        .visible
-                                        .iter()
-                                        .map(|&i| s.vocabulary.data.words[i].id.clone())
-                                        .collect(),
-                                    w,
-                                    cx,
-                                );
-                            })),
-                    ),
-            )
-        });
+                            p.secondary,
+                        ))
+                        .child(
+                            p.button("remove-learned", self.t("vocab.removeAllLearned"))
+                                .text_color(p.red)
+                                .when_else(
+                                    v.selecting,
+                                    |d| d.opacity(0.42).cursor_default(),
+                                    |d| {
+                                        d.on_press(self.click(cx, |s, w, cx| {
+                                            s.remove_words(
+                                                s.vocabulary
+                                                    .visible
+                                                    .iter()
+                                                    .map(|&i| s.vocabulary.data.words[i].id.clone())
+                                                    .collect(),
+                                                w,
+                                                cx,
+                                            );
+                                        }))
+                                    },
+                                ),
+                        ),
+                )
+            });
+        let selection_bar = crate::motion::Disclosure {
+            id: "vocab-selection-bar".into(),
+            body: self.vocab_selection_bar(w, cx),
+        };
         let page = col()
-            .size_full()
+            .flex_1()
+            .min_h_0()
             .gap(dp(12.))
             .child(
                 row()
@@ -926,15 +870,11 @@ impl Workspace {
                     .flex_shrink_0()
                     .child(toolbar)
                     .child(crate::motion::Disclosure {
-                        id: "vocab-selection-bar".into(),
-                        body: selection_bar,
-                    })
-                    .child(crate::motion::Disclosure {
                         id: "vocab-learned-bar".into(),
                         body: learned_bar,
                     }),
             );
-        if v.visible.is_empty() {
+        let body: AnyElement = if v.visible.is_empty() {
             if v.loading && !v.loaded && v.error.is_none() {
                 let skel_rows = crate::skeleton::fill_rows(
                     (self.size.height - 200.).max(300.),
@@ -942,108 +882,119 @@ impl Workspace {
                     6,
                     24,
                 );
-                return page.child(
-                    div()
-                        .flex_1()
-                        .min_h_0()
-                        .overflow_hidden()
-                        .pt(dp(4.))
-                        .child(crate::skeleton::card_grid_gapped(
-                            "vocab-skel",
-                            p,
-                            columns,
-                            columns * skel_rows,
-                            42.,
-                            10.,
-                            8.,
-                        )),
-                );
-            }
-            if let Some(raw) = &v.error {
-                return page.child(self.empty_failed(
-                    "vocab-failed",
-                    EmptySize::Page,
-                    ErrorScope::Vocab,
-                    raw,
-                    v.loading,
-                    self.click(cx, |s, _, cx| s.refresh_vocabulary(cx)),
-                ));
-            }
-            let first_use = v.data.words.is_empty() && query.is_empty() && v.filter == 0;
-            if first_use {
-                let mut state = self
-                    .empty_state(
-                        "vocab-first-use",
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_hidden()
+                    .pt(dp(4.))
+                    .child(crate::skeleton::card_grid_gapped(
+                        "vocab-skel",
+                        p,
+                        columns,
+                        columns * skel_rows,
+                        42.,
+                        10.,
+                        8.,
+                    ))
+                    .into_any_element()
+            } else {
+                let state = if let Some(raw) = &v.error {
+                    self.empty_failed(
+                        "vocab-failed",
                         EmptySize::Page,
-                        EmptyKind::FirstUse,
-                        self.t("emptyStates.firstUse.vocabTitle"),
+                        ErrorScope::Vocab,
+                        raw,
+                        v.loading,
+                        self.click(cx, |s, _, cx| s.refresh_vocabulary(cx)),
                     )
-                    .description(self.t("emptyStates.firstUse.vocabDesc"))
-                    .wireframe(Wireframe::VocabGrid)
-                    .primary(EmptyAction::new(
-                        "add-first",
-                        self.t("emptyStates.firstUse.vocabAdd"),
-                        self.click(cx, |s, w, cx| s.add_word(w, cx)),
-                    ));
-                if !v.data.official.is_empty() {
-                    state = state.secondary(EmptyAction::new(
-                        "import-preset-first",
-                        self.t("emptyStates.firstUse.vocabPreset"),
-                        self.click(cx, |s, w, cx| s.import_words(w, cx)),
-                    ));
-                }
-                return page.child(state);
+                } else if v.data.words.is_empty() && query.is_empty() && v.filter == 0 {
+                    let mut state = self
+                        .empty_state(
+                            "vocab-first-use",
+                            EmptySize::Page,
+                            EmptyKind::FirstUse,
+                            self.t("emptyStates.firstUse.vocabTitle"),
+                        )
+                        .description(self.t("emptyStates.firstUse.vocabDesc"))
+                        .wireframe(Wireframe::VocabGrid)
+                        .primary(EmptyAction::new(
+                            "add-first",
+                            self.t("emptyStates.firstUse.vocabAdd"),
+                            self.click(cx, |s, w, cx| s.add_word(w, cx)),
+                        ));
+                    if !v.data.official.is_empty() {
+                        state = state.secondary(EmptyAction::new(
+                            "import-preset-first",
+                            self.t("emptyStates.firstUse.vocabPreset"),
+                            self.click(cx, |s, w, cx| s.import_words(w, cx)),
+                        ));
+                    }
+                    state
+                } else {
+                    let title = if !query.is_empty() {
+                        self.lang.fmt(
+                            "emptyStates.noResults.vocabSearchTitle",
+                            &[("query", query.clone())],
+                        )
+                    } else {
+                        self.t("emptyStates.noResults.vocabFilterTitle")
+                    };
+                    let primary_label = self.t(if !query.is_empty() {
+                        "emptyStates.clearSearch"
+                    } else {
+                        "emptyStates.clearFilters"
+                    });
+                    let has_both = !query.is_empty() && v.filter != 0;
+                    let mut state = self
+                        .empty_state(
+                            "vocab-no-results",
+                            EmptySize::Page,
+                            EmptyKind::NoResults,
+                            title,
+                        )
+                        .description(self.t("emptyStates.noResults.vocabDesc"))
+                        .wireframe(Wireframe::NoResults)
+                        .primary(EmptyAction::new(
+                            "clear-vocab-filter",
+                            primary_label,
+                            self.click(cx, move |s, _, cx| {
+                                if has_both {
+                                    s.reset_input("search");
+                                } else {
+                                    s.vocabulary.filter = 0;
+                                    s.reset_input("search");
+                                }
+                                cx.notify();
+                            }),
+                        ));
+                    if has_both {
+                        state = state.secondary(EmptyAction::new(
+                            "show-all-vocab",
+                            self.t("emptyStates.showAll"),
+                            self.click(cx, |s, _, cx| {
+                                s.vocabulary.filter = 0;
+                                s.reset_input("search");
+                                cx.notify();
+                            }),
+                        ));
+                    }
+                    state
+                };
+                col()
+                    .id("vocab-empty-scroll")
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .child(state)
+                    .into_any_element()
             }
-            let title = if !query.is_empty() {
-                self.lang.fmt(
-                    "emptyStates.noResults.vocabSearchTitle",
-                    &[("query", query.clone())],
-                )
-            } else {
-                self.t("emptyStates.noResults.vocabFilterTitle")
-            };
-            let primary_label = self.t(if !query.is_empty() {
-                "emptyStates.clearSearch"
-            } else {
-                "emptyStates.clearFilters"
-            });
-            let has_both = !query.is_empty() && v.filter != 0;
-            let mut state = self
-                .empty_state("vocab-no-results", EmptySize::Page, EmptyKind::NoResults, title)
-                .description(self.t("emptyStates.noResults.vocabDesc"))
-                .wireframe(Wireframe::NoResults)
-                .primary(EmptyAction::new(
-                    "clear-vocab-filter",
-                    primary_label,
-                    self.click(cx, move |s, _, cx| {
-                        if has_both {
-                            s.reset_input("search");
-                        } else {
-                            s.vocabulary.filter = 0;
-                            s.reset_input("search");
-                        }
-                        cx.notify();
-                    }),
-                ));
-            if has_both {
-                state = state.secondary(EmptyAction::new(
-                    "show-all-vocab",
-                    self.t("emptyStates.showAll"),
-                    self.click(cx, |s, _, cx| {
-                        s.vocabulary.filter = 0;
-                        s.reset_input("search");
-                        cx.notify();
-                    }),
-                ));
-            }
-            return page.child(state);
-        }
-        let row_count = v.visible.len().div_ceil(columns);
-        page.child(
+        } else {
+            let row_count = v.visible.len().div_ceil(columns);
             col()
                 .hover_group("vocab-grid")
                 .flex_1()
                 .min_h_0()
+                .overflow_hidden()
                 .child(
                     uniform_list(
                         "words",
@@ -1076,8 +1027,13 @@ impl Workspace {
                     .track_scroll(v.scroll.clone())
                     .flex_1()
                     .min_h_0(),
-                ),
-        )
+                )
+                .into_any_element()
+        };
+        col()
+            .size_full()
+            .child(page.child(body))
+            .child(selection_bar)
     }
     fn select_visible(&mut self) {
         let v = &mut self.vocabulary;

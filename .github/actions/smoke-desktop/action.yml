@@ -184,6 +184,39 @@ runs:
         wait "$app"
         if grep -Eq 'panicked at' /tmp/openless-native-zh.log; then exit 1; fi
         SH
+    - name: Verify Dictionary selection and sidebar bell on an isolated Linux desktop
+      if: runner.os == 'Linux' && runner.environment == 'github-hosted'
+      shell: bash
+      run: |
+        set -euo pipefail
+        sandbox=$(mktemp -d)
+        trap 'rm -rf -- "$sandbox"' EXIT
+        env -i HOME="$sandbox" XDG_RUNTIME_DIR="$sandbox" OPENLESS_DATA_DIR="$sandbox/profile" \
+          PATH="/usr/bin:$PATH" LANG=C.UTF-8 RUNNER_ENVIRONMENT="$RUNNER_ENVIRONMENT" \
+          timeout 90 dbus-run-session -- xvfb-run -a -s "-screen 0 1440x990x24" \
+          bash -euo pipefail -s -- "$PWD/platforms/linux/scripts" "$RUNNER_TEMP" <<'SESSION'
+        cd "$HOME"
+        source "$1/x11-fixture-windows.sh"
+        checker="$1/check-dictionary-surface.py"
+        python3 "$checker" seed
+        gdbus call --session --dest org.a11y.Bus --object-path /org/a11y/bus \
+          --method org.freedesktop.DBus.Properties.Set org.a11y.Status IsEnabled '<true>'
+        openbox >/dev/null 2>&1 &
+        xcompmgr -n >/dev/null 2>&1 &
+        pulseaudio --start --exit-idle-time=60
+        "$2/installed/usr/bin/openless" >app.log 2>&1 &
+        app=$!
+        trap 'kill "$app" 2>/dev/null || true; tail -60 app.log' EXIT
+        window=$(mapped_client OpenLess 30)
+        xdotool windowactivate --sync "$window"
+        python3 "$1/check-history-surface.py" "$app" ready
+        python3 "$checker" "$app" "$window" "$2"
+        "$2/installed/usr/bin/openless" ctl quit
+        wait "$app"
+        trap - EXIT
+        pulseaudio --kill
+        if grep -q "panicked at" app.log; then exit 1; fi
+        SESSION
     - name: Exercise the Wayland layer in a headless compositor
       if: runner.os == 'Linux'
       shell: bash
