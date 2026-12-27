@@ -25,6 +25,15 @@ class ImeNativeCandidateDisplayTest {
     private fun row(id: String, text: String, end: Int? = null) = JSONObject()
         .put("id", id).put("text", text).also { if (end != null) it.put("consume_end", end) }
 
+    @Test fun inferredSplitDoesNotOverrideFullyConsumedSupplementaryLeader() {
+        val first = row("1", "𰻝", 5)
+        val word = row("2", "变革", 5)
+        assertSame(first, ImeChineseCandidateOrder.nativeMenu("biang", listOf(first, word)).first())
+        assertSame(word, ImeChineseCandidateOrder.nativeMenu("biang", listOf(row("3", "𰻝", 4), word)).first())
+        val split = row("4", "比昂", 6)
+        assertSame(split, ImeChineseCandidateOrder.nativeMenu("bi'ang", listOf(row("5", "𰻝", 6), split)).first())
+    }
+
     @Test fun completeTwoSyllablesPrecedeExtraCompletionWithOriginalObjects() {
         val rows = listOf(row("91", "你好啊", 5), row("17", "你好", 5), row("4", "拟好", 5), row("8", "你", 2))
         val ordered = ImeChineseCandidateOrder.nativeSpelling("nihao", rows)
@@ -38,6 +47,8 @@ class ImeNativeCandidateDisplayTest {
         val mixed = row("5", "你哈on", 6)
         assertEquals(keep, ImeChineseCandidateOrder.nativeMenu("nihaon", keep + mixed))
         assertEquals(listOf(mixed), ImeChineseCandidateOrder.nativeMenu("nihaon", listOf(mixed)))
+        val rare = row("8", "𰻝", 5)
+        assertEquals(listOf(rare), ImeChineseCandidateOrder.nativeMenu("biangon", listOf(rare, row("9", "𰻝on", 7))))
         val first = row("6", "d", 1)
         assertEquals(listOf(first), ImeChineseCandidateOrder.nativeMenu("d'", listOf(first, row("7", "d", 2))))
     }

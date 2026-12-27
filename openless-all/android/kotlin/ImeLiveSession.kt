@@ -2119,7 +2119,8 @@ class ImeLiveSession(
         fun publish(rime: List<String>) {
             val merged = englishRows?.withSupplement(rime)
                 ?: RimePrediction.next(before, actor, rime, personal)
-            lastRows = merged.map { ImeLiveRow("prediction", it, version) }
+            val visible = if (traditional && !english) RimePrediction.traditionalRows(merged, native) else merged
+            lastRows = visible.map { ImeLiveRow("prediction", it, version) }
             render(raw,lastRows,if(lastRows.isEmpty()) "事务输入就绪" else "下一词建议", event)
         }
         publish(emptyList())

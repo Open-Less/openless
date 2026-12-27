@@ -193,7 +193,8 @@ class ImeLiveRimeDecoder(context: Context, private val pinyin: Boolean = true, p
                 val layers = ImeModelLayers.read(app.imeOptions())
                 if (layers.l2 || layers.l3) initialize(app)
                 result.complete(layers.predict(RimePrediction.append("", before)) { prefix ->
-                    val values = request("predict", "", prefix).optJSONArray("candidates")
+                    val key = RimePrediction.lookupKey(prefix, OpenLessNative::nativeImeActorLiveCall)
+                    val values = request("predict", "", key).optJSONArray("candidates")
                     RimePrediction.nativeRows(values)
                 })
             } catch(_:Exception){result.complete(emptyList())}

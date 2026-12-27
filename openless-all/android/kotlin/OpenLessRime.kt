@@ -84,12 +84,7 @@ internal object OpenLessRime {
         try {
             repeat(3) {
                 if (!ready) {
-                    if (selected != shared.absolutePath &&
-                        (!selected.startsWith(shared.absolutePath + "/public-updates-v1/") ||
-                            (assetMarker in files && !File(selected, assetMarker).isFile) ||
-                            !File(selected, "predict.db").isFile)) {
-                        selected = shared.absolutePath
-                    }
+                    selected = ImeDictionarySnapshot.select(shared, selected, assetMarker.takeIf { it in files })
                     if (selected == shared.absolutePath) {
                         seedPrebuiltArtifacts(context, profileDir, bundledAssetsVersion, maxSourceMtime)
                     }

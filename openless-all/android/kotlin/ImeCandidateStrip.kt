@@ -201,6 +201,7 @@ internal class ImeCandidateStrip(
         setRetryablePagination(loader?.let { { _: () -> Unit -> it() } }, source)
 
     fun setRetryablePagination(loader: ((() -> Unit) -> Unit)?, source: Any?, expandedOnly: Boolean = false) {
+        val newlyAvailable = loadMore == null && loader != null && paginationSource == source
         loadMore = null
         expandedPageOnly = expandedOnly
         if (paginationSource != source) {
@@ -214,6 +215,11 @@ internal class ImeCandidateStrip(
         pageRequest = null
         // A new continuation can arrive with an otherwise identical empty frame.
         if (items.isEmpty()) applyInteractiveStates()
+        // An unchanged frame skips layout. A short grid then has no scroll
+        // event to discover a continuation that arrived after the first paint.
+        else if (newlyAvailable && (isExpanded || scroll.scrollX > 0)) post {
+            if (paginationSource == source && loadMore === loader && (isExpanded || scroll.scrollX > 0)) loadNearEnd()
+        }
     }
 
     private val canContinueEmpty get() = items.isEmpty() && expandedPageOnly &&
@@ -222,7 +228,10 @@ internal class ImeCandidateStrip(
     private fun loadNearEnd(force: Boolean = false) {
         // A new composition may already be in the mailbox while geometry still
         // belongs to the old (possibly empty) row. Never paginate that geometry.
-        if (!isExpanded && (displayLease.active || expandedPageOnly)) return
+        if (!isExpanded && displayLease.active) return
+        // Decoder-backed pages are expensive: don't request one on initial
+        // layout, but a scrolled strip needs the same tail as the open grid.
+        if (!isExpanded && expandedPageOnly && !force && scroll.scrollX <= 0) return
         if (renderPending || !activeSurfaceShown || isBlocked || interactionDisabled || pageRequest != null || items.isEmpty()) return
         val nearEnd = if (isExpanded) {
             expandedScroll.height > 0 && window.height - expandedScroll.scrollY - expandedScroll.height <= maxOf(dp(120), expandedScroll.height)

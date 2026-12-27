@@ -307,6 +307,70 @@ class ImeCandidateRaceTest {
         owner.close()
     }
 
+    @Test fun eightRowsContinueOnHorizontalScrollWithoutEagerDecode() {
+        val owner = Robolectric.buildActivity(android.app.Activity::class.java).setup()
+        try {
+            val strip = ImeCandidateStrip(owner.get(), ImePalette.resolve(false), false)
+            owner.get().setContentView(strip)
+            strip.composing = true
+            val items = List(8) { ImeCandidateStrip.Item("时间候选词第${it}项", {}) }
+            var requests = 0
+            strip.setRetryablePagination({ requests++ }, "shijian", expandedOnly = true)
+            strip.submit(items, "shijian", composition = "shijian", displayFrame = true)
+            layout(strip); layout(strip); drain()
+            assertEquals(0, requests)
+            val scroll = strip.findViewWithTag<ImeFractionalScrollView>("ime-candidate-horizontal-scroll")
+            scroll.scrollTo(100000, 0); drain()
+            assertTrue(scroll.scrollX > 0)
+            assertEquals(1, requests)
+            scroll.scrollBy(-1, 0); scroll.scrollBy(1, 0); drain()
+            assertEquals(1, requests)
+            strip.setRetryablePagination(null, "shijian")
+            strip.submit(items + ImeCandidateStrip.Item("实践", {}), "shijian", composition = "shijian", displayFrame = true)
+            layout(strip); layout(strip); drain()
+            scroll.scrollTo(100000, 0); drain()
+            assertEquals("实践", strip.findViewWithTag<TextView>("ime-cand-8").text.toString())
+            assertEquals(1, requests)
+        } finally { owner.close() }
+    }
+
+    @Test fun expandedEightRowsAcceptLateContinuationWithoutScrolling() {
+        val owner = Robolectric.buildActivity(android.app.Activity::class.java).setup()
+        try {
+            val host = FrameLayout(owner.get())
+            owner.get().setContentView(host)
+            val strip = ImeCandidateStrip(owner.get(), ImePalette.resolve(false), false)
+            host.addView(strip, 1080, 100)
+            val expanded = strip.expandedView
+            host.addView(expanded, 1080, 720)
+            fun settle() {
+                host.measure(View.MeasureSpec.makeMeasureSpec(1080, View.MeasureSpec.EXACTLY),
+                    View.MeasureSpec.makeMeasureSpec(960, View.MeasureSpec.EXACTLY))
+                host.layout(0, 0, 1080, 960)
+                shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(64))
+            }
+            strip.composing = true
+            val items = listOf("是", "时", "市", "事", "十", "使", "式", "试").map { ImeCandidateStrip.Item(it, {}) }
+            strip.setRetryablePagination(null, "shi")
+            strip.submit(items, "shi", composition = "shi", displayFrame = true)
+            settle(); strip.setExpanded(true); settle(); settle()
+            assertNotNull(expanded.findViewWithTag<View>("ime-cand-expanded-7"))
+            var requests = 0
+            strip.setRetryablePagination({ requests++ }, "shi", expandedOnly = true)
+            strip.submit(items, "shi", composition = "shi", displayFrame = true)
+            settle(); settle()
+            assertEquals(1, requests)
+            var picked = 0
+            strip.setRetryablePagination(null, "shi")
+            strip.submit(items + ImeCandidateStrip.Item("师", { picked++ }), "shi", composition = "shi", displayFrame = true)
+            settle(); settle()
+            val ninth = expanded.findViewWithTag<TextView>("ime-cand-expanded-8")
+            assertEquals("师", ninth.text.toString())
+            ninth.performClick()
+            assertEquals(1, picked)
+        } finally { owner.close() }
+    }
+
     @Test fun finitePageUsesRealChildrenAcrossRepeatedHorizontalAndExpansionLayouts() {
         val strip = ImeCandidateStrip(context, ImePalette.resolve(false), false)
         val items = List(12) { index -> ImeCandidateStrip.Item("shijian候选$index", {}) }

@@ -5,6 +5,18 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class RimePredictionTest {
+    @Test fun countrySuffixKeepsPersonButNotUnrelatedSingles() {
+        for (key in listOf("中国", "中國")) {
+            val before = "我来自$key"
+            assertEquals(key, RimePrediction.contextKey(before))
+            val rows = RimePrediction.next(before, listOf("啊"), listOf("人", "企业", "人", "区", "啊"))
+            assertEquals(listOf("人"), rows.filter { it.length == 1 })
+            assertTrue(ImeChineseCandidateOrder.isStrictByLength(rows))
+            assertTrue("人" !in RimePrediction.next("$before。", emptyList(), emptyList()))
+        }
+        assertTrue("人" !in RimePrediction.next("测试", emptyList(), listOf("人")))
+    }
+
     @Test fun localFallbackKeepsMeaningfulSingleCharactersAndHonorsBoundaries() {
         assertEquals(listOf("再说", "联系", "见"), RimePrediction.next("那就回头", emptyList(), emptyList()))
         assertEquals("有空吗", RimePrediction.next("今天", emptyList(), emptyList()).first())

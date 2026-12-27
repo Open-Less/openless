@@ -87,7 +87,7 @@ internal object ImeChineseCandidateOrder {
             val text = row.optString("text")
             val tail = text.takeLastWhile { it in 'a'..'z' }
             tail.length >= 2 && tail.length < text.length && raw.endsWith(tail) &&
-                text.dropLast(tail.length).all(::isPinyinHan) && row.optInt("consume_end", -1) == raw.length
+                isChineseCandidate(text.dropLast(tail.length)) && row.optInt("consume_end", -1) == raw.length
         }
         // A trailing n can decode as a standalone interjection. Prefer the
         // matching phrase only if the actor explicitly leaves that n pending.
@@ -118,7 +118,16 @@ internal object ImeChineseCandidateOrder {
         fun complete(row: org.json.JSONObject) = row.optInt("consume_end", -1) == raw.length &&
             hanCount(row.getString("text")) == budget
         if (han.none(::complete)) return rows
-        val ranked = (han.filter(::complete) + han.filterNot(::complete)).toMutableList()
+        // An inferred split can overcount dictionary-only readings. Keep the
+        // actor's full supplementary Han leader, but honor explicit separators.
+        val leader = rows.firstOrNull()?.takeIf { row ->
+            val text = row.optString("text")
+            val count = hanCount(text)
+            runs.size == 1 && row.optInt("consume_end", -1) == raw.length &&
+                count in 1 until budget && text.length > count
+        }
+        val (full, other) = han.partition(::complete)
+        val ranked = (listOfNotNull(leader) + full + other.filterNot { it === leader }).toMutableList()
         // Keep the top five and non-Han slots. Restore one first-syllable
         // choice from the actor's original list, never a new grant.
         if (rows.size > 6 && rows.take(6).all { isChineseCandidate(it.optString("text")) }) {

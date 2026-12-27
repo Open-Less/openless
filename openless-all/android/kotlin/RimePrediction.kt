@@ -2,6 +2,7 @@ package com.openless.app
 
 internal object RimePrediction {
     private const val CONTEXT_LENGTH = 8
+    private val chinaContinuations = listOf("人民", "银行", "移动", "经济", "人")
     private val common = mapOf(
         "你好" to listOf("请问", "世界", "很高兴认识你", "有什么事"),
         "大家好" to listOf("我是", "今天", "欢迎"), "早上" to listOf("好", "起来", "出发"),
@@ -23,7 +24,7 @@ internal object RimePrediction {
         "项目" to listOf("进度", "经理", "计划"), "解决" to listOf("问题", "方案", "办法"),
         "注意" to listOf("安全", "休息", "身体"), "生日" to listOf("快乐", "礼物"),
         "新年" to listOf("快乐", "好"), "祝你" to listOf("生日快乐", "工作顺利", "一路顺风"),
-        "中国" to listOf("人民", "银行", "移动", "经济"), "北京" to listOf("时间", "大学", "市"),
+        "中国" to chinaContinuations, "中國" to chinaContinuations, "北京" to listOf("时间", "大学", "市"),
         "人工" to listOf("智能", "客服"), "输入" to listOf("法", "内容", "文字")
     )
     private val han = Regex("[一-鿿]{1,8}")
@@ -190,6 +191,32 @@ internal object RimePrediction {
 
     private fun paddingFill(text: String, local: List<String>): Boolean =
         text.length == 1 && text !in local && text in bareGrammarFillers
+
+    fun traditionalRows(rows: List<String>, call: (String, String, String) -> String): List<String> {
+        if (rows.isEmpty() || rows.size > 16) return rows
+        return try {
+            val reply = org.json.JSONObject(call("prediction_traditional", "", org.json.JSONArray(rows).toString()))
+            val values = reply.optJSONArray("rows") ?: return rows
+            if (reply.opt("ok") != true || values.length() != rows.size) return rows
+            rows.indices.map { i ->
+                val text = values.opt(i) as? String ?: return rows
+                if (text.isBlank() || text.codePointCount(0, text.length) > 128) return rows
+                text
+            }.distinct()
+        } catch (_: Exception) { rows } catch (_: LinkageError) { rows }
+    }
+
+    // The model uses simplified keys. Keep the original editor and learning context intact.
+    fun lookupKey(before: String, call: (String, String, String) -> String): String {
+        val key = append("", before)
+        if (key.none { it in '\u3400'..'\u9fff' }) return key
+        return try {
+            val reply = org.json.JSONObject(call("prediction_key", "", key))
+            val converted = reply.opt("key") as? String ?: return key
+            if (reply.opt("ok") == true && converted.isNotEmpty() &&
+                converted.codePointCount(0, converted.length) <= CONTEXT_LENGTH) converted else key
+        } catch (_: Exception) { key } catch (_: LinkageError) { key }
+    }
 
     fun append(context: String, committed: String): String {
         val text = context + committed
