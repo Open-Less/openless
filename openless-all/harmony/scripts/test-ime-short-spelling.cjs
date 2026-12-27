@@ -22,7 +22,13 @@ const {ImeLiveController} = load('imeactor/ImeLiveController.ts', {
 let dictionary = [...Array(16).fill('两个'), '李'];
 const {HarmonyImeLiveDecoder} = load('imeactor/HarmonyImeLiveDecoder.ets', {
   '../inputmethod/NativePinyin': native, '../inputmethod/PinyinSyllables': syllables,
-  '../inputmethod/RimeClient': {}, './ImeLocalContacts': load('imeactor/ImeLocalContacts.ts'),
+  '../inputmethod/RimeClient': {
+    initializeRime: async () => {},
+    rimeRequest: async (op, session, prefix) => {
+      assert.deepEqual([op, session, prefix], ['predict', '', '𠀀一二三今天天气']);
+      return { candidates: [...Array(16).fill('预报'), ...Array.from({length: 17}, (_, i) => `变化${i}`)] };
+    }
+  }, './ImeLocalContacts': load('imeactor/ImeLocalContacts.ts'),
   './HarmonyContactNames': {HarmonyContactNames: {names: () => ['李明']}},
   'libopenless_harmony.so': {default: {imeCandidateDispatchJson: async (_, frame) =>
     response('2', dictionary, JSON.parse(frame).command.request.raw.length)}}
@@ -34,10 +40,18 @@ function response(request, words, end = 1) {
 }
 async function test() {
   const decoder = new HarmonyImeLiveDecoder({}, true, 'full', 'assets');
+  const predictor = new ImeLiveController(async () => '', {}, async () => [], () => {}, () => {});
+  predictor.capture = async () => ({before: '前文𠀀一二三今天天气'});
+  predictor.predictor = before => decoder.predict(before);
+  let predictionRows;
+  predictor.command = async body => { predictionRows = body.dictionary.map(row => row.next); return {events: []}; };
+  await predictor.predict();
+  assert.deepEqual(predictionRows, ['预报', ...Array.from({length: 15}, (_, i) => `变化${i}`)]);
   decoder.candidateHandle = 'test';
-  assert.deepEqual(await decoder.decode('l'), ['李']); // Filter before the 16-slot cut and contact expansion.
-  dictionary = ['了吧', '冷静', '两个', '了解', '利用'];
   const fallback = ['了','来','里','两','老','啦'];
+  // Common initials supplement the native page without dropping the uncommon 17th row.
+  assert.deepEqual(await decoder.decode('l'), [...fallback, '李']);
+  dictionary = ['了吧', '冷静', '两个', '了解', '利用'];
   assert.deepEqual(await decoder.decode('l'), fallback);
   for (const raw of ['', 'i', 'u', 'v', "'", 'll']) assert.deepEqual(native.initialWords(raw), []);
   const old = new native.NativePinyin('native:2', async frame => response(JSON.parse(frame).request, dictionary), false, syllables.pinyinComplete);
@@ -46,8 +60,8 @@ async function test() {
   assert.equal((await old.request('ack')).input, '');
   const ime = new native.NativePinyin('native:1', async frame => response(JSON.parse(frame).request, ['两个', '里', '𠮷']), false, syllables.pinyinComplete);
   const state = await ime.request('key', '108');
-  assert.deepEqual(state.candidates, ['里', '𠮷']);
-  assert.equal((await ime.request('select_absolute', `1@${state.revision}`)).commit, '𠮷');
+  assert.deepEqual(state.candidates, ['里', '了', '来', '两', '老', '啦', '𠮷']);
+  assert.equal((await ime.request('select_absolute', `6@${state.revision}`)).commit, '𠮷');
   await ime.request('ack');
   await ime.request('key', '108');
   assert.equal((await ime.request('key', '32')).commit, '里');
@@ -92,7 +106,7 @@ async function test() {
     assert.deepEqual(all.map(r => r.text), [first, ...rest]);
     assert.ok(all.every(r => r.consume_end === key.length));
   }
-  for (const [raw, first, words] of [['li','里',['㰀','丽','例','俐']], ['lin','林',['临','亃','僯']],
+  for (const [raw, first, words] of [['li','里',['㰀','丽','例','俐']], ['lin','临',['临','亃','僯']], ['lin','林',['亃','临','僯']],
     ['ling','令',['㥄','令','伶','凌']], ['shi','是',['䏡','世','乨']]]) {
     dictionary = words;
     const ordered = await decoder.decode(raw);
@@ -104,7 +118,8 @@ async function test() {
   assert.equal((await publish('nh', dictionary))[0], '你好');
   controller.space(); await controller.tail;
   assert.equal(chosen.candidate, '77');
-  assert.deepEqual(await publish('zg', ['中国','主管','整个','最高','职工','资格','这个']), ['中国','主管','整个','最高','职工','资格']);
+  assert.deepEqual(await publish('zg', ['中国','主管','整个','最高','职工','这个','资格']), ['中国','主管','整个','最高','职工','这个']);
+  assert.deepEqual(await publish('zg', ['中国','主管','整个','最高','职工','资格','这个']), ['这个','中国','主管','整个','最高','职工']);
   assert.deepEqual(await publish("xi'an", ['西安','先']), ['西安','先']);
   assert.deepEqual(await publish('nih', ['你还','你好']), ['你还','你好']);
   dictionary = ['冷']; // partial native row consumes l, not li

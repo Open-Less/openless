@@ -67,7 +67,8 @@ export class HarmonyImeLiveDecoder {
       await initializeRime(this.context.filesDir, this.context.resourceManager, 'rime-user', this.context.cacheDir);
       if (this.closed) return [];
       const result = await rimeRequest('predict', '', Array.from(before).slice(-8).join(''));
-      return result.candidates.filter((text: string): boolean => text.length > 0).slice(0, 16);
+      // Keep the native page intact until the controller validates and caps distinct rows.
+      return this.closed ? [] : result.candidates.slice(0, 32);
     } catch (_) { return []; }
   }
 
