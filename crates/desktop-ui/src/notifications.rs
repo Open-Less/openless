@@ -267,6 +267,73 @@ fn evict_index(items: &[NotificationItem]) -> Option<usize> {
         .or(Some(items.len() - 1))
 }
 
+const INBOX_LIST_MIN_H_DP: f32 = 120.0;
+const INBOX_LIST_BASE_MAX_H_DP: f32 = 410.0;
+const INBOX_LIST_TALL_MAX_H_DP: f32 = 580.0;
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct BadgeVisual {
+    icon: &'static str,
+    bg: Hsla,
+    fg: Hsla,
+}
+
+fn badge_visual(
+    p: Palette,
+    kind: NotifKind,
+    custom_icon: Option<&'static str>,
+    read: bool,
+    has_failure: bool,
+) -> BadgeVisual {
+    let icon = custom_icon.unwrap_or_else(|| kind.default_icon());
+    if read && !has_failure {
+        let (icon, fg) = match kind {
+            NotifKind::Error => (icon, rgb(if p.dark { 0xd98a8f } else { 0xa64a50 }).into()),
+            NotifKind::Warning | NotifKind::Security => {
+                (icon, rgb(if p.dark { 0xcfa55b } else { 0x9a6324 }).into())
+            }
+            NotifKind::Info | NotifKind::Success | NotifKind::Update | NotifKind::Sync => {
+                ("check", p.muted)
+            }
+        };
+        return BadgeVisual { icon, bg: p.surface, fg };
+    }
+    let amber = Hsla::from(rgb(if p.dark { 0xfbbf24 } else { 0xd97706 }));
+    let (bg, fg) = match kind {
+        NotifKind::Success => (p.green.opacity(if p.dark { 0.18 } else { 0.12 }), p.green),
+        NotifKind::Error => (p.red.opacity(if p.dark { 0.18 } else { 0.12 }), p.red),
+        NotifKind::Warning | NotifKind::Security => {
+            (amber.opacity(if p.dark { 0.18 } else { 0.14 }), amber)
+        }
+        NotifKind::Info | NotifKind::Update | NotifKind::Sync => (p.subtle, p.accent()),
+    };
+    BadgeVisual {
+        icon,
+        bg,
+        fg,
+    }
+}
+
+fn feedback_fg(p: Palette, status: ActionCopyStatus) -> Hsla {
+    match status {
+        ActionCopyStatus::Copied if p.dark => p.green,
+        ActionCopyStatus::Copied => Hsla::from(rgb(0x357647)),
+        ActionCopyStatus::Failed if p.dark => p.red,
+        ActionCopyStatus::Failed => Hsla::from(rgb(0xc92d36)),
+    }
+}
+
+fn highlighted_action_status(
+    is_recovery: bool,
+    active: Option<(usize, ActionCopyStatus)>,
+    action_idx: usize,
+) -> Option<ActionCopyStatus> {
+    if !is_recovery {
+        return None;
+    }
+    active.and_then(|(idx, status)| (idx == action_idx).then_some(status))
+}
+
 pub(crate) fn inbox_placement(
     vw_dp: f32,
     vh_dp: f32,
@@ -288,7 +355,9 @@ pub(crate) fn inbox_placement(
         (margin, below_top, width)
     };
     let chrome_h = 24.0 + 36.0 + if has_decision { 28.0 } else { 0.0 };
-    let list_max_h = (vh_dp - top_dp - margin - chrome_h).clamp(120.0, 410.0);
+    let available_h = (vh_dp - top_dp - margin - chrome_h).max(INBOX_LIST_MIN_H_DP);
+    let cap_h = (vh_dp * 0.70).clamp(INBOX_LIST_BASE_MAX_H_DP, INBOX_LIST_TALL_MAX_H_DP);
+    let list_max_h = available_h.min(cap_h);
     (left_dp, top_dp, panel_w, list_max_h)
 }
 
@@ -840,31 +909,14 @@ impl NotificationOverlay {
         read: bool,
         has_failure: bool,
     ) -> Div {
-        if read && !has_failure {
-            return row()
-                .size(dp(32.))
-                .flex_shrink_0()
-                .justify_center()
-                .rounded(radius::inner(radius::CARD_SM, 12.))
-                .bg(p.surface)
-                .child(icon("check", 16., p.muted));
-        }
-        let amber = Hsla::from(rgb(if p.dark { 0xfbbf24 } else { 0xd97706 }));
-        let (bg, fg) = match kind {
-            NotifKind::Success => (p.green.opacity(if p.dark { 0.18 } else { 0.12 }), p.green),
-            NotifKind::Error => (p.red.opacity(if p.dark { 0.18 } else { 0.12 }), p.red),
-            NotifKind::Warning | NotifKind::Security => {
-                (amber.opacity(if p.dark { 0.18 } else { 0.14 }), amber)
-            }
-            NotifKind::Info | NotifKind::Update | NotifKind::Sync => (p.subtle, p.accent()),
-        };
+        let visual = badge_visual(p, kind, custom_icon, read, has_failure);
         row()
             .size(dp(32.))
             .flex_shrink_0()
             .justify_center()
             .rounded(radius::inner(radius::CARD_SM, 12.))
-            .bg(bg)
-            .child(icon(custom_icon.unwrap_or_else(|| kind.default_icon()), 16., fg))
+            .bg(visual.bg)
+            .child(icon(visual.icon, 16., visual.fg))
     }
 
     fn render_card_body(
@@ -887,6 +939,7 @@ impl NotificationOverlay {
         let is_read = in_inbox && item.read;
         let is_recovery = item.spec.keep_on_action;
         let has_failure = is_recovery && item.action_feedback.has_failure();
+        let active_feedback = is_recovery.then(|| item.action_feedback.active()).flatten();
         let title_color = if is_read { p.secondary } else { p.ink };
         let body_color = if is_read { p.muted } else { p.secondary };
         // Order buttons so the primary action is ALWAYS last (bottom-right), per 4B.
@@ -961,46 +1014,50 @@ impl NotificationOverlay {
                             } else {
                                 ("notif-act", id * 4 + act_idx as u64).into()
                             };
-                            let status = is_recovery
-                                .then(|| item.action_feedback.status(act_idx))
-                                .flatten();
+                            let status =
+                                highlighted_action_status(is_recovery, active_feedback, act_idx);
                             let btn = if act.danger {
                                 p.solid(btn_id, p.red)
                                     .named(act.label.clone())
                                     .px(dp(12.))
                                     .h(dp(32.))
                                     .rounded(radius::inner(radius::CARD_SM, 12.))
+                                    .when(is_recovery, |b| {
+                                        let border = status
+                                            .map(|st| feedback_fg(p, st))
+                                            .unwrap_or_else(transparent_black);
+                                        b.border_1().border_color(border)
+                                    })
                                     .child(act.label.clone())
                             } else if act.primary {
                                 p.primary(btn_id, act.label.clone())
                                     .h(dp(32.))
                                     .px(dp(12.))
                                     .rounded(radius::inner(radius::CARD_SM, 12.))
+                                    .when(is_recovery, |b| {
+                                        let border = status
+                                            .map(|st| feedback_fg(p, st))
+                                            .unwrap_or_else(transparent_black);
+                                        b.border_1().border_color(border)
+                                    })
                             } else {
                                 let base = p
                                     .button(btn_id, act.label.clone())
                                     .h(dp(32.))
                                     .px(dp(12.))
-                                    .rounded(radius::inner(radius::CARD_SM, 12.));
+                                    .rounded(radius::inner(radius::CARD_SM, 12.))
+                                    .bg(p.bg)
+                                    .border_1()
+                                    .border_color(p.line_strong());
                                 match status {
-                                    Some(ActionCopyStatus::Copied) => {
-                                        base.bg(p.green.opacity(if p.dark { 0.14 } else { 0.08 }))
-                                    }
-                                    Some(ActionCopyStatus::Failed) => {
-                                        base.bg(p.red.opacity(if p.dark { 0.14 } else { 0.08 }))
-                                    }
+                                    Some(st @ ActionCopyStatus::Copied) => base
+                                        .bg(p.green.opacity(if p.dark { 0.14 } else { 0.08 }))
+                                        .border_color(feedback_fg(p, st)),
+                                    Some(st @ ActionCopyStatus::Failed) => base
+                                        .bg(p.red.opacity(if p.dark { 0.14 } else { 0.08 }))
+                                        .border_color(feedback_fg(p, st)),
                                     None => base,
                                 }
-                            };
-                            let btn = if is_recovery {
-                                let border = match status {
-                                    Some(ActionCopyStatus::Copied) => p.green,
-                                    Some(ActionCopyStatus::Failed) => p.red,
-                                    None => transparent_black(),
-                                };
-                                btn.border_1().border_color(border)
-                            } else {
-                                btn
                             };
                             if interactive && act.callback.is_some() {
                                 btn.on_press(cx.listener(move |s, _, w, cx| {
@@ -1018,9 +1075,7 @@ impl NotificationOverlay {
                 )
             })
             .when(is_recovery, |d| {
-                let feedback = item
-                    .action_feedback
-                    .active()
+                let feedback = active_feedback
                     .and_then(|(idx, status)| item.spec.actions.get(idx).map(|act| (act, status)));
                 d.child(
                     row()
@@ -1030,12 +1085,13 @@ impl NotificationOverlay {
                         .gap(dp(4.))
                         .justify_end()
                         .when_some(feedback, |r, (act, status)| {
-                            let (glyph, color, key) = match status {
-                                ActionCopyStatus::Copied => ("check", p.green, "common.copied"),
+                            let (glyph, key) = match status {
+                                ActionCopyStatus::Copied => ("check", "common.copied"),
                                 ActionCopyStatus::Failed => {
-                                    ("x", p.red, "insertFallbackCard.copyFailed")
+                                    ("x", "insertFallbackCard.copyFailed")
                                 }
                             };
+                            let color = feedback_fg(p, status);
                             let text = SharedString::from(format!("{} · {}", act.label, lang.t(key)));
                             r.child(icon(glyph, 12., color))
                                 .child(p.truncated(text, 11.5, FontWeight::NORMAL, color))
@@ -1675,8 +1731,10 @@ impl Render for NotificationOverlay {
 mod tests {
     use super::{
         ActionCopyStatus, ActionFeedback, NotifAction, NotifCallback, NotifKind, NotificationItem,
-        NotificationSpec, evict_index, inbox_placement,
+        NotificationSpec, badge_visual, evict_index, feedback_fg, highlighted_action_status,
+        inbox_placement,
     };
+    use crate::widgets::{Palette, contrast_ratio};
     use std::{rc::Rc, sync::Arc, time::Instant};
 
     #[test]
@@ -1769,7 +1827,7 @@ mod tests {
         assert_eq!(left_main, 234.);
         assert_eq!(top_main, mac_bell_y);
         assert_eq!(w_main, 360.);
-        assert_eq!(h_main, 410.);
+        assert_eq!(h_main, 580.);
         assert!(left_main > badge_right);
         assert!(left_main > ring_right);
 
@@ -1798,6 +1856,115 @@ mod tests {
         assert_eq!(top_tiny, 52.);
         assert!(top_tiny > other_bell_y + crate::shell::SIDEBAR_BELL_DP + 3.);
         assert_eq!(w_tiny, 336.);
+    }
+
+    #[test]
+    fn inbox_placement_scales_modestly_for_tall_and_mid_viewports() {
+        let (_, top_850, _, h_850) = inbox_placement(1240., 850., false, false, false);
+        assert_eq!(h_850, 580.);
+        assert!(top_850 + 60. + h_850 <= 850. - 12.);
+
+        let (_, top_850_dec, _, h_850_dec) = inbox_placement(1240., 850., false, false, true);
+        assert_eq!(h_850_dec, 580.);
+        assert!(top_850_dec + 88. + h_850_dec <= 850. - 12.);
+
+        let (_, top_800, _, h_800) = inbox_placement(1200., 800., false, false, false);
+        assert_eq!(h_800, 560.);
+        assert!(top_800 + 60. + h_800 <= 800. - 12.);
+
+        let (_, top_720, _, h_720) = inbox_placement(1280., 720., false, false, false);
+        assert_eq!(h_720, 504.);
+        assert!(top_720 + 60. + h_720 <= 720. - 12.);
+
+        let (_, _, _, h_short) = inbox_placement(800., 200., false, false, false);
+        assert_eq!(h_short, 120.);
+    }
+
+    #[test]
+    fn read_risk_notifications_keep_subdued_semantic_icon_instead_of_check() {
+        for dark in [false, true] {
+            let p = Palette::new(dark);
+
+            let read_error = badge_visual(p, NotifKind::Error, None, true, false);
+            assert_eq!(read_error.icon, "alert");
+            assert_eq!(read_error.bg, p.surface);
+            assert_ne!(read_error.fg, p.red);
+            assert_ne!(read_error.fg, p.muted);
+
+            let read_warning = badge_visual(p, NotifKind::Warning, None, true, false);
+            assert_eq!(read_warning.icon, "alert");
+            assert_eq!(read_warning.bg, p.surface);
+            assert_ne!(read_warning.fg, p.muted);
+
+            let read_security = badge_visual(p, NotifKind::Security, None, true, false);
+            assert_eq!(read_security.icon, "shield");
+            assert_eq!(read_security.bg, p.surface);
+            assert_ne!(read_security.fg, p.muted);
+
+            let failed_error = badge_visual(p, NotifKind::Error, None, true, true);
+            assert_eq!(failed_error.icon, "alert");
+            assert_eq!(failed_error.fg, p.red);
+            assert_ne!(failed_error.bg, p.surface);
+
+            for kind in [NotifKind::Info, NotifKind::Success] {
+                let benign = badge_visual(p, kind, None, true, false);
+                assert_eq!(benign.icon, "check");
+                assert_eq!(benign.bg, p.surface);
+                assert_eq!(benign.fg, p.muted);
+            }
+        }
+    }
+
+    #[test]
+    fn only_latest_recovery_action_is_highlighted_and_feedback_colors_pass_aa() {
+        let mut fb = ActionFeedback::default();
+        let _ok1 = fb.record(1, true).expect("slot 1 copy");
+        assert_eq!(
+            highlighted_action_status(true, fb.active(), 0),
+            None
+        );
+        assert_eq!(
+            highlighted_action_status(true, fb.active(), 1),
+            Some(ActionCopyStatus::Copied)
+        );
+
+        let _ok0 = fb.record(0, true).expect("slot 0 copy");
+        assert_eq!(
+            highlighted_action_status(true, fb.active(), 0),
+            Some(ActionCopyStatus::Copied)
+        );
+        assert_eq!(highlighted_action_status(true, fb.active(), 1), None);
+        assert_eq!(fb.status(1), Some(ActionCopyStatus::Copied));
+
+        let _fail0 = fb.record(0, false).expect("slot 0 failure");
+        let ok1_retry = fb.record(1, true).expect("slot 1 retry");
+        assert_eq!(highlighted_action_status(true, fb.active(), 0), None);
+        assert_eq!(
+            highlighted_action_status(true, fb.active(), 1),
+            Some(ActionCopyStatus::Copied)
+        );
+        assert!(fb.has_failure());
+
+        assert!(fb.clear(1, ok1_retry));
+        assert_eq!(
+            highlighted_action_status(true, fb.active(), 0),
+            Some(ActionCopyStatus::Failed)
+        );
+        assert_eq!(highlighted_action_status(true, fb.active(), 1), None);
+        assert_eq!(highlighted_action_status(false, fb.active(), 0), None);
+
+        for dark in [false, true] {
+            let p = Palette::new(dark);
+            for bg in [p.bg, p.card] {
+                for status in [ActionCopyStatus::Copied, ActionCopyStatus::Failed] {
+                    assert!(contrast_ratio(feedback_fg(p, status), bg) >= 4.5);
+                }
+            }
+            for kind in [NotifKind::Error, NotifKind::Warning, NotifKind::Security] {
+                let badge = badge_visual(p, kind, None, true, false);
+                assert!(contrast_ratio(badge.fg, badge.bg) >= 3.0);
+            }
+        }
     }
 
     #[test]

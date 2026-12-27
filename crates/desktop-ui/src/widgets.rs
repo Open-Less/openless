@@ -145,6 +145,25 @@ pub struct Palette {
     pub red: Hsla,
 }
 
+/// Relative luminance of the rendered sRGB colors, after compositing.
+#[cfg(test)]
+pub(crate) fn contrast_ratio(foreground: Hsla, background: Hsla) -> f32 {
+    let luminance = |color: Hsla| {
+        let color = color.to_rgb();
+        let linear = |v: f32| {
+            if v <= 0.04045 {
+                v / 12.92
+            } else {
+                ((v + 0.055) / 1.055).powf(2.4)
+            }
+        };
+        0.2126 * linear(color.r) + 0.7152 * linear(color.g) + 0.0722 * linear(color.b)
+    };
+    let fg = luminance(background.blend(foreground));
+    let bg = luminance(background);
+    (fg.max(bg) + 0.05) / (fg.min(bg) + 0.05)
+}
+
 impl Palette {
     pub fn new(dark: bool) -> Self {
         let pair = |light, night| Hsla::from(rgb(if dark { night } else { light }));

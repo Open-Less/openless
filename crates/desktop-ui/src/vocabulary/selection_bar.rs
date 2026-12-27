@@ -1,5 +1,12 @@
 use super::*;
 
+fn delete_colors(p: Palette) -> (Hsla, Hsla) {
+    (
+        rgb(if p.dark { 0xffb4b8 } else { 0xb4232c }).into(),
+        p.red.opacity(if p.dark { 0.16 } else { 0.10 }),
+    )
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct SelectionActions {
     pub(super) select_all: bool,
@@ -82,6 +89,7 @@ impl Workspace {
             13.,
             FontWeight::MEDIUM,
         ) + 26.;
+        let (delete_fg, delete_bg) = delete_colors(p);
         let delete = p
             .tabular(p.button("delete-terms", delete_text))
             .font_family(p.fonts.numbers)
@@ -89,11 +97,11 @@ impl Workspace {
             .max_w_full()
             .overflow_hidden()
             .border_1()
-            .text_color(p.red)
+            .text_color(delete_fg)
             .when_else(
                 actions.delete,
                 |d| {
-                    d.bg(p.red.opacity(if p.dark { 0.16 } else { 0.10 }))
+                    d.bg(delete_bg)
                         .border_color(p.red.opacity(if p.dark { 0.35 } else { 0.25 }))
                         .on_press(self.click(cx, |s, w, cx| {
                             s.remove_words(s.vocabulary.selected.clone(), w, cx)
@@ -142,7 +150,8 @@ impl Workspace {
 
 #[cfg(test)]
 mod tests {
-    use super::{Vocabulary, learned_bar_visible, selection_actions};
+    use super::{Vocabulary, delete_colors, learned_bar_visible, selection_actions};
+    use crate::widgets::{Palette, contrast_ratio};
 
     #[test]
     fn selection_actions_gate_controls_across_empty_and_filtered_states() {
@@ -222,6 +231,19 @@ mod tests {
                         && !label.contains("{{"),
                     "unresolved selection bar label for {code}: {label:?}"
                 );
+            }
+        }
+    }
+
+    #[test]
+    fn active_delete_label_meets_aa_contrast_in_both_themes() {
+        for dark in [false, true] {
+            let p = Palette::new(dark);
+            let (fg, fill) = delete_colors(p);
+            for surface in [p.bg, p.card] {
+                let bar = surface.blend(p.subtle);
+                assert!(contrast_ratio(fg, bar.blend(fill)) >= 4.5);
+                assert!(contrast_ratio(fg, surface.blend(fill)) >= 4.5);
             }
         }
     }
