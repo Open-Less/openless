@@ -267,9 +267,19 @@ fn evict_index(items: &[NotificationItem]) -> Option<usize> {
         .or(Some(items.len() - 1))
 }
 
+const INBOX_MARGIN_DP: f32 = 12.0;
+const INBOX_PANEL_PAD_DP: f32 = 12.0;
+// Panel padding (24dp) + worst-case 1px top/bottom border at 1x (2dp) + max header height (26dp + 8dp pb) + gap (4dp).
+const INBOX_CHROME_H_DP: f32 = INBOX_PANEL_PAD_DP * 2.0 + 2.0 + 34.0 + 4.0;
+// Gap before footer (4dp) + pt (6dp) + single-line 11.5dp hint (16.675dp rounded up to 18dp).
+const INBOX_DECISION_HINT_H_DP: f32 = 4.0 + 6.0 + 18.0;
 const INBOX_LIST_MIN_H_DP: f32 = 120.0;
 const INBOX_LIST_BASE_MAX_H_DP: f32 = 410.0;
 const INBOX_LIST_TALL_MAX_H_DP: f32 = 580.0;
+
+fn inbox_scrolls_panel(list_max_h: f32) -> bool {
+    list_max_h < INBOX_LIST_MIN_H_DP
+}
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct BadgeVisual {
@@ -341,7 +351,7 @@ pub(crate) fn inbox_placement(
     is_macos: bool,
     has_decision: bool,
 ) -> (f32, f32, f32, f32) {
-    let margin = 12.0_f32;
+    let margin = INBOX_MARGIN_DP;
     let top_base = crate::shell::sidebar_top_pt_dp(is_macos);
     let sidebar_w = crate::shell::SIDEBAR_WIDTH_DP;
     let beside_left = sidebar_w + 8.0;
@@ -354,8 +364,14 @@ pub(crate) fn inbox_placement(
         let width = (vw_dp - margin * 2.0).clamp(240.0, 360.0);
         (margin, below_top, width)
     };
-    let chrome_h = 24.0 + 36.0 + if has_decision { 28.0 } else { 0.0 };
-    let available_h = (vh_dp - top_dp - margin - chrome_h).max(INBOX_LIST_MIN_H_DP);
+    let panel_max_h = (vh_dp - top_dp - margin).max(0.0);
+    let chrome_h = INBOX_CHROME_H_DP
+        + if has_decision {
+            INBOX_DECISION_HINT_H_DP
+        } else {
+            0.0
+        };
+    let available_h = (panel_max_h - chrome_h).max(0.0);
     let cap_h = (vh_dp * 0.70).clamp(INBOX_LIST_BASE_MAX_H_DP, INBOX_LIST_TALL_MAX_H_DP);
     let list_max_h = available_h.min(cap_h);
     (left_dp, top_dp, panel_w, list_max_h)
@@ -1131,6 +1147,8 @@ impl NotificationOverlay {
             cfg!(target_os = "macos"),
             has_decision,
         );
+        let panel_max_h = (vh_dp - top_dp - INBOX_MARGIN_DP).max(0.0);
+        let scroll_panel = inbox_scrolls_panel(list_max_h);
         let border_col = if p.dark { p.line_strong() } else { p.line };
 
         let header = row()
@@ -1180,8 +1198,9 @@ impl NotificationOverlay {
             });
 
         let list = if inbox_items.is_empty() {
-            col()
+            let empty_body = col()
                 .w_full()
+                .flex_shrink_0()
                 .py(dp(36.))
                 .items_center()
                 .gap(dp(8.))
@@ -1193,14 +1212,29 @@ impl NotificationOverlay {
                         .bg(p.surface)
                         .child(icon("bell", 18., p.muted)),
                 )
-                .child(label(self.lang.t("desktop.notificationsEmpty"), 13., p.muted))
-                .into_any_element()
+                .child(label(
+                    self.lang.t("desktop.notificationsEmpty"),
+                    13.,
+                    p.muted,
+                ));
+            if scroll_panel {
+                empty_body.into_any_element()
+            } else {
+                col()
+                    .id("inbox-empty")
+                    .w_full()
+                    .max_h(dp(list_max_h))
+                    .overflow_y_scroll()
+                    .child(empty_body)
+                    .into_any_element()
+            }
         } else {
             col()
                 .id("inbox-list")
                 .w_full()
-                .max_h(dp(list_max_h))
-                .overflow_y_scroll()
+                .when(!scroll_panel, |d| {
+                    d.max_h(dp(list_max_h)).overflow_y_scroll()
+                })
                 .gap(dp(8.))
                 .children(inbox_items.into_iter().map(|item| {
                     let can_close = !item.spec.is_sticky_decision();
@@ -1212,6 +1246,7 @@ impl NotificationOverlay {
                     };
                     div()
                         .w_full()
+                        .flex_shrink_0()
                         .p(dp(12.))
                         .rounded(radius::inner(radius::CARD_SM, 8.))
                         .bg(card_bg)
@@ -1224,7 +1259,15 @@ impl NotificationOverlay {
                 .into_any_element()
         };
 
-        let panel = col()
+        let decision_hint = has_decision.then(|| {
+            div().pt(dp(6.)).px(dp(4.)).child(label(
+                self.lang.t("desktop.notificationsClearHint"),
+                11.5,
+                p.muted,
+            ))
+        });
+
+        let panel_base = col()
             .id("notification-inbox-popover")
             .occlude()
             .track_focus(&self.inbox_focus)
@@ -1232,8 +1275,7 @@ impl NotificationOverlay {
             .top(dp(top_dp))
             .left(dp(left_dp))
             .w(dp(panel_w))
-            .p(dp(12.))
-            .gap(dp(4.))
+            .max_h(dp(panel_max_h))
             .rounded(radius::card_sm())
             .bg(p.bg)
             .border_1()
@@ -1244,17 +1286,36 @@ impl NotificationOverlay {
                     cx.stop_propagation();
                 }
             }))
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .child(header)
-            .child(list)
-            .when(has_decision, |d| {
-                d.child(
-                    div()
-                        .pt(dp(6.))
-                        .px(dp(4.))
-                        .child(label(self.lang.t("desktop.notificationsClearHint"), 11.5, p.muted)),
-                )
-            });
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
+
+        let panel = if scroll_panel {
+            // Ultra-short views scroll the entire popover once so header, actions, empty state, and hint stay reachable.
+            let inner_max_h = (panel_max_h - 2.0 * 16.0 / rem).max(0.0);
+            panel_base.overflow_hidden().child(
+                col()
+                    .id("inbox-scroll")
+                    .w_full()
+                    .max_h(dp(inner_max_h))
+                    .overflow_y_scroll()
+                    .child(
+                        col()
+                            .w_full()
+                            .flex_shrink_0()
+                            .p(dp(INBOX_PANEL_PAD_DP))
+                            .gap(dp(4.))
+                            .child(header)
+                            .child(list)
+                            .when_some(decision_hint, |d, hint| d.child(hint)),
+                    ),
+            )
+        } else {
+            panel_base
+                .p(dp(INBOX_PANEL_PAD_DP))
+                .gap(dp(4.))
+                .child(header)
+                .child(list)
+                .when_some(decision_hint, |d, hint| d.child(hint))
+        };
 
         let animated_panel =
             self.inbox_surface
@@ -1730,9 +1791,10 @@ impl Render for NotificationOverlay {
 #[cfg(test)]
 mod tests {
     use super::{
-        ActionCopyStatus, ActionFeedback, NotifAction, NotifCallback, NotifKind, NotificationItem,
-        NotificationSpec, badge_visual, evict_index, feedback_fg, highlighted_action_status,
-        inbox_placement,
+        ActionCopyStatus, ActionFeedback, INBOX_CHROME_H_DP, INBOX_DECISION_HINT_H_DP,
+        INBOX_LIST_MIN_H_DP, INBOX_MARGIN_DP, NotifAction, NotifCallback, NotifKind,
+        NotificationItem, NotificationSpec, badge_visual, evict_index, feedback_fg,
+        highlighted_action_status, inbox_placement, inbox_scrolls_panel,
     };
     use crate::widgets::{Palette, contrast_ratio};
     use std::{rc::Rc, sync::Arc, time::Instant};
@@ -1862,22 +1924,56 @@ mod tests {
     fn inbox_placement_scales_modestly_for_tall_and_mid_viewports() {
         let (_, top_850, _, h_850) = inbox_placement(1240., 850., false, false, false);
         assert_eq!(h_850, 580.);
-        assert!(top_850 + 60. + h_850 <= 850. - 12.);
+        assert!(!inbox_scrolls_panel(h_850));
+        assert!(top_850 + INBOX_CHROME_H_DP + h_850 <= 850. - INBOX_MARGIN_DP);
 
         let (_, top_850_dec, _, h_850_dec) = inbox_placement(1240., 850., false, false, true);
         assert_eq!(h_850_dec, 580.);
-        assert!(top_850_dec + 88. + h_850_dec <= 850. - 12.);
+        assert!(!inbox_scrolls_panel(h_850_dec));
+        assert!(
+            top_850_dec + INBOX_CHROME_H_DP + INBOX_DECISION_HINT_H_DP + h_850_dec
+                <= 850. - INBOX_MARGIN_DP
+        );
 
         let (_, top_800, _, h_800) = inbox_placement(1200., 800., false, false, false);
         assert_eq!(h_800, 560.);
-        assert!(top_800 + 60. + h_800 <= 800. - 12.);
+        assert!(!inbox_scrolls_panel(h_800));
+        assert!(top_800 + INBOX_CHROME_H_DP + h_800 <= 800. - INBOX_MARGIN_DP);
 
         let (_, top_720, _, h_720) = inbox_placement(1280., 720., false, false, false);
         assert_eq!(h_720, 504.);
-        assert!(top_720 + 60. + h_720 <= 720. - 12.);
+        assert!(!inbox_scrolls_panel(h_720));
+        assert!(top_720 + INBOX_CHROME_H_DP + h_720 <= 720. - INBOX_MARGIN_DP);
 
-        let (_, _, _, h_short) = inbox_placement(800., 200., false, false, false);
-        assert_eq!(h_short, 120.);
+        for vh_dp in [200., 213.] {
+            for vw_dp in [360., 800.] {
+                for is_macos in [false, true] {
+                    for has_decision in [false, true] {
+                        let (_, top_dp, _, list_h) =
+                            inbox_placement(vw_dp, vh_dp, false, is_macos, has_decision);
+                        let chrome_h = INBOX_CHROME_H_DP
+                            + if has_decision {
+                                INBOX_DECISION_HINT_H_DP
+                            } else {
+                                0.
+                            };
+                        let expected_h = (vh_dp - top_dp - INBOX_MARGIN_DP - chrome_h).max(0.);
+                        assert_eq!(list_h, expected_h);
+                        assert!(top_dp + chrome_h + list_h <= vh_dp - INBOX_MARGIN_DP);
+                        assert_eq!(
+                            inbox_scrolls_panel(list_h),
+                            expected_h < INBOX_LIST_MIN_H_DP
+                        );
+                    }
+                }
+            }
+        }
+
+        // Ultra-short viewport clamps list height to 0 and falls back to panel scrolling.
+        let (_, top_tiny_h, _, h_tiny_h) = inbox_placement(360., 150., false, true, true);
+        assert_eq!(top_tiny_h, 80.);
+        assert_eq!(h_tiny_h, 0.);
+        assert!(inbox_scrolls_panel(h_tiny_h));
     }
 
     #[test]
