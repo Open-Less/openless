@@ -270,24 +270,20 @@ fn evict_index(items: &[NotificationItem]) -> Option<usize> {
 pub(crate) fn inbox_placement(
     vw_dp: f32,
     vh_dp: f32,
-    in_settings: bool,
+    _in_settings: bool,
     is_macos: bool,
     has_decision: bool,
 ) -> (f32, f32, f32, f32) {
     let margin = 12.0_f32;
-    let top_base = if is_macos { 44.0 } else { 16.0 };
-    let sidebar_w = if in_settings {
-        (vw_dp * 0.19).clamp(226.0, 248.0)
-    } else {
-        226.0
-    };
+    let top_base = crate::shell::sidebar_top_pt_dp(is_macos);
+    let sidebar_w = crate::shell::SIDEBAR_WIDTH_DP;
     let beside_left = sidebar_w + 8.0;
     let available_beside = vw_dp - beside_left - margin;
     let (left_dp, top_dp, panel_w) = if available_beside >= 280.0 {
         (beside_left, top_base, available_beside.min(360.0))
     } else {
-        // Narrow viewport: anchor below the 28dp top-left bell button.
-        let below_top = top_base + 28.0 + 8.0;
+        // Narrow viewport: anchor below the 28dp sidebar bell button.
+        let below_top = top_base + crate::shell::SIDEBAR_BELL_DP + 8.0;
         let width = (vw_dp - margin * 2.0).clamp(240.0, 360.0);
         (margin, below_top, width)
     };
@@ -362,7 +358,7 @@ impl NotificationItem {
     }
 }
 
-/// Isolated top-right 344dp stacked urgent notification overlay + top-left bell inbox popover.
+/// Isolated top-right 344dp stacked urgent notification overlay + sidebar bell inbox popover.
 pub(crate) struct NotificationOverlay {
     palette: Palette,
     lang: Language,
@@ -1761,36 +1757,71 @@ mod tests {
 
     #[test]
     fn inbox_placement_avoids_settings_sidebar_traffic_lights_and_narrow_viewports() {
+        let (mac_bell_x, mac_bell_y) = crate::shell::sidebar_bell_origin_dp(true);
+        let (_, other_bell_y) = crate::shell::sidebar_bell_origin_dp(false);
+        let badge_right =
+            mac_bell_x + crate::shell::SIDEBAR_BELL_DP - crate::shell::SIDEBAR_BELL_BADGE_RIGHT_DP;
+        let ring_right = mac_bell_x + crate::shell::SIDEBAR_BELL_DP + 3.;
+
         let (left_main, top_main, w_main, h_main) =
             inbox_placement(1440., 900., false, true, false);
+        assert_eq!(left_main, crate::shell::SIDEBAR_WIDTH_DP + 8.);
         assert_eq!(left_main, 234.);
-        assert_eq!(top_main, 44.);
+        assert_eq!(top_main, mac_bell_y);
         assert_eq!(w_main, 360.);
         assert_eq!(h_main, 410.);
+        assert!(left_main > badge_right);
+        assert!(left_main > ring_right);
 
-        // Settings sidebar grows up to 248dp on wide windows; inbox must clear it by 8dp.
+        // Settings sidebar shares the same fixed 226dp width and right-side bell anchor.
         let (left_set, top_set, w_set, _) = inbox_placement(1440., 900., true, true, true);
-        assert_eq!(left_set, 256.);
-        assert_eq!(top_set, 44.);
+        assert_eq!(left_set, left_main);
+        assert_eq!(top_set, top_main);
         assert_eq!(w_set, 360.);
 
-        // Non-macOS has no traffic lights, stays below top margin.
+        // Non-macOS has no traffic lights, stays below top margin and aligned to settings bell.
         let (left_win, top_win, _, _) = inbox_placement(1200., 800., true, false, false);
-        assert!(left_win >= (1200.0_f32 * 0.19).clamp(226., 248.) + 8.);
-        assert_eq!(top_win, 16.);
+        assert_eq!(left_win, 234.);
+        assert_eq!(top_win, other_bell_y);
 
-        // Narrow window drops below the 28dp bell button and fits within viewport margins.
+        // Narrow window drops below the 28dp bell button and open ring without covering clicks.
         let (left_narrow, top_narrow, w_narrow, h_narrow) =
             inbox_placement(480., 520., false, true, false);
         assert_eq!(left_narrow, 12.);
         assert_eq!(top_narrow, 80.);
+        assert!(top_narrow > mac_bell_y + crate::shell::SIDEBAR_BELL_DP + 3.);
         assert_eq!(w_narrow, 360.);
         assert!(h_narrow <= 520. - top_narrow - 12.);
 
         let (left_tiny, top_tiny, w_tiny, _) = inbox_placement(360., 520., true, false, true);
         assert_eq!(left_tiny, 12.);
         assert_eq!(top_tiny, 52.);
+        assert!(top_tiny > other_bell_y + crate::shell::SIDEBAR_BELL_DP + 3.);
         assert_eq!(w_tiny, 336.);
+    }
+
+    #[test]
+    fn marking_item_read_drops_unread_count_and_keeps_ordinary_inbox_only() {
+        let now = Instant::now();
+        let mut item = NotificationItem::new(
+            1,
+            NotificationSpec::new("Notice", "Ordinary", NotifKind::Info),
+            now,
+        );
+        assert!(item.in_inbox);
+        assert!(!item.on_screen);
+        assert!(!item.read);
+        let unread =
+            |items: &[NotificationItem]| items.iter().filter(|i| i.in_inbox && !i.read).count();
+        assert_eq!(
+            crate::shell::unread_badge_text(unread(std::slice::from_ref(&item))),
+            Some("1".into())
+        );
+        item.read = true;
+        assert_eq!(
+            crate::shell::unread_badge_text(unread(std::slice::from_ref(&item))),
+            None
+        );
     }
 
     #[test]

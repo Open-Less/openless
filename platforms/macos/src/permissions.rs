@@ -24,13 +24,13 @@ pub(crate) fn map_capture_authorization(raw: i64) -> PermissionStatus {
 }
 
 fn resolve_microphone_permission(
-    audio_app: Option<PermissionStatus>,
+    audio_app: impl FnOnce() -> Option<PermissionStatus>,
     capture: PermissionStatus,
 ) -> PermissionStatus {
     // The capture API is authoritative for this session. An earlier process
     // grant must not mask revocation or a reset from System Settings.
     match capture {
-        PermissionStatus::Unknown => audio_app.unwrap_or(PermissionStatus::Unknown),
+        PermissionStatus::Unknown => audio_app().unwrap_or(PermissionStatus::Unknown),
         known => known,
     }
 }
@@ -214,9 +214,8 @@ mod platform {
     /// Non-prompting, safe to call from the host's background queue.
     pub fn check_microphone() -> PermissionStatus {
         objc2::rc::autoreleasepool(|_| {
-            let audio_app = check_microphone_via_avaudio_application();
             let capture = check_microphone_via_avcapture_device();
-            super::resolve_microphone_permission(audio_app, capture)
+            super::resolve_microphone_permission(check_microphone_via_avaudio_application, capture)
         })
     }
 
@@ -364,15 +363,37 @@ mod tests {
     }
 
     #[test]
-    fn capture_revocation_overrides_an_obsolete_record_grant() {
-        for decision in [PermissionStatus::Denied, PermissionStatus::Restricted] {
+    fn known_capture_decisions_skip_audio_application_initialization() {
+        use PermissionStatus::*;
+        for decision in [Granted, Denied, Restricted] {
             assert_eq!(
-                resolve_microphone_permission(Some(PermissionStatus::Granted), decision),
+                resolve_microphone_permission(
+                    || panic!("unnecessary audio initialization"),
+                    decision
+                ),
                 decision
             );
         }
         assert_eq!(
-            resolve_microphone_permission(None, PermissionStatus::Unknown),
+            resolve_microphone_permission(|| Some(Granted), Unknown),
+            Granted
+        );
+        assert_eq!(
+            resolve_microphone_permission(|| Some(Unknown), Unknown),
+            Unknown
+        );
+    }
+
+    #[test]
+    fn capture_revocation_overrides_an_obsolete_record_grant() {
+        for decision in [PermissionStatus::Denied, PermissionStatus::Restricted] {
+            assert_eq!(
+                resolve_microphone_permission(|| Some(PermissionStatus::Granted), decision),
+                decision
+            );
+        }
+        assert_eq!(
+            resolve_microphone_permission(|| None, PermissionStatus::Unknown),
             PermissionStatus::Unknown
         );
     }
@@ -381,25 +402,25 @@ mod tests {
     fn granted_capture_status_is_not_hidden_by_record_permission() {
         assert_eq!(
             resolve_microphone_permission(
-                Some(PermissionStatus::Unknown),
+                || Some(PermissionStatus::Unknown),
                 PermissionStatus::Granted
             ),
             PermissionStatus::Granted
         );
         assert_eq!(
             resolve_microphone_permission(
-                Some(PermissionStatus::Denied),
+                || Some(PermissionStatus::Denied),
                 PermissionStatus::Granted
             ),
             PermissionStatus::Granted
         );
         assert_eq!(
-            resolve_microphone_permission(None, PermissionStatus::Granted),
+            resolve_microphone_permission(|| None, PermissionStatus::Granted),
             PermissionStatus::Granted
         );
         assert_eq!(
             resolve_microphone_permission(
-                Some(PermissionStatus::Unknown),
+                || Some(PermissionStatus::Unknown),
                 PermissionStatus::Denied
             ),
             PermissionStatus::Denied

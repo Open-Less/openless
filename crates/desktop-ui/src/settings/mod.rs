@@ -14,7 +14,10 @@ mod shortcuts;
 pub(crate) use services::Next as ChannelDestination;
 
 use crate::{
-    shell::{Page, Workspace},
+    shell::{
+        Page, SIDEBAR_BELL_DP, SIDEBAR_HEADER_PR_DP, SIDEBAR_PAD_X_DP, SIDEBAR_WIDTH_DP, Workspace,
+        sidebar_top_pt_dp,
+    },
     widgets::*,
 };
 use gpui::{prelude::*, *};
@@ -64,19 +67,11 @@ pub struct Settings {
     pub appearance: appearance::Appearance,
 }
 
-const SIDEBAR_WIDTH_DP: f32 = 226.;
-const SIDEBAR_PAD_X_DP: f32 = 12.;
 const SIDEBAR_HEADER_PL_DP: f32 = 8.;
-const SIDEBAR_HEADER_PR_DP: f32 = 4.;
 const SIDEBAR_HEADER_GAP_DP: f32 = 12.;
-const SIDEBAR_BELL_DP: f32 = 28.;
 const SIDEBAR_NAV_PAD_X_DP: f32 = 10.;
 const SIDEBAR_NAV_ICON_DP: f32 = 16.;
 const SIDEBAR_NAV_GAP_DP: f32 = 10.;
-
-fn settings_sidebar_top_pt_dp(is_macos: bool) -> f32 {
-    if is_macos { 44. } else { 16. }
-}
 
 fn normalized(text: &str) -> String {
     text.nfkc().flat_map(char::to_lowercase).collect()
@@ -199,15 +194,21 @@ impl Workspace {
             }
             PermissionChanged(permissions) => {
                 self.settings.privacy.permission_event();
+                #[cfg(not(target_os = "macos"))]
                 let retry = permissions.accessibility == openless_core::PermissionState::Granted
                     && self.settings.privacy.accessibility
                         != Some(openless_core::PermissionState::Granted)
                     && self.settings.privacy.hotkey_failed();
                 self.settings.privacy.microphone = Some(permissions.microphone);
                 self.settings.privacy.accessibility = Some(permissions.accessibility);
+                #[cfg(target_os = "macos")]
+                if permissions.accessibility == openless_core::PermissionState::Granted {
+                    self.shortcut_access_granted(cx);
+                }
                 if self.page == Page::Settings && self.settings.sub == "recording" {
                     self.load_devices(cx);
                 }
+                #[cfg(not(target_os = "macos"))]
                 if retry {
                     self.retry_shortcuts(cx);
                 }
@@ -454,7 +455,7 @@ impl Workspace {
             .border_r_1()
             .border_color(p.line)
             .px(dp(SIDEBAR_PAD_X_DP))
-            .pt(dp(settings_sidebar_top_pt_dp(cfg!(target_os = "macos"))))
+            .pt(dp(sidebar_top_pt_dp(cfg!(target_os = "macos"))))
             .pb(dp(16.))
             .gap(dp(12.))
             .child(
@@ -462,9 +463,8 @@ impl Workspace {
                     .w_full()
                     .pl(dp(SIDEBAR_HEADER_PL_DP))
                     .pr(dp(SIDEBAR_HEADER_PR_DP))
-                    .justify_start()
+                    .justify_between()
                     .gap(dp(SIDEBAR_HEADER_GAP_DP))
-                    .child(self.bell_button(&cx.entity(), "settings-bell", cx))
                     .child(
                         p.control("return")
                             .named(back_label.clone())
@@ -496,7 +496,8 @@ impl Workspace {
                                 w.focus(&s.focus);
                                 s.go(s.settings.previous, cx)
                             })),
-                    ),
+                    )
+                    .child(self.bell_button(&cx.entity(), "settings-bell", cx)),
             )
             .child(search)
             .child(
@@ -751,15 +752,18 @@ mod tests {
     use super::{
         SIDEBAR_BELL_DP, SIDEBAR_HEADER_GAP_DP, SIDEBAR_HEADER_PL_DP, SIDEBAR_HEADER_PR_DP,
         SIDEBAR_NAV_GAP_DP, SIDEBAR_NAV_ICON_DP, SIDEBAR_NAV_PAD_X_DP, SIDEBAR_PAD_X_DP,
-        SIDEBAR_WIDTH_DP, settings_sidebar_top_pt_dp,
+        SIDEBAR_WIDTH_DP, sidebar_top_pt_dp,
     };
-
-    const SIDEBAR_BORDER_DP: f32 = 1.;
+    use crate::shell::{SIDEBAR_BORDER_DP, sidebar_bell_origin_dp};
 
     fn settings_sidebar_bell_origin_dp(is_macos: bool) -> (f32, f32) {
         (
-            SIDEBAR_PAD_X_DP + SIDEBAR_HEADER_PL_DP,
-            settings_sidebar_top_pt_dp(is_macos),
+            SIDEBAR_WIDTH_DP
+                - SIDEBAR_BORDER_DP
+                - SIDEBAR_PAD_X_DP
+                - SIDEBAR_HEADER_PR_DP
+                - SIDEBAR_BELL_DP,
+            sidebar_top_pt_dp(is_macos),
         )
     }
 
@@ -786,8 +790,16 @@ mod tests {
 
     #[test]
     fn settings_sidebar_bell_matches_main_sidebar_origin() {
-        assert_eq!(settings_sidebar_bell_origin_dp(true), (20., 44.));
-        assert_eq!(settings_sidebar_bell_origin_dp(false), (20., 16.));
+        assert_eq!(
+            settings_sidebar_bell_origin_dp(true),
+            sidebar_bell_origin_dp(true)
+        );
+        assert_eq!(
+            settings_sidebar_bell_origin_dp(false),
+            sidebar_bell_origin_dp(false)
+        );
+        assert_eq!(settings_sidebar_bell_origin_dp(true), (181., 44.));
+        assert_eq!(settings_sidebar_bell_origin_dp(false), (181., 16.));
     }
 
     #[test]
@@ -799,6 +811,10 @@ mod tests {
         assert!(nav_text_w > 149.);
         assert_eq!(back_slot_w, 149.);
         assert!(back_slot_w >= 120.);
+        assert_eq!(
+            SIDEBAR_PAD_X_DP + SIDEBAR_HEADER_PL_DP + back_slot_w + SIDEBAR_HEADER_GAP_DP,
+            settings_sidebar_bell_origin_dp(true).0
+        );
         assert_eq!(settings_sidebar_nav_text_width_dp(0.), 0.);
     }
 }

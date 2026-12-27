@@ -65,6 +65,12 @@ pub trait Platform: SettingsRuntime {
     fn start(&self, _core: &Arc<OpenLessBackend>) -> Result<()> {
         Ok(())
     }
+    #[cfg(target_os = "macos")]
+    fn shortcut_permissions_changed(&self) {}
+    #[cfg(target_os = "macos")]
+    fn reset_shortcuts(&self, core: &Arc<OpenLessBackend>) -> Result<()> {
+        self.start(core)
+    }
     fn preferences_changed(&self) {}
     fn stop(&self) {}
     #[cfg(windows)]
@@ -465,7 +471,9 @@ fn awake(
                             result => result,
                         };
                         if result.is_ok() {
-                            s.defer_platform_start = cfg!(target_os = "macos") && !silent;
+                            // A CLI intent can hide the window even on first launch.
+                            s.defer_platform_start =
+                                cfg!(target_os = "macos") && (!silent || initial.is_some());
                             if !s.defer_platform_start {
                                 s.start_platform(cx);
                             }

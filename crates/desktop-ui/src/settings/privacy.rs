@@ -53,6 +53,7 @@ impl Privacy {
         !self.invalidated && !self.requesting()
     }
 
+    #[cfg(not(target_os = "macos"))]
     pub(super) fn hotkey_failed(&self) -> bool {
         self.hotkey.as_ref().is_some_and(needs_permission_retry)
     }
@@ -103,6 +104,7 @@ pub(super) fn classify_hotkey_status(status: &HotkeyStatus) -> Option<HotkeyIssu
     }
 }
 
+#[cfg(any(not(target_os = "macos"), test))]
 fn needs_permission_retry(status: &HotkeyStatus) -> bool {
     status.state == HotkeyStatusState::Failed
         && status
@@ -255,6 +257,8 @@ impl Workspace {
         let installed = status.state == HotkeyStatusState::Installed;
         let issue = classify_hotkey_status(&status);
         self.settings.privacy.hotkey = Some(status);
+        #[cfg(target_os = "macos")]
+        self.settings.privacy.permission_event();
         if installed {
             self.resolve_notification("platform-start-failed", cx);
         }
@@ -315,6 +319,15 @@ impl Workspace {
         }
     }
 
+    #[cfg(target_os = "macos")]
+    pub(super) fn shortcut_access_granted(&mut self, cx: &mut Context<Self>) {
+        if self.defer_platform_start {
+            self.start_after_setup(cx);
+        } else if !self.guide_waits_for_access() {
+            self.desktop.platform.shortcut_permissions_changed();
+        }
+    }
+
     pub(crate) fn check_permissions(&mut self, cx: &mut Context<Self>) {
         let state = &mut self.settings.privacy;
         if !state.start_query() {
@@ -350,7 +363,9 @@ impl Workspace {
                 }
                 match result {
                     Ok(values) => {
-                        let retry = values.1 == Permission::Granted
+                        #[cfg(not(target_os = "macos"))]
+                        let retry = !s.defer_platform_start
+                            && values.1 == Permission::Granted
                             && state.accessibility != Some(Permission::Granted)
                             && values.2.as_ref().is_some_and(needs_permission_retry);
                         let resolved = values.2.as_ref().is_some_and(|v| {
@@ -368,9 +383,12 @@ impl Workspace {
                             s.resolve_notification("hotkey-failed", cx);
                             s.resolve_notification("platform-start-failed", cx);
                         }
-                        if s.defer_platform_start {
-                            s.start_after_setup(cx);
-                        } else if retry && !s.guide_waits_for_access() {
+                        #[cfg(target_os = "macos")]
+                        if values.1 == Permission::Granted {
+                            s.shortcut_access_granted(cx);
+                        }
+                        #[cfg(not(target_os = "macos"))]
+                        if retry && !s.guide_waits_for_access() {
                             s.retry_shortcuts(cx)
                         }
                     }
@@ -495,7 +513,11 @@ impl Workspace {
         if self.defer_platform_start || self.guide_waits_for_access() {
             return;
         }
-        match self.desktop.platform.start(&self.desktop.core) {
+        #[cfg(target_os = "macos")]
+        let result = self.desktop.platform.reset_shortcuts(&self.desktop.core);
+        #[cfg(not(target_os = "macos"))]
+        let result = self.desktop.platform.start(&self.desktop.core);
+        match result {
             Ok(()) => {
                 self.settings.privacy.error = None;
                 self.resolve_notification("hotkey-failed", cx);

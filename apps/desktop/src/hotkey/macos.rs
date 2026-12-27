@@ -2631,6 +2631,39 @@ pub(crate) mod platform {
         }
 
         #[test]
+        fn mac_fn_reenable_discards_pending_tap_and_orphan_release() {
+            let _guard = crate::side_aware_combo::TEST_MONITOR_LOCK.blocking_lock();
+            let shared = shared(HotkeyTrigger::Fn);
+            shared.binding.write().mode = HotkeyMode::Auto;
+            let (ctx, rx) = callback_context(shared);
+            let now = std::time::Instant::now();
+            let edge = |flags| {
+                handle_dictation_trigger_flags_changed(
+                    &ctx,
+                    trigger_to_keycode(HotkeyTrigger::Fn),
+                    flags,
+                    now,
+                );
+            };
+            edge(FLAG_MASK_SECONDARY_FN);
+            assert_eq!(
+                handle_tap_disabled_with(&ctx, |_| true, || panic!("unexpected rebuild")),
+                DisableAction::Reenabled
+            );
+            edge(0);
+            assert!(drain(&rx).is_empty());
+            edge(FLAG_MASK_SECONDARY_FN);
+            edge(FLAG_MASK_SECONDARY_FN);
+            edge(0);
+            edge(0);
+            assert!(matches!(
+                drain(&rx).as_slice(),
+                [HotkeyEvent::Pressed { press_id: a, .. }, HotkeyEvent::Released { press_id: b, .. }]
+                    if a == b && *a != 0
+            ));
+        }
+
+        #[test]
         fn mac_fn_auto_long_hold_is_reserved_for_system_functions() {
             let _monitor_guard = crate::side_aware_combo::TEST_MONITOR_LOCK.blocking_lock();
             let shared = shared(HotkeyTrigger::Fn);

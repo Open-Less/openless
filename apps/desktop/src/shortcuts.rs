@@ -125,11 +125,113 @@ enum Shortcut {
     Style(String),
 }
 
+#[cfg(any(target_os = "macos", test))]
+struct ShortcutRecovery {
+    stopped: AtomicBool,
+    first_failure: AtomicBool,
+    permission_change: tokio::sync::Notify,
+    wake: async_channel::Sender<()>,
+    receiver: Mutex<Option<async_channel::Receiver<()>>>,
+}
+
+#[cfg(any(target_os = "macos", test))]
+impl Default for ShortcutRecovery {
+    fn default() -> Self {
+        let (wake, receiver) = async_channel::bounded(1);
+        Self {
+            stopped: AtomicBool::new(false),
+            first_failure: AtomicBool::new(false),
+            permission_change: tokio::sync::Notify::new(),
+            wake,
+            receiver: Mutex::new(Some(receiver)),
+        }
+    }
+}
+
+#[cfg(any(target_os = "macos", test))]
+impl ShortcutRecovery {
+    fn begin(&self) -> Option<async_channel::Receiver<()>> {
+        if self.stopped.load(Ordering::Acquire) {
+            return None;
+        }
+        self.receiver.lock().take()
+    }
+
+    fn running(&self) -> bool {
+        self.receiver.lock().is_none() && !self.stopped.load(Ordering::Acquire)
+    }
+
+    fn permissions_changed(&self) {
+        if self.running() {
+            self.permission_change.notify_one();
+        }
+    }
+
+    async fn wait_for_probe(&self, delay: Duration) -> Option<bool> {
+        tokio::select! {
+            biased;
+            _ = self.wake.closed() => None,
+            _ = self.permission_change.notified() => Some(true),
+            _ = tokio::time::sleep(delay) => Some(false),
+        }
+    }
+
+    fn stop(&self) {
+        self.stopped.store(true, Ordering::Release);
+        self.wake.close();
+    }
+
+    fn missing(&self, installed: bool, code: Option<&str>) {
+        if !installed && code != Some("registration_failed") {
+            let _ = self.wake.try_send(());
+        }
+    }
+
+    fn publish(&self, previous: &HotkeyStatus, next: &HotkeyStatus, installed: bool) -> bool {
+        let first = !installed
+            && previous.state == HotkeyStatusState::Starting
+            && next
+                .last_error
+                .as_ref()
+                .is_none_or(|e| e.code != "registration_failed");
+        let deferred = self.first_failure.swap(first, Ordering::AcqRel);
+        !first && (installed || deferred || previous != next)
+    }
+
+    fn current(&self, generation: &Weak<()>, slot: &Registration, capturing: bool) -> bool {
+        self.running()
+            && !capturing
+            && slot.modifier.is_none()
+            && generation.ptr_eq(&Arc::downgrade(&slot.lifetime))
+    }
+
+    fn allowed(
+        accessibility: openless_core::PermissionState,
+        monitoring: impl FnOnce() -> openless_core::PermissionState,
+    ) -> bool {
+        use openless_core::PermissionState::{Granted, Unknown};
+        // An unconfirmed listen preflight does not rule out an active tap.
+        accessibility == Granted && matches!(monitoring(), Granted | Unknown)
+    }
+
+    fn delay(attempt: usize) -> Duration {
+        Duration::from_secs(match attempt {
+            0 => 0,
+            1 => 1,
+            2 => 3,
+            3 => 10,
+            _ => 30,
+        })
+    }
+}
+
 #[derive(Clone)]
 pub(crate) struct Platform {
     pub host: AppHandle,
     status: Arc<Mutex<HotkeyStatus>>,
     registered: Arc<Mutex<Registration>>,
+    #[cfg(target_os = "macos")]
+    recovery: Arc<ShortcutRecovery>,
     silent_start: bool,
     activation: Arc<Mutex<VoiceActivationFeedback>>,
     capturing: Arc<AtomicBool>,
@@ -319,6 +421,8 @@ impl Platform {
             host,
             status,
             registered: Arc::default(),
+            #[cfg(target_os = "macos")]
+            recovery: Arc::default(),
             silent_start,
             activation: Arc::default(),
             capturing: Arc::default(),
@@ -469,6 +573,8 @@ impl Platform {
         let activation = self.activation.clone();
         let registration = Arc::downgrade(&bindings.lifetime);
         #[cfg(target_os = "macos")]
+        let recovery = self.recovery.clone();
+        #[cfg(target_os = "macos")]
         let (owner, status_slot) = (Arc::downgrade(&self.registered), self.status.clone());
         let mut held = None;
         relay("dictation-edges", events, move |event| {
@@ -480,6 +586,7 @@ impl Platform {
                     return;
                 }
                 // Carbon registrations must be unregistered on their owner thread.
+                let recovery = recovery.clone();
                 let (owner, weak, registration, status) = (
                     owner.clone(),
                     weak.clone(),
@@ -491,7 +598,9 @@ impl Platform {
                         return;
                     };
                     let mut installed = owner.lock();
-                    if !registration.ptr_eq(&Arc::downgrade(&installed.lifetime)) {
+                    if recovery.stopped.load(Ordering::Acquire)
+                        || !registration.ptr_eq(&Arc::downgrade(&installed.lifetime))
+                    {
                         return;
                     }
                     *installed = Registration::default();
@@ -503,6 +612,7 @@ impl Platform {
                         last_error: Some(HotkeyInstallError { code, message }),
                     };
                     *status.lock() = failed.clone();
+                    recovery.missing(false, failed.last_error.as_ref().map(|e| e.code.as_str()));
                     core.event_publisher().publish(
                         None,
                         openless_core::BackendEventKind::HotkeyStatusChanged(failed),
@@ -700,6 +810,23 @@ impl Platform {
                 message,
             });
         }
+        // A retry can return the same failure for as long as the OS is
+        // unavailable. Keep its registration but publish only the transition.
+        #[cfg(target_os = "macos")]
+        {
+            self.recovery.missing(
+                bindings.modifier.is_some(),
+                status.last_error.as_ref().map(|error| error.code.as_str()),
+            );
+            let mut previous = self.status.lock();
+            if !self
+                .recovery
+                .publish(&previous, &status, bindings.modifier.is_some())
+            {
+                *previous = status;
+                return Ok(bindings);
+            }
+        }
         *self.status.lock() = status.clone();
         core.event_publisher().publish(
             None,
@@ -734,6 +861,16 @@ impl Platform {
                 Err(_) => rx.recv().map_err(invalid)?,
             };
         }
+        #[cfg(target_os = "macos")]
+        if self.recovery.stopped.load(Ordering::Acquire) {
+            return Err(invalid("Shortcut listener stopped"));
+        }
+        // Settings commits and capture completion may precede onboarding.
+        // Startup reads the latest committed target when listening is allowed.
+        #[cfg(target_os = "macos")]
+        if !self.recovery.running() {
+            return Ok(());
+        }
         let mut current = self.registered.lock();
         let previous = std::mem::take(&mut current.conflicts);
         *current = Registration::default();
@@ -742,6 +879,116 @@ impl Platform {
             current.check_edits(&previous)?;
         }
         Ok(())
+    }
+
+    #[cfg(target_os = "macos")]
+    fn try_recover(&self, generation: &Weak<()>) -> bool {
+        let slot = self.registered.lock();
+        let capturing = self.capturing.load(Ordering::Acquire);
+        if !self.recovery.current(generation, &slot, capturing) {
+            return !capturing || self.recovery.stopped.load(Ordering::Acquire);
+        }
+        drop(slot);
+        let status = self.status.lock();
+        let code = status.last_error.as_ref().map(|error| error.code.as_str());
+        if code == Some("registration_failed") {
+            return true;
+        }
+        drop(status);
+        let Some(core) = desktop_host::backend(&self.host) else {
+            return true;
+        };
+        let target = Target::from_preferences(&core.get_preferences(), core.platform_profile());
+        if self.replace(target, false).is_err() {
+            return false;
+        }
+        self.registered.lock().modifier.is_some()
+            || self
+                .status
+                .lock()
+                .last_error
+                .as_ref()
+                .is_some_and(|e| e.code == "registration_failed")
+    }
+
+    #[cfg(target_os = "macos")]
+    fn watch_shortcuts(&self) {
+        #[cfg(debug_assertions)]
+        if std::env::var_os("OPENLESS_NO_GLOBAL_HOTKEYS").is_some() {
+            return;
+        }
+        let Some(wake) = self.recovery.begin() else {
+            return;
+        };
+        self.recovery
+            .missing(self.registered.lock().modifier.is_some(), None);
+        let this = self.clone();
+        runtime::spawn(async move {
+            let mut attempt = 0usize;
+            while wake.recv().await.is_ok() {
+                if this.recovery.stopped.load(Ordering::Acquire) {
+                    break;
+                }
+                let generation = {
+                    let slot = this.registered.lock();
+                    if slot.modifier.is_some() {
+                        attempt = 0;
+                        continue;
+                    }
+                    Arc::downgrade(&slot.lifetime)
+                };
+                let delay = ShortcutRecovery::delay(attempt);
+                match this.recovery.wait_for_probe(delay).await {
+                    None => break,
+                    Some(true) => attempt = 0,
+                    Some(false) => {}
+                }
+                attempt = attempt.saturating_add(1);
+                let access = tokio::task::spawn_blocking(|| {
+                    use openless_macos::permissions;
+                    ShortcutRecovery::allowed(
+                        permissions::check_accessibility(),
+                        permissions::input_monitoring,
+                    )
+                })
+                .await
+                .unwrap_or(false);
+                if !access {
+                    // No main-thread callback or registration while denied. A
+                    // foreground/grant signal interrupts this sparse fallback
+                    // for changes made while the app remains in the tray.
+                    if this
+                        .recovery
+                        .wait_for_probe(Duration::from_secs(30))
+                        .await
+                        .is_none()
+                    {
+                        break;
+                    }
+                    attempt = 0;
+                    this.recovery.missing(false, None);
+                    continue;
+                }
+                let owner = this.clone();
+                let (done, result) = tokio::sync::oneshot::channel();
+                let message = HostMessage::OnMain(Box::new(move || {
+                    let _ = done.send(owner.try_recover(&generation));
+                }));
+                let dispatch = async {
+                    this.host.messages.send(message).await.ok()?;
+                    result.await.ok()
+                };
+                let completed = tokio::select! {
+                    _ = this.recovery.wake.closed() => break,
+                    completed = dispatch => completed,
+                };
+                match completed {
+                    Some(true) => attempt = 0,
+                    Some(false) => this.recovery.missing(false, None),
+                    None => break,
+                }
+            }
+        });
     }
 
     fn effect(&self, plan: &Plan, kind: Effect, next: bool) -> Result<(), BackendError> {
@@ -893,6 +1140,10 @@ impl openless_ui::Platform for Platform {
         let _ = self.settings.try_send(());
     }
     fn start(&self, core: &Arc<OpenLessBackend>) -> anyhow::Result<()> {
+        #[cfg(target_os = "macos")]
+        if self.recovery.stopped.load(Ordering::Acquire) {
+            return Ok(());
+        }
         crate::startup::init_if_needed(
             &core.config().data_dir,
             core.get_preferences().launch_at_login,
@@ -909,12 +1160,32 @@ impl openless_ui::Platform for Platform {
                 keys.picker_conflicts,
             ))
         });
+        #[cfg(target_os = "macos")]
+        self.watch_shortcuts();
+        #[cfg(not(target_os = "macos"))]
         self.replace(
             Target::from_preferences(&core.get_preferences(), core.platform_profile()),
             false,
         )?;
         Ok(())
     }
+
+    #[cfg(target_os = "macos")]
+    fn reset_shortcuts(&self, core: &Arc<OpenLessBackend>) -> anyhow::Result<()> {
+        self.replace(
+            Target::from_preferences(&core.get_preferences(), core.platform_profile()),
+            false,
+        )?;
+        Ok(())
+    }
+
+    #[cfg(target_os = "macos")]
+    fn shortcut_permissions_changed(&self) {
+        if self.registered.lock().modifier.is_none() {
+            self.recovery.permissions_changed();
+        }
+    }
+
     fn silent_start(&self, _: &UserPreferences) -> bool {
         self.silent_start
     }
@@ -958,6 +1229,8 @@ impl openless_ui::Platform for Platform {
         crate::diagnostics::export(destination)
     }
     fn stop(&self) {
+        #[cfg(target_os = "macos")]
+        self.recovery.stop();
         crate::device_watch::stop();
         crate::recorder::warm_capture_hub().stop();
         self.settings.close();
@@ -1087,6 +1360,98 @@ impl openless_ui::Platform for Platform {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn only_platform_start_can_arm_recovery_and_grants_interrupt_backoff() {
+        use futures_util::FutureExt;
+        let recovery = ShortcutRecovery::default();
+        let slot = Registration::default();
+        let generation = Arc::downgrade(&slot.lifetime);
+        recovery.permissions_changed();
+        assert!(!recovery.current(&generation, &slot, false));
+        let idle = Duration::from_secs(30);
+        assert!(recovery.wait_for_probe(idle).now_or_never().is_none());
+        let _worker = recovery.begin().unwrap();
+        assert!(recovery.begin().is_none());
+        assert!(recovery.current(&generation, &slot, false));
+        recovery.permissions_changed();
+        recovery.permissions_changed();
+        assert_eq!(
+            recovery.wait_for_probe(idle).now_or_never(),
+            Some(Some(true))
+        );
+        assert!(recovery.wait_for_probe(idle).now_or_never().is_none());
+        recovery.permissions_changed();
+        recovery.stop();
+        assert_eq!(recovery.wait_for_probe(idle).now_or_never(), Some(None));
+        assert!(recovery.begin().is_none());
+        assert!(!recovery.current(&generation, &slot, false));
+    }
+
+    #[test]
+    fn missing_listener_wakes_even_when_first_or_duplicate_status_is_lost() {
+        let recovery = ShortcutRecovery::default();
+        let wake = recovery.begin().unwrap();
+        let failed = HotkeyStatus {
+            state: HotkeyStatusState::Failed,
+            ..Default::default()
+        };
+        let mut previous = HotkeyStatus::default();
+        for publish in [false, true, false] {
+            recovery.missing(false, Some("event_tap_unavailable"));
+            recovery.missing(false, Some("event_tap_unavailable"));
+            assert_eq!(recovery.publish(&previous, &failed, false), publish);
+            previous = failed.clone();
+            assert_eq!(wake.try_recv(), Ok(()));
+            assert!(wake.try_recv().is_err());
+        }
+        recovery.missing(true, None);
+        recovery.missing(false, Some("registration_failed"));
+        assert!(wake.try_recv().is_err());
+    }
+
+    #[test]
+    fn terminal_failure_invalidates_pending_probe_and_shutdown_blocks_revival() {
+        let recovery = ShortcutRecovery::default();
+        let wake = recovery.begin().unwrap();
+        let mut slot = Registration::default();
+        let old = Arc::downgrade(&slot.lifetime);
+        assert!(recovery.current(&old, &slot, false));
+        assert!(!recovery.current(&old, &slot, true));
+        slot = Registration::default();
+        recovery.missing(false, Some("accessibility_denied"));
+        assert_eq!(wake.try_recv(), Ok(()));
+        assert!(!recovery.current(&old, &slot, false));
+        let new = Arc::downgrade(&slot.lifetime);
+        assert!(recovery.current(&new, &slot, false));
+        recovery.stop();
+        recovery.missing(false, None);
+        assert!(!recovery.current(&new, &slot, false));
+        assert!(wake.is_closed());
+        assert!(wake.try_recv().is_err());
+    }
+
+    #[test]
+    fn unchanged_accessibility_allows_retry_without_requiring_a_second_grant() {
+        use openless_core::PermissionState::{Denied, Granted, Restricted, Unknown};
+        for denied in [Denied, Restricted] {
+            assert!(!ShortcutRecovery::allowed(denied, || panic!(
+                "unexpected monitoring probe"
+            )));
+            assert!(!ShortcutRecovery::allowed(Granted, || denied));
+        }
+        for monitoring in [Unknown, Unknown, Granted] {
+            assert!(ShortcutRecovery::allowed(Granted, || monitoring));
+        }
+    }
+
+    #[test]
+    fn shortcut_retry_backoff_is_bounded() {
+        assert_eq!(
+            [0, 1, 2, 3, 4, usize::MAX].map(|n| ShortcutRecovery::delay(n).as_secs()),
+            [0, 1, 3, 10, 30, 30]
+        );
+    }
 
     #[test]
     fn capture_retains_only_the_handles_for_the_committed_target() {

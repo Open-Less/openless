@@ -171,9 +171,11 @@ impl Workspace {
         self.guide.video = None;
     }
     pub(crate) fn guide_waits_for_access(&self) -> bool {
-        self.guide_open()
-            && (matches!(self.guide.progress.step.as_str(), "welcome" | "microphone" | "accessibility")
-                || self.settings.privacy.accessibility != Some(Permission::Granted))
+        waits_for_access(
+            self.guide_open(),
+            &self.guide.progress.step,
+            self.settings.privacy.accessibility,
+        )
     }
 
     pub fn guide_open(&self) -> bool {
@@ -469,4 +471,33 @@ impl Workspace {
 }
 fn permitted(value: Permission) -> bool {
     matches!(value, Permission::Granted | Permission::Unsupported)
+}
+
+fn waits_for_access(open: bool, step: &str, access: Option<Permission>) -> bool {
+    open && (matches!(step, "welcome" | "microphone" | "accessibility")
+        || access != Some(Permission::Granted))
+}
+
+#[cfg(test)]
+mod shortcut_lifecycle_tests {
+    use super::{Permission, waits_for_access};
+
+    #[test]
+    fn grant_does_not_skip_the_permission_steps() {
+        for step in ["welcome", "microphone", "accessibility"] {
+            assert!(waits_for_access(true, step, Some(Permission::Granted)));
+        }
+        assert!(waits_for_access(true, "shortcut", None));
+        assert!(waits_for_access(true, "shortcut", Some(Permission::Denied)));
+        assert!(!waits_for_access(
+            true,
+            "shortcut",
+            Some(Permission::Granted)
+        ));
+        assert!(!waits_for_access(
+            false,
+            "welcome",
+            Some(Permission::Denied)
+        ));
+    }
 }

@@ -20,6 +20,41 @@ use std::{
     time::{Duration, Instant},
 };
 
+pub(crate) const SIDEBAR_WIDTH_DP: f32 = 226.;
+#[cfg(test)]
+pub(crate) const SIDEBAR_BORDER_DP: f32 = 1.;
+pub(crate) const SIDEBAR_PAD_X_DP: f32 = 12.;
+pub(crate) const SIDEBAR_HEADER_PR_DP: f32 = 4.;
+pub(crate) const SIDEBAR_BELL_DP: f32 = 28.;
+pub(crate) const SIDEBAR_BELL_BADGE_TOP_DP: f32 = -5.;
+pub(crate) const SIDEBAR_BELL_BADGE_RIGHT_DP: f32 = -6.;
+pub(crate) const SIDEBAR_BELL_BADGE_MIN_W_DP: f32 = 16.;
+pub(crate) const SIDEBAR_BELL_BADGE_H_DP: f32 = 16.;
+pub(crate) const SIDEBAR_BELL_BADGE_PAD_X_DP: f32 = 3.5;
+
+const MAIN_SIDEBAR_HEADER_PL_DP: f32 = 12.;
+const MAIN_SIDEBAR_HEADER_GAP_DP: f32 = 8.;
+
+pub(crate) fn sidebar_top_pt_dp(is_macos: bool) -> f32 {
+    if is_macos { 44. } else { 16. }
+}
+
+#[cfg(test)]
+pub(crate) fn sidebar_bell_origin_dp(is_macos: bool) -> (f32, f32) {
+    (
+        SIDEBAR_WIDTH_DP
+            - SIDEBAR_BORDER_DP
+            - SIDEBAR_PAD_X_DP
+            - SIDEBAR_HEADER_PR_DP
+            - SIDEBAR_BELL_DP,
+        sidebar_top_pt_dp(is_macos),
+    )
+}
+
+pub(crate) fn unread_badge_text(count: usize) -> Option<String> {
+    (count > 0).then(|| count.to_string())
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum Page {
     #[default]
@@ -317,6 +352,8 @@ impl Workspace {
         if !self.ready {
             return;
         }
+        #[cfg(target_os = "macos")]
+        self.desktop.platform.shortcut_permissions_changed();
         self.check_date(cx);
         self.desktop.core.cloud_sync_external_foreground();
         if matches!(self.page, Page::Overview | Page::History | Page::QuickNote) {
@@ -457,7 +494,9 @@ impl Workspace {
         }
     }
     pub(crate) fn start_after_setup(&mut self, cx: &mut Context<Self>) {
-        if self.defer_platform_start && !self.guide_waits_for_access() {
+        // A permission snapshot may finish before the initial guide read.
+        if self.defer_platform_start && self.initialized_interface && !self.guide_waits_for_access()
+        {
             self.start_platform(cx)
         }
     }
@@ -1147,10 +1186,10 @@ impl Workspace {
         let open = self.notification_inbox_open(cx);
         let ws_bell = ws.clone();
         let base_label = self.t("desktop.notifications");
-        let a11y_label = if count > 0 {
-            SharedString::from(format!("{base_label} ({count})"))
-        } else {
-            base_label.clone()
+        let badge_text = unread_badge_text(count);
+        let a11y_label = match badge_text.as_deref() {
+            Some(text) => SharedString::from(format!("{base_label} ({text})")),
+            None => base_label.clone(),
         };
         let blue_base = Hsla::from(rgb(0x2563eb));
         let blue_hover = Hsla::from(rgb(if p.dark { 0x3b82f6 } else { 0x1d4ed8 }));
@@ -1162,7 +1201,7 @@ impl Workspace {
             .disclosure(a11y_label, open)
             .hover_label(base_label)
             .relative()
-            .size(dp(28.))
+            .size(dp(SIDEBAR_BELL_DP))
             .flex_shrink_0()
             .justify_center()
             .rounded_full()
@@ -1184,20 +1223,17 @@ impl Workspace {
                 )
             })
             .child(icon("bell", 14.5, white()))
-            .when(count > 0, |d| {
-                let badge_text = if count > 99 {
-                    SharedString::from("99+")
-                } else {
-                    SharedString::from(count.to_string())
-                };
+            .when_some(badge_text, |d, badge_text| {
                 d.child(
                     row()
                         .absolute()
-                        .top(dp(-5.))
-                        .right(dp(-6.))
-                        .min_w(dp(16.))
-                        .h(dp(16.))
-                        .px(dp(3.5))
+                        .top(dp(SIDEBAR_BELL_BADGE_TOP_DP))
+                        .right(dp(SIDEBAR_BELL_BADGE_RIGHT_DP))
+                        .min_w(dp(SIDEBAR_BELL_BADGE_MIN_W_DP))
+                        .h(dp(SIDEBAR_BELL_BADGE_H_DP))
+                        .px(dp(SIDEBAR_BELL_BADGE_PAD_X_DP))
+                        .flex_shrink_0()
+                        .whitespace_nowrap()
                         .justify_center()
                         .rounded_full()
                         .bg(badge_bg)
@@ -1205,6 +1241,7 @@ impl Workspace {
                         .border_color(p.side)
                         .child(
                             p.numeric(badge_text, 10., white())
+                                .flex_shrink_0()
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .line_height(dp(12.)),
                         ),
@@ -1678,23 +1715,21 @@ impl Workspace {
             .bg(p.side)
             .border_r_1()
             .border_color(p.line)
-            .px(dp(12.))
+            .px(dp(SIDEBAR_PAD_X_DP))
             .pb(dp(12.))
-            .pt(dp(if cfg!(target_os = "macos") { 44. } else { 16. }))
+            .pt(dp(sidebar_top_pt_dp(cfg!(target_os = "macos"))))
             .child(
                 row()
                     .w_full()
-                    .pl(dp(8.))
-                    .pr(dp(4.))
+                    .pl(dp(MAIN_SIDEBAR_HEADER_PL_DP))
+                    .pr(dp(SIDEBAR_HEADER_PR_DP))
                     .pb(dp(12.))
-                    .justify_start()
-                    .gap(dp(12.))
-                    .child(self.bell_button(&ws, "sidebar-bell", _cx))
+                    .justify_between()
+                    .gap(dp(MAIN_SIDEBAR_HEADER_GAP_DP))
                     .child(
                         row()
                             .id("brand")
                             .named("OpenLess")
-                            .flex_1()
                             .min_w_0()
                             .gap(dp(8.))
                             .cursor_pointer()
@@ -1702,11 +1737,13 @@ impl Workspace {
                             .active(|s| s.opacity(0.68))
                             .child(
                                 label("OpenLess", 15., p.ink)
+                                    .flex_shrink_0()
                                     .line_height(dp(18.))
                                     .font_weight(FontWeight::BOLD),
                             )
                             .child(
                                 label(self.t("shell.betaTag"), 10., p.blue)
+                                    .flex_shrink_0()
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .bg(p.subtle)
                                     .px(dp(8.))
@@ -1720,7 +1757,8 @@ impl Workspace {
                                     s.go(Page::Overview, cx);
                                 });
                             }),
-                    ),
+                    )
+                    .child(self.bell_button(&ws, "sidebar-bell", _cx)),
             )
             .child(
                 col()
@@ -1918,7 +1956,7 @@ impl Render for Workspace {
                 window.mark_view_dirty_now(self.sidebar_view.entity_id());
             }
             let mut style = StyleRefinement::default();
-            style.size.width = Some(dp(226.).into());
+            style.size.width = Some(dp(SIDEBAR_WIDTH_DP).into());
             style.size.height = Some(relative(1.).into());
             style.flex_shrink = Some(0.);
             AnyView::from(self.sidebar_view.clone())
@@ -2157,6 +2195,70 @@ async fn run_copy_blocking(
 mod tests {
     use super::{CopyCompletion, CopyFinish, CopyTracker, ToastTone, run_copy_blocking};
     use crate::locale::{LANGUAGES, Language};
+
+    #[test]
+    fn unread_badge_text_shows_exact_counts_and_hides_zero() {
+        use super::unread_badge_text;
+
+        assert_eq!(unread_badge_text(0), None);
+        for count in [1usize, 9, 10, 40, 99, 100, 1234, 12345] {
+            let text = unread_badge_text(count).expect("nonzero count must render badge");
+            assert_eq!(text, count.to_string());
+            assert!(!text.contains('+'));
+        }
+    }
+
+    #[test]
+    fn sidebar_bell_anchors_on_right_without_clipping_or_drag_bar_overlap() {
+        use super::{
+            MAIN_SIDEBAR_HEADER_GAP_DP, MAIN_SIDEBAR_HEADER_PL_DP, SIDEBAR_BELL_BADGE_MIN_W_DP,
+            SIDEBAR_BELL_BADGE_PAD_X_DP, SIDEBAR_BELL_BADGE_RIGHT_DP, SIDEBAR_BELL_BADGE_TOP_DP,
+            SIDEBAR_BELL_DP, SIDEBAR_BORDER_DP, SIDEBAR_HEADER_PR_DP, SIDEBAR_PAD_X_DP,
+            SIDEBAR_WIDTH_DP, sidebar_bell_origin_dp, unread_badge_text,
+        };
+
+        let (mac_x, mac_y) = sidebar_bell_origin_dp(true);
+        let (other_x, other_y) = sidebar_bell_origin_dp(false);
+        assert_eq!((mac_x, mac_y), (181., 44.));
+        assert_eq!((other_x, other_y), (181., 16.));
+
+        let inner_right = SIDEBAR_WIDTH_DP - SIDEBAR_BORDER_DP;
+        let bell_right = mac_x + SIDEBAR_BELL_DP;
+        let badge_right = bell_right - SIDEBAR_BELL_BADGE_RIGHT_DP;
+        assert_eq!(bell_right, 209.);
+        assert_eq!(badge_right, 215.);
+        assert!(badge_right < inner_right);
+        assert!(bell_right + 3. < inner_right);
+
+        // macOS drag_bar occupies [0, 27]dp; badge and open ring must stay cleanly below it.
+        assert!(mac_y + SIDEBAR_BELL_BADGE_TOP_DP > 27.);
+        assert!(mac_y - 3. > 27.);
+        assert!(other_y + SIDEBAR_BELL_BADGE_TOP_DP >= 0.);
+        assert!(other_y - 3. >= 0.);
+
+        // Brand slot keeps OpenLess + BETA uncrowded and clear of multi-digit badges.
+        let brand_left = SIDEBAR_PAD_X_DP + MAIN_SIDEBAR_HEADER_PL_DP;
+        let brand_slot_w = SIDEBAR_WIDTH_DP
+            - SIDEBAR_BORDER_DP
+            - SIDEBAR_PAD_X_DP * 2.
+            - MAIN_SIDEBAR_HEADER_PL_DP
+            - SIDEBAR_HEADER_PR_DP
+            - SIDEBAR_BELL_DP
+            - MAIN_SIDEBAR_HEADER_GAP_DP;
+        assert_eq!(brand_slot_w, 149.);
+        let estimated_brand_right = brand_left + 118.;
+        for count in [1usize, 12, 99, 100, 1234, 12345] {
+            let digits = unread_badge_text(count).expect("badge text").len() as f32;
+            let est_w = (digits * 7. + SIDEBAR_BELL_BADGE_PAD_X_DP * 2. + 2.)
+                .max(SIDEBAR_BELL_BADGE_MIN_W_DP);
+            let badge_left = badge_right - est_w;
+            assert!(
+                badge_left > estimated_brand_right,
+                "badge for {count} overlapped estimated brand bounds"
+            );
+            assert!(badge_right < inner_right);
+        }
+    }
 
     #[test]
     fn midnight_and_late_recording_updates_coalesce_without_losing_other_changes() {
