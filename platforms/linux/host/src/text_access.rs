@@ -7,6 +7,7 @@ use std::sync::{
 };
 use std::time::{Duration, Instant};
 
+mod capture;
 mod window_probe;
 use window_probe::{GrabSequence, KeyboardClient, WindowProbe};
 
@@ -277,12 +278,7 @@ impl TextAccess {
                         );
                         // Block all old capabilities immediately. Keep only the
                         // field identity while we establish who sent the signal.
-                        let window = current.as_mut().and_then(|entry| {
-                            entry.alive.store(false, Ordering::Release);
-                            entry.window_probe = None;
-                            entry.checking_focus = true;
-                            entry.keyboard_client
-                        });
+                        let window = current.as_mut().and_then(NativeTarget::begin_focus_check);
                         (window, probe_access.probe_epoch())
                     };
                     let bus = metadata_for_events.with_proxy(
@@ -318,14 +314,7 @@ impl TextAccess {
                             // A WM switch or disable removes the field even
                             // during this probe. Never restore a blurred field
                             // until its own focus notification arrives.
-                            entry.x11_window = previous_window;
-                            if let Some(client) = entry.keyboard_client.as_mut() {
-                                client.verified_pid();
-                            }
-                            entry.checking_focus = false;
-                            if entry.blurred.is_none() {
-                                entry.alive = Arc::new(AtomicBool::new(true));
-                            }
+                            entry.retain_background_target(previous_window);
                             log::debug!("[text-target] background UI signal, editor still owns keyboard");
                             focus_changed.notify_all();
                             return true;
@@ -471,149 +460,6 @@ impl TextAccess {
         if before.position.selection.is_some(){return Err(unavailable());}
         Ok(KeyboardTarget{target,before})
     }
-    pub(crate) fn capture_insertion(&self) -> Result<InsertionTarget, BackendError> {
-        let (initial, serial, window_generation) = {
-            let current = self.target.lock().unwrap();
-            let initial = current.as_ref().ok_or_else(unavailable)?;
-            let grabs = self.grabs.lock().unwrap();
-            if !grabs.permits(&initial.field, Instant::now()) {
-                return Err(changed());
-            }
-            (
-                initial.clone(),
-                grabs.serial(),
-                self.window_generation.load(Ordering::Acquire),
-            )
-        };
-        let confirm = |client: Option<KeyboardClient>, generation| {
-            if !initial.native_x11 {
-                return Ok(None);
-            }
-            let client = client.ok_or_else(changed)?;
-            let sample = x11_focus();
-            if let Some(window) = client.confirm(generation, || sample) {
-                return Ok(Some(window));
-            }
-            // A conflicting or unreadable receiver must never be revived
-            // merely because it later returns to the original XIDs.
-            if !client.still_pending(sample) {
-                let mut current = self.target.lock().unwrap();
-                if current.as_ref().is_some_and(|live| Arc::ptr_eq(&live.field, &initial.field)) {
-                    revoke(&mut current);
-                    self.focus_changed.notify_all();
-                }
-            }
-            Err(changed())
-        };
-        let window = confirm(initial.keyboard_client, window_generation)?;
-        if window.is_some() {
-            let mut current = self.target.lock().unwrap();
-            let live = current.as_mut()
-                .filter(|live| Arc::ptr_eq(&live.field, &initial.field))
-                .ok_or_else(changed)?;
-            live.keyboard_client.as_mut().ok_or_else(changed)?.verified_pid();
-        }
-        log::debug!(
-            "[text-target] capture editable={} live={} grab={} blurred={}",
-            initial.editable,
-            initial.alive.load(Ordering::Acquire),
-            initial.grab_active(),
-            initial.blurred.is_some()
-        );
-        let (mut target, position) = if initial.editable && initial.grab_active() {
-            // A quick key-up can outrun GTK's focus-restored event. The same
-            // field can freeze offsets during that gap. Reading text and the
-            // eventual single write still require independently verified focus.
-            let mut metadata = initial.clone();
-            metadata.alive = Arc::new(AtomicBool::new(true));
-            metadata.validate_mode(false)?;
-            let position = metadata.position()?;
-            if position.selection.is_some() {
-                return Err(unavailable());
-            }
-            (initial.clone(), position)
-        } else {
-            self.insertion_position(&initial.field)?
-        };
-        // An interleaved application signal temporarily revokes the field.
-        // Wait only for classification of that signal, never for a new editor.
-        let current = self.target.lock().unwrap();
-        let (current, wait) = self
-            .focus_changed
-            .wait_timeout_while(current, GRAB_RETURN_LIMIT, |slot| {
-                slot.as_ref().is_some_and(|live| {
-                    Arc::ptr_eq(&live.field, &initial.field) && live.checking_focus
-                })
-            })
-            .unwrap();
-        let live = current.as_ref().filter(|live| {
-            !wait.timed_out() && Arc::ptr_eq(&live.field, &initial.field)
-        }).ok_or_else(changed)?;
-        let final_generation = self.window_generation.load(Ordering::Acquire);
-        if final_generation != window_generation && !initial.native_x11 {
-            return Err(changed());
-        }
-        let window_generation = final_generation;
-        target.keyboard_client = live.keyboard_client;
-        drop(current);
-        target.x11_window = confirm(target.keyboard_client, window_generation)?;
-        let current = self.target.lock().unwrap();
-        if target.x11_window != window
-            || self.window_generation.load(Ordering::Acquire) != window_generation
-            || self.grabs.lock().unwrap().serial() != serial
-            || !current.as_ref().is_some_and(|live| {
-                Arc::ptr_eq(&live.field, &initial.field)
-                    && !live.checking_focus
-                    && (live.alive.load(Ordering::Acquire) || live.grab_return_pending())
-                    && (!initial.native_x11 || live.keyboard_client.is_some())
-            })
-        {
-            return Err(changed());
-        }
-        Ok(InsertionTarget {
-            access: self.clone(),
-            target,
-            position,
-            window_generation,
-        })
-    }
-
-    /// Read-only validation can be repeated across one grab. Once the editor
-    /// is asked to mutate text we never retry or follow focus to another field.
-    fn insertion_position(&self, field: &Arc<()>) -> Result<(NativeTarget, Position), BackendError> {
-        let deadline = Instant::now() + GRAB_RETURN_LIMIT;
-        loop {
-            let target = {
-                let current = self.target.lock().unwrap();
-                let (current, _) = self.focus_changed.wait_timeout_while(
-                    current,
-                    deadline.saturating_duration_since(Instant::now()),
-                    |entry| entry.as_ref().is_some_and(|t| {
-                        Arc::ptr_eq(&t.field, field) && (t.checking_focus || t.grab_return_pending())
-                    }),
-                ).unwrap();
-                current.as_ref().filter(|t| Arc::ptr_eq(&t.field, field)
-                    && t.alive.load(Ordering::Acquire)).cloned().ok_or_else(|| {
-                        log::debug!(
-                            "[text-target] frozen field unavailable current={} same={} pending={}",
-                            current.is_some(),
-                            current.as_ref().is_some_and(|live| Arc::ptr_eq(&live.field, field)),
-                            current.as_ref().is_some_and(NativeTarget::grab_return_pending)
-                        );
-                        changed()
-                    })?
-            };
-            let read = target.validate().and_then(|_| target.position()).and_then(|position| {
-                if position.selection.is_some() { return Err(unavailable()); }
-                target.validate_focus()?;
-                Ok(position)
-            });
-            if target.alive.load(Ordering::Acquire) || Instant::now() >= deadline {
-                return read.map(|position| (target, position));
-            }
-        }
-    }
-
     pub(crate) fn focused_app(
         &self,
         include_title: bool,
@@ -691,6 +537,24 @@ fn permitted(role: u32, state: &[u32]) -> bool {
     matches!(role, 61 | 79) && has(7) && has(12) && (has(8) || has(24)) && !has(6) && !has(43)
 }
 impl NativeTarget {
+    fn begin_focus_check(&mut self) -> Option<KeyboardClient> {
+        self.alive.store(false, Ordering::Release);
+        self.window_probe = None;
+        self.checking_focus = true;
+        self.keyboard_client
+    }
+
+    fn retain_background_target(&mut self, previous_window: Option<X11Window>) {
+        self.x11_window = previous_window;
+        if let Some(client) = self.keyboard_client.as_mut() {
+            client.verified_pid();
+        }
+        self.checking_focus = false;
+        if self.blurred.is_none() {
+            self.alive = Arc::new(AtomicBool::new(true));
+        }
+    }
+
     fn grab_return_pending(&self) -> bool {
         self.blurred.is_some() && self.grab_active()
     }

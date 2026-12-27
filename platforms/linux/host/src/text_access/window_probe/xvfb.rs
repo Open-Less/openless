@@ -193,10 +193,12 @@ fn real_property_replies_distinguish_late_registration_from_errors() {
     assert!(
         matches!(late.observe(x11_focus, || true), Observation::Verified(w) if w.xid == editor && w.pid == pid)
     );
-    conn.set_input_focus(InputFocus::POINTER_ROOT, editor, x11rb::CURRENT_TIME)
-        .unwrap()
-        .check()
-        .unwrap();
+    final_capture_interleaving(|| {
+        conn.set_input_focus(InputFocus::POINTER_ROOT, editor, x11rb::CURRENT_TIME)
+            .unwrap()
+            .check()
+            .unwrap();
+    });
     assert!(original.confirm(1, x11_focus).is_none());
     assert!(bound.confirm(1, x11_focus).is_none());
     println!("PASS X11 announced editor crossing one initial event and refusing a different child");
@@ -218,4 +220,142 @@ fn real_property_replies_distinguish_late_registration_from_errors() {
     assert!(matches!(read_pid(), Err(PropertyError::Query)));
     assert!(pending().is_none());
     println!("PASS X11 late PID, first WM publication, malformed properties and destroyed window");
+}
+
+// Interleave a background accessibility notification between the last X11
+// sample and publication of the frozen target. Use a rendezvous, not sleeps.
+fn final_capture_interleaving(change_child: impl Fn()) {
+    use super::super::{background_access_update, changed, KeyboardGrab, NativeTarget};
+    use std::sync::{
+        atomic::{AtomicBool, Ordering},
+        mpsc, Arc,
+    };
+    use std::time::{Duration, Instant};
+
+    #[derive(Copy, Clone, Debug, PartialEq, Eq)]
+    enum Signal {
+        Background,
+        OtherField,
+        AnotherGrab,
+        WindowSwitch,
+        Timeout,
+        OtherChild,
+    }
+    use Signal::*;
+    let bus = Arc::new(dbus::blocking::SyncConnection::new_session().unwrap());
+    for signal in [
+        Background,
+        OtherField,
+        AnotherGrab,
+        WindowSwitch,
+        Timeout,
+        OtherChild,
+    ] {
+        let access = TextAccess::default();
+        access.enabled.store(true, Ordering::Release);
+        let owner = x11_keyboard_owner().unwrap();
+        let field = NativeTarget {
+            connection: bus.clone(),
+            owner: String::new(),
+            path: dbus::Path::new("/test/editor").unwrap(),
+            x11_window: Some(owner),
+            keyboard_client: KeyboardClient::track(owner.pid, x11_focus(), 0),
+            native_x11: true,
+            window_probe: None,
+            checking_focus: false,
+            captured: Instant::now(),
+            epoch: 0,
+            generation: access.generation.clone(),
+            enabled: access.enabled.clone(),
+            program: "fixture".into(),
+            editable: true,
+            alive: Arc::new(AtomicBool::new(false)),
+            field: Arc::new(()),
+            grab: Some(KeyboardGrab::Held(1)),
+            blurred: Some(Instant::now()),
+        };
+        *access.target.lock().unwrap() = Some(field.clone());
+        access.note_x11_grab(1);
+        let serial = access.grabs.lock().unwrap().serial();
+        let mut reads = 0;
+        let mut waits = 0;
+        let (tx, rx) = mpsc::channel();
+        let worker = access.clone();
+        let result = std::thread::scope(|scope| {
+            scope.spawn(move || {
+                rx.recv_timeout(Duration::from_secs(2))
+                    .expect("capture waited for classification");
+                if signal == Timeout {
+                    return;
+                }
+                if signal == WindowSwitch {
+                    worker.active_window_changed();
+                    return;
+                }
+                if signal == AnotherGrab {
+                    worker.note_x11_grab(2);
+                }
+                // Use the production classifier with an injected GUI sender.
+                // The keyboard window and process data come from the X server.
+                let editor = worker
+                    .target
+                    .lock()
+                    .unwrap()
+                    .as_ref()
+                    .unwrap()
+                    .keyboard_client
+                    .unwrap();
+                let gui = owner.pid.wrapping_add(1);
+                let window = editor.expected_window();
+                assert!(background_access_update(gui, Some(gui), window, || {
+                    editor.confirm(worker.window_generation.load(Ordering::Acquire), x11_focus)
+                }));
+                let mut guard = worker.target.lock().unwrap();
+                let live = guard.as_mut().unwrap();
+                if signal == OtherField {
+                    live.field = Arc::new(());
+                }
+                live.retain_background_target(window);
+                assert!(!live.alive.load(Ordering::Acquire));
+                worker.focus_changed.notify_all();
+            });
+            access.confirm_capture(
+                &field,
+                serial,
+                0,
+                Some(owner),
+                |client, generation| {
+                    reads += 1;
+                    if signal == OtherChild && reads == 2 {
+                        change_child();
+                    }
+                    let sampled = client
+                        .unwrap()
+                        .confirm(generation, x11_focus)
+                        .ok_or_else(changed)?;
+                    if reads == 1 {
+                        let mut guard = access.target.try_lock().expect("read must be unlocked");
+                        assert!(guard.as_mut().unwrap().begin_focus_check().is_some());
+                    }
+                    Ok(Some(sampled))
+                },
+                || {
+                    waits += 1;
+                    tx.send(()).unwrap();
+                },
+            )
+        });
+        assert_eq!(waits, 1, "{signal:?}");
+        assert_eq!(
+            reads,
+            if matches!(signal, Background | OtherChild) {
+                2
+            } else {
+                1
+            },
+            "{signal:?}"
+        );
+        assert_eq!(result.is_ok(), signal == Background, "{signal:?}");
+    }
+    println!("PASS X11 focus classification during final capture: same editor only, changed field, grab, generation, timeout and child rejected");
 }

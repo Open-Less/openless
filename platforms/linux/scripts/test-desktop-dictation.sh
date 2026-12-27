@@ -445,6 +445,8 @@ for number, row in sorted(rows.items()):
     print(f"PASS desktop start #{number}: controls_ms={controls} context_ms={context} "
           f"first_audio_ms={audio} press_to_reservation_us={row.get('press_us', 'n/a')}")
 TIMINGS
+awk '/\[text-target\] awaiting classification on the original field/ { n++ }
+     END { printf "Focus notifications settled before capture: %d\n", n }' app.log
 # When a passive grab masks focus events, even an X client without
 # accessibility support must invalidate the original field.
 xmessage -title "OpenLess X11 fixture" "Window without AT-SPI" >/dev/null 2>&1 &

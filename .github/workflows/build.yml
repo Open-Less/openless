@@ -646,7 +646,12 @@ jobs:
             gir1.2-gtk-3.0 at-spi2-core python3-pyatspi libglib2.0-bin fonts-noto-cjk
           export PATH="/usr/bin:$PATH"
           timeout 90 bash platforms/linux/scripts/test-launch-focus.sh /usr/bin/openless
-          bash platforms/linux/scripts/test-desktop-dictation.sh /usr/bin/openless
+          # Each run owns a fresh display, bus, profile and editor. All three
+          # must pass. A single failure stops the acceptance job immediately.
+          for session in 1 2 3; do
+            bash platforms/linux/scripts/test-desktop-dictation.sh /usr/bin/openless
+            echo "PASS isolated installed dictation session $session/3"
+          done
           sudo apt-get remove -y openless
           test ! -e /usr/bin/openless
 
