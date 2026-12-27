@@ -248,12 +248,35 @@ impl NativeImeEngine {
             return preferred;
         }
         singles.sort_unstable_by_key(|&(weight, text)| (std::cmp::Reverse(weight), text));
-        Self::reserve_readings(
+        let preferred = Self::reserve_readings(
             reply,
-            singles.into_iter().map(|(w, text)| (w - 2000, text)),
+            singles.iter().map(|&(w, text)| (w - 2000, text)),
             !exact,
             8,
-        )
+        );
+        // Eight is the preferred band, not the size of the expanded menu.
+        // Fill unused slots only: never evict a phrase or a short-span pick.
+        if exact && reply.choices.len() < lattice::MAX_CHOICES {
+            let mut next = reply.choices.iter().map(|c| c.id.0).max().unwrap_or(0);
+            for (weight, text) in singles {
+                if reply.choices.iter().any(|c| c.text == text) {
+                    continue;
+                }
+                next += 1;
+                reply.choices.push(Choice {
+                    id: CandidateId(next),
+                    text: text.into(),
+                    bytes: 0..reply.raw.len(),
+                    source: Kind::Pinyin,
+                    score: weight - 2000,
+                    completion: false,
+                });
+                if reply.choices.len() == lattice::MAX_CHOICES {
+                    break;
+                }
+            }
+        }
+        preferred
     }
 
     fn reserve_readings<'a>(
@@ -1215,6 +1238,27 @@ mod tests {
         for raw in ["nh", "xi'an", "ABC"] {
             assert_eq!(reading_budget(raw), None);
         }
+    }
+
+    #[test]
+    fn exact_reading_fills_menu_beyond_the_preferred_eight() {
+        let pack = super::super::tests::fixture(Kind::Pinyin, &[
+            ("shi", "是", 100), ("shi", "时", 90), ("shi", "市", 80), ("shi", "事", 70),
+            ("shi", "十", 60), ("shi", "使", 50), ("shi", "式", 40), ("shi", "试", 30),
+            ("shi", "师", 20), ("shi", "诗", 10),
+        ]);
+        let mut engine = NativeImeEngine::new(Mode::Keys(Scheme::Full), vec![pack]).unwrap();
+        let mut tx = ImeTransaction::new(SessionId(18));
+        let policy = PrivacyPolicy { field: FieldKind::Normal, allow_personalization: false };
+        tx.enter_editor(policy, Target::Verified).unwrap();
+        tx.refresh(0..0, "shi", "", "").unwrap();
+        let mut reply = engine.generate_text("shi", "", tx.scope(), policy).unwrap();
+        reply.choices.clear();
+        let preferred = engine.short_readings(&mut reply);
+        assert_eq!(preferred.len(), 8);
+        assert_eq!(reply.choices.len(), 10);
+        assert_eq!(reply.choices[8].text, "师");
+        assert!(reply.choices.iter().all(|c| c.bytes == (0..3) && !c.completion));
     }
 
     #[test]
