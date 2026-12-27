@@ -1,4 +1,4 @@
-use crate::active_window::{x11_keyboard_owner, X11Window};
+use crate::active_window::{x11_focus, x11_keyboard_owner, X11Window};
 use dbus::blocking::{stdintf::org_freedesktop_dbus::Properties, SyncConnection};
 use openless_core::{BackendError, BackendErrorCode};
 use std::sync::{
@@ -8,7 +8,7 @@ use std::sync::{
 use std::time::{Duration, Instant};
 
 mod window_probe;
-use window_probe::{GrabSequence, WindowProbe};
+use window_probe::{GrabSequence, KeyboardClient, WindowProbe};
 
 const ACCESSIBLE: &str = "org.a11y.atspi.Accessible";
 const TEXT: &str = "org.a11y.atspi.Text";
@@ -58,6 +58,8 @@ struct NativeTarget {
     connection: Arc<SyncConnection>,
     owner: String,
     x11_window: Option<X11Window>,
+    keyboard_client: Option<KeyboardClient>,
+    native_x11: bool,
     window_probe: Option<WindowProbe>,
     checking_focus: bool,
     path: dbus::Path<'static>,
@@ -76,7 +78,7 @@ struct NativeTarget {
 impl TextAccess {
     pub(crate) fn note_x11_grab(&self, press_id: u64) {
         let mut current = self.target.lock().unwrap();
-        self.grabs.lock().unwrap().begin(press_id);
+        self.grabs.lock().unwrap().begin(press_id, current.as_ref().map(|t| t.field.clone()));
         log::debug!("[text-target] grab start field={}", current.is_some());
         if let Some(target) = current.as_mut() {
             target.window_probe = None;
@@ -100,8 +102,7 @@ impl TextAccess {
     }
 
     fn check_window(&self, expected: Option<X11Window>, generation: u64) -> Result<(), BackendError> {
-        // Some X11 clients omit _NET_WM_PID. AT-SPI remains authoritative
-        // for the field, but a known WM switch still revokes this capture.
+        // A known WM switch revokes even a capture without an X11 binding.
         if (expected.is_some() && x11_keyboard_owner() != expected)
             || self.window_generation.load(Ordering::Acquire) != generation
         {
@@ -138,6 +139,7 @@ impl TextAccess {
         self.enabled.store(false, Ordering::Release);
         self.generation.fetch_add(1, Ordering::AcqRel);
         revoke(&mut current);
+        self.focus_changed.notify_all();
     }
 
     pub fn enable(&self) -> Result<(), BackendError> {
@@ -206,7 +208,7 @@ impl TextAccess {
                     if detail != "focused" {
                         return true;
                     }
-                    let (previous_window, probe_epoch) = {
+                    let (previous_client, probe_epoch) = {
                         let mut current = target.lock().unwrap();
                         if generation_for_events.load(Ordering::Acquire) != epoch {
                             return true;
@@ -252,7 +254,7 @@ impl TextAccess {
                             entry.alive.store(false, Ordering::Release);
                             entry.window_probe = None;
                             entry.checking_focus = true;
-                            entry.x11_window
+                            entry.keyboard_client
                         });
                         (window, probe_access.probe_epoch())
                     };
@@ -273,9 +275,13 @@ impl TextAccess {
                         }
                         return true;
                     };
-                    let background = background_access_update(
-                        pid, gui_pid, previous_window, x11_keyboard_owner,
-                    );
+                    let previous_window = previous_client.and_then(KeyboardClient::window);
+                    let background = background_access_update(pid, gui_pid, previous_window, || {
+                        previous_client?.confirm(
+                            probe_access.window_generation.load(Ordering::Acquire),
+                            x11_focus,
+                        )
+                    });
                     {
                         let mut current = target.lock().unwrap();
                         if generation_for_events.load(Ordering::Acquire) != epoch {
@@ -285,6 +291,7 @@ impl TextAccess {
                             // A WM switch or disable removes the field even
                             // during this probe. Never restore a blurred field
                             // until its own focus notification arrives.
+                            entry.x11_window = previous_window;
                             entry.checking_focus = false;
                             if entry.blurred.is_none() {
                                 entry.alive = Arc::new(AtomicBool::new(true));
@@ -298,7 +305,7 @@ impl TextAccess {
                     }
                     if owned_process(pid, gui_pid) {
                         log::debug!(
-                            "[text-target] application focus, previous window bound={}",
+                            "[text-target] application focus, previous client identified={}",
                             previous_window.is_some()
                         );
                         return true;
@@ -314,6 +321,8 @@ impl TextAccess {
                         connection: metadata_for_events.clone(),
                         owner,
                         x11_window: None,
+                        keyboard_client: None,
+                        native_x11,
                         window_probe: None,
                         checking_focus: false,
                         path,
@@ -332,11 +341,15 @@ impl TextAccess {
                     // FOCUSED. Inspect editability here. Capture and every commit
                     // still require live, independently verified focus.
                     candidate.editable = candidate.validate_mode(false).is_ok();
+                    // WM events before the first keyboard sample cannot identify
+                    // a change to that sample. Keep the stricter idle-probe epoch.
+                    let sampled = probe_access.window_generation.load(Ordering::Acquire);
                     let observed = if candidate.editable && native_x11 {
                         crate::active_window::x11_focus()
                     } else {
                         None
                     };
+                    candidate.keyboard_client = KeyboardClient::original(pid, observed, sampled);
                     candidate.x11_window = observed.and_then(|f| f.owner()).filter(|top| top.pid == pid);
                     if observed.is_some_and(|f| f.pid.is_some_and(|owner| owner != pid)) {
                         log::debug!("[text-target] initial keyboard PID differs from field");
@@ -347,9 +360,9 @@ impl TextAccess {
                             pid, observed, probe_epoch, probe_access.probe_epoch(),
                         );
                         log::debug!(
-                            "[text-target] focus candidate editable={} window_bound={} probe={}",
+                            "[text-target] focus candidate editable={} window_bound={} probe={} anchored={}",
                             candidate.editable, candidate.x11_window.is_some(),
-                            candidate.window_probe.is_some()
+                            candidate.window_probe.is_some(), candidate.keyboard_client.is_some()
                         );
                         *current = Some(candidate);
                         focus_changed.notify_all();
@@ -427,14 +440,41 @@ impl TextAccess {
         Ok(KeyboardTarget{target,before})
     }
     pub(crate) fn capture_insertion(&self) -> Result<InsertionTarget, BackendError> {
-        let window_generation = self.window_generation.load(Ordering::Acquire);
-        let initial = self.target.lock().unwrap().clone().ok_or_else(unavailable)?;
+        let (initial, serial, window_generation) = {
+            let current = self.target.lock().unwrap();
+            let initial = current.as_ref().ok_or_else(unavailable)?;
+            let grabs = self.grabs.lock().unwrap();
+            if !grabs.permits(&initial.field, Instant::now()) {
+                return Err(changed());
+            }
+            (
+                initial.clone(),
+                grabs.serial(),
+                self.window_generation.load(Ordering::Acquire),
+            )
+        };
+        let confirm = || {
+            if !initial.native_x11 {
+                return Ok(None);
+            }
+            initial
+                .keyboard_client
+                .and_then(|client| client.confirm(window_generation, x11_focus))
+                .map(Some)
+                .ok_or_else(|| {
+                    log::debug!("[text-target] original keyboard client not confirmed at capture");
+                    changed()
+                })
+        };
+        let window = confirm()?;
         log::debug!(
             "[text-target] capture editable={} live={} grab={} blurred={}",
-            initial.editable, initial.alive.load(Ordering::Acquire), initial.grab_active(),
+            initial.editable,
+            initial.alive.load(Ordering::Acquire),
+            initial.grab_active(),
             initial.blurred.is_some()
         );
-        let (target, position) = if initial.editable && initial.grab_active() {
+        let (mut target, position) = if initial.editable && initial.grab_active() {
             // A quick key-up can outrun GTK's focus-restored event. The same
             // field can freeze offsets during that gap. Reading text and the
             // eventual single write still require independently verified focus.
@@ -445,15 +485,49 @@ impl TextAccess {
             if position.selection.is_some() {
                 return Err(unavailable());
             }
-            let current = self.target.lock().unwrap();
-            if !current.as_ref().is_some_and(|live| Arc::ptr_eq(&live.field, &initial.field)) {
-                return Err(changed());
-            }
-            (initial, position)
+            (initial.clone(), position)
         } else {
             self.insertion_position(&initial.field)?
         };
-        Ok(InsertionTarget { access: self.clone(), target, position, window_generation })
+        // An interleaved application signal temporarily revokes the field.
+        // Wait only for classification of that signal, never for a new editor.
+        let current = self.target.lock().unwrap();
+        let (current, wait) = self
+            .focus_changed
+            .wait_timeout_while(current, GRAB_RETURN_LIMIT, |slot| {
+                slot.as_ref().is_some_and(|live| {
+                    Arc::ptr_eq(&live.field, &initial.field) && live.checking_focus
+                })
+            })
+            .unwrap();
+        if wait.timed_out()
+            || !current
+                .as_ref()
+                .is_some_and(|live| Arc::ptr_eq(&live.field, &initial.field))
+        {
+            return Err(changed());
+        }
+        drop(current);
+        target.x11_window = confirm()?;
+        let current = self.target.lock().unwrap();
+        if target.x11_window != window
+            || self.window_generation.load(Ordering::Acquire) != window_generation
+            || self.grabs.lock().unwrap().serial() != serial
+            || !current.as_ref().is_some_and(|live| {
+                Arc::ptr_eq(&live.field, &initial.field)
+                    && !live.checking_focus
+                    && (live.alive.load(Ordering::Acquire) || live.grab_return_pending())
+                    && (!initial.native_x11 || live.keyboard_client.is_some())
+            })
+        {
+            return Err(changed());
+        }
+        Ok(InsertionTarget {
+            access: self.clone(),
+            target,
+            position,
+            window_generation,
+        })
     }
 
     /// Read-only validation can be repeated across one grab. Once the editor
@@ -1232,7 +1306,16 @@ impl openless_core::ports::HostContextAdapter for InsertionTarget {
 
 impl InsertionTarget {
     fn check_window(&self) -> Result<(), BackendError> {
-        self.access.check_window(self.target.x11_window, self.window_generation)
+        if let Some(client) = self.target.keyboard_client {
+            if client.confirm(self.window_generation, x11_focus).is_none()
+                || self.access.window_generation.load(Ordering::Acquire) != self.window_generation
+            {
+                return Err(changed());
+            }
+            return Ok(());
+        }
+        self.access
+            .check_window(self.target.x11_window, self.window_generation)
     }
 
     pub(crate) fn program(&self) -> &str {

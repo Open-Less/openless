@@ -1,4 +1,4 @@
-use super::{Observation, TextAccess, WindowProbe};
+use super::{KeyboardClient, Observation, TextAccess, WindowProbe};
 use crate::active_window::{
     read_keyboard_client, read_window_property, x11_focus, x11_keyboard_owner, PropertyError,
 };
@@ -164,6 +164,8 @@ fn real_property_replies_distinguish_late_registration_from_errors() {
     publish(editor);
     let crossing = read_keyboard_client(&conn, root, first_hint);
     assert!(crossing == Some(provisional));
+    let original = KeyboardClient::original(pid, crossing, 0).unwrap();
+    assert!(matches!(original.confirm(1, x11_focus), Some(w) if w.xid == editor && w.pid == pid));
     access.active_window_changed();
     let late =
         WindowProbe::for_incomplete_focus(pid, Some(provisional), before, access.probe_epoch())
@@ -175,6 +177,7 @@ fn real_property_replies_distinguish_late_registration_from_errors() {
         .unwrap()
         .check()
         .unwrap();
+    assert!(original.confirm(1, x11_focus).is_none());
     assert!(matches!(
         late.observe(x11_focus, || panic!("keyboard child changed")),
         Observation::Changed

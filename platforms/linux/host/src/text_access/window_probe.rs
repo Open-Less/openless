@@ -15,19 +15,76 @@ const LIMIT: Duration = Duration::from_millis(80);
 #[derive(Default)]
 pub(super) struct GrabSequence {
     serial: u64,
-    held: Option<u64>,
+    grab: Option<super::KeyboardGrab>,
+    original: Option<Arc<()>>,
 }
 
 impl GrabSequence {
-    pub(super) fn begin(&mut self, press: u64) {
+    pub(super) fn begin(&mut self, press: u64, field: Option<Arc<()>>) {
         self.serial = self.serial.wrapping_add(1);
-        self.held = Some(press);
+        self.grab = Some(super::KeyboardGrab::Held(press));
+        self.original = field;
     }
 
     pub(super) fn finish(&mut self, press: u64) {
-        if self.held == Some(press) {
-            self.held = None;
+        if matches!(self.grab, Some(super::KeyboardGrab::Held(id)) if id == press) {
+            self.grab = Some(super::KeyboardGrab::Released(Instant::now()));
         }
+    }
+
+    pub(super) fn permits(&self, field: &Arc<()>, now: Instant) -> bool {
+        !self.grab.is_some_and(|grab| grab.active_at(now))
+            || self
+                .original
+                .as_ref()
+                .is_some_and(|id| Arc::ptr_eq(id, field))
+    }
+
+    pub(super) fn serial(&self) -> u64 {
+        self.serial
+    }
+}
+
+// Keep the identity independently of the idle retry schedule. Even if the
+// WM publishes during the first read, only a fresh, announced sample can
+// authorize this exact keyboard receiver and its PID-bearing ancestor.
+#[derive(Clone, Copy)]
+pub(super) struct KeyboardClient {
+    expected: X11Focus,
+    generation: u64,
+    awaiting_publication: bool,
+}
+
+impl KeyboardClient {
+    pub(super) fn original(pid: u32, focus: Option<X11Focus>, generation: u64) -> Option<Self> {
+        let focus = focus?;
+        if pid == 0 || focus.pid != Some(pid) || focus.keyboard <= 1 || focus.client <= 1 {
+            return None;
+        }
+        Some(Self {
+            expected: X11Focus {
+                announced: true,
+                ..focus
+            },
+            generation,
+            awaiting_publication: !focus.announced,
+        })
+    }
+
+    pub(super) fn window(self) -> Option<X11Window> {
+        self.expected.owner()
+    }
+
+    pub(super) fn confirm(
+        self,
+        generation: u64,
+        read: impl FnOnce() -> Option<X11Focus>,
+    ) -> Option<X11Window> {
+        let first = self.awaiting_publication && generation == self.generation.wrapping_add(1);
+        if (generation != self.generation && !first) || read()? != self.expected {
+            return None;
+        }
+        self.window()
     }
 }
 
@@ -124,7 +181,7 @@ enum Observation {
 impl TextAccess {
     pub(super) fn probe_epoch(&self) -> Option<ProbeEpoch> {
         let grabs = self.grabs.lock().unwrap();
-        grabs.held.is_none().then(|| ProbeEpoch {
+        (!matches!(grabs.grab, Some(super::KeyboardGrab::Held(_)))).then(|| ProbeEpoch {
             window: self.window_generation.load(Ordering::Acquire),
             grab: grabs.serial,
         })
@@ -175,9 +232,19 @@ impl TextAccess {
         match observed {
             Observation::Verified(window) => {
                 field.x11_window = Some(window);
+                field.keyboard_client = KeyboardClient::original(
+                    window.pid,
+                    Some(X11Focus {
+                        pid: Some(window.pid),
+                        announced: true,
+                        ..probe.anchor
+                    }),
+                    self.window_generation.load(Ordering::Acquire),
+                );
                 log::debug!("[text-target] verified late X11 metadata on the original field");
             }
             Observation::Changed => {
+                field.keyboard_client = None;
                 log::debug!("[text-target] window probe lost its original focus")
             }
             Observation::Missing => {
@@ -211,6 +278,116 @@ mod tests {
     fn pending(access: &TextAccess) -> WindowProbe {
         let epoch = access.probe_epoch();
         WindowProbe::for_incomplete_focus(77, Some(ANCHOR), epoch, epoch).unwrap()
+    }
+
+    #[test]
+    fn first_grab_keeps_the_original_child_across_own_ui_without_an_idle_probe() {
+        let access = TextAccess::default();
+        let before_metadata = access.probe_epoch();
+        access.active_window_changed();
+        let sampled = access.window_generation.load(Ordering::Acquire);
+        let provisional = X11Focus {
+            announced: false,
+            ..EDITOR
+        };
+        let client = KeyboardClient::original(77, Some(provisional), sampled).unwrap();
+        access.active_window_changed();
+        assert!(WindowProbe::for_incomplete_focus(
+            77,
+            Some(provisional),
+            before_metadata,
+            access.probe_epoch()
+        )
+        .is_none());
+
+        let field = Arc::new(());
+        let mut grabs = GrabSequence::default();
+        grabs.begin(5, Some(field.clone()));
+        let generation = access.window_generation.load(Ordering::Acquire);
+        let gui = 900;
+        let own_signal = |sample| {
+            super::super::background_access_update(gui, Some(gui), client.window(), || {
+                client.confirm(generation, || sample)
+            })
+        };
+        assert!(own_signal(Some(EDITOR)));
+        assert!(!own_signal(None));
+        assert!(!own_signal(Some(provisional)));
+        assert!(!own_signal(Some(X11Focus {
+            keyboard: 22,
+            ..EDITOR
+        })));
+        let replacement = Arc::new(());
+        let capture = |grabs: &GrabSequence, id, sample| {
+            grabs.permits(id, Instant::now()) && client.confirm(generation, || sample).is_some()
+        };
+        assert!(capture(&grabs, &field, Some(EDITOR)));
+        assert!(!capture(&grabs, &replacement, Some(EDITOR)));
+        grabs.finish(5);
+        let released = match grabs.grab {
+            Some(super::super::KeyboardGrab::Released(at)) => at,
+            _ => panic!("missing key release"),
+        };
+        assert!(grabs.permits(&field, released));
+        assert!(!grabs.permits(&replacement, released));
+        grabs.begin(6, None);
+        assert!(!grabs.permits(&replacement, released));
+    }
+
+    #[test]
+    fn provisional_capture_rejects_changed_or_missing_identity_and_second_switch() {
+        let provisional = X11Focus {
+            announced: false,
+            ..EDITOR
+        };
+        let client = KeyboardClient::original(77, Some(provisional), 4).unwrap();
+        for invalid in [
+            None,
+            Some(X11Focus {
+                keyboard: 1,
+                ..EDITOR
+            }),
+            Some(X11Focus {
+                client: 0,
+                ..EDITOR
+            }),
+            Some(X11Focus {
+                pid: None,
+                ..EDITOR
+            }),
+            Some(X11Focus {
+                pid: Some(88),
+                ..EDITOR
+            }),
+        ] {
+            assert!(KeyboardClient::original(77, invalid, 4).is_none());
+            assert!(client.confirm(5, || invalid).is_none());
+        }
+        assert!(KeyboardClient::original(
+            0,
+            Some(X11Focus {
+                pid: Some(0),
+                ..EDITOR
+            }),
+            4
+        )
+        .is_none());
+        for changed in [
+            provisional,
+            X11Focus {
+                keyboard: 22,
+                ..EDITOR
+            },
+            X11Focus {
+                client: 12,
+                ..EDITOR
+            },
+        ] {
+            assert!(client.confirm(5, || Some(changed)).is_none());
+        }
+        assert!(client
+            .confirm(6, || panic!("switched away and back"))
+            .is_none());
     }
 
     #[test]
