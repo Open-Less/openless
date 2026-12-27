@@ -488,6 +488,7 @@ jobs:
               | tee "$RUNNER_TEMP/x11-window-probe.log"
           grep -F 'PASS X11 late PID, first WM publication, malformed properties and destroyed window' "$RUNNER_TEMP/x11-window-probe.log"
           grep -F 'PASS X11 keyboard child, first parent publication and changed child refusal' "$RUNNER_TEMP/x11-window-probe.log"
+          grep -F 'PASS X11 announced editor crossing one initial event and refusing a different child' "$RUNNER_TEMP/x11-window-probe.log"
           xvfb-run -a --server-args='-screen 0 640x480x24 -noreset -nolisten tcp' \
             env OPENLESS_PRIVATE_XVFB=1 cargo test --locked \
               --package openless-desktop-host --package openless-linux-host --package openless-linux-runtime \

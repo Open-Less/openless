@@ -405,13 +405,17 @@ for round in 1 2 3 4 5; do
   fi
   if (( round == 1 )); then
     awk '
+      /\[text-target\] verified active client across initial notification/ { crossing = 1 }
       /\[text-target\] focus candidate editable=true/ {
+        reconciled = crossing
+        crossing = 0
         bound = /window_bound=true/
+        anchored = /anchored=true/
         pending = /probe=true/
         late = 0
       }
       /\[text-target\] verified late X11 metadata/ { late = 1 }
-      END { printf "First F9 focus metadata: bound=%d pending=%d late=%d\n", bound, pending, late }
+      END { printf "First F9 focus metadata: bound=%d pending=%d late=%d anchored=%d reconciled=%d\n", bound, pending, late, anchored, reconciled }
     ' app.log
   fi
 done

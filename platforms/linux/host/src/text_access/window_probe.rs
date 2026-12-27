@@ -248,7 +248,73 @@ enum Observation {
     Verified(X11Window),
 }
 
+// Acquiring the publication guard and reading the final notification
+// generation are one operation. Never run X11 or D-Bus under this guard.
+pub(super) struct InitialFocus<'a> {
+    pub(super) current: std::sync::MutexGuard<'a, Option<super::NativeTarget>>,
+    pub(super) observed: Option<X11Focus>,
+    pub(super) client: Option<KeyboardClient>,
+}
+
 impl TextAccess {
+    // The WM can update its property before our separate key-listener
+    // connection processes the corresponding PropertyNotify. Only a new,
+    // unpublished AT-SPI field may reconcile this race. Never rebind a
+    // captured target or carry it through another grab or window switch.
+    pub(super) fn initial_keyboard_focus(
+        &self,
+        pid: u32,
+        mut read: impl FnMut() -> Option<X11Focus>,
+        focused: impl FnOnce() -> bool,
+    ) -> InitialFocus<'_> {
+        let started = Instant::now();
+        let initial = self.probe_epoch();
+        let generation = initial.map_or_else(
+            || self.window_generation.load(Ordering::Acquire),
+            |sample| sample.window,
+        );
+        let observed = read();
+        let client = KeyboardClient::track(pid, observed, generation);
+        let current = self.target.lock().unwrap();
+        let Some((before, after)) = initial.zip(self.probe_epoch()) else {
+            return InitialFocus {
+                current,
+                observed,
+                client,
+            };
+        };
+        if generation == after.window || !observed.is_some_and(|f| f.announced) {
+            return InitialFocus {
+                current,
+                observed,
+                client,
+            };
+        }
+        drop(current);
+        let matches = after.window == generation.wrapping_add(1)
+            && before.grab == after.grab
+            && observed.is_some_and(|f| f.pid == Some(pid))
+            && client.is_some()
+            && started.elapsed() < LIMIT
+            && read() == observed
+            && focused()
+            && read() == observed;
+        let current = self.target.lock().unwrap();
+        if !matches || self.probe_epoch() != Some(after) || started.elapsed() >= LIMIT {
+            return InitialFocus {
+                current,
+                observed: None,
+                client: None,
+            };
+        }
+        log::debug!("[text-target] verified active client across initial notification");
+        InitialFocus {
+            current,
+            observed,
+            client: KeyboardClient::track(pid, observed, after.window),
+        }
+    }
+
     pub(super) fn probe_epoch(&self) -> Option<ProbeEpoch> {
         let grabs = self.grabs.lock().unwrap();
         (!matches!(grabs.grab, Some(super::KeyboardGrab::Held(_)))).then(|| ProbeEpoch {
@@ -289,28 +355,29 @@ impl TextAccess {
             return IDLE;
         };
         let now = Instant::now();
-        if field.window_probe.take().is_none()
+        let cancelled = field.window_probe.take().is_none()
             || field.keyboard_client.is_none()
             || field.x11_window.is_some()
             || field.blurred.is_some()
             || field.grab.is_some()
             || field.checking_focus
             || field.ensure_live().is_err()
-            || probe.delay(now, self.probe_epoch()).is_none()
-        {
-            return IDLE;
-        }
+            || probe.delay(now, self.probe_epoch()).is_none();
         match observed {
+            // A grab may have cancelled the retry while the worker saw a
+            // replacement. Never revive that original field on a later read.
+            Observation::Changed => {
+                super::revoke(&mut current);
+                self.focus_changed.notify_all();
+                log::debug!("[text-target] window probe lost its original focus");
+            }
+            _ if cancelled => return IDLE,
             Observation::Verified(window) => {
                 field.x11_window = Some(window);
                 if let Some(client) = field.keyboard_client.as_mut() {
                     client.verified_pid();
                 }
                 log::debug!("[text-target] verified late X11 metadata on the original field");
-            }
-            Observation::Changed => {
-                field.keyboard_client = None;
-                log::debug!("[text-target] window probe lost its original focus")
             }
             Observation::Missing => {
                 probe.attempt += 1;
@@ -343,6 +410,124 @@ mod tests {
     fn pending(access: &TextAccess) -> WindowProbe {
         let epoch = access.probe_epoch();
         WindowProbe::for_incomplete_focus(77, Some(ANCHOR), epoch, epoch).unwrap()
+    }
+
+    #[test]
+    fn final_initial_focus_sample_and_field_publication_share_the_window_lock() {
+        let access = TextAccess::default();
+        let editor = access.initial_keyboard_focus(
+            77,
+            || {
+                assert!(access.target.try_lock().is_ok());
+                Some(EDITOR)
+            },
+            || panic!("stable editor"),
+        );
+        assert!(editor.client.is_some());
+        assert!(access.target.try_lock().is_err());
+        drop(editor);
+        assert!(access.target.try_lock().is_ok());
+    }
+
+    #[test]
+    fn already_announced_editor_can_cross_one_initial_property_notification() {
+        let access = TextAccess::default();
+        let mut reads = 0;
+        let InitialFocus {
+            observed: sample,
+            client,
+            ..
+        } = access.initial_keyboard_focus(
+            77,
+            || {
+                reads += 1;
+                if reads == 1 {
+                    access.active_window_changed();
+                }
+                Some(EDITOR)
+            },
+            || true,
+        );
+        assert_eq!(reads, 3);
+        assert!(sample == Some(EDITOR));
+        let bound = client.unwrap();
+        assert!(bound.confirm(1, || Some(EDITOR)).is_some());
+        assert!(bound.confirm(2, || Some(EDITOR)).is_none());
+        let InitialFocus { client: stable, .. } =
+            access.initial_keyboard_focus(77, || Some(EDITOR), || panic!("stable"));
+        assert!(stable.unwrap().confirm(1, || Some(EDITOR)).is_some());
+    }
+
+    #[test]
+    fn initial_publication_never_follows_a_changed_receiver_or_intervening_grab() {
+        for replacement in [
+            None,
+            Some(ANCHOR),
+            Some(X11Focus {
+                announced: false,
+                ..EDITOR
+            }),
+            Some(X11Focus {
+                keyboard: 22,
+                ..EDITOR
+            }),
+            Some(X11Focus {
+                client: 12,
+                ..EDITOR
+            }),
+            Some(X11Focus {
+                pid: Some(19),
+                ..EDITOR
+            }),
+        ] {
+            for changed_at in [2, 3] {
+                let access = TextAccess::default();
+                let mut reads = 0;
+                let InitialFocus { client, .. } = access.initial_keyboard_focus(
+                    77,
+                    || {
+                        reads += 1;
+                        if reads == 1 {
+                            access.active_window_changed();
+                        }
+                        if reads == changed_at {
+                            replacement
+                        } else {
+                            Some(EDITOR)
+                        }
+                    },
+                    || true,
+                );
+                assert!(client.is_none());
+            }
+        }
+        for interference in 0..4 {
+            let access = TextAccess::default();
+            let mut first = true;
+            let InitialFocus { client, .. } = access.initial_keyboard_focus(
+                77,
+                || {
+                    if first {
+                        first = false;
+                        access.active_window_changed();
+                    }
+                    Some(EDITOR)
+                },
+                || {
+                    match interference {
+                        0 => return false,
+                        1 => access.active_window_changed(),
+                        2 => access.note_x11_grab(5),
+                        _ => {
+                            access.note_x11_grab(6);
+                            access.finish_x11_grab(6);
+                        }
+                    }
+                    true
+                },
+            );
+            assert!(client.is_none());
+        }
     }
 
     #[test]

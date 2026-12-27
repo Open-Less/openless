@@ -102,8 +102,8 @@ impl TextAccess {
     }
 
     pub(crate) fn active_window_changed(&self) {
-        let generation = self.window_generation.fetch_add(1, Ordering::AcqRel).wrapping_add(1);
         let mut current = self.target.lock().unwrap();
+        let generation = self.window_generation.fetch_add(1, Ordering::AcqRel).wrapping_add(1);
         let Some(entry) = current.as_mut() else { return };
         // No X11 round trips on the key listener. An initial publication
         // remains conditional on a fresh worker-side identity check.
@@ -371,24 +371,23 @@ impl TextAccess {
                     // FOCUSED. Inspect editability here. Capture and every commit
                     // still require live, independently verified focus.
                     candidate.editable = candidate.validate_mode(false).is_ok();
-                    // Bind to the generation immediately before the first X11
-                    // read. Earlier notifications may precede this activation.
-                    let sampled = probe_access.window_generation.load(Ordering::Acquire);
-                    let observed = if candidate.editable && native_x11 {
-                        crate::active_window::x11_focus()
-                    } else {
-                        None
-                    };
+                    let window_probe::InitialFocus { mut current, observed, client } =
+                        probe_access.initial_keyboard_focus(
+                            pid,
+                            || (candidate.editable && native_x11).then(x11_focus).flatten(),
+                            || candidate.validate_focus_within(Duration::from_millis(20)).is_ok(),
+                        );
                     candidate.x11_window = observed.and_then(|f| f.owner()).filter(|top| top.pid == pid);
                     if observed.is_some_and(|f| f.pid.is_some_and(|owner| owner != pid)) {
                         log::debug!("[text-target] initial keyboard PID differs from field");
                     }
-                    let mut current = target.lock().unwrap();
                     if candidate.ensure_live().is_ok() {
-                        candidate.keyboard_client = KeyboardClient::track(pid, observed, sampled)
-                            .and_then(|client| client.at_generation(
-                                probe_access.window_generation.load(Ordering::Acquire), Instant::now(),
-                            ));
+                        candidate.keyboard_client = client.and_then(|client| {
+                            client.at_generation(
+                                probe_access.window_generation.load(Ordering::Acquire),
+                                Instant::now(),
+                            )
+                        });
                         candidate.window_probe = WindowProbe::for_incomplete_focus(
                             pid, observed, probe_epoch, probe_access.probe_epoch(),
                         );

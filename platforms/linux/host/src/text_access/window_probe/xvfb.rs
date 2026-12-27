@@ -164,6 +164,26 @@ fn real_property_replies_distinguish_late_registration_from_errors() {
     publish(editor);
     let crossing = read_keyboard_client(&conn, root, first_hint);
     assert!(crossing == Some(provisional));
+    // A different connection may see PropertyNotify later than GetProperty.
+    // Exercise that ordering with real XIDs and a real keyboard receiver.
+    let notified = TextAccess::default();
+    let mut queries = 0;
+    let super::InitialFocus { client: bound, .. } = notified.initial_keyboard_focus(
+        pid,
+        || {
+            let sample = x11_focus();
+            queries += 1;
+            if queries == 1 {
+                notified.active_window_changed();
+            }
+            sample
+        },
+        || true,
+    );
+    assert_eq!(queries, 3);
+    let bound = bound.expect("matching field after a crossing initial notification");
+    assert!(matches!(bound.confirm(1, x11_focus), Some(w) if w.xid == editor && w.pid == pid));
+    assert!(bound.confirm(2, x11_focus).is_none());
     let original = KeyboardClient::original(pid, crossing, 0).unwrap();
     assert!(matches!(original.confirm(1, x11_focus), Some(w) if w.xid == editor && w.pid == pid));
     access.active_window_changed();
@@ -178,6 +198,8 @@ fn real_property_replies_distinguish_late_registration_from_errors() {
         .check()
         .unwrap();
     assert!(original.confirm(1, x11_focus).is_none());
+    assert!(bound.confirm(1, x11_focus).is_none());
+    println!("PASS X11 announced editor crossing one initial event and refusing a different child");
     assert!(matches!(
         late.observe(x11_focus, || panic!("keyboard child changed")),
         Observation::Changed
