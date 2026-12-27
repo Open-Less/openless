@@ -129,6 +129,19 @@ function assertFailure(env, dispatched) {
 }
 
 async function main() {
+  await check('prediction dictionary keeps valid scalar boundaries and drops invalid rows before cap', async () => {
+    const { controller } = makeEnv(() => ({}));
+    const before = '𠀀'.repeat(128);
+    controller.capture = async () => ({ before });
+    controller.predictor = async () => ['', '  ', before + '字', before, ...Array(16).fill('预报'), '变化'];
+    let dictionary;
+    controller.command = async body => { dictionary = body.dictionary; return { events: [] }; };
+    await controller.predict();
+    assert.deepEqual(dictionary, [before, '预报', '变化'].map((next, i) => ({ left: before, next, weight: 1000 - i })));
+    controller.predictor = async () => ['', before + '字'];
+    await controller.predict();
+    assert.deepEqual(dictionary, []);
+  });
   for (const queued of [true, false]) await check('core fallback with settings queued ' + (queued ? 'before' : 'during') + ' lookup', async () => {
     const { controller, renders, commands } = makeEnv(name => name === 'predict_next'
       ? { events: [{ event: 'predicted', candidates: [{ text: '晚上' }] }] } : {});

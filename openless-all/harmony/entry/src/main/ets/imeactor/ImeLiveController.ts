@@ -736,7 +736,15 @@ export class ImeLiveController {
       finally{this.releasePrediction=undefined;}
       if(!current())return;
     }
-    const dictionary:LiveNext[]=values.slice(0,16).map((text:string,index:number)=>({left:snapshot.before,next:text,weight:1000-index}));
+    // One invalid entry rejects the entire core dictionary. An empty list uses the core lexicon.
+    const dictionary:LiveNext[]=[];
+    const seen=new Set<string>();
+    for(const text of values){
+      if(text.length>256||!text.trim()||seen.has(text)||Array.from(text).length>128)continue;
+      seen.add(text);
+      dictionary.push({left:snapshot.before,next:text,weight:1000-dictionary.length});
+      if(dictionary.length===16)break;
+    }
     const response=await this.command({command:'predict_next',scope:this.scope,dictionary,limit:6},true,false,false,current);
     if(!current())return;
     this.rows=(response.events.find(e=>e.event==='predicted')?.candidates||[]).map(c=>({id:'prediction',text:c.text,revision:this.revision}));this.render(this.raw,this.rows,this.rows.length?'下一词建议':'事务输入就绪');
