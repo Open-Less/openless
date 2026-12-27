@@ -1,13 +1,16 @@
-# OpenLess 2.0.5-Beta.4 交付与恢复
+# OpenLess 2.0.5-Beta.5 交付与恢复
 
 ## 版本和状态
 
 - 在已有工作树的 `refactor/openless-clean-architecture` 分支继续更新 [#1712](https://github.com/Open-Less/openless/pull/1712)，保持待审，目标为 `beta`。此前 [#1733](https://github.com/Open-Less/openless/pull/1733) 的增量及其验证记录已纳入本次集成。保留原分支供追溯。后续提交直接进入 #1712，推送前核对远端新增提交。客户端不合入 `beta`、不开启自动合并、不打标签、不创建 Release。
-- 通过根目录 `version.json` 同步了软件版本、Linux 修订 246 和 iOS 构建 32。核对分支、`git rev-parse HEAD`、`git submodule status` 和工作流的受测提交。具体部署结果以服务版本、安装包散列与对应的云端构建记录为准。
+- 通过根目录 `version.json` 同步了软件版本、Linux 修订 247 和 iOS 构建 33。核对分支、`git rev-parse HEAD`、`git submodule status` 和工作流的受测提交。具体部署结果以服务版本、安装包散列与对应的云端构建记录为准。
 - [加密同步 #21](https://github.com/Open-Less/openless-cloud-sync/pull/21) 和[风格市场 #19](https://github.com/Open-Less/openless-marketplace/pull/19) 已分别合入各仓 `main`。合并提交 `5d0736e7b` 和 `b33251db8` 的文件树分别与锁定的 `ea9744989` 和 `f32ba8961` 一致。市场是受限仓库，主仓常规检查不依赖内部市场源码。互操作测试只需 `git submodule update --init -- services/cloud-sync`。
 - [进度](PROGRESS.md)中的旧安装包、旧源码与验收结果仅适用于各节记录的提交。不要使用旧包或手工替换可执行文件生成新交付。
 
 ## 运行与恢复注意事项
+
+- Beta.5 的首次启动检查要覆盖已有授权、引导期间授权、授权撤回及监听器安装暂时失败。区分录音准备标志和首帧音量。引导完成前不要用重启替代监听恢复验证。
+- Mac 与 Windows 的新配置默认写入完成时的输入框。升级保留原来的显式设置，支持关闭跟随光标。遇到「插入未确认」先检查目标输入框，再从历史复制，防止重复粘贴。对不可读的编辑器保留未确认状态。
 
 - 初次授权使用系统设置中的添加和勾选步骤。旧授权修复只操作当前应用的辅助功能记录。已有授权、其他应用以及正在运行的另一份 OpenLess 均应受到保护。
 - 编辑器未确认落字时先检查输入框，然后从历史或收件箱复制，避免重复插入。归档失败时的临时恢复有容量和时间限制，退出前先取回。
