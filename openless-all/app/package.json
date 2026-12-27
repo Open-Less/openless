@@ -65,6 +65,6 @@
     "prettier-plugin-sh": "0.20.2",
     "tsx": "4.23.15",
     "typescript": "^5.6.3",
-    "vite": "^6.4.5"
+    "vite": "^6.4.6"
   }
 }
