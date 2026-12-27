@@ -78,8 +78,9 @@ impl Transition {
         let phase = &frame.state.phase;
         let recording = phase == "recording";
         let processing = super::panel::processing(phase);
+        let warming_recording = recording && frame.state.warming;
         let layer = recording as u8 as f32;
-        let controls = (recording && !frame.state.warming) as u8 as f32;
+        let controls = recording as u8 as f32;
         let exit = frame.leaving;
         let visible = (!exit) as u8 as f32;
         if self.initial || reduced {
@@ -92,8 +93,13 @@ impl Transition {
                 self.badge_bottom.jump(bottom)
             }
             if was_initial && !reduced {
-                if frame.state.selection_polish || frame.state.warming {
+                if frame.state.selection_polish || warming_recording {
                     self.width.jump(width);
+                    if warming_recording && !exit {
+                        self.entrance.jump(1.);
+                        self.opacity.jump(visible);
+                        self.presence.jump(visible);
+                    }
                 } else {
                     self.width.jump((width * 0.90).max(56.));
                 }
@@ -267,5 +273,58 @@ mod tests {
         assert_eq!(reduced.width.value(0.0), 148.);
         assert_eq!(reduced.opacity.value(0.0), 1.0);
         assert_eq!(reduced.presence.value(0.0), 1.0);
+    }
+
+    #[test]
+    fn warming_starts_at_full_recording_geometry_and_transitions_without_shift() {
+        for width in [116., 148.] {
+            let mut tr = Transition::default();
+            let mut warming = frame("recording", false, false);
+            warming.state.warming = true;
+            assert!(!tr.update(&warming, 0.0, width, None, false));
+            assert_eq!(tr.width.value(0.0), width);
+            assert_eq!(tr.opacity.value(0.0), 1.0);
+            assert_eq!(tr.presence.value(0.0), 1.0);
+            assert_eq!(tr.layer.value(0.0), 1.0);
+            assert_eq!(tr.actions.value(0.0), 1.0);
+            assert_eq!(tr.entrance.value(0.0), 1.0);
+            assert_eq!(tr.status.value(0.0), 0.0);
+
+            // Moving from warming to ready at the same final width introduces no tween.
+            let ready = frame("recording", false, false);
+            assert!(!tr.update(&ready, 0.05, width, None, false));
+            assert_eq!(tr.width.value(0.05), width);
+            assert_eq!(tr.opacity.value(0.05), 1.0);
+            assert_eq!(tr.presence.value(0.05), 1.0);
+            assert_eq!(tr.actions.value(0.05), 1.0);
+            assert_eq!(tr.entrance.value(0.05), 1.0);
+
+            // Exit from warming still animates smoothly inside the dismiss budget.
+            let mut leaving = frame("recording", true, false);
+            leaving.state.warming = true;
+            assert!(tr.update(&leaving, 0.10, 68., None, false));
+            let mid_exit = tr.opacity.value(0.14);
+            assert!(mid_exit > 0.0 && mid_exit < 1.0);
+            let exit_end = 0.10 + f64::from(CAPSULE_EXIT_MS) * 0.001;
+            assert_eq!(tr.opacity.value(exit_end), 0.0);
+        }
+
+        let mut reduced = Transition::default();
+        let mut warming = frame("recording", false, false);
+        warming.state.warming = true;
+        assert!(!reduced.update(&warming, 0.0, 148., None, true));
+        assert_eq!(reduced.width.value(0.0), 148.);
+        assert_eq!(reduced.opacity.value(0.0), 1.0);
+        assert_eq!(reduced.presence.value(0.0), 1.0);
+        assert_eq!(reduced.actions.value(0.0), 1.0);
+        assert_eq!(reduced.entrance.value(0.0), 1.0);
+
+        let mut initial_leaving = Transition::default();
+        let mut leaving_warm = frame("recording", true, false);
+        leaving_warm.state.warming = true;
+        let _ = initial_leaving.update(&leaving_warm, 0.0, 68., None, false);
+        assert_eq!(initial_leaving.width.value(0.0), 68.);
+        assert_eq!(initial_leaving.opacity.value(0.0), 0.0);
+        assert_eq!(initial_leaving.presence.value(0.0), 0.0);
     }
 }

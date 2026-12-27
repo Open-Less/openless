@@ -1167,3 +1167,123 @@ async fn external_audio_uses_the_same_pipeline_and_is_strictly_session_scoped() 
     backend.shutdown().await.unwrap();
     let _ = crate::fs_ops::remove_dir_all(data_dir);
 }
+
+#[tokio::test]
+async fn stalled_input_location_is_bounded_before_recording_and_stop_stays_bound() {
+    use std::time::Duration;
+    use tokio::time::{pause, resume, sleep, timeout};
+
+    struct SlowLocation(Arc<tokio::sync::Semaphore>);
+    impl HostContextAdapter for SlowLocation {
+        fn capture_input_location(&self) -> BoxFuture<'static, Option<String>> {
+            let permit = self.0.clone().try_acquire_owned().unwrap();
+            boxed(async move {
+                let _permit = permit;
+                std::future::pending().await
+            })
+        }
+
+        fn capture(
+            &self,
+            include: bool,
+        ) -> BoxFuture<'static, Result<HostContextCapture, BackendError>> {
+            boxed(async move {
+                assert!(include);
+                tokio::time::sleep(Duration::from_millis(100)).await;
+                Ok(HostContextCapture {
+                    front_app: Some("Fixture editor".into()),
+                    cursor_context: Some("fixture context".into()),
+                })
+            })
+        }
+    }
+
+    let data = TestDataDir::new("bounded-input-location");
+    let engine = crate::testing::FixtureDictationEngine::successful("spoken", "result");
+    let mut deps = BackendDependencies::unsupported();
+    deps.credential_store = Arc::new(crate::InMemoryCredentialStore::default());
+    deps.host_actions = Arc::new(FakeHost::default());
+    deps.text_inserter = Arc::new(FakeInserter);
+    deps.dictation_engine = Arc::new(engine.clone());
+    let location = Arc::new(tokio::sync::Semaphore::new(1));
+    deps.services.host_context = Arc::new(SlowLocation(location.clone()));
+    let backend = OpenLessBackend::new(
+        BackendConfig {
+            data_dir: data.path().into(),
+            ..BackendConfig::for_profile(crate::PlatformProfile::macos(false))
+        },
+        deps,
+    )
+    .unwrap();
+    let mut prefs = backend.get_preferences();
+    prefs.cursor_context_enabled = true;
+    let style = prefs.active_style_pack_id.clone();
+    backend.set_preferences(prefs).unwrap();
+    backend.start().await.unwrap();
+
+    for cancel in [true, false] {
+        pause();
+        let mut start = std::pin::pin!(backend.start_dictation());
+        assert!(futures_util::poll!(start.as_mut()).is_pending());
+        assert_eq!(location.available_permits(), 0);
+        let id = backend.snapshot().dictation.session_id.unwrap();
+        sleep(Duration::from_millis(110)).await;
+        assert!(futures_util::poll!(start.as_mut()).is_pending());
+        assert!(!backend.snapshot().dictation.recording_ready);
+        assert!(engine.contexts().is_empty());
+        if cancel {
+            timeout(Duration::from_secs(2), backend.cancel_dictation(Some(id)))
+                .await
+                .unwrap()
+                .unwrap();
+        }
+        let mut stop = std::pin::pin!(backend.stop_dictation());
+        if !cancel {
+            assert!(futures_util::poll!(stop.as_mut()).is_pending());
+        }
+        sleep(Duration::from_millis(150)).await;
+        // The 100 ms app read and the 250 ms scene budget must overlap.
+        let polled = futures_util::poll!(start.as_mut());
+        assert_eq!(location.available_permits(), 1);
+        resume();
+        let result = match polled {
+            std::task::Poll::Ready(result) => result,
+            std::task::Poll::Pending => timeout(Duration::from_secs(2), start).await.unwrap(),
+        };
+        if cancel {
+            assert_eq!(result.unwrap_err().code, BackendErrorCode::Cancelled);
+            assert!(engine.contexts().is_empty());
+            continue;
+        }
+        assert_eq!(result.unwrap(), id);
+        assert!(!backend.snapshot().dictation.recording_ready);
+        let contexts = engine.contexts();
+        assert_eq!(contexts.len(), 1);
+        assert_eq!(
+            contexts[0].polish.front_app.as_deref(),
+            Some("Fixture editor")
+        );
+        assert_eq!(
+            contexts[0].polish.cursor_context.as_deref(),
+            Some("fixture context")
+        );
+        assert_eq!(contexts[0].polish.style_pack_id, style);
+        backend
+            .engine_progress_sink()
+            .publish(
+                id,
+                EngineProgress::RecordingLevel {
+                    elapsed_ms: 0,
+                    level: 0.0,
+                },
+            )
+            .unwrap();
+        assert!(backend.snapshot().dictation.recording_ready);
+        let finished = timeout(Duration::from_secs(2), stop)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(finished.session_id, id);
+        assert_eq!(finished.raw_text, "spoken");
+    }
+}

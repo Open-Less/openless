@@ -13,6 +13,27 @@ struct Masks {
 pub(super) struct Regions(Rc<RefCell<Masks>>);
 
 impl Regions {
+    // Only the two controls are interactive in a bare recording fixture.
+    // Inspect the clipped hit regions that were actually sent to the OS.
+    #[cfg(all(target_os = "macos", feature = "perf-bench"))]
+    pub(super) fn measured_controls(&self, side: f32) -> [[f32; 4]; 2] {
+        let masks = self.0.borrow();
+        let mut controls: [[f32; 4]; 2] = masks
+            .current
+            .as_slice()
+            .try_into()
+            .expect("expected two clickable recording controls");
+        controls.sort_by(|a, b| a[0].total_cmp(&b[0]));
+        for [x, y, w, h] in controls {
+            assert!(
+                x >= 0. && y >= 0. && (w - side).abs() <= 1. && (h - side).abs() <= 1.,
+                "clipped recording controls: {controls:?}"
+            );
+        }
+        assert!(controls[0][0] + controls[0][2] < controls[1][0]);
+        controls
+    }
+
     pub fn mark(&self, view: Stateful<Div>) -> Stateful<Div> {
         let masks = self.0.clone();
         view.child(

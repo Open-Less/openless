@@ -82,11 +82,7 @@ impl SiriState {
             0.
         };
         let target_energy = if recording && warming {
-            if reduced {
-                0.14
-            } else {
-                0.14 + 0.06 * (now as f32 * 2.8).sin()
-            }
+            0.
         } else if recording {
             visual_voice(level)
         } else if processing {
@@ -790,25 +786,39 @@ mod tests {
         let mut state = SiriState::default();
         let warm = state.step(0.0, 0.9, true, true, false, false);
         assert!(warm.animating);
-        assert!(warm.energy < 0.25, "warming ignores raw loud mic level");
+        assert_eq!(
+            warm.energy, 0.0,
+            "warming must not simulate live audio energy"
+        );
         assert!(warm.resolved < 0.5);
 
-        let loud = state.step(0.04, 0.35, true, false, false, false);
-        assert!(loud.animating);
-        assert!(loud.energy > warm.energy);
-        assert!(loud.phase > warm.phase);
+        let warm_later = state.step(0.04, 0.9, true, true, false, false);
+        assert!(warm_later.animating);
+        assert_eq!(warm_later.energy, 0.0);
+        assert!(warm_later.phase > warm.phase);
 
-        let louder = state.step(0.08, 0.45, true, false, false, false);
+        let loud = state.step(0.08, 0.35, true, false, false, false);
+        assert!(loud.animating);
+        assert!(loud.energy > warm_later.energy);
+        assert!(loud.phase > warm_later.phase);
+
+        let louder = state.step(0.12, 0.45, true, false, false, false);
         assert!(louder.phase > loud.phase);
 
         let mut last = louder;
-        let mut now = 0.08;
+        let mut now = 0.12;
         for _ in 0..80 {
             now += 0.025;
             last = state.step(now, 0.0, false, false, false, false);
         }
         assert_eq!(last.energy, 0.0);
         assert!(!last.animating, "idle Siri state must stop requesting frames");
+
+        let reduced_warm = state.step(now + 0.5, 0.9, true, true, false, true);
+        assert!(!reduced_warm.animating);
+        assert_eq!(reduced_warm.energy, 0.0);
+        assert_eq!(reduced_warm.phase, 0.0);
+        assert_eq!(reduced_warm.hue_shift, 0.0);
 
         let reduced = state.step(now + 1.0, 0.5, true, false, false, true);
         assert!(!reduced.animating);

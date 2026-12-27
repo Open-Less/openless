@@ -565,11 +565,26 @@ pub fn run(snapshot: fn() -> AllocSnapshot) {
             leaving: false,
             theme: CapsuleTheme::Light,
         });
+        #[cfg(target_os = "macos")]
+        let starting = Rc::new(CapsuleFrame {
+            state: CapsulePopupState {
+                phase: "recording".into(),
+                warming: true,
+                ..Default::default()
+            },
+            transcript: String::new(),
+            show_transcript: false,
+            processing_count: 0,
+            processing_session_id: None,
+            ..(*cap_frame).clone()
+        });
+        #[cfg(not(target_os = "macos"))]
+        let starting = cap_frame.clone();
         let cold = Instant::now();
         let panel_entity = cx.new(|_| {
             Panel::new(
                 desktop.clone(),
-                cap_frame.clone(),
+                starting.clone(),
                 Language::new("en"),
                 meter.clone(),
             )
@@ -593,6 +608,45 @@ pub fn run(snapshot: fn() -> AllocSnapshot) {
         println!("Capsule create + first hidden draw: {} us", cold.elapsed().as_micros());
         #[cfg(target_os = "macos")]
         {
+            use openless_core::CapsuleStyle;
+            panel_entity.read(cx).measured_controls(true);
+            for style in [CapsuleStyle::Classic, CapsuleStyle::Siri] {
+                let mut startup = Vec::with_capacity(30);
+                let mut ready = Vec::with_capacity(30);
+                for _ in 0..30 {
+                    let mut frame = (*starting).clone();
+                    frame.session_id = uuid::Uuid::new_v4().to_string();
+                    let begin = Instant::now();
+                    panel_win.update(cx, |_, w, cx| {
+                        panel_entity.update(cx, |panel, cx| {
+                            panel.measure_reset(w, Rc::new(frame.clone()), meter.clone());
+                            panel.set_style(style);
+                            cx.notify();
+                        });
+                        w.draw(cx).clear();
+                    }).expect("draw warming controls");
+                    startup.push(begin.elapsed().as_micros() as u64);
+                    let bounds = panel_entity.read(cx).measured_controls(true);
+                    frame.sequence += 1;
+                    frame.state.warming = false;
+                    frame.state.audio_level = Some(meter.get());
+                    let begin = Instant::now();
+                    panel_win.update(cx, |_, w, cx| {
+                        panel_entity.update(cx, |panel, cx| {
+                            panel.present(Rc::new(frame), Language::new("en"));
+                            cx.notify();
+                        });
+                        w.draw(cx).clear();
+                    }).expect("draw first synthetic audio frame");
+                    ready.push(begin.elapsed().as_micros() as u64);
+                    assert_eq!(bounds, panel_entity.read(cx).measured_controls(false));
+                }
+                for (step, samples) in [("warming", &mut startup), ("ready", &mut ready)] {
+                    samples.sort_unstable();
+                    println!("PASS Capsule {style:?} {step}: n={} clickable=2 shift=0 p50_us={} p95_us={}",
+                        samples.len(), samples[samples.len() / 2], samples[samples.len() * 95 / 100]);
+                }
+            }
             let mut times = Vec::with_capacity(30);
             let a0 = snapshot();
             for _ in 0..30 {

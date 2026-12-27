@@ -81,7 +81,6 @@ pub(crate) struct CapsuleMetrics {
     pub classic_border: f32,
     pub classic_pill_height: f32,
     pub classic_recording_width: f32,
-    pub classic_warming_width: f32,
     pub classic_leaving_width: f32,
     pub classic_wave_width: f32,
     pub classic_wave_height: f32,
@@ -94,7 +93,6 @@ pub(crate) struct CapsuleMetrics {
     pub siri_pill_height: f32,
     pub siri_button_inset: f32,
     pub siri_recording_width: f32,
-    pub siri_warming_width: f32,
     pub siri_leaving_width: f32,
     pub siri_wave_width: f32,
     pub siri_wave_height: f32,
@@ -186,9 +184,6 @@ impl CapsuleMetrics {
             + classic_wave_width
             + (12.0 * scale).round().max(8.0);
         let classic_recording_width = (116.0 * scale).round().max(min_classic_recording);
-        let classic_warming_width = (68.0 * scale)
-            .round()
-            .max(classic_wave_width + 2.0 * status_pad_x);
         let classic_leaving_width = (68.0 * scale).round().max(56.0);
 
         // Siri pill (#1657): inner glass box has inset `siri_rim` + 1px inner border.
@@ -207,9 +202,6 @@ impl CapsuleMetrics {
             + siri_wave_width
             + (4.0 * scale).round().max(4.0);
         let siri_recording_width = (148.0 * scale).round().max(min_siri_recording);
-        let siri_warming_width = (104.0 * scale)
-            .round()
-            .max((siri_wave_width * 0.85).ceil() + 2.0 * (siri_rim + siri_inner_border + 6.0));
         let siri_leaving_width = (80.0 * scale).round().max(64.0);
 
         let siri_orb_size = (18.0 * scale)
@@ -289,7 +281,6 @@ impl CapsuleMetrics {
             classic_border,
             classic_pill_height,
             classic_recording_width,
-            classic_warming_width,
             classic_leaving_width,
             classic_wave_width,
             classic_wave_height,
@@ -300,7 +291,6 @@ impl CapsuleMetrics {
             siri_pill_height,
             siri_button_inset,
             siri_recording_width,
-            siri_warming_width,
             siri_leaving_width,
             siri_wave_width,
             siri_wave_height,
@@ -487,8 +477,12 @@ mod tests {
                 "scale={scale}: siri buttons collide with waveform"
             );
             // Button inset never turns negative during width transitions.
-            assert!(m.classic_control_inset(m.classic_warming_width, 6.0) >= m.button_inset);
+            assert!(m.classic_control_inset(m.classic_recording_width, 6.0) >= m.button_inset);
+            assert!(m.classic_control_inset(m.classic_leaving_width, 6.0) >= m.button_inset);
             assert!(m.siri_control_inset(6.0) >= 1.0);
+            // Warming keeps full recording geometry while exit still contracts cleanly.
+            assert!(m.classic_leaving_width < m.classic_recording_width);
+            assert!(m.siri_leaving_width < m.siri_recording_width);
             // Stage height fits badges and picker menu completely.
             assert!(m.badge_y_rail + m.badge_height <= m.stage_height);
             assert!(m.picker_bottom + m.picker_max_height <= m.stage_height);

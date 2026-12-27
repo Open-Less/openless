@@ -216,6 +216,90 @@ impl BadgeCache {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct SubmittedControls {
+    stop: Option<SessionId>,
+    // A foreground capture and a background job can both be cancelled.
+    cancelled: [Option<SessionId>; 2],
+}
+
+impl SubmittedControls {
+    fn can_send(self, id: SessionId, action: Action) -> bool {
+        if self.cancelled.contains(&Some(id)) {
+            return false;
+        }
+        !(action == Action::Confirm && self.stop == Some(id))
+    }
+
+    fn record(&mut self, id: SessionId, action: Action) {
+        match action {
+            Action::Confirm => self.stop = Some(id),
+            Action::Cancel => self.cancelled = [Some(id), self.cancelled[0]],
+        }
+    }
+}
+
+fn control_interactive(
+    frame: &Frame,
+    session: Option<SessionId>,
+    submitted: SubmittedControls,
+    action: Action,
+    alpha: f32,
+) -> (bool, bool) {
+    let stop_pending =
+        action == Action::Confirm && session.is_some_and(|id| submitted.stop == Some(id));
+    let active = session.is_some_and(|id| submitted.can_send(id, action))
+        && frame.accepts(&frame.session_id, frame.sequence, action)
+        && alpha > 0.15;
+    (active, stop_pending)
+}
+
+fn recording_level(warming: bool, sequence: u64, now: f64, reduced: bool, meter: f32) -> f32 {
+    if warming {
+        0.
+    } else if sequence == 0 {
+        let t = if reduced { 0. } else { now as f32 };
+        0.15 + 0.09 * (t * 6.).sin()
+    } else {
+        meter
+    }
+}
+
+pub(super) fn warming_spinner_size(metrics: CapsuleMetrics, is_siri: bool) -> f32 {
+    if is_siri {
+        (14.0 * metrics.scale)
+            .round()
+            .clamp(11.0, metrics.siri_wave_height.min(22.0))
+    } else {
+        (13.0 * metrics.scale)
+            .round()
+            .clamp(10.0, metrics.classic_wave_height.min(20.0))
+    }
+}
+
+fn warming_indicator(
+    wave_w: f32,
+    wave_h: f32,
+    spinner_size: f32,
+    color: Hsla,
+    now: f64,
+    reduced: bool,
+) -> AnyElement {
+    let turns = if reduced {
+        0.
+    } else {
+        (now / 0.9).fract() as f32
+    };
+    row()
+        .id("warming-indicator")
+        .w(px(wave_w))
+        .h(px(wave_h))
+        .justify_center()
+        .flex_shrink_0()
+        .child(draw::spinner(turns, color, spinner_size))
+        .into_any_element()
+}
+
 pub(crate) struct Panel {
     desktop: Arc<Desktop>,
     frame: Rc<Frame>,
@@ -250,6 +334,7 @@ pub(crate) struct Panel {
     style: CapsuleStyle,
     metrics: CapsuleMetrics,
     siri: siri::SiriState,
+    submitted: SubmittedControls,
     parked: bool,
     lifecycle_gen: u64,
     #[cfg(target_os = "macos")]
@@ -414,11 +499,32 @@ impl Panel {
             style: CapsuleStyle::Classic,
             metrics: CapsuleMetrics::default(),
             siri: siri::SiriState::default(),
+            submitted: SubmittedControls::default(),
             parked: false,
             lifecycle_gen: 0,
             #[cfg(target_os = "macos")]
             reveal_gen: None,
         }
+    }
+    #[cfg(all(target_os = "macos", feature = "perf-bench"))]
+    pub(crate) fn measured_controls(&self, warming: bool) -> [[f32; 4]; 2] {
+        let now = self.last.duration_since(self.created).as_secs_f64();
+        let width = if self.style == CapsuleStyle::Siri {
+            self.metrics.siri_recording_width
+        } else {
+            self.metrics.classic_recording_width
+        };
+        assert_eq!(self.frame.state.warming, warming);
+        assert_eq!(self.motion.width.value(now), width);
+        for tween in [
+            &self.motion.opacity,
+            &self.motion.layer,
+            &self.motion.actions,
+            &self.motion.entrance,
+        ] {
+            assert_eq!(tween.value(now), 1.);
+        }
+        self.regions.measured_controls(self.metrics.button_size)
     }
     #[cfg(target_os = "macos")]
     pub(super) fn arm_reveal(&mut self) {
@@ -453,6 +559,7 @@ impl Panel {
         self.motion = super::transition::Transition::default();
         self.rail.reset();
         self.siri.reset();
+        self.submitted = SubmittedControls::default();
         self.regions = super::regions::Regions::default();
         window_manager::set_overlay_regions(w, &[]);
     }
@@ -529,8 +636,10 @@ impl Panel {
             next.metrics = self.metrics;
             let now = self.created.elapsed().as_secs_f64();
             if both_dictation {
-                next.motion.handoff(&self.motion, now);
-                next.siri.handoff(&self.siri);
+                if !next.frame.state.warming {
+                    next.motion.handoff(&self.motion, now);
+                    next.siri.handoff(&self.siri);
+                }
                 next.satellite_presence
                     .handoff(&self.satellite_presence, now);
                 next.badge_presence.handoff(&self.badge_presence, now);
@@ -636,13 +745,20 @@ impl Panel {
                 return;
             };
             let id = SessionId::from_uuid(id);
-            let _ = s
-                .desktop
+            if !s.submitted.can_send(id, action) {
+                return;
+            }
+            if s.desktop
                 .messages
                 .try_send(crate::HostMessage::RecordingControl(
                     id,
                     action == Action::Cancel,
-                ));
+                ))
+                .is_ok()
+            {
+                s.submitted.record(id, action);
+                cx.notify();
+            }
         })
     }
     fn title(&self, slow: bool) -> String {
@@ -699,12 +815,10 @@ impl Panel {
             };
             (face, hover, pressed)
         };
-        let active = self.frame.interactive
-            && self.frame.state.phase == "recording"
-            && !self.frame.leaving
-            && !self.frame.state.warming
-            && alpha > 0.15;
-        face.opacity(alpha).when(active, |d| {
+        let (active, stop_pending) =
+            control_interactive(&self.frame, self.session(), self.submitted, action, alpha);
+        let visual_alpha = if stop_pending { alpha * 0.55 } else { alpha };
+        face.opacity(visual_alpha).when(active, |d| {
             self.regions
                 .mark(d)
                 .cursor_pointer()
@@ -824,7 +938,12 @@ impl Panel {
     ) -> Stateful<Div> {
         let state = &self.frame.state;
         let running = processing(&state.phase);
-        let cancel_interactive = running && self.frame.interactive && !self.frame.leaving;
+        let cancel_interactive = running
+            && self.frame.interactive
+            && !self.frame.leaving
+            && self
+                .session()
+                .is_some_and(|id| self.submitted.can_send(id, Action::Cancel));
         let is_siri = siri_sample.is_some();
         let mood = siri::SiriMood::from_phase(&state.phase);
         let ink = if is_siri {
@@ -845,6 +964,7 @@ impl Panel {
                 + (1. - motion::TOOLBAR_BUTTON_OPACITY_FROM) * entrance);
         let status = self.motion.status.value(now);
         let sweep_sample = self.motion.sweep.sample(now);
+        let warming = state.warming;
 
         let inner_content = if let Some(sample) = siri_sample {
             let mut inner = div()
@@ -867,11 +987,19 @@ impl Panel {
                 ));
             }
             if layer > 0. {
-                inner = inner.child(
-                    div()
-                        .opacity(layer)
-                        .child(siri::waveform(sample, p.dark, m)),
-                );
+                let center = if warming {
+                    warming_indicator(
+                        m.siri_wave_width,
+                        m.siri_wave_height,
+                        warming_spinner_size(m, true),
+                        siri::spectrum_at(sample.hue_shift, mood, p.dark),
+                        now,
+                        self.reduced,
+                    )
+                } else {
+                    siri::waveform(sample, p.dark, m).into_any_element()
+                };
+                inner = inner.child(div().opacity(layer).child(center));
             }
             if controls > 0. {
                 let left_inset = m.siri_control_inset(shift);
@@ -1001,7 +1129,19 @@ impl Panel {
                 pill = pill.child(draw::sweep(value, now as f32, alpha, p.dark));
             }
             if layer > 0. {
-                pill = pill.child(div().opacity(layer).child(draw::waveform(heights, ink, m)));
+                let center = if warming {
+                    warming_indicator(
+                        m.classic_wave_width,
+                        m.classic_wave_height,
+                        warming_spinner_size(m, false),
+                        colors.secondary,
+                        now,
+                        self.reduced,
+                    )
+                } else {
+                    draw::waveform(heights, ink, m).into_any_element()
+                };
+                pill = pill.child(div().opacity(layer).child(center));
             }
             if controls > 0. {
                 let left_inset = m.classic_control_inset(width, shift);
@@ -1402,12 +1542,6 @@ impl Render for Panel {
             } else {
                 m.classic_leaving_width
             }
-        } else if warming {
-            if is_siri {
-                m.siri_warming_width
-            } else {
-                m.classic_warming_width
-            }
         } else if let Some((_, _, advance)) = &self.label
             && self.frame.state.phase == "error"
         {
@@ -1419,14 +1553,13 @@ impl Render for Panel {
         } else {
             base_width
         };
-        let t = if self.reduced { 0. } else { now as f32 };
-        let level = if warming {
-            0.022 + 0.018 * (t * 4.).sin()
-        } else if self.frame.sequence == 0 {
-            0.15 + 0.09 * (t * 6.).sin()
-        } else {
-            self.meter.get()
-        };
+        let level = recording_level(
+            warming,
+            self.frame.sequence,
+            now,
+            self.reduced,
+            self.meter.get(),
+        );
         let aurora = self.frame.transcript_style == openless_capsule::TranscriptStyle::Aurora;
         let has_text = self.frame.show_transcript
             && !self.frame.transcript_hidden
@@ -1585,9 +1718,12 @@ impl Render for Panel {
         let heights = if is_siri {
             [0.; 11]
         } else {
-            self.motion
-                .waveform
-                .heights(now, level, recording && !leaving, self.reduced)
+            self.motion.waveform.heights(
+                now,
+                level,
+                recording && !warming && !leaving,
+                self.reduced,
+            )
         };
         let marquee = self
             .label
@@ -1625,10 +1761,16 @@ impl Render for Panel {
         {
             let rear_op = self.satellite_presence.opacity(now);
             let rear_prog = self.satellite_presence.progress(now);
+            let rear_session = self
+                .frame
+                .processing_session_id
+                .as_deref()
+                .and_then(|id| uuid::Uuid::parse_str(id).ok())
+                .map(SessionId::from_uuid);
             let rear_interactive = interactive
                 && !leaving
                 && self.satellite_presence.accepts_input(now)
-                && self.frame.processing_session_id.is_some();
+                && rear_session.is_some_and(|id| self.submitted.can_send(id, Action::Cancel));
             let rear = row()
                 .id("rear")
                 .absolute()
@@ -1917,5 +2059,108 @@ mod tests {
         leaving.leaving = true;
         assert!(!super::should_query_style_picker(&leaving));
         assert!(super::should_query_style_picker(&base("recording", false, true)));
+    }
+
+    #[test]
+    fn warming_controls_are_interactive_for_matching_session_and_guard_double_stop() {
+        use openless_capsule::{Action, CapsulePopupState, Frame, ThemeMode, TranscriptStyle};
+        use openless_core::SessionId;
+
+        let id1 = SessionId::new();
+        let id2 = SessionId::new();
+        let rear_id = SessionId::new();
+        let make_frame =
+            |session: SessionId, phase: &str, warming: bool, interactive: bool, leaving: bool| {
+                Frame {
+                    session_id: session.to_string(),
+                    sequence: 1,
+                    state: CapsulePopupState {
+                        phase: phase.into(),
+                        warming,
+                        ..Default::default()
+                    },
+                    transcript: String::new(),
+                    show_transcript: false,
+                    transcript_hidden: false,
+                    transcript_font_size: 14.,
+                    transcript_style: TranscriptStyle::Default,
+                    processing_count: 1,
+                    processing_translation: false,
+                    processing_session_id: Some(rear_id.to_string()),
+                    theme: ThemeMode::Light,
+                    leaving,
+                    interactive,
+                }
+            };
+
+        let warm = make_frame(id1, "recording", true, true, false);
+        let mut submitted = super::SubmittedControls::default();
+        assert_eq!(
+            super::control_interactive(&warm, Some(id1), submitted, Action::Cancel, 1.0),
+            (true, false)
+        );
+        assert_eq!(
+            super::control_interactive(&warm, Some(id1), submitted, Action::Confirm, 1.0),
+            (true, false)
+        );
+
+        // First confirm queues stop once; second confirm is blocked while cancel stays live.
+        assert!(submitted.can_send(id1, Action::Confirm));
+        submitted.record(id1, Action::Confirm);
+        assert!(!submitted.can_send(id1, Action::Confirm));
+        assert!(submitted.can_send(id1, Action::Cancel));
+        assert_eq!(
+            super::control_interactive(&warm, Some(id1), submitted, Action::Confirm, 1.0),
+            (false, true)
+        );
+        assert_eq!(
+            super::control_interactive(&warm, Some(id1), submitted, Action::Cancel, 1.0),
+            (true, false)
+        );
+
+        // Cancelling blocks any subsequent confirm or duplicate cancel for that session.
+        submitted.record(id1, Action::Cancel);
+        assert!(!submitted.can_send(id1, Action::Confirm));
+        assert!(!submitted.can_send(id1, Action::Cancel));
+        assert!(!super::control_interactive(&warm, Some(id1), submitted, Action::Confirm, 1.0).0);
+        assert!(!super::control_interactive(&warm, Some(id1), submitted, Action::Cancel, 1.0).0);
+
+        // Rear cancel is tracked by its own session id and never blocks foreground controls.
+        assert!(submitted.can_send(rear_id, Action::Cancel));
+        submitted.record(rear_id, Action::Cancel);
+        assert!(!submitted.can_send(rear_id, Action::Cancel));
+        assert!(!submitted.can_send(id1, Action::Cancel));
+        assert!(!submitted.can_send(id1, Action::Confirm));
+        assert!(submitted.can_send(id2, Action::Confirm));
+        assert!(submitted.can_send(id2, Action::Cancel));
+
+        // Stale/invalid/non-interactive/leaving/completed frames stay non-interactive.
+        let fresh = super::SubmittedControls::default();
+        assert!(!super::control_interactive(&warm, None, fresh, Action::Confirm, 1.0).0);
+        assert!(!super::control_interactive(&warm, Some(id1), fresh, Action::Confirm, 0.1).0);
+        let preview = make_frame(id1, "recording", true, false, false);
+        assert!(!super::control_interactive(&preview, Some(id1), fresh, Action::Cancel, 1.0).0);
+        let leaving = make_frame(id1, "recording", true, true, true);
+        assert!(!super::control_interactive(&leaving, Some(id1), fresh, Action::Confirm, 1.0).0);
+        let done = make_frame(id1, "completed", false, true, false);
+        assert!(!super::control_interactive(&done, Some(id1), fresh, Action::Cancel, 1.0).0);
+    }
+
+    #[test]
+    fn warming_uses_zero_level_while_ready_and_preview_preserve_metering() {
+        assert_eq!(super::recording_level(true, 0, 0.5, false, 0.9), 0.0);
+        assert_eq!(super::recording_level(true, 5, 0.5, false, 0.9), 0.0);
+        assert_eq!(super::recording_level(true, 5, 0.5, true, 0.9), 0.0);
+        assert_eq!(super::recording_level(false, 5, 0.5, false, 0.42), 0.42);
+        assert!(super::recording_level(false, 0, 0.5, false, 0.0) > 0.0);
+    }
+
+    #[test]
+    fn warming_spinner_fits_the_wave_slot_at_every_scale() {
+        for scale in [0.75, 0.80, 0.85, 0.90, 1.00, 1.10, 1.25, 1.50] {
+            let m = super::CapsuleMetrics::for_scale(scale);
+            assert!(super::warming_spinner_size(m, false) <= m.classic_wave_height);
+            assert!(super::warming_spinner_size(m, true) <= m.siri_wave_height);
+        }
     }
 }

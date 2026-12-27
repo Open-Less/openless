@@ -2,6 +2,10 @@
 
 use super::*;
 
+// Match the desktop document read budget. A browser control label only enriches
+// the scene prompt; the frozen target and app policy must still resolve normally.
+const INPUT_LOCATION_BUDGET: std::time::Duration = std::time::Duration::from_millis(250);
+
 impl OpenLessBackend {
     pub(in crate::api) async fn capture_dictation_context(
         &self,
@@ -52,7 +56,13 @@ impl OpenLessBackend {
         let (input_location, document_context, host_capture) = tokio::join!(
             async {
                 if foreground_output && preferences.cursor_context_enabled {
-                    host_context.capture_input_location().await
+                    tokio::time::timeout(
+                        INPUT_LOCATION_BUDGET,
+                        host_context.capture_input_location(),
+                    )
+                    .await
+                    .ok()
+                    .flatten()
                 } else {
                     None
                 }
