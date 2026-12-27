@@ -526,7 +526,7 @@ function settingsProbe() {
   const ast = ts.createSourceFile('session.ts', session, ts.ScriptTarget.Latest, true);
   const input = ast.statements.find(n => ts.isClassDeclaration(n) && n.name?.text === 'InputSession');
   const names = ['attach', 'loadClipboardHistory', 'prepareClipboardHistory', 'saveClipboard', 'resetClipboardHistory',
-    'deleteClipboardItem', 'pinClipboardItem', 'clearClipboardHistory', 'canMutateClipboard', 'writeSetting'];
+    'deleteClipboardItem', 'pinClipboardItem', 'clearClipboardHistory', 'clearClipboardSuggestions', 'canMutateClipboard', 'writeSetting'];
   const code = `export class Probe {
     generation=0; settingsWrites=Promise.resolve(); settingKeysInFlight=new Set(); clipboardRead=0; clipboardHistoryRevision=0; clipboardHistoryLoadEpoch=0; clipboardHistoryRetry=0; clipboardEpoch=-1; clipboardLoaded=false; clipboardLoading=undefined; clipboardPanelVisible=false; modeEpoch=0; queueEpoch=0; focusId=0; idiomRefreshSeq=0; medicalRefreshSeq=0; fuzzyLegacyMask=undefined; activeFuzzyGroups=[]; fuzzyGroupsLoaded=false; clipboardPendingText=''; sound=undefined; rimeSession='';
     fullAccess(){return true;} restrictedGrant(){return {generation:this.generation};}
@@ -537,7 +537,7 @@ function settingsProbe() {
     ${input.members.filter(n => names.includes(n.name?.getText(ast))).map(n => n.getText(ast)).join('\n')}
   }`;
   vm.runInNewContext(ts.transpileModule(code, {compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.CommonJS}}).outputText,
-    {exports, console, ClipboardHistory:loadHistory().constructor, idiomFocusChanged(){}, medicalFocusChanged(){}, openImePreferences:async (context, name) => context.store, IME_CLIPBOARD_EPOCH_KEY:'clipboard_history_epoch', IME_CLIPBOARD_HISTORY_KEY:'clipboard_history', ...fuzzyPinyin, ...imeTools, JSON, Math, Set, Promise,
+    {exports, console, clearTimeout, ClipboardHistory:loadHistory().constructor, idiomFocusChanged(){}, medicalFocusChanged(){}, openImePreferences:async (context, name) => context.store, IME_CLIPBOARD_EPOCH_KEY:'clipboard_history_epoch', IME_CLIPBOARD_HISTORY_KEY:'clipboard_history', ...fuzzyPinyin, ...imeTools, JSON, Math, Set, Promise,
       preferences:{removePreferencesFromCache:async()=>{}, getPreferences:async context=>context.store},
       ImeSecurityPolicy:{normalize:value=>value,status:()=>''}, IME_SECURITY_UNKNOWN:0,
       inputMethodEngine:{ENTER_KEY_TYPE_UNSPECIFIED:0},

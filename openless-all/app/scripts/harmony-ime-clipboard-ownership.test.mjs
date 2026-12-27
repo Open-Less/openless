@@ -352,6 +352,54 @@ function createHarness() {
 
 const rimeStateOf = (h) => h.rime;
 
+// Reuse the authorized read, never fetch a second time for a shortcut.
+{
+  const h = createHarness();
+  await h.drain();
+  h.full();
+  h.session.clipboardPanelVisible = true;
+  const reads = h.calls.reads;
+  const data = { getPrimaryText: () => '快递单号：TEST1234567890' };
+  h.session.applyClipboardText(data, 42, false);
+  const row = h.state.get('clipboardSuggestions').find(item => item.kind === 'parcel');
+  assert.ok(row);
+  h.session.applyClipboardText(data, 42, false);
+  assert.equal(h.state.get('clipboardSuggestions')[0].id, row.id);
+  assert.equal(h.calls.reads, reads);
+  h.session.setClipboardPanelVisible(false);
+  assert.equal(h.state.get('clipboardSuggestions').length, 0);
+  h.session.useClipboardSuggestion(row.id);
+  await h.drain();
+  assert.deepEqual(h.inserted, []);
+  h.session.detach();
+}
+
+// Preview is read-only. A row is single-use and cannot cross an editor switch.
+for (const replace of [false, true]) {
+  const h = createHarness();
+  await h.drain();
+  h.full();
+  h.session.pasteClipboard(true);
+  h.resolveRead(0, '快递单号：TEST1234567890');
+  await h.drain();
+  assert.deepEqual(h.inserted, []);
+  const row = h.state.get('clipboardSuggestions').find(item => item.kind === 'parcel');
+  assert.ok(row);
+  let replacement = [];
+  if (replace) {
+    h.session.detach();
+    replacement = h.attachNewHost();
+    await h.drain();
+    h.full();
+  }
+  h.session.useClipboardSuggestion(row.id);
+  h.session.useClipboardSuggestion(row.id);
+  await h.drain();
+  assert.deepEqual(h.inserted, replace ? [] : ['TEST1234567890']);
+  assert.deepEqual(replacement, []);
+  h.session.detach();
+}
+
 /* ------------------------------- FULL keeps the normal Chinese order */
 
 {

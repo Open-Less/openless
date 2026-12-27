@@ -1,5 +1,6 @@
 import { inputSession as session, imeStorage } from '../../inputmethod/InputSession'
 import { ClipboardEntry } from '../../inputmethod/ClipboardHistory'
+import { ClipboardSuggestion } from '../../inputmethod/FrontendPolicy'
 import type { LiveSnippet } from '../../imeactor/ImeLiveController'
 import { ImePhraseCatalog } from '../../imeactor/ImePhraseCatalog'
 import { BusinessError } from '@kit.BasicServicesKit'
@@ -18,6 +19,11 @@ export struct ImeClipboard {
   @LocalStorageProp('clipboardGranted') granted: boolean = false
   @LocalStorageProp('clipboardAutoRead') autoRead: boolean = true
   @LocalStorageProp('clipboardItems') entries: ClipboardEntry[] = []
+  @LocalStorageProp('clipboardSuggestions') suggestions: ClipboardSuggestion[] = []
+  @LocalStorageProp('fullAccess') access: boolean = false
+  @LocalStorageProp('editorVerified') verified: boolean = false
+  @LocalStorageProp('password') password: boolean = true
+  @LocalStorageProp('privacyRestricted') restricted: boolean = true
   @LocalStorageProp('clipboardHistoryReady') clipboardHistoryReady: boolean = false
   private frontendEpoch: number = 0
   private removalSeq: number = 0
@@ -162,6 +168,17 @@ export struct ImeClipboard {
             }, (s: LiveSnippet) => JSON.stringify([s.trigger, s.template, s.category, s.pinned]))
             if (!this.snippets().length) { ListItem() { Text('暂无常用语') } }
           } else {
+            if (this.access && this.verified && !this.password && !this.restricted) {
+              ForEach(this.suggestions.filter((row: ClipboardSuggestion) => row.kind === 'parcel' || row.kind === 'url'),
+                (row: ClipboardSuggestion) => {
+                  ListItem() {
+                    Text('粘贴' + row.label).fontSize(14).fontColor(ImeTheme.accent)
+                      .width('100%').height(44).padding({ left: 12, right: 12 })
+                      .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
+                      .onClick(() => session.useClipboardSuggestion(row.id))
+                  }.backgroundColor(ImeTheme.key).borderRadius(9)
+                }, (row: ClipboardSuggestion) => row.id)
+            }
             ForEach(this.entries, (item: ClipboardEntry) => {
               ListItem() {
                 Text((item.pinned ? '↑  ' : '') + item.text).maxLines(2).fontSize(16)

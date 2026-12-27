@@ -1828,6 +1828,7 @@ class InputSession {
       this.startClipboardPoll();
     } else {
       this.stopClipboardPoll();
+      this.clearClipboardSuggestions();
     }
   }
   private prepareClipboardHistory(): void { this.loadClipboardHistory().catch(() => {}); }
@@ -3464,6 +3465,7 @@ class InputSession {
     let tag = '';
     try { tag = typeof data.getTag === 'function' ? (data.getTag() || '') : ''; } catch (_) { tag = ''; }
     if (/sensitive|private|secret|password|credential/i.test(tag)) {
+      this.clearClipboardSuggestions();
       imeStorage.setOrCreate('clipboardStatus', '敏感剪贴板内容不读取、不保存');
       return;
     }
@@ -3473,6 +3475,7 @@ class InputSession {
       text = typeof raw === 'string' ? raw : '';
     } catch (_) { text = ''; }
     if (!text) {
+      this.clearClipboardSuggestions();
       this.clipboardObservedText = '';
       this.clipboardSuppressNextText = false;
       imeStorage.setOrCreate('clipboardStatus', '系统剪贴板中没有文字');
@@ -3487,6 +3490,7 @@ class InputSession {
     }
     // API 18+: a fresh copy of identical text is a new event, unlike a poll.
     // Keep only the change number, never an extra copy of the OTP or history.
+    this.clearClipboardSuggestions();
     this.clipboardObservedChange = change;
     this.clipboardObservedText = change > 0 || containsOtp(text) ? '' : text;
     if (!manual && this.clipboardSuppressNextText) {
@@ -3496,6 +3500,7 @@ class InputSession {
     // 验证码只进候选栏首位一键条（内存、最长120秒），绝不落历史。
     this.offerOtpChip(text);
     if (containsOtp(text) || text.length > 16384) return;
+    if (this.clipboardPanelVisible && this.restrictedGrant()) this.offerClipboardSuggestions(text);
     let history = this.clipboard;
     if (!history) {
       history = new ClipboardHistory();
@@ -3704,6 +3709,7 @@ class InputSession {
     if (this.canMutateClipboard()) this.saveClipboard();
   }
   deleteClipboardItem(id: string): void {
+    this.clearClipboardSuggestions();
     if (!this.mayManageLocalClipboard()) return;
     const text = this.clipboard?.get(id) || '';
     // 删掉的若是当前系统剪贴板内容，记住它，1.5s 轮询不能把它又加回来。
@@ -3715,6 +3721,7 @@ class InputSession {
     if (this.canMutateClipboard()) this.saveClipboard();
   }
   clearClipboardHistory(expectedIds?: string[]): void {
+    this.clearClipboardSuggestions();
     if (!this.mayManageLocalClipboard()) return;
     this.clipboardPendingText = '';
     if (expectedIds) {
