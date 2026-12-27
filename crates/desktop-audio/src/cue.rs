@@ -17,7 +17,8 @@ pub struct CueTone {
     pub peak_gain: f32,
 }
 
-const START: [CueTone; 2] = [
+// A hands-free caller waits for this full signal before speaking.
+const HANDS_FREE: [CueTone; 2] = [
     CueTone {
         freq_hz: 880.0,
         start_ms: 0.0,
@@ -31,6 +32,20 @@ const START: [CueTone; 2] = [
         peak_gain: 0.18,
     },
 ];
+// Ordinary dictation waits for the DAC to drain before it can open the
+// microphone. Preserve the two pitches and their attack, shorten the tail.
+const START: [CueTone; 2] = [
+    CueTone {
+        duration_ms: 60.0,
+        ..HANDS_FREE[0]
+    },
+    CueTone {
+        start_ms: 40.0,
+        duration_ms: 60.0,
+        ..HANDS_FREE[1]
+    },
+];
+
 static PLAYING: AtomicU64 = AtomicU64::new(0);
 /// Hot standby must not feed our feedback tones into voice activity detection.
 pub fn playing() -> bool {
@@ -77,10 +92,17 @@ pub fn play(tones: impl AsRef<[CueTone]> + Send + 'static) {
 
 pub(crate) fn before_capture(
     playback: crate::session::Playback<'static>,
+    cue: openless_domain::recording::StartCue,
     cancelled: &impl Fn() -> bool,
 ) -> Result<(), crate::StartError> {
-    play_and_wait(playback, cancelled, CUE_LIMIT, |cancel| {
-        output(&START, cancel)
+    use openless_domain::recording::StartCue;
+    let tones = match cue {
+        StartCue::Off => return Ok(()),
+        StartCue::Optional => &START,
+        StartCue::Required => &HANDS_FREE,
+    };
+    play_and_wait(playback, cancelled, CUE_LIMIT, move |cancel| {
+        output(tones, cancel)
     })
 }
 
@@ -158,11 +180,17 @@ fn render(tones: &[CueTone], rate: u32) -> Arc<[f32]> {
 }
 
 fn samples(tones: &[CueTone], rate: u32) -> Arc<[f32]> {
-    if tones != START {
+    if tones != START && tones != HANDS_FREE {
         return render(tones, rate);
     }
     static CACHE: Mutex<Option<(u32, Arc<[f32]>)>> = Mutex::new(None);
-    let mut cache = CACHE.lock().unwrap_or_else(|e| e.into_inner());
+    static HANDS_FREE_CACHE: Mutex<Option<(u32, Arc<[f32]>)>> = Mutex::new(None);
+    let slot = if tones == START {
+        &CACHE
+    } else {
+        &HANDS_FREE_CACHE
+    };
+    let mut cache = slot.lock().unwrap_or_else(|e| e.into_inner());
     if let Some((cached_rate, pcm)) = &*cache {
         if *cached_rate == rate {
             return pcm.clone();
@@ -304,13 +332,35 @@ mod tests {
     #[test]
     fn start_chime_is_bounded_and_reuses_samples_at_the_device_rate() {
         let pcm = samples(&START, 48_000);
-        assert_eq!(pcm.len(), 12_720);
+        assert_eq!(pcm.len(), 4_800);
         assert!(Arc::ptr_eq(&pcm, &samples(&START, 48_000)));
         let peak = pcm.iter().fold(0.0f32, |max, s| max.max(s.abs()));
         assert!((0.16..=0.34).contains(&peak));
         assert_eq!(pcm[0], 0.0);
         assert!(pcm.last().unwrap().abs() < 0.001);
-        assert_eq!(samples(&START, 44_100).len(), 11_687);
+        assert_eq!(samples(&START, 44_100).len(), 4_410);
+    }
+
+    #[test]
+    fn short_feedback_keeps_both_attacks_and_never_shortens_the_required_cue() {
+        for (rate, required_len) in [(48_000, 12_720), (44_100, 11_687)] {
+            // Test envelopes without evicting another test's cached device rate.
+            let ordinary = render(&START, rate);
+            let required = render(&HANDS_FREE, rate);
+            assert_eq!(required.len(), required_len);
+            assert_eq!(ordinary.len() * 10, rate as usize);
+            for tone in START {
+                let start = (tone.start_ms * rate as f32 / 1_000.) as usize;
+                let attack = &ordinary[start..start + rate as usize / 100];
+                assert!(attack
+                    .iter()
+                    .any(|sample| sample.abs() > tone.peak_gain * 0.80));
+            }
+            assert_eq!(
+                drain_time(Duration::ZERO, ordinary.len(), rate),
+                Duration::from_millis(135)
+            );
+        }
     }
 
     #[test]

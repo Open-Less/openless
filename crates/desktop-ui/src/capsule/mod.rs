@@ -461,6 +461,10 @@ fn payload(state: &State) -> CapsulePayload {
     payload_with_style(state, CapsuleStyle::Classic)
 }
 
+fn waiting_for_audio(state: &State) -> bool {
+    matches!(state.phase, D::Starting | D::Recording) && !state.recording_ready
+}
+
 fn payload_with_style(state: &State, style: CapsuleStyle) -> CapsulePayload {
     CapsulePayload {
         state: phase(state.phase),
@@ -468,8 +472,7 @@ fn payload_with_style(state: &State, style: CapsuleStyle) -> CapsulePayload {
         level: state.level,
         elapsed_ms: state.elapsed_ms,
         message: state.message.clone(),
-        warming: state.phase == D::Starting
-            || state.phase == D::Recording && !state.recording_ready,
+        warming: waiting_for_audio(state),
         operating: false,
         selection_polish: false,
         qa: false,
@@ -633,7 +636,7 @@ impl Workspace {
             || current.phase != "recording"
             || current.selection_polish
             || current.qa
-            || current.warming != (state.phase == D::Starting || !state.recording_ready)
+            || current.warming != waiting_for_audio(state)
             || current.translation_active != state.translation_active
             || current.skip_auto_style != state.skip_auto_style
             || current.style_pack_id != state.style_pack_id
@@ -1754,6 +1757,15 @@ mod tests {
     #[test]
     fn starting_queries_are_deferred_until_recording_is_ready() {
         use openless_core::DictationPhase as D;
+        let audio_before_provider_ready = payload(&State {
+            phase: D::Starting,
+            recording_ready: true,
+            level: 0.0,
+            ..Default::default()
+        });
+        assert!(!audio_before_provider_ready.warming);
+        assert_eq!(audio_before_provider_ready.state, super::Phase::Recording);
+
         let starting = payload(&State {
             phase: D::Starting,
             ..Default::default()

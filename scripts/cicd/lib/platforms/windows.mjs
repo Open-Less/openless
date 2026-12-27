@@ -470,7 +470,8 @@ export function checkWindows({
 
   checkNativeExecutable('windows', cargoEnv, dryRun);
   runCommand('cargo', [
-    'test', '--locked', '--package', 'openless-desktop', '--package', 'openless-desktop-host', '--lib', '--tests', '--timings',
+    'test', '--locked', '--package', 'openless-desktop', '--package', 'openless-desktop-host',
+    '--package', 'openless-desktop-audio', '--lib', '--tests', '--timings',
   ], {
     cwd: REPO_ROOT, env: cargoEnv, dryRun, title: 'Verify shared Windows host contracts',
   });

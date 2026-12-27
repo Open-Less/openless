@@ -96,10 +96,9 @@ pub(crate) async fn llm_ready(
         let key = CredentialKey::new(CredentialNamespace::Llm, Some(id.to_owned()), account)?;
         optional(store.read(key).await)
     };
-    let (Ok(key), Ok(endpoint)) = (
-        read(LLM_API_KEY_ACCOUNT).await,
-        read(LLM_ENDPOINT_ACCOUNT).await,
-    ) else {
+    let (Ok(key), Ok(endpoint)) =
+        tokio::join!(read(LLM_API_KEY_ACCOUNT), read(LLM_ENDPOINT_ACCOUNT))
+    else {
         return false;
     };
     let endpoint = endpoint
@@ -313,6 +312,55 @@ mod tests {
         ChannelKind, ChannelMutation, ChannelMutationResult, ChannelSummary, CredentialDirectory,
         CredentialMetadata, CredentialMetadataStore, InMemoryCredentialStore, SecretValue,
     };
+
+    #[tokio::test]
+    async fn readiness_starts_both_independent_store_reads_before_waiting() {
+        use crate::credentials::{LLM_API_KEY_ACCOUNT, LLM_ENDPOINT_ACCOUNT};
+        use futures_util::future::BoxFuture;
+
+        struct PairedReads(Arc<tokio::sync::Barrier>);
+        impl CredentialStore for PairedReads {
+            fn read(
+                &self,
+                key: CredentialKey,
+            ) -> BoxFuture<'static, Result<Option<SecretValue>, BackendError>> {
+                let pair = self.0.clone();
+                Box::pin(async move {
+                    pair.wait().await;
+                    match key.account.as_str() {
+                        LLM_API_KEY_ACCOUNT => Ok(Some(SecretValue::new("fixture"))),
+                        LLM_ENDPOINT_ACCOUNT => Ok(None),
+                        _ => panic!("unexpected account"),
+                    }
+                })
+            }
+            fn status(
+                &self,
+                _: UserPreferences,
+            ) -> BoxFuture<'static, Result<crate::CredentialsStatus, BackendError>> {
+                panic!("readiness does not require a complete status snapshot")
+            }
+            fn write(
+                &self,
+                _: CredentialKey,
+                _: SecretValue,
+            ) -> BoxFuture<'static, Result<(), BackendError>> {
+                panic!("read-only")
+            }
+            fn remove(&self, _: CredentialKey) -> BoxFuture<'static, Result<(), BackendError>> {
+                panic!("read-only")
+            }
+        }
+        let store = PairedReads(Arc::new(tokio::sync::Barrier::new(2)));
+        let route = ProviderInvocation::new("cloud", "ark");
+        let prefs = UserPreferences::default();
+        assert!(tokio::time::timeout(
+            std::time::Duration::from_secs(1),
+            llm_ready(&store, &route, &prefs),
+        )
+        .await
+        .expect("both reads must make progress"));
+    }
 
     #[tokio::test]
     async fn llm_readiness_requires_the_actual_account_model_or_api_key() {

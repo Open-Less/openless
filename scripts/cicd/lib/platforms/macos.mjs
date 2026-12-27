@@ -253,7 +253,8 @@ export function checkMacos({
     'vocab_card_anchor', 'overlay_reentrancy',
   ];
   runCommand('cargo', [
-    'test', '--locked', '--package', 'openless-desktop', '--package', 'openless-macos', '--package', 'openless-ui', '--package', 'openless-desktop-host', '--lib',
+    'test', '--locked', '--package', 'openless-desktop', '--package', 'openless-macos', '--package', 'openless-ui', '--package', 'openless-desktop-host',
+    '--package', 'openless-desktop-audio', '--lib',
     ...delivery.flatMap((name) => ['--test', name]),
     '--', '--test-threads=1',
   ], {

@@ -210,7 +210,7 @@ impl CaptureLease {
                 let playback = OUTPUT
                     .playback(true)
                     .ok_or_else(|| StartError::Cue("Audio output busy".into()))?;
-                cue::before_capture(playback, &cancelled)
+                cue::before_capture(playback, feedback.cue, &cancelled)
             },
             || AudioMuteGuard::activate(&cancelled),
         )?;
