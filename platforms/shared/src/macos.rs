@@ -30,6 +30,7 @@ impl HostProfiles {
             HostShortcutRules::Macos,
         );
         profile.front_app_label_has_bundle_id = true;
+        profile.supports_current_cursor_insertion = true;
         if dev_build {
             profile.local_asr_storage_namespace = "OpenLess Dev".into();
         }

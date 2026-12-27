@@ -23,6 +23,7 @@ impl HostProfiles {
         );
         profile.default_asr_provider = "foundry-local-whisper".into();
         profile.supports_sherpa_fallback = true;
+        profile.supports_current_cursor_insertion = true;
         profile.activity_apps_file = "activity-apps-v2.json".into();
         profile.deprecated_preference_keys = vec![
             "windowsSendinputInsertionOnly".into(),

@@ -460,13 +460,21 @@ impl Workspace {
         let plain = cfg!(windows) && v.paste_shortcut == PasteShortcut::ShiftInsert;
         let insert = self
             .group_card("settings.recording.insertGroupTitle")
-            .child(self.switch_row(
-                "/insertAtCurrentCursor",
-                "settings.recording.insertAtCurrentCursorLabel",
-                "settings.recording.insertAtCurrentCursorDesc",
-                v.insert_at_current_cursor,
-                cx,
-            ))
+            .when(
+                self.desktop
+                    .core
+                    .platform_profile()
+                    .supports_current_cursor_insertion,
+                |group| {
+                    group.child(self.switch_row(
+                        "/insertAtCurrentCursor",
+                        "settings.recording.insertAtCurrentCursorLabel",
+                        "settings.recording.insertAtCurrentCursorDesc",
+                        v.insert_at_current_cursor,
+                        cx,
+                    ))
+                },
+            )
             .child(self.switch_row(
                 "/restoreClipboardAfterPaste",
                 "settings.recording.restoreClipboardLabel",

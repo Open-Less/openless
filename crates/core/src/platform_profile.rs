@@ -83,6 +83,8 @@ pub struct PlatformProfile {
     pub capabilities: PlatformCapabilities,
     /// The host can run Sherpa for automatic cloud ASR fallback.
     pub supports_sherpa_fallback: bool,
+    /// Ordinary dictation can bind to the active editor at delivery time.
+    pub supports_current_cursor_insertion: bool,
     pub default_asr_provider: String,
     pub activity_apps_file: String,
     pub front_app_label_has_bundle_id: bool,
@@ -138,6 +140,7 @@ impl PlatformProfile {
         Self {
             capabilities: PlatformCapabilities::default(),
             supports_sherpa_fallback: false,
+            supports_current_cursor_insertion: false,
             default_asr_provider: "volcengine".into(),
             activity_apps_file: "activity-apps.json".into(),
             front_app_label_has_bundle_id: false,

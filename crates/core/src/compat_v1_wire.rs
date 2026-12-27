@@ -97,8 +97,8 @@ struct UserPreferencesWire {
     llm_thinking_enabled: bool,
     #[serde(default = "default_true")]
     use_system_proxy: bool,
-    #[serde(default)]
-    insert_at_current_cursor: bool,
+    #[serde(default, deserialize_with = "present")]
+    insert_at_current_cursor: Option<bool>,
     #[serde(default)]
     auto_enter_after_insert: bool,
     #[serde(default)]
@@ -602,7 +602,9 @@ impl UserPreferencesWire {
             active_omni_provider: wire.active_omni_provider,
             llm_thinking_enabled: wire.llm_thinking_enabled,
             use_system_proxy: wire.use_system_proxy,
-            insert_at_current_cursor: wire.insert_at_current_cursor,
+            insert_at_current_cursor: wire
+                .insert_at_current_cursor
+                .unwrap_or(defaults.insert_at_current_cursor),
             auto_enter_after_insert: wire.auto_enter_after_insert,
             auto_enter_after_insert_delay_ms: wire
                 .auto_enter_after_insert_delay_ms
@@ -933,6 +935,45 @@ mod tests {
     use crate::host_profiles::HostProfileFactories as _;
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn current_cursor_defaults_only_on_supported_hosts_and_preserves_saved_choices() {
+        for (profile, default) in [
+            (PlatformProfile::macos(false), true),
+            (PlatformProfile::windows(), true),
+            (PlatformProfile::linux(), false),
+            (PlatformProfile::portable(), false),
+        ] {
+            let prefs = UserPreferences::default_for_profile(&profile);
+            assert_eq!(prefs.insert_at_current_cursor, default);
+            assert!(!prefs.auto_enter_after_insert);
+            for (doc, expected) in [
+                (json!({}), default),
+                (json!({"insertAtCurrentCursor": false}), false),
+                (json!({"insertAtCurrentCursor": true}), true),
+            ] {
+                let mut damaged = doc.clone();
+                damaged["defaultMode"] = json!(false);
+                for decoded in [
+                    UserPreferences::decode_value_with_profile(doc, &profile).unwrap(),
+                    UserPreferences::salvage_from_json_bytes_with_profile(
+                        &serde_json::to_vec(&damaged).unwrap(),
+                        &profile,
+                    ),
+                ] {
+                    assert_eq!(decoded.insert_at_current_cursor, expected);
+                    assert!(!decoded.auto_enter_after_insert);
+                    let saved = serde_json::to_value(&decoded).unwrap();
+                    assert_eq!(saved["insertAtCurrentCursor"], expected);
+                }
+            }
+            assert!(UserPreferences::decode_value_with_profile(
+                json!({"insertAtCurrentCursor": null}),
+                &profile,
+            )
+            .is_err());
+        }
+    }
 
     #[test]
     fn partial_hotkeys_and_salvaged_fields_use_the_supplied_profile() {

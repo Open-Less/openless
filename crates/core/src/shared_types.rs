@@ -533,8 +533,8 @@ pub struct UserPreferences {
     /// subprocesses ignore this switch.
     #[serde(default = "default_true")]
     pub use_system_proxy: bool,
-    /// Whether to skip original input-box/window target checks on finish and
-    /// insert wherever the cursor currently sits (desktop macOS / Windows).
+    /// Bind ordinary dictation to the current caret on delivery. A saved
+    /// choice to keep the recording-time field always takes precedence.
     #[serde(default)]
     pub insert_at_current_cursor: bool,
     /// Opt-in: after ordinary non-streaming whole-text foreground insertion
@@ -1195,7 +1195,7 @@ impl UserPreferences {
             active_omni_provider: "custom".into(),
             llm_thinking_enabled: false,
             use_system_proxy: true,
-            insert_at_current_cursor: false,
+            insert_at_current_cursor: profile.supports_current_cursor_insertion,
             auto_enter_after_insert: false,
             auto_enter_after_insert_delay_ms: 0,
             restore_clipboard_after_paste: true,
