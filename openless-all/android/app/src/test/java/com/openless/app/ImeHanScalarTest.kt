@@ -5,6 +5,12 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class ImeHanScalarTest {
+    @Test fun packagedBiangIsOneHanAndItsRepeatedFormIsTwo() {
+        assertEquals(listOf("𰻝"), ImePinyinSpace.rankSpelling("b", listOf("𰻝𰻝", "𰻝", "🙂")))
+        assertEquals(2, ImeChineseCandidateOrder.hanCount("𰻝𰻝"))
+        assertEquals("𰻝", ImePinyinSpace.convert("biang") { "𰻝" })
+    }
+
     @Test fun supplementaryHanIsOneChoiceButNotEverySurrogatePairIsHan() {
         val rows = listOf("𠮷", "𠮷人", "🙂", "吉", "\uD842", "\uDFB7", "")
         assertEquals(listOf("𠮷", "吉"), ImePinyinSpace.rankSpelling("j", rows))

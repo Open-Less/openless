@@ -18,7 +18,7 @@ internal object ImeChineseCandidateOrder {
      * code point, not by UTF-16 length, so a 2-code-unit Extension-B
      * glyph counts as one character like any other Han glyph.
      */
-    private fun han(cp: Int) = cp in 0x3400..0x9fff || cp in 0x20000..0x2fa1f
+    private fun han(cp: Int) = cp in 0x3400..0x9fff || cp in 0x20000..0x2fa1f || cp in 0x30000..0x323af
 
     fun prefixEnd(text: String): Int {
         var end = 0
