@@ -4159,6 +4159,15 @@ class InputSession {
       (!this.live || this.live.canHandoff());
   }
 
+  private checkVoiceStartup(): boolean {
+    if (imeStorage.get<string>('voicePhase') !== 'starting') return false;
+    if (this.voiceAllowed() && this.fullAccess() && imeStorage.get<boolean>('connected') === true &&
+      !this.encoding && !imeStorage.get<string>('preedit') && !imeStorage.get<boolean>('pendingCommit') &&
+      !imeStorage.get<boolean>('commitNeedsConfirmation') && !imeStorage.get<boolean>('writeInFlight')) return true;
+    this.voiceError('输入状态已变化，请确认后重新开始语音');
+    return false;
+  }
+
   async startVoice(holdToTalk: boolean = false): Promise<void> {
     const context = this.context;
     const client = this.client;
@@ -4190,6 +4199,7 @@ class InputSession {
       await this.queue;
       if (generation !== this.generation || voiceGeneration !== this.voiceGeneration ||
         client !== this.client || queueEpoch !== this.queueEpoch) return;
+      if (!this.checkVoiceStartup()) return;
       const session = this.rimeSession;
       if (session) {
         const cleared = await rimeRequest('clear', session);
@@ -4197,11 +4207,12 @@ class InputSession {
         // editor's preedit/status after detach, cancellation or mode revocation.
         if (generation !== this.generation || voiceGeneration !== this.voiceGeneration ||
           client !== this.client || queueEpoch !== this.queueEpoch || session !== this.rimeSession) return;
+        if (!this.checkVoiceStartup()) return;
         this.publish(cleared);
       }
       if (generation !== this.generation || voiceGeneration !== this.voiceGeneration ||
         client !== this.client || queueEpoch !== this.queueEpoch || session !== this.rimeSession) return;
-      if (!this.requireFullAccess('语音输入')) { this.voiceError('语音输入需要完整访问权限'); return; }
+      if (!this.checkVoiceStartup()) return;
       if (this.voiceReleaseRequested) {
         // Released before the microphone started: finish cleanly without
         // opening a recording or letting stopVoice run against a missing run.

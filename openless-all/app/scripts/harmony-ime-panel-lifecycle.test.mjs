@@ -119,6 +119,10 @@ function host(failOff = []) {
     panelLayout: layout,
     imeStorage: { setOrCreate: (key, value) => values.set(key, value) },
     inputSession: {
+      async refreshVisibleUxSettings() {
+        sessionState.refreshStarted = true;
+        await sessionState.settingsWait?.promise;
+      },
       resumeActor() {},
       suspendActor() {},
       privacyChanged() {},
@@ -137,6 +141,24 @@ function host(failOff = []) {
     return a;
   };
   return { values, displays, panels, requests, layout, panel, ability, sessionState, unregister };
+}
+
+{
+  const h = host();
+  const a = h.ability();
+  const p = h.panel('hidden during settings refresh');
+  h.sessionState.settingsWait = deferred();
+  h.requests.push(p);
+  a.onShow();
+  await settle(() => h.sessionState.refreshStarted, 'show must refresh visible settings');
+  assert.equal(p.shows, 0);
+  a.onHide();
+  h.sessionState.settingsWait.resolve();
+  await pump();
+  assert.equal(p.shows, 0, 'late settings cannot reopen a hidden keyboard');
+  a.onShow();
+  await settle(() => p.shows === 1, 'a new show request still works');
+  a.onDestroy();
 }
 
 {

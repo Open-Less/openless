@@ -29,7 +29,7 @@ const ets = (name) =>
     'utf8',
   )
     .replace(/\r\n/g, '\n')
-    .replace(/^import .*;\n/gm, '');
+    .replace(/^import .*;[ \t]*(?:\/\/.*)?\n/gm, '');
 
 function loadModule(source, stubs) {
   const exports = {};
@@ -206,6 +206,14 @@ function createSessionHarness() {
     else clearTimeout(handle);
   };
   const exports = loadModule(ets('InputSession.ets'), {
+    ...loadModule(ets('ImeTools.ets')),
+    medicalFirstWordSync: () => '', medicalShardCachedForQuery: () => true, idiomWordsSync: () => [], idiomShardCachedForQuery: () => true,
+    initIdiomCache() {}, initMedicalCache() {}, imeVocabularyDir: async () => '',
+    maybeSyncContactsVocabulary: async () => {}, IME_CLIPBOARD_HISTORY_KEY: 'clipboard_history', IME_CLIPBOARD_EPOCH_KEY: 'clipboard_history_epoch',
+    ImeVocabulary: class { matches() { return []; } },
+    ...loadModule(ets('ImeFuzzyPinyin.ts')),
+    openImePreferences: async () => settings,
+    idiomFocusChanged() {}, medicalFocusChanged() {},
     LocalStorage,
     ImeWriterOwner,
     ImeSecurityPolicy: P,
@@ -278,8 +286,8 @@ function createSessionHarness() {
     client,
   );
   const pump = async () => {
-    // Include PR #1544's additional asynchronous preference hydration.
-    for (let i = 0; i < 100; i++) await Promise.resolve();
+    // Drain the entire preference chain rather than counting microtasks.
+    await new Promise(resolve => setImmediate(resolve));
   };
   return {
     session,
@@ -380,6 +388,40 @@ function createSessionHarness() {
   assert.equal(h.calls.cloud, 0);
   assert.equal(h.calls.voiceStart, 0);
   assert.equal(h.calls.boardGet, 0);
+  h.session.detach();
+}
+
+// Exercise the session boundary shared by compact voice and the full panel.
+for (const patch of [
+  {}, { password: true }, { editorVerified: false }, { connected: false },
+  { pendingCommit: true }, { preedit: 'ni hao' }, { writeInFlight: true },
+  { commitNeedsConfirmation: true }, { voiceHolding: true }, { voicePhase: 'review' },
+]) {
+  const h = createSessionHarness();
+  await h.pump();
+  h.setupFull();
+  for (const [key, value] of Object.entries(patch)) h.state.setOrCreate(key, value);
+  const allowed = Object.keys(patch).length === 0;
+  assert.equal(h.session.canOpenFloatingVoice(), allowed, JSON.stringify(patch));
+  await h.session.startVoice();
+  assert.equal(h.calls.voiceStart, Number(allowed), JSON.stringify(patch));
+  if (patch.preedit) assert.equal(h.state.get('preedit'), patch.preedit);
+  h.session.detach();
+}
+
+{
+  const h = createSessionHarness();
+  await h.pump();
+  h.setupFull();
+  let release;
+  h.session.queue = new Promise(resolve => { release = resolve; });
+  const starting = h.session.startVoice();
+  assert.equal(h.state.get('voicePhase'), 'starting');
+  h.state.setOrCreate('preedit', 'ni');
+  release();
+  await starting;
+  assert.equal(h.calls.voiceStart, 0, 'queued composition must prevent capture');
+  assert.equal(h.state.get('preedit'), 'ni');
   h.session.detach();
 }
 
@@ -782,8 +824,8 @@ function createAbilityHarness() {
       detach() {},
       cancelVoice() {},
     },
-    initializeRime: async () => {
-      log.push('initializeRime');
+    prepareSharedOfflineModel: async () => {
+      log.push('prepareSharedOfflineModel');
     },
   });
   const ability = new exports.default();
@@ -794,8 +836,8 @@ function createAbilityHarness() {
   const h = createAbilityHarness();
   h.ability.onCreate();
   assert.deepEqual(h.setSecurityMode, [0], 'onCreate applies the queried BASIC mode');
-  assert.equal(h.log[0], 'getSecurityMode', 'security mode is read before dictionary prewarm');
-  assert.equal(h.log.includes('initializeRime'), true);
+  assert.equal(h.log[0], 'getSecurityMode', 'security mode is read before offline model prewarm');
+  assert.equal(h.log.includes('prepareSharedOfflineModel'), true);
   assert.equal(h.engine.onCalls.filter((call) => call.type === 'securityModeChange').length, 1);
   const registered = h.engine.onCalls.find((call) => call.type === 'securityModeChange').callback;
   registered(1);
@@ -833,9 +875,9 @@ function createAbilityHarness() {
     'unobserved revocation cannot leave FULL capabilities enabled',
   );
   assert.equal(
-    h.log.includes('initializeRime'),
+    h.log.includes('prepareSharedOfflineModel'),
     true,
-    'local dictionary prewarm remains available',
+    'local offline model prewarm remains available',
   );
   h.ability.onDestroy();
   assert.equal(

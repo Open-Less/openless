@@ -28,7 +28,7 @@ const ets = (name) =>
     'utf8',
   )
     .replace(/\r\n/g, '\n')
-    .replace(/^import .*;\n/gm, '');
+    .replace(/^import .*;[ \t]*(?:\/\/.*)?\n/gm, '');
 
 function loadModule(source, stubs) {
   const exports = {};
@@ -57,7 +57,7 @@ class LocalStorage {
 }
 
 /** Mirrors the shared C++ engine: typed composition, pending commit, ack/clear. */
-function createRimeFixture() {
+function createRimeFixture(session) {
   const state = { input: '', preedit: '', pending: '', revision: 1 };
   const calls = [];
   const states = [];
@@ -65,7 +65,7 @@ function createRimeFixture() {
   const snap = () => {
     states.push({ input: state.input, preedit: state.preedit, pending: state.pending });
     return {
-      session: 'test',
+      session,
       revision: state.revision,
       input: state.input,
       preedit: state.preedit,
@@ -77,7 +77,7 @@ function createRimeFixture() {
   };
   const request = async (operation, _session, argument) => {
     calls.push([operation, argument]);
-    if (state.pending.length > 0 && !['ack', 'clear', 'state', 'candidates'].includes(operation)) {
+    if (state.pending.length > 0 && !['ack', 'clear', 'state', 'candidates', 'destroy'].includes(operation)) {
       throw new Error('Rime commit requires acknowledgement');
     }
     switch (operation) {
@@ -139,7 +139,9 @@ function createRimeFixture() {
 }
 
 function createHarness() {
-  const rime = createRimeFixture();
+  const rime = createRimeFixture('test-1');
+  const sessions = new Map();
+  let created = 0;
   const calls = {
     deletes: [],
     reads: 0,
@@ -155,6 +157,7 @@ function createHarness() {
     ['clipboard_history', '[]'],
   ]);
   const settings = {
+    has: async key => settingsStore.has(key),
     get: async (key, fallback) => (settingsStore.has(key) ? settingsStore.get(key) : fallback),
     put: async (key, value) => {
       settingsStore.set(key, value);
@@ -187,6 +190,14 @@ function createHarness() {
     async dispose() {}
   }
   const exports = loadModule(ets('InputSession.ets'), {
+    ...loadModule(ets('ImeTools.ets')),
+    medicalFirstWordSync: () => '', medicalShardCachedForQuery: () => true, idiomWordsSync: () => [], idiomShardCachedForQuery: () => true,
+    initIdiomCache() {}, initMedicalCache() {}, imeVocabularyDir: async () => '',
+    maybeSyncContactsVocabulary: async () => {}, IME_CLIPBOARD_HISTORY_KEY: 'clipboard_history', IME_CLIPBOARD_EPOCH_KEY: 'clipboard_history_epoch',
+    ImeVocabulary: class { matches() { return []; } },
+    ...loadModule(ets('ImeFuzzyPinyin.ts')),
+    openImePreferences: async () => settings,
+    idiomFocusChanged() {}, medicalFocusChanged() {},
     setTimeout,
     clearTimeout,
     LocalStorage,
@@ -219,6 +230,13 @@ function createHarness() {
     preferences: { removePreferencesFromCache: async () => {}, getPreferences: async () => settings },
     cloudCandidates: async () => [],
     refreshPublicDictionary: async () => ({ pending: false, revision: 'test', checked: 1 }),
+    prepareNativeLexicon: async dir => dir,
+    createNativePinyin: async () => {
+      const id = `test-${++created}`;
+      const engine = created === 1 ? rime : createRimeFixture(id);
+      sessions.set(id, engine);
+      return engine.request('state');
+    },
     initializeRime: async () => {},
     testRime: async () => true,
     inputMethodEngine: {
@@ -234,7 +252,12 @@ function createHarness() {
       PATTERN_PASSWORD_SCREEN_LOCK: 12,
       PATTERN_NEW_PASSWORD: 13,
     },
-    rimeRequest: rime.request,
+    rimeRequest: async (operation, id, argument) => {
+      const engine = sessions.get(id);
+      assert.ok(engine, `unknown session ${id}`);
+      if (operation === 'destroy') sessions.delete(id);
+      return engine.request(operation, id, argument);
+    },
   });
   const session = exports.inputSession;
   const state = exports.imeStorage;
@@ -267,7 +290,7 @@ function createHarness() {
     client,
   );
   const pump = async () => {
-    for (let i = 0; i < 30; i++) await Promise.resolve();
+    await new Promise(resolve => setImmediate(resolve));
   };
   const drain = async () => {
     await pump();
@@ -684,6 +707,7 @@ const rimeStateOf = (h) => h.rime;
   await h.pump();
   const attachedStatus = String(h.state.get('status') ?? '');
   const attachedPreedit = String(h.state.get('preedit') ?? '');
+  assert.equal(h.state.get('rimeReady'), true, 'replacement engine started');
   assert.equal(h.state.get('pendingCommit'), false, 'fresh host starts without a pending commit');
   assert.equal(h.state.get('commitNeedsConfirmation'), false);
 

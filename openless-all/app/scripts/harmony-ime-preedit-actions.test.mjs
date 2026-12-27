@@ -13,7 +13,7 @@ const source = (name) =>
     'utf8',
   )
     .replace(/\r\n/g, '\n')
-    .replace(/^import .*;\n/gm, '');
+    .replace(/^import .*;[ \t]*(?:\/\/.*)?\n/gm, '');
 const load = (text, stubs = {}) => {
   const exports = {};
   vm.runInNewContext(
@@ -101,6 +101,13 @@ function host() {
   };
   const exports = load(source('InputSession.ets'), {
     ...policy,
+    ...load(source('ImeTools.ets')),
+    ...load(source('ImeFuzzyPinyin.ts')),
+    ImeVocabulary: class {},
+    idiomFocusChanged() {},
+    medicalFocusChanged() {},
+    medicalFirstWordSync: () => '',
+    medicalShardCachedForQuery: () => true,
     LocalStorage: Storage,
     VoiceClient: class {},
     ImeWriterOwner,
