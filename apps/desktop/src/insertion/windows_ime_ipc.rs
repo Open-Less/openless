@@ -54,6 +54,7 @@ fn emit_tsf_diagnostic_probe(
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum WindowsImeIpcError {
     NoReadyClient,
+    TargetChanged,
     Busy(String),
     OutcomeUnknown(String),
     Protocol(String),
@@ -69,6 +70,7 @@ impl std::fmt::Display for WindowsImeIpcError {
             | Self::Io(message) => {
                 write!(f, "{message}")
             }
+            Self::TargetChanged => write!(f, "dictation target changed before TSF submission"),
             Self::NoReadyClient => write!(f, "no OpenLess IME client is ready"),
         }
     }
@@ -222,7 +224,10 @@ pub struct ImeSubmitTarget {
     pub window_handle: usize,
 }
 
-pub async fn submit_text(request: ImeSubmitRequest) -> WindowsImeIpcResult<ImeSubmitStatus> {
+pub async fn submit_text(
+    request: ImeSubmitRequest,
+    can_dispatch: impl Fn() -> bool + Send + 'static,
+) -> WindowsImeIpcResult<ImeSubmitStatus> {
     use crate::hang_diagnostics::{Event, Facts, Operation, Outcome, Probe};
     let operation = Operation::new(Probe::P4);
     let _scope = operation.scope();
@@ -230,7 +235,7 @@ pub async fn submit_text(request: ImeSubmitRequest) -> WindowsImeIpcResult<ImeSu
     let result = tokio::task::spawn_blocking(move || {
         let _worker_scope = operation.scope();
         operation.mark(Event::Entered);
-        let result = windows_message::submit_text_to_window(request, operation);
+        let result = windows_message::submit_text_to_window(request, operation, can_dispatch);
         operation.record(
             Event::Returned,
             match &result {
@@ -384,6 +389,7 @@ mod windows_message {
     pub fn submit_text_to_window(
         request: ImeSubmitRequest,
         operation: crate::hang_diagnostics::Operation,
+        can_dispatch: impl Fn() -> bool,
     ) -> WindowsImeIpcResult<ImeSubmitStatus> {
         let target = request.target.ok_or(WindowsImeIpcError::NoReadyClient)?;
         let token = next_submit_token();
@@ -429,6 +435,9 @@ mod windows_message {
         let deadline = Instant::now() + IME_CLIENT_WAIT_TIMEOUT;
         let reply = openless_windows::ime_protocol::submit_when_ready(
             || {
+                if !can_dispatch() {
+                    return Err(WindowsImeIpcError::TargetChanged);
+                }
                 // A destroyed HWND may be reused during a busy interval.
                 if !same_process_and_thread(window) {
                     return Err(WindowsImeIpcError::NoReadyClient);

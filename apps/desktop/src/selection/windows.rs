@@ -13,6 +13,7 @@ pub(crate) struct SelectionInsertionTarget {
     dictation_control: Option<Vec<i32>>,
     windows: Option<WindowsSelectionTarget>,
     windows_app: Option<openless_core::app_style_routing::InputApp>,
+    app_only: bool,
     captured_via_clipboard: bool,
     password_target: bool,
     read_only_target: bool,
@@ -29,6 +30,24 @@ struct WindowsSelectionTarget {
 }
 
 impl SelectionInsertionTarget {
+    pub(crate) fn foreground_app_only() -> Self {
+        use windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
+        Self {
+            windows_app: windows_app_for_window(unsafe { GetForegroundWindow() }),
+            app_only: true,
+            ..Self::default()
+        }
+    }
+
+    pub(crate) fn for_live_delivery(&self) -> Self {
+        Self {
+            cancelled: self.cancelled.clone(),
+            windows_app: self.windows_app.clone(),
+            app_only: true,
+            ..Self::default()
+        }
+    }
+
     fn is_native_bound(&self) -> bool {
         !self.captured_via_clipboard
             && self.dictation_control.is_some()
@@ -838,6 +857,9 @@ pub(crate) fn front_app_for_target(target: &SelectionInsertionTarget) -> Option<
 pub(crate) fn input_app_for_target(
     target: &SelectionInsertionTarget,
 ) -> Option<openless_core::app_style_routing::InputApp> {
+    if target.app_only {
+        return target.windows_app.clone();
+    }
     let captured = target.windows?;
     if captured.focused_process_id == std::process::id() {
         return None;
@@ -855,6 +877,9 @@ fn windows_app_for_window(
     }
     let mut pid = 0;
     unsafe { GetWindowThreadProcessId(hwnd, Some(&mut pid)) };
+    if pid == 0 || pid == std::process::id() {
+        return None;
+    }
     crate::activity_app_icons::app_for_pid(pid)
 }
 
@@ -878,6 +903,25 @@ pub(crate) fn current_front_app() -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn live_delivery_shares_cancellation_but_never_reuses_the_context_caret() {
+        let context = SelectionInsertionTarget {
+            windows: Some(windows_target(10)),
+            dictation_control: Some(vec![1, 2]),
+            dictation_position: Some((5, 1)),
+            ..Default::default()
+        };
+        let delivery = context.for_live_delivery();
+        assert!(context.is_native_bound());
+        assert!(delivery.ime_submit_target().is_none());
+        assert_eq!(delivery.dictation_position(), None);
+        assert!(!delivery.is_native_bound());
+        delivery
+            .cancelled
+            .store(true, std::sync::atomic::Ordering::Release);
+        assert!(selection_insertion_target_is_cancelled(&context));
+    }
 
     #[test]
     fn final_selection_check_requires_the_original_text() {

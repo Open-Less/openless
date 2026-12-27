@@ -609,6 +609,27 @@ mod voice_edit_tests {
         assert!(draft.confirms(&snapshot("稿😀🎙", "", "尾"), "🎙"));
         assert!(!draft.confirms(&snapshot("稿😀🎙", "尾", ""), "🎙"));
         assert!(!draft.confirms(&snapshot("稿😀旧", "", "尾"), "旧"));
+        let long_tail = "尾".repeat(4096);
+        let selected = snapshot("ab😀", "旧文", &long_tail);
+        assert!(selected.confirms(&snapshot("ab😀新文", "", &long_tail), "新文"));
+        assert!(!selected.confirms(&snapshot("ab😀新文", "", &format!("{long_tail}!")), "新文"));
+        assert!(!selected.confirms(&snapshot("ab😀新文旧文", "", &long_tail), "新文"));
+    }
+
+    #[test]
+    fn unavailable_snapshot_runs_the_guarded_writer_once_without_a_receipt() {
+        let mut calls = 0;
+        let result = insert_with_delivery_check(
+            &Default::default(),
+            "稿😀",
+            || false,
+            || {
+                calls += 1;
+                (crate::types::InsertStatus::PasteSent, true)
+            },
+        );
+        assert_eq!(calls, 1);
+        assert_eq!(result, (crate::types::InsertStatus::PasteSent, None));
     }
 
     #[test]
@@ -704,17 +725,15 @@ unsafe fn delivery_snapshot(element: &IUIAutomationElement) -> Result<DeliverySn
     Ok(DeliverySnapshot { prefix, selected, suffix, position })
 }
 
-pub(crate) fn insert_with_delivery_check(
+pub(crate) fn insert_with_delivery_check<T>(
     target: &crate::selection::SelectionInsertionTarget,
     text: &str,
-    consent: impl Fn() -> bool,
-    insert: impl FnOnce() -> crate::types::InsertStatus,
-) -> Option<u64> {
-    use crate::types::InsertStatus;
+    still_current: impl Fn() -> bool,
+    insert: impl FnOnce() -> (T, bool),
+) -> (T, Option<u64>) {
     unsafe {
-        if !consent() || CoInitializeEx(None, COINIT_MULTITHREADED).is_err() {
-            insert();
-            return None;
+        if !still_current() || CoInitializeEx(None, COINIT_MULTITHREADED).is_err() {
+            return (insert().0, None);
         }
         struct ComGuard;
         impl Drop for ComGuard {
@@ -730,7 +749,11 @@ pub(crate) fn insert_with_delivery_check(
             timeouts.SetTransactionTimeout(200)?;
             let window = GetForegroundWindow();
             let element = uia.GetFocusedElement()?;
-            if !consent() || element.CurrentIsPassword()?.as_bool() || !allowed_process(&element)? {
+            if !still_current()
+                || element.CurrentIsPassword()?.as_bool()
+                || !allowed_process(&element)?
+                || !crate::selection::dictation_destination_is_current(target)
+            {
                 return Err(windows::core::Error::from_win32());
             }
             if !target.matches_frozen_control(&runtime_id(&element)?) {
@@ -745,12 +768,12 @@ pub(crate) fn insert_with_delivery_check(
             Ok((uia, element, window, before))
         })()
         .ok();
-        if insert() != InsertStatus::PasteSent {
-            return None;
-        }
-        let (uia, element, window, before) = snapshot?;
+        let (result, verify) = insert();
+        let Some((uia, element, window, before)) = snapshot.filter(|_| verify) else {
+            return (result, None);
+        };
         let started = Instant::now();
-        while started.elapsed() < Duration::from_secs(1) && consent() {
+        while started.elapsed() < Duration::from_secs(1) && still_current() {
             let verified = (|| -> Result<Option<u64>> {
                 if GetForegroundWindow() != window
                     || !uia
@@ -759,22 +782,22 @@ pub(crate) fn insert_with_delivery_check(
                 {
                     return Err(windows::core::Error::from_win32());
                 }
-                if !consent() {
+                if !still_current() {
                     return Ok(None);
                 }
                 let after = delivery_snapshot(&element)?;
                 Ok((before.confirms(&after, text)
-                    && consent()
+                    && still_current()
                     && crate::selection::post_insert_target_is_current(target, after.position.0))
                     .then_some(after.position.0))
             })();
             match verified {
-                Ok(Some(position)) => return Some(position),
+                Ok(Some(position)) => return (result, Some(position)),
                 Err(_) => break,
                 Ok(None) => std::thread::sleep(Duration::from_millis(50)),
             }
         }
-        None
+        (result, None)
     }
 }
 struct Request {

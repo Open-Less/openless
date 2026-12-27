@@ -5,6 +5,7 @@ use openless_windows::ime_protocol::ImeSubmitStatus;
 #[derive(Debug)]
 pub enum WindowsImeSessionError {
     Ipc(String),
+    TargetChanged,
     TargetUnavailable(String),
     Busy(String),
     NotDispatched(String),
@@ -16,6 +17,7 @@ pub enum WindowsImeSessionError {
 impl std::fmt::Display for WindowsImeSessionError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
+            Self::TargetChanged => write!(f, "dictation target changed before TSF submission"),
             Self::Ipc(message)
             | Self::TargetUnavailable(message)
             | Self::Busy(message)
@@ -59,6 +61,7 @@ impl WindowsImeSessionError {
 
 fn map_ipc_error(error: WindowsImeIpcError) -> WindowsImeSessionError {
     match error {
+        WindowsImeIpcError::TargetChanged => WindowsImeSessionError::TargetChanged,
         WindowsImeIpcError::NoReadyClient => {
             WindowsImeSessionError::TargetUnavailable(error.to_string())
         }
@@ -87,8 +90,13 @@ fn map_submit_status(status: ImeSubmitStatus) -> Result<InsertStatus, WindowsIme
     }
 }
 
-pub async fn submit(request: ImeSubmitRequest) -> Result<InsertStatus, WindowsImeSessionError> {
-    let status = submit_text(request).await.map_err(map_ipc_error)?;
+pub(crate) async fn submit_guarded(
+    request: ImeSubmitRequest,
+    can_dispatch: impl Fn() -> bool + Send + 'static,
+) -> Result<InsertStatus, WindowsImeSessionError> {
+    let status = submit_text(request, can_dispatch)
+        .await
+        .map_err(map_ipc_error)?;
     map_submit_status(status)
 }
 
@@ -99,6 +107,10 @@ mod tests {
 
     #[test]
     fn ipc_errors_map_busy_target_unavailable_and_outcome_unknown_distinctly() {
+        assert!(matches!(
+            map_ipc_error(WindowsImeIpcError::TargetChanged),
+            WindowsImeSessionError::TargetChanged
+        ));
         let busy = map_ipc_error(WindowsImeIpcError::Busy("busy".to_string()));
         assert!(busy.is_busy());
         assert!(!busy.is_outcome_unknown());
@@ -151,15 +163,18 @@ mod tests {
 
     #[tokio::test]
     async fn submit_without_a_target_reports_target_unavailable() {
-        let error = submit(ImeSubmitRequest {
-            session_id: "session-1".to_string(),
-            text: "hello".to_string(),
-            target: None,
-            op: ImeSubmitOp::Commit,
-            composition_owner: 0,
-            composition_process_id: 0,
-            allow_same_process_fallback: false,
-        })
+        let error = submit_guarded(
+            ImeSubmitRequest {
+                session_id: "session-1".to_string(),
+                text: "hello".to_string(),
+                target: None,
+                op: ImeSubmitOp::Commit,
+                composition_owner: 0,
+                composition_process_id: 0,
+                allow_same_process_fallback: false,
+            },
+            || panic!("missing target must fail before dispatch"),
+        )
         .await
         .unwrap_err();
 
