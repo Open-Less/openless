@@ -18,6 +18,29 @@ pub(crate) struct SelectionInsertionTarget {
 }
 
 impl SelectionInsertionTarget {
+    pub(crate) fn initial_position(&self) -> Option<(u64, u64)> {
+        self.dictation_position
+    }
+
+    pub(crate) fn current_position(&self) -> Option<(u64, u64)> {
+        let app = self.macos.as_ref()?;
+        if selection_insertion_target_is_cancelled(self)
+            || app.front_app_pid != current_front_app_pid()
+        {
+            return None;
+        }
+        let element = app.dictation_element.as_ref()?;
+        let bundle = app.bundle_id.as_deref()?;
+        if !crate::permissions::accessibility_allows(Some(bundle))
+            || macos_ax::field_restrictions(Some(element)).0
+        {
+            return None;
+        }
+        // Read the range from the retained object. post_insert_target_is_current
+        // then validates it using the same scoped focus resolver as capture.
+        unsafe { crate::host_document::macos::captured_input_position(element.raw(), bundle) }
+    }
+
     fn is_native_bound(&self) -> bool {
         !self.captured_via_clipboard
             && self.dictation_position.is_some()
@@ -372,9 +395,7 @@ fn opaque_target_token(domain: &str, value: impl std::hash::Hash) -> String {
 pub(crate) fn target_identity(
     target: &SelectionInsertionTarget,
 ) -> Option<openless_core::host_document::target::HostTargetIdentity> {
-    use openless_core::host_document::target::{
-        HostSelectionRange, HostTargetIdentity, HostTextUnit,
-    };
+    use openless_core::host_document::target::{HostSelectionRange, HostTargetIdentity, HostTextUnit};
 
     {
         let captured = target.macos.as_ref()?;
@@ -595,16 +616,7 @@ pub(crate) fn dictation_destination_is_current(target: &SelectionInsertionTarget
         return false;
     }
     if !target_position::matches_if_captured(target.dictation_position, || {
-        let element = app.dictation_element.as_ref()?;
-        let bundle = app.bundle_id.as_deref()?;
-        if !crate::permissions::accessibility_allows(Some(bundle))
-            || macos_ax::field_restrictions(Some(element)).0
-        {
-            return None;
-        }
-        // Read the range from the retained object. post_insert_target_is_current
-        // then validates it using the same scoped focus resolver as capture.
-        unsafe { crate::host_document::macos::captured_input_position(element.raw(), bundle) }
+        target.current_position()
     }) {
         return false;
     }

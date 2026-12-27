@@ -20,6 +20,12 @@ pub fn prepare(
 }
 
 pub trait MaterialClipboard: ClipboardDelivery {
+    /// Backends that prepare key events asynchronously can recheck the bound
+    /// field at the point of dispatch, after the shared preflight.
+    fn paste_part(&mut self, _target: &mut dyn MaterialTarget) -> Result<(), DispatchError> {
+        self.paste()
+    }
+
     fn set_image(&mut self, path: &std::path::Path) -> Result<(), String>;
 
     fn set_image_if_revision(
@@ -58,6 +64,16 @@ impl<I: FnMut() -> bool, P: FnMut() -> Option<(u64, u64)>, E: FnMut() -> Option<
 {
     pub fn new(expected: Option<(u64, u64)>, identity: I, position: P, mut activity: E) -> Self {
         let epoch = activity();
+        Self::from_epoch(expected, identity, position, activity, epoch)
+    }
+
+    pub fn from_epoch(
+        expected: Option<(u64, u64)>,
+        identity: I,
+        position: P,
+        activity: E,
+        epoch: Option<u64>,
+    ) -> Self {
         Self {
             expected,
             identity,
@@ -253,7 +269,7 @@ pub fn deliver(
                                 };
                             }
                             last_receipt = receipt;
-                            match clipboard.paste() {
+                            match clipboard.paste_part(&mut target) {
                                 Ok(()) => {
                                     dispatched = true;
                                     if is_last {
@@ -363,7 +379,7 @@ pub fn deliver(
         }
         last_receipt = receipt;
 
-        match clipboard.paste() {
+        match clipboard.paste_part(&mut target) {
             Ok(()) => dispatched = true,
             Err(DispatchError::OutcomeUnknown) => {
                 if is_last {

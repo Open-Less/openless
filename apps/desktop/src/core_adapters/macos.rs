@@ -1186,17 +1186,9 @@ impl NativeTextInsertionSession {
                     if !crate::permissions::can_post_events() {
                         return insert_without_clipboard(&bound, &text, epoch);
                     }
-                    let expected_position = crate::host_document::focused_input_position();
-                    let continuity = crate::insertion::material_delivery::TargetContinuity::new(
-                        expected_position,
-                        || {
-                            !crate::selection::selection_insertion_target_is_cancelled(&target)
-                                && crate::selection::post_insert_target_is_current(&bound)
-                        },
-                        crate::host_document::focused_input_position,
-                        openless_core::dictation_references::observed_input_epoch,
-                    );
-                    match crate::insertion::native::paste_materials(&parts, restore, shortcut, continuity) {
+                    match crate::insertion::native::paste_materials(
+                        &parts, restore, shortcut, &bound, epoch,
+                    ) {
                         Some(status) => map_insert_status(status),
                         None => insert_without_clipboard(&bound, &text, epoch),
                     }
@@ -1492,6 +1484,8 @@ impl TextInsertionSession for NativeTextInsertionSession {
                         && crate::selection::post_insert_target_is_current(&receipt.target)
                         && !cancelled()
                 })
+                .map(|()| true)
+                .map_err(|error| BackendError::new(BackendErrorCode::Platform, error))
             })
             .await
             .map_err(|error| {

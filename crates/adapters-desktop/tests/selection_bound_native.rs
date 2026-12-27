@@ -1,6 +1,8 @@
 #![allow(dead_code)]
-use openless_desktop_host::selection::bound_native;
 use openless_desktop_host::insertion::clipboard_delivery;
+use openless_desktop_host::selection::bound_native::{
+    self, Binding, Failure, Native, PasteBaseline, TextRange,
+};
 use openless_desktop_host::selection::direct_delivery;
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;

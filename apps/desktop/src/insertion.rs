@@ -191,6 +191,21 @@ impl NativeClipboardDelivery {
 }
 
 impl material_delivery::MaterialClipboard for NativeClipboardDelivery {
+    #[cfg(target_os = "macos")]
+    fn paste_part(
+        &mut self,
+        target: &mut dyn material_delivery::MaterialTarget,
+    ) -> Result<(), clipboard_delivery::DispatchError> {
+        let dest = self
+            .destination
+            .as_ref()
+            .ok_or(clipboard_delivery::DispatchError::NotSent)?;
+        dest.paste(
+            || target.before(),
+            || self.receipt.as_ref().is_some_and(owned_clipboard::owns),
+        )
+    }
+
     fn set_image(&mut self, path: &std::path::Path) -> Result<(), String> {
         self.set_image_if_revision(path, None)?
             .then_some(())
@@ -321,7 +336,10 @@ impl clipboard_delivery::ClipboardDelivery for NativeClipboardDelivery {
     fn paste(&mut self) -> Result<(), clipboard_delivery::DispatchError> {
         #[cfg(target_os = "macos")]
         if let Some(destination) = self.destination.as_ref() {
-            return destination.paste(|| self.receipt.as_ref().is_some_and(owned_clipboard::owns));
+            return destination.paste(
+                || destination.current(),
+                || self.receipt.as_ref().is_some_and(owned_clipboard::owns),
+            );
         }
         native::paste(self.shortcut)
     }

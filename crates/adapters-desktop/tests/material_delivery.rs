@@ -175,6 +175,20 @@ impl MaterialTarget for Gate {
     }
 }
 #[test]
+fn captured_epoch_cannot_be_replaced_by_input_during_material_setup() {
+    let mut board = Board::default();
+    let original = board.value.clone();
+    let target =
+        TargetContinuity::from_epoch(Some((0, 0)), || true, || Some((0, 0)), || Some(10), Some(9));
+    assert_eq!(
+        material_delivery::deliver(&mut board, &parts(), true, target),
+        InsertStatus::NotRequested
+    );
+    assert!(board.sent.is_empty());
+    assert_eq!(board.value, original);
+}
+
+#[test]
 fn native_image_dispatch_omits_local_path_when_pasted_and_falls_back_when_rejected() {
     let mut board = Board::default();
     let cursor = board.cursor.clone();

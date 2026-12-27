@@ -9,7 +9,7 @@ pub(super) struct DictationDestination {
 }
 
 impl DictationDestination {
-    fn current(&self) -> bool {
+    pub(super) fn current(&self) -> bool {
         let unchanged =
             || openless_core::dictation_references::observed_input_epoch() == self.epoch;
         unchanged()
@@ -17,7 +17,11 @@ impl DictationDestination {
             && unchanged()
     }
 
-    pub(super) fn paste(&self, owns_clipboard: impl FnOnce() -> bool) -> Result<(), DispatchError> {
+    pub(super) fn paste(
+        &self,
+        current: impl FnOnce() -> bool,
+        owns_clipboard: impl FnOnce() -> bool,
+    ) -> Result<(), DispatchError> {
         let pid =
             crate::selection::process_for_target(&self.target).ok_or(DispatchError::NotSent)?;
         simulate_macos_paste_with(
@@ -25,7 +29,7 @@ impl DictationDestination {
             crate::insertion::unicode_keystroke::is_secure_input_enabled(),
             || {
                 macos::post_bound_paste(pid, || {
-                    self.current()
+                    current()
                         && owns_clipboard()
                         && !crate::selection::selection_insertion_target_is_cancelled(&self.target)
                         && openless_core::dictation_references::observed_input_epoch() == self.epoch
@@ -65,10 +69,22 @@ pub(crate) fn paste_materials(
     parts: &[openless_core::dictation_references::DeliveryPart],
     restore: bool,
     shortcut: PasteShortcut,
-    target: impl super::material_delivery::MaterialTarget,
+    target: &crate::selection::SelectionInsertionTarget,
+    epoch: Option<u64>,
 ) -> Option<crate::types::InsertStatus> {
     let mut clipboard = super::NativeClipboardDelivery::new(shortcut);
-    let status = super::material_delivery::deliver(&mut clipboard, parts, restore, target);
+    clipboard.destination = Some(DictationDestination {
+        target: target.clone(),
+        epoch,
+    });
+    let continuity = super::material_delivery::TargetContinuity::from_epoch(
+        target.initial_position(),
+        || crate::selection::post_insert_target_is_current(target),
+        || target.current_position(),
+        openless_core::dictation_references::observed_input_epoch,
+        epoch,
+    );
+    let status = super::material_delivery::deliver(&mut clipboard, parts, restore, continuity);
     (!clipboard.backup_unavailable).then_some(status)
 }
 
