@@ -7,7 +7,9 @@ targets = [
 ]
 
 [advisories]
-ignore = []
+ignore = [
+    { id = "RUSTSEC-2026-0724", reason = "Transitive Linux session-bus dependency via accesskit_unix, ashpd, atspi-*, and oo7 (all pinned to zbus ^5.x; upstream fix requires breaking zbus 6.9.0+). OpenLess does not run a privileged system-bus service on zbus." },
+]
 
 [bans]
 multiple-versions = "warn"
