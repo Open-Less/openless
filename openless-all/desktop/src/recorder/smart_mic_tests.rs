@@ -414,8 +414,7 @@ fn mock_mid_recording_disconnect_fails_over_and_all_fail_reports_runtime_error()
         },
     ]);
     let consumer = Arc::new(CaptureBufferConsumer::default());
-    let statuses = Arc::new(StdMutex::new(Vec::<SmartMicStatus>::new()));
-    let status_slot = Arc::clone(&statuses);
+    let (fallback_tx, fallback_rx) = channel();
 
     let SmartMicStartOutcome::Started {
         recorder,
@@ -431,7 +430,9 @@ fn mock_mid_recording_disconnect_fails_over_and_all_fail_reports_runtime_error()
         Arc::clone(&consumer) as Arc<dyn AudioConsumer>,
         Arc::new(|_| {}),
         Some(Arc::new(move |status| {
-            status_slot.lock().unwrap().push(status);
+            if status.healthy_count == 1 {
+                fallback_tx.send(status).unwrap();
+            }
         })),
         ArchiveTargets::default(),
         AudioProcessingConfig::default(),
@@ -458,16 +459,21 @@ fn mock_mid_recording_disconnect_fails_over_and_all_fail_reports_runtime_error()
         let s = t * 160;
         backend.push_audio("Bedroom", speech_b[s..s + 160].to_vec(), 1, 16_000);
     }
-    thread::sleep(Duration::from_millis(50));
-    assert!(
-        runtime_errors.try_recv().is_err(),
-        "single-mic disconnect must not fault recording while Bedroom is healthy"
+    // Wait for the worker to consume the disconnect, independent of how
+    // long the queued audio takes to process on a shared CI runner.
+    let fallback = fallback_rx
+        .recv_timeout(Duration::from_secs(5))
+        .expect("expected failover to the remaining microphone");
+    assert_eq!(fallback.mode, SmartMicMode::SingleDeviceFallback);
+    assert_eq!(
+        fallback.fallback_reason,
+        Some(SmartMicFallbackReason::DeviceDisconnected)
     );
-    assert!(statuses.lock().unwrap().iter().any(|s| {
-        s.mode == SmartMicMode::SingleDeviceFallback
-            && s.fallback_reason == Some(SmartMicFallbackReason::DeviceDisconnected)
-            && s.active_device.as_deref() == Some("Bedroom")
-    }));
+    assert_eq!(fallback.active_device.as_deref(), Some("Bedroom"));
+    assert!(matches!(
+        runtime_errors.try_recv(),
+        Err(std::sync::mpsc::TryRecvError::Empty)
+    ));
 
     // Now disconnect the last remaining mic -> must emit a fatal runtime error!
     backend.trigger_error(
@@ -480,6 +486,7 @@ fn mock_mid_recording_disconnect_fails_over_and_all_fail_reports_runtime_error()
     assert!(fatal.to_string().contains("disconnected"));
 
     recorder.stop();
+    assert_eq!(consumer.pcm().len(), 80 * 160 * 2);
     assert_eq!(backend.released_count(), 2);
 }
 
