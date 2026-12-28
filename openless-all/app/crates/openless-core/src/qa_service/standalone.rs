@@ -26,7 +26,7 @@ mod prompt;
 mod tests;
 
 pub use entry::*;
-pub use model::ConfiguredAskModels;
+pub use model::{AskModelConfig, ConfiguredAskModels, ASK_MODEL_CONFIG_ACCOUNT};
 
 const MAX_ATTACHMENTS: usize = 4;
 const MAX_REQUEST_ID_BYTES: usize = 128;
@@ -416,6 +416,8 @@ pub struct AskToolSet {
     pub calculator: bool,
     pub resolve_intent: bool,
     pub assistant: bool,
+    /// The user opted out of web lookups for this turn.
+    pub local_tools_only: bool,
 }
 
 impl AskToolSet {
@@ -423,12 +425,16 @@ impl AskToolSet {
         self.search || self.calculator || self.resolve_intent || self.assistant
     }
 
-    fn allows(self, call: &AskToolCall) -> bool {
+    fn allows_assistant_tool(self, name: &str) -> bool {
+        self.assistant && (!self.local_tools_only || name == "read_context")
+    }
+
+    pub(crate) fn allows(self, call: &AskToolCall) -> bool {
         match call {
             AskToolCall::WebSearch { .. } => self.search,
             AskToolCall::Calculate { .. } => self.calculator,
             AskToolCall::ResolveIntent { .. } => self.resolve_intent,
-            AskToolCall::Assistant { .. } => self.assistant,
+            AskToolCall::Assistant { name, .. } => self.allows_assistant_tool(name),
         }
     }
 }
@@ -1619,6 +1625,26 @@ impl StandaloneQaService {
                         error,
                     })
                 }
+                AssistantEvent::SearchStatus {
+                    tool_call_id,
+                    status,
+                    error,
+                } => {
+                    if turn.snapshot.tool_call_id == Some(tool_call_id)
+                        && turn.snapshot.search_status == status
+                        && turn.snapshot.search_error == error
+                    {
+                        return None;
+                    }
+                    turn.snapshot.tool_call_id = Some(tool_call_id);
+                    turn.snapshot.search_status = status.clone();
+                    turn.snapshot.search_error = error.clone();
+                    Some(AskEventKind::Search {
+                        tool_call_id,
+                        status,
+                        error,
+                    })
+                }
                 AssistantEvent::Source {
                     tool_call_id,
                     mut source,
@@ -2165,6 +2191,24 @@ impl Conversation {
                         source: source.clone(),
                     });
                 }
+            }
+        }
+        if matches!(
+            turn.snapshot.search_status,
+            AskSearchStatus::Searching | AskSearchStatus::Reading
+        ) {
+            turn.snapshot.search_status = if status == AskTurnStatus::Cancelled {
+                AskSearchStatus::Cancelled
+            } else {
+                AskSearchStatus::Error
+            };
+            turn.snapshot.search_error = error.clone();
+            if let Some(tool_call_id) = turn.snapshot.tool_call_id {
+                events.push(AskEventKind::Search {
+                    tool_call_id,
+                    status: turn.snapshot.search_status.clone(),
+                    error: turn.snapshot.search_error.clone(),
+                });
             }
         }
         turn.snapshot.status = status;

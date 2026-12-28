@@ -33,6 +33,7 @@ mod styles;
 mod translation;
 mod usage;
 mod vocabulary;
+mod voice_qa;
 
 #[cfg(feature = "perf-bench")]
 pub mod bench;
@@ -41,6 +42,7 @@ pub mod overlay_selftest;
 
 pub use guide::onboarding_complete;
 pub use playback::Transport;
+pub use voice_qa::VoiceQaGesture;
 
 use anyhow::Result;
 use gpui::{prelude::*, *};
@@ -111,6 +113,9 @@ pub trait Platform: SettingsRuntime {
         Box::pin(async { Default::default() })
     }
     fn recording(&self, _active: bool, _cue: bool) {}
+    fn voice_qa_mark_finalizing(&self, _gesture_id: u64) {}
+    fn voice_qa_mark_window_open(&self, _gesture_id: u64) {}
+    fn voice_qa_finish(&self, _gesture_id: Option<u64>) {}
     fn capture_shortcuts(&self, active: bool) -> Result<()>;
     fn at_login(&self) -> Option<bool> {
         None
@@ -144,6 +149,7 @@ pub enum HostMessage {
     FnPressed,
     RecordingControl(openless_core::SessionId, bool),
     RecordingEscape(openless_core::SessionId),
+    VoiceQa(VoiceQaGesture),
     StyleMenu(openless_capsule::style_menu::Event),
     SelectionEdge(openless_core::SelectionVoiceHotkeyEdge),
     SelectionNotice(openless_core::CapsuleState, SharedString),
@@ -633,12 +639,15 @@ fn awake(desktop: Arc<Desktop>, mut main: Option<WindowHandle<Root>>, cx: &mut A
                         text,
                         error,
                     } => s.restore_selection_preview(id, source, text, error, cx),
-                    HostMessage::RecordingControl(id, cancel) => s.control_recording(id, cancel),
+                    HostMessage::RecordingControl(id, cancel) => {
+                        s.control_recording(id, cancel, cx)
+                    }
                     HostMessage::RecordingEscape(id) => {
                         if !s.overlay.dismiss_picker(id, cx) {
-                            s.control_recording(id, true);
+                            s.control_recording(id, true, cx);
                         }
                     }
+                    HostMessage::VoiceQa(gesture) => s.voice_qa_gesture(gesture, cx),
                     HostMessage::Window(request) => {
                         if std::time::Instant::now() < request.deadline {
                             let result = s.window_command(request.command, cx);

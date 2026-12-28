@@ -421,6 +421,9 @@ fn read_vault_credential(
         (openless_core::CredentialNamespace::Application, "deepseek_suite.config") => {
             CredentialsVault::get_deepseek_suite_config()
         }
+        (openless_core::CredentialNamespace::Application, "ask_model.config") => {
+            CredentialsVault::get_ask_model_config()
+        }
         (openless_core::CredentialNamespace::Application, _) => {
             return Err(invalid_credential_key(key));
         }
@@ -521,6 +524,9 @@ fn write_vault_credential(
         }
         (openless_core::CredentialNamespace::Application, "deepseek_suite.config") => {
             CredentialsVault::set_deepseek_suite_config(value)
+        }
+        (openless_core::CredentialNamespace::Application, "ask_model.config") => {
+            CredentialsVault::set_ask_model_config(value)
         }
         (openless_core::CredentialNamespace::Application, _) => {
             return Err(invalid_credential_key(key));

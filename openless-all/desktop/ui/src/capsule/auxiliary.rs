@@ -17,7 +17,10 @@ impl Desktop {
 }
 
 impl Workspace {
-    pub(crate) fn control_recording(&self, id: SessionId, cancel: bool) {
+    pub(crate) fn control_recording(&mut self, id: SessionId, cancel: bool, cx: &mut Context<Self>) {
+        if self.voice_qa_intercept_capsule_control(id, cancel, cx) {
+            return;
+        }
         if self.desktop.core.snapshot().dictation.session_id == Some(id)
             || self
                 .overlay

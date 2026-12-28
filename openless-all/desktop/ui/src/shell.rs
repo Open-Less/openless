@@ -256,6 +256,7 @@ pub struct Workspace {
     pub avatars: crate::avatars::Avatars,
     pub vocabulary: crate::vocabulary::Vocabulary,
     pub overlay: crate::capsule::Overlay,
+    pub(crate) voice_qa: crate::voice_qa::VoiceQa,
     pub history: crate::history::History,
     pub edits: crate::preferences::Edits,
     pub ui: crate::actions::Interaction,
@@ -345,6 +346,7 @@ impl Workspace {
             guide: Default::default(),
             edits: Default::default(),
             overlay: Default::default(),
+            voice_qa: Default::default(),
             vocabulary: Default::default(),
             packs: Default::default(),
             translation_cache: Default::default(),
@@ -537,7 +539,9 @@ impl Workspace {
         cx.notify();
     }
     pub fn event(&mut self, event: BackendEvent, cx: &mut Context<Self>) {
-        self.capsule_event(&event, cx);
+        if !self.voice_qa_backend_event(&event, cx) {
+            self.capsule_event(&event, cx);
+        }
         self.feedback_event(&event, cx);
         self.settings_event(&event.kind, cx);
         self.sync_event(&event.kind, cx);

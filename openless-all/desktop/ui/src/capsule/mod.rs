@@ -110,6 +110,15 @@ impl Overlay {
     pub(crate) fn selection_active(&self) -> bool {
         self.selection.is_some()
     }
+
+    pub(crate) fn release_audio(&mut self, id: SessionId) -> bool {
+        if self.audio == Some(id) {
+            self.audio = None;
+            true
+        } else {
+            false
+        }
+    }
     fn close(&mut self, cx: &mut App) {
         style_menu::refresh();
         for handle in self.windows.drain(..) {
@@ -331,7 +340,7 @@ fn make_frame(payload: CapsulePayload, seq: u64, prefs: &UserPreferences) -> Fra
 }
 
 impl Workspace {
-    fn dismiss_after(&mut self, ms: u64, cx: &mut Context<Self>) {
+    pub(crate) fn dismiss_after(&mut self, ms: u64, cx: &mut Context<Self>) {
         self.overlay.epoch += 1;
         let epoch = self.overlay.epoch;
         cx.spawn(async move |view, cx| {
@@ -686,6 +695,25 @@ impl Workspace {
         }
         match &event.kind {
             Event::DictationStateChanged(state) => {
+                if state.session_id.is_some_and(|id| {
+                    self.voice_qa.capsule_is_suppressed(id)
+                        || (self.voice_qa.recognizes_recording(id)
+                            && matches!(
+                                state.phase,
+                                D::Transcribing
+                                    | D::Polishing
+                                    | D::Inserting
+                                    | D::Completed
+                                    | D::Failed
+                                    | D::Cancelled
+                            ))
+                }) {
+                    if self.overlay.audio == state.session_id {
+                        self.overlay.audio = None;
+                        self.desktop.platform.recording(false, false);
+                    }
+                    return;
+                }
                 let capture = matches!(state.phase, D::Starting | D::Recording);
                 if capture {
                     self.overlay.preview = false;
@@ -791,7 +819,17 @@ impl Workspace {
                 }
             }
             Event::DictationJobsChanged(jobs) => {
-                self.overlay.jobs = jobs.iter().filter(|v| pending(v)).cloned().collect();
+                self.overlay.jobs = jobs
+                    .iter()
+                    .filter(|v| {
+                        pending(v)
+                            && !v.session_id.is_some_and(|id| {
+                                self.voice_qa.capsule_is_suppressed(id)
+                                    || self.voice_qa.recognizes_recording(id)
+                            })
+                    })
+                    .cloned()
+                    .collect();
                 let active = self.desktop.core.snapshot().dictation;
                 if !matches!(active.phase, D::Recording | D::Starting) && !self.overlay.preview {
                     if self.overlay.audio.take().is_some() {
@@ -819,7 +857,11 @@ impl Workspace {
                     self.overlay.refresh(self.lang, cx);
                 }
             }
-            Event::DictationCompleted(result) if Some(result.session_id) == self.overlay.owner => {
+            Event::DictationCompleted(result)
+                if Some(result.session_id) == self.overlay.owner
+                    && !self.voice_qa.capsule_is_suppressed(result.session_id)
+                    && !self.voice_qa.recognizes_recording(result.session_id) =>
+            {
                 let mut status = payload(&State::default());
                 status.state = Phase::Done;
                 status.session_id = Some(result.session_id.to_string());
@@ -924,7 +966,12 @@ impl Workspace {
             }
             Event::RecordingControlRequested(request) => {
                 let cancelled = request.action == RecordingControlAction::Cancel;
-                self.control_recording(request.session_id, cancelled);
+                if self.voice_qa_intercept_capsule_control(request.session_id, cancelled, cx)
+                    || self.voice_qa.recognizes_recording(request.session_id)
+                {
+                    return;
+                }
+                self.control_recording(request.session_id, cancelled, cx);
                 if self.prefs.show_capsule && !self.overlay.preview {
                     let mut notice = payload(&State::default());
                     notice.state = Phase::Done;
@@ -1037,6 +1084,7 @@ impl Workspace {
                 self.present_capsule(status, event.sequence, cx);
             }
             Event::BackendStopping => {
+                self.voice_qa_dismiss(None, cx);
                 if let Some(preview) = self.overlay.selection.take() {
                     preview.dismiss(cx);
                 }
@@ -1248,8 +1296,21 @@ impl Render for Preview {
 
 #[cfg(test)]
 mod tests {
-    use super::{make_frame, payload, uses_aurora_stage};
+    use super::{Overlay, SessionId, make_frame, payload, uses_aurora_stage};
     use openless_core::{CapsuleTranscriptStyle, DictationStateSnapshot as State, UserPreferences};
+
+    #[test]
+    fn release_audio_clears_only_matching_session_once() {
+        let mut overlay = Overlay::default();
+        let active = SessionId::new();
+        let other = SessionId::new();
+        overlay.audio = Some(active);
+        assert!(!overlay.release_audio(other));
+        assert_eq!(overlay.audio, Some(active));
+        assert!(overlay.release_audio(active));
+        assert_eq!(overlay.audio, None);
+        assert!(!overlay.release_audio(active));
+    }
 
     #[test]
     fn aurora_stage_is_gated_on_aurora_style_and_enabled_transcript() {

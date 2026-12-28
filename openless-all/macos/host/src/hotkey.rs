@@ -10,9 +10,13 @@ use shift_translation::ShiftTranslationGesture;
 pub use shift_translation::{ShiftTranslationContext, ShiftTranslationSource};
 pub type SkipAutoStyleSource =
     Arc<dyn Fn() -> Option<(ShiftTranslationContext, HotkeyTrigger)> + Send + Sync>;
+pub type VoiceQaOrdinaryActiveSource = Arc<dyn Fn() -> bool + Send + Sync>;
 
 use crate::types::HotkeyTrigger;
 use crate::types::{HotkeyAdapterKind, HotkeyBinding, HotkeyCapability, HotkeyInstallError};
+use openless_desktop_host::voice_qa_hotkey::{
+    VoiceQaEventDisposition, VoiceQaHotkeyAction, VoiceQaHotkeyMachine, FN_KEYCODE, SPACE_KEYCODE,
+};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum HotkeyEvent {
@@ -28,6 +32,7 @@ pub enum HotkeyEvent {
     TranslationModifierPressed,
     TranslationShiftTapped(ShiftTranslationContext),
     SkipAutoStyleTapped(ShiftTranslationContext),
+    VoiceQa(VoiceQaHotkeyAction),
     QaShortcutPressed,
     SelectionPolishShortcutPressed,
     SelectionPolishShortcutReleased,
@@ -69,6 +74,8 @@ mod tests {
             ),
             recording_active: AtomicBool::new(false),
             recording_fn_held: AtomicBool::new(false),
+            voice_qa_machine: parking_lot::Mutex::new(VoiceQaHotkeyMachine::default()),
+            voice_qa_ordinary_active: RwLock::new(None),
         }
     }
 
@@ -149,6 +156,10 @@ pub trait HotkeyAdapter: Send + Sync {
     }
     fn set_shift_translation_source(&self, _source: ShiftTranslationSource) {}
     fn set_skip_auto_style_source(&self, _source: SkipAutoStyleSource) {}
+    fn set_voice_qa_ordinary_active_source(&self, _source: VoiceQaOrdinaryActiveSource) {}
+    fn voice_qa_mark_finalizing(&self, _gesture_id: u64) {}
+    fn voice_qa_mark_window_open(&self, _gesture_id: u64) {}
+    fn voice_qa_finish(&self, _gesture_id: Option<u64>) {}
     fn set_recording_active(&self, _active: bool) {}
     fn shutdown(&self) {}
 }
@@ -170,6 +181,8 @@ struct Shared {
     shift_gesture: parking_lot::Mutex<ShiftTranslationGesture>,
     recording_active: AtomicBool,
     recording_fn_held: AtomicBool,
+    voice_qa_machine: parking_lot::Mutex<VoiceQaHotkeyMachine>,
+    voice_qa_ordinary_active: RwLock<Option<VoiceQaOrdinaryActiveSource>>,
 }
 
 pub struct HotkeyMonitor {
@@ -212,6 +225,22 @@ impl HotkeyMonitor {
 
     pub fn set_shift_translation_source(&self, source: ShiftTranslationSource) {
         self.adapter.set_shift_translation_source(source);
+    }
+
+    pub fn set_voice_qa_ordinary_active_source(&self, source: VoiceQaOrdinaryActiveSource) {
+        self.adapter.set_voice_qa_ordinary_active_source(source);
+    }
+
+    pub fn voice_qa_mark_finalizing(&self, gesture_id: u64) {
+        self.adapter.voice_qa_mark_finalizing(gesture_id);
+    }
+
+    pub fn voice_qa_mark_window_open(&self, gesture_id: u64) {
+        self.adapter.voice_qa_mark_window_open(gesture_id);
+    }
+
+    pub fn voice_qa_finish(&self, gesture_id: Option<u64>) {
+        self.adapter.voice_qa_finish(gesture_id);
     }
 
     pub fn kind(&self) -> HotkeyAdapterKind {
@@ -335,6 +364,8 @@ where
         ),
         recording_active: AtomicBool::new(false),
         recording_fn_held: AtomicBool::new(false),
+        voice_qa_machine: parking_lot::Mutex::new(VoiceQaHotkeyMachine::default()),
+        voice_qa_ordinary_active: RwLock::new(None),
     });
 
     let thread_shared = Arc::clone(&shared);
@@ -525,6 +556,7 @@ pub(crate) mod platform {
         cancel_tx: Sender<()>,
         combo_tx: Sender<HotkeyCombinedEdge>,
     ) -> Result<Box<dyn HotkeyAdapter>, HotkeyInstallError> {
+        let tx_adapter = tx.clone();
         let listener = start_listener_thread(
             binding,
             tx,
@@ -537,6 +569,7 @@ pub(crate) mod platform {
         Ok(Box::new(MacHotkeyAdapter {
             shared: listener.shared,
             handles: listener.startup,
+            tx: tx_adapter,
         }))
     }
 
@@ -555,6 +588,7 @@ pub(crate) mod platform {
     struct MacHotkeyAdapter {
         shared: Arc<Shared>,
         handles: Arc<MacShutdownHandles>,
+        tx: Sender<HotkeyEvent>,
     }
 
     impl HotkeyAdapter for MacHotkeyAdapter {
@@ -591,6 +625,25 @@ pub(crate) mod platform {
             self.shared.skip_style_gesture.lock().reset();
         }
 
+        fn set_voice_qa_ordinary_active_source(&self, source: super::VoiceQaOrdinaryActiveSource) {
+            *self.shared.voice_qa_ordinary_active.write() = Some(source);
+        }
+
+        fn voice_qa_mark_finalizing(&self, gesture_id: u64) {
+            self.shared.voice_qa_machine.lock().mark_finalizing(gesture_id);
+        }
+
+        fn voice_qa_mark_window_open(&self, gesture_id: u64) {
+            self.shared
+                .voice_qa_machine
+                .lock()
+                .mark_window_open(gesture_id);
+        }
+
+        fn voice_qa_finish(&self, gesture_id: Option<u64>) {
+            self.shared.voice_qa_machine.lock().finish(gesture_id);
+        }
+
         fn reset_held_state(&self) {
             reset_shared_held_state(&self.shared);
         }
@@ -598,7 +651,11 @@ pub(crate) mod platform {
             self.shared.recording_active.store(active, Ordering::SeqCst);
             self.shared.shift_gesture.lock().reset();
             self.shared.skip_style_gesture.lock().reset();
-            if !active {
+            if active {
+                if let Some(action) = self.shared.voice_qa_machine.lock().invalidate() {
+                    send_or_log(&self.tx, HotkeyEvent::VoiceQa(action));
+                }
+            } else {
                 self.shared.recording_fn_held.store(false, Ordering::SeqCst);
             }
         }
@@ -759,6 +816,9 @@ pub(crate) mod platform {
                 openless_core::dictation_references::invalidate_input_monitor();
                 crate::host_document::macos::record_learning_key(-1, 0, false);
                 crate::capsule_style_menu::invalidate();
+                if let Some(action) = ctx.shared.voice_qa_machine.lock().invalidate() {
+                    send_or_log(&ctx.tx, HotkeyEvent::VoiceQa(action));
+                }
                 reset_shared_held_state(&ctx.shared);
                 crate::mouse_dictation::release();
                 if let Some(tap) = *ctx.handles.tap.lock().unwrap() {
@@ -819,9 +879,17 @@ pub(crate) mod platform {
                     return std::ptr::null_mut();
                 }
             }
+            let down = event_type == KEY_DOWN;
+            let repeat = down && unsafe { CGEventGetIntegerValueField(event, 8) } != 0;
+            if let Some(result) = handle_voice_qa_key_event(ctx, event, keycode, down, repeat, flags) {
+                return result;
+            }
         }
         match event_type {
             FLAGS_CHANGED => {
+                if handle_voice_qa_flags_changed(ctx, keycode, flags) {
+                    return event;
+                }
                 handle_flags_changed(ctx, event);
             }
             KEY_DOWN => {
@@ -981,6 +1049,100 @@ pub(crate) mod platform {
             }
         }
         super::observe_skip_style(&ctx.shared, &ctx.tx, key, down, style_other != 0);
+    }
+
+    fn voice_qa_ordinary_active(ctx: &CallbackContext) -> bool {
+        let Some(source) = ctx.shared.voice_qa_ordinary_active.try_read() else {
+            return true;
+        };
+        source.as_ref().is_none_or(|lookup| lookup())
+    }
+
+    fn clear_fn_dictation_latch(ctx: &CallbackContext) {
+        if ctx.shared.binding.read().trigger == HotkeyTrigger::Fn {
+            ctx.shared.trigger_held.store(false, Ordering::SeqCst);
+            ctx.shared.trigger_press_id.store(0, Ordering::SeqCst);
+            ctx.shared.trigger_companion_seen.store(0, Ordering::SeqCst);
+            ctx.fn_pressed_at.lock().take();
+        }
+    }
+
+    fn handle_voice_qa_flags_changed(
+        ctx: &CallbackContext,
+        keycode: i64,
+        flags: CgEventFlags,
+    ) -> bool {
+        if keycode != i64::from(super::FN_KEYCODE) {
+            return false;
+        }
+        let disabled = ctx.shared.recording_active.load(Ordering::SeqCst);
+        let down = (flags & FLAG_MASK_SECONDARY_FN) != 0;
+        let other_modifiers = flags
+            & (FLAG_MASK_SHIFT | FLAG_MASK_CONTROL | FLAG_MASK_ALTERNATE | FLAG_MASK_COMMAND)
+            != 0;
+        let ordinary_active = down && !disabled && !other_modifiers && voice_qa_ordinary_active(ctx);
+        let outcome = ctx.shared.voice_qa_machine.lock().on_fn_edge(
+            down,
+            other_modifiers,
+            disabled,
+            ordinary_active,
+        );
+        if let Some(action) = outcome.action {
+            send_or_log(&ctx.tx, HotkeyEvent::VoiceQa(action));
+        }
+        if outcome.suppress_dictation {
+            clear_fn_dictation_latch(ctx);
+            return true;
+        }
+        false
+    }
+
+    fn handle_voice_qa_key_event(
+        ctx: &CallbackContext,
+        event: CgEventRef,
+        keycode: i64,
+        down: bool,
+        repeat: bool,
+        flags: CgEventFlags,
+    ) -> Option<CgEventRef> {
+        let Ok(keycode) = u16::try_from(keycode) else {
+            return None;
+        };
+        let disabled = ctx.shared.recording_active.load(Ordering::SeqCst);
+        let fn_held = (flags & FLAG_MASK_SECONDARY_FN) != 0;
+        let other_modifiers = flags
+            & (FLAG_MASK_SHIFT | FLAG_MASK_CONTROL | FLAG_MASK_ALTERNATE | FLAG_MASK_COMMAND)
+            != 0;
+        let start_candidate = down
+            && keycode == super::SPACE_KEYCODE
+            && fn_held
+            && !repeat
+            && !disabled
+            && !other_modifiers;
+        let secure_input = start_candidate && crate::unicode_keystroke::is_secure_input_enabled();
+        let ordinary_active = start_candidate && !secure_input && voice_qa_ordinary_active(ctx);
+        let outcome = ctx.shared.voice_qa_machine.lock().on_key_edge(
+            keycode,
+            down,
+            repeat,
+            fn_held,
+            other_modifiers,
+            disabled,
+            secure_input,
+            ordinary_active,
+        );
+        if outcome.abort_fn_dictation {
+            note_companion_key_down(ctx);
+            clear_fn_dictation_latch(ctx);
+        }
+        if let Some(action) = outcome.action {
+            send_or_log(&ctx.tx, HotkeyEvent::VoiceQa(action));
+        }
+        match outcome.disposition {
+            super::VoiceQaEventDisposition::Consume => Some(std::ptr::null_mut()),
+            super::VoiceQaEventDisposition::Pass if outcome.suppress_dictation => Some(event),
+            super::VoiceQaEventDisposition::Pass => None,
+        }
     }
 
     fn handle_flags_changed(ctx: &CallbackContext, event: CgEventRef) {
@@ -1320,6 +1482,8 @@ pub(crate) mod platform {
                 ),
                 recording_active: AtomicBool::new(false),
                 recording_fn_held: AtomicBool::new(false),
+                voice_qa_machine: parking_lot::Mutex::new(super::super::VoiceQaHotkeyMachine::default()),
+                voice_qa_ordinary_active: RwLock::new(None),
             })
         }
 
@@ -1862,6 +2026,22 @@ pub(crate) mod platform {
                     HotkeyEvent::QaShortcutPressed,
                 ]
             );
+        }
+
+        #[test]
+        fn mac_voice_qa_skips_backend_on_unrelated_keys_and_defers_on_contention() {
+            let shared = shared(HotkeyTrigger::Fn);
+            let (ctx, _) = callback_context(Arc::clone(&shared));
+            *shared.voice_qa_ordinary_active.write() =
+                Some(Arc::new(|| panic!("unrelated input queried the backend")));
+            for (key, down, flags) in [(0, true, 0), (49, true, 0), (49, false, FLAG_MASK_SECONDARY_FN)] {
+                assert!(handle_voice_qa_key_event(
+                    &ctx, std::ptr::null_mut(), key, down, false, flags,
+                ).is_none());
+            }
+            assert!(!handle_voice_qa_flags_changed(&ctx, 63, 0));
+            let _writer = shared.voice_qa_ordinary_active.write();
+            assert!(voice_qa_ordinary_active(&ctx));
         }
 
         #[test]

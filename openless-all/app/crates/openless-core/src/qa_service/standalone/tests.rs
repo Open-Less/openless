@@ -2212,3 +2212,69 @@ async fn host_factory_free_live() {
 async fn host_factory_hybrid_missing_key_live() {
     host_factory_selected_search(crate::web_search::SearchProvider::Hybrid, true).await;
 }
+
+#[tokio::test]
+async fn direct_answer_bypasses_intent_classification_and_forwards_search_status() {
+    let mut fixture = Fixture::new(8_192);
+    let conv = fixture.service.open_transient();
+    let mut events = fixture.service.subscribe();
+    let prep = AskPreparation {
+        intent_mode: AskIntentMode::DirectAnswer,
+        selection: ExternalSelection::None,
+        writer: None,
+        clipboard: None,
+        original_context: AskCompositionContext::default(),
+        selection_context: AskCompositionContext::default(),
+        recent_voice: Vec::new(),
+    };
+    let turn_id = fixture
+        .service
+        .submit_prepared(
+            request(conv, "voice-qa:direct", "What is Rust ownership?"),
+            || async { Ok(prep) },
+        )
+        .await
+        .unwrap();
+    let call = tokio::time::timeout(Duration::from_secs(3), fixture.assistants.recv())
+        .await
+        .expect("assistant called directly without intent classifier")
+        .unwrap();
+    assert!(fixture.calls.try_recv().is_err());
+    let tool_id = Uuid::new_v4();
+    (call.events)(AssistantEvent::SearchStatus {
+        tool_call_id: tool_id,
+        status: AskSearchStatus::Searching,
+        error: None,
+    });
+    (call.events)(AssistantEvent::SearchStatus {
+        tool_call_id: tool_id,
+        status: AskSearchStatus::Done,
+        error: None,
+    });
+    (call.events)(AssistantEvent::TextDelta(
+        "Rust ownership guarantees memory safety.".into(),
+    ));
+    let _ = call.finish.send(Ok(crate::assistant_api::AssistantResponse {
+        text: "Rust ownership guarantees memory safety.".into(),
+    }));
+    let mut search_statuses = Vec::new();
+    let mut terminal_status = None;
+    while let Ok(ev) = tokio::time::timeout(Duration::from_secs(3), events.recv()).await {
+        let ev = ev.unwrap();
+        if ev.conversation_id == conv && ev.turn_id == Some(turn_id) {
+            match &ev.kind {
+                AskEventKind::Search { status, .. } => search_statuses.push(status.clone()),
+                AskEventKind::Terminal { status, .. } => {
+                    terminal_status = Some(*status);
+                    break;
+                }
+                _ => {}
+            }
+        }
+    }
+    assert_eq!(terminal_status, Some(AskTurnStatus::Completed));
+    assert_eq!(
+        search_statuses,
+        vec![AskSearchStatus::Searching, AskSearchStatus::Done]
+    );
+}

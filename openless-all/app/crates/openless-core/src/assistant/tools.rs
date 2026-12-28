@@ -4,8 +4,8 @@ use uuid::Uuid;
 
 use super::{call::EventGuard, AssistantDependencies};
 use crate::ask::{
-    AskCancellation, AskSearchRequest, AskSearchResult, AskToolCall, AskToolKey, AskToolProgress,
-    AskTurnKey,
+    AskCancellation, AskSearchRequest, AskSearchResult, AskSearchStatus, AskToolCall, AskToolKey,
+    AskToolProgress, AskTurnKey,
 };
 use crate::assistant_api::{
     AssistantContextQuery, AssistantContextResult, AssistantEvent, AssistantToolStatus,
@@ -128,10 +128,19 @@ pub(super) fn name(call: &AskToolCall) -> &str {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum SearchOutcomeKind {
+    Done,
+    NoResults,
+    SnippetOnly,
+    Disabled,
+}
+
 pub(super) struct ResultData {
     pub output: String,
     pub status: AssistantToolStatus,
     pub error: Option<BackendError>,
+    pub search_outcome: Option<SearchOutcomeKind>,
 }
 
 fn completed(value: Value) -> ResultData {
@@ -139,6 +148,7 @@ fn completed(value: Value) -> ResultData {
         output: value.to_string(),
         status: AssistantToolStatus::Completed,
         error: None,
+        search_outcome: None,
     }
 }
 
@@ -147,6 +157,7 @@ fn unavailable(value: Value, code: BackendErrorCode, reason: &str) -> ResultData
         output: value.to_string(),
         status: AssistantToolStatus::Failed,
         error: Some(super::error(code, reason)),
+        search_outcome: None,
     }
 }
 
@@ -162,11 +173,18 @@ pub(super) async fn execute(
     match call {
         AskToolCall::WebSearch { public_query } => {
             if !deps.search.enabled().await? {
-                return Ok(unavailable(
-                    json!({"status":"unavailable","reason":"webSearchDisabled"}),
-                    BackendErrorCode::Unsupported,
-                    "askSearchDisabled",
-                ));
+                let err = super::error(BackendErrorCode::Unsupported, "askSearchDisabled");
+                events.emit(AssistantEvent::SearchStatus {
+                    tool_call_id: id,
+                    status: AskSearchStatus::Disabled,
+                    error: Some(err.clone()),
+                });
+                return Ok(ResultData {
+                    output: json!({"status":"unavailable","reason":"webSearchDisabled"}).to_string(),
+                    status: AssistantToolStatus::Failed,
+                    error: Some(err),
+                    search_outcome: Some(SearchOutcomeKind::Disabled),
+                });
             }
             let sink = events.sink();
             let result = deps
@@ -182,8 +200,15 @@ pub(super) async fn execute(
                         evidence_token_budget: 4_096,
                     },
                     cancellation.clone(),
-                    std::sync::Arc::new(move |progress| {
-                        if let AskToolProgress::Source(source) = progress {
+                    std::sync::Arc::new(move |progress| match progress {
+                        AskToolProgress::Status(status) => {
+                            sink(AssistantEvent::SearchStatus {
+                                tool_call_id: id,
+                                status,
+                                error: None,
+                            });
+                        }
+                        AskToolProgress::Source(source) => {
                             sink(AssistantEvent::Source {
                                 tool_call_id: id,
                                 source,
@@ -193,18 +218,58 @@ pub(super) async fn execute(
                 )
                 .await?;
             Ok(match result {
-                AskSearchResult::Done { evidence } => completed(
-                    json!({"status":"available","evidence":serde_json::from_str::<Value>(&evidence).unwrap_or(Value::String(evidence))}),
-                ),
-                AskSearchResult::NoResults => completed(json!({"status":"noResults"})),
-                AskSearchResult::SnippetOnly => completed(
-                    json!({"status":"snippetOnly","reason":"No readable corroborating page; snippets are not verified evidence."}),
-                ),
-                AskSearchResult::Disabled => unavailable(
-                    json!({"status":"unavailable","reason":"webSearchDisabled"}),
-                    BackendErrorCode::Unsupported,
-                    "askSearchDisabled",
-                ),
+                AskSearchResult::Done { evidence } => {
+                    events.emit(AssistantEvent::SearchStatus {
+                        tool_call_id: id,
+                        status: AskSearchStatus::Done,
+                        error: None,
+                    });
+                    ResultData {
+                        search_outcome: Some(SearchOutcomeKind::Done),
+                        ..completed(
+                            json!({"status":"available","evidence":serde_json::from_str::<Value>(&evidence).unwrap_or(Value::String(evidence))}),
+                        )
+                    }
+                }
+                AskSearchResult::NoResults => {
+                    events.emit(AssistantEvent::SearchStatus {
+                        tool_call_id: id,
+                        status: AskSearchStatus::NoResults,
+                        error: None,
+                    });
+                    ResultData {
+                        search_outcome: Some(SearchOutcomeKind::NoResults),
+                        ..completed(json!({"status":"noResults"}))
+                    }
+                }
+                AskSearchResult::SnippetOnly => {
+                    events.emit(AssistantEvent::SearchStatus {
+                        tool_call_id: id,
+                        status: AskSearchStatus::SnippetOnly,
+                        error: None,
+                    });
+                    ResultData {
+                        search_outcome: Some(SearchOutcomeKind::SnippetOnly),
+                        ..completed(
+                            json!({"status":"snippetOnly","reason":"No readable corroborating page; snippets are not verified evidence."}),
+                        )
+                    }
+                }
+                AskSearchResult::Disabled => {
+                    let err = super::error(BackendErrorCode::Unsupported, "askSearchDisabled");
+                    events.emit(AssistantEvent::SearchStatus {
+                        tool_call_id: id,
+                        status: AskSearchStatus::Disabled,
+                        error: Some(err.clone()),
+                    });
+                    ResultData {
+                        output: json!({"status":"unavailable","reason":"webSearchDisabled"})
+                            .to_string(),
+                        status: AssistantToolStatus::Failed,
+                        error: Some(err),
+                        search_outcome: Some(SearchOutcomeKind::Disabled),
+                    }
+                }
             })
         }
         AskToolCall::Calculate { expression } => {

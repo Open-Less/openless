@@ -13,3 +13,4 @@ pub mod shift_translation;
 pub mod style_zip_transfer;
 pub mod update_source;
 pub mod vocab_card_placement;
+pub mod voice_qa_hotkey;

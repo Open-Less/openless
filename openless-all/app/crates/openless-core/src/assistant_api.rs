@@ -7,7 +7,9 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::ask::AskCallUsage;
-use crate::ask::{AskAttachment, AskCancellation, AskOptions, AskSource, AskTurnKey};
+use crate::ask::{
+    AskAttachment, AskCancellation, AskOptions, AskSearchStatus, AskSource, AskTurnKey,
+};
 use crate::BackendError;
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize)]
@@ -130,6 +132,11 @@ pub enum AssistantEvent {
         tool_call_id: Uuid,
         name: String,
         status: AssistantToolStatus,
+        error: Option<BackendError>,
+    },
+    SearchStatus {
+        tool_call_id: Uuid,
+        status: AskSearchStatus,
         error: Option<BackendError>,
     },
     Source {

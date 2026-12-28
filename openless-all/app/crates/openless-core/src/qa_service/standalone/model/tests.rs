@@ -499,3 +499,128 @@ fn provider_completion_checks_never_show_native_thought_text() {
         }
     }
 }
+
+#[tokio::test]
+async fn configured_ask_models_supports_dedicated_override_and_deepseek_fallback() {
+    use crate::{
+        ChannelKind, ChannelMutation, CredentialKey, CredentialNamespace, InMemoryCredentialStore,
+        PreferencesStore, SecretValue,
+    };
+
+    let credentials = Arc::new(InMemoryCredentialStore::default());
+    let dir = std::env::temp_dir().join(format!("openless-ask-model-{}", uuid::Uuid::new_v4()));
+    let _ = std::fs::create_dir_all(&dir);
+    let preferences = Arc::new(
+        PreferencesStore::open_with_profile(
+            dir.join("prefs.json"),
+            &crate::PlatformProfile::portable(),
+        )
+        .unwrap(),
+    );
+
+    // 1. No primary LLM, DeepSeek Suite configured -> falls back to DeepSeek Suite
+    credentials
+        .write(
+            CredentialKey::new(
+                CredentialNamespace::Application,
+                None,
+                crate::deepseek_suite::CONFIG_ACCOUNT,
+            )
+            .unwrap(),
+            SecretValue::new(r#"{"apiKey":"sk-deepseek-suite-test","voice":"stella"}"#),
+        )
+        .await
+        .unwrap();
+    let mut prefs = preferences.get();
+    prefs.pipeline_mode = crate::shared_types::PipelineMode::Traditional;
+    prefs.multimodal_pipeline_enabled = false;
+    prefs.active_llm_provider.clear();
+    preferences.set(prefs.clone()).unwrap();
+
+    let factory = ConfiguredAskModels::new(credentials.clone(), preferences.clone());
+    let fallback = factory.prepare(false).await.unwrap();
+    assert_eq!(fallback.label().service, "deepseek");
+    assert_eq!(fallback.label().channel, crate::deepseek_suite::CHANNEL_ID);
+
+    // 2. Explicit dedicated LLM channel overrides active polish LLM & DeepSeek fallback
+    let dedicated_id = match credentials
+        .mutate_channel(ChannelMutation::Create {
+            kind: ChannelKind::Llm,
+            provider_type: "openai".into(),
+            name: "Dedicated Ask".into(),
+        })
+        .await
+        .unwrap()
+    {
+        crate::ChannelMutationResult::Created(id) => id,
+        other => panic!("expected Created, got {other:?}"),
+    };
+    credentials
+        .write(
+            CredentialKey::new(
+                CredentialNamespace::Llm,
+                Some(dedicated_id.clone()),
+                "ark.api_key",
+            )
+            .unwrap(),
+            SecretValue::new("sk-dedicated-ask"),
+        )
+        .await
+        .unwrap();
+    credentials
+        .write(
+            CredentialKey::new(
+                CredentialNamespace::Llm,
+                Some(dedicated_id.clone()),
+                "ark.model_id",
+            )
+            .unwrap(),
+            SecretValue::new("gpt-4o-mini"),
+        )
+        .await
+        .unwrap();
+    credentials
+        .write(
+            CredentialKey::new(
+                CredentialNamespace::Application,
+                None,
+                ASK_MODEL_CONFIG_ACCOUNT,
+            )
+            .unwrap(),
+            SecretValue::new(serde_json::json!({"providerId": dedicated_id}).to_string()),
+        )
+        .await
+        .unwrap();
+    let dedicated = factory.prepare(false).await.unwrap();
+    assert_eq!(dedicated.label().channel, dedicated_id);
+    assert_eq!(dedicated.label().model, "gpt-4o-mini");
+
+    // 2b. Disabling the dedicated channel returns askModelNotConfigured (no silent fallback)
+    credentials
+        .mutate_channel(ChannelMutation::SetEnabled {
+            kind: ChannelKind::Llm,
+            id: dedicated_id.clone(),
+            enabled: false,
+        })
+        .await
+        .unwrap();
+    let disabled_err = factory.prepare(false).await.err().unwrap();
+    assert_eq!(disabled_err.message, "askModelNotConfigured");
+
+    // 3. Dedicated missing channel returns askModelNotConfigured honestly (no silent fallback)
+    credentials
+        .write(
+            CredentialKey::new(
+                CredentialNamespace::Application,
+                None,
+                ASK_MODEL_CONFIG_ACCOUNT,
+            )
+            .unwrap(),
+            SecretValue::new(r#"{"providerId":"missing-channel"}"#),
+        )
+        .await
+        .unwrap();
+    let err = factory.prepare(false).await.err().unwrap();
+    assert_eq!(err.message, "askModelNotConfigured");
+    let _ = std::fs::remove_dir_all(dir);
+}
