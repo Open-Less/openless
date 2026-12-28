@@ -44,6 +44,33 @@ enum NativeStagedCapture {
 }
 
 impl NativeStagedCapture {
+    fn start_smart(
+        preferred: Option<String>,
+        config: openless_core::SmartMicConfig,
+        max_bytes: usize,
+        processing: openless_core::AudioProcessingConfig,
+        prefix: Vec<u8>,
+    ) -> Result<(Self, Option<openless_core::SmartMicStatus>), RecorderError> {
+        match SmartMicStagedRecorder::start(preferred.clone(), config, max_bytes, processing)? {
+            SmartMicStagedStartOutcome::Started(smart) => {
+                Ok((Self::Smart(smart.with_warm_prefix(prefix)), None))
+            }
+            SmartMicStagedStartOutcome::FallbackToStandard { total_count } => {
+                let cold = Recorder::start_staged_with_processing(
+                    preferred.clone(),
+                    max_bytes,
+                    processing,
+                )?;
+                if !prefix.is_empty() {
+                    cold.prepend_warm_audio(prefix);
+                }
+                let status =
+                    openless_core::SmartMicStatus::standard_fallback(preferred, total_count);
+                Ok((Self::Cold(cold), Some(status)))
+            }
+        }
+    }
+
     fn is_cold(&self) -> bool {
         matches!(self, Self::Cold(_) | Self::Smart(_))
     }
@@ -330,6 +357,8 @@ impl PendingAudioCapture for NativePendingAudioCapture {
                     })
                     .and_then(|backend| crate::dictation_references::start(session_id, &backend));
                 let mut cold_capture_reservation = cold_capture_reservation;
+                let mut pending_smart_fallback = pending_smart_fallback;
+                let promoted_from_warm = matches!(staged, NativeStagedCapture::Warm(_));
                 let archive_path = archive_path
                     .map_err(|error| {
                         log::warn!("[recordings] archive unavailable; capture continues: {error}")
@@ -397,6 +426,38 @@ impl PendingAudioCapture for NativePendingAudioCapture {
                     });
                 let committed = {
                     let commit = || {
+                        // A voice wake supplies a staged single-mic claim even
+                        // when Smart Microphone is enabled. Promote only after
+                        // Core accepts the wake and freezes the recording plan.
+                        let (staged, consumer) = match staged {
+                            NativeStagedCapture::Warm(warm)
+                                if recording_plan.smart_microphone.enabled =>
+                            {
+                                let preferred = warm.fallback_device_name();
+                                let handoff =
+                                    warm.into_smart_handoff().map_err(map_recorder_error)?;
+                                cold_capture_reservation =
+                                    Some(ColdCaptureReservation::new(Arc::clone(&warm_hub), true));
+                                let consumer = match handoff.finish {
+                                    Some(finish) => {
+                                        AudioConsumerFanout::new(vec![consumer, finish])
+                                            as Arc<dyn NativeAudioConsumer>
+                                    }
+                                    None => consumer,
+                                };
+                                let (staged, fallback) = NativeStagedCapture::start_smart(
+                                    preferred,
+                                    recording_plan.smart_microphone.clone(),
+                                    STAGED_CAPTURE_MAX_BYTES,
+                                    recording_plan.audio_processing,
+                                    handoff.prefix,
+                                )
+                                .map_err(map_recorder_error)?;
+                                pending_smart_fallback = fallback;
+                                (staged, consumer)
+                            }
+                            other => (other, consumer),
+                        };
                         staged
                             .commit(
                                 consumer,
@@ -478,7 +539,8 @@ impl PendingAudioCapture for NativePendingAudioCapture {
                     capture: Some(capture),
                     reservation: cold_capture_reservation,
                     backend: Arc::clone(&backend_for_recording),
-                    reconfigure_voice_activation,
+                    reconfigure_voice_activation: reconfigure_voice_activation
+                        || (promoted_from_warm && recording_plan.smart_microphone.enabled),
                     archive: archive_path.zip(archive_lease).map(|(path, lease)| {
                         Arc::new(NativeRecordingArchive::new(
                             path,
@@ -892,66 +954,31 @@ impl NativeAudioRecorder {
             let max_buffer_bytes = (request.pre_roll_ms as usize)
                 .saturating_mul(32)
                 .clamp(64_000, 128_000);
-            match SmartMicStagedRecorder::start(
-                request.microphone_device_name.clone(),
-                request.smart_microphone.clone(),
+            let reservation = ColdCaptureReservation::new(self.warm_hub.clone(), true);
+            let (staged, pending_smart_fallback) = NativeStagedCapture::start_smart(
+                request.microphone_device_name,
+                request.smart_microphone,
                 max_buffer_bytes,
                 request.audio_processing,
-            ) {
-                Ok(SmartMicStagedStartOutcome::Started(staged)) => {
-                    log::info!(
-                        "[audio-startup] press={} capture={} mode=smart_mic arm_done_us={}",
-                        request.press_id,
-                        staged.capture_id(),
-                        request.pressed_at.elapsed().as_micros()
-                    );
-                    return Ok(Box::new(NativePendingAudioCapture {
-                        app: Arc::clone(&self.app),
-                        backend: Arc::clone(&self.backend),
-                        warm_hub: Arc::clone(&self.warm_hub),
-                        staged: Some(NativeStagedCapture::Smart(staged)),
-                        cold_capture_reservation: Some(ColdCaptureReservation::new(
-                            Arc::clone(&self.warm_hub),
-                            true,
-                        )),
-                        pending_smart_fallback: None,
-                    }));
-                }
-                Ok(SmartMicStagedStartOutcome::FallbackToStandard { total_count }) => {
-                    let fallback_device = request.microphone_device_name.clone();
-                    let staged = match Recorder::start_staged_with_processing(
-                        request.microphone_device_name,
-                        max_buffer_bytes,
-                        request.audio_processing,
-                    ) {
-                        Ok(staged) => staged,
-                        Err(error) => {
-                            release_cold_capture_and_resume(&self.warm_hub);
-                            return Err(map_recorder_error(error));
-                        }
-                    };
-                    return Ok(Box::new(NativePendingAudioCapture {
-                        app: Arc::clone(&self.app),
-                        backend: Arc::clone(&self.backend),
-                        warm_hub: Arc::clone(&self.warm_hub),
-                        staged: Some(NativeStagedCapture::Cold(staged)),
-                        cold_capture_reservation: Some(ColdCaptureReservation::new(
-                            Arc::clone(&self.warm_hub),
-                            true,
-                        )),
-                        pending_smart_fallback: Some(
-                            openless_core::SmartMicStatus::standard_fallback(
-                                fallback_device,
-                                total_count,
-                            ),
-                        ),
-                    }));
-                }
-                Err(error) => {
-                    release_cold_capture_and_resume(&self.warm_hub);
-                    return Err(map_recorder_error(error));
-                }
+                Vec::new(),
+            )
+            .map_err(map_recorder_error)?;
+            if let NativeStagedCapture::Smart(smart) = &staged {
+                log::info!(
+                    "[audio-startup] press={} capture={} mode=smart_mic arm_done_us={}",
+                    request.press_id,
+                    smart.capture_id(),
+                    request.pressed_at.elapsed().as_micros()
+                );
             }
+            return Ok(Box::new(NativePendingAudioCapture {
+                app: self.app.clone(),
+                backend: self.backend.clone(),
+                warm_hub: self.warm_hub.clone(),
+                staged: Some(staged),
+                cold_capture_reservation: Some(reservation),
+                pending_smart_fallback,
+            }));
         }
         #[cfg(windows)]
         if request.low_latency {

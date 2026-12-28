@@ -1011,3 +1011,113 @@ fn lock_permission_revocation_and_stalled_drivers_release_every_input_without_st
         assert!(consumer.pcm().is_empty());
     }
 }
+
+#[test]
+fn voice_handoff_delivers_preroll_once_before_selected_audio_and_finish_detection() {
+    use super::super::{
+        voice_capture_key, AudioConsumerFanout, WarmCaptureHub, WarmStagedRecorder,
+    };
+    let hub = WarmCaptureHub::new();
+    let key = voice_capture_key(47);
+    let before_wake = [0x00, 0x30].repeat(160);
+    let after_wake = [0x00, 0x40].repeat(160);
+    hub.sink.consume_pcm_chunk(&before_wake);
+    hub.sink.arm(key, true).unwrap();
+    let finish = Arc::new(CaptureBufferConsumer::default());
+    hub.set_activation_consumer_during_capture(Some(finish.clone()));
+    hub.sink.consume_pcm_chunk(&after_wake);
+    let warm = WarmStagedRecorder {
+        hub: hub.clone(),
+        press_id: key,
+        consumed: false,
+    };
+    let handoff = warm.into_smart_handoff().unwrap();
+    assert!(hub.is_cold_capture_active());
+    assert!(!hub.sink.has_claims());
+    assert!(finish.pcm().is_empty());
+
+    let backend = MockSmartMicBackend::new(
+        ["A", "B"]
+            .map(|name| MockDeviceSpec {
+                name: name.into(),
+                is_default: name == "A",
+                open_error: None,
+            })
+            .into(),
+    );
+    let SmartMicStagedStartOutcome::Started(staged) = SmartMicStagedRecorder::start_with_backend(
+        backend.clone(),
+        None,
+        SmartMicConfig {
+            enabled: true,
+            excluded_devices: vec![],
+        },
+        16_000,
+        AudioProcessingConfig::default(),
+        false,
+    )
+    .unwrap() else {
+        panic!("expected mock capture")
+    };
+    let speech = synth_speech(16_000, 400, 0.18, 165.);
+    for block in speech.as_chunks::<160>().0 {
+        backend.push_audio("A", vec![0.; 160], 1, 16_000);
+        backend.push_audio("B", block.to_vec(), 1, 16_000);
+    }
+    let consumer = Arc::new(CaptureBufferConsumer::default());
+    let target = AudioConsumerFanout::new(vec![consumer.clone(), handoff.finish.unwrap()]);
+    let (tx, rx) = channel();
+    let processed = test_archive_path("voice-smart");
+    let raw = processed.with_extension("raw.wav");
+    let (recorder, _, _) = staged
+        .with_warm_prefix(handoff.prefix)
+        .commit(
+            target,
+            Arc::new(|_| {}),
+            Arc::new(move |status| {
+                tx.send(status).unwrap();
+            }),
+            ArchiveTargets {
+                processed: Some(processed.clone()),
+                raw: Some(raw.clone()),
+                write_processed: true,
+            },
+        )
+        .unwrap();
+    recorder.stop();
+    hub.end_cold_capture();
+    assert!(!hub.is_cold_capture_active());
+    assert_eq!(backend.released_count(), 2);
+    assert!(rx
+        .try_iter()
+        .any(|s| s.active_device.as_deref() == Some("B")));
+    let pcm = consumer.pcm();
+    let prefix = [before_wake, after_wake].concat();
+    assert!(pcm.starts_with(&prefix));
+    assert_eq!(pcm.len(), prefix.len() + speech.len() * 2);
+    assert_eq!(finish.pcm(), pcm);
+    for path in [processed, raw] {
+        let wav = std::fs::read(&path).unwrap();
+        assert_eq!(
+            openless_core::audio::decode_dictation_wav(&wav).unwrap(),
+            pcm
+        );
+        std::fs::remove_file(path).unwrap();
+    }
+}
+
+#[test]
+fn stale_wake_cannot_take_another_sessions_audio_or_block_the_next_capture() {
+    use super::super::{voice_capture_key, WarmCaptureHub, WarmStagedRecorder};
+    let hub = WarmCaptureHub::new();
+    let current = voice_capture_key(2);
+    hub.sink.arm(current, true).unwrap();
+    let stale = WarmStagedRecorder {
+        hub: hub.clone(),
+        press_id: voice_capture_key(1),
+        consumed: false,
+    };
+    assert!(stale.into_smart_handoff().is_err());
+    assert!(!hub.is_cold_capture_active());
+    assert_eq!(hub.sink.staging_claim_ids(), vec![current]);
+}

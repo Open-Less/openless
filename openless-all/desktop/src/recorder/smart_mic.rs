@@ -250,7 +250,7 @@ enum WorkerMsg {
         channel_id: usize,
         error: RecorderError,
     },
-    Commit(Delivery, Sender<()>),
+    Commit(Delivery, Vec<u8>, Sender<()>),
     Stop,
 }
 
@@ -356,6 +356,7 @@ pub(crate) struct SmartMicStagedRecorder {
     recorder: SmartMicRecorder,
     runtime_errors: Receiver<RecorderError>,
     tx: SyncSender<WorkerMsg>,
+    warm_prefix: Vec<u8>,
 }
 
 impl SmartMicStagedRecorder {
@@ -432,9 +433,15 @@ impl SmartMicStagedRecorder {
                 recorder,
                 runtime_errors,
                 tx,
+                warm_prefix: Vec::new(),
             })),
             None => Ok(SmartMicStagedStartOutcome::FallbackToStandard { total_count }),
         }
+    }
+
+    pub(crate) fn with_warm_prefix(mut self, prefix: Vec<u8>) -> Self {
+        self.warm_prefix = prefix;
+        self
     }
 
     pub(crate) fn commit(
@@ -475,7 +482,7 @@ impl SmartMicStagedRecorder {
         };
         let (ack, ready) = channel();
         self.tx
-            .send(WorkerMsg::Commit(delivery, ack))
+            .send(WorkerMsg::Commit(delivery, self.warm_prefix, ack))
             .map_err(|_| stopped())?;
         ready.recv().map_err(|_| stopped())?;
         Ok((self.recorder, self.runtime_errors, active))
@@ -752,8 +759,14 @@ impl Session {
                     );
                     mixer.mark_channel_failed(channel_id)
                 }
-                WorkerMsg::Commit(target, ack) => {
+                WorkerMsg::Commit(target, warm_prefix, ack) => {
                     (target.status)(mixer.current_status());
+                    // The warm recorder already normalized this prefix to
+                    // 16 kHz PCM. Preserve it exactly once, before live audio.
+                    if !warm_prefix.is_empty() {
+                        target.archives.append_pcm(&warm_prefix);
+                        target.send(&warm_prefix, super::pcm_rms_level(&warm_prefix));
+                    }
                     if let Some(start) = origin {
                         target.emit(&prefix, start, &mut processor, plain, &reference);
                     }
