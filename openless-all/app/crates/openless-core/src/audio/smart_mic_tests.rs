@@ -1080,3 +1080,42 @@ fn sequential_open_aligns_first_callback_and_preserves_aec_time() {
     assert_eq!(mixer.healthy_count(), 2);
     assert_eq!(mixer.output_time(), Some(at + Duration::from_millis(500)));
 }
+
+#[test]
+fn startup_backlog_does_not_time_out_a_late_input_that_can_win() {
+    // The worker starts after the last open, with one second of audio from
+    // the first device already queued. No wall-clock sleeps are needed.
+    let opened = Instant::now();
+    let mut mixer = mixer_with_inputs(2);
+    let mut output = mixer
+        .push_frame_at(0, &[0.; 16_000], 1, 16_000, opened - Duration::from_secs(1))
+        .samples;
+    assert_eq!(mixer.healthy_count(), 2);
+
+    let speech = synth_speech(16_000, 800, 0.16, 155., 0.);
+    for (tick, frame) in speech.as_chunks::<FRAME_SAMPLES>().0.iter().enumerate() {
+        let now = opened + Duration::from_millis(tick as u64 * 10);
+        output.extend(
+            mixer
+                .push_frame_at(0, &[0.; FRAME_SAMPLES], 1, 16_000, now)
+                .samples,
+        );
+        output.extend(mixer.push_frame_at(1, frame, 1, 16_000, now).samples);
+    }
+    output.extend(mixer.finish().samples);
+    assert_eq!(mixer.active_channel_index(), Some(1));
+    assert_eq!(output.len(), 16_000 + speech.len());
+    assert!(rms_slice(&output[16_000..]) > 0.02);
+}
+
+#[test]
+fn input_with_no_callback_still_times_out_after_open() {
+    let mut mixer = mixer_with_inputs(2);
+    let start = Instant::now();
+    mixer.push_frame_at(0, &[0.; 16_000], 1, 16_000, start);
+    assert_eq!(mixer.healthy_count(), 1);
+    assert_eq!(
+        mixer.current_status().fallback_reason,
+        Some(SmartMicFallbackReason::DeviceDisconnected)
+    );
+}

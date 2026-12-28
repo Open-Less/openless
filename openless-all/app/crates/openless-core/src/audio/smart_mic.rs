@@ -360,6 +360,7 @@ struct DecisionBuffers {
 pub struct SmartMicMixer {
     channels: Vec<ChannelState>,
     origin: Option<Instant>,
+    all_open_at: Instant,
     scratch: DecisionBuffers,
     total_attempted: usize,
     partial_open_failed: bool,
@@ -387,6 +388,7 @@ impl SmartMicMixer {
         let mut mixer = Self {
             channels,
             origin: None,
+            all_open_at: Instant::now(),
             scratch: DecisionBuffers {
                 healthy: Vec::with_capacity(opened_count),
                 summaries: vec![LookaheadSummary::default(); opened_count],
@@ -729,9 +731,13 @@ impl SmartMicMixer {
         output: &mut SmartMicOutput,
     ) {
         if !flushing {
+            // Both hosts construct the mixer after opening the streams in
+            // sequence. Earlier inputs may already have a backlog. A device
+            // without its first callback owes no ticks before that boundary.
+            let before_open = self.output_time().is_some_and(|at| at < self.all_open_at);
             active_healthy.retain(|&idx| {
                 let ch = &mut self.channels[idx];
-                if ch.lookahead.is_empty() {
+                if ch.lookahead.is_empty() && !(before_open && ch.input_rate == 0) {
                     ch.missed_ticks += 1;
                     if ch.missed_ticks >= STALL_TIMEOUT_FRAMES {
                         ch.disconnect();
