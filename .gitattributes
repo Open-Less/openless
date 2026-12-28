@@ -6,12 +6,12 @@
 *.yml text eol=lf
 *.desktop text eol=lf
 *.xml text eol=lf
-openless-all/linux/host/packaging/openless.desktop text eol=lf
-openless-all/linux/host/packaging/top.openless.OpenLess.metainfo.xml text eol=lf
+platforms/linux/host/packaging/openless.desktop text eol=lf
+platforms/linux/host/packaging/top.openless.OpenLess.metainfo.xml text eol=lf
 # Keep imported model bytes and unified-diff context markers intact.
 *.mcy binary
-openless-all/app/scripts/micyou-dsp.patch text eol=lf whitespace=-blank-at-eol
+scripts/micyou-dsp.patch text eol=lf whitespace=-blank-at-eol
 # These two notices retain upstream's exact final blank line.
-openless-all/app/crates/micyou-dsp/LICENSE text eol=lf whitespace=-blank-at-eof
-openless-all/app/crates/micyou-infer/LICENSE text eol=lf whitespace=-blank-at-eof
-openless-all/desktop/linux/vendor/** linguist-vendored=true
+crates/micyou-dsp/LICENSE text eol=lf whitespace=-blank-at-eof
+crates/micyou-infer/LICENSE text eol=lf whitespace=-blank-at-eof
+vendor/** -text linguist-vendored=true

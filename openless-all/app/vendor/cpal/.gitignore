@@ -1,5 +1,0 @@
-/target
-.cargo/
-.DS_Store
-recorded.wav
-rls*.log

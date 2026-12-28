@@ -1,0 +1,15 @@
+[package]
+name = "openless-capsule"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.99"
+license = "AGPL-3.0-only"
+publish = false
+description = "Recording overlay state and motion for OpenLess"
+
+[features]
+picker = ["dep:openless-core", "dep:parking_lot"]
+
+[dependencies]
+openless-core = { path = "../core", optional = true }
+parking_lot = { version = "0.12", optional = true }

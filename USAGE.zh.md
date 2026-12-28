@@ -32,27 +32,32 @@ brew update && brew upgrade openless
 
 ### Linux
 
-1. 按[构建指南](openless-all/README.md#packages)选择 GPUI 桌面版或命令行版的 DEB、RPM 包。两个版本共用本地数据。
+1. 按[构建指南](docs/development/building.md#packages)选择 GPUI 桌面版或命令行版的 DEB、RPM 包。两个版本共用本地数据。
 2. 在设置中检查快捷键状态。使用 Fcitx5 时，启用 OpenLess 插件。
-3. 使用系统包管理器更新。命令行用法见 [Linux CLI 指南](docs/linux-cli-and-fallbacks.md)。
+3. 使用 Fcitx5 在 Geany 中听写多行文本时，请先在设置的权限区域启用**辅助功能文本目标**。录音前将光标放在编辑区，等待落字完成后再移动光标。若 OpenLess 无法确认原输入框，可在历史记录中查看转写。
+4. 使用系统包管理器更新。命令行用法见 [Linux CLI 指南](docs/linux-cli-and-fallbacks.md)。
 
-### Android（8.0 及以上）
+### Android（8.0 及以上，待原生接入）
 
+> Android（`com.openless.app`）当前与四端默认构建隔离，原生宿主 `readyForDistribution=false`（见 [`platforms/android/rust/src/lib.rs`](platforms/android/rust/src/lib.rs)），源码暂不能直接打包为可安装的成品 APK。SDK、签名、门禁与无损升级说明见 [`platforms/android/README.zh.md`](platforms/android/README.zh.md) 与 [`docs/development/future-platforms.md`](docs/development/future-platforms.md)。
+
+针对已发布的既有 Release APK：
 1. 前往 [GitHub Releases](https://github.com/Open-Less/openless/releases/latest) 下载 `OpenLess_<version>_arm64-v8a.apk`（老款 32 位设备选择 `armeabi-v7a`）。
-2. 允许安装未知来源应用并完成安装。
+2. 允许安装未知来源应用并完成安装。升级时须保持同一签名身份且 `versionCode` 单调递增以保留本地数据。
 3. 首次录音时授予麦克风权限；如需在其他应用中输入文字，请在系统「语言与输入法」中启用 OpenLess 键盘并设为当前输入法。
 4. 应用内更新位于「设置 → 关于与更新」。
 
 ### iOS（16 及以上）
 
-1. 原生 iOS 应用、键盘扩展与 Rust `CoreHost` 位于 [`openless-all/ios/`](openless-all/ios/)（可通过 `./build ios` 或 `./build ios --cloud` 构建未签名设备 IPA，真机安装需通过 Xcode / AltStore / SideStore / Sideloadly 签名）。
-2. 架构入口、键盘说明与外部物料清单见 [iOS 架构索引](docs/design/ios-ui-architecture-redesign.md)、[openless-all/ios/KEYBOARD.md](openless-all/ios/KEYBOARD.md) 与 [openless-all/ios/MATERIALS.md](openless-all/ios/MATERIALS.md)。
+1. 原生 iOS 应用与键盘扩展位于 [`apps/ios/`](apps/ios/)，Rust `CoreHost` 位于 [`platforms/ios-host/`](platforms/ios-host/)（可通过 `./build ios` 或 `./build ios --cloud` 构建未签名设备 IPA，真机安装需通过 Xcode / AltStore / SideStore / Sideloadly 签名）。
+2. 架构入口、键盘说明与外部物料清单见 [iPhone Duo 设计规范](docs/design/ios-iphone-duo-design.md)、[apps/ios/KEYBOARD.md](apps/ios/KEYBOARD.md) 与 [apps/ios/MATERIALS.md](apps/ios/MATERIALS.md)。
 
-### HarmonyOS（适配中）
+### HarmonyOS（待原生接入）
 
-1. 从同一 Release 下载未签名的 `OpenLess_harmony_arm64.hap`。
-2. 安装到手机/平板前需使用匹配包名 `openless.hm.com` 且包含本机的调试证书与 Profile 签名（可使用 DevEco Studio 自动签名，或将签名材料放入 `~/.local/share/harmony/signing/local-test`，可通过 `OPENLESS_HARMONY_SIGNING_DIR` 覆盖）。
-3. 通过 DevEco Studio 或 `hdc` 安装；首次请先打开主应用完成语音服务配置再切换输入法。
+> HarmonyOS（`openless.hm.com`）与四端默认构建隔离，原生 ArkUI 主界面仍在迁移中；打包强制要求显式提供已校验的独立 `OPENLESS_HARMONY_WEB_DIST`，禁止生成伪成功状态页。详见 [`platforms/harmony/README.zh.md`](platforms/harmony/README.zh.md) 与 [`docs/development/future-platforms.md`](docs/development/future-platforms.md)。
+
+1. 真机拒绝安装未签名 HAP。侧载需使用匹配包名 `openless.hm.com` 且包含本机 UDID 的签名 `.hap`（`OPENLESS_HARMONY_SIGNING_DIR`）；上架 AppGallery 需签名 `.app`。
+2. 通过 DevEco Studio 或 `hdc`/`bm` 安装（保持一致签名并递增 `versionCode` 可保留本地数据）；首次请先打开主应用完成语音服务配置再切换输入法。
 
 ---
 
@@ -112,6 +117,7 @@ brew update && brew upgrade openless
 
 ### 个人词典与光标上下文
 
+- **纠正规则**可以自动替换常见误识别。默认按字面匹配，也可使用 `{num}` 数字通配或明确开启正则表达式。参见[匹配和替换示例](docs/guides/correction-rules.zh.md)。
 - **个人词典**：在主窗口 → **词典** 中添加人名、产品名与术语。已启用词条会自动作为 ASR 热词（渠道支持时）并注入润色提示词。
 - **从纠正中学习（实验性，默认关闭）**：在「设置 → 实验与扩展」开启后，可在支持的编辑器里观察你对落字结果的修正并弹窗询问是否记住；所有建议均须手动确认，不静默学习、不上传。
 - **光标上下文（默认关闭）**：在「设置 → 隐私 → 数据存储」开启后，听写时会读取光标前后数百字符（macOS / Windows UIA / Android 键盘 `InputConnection`），辅助模型区分同音字。密码框、安全输入、密码管理器与终端始终自动排除。
@@ -120,7 +126,7 @@ brew update && brew upgrade openless
 
 - **历史记录**：在主窗口 → **历史** 查看每次录音的转写原文与润色结果。
 - **手机远程输入**：在电脑端开启远程输入，按 [手机远程输入指南](docs/guides/remote-input.md) 核对本机 HTTPS 证书指纹并输入配对码，即可用手机录音并把文字写入电脑光标处。
-- **加密云同步**：在「设置 → 云服务」登录 GitHub、阅读范围说明后开启；偏好设置、已登记密钥与历史文本先在本机端到端加密再上传，请妥善保存同步密码。
+- **加密云同步 V2** 在「设置 → 云服务」中单独开启。使用内置服务时先登录 GitHub，审阅并确认同步范围，再设置或输入同步密码。已登记的服务密钥和私密历史文本会随偏好等资料在本机加密后上传。录音文件、模型和登录令牌留在本机。如果希望排除密钥或历史，请保持同步关闭。请妥善保存同步密码。
 
 ### 更换快捷键
 

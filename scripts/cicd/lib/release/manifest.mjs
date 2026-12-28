@@ -15,7 +15,6 @@ import {
 } from 'node:fs';
 import { basename, join, resolve } from 'node:path';
 import {
-  ANDROID_TAURI_ROOT,
   DEFAULT_CDN_BASE_URL,
   DESKTOP_ROOT,
 } from '../context.mjs';
@@ -66,15 +65,17 @@ export function decodeMinisignCommentVersion(signatureB64) {
 }
 
 function defaultBundleDirForTarget(target) {
-  if (target === 'darwin' || target === 'windows') return join(DESKTOP_ROOT, 'target', 'release', 'bundle');
-  return join(ANDROID_TAURI_ROOT, 'target', 'release', 'bundle');
+  if (target === 'darwin' || target === 'windows') {
+    return join(DESKTOP_ROOT, 'target', 'release', 'bundle');
+  }
+  return '';
 }
 
 export function writeUpdaterManifest({
   target,
   arch,
-  bundleDir = defaultBundleDirForTarget(target),
-  outputDir = bundleDir,
+  bundleDir,
+  outputDir,
   version = readVersionState().version,
   channel = 'stable',
   releaseTag = '',
@@ -91,24 +92,31 @@ export function writeUpdaterManifest({
   if (!target || !arch) {
     throw new Error('target and arch are required for writeUpdaterManifest.');
   }
+  const resolvedBundleDir = bundleDir || defaultBundleDirForTarget(target);
+  if (!resolvedBundleDir) {
+    throw new Error(
+      `bundleDir is required when generating updater manifests for target "${target}".`,
+    );
+  }
+  const resolvedOutputDir = outputDir || resolvedBundleDir;
 
   let artifactPath = null;
   if (target === 'android') {
     const abiEntry = Object.entries(ANDROID_ABI_TO_ARCH).find(([, a]) => a === arch);
     if (!abiEntry) throw new Error(`Unsupported Android updater arch: ${arch}`);
     const [abi] = abiEntry;
-    const exact = join(bundleDir, `OpenLess_${version}_${abi}.apk`);
+    const exact = join(resolvedBundleDir, `OpenLess_${version}_${abi}.apk`);
     if (existsSync(exact)) {
       artifactPath = exact;
-    } else if (existsSync(bundleDir)) {
-      const match = readdirSync(bundleDir)
+    } else if (existsSync(resolvedBundleDir)) {
+      const match = readdirSync(resolvedBundleDir)
         .filter((name) => name.endsWith(`_${abi}.apk`) && !name.startsWith('OpenLess_android_'))
         .sort()[0];
-      if (match) artifactPath = join(bundleDir, match);
+      if (match) artifactPath = join(resolvedBundleDir, match);
     }
   } else if (target === 'darwin') {
     for (const rel of [`macos/OpenLess_${arch}.app.tar.gz`, `OpenLess_${arch}.app.tar.gz`, 'macos/OpenLess.app.tar.gz']) {
-      const p = join(bundleDir, rel);
+      const p = join(resolvedBundleDir, rel);
       if (existsSync(p)) {
         artifactPath = p;
         break;
@@ -116,7 +124,7 @@ export function writeUpdaterManifest({
     }
   } else if (target === 'windows') {
     for (const sub of ['nsis', '.']) {
-      const dir = sub === '.' ? bundleDir : join(bundleDir, sub);
+      const dir = sub === '.' ? resolvedBundleDir : join(resolvedBundleDir, sub);
       if (!existsSync(dir)) continue;
       const match = readdirSync(dir)
         .filter((n) => n.endsWith('_x64-setup.exe') && !n.startsWith('OpenLess_windows_'))
@@ -129,7 +137,7 @@ export function writeUpdaterManifest({
   }
 
   if (!artifactPath || !existsSync(artifactPath)) {
-    throw new Error(`Updater payload not found for ${target}/${arch} in ${bundleDir}`);
+    throw new Error(`Updater payload not found for ${target}/${arch} in ${resolvedBundleDir}`);
   }
   const sigPath = `${artifactPath}.sig`;
   if (!existsSync(sigPath)) {
@@ -167,11 +175,11 @@ export function writeUpdaterManifest({
     size,
   };
 
-  mkdirSync(outputDir, { recursive: true });
+  mkdirSync(resolvedOutputDir, { recursive: true });
   const manifestName = `latest-${target}-${arch}${suffix}.json`;
   const mirrorName = `latest-${target}-${arch}${suffix}-mirror.json`;
-  writeFileSync(join(outputDir, manifestName), `${JSON.stringify(manifest, null, 2)}\n`, 'utf8');
-  writeFileSync(join(outputDir, mirrorName), `${JSON.stringify(manifest, null, 2)}\n`, 'utf8');
+  writeFileSync(join(resolvedOutputDir, manifestName), `${JSON.stringify(manifest, null, 2)}\n`, 'utf8');
+  writeFileSync(join(resolvedOutputDir, mirrorName), `${JSON.stringify(manifest, null, 2)}\n`, 'utf8');
 
   return { manifestName, mirrorName, assetName, manifest };
 }

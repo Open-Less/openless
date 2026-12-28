@@ -1,6 +1,7 @@
 import {
   cpSync,
   existsSync,
+  lstatSync,
   mkdirSync,
   readdirSync,
   renameSync,
@@ -8,11 +9,13 @@ import {
   statSync,
 } from 'node:fs';
 import { basename, join, relative, resolve } from 'node:path';
-import { APP_ROOT, DESKTOP_ROOT, IOS_ROOT, REPO_ROOT } from './context.mjs';
+import { IOS_ROOT, REPO_ROOT } from './context.mjs';
+import { desktopLayout, linuxPackageLayout, resolveMacosProductName } from './platforms/desktop.mjs';
+import { parseVersion } from './version.mjs';
 
 export const DEFAULT_ARTIFACTS_DIR = join(REPO_ROOT, 'artifacts');
 
-const PLATFORM_NAMES = ['macos', 'windows', 'linux', 'ios', 'frontend'];
+const PLATFORM_NAMES = ['macos', 'windows', 'linux', 'ios'];
 const KNOWN_PLATFORMS = new Set([...PLATFORM_NAMES, 'manifests', 'release', 'all', 'capsule']);
 const MANAGED_FOLDERS = [...PLATFORM_NAMES, 'manifests', 'release', '_other'];
 
@@ -86,7 +89,6 @@ function classifyArtifactName(name = '') {
   if (lower.includes('windows') || lower.includes('win')) return { kind: 'platform', platform: 'windows' };
   if (lower.includes('linux') || lower.includes('deb') || lower.includes('rpm')) return { kind: 'platform', platform: 'linux' };
   if (lower.includes('ios') || lower.includes('ipa')) return { kind: 'platform', platform: 'ios' };
-  if (lower.includes('frontend') || lower.includes('dist')) return { kind: 'platform', platform: 'frontend' };
   if (lower.includes('manifest')) return { kind: 'platform', platform: 'manifests' };
   if (lower.includes('release')) return { kind: 'container' };
   return { kind: 'unknown' };
@@ -120,7 +122,6 @@ export function inferPlatformFromFilename(name = '') {
     return 'linux';
   }
   if (lower.endsWith('.ipa') || lower.endsWith('.ipa.sha256')) return 'ios';
-  if (lower === 'index.html') return 'frontend';
   return '';
 }
 
@@ -241,53 +242,101 @@ function outputEntry(pattern, target = '') {
   return { pattern, target };
 }
 
+// Keep inventory globbing separate from the named files a build may sign, run or deliver.
+export function windowsInstallerPaths({ releaseRoot, version, bundles = 'all' }) {
+  const parsed = parseVersion(version);
+  const kinds = new Set(bundles === 'all' ? ['nsis', 'msi'] : String(bundles).split(',').map(item => item.trim()));
+  const installers = [];
+  if (kinds.has('nsis')) {
+    installers.push({ kind: 'nsis', path: join(releaseRoot, 'bundle', 'nsis', `OpenLess_${parsed.version}_x64-setup.exe`) });
+  }
+  if (kinds.has('msi') && parsed.msiSupported && parsed.channel !== 'beta') {
+    installers.push({ kind: 'msi', path: join(releaseRoot, 'bundle', 'msi', `OpenLess_${parsed.version}_x64_en-US.msi`) });
+  }
+  if (!installers.length) throw new Error('No Windows installer selected for ' + version);
+  return installers;
+}
+
+export function requireWindowsInstaller({ kind, path }) {
+  const file = lstatSync(path, { throwIfNoEntry: false });
+  if (!file?.isFile() || !file.size) {
+    throw new Error(`Missing requested ${kind.toUpperCase()} installer: ${path}`);
+  }
+}
+
 /**
  * Resolve local build outputs into `{ pattern, target }` entries.
  * `target` is the path relative to `artifacts/<platform>`; empty means the
  * basename. Directory entries are copied recursively to that target.
  */
-export function platformOutputEntries(platform, { mode = 'debug' } = {}) {
+export function platformOutputEntries(
+  platform,
+  { mode = 'debug', env = process.env, targetTriple = '', format = 'all', version = '', bundles = 'all' } = {},
+) {
   const profile = mode === 'debug' ? 'debug' : 'release';
   const normalized = normalizePlatform(platform);
   if (normalized === 'macos') {
-    const base = join(DESKTOP_ROOT, 'target', profile);
+    const base = join(desktopLayout('macos', env).targetDir, profile);
+    const appName = resolveMacosProductName(env);
+    const app = outputEntry(join(base, 'bundle', 'macos', `${appName}.app`), `${appName}.app`);
+    const arch = env.OPENLESS_TARGET_ARCH;
+    if (version && arch) {
+      // A reused target may contain official and personal builds for several releases.
+      if (profile === 'debug') return [app];
+      const dmg = `${appName}_${version}_${arch === 'x86_64' ? 'x64' : 'aarch64'}.dmg`;
+      const selected = [app, outputEntry(join(base, 'bundle', 'dmg', dmg))];
+      if (appName === 'OpenLess' && (env.OPENLESS_BUNDLE_ID || 'com.openless.app') === 'com.openless.app') {
+        const archive = join(base, 'bundle', 'macos', `OpenLess_${arch}.app.tar.gz`);
+        selected.push(outputEntry(archive), outputEntry(archive + '.sig'));
+      }
+      return selected;
+    }
     return [
       outputEntry(join(base, 'bundle', 'dmg', '*.dmg')),
       outputEntry(join(base, 'bundle', 'dmg', '*.dmg.sig')),
       outputEntry(join(base, 'bundle', 'macos', '*.app.tar.gz')),
       outputEntry(join(base, 'bundle', 'macos', '*.app.tar.gz.sig')),
-      outputEntry(join(base, 'bundle', 'macos', 'OpenLess.app'), 'OpenLess.app'),
+      app,
     ];
   }
   if (normalized === 'windows') {
-    const base = join(DESKTOP_ROOT, 'target', profile);
+    const resolvedTarget = desktopLayout('windows', env).targetDir;
+    const base = join(resolvedTarget, targetTriple, profile);
+    const installers = version
+      ? windowsInstallerPaths({ releaseRoot: base, version, bundles }).flatMap(({ kind, path }) => [
+          { ...outputEntry(path), installer: kind },
+          outputEntry(path + '.sig'),
+        ])
+      : ['nsis/*.exe', 'msi/*.msi'].flatMap(name => {
+          const pattern = join(base, 'bundle', name);
+          return [outputEntry(pattern), outputEntry(pattern + '.sig')];
+        });
     return [
-      outputEntry(join(base, 'bundle', 'nsis', '*.exe')),
-      outputEntry(join(base, 'bundle', 'nsis', '*.exe.sig')),
-      outputEntry(join(base, 'bundle', 'msi', '*.msi')),
-      outputEntry(join(base, 'bundle', 'msi', '*.msi.sig')),
+      ...installers,
       outputEntry(join(base, 'bundle', 'provenance', '*.json'), 'provenance/'),
       outputEntry(join(base, 'openless.pdb')),
       outputEntry(join(base, 'openless.exe')),
       outputEntry(
-        join(DESKTOP_ROOT, 'target', 'windows-ime-msvc', 'x64', 'Release', 'OpenLessIme.dll'),
+        join(resolvedTarget, 'windows-ime-msvc', 'x64', 'Release', 'OpenLessIme.dll'),
         'ime/x64/OpenLessIme.dll',
       ),
       outputEntry(
-        join(DESKTOP_ROOT, 'target', 'windows-ime-msvc', 'x86', 'Release', 'OpenLessIme.dll'),
+        join(resolvedTarget, 'windows-ime-msvc', 'x86', 'Release', 'OpenLessIme.dll'),
         'ime/x86/OpenLessIme.dll',
       ),
     ];
   }
   if (normalized === 'linux') {
-    const base = join(DESKTOP_ROOT, 'linux', 'target', profile);
+    const { outputDir } = linuxPackageLayout(env);
+    const binary = outputEntry(join(desktopLayout('linux', env).targetDir, profile, 'openless'), 'bin/openless');
+    if (format === 'none') return [binary];
+    const formats = format === 'all' ? ['deb', 'rpm'] : [format];
     return [
-      outputEntry(join(APP_ROOT, 'target', 'linux-host-packages', '*.deb')),
-      outputEntry(join(APP_ROOT, 'target', 'linux-host-packages', '*.rpm')),
-      outputEntry(join(APP_ROOT, 'target', 'linux-host-packages', 'SHA256SUMS')),
-      outputEntry(join(APP_ROOT, 'target', 'linux-host-packages', 'SHA256SUMS-linux')),
-      outputEntry(join(APP_ROOT, 'target', 'linux-host-packages', 'direct-download', '*'), 'direct-download/'),
-      outputEntry(join(base, 'openless'), 'bin/openless'),
+      ...formats.map((ext) => outputEntry(join(outputDir, `*.${ext}`))),
+      outputEntry(join(outputDir, 'SHA256SUMS')),
+      outputEntry(join(outputDir, 'SHA256SUMS-linux')),
+      outputEntry(join(outputDir, 'direct-download', '*'), 'direct-download/'),
+      ...(format === 'rpm' ? [] : [binary]),
     ];
   }
   if (normalized === 'ios') {
@@ -296,9 +345,6 @@ export function platformOutputEntries(platform, { mode = 'debug' } = {}) {
       outputEntry(join(IOS_ROOT, '.build', 'artifacts', 'SHA256SUMS')),
     ];
   }
-  if (normalized === 'frontend') {
-    return [outputEntry(join(APP_ROOT, 'dist'), 'dist')];
-  }
   return [];
 }
 
@@ -306,12 +352,15 @@ export function platformOutputPaths(platform, options = {}) {
   return platformOutputEntries(platform, options).map((entry) => entry.pattern);
 }
 
-export function existingPlatformOutputs(platform, { mode = 'debug', sourceDir = '' } = {}) {
-  const entries = platformOutputEntries(platform, { mode });
+export function existingPlatformOutputs(platform, { mode = 'debug', sourceDir = '', requireInstallers = false, ...options } = {}) {
+  const entries = platformOutputEntries(platform, { mode, ...options });
   const resolved = [];
   const seen = new Set();
   for (const entry of entries) {
     const pattern = sourceDir ? join(sourceDir, basename(entry.pattern)) : entry.pattern;
+    if (requireInstallers && entry.installer) {
+      requireWindowsInstaller({ kind: entry.installer, path: pattern });
+    }
     for (const source of expandGlob(pattern)) {
       if (seen.has(source)) continue;
       seen.add(source);
@@ -328,11 +377,11 @@ export function existingPlatformOutputs(platform, { mode = 'debug', sourceDir = 
 
 export function stageExistingPlatformOutputs(
   platform,
-  { mode = 'debug', root = DEFAULT_ARTIFACTS_DIR, clean = false, sourceDir = '' } = {},
+  { mode = 'debug', root = DEFAULT_ARTIFACTS_DIR, clean = false, sourceDir = '', ...options } = {},
 ) {
   const normalized = normalizePlatform(platform);
   if (clean) clearArtifactDir(normalized, root);
-  const sources = existingPlatformOutputs(normalized, { mode, sourceDir });
+  const sources = existingPlatformOutputs(normalized, { mode, sourceDir, ...options, requireInstallers: true });
   if (sources.length === 0) return null;
   return copyIntoArtifactDir(normalized, sources, root);
 }

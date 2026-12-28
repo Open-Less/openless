@@ -1,0 +1,34 @@
+[package]
+name = "openless-ios-host"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.99"
+license = "AGPL-3.0-only"
+publish = false
+
+[lib]
+name = "openless_ios_host"
+crate-type = ["staticlib", "rlib"]
+
+[dependencies]
+openless-host-profiles = { path = "../shared" }
+openless-adapters-storage = { path = "../../crates/adapters-storage" }
+openless-core = { path = "../../crates/core" }
+base64 = "0.23.1"
+jiff.workspace = true
+futures-util = "0.3"
+log = "0.4"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.11.1"
+tokio = { version = "1", features = ["rt-multi-thread", "sync", "time", "macros"] }
+uuid = { version = "1", features = ["v4", "serde"] }
+zeroize = { version = "1", features = ["derive"] }
+
+[target.'cfg(any(target_os = "ios", target_os = "macos"))'.dependencies]
+security-framework = "=3.7.0"
+
+[target.'cfg(target_os = "ios")'.dependencies]
+# gpui_media 0.2.2 pins 0.10.0. CoreHost uses the common 0.10 API.
+core-foundation = "0.10"
+security-framework-sys = "2.17"

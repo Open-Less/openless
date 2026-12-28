@@ -8,8 +8,11 @@ import { normalizePlatform, organizeDownloadedArtifacts } from './artifacts.mjs'
 export const pausedPlatforms = new Set(['android', 'harmony']);
 
 export function requireActivePlatform(platform) {
-  if (pausedPlatforms.has(platform)) {
-    throw new Error(`Builds and distribution are paused for ${platform}.`);
+  if (!platform) return;
+  for (const token of String(platform).toLowerCase().split(/[,\s]+/).filter(Boolean)) {
+    if (pausedPlatforms.has(token)) {
+      throw new Error(`Builds and distribution are paused for ${token}.`);
+    }
   }
 }
 

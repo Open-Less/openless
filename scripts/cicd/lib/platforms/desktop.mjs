@@ -1,21 +1,52 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
-import { APP_ROOT, DESKTOP_ROOT, detectHostPlatform, runCommand } from '../context.mjs';
+import { DESKTOP_ROOT, REPO_ROOT, detectHostPlatform, runCommand } from '../context.mjs';
 import { buildCargoEnv } from '../toolchain.mjs';
 
-function workspace(platform) {
-  return platform === 'linux' ? join(DESKTOP_ROOT, 'linux') : DESKTOP_ROOT;
+function trimmedPath(value) {
+  return typeof value === 'string' && value.trim() ? resolve(value.trim()) : '';
+}
+
+export function desktopLayout(platform, env = process.env) {
+  if (!['linux', 'windows', 'macos'].includes(platform)) {
+    throw new Error('Unsupported local build platform "' + platform + '". Expected macos, windows, linux, or ios.');
+  }
+  const workspace = platform === 'linux' ? join(DESKTOP_ROOT, 'linux') : DESKTOP_ROOT;
+  return {
+    workspace,
+    manifest: join(workspace, 'Cargo.toml'),
+    targetDir: trimmedPath(env.CARGO_TARGET_DIR) || join(workspace, 'target'),
+    binaryName: platform === 'windows' ? 'openless.exe' : 'openless',
+  };
+}
+
+// The native package scripts build from the repository root. Cargo-only
+// desktop builds retain their workspace target when no override is supplied.
+export function linuxPackageLayout(env = process.env) {
+  const targetDir = trimmedPath(env.CARGO_TARGET_DIR) || join(REPO_ROOT, 'target');
+  return {
+    targetDir,
+    outputDir: trimmedPath(env.OPENLESS_PACKAGE_OUTPUT) || join(targetDir, 'linux-host-packages'),
+  };
+}
+
+export function resolveMacosProductName(env = process.env) {
+  const name = env.OPENLESS_APP_DIR_NAME?.trim() || 'OpenLess';
+  if (name === '.' || name === '..' || /[\\/\0:*]/.test(name)) {
+    throw new Error(`Invalid macOS product name "${name}": must be a single path-safe filename.`);
+  }
+  return name;
 }
 
 export function desktopCheckEnv(platform, env) {
   const result = buildCargoEnv({ baseEnv: env, platform, mode: 'test' });
-  result.CARGO_TARGET_DIR = resolve(env.CARGO_TARGET_DIR || join(workspace(platform), 'target'));
+  result.CARGO_TARGET_DIR = desktopLayout(platform, env).targetDir;
   if (platform === 'macos') result.MACOSX_DEPLOYMENT_TARGET ||= '14.0';
   return result;
 }
 
-function lockfileRuntimeIsClean(cwd) {
-  const lockPath = join(cwd, 'Cargo.lock');
+function lockfileRuntimeIsClean() {
+  const lockPath = join(REPO_ROOT, 'Cargo.lock');
   if (!existsSync(lockPath)) return false;
   const lock = readFileSync(lockPath, 'utf8');
   // A clean lockfile containing GPUI proves the locked normal graph is clean
@@ -26,8 +57,8 @@ function lockfileRuntimeIsClean(cwd) {
 }
 
 export function checkRuntime(platform, env, dryRun) {
-  const cwd = workspace(platform);
-  if (!dryRun && lockfileRuntimeIsClean(cwd)) {
+  const cwd = desktopLayout(platform, env).workspace;
+  if (!dryRun && lockfileRuntimeIsClean()) {
     process.stdout.write('[runtime] Cargo.lock includes GPUI and excludes legacy renderers\n');
     return;
   }
@@ -46,12 +77,31 @@ export function checkRuntime(platform, env, dryRun) {
 
 export function checkNativeExecutable(platform, env, dryRun) {
   checkRuntime(platform, env, dryRun);
-  runCommand('cargo', ['build', '--locked', '--bin', 'openless', '--timings'], {
-    cwd: workspace(platform),
-    env,
-    dryRun,
-    title: `Build the ${platform} GPUI executable`,
-  });
+  const desktopPackage = platform === 'linux' ? 'openless-linux-desktop' : 'openless-desktop';
+  // Build the desktop binary and openless-ui's startup probe together so Cargo
+  // resolves one feature graph instead of recompiling shared crates in smoke-desktop.
+  runCommand(
+    'cargo',
+    [
+      'build',
+      '--locked',
+      '--package',
+      desktopPackage,
+      '--package',
+      'openless-ui',
+      '--bin',
+      'openless',
+      '--example',
+      'startup_failure',
+      '--timings',
+    ],
+    {
+      cwd: desktopLayout(platform, env).workspace,
+      env,
+      dryRun,
+      title: `Build the ${platform} GPUI executable`,
+    },
+  );
 }
 
 export function checkCapsule({ dryRun = false, sharedOnly = false, env = process.env } = {}) {
@@ -60,14 +110,14 @@ export function checkCapsule({ dryRun = false, sharedOnly = false, env = process
   if (!sharedOnly) {
     checkRuntime(platform, cargoEnv, dryRun);
     runCommand('cargo', ['check', '--locked', '-p', 'openless-ui', '--lib'], {
-      cwd: workspace(platform),
+      cwd: desktopLayout(platform, env).workspace,
       env: cargoEnv,
       dryRun,
       title: 'Check the in-process GPUI renderer',
     });
   }
   const args = ['--locked', '-p', 'openless-capsule'];
-  const options = { cwd: APP_ROOT, env: cargoEnv, dryRun };
+  const options = { cwd: REPO_ROOT, env: cargoEnv, dryRun };
   runCommand('cargo', ['test', ...args], { ...options, title: 'Check shared capsule behavior' });
   runCommand('cargo', ['clippy', ...args, '--no-deps', '--', '-D', 'warnings'], {
     ...options,

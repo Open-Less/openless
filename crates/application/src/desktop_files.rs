@@ -1,0 +1,251 @@
+//! Local documents shared by the desktop GUI and the Linux command surface.
+//! These operations block. UI callers run them on the blocking executor.
+use crate::filesystem::{installed, OpenOptions};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use std::{
+    io::{self, Read},
+    path::{Path, PathBuf},
+    time::{Duration, SystemTime},
+};
+
+fn invalid(reason: &'static str) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, reason)
+}
+
+pub fn read_bounded(path: &Path, limit: u64) -> io::Result<Vec<u8>> {
+    let fs = installed()?;
+    if !fs.symlink_metadata(path)?.is_file() {
+        return Err(invalid("Expected a regular file"));
+    }
+    let file = fs.open(
+        path,
+        &OpenOptions {
+            read: true,
+            ..Default::default()
+        },
+    )?;
+    let meta = file.metadata()?;
+    if !meta.is_file() || meta.len() > limit {
+        return Err(invalid("Invalid file or size exceeds the limit"));
+    }
+    let mut data = Vec::new();
+    file.take(limit.saturating_add(1)).read_to_end(&mut data)?;
+    if data.len() as u64 > limit {
+        return Err(invalid("File exceeds the size limit"));
+    }
+    Ok(data)
+}
+
+/// Publish beside the destination. An error syncing the directory after
+/// rename is reported without attempting to roll the destination back.
+pub fn publish(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    let fs = installed()?;
+    let parent = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .ok_or_else(|| invalid("Missing destination directory"))?;
+    match fs.symlink_metadata(path) {
+        Ok(meta) if !meta.is_file() => return Err(invalid("Invalid destination")),
+        Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
+        _ => {}
+    }
+    let temp = parent.join(format!(".openless-{}.tmp", uuid::Uuid::new_v4()));
+    if let Err(e) = fs.atomic_write(&temp, path, bytes) {
+        if e.kind() != io::ErrorKind::AlreadyExists {
+            let _ = fs.remove_file(&temp);
+        }
+        return Err(e);
+    }
+    fs.sync_directory(parent)
+}
+
+const GUIDE: &str = "desktop-onboarding.json";
+const GUIDE_LIMIT: u64 = 1024 * 1024 - 1;
+
+pub fn onboarding(root: &Path) -> io::Result<Value> {
+    match read_bounded(&root.join(GUIDE), GUIDE_LIMIT) {
+        Ok(bytes) => {
+            let value: Value = serde_json::from_slice(&bytes)?;
+            if !value.is_object() {
+                return Err(invalid("Invalid guide record"));
+            }
+            Ok(value)
+        }
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(json!({})),
+        Err(e) => Err(e),
+    }
+}
+
+/// Merge changed fields into the existing document, preserving tutorials and
+/// keys owned by newer versions. An unreadable document is never replaced.
+pub fn update_onboarding(root: &Path, update: impl FnOnce(&mut Value)) -> io::Result<()> {
+    static WRITE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _guard = WRITE
+        .lock()
+        .map_err(|_| io::Error::other("Onboarding update interrupted"))?;
+    let mut data = onboarding(root)?;
+    update(&mut data);
+    let bytes = serde_json::to_vec_pretty(&data)?;
+    if !data.is_object() || bytes.len() as u64 > GUIDE_LIMIT {
+        return Err(invalid("Invalid guide record"));
+    }
+    publish(&root.join(GUIDE), &bytes)
+}
+
+pub const MAX_AVATAR_BYTES: usize = 512 * 1024;
+
+pub struct AvatarCache(PathBuf);
+
+impl AvatarCache {
+    pub fn new(root: &Path, login: &str) -> Option<Self> {
+        if login.is_empty()
+            || login.len() > 39
+            || !login
+                .bytes()
+                .all(|c| c.is_ascii_alphanumeric() || c == b'-')
+        {
+            return None;
+        }
+        Some(Self(root.join("avatars").join(format!("{login}.img"))))
+    }
+
+    pub fn load(&self) -> Option<Vec<u8>> {
+        let fs = installed().ok()?;
+        let parent = self.0.parent()?;
+        if !fs.symlink_metadata(parent).ok()?.is_dir() {
+            return None;
+        }
+        let modified = fs.symlink_metadata(&self.0).ok()?.modified().ok()?;
+        if SystemTime::now().duration_since(modified).ok()? > Duration::from_secs(7 * 24 * 3600) {
+            return None;
+        }
+        read_bounded(&self.0, MAX_AVATAR_BYTES as u64).ok()
+    }
+
+    pub fn store(&self, bytes: &[u8]) -> io::Result<()> {
+        let fs = installed()?;
+        let parent = self
+            .0
+            .parent()
+            .ok_or_else(|| invalid("Invalid avatar path"))?;
+        fs.create_dir_all(parent)?;
+        if !fs.symlink_metadata(parent)?.is_dir() || bytes.len() > MAX_AVATAR_BYTES {
+            return Err(invalid("Invalid avatar cache"));
+        }
+        publish(&self.0, bytes)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+pub struct Fonts {
+    pub ui: String,
+    pub body: String,
+    pub title: String,
+    pub code: String,
+    pub numbers: String,
+    #[serde(flatten)]
+    extra: serde_json::Map<String, Value>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+pub struct Typography {
+    version: u8,
+    pub fonts: Fonts,
+    pub width: String,
+    #[serde(flatten)]
+    extra: serde_json::Map<String, Value>,
+}
+
+impl Default for Typography {
+    fn default() -> Self {
+        Self {
+            version: 1,
+            fonts: Fonts {
+                ui: "system".into(),
+                body: "system".into(),
+                title: "system".into(),
+                code: "mono".into(),
+                numbers: "system".into(),
+                extra: Default::default(),
+            },
+            width: "comfortable".into(),
+            extra: Default::default(),
+        }
+    }
+}
+
+impl Typography {
+    const FILE: &'static str = "typography.json";
+    const LIMIT: u64 = 16384;
+
+    fn validate(&self) -> io::Result<()> {
+        let f = &self.fonts;
+        if self.version != 1
+            || !matches!(self.width.as_str(), "comfortable" | "narrow" | "wide")
+            || ![&f.ui, &f.body, &f.title, &f.code, &f.numbers]
+                .into_iter()
+                .all(|name| {
+                    matches!(
+                        name.as_str(),
+                        "system" | "humanist" | "cjk" | "serif" | "song" | "mono" | "menlo"
+                    )
+                })
+        {
+            return Err(invalid("Invalid typography"));
+        }
+        Ok(())
+    }
+
+    pub fn read(dir: &Path) -> io::Result<Option<Self>> {
+        match read_bounded(&dir.join(Self::FILE), Self::LIMIT) {
+            Ok(bytes) => {
+                let prefs: Self = serde_json::from_slice(&bytes)?;
+                prefs.validate()?;
+                Ok(Some(prefs))
+            }
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(e),
+        }
+    }
+
+    pub fn load(dir: &Path) -> Self {
+        Self::read(dir).ok().flatten().unwrap_or_default()
+    }
+
+    pub fn write(&self, dir: &Path) -> io::Result<()> {
+        self.validate()?;
+        let mut next = self.clone();
+        if let Some(existing) = Self::read(dir)? {
+            next.extra.extend(existing.extra);
+            next.fonts.extra.extend(existing.fonts.extra);
+        }
+        let bytes = serde_json::to_vec(&next)?;
+        if bytes.len() as u64 > Self::LIMIT {
+            return Err(invalid("Typography exceeds the size limit"));
+        }
+        publish(&dir.join(Self::FILE), &bytes)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+pub struct InterfaceBoot {
+    pub locale: String,
+    pub scale: String,
+}
+
+impl InterfaceBoot {
+    const FILE: &'static str = "interface-boot.json";
+    pub fn load(dir: &Path) -> Option<Self> {
+        let bytes = read_bounded(&dir.join(Self::FILE), 512).ok()?;
+        let value: Self = serde_json::from_slice(&bytes).ok()?;
+        (!value.locale.is_empty()
+            && value.locale.len() <= 32
+            && matches!(value.scale.as_str(), "small" | "medium" | "large"))
+        .then_some(value)
+    }
+
+    pub fn write(&self, dir: &Path) -> io::Result<()> {
+        publish(&dir.join(Self::FILE), &serde_json::to_vec(self)?)
+    }
+}

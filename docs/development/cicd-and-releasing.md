@@ -21,7 +21,7 @@ Use `--dry-run` with any build, test, or release command to inspect the resolved
 
 ## Local workflow
 
-See [the build guide](../../openless-all/README.md) for dependencies, isolated profiles and output paths.
+See [the build guide](building.md) for dependencies, isolated profiles and output paths.
 
 ```sh
 ./build local                    # fast host desktop build (debug, no packaging)
@@ -29,6 +29,8 @@ See [the build guide](../../openless-all/README.md) for dependencies, isolated p
 ./build local ios                # iOS Simulator build (no IPA)
 ./build version check
 ./build impact --base WORKTREE
+./build check contracts
+./build check arch --structural-only
 ./build check macos
 ./build check windows
 ./build check linux --no-package
@@ -36,11 +38,11 @@ See [the build guide](../../openless-all/README.md) for dependencies, isolated p
 ./build check capsule
 ```
 
-Run platform checks on the corresponding OS. The desktop checks build the GPUI binary from the locked Cargo dependency graph. [The desktop build gate](../../scripts/cicd/lib/platforms/desktop.mjs) rejects legacy renderers linked to that binary. The separate capsule check compiles the shared renderer and runs the common behavior checks.
+Run platform checks on the corresponding OS. All active Rust crates share the unified root [`Cargo.toml`](../../Cargo.toml) and `Cargo.lock` (excluding `services/cloud-sync` and `services/marketplace`; default builds require no private credentials). `scripts/contracts/` holds the repository and platform contract suite run by `./build check contracts` (using `scripts/package-lock.json`). `./build check arch [--structural-only]` is the architecture gate entry wired from CI (`scripts/cicd/cli.mjs`). The desktop checks build the GPUI binary from the locked Cargo dependency graph. [The desktop build gate](../../scripts/cicd/lib/platforms/desktop.mjs) rejects legacy renderers linked to that binary. The separate capsule check compiles the shared renderer and runs the common behavior checks.
 
 ### Local build cache
 
-Local builds keep a project-local cache budget of **30 GiB** across `desktop/target`, `desktop/linux/target`, `app/node_modules`, `desktop/packaging/node_modules`, `app/dist`, `app/target`, `ios/.build`, `ios/DerivedData*`, `ios/CoreHost/target`, `ios/Packages/*/.build`, `linux/fcitx5-plugin/build`, and `app/.cache`. Source trees, `artifacts/` deliverables, and bootstrapped iOS dependencies (`.vendor`, `.build-tools`) are never pruned.
+Local builds use a **30 GiB** budget for [rebuildable caches](../../scripts/cicd/lib/cache/local.mjs). The report covers the root and desktop Cargo targets, packaging and script dependencies, Linux plugin builds, iOS build products and Swift package builds. Pruning skips linked directories, SwiftPM settings, bootstrapped iOS dependencies and `artifacts/` deliverables.
 
 After a successful local `./build local`, `./build test`, `./build check`, or `./build <platform>` run, the CLI measures this cache and automatically removes the least-recently-used entries when the total exceeds 30 GiB; the cache just built is preserved. `--dry-run` and CI runs skip cleanup, and `--no-cache-cleanup` disables it for one command. Set `OPENLESS_LOCAL_CACHE_LIMIT_GB` or pass `--limit-gb <n>` to override the limit.
 
@@ -62,7 +64,6 @@ Each platform test is a single argument that runs that platform's checks and the
 ./build test windows              # checks + NSIS/MSI/provenance -> artifacts/windows
 ./build test linux                # checks + DEB/RPM/checksums -> artifacts/linux
 ./build test ios                  # checks + unsigned device IPA -> artifacts/ios
-./build test frontend             # frontend contracts + dist -> artifacts/frontend
 ./build test-macos                # same as ./build test macos
 ```
 
@@ -89,7 +90,6 @@ artifacts/
   windows/     NSIS/MSI installers + signatures, provenance JSON, PDB, TSF IME DLLs
   linux/       DEB, RPM, SHA256SUMS, SHA256SUMS-linux, direct-download aliases
   ios/         unsigned device IPA and SHA256SUMS
-  frontend/    built frontend dist/
   manifests/   updater manifests when present
   release/     non-platform release metadata when present
 ```
@@ -147,7 +147,7 @@ For repairs or partial runs, the underlying release subcommands remain available
 
 ## Branch verification and cloud packages
 
-The [CI workflow](../../.github/workflows/ci.yml) computes affected platforms from changed paths, Cargo dependencies and directly included host files. Android and HarmonyOS are isolated from routine CI and packaging. Select `desktop` to check macOS, Windows, Linux and shared capsule behavior. Shared Core tests and lints, Linux host contracts, and iOS checks run as separate parallel jobs when their inputs are affected; the frontend bundle and its contract suite share one job.
+The [CI workflow](../../.github/workflows/ci.yml) computes affected platforms from changed paths, Cargo dependencies and directly included host files. Android and HarmonyOS are isolated from routine CI and packaging (old Android Tauri and HarmonyOS Web CI workflows are retired; see [Future Platforms](future-platforms.md)). Select `desktop` to check macOS, Windows, Linux and shared capsule behavior. `contracts` runs `./build check contracts` (`scripts/contracts/`), `arch` runs `./build check arch`, and shared Core/Linux/iOS jobs run when affected.
 
 ```sh
 gh workflow run ci.yml --ref "$(git branch --show-current)" -f platform=desktop
@@ -178,7 +178,7 @@ The [native acceptance action](../../.github/actions/smoke-desktop/action.yml) u
 - `revision`: Linux/Android/Harmony package revision and Windows/Linux package revision suffix.
 - `iosBuildNumber`: iOS `CURRENT_PROJECT_VERSION`.
 
-[Version tooling](../../scripts/cicd/lib/version.mjs) derives and verifies every remaining version file: [VERSION](../../VERSION), npm `package.json`/`package-lock.json`, Tauri config, app/desktop Cargo manifests and lockfiles, [package-revision](../../openless-all/linux/host/package-revision), the runtime revision mirror, [Version.xcconfig](../../openless-all/ios/Config/Version.xcconfig), and the Harmony `app.json5` version fields.
+[Version tooling](../../scripts/cicd/lib/version.mjs) derives and verifies every remaining version file: [VERSION](../../VERSION), the desktop Cargo manifests (`apps/desktop/{,linux/,ui/}Cargo.toml`) and root `Cargo.lock`, [package-revision](../../platforms/linux/host/package-revision), the runtime revision mirror (`platforms/linux/runtime/package-revision`), [Version.xcconfig](../../apps/ios/Config/Version.xcconfig), and the Harmony `app.json5` version fields.
 
 ```sh
 ./build version check             # verify every derived copy matches version.json
@@ -193,7 +193,7 @@ Edit only `version.json` (or use `version set`), then run `version sync`; do not
 
 | Workflow | Responsibility |
 | --- | --- |
-| [CI](../../.github/workflows/ci.yml) | Verify versions, select affected desktop/frontend/iOS jobs, validate Linux host and shared Core contracts, and enforce the final gate (Android and HarmonyOS paused). |
+| [CI](../../.github/workflows/ci.yml) | Verify versions, select affected `contracts`, `arch`, desktop, and iOS jobs, and enforce the final gate (Android and HarmonyOS isolated). |
 | [Build](../../.github/workflows/build.yml) | Build selected desktop or iOS branch packages, warm desktop caches and supply artifacts to release jobs. |
 | [Linux packages](../../.github/workflows/linux-packages.yml) | Produce and verify Ubuntu DEB and Fedora RPM payloads and checksums. CI validation packages compile unoptimized while published builds keep the full release profile. |
 | [Release](../../.github/workflows/release.yml) | Validate the immutable tag and source ancestry, prepare the draft, verify desktop signatures, assemble release assets, and publish/mirror verified releases. |
@@ -202,9 +202,8 @@ Edit only `version.json` (or use `version set`), then run `version sync`; do not
 
 ## Integrity and caching
 
-- The [Rust action](../../.github/actions/setup-rust/action.yml) separates the desktop workspace, Linux audio workspace and iOS targets. Node dependency caches use a lockfile hash that excludes the root application version. Signing credentials remain outside dependency caches.
-- Local rebuildable caches are capped at 30 GiB and pruned least-recently-used first after local builds; GitHub Actions cache storage uses the separate GitHub budget (8 GiB target enforced by `distribute.yml`).
-- Desktop installers use the existing bundle identifiers, installer metadata and per-platform version conventions. The [native notice generator](../../openless-all/desktop/scripts/notices.mjs) collects licenses from the selected target's locked runtime graph.
+- The [Rust action](../../.github/actions/setup-rust/action.yml) caches the unified root Cargo workspace and iOS targets. Contract-suite npm dependencies use `scripts/package-lock.json`. Signing credentials remain outside dependency caches.
+- Desktop installers keep the existing bundle identifiers, installer metadata, standalone `packaging/desktop/` CLI (`@tauri-apps/cli`), and `-tauri` release tag contract. The [native notice generator](../../apps/desktop/scripts/notices.mjs) collects licenses from the selected target's locked runtime graph.
 - Local macOS bundles may use ad hoc signing. A successful local signature check does not establish Developer ID notarization. Distribution uses the release signing configuration and verifies the app and disk image.
 - Windows builds include the x64 and x86 TSF libraries. NSIS carries desktop updates. Eligible stable versions also produce MSI packages. Keep executable provenance and matching symbols with the build.
 - iOS sideload builds validate deployment floors, App Group alignment, extension boundaries, SenseVoice SHA-256 and ZIP permissions before packaging the unsigned `.ipa`.

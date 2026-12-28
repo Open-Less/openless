@@ -160,4 +160,4 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          python3 openless-all/app/scripts/sync-micyou.py --sync
+          python3 scripts/sync-micyou.py --sync

@@ -236,14 +236,15 @@ export function checkIos({ dryRun = false, env = process.env, mode = 'test', ski
     title: 'Verify iOS interface localization & resource contracts',
   });
 
-  runCommand(py.command, [...py.prefixArgs, 'openless-all/ios/scripts/prepare-core.py'], {
+  runCommand(py.command, [...py.prefixArgs, 'apps/ios/scripts/prepare-core.py'], {
     cwd: REPO_ROOT,
     env: cargoEnv,
     dryRun,
     title: 'Prepare isolated iOS mobile Core',
   });
 
-  runCommand('swift', ['test', '--package-path', 'openless-all/ios/Packages/OpenLessShared'], {
+  // The Darwin probes assert wall-clock deadlines. Keep them independent of the mailbox stress suite.
+  runCommand('swift', ['test', '--package-path', 'apps/ios/Packages/OpenLessShared', '--no-parallel'], {
     cwd: REPO_ROOT,
     env: cargoEnv,
     dryRun,
@@ -255,7 +256,7 @@ export function checkIos({ dryRun = false, env = process.env, mode = 'test', ski
     [
       'test',
       '--manifest-path',
-      'openless-all/ios/CoreHost/Cargo.toml',
+      'platforms/ios-host/Cargo.toml',
       '--lib',
       '--locked',
       '--timings',
@@ -273,7 +274,7 @@ export function checkIos({ dryRun = false, env = process.env, mode = 'test', ski
     [
       'clippy',
       '--manifest-path',
-      'openless-all/ios/CoreHost/Cargo.toml',
+      'platforms/ios-host/Cargo.toml',
       '-p',
       'openless-ios-host',
       '--all-targets',
@@ -296,7 +297,7 @@ export function checkIos({ dryRun = false, env = process.env, mode = 'test', ski
       [
         'test',
         '--manifest-path',
-        'openless-all/app/Cargo.toml',
+        'Cargo.toml',
         '-p',
         'openless-core',
         '--lib',
@@ -315,7 +316,7 @@ export function checkIos({ dryRun = false, env = process.env, mode = 'test', ski
       [
         'clippy',
         '--manifest-path',
-        'openless-all/app/Cargo.toml',
+        'Cargo.toml',
         '-p',
         'openless-core',
         '--all-targets',
@@ -350,5 +351,11 @@ export function checkIos({ dryRun = false, env = process.env, mode = 'test', ski
     env: cargoEnv,
     dryRun,
     title: 'Test iOS native audio pipeline',
+  });
+  runCommand('bash', ['scripts/test-voice-runtime.sh'], {
+    cwd: IOS_ROOT,
+    env: cargoEnv,
+    dryRun,
+    title: 'Test native speech event ordering, cancellation and model lifetime',
   });
 }

@@ -1,0 +1,58 @@
+[package]
+name = "openless-linux-host"
+version = "0.1.0"
+license = "AGPL-3.0-only"
+description = "Linux host adapters (backend, tray, hotkeys, fcitx5) shared by the native hosts"
+edition = "2021"
+rust-version = "1.99"
+publish = false
+
+[build-dependencies]
+openless-build-support = { path = "../../../crates/build-support" }
+serde_json = "1"
+
+[dev-dependencies]
+openless-asr-supervisor = { path = "../../../crates/asr-supervisor", features = ["host-tests"] }
+
+[dependencies]
+openless-host-profiles = { path = "../../shared" }
+openless-adapters-storage = { path = "../../../crates/adapters-storage" }
+openless-desktop-host = { path = "../../../crates/adapters-desktop" }
+openless-desktop-audio = { path = "../../../crates/desktop-audio" }
+openless-core = { path = "../../../crates/core" }
+tokio = { version = "1", features = ["fs", "io-util", "macros", "net", "process", "rt-multi-thread", "sync", "time"] }
+fs2 = "0.4"
+futures-util = "0.3"
+log = "0.4"
+simplelog = "0.12"
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "stream"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+uuid = { version = "1", features = ["serde", "v4"] }
+anyhow = "1"
+parking_lot = "0.12"
+
+[features]
+# The GPUI dependency graph uses oo7's async-std executor. ashpd requires exactly one.
+default = ["x11-clipboard", "local-asr"]
+# Dynamic CPU inference; no GUI, GPU SDK or link-time ONNX dependency.
+local-asr = ["dep:openless-sherpa-engine"]
+x11-clipboard = []
+
+[target.'cfg(target_os = "linux")'.dependencies]
+openless-linux-native = { path = "../native" }
+openless-sherpa-engine = { path = "../../../crates/sherpa-engine", optional = true }
+dbus = "0.9"
+cpal = { workspace = true, features = ["pipewire", "pulseaudio"] }
+
+libc = "0.2"
+roxmltree = "0.21.1"
+image = { version = "0.25.10", default-features = false, features = ["png"] }
+x11rb = { version = "0.14.0", features = ["randr", "xfixes", "xinput", "xkb"] }
+wayland-client = "0.31"
+wayland-protocols = { version = "0.32.13", features = ["client", "staging"] }
+oo7 = { version = "0.5", default-features = false, features = ["native_crypto", "async-std"] }
+wayland-protocols-wlr = { version = "0.3", features = ["client"] }
+sha2 = "0.11.0"
+time = "0.3"
+tempfile = "3"

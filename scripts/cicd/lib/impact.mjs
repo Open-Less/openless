@@ -1,25 +1,14 @@
-import { existsSync, readFileSync } from 'node:fs';
-import { dirname, join, posix, relative } from 'node:path';
-import { REPO_ROOT, runCommand } from './context.mjs';
+import { existsSync, realpathSync } from 'node:fs';
+import { dirname, join, posix, relative, resolve } from 'node:path';
+import { PINNED_RUST_TOOLCHAIN, REPO_ROOT, runCommand } from './context.mjs';
 
-const WORKSPACE_MANIFESTS = [
-  'openless-all/app/Cargo.toml',
-  'openless-all/desktop/Cargo.toml',
-  'openless-all/desktop/ui/Cargo.toml',
-  'openless-all/desktop/linux/Cargo.toml',
-  'openless-all/app/src-tauri/Cargo.toml',
-  'openless-all/app/crates/openless-desktop-host/Cargo.toml',
-  'openless-all/ios/CoreHost/Cargo.toml',
-  'openless-all/app/vendor/cpal/Cargo.toml',
-];
-
-const PLATFORM_ROOT_DIRS = {
-  macos: ['openless-all/desktop'],
-  windows: ['openless-all/desktop'],
-  android: ['openless-all/app/src-tauri'],
-  linux: ['openless-all/desktop/linux', 'openless-all/linux/host', 'openless-all/linux/runtime'],
-  harmony: ['openless-all/harmony/rust'],
-  ios: ['openless-all/ios/CoreHost'],
+const PLATFORM_ROOT_PACKAGES = {
+  macos: ['openless-desktop'],
+  windows: ['openless-desktop'],
+  linux: ['openless-linux-desktop', 'openless-linux-host', 'openless-linux-runtime'],
+  ios: ['openless-ios-host'],
+  android: ['openless-android-host'],
+  harmony: ['openless-harmony-host'],
 };
 
 const PLATFORM_TARGET_OS = {
@@ -31,10 +20,44 @@ const PLATFORM_TARGET_OS = {
   ios: 'ios',
 };
 
+const ACTIVE_PLATFORMS = ['macos', 'windows', 'linux', 'ios', 'capsule'];
 const CAPSULE_PACKAGES = new Set(['openless-capsule']);
+const DESKTOP_NATIVE_FILES = new Map([
+  ['browser_scene/mod.rs', 'macos'],
+  ['insertion/unicode_keystroke.rs', 'macos'],
+  ['host_document/uia_text.rs', 'windows'],
+  ['mouse_dictation/hook.rs', 'windows'],
+  ['vocabulary_position.rs', 'windows'],
+]);
+
+const ALL_CORE_AREAS = [
+  'contracts',
+  'arch',
+  'macos',
+  'windows',
+  'linux',
+  'ios',
+  'capsule',
+  'android',
+  'harmony',
+];
 
 function toPosixPath(p) {
-  return p.replace(/\\/g, '/');
+  return String(p ?? '').replace(/\\/g, '/');
+}
+
+function canonicalDir(p) {
+  try {
+    return realpathSync(p);
+  } catch {
+    return resolve(p);
+  }
+}
+
+function relativeToRepo(repoRoot, targetPath) {
+  const rel = toPosixPath(relative(canonicalDir(repoRoot), canonicalDir(targetPath)));
+  if (!rel || rel === '.') return '.';
+  return rel;
 }
 
 function splitTopLevel(inner) {
@@ -55,11 +78,21 @@ function splitTopLevel(inner) {
   return terms;
 }
 
+function evaluateTargetTriple(triple, targetOs) {
+  if (/-apple-darwin$/.test(triple)) return targetOs === 'macos';
+  if (/-pc-windows-/.test(triple)) return targetOs === 'windows';
+  if (/-linux-android/.test(triple)) return targetOs === 'android';
+  if (/-linux-ohos/.test(triple)) return targetOs === 'ohos';
+  if (/-apple-ios/.test(triple)) return targetOs === 'ios';
+  if (/-linux-(?:gnu|musl)/.test(triple)) return targetOs === 'linux';
+  return 'unknown';
+}
+
 function evaluateCfgTri(expression, targetOs) {
   const text = String(expression ?? '').trim();
   if (!text) return true;
-  const body =
-    text.startsWith('cfg(') && text.endsWith(')') ? text.slice(4, -1).trim() : text;
+  const isCfg = text.startsWith('cfg(') && text.endsWith(')');
+  const body = isCfg ? text.slice(4, -1).trim() : text;
   const call = /^(any|all|not)\(([\s\S]*)\)$/.exec(body);
   if (call) {
     const [, op, inner] = call;
@@ -86,6 +119,9 @@ function evaluateCfgTri(expression, targetOs) {
   }
   const osMatch = /^target_os\s*=\s*"([^"]+)"$/.exec(body);
   if (osMatch) return osMatch[1] === targetOs;
+  if (!isCfg && /^[A-Za-z0-9_]+-[A-Za-z0-9_-]+$/.test(body)) {
+    return evaluateTargetTriple(body, targetOs);
+  }
   return 'unknown';
 }
 
@@ -93,103 +129,69 @@ export function evaluateCfg(expression, targetOs) {
   return evaluateCfgTri(expression, targetOs) !== false;
 }
 
-function parseWorkspaceMembers(tomlText) {
-  const clean = tomlText
-    .replace(/\r\n/g, '\n')
-    .replace(/^\s*#.*$/gm, '');
-  const membersMatch = /\[workspace\][\s\S]*?members\s*=\s*\[([\s\S]*?)\]/.exec(clean);
-  if (!membersMatch) return [];
-  return [...membersMatch[1].matchAll(/"([^"]+)"/g)].map((m) => m[1]);
-}
-
-function parseCargoPackageAndPathDeps(manifestRelPath, repoRoot) {
-  const absPath = join(repoRoot, manifestRelPath);
-  if (!existsSync(absPath)) return null;
-  const raw = readFileSync(absPath, 'utf8').replace(/\r\n/g, '\n');
-  const lines = raw.split('\n');
-
-  let currentSection = '';
-  let packageName = null;
-  const pathDeps = [];
-  const manifestDirRel = toPosixPath(dirname(manifestRelPath));
-
-  for (let i = 0; i < lines.length; i += 1) {
-    const line = lines[i].replace(/#.*$/, '').trim();
-    if (!line) continue;
-    const sectionMatch = /^\[([^\]]+)\]$/.exec(line);
-    if (sectionMatch) {
-      currentSection = sectionMatch[1].trim();
-      continue;
-    }
-    if (currentSection === 'package' && !packageName) {
-      const nameMatch = /^name\s*=\s*"([^"]+)"$/.exec(line);
-      if (nameMatch) packageName = nameMatch[1];
-      continue;
-    }
-
-    const isDepSection =
-      currentSection === 'dependencies' ||
-      currentSection === 'dev-dependencies' ||
-      currentSection === 'build-dependencies' ||
-      /^(?:dev-|build-)?dependencies\.[^.]+$/.test(currentSection) ||
-      /^target\..+\.(?:dev-|build-)?dependencies(?:\..+)?$/.test(currentSection);
-    if (!isDepSection) continue;
-
-    let targetGuard = null;
-    const targetMatch = /^target\.(?:'([^']+)'|"([^"]+)"|([^.]+))\.(?:dev-|build-)?dependencies/.exec(
-      currentSection,
-    );
-    if (targetMatch) {
-      targetGuard = targetMatch[1] || targetMatch[2] || targetMatch[3] || null;
-    }
-
-    let combined = line;
-    if (combined.includes('{') && !combined.includes('}')) {
-      while (i + 1 < lines.length && !combined.includes('}')) {
-        i += 1;
-        combined += ` ${lines[i].replace(/#.*$/, '').trim()}`;
-      }
-    }
-
-    const pathMatch = /\bpath\s*=\s*"([^"]+)"/.exec(combined);
-    if (pathMatch) {
-      const depDir = posix.normalize(posix.join(manifestDirRel, toPosixPath(pathMatch[1])));
-      pathDeps.push({ depDir, target: targetGuard });
-    }
-  }
-
-  if (!packageName) return null;
+function unavailableGraph(reason) {
   return {
-    name: packageName,
-    dir: manifestDirRel,
-    manifest: toPosixPath(manifestRelPath),
-    pathDeps,
+    available: false,
+    reason,
+    packagesByDir: new Map(),
+    packagesByName: new Map(),
+    edgesByDir: new Map(),
+    closures: new Map(),
+    closureDirs: new Map(),
   };
 }
 
-export function buildRustWorkspaceGraph(repoRoot = REPO_ROOT) {
-  const manifestPaths = new Set();
-  for (const wsRel of WORKSPACE_MANIFESTS) {
-    const absWs = join(repoRoot, wsRel);
-    if (!existsSync(absWs)) continue;
-    const text = readFileSync(absWs, 'utf8');
-    const members = parseWorkspaceMembers(text);
-    if (members.length > 0) {
-      const baseDir = toPosixPath(dirname(wsRel));
-      for (const member of members) {
-        manifestPaths.add(posix.normalize(posix.join(baseDir, member, 'Cargo.toml')));
-      }
+/**
+ * Build the Rust workspace dependency graph from `cargo metadata --no-deps --format-version 1`.
+ * Preserves target-conditional local path dependencies and includes local path
+ * crates outside `[workspace].members` (such as vendored `cpal`).
+ */
+export function graphFromCargoMetadata(metadata, repoRoot = REPO_ROOT) {
+  const packagesByDir = new Map();
+  const packagesByName = new Map();
+
+  for (const pkg of metadata?.packages ?? []) {
+    if (!pkg?.name || !pkg?.manifest_path) continue;
+    const dir = relativeToRepo(repoRoot, dirname(pkg.manifest_path));
+    if (dir === '..' || dir.startsWith('../')) continue;
+    const pathDeps = [];
+    for (const dep of pkg.dependencies ?? []) {
+      if (!dep?.path) continue;
+      const depDir = relativeToRepo(repoRoot, dep.path);
+      if (!depDir || depDir === '..' || depDir.startsWith('../')) continue;
+      pathDeps.push({
+        depDir,
+        name: dep.name,
+        target: dep.target ?? null,
+        kind: dep.kind ?? 'normal',
+      });
     }
-    if (/\[package\]/.test(text)) {
-      manifestPaths.add(wsRel);
-    }
+    const node = {
+      name: pkg.name,
+      dir,
+      manifest: dir === '.' ? 'Cargo.toml' : posix.join(dir, 'Cargo.toml'),
+      pathDeps,
+    };
+    packagesByDir.set(dir, node);
+    packagesByName.set(pkg.name, node);
   }
 
-  const packagesByDir = new Map();
-  for (const manifestRel of manifestPaths) {
-    const parsed = parseCargoPackageAndPathDeps(manifestRel, repoRoot);
-    if (!parsed) continue;
-    packagesByDir.set(parsed.dir, parsed);
+  for (const pkg of [...packagesByDir.values()]) {
+    for (const dep of pkg.pathDeps) {
+      if (!packagesByDir.has(dep.depDir)) {
+        const synthetic = {
+          name: dep.name,
+          dir: dep.depDir,
+          manifest: posix.join(dep.depDir, 'Cargo.toml'),
+          pathDeps: [],
+          externalPathDep: true,
+        };
+        packagesByDir.set(dep.depDir, synthetic);
+        if (!packagesByName.has(dep.name)) {
+          packagesByName.set(dep.name, synthetic);
+        }
+      }
+    }
   }
 
   const edgesByDir = new Map();
@@ -197,7 +199,7 @@ export function buildRustWorkspaceGraph(repoRoot = REPO_ROOT) {
     const resolved = [];
     for (const dep of pkg.pathDeps) {
       if (packagesByDir.has(dep.depDir)) {
-        resolved.push({ dir: dep.depDir, target: dep.target });
+        resolved.push({ dir: dep.depDir, target: dep.target, kind: dep.kind });
       }
     }
     edgesByDir.set(dir, resolved);
@@ -205,11 +207,13 @@ export function buildRustWorkspaceGraph(repoRoot = REPO_ROOT) {
 
   const closures = new Map();
   const closureDirs = new Map();
-  for (const [platform, rootDirs] of Object.entries(PLATFORM_ROOT_DIRS)) {
+  for (const [platform, rootNames] of Object.entries(PLATFORM_ROOT_PACKAGES)) {
     const targetOs = PLATFORM_TARGET_OS[platform];
     const visitedDirs = new Set();
     const visitedNames = new Set();
-    const queue = [...rootDirs];
+    const queue = rootNames
+      .map((name) => packagesByName.get(name)?.dir)
+      .filter(Boolean);
     while (queue.length > 0) {
       const currentDir = queue.pop();
       const pkg = packagesByDir.get(currentDir);
@@ -226,7 +230,93 @@ export function buildRustWorkspaceGraph(repoRoot = REPO_ROOT) {
     closures.set(platform, visitedNames);
   }
 
-  return { packagesByDir, edgesByDir, closures, closureDirs };
+  return {
+    available: true,
+    packagesByDir,
+    packagesByName,
+    edgesByDir,
+    closures,
+    closureDirs,
+  };
+}
+
+export function buildRustWorkspaceGraph(
+  repoRoot = REPO_ROOT,
+  {
+    cargo = '',
+    env = process.env,
+    metadata = null,
+    cache = null,
+    run = runCommand,
+    quiet = false,
+  } = {},
+) {
+  if (metadata) {
+    return graphFromCargoMetadata(metadata, repoRoot);
+  }
+
+  const cacheKey = resolve(repoRoot);
+  if (cache?.has?.(cacheKey)) {
+    return cache.get(cacheKey);
+  }
+
+  const rootManifest = join(repoRoot, 'Cargo.toml');
+  if (!existsSync(rootManifest)) {
+    const result = unavailableGraph(`missing workspace manifest: ${rootManifest}`);
+    cache?.set?.(cacheKey, result);
+    return result;
+  }
+
+  const cargoBin = cargo || env.CARGO || 'cargo';
+  const args = ['metadata', '--no-deps', '--format-version', '1', '--manifest-path', rootManifest];
+  let res = run(cargoBin, args, {
+    cwd: repoRoot,
+    env,
+    capture: true,
+    allowFailure: true,
+  });
+
+  if (
+    res.status !== 0 &&
+    !res.error &&
+    !env.RUSTUP_TOOLCHAIN &&
+    /resolver|edition|toolchain|manifest/i.test(res.stderr || '')
+  ) {
+    const retry = run(cargoBin, args, {
+      cwd: repoRoot,
+      env: { ...env, RUSTUP_TOOLCHAIN: PINNED_RUST_TOOLCHAIN },
+      capture: true,
+      allowFailure: true,
+    });
+    if (retry.status === 0) res = retry;
+  }
+
+  if (res.status !== 0 || !res.stdout?.trim()) {
+    const reason = (res.stderr || res.error?.message || `exit code ${res.status}`).trim();
+    if (!quiet) {
+      process.stderr.write(`[impact] cargo metadata unavailable (${reason.split('\n')[0]}); using conservative fallback\n`);
+    }
+    const result = unavailableGraph(reason);
+    cache?.set?.(cacheKey, result);
+    return result;
+  }
+
+  let parsed;
+  try {
+    parsed = JSON.parse(res.stdout);
+  } catch (err) {
+    const reason = `invalid cargo metadata JSON: ${err.message}`;
+    if (!quiet) {
+      process.stderr.write(`[impact] ${reason}; using conservative fallback\n`);
+    }
+    const result = unavailableGraph(reason);
+    cache?.set?.(cacheKey, result);
+    return result;
+  }
+
+  const graph = graphFromCargoMetadata(parsed, repoRoot);
+  cache?.set?.(cacheKey, graph);
+  return graph;
 }
 
 function isProseOrMeta(file) {
@@ -245,57 +335,44 @@ function isGlobalBuildOrWorkflow(file) {
     file === 'version.json' ||
     file === 'build' ||
     file === 'build.cmd' ||
+    file === 'Cargo.toml' ||
+    file === 'Cargo.lock' ||
+    file === 'rust-toolchain.toml' ||
+    file.startsWith('.cargo/') ||
     file.startsWith('.github/') ||
     file.startsWith('scripts/') ||
-    file === 'openless-all/app/Cargo.toml' ||
-    file === 'openless-all/app/Cargo.lock' ||
-    file.startsWith('openless-all/app/contract/')
+    file.startsWith('shared/contract/')
   );
 }
 
-function isFrontendSurface(file) {
-  return (
-    file.startsWith('openless-all/android/frontend/') ||
-    /^openless-all\/app\/(src\/|public\/|e2e\/|assets\/)/.test(file) ||
-    /^openless-all\/app\/(index\.html|package\.json|package-lock\.json|vite\.config\.[^/]+|tsconfig[^/]*\.json|playwright[^/]*)$/.test(
-      file,
-    ) ||
-    /^openless-all\/app\/scripts\/[^/]+\.test\.(mjs|js|ts)$/.test(file)
-  );
+function isRustSourceOrManifest(file) {
+  return file.endsWith('.rs') || file.endsWith('/Cargo.toml') || file === 'Cargo.toml';
 }
 
-function isAndroidInstrumentationSurface(file) {
+function isContractCheckedCrateFile(file) {
   return (
-    file.startsWith('openless-all/android/') ||
-    file.startsWith('openless-all/app/mobile-ime/') ||
-    file === 'openless-all/app/scripts/build-mobile-rime.py' ||
-    file.startsWith('openless-all/app/src-tauri/src/android/') ||
-    file === 'openless-all/app/src-tauri/src/mobile_runtime.rs'
+    file === 'crates/sherpa-engine/src/native.rs' ||
+    file === 'crates/core/src/polish_strategy.rs' ||
+    file === 'crates/core/src/style_packs.rs' ||
+    file.startsWith('crates/core/src/builtin_styles/') ||
+    file === 'crates/core/tests/fixtures/intent-reconstruction-evaluation.json' ||
+    file === 'crates/adapters-desktop/src/remote_server/transport.rs'
   );
 }
 
 function findOwnerPackage(file, graph) {
   let best = null;
   for (const pkg of graph.packagesByDir.values()) {
-    if (file === pkg.manifest || file.startsWith(`${pkg.dir}/`)) {
-      if (!best || pkg.dir.length > best.dir.length) {
-        best = pkg;
-      }
+    const matches =
+      pkg.dir === '.'
+        ? file === 'Cargo.toml'
+        : file === pkg.manifest || file.startsWith(`${pkg.dir}/`);
+    if (matches && (!best || pkg.dir.length > best.dir.length)) {
+      best = pkg;
     }
   }
   return best;
 }
-
-const ALL_CORE_AREAS = [
-  'frontend',
-  'macos',
-  'windows',
-  'android',
-  'harmony',
-  'linux',
-  'ios',
-  'capsule',
-];
 
 export function classifyFileImpact(rawFile, graph) {
   return classifyWithLazyGraph(rawFile, () => graph);
@@ -303,66 +380,158 @@ export function classifyFileImpact(rawFile, graph) {
 
 function classifyWithLazyGraph(rawFile, getGraph) {
   const file = toPosixPath(rawFile.trim());
+  // The source lock covers every vendored byte, including notices and prose.
+  if (file.startsWith('vendor/') && (isProseOrMeta(file) || file === 'vendor/sources.lock.json')) {
+    return new Set(['arch']);
+  }
+  if (file.startsWith('vendor/rime-stroke/') || file.startsWith('vendor/sherpa-onnx-sys/')) {
+    return new Set(['arch', 'android', 'android_emulator', 'harmony']);
+  }
+  if (file.startsWith('vendor/foundry-local-sdk/')) return new Set(['arch', 'windows']);
   if (!file || isProseOrMeta(file)) return new Set();
   if (file === 'Casks/openless.rb') return new Set();
+
+  if (
+    file.startsWith('scripts/contracts/') ||
+    file === 'scripts/package.json' ||
+    file === 'scripts/package-lock.json'
+  ) {
+    return new Set(['contracts']);
+  }
+  if (file === 'scripts/cicd/lib/arch.mjs' || file === 'deny.toml' || file === 'clippy.toml') {
+    return new Set(['arch', 'contracts']);
+  }
+  if (
+    file.startsWith('platforms/mobile-ime/') ||
+    file === 'scripts/mobile/build-mobile-rime.py'
+  ) {
+    return new Set(['android', 'android_emulator', 'harmony']);
+  }
   if (isGlobalBuildOrWorkflow(file)) {
     return new Set([...ALL_CORE_AREAS, 'android_emulator']);
   }
-  // These source modules are shared through Host assembly (including Core's
-  // cross-platform compatibility tests), not represented by Cargo path deps.
-  if (file.startsWith('openless-all/app/hosts/') ||
-      /^openless-all\/(macos\/host|windows\/host|linux\/host|android\/rust|harmony\/rust)\/src\/platform_profile\.rs$/.test(file) ||
-      /^openless-all\/linux\/host\/src\/app_catalog(?:_tests)?\.rs$/.test(file) ||
-      file === 'openless-all/macos/host/src/newline_policy.rs' ||
-      file === 'openless-all/windows/host/src/keyboard_policy.rs') {
+
+  // Native identity policy and fixed profiles also feed the cross-host compatibility suite.
+  if (file.startsWith('platforms/shared/')) {
     return new Set([...ALL_CORE_AREAS, 'android_emulator']);
   }
-  if (file.startsWith('openless-all/desktop/linux/')) return new Set(['linux']);
-  if (file.startsWith('openless-all/desktop/')) {
-    const targets = new Set(['macos', 'windows', 'linux']);
-    if (file.startsWith('openless-all/desktop/ui/src/capsule/')) targets.add('capsule');
-    return targets;
-  }
-  if (file.startsWith('openless-all/ios/')) {
-    return new Set(['ios']);
-  }
-  if (file.startsWith('openless-all/linux/')) {
-    if (file === 'openless-all/linux/host/package-revision') {
-      return new Set(['linux', 'harmony', 'android']);
-    }
-    return new Set(['linux']);
-  }
-  if (file.startsWith('openless-all/macos/')) return new Set(['macos']);
-  if (file.startsWith('openless-all/windows/')) return new Set(['windows']);
-  if (file.startsWith('openless-all/harmony/')) {
-    return new Set(['harmony']);
-  }
-  if (file.startsWith('openless-all/app/mobile-ime/') || file === 'openless-all/app/scripts/build-mobile-rime.py') {
-    return new Set(['android', 'android_emulator', 'harmony']);
-  }
-  if (file.startsWith('openless-all/android/') && !isFrontendSurface(file)) {
-    return new Set(['android', 'android_emulator']);
-  }
-  if (file.startsWith('openless-all/app/shared/')) return new Set(ALL_CORE_AREAS);
-  if (file.startsWith('openless-all/app/assets/remote-input/')) {
-    return new Set(['frontend', 'macos', 'windows', 'linux']);
-  }
-  if (file.startsWith('openless-all/app/crates/openless-ask-host/')) {
-    return new Set(['macos', 'windows', 'linux']);
+
+  // Patched via [patch.crates-io], outside cargo metadata --no-deps path edges.
+  if (file.startsWith('vendor/gpui/')) {
+    return new Set(['macos', 'windows', 'linux', 'arch']);
   }
 
-  const reached = new Set();
-  if (isFrontendSurface(file)) {
-    for (const area of ['frontend', 'harmony', 'android']) {
-      reached.add(area);
-    }
+  if (file.startsWith('apps/desktop/linux/')) {
+    return new Set(['linux', 'arch']);
   }
-  if (isAndroidInstrumentationSurface(file)) {
-    reached.add('android');
-    reached.add('android_emulator');
+  // Private host assembly is grouped by feature inside the desktop binary.
+  // Only a platform-specific leaf can skip the other native build.
+  if (file.startsWith('apps/desktop/src/')) {
+    const leaf = file.slice('apps/desktop/src/'.length);
+    const owner = DESKTOP_NATIVE_FILES.get(leaf)
+      ?? /(?:^|\/)(macos|windows)(?:_[^/]+\.rs$|\.rs$|\/)/.exec(leaf)?.[1];
+    if (owner) return new Set([owner, 'arch']);
+  }
+  if (file.startsWith('apps/desktop/') || file.startsWith('crates/desktop-ui/') || file.startsWith('packaging/desktop/')) {
+    const targets = new Set(['macos', 'windows', 'linux', 'arch']);
+    if (file.startsWith('crates/desktop-ui/src/capsule/')) targets.add('capsule');
+    if (
+      file.startsWith('crates/desktop-ui/assets/') ||
+      file.startsWith('packaging/desktop/') ||
+      file === 'apps/desktop/tauri.conf.json' ||
+      file === 'apps/desktop/updater.pub'
+    ) {
+      targets.add('contracts');
+    }
+    return targets;
+  }
+
+  if (file.startsWith('platforms/ios-host/')) {
+    return new Set(['ios', 'arch']);
+  }
+  if (file.startsWith('apps/ios/')) {
+    return new Set(['ios']);
+  }
+
+  if (file.startsWith('platforms/macos/')) {
+    const targets = new Set(['macos']);
+    if (isRustSourceOrManifest(file)) targets.add('arch');
+    if (
+      file.startsWith('platforms/macos/scripts/') ||
+      file === 'platforms/macos/host/tests/accessibility-guide.m'
+    ) {
+      targets.add('contracts');
+    }
+    return targets;
+  }
+
+  if (file.startsWith('platforms/windows/')) {
+    const targets = new Set(['windows']);
+    if (isRustSourceOrManifest(file)) targets.add('arch');
+    if (
+      file.startsWith('platforms/windows/ime/') ||
+      file.startsWith('platforms/windows/nsis/') ||
+      file === 'platforms/windows/src/ime_protocol.rs' ||
+      file.startsWith('platforms/windows/scripts/') ||
+      file.startsWith('platforms/windows/wix/')
+    ) {
+      targets.add('contracts');
+    }
+    return targets;
+  }
+
+  if (file === 'platforms/linux/host/package-revision') {
+    return new Set(['linux', 'harmony', 'android', 'contracts']);
+  }
+  if (
+    file.startsWith('platforms/linux/scripts/') ||
+    file.startsWith('platforms/linux/fcitx5-plugin/protocols/')
+  ) {
+    return new Set(['linux', 'contracts']);
+  }
+  if (
+    file.startsWith('platforms/linux/') &&
+    !file.startsWith('platforms/linux/host/') &&
+    !file.startsWith('platforms/linux/runtime/')
+  ) {
+    return new Set(['linux']);
+  }
+
+  if (file.startsWith('platforms/harmony/entry/src/main/ets/')) {
+    return new Set(['harmony', 'contracts']);
+  }
+  if (file.startsWith('platforms/harmony/')) {
+    return new Set(['harmony']);
+  }
+
+  if (
+    file === 'platforms/android/scripts/android-abi-matrix.mjs' ||
+    file === 'platforms/android/scripts/prepare-compact-apk.mjs' ||
+    file === 'platforms/android/app/src/main/AndroidManifest.xml' ||
+    file.startsWith('platforms/android/app/src/main/java/com/openless/app/mainui/capture/')
+  ) {
+    return new Set(['android', 'android_emulator', 'contracts']);
+  }
+  if (file.startsWith('platforms/android/')) {
+    return new Set(['android', 'android_emulator']);
+  }
+
+  if (file.startsWith('shared/assets/remote-input/') || file === 'shared/motion.css') {
+    return new Set(['contracts', 'macos', 'windows', 'linux']);
+  }
+  if (file.startsWith('shared/locales/')) {
+    return new Set(['contracts', 'macos', 'windows', 'linux', 'ios']);
+  }
+  if (file.startsWith('shared/')) {
+    return new Set(ALL_CORE_AREAS);
   }
 
   const graph = getGraph();
+  if (!graph || !graph.available) {
+    return new Set([...ALL_CORE_AREAS, 'android_emulator']);
+  }
+
+  const reached = new Set();
   const owner = findOwnerPackage(file, graph);
   if (owner) {
     if (CAPSULE_PACKAGES.has(owner.name)) reached.add('capsule');
@@ -370,6 +539,12 @@ function classifyWithLazyGraph(rawFile, getGraph) {
       if (dirSet.has(owner.dir)) {
         reached.add(platform);
       }
+    }
+    if (ACTIVE_PLATFORMS.some((platform) => reached.has(platform))) {
+      reached.add('arch');
+    }
+    if (isContractCheckedCrateFile(file)) {
+      reached.add('contracts');
     }
   }
 
@@ -401,11 +576,10 @@ export function resolveChangedFiles(baseRef, repoRoot = REPO_ROOT, compareTrees 
     allowFailure: true,
   });
   if (diff.status !== 0) return null;
-  const files = diff.stdout
+  return diff.stdout
     .split('\0')
     .map((line) => line.trim())
     .filter(Boolean);
-  return files;
 }
 
 export function computeImpact({
@@ -416,6 +590,13 @@ export function computeImpact({
   platformFilter = 'auto',
   labels = [],
   pausedPlatforms = new Set(),
+  graph = null,
+  graphCache = null,
+  metadata = null,
+  cargo = '',
+  env = process.env,
+  run = runCommand,
+  quiet = false,
 } = {}) {
   const labelSet = new Set(labels.map((l) => l.toLowerCase()));
   const desktopOnly = labelSet.has('ci:desktop-only');
@@ -433,14 +614,11 @@ export function computeImpact({
     if (selected.has('desktop') || selected.has('capsule')) {
       for (const target of ['macos', 'windows', 'linux', 'capsule']) selected.add(target);
     }
-    const needsFrontend =
-      selected.has('frontend') ||
-      (android && selected.has('android')) ||
-      (harmony && selected.has('harmony'));
     return {
       mode: 'explicit',
       files: [],
-      frontend: needsFrontend,
+      contracts: selected.has('contracts'),
+      arch: selected.has('arch'),
       macos: selected.has('macos'),
       windows: selected.has('windows'),
       android: android && selected.has('android'),
@@ -452,14 +630,16 @@ export function computeImpact({
     };
   }
 
-  const files = platformFilter === 'all'
-    ? null
-    : changedFiles ?? resolveChangedFiles(baseRef, repoRoot, compareTrees);
+  const files =
+    platformFilter === 'all'
+      ? null
+      : (changedFiles ?? resolveChangedFiles(baseRef, repoRoot, compareTrees));
   if (!files) {
     return {
       mode: 'full',
       files: [],
-      frontend: true,
+      contracts: true,
+      arch: true,
       macos: true,
       windows: true,
       android,
@@ -471,8 +651,17 @@ export function computeImpact({
     };
   }
 
-  let graph;
-  const getGraph = () => (graph ??= buildRustWorkspaceGraph(repoRoot));
+  let resolvedGraph = graph;
+  const getGraph = () =>
+    (resolvedGraph ??= buildRustWorkspaceGraph(repoRoot, {
+      cargo,
+      env,
+      metadata,
+      cache: graphCache,
+      run,
+      quiet,
+    }));
+
   const reached = new Set();
   for (const file of files) {
     for (const tag of classifyWithLazyGraph(file, getGraph)) {
@@ -480,15 +669,11 @@ export function computeImpact({
     }
   }
 
-  const needsFrontend =
-    reached.has('frontend') ||
-    (android && reached.has('android')) ||
-    (harmony && reached.has('harmony'));
-
   return {
     mode: 'incremental',
     files,
-    frontend: needsFrontend,
+    contracts: reached.has('contracts'),
+    arch: reached.has('arch'),
     macos: reached.has('macos'),
     windows: reached.has('windows'),
     android: android && reached.has('android'),
