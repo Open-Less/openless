@@ -370,6 +370,7 @@ impl VoiceActivationRuntime for LinuxVoiceActivationRuntime {
                 press_id: 0,
                 pressed_at: Instant::now(),
                 microphone_device_name: config.microphone_device_name.clone(),
+                smart_microphone: Default::default(),
                 low_latency: true,
                 pre_roll_ms: 2_000,
                 audio_processing: openless_core::AudioProcessingConfig {

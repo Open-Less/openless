@@ -1,3 +1,9 @@
+<!--
+开发中必须保持 Draft，维护者可以直接接管后再标记为 Ready for review（Open）。
+除解决合并冲突外，继续推送前请先转回 Draft。违反此规则时，维护者会在 PR 下留言警告。
+详见 https://github.com/Open-Less/openless/blob/beta/CONTRIBUTING.md
+-->
+
 ## 摘要
 
 Fixes #。

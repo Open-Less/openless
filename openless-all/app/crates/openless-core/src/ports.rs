@@ -431,6 +431,7 @@ pub enum EngineProgress {
     CapturedDurationMs(u64),
     RecordingLimitReached,
     RecordingFault(BackendError),
+    SmartMic(crate::audio::SmartMicStatus),
     Notification(crate::types::NotificationPayload),
     Stage(EngineStage),
     TranscriptDelta(TranscriptDelta),
@@ -723,6 +724,7 @@ pub trait AudioConsumer: Send + Sync {
 #[derive(Debug, Clone)]
 pub enum RecordingEvent {
     Level { elapsed_ms: u64, level: f32 },
+    SmartMic(crate::audio::SmartMicStatus),
     LimitReached,
     Fatal(BackendError),
 }
@@ -733,6 +735,7 @@ pub trait RecordingProgressSink: Send + Sync {
     fn publish(&self, event: RecordingEvent) -> Result<(), BackendError> {
         match event {
             RecordingEvent::Level { elapsed_ms, level } => self.publish_level(elapsed_ms, level),
+            RecordingEvent::SmartMic(_) => Ok(()),
             RecordingEvent::LimitReached => Err(BackendError::new(
                 BackendErrorCode::Unsupported,
                 "recording limit stop is not supported",
@@ -819,6 +822,7 @@ pub struct CaptureStartRequest {
     pub press_id: u64,
     pub pressed_at: std::time::Instant,
     pub microphone_device_name: Option<String>,
+    pub smart_microphone: crate::audio::SmartMicConfig,
     pub low_latency: bool,
     pub pre_roll_ms: u16,
     pub audio_processing: AudioProcessingConfig,

@@ -158,8 +158,15 @@ impl Workspace {
         use openless_core::BackendEventKind::*;
         match event {
             MicrophoneDevicesChanged => {
-                if self.page == Page::Settings && self.settings.sub == "recording" {
+                if self.page == Page::Settings
+                    && matches!(self.settings.sub, "recording" | "smartMicrophone")
+                {
                     self.load_devices(cx)
+                }
+            }
+            SmartMicStatusChanged(_) => {
+                if self.page == Page::Settings && self.settings.sub == "smartMicrophone" {
+                    cx.notify()
                 }
             }
             PermissionChanged(permissions) => {
@@ -169,7 +176,9 @@ impl Workspace {
                     && self.settings.privacy.hotkey_failed();
                 self.settings.privacy.microphone = Some(permissions.microphone);
                 self.settings.privacy.accessibility = Some(permissions.accessibility);
-                if self.page == Page::Settings && self.settings.sub == "recording" {
+                if self.page == Page::Settings
+                    && matches!(self.settings.sub, "recording" | "smartMicrophone")
+                {
                     self.load_devices(cx);
                 }
                 if retry {

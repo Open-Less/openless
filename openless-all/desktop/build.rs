@@ -34,6 +34,7 @@ fn main() {
                 "playback_reference_macos",
                 "activity_app_icon_macos",
                 "macos_mic_mode",
+                "smart_mic_session",
                 "accessibility_guide_macos",
             ] {
                 let source = format!("../macos/host/src/{unit}.m");

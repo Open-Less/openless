@@ -83,7 +83,7 @@ pub struct Overlay {
     #[cfg(target_os = "linux")]
     window_recovery: window_recovery::WindowRecovery,
     owner: Option<SessionId>,
-    audio: Option<SessionId>,
+    pub(crate) audio: Option<SessionId>,
     #[cfg(target_os = "linux")]
     cue_session: Option<SessionId>,
     frame: Option<Rc<Frame>>,
@@ -1124,6 +1124,10 @@ impl Workspace {
             self.selection_window(snapshot, cx);
         }
         match &event.kind {
+            Event::SmartMicStatusChanged(_) if !self.overlay.preview
+                && self.overlay.owner.is_some() && self.overlay.owner == event.session_id => {
+                self.overlay.refresh(self.lang, cx);
+            }
             Event::DictationStateChanged(state) => {
                 let capture = matches!(state.phase, D::Starting | D::Recording);
                 if capture {
