@@ -44,6 +44,8 @@ struct UserPreferencesWire {
     #[serde(default = "default_capsule_transcript_font_size")]
     capsule_transcript_font_size: u8,
     #[serde(default)]
+    capsule_transcript_style: CapsuleTranscriptStyle,
+    #[serde(default)]
     mute_during_recording: bool,
     #[serde(default)]
     audio_enhancement_enabled: bool,
@@ -63,6 +65,10 @@ struct UserPreferencesWire {
     silence_auto_stop_seconds: f32,
     #[serde(default)]
     microphone_device_name: String,
+    #[serde(default)]
+    smart_microphone_enabled: bool,
+    #[serde(default)]
+    smart_microphone_excluded_devices: Vec<String>,
     #[serde(default)]
     voice_activation_enabled: bool,
     #[serde(default)]
@@ -559,6 +565,7 @@ impl UserPreferencesWire {
             translation_shift_tap_count: wire.translation_shift_tap_count,
             capsule_transcript_enabled: wire.capsule_transcript_enabled,
             capsule_transcript_font_size: wire.capsule_transcript_font_size.clamp(12, 20),
+            capsule_transcript_style: wire.capsule_transcript_style,
             mute_during_recording: wire.mute_during_recording,
             audio_enhancement_enabled: wire.audio_enhancement_enabled,
             echo_cancellation_enabled: wire.echo_cancellation_enabled,
@@ -569,6 +576,8 @@ impl UserPreferencesWire {
             silence_auto_stop_enabled: wire.silence_auto_stop_enabled,
             silence_auto_stop_seconds: wire.silence_auto_stop_seconds,
             microphone_device_name: wire.microphone_device_name,
+            smart_microphone_enabled: wire.smart_microphone_enabled,
+            smart_microphone_excluded_devices: wire.smart_microphone_excluded_devices,
             voice_activation_enabled: wire.voice_activation_enabled,
             voice_activation_hotkey_linked: wire.voice_activation_hotkey_linked,
             voice_activation_wake_enabled: wire.voice_activation_wake_enabled,

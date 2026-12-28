@@ -527,6 +527,80 @@ pub fn run() {
                     });
             }
 
+            // Exercise Aurora transcript style in Settings and headless GPUI Panel (light & dark).
+            view.update(cx, |ws, cx| {
+                ws.prefs.capsule_transcript_enabled = true;
+                ws.prefs.capsule_transcript_style = openless_core::CapsuleTranscriptStyle::Aurora;
+                ws.route_settings("general", "capsule", cx);
+            });
+            window
+                .update(cx, |_, w, cx| w.draw(cx).clear())
+                .expect("draw Aurora capsule settings");
+
+            let meter = Rc::new(std::cell::Cell::new(0.42f32));
+            let aurora_frame = Rc::new(openless_capsule::Frame {
+                session_id: uuid::Uuid::new_v4().to_string(),
+                sequence: 1,
+                state: openless_capsule::CapsulePopupState {
+                    phase: "recording".into(),
+                    audio_level: Some(0.42),
+                    ..Default::default()
+                },
+                transcript: "极光实时字幕 Aurora live transcript strip".into(),
+                show_transcript: true,
+                transcript_hidden: false,
+                transcript_font_size: 15.,
+                transcript_style: openless_capsule::TranscriptStyle::Aurora,
+                processing_count: 0,
+                processing_translation: false,
+                processing_session_id: None,
+                theme: openless_capsule::ThemeMode::Light,
+                leaving: false,
+                interactive: true,
+            });
+            if let Ok(aurora_win) = cx.open_window(
+                WindowOptions {
+                    window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                        point(px(0.), px(0.)),
+                        size(px(720.), px(188.)),
+                    ))),
+                    show: false,
+                    focus: false,
+                    ..Default::default()
+                },
+                |_, cx| {
+                    cx.new(|_| {
+                        crate::capsule::panel::Panel::new(
+                            desktop.clone(),
+                            aurora_frame.clone(),
+                            crate::locale::Language::new("zh-CN"),
+                            meter.clone(),
+                        )
+                    })
+                },
+            ) {
+                let aurora_any: AnyWindowHandle = aurora_win.into();
+                for (phase, theme) in [
+                    ("recording", openless_capsule::ThemeMode::Light),
+                    ("polishing", openless_capsule::ThemeMode::Light),
+                    ("polishing", openless_capsule::ThemeMode::Dark),
+                    ("completed", openless_capsule::ThemeMode::Dark),
+                ] {
+                    aurora_win
+                        .update(cx, |panel, _, _| {
+                            let mut next = (*aurora_frame).clone();
+                            next.state.phase = phase.into();
+                            next.theme = theme;
+                            panel.present(Rc::new(next), crate::locale::Language::new("zh-CN"));
+                        })
+                        .expect("update Aurora panel frame");
+                    aurora_any
+                        .update(cx, |_, w, cx| w.draw(cx).clear())
+                        .unwrap_or_else(|err| panic!("draw Aurora panel ({phase}/{theme:?}): {err}"));
+                }
+                let _ = aurora_any.update(cx, |_, w, _| w.remove_window());
+            }
+
             // Actionless system Warning notifications must be dismissible via close/clear-all.
             notif_view.update(cx, |overlay, cx| {
                 overlay.clear_all_screen(cx);

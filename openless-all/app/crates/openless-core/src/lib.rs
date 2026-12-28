@@ -294,8 +294,10 @@ pub use api::{
     QaVoiceCaptureResult, QaVoiceCaptureSession, StartupSnapshot, VoiceTranscriptionSession,
 };
 pub use audio::{
-    encode_dictation_wav, pcm_f32_to_i16_le, AudioProcessingConfig, AudioProcessor, FarEndQueue,
-    NormalizedPcmChunk, PcmNormalizer, ReferenceAudioBuffer, DICTATION_SAMPLE_RATE,
+    encode_dictation_wav, pcm_f32_to_i16_le, select_participating_devices, AudioProcessingConfig,
+    AudioProcessor, FarEndQueue, NormalizedPcmChunk, PcmNormalizer, ReferenceAudioBuffer,
+    SmartMicChannelSpec, SmartMicConfig, SmartMicFallbackReason, SmartMicMixer, SmartMicMode,
+    SmartMicOutput, SmartMicStatus, DICTATION_SAMPLE_RATE,
 };
 pub use auxiliary::{
     AsrCallLabel, AuxiliaryApi, RepolishRequest, RetranscriptionChannel, RetranscriptionFailure,
@@ -415,9 +417,10 @@ pub use remote_input_service::{
 pub use selection_voice_intent::SelectionVoiceIntent;
 pub use settings::*;
 pub use shared_types::{
-    CapsuleDisplayMode, CapsulePayload, CapsuleState, CapsuleStyle, CredentialsStatus, HotkeyMode,
-    HotkeyStatus, PendingCorrection, PlatformCapabilities, SelectionPolishOutputMode,
-    ShortcutBinding, UserPreferences, LOCAL_ASR_KEEP_LOADED_FOREVER_SECS,
+    CapsuleDisplayMode, CapsulePayload, CapsuleState, CapsuleStyle, CapsuleTranscriptStyle,
+    CredentialsStatus, HotkeyMode, HotkeyStatus, PendingCorrection, PlatformCapabilities,
+    SelectionPolishOutputMode, ShortcutBinding, UserPreferences,
+    LOCAL_ASR_KEEP_LOADED_FOREVER_SECS,
 };
 pub use shortcut_types::{
     binding_from_legacy_trigger, binding_requires_mouse_hook, binding_requires_side_aware_hook,

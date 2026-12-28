@@ -1629,3 +1629,32 @@ fn tied_collection_gaps_preserve_both_device_orders() {
         }
     }
 }
+
+#[test]
+fn smart_microphone_configuration_never_leaves_the_device() {
+    let mut data = snapshot();
+    data.preferences = SecretJson::new(json!({
+        "smartMicrophoneEnabled": true,
+        "smartMicrophoneExcludedDevices": ["private-room-input"]
+    }));
+    let exported = export_snapshot(data).unwrap();
+    let serialized = serde_json::to_string(exported.documents.documents()).unwrap();
+    assert!(!serialized.contains("private-room-input"));
+    for (key, value) in [
+        ("smartMicrophoneEnabled", json!(true)),
+        ("smartMicrophoneExcludedDevices", json!(["another-room"])),
+    ] {
+        assert!(!serialized.contains(key));
+        let mut invalid = sample().documents().clone();
+        invalid.documents.push(LogicalDocument {
+            id: key.into(),
+            kind: DocumentKind::Preferences,
+            schema_version: 1,
+            value,
+        });
+        assert_eq!(
+            validate_sync_documents(invalid, Revision::new(3)).unwrap_err(),
+            DocumentError::ExcludedField
+        );
+    }
+}

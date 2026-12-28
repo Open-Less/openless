@@ -2,7 +2,13 @@
 
 #[path = "audio/echo.rs"]
 mod echo;
+#[path = "audio/smart_mic.rs"]
+pub mod smart_mic;
 pub use echo::ReferenceAudioBuffer;
+pub use smart_mic::{
+    select_participating_devices, SmartMicChannelSpec, SmartMicConfig, SmartMicFallbackReason,
+    SmartMicMixer, SmartMicMode, SmartMicOutput, SmartMicStatus,
+};
 
 pub const DICTATION_SAMPLE_RATE: u32 = 16_000;
 const LEVEL_RMS_GAIN: f32 = 4.0;

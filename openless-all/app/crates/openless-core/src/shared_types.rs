@@ -436,6 +436,10 @@ pub struct UserPreferences {
     pub capsule_transcript_enabled: bool,
     #[serde(default = "default_capsule_transcript_font_size")]
     pub capsule_transcript_font_size: u8,
+    /// Visual style of the floating live-transcript strip above the capsule.
+    /// Device-local (`Excluded` from E2EE sync) so older clients and other devices keep the default strip.
+    #[serde(default)]
+    pub capsule_transcript_style: CapsuleTranscriptStyle,
     /// Temporarily mute system output during recording; restore the original mute state on stop/cancel/error.
     #[serde(default)]
     pub mute_during_recording: bool,
@@ -471,6 +475,14 @@ pub struct UserPreferences {
     /// Recording input device name. Empty string = system default microphone.
     #[serde(default)]
     pub microphone_device_name: String,
+    /// Experimental multi-room Smart Microphone switch (default off).
+    /// Concurrently evaluates participating microphones in memory only during
+    /// user-initiated recording and routes only the winning audio track.
+    #[serde(default)]
+    pub smart_microphone_enabled: bool,
+    /// Device names excluded from experimental Smart Microphone participation.
+    #[serde(default)]
+    pub smart_microphone_excluded_devices: Vec<String>,
     /// Opt-in local voice command listener. Standby audio is never sent to a cloud provider.
     #[serde(default)]
     pub voice_activation_enabled: bool,
@@ -1146,6 +1158,7 @@ impl UserPreferences {
             translation_shift_tap_count: None,
             capsule_transcript_enabled: true,
             capsule_transcript_font_size: default_capsule_transcript_font_size(),
+            capsule_transcript_style: CapsuleTranscriptStyle::Default,
             mute_during_recording: false,
             audio_enhancement_enabled: false,
             echo_cancellation_enabled: false,
@@ -1156,6 +1169,8 @@ impl UserPreferences {
             silence_auto_stop_enabled: false,
             silence_auto_stop_seconds: default_silence_auto_stop_seconds(),
             microphone_device_name: String::new(),
+            smart_microphone_enabled: false,
+            smart_microphone_excluded_devices: Vec::new(),
             voice_activation_enabled: false,
             voice_activation_hotkey_linked: false,
             voice_activation_wake_enabled: true,
@@ -1869,6 +1884,17 @@ pub enum CapsuleStyle {
     /// It is no longer accepted as a distinct preference or exposed in the UI.
     #[serde(skip_deserializing)]
     Typeless,
+}
+
+/// Optional visual presentation for the floating live-transcript strip above the recording capsule.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub enum CapsuleTranscriptStyle {
+    /// Default theme-matched pill strip.
+    #[default]
+    Default,
+    /// Optional Aurora ("极光") wide blue-violet-pink glowing live transcript strip.
+    Aurora,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -3159,16 +3185,23 @@ mod capsule_transcript_preferences_tests {
             .as_object_mut()
             .unwrap()
             .remove("capsuleTranscriptFontSize");
+        value
+            .as_object_mut()
+            .unwrap()
+            .remove("capsuleTranscriptStyle");
         let old: UserPreferences = serde_json::from_value(value).unwrap();
         assert!(old.capsule_transcript_enabled);
         assert_eq!(old.capsule_transcript_font_size, 14);
+        assert_eq!(old.capsule_transcript_style, CapsuleTranscriptStyle::Default);
         let mut prefs = old;
         prefs.capsule_transcript_enabled = false;
         prefs.capsule_transcript_font_size = 20;
+        prefs.capsule_transcript_style = CapsuleTranscriptStyle::Aurora;
         let restored: UserPreferences =
             serde_json::from_slice(&serde_json::to_vec(&prefs).unwrap()).unwrap();
         assert!(!restored.capsule_transcript_enabled);
         assert_eq!(restored.capsule_transcript_font_size, 20);
+        assert_eq!(restored.capsule_transcript_style, CapsuleTranscriptStyle::Aurora);
         let mut value = serde_json::to_value(prefs).unwrap();
         value["capsuleTranscriptFontSize"] = 0.into();
         assert_eq!(

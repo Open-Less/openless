@@ -497,6 +497,7 @@ impl crate::ports::RecordingProgressSink for LessComputerRecordingProgress {
             crate::ports::RecordingEvent::Level { elapsed_ms, level } => {
                 self.publish_level(elapsed_ms, level)
             }
+            crate::ports::RecordingEvent::SmartMic(_) => Ok(()),
             crate::ports::RecordingEvent::LimitReached => {
                 let session_id = self.session_id;
                 let less_computer = Arc::clone(&self.less_computer);
@@ -655,6 +656,7 @@ impl crate::ports::RecordingProgressSink for QaRecordingProgress {
             crate::ports::RecordingEvent::Level { elapsed_ms, level } => {
                 self.publish_level(elapsed_ms, level)
             }
+            crate::ports::RecordingEvent::SmartMic(_) => Ok(()),
             crate::ports::RecordingEvent::LimitReached => {
                 self.submit_terminal(QaRecordingTerminal::Stop);
                 Ok(())
@@ -729,6 +731,13 @@ impl crate::ports::RecordingProgressSink for SelectionVoiceRecordingProgress {
         match event {
             crate::ports::RecordingEvent::Level { elapsed_ms, level } => {
                 self.publish_level(elapsed_ms, level)
+            }
+            crate::ports::RecordingEvent::SmartMic(status) => {
+                self.events.publish(
+                    Some(self.session_id),
+                    BackendEventKind::SmartMicStatusChanged(status),
+                );
+                Ok(())
             }
             crate::ports::RecordingEvent::LimitReached => {
                 let session_id = self.session_id;
@@ -2843,6 +2852,15 @@ impl EngineProgressSink for BackendEngineProgress {
                     BackendEventKind::DictationStateChanged(state.dictation.clone()),
                 );
                 self.phase_changed.notify_waiters();
+            }
+            EngineProgress::SmartMic(status) => {
+                let state = self.state.read().expect("backend state lock poisoned");
+                ensure_capture_session(&state, session_id)?;
+                drop(state);
+                self.events.publish(
+                    Some(session_id),
+                    BackendEventKind::SmartMicStatusChanged(status),
+                );
             }
             EngineProgress::Notification(notification) => {
                 let state = self.state.read().expect("backend state lock poisoned");
@@ -6253,6 +6271,12 @@ impl OpenLessBackend {
         self.events.latest_voice_activation_state()
     }
 
+    pub fn latest_smart_mic_status(
+        &self,
+    ) -> Option<(Option<SessionId>, crate::audio::SmartMicStatus)> {
+        self.events.latest_smart_mic_status()
+    }
+
     pub fn dictation_output_target(&self) -> Option<DictationOutputTarget> {
         let state = self.state.read().expect("backend state lock poisoned");
         state
@@ -6402,6 +6426,10 @@ impl OpenLessBackend {
             pressed_at,
             microphone_device_name: (!preferences.microphone_device_name.trim().is_empty())
                 .then(|| preferences.microphone_device_name.clone()),
+            smart_microphone: crate::audio::SmartMicConfig {
+                enabled: preferences.smart_microphone_enabled,
+                excluded_devices: preferences.smart_microphone_excluded_devices.clone(),
+            },
             low_latency: preferences.low_latency_dictation_enabled,
             pre_roll_ms: 2_000,
             audio_processing: crate::audio::AudioProcessingConfig {

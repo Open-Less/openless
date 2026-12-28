@@ -439,6 +439,7 @@ pub enum BackendEventKind {
     LocalAsrDownloadProgress(LocalAsrDownloadProgress),
     LocalAsrEngineChanged(LocalAsrRuntimeStatus),
     MicrophoneDevicesChanged,
+    SmartMicStatusChanged(crate::audio::SmartMicStatus),
     QaLevel(QaRecordingLevel),
     QaState(QaStateEvent),
     SelectionVoiceLevel(SelectionVoiceRecordingLevel),
@@ -466,6 +467,7 @@ pub struct EventBus {
     backlog: Mutex<VecDeque<BackendEvent>>,
     latest_voice_activation: Mutex<Option<VoiceActivationStateSnapshot>>,
     latest_less_voice: Mutex<Option<LessComputerEvent>>,
+    latest_smart_mic: Mutex<Option<(Option<SessionId>, crate::audio::SmartMicStatus)>>,
 }
 
 impl EventBus {
@@ -477,6 +479,7 @@ impl EventBus {
             backlog: Mutex::new(VecDeque::with_capacity(EVENT_REPLAY_CAPACITY)),
             latest_voice_activation: Mutex::new(None),
             latest_less_voice: Mutex::new(None),
+            latest_smart_mic: Mutex::new(None),
         }
     }
 
@@ -491,6 +494,12 @@ impl EventBus {
             session_id,
             kind,
         };
+        if let BackendEventKind::SmartMicStatusChanged(status) = &event.kind {
+            *self
+                .latest_smart_mic
+                .lock()
+                .expect("smart mic projection lock poisoned") = Some((session_id, status.clone()));
+        }
         if let BackendEventKind::VoiceActivationStateChanged(state) = &event.kind {
             let mut latest = self
                 .latest_voice_activation
@@ -583,6 +592,15 @@ impl EventBus {
             .expect("voice projection lock poisoned")
             .clone()
     }
+
+    pub fn latest_smart_mic_status(
+        &self,
+    ) -> Option<(Option<SessionId>, crate::audio::SmartMicStatus)> {
+        self.latest_smart_mic
+            .lock()
+            .expect("smart mic projection lock poisoned")
+            .clone()
+    }
 }
 
 /// Cloneable typed event sink sharing the backend's sequence counter and subscriptions.
@@ -606,6 +624,12 @@ impl BackendEventPublisher {
 
     pub fn latest_voice_activation_state(&self) -> Option<VoiceActivationStateSnapshot> {
         self.bus.latest_voice_activation_state()
+    }
+
+    pub fn latest_smart_mic_status(
+        &self,
+    ) -> Option<(Option<SessionId>, crate::audio::SmartMicStatus)> {
+        self.bus.latest_smart_mic_status()
     }
 
     pub fn latest_less_computer_voice_state(&self) -> Option<LessComputerEvent> {
