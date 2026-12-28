@@ -308,6 +308,7 @@ fn stale_at_48ms_keeps_one_verification_for_the_60ms_announcement() {
         ..EDITOR
     };
     let before = ProbeEpoch {
+        held: false,
         stream: 8,
         listening: true,
         window: 10,

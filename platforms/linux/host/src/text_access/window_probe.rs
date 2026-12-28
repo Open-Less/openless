@@ -5,6 +5,9 @@ use crate::active_window::{x11_focus, X11Focus};
 use std::sync::{atomic::Ordering, Arc};
 use std::time::{Duration, Instant};
 
+mod after_grab;
+pub(super) use after_grab::DeferredFocus;
+
 #[cfg(test)]
 mod activation_tests;
 #[cfg(test)]
@@ -197,6 +200,7 @@ impl KeyboardClient {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) struct ProbeEpoch {
+    held: bool,
     stream: u64,
     listening: bool,
     window: u64,
@@ -343,6 +347,7 @@ pub(super) struct InitialFocus<'a> {
     pub(super) observed: Option<X11Focus>,
     pub(super) client: Option<KeyboardClient>,
     pub(super) probe: Option<WindowProbe>,
+    pub(super) deferred: Option<DeferredFocus>,
 }
 
 impl TextAccess {
@@ -355,7 +360,7 @@ impl TextAccess {
         pid: u32,
         initial: Option<ProbeEpoch>,
         mut read: impl FnMut() -> Option<X11Focus>,
-        mut focused: impl FnMut() -> Option<bool>,
+        focused: impl FnMut() -> Option<bool>,
     ) -> InitialFocus<'_> {
         let started = Instant::now();
         let observed = read();
@@ -367,7 +372,8 @@ impl TextAccess {
         // The idle probe still requires a witnessed clear.
         let saw_clear = observed.is_some_and(|f| f.previous == Some(0) || f.active == 0);
         let announced_owner = observed.is_some_and(|f| f.owner().is_some());
-        let needs_barrier = announced || saw_clear;
+        let held = initial.is_some_and(|epoch| epoch.held);
+        let needs_barrier = announced || saw_clear || (held && observed.is_some());
         let barrier = if needs_barrier {
             self.sync_window_events(started + LIMIT)
         } else {
@@ -379,8 +385,9 @@ impl TextAccess {
             observed: None,
             client: None,
             probe: None,
+            deferred: None,
         };
-        let Some((before, after)) = initial.zip(self.probe_epoch()) else {
+        let Some((before, after)) = initial.zip(self.signal_epoch()) else {
             return rejected(current);
         };
         let generation = before.window;
@@ -389,9 +396,16 @@ impl TextAccess {
             || started.elapsed() >= LIMIT
             || before.stream != after.stream
             || before.grab != after.grab
+            || (!before.held && after.held)
             || changes > 1 + u64::from(saw_clear || announced_owner)
         {
             return rejected(current);
+        }
+        if held {
+            return InitialFocus {
+                deferred: DeferredFocus::anchor(pid, observed, after),
+                ..rejected(current)
+            };
         }
         let mut client = KeyboardClient::track(pid, observed, generation);
         let stable = changes == 0 && observed.is_none_or(|f| f.previous.is_none());
@@ -408,6 +422,7 @@ impl TextAccess {
                 observed,
                 client,
                 probe,
+                deferred: None,
             };
         }
         drop(current);
@@ -415,36 +430,16 @@ impl TextAccess {
             active: sample.client,
             ..sample.settled()
         });
-        let intact = || started.elapsed() < LIMIT && self.probe_epoch() == Some(after);
-        let anchored = observed.is_some_and(|f| f.pid == Some(pid))
-            && client.is_some()
-            && intact()
-            && read() == observed
-            && intact();
-        // GTK's focus signal can precede the FOCUSED state bit. Only an
-        // intact, non-defunct reply may be sampled once more, between two
-        // observations of the original receiver. Never retry a D-Bus error.
-        let ready = anchored
-            && match focused() {
-                Some(true) => true,
-                Some(false) => {
-                    log::debug!("[text-target] GTK focus state pending on initial notification");
-                    intact() && read() == observed && intact() && focused() == Some(true)
-                }
-                None => false,
-            };
-        // Drain again after reconciliation. A switch away and back can
-        // leave the same XIDs at both reads with events still queued.
-        let verified = ready
-            && intact()
-            && read() == observed
-            && intact()
-            && self.sync_window_events(started + LIMIT) == Some(after.window);
+        let verified = client.is_some()
+            && observed.is_some_and(|expected| {
+                expected.pid == Some(pid)
+                    && self.verify_receiver(expected, after, started, read, focused)
+            });
         let current = self.target.lock().unwrap();
         let unchanged = self.probe_epoch() == Some(after);
         if !verified || !unchanged || started.elapsed() >= LIMIT {
             log::debug!(
-                "[text-target] initial notification rejected: anchored={anchored} ready={ready} verified={verified} unchanged={unchanged} expired={}",
+                "[text-target] initial notification rejected: verified={verified} unchanged={unchanged} expired={}",
                 started.elapsed() >= LIMIT
             );
             return rejected(current);
@@ -455,14 +450,53 @@ impl TextAccess {
             observed,
             client: KeyboardClient::track(pid, observed, after.window),
             probe: None,
+            deferred: None,
         }
     }
 
+    // Both initial activation and post-release recovery must bracket the
+    // exact GTK object with stable X11 samples and a final event barrier.
+    fn verify_receiver(
+        &self,
+        expected: X11Focus,
+        after: ProbeEpoch,
+        started: Instant,
+        mut read: impl FnMut() -> Option<X11Focus>,
+        mut focused: impl FnMut() -> Option<bool>,
+    ) -> bool {
+        let intact = || started.elapsed() < LIMIT && self.probe_epoch() == Some(after);
+        let anchored = intact() && read() == Some(expected) && intact();
+        // GTK's focus signal can precede the FOCUSED state bit. Only an
+        // intact, non-defunct reply may be sampled once more, between two
+        // observations of the original receiver. Never retry a D-Bus error.
+        let ready = anchored
+            && match focused() {
+                Some(true) => true,
+                Some(false) => {
+                    log::debug!("[text-target] GTK focus state pending on initial notification");
+                    intact() && read() == Some(expected) && intact() && focused() == Some(true)
+                }
+                None => false,
+            };
+        // Drain again after reconciliation. A switch away and back can
+        // leave the same XIDs at both reads with events still queued.
+        ready
+            && intact()
+            && read() == Some(expected)
+            && intact()
+            && self.sync_window_events(started + LIMIT) == Some(after.window)
+    }
+
     pub(super) fn probe_epoch(&self) -> Option<ProbeEpoch> {
+        self.signal_epoch().filter(|epoch| !epoch.held)
+    }
+
+    pub(super) fn signal_epoch(&self) -> Option<ProbeEpoch> {
         let stream = self.window_listener.lock().unwrap();
         let (revision, listening) = stream.epoch()?;
         let grabs = self.grabs.lock().unwrap();
-        (!matches!(grabs.grab, Some(super::KeyboardGrab::Held(_)))).then(|| ProbeEpoch {
+        Some(ProbeEpoch {
+            held: matches!(grabs.grab, Some(super::KeyboardGrab::Held(_))),
             stream: revision,
             listening,
             window: self.window_generation.load(Ordering::Acquire),
@@ -476,6 +510,18 @@ impl TextAccess {
             let Some(field) = current.as_mut().filter(|f| f.epoch == epoch) else {
                 return IDLE;
             };
+            if let Some(deferred) = field.deferred_focus {
+                if deferred.waiting(self.signal_epoch()) {
+                    return after_grab::RELEASE_WAIT;
+                }
+                let candidate = field.clone();
+                drop(current);
+                return self.resume_after_grab(&candidate, deferred, x11_focus, || {
+                    candidate
+                        .validate_focus_within(Duration::from_millis(20))
+                        .is_ok()
+                });
+            }
             let Some(probe) = field.window_probe else {
                 return IDLE;
             };

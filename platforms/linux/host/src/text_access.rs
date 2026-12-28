@@ -11,7 +11,7 @@ mod capture;
 mod window_probe;
 mod window_listener;
 pub(crate) use window_listener::WindowListener;
-use window_probe::{GrabSequence, KeyboardClient, WindowProbe};
+use window_probe::{DeferredFocus, GrabSequence, KeyboardClient, WindowProbe};
 
 const ACCESSIBLE: &str = "org.a11y.atspi.Accessible";
 const TEXT: &str = "org.a11y.atspi.Text";
@@ -76,6 +76,7 @@ struct NativeTarget {
     keyboard_client: Option<KeyboardClient>,
     native_x11: bool,
     window_probe: Option<WindowProbe>,
+    deferred_focus: Option<DeferredFocus>,
     checking_focus: bool,
     path: dbus::Path<'static>,
     captured: Instant,
@@ -93,6 +94,12 @@ struct NativeTarget {
 impl TextAccess {
     pub(crate) fn note_x11_grab(&self, press_id: u64) {
         let mut current = self.target.lock().unwrap();
+        // A new press can never inherit an unverified field seen during
+        // the previous press, even if its release check is in flight.
+        if current.as_ref().is_some_and(|field| field.deferred_focus.is_some()) {
+            revoke(&mut current);
+            self.focus_changed.notify_all();
+        }
         self.grabs.lock().unwrap().begin(press_id, current.as_ref().map(|t| t.field.clone()));
         log::debug!("[text-target] grab start field={}", current.is_some());
         if let Some(target) = current.as_mut() {
@@ -115,7 +122,8 @@ impl TextAccess {
         let Some(entry) = current.as_mut() else { return };
         // No X11 round trips on the key listener. An initial publication
         // remains conditional on a fresh worker-side identity check.
-        let guarded = entry.grab_active() || entry.checking_focus || entry.blurred.is_some();
+        let guarded = entry.deferred_focus.is_some() || entry.grab_active()
+            || entry.checking_focus || entry.blurred.is_some();
         if KeyboardClient::window_changed(
             &mut entry.keyboard_client, generation, Instant::now(), guarded,
         ) {
@@ -274,7 +282,7 @@ impl TextAccess {
                             // AT-SPI blur. A fresh focused=1 must then create
                             // a new field, never restore the invalidated one.
                             if entry.blurred.is_none()
-                                && (!entry.native_x11 || entry.keyboard_client.is_some_and(
+                                && (entry.deferred_focus.is_some() || !entry.native_x11 || entry.keyboard_client.is_some_and(
                                     |client| !client.publication_expired(Instant::now()),
                                 ))
                             {
@@ -303,7 +311,7 @@ impl TextAccess {
                         // Block all old capabilities immediately. Keep only the
                         // field identity while we establish who sent the signal.
                         let window = current.as_mut().and_then(NativeTarget::begin_focus_check);
-                        (window, probe_access.probe_epoch())
+                        (window, probe_access.signal_epoch())
                     };
                     let bus = metadata_for_events.with_proxy(
                         "org.freedesktop.DBus",
@@ -367,6 +375,7 @@ impl TextAccess {
                         keyboard_client: None,
                         native_x11,
                         window_probe: None,
+                        deferred_focus: None,
                         checking_focus: false,
                         path,
                         captured: Instant::now(),
@@ -384,7 +393,7 @@ impl TextAccess {
                     // FOCUSED. Inspect editability here. Capture and every commit
                     // still require live, independently verified focus.
                     candidate.editable = candidate.validate_mode(false).is_ok();
-                    let window_probe::InitialFocus { mut current, observed, client, probe } =
+                    let window_probe::InitialFocus { mut current, observed, client, probe, deferred } =
                         probe_access.initial_keyboard_focus(
                             pid,
                             probe_epoch,
@@ -403,10 +412,12 @@ impl TextAccess {
                             )
                         });
                         candidate.window_probe = probe;
+                        candidate.deferred_focus = deferred;
                         log::debug!(
-                            "[text-target] focus candidate editable={} window_bound={} probe={} anchored={}",
+                            "[text-target] focus candidate editable={} window_bound={} probe={} anchored={} deferred={}",
                             candidate.editable, candidate.x11_window.is_some(),
-                            candidate.window_probe.is_some(), candidate.keyboard_client.is_some()
+                            candidate.window_probe.is_some(), candidate.keyboard_client.is_some(),
+                            candidate.deferred_focus.is_some()
                         );
                         *current = Some(candidate);
                         focus_changed.notify_all();
@@ -460,7 +471,8 @@ impl TextAccess {
     }
     fn focused_target(&self) -> Result<NativeTarget, BackendError> {
         self.target.lock().unwrap().as_ref()
-            .filter(|t| t.alive.load(Ordering::Acquire)).cloned().ok_or_else(unavailable)
+            .filter(|t| t.deferred_focus.is_none() && t.alive.load(Ordering::Acquire))
+            .cloned().ok_or_else(unavailable)
     }
     pub fn capture_field(&self) -> Result<EditableField, BackendError> {
         EditableField::capture(Arc::new(self.focused_target()?))

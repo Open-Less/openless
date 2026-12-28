@@ -491,6 +491,7 @@ jobs:
           grep -F 'PASS X11 announced editor crossing one initial event and refusing a different child' "$RUNNER_TEMP/x11-window-probe.log"
           grep -F 'PASS X11 focus classification during final capture' "$RUNNER_TEMP/x11-window-probe.log"
           grep -F 'PASS X11 absent active property' "$RUNNER_TEMP/x11-window-probe.log"
+          grep -F 'PASS X11 held-grab refocus: old capture rejected, next press verified, intervening changes refused' "$RUNNER_TEMP/x11-window-probe.log"
           grep -F 'PASS X11 Openbox clear then editor during initial focus and idle probe, foreign and third events rejected' "$RUNNER_TEMP/x11-window-probe.log"
           grep -F 'PASS X11 listener replacement, disconnect, Fcitx5 handoff and root mask preservation' "$RUNNER_TEMP/x11-window-probe.log"
           grep -F 'PASS X11 stale nonzero active window, exact GTK child and same-PID switch refusal' "$RUNNER_TEMP/x11-window-probe.log"

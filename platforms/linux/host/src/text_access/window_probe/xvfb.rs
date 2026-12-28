@@ -1,3 +1,5 @@
+mod held_grab;
+
 use super::{KeyboardClient, Observation, TextAccess, WindowProbe};
 use crate::active_window::{
     read_keyboard_client, read_window_property, x11_focus, x11_keyboard_owner, PropertyError,
@@ -317,6 +319,7 @@ fn editor_field(
         keyboard_client: Some(client),
         native_x11: true,
         window_probe: None,
+        deferred_focus: None,
         checking_focus: false,
         captured: Instant::now(),
         epoch: 0,
@@ -766,6 +769,8 @@ fn activation_ordering(
     }
     println!("PASS X11 queued Openbox activation before first read, post-barrier switch and third notification rejected");
     openbox_probe(conn, root, history, editor, &publish);
+    held_grab::refocus(root, history, editor, child, focus, &publish);
+    println!("PASS X11 held-grab refocus: old capture rejected, next press verified, intervening changes refused");
     conn.destroy_window(history).unwrap().check().unwrap();
     assert!(matches!(
         read_window_property(conn, history, b"_NET_ACTIVE_WINDOW", AtomEnum::WINDOW),
