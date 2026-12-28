@@ -16,7 +16,9 @@ impl TextAccess {
             let current = self.target.lock().unwrap();
             let initial = current.as_ref().ok_or_else(unavailable)?;
             let grabs = self.grabs.lock().unwrap();
-            if !grabs.permits(&initial.field, Instant::now()) {
+            if !grabs.permits(&initial.field, Instant::now())
+                || !initial.has_verified_receiver(self.window_generation.load(Ordering::Acquire))
+            {
                 return Err(changed());
             }
             (
@@ -139,9 +141,8 @@ impl TextAccess {
             }
             let live = current.as_ref().filter(|t| same(t)).ok_or_else(changed)?;
             let generation = self.window_generation.load(Ordering::Acquire);
-            // The original X11 client can gain its first verified WM hint
-            // before this final check. A second change can never be followed.
-            if (!initial.native_x11 && generation != original_generation)
+            // Discovery is finished before capture. No WM change is admissible.
+            if generation != original_generation
                 || checked_generation.is_some_and(|prior| prior != generation)
                 || self.grabs.lock().unwrap().serial() != serial
                 || (initial.native_x11 && live.keyboard_client.is_none())

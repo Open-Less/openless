@@ -8,8 +8,8 @@ use std::sync::{
 use std::time::{Duration, Instant};
 
 mod capture;
-mod window_probe;
 mod window_listener;
+mod window_probe;
 pub(crate) use window_listener::WindowListener;
 use window_probe::{DeferredFocus, GrabSequence, KeyboardClient, WindowProbe};
 
@@ -94,18 +94,26 @@ struct NativeTarget {
 impl TextAccess {
     pub(crate) fn note_x11_grab(&self, press_id: u64) {
         let mut current = self.target.lock().unwrap();
-        // A new press can never inherit an unverified field seen during
-        // the previous press, even if its release check is in flight.
-        if current.as_ref().is_some_and(|field| field.deferred_focus.is_some()) {
+        // A new press can never inherit an unverified field, even if
+        // its original focus or release check is in flight.
+        if current
+            .as_ref()
+            .is_some_and(|field| field.deferred_focus.is_some() || field.window_probe.is_some())
+        {
             revoke(&mut current);
             self.focus_changed.notify_all();
         }
-        self.grabs.lock().unwrap().begin(press_id, current.as_ref().map(|t| t.field.clone()));
+        self.grabs
+            .lock()
+            .unwrap()
+            .begin(press_id, current.as_ref().map(|t| t.field.clone()));
         log::debug!("[text-target] grab start field={}", current.is_some());
         if let Some(target) = current.as_mut() {
             target.window_probe = None;
             if KeyboardGrab::pairs_with_press(
-                target.blurred, target.keyboard_client.is_some(), Instant::now(),
+                target.blurred,
+                target.keyboard_client.is_some(),
+                Instant::now(),
             ) {
                 target.grab = Some(KeyboardGrab::Held(press_id));
             }
@@ -118,27 +126,47 @@ impl TextAccess {
     }
 
     fn window_changed_locked(&self, current: &mut Option<NativeTarget>) {
-        let generation = self.window_generation.fetch_add(1, Ordering::AcqRel).wrapping_add(1);
-        let Some(entry) = current.as_mut() else { return };
+        let generation = self
+            .window_generation
+            .fetch_add(1, Ordering::AcqRel)
+            .wrapping_add(1);
+        let Some(entry) = current.as_mut() else {
+            return;
+        };
+        if let Some(deferred) = entry.deferred_focus.as_mut() {
+            if deferred.announcement(generation, &self.grabs.lock().unwrap()) {
+                return;
+            }
+        }
         // No X11 round trips on the key listener. An initial publication
         // remains conditional on a fresh worker-side identity check.
-        let guarded = entry.deferred_focus.is_some() || entry.grab_active()
-            || entry.checking_focus || entry.blurred.is_some();
+        let guarded = entry.x11_window.is_some()
+            || entry.deferred_focus.is_some()
+            || entry.grab_active()
+            || entry.checking_focus
+            || entry.blurred.is_some();
         if KeyboardClient::window_changed(
-            &mut entry.keyboard_client, generation, Instant::now(), guarded,
+            &mut entry.keyboard_client,
+            generation,
+            Instant::now(),
+            guarded,
         ) {
             revoke(current);
             self.focus_changed.notify_all();
         } else if entry.keyboard_client.is_none()
-            && !entry.window_probe.is_some_and(|probe| {
-                probe.second_notification(generation, Instant::now())
-            })
+            && !entry
+                .window_probe
+                .is_some_and(|probe| probe.second_notification(generation, Instant::now()))
         {
             entry.window_probe = None;
         }
     }
 
-    fn check_window(&self, expected: Option<X11Window>, generation: u64) -> Result<(), BackendError> {
+    fn check_window(
+        &self,
+        expected: Option<X11Window>,
+        generation: u64,
+    ) -> Result<(), BackendError> {
         // A known WM switch revokes even a capture without an X11 binding.
         if (expected.is_some() && x11_keyboard_owner() != expected)
             || self.window_generation.load(Ordering::Acquire) != generation
@@ -153,7 +181,10 @@ impl TextAccess {
         self.grabs.lock().unwrap().finish(press_id);
         if let Some(target) = current.as_mut() {
             if matches!(target.grab, Some(KeyboardGrab::Held(id)) if id == press_id) {
-                log::debug!("[text-target] grab released blurred={}", target.blurred.is_some());
+                log::debug!(
+                    "[text-target] grab released blurred={}",
+                    target.blurred.is_some()
+                );
                 target.grab = Some(KeyboardGrab::Released(Instant::now()));
                 self.focus_changed.notify_all();
             }
@@ -168,12 +199,7 @@ impl TextAccess {
                     && target.alive.load(Ordering::Acquire)
                     && target.epoch == self.generation.load(Ordering::Acquire)
                     && target.captured.elapsed() < Duration::from_secs(1800)
-                    && (!target.native_x11 || target.keyboard_client.is_some_and(|client| {
-                        client.is_published(
-                            self.window_generation.load(Ordering::Acquire),
-                            target.x11_window,
-                        )
-                    }))
+                    && target.has_verified_receiver(self.window_generation.load(Ordering::Acquire))
             });
         serde_json::json!({ "enabled": enabled, "targetAvailable": available })
     }
@@ -217,8 +243,8 @@ impl TextAccess {
         let enabled_for_events = enabled.clone();
         let generation_for_events = generation.clone();
         let probe_access = self.clone();
-        let native_x11 = std::env::var_os("DISPLAY").is_some()
-            && std::env::var_os("WAYLAND_DISPLAY").is_none();
+        let native_x11 =
+            std::env::var_os("DISPLAY").is_some() && std::env::var_os("WAYLAND_DISPLAY").is_none();
         events
             .add_match(
                 dbus::message::MatchRule::new_signal("org.a11y.atspi.Event.Object", "StateChanged"),
@@ -282,9 +308,11 @@ impl TextAccess {
                             // AT-SPI blur. A fresh focused=1 must then create
                             // a new field, never restore the invalidated one.
                             if entry.blurred.is_none()
-                                && (entry.deferred_focus.is_some() || !entry.native_x11 || entry.keyboard_client.is_some_and(
-                                    |client| !client.publication_expired(Instant::now()),
-                                ))
+                                && (entry.deferred_focus.is_some()
+                                    || entry.window_probe.is_some()
+                                    || entry.has_verified_receiver(
+                                        probe_access.window_generation.load(Ordering::Acquire),
+                                    ))
                             {
                                 return true;
                             }
@@ -426,7 +454,11 @@ impl TextAccess {
                 },
             )
             .map_err(|_| unavailable())?;
-        let registry = events.with_proxy("org.a11y.atspi.Registry", "/org/a11y/atspi/registry", TIMEOUT);
+        let registry = events.with_proxy(
+            "org.a11y.atspi.Registry",
+            "/org/a11y/atspi/registry",
+            TIMEOUT,
+        );
         for event in [
             "object:state-changed:focused",
             "object:state-changed:defunct",
@@ -442,7 +474,9 @@ impl TextAccess {
         // A concurrent disable or a newer enable revokes this attempt even
         // when it was still waiting on the registry.
         let _guard = self.target.lock().unwrap();
-        if generation.load(Ordering::Acquire) != epoch || crate::session_lifecycle::capture_blocked() {
+        if generation.load(Ordering::Acquire) != epoch
+            || crate::session_lifecycle::capture_blocked()
+        {
             return Err(changed());
         }
         self.enabled.store(true, Ordering::Release);
@@ -470,9 +504,18 @@ impl TextAccess {
         Ok(())
     }
     fn focused_target(&self) -> Result<NativeTarget, BackendError> {
-        self.target.lock().unwrap().as_ref()
-            .filter(|t| t.deferred_focus.is_none() && t.alive.load(Ordering::Acquire))
-            .cloned().ok_or_else(unavailable)
+        self.target
+            .lock()
+            .unwrap()
+            .as_ref()
+            .filter(|t| {
+                t.deferred_focus.is_none()
+                    && t.alive.load(Ordering::Acquire)
+                    && (!t.editable
+                        || t.has_verified_receiver(self.window_generation.load(Ordering::Acquire)))
+            })
+            .cloned()
+            .ok_or_else(unavailable)
     }
     pub fn capture_field(&self) -> Result<EditableField, BackendError> {
         EditableField::capture(Arc::new(self.focused_target()?))
@@ -490,10 +533,13 @@ impl TextAccess {
     pub fn capture_selection(&self) -> Result<EditableSelection, BackendError> {
         EditableSelection::capture(Arc::new(self.focused_target()?))
     }
-    pub(crate) fn capture_keyboard(&self) -> Result<KeyboardTarget,BackendError> {
-        let target=self.focused_target()?;let before=target.keyboard_snapshot()?;
-        if before.position.selection.is_some(){return Err(unavailable());}
-        Ok(KeyboardTarget{target,before})
+    pub(crate) fn capture_keyboard(&self) -> Result<KeyboardTarget, BackendError> {
+        let target = self.focused_target()?;
+        let before = target.keyboard_snapshot()?;
+        if before.position.selection.is_some() {
+            return Err(unavailable());
+        }
+        Ok(KeyboardTarget { target, before })
     }
     pub(crate) fn focused_app(
         &self,
@@ -525,7 +571,8 @@ fn background_access_update(
     if observed != Some(editor) {
         log::debug!(
             "[text-target] editor focus not confirmed: owner_available={} same_pid={}",
-            observed.is_some(), observed.is_some_and(|window| window.pid == editor.pid)
+            observed.is_some(),
+            observed.is_some_and(|window| window.pid == editor.pid)
         );
         return false;
     }
@@ -572,11 +619,18 @@ fn permitted(role: u32, state: &[u32]) -> bool {
     matches!(role, 61 | 79) && has(7) && has(12) && (has(8) || has(24)) && !has(6) && !has(43)
 }
 impl NativeTarget {
+    fn has_verified_receiver(&self, generation: u64) -> bool {
+        !self.native_x11
+            || self
+                .keyboard_client
+                .is_some_and(|client| client.is_published(generation, self.x11_window))
+    }
+
     fn begin_focus_check(&mut self) -> Option<KeyboardClient> {
         self.alive.store(false, Ordering::Release);
         self.window_probe = None;
         self.checking_focus = true;
-        self.keyboard_client
+        self.keyboard_client.filter(|_| self.x11_window.is_some())
     }
 
     fn retain_background_target(&mut self, previous_window: Option<X11Window>) {
@@ -619,7 +673,11 @@ impl NativeTarget {
         self.validate_focus_within(TIMEOUT)
     }
     fn validate_focus_within(&self, timeout: Duration) -> Result<(), BackendError> {
-        if self.focus_flag_within(timeout)? { Ok(()) } else { Err(changed()) }
+        if self.focus_flag_within(timeout)? {
+            Ok(())
+        } else {
+            Err(changed())
+        }
     }
     fn focus_flag_within(&self, timeout: Duration) -> Result<bool, BackendError> {
         self.ensure_live()?;
@@ -698,8 +756,14 @@ impl NativeTarget {
     fn validate(&self) -> Result<(), BackendError> {
         self.validate_mode(true)
     }
-    fn validate_mode(&self, require_focus: bool) -> Result<(), BackendError> { self.validate_interfaces(require_focus,true) }
-    fn validate_interfaces(&self, require_focus: bool, require_editable: bool) -> Result<(), BackendError> {
+    fn validate_mode(&self, require_focus: bool) -> Result<(), BackendError> {
+        self.validate_interfaces(require_focus, true)
+    }
+    fn validate_interfaces(
+        &self,
+        require_focus: bool,
+        require_editable: bool,
+    ) -> Result<(), BackendError> {
         self.ensure_live()?;
         if crate::host_context::is_sensitive_program(&self.program) {
             return Err(unavailable());
@@ -731,10 +795,15 @@ impl NativeTarget {
         }
         self.ensure_live()
     }
-    fn keyboard_snapshot(&self)->Result<Document,BackendError>{
-        self.validate_interfaces(true,false)?;let position=self.position()?;let text=self.read_text(position.count)?;
-        if self.position()?!=position||self.read_text(position.count)?!=text{return Err(changed());}
-        self.validate_focus()?;Ok(Document{text,position})
+    fn keyboard_snapshot(&self) -> Result<Document, BackendError> {
+        self.validate_interfaces(true, false)?;
+        let position = self.position()?;
+        let text = self.read_text(position.count)?;
+        if self.position()? != position || self.read_text(position.count)? != text {
+            return Err(changed());
+        }
+        self.validate_focus()?;
+        Ok(Document { text, position })
     }
     fn position(&self) -> Result<Position, BackendError> {
         let proxy = self.proxy();
@@ -925,16 +994,39 @@ fn ask_range(position: Position, replace: bool) -> Result<(i32, i32), BackendErr
     }
 }
 
-pub(crate) struct KeyboardTarget { target:NativeTarget,before:Document }
+pub(crate) struct KeyboardTarget {
+    target: NativeTarget,
+    before: Document,
+}
 impl KeyboardTarget {
-    pub(crate) fn validate(&self,text:&str)->Result<(),BackendError>{
-        if self.before.text.chars().count().saturating_add(text.chars().count())>MAX_CHARS as usize || self.target.keyboard_snapshot()?!=self.before{return Err(changed());}Ok(())
+    pub(crate) fn validate(&self, text: &str) -> Result<(), BackendError> {
+        if self
+            .before
+            .text
+            .chars()
+            .count()
+            .saturating_add(text.chars().count())
+            > MAX_CHARS as usize
+            || self.target.keyboard_snapshot()? != self.before
+        {
+            return Err(changed());
+        }
+        Ok(())
     }
-    pub(crate) fn focused(&self)->bool{self.target.validate_interfaces(true,false).is_ok()}
-    pub(crate) fn verifies(&self,text:&str)->bool{
-        let Some(offset)=byte_offset(&self.before.text,self.before.position.caret) else{return false;};
-        let mut expected=self.before.text.clone();expected.insert_str(offset,text);
-        self.target.keyboard_snapshot().is_ok_and(|after|after.text==expected&&after.position.selection.is_none()&&after.position.caret==self.before.position.caret+text.chars().count() as i32)
+    pub(crate) fn focused(&self) -> bool {
+        self.target.validate_interfaces(true, false).is_ok()
+    }
+    pub(crate) fn verifies(&self, text: &str) -> bool {
+        let Some(offset) = byte_offset(&self.before.text, self.before.position.caret) else {
+            return false;
+        };
+        let mut expected = self.before.text.clone();
+        expected.insert_str(offset, text);
+        self.target.keyboard_snapshot().is_ok_and(|after| {
+            after.text == expected
+                && after.position.selection.is_none()
+                && after.position.caret == self.before.position.caret + text.chars().count() as i32
+        })
     }
 }
 
@@ -1027,9 +1119,14 @@ impl EditableField {
         &self.original.text
     }
     pub fn replace(&self, expected: &str, replacement: &str) -> Result<(), BackendError> {
-        self.replace_guarded(expected,replacement,Arc::new(||true))
+        self.replace_guarded(expected, replacement, Arc::new(|| true))
     }
-    pub fn replace_guarded(&self, expected:&str,replacement:&str,claim:Arc<dyn Fn()->bool+Send+Sync>)->Result<(),BackendError>{
+    pub fn replace_guarded(
+        &self,
+        expected: &str,
+        replacement: &str,
+        claim: Arc<dyn Fn() -> bool + Send + Sync>,
+    ) -> Result<(), BackendError> {
         let mut completion = self.completion.lock().unwrap();
         if let Some(result) = completion.as_ref() {
             return result
@@ -1045,7 +1142,9 @@ impl EditableField {
             return Err(unavailable());
         }
         self.target.check_focus()?;
-        if !claim(){return Err(changed());}
+        if !claim() {
+            return Err(changed());
+        }
         let result = match self.target.set_text(replacement) {
             Ok(true) => verify_write(self.target.as_ref(), replacement).map(|after| {
                 *self.postimage.lock().unwrap() = Some(after);
@@ -1063,9 +1162,13 @@ impl EditableField {
         result
     }
     pub fn revert(&self, expected_replacement: &str) -> Result<(), BackendError> {
-        self.revert_guarded(expected_replacement,Arc::new(||true))
+        self.revert_guarded(expected_replacement, Arc::new(|| true))
     }
-    pub fn revert_guarded(&self,expected_replacement:&str,claim:Arc<dyn Fn()->bool+Send+Sync>)->Result<(),BackendError>{
+    pub fn revert_guarded(
+        &self,
+        expected_replacement: &str,
+        claim: Arc<dyn Fn() -> bool + Send + Sync>,
+    ) -> Result<(), BackendError> {
         let mut completion = self.completion.lock().unwrap();
         match completion.as_ref() {
             Some(Ok(())) => {}
@@ -1078,7 +1181,9 @@ impl EditableField {
             return Err(changed());
         }
         self.target.check_focus()?;
-        if !claim(){return Err(changed());}
+        if !claim() {
+            return Err(changed());
+        }
         let result = match self.target.set_text(&self.original.text) {
             Ok(true) => verify_write(self.target.as_ref(), &self.original.text).map(|_| ()),
             Ok(false) => Err(unavailable()),
@@ -1222,7 +1327,9 @@ impl openless_core::ports::HostContextAdapter for InsertionTarget {
                 // Context is optional. Never fetch text from a blurred
                 // control or follow a replacement control to get context.
                 let current = target.access.target.lock().unwrap().clone();
-                let Some(current) = current.filter(|live| Arc::ptr_eq(&live.field, &target.target.field)) else {
+                let Some(current) =
+                    current.filter(|live| Arc::ptr_eq(&live.field, &target.target.field))
+                else {
                     return Err(changed());
                 };
                 if current.grab_active() && current.validate_focus().is_err() {
@@ -1324,7 +1431,10 @@ impl InsertionTarget {
         let (moved,): (bool,) = proxy
             .method_call(TEXT, "SetCaretOffset", (end,))
             .map_err(|_| write_unknown())?;
-        let expected = Position { caret: end, ..position };
+        let expected = Position {
+            caret: end,
+            ..position
+        };
         if !moved || target.position().map_err(|_| write_unknown())? != expected {
             return Err(write_unknown());
         }
@@ -1341,7 +1451,10 @@ mod tests {
         assert!(access.check_window(None, captured).is_ok());
         access.active_window_changed();
         access.active_window_changed();
-        assert_eq!(access.check_window(None, captured).unwrap_err().code, BackendErrorCode::InvalidState);
+        assert_eq!(
+            access.check_window(None, captured).unwrap_err().code,
+            BackendErrorCode::InvalidState
+        );
         let fresh = access.window_generation.load(Ordering::Acquire);
         assert!(access.check_window(None, fresh).is_ok());
     }
@@ -1349,18 +1462,32 @@ mod tests {
     #[test]
     fn only_our_own_background_signal_can_preserve_a_verified_keyboard_target() {
         let app = std::process::id();
-        let editor = X11Window { pid: app + 1, xid: 100 };
+        let editor = X11Window {
+            pid: app + 1,
+            xid: 100,
+        };
         let other = app + 2;
         let check = |sender, top| background_access_update(sender, None, Some(editor), || top);
         assert!(check(app, Some(editor)));
         assert!(!check(app, Some(X11Window { pid: app, xid: 100 })));
-        assert!(!check(app, Some(X11Window { pid: other, xid: 100 })));
+        assert!(!check(
+            app,
+            Some(X11Window {
+                pid: other,
+                xid: 100
+            })
+        ));
         assert!(!check(app, Some(X11Window { xid: 101, ..editor })));
         assert!(!check(app, None));
         assert!(!check(editor.pid, Some(editor)));
         assert!(!check(other, Some(editor)));
         assert!(!background_access_update(app, None, None, || None));
-        assert!(background_access_update(other, Some(other), Some(editor), || Some(editor)));
+        assert!(background_access_update(
+            other,
+            Some(other),
+            Some(editor),
+            || Some(editor)
+        ));
     }
 
     #[test]
@@ -1370,9 +1497,15 @@ mod tests {
         assert!(KeyboardGrab::pairs_with_press(Some(blur), true, press));
         assert!(!KeyboardGrab::pairs_with_press(Some(blur), false, press));
         assert!(!KeyboardGrab::pairs_with_press(
-            Some(blur), true, blur + GRAB_EVENT_SKEW + Duration::from_millis(1),
+            Some(blur),
+            true,
+            blur + GRAB_EVENT_SKEW + Duration::from_millis(1),
         ));
-        assert!(!KeyboardGrab::permits_blur(Some(KeyboardGrab::Held(9)), Some(blur), press));
+        assert!(!KeyboardGrab::permits_blur(
+            Some(KeyboardGrab::Held(9)),
+            Some(blur),
+            press
+        ));
     }
 
     #[test]
@@ -1383,7 +1516,8 @@ mod tests {
         assert!(KeyboardGrab::permits_blur(held, None, now));
         assert!(!KeyboardGrab::permits_blur(held, Some(now), now));
         assert!(!KeyboardGrab::permits_blur(
-            Some(KeyboardGrab::Released(now)), None,
+            Some(KeyboardGrab::Released(now)),
+            None,
             now + GRAB_RETURN_LIMIT + Duration::from_millis(1),
         ));
     }
@@ -1505,14 +1639,18 @@ mod tests {
     }
 
     #[test]
-    fn revoked_commit_claim_is_checked_after_validation_before_native_dispatch(){
-        let target=Fixture::new();let field=EditableField::capture(target.clone()).unwrap();
-        assert!(field.replace_guarded("aね🙂z","changed",Arc::new(||false)).is_err());
+    fn revoked_commit_claim_is_checked_after_validation_before_native_dispatch() {
+        let target = Fixture::new();
+        let field = EditableField::capture(target.clone()).unwrap();
+        assert!(field
+            .replace_guarded("aね🙂z", "changed", Arc::new(|| false))
+            .is_err());
         assert!(target.0.lock().unwrap().writes.is_empty());
-        field.replace("aね🙂z","changed").unwrap();
-        assert!(field.revert_guarded("changed",Arc::new(||false)).is_err());
-        assert_eq!(target.0.lock().unwrap().writes.len(),1);
-        field.revert("changed").unwrap();assert_eq!(target.0.lock().unwrap().writes.len(),2);
+        field.replace("aね🙂z", "changed").unwrap();
+        assert!(field.revert_guarded("changed", Arc::new(|| false)).is_err());
+        assert_eq!(target.0.lock().unwrap().writes.len(), 1);
+        field.revert("changed").unwrap();
+        assert_eq!(target.0.lock().unwrap().writes.len(), 2);
     }
     #[test]
     fn full_field_undo_is_unicode_safe_single_use_and_compares_postimage() {

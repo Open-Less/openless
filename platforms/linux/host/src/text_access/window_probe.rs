@@ -15,6 +15,7 @@ mod xvfb;
 
 const IDLE: Duration = Duration::from_secs(1);
 const ATTEMPTS_MS: [u64; 3] = [4, 16, 48];
+const LATE_ATTEMPTS_MS: [u64; 3] = [64, 72, 76];
 const LIMIT: Duration = Duration::from_millis(80);
 
 #[derive(Default)]
@@ -49,6 +50,10 @@ impl GrabSequence {
                 .original
                 .as_ref()
                 .is_some_and(|id| Arc::ptr_eq(id, field))
+    }
+
+    pub(super) fn held(&self) -> bool {
+        matches!(self.grab, Some(super::KeyboardGrab::Held(_)))
     }
 
     pub(super) fn serial(&self) -> u64 {
@@ -207,6 +212,12 @@ pub(super) struct ProbeEpoch {
     grab: u64,
 }
 
+impl ProbeEpoch {
+    fn same_activation(self, next: Self) -> bool {
+        self.stream == next.stream && self.grab == next.grab && (self.held || !next.held)
+    }
+}
+
 #[derive(Clone, Copy)]
 pub(super) struct WindowProbe {
     pid: u32,
@@ -267,6 +278,7 @@ impl WindowProbe {
         };
         if current.stream != self.epoch.stream
             || current.grab != self.epoch.grab
+            || current.held
             || changes > allowed
             || elapsed >= LIMIT
         {
@@ -275,10 +287,7 @@ impl WindowProbe {
         if let Some(&due) = ATTEMPTS_MS.get(self.attempt) {
             return Some(Duration::from_millis(due).saturating_sub(elapsed));
         }
-        if self.anchor.announced() {
-            return None;
-        }
-        if current.listening {
+        if !self.anchor.announced() && current.listening {
             // Keep the final sample for the client announcement. Let the existing
             // D-Bus loop process blur/defunct while checking only the epoch
             // every 2 ms. No more X11 or GetState calls until publication.
@@ -291,8 +300,9 @@ impl WindowProbe {
                 (LIMIT - elapsed).min(Duration::from_millis(2))
             });
         }
-        // A standalone client has no PropertyNotify source.
-        let due = *[64, 72, 76].get(self.attempt - ATTEMPTS_MS.len())?;
+        // Root notifications cannot signal a PID appearing on the client.
+        // Missing PID and standalone activation share bounded late reads.
+        let due = *LATE_ATTEMPTS_MS.get(self.attempt - ATTEMPTS_MS.len())?;
         Some(Duration::from_millis(due).saturating_sub(elapsed))
     }
 
@@ -351,10 +361,16 @@ pub(super) struct InitialFocus<'a> {
 }
 
 impl TextAccess {
-    // The WM can update its property before our separate key-listener
-    // connection processes the corresponding PropertyNotify. Only a new,
-    // unpublished AT-SPI field may reconcile this race. Never rebind a
-    // captured target or carry it through another grab or window switch.
+    // The signal fences listener replacement and new presses across the
+    // metadata queries. The marker starts the window epoch after the listener
+    // has drained all earlier activations.
+    fn begin_proof(&self, signal: ProbeEpoch, started: Instant) -> Option<ProbeEpoch> {
+        let window = self.sync_window_events(started + LIMIT)?;
+        let epoch = self.signal_epoch()?;
+        (started.elapsed() < LIMIT && epoch.window == window && signal.same_activation(epoch))
+            .then_some(epoch)
+    }
+
     pub(super) fn initial_keyboard_focus(
         &self,
         pid: u32,
@@ -363,23 +379,6 @@ impl TextAccess {
         focused: impl FnMut() -> Option<bool>,
     ) -> InitialFocus<'_> {
         let started = Instant::now();
-        let observed = read();
-        let announced = observed.is_some_and(X11Focus::announced);
-        // The signal precedes GTK metadata queries. Openbox can finish
-        // clearing and announcing the editor before our first X11 sample.
-        // Only an unpublished receiver already named by the WM at the end
-        // of this read may reconcile the pair without seeing the clear.
-        // The idle probe still requires a witnessed clear.
-        let saw_clear = observed.is_some_and(|f| f.previous == Some(0) || f.active == 0);
-        let announced_owner = observed.is_some_and(|f| f.owner().is_some());
-        let held = initial.is_some_and(|epoch| epoch.held);
-        let needs_barrier = announced || saw_clear || (held && observed.is_some());
-        let barrier = if needs_barrier {
-            self.sync_window_events(started + LIMIT)
-        } else {
-            None
-        };
-        let current = self.target.lock().unwrap();
         let rejected = |current| InitialFocus {
             current,
             observed: None,
@@ -387,68 +386,74 @@ impl TextAccess {
             probe: None,
             deferred: None,
         };
-        let Some((before, after)) = initial.zip(self.signal_epoch()) else {
-            return rejected(current);
+        let reject = || rejected(self.target.lock().unwrap());
+        let Some((signal, seed)) = initial.zip(read()) else {
+            return reject();
         };
-        let generation = before.window;
-        let changes = after.window.wrapping_sub(generation);
-        if (needs_barrier && barrier != Some(after.window))
-            || started.elapsed() >= LIMIT
-            || before.stream != after.stream
-            || before.grab != after.grab
-            || (!before.held && after.held)
-            || changes > 1 + u64::from(saw_clear || announced_owner)
+        let Some(epoch) = self.begin_proof(signal, started) else {
+            return reject();
+        };
+        let Some(anchor) = KeyboardClient::track(pid, Some(seed), epoch.window) else {
+            return reject();
+        };
+        let Some(first) = read() else {
+            return reject();
+        };
+        // The pre-marker sample pins the receiver but cannot prove focus.
+        // Only missing metadata may settle, never a different widget or PID.
+        if first.previous.is_some()
+            || first.keyboard != seed.keyboard
+            || first.client != seed.client
+            || first.pid.is_some_and(|owner| owner != pid)
+            || (seed.pid.is_some() && first.pid != seed.pid)
+            || (seed.announced() && !first.announced())
+            || (!first.announced() && first.active != seed.active && first.active != 0)
         {
-            return rejected(current);
+            return reject();
         }
-        if held {
-            return InitialFocus {
-                deferred: DeferredFocus::anchor(pid, observed, after),
-                ..rejected(current)
+        if signal.held || first.owner().is_none() {
+            let current = self.target.lock().unwrap();
+            let Some(now) = self.signal_epoch() else {
+                return rejected(current);
             };
-        }
-        let mut client = KeyboardClient::track(pid, observed, generation);
-        let stable = changes == 0 && observed.is_none_or(|f| f.previous.is_none());
-        if stable || (!announced && changes < 2) {
-            // Both eligibility and retries share the original 80 ms budget,
-            // including any time spent ordering the clear notification.
-            if let Some(binding) = client.as_mut().filter(|_| !announced) {
+            if started.elapsed() >= LIMIT
+                || !epoch.same_activation(now)
+                || now.window != epoch.window
+            {
+                return rejected(current);
+            }
+            if signal.held {
+                return InitialFocus {
+                    deferred: DeferredFocus::anchor(pid, Some(first), now, started + LIMIT),
+                    ..rejected(current)
+                };
+            }
+            let probe =
+                WindowProbe::for_incomplete_focus(pid, Some(first), Some(epoch), Some(epoch))
+                    .map(|probe| WindowProbe { started, ..probe });
+            let mut client = KeyboardClient::track(pid, Some(first), epoch.window);
+            if let Some(binding) = client.as_mut().filter(|_| !first.announced()) {
                 binding.publication_started = Some(started);
             }
-            let probe = WindowProbe::for_incomplete_focus(pid, observed, initial, Some(after))
-                .map(|probe| WindowProbe { started, ..probe });
             return InitialFocus {
                 current,
-                observed,
+                observed: Some(first),
                 client,
                 probe,
                 deferred: None,
             };
         }
-        drop(current);
-        let observed = observed.map(|sample| X11Focus {
-            active: sample.client,
-            ..sample.settled()
-        });
-        let verified = client.is_some()
-            && observed.is_some_and(|expected| {
-                expected.pid == Some(pid)
-                    && self.verify_receiver(expected, after, started, read, focused)
-            });
+        let verified = self.verify_receiver(anchor.expected, epoch, started, first, read, focused);
         let current = self.target.lock().unwrap();
-        let unchanged = self.probe_epoch() == Some(after);
-        if !verified || !unchanged || started.elapsed() >= LIMIT {
-            log::debug!(
-                "[text-target] initial notification rejected: verified={verified} unchanged={unchanged} expired={}",
-                started.elapsed() >= LIMIT
-            );
+        if !verified || self.probe_epoch() != Some(epoch) || started.elapsed() >= LIMIT {
+            log::debug!("[text-target] initial keyboard verification rejected");
             return rejected(current);
         }
         log::debug!("[text-target] verified active client across initial notification");
         InitialFocus {
             current,
-            observed,
-            client: KeyboardClient::track(pid, observed, after.window),
+            observed: Some(first),
+            client: KeyboardClient::original(pid, Some(first), epoch.window),
             probe: None,
             deferred: None,
         }
@@ -461,11 +466,12 @@ impl TextAccess {
         expected: X11Focus,
         after: ProbeEpoch,
         started: Instant,
+        first: X11Focus,
         mut read: impl FnMut() -> Option<X11Focus>,
         mut focused: impl FnMut() -> Option<bool>,
     ) -> bool {
         let intact = || started.elapsed() < LIMIT && self.probe_epoch() == Some(after);
-        let anchored = intact() && read() == Some(expected) && intact();
+        let anchored = first == expected && intact();
         // GTK's focus signal can precede the FOCUSED state bit. Only an
         // intact, non-defunct reply may be sampled once more, between two
         // observations of the original receiver. Never retry a D-Bus error.
@@ -496,7 +502,7 @@ impl TextAccess {
         let (revision, listening) = stream.epoch()?;
         let grabs = self.grabs.lock().unwrap();
         Some(ProbeEpoch {
-            held: matches!(grabs.grab, Some(super::KeyboardGrab::Held(_))),
+            held: grabs.held(),
             stream: revision,
             listening,
             window: self.window_generation.load(Ordering::Acquire),
@@ -553,7 +559,20 @@ impl TextAccess {
         focused: impl FnOnce() -> bool,
     ) -> Duration {
         let was_cleared = probe.cleared;
-        let observed = probe.observe(x11_focus, focused);
+        let start = self
+            .begin_proof(probe.epoch, probe.started)
+            .filter(|epoch| probe.delay(Instant::now(), Some(*epoch)).is_some());
+        let observed = match start {
+            Some(epoch) => probe.observe(
+                || x11_focus().filter(|sample| sample.previous.is_none()),
+                || {
+                    self.probe_epoch() == Some(epoch)
+                        && focused()
+                        && self.probe_epoch() == Some(epoch)
+                },
+            ),
+            None => Observation::Changed,
+        };
         let barrier = match observed {
             Observation::Verified(_) => self.sync_window_events(probe.started + LIMIT),
             _ => None,
@@ -568,7 +587,9 @@ impl TextAccess {
         let current_epoch = self.probe_epoch();
         let generation = self.window_generation.load(Ordering::Acquire);
         let observed = match observed {
-            Observation::Verified(_) if barrier != Some(generation) => Observation::Changed,
+            Observation::Verified(_) if barrier != Some(generation) || current_epoch != start => {
+                Observation::Changed
+            }
             other => other,
         };
         let second = probe.cleared && probe.second_notification(generation, now);
@@ -650,7 +671,7 @@ mod tests {
                 assert!(access.target.try_lock().is_ok());
                 Some(EDITOR)
             },
-            || panic!("stable editor"),
+            || Some(true),
         );
         assert!(editor.client.is_some());
         assert!(access.target.try_lock().is_err());
@@ -683,12 +704,8 @@ mod tests {
         let bound = client.unwrap();
         assert!(bound.confirm(1, || Some(EDITOR)).is_some());
         assert!(bound.confirm(2, || Some(EDITOR)).is_none());
-        let InitialFocus { client: stable, .. } = access.initial_keyboard_focus(
-            77,
-            access.probe_epoch(),
-            || Some(EDITOR),
-            || panic!("stable"),
-        );
+        let InitialFocus { client: stable, .. } =
+            access.initial_keyboard_focus(77, access.probe_epoch(), || Some(EDITOR), || Some(true));
         assert!(stable.unwrap().confirm(1, || Some(EDITOR)).is_some());
     }
 
@@ -1068,14 +1085,14 @@ mod tests {
         assert!(WindowProbe::for_incomplete_focus(77, Some(EDITOR), epoch, epoch).is_none());
         assert_eq!(probe.delay(start, epoch), Some(Duration::from_millis(4)));
         assert_eq!(probe.delay(start + LIMIT, epoch), None);
-        for ms in ATTEMPTS_MS {
+        for ms in ATTEMPTS_MS.into_iter().chain(LATE_ATTEMPTS_MS) {
             assert_eq!(
                 probe.delay(start + Duration::from_millis(ms), epoch),
                 Some(Duration::ZERO)
             );
             probe.attempt += 1;
         }
-        assert_eq!(probe.delay(start + Duration::from_millis(50), epoch), None);
+        assert_eq!(probe.delay(start + Duration::from_millis(77), epoch), None);
     }
 
     #[test]

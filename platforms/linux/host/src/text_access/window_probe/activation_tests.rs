@@ -252,7 +252,9 @@ fn completed_openbox_activation_during_metadata_requires_fresh_field_validation(
             assert!(bound.is_published(2, EDITOR.owner()));
             drop(result);
             access.active_window_changed();
-            assert!(bound.confirm(3, || panic!("third event")).is_none());
+            assert!(bound
+                .confirm(3, || panic!("post-publication notification"))
+                .is_none());
         }
     }
 }
@@ -269,8 +271,9 @@ fn queued_activation_cannot_cross_a_later_switch_or_an_unfocused_gtk_reply() {
             || {
                 reads += 1;
                 if reads == 1 {
-                    access.active_window_changed();
-                    access.active_window_changed();
+                    for _ in 0..7 {
+                        access.active_window_changed();
+                    }
                 }
                 if reads == 2 && interference == 0 {
                     access.active_window_changed();
@@ -495,25 +498,43 @@ fn initial_openbox_clear_requires_two_stable_reads_of_the_same_receiver() {
         assert!(bound.confirm(3, || panic!("published")).is_none());
     }
     for (first, next, changes) in [
-        (EDITOR, Some(EDITOR), 3),
+        (
+            EDITOR,
+            Some(X11Focus {
+                keyboard: 40,
+                ..EDITOR
+            }),
+            3,
+        ),
         (EDITOR, None, 2),
         (
             X11Focus {
-                pid: None,
+                pid: Some(72),
                 ..EDITOR
             },
             Some(EDITOR),
-            2,
+            4,
         ),
         (
             X11Focus {
                 active: 99,
                 ..EDITOR
             },
-            Some(EDITOR),
-            2,
+            Some(X11Focus {
+                active: 98,
+                ..EDITOR
+            }),
+            4,
         ),
-        (crossing, Some(EDITOR), 3),
+        (
+            crossing,
+            Some(X11Focus {
+                client: 40,
+                active: 40,
+                ..EDITOR
+            }),
+            5,
+        ),
         (crossing, None, 2),
         (cleared, Some(cleared), 2),
         (
@@ -657,4 +678,180 @@ fn a_clear_consumes_the_event_but_never_removes_the_publication_deadline() {
     let published = pending.published();
     assert!(published.at_generation(9, start + LIMIT).is_some());
     assert!(published.at_generation(10, start).is_none());
+}
+
+#[test]
+fn every_new_editor_is_proved_after_the_marker_independent_of_queue_depth() {
+    for count in [0, 1, 2, 3, 4, 17, 513] {
+        let access = TextAccess::default();
+        let signal = access.signal_epoch();
+        let mut reads = 0;
+        let mut checks = 0;
+        let result = access.initial_keyboard_focus(
+            71,
+            signal,
+            || {
+                assert!(access.target.try_lock().is_ok());
+                reads += 1;
+                if reads == 1 {
+                    for _ in 0..count {
+                        access.active_window_changed();
+                    }
+                    return Some(X11Focus {
+                        previous: Some(99),
+                        ..EDITOR
+                    });
+                }
+                Some(EDITOR)
+            },
+            || {
+                assert!(access.target.try_lock().is_ok());
+                checks += 1;
+                Some(true)
+            },
+        );
+        assert_eq!((reads, checks), (3, 1));
+        let bound = result.client.unwrap();
+        assert!(bound.is_published(count, EDITOR.owner()));
+        assert!(result.probe.is_none() && result.deferred.is_none());
+        drop(result);
+        access.active_window_changed();
+        assert!(bound
+            .confirm(count + 1, || panic!("published binding must be revoked"))
+            .is_none());
+    }
+}
+
+#[test]
+fn queued_notifications_never_spend_a_new_probes_publication_allowance() {
+    use super::Observation;
+    for active in [0, 99] {
+        let access = TextAccess::default();
+        let signal = access.signal_epoch();
+        let initial = X11Focus { active, ..EDITOR };
+        let mut reads = 0;
+        let mut probe = access
+            .initial_keyboard_focus(
+                71,
+                signal,
+                || {
+                    reads += 1;
+                    if reads == 1 {
+                        for _ in 0..9 {
+                            access.active_window_changed();
+                        }
+                    }
+                    Some(initial)
+                },
+                || panic!("no announced editor"),
+            )
+            .probe
+            .unwrap();
+        assert_eq!(probe.epoch.window, 9);
+        assert_eq!(reads, 2);
+        access.active_window_changed();
+        assert!(probe.delay(probe.started, access.probe_epoch()).is_some());
+        assert!(
+            matches!(probe.observe(|| Some(EDITOR), || true), Observation::Verified(f) if f == EDITOR)
+        );
+        access.active_window_changed();
+        assert!(probe.delay(probe.started, access.probe_epoch()).is_none());
+    }
+}
+
+#[test]
+fn backlog_cannot_hide_a_change_after_the_marker_even_when_the_same_editor_returns() {
+    for substitute in [
+        None,
+        Some(X11Focus {
+            keyboard: 35,
+            ..EDITOR
+        }),
+        Some(X11Focus {
+            client: 44,
+            active: 44,
+            ..EDITOR
+        }),
+        Some(X11Focus {
+            pid: Some(72),
+            ..EDITOR
+        }),
+        Some(X11Focus {
+            pid: None,
+            ..EDITOR
+        }),
+        Some(X11Focus {
+            previous: Some(0),
+            ..EDITOR
+        }),
+        Some(EDITOR),
+    ] {
+        for change_at in [2, 3] {
+            let access = TextAccess::default();
+            let signal = access.signal_epoch();
+            for _ in 0..6 {
+                access.active_window_changed();
+            }
+            let mut reads = 0;
+            let result = access.initial_keyboard_focus(
+                71,
+                signal,
+                || {
+                    reads += 1;
+                    if reads == change_at {
+                        if substitute == Some(EDITOR) {
+                            access.active_window_changed();
+                            access.active_window_changed();
+                        }
+                        return substitute;
+                    }
+                    Some(EDITOR)
+                },
+                || Some(true),
+            );
+            assert!(result.client.is_none() && result.probe.is_none() && result.observed.is_none());
+        }
+    }
+}
+
+#[test]
+fn announced_window_can_gain_its_pid_at_60ms_without_a_root_event() {
+    use super::{Observation, ProbeEpoch, WindowProbe, LIMIT};
+    use std::time::Duration;
+    let epoch = ProbeEpoch {
+        listening: true,
+        ..TextAccess::default().probe_epoch().unwrap()
+    };
+    let missing = X11Focus {
+        pid: None,
+        ..EDITOR
+    };
+    let mut probe =
+        WindowProbe::for_incomplete_focus(71, Some(missing), Some(epoch), Some(epoch)).unwrap();
+    let start = probe.started;
+    let delay =
+        |probe: &WindowProbe, ms| probe.delay(start + Duration::from_millis(ms), Some(epoch));
+    for ms in [4, 16, 48] {
+        assert_eq!(delay(&probe, ms), Some(Duration::ZERO));
+        assert!(matches!(
+            probe.observe(|| Some(missing), || panic!("missing PID")),
+            Observation::Missing
+        ));
+        probe.attempt += 1;
+    }
+    assert_eq!(delay(&probe, 60), Some(Duration::from_millis(4)));
+    assert_eq!(delay(&probe, 64), Some(Duration::ZERO));
+    assert!(
+        matches!(probe.observe(|| Some(EDITOR), || true), Observation::Verified(editor) if editor == EDITOR)
+    );
+    assert!(probe.delay(start + LIMIT, Some(epoch)).is_none());
+    assert!(probe
+        .delay(
+            start + Duration::from_millis(64),
+            Some(ProbeEpoch {
+                window: epoch.window + 1,
+                ..epoch
+            })
+        )
+        .is_none());
 }

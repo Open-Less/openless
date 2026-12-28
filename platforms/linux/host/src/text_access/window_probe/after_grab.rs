@@ -13,18 +13,47 @@ pub(super) const RELEASE_WAIT: Duration = Duration::from_millis(16);
 pub(in crate::text_access) struct DeferredFocus {
     receiver: X11Focus,
     released: ProbeEpoch,
+    announcement_deadline: Option<Instant>,
 }
 
 impl DeferredFocus {
-    pub(super) fn anchor(pid: u32, observed: Option<X11Focus>, epoch: ProbeEpoch) -> Option<Self> {
-        let receiver = KeyboardClient::original(pid, observed, epoch.window)?.expected;
+    pub(super) fn anchor(
+        pid: u32,
+        observed: Option<X11Focus>,
+        epoch: ProbeEpoch,
+        deadline: Instant,
+    ) -> Option<Self> {
+        let sample = observed?;
+        let receiver = KeyboardClient::original(pid, Some(sample), epoch.window)?.expected;
         Some(Self {
             receiver,
+            announcement_deadline: (epoch.held && !sample.announced()).then_some(deadline),
             released: ProbeEpoch {
                 held: false,
                 ..epoch
             },
         })
+    }
+
+    // While the original shortcut is held, an unannounced receiver can
+    // receive its first publication. This never grants a usable binding.
+    pub(in crate::text_access) fn announcement(
+        &mut self,
+        generation: u64,
+        grabs: &super::GrabSequence,
+    ) -> bool {
+        if self
+            .announcement_deadline
+            .is_none_or(|deadline| Instant::now() >= deadline)
+            || generation != self.released.window.wrapping_add(1)
+            || !grabs.held()
+            || grabs.serial() != self.released.grab
+        {
+            return false;
+        }
+        self.announcement_deadline = None;
+        self.released.window = generation;
+        true
     }
 
     pub(super) fn waiting(self, current: Option<ProbeEpoch>) -> bool {
@@ -52,12 +81,15 @@ impl DeferredFocus {
         self,
         access: &TextAccess,
         started: Instant,
-        read: impl FnMut() -> Option<X11Focus>,
+        mut read: impl FnMut() -> Option<X11Focus>,
         mut focused: impl FnMut() -> bool,
     ) -> Option<KeyboardClient> {
-        if access.probe_epoch() != Some(self.released)
-            || access.sync_window_events(started + LIMIT) != Some(self.released.window)
-            || !access.verify_receiver(self.receiver, self.released, started, read, || {
+        if self
+            .announcement_deadline
+            .is_some_and(|deadline| started >= deadline)
+            || access.probe_epoch() != Some(self.released)
+            || access.begin_proof(self.released, started) != Some(self.released)
+            || !access.verify_receiver(self.receiver, self.released, started, read()?, read, || {
                 focused().then_some(true)
             })
         {
@@ -289,5 +321,63 @@ mod tests {
                 )
                 .is_none());
         }
+    }
+
+    #[test]
+    fn held_backlog_can_only_complete_one_outstanding_announcement() {
+        for announced in [false, true] {
+            let access = TextAccess::default();
+            access.note_x11_grab(6);
+            let signal = access.signal_epoch();
+            for _ in 0..7 {
+                access.active_window_changed();
+            }
+            let sample = X11Focus {
+                active: if announced { EDITOR.client } else { 0 },
+                ..EDITOR
+            };
+            let mut deferred = access
+                .initial_keyboard_focus(71, signal, || Some(sample), || panic!("held"))
+                .deferred
+                .unwrap();
+            assert_eq!(deferred.released.window, 7);
+            if !announced {
+                access.active_window_changed();
+                assert!(deferred.announcement(8, &access.grabs.lock().unwrap()));
+                assert_eq!(deferred.released.window, 8);
+            }
+            assert!(
+                !deferred.announcement(deferred.released.window + 1, &access.grabs.lock().unwrap())
+            );
+            assert!(deferred.waiting(access.signal_epoch()));
+            access.finish_x11_grab(6);
+            let client = deferred
+                .verify(&access, Instant::now(), || Some(EDITOR), || true)
+                .unwrap();
+            assert!(client.is_published(deferred.released.window, EDITOR.owner()));
+            access.active_window_changed();
+            assert!(deferred
+                .verify(&access, Instant::now(), || panic!(), || panic!())
+                .is_none());
+        }
+    }
+
+    #[test]
+    fn deferred_announcement_cannot_cross_a_deadline_or_a_different_grab() {
+        let access = TextAccess::default();
+        access.note_x11_grab(6);
+        let signal = access.signal_epoch().unwrap();
+        let sample = Some(X11Focus {
+            active: 0,
+            ..EDITOR
+        });
+        let mut expired = DeferredFocus::anchor(71, sample, signal, Instant::now()).unwrap();
+        assert!(!expired.announcement(1, &access.grabs.lock().unwrap()));
+        let mut pending =
+            DeferredFocus::anchor(71, sample, signal, Instant::now() + LIMIT).unwrap();
+        access.finish_x11_grab(6);
+        assert!(!pending.announcement(1, &access.grabs.lock().unwrap()));
+        access.note_x11_grab(7);
+        assert!(!pending.announcement(1, &access.grabs.lock().unwrap()));
     }
 }

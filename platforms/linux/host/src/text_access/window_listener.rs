@@ -403,7 +403,7 @@ mod tests {
                 .is_none());
             let now = access.probe_epoch();
             let client = access
-                .initial_keyboard_focus(42, now, || Some(EDITOR), || panic!())
+                .initial_keyboard_focus(42, now, || Some(EDITOR), || Some(true))
                 .client
                 .unwrap();
             assert!(client.is_published(
@@ -440,7 +440,7 @@ mod tests {
                 .is_none());
         }
         let fresh = access
-            .initial_keyboard_focus(42, access.probe_epoch(), || Some(EDITOR), || panic!())
+            .initial_keyboard_focus(42, access.probe_epoch(), || Some(EDITOR), || Some(true))
             .client
             .unwrap();
         assert!(fresh.is_published(fcitx, EDITOR.owner()));
